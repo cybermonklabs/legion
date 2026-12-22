@@ -203,34 +203,36 @@ var siteStops = map[string]map[string]SiteStop{
 	"api.server.requestArtifactApprovalV2": {"": {Count: 2, Reason: unreadOriginsReason}},
 	"api.server.createArtifactAskV2":       {"": {Count: 1, Reason: unreadOriginsReason}},
 	"api.server.createIssueAskV2":          {"": {Count: 1, Reason: unreadOriginsReason}},
-	// The refusals a function literal makes, by the literal's place in its function.
-	"the function literal #1 in api.queueDeletedPostSettlement": {"DELETE_CONTENDED": {Count: 1, Reason: "the settle's Query callback refuses a send another writer " +
-		"moved while the delete was written, which no read can judge"}},
-	"the function literal #2 in api.server.commentActionAs": {"ALREADY_ACTIONED": {Count: 1, Reason: "the update's Exec callback answers a race over its " +
-		"affected-row count; the inline check of a decided suggestion before it is the stored-row rule"}},
-	"the function literal #1 in api.queueRequestKeyRecovery": {"KEY_IN_FLIGHT": {Count: 1, Reason: keyedReason}},
-	"the function literal #1 in api.queueStatusChangeStep":   {"KEY_IN_FLIGHT": {Count: 1, Reason: keyedReason}},
-	"the function literal #1 in api.markRequestKeyCommitted": {"KEY_IN_FLIGHT": {Count: 1, Reason: "the commit hook refuses a request whose Idempotency-Key " +
-		"another attempt took over while it ran (errRequestKeyTakenOver), which only that concurrent writer decides, and the hook runs only as a write's " +
-		"transaction commits, which the check's rolled-back transaction never does"}},
+	// The refusals a function literal makes, by the literal's place in its function, each pinning
+	// the literal's code (SiteStop.Code).
+	"the function literal #1 in api.queueDeletedPostSettlement": {"DELETE_CONTENDED": {Count: 1, Code: "1532f9316f2d62f1",
+		Reason: "the settle's Query callback refuses a send another writer moved while the delete was written, which no read can judge"}},
+	"the function literal #2 in api.server.commentActionAs": {"ALREADY_ACTIONED": {Count: 1, Code: "438fcd34576d9f86", Reason: "the update's Exec callback " +
+		"answers a race over its affected-row count; the inline check of a decided suggestion before it is the stored-row rule"}},
+	"the function literal #1 in api.queueRequestKeyRecovery": {"KEY_IN_FLIGHT": {Count: 1, Code: "74946726e456cafe", Reason: keyedReason}},
+	"the function literal #1 in api.queueStatusChangeStep":   {"KEY_IN_FLIGHT": {Count: 1, Code: "58b20f7355b446ad", Reason: keyedReason}},
+	"the function literal #1 in api.markRequestKeyCommitted": {"KEY_IN_FLIGHT": {Count: 1, Code: "596235bda8e878a7", Reason: "the commit hook refuses a " +
+		"request whose Idempotency-Key another attempt took over while it ran (errRequestKeyTakenOver), which only that concurrent writer decides, and the " +
+		"hook runs only as a write's transaction commits, which the check's rolled-back transaction never does"}},
 	"the function literal #1 in api.server.refuseUploadToAClosedIssue": {
-		"ISSUE_NOT_FOUND": {Count: 1, Reason: "the upload gate's not-found of its issue is the target's answer, which judgeStep answers TARGET_NOT_READABLE " +
-			"where closedOwnerRefusal finds the issue unreadable"},
-		"NOT_FOUND": {Count: 1, Reason: "the upload gate's not-found of its issue on /api/v1, pgx.ErrNoRows, is the target's answer, which judgeStep " +
+		"ISSUE_NOT_FOUND": {Count: 1, Code: "f78c3e47fa31276c", Reason: "the upload gate's not-found of its issue is the target's answer, which judgeStep " +
 			"answers TARGET_NOT_READABLE where closedOwnerRefusal finds the issue unreadable"},
-		"": {Count: 1, Reason: unreadOriginsReason},
+		"NOT_FOUND": {Count: 1, Code: "f78c3e47fa31276c", Reason: "the upload gate's not-found of its issue on /api/v1, pgx.ErrNoRows, is the target's " +
+			"answer, which judgeStep answers TARGET_NOT_READABLE where closedOwnerRefusal finds the issue unreadable"},
+		"": {Count: 1, Code: "f78c3e47fa31276c", Reason: unreadOriginsReason},
 	},
 	"the function literal #1 in api.server.gateApproveOnlyAskAnswer": {
-		"NOT_FOUND": {Count: 1, Reason: "an approve-only credential's ask it may not read is answered on /api/v1 as a missing one, pgx.ErrNoRows " +
-			"(hiddenRowRefusal): the target's answer, which the row's judge answers at-call TARGET_NOT_READABLE where the ask is missing or unreadable"},
-		"ASK_NOT_FOUND": {Count: 1, Reason: "an approve-only token's answer for an ask its person may not read is what an id no ask has (askNotFoundV2); " +
-			"the row's judge (judgeApproveOnlyAskAnswer) runs the same decision (approveOnlyAskAnswerRefusal) and answers such an ask unreadable, which " +
-			"judgeStep answers at-call TARGET_NOT_READABLE, as it answers a missing ask"},
+		"NOT_FOUND": {Count: 1, Code: "45bb9fec92ae87ad", Reason: "an approve-only credential's ask it may not read is answered on /api/v1 as a missing " +
+			"one, pgx.ErrNoRows (hiddenRowRefusal): the target's answer, which the row's judge answers at-call TARGET_NOT_READABLE where the ask is missing " +
+			"or unreadable"},
+		"ASK_NOT_FOUND": {Count: 1, Code: "45bb9fec92ae87ad", Reason: "an approve-only token's answer for an ask its person may not read is what an id no " +
+			"ask has (askNotFoundV2); the row's judge (judgeApproveOnlyAskAnswer) runs the same decision (approveOnlyAskAnswerRefusal) and answers such an " +
+			"ask unreadable, which judgeStep answers at-call TARGET_NOT_READABLE, as it answers a missing ask"},
 	},
-	"the function literal #1 in api.server.gateDelegatedWrite": {"": {Count: 2, Reason: unreadOriginsReason}},
-	"the function literal #1 in api.server.readV2Body":         {"": {Count: 1, Reason: unreadOriginsReason}},
-	"the function literal #1 in api.server.readV2Upload":       {"": {Count: 1, Reason: unreadOriginsReason}},
-	"the function literal #1 in api.server.resolveIDPrefixes":  {"": {Count: 1, Reason: unreadOriginsReason}},
+	"the function literal #1 in api.server.gateDelegatedWrite": {"": {Count: 2, Code: "ee42c46004cec660", Reason: unreadOriginsReason}},
+	"the function literal #1 in api.server.readV2Body":         {"": {Count: 1, Code: "2ab4e288b41c0ff6", Reason: unreadOriginsReason}},
+	"the function literal #1 in api.server.readV2Upload":       {"": {Count: 1, Code: "222a9c141d617c30", Reason: unreadOriginsReason}},
+	"the function literal #1 in api.server.resolveIDPrefixes":  {"": {Count: 1, Code: "7f2a31031dfc4280", Reason: unreadOriginsReason}},
 }
 
 // unreadOriginsReason is why a site stop of a code the census cannot read counts none of its
@@ -617,11 +619,11 @@ var sameReadStops = map[string]map[string]SameReadStop{
 			"the link's insert met the unique index, the one resolveIssueRef then reads in issue_external_links, whose issue_key references " +
 			"issues(key); the statement filters on nothing beyond the key, no write of this server deletes an issue, and no foreign key cascades into issues"}},
 	"the function literal #1 in api.lockedOwnerRead": {
-		"ddcc776f164b3dbc": {Earlier: map[string]string{"api.ownerStatus": "", "api.issueStatus": ""},
+		"ddcc776f164b3dbc": {Earlier: map[string]string{"api.ownerStatus": "", "api.issueStatus": ""}, Code: "aafed95b4f962edf",
 			Reason: "it reads again, under the owner's lock and by its key, the owner's issue (issueStatusRead), which the judge's issueStatus " +
 				"(ownerStatus) read first through pooledOwnerRead by the same statement, answering its not-found where missing; the statement " +
 				"filters on nothing beyond the key, no write of this server deletes an issue, and no foreign key cascades into issues"},
-		"d20f398164fcbe91": {Earlier: map[string]string{"api.ownerStatus": ""},
+		"d20f398164fcbe91": {Earlier: map[string]string{"api.ownerStatus": ""}, Code: "aafed95b4f962edf",
 			Reason: "it reads again, under the owner's lock and by its id, the owner's document no issue owns (unlinkedArtifactRead), which the " +
 				"judge's ownerStatus read first through pooledOwnerRead by the same statement and refused where missing (refuseMissingArtifact); the " +
 				"one statement that deletes an artifact, the removal's (artifact_removal.go), refuses every artifact no issue owns and every one that " +

@@ -96,3 +96,36 @@ func TestTheTableIsCarriedToEveryImporter(t *testing.T) {
 		"github.com/sjawhar/envoy/internal/indirect",
 		"github.com/sjawhar/envoy/internal/apart")
 }
+
+// judgeProbe reports, at each declareCapabilityJudge call of the pass, what ReadJudges reads of
+// it, as "judged <route> by <judge>", with " reading <read>" for a read of a body's targets, and
+// each fault, as "fault <kind> <route>".
+var judgeProbe = &analysis.Analyzer{
+	Name: "judges",
+	Doc:  "reports what ReadJudges reads of each declareCapabilityJudge call and what failed in each it cannot read",
+	Run: func(pass *analysis.Pass) (any, error) {
+		judged, faults := routes.ReadJudges(pass, pass.Files)
+		for _, each := range judged {
+			read := ""
+			if each.BodyTargets != nil {
+				read = " reading " + each.BodyTargets.Name()
+			}
+			report.Reportf(pass, each.At, "judged %s by %s%s", each.Route, each.Judge.Name(), read)
+		}
+		kinds := map[routes.JudgeFaultKind]string{routes.JudgeArguments: "arguments", routes.JudgeRoute: "route", routes.JudgeFunc: "judge",
+			routes.JudgeSecond: "second", routes.JudgeOption: "option"}
+		for _, each := range faults {
+			report.Reportf(pass, each.At, "fault %s %q", kinds[each.Kind], each.Route)
+		}
+		return nil, nil
+	},
+}
+
+// Each declareCapabilityJudge call is read, with its options, and each the reader cannot read
+// names what failed and the route it read: a call with no judge, a route that is no constant
+// string, a judge held in a variable, a second judge of a route, and an option that is neither
+// judgeReadsTargets nor readsBodyTargets, whose call still declares its judge.
+func TestEachJudgeDeclarationTheReaderCannotReadNamesWhatFailed(t *testing.T) {
+	t.Parallel()
+	analysistest.Run(t, filepath.Join(analysistest.TestData(), "judges"), judgeProbe, routes.APIPackage)
+}

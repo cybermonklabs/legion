@@ -15,9 +15,11 @@ type corpusTable struct {
 	// sites are the site stops, by function, or literal (literalName), and code.
 	sites map[string]map[string]corpusCount
 	// oneRow are the one-row stops, by function and statement hash, each with its reason;
-	// built the built-statement stops, by function and the hash of the code that builds the statement.
-	oneRow map[string]map[string]string
-	built  map[string]map[string]string
+	// built the built-statement stops, by function and the hash of the code that builds the statement;
+	// sameRead the same-read stops, by function or literal and statement hash.
+	oneRow   map[string]map[string]string
+	built    map[string]map[string]string
+	sameRead map[string]map[string]corpusSameRead
 	// statusAnswerers name each function that answers a code's status, with its reason;
 	// statusReaders each function outside the module and how it reads its status ("argument 2",
 	// "404", "412 416"); noStatus each function outside the module that writes no status; and
@@ -143,9 +145,19 @@ type corpusStop struct {
 	reason string
 }
 
+// corpusCount is one site stop: the refusals of its code it counts, and, for a literal, the hash of
+// the literal's code (SiteStop.Code).
 type corpusCount struct {
 	count  int
 	reason string
+	code   string
+}
+
+// corpusSameRead is one same-read stop: each earlier read by its function, with its statement's
+// hash or "", and, for a literal, the hash of the literal's code (SameReadStop.Code).
+type corpusSameRead struct {
+	earlier      map[string]string
+	code, reason string
 }
 
 // corpusSite is a site keyed by the function, the form and the site's ordinal among that
@@ -446,10 +458,22 @@ var corpusTables = map[string]corpusTable{
 		statusAnswerers: frameStatusAnswerers,
 		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
+		walk: map[string]corpusStop{
+			"the function literal #1 in api.server.retryWalked": {kind: corpusHolds, reason: "a corpus row of the literal tree"},
+		},
 		sites: map[string]map[string]corpusCount{
-			"the function literal #1 in api.server.retryWrite": {"PARENT_CONTENDED": {count: 2, reason: "a corpus row of the literal tree"}},
-			"the function literal #1 in api.server.retryThird": {"PARENT_CONTENDED": {count: 2, reason: "a corpus row of the literal tree"}},
-			"the function literal #1 in api.server.retryMoved": {"PARENT_CONTENDED": {count: 2, reason: "a corpus row of the literal tree"}},
+			"the function literal #1 in api.server.retryWrite":    {"PARENT_CONTENDED": {count: 2, reason: "a corpus row of the literal tree", code: "1881bf619d351a10"}},
+			"the function literal #1 in api.server.retryThird":    {"PARENT_CONTENDED": {count: 2, reason: "a corpus row of the literal tree", code: "ed5897315765a001"}},
+			"the function literal #1 in api.server.retryMoved":    {"PARENT_CONTENDED": {count: 2, reason: "a corpus row of the literal tree", code: "bd922a92b6656480"}},
+			"the function literal #1 in api.server.retrySwapped":  {"PARENT_CONTENDED": {count: 2, reason: "a corpus row of the literal tree", code: "09d552d49ce705a7"}},
+			"the function literal #2 in api.server.retrySwapped":  {"PARENT_CONTENDED": {count: 2, reason: "a corpus row of the literal tree", code: "2f1e0a8f2bad5c8b"}},
+			"the function literal #1 in api.server.retryUnpinned": {"PARENT_CONTENDED": {count: 2, reason: "a corpus row of the literal tree"}},
+		},
+		sameRead: map[string]map[string]corpusSameRead{
+			"the function literal #1 in api.readTitleAgain": {"70d9814d5d9286b4": {earlier: map[string]string{"api.readTitleFirst": ""},
+				code: "c28810abcc59c42d", reason: "a corpus row of the literal tree"}},
+			"the function literal #1 in api.readTitleUnpinned": {"70d9814d5d9286b4": {earlier: map[string]string{"api.readTitleFirst": ""},
+				reason: "a corpus row of the literal tree"}},
 		},
 	},
 	"route": {
