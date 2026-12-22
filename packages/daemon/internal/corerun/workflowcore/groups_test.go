@@ -134,10 +134,18 @@ func TestTheMergersCompletionKeepsItsReceiptAndItsRepeatIsRefusedAlreadyRecorded
 	r := newRig(t, phase.Verifying, nil)
 	r.seedEntry(claim.RoleMerger, record.RunEntry{Entry: 1, Task: "merge", Given: "merge"})
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `update issues set merger_completion_owed = true where key = $1`, issueKey)
+		owed, err := record.NewStore().SetMergerOwed(ctx, tx, issueKey, 7, "default", 1)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `update issues set merger_completion_owed = $2 where key = $1`, issueKey, owed)
 		return err
 	})
-	merger := runOf(t, r.load(workflow.Event{}), string(claim.RoleMerger))
+	loaded := r.load(workflow.Event{})
+	if want := []workflow.MergerDebt{{Task: "default", Entry: 1}}; !reflect.DeepEqual(loaded.MergerOwed, want) {
+		t.Fatalf("the fixture loads merger debts %+v, want %+v", loaded.MergerOwed, want)
+	}
+	merger := runOf(t, loaded, string(claim.RoleMerger))
 	report := workflow.Report{Key: "handoff:LEGION-208:7:7:7:merger:merging:default:0:1:m1:", Claim: merger.Claim, Role: "merger", Task: "default",
 		Generation: 7, Serving: 7, Entry: 1, Commit: "m1"}
 	got := r.apply(report.Key, workflow.NewReport(0, report))
@@ -148,13 +156,20 @@ func TestTheMergersCompletionKeepsItsReceiptAndItsRepeatIsRefusedAlreadyRecorded
 	if n := r.count(`select count(*) from issues where key = $1 and not merger_completion_owed`, issueKey); n != 1 {
 		t.Errorf("issues no longer owing the merger's completion = %d, want 1", n)
 	}
-	var generation, entry int64
-	if err := r.pool.QueryRow(r.t.Context(), `select split_part(event_id, ':', 1)::bigint, split_part(event_id, ':', 2)::bigint from processed_events
-		where source = $1`, "merger-completed:"+issueKey+":"+merger.Claim+":m1").Scan(&generation, &entry); err != nil || generation != 7 || entry != 1 {
-		t.Errorf("the receipt of the merger's completion reads generation %d, entry %d (%v), want 7 and 1", generation, entry, err)
+	var eventID string
+	if err := r.pool.QueryRow(r.t.Context(), `select event_id from processed_events where source = $1`,
+		"merger-completed:"+issueKey+":"+merger.Claim+":m1").Scan(&eventID); err != nil || eventID != "7:1:default" {
+		t.Fatalf("the merger's completion receipt has event id %q (%v), want %q", eventID, err, "7:1:default")
 	}
 	repeat := report
 	repeat.Key, repeat.Serving = "handoff:LEGION-208:7:0:7:merger:merging:default:0:1:m1:", 0
+	loaded = r.load(workflow.NewReport(0, repeat))
+	if len(loaded.MergerOwed) != 0 {
+		t.Errorf("the cleared debt loads as %+v, want no merger debt", loaded.MergerOwed)
+	}
+	if want := []workflow.MergerReceipt{{Claim: merger.Claim, Commit: "m1", Generation: 7, Entry: 1, Task: "default"}}; !reflect.DeepEqual(loaded.Receipts, want) {
+		t.Errorf("the loaded receipts = %+v, want %+v", loaded.Receipts, want)
+	}
 	words := "this completion of LEGION-208 was already received: the daemon recorded it as the merger's completion of generation 7; this call changed nothing"
 	for _, at := range []string{"sent again", "sent once more"} {
 		again := r.apply(repeat.Key, workflow.NewReport(0, repeat))
