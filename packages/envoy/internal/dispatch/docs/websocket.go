@@ -1295,7 +1295,7 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 	if !published && !remote {
 		class.instance = instance
 	}
-	queued := s.queueUpdateClass(room, logged.Update, class, published || remote)
+	queued := s.queueUpdateClass(room, logged.Update, class, published || remote || held)
 	if class.instance != nil {
 		instance.listUnstored(queued)
 	}
