@@ -75,7 +75,8 @@ type Options struct {
 	EnvoyURL  string
 	NatsURLs  []string
 	// DispatchURL and DispatchTokenFile are the configured Dispatch service and the daemon-held
-	// 0600 bearer file every pane is told as DISPATCH_URL and DISPATCH_TOKEN_FILE. Both or neither:
+	// 0600 bearer file every pane is told as DISPATCH_URL and DISPATCH_TOKEN_FILE, but for an Oh My
+	// Pi pane under DispatchTokenBroker, which is told the broker in the file's place. Both or neither:
 	// without them, a pane's Dispatch is the one in the envoy.json of the omp profile it runs under
 	// (OMP_PROFILE, set in omp_launch_prefix). A pane in the default profile reads the
 	// envoy.json under the XDG_CONFIG_HOME it inherits from the daemon, which is the operator's
@@ -83,9 +84,9 @@ type Options struct {
 	DispatchURL       string
 	DispatchTokenFile string
 	// DispatchTokenBroker is `dispatch_token_broker`: each Oh My Pi pane's Dispatch credential is a
-	// token its own `dispatch` trades at the secrets broker, under the box's machine identity, for
-	// the Oh My Pi session the pane runs, proved with a key of the pane's own, and never the bearer
-	// DispatchTokenFile names (paneBroker). It needs DispatchURL.
+	// token its own `dispatch` trades at the secrets broker as the pane identity kind, for the Oh My
+	// Pi session the daemon registered there under the box's machine identity, proved with a key of
+	// the pane's own, and never the bearer DispatchTokenFile names (paneBroker). It needs DispatchURL.
 	DispatchTokenBroker bool
 	// GitHubBundles is the daemon's source of a role's gh bundle (appauth.GitHubBundles): each call
 	// is a fresh memo (appauth.Bundles) over the mint appauth.GitHubCredential wraps, whose doc

@@ -16,14 +16,16 @@ import (
 )
 
 // A tmux daemon on dispatch_token_broker trades its own machine identity for a token of its own
-// session, and no pane gets that token: a pane has no identity to trade, so its Dispatch bearer is
-// the one dispatch_token_file holds. Boot writes the panes' token file from dispatch_token_file
+// session, and no pane gets that token: an Oh My Pi pane trades a session of its own that the
+// daemon registers at the secrets broker, and every other pane, a Claude Code pane, presents the
+// bearer dispatch_token_file holds. Boot writes the panes' token file from dispatch_token_file
 // and plans no bearer for the daemon's own calls (plan.dispatchToken); every request the daemon's
 // own client sends Dispatch, the boot's whoami and a read, carries the traded token under DPoP and
-// never the panes' bearer; the panes' file never holds the traded token; and the environment every
-// pane inherits (tmux.PaneEnvironment of the daemon's own) holds none of the machine identity the
-// daemon trades: its kind, audience and account names, and its token file. AGENT_SECRETS_URL names
-// the broker and no identity, and a pane keeps it, as it keeps it from an operator's shell.
+// never dispatch_token_file's bearer; the panes' file never holds the traded token; and the
+// environment every pane inherits (tmux.PaneEnvironment of the daemon's own) holds none of the
+// machine identity the daemon trades: its kind, audience and account names, and its token file.
+// AGENT_SECRETS_URL names the broker and no identity, and a pane keeps it, as it keeps it from an
+// operator's shell.
 func TestATmuxPanesDispatchBearerIsNeverTheDaemonsTradedToken(t *testing.T) {
 	t.Parallel()
 	const paneToken = "pane-dispatch-bearer-6d0e"
