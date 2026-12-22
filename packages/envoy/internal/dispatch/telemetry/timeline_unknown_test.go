@@ -40,7 +40,7 @@ func issueReads(t *testing.T, store *telemetrytest.Store, issue string) (spans, 
 // an `unknown` segment ahead of the implementer's visit, which reads on either side of it as before;
 // the insert of the row alone makes the stored timeline compute TL-2 again. Controls: with no
 // events.timeline_changes_unknown_mv the stored timeline keeps TL-2's segments as they were, and
-// events.issue_intervals as 20261222061856_design_gate_stepless makes it reads the hole as the work.
+// events.issue_intervals as 20261222123147_design_gate_stepless makes it reads the hole as the work.
 func TestTheTimelineReadsTheHistoryLoadsUnknownIntervals(t *testing.T) {
 	store := fixtureStore(t)
 	admin := store.Client(telemetrytest.Admin)
@@ -88,11 +88,11 @@ func TestTheTimelineReadsTheHistoryLoadsUnknownIntervals(t *testing.T) {
 
 	// Control: events.issue_intervals as the migration before this one makes it reads through the hole.
 	schema := store.Client(telemetrytest.Schema)
-	if err := schema.Exec(t.Context(), statementIn(t, "20261222061856_design_gate_stepless.up.sql", "CREATE OR REPLACE VIEW events.issue_intervals\n")); err != nil {
+	if err := schema.Exec(t.Context(), statementIn(t, "20261222123147_design_gate_stepless.up.sql", "CREATE OR REPLACE VIEW events.issue_intervals\n")); err != nil {
 		t.Fatal(err)
 	}
 	if got := timelineRows(t, store, live); strings.Contains(got, "unknown") || !strings.Contains(got, "10:32\t11:20\tstage\timplementer\tworking\t1") {
-		t.Errorf("control: events.issue_intervals as 20261222061856 makes it does not read the hole as the implementer's work:\n%s", got)
+		t.Errorf("control: events.issue_intervals as 20261222123147 makes it does not read the hole as the implementer's work:\n%s", got)
 	}
 	if err := schema.Exec(t.Context(), timelineStatement(t, "CREATE OR REPLACE VIEW events.issue_intervals\n")); err != nil {
 		t.Fatal(err)
@@ -188,7 +188,7 @@ func TestAStageVisitAcrossAnIntervalReadsUnknownForTheTimeItCoversAlone(t *testi
 
 // unknownVersion is this migration's version: a store of the release before it holds the history
 // load's unknown rows and no table of their intervals.
-const unknownVersion = 20261222065026
+const unknownVersion = 20261222123432
 
 // TestTheMigrationMarksTheIssuesOfTheUnknownRowsStoredBeforeIt: on a store of the release before
 // this migration, the history load wrote TL's hole (10:40 to 11:00 inside TL-2's first implementing

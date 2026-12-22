@@ -77,7 +77,7 @@ func TestADesignGateChangeOfNoStepEndsEveryStepsGateSpan(t *testing.T) {
 	}
 	check("as migrated")
 
-	// The end rule as 20261222061856_design_gate_stepless writes it, and as the timeline migration
+	// The end rule as 20261222123147_design_gate_stepless writes it, and as the timeline migration
 	// did: the next change of the same field, role and step alone.
 	const ends = "j > i AND ((y.1 = x.1 AND y.6 = x.6 AND y.3 = x.3)\n" +
 		"                        OR (x.1 = 'designGate' AND ((y.1 = 'designGate' AND y.3 = '') OR (y.1 = 'phase' AND y.4 = 'done')))),\n" +

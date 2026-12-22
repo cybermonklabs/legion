@@ -12,9 +12,10 @@ body: |-
   `Stage started` launch of the same stage and session are one visit, and `Stage ended: <launch>,
   exit ` with no code ends its launch's visit, whose later `Stage ended` comments a return can name.
   `events.issue_type_summaries` leaves a waiting visit out of `open_visits` and counts it in a new
-  `waiting_visits`. Migration `20261222055929_handoff_waits`, which Dispatch applies at boot, adds
+  `waiting_visits`. Migration `20261222120557_handoff_waits`, which Dispatch applies at boot, adds
   the column and the stored rows' two new fields and makes the views again; an event stored before
-  it names no wait.
+  it names no wait. A build with the field lists `handoff.recorded:waits_for` in its `server.started`
+  announcement's `emits_fields` and its row of `server_build_announcements`.
 time: 2026-12-22T06:09:55Z
 custom:
   Issue: INFRA-979
