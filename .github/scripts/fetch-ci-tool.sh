@@ -24,10 +24,9 @@
 #                              answers its HELM version, and the natslive tests of
 #                              packages/envoy/infra/gcp, each outside Bazel: under Bazel the
 #                              declared helm (bazel/tools/defs.bzl) is on PATH
-#   nats-server                a person who wants the upstream release of the version the Go
-#                              modules require; no test or script fetches it: those that run a
-#                              2.15.4 nats-server binary build the fork's release the modules
-#                              replace it with
+#   nats-server                scripts/e2e/lib/daemon-go-job-run.sh (the daemon Job's runner),
+#                              scripts/e2e/lib/nats-server.sh's fetch_nats_release, README.md and
+#                              scripts/e2e/docs/hook-prompt-two-builds.md
 #   natscli                    packages/daemon/internal/notify/testdata/publish/capture.sh
 #   prometheus-nats-exporter   the natslive tests of packages/envoy/infra/gcp
 #   shfmt                      scripts/e2e/lib/source-scan.ts, the source scan's parser
