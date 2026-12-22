@@ -197,6 +197,13 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 			if err := e.changeAfterRunEnds(ctx, tx, runs, key); err != nil {
 				return err
 			}
+			moved, err := e.mergeAfterSettle(ctx, tx, key)
+			if err != nil {
+				return err
+			}
+			if moved {
+				delete(settled, key)
+			}
 		}
 		if err := e.giveStarts(ctx, tx, runs, ""); err != nil {
 			return err
@@ -683,6 +690,18 @@ func (e *Engine) changeAfterRunEnds(ctx context.Context, tx pgx.Tx, runs *factRu
 	delete(runs.endedRuns, key)
 	_, err := e.startChangeIfDue(ctx, tx, key)
 	return err
+}
+
+// mergeAfterSettle takes the merge of key where it stands held for a stopped task: no judge of the
+// merge hears what ends such a child's wait on the other tasks of its plan (stoppedChildMergeScope),
+// such as another task's pass or merge, or the core's attestation in this settle.
+func (e *Engine) mergeAfterSettle(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
+	issue, err := e.store.Issue(ctx, tx, key)
+	if err != nil || issue == nil || !stoppedChildMergeCandidate(*issue) {
+		return false, err
+	}
+	judged, err := e.closeAwaitingMerge(ctx, tx, *issue, nil, "the workflow core settled it, held for a stopped task")
+	return judged.moved, err
 }
 
 // endStoppedRun ends the open run of step, the step s's task stands in, with the end the stop

@@ -27,7 +27,7 @@ func TestTheWaitingLineRunsReturnsFirstThenTheBoardsRank(t *testing.T) {
 	approved := 1
 	issues := []record.Issue{
 		// A live tree ranked in the middle of the board, its gate open, its root's own first
-		// phase still to come and one released child waiting for its first.
+		// phase still to come and one todo child waiting for its first slot.
 		lineIssue("LEGION-10", "LEGION-10", "in_progress", phase.Admitted, "M"),
 		lineIssue("LEGION-11", "LEGION-10", "todo", phase.Admitted, "ZZ"),
 		// A child of that tree whose work came back: its implementer's start waits for a slot.

@@ -653,7 +653,7 @@ func pwMoves(t *testing.T) []pwMove {
 
 // pwHoldsMove runs one move a start follows (the nine of pwMoves, and the tester's fail at a
 // conflicting head) on a live tree whose root is the parent, holding the slot
-// its phase keeps, with its pull request open and one child filed and not released, and reads what
+// its phase keeps, with its pull request open and one unrecorded child, and reads what
 // R9 and R10 say the move writes: the parent in awaiting_children holding the move's start with its
 // reason, its slot freed and no worker started; one awaiting-children notice, carrying what the
 // notice it replaces would have carried, and no phase-finished notice; the status
@@ -708,7 +708,7 @@ func pwHoldsMove(t *testing.T, move pwMove) {
 }
 
 // pwStopTester is the fifth parent the check names: its tester in the middle of testing when an
-// admission pass finds a child of it filed and not released. It answers the tester's claim token.
+// admission pass finds an unrecorded Dispatch child. It answers the tester's claim token.
 func pwStopTester(t *testing.T) (*pgxpool.Pool, *Admission, claim.Token) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -1016,11 +1016,6 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		pwToldR10(t, pwPayloads[record.PhaseEnded](t, pool, spParent), claim.RoleTester, phase.Testing, wait.Reason, dropped)
 	})
 
-	// The implementer whose phase a pass stops after a merge forward's ask reached it, the ask made
-	// in implementing and not landed when the architect releases the parent's child, is told of
-	// the dropped merge forward in the one phase-ended message the move sends it, which keeps
-	// `Commit and push` and gives the begun and not-begun rule, and no role message of the issue
-	// is written (dispatch://INFRA-3320 R10).
 	t.Run("a pass that stops implementing after a merge forward's ask reached the implementer", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pwAdmission(t, 2)
@@ -1041,16 +1036,6 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 			&record.DroppedMergeForward{Head: "head-42", Base: "main", Role: claim.RoleImplementer})
 	})
 
-	// R10's message about a dropped merge forward goes to the role the record's ask names
-	// (record.MergeForward.Asked), and not to the implementer by assumption. The record holds a
-	// merger's ask made in merging and not landed, which the merger's move back out of merging left
-	// there, and the tester is in the middle of a later testing entry, one no move out of merging
-	// raised (its run names no entry_from): the pass leaves the entry that move back raised
-	// where it stands (workflow's acceptedEntry), and stops the tester on this one once the
-	// architect releases the parent's child. It drops the ask: the merger is sent one role message
-	// on its own role topic that names it, the implementer is sent nothing, and the tester is told
-	// in the R10 message to write and push nothing more, since the merger may be merging in the
-	// workspace they share.
 	t.Run("a pass that drops a merge forward asked of the merger tells the merger on its role topic", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pwAdmission(t, 2)
@@ -1193,7 +1178,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 			takeSlot(t, pool, spChild)
 			seedMirrorChild(t, pool, spChild, "in_progress", spParent)
 		}},
-		{name: "an open child released and waiting at admitted holds the start", status: "todo", seed: func(t *testing.T, pool *pgxpool.Pool) {
+		{name: "an open todo child waiting at admitted holds the start", status: "todo", seed: func(t *testing.T, pool *pgxpool.Pool) {
 			putIssue(t, pool, record.Issue{Key: spChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 				Project: testProject, Title: spChild, Tree: spParent, Parent: &parent, Phase: phase.Admitted, Generation: 1,
 				Status: "todo", DispatchStatus: "todo", Rank: spChild, HandedOver: true, LastDispatchSeq: 1})
@@ -1261,13 +1246,9 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		}
 	})
 
-	// The first parent: its implementer is in the middle of implementing when the architect
-	// releases its child (the child's todo, which the engine records under the live tree). The
-	// pass that fact runs moves the parent, frees its slot, holds implementing with the task its
-	// implementer was given, and sends that implementer the R10 message. The completion of the
-	// ended phase is the API's handoff_complete, which applies this same fact to the engine; the
-	// engine's refusal is what the route answers. A second pass sends no second message.
-	t.Run("an implementer in the middle of implementing when its child is released", func(t *testing.T) {
+	// An in-flight completion is refused after the child's Dispatch todo causes
+	// admission to stop the parent. A second pass must not send a second stop notice.
+	t.Run("a child's Dispatch todo interrupts an implementer's phase", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pwAdmission(t, 2)
 		token := pwMidPhase(t, pool, spParent, phase.Implementing, supervise.StateIdle, "")
@@ -1982,12 +1963,9 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		})
 	}
 
-	// A parent in retro, with a child filed and not released, that the implementer moves back to
-	// implementing starts implementing as today: the daemon has accepted it, so the rule does not
-	// reach that start. k12 names this case as a head that then conflicts with its base, which
-	// moves no phase since cybermonklabs/legion#4464; the implementer's own move back out of retro
-	// is the move from retro that stays.
-	t.Run("a parent in retro with a child filed and not released that the implementer moves back starts implementing", func(t *testing.T) {
+	// An accepted parent moving back out of retro does not wait on an unrecorded
+	// child. Otherwise its own acceptance would prevent the child from starting.
+	t.Run("an accepted parent moves from retro back to implementing with an unrecorded child", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pwAdmission(t, 2)
 		spSeedParent(t, pool, spParent, phase.Retro, false, nil)

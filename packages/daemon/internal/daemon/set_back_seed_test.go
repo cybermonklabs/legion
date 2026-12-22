@@ -129,11 +129,9 @@ func (w statusWalk) moves(t *testing.T) walkMoves {
 	return m
 }
 
-// setBackWorld is the basis seed rig with the root's spec step waiting on the ancestor's request
-// ask-100, which Dispatch shows open, and the walk's session retro of the ancestor set back, as
-// that event's own transaction left it (workflow's sessionStatusWrite): the record and the copy of
-// Dispatch hold the session's retro at its sequence, and the set-back over retro observed there is
-// queued. The outbox logs to logs.
+// setBackWorld puts the unauthorized retro in Dispatch and leaves its set-back in the
+// outbox. This is the interval in which a seed could mistake the visible retro for
+// acceptance and start a run that still waits on ask-100.
 type setBackWorld struct {
 	t     *testing.T
 	rig   *basisSeedRig
@@ -176,6 +174,36 @@ func (w *setBackWorld) showThrough(cut walkEvent) {
 	w.rig.client.eventLog = w.walk.through(w.t, cut.seq)
 	w.rig.client.issues[basisSeedAncestor] = dispatch.Issue{Key: basisSeedAncestor, Status: cut.status, LastSeq: cut.seq,
 		Labels: []string{dispatch.LegionLabel}, HandedOver: true}
+}
+
+// showThroughBearer is showThrough with cut made by a person through a person-scoped token: the
+// event of cut names the token's session and carries by_person, as Dispatch writes it.
+func (w *setBackWorld) showThroughBearer(cut walkEvent) {
+	w.t.Helper()
+	w.showThrough(cut)
+	rewritten := 0
+	for i, raw := range w.rig.client.eventLog {
+		var event map[string]any
+		if err := json.Unmarshal(raw, &event); err != nil {
+			w.t.Fatalf("decode an event of the captured walk: %v", err)
+		}
+		payload, _ := event["payload"].(map[string]any)
+		seq, _ := event["seq"].(float64)
+		typ, _ := event["type"].(string)
+		if int64(seq) != cut.seq || payload == nil || !strings.HasPrefix(typ, "issue.") {
+			continue
+		}
+		event["actor"], payload["by_person"] = map[string]string{"kind": "session", "id": "ses-persons-token"}, true
+		encoded, err := json.Marshal(event)
+		if err != nil {
+			w.t.Fatal(err)
+		}
+		w.rig.client.eventLog[i] = encoded
+		rewritten++
+	}
+	if rewritten != 1 {
+		w.t.Fatalf("the captured walk holds %d issue events at seq %d, want one to write as the person's through a token", rewritten, cut.seq)
+	}
 }
 
 // setBackRow is the id of the ancestor's set-back still in the outbox, 0 for none.
@@ -309,8 +337,10 @@ func (d *movedOnWrite) SetStatusAt(_ context.Context, _ dispatch.Issue, status s
 //
 // The person's done that lands between the row's read and its write, which Dispatch refuses
 // ISSUE_CHANGED, finishes the row on the read that follows, at a third status, and queues the seed
-// the same way, whose read of the request's close names the person who closed it. A row dropped
-// while the run holds it finishes nothing and queues nothing.
+// the same way, whose read of the request's close names the person who closed it. A person's retro
+// through a person-scoped token, whose event names the token's session, is a person's move and
+// queues the seed the same way. A row dropped while the run holds it finishes nothing and queues
+// nothing.
 func TestASetBackFinishedWithoutWritingQueuesTheWaitingSeeds(t *testing.T) {
 	t.Parallel()
 	t.Run("the person's retro", func(t *testing.T) {
@@ -350,6 +380,22 @@ func TestASetBackFinishedWithoutWritingQueuesTheWaitingSeeds(t *testing.T) {
 		}
 		if !strings.Contains(line, "seeding=[]") {
 			t.Fatalf("the repair's run line = %q, want an empty seeding list", line)
+		}
+	})
+
+	t.Run("the person's retro through a person-scoped token", func(t *testing.T) {
+		t.Parallel()
+		w := newSetBackWorld(t)
+		w.showThroughBearer(w.moves.personsRetro)
+
+		w.drain(basisSeedAncestor, record.OutboxKindDispatchStatus)
+		w.wroteNothing()
+		if got := w.queuedSeeds(); got != 1 {
+			t.Fatalf("pending-basis seeds of %s after the set-back = %d, want 1: the newest change is a person's retro", basisSeedRoot, got)
+		}
+		w.drain(basisSeedRoot, record.OutboxKindPendingBasisSeed)
+		if gate := w.rig.gate(); gate.PendingOnBasis() {
+			t.Fatalf("the spec step after the seed = %#v, want its wait ended", gate)
 		}
 	})
 

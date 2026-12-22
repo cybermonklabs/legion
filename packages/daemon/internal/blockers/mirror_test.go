@@ -55,16 +55,9 @@ func TestMirrorWritesTheRowOfADispatchIssueFact(t *testing.T) {
 	}
 }
 
-// Only a reading of Dispatch writes the copy. An issue event, the turn's observations (its
-// re-read of each issue it waits on, and its listing) and the release's read of the children it
-// adopts each write the row of the issue they read; a turn that observed nothing writes nothing;
-// a claim event writes the claim and no row. Every other fact writes neither, whatever issue it
-// names: a fact the daemon makes says what the daemon intends, never what Dispatch said, and a
-// seed's read of a document or of a new parent (PendingBasisRead, BasisChangesRead, ReparentRead)
-// carries no value of the copy at a Dispatch sequence. The kinds are read from package intake's
-// own source, each type that is an intake.Fact, so a kind added there fails this test until a row
-// here says what the mirror writes for it. Each row is applied in a transaction of its own, which
-// is rolled back, so each meets an empty copy.
+// The fact kinds come from intake's source so a new kind cannot escape the census. A document
+// or parent read used to prepare a fact is not by itself a sequence-stamped issue observation.
+// Each case rolls back so a write by one fact cannot hide a missing write by another.
 func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 	kinds := factKinds(t)
 	pool := migratedPool(t)
@@ -80,8 +73,6 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 			{Key: "LEGION-901", Project: testProject, Status: "done", Seq: 6}}}, rows: []string{"LEGION-901"}},
 		// A turn with nothing waiting reads nothing from Dispatch, which is almost every turn.
 		{name: "ControllerTick with no observation", fact: intake.ControllerTick{}},
-		{fact: intake.ChildAdoption{Tree: "LEGION-800", Children: []intake.AdoptedChild{
-			{Issue: "LEGION-902", Parent: "LEGION-800", Status: "todo", Seq: 7}}}, rows: []string{"LEGION-902"}},
 		{fact: intake.DispatchClaim{Key: "LEGION-903", Seq: 3, ClaimedBy: "user:alice"}, claims: []string{"LEGION-903"}},
 		// A check's state is a reading of Dispatch that carries no value of the copy.
 		{fact: intake.DispatchCheckState{Key: "LEGION-904", Mark: record.EventMark{Seq: 8}, Repo: "acme/widgets",
@@ -162,17 +153,9 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 	}
 }
 
-// A reading of Dispatch writes the values it carries and leaves every other value as the copy
-// holds it, at the sequence of the reading that wrote it. Each row first takes one reading at 10
-// of all five values (a), then one reading of its kind at 20 (b), and reads each value back with
-// its sequence. An issue event, an Observed fact (the daemon's own status write, release_children's
-// read of a todo child, admission's read before it applies an event), the turn's re-read of one
-// issue and a listing (the boot's, the repository recovery's, the turn's above its single-read
-// bound) each carry all five. The release's read of a child it adopts carries the status, the
-// parent and the blockers, and leaves the labels and the rank as the reading at 10 wrote them.
-// The two issue facts alone, the event and the Observed fact, are facts the daemon applies, so
-// they alone raise the row's applied sequence to 20; the turn's re-read, a listing and the
-// release's read leave it at 0.
+// Applied sequence is distinct from the sequence of the values copied. An event and an
+// Observed fact count as applied; a turn's re-read and a listing repair the copy without
+// advancing that fence.
 func TestAReadingLeavesTheValuesItDoesNotCarry(t *testing.T) {
 	pool := migratedPool(t)
 	records := record.NewStore()
@@ -185,8 +168,6 @@ func TestAReadingLeavesTheValuesItDoesNotCarry(t *testing.T) {
 		Labels: labels, LabelsSeq: 20, Rank: "UUU", RankSeq: 20, Seq: 20, AppliedSeq: 20}
 	read := b
 	read.AppliedSeq = 0
-	released := read
-	released.Labels, released.LabelsSeq, released.Rank, released.RankSeq = a.Labels, a.LabelsSeq, a.Rank, a.RankSeq
 	apply := func(fact intake.Fact) func(pgx.Tx) error {
 		return func(tx pgx.Tx) error {
 			result, err := mirror.Apply(context.Background(), tx, fact)
@@ -210,8 +191,6 @@ func TestAReadingLeavesTheValuesItDoesNotCarry(t *testing.T) {
 			return Reconcile(context.Background(), tx, records, testProject, []dispatch.IssueSummary{{Key: "LEGION-913", Status: "todo",
 				Parent: &parent, Rank: "UUU", Labels: labels, LastSeq: 20, BlockedBy: blockedBy}})
 		}, want: read},
-		{name: "the release's read", key: "LEGION-914", read: apply(intake.ChildAdoption{Tree: parent, Children: []intake.AdoptedChild{
-			{Issue: "LEGION-914", Parent: parent, Status: "todo", BlockedBy: blockedBy, Seq: 20}}}), want: released},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			inTx(t, pool, func(tx pgx.Tx) {
@@ -263,12 +242,9 @@ func TestMirrorWritesEveryRowAControllerTickObserved(t *testing.T) {
 	}
 }
 
-// An adoption carries the release's own read of each child, and the mirror writes what that read
-// carries: the status, the keys the child waits on and the parent it showed, each at the read's
-// sequence. The parent is among them because the children-first rule (record.ChildWaitsOf) reads
-// the child under the parent the read showed (dispatch://INFRA-714/spec R3); a reading that did
-// not carry it would leave the parent an older reading wrote.
-func TestMirrorWritesTheParentAnAdoptionRead(t *testing.T) {
+// Children-first reads the parent link from this copy. When Dispatch commits a move, the
+// old parent must not remain responsible for a child whose new link has already arrived.
+func TestMirrorWritesTheParentAndBlockersOfACommittedMove(t *testing.T) {
 	pool := migratedPool(t)
 	records := record.NewStore()
 	mirror := NewMirror(records, testProject)
@@ -277,18 +253,17 @@ func TestMirrorWritesTheParentAnAdoptionRead(t *testing.T) {
 			Status: record.Carry("todo"), Parent: record.Carry("LEGION-800"), Blockers: record.Carry[[]string](nil)}); err != nil {
 			t.Fatalf("seed the child's row: %v", err)
 		}
-		result, err := mirror.Apply(context.Background(), tx, intake.ChildAdoption{Tree: "LEGION-800",
-			Children: []intake.AdoptedChild{{Issue: "LEGION-900", Parent: "LEGION-800", Status: "todo",
-				BlockedBy: []string{"LEGION-901"}, Seq: 7}}})
+		result, err := mirror.Apply(context.Background(), tx, intake.DispatchIssue{Key: "LEGION-900",
+			Parent: "LEGION-810", Status: "todo", Blockers: []string{"LEGION-901"}, Seq: 7, ParentChanged: true})
 		if err != nil {
-			t.Fatalf("apply the adoption: %v", err)
+			t.Fatalf("apply the parent link: %v", err)
 		}
 		if result.Refusal != nil {
 			t.Fatalf("the mirror refused %#v; it decides nothing", result.Refusal)
 		}
 	})
 	want := []record.DispatchIssueRow{{Key: "LEGION-900", Project: testProject, Status: "todo",
-		Blockers: []string{"LEGION-901"}, Seq: 7, Parent: "LEGION-800", Labels: []string{}}}
+		Blockers: []string{"LEGION-901"}, Seq: 7, Parent: "LEGION-810", Labels: []string{}}}
 	if got := mirrored(t, pool, records); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the mirror holds %#v, want %#v", got, want)
 	}

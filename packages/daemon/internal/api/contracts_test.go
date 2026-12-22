@@ -400,8 +400,8 @@ func TestEveryTableHoldsTheRowsOfARegisteredEntry(t *testing.T) {
 		t.Errorf("the state's row of Answers() types %+v, want typedSettings() %+v", state.TypedSettings, settings)
 	}
 	removed := RemovedRoutes()
-	if removed["POST /legion/v1/every-table/removed"] != number || removed["POST /legion/v1/children/park"] != childRouteRemovedContract {
-		t.Errorf("RemovedRoutes() = %v, want the frozen route at %d and the entry's at %d", removed, childRouteRemovedContract, number)
+	if removed["POST /legion/v1/every-table/removed"] != number || removed["POST /legion/v1/children/park"] != parkRouteRemovedContract {
+		t.Errorf("RemovedRoutes() = %v, want the frozen route at %d and the entry's at %d", removed, parkRouteRemovedContract, number)
 	}
 	accepted := AcceptedByName()
 	if len(accepted) != len(frozenAcceptedByName)+1 || accepted[len(accepted)-1].Field != "everyTable" || accepted[len(accepted)-1].LeftAt != number {

@@ -22,21 +22,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A child's architect's first start that reaches the outbox while its tree does not run waits for
-// the tree to run again rather than finishing, and acts once it does: the start the child's first
-// phase start queued is the one row that creates that architect's claim, and a re-admission brings
-// back only an architect that holds one (admit's startMidPhaseMembers). The child is released, the
-// root leaves the workflow before the outbox runs the child's rows, and the outbox leaves the start
-// queued with no claim created. The person then sets the root back to todo. Once the tree runs
-// again, the start's next attempt, on its backoff, creates and spawns the child's architect claim on
-// the child and in the root's tree, and the booted architect's first notice is its catch-up naming
-// the child. That holds whether the root comes back inside its linger or after its deadline, which
-// a re-admission does not read (record.Issue.Readmittable), and the start goes on waiting while the
-// re-admitted root waits in the line for a slot, since its tree is opened only by the promotion
-// that gives it one. It holds too for the start a request for new work queues: a person's todo on
-// the merged child starts its next change in the running tree, whose first phase start gives the
-// start of the child's own architect the request's task (workflow's requestedTask), and the root
-// leaves the workflow before the outbox runs it.
+// The first start row is the only thing that can create the child's architect claim.
+// A root re-admission resumes existing claims, so that row must wait while the tree
+// is closed or queued for promotion, including when the root comes back after linger.
+// The same fence applies to the first start for a child's next change.
 func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("a reopen inside the linger", func(t *testing.T) {
@@ -63,7 +52,7 @@ func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 	t.Run("a linger that has run out", func(t *testing.T) {
 		rig := newChildArchitectRig(t)
 		token := mustClaimToken(t, doorChild, claim.RoleArchitect)
-		rig.written("release", childAt("todo", 2))
+		rig.written("release", childAt("todo", 2), doorManagingArchitect)
 		rig.apply("root-parked", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "backlog", HandedOver: true,
 			Title: "root", Rank: "U"})
 		// The linger's deadline is moved into the past before the outbox runs the child's rows: the
@@ -207,11 +196,9 @@ func TestANewsOnlyStartOfAChildsArchitectWithNoClaimFinishesWhileItsTreeDoesNotR
 	}
 }
 
-// parkTheRootBeforeTheChildsRowsRun is the child released, then its root moved out of the workflow
-// before the outbox runs the child's rows, and those rows drained (parkTheRoot).
 func parkTheRootBeforeTheChildsRowsRun(rig *childArchitectRig) {
 	rig.t.Helper()
-	rig.written("release", childAt("todo", 2))
+	rig.written("release", childAt("todo", 2), doorManagingArchitect)
 	parkTheRoot(rig)
 }
 

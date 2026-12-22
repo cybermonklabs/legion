@@ -62,7 +62,7 @@ func carriedRootForProject(t *testing.T, pool *pgxpool.Pool, project, key string
 // it waits on another issue (blockers.waitsOf), which this root does not. So the cap does hold
 // such a root back: its tree is opened on the pass that finds a row free, and not before.
 //
-// The fixture: the cap's one row is held by a tree already at work, a released child of that
+// The fixture: the cap's one row is held by a tree already at work, a todo child of that
 // tree stands at admitted waiting for its own first phase, and the handed-over root ranks
 // behind that child. Both want a row and the cap has none.
 func TestAHandedOverRootCarryingAWorkerPhaseWaitsForAFreeRow(t *testing.T) {
@@ -70,9 +70,7 @@ func TestAHandedOverRootCarryingAWorkerPhaseWaitsForAFreeRow(t *testing.T) {
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 
-	// The live tree that holds the cap's one row: its root at work of its own, its design gate
-	// open, with one released child whose first phase has still to start. The root works rather
-	// than stands in accepting, because accepting keeps no row and the cap would not be full.
+	// The root is working, not accepting: accepting keeps no slot and would not fill the cap.
 	seedSlotted(t, pool, "LEGION-100", "A")
 	seedGate(t, pool, record.DesignGate{Issue: "LEGION-100", ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: new(1)})
 	working := issue(t, pool, "LEGION-100")

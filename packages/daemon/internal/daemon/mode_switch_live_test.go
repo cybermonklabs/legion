@@ -11,9 +11,8 @@
 //     gate there, which hands the root to the person, and the root waits on them
 //     (awaiting_person); the person approves version 1, and the run keeps the resume task that
 //     stands for the notice, the first prompt the architect's transcript holds after the approval;
-//   - the first root's architect releases its child once its gate is open, the daemon starts the
-//     child's first phase and its own architect, and the run keeps that architect's composed
-//     prompt, the file its launch names.
+//   - once the first root's gate is open, the person moves its child to todo in Dispatch; the
+//     run keeps the child's architect prompt while the child's first phase is active.
 //
 // The architects' acts are the driver's script on the stand-in in every run: what the run keeps
 // is the daemon's, the notice, the resume task and the composed prompt, and no architect model's
@@ -33,7 +32,6 @@ package daemon
 import (
 	"net/http"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -103,7 +101,7 @@ func TestTheArchitectIsToldWhenItOwnsTheWorkLive(t *testing.T) {
 			w.worker(w.token(key, role))
 		}
 	}
-	w.msScript(approved, waiting, child)
+	w.msScript(approved, waiting)
 	w.note("the roots %s (its spec %s) and %s (its spec %s), each at version 1 by the person, and %s under %s", approved.Key, approved.Primary,
 		waiting.Key, waiting.Primary, child.Key, approved.Key)
 	w.boot()
@@ -158,7 +156,11 @@ func TestTheArchitectIsToldWhenItOwnsTheWorkLive(t *testing.T) {
 		w.note("the resume task %s's architect receives (resume-task.txt):\n%s", waiting.Key, indentOutput(resume))
 	})
 	w.step("the-child-architects-prompt-is-captured", func() {
+		w.person(http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"status": "todo"}, http.StatusOK, nil)
 		w.launched(tokens["child"], 10*time.Minute)
+		if active := w.d.state().Issues[child.Key]; active.Tree != approved.Key || active.Phase != phase.Planning || active.Slot == nil {
+			w.fails("child-active", "%s must still be planning on a slot in %s's tree after Dispatch todo; got %+v", child.Key, approved.Key, active)
+		}
 		prompt := w.promptOf(tokens["child"])
 		writeProofFile(w.t, filepath.Join(w.evidence, "child-architect-prompt.md"), prompt)
 		report["child_prompt"] = "child-architect-prompt.md"
@@ -191,18 +193,10 @@ func (w *archWorld) msAwaitCall(pane, op string, within time.Duration) {
 	w.note("the %s root's architect called legion %s and was answered %q", pane, op, archHead(answer, 400))
 }
 
-// msScript is the architects' script: the approved root's registers its gate at version 1 and,
-// once told design-approved, releases its child; the waiting root's requests approval of version
-// 1, registers the gate there and waits; the child's architect and every worker wait. The
-// design-approved notice can come with other Envoy messages in one turn (a catch-up before it, a
-// children-first after it), so the approved root reads it among the turn's recent messages.
-func (w *archWorld) msScript(approved, waiting, child archIssue) {
+func (w *archWorld) msScript(approved, waiting archIssue) {
 	w.stand.set("approved", func(req *archRequest) archAnswer {
-		switch {
-		case req.called("legion") == 0:
+		if req.called("legion") == 0 {
 			return archTool("legion", map[string]any{"op": "register_gate", "issue": approved.Key, "artifactId": approved.Primary, "version": 1})
-		case strings.Contains(req.recent, "design-approved") && req.called("legion") < 2:
-			return archTool("legion", map[string]any{"op": "release_children", "issues": []any{child.Key}})
 		}
 		return archSay("Standing by for the person's review of version 1.")
 	})

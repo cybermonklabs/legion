@@ -340,17 +340,8 @@ func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // the merge at once (closeMerged), so the issue waits in verifying for its close while the retro
 // goes on (retroMergedTask), unless a link of the issue's set holds that close, or this process's
 // boot has not yet taken the running issues' links (AwaitBoot), and then the move starts the
-// merger (retroClosePlan.linkHolds, retroBesideMergeTask); one that merged into another issue's
-// branch starts no merger and takes nothing, and the issue stays in merging until a person for a
-// root, or a person or its architect for a child, writes done (retroStackedMergeTask). A start
-// names the run and no phase, at the issue's generation, as a production check's look names its
-// check, the claim of the retro's agent where it is not the role's own token
-// (record.SuperviseClaimNamed, record.SuperviseRequest.Claim), and the agent of the retro's place
-// on the run's walk with its task at the retro (retroWalk, retroAgentID;
-// record.SuperviseRequest.Agent), none where the owner does the retro: the retro, after the close
-// or beside the merge, runs in the agent of the task's last step of the type implementation, and a
-// claim that records another agent's session begins a session of its own for it. The outbox fences
-// it on the run's open retro and on where the issue stands (retroHolds, record.RetroTaskHolds),
+// merger (retroClosePlan.linkHolds, retroBesideMergeTask). The outbox fences the retro's start on
+// the run's open retro and on where the issue stands (retroHolds, record.RetroTaskHolds),
 // resumes a suspended claim, relaunches a retired one in its kept session and creates one that
 // never launched. The start of the retro beside the merge of a run with plan rows names, as the
 // merger's start beside it does, the task that merges (record.SuperviseRequest.PlanTask), whose
@@ -578,14 +569,10 @@ func retroMergedTask(stood record.Issue, at Standing) string {
 
 // retroStackedMergeTask is the task of the retro beside the merge of stood's issue (retroTask)
 // where its pull request already merged into another Legion issue's branch
-// (record.MergedInMerging, record.PullRequest.MergedIntoIssueBase): no merger starts, the issue is
-// not closed and stays in merging until a person writes done, for a root (claim.IsTreeRoot), whose
-// close `close_root` refuses once its phase has started, as otherIssueBaseReason tells its
-// architect, or until a person or its architect writes done, for a child; and the retro moves it
-// nowhere. The issue never reaches a next change, so the retro sends its findings to the tree's
-// root architect on topic (findingsClause).
+// (record.MergedInMerging, record.PullRequest.MergedIntoIssueBase). The issue never reaches a next
+// change, so the retro sends its findings to the tree's root architect on topic (findingsClause).
 func retroStackedMergeTask(stood record.Issue, at Standing, topic string) string {
-	closer := "a person or its architect writes done."
+	closer := "a person or the project's controller writes done."
 	if claim.IsTreeRoot(stood.Key, stood.Tree) {
 		closer = "a person writes done: `close_root` refuses it once its phase has started."
 	}

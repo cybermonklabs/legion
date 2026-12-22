@@ -114,11 +114,7 @@ func listBlockers(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventI
 		Type: "issue.updated", Status: "todo", Title: root, Rank: "A", HandedOver: handed, Blockers: blockers}, engineStub{})
 }
 
-// A wait is the set of issues its root waits on, whatever the order Dispatch lists them in and
-// however often it lists one (blockers.UnfinishedOf keeps the repeats of Dispatch's blocked_by): a
-// reading that lists the logged issues again in another order, or with one repeated, writes no
-// line, and a reading that names an issue the logged wait did not writes a new line, even where
-// the two lists are as long as each other (sameIssues).
+// A repeat can leave two equally long lists that name different sets of issues.
 func TestAWaitIsTheSetOfIssuesItsRootWaitsOn(t *testing.T) {
 	t.Parallel()
 	const (

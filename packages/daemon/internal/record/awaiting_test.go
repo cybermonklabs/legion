@@ -219,9 +219,8 @@ func TestAnAnsweredRootWaitsAheadOfEveryRootThatNeverRan(t *testing.T) {
 	}
 }
 
-// A root waiting on a person keeps its slot (blockers.waitsOf) and, unanswered, is in no line, yet
-// its tree stays live (TreeLive), so LiveRoots names it: a todo root whose Dispatch chain reaches
-// it stays held under that tree's unreleased child (the ancestry hold) rather than taking a slot.
+// Waiting on a person does not end the tree. A labelled Todo whose parent chain still
+// reaches it must not take a slot as a new root.
 func TestARootWaitingOnAPersonKeepsTheAncestryHold(t *testing.T) {
 	awaiting := Issue{Key: "LEGION-4", Tree: "LEGION-4", Project: "LEGION", Title: "LEGION-4", Phase: phase.AwaitingPerson, Generation: 1,
 		Status: "in_progress", Rank: "A", HandedOver: true, Awaiting: &Awaiting{Ask: "ask-q", Since: EventMark{Seq: 5}}}

@@ -266,60 +266,65 @@ func TestAMembersCreditCountsNothingOnceItsTreesRootIsSetBackToTodo(t *testing.T
 	r.wantTold("after the old run's turn ended", pathChild, record.AudienceHolder, 4, false)
 }
 
-// An issue moved into another tree takes that tree's documents, and its next generation. Here a
-// delivery of the tree it left still holds, confirmed and its turn's result not come, a copy that
-// told the issue's holder version 7 of that tree's spec with no earlier version. The tree that
-// takes the issue stands approved at version 4 of a spec of its own. After the adoption the issue's
-// holder has taken nothing of it, while that credit stands and after its turn's result: the issue's
-// first phase in its new tree takes that tree's baseline, and every version approved after it is
-// news to it. Counted by the step and the version numbers alone, the copy would have said the
-// holder took version 7 of a document the new tree has approved only to version 4, and the news of
-// versions 5, 6 and 7 of it would never be owed.
-//
-// No flow of this daemon leaves such a copy standing where an adoption can take the issue: the two
-// routes take a member that never started a phase, or the tree of a root that never ran (workflow's
-// AdoptionRefusal). So the copy is written through the claim store, as a confirmed prompt's is, and
-// the adoption is the real one, an architect's release applied through admission. The rule is held
-// at the read all the same, since nothing else stands between a copy and the row of an issue
-// another tree took.
+// The old and new trees can have the same run number and approve different versions.
+// Old credit at version 7 must not make the new tree's version 4 count as already read,
+// either while the old delivery is confirmed or after its result folds. The sibling
+// that did not move must still keep its credit from that same delivery.
 func TestACreditOfTheTreeAnIssueLeftCountsNothingInTheTreeThatTakesIt(t *testing.T) {
 	t.Parallel()
-	const closedRoot, member = "LEGION-900", "LEGION-901"
+	const closedRoot, member, sibling = "LEGION-900", "LEGION-901", "LEGION-902"
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Implementing})
 	r.told(pathRoot, record.AudienceHolder, 4)
 	r.told(pathRoot, record.AudienceArchitect, 4)
-	// The closed tree: its root finished, on its third generation, with no linger left to run, and
-	// a member that never started a phase.
+	treeRun := readIssue(t, r.pool, pathRoot).TreeRun()
 	ended := time.Now().Add(-time.Hour)
 	putOutboxIssue(t, r.pool, r.records, record.Issue{Key: closedRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: "LEGION", Title: closedRoot, Tree: closedRoot, Phase: phase.Done, Generation: 3, LingerUntil: &ended,
+		Project: "LEGION", Title: closedRoot, Tree: closedRoot, Phase: phase.Done, Generation: treeRun, LingerUntil: &ended,
 		Status: record.DoneStatus, DispatchStatus: record.DoneStatus, Rank: "C", HandedOver: true, LastDispatchSeq: 1})
-	putOutboxIssue(t, r.pool, r.records, record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: "LEGION", Title: member, Tree: closedRoot, Parent: record.ParentOf(closedRoot), Phase: phase.Admitted, Generation: 1,
-		Status: "todo", DispatchStatus: "todo", Rank: "D", HandedOver: true, LastDispatchSeq: 1})
+	for _, key := range []string{member, sibling} {
+		putOutboxIssue(t, r.pool, r.records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Project: "LEGION", Title: key, Tree: closedRoot, Parent: record.ParentOf(closedRoot), Phase: phase.Admitted, Generation: 1,
+			Status: "backlog", DispatchStatus: "backlog", Rank: "D", HandedOver: true, LastDispatchSeq: 1})
+	}
 	st, ok := r.sup.deps.Store.(*store.Store)
 	if !ok {
 		t.Fatalf("the rig's claim store is %T, want the daemon's", r.sup.deps.Store)
 	}
 	holder := supervise.Claim{Token: mustClaimToken(t, closedRoot, claim.RoleArchitect), Project: "legion", Tree: closedRoot,
 		Issue: closedRoot, Role: claim.RoleArchitect, Generation: 1, State: supervise.StateWorking}
-	// The copy as the render wrote it in the tree the issue left: the member on generation 1, its
-	// tree's root on generation 3.
-	copied := []byte(`{"task":"Read the design.","items":[{"issue":"` + member + `","audience":"holder","step":"spec",` +
-		`"artifact":"artifact-900","from":null,"to":7,"generation":1,"tree_generation":3}]}`)
+	// A run number alone is not a tree identity: both roots have the same number.
+	copied := []byte(fmt.Sprintf(`{"task":"Read the design.","items":[
+		{"issue":%q,"audience":"holder","step":"spec","artifact":"artifact-900","from":null,"to":7,"generation":1,"tree_generation":%d},
+		{"issue":%q,"audience":"holder","step":"spec","artifact":"artifact-900","from":null,"to":7,"generation":1,"tree_generation":%d}]}`,
+		member, treeRun, sibling, treeRun))
 	at := time.Now().UTC()
 	confirmed := supervise.Delivery{ID: "outbox:900", Task: "Read the design.\n\nThe approved design changed.", QueuedAt: at,
 		News: copied, Carried: copied, ConfirmedAt: at}
 	if err := st.PutClaimAndDelivery(r.ctx, holder, confirmed); err != nil {
 		t.Fatalf("write the confirmed task of the tree the issue left: %v", err)
 	}
+	wantCredit := func(tree, issue string, version int) {
+		t.Helper()
+		var rows []record.DesignTold
+		r.inTx(func(tx pgx.Tx) error {
+			var err error
+			rows, err = r.records.TreeTold(r.ctx, tx, tree)
+			return err
+		})
+		got, known := record.ToldRow(rows, issue, record.AudienceHolder, "").Took(record.DesignStepSpec)
+		if !known || got != version {
+			t.Fatalf("the holder of %s in %s took %d (known %t), want version %d", issue, tree, got, known, version)
+		}
+	}
+	wantCredit(closedRoot, member, 7)
 
-	applyFact(t, r.pool, "api", "release-"+member, intake.ChildAdoption{Tree: pathRoot,
-		Children: []intake.AdoptedChild{{Issue: member, Parent: pathRoot}}}, r.engine, r.admission)
-	if adopted := readIssue(t, r.pool, member); adopted.Tree != pathRoot || adopted.Generation != 2 {
-		t.Fatalf("%s = %+v after the release, want generation 2 in the tree of %s: the adoption this case is about never happened", member, adopted, pathRoot)
+	applyFact(t, r.pool, "dispatch", "parent-"+member, intake.DispatchIssue{Key: member, Parent: pathRoot, Seq: 2,
+		Title: member, Status: "backlog", Rank: "D", ResolvedRepo: "acme/widgets", HandedOver: true, ParentChanged: true}, r.engine, r.admission)
+	if adopted := readIssue(t, r.pool, member); adopted.Tree != pathRoot || adopted.Generation != 1 {
+		t.Fatalf("%s = %+v after the parent link, want original generation 1 in the tree of %s", member, adopted, pathRoot)
 	}
 	r.wantUntold("after the adoption, the credit of the tree the issue left standing", member)
+	wantCredit(closedRoot, sibling, 7)
 
 	final := confirmed
 	final.Ran = true
@@ -330,4 +335,18 @@ func TestACreditOfTheTreeAnIssueLeftCountsNothingInTheTreeThatTakesIt(t *testing
 		t.Errorf("the told table holds %d rows of %s after the old tree's turn ended, want none: its credit folds into no row of the tree that took the issue", rows, member)
 	}
 	r.wantUntold("after the old tree's turn ended", member)
+	wantCredit(closedRoot, sibling, 7)
+
+	// The moved issue can still receive a current credit without changing either run number.
+	newCredit := []byte(fmt.Sprintf(`{"task":"Read the new design.","items":[{"issue":%q,"audience":"holder","step":"spec",
+		"artifact":"artifact-new-tree","from":null,"to":4,"generation":1,"tree_generation":%d,"placement":1}]}`,
+		member, treeRun))
+	at = time.Now().UTC()
+	holder.Token, holder.Tree, holder.Issue = mustClaimToken(t, pathRoot, claim.RoleArchitect), pathRoot, pathRoot
+	if err := st.PutClaimAndDelivery(r.ctx, holder, supervise.Delivery{
+		ID: "outbox:901", Task: "Read the new design.", QueuedAt: at, ConfirmedAt: at, News: newCredit, Carried: newCredit, Ran: true,
+	}); err != nil {
+		t.Fatalf("credit from the new tree: %v", err)
+	}
+	wantCredit(pathRoot, member, 4)
 }

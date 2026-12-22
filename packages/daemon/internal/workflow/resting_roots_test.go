@@ -18,11 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The issues of k10 (dispatch://INFRA-3320, R8): P is LEGION-100 (basisAncestor), R is LEGION-208
-// (gatedRoot), a root whose spec step rests on P's approval, S a root of its own that is a
-// Dispatch child of P and opened its step on a person's approval of its own document, C a child a
-// linger handed over from R's tree with R's step carried, M a member of P's own tree, U a Dispatch
-// child of P filed and never released, and T the root of a tree P is a member of.
 const (
 	restingOwnChild    = "LEGION-301"
 	restingCarried     = "LEGION-302"
@@ -237,11 +232,9 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 
 		message := refusedWith(t, signOffNow(t, pool, "signoff-held", basisAncestor), signOffChildOpen, "LEGION-301 (in_progress)")
 		if want := "LEGION-100 is not accepted while these Dispatch children of it are open: LEGION-301 (in_progress). " +
-			"A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released. " +
-			"A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
-			"once it has the legion label, and its own architect or a person moves it. " +
+			"A parent is accepted after its children, including those that run in another tree. " +
+			"A child of another project runs in that project. Ask its own architect, controller or a person to act on it. " +
 			restingReturn +
-			"A child that runs as a tree of its own is moved by its own architect or a person. " +
 			endChildrenFirst("acceptance"); message != want {
 			t.Fatalf("the refusal = %q, want %q", message, want)
 		}
@@ -280,7 +273,7 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 		}
 	})
 
-	t.Run("close_root waits for a resting root and for a child never released", func(t *testing.T) {
+	t.Run("close_root waits for a resting root and for an unrecorded child", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := testEngine(config.DesignGateRootIssues, nil)
 		seedIssue(t, pool, record.Issue{Key: basisAncestor, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -303,10 +296,8 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 		seedMirrorChild(t, pool, restingNeverLet, "backlog", basisAncestor)
 		message = refusedWith(t, closeRootNow(t, pool, "close-held-by-a-child", basisAncestor), signOffChildOpen, "LEGION-303 (backlog)")
 		if want := "LEGION-100 is not closed while these Dispatch children of it are open: LEGION-303 (backlog). " +
-			"A parent closes after its children, and a child that was never released holds the close until it is done or in icebox: close the tree again once none of them is open. " +
-			"A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
-			"once it has the legion label, and its own architect or a person moves it. " +
-			"A child that runs as a tree of its own is moved by its own architect or a person. " +
+			"A parent closes after its children. Close the tree again once none of them is open. " +
+			"A child of another project runs in that project. Ask its own architect, controller or a person to act on it. " +
 			endChildrenFirst("close"); message != want {
 			t.Fatalf("the refusal = %q, want %q", message, want)
 		}

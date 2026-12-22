@@ -47,7 +47,7 @@ func TestALingeringTreesMergeEndsTheMergeStep(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = engine.closeMerged(ctx, tx, s, pr, pr)
+		_, _, err = engine.closeMerged(ctx, tx, s, pr, pr)
 		return err
 	})
 	var ends []record.StepRecord
@@ -324,9 +324,7 @@ func TestAReenteredChildEndsItsOldRun(t *testing.T) {
 	}
 }
 
-// An adopted member takes its next generation in the tree it joins; the step of the run it leaves
-// is stopped.
-func TestAnAdoptedMemberEndsItsOldRun(t *testing.T) {
+func TestTheQueuedTreeGenerationResetEndsAnOldRun(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Implementing)
@@ -336,7 +334,7 @@ func TestAnAdoptedMemberEndsItsOldRun(t *testing.T) {
 	seedAt(t, pool, member, phase.Implementing)
 	engine := stepEngine(nil)
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.moveIntoTree(ctx, tx, member, root, intake.AdoptedChild{})
+		return engine.moveIntoTree(ctx, tx, member, root)
 	})
 	writes := stepWrites(t, pool, "LEGION-300")
 	if len(writes) != 1 {

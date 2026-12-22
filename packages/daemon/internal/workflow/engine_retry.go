@@ -12,9 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// releaseHeldRoot takes a todo written on a held root whose tree does not linger: the one status
-// a person's move in the Dispatch dashboard, the controller's set_status and an operator's
-// `legion issue status` all reach the record as (R7). The hold is cleared, the issue returns to the
+// releaseHeldRoot takes an authorized Dispatch Todo on a held root whose tree does not linger.
+// The hold is cleared, the issue returns to
 // phase the hold came from and that phase's role is started with its task, which is the effect
 // of the architect's retry_or_escalate with retry. Nothing else moves: no new generation, no
 // reset of the rounds, no new pod, and no change of place in the admission line.
@@ -193,9 +192,8 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 	return e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(PhaseStatus(ended), fact.Status, ""))
 }
 
-// releaseReason is the daemon's own reason for that release, which the restarted role's task and
-// the log line of the release both carry: it names the status write that made it, since no caller
-// of the status route names a reason of its own (R7).
+// A Dispatch todo carries no retry explanation, so the resumed role gets the
+// daemon's reason rather than a reason supplied by the architect's retry.
 const releaseReason = "the issue was set to todo while its phase was held"
 
 // operatorRetryReason is the reason of the operator's retry of a phase (restartPhase), which the

@@ -97,13 +97,9 @@ func (e *Engine) addGiver(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven,
 // source the version is stored with (givenRows): the owner's, but for an issue whose group runs
 // the project's default steps (takesNoPlan), whose one version taken changes nothing but the text
 // of the task default and keeps the source default, as the steps it runs are still the project's.
-// released says the version waits at generation 0 for a release by the giver's tree
-// (intake.PlanGiven.Adopting, releasedToFirstStep), whose first step judges its givers in that
-// tree (compareVersion).
 type givenVersion struct {
 	issue      *record.Issue
 	recorded   bool
-	released   bool
 	stored     *record.StoredPlan
 	changed    []string
 	textOnly   []string
@@ -146,11 +142,7 @@ func (g givenVersion) writesAnew(task string) bool {
 // is refused. A plan given at generation 0, for an issue the route read unrecorded, of an issue the
 // daemon recorded since, waits at generation 0 only while that issue stands before its first step
 // with no plan rows at its own generation (waitsAtZero); once its first step took a plan, it is of
-// a run that started without it, and is refused PLAN_STALE_GENERATION. A plan given at generation
-// 0 for an issue the record holds in another tree, by an architect of the tree whose release would
-// take it to a first step (fact.Adopting, releasedToFirstStep), waits there while the record still
-// holds it outside that tree, whatever its own generation holds, and its linger is the giver's
-// tree's; once the release took it, it waits as any plan given at generation 0 does.
+// a run that started without it, and is refused PLAN_STALE_GENERATION.
 //
 // Before the first step of the generation the version is given at, a version in force there that
 // only earlier owners gave is one that step passes over (record.GivenByEarlierOwners, read through
@@ -213,22 +205,13 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	if err != nil {
 		return givenVersion{}, nil, err
 	}
-	// The route gives generation 0 to an issue it found unrecorded, or recorded in another tree
-	// that the giver's release would adopt (fact.Adopting), and such a plan waits at generation 0
-	// for the issue's first step; recorded is a plan of the issue's own generation. released is
-	// the second kind, while the record still holds the issue outside the giver's tree: its run
-	// there is a new generation, whose first step takes the newest plan its owner gave, so no plan
-	// of the generation the record holds now keeps it waiting (releasedToFirstStep).
+	// A generation-zero plan cannot be attached to work that started while the
+	// route was reading Dispatch. Recheck that it can still wait for a first step.
 	given := givenVersion{issue: issue, recorded: issue != nil && fact.Generation != 0, changed: []string{}, source: record.PlanSourceOwner}
 	if issue != nil && !given.recorded {
-		if given.released, err = e.releasedToFirstStep(ctx, tx, *issue, fact.Adopting); err != nil {
+		waits, err := e.waitsAtZero(ctx, tx, *issue)
+		if err != nil {
 			return givenVersion{}, nil, err
-		}
-		waits := given.released
-		if !waits {
-			if waits, err = e.waitsAtZero(ctx, tx, *issue); err != nil {
-				return givenVersion{}, nil, err
-			}
 		}
 		if !waits {
 			return givenVersion{}, intake.PlanStaleGeneration(fact.Issue, fact.Generation, issue.Generation), nil
@@ -254,15 +237,9 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		return givenVersion{}, refusal, nil
 	}
 	if issue != nil {
-		// A plan waiting for a release runs in the giver's tree, so that tree's linger is the one
-		// that refuses it, and the one the refusal names, not the linger a parked tree's close armed.
-		judged := *issue
-		if given.released {
-			judged.Tree = fact.Adopting
-		}
-		lingers, err := record.TreeLingers(ctx, e.store, tx, judged.Tree)
+		lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
 		if err != nil || lingers {
-			return givenVersion{}, refusalUnless(err, refusedLingering(judged, fmt.Sprintf("version %d of the owner's plan", fact.Plan.Version)).Refusal), err
+			return givenVersion{}, refusalUnless(err, refusedLingering(*issue, fmt.Sprintf("version %d of the owner's plan", fact.Plan.Version)).Refusal), err
 		}
 	}
 	if given.taken {
@@ -323,22 +300,17 @@ func (e *Engine) nameClaims(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // comparison makes, nil for none. Before the first step that will run the version, a version in
 // force that only earlier owners gave is passed over (passedOver), and the version is judged as the
 // first plan of that step: before the generation's first step, and for every plan waiting at
-// generation 0, whose first step is the next one. Those owners are judged in the tree that step
-// runs in: the giver's tree for a plan waiting for its release (givenVersion.released), the
-// issue's own otherwise. A give of the version in force itself is taken (sameVersion), and compares
-// nothing. A later version is compared with the plan in force only where the route read that
-// version before the fact (intake.HeldPlan.Reads), and else refused (intake.HeldPlanChanged).
+// generation 0, whose first step is the next one. The current recorded tree decides
+// whether the givers still own the issue. Taking the version already in force does
+// not require a comparison. A later version is refused if the plan changed after
+// the route read it (intake.HeldPlan.Reads).
 func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given *givenVersion) (*intake.Refusal, error) {
 	var err error
 	if given.stored, err = e.store.Plan(ctx, tx, fact.Issue, fact.Generation); err != nil {
 		return nil, err
 	}
 	if given.stored != nil && given.issue != nil && (!given.recorded || beforeItsWork(*given.issue)) {
-		judged := *given.issue
-		if given.released {
-			judged.Tree = fact.Adopting
-		}
-		earlier, err := record.GivenByEarlierOwners(ctx, e.store, tx, given.stored.Version, judged)
+		earlier, err := record.GivenByEarlierOwners(ctx, e.store, tx, given.stored.Version, *given.issue)
 		if err != nil {
 			return nil, err
 		}

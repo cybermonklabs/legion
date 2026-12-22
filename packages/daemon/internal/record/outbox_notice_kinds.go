@@ -13,6 +13,12 @@ type NoticeKind string
 // WorkerBackgroundStalledNotice tells the architect about a long activity hold on its issue.
 const WorkerBackgroundStalledNotice NoticeKind = "worker-background-stalled"
 
+const TreeMemberMovedNotice NoticeKind = "tree-member-moved"
+
+// ChildReleaseStalledNotice tells an architect, or the project's controller, of a todo child that
+// started nothing.
+const ChildReleaseStalledNotice NoticeKind = "child-release-stalled"
+
 // The notices of the composed core's obligations. An owner notice tells the owner its obligation is
 // open after its work point. A controller notice tells the project's controller that a step's
 // start was refused because the deployment no longer defines its role or model (workflow's

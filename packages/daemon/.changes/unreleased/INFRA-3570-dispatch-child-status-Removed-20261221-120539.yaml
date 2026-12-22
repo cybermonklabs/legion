@@ -1,0 +1,33 @@
+kind: Removed
+body: |-
+  The issue status, wave release and child rerun routes no longer write a status: like the child
+  park route, each answers 410 `ROUTE_REMOVED` with what to write in Dispatch instead (contract
+  entry 20261221115134, dispatch-child-status), and `legion issue status` is gone. Change a
+  status in Dispatch with the caller's own credentials. The daemon still writes statuses when it
+  completes work. A managing architect starts an unpaused, unstarted child by moving it to Todo
+  in Dispatch, and replay or restart does not start it again. Moving a parked member under a live
+  tree carries its existing records and does not resume its work. This reverses the
+  plan-before-adoption rule in contract entry 20261219151642, which let `register_plan` take a plan
+  for a parked tree's member before its move applied. For an issue the daemon already records,
+  `register_plan` uses its committed tree. Store migration
+  `20261221122153_design_news_placement` counts such moves; its way back is the last paragraph of
+  its header. It is also the rollback of this release's controller notices `child-release-stalled`
+  and `tree-member-moved`, which the release before refuses at every attempt: it deletes each one
+  still unsent.
+
+  This release needs its Dispatch project in Dispatch's parent-status rule
+  (`DISPATCH_PARENT_STATUS_RULE_PROJECTS`). Without it, Dispatch marks no child status write: the
+  daemon starts no child from a session's todo, and tells the managing architect or the
+  controller that the todo started nothing, and a session's status writes on a child go unjudged.
+
+  The words the daemon's refusals and notices over children carry are new: set an eligible
+  unstarted child to todo in Dispatch, and ask the controller with `escalate` to park, resume or
+  close one; read the child in Dispatch and its Legion record for why a todo child has not
+  started. They no longer tell an architect to end a child with its own status write. The golden
+  file that holds them is now `packages/contracts/fixtures/daemon-api/child-status-rule.json`.
+  The architect prompts send a request to park, resume or close a child to the controller with
+  `escalate`, and the controller prompt has the controller write that status in Dispatch where
+  the request is right.
+time: 2026-12-21T12:05:39Z
+custom:
+    Issue: INFRA-3570

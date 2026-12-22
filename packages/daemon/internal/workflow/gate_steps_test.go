@@ -269,7 +269,7 @@ func admissionPassHolding(t *testing.T, pool *pgxpool.Pool, engine *Engine, held
 
 // Under two gated steps every one of them holds the tree's work. With the Verification document
 // and the primary document both registered and only one approved, the root starts no phase and a
-// child released into its tree is recorded and left where it stands. The approval of that step
+// todo child is recorded in the tree but does not start. The approval of that step
 // starts the child the gate held, and the root's own first phase then waits for that open child
 // (children-first), its row given back for the wait. Both approval orders are
 // driven, because the step the work stands on is the first of the configured list that is closed,
@@ -878,7 +878,7 @@ func TestUnregisteredStepDoesNotHideTheWaitARegisteredStepRaises(t *testing.T) {
 
 // The step list is read at every boot and nothing of it is stored for a tree, so a tree admitted
 // under one list is held by a step a longer list adds: the approval that would have started it
-// leaves its root and the child released into it where they stand. The boot that drops that step
+// leaves its root and the todo child in the tree where they stand. The boot that drops that step
 // starts the child, whose open run then holds the root's own first phase (children-first), and
 // nothing else could: no fact about a gate is coming, since an approval of a
 // document the deployment no longer gates is ignored. Both directions are driven from the one
@@ -1033,7 +1033,7 @@ func TestLegacyPolicyOffBehavesAsItDoesToday(t *testing.T) {
 // binds that document to the step before: the registration writes the criteria row itself, and
 // writes it closed, since a person has still to approve the document. So one approval of both
 // documents, which Dispatch records as one artifact.approved for each, opens the tree only at
-// the second of them, whichever comes first; the child released into the tree waits with it. The
+// the second of them, whichever comes first; the todo child waits with the root. The
 // second approval starts the child, and the root's own first phase then waits for that open child
 // (children-first), its row given back for the wait.
 func TestARegisteredVerificationDocumentHoldsTheTreeUntilItsOwnApproval(t *testing.T) {

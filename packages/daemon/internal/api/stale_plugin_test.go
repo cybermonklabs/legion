@@ -511,14 +511,8 @@ func TestOperatorControllersStaleGrantIsRefused(t *testing.T) {
 	refusedSaying(t, recorder, http.StatusConflict, "STALE_PLUGIN_CONTRACT", claim.StaleControllerContract(stale, DaemonAPIVersion()).Message)
 }
 
-// An operator-bearer grant (the Controller: true grant `legion issue status` redeems on
-// POST /legion/v1/issues/status with --operator-token-file) is returned by redeem without
-// consulting the controller record at all (LEGION-164): a mint for it checks nothing about the
-// record either (MintOperatorController, the grant route's operator form), so its own staleness is
-// never the record's to answer for — only the controller session's own grant mint is
-// (controllerSessionGrant). The record's stale contract that refuses the session's own mint
-// (TestOperatorControllersStaleGrantIsRefused) leaves the operator-bearer grant's redeem
-// untouched.
+// NO_POD shows the operator-bearer grant passed redemption. The stale contract
+// still prevents the registered controller session from minting its own grant.
 func TestOperatorBearerGrantRedeemsDespiteTheControllerRecordsStaleContract(t *testing.T) {
 	h := newControllerHarness(t, false)
 	capability := h.mintedSecret()
@@ -535,12 +529,10 @@ func TestOperatorBearerGrantRedeemsDespiteTheControllerRecordsStaleContract(t *t
 
 	grant := controllerGrant(t, h)
 
-	recorder := h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{
-		GrantID: grant.GrantID, Issue: "LEGION-208", Status: "todo", ExpectedSequence: 7,
+	recorder := h.request(http.MethodPost, "/legion/v1/issues/pod-update", PodUpdateRequest{
+		GrantID: grant.GrantID, Issue: "LEGION-208",
 	}, nil)
-	if recorder.Code == http.StatusConflict {
-		t.Fatalf("operator-bearer grant redeem = 409, want no stale refusal; body %s", recorder.Body)
-	}
+	refused(t, recorder, http.StatusNotFound, "NO_POD")
 
 	sessionRecorder := h.controllerSessionGrant("ses_operator", registration.Secret)
 	refusedSaying(t, sessionRecorder, http.StatusConflict, "STALE_PLUGIN_CONTRACT", claim.StaleControllerContract(stale, DaemonAPIVersion()).Message)

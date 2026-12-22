@@ -190,11 +190,9 @@ func openWait(since time.Time) record.StoredWait {
 	}}
 }
 
-// reopened is an issue whose first work merged and closed, then the controller's request: its
-// comment, and its todo, which the daemon wrote through set_status. In the same admission pass
-// the change opens (close-wait.md's version naming it) and its first phase starts (the daemon's
-// in_progress), which is the schedule of D17's first case. Before the request, the owner's own
-// version 3 of the Verification document added the issue's first checks.
+// reopened gives the controller request in two forms: the comment that explains it and the
+// Dispatch Todo that triggers work. The fixture carries controller attribution in close-wait.md;
+// the actor of the Todo alone does not identify the requester.
 func reopened(t *testing.T, key string) *schedule {
 	t.Helper()
 	s := &schedule{t: t, key: key, fake: &fakeDispatch{closeWait: map[int]string{}, changes: map[int]dispatch.ArtifactChanges{}}}

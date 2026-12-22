@@ -25,9 +25,11 @@ import (
 // storeBeforeTheLegacyWaitConversion is a database of its own as a daemon of the release before the
 // conversion of legacy waits left it: every embedded migration stamped below
 // legacyAgentWaitsMigration, applied as the store applies one (the SQL and its schema_version row in
-// one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0. Its
-// Migrate is the deploy of this release: it applies what the binary embeds at or above that stamp,
-// and a release that ships no conversion of legacy waits embeds none there.
+// one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0.
+// It also takes 20261221122153_design_news_placement out of order, since record's read of an issue
+// names issues.design_news_placement, which that migration only adds with a default. Its Migrate is
+// the deploy of this release: it applies what the binary embeds at or above that stamp, and a
+// release that ships no conversion of legacy waits embeds none there.
 func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -40,10 +42,11 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
+	const designNewsPlacementStamp = 20261221122153
 	widened := false
 	for _, migration := range all {
-		if migration.Version >= legacyAgentWaitsMigration {
-			break
+		if migration.Version >= legacyAgentWaitsMigration && migration.Version != designNewsPlacementStamp {
+			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, migration.SQL); err != nil {

@@ -471,20 +471,17 @@ func TestALateFirstDeliveryOfAnAdmissionEventIsPreparedAsDispatchNowShowsIt(t *t
 	}
 }
 
-// An unrecorded issue's admission event is prepared from Dispatch's view outside the fact lock,
-// and release_children may record the issue before that view applies; release_children's own view
-// may likewise follow an event that recorded it. A view never reaches a recorded issue: the event
-// it was prepared in place of applies as it was delivered, with its actor (here fenced below the
-// record), and release_children's, prepared in place of no event, applies nothing. Either way the
-// record stays as it was, and the issue's later events, each with its own actor, carry it on.
+// Preparation happens outside the fact lock, so another fact can record the issue first.
+// A prepared view cannot overwrite that record: it either falls back to its original
+// event and sequence fence, or, with no original event, applies nothing.
 func TestAViewPreparedBeforeTheIssueWasRecordedNeverAppliesToItsRecord(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name          string
 		releasedFirst bool
 	}{
-		{"an event's view, release_children recording the issue first", true},
-		{"release_children's view, an event recording the issue first", false},
+		{"an event's prepared view, an observed row recording the issue first", true},
+		{"an observed row, an event recording the issue first", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -1441,17 +1438,15 @@ func treeNotices(t *testing.T, w *workflowRuntime, tree string) []string {
 	return notices
 }
 
-// leftForRecovery has release_children's preparation of child, a todo child in Dispatch on a
-// repository GitHub fails for, leave that repository unread (prepareObserved, leaveUnread), and the
-// release leave child to the repository's recovery (awaitRecovery), as the route does for a child
-// whose apply recorded nothing.
+// leftForRecovery arranges the unread repository and wait separately so this fixture
+// can check recovery without delivering the Todo event under test elsewhere.
 func leftForRecovery(t *testing.T, w *workflowRuntime, child dispatch.Issue, tree, parent string) {
 	t.Helper()
 	if _, err := w.prepareObserved(context.Background(), intake.ObservedIssue(child)); err != nil {
 		t.Fatal(err)
 	}
 	if !w.awaitRecovery(child.ResolvedRepo, tree, child.Key, parent) {
-		t.Fatalf("release_children's wait for %s on %s was refused, want it held while %s is unread", child.Key, child.ResolvedRepo, child.ResolvedRepo)
+		t.Fatalf("the recovery wait for %s on %s was refused, want it held while %s is unread", child.Key, child.ResolvedRepo, child.ResolvedRepo)
 	}
 }
 
@@ -1804,11 +1799,9 @@ func (h *heldRefresher) release(t *testing.T, w *workflowRuntime) {
 // open lets a parked refresher go, once.
 func (h *heldRefresher) open() { h.opened.Do(func() { close(h.gate) }) }
 
-// A repository's recovery tells the architect that owns each child's parent, else the tree root's
-// architect, once, which children a release_children left for the repository the recovery still
-// did not record, with what to release: here C, todo under a backlog parent P, which the recovery
-// records no child under. A child the recovery recorded, E, is not named. Before, such a child
-// stranded silently.
+// Recovery must tell the architect only about the child still unrecorded. A child can
+// be Todo throughout the outage and still wait for its parent's record after GitHub answers.
+// The other child shows that a successful recovery needs no stalled notice.
 func TestARecoveryTellsTheArchitectOfTheChildrenItDidNotRecord(t *testing.T) {
 	t.Parallel()
 	installs := &installations{}
@@ -1829,7 +1822,7 @@ func TestARecoveryTellsTheArchitectOfTheChildrenItDidNotRecord(t *testing.T) {
 	}
 	notices := treeNotices(t, w, tree)[before:]
 	if len(notices) != 1 || !strings.Contains(notices[0], "child-release-stalled") ||
-		!strings.Contains(notices[0], c+" (its parent "+p+" is not recorded: release "+p+" first, then "+c+")") || strings.Contains(notices[0], e) {
+		!strings.Contains(notices[0], c+" ("+childTodoWaitForParent(c, childTodoWait{parent: p})+")") || strings.Contains(notices[0], e) {
 		t.Fatalf("notices to %s's architect after the recovery = %q, want one naming %s and %s, not %s", tree, notices, c, p, e)
 	}
 	time.Sleep(10 * w.reads().retry.Max)
@@ -1838,10 +1831,9 @@ func TestARecoveryTellsTheArchitectOfTheChildrenItDidNotRecord(t *testing.T) {
 	}
 }
 
-// A child release_children left for unread zeta/tools under a parent todo on served acme/widgets
-// that the daemon had not recorded yet is recorded with its parent once both happen: the parent's
-// own event records the parent, the recovery records the child, and the architect is told
-// nothing, since nothing is left unrecorded.
+// The parent and child need distinct events to record them: the parent's own Todo
+// arrives while GitHub still has not answered for the child. Once recovery can record
+// the child, a stalled notice would be false.
 func TestARecoveryTellsNothingOnceAChildUnderALaggingTodoParentIsRecorded(t *testing.T) {
 	t.Parallel()
 	installs := &installations{}
@@ -1899,7 +1891,7 @@ func TestARecoveryHeldPastItsBoundTellsItsReleaseWaitsOnce(t *testing.T) {
 	testwait.Eventually(t, "the recovery's listing held", func() bool { return recordsOn(h.w, "zeta/tools") && h.admission.Held() })
 	testwait.Eventually(t, "the release wait told past the bound", func() bool { return h.notices(t) > before })
 	notices := treeNotices(t, h.w, heldTree)[before:]
-	if len(notices) != 1 || !strings.Contains(notices[0], heldChild+" (its parent "+heldParent+" is not recorded: release "+heldParent+" first, then "+heldChild+")") {
+	if len(notices) != 1 || !strings.Contains(notices[0], heldChild+" ("+childTodoWaitForParent(heldChild, childTodoWait{parent: heldParent})+")") {
 		t.Fatalf("notices once the hold outlasted its bound = %q, want one naming %s and %s", notices, heldChild, heldParent)
 	}
 	time.Sleep(4 * h.w.reads().holdBound)
@@ -1941,10 +1933,10 @@ func TestALetGoHeldPastItsBoundTellsItsReleaseWaits(t *testing.T) {
 		h.w.unread = map[string]string{}
 	}
 	h.w.unread[stranger] = "the implement App's installation on stranger/tools could not be read: GitHub answered 502; Legion reads it again"
-	if h.w.releaseWaits == nil {
-		h.w.releaseWaits = map[string]map[string]releaseWait{}
+	if h.w.childTodoWaits == nil {
+		h.w.childTodoWaits = map[string]map[string]childTodoWait{}
 	}
-	h.w.releaseWaits[stranger] = map[string]releaseWait{let: {tree: heldTree, parent: heldTree}}
+	h.w.childTodoWaits[stranger] = map[string]childTodoWait{let: {tree: heldTree, parent: heldTree}}
 	h.w.recoveringMu.Unlock()
 	started := time.Now()
 	wake(h.w.recoverWake)
@@ -1969,11 +1961,11 @@ func TestALetGoHeldPastItsBoundTellsItsReleaseWaits(t *testing.T) {
 	if waited < h.w.reads().holdBound {
 		t.Fatalf("the let-go was told after %s, want it put back while the hold lasted less than %s", waited, h.w.reads().holdBound)
 	}
-	if notices := letGo(); len(notices) != 1 || !strings.Contains(notices[0], let+" (backlog in Dispatch now: release it again once it is todo)") {
+	if notices := letGo(); len(notices) != 1 || !strings.Contains(notices[0], let+" (backlog in Dispatch now; it must be Todo before it can start)") {
 		t.Fatalf("let-go notices = %q, want one naming %s", notices, let)
 	}
 	h.w.recoveringMu.Lock()
-	left := len(h.w.releaseWaits[stranger])
+	left := len(h.w.childTodoWaits[stranger])
 	marker, unread := h.w.unread[stranger]
 	h.w.recoveringMu.Unlock()
 	if left != 0 || unread {

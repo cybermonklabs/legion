@@ -12,6 +12,7 @@ lean_object* cores_workflow_step(lean_object* state, lean_object* bytes);
 lean_object* cores_workflow_step_fault_moved_at(lean_object* state, lean_object* bytes);
 lean_object* cores_workflow_step_fault_moved_back(lean_object* state, lean_object* bytes);
 lean_object* cores_workflow_read_answer(uint32_t kind, lean_object* bytes);
+lean_object* cores_workflow_child_todo(uint32_t kind, lean_object* bytes);
 
 static void* lc_init(void) { return (void*)initialize_cores_Cores_Workflow_Link; }
 static void* lc_load(void) { return (void*)cores_workflow_load; }
@@ -20,6 +21,7 @@ static void* lc_step(void) { return (void*)cores_workflow_step; }
 static void* lc_moved_at(void) { return (void*)cores_workflow_step_fault_moved_at; }
 static void* lc_moved_back(void) { return (void*)cores_workflow_step_fault_moved_back; }
 static void* lc_read_answer(void) { return (void*)cores_workflow_read_answer; }
+static void* lc_child_todo(void) { return (void*)cores_workflow_child_todo; }
 */
 import "C"
 
@@ -36,4 +38,6 @@ var (
 	// shape; the kind names the model (ReadAnswerWrite, ReadDigestOnlyMatch, ReadDigestOnlyNoMatch).
 	ReadAnswer = leanlink.Module{Name: "Cores.Workflow.Link read answer", InitFn: C.lc_init(),
 		RoundTripFn: C.lc_read_answer()}
+	ChildTodo = leanlink.Module{Name: "Cores.Workflow.Link child todo", InitFn: C.lc_init(),
+		RoundTripFn: C.lc_child_todo()}
 )

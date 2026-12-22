@@ -243,7 +243,7 @@ func pnWorkerStart(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role
 }
 
 // pnMovedParent is a live tree whose root, the parent, stands in from holding the slot that phase
-// keeps, with its pull request #42 open and one child filed and not released, and seed for what
+// keeps, with its pull request #42 open and one unrecorded child, and seed for what
 // else the case needs; fact, applied from source as its route builds it (pwRouted), is the move the
 // child holds. It fails unless the parent waits in awaiting_children holding the start of start for
 // cause, and answers the pool, the admission and the held start.
@@ -904,13 +904,9 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		}
 	})
 
-	// The children the return names: a parent waits on three children, and a fourth is filed and
-	// released under it during the wait, which the next pass adds to the wait's children. The first
-	// reaches done with its pull request merged, the second moves to icebox, the third moves to the
-	// backlog by its owning architect's status write (its record leaving the workflow), and the
-	// fourth reaches done with its pull request merged. The testing task the return starts names the
-	// first and the fourth, each with its pull request, and neither of the others, and it carries the
-	// Handoff line of the implementer's last handoff, which roles/tester.md tells the tester to read.
+	// The resumed tester needs the pull requests that merged during the wait,
+	// including those of children added after the wait began, not iceboxed or parked
+	// work. The parent also owes the handoff from the implementer's last step.
 	t.Run("the return names the children that merged during the wait and no other", func(t *testing.T) {
 		const (
 			iceboxed = "LEGION-302"
@@ -923,7 +919,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		pwPullRequest(t, pool, spParent, record.PullRequestOpen)
 		seedMirrorChild(t, pool, spChild, "todo", spParent)
 		seedMirrorChild(t, pool, iceboxed, "todo", spParent)
-		// The child its architect moves to the backlog is a released one, which the daemon records in the tree.
+		// Compare a recorded child moved to backlog with the children that actually merged.
 		putIssue(t, pool, record.Issue{Key: parked, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Project: testProject, Title: parked, Tree: spParent, Parent: record.ParentOf(spParent), Phase: phase.Admitted, Generation: 1,
 			Status: "todo", DispatchStatus: "todo", Rank: parked, HandedOver: true, LastDispatchSeq: 1})
@@ -934,7 +930,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		wait := pwHeld(t, pool, spParent, phase.Testing, "the implementer completed implementing",
 			spChild+" (todo)", iceboxed+" (todo)", parked+" (todo)")
 
-		// The fourth child is filed and released under the waiting parent.
+		// The wait has already started when Dispatch shows the fourth child at todo.
 		pwApplied(t, pool, admission, "dispatch", "released", intake.DispatchIssue{Key: late, ResolvedRepo: "acme/widgets", Seq: 1,
 			Type: "issue.updated", Status: "todo", Title: late, Parent: spParent, Rank: late, HandedOver: true})
 		if got := issue(t, pool, spParent); got.Phase != phase.AwaitingChildren {
@@ -1654,11 +1650,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		pnInNeitherList(t, state, member)
 	})
 
-	// The stalled-tree measure of dispatch://INFRA-2560, on main, reads a parent in awaiting_children
-	// as it reads a parent whose first phase waits on its children: a wait on a child filed and not
-	// released is a wait by design while the project's line can move, and the line moves here
-	// because a claim of another tree is at work.
-	t.Run("a tree whose root waits only on a child filed and not released, quiet past the measure's bound, raises no stalled notice", func(t *testing.T) {
+	t.Run("a root waiting on an unrecorded child raises no stall while another tree works", func(t *testing.T) {
 		const (
 			root    = "LEGION-950"
 			child   = "LEGION-951"

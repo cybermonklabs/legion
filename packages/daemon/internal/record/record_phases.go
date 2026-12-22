@@ -169,10 +169,9 @@ type PhaseRow struct {
 	// stands, so the next round reads from an older commit or the whole change. A new generation
 	// clears it and Reviews (Store.ClearGeneration), and empties the entry's task on the runs until
 	// the next start.
-	// Thus the first review of a re-admitted root, rerun child or adopted member reads the whole
-	// change, and an old entry's review moves nothing, however late it is applied.
-	// A carried hand-over keeps its rows, commits and history. Empty until such a review, and on
-	// every row written before the column existed.
+	// The first review in a new generation reads the whole change, and a late review of
+	// an old entry cannot move its basis. Placement in another tree and a carried hand-over
+	// preserve the review history when they preserve the generation.
 	ReviewedHead string
 	// Reviews keeps the heads each explicit stored worker claim reviewed at this place, with
 	// each review's original entry (ReviewRead). Treat the map as immutable: ReviewHistory and

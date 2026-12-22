@@ -142,13 +142,8 @@ func TestTheTickRereadReadsTheChildrenOfAnIssueWhosePhasesStarted(t *testing.T) 
 	})
 }
 
-// A parent held before its retro waits for a Dispatch child its architect filed and never
-// released (record.HoldForChildren, dispatch://INFRA-3320 R8). Such a child sends this daemon no
-// event, so its close in Dispatch reaches the copy only from a reading of Dispatch: the
-// controller tick's re-read reads the children of every parent held before its retro, as it does
-// for every started parent, and the admission pass of the same tick, reading the mirror the
-// re-read wrote, finds nothing holding the parent and starts its retro. The re-read takes the
-// child from its one listing of the project, as a key the turn waits on, and reads nothing singly.
+// The listing can supply a child's close when no close event reaches the daemon, even
+// for a parent held before its retro. The same tick must use that observation to end the wait.
 func TestTheTickRereadReadsTheChildrenOfAParentHeldBeforeItsRetro(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

@@ -418,8 +418,8 @@ var shownReads = []string{"internal/store Store.ShownClaimsTx 1", "internal/stor
 // which makes every issues row wider: build Job daemon-go-z9hvh, with that column's alter table
 // taken out of its migration, read 19,339 and 20,180 again.
 var shownReadPins = map[string]int64{
-	"internal/store recordedNames 1": 19352,
-	recentClaimIssues:                20193,
+	"internal/store recordedNames 1": 19353,
+	recentClaimIssues:                20194,
 }
 
 // liveReadCalls is a call of each of liveReads and shownReads through st, by its inventory line, on
@@ -1139,10 +1139,6 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			// production's read of this statement took 718 shared blocks a call, the cost of a read
 			// that walks most of a tree before it finds its session.
 			_, err := records.SessionClaimsTree(ctx, tx, "ALPHA-1", "ses-r115704")
-			return err
-		}),
-		"internal/record Postgres.ArchitectIssueOfSession 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, _, err := records.ArchitectIssueOfSession(ctx, tx, "ALPHA-1", "ses-r115700")
 			return err
 		}),
 		"internal/record Postgres.ProjectClaims 1": tx(func(ctx context.Context, tx pgx.Tx) error {

@@ -43,11 +43,9 @@ type Carried[T any] struct {
 // Carry is value, carried.
 func Carry[T any](value T) Carried[T] { return Carried[T]{Value: value, Carried: true} }
 
-// DispatchReading is one reading of a Dispatch issue at Seq, the sequence Dispatch had run to when
-// it was read: the values it carries, and the claim it showed (ClaimSeq above zero). Applied says
-// the reading is an issue fact the daemon applies through its handlers — an issue event, or a view
-// intake let through — rather than a reading that decides nothing: a listing, the periodic turn's
-// re-read, or the release's read of the children it adopts.
+// DispatchReading separates what a reading carries from whether the daemon applied an issue
+// fact. A listing or re-read can repair fields at Seq without advancing the applied sequence:
+// Dispatch can raise Seq for an action unrelated to the issue's lifecycle.
 type DispatchReading struct {
 	Key, Project string
 	Seq          int64

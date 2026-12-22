@@ -1633,11 +1633,11 @@ const legionContract = z.object({
   caller: z.number().int().positive().optional(),
 });
 
-/** `api.BlockedIssue` (`record.BlockedIssue`, and `api.HeldChild` on a wave release) — one issue
- * Legion waits on another issue for, one it has still to start or one it started that gave its
- * admission slot back for the wait, and the issues it waits on that are not done, in the order
- * Dispatch lists them. A blocker the daemon has not yet observed as an issue of its own counts as
- * unfinished, so `blockedBy` can name a key the state's `issues` does not. */
+/** `api.BlockedIssue` (`record.BlockedIssue`) — one issue Legion waits on another issue for, one
+ * it has still to start or one it started that gave its admission slot back for the wait, and the
+ * issues it waits on that are not done, in the order Dispatch lists them. A blocker the daemon has
+ * not yet observed as an issue of its own counts as unfinished, so `blockedBy` can name a key the
+ * state's `issues` does not. */
 const legionBlockedIssue = z.object({
   issue: issueKey.optional(),
   blockedBy: z.array(issueKey).optional(),
@@ -3227,16 +3227,6 @@ export const LegionEmptyResponse = z.object({});
 /** `api.HandoffCompleteResponse`: an empty object. The merger merges and the daemon merges
  * nothing, so no completion has anything to answer with. */
 export const LegionHandoffCompleteResponse = z.object({});
-/** `api.WaveReleaseResponse`. A release is accepted whatever the children's links say, so
- * `released` is every issue the request named, each once, in the order the request first named it,
- * and the architect is never asked to send the request again; `started` and `held` then say what
- * the release did with each of them. A child neither started nor held — one the daemon does not
- * record, or one still admitted that waits on nothing — is in neither list. */
-export const LegionWaveReleaseResponse = z.object({
-  released: z.array(nonEmptyString).optional(),
-  started: z.array(issueKey).optional(),
-  held: z.array(legionBlockedIssue).optional(),
-});
 
 /** `api.PauseView` as the pause and resume answers carry it (contract 178): the pause a pause
  * began, or the pause a resume ended, with `endedAt` and `endedBy`, when and by whom. The
@@ -3645,32 +3635,6 @@ export const LegionReviewSubmitResponse = z.object({
   head: nonEmptyString.optional(),
 });
 
-/** `api.IssueStatusRequest`, the controller's explicit board-status write. `expectedSequence` is
- * the Dispatch `last_seq` of the caller's reading of the issue, the reading the status was decided
- * on, and the daemon writes the status at that sequence. It answers `409 ISSUE_CHANGED` when the
- * issue changed in Dispatch since that reading: writing nothing where the daemon knows the write
- * did not land, and as a write that may have landed where Dispatch's answer left it unsettled
- * (below), so a `409 ISSUE_CHANGED` does not always mean that nothing was written. It refuses an
- * issue of another Dispatch project before any write (`403 ISSUE_OF_ANOTHER_PROJECT`). A request
- * with no `expectedSequence`, or one below 1, is refused `400 MISSING_FIELD`. It answers
- * `500 RECORD_UNAVAILABLE`, writing nothing, where the daemon could not record who asked for the
- * write before it, and a `502` with the read's code, or `DISPATCH_FAILED` where it names none,
- * writing nothing, where its read of the issue before the write fails. Every answer that leaves
- * the write unsettled, a lost answer among them, is answered as a write that may have landed: with
- * Dispatch's code, or `DISPATCH_FAILED` where it names none, `409` for an `ISSUE_CHANGED` and
- * `502` otherwise, in a text that says the write may have landed and tells the caller to read the
- * issue again before deciding again. Among them are the `502`s that carry Dispatch's own code where
- * Dispatch answered the write under its key with one: `KEY_IN_FLIGHT` while an earlier request
- * under the key still runs, `KEY_REUSED` where the key names another request, and `KEY_COMMITTED`
- * where an earlier request under the key committed, which does not show whether the status was
- * written. */
-export const LegionIssueStatusRequest = z.strictObject({
-  grantId: nonEmptyString,
-  issue: nonEmptyString,
-  status: z.enum(["todo", "backlog", "icebox"]),
-  expectedSequence: z.number().int().positive(),
-});
-
 /** `api.ProjectPauseRequest`, the controller's pause of the project: its grant, and why the
  * project is paused. It names no project: the daemon pauses its own. The daemon refuses a grant
  * that is not a controller's (`CONTROLLER_REQUIRED`), a blank reason (`PAUSE_REASON_REQUIRED`),
@@ -3803,19 +3767,6 @@ export const LegionGateRegisterRequest = z.strictObject({
   reason: nonEmptyString.optional(),
 });
 
-/** `api.WaveReleaseRequest`, the architect's selected child issues. Its write of `todo` on a child
- * answers as `LegionIssueStatusRequest`'s does where it is not made or not known to be made:
- * `500 RECORD_UNAVAILABLE`, writing nothing, where it is not made, and, where Dispatch's answer
- * leaves it unsettled, so that it may have landed, Dispatch's code, or `DISPATCH_FAILED` where it
- * names none: `409 ISSUE_CHANGED` for an `ISSUE_CHANGED`, so that `409` does not always mean that
- * nothing was written, and a `502` otherwise, `KEY_IN_FLIGHT`, `KEY_REUSED` and `KEY_COMMITTED`
- * among them. Such an answer says the write may have landed, names each child the request wrote
- * `todo` before it, and tells the architect to read the child again before deciding again. */
-export const LegionWaveReleaseRequest = z.strictObject({
-  grantId: nonEmptyString,
-  issues: z.array(nonEmptyString),
-});
-
 /** `api.PhaseBackwardRequest`, a request to return an issue to an earlier phase: a phase worker's
  * on its own issue, or an architect's on an issue it owns, from `accepting`. An architect may own
  * more issues than its own, so its request names `issue` (required for that grant); a phase
@@ -3863,11 +3814,12 @@ export const LegionPhaseRetryRequest = z.strictObject({
 /** `api.EscalateRequest`, an architect's escalation to its project's controller (`POST
  * /legion/v1/escalations`, entry 20261130065724, architect-escalation): its grant; `requestId`, the
  * UUID the call names itself by and keeps across its retries; and `reason`, the architect's words
- * and evidence for what it needs of the controller, an action on an agent or a move of a tree to
- * the backlog. The daemon queues one `architect-escalation` notice on the architect's own issue
- * for the controller, and a request under a `requestId` the same architect already sent queues
- * nothing and is answered the same. It takes an architect's grant alone (`ARCHITECT_REQUIRED`)
- * and a UUID `requestId` (`INVALID_REQUEST_ID`), and answers the empty object. */
+ * and evidence for what it needs of the controller: an action on an agent, a move of a tree to
+ * the backlog, or a park, a resume or a close of a child. The daemon queues one
+ * `architect-escalation` notice on the architect's own issue for the controller, and a request
+ * under a `requestId` the same architect already sent queues nothing and is answered the same. It
+ * takes an architect's grant alone (`ARCHITECT_REQUIRED`) and a UUID `requestId`
+ * (`INVALID_REQUEST_ID`), and answers the empty object. */
 export const LegionEscalateRequest = z.strictObject({
   grantId: nonEmptyString,
   requestId: z.uuid(),
@@ -3945,20 +3897,6 @@ export const LegionRootCloseRequest = z.strictObject({
   reason: nonEmptyString,
 });
 
-/** `api.ChildRequest`, an architect's rerun_child of one issue it owns: any child of its tree for
- * the tree root's architect, and only an issue under its own issue for a child's own architect
- * (`ISSUE_NOT_OWNED` otherwise). Its write of `todo` answers as `LegionIssueStatusRequest`'s does
- * where it is not made or not known to be made: `500 RECORD_UNAVAILABLE`, writing nothing, where
- * it is not made, and, where Dispatch's answer leaves it unsettled, so that it may have landed,
- * Dispatch's code, or `DISPATCH_FAILED` where it names none: `409 ISSUE_CHANGED` for an
- * `ISSUE_CHANGED`, so that `409` does not always mean that nothing was written, and a `502`
- * otherwise, `KEY_IN_FLIGHT`, `KEY_REUSED` and `KEY_COMMITTED` among them. Such an answer says the
- * write may have landed and tells the architect to read the child again before deciding again. */
-export const LegionChildRequest = z.strictObject({
-  grantId: nonEmptyString,
-  issue: nonEmptyString,
-});
-
 /** `api.ReviewAssignRequest`, an architect's assignment of a pull request to the reviewer of an
  * issue of its tree (`POST /legion/v1/reviews/assign`, entry 20261213110235, review-assignment): its
  * grant; `issue`, the reviewer's issue; `repo`, that issue's own repository; `pullRequest`, the
@@ -3988,10 +3926,9 @@ export const LegionReviewAssignRequest = z.strictObject({
  * the issue's tree, gives Legion the plan in version `version` of the document
  * `artifactId` of the issue, which the daemon reads from Dispatch at that version. The issue may be
  * one the daemon has not recorded yet while Dispatch shows it triage, backlog, icebox or todo
- * (`ISSUE_ALREADY_RELEASED` otherwise). Since contract entry 20261219151642 (plan-before-adoption)
- * it may also be one the daemon records in another tree that the architect's `release_children`
- * would adopt into a run starting at a first step, as Dispatch's parent chain shows: the plan
- * waits for that step, as for an issue not recorded (`ISSUE_OUTSIDE_TREE` otherwise). */
+ * (`ISSUE_ALREADY_RELEASED` otherwise). If the daemon already records it in another tree,
+ * a pending Dispatch parent-link move grants no authority over its plan. Register it after
+ * the daemon has recorded the move (`ISSUE_OUTSIDE_TREE` otherwise). */
 export const LegionPlanRegisterRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
@@ -4349,10 +4286,6 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "holds",
     "holds[].reason",
   ],
-  // No plugin code reads the release answer: the tool hands it to its agent whole. Its `held`
-  // rows name their `issue` all the same, because the census reads the summary's `held.issue` of
-  // the state's admission as a read of this as well (above).
-  LegionWaveReleaseResponse: ["held[].issue"],
   // No plugin code reads the pause and resume answers: the controller hands each to its agent
   // whole. Each names the actor's `kind` and a controller's `session` under `by` and `endedBy`
   // all the same, because the census reads the summary's `by.kind`, `by.session`, `endedBy.kind`

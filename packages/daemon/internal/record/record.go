@@ -13,11 +13,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
-// Issue is one durable workflow record. Status is the issue's lifecycle status as the daemon holds
-// it: set when the daemon queues a status write, and set again from each Dispatch event or boot
-// listing that changes the status Dispatch shows, the daemon's own echoes included, except a
-// session's write the daemon sets back (sessionStatusWrite), which leaves it. While a chain of
-// writes is queued, it can briefly hold an earlier write's echo.
+// Issue is one durable workflow record. Status is the daemon's lifecycle status, distinct from
+// the most recent Dispatch observation. A write the daemon sets back, such as a session's
+// unauthorized status change on a running root, leaves Status unchanged. An echo from a chain
+// of queued daemon writes can briefly leave Status at an earlier write in that chain.
 type Issue struct {
 	Key     string
 	Tree    string
@@ -124,17 +123,11 @@ type Issue struct {
 	// and the correction that applies the change clears it (Store.CorrectIssueRepository), so what
 	// is here is always a change still to be made.
 	RepoChange *RepositoryChange
-	// Ancestry is the keys of a root's Dispatch parent chain, from its parent upward to the top,
-	// stopping only at a repeated key or back at the root, as the newest Dispatch observation
-	// applied to the record was prepared with (intake's DispatchIssue.Ancestry), or as the
-	// preparation of an event of an issue on that chain read it again (intake's
-	// DispatchIssue.Reread): kept for a labelled todo root under a parent unrecorded or recorded as
-	// a root, such as a child of a live tree that tree's architect has not released. Such a root
-	// is held under that unreleased child (the ancestry hold) and waits for no slot while any live
-	// root is on its chain (Waiting), exactly while that root's release would reach it; it is not
-	// the hold on Dispatch blocked-by links (blockers.WaitsOn). Empty for every other record, for a
-	// root that ran as a tree of its own (workflow's RanAsRoot), which no release adopts, and
-	// cleared when adoption takes the record into a tree.
+	// Ancestry keeps a labelled Todo from opening a new tree while its Dispatch parent
+	// chain leads to a live one, even through a parent the daemon has not recorded.
+	// The walk stops at a cycle or another project's boundary. A parent-link event on that
+	// chain can change the hold without an event on this issue. A root that already ran
+	// as its own tree needs no ancestry hold; a member of another tree has no such root to open.
 	Ancestry []string
 	// HandedOverFrom is the key of the tree the issue left when it became a root of its own, while
 	// the tree of its own has still to be opened: re-admission (admit.Admission.readmit) writes it
@@ -142,18 +135,14 @@ type Issue struct {
 	// handed over (carrying its run or not) or an orphan a person admitted, and the promotion that
 	// opens that tree clears it (admit's promoteHolds), because the run the record carries is this
 	// tree's own from then on and the waiting line reads the mark as a tree still to be opened
-	// (QueuedRoot, ran). Such a root stays its own tree whether or not the mark is still set
-	// (workflow's RanAsRoot, which reads the opened lifecycle too): no admission sweep or release
-	// of children adopts it, into the tree it left or any other, and no ancestry hold holds it.
+	// (QueuedRoot, ran). An opened tree of its own stays its own (workflow's RanAsRoot), even
+	// after the mark clears: a parent link cannot make it an admission candidate for another tree.
 	// Empty for every other record.
 	HandedOverFrom string
-	// ToldParent is the Dispatch parent the issue was last told it stays its own tree under: a root
-	// that ran as a tree of its own, which no release of children and no admission sweep adopts
-	// (workflow's RanAsRoot), that a person has made a child of a live tree. The telling is one
-	// message on the issue and one notice to that tree's architect, sent once per parent value
-	// (workflow's tellReparented), so every later event under the same parent repeats nothing while
-	// a move under another live tree is told anew. Empty for every other record and for one never
-	// told.
+	// ToldParent tracks the last parent for which the daemon explained that a root stays in its
+	// own tree after a person changed its Dispatch parent.
+	// One message on the issue and one notice to the architect suffice for each new parent
+	// (workflow's tellReparented). An empty value means nothing has been told.
 	ToldParent string
 	// Awaiting is what a root in phase awaiting_person waits on, nil in every other phase: the two
 	// change together, as Hold and held do.
@@ -254,6 +243,8 @@ type Issue struct {
 	// a copy of the root read before a rerun never writes the tree's run back. On a child's row it
 	// is the generation the child entered its tree at, and nothing reads it.
 	TreeGeneration uint64
+	// DesignNewsPlacement changes when an issue joins another tree without opening a new run.
+	DesignNewsPlacement int64
 	// ReadmittedGeneration is the generation of the issue its newest re-admission opened — a
 	// person's move of it back to todo: admission's re-admission of a root or an orphan (admit's
 	// readmit), the workflow's re-entry of a child under its live tree (workflow's ReenterChild) —
@@ -262,8 +253,9 @@ type Issue struct {
 	// generation's first phase carry it (Readmitted, SuperviseRequest.Readmission), and they reset
 	// the hour of each claim's failed launches once. Both are the issue's
 	// own record, written whole by PutStanding from the copy as most fields are; a generation a next
-	// change or an adoption raises later leaves them behind, which Readmitted reads as no
-	// re-admission. A person's move back to todo that opens no generation, the release of a held
+	// change raises later leaves them behind, which Readmitted reads as no re-admission. Moving
+	// a member to another tree does not by itself change its generation. A person's move back to
+	// todo that opens no generation, the release of a held
 	// root (workflow's releaseHeldRoot), writes neither: its starts are written with the move, and
 	// carry its re-admission themselves.
 	ReadmittedGeneration uint64
@@ -490,10 +482,8 @@ func readmissionFrom(raw []byte) (*Readmission, error) {
 	return &r, nil
 }
 
-// Readmitted is the re-admission that opened the issue's generation (ReadmittedGeneration,
-// ReadmittedSeq), nil for a generation no re-admission opened: an issue never re-admitted, one
-// admitted for the first time, and one whose generation a next change or an adoption has raised
-// since.
+// Readmitted names the re-admission of the current issue generation. A next change
+// opens a different generation, but moving between trees does not make a new re-admission.
 func (i Issue) Readmitted() *Readmission {
 	if i.ReadmittedGeneration == 0 || i.ReadmittedGeneration != i.Generation {
 		return nil
@@ -648,11 +638,8 @@ func (i Issue) Lingers() bool { return i.LingerUntil != nil }
 // (admit's readmit and continueChange, the latter after the request's merge read where it waits
 // for one), so a tree whose linger expired long ago, and a root a person parked, each still answer
 // Lingers.
-// Where a rule asks whether the tree is being torn down now, rather than whether it ever left
-// the workflow, it asks this: the held list's tree_closed word (HeldReasonOf), which reads a
-// parked root's member as tree_parked once that root's linger has run out, and the route that
-// takes a closed or a parked tree's member into a live tree (workflow's AdoptionRefusal), which
-// opens only once no linger is left to run.
+// The held list and member placement distinguish a parked tree that is still tearing down
+// from one whose linger has ended. A committed parent link must not interrupt that teardown.
 //
 // The zero moment reads every armed linger as still running, which is the conservative answer: a
 // reader with no clock of its own leaves the member where it stands rather than reading its tree
@@ -661,15 +648,10 @@ func Lingering(issue Issue, now time.Time) bool {
 	return issue.LingerUntil != nil && now.Before(*issue.LingerUntil)
 }
 
-// ParkedPastLinger says whether root, the record of a tree's root, has its tree parked at now: the
-// root stands in backlog or icebox, the two statuses of OutOfWorkflowStatuses that stop work
-// without finishing it, and its linger has run out (Lingering), so nothing of the tree runs and
-// nothing will before the root is re-admitted. The held list reads a member of such a tree
-// tree_parked (HeldReasonOf), and a release takes such a member, with every record of its tree
-// beneath it, into the tree whose architect releases it (workflow's AdoptionRefusal): both read
-// this, so the word and the release agree about one root. Status is the daemon's own status field,
-// which OutOfWorkflow reads, never DispatchStatus. It is not ParkedTree, the parked-decision
-// relay's rule, which reads a root in done as parked too and a root still in its linger as well.
+// ParkedPastLinger is the common boundary for the held list's tree_parked reason and for
+// moving a parked member into a live tree. It uses the daemon's recorded status, not the
+// Dispatch status, because a visible status need not have taken effect in the workflow yet.
+// ParkedTree is broader: its decision relay also serves finished trees and trees still lingering.
 func ParkedPastLinger(root Issue, now time.Time) bool {
 	return (root.Status == "backlog" || root.Status == "icebox") && !Lingering(root, now)
 }

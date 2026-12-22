@@ -227,25 +227,27 @@ func TestComposedWorkflowsCaptureWriter(t *testing.T) {
 			if form == "ordinary-child" {
 				r.approve(parent.PrimaryArtifactID)
 				operations = append(operations, approval)
+				settled(t, r.d, "parent's gate approval before the child starts", func(s api.State) bool {
+					gate := s.Issues[parent.Key].DesignGate
+					return gate != nil && gate.ApprovedVersion != nil
+				})
 			}
-			status, answer := r.d.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": grant(), "issues": []string{child.Key}}, false)
+			todoPath := "/api/v1/issues/" + child.Key
+			status, answer := dispatchAnswerAs(t, r.baseURL, http.MethodPatch, todoPath, map[string]any{"status": "todo"}, asPerson)
 			if status != http.StatusOK {
-				t.Fatalf("release child: %d %s", status, answer)
+				t.Fatalf("set child todo in Dispatch: %d %s", status, answer)
 			}
-			operations = append(operations, "POST /legion/v1/waves/release (issues ["+child.Key+"], actual architect grant)")
-			state, raw := settled(t, r.d, "actual released child and parent boundary", func(s api.State) bool {
+			operations = append(operations, "PATCH "+todoPath+" (status todo, person smoke)")
+			_, raw := settled(t, r.d, "actual child start and parent boundary", func(s api.State) bool {
 				childState, ok := s.Issues[child.Key]
-				if !ok || childState.Tree != parent.Key {
+				if !ok || childState.Tree != parent.Key || childState.Phase != phase.Planning || childState.Slot == nil {
 					return false
 				}
 				if form == "held-parent" {
 					return s.Issues[parent.Key].Phase == phase.AwaitingChildren
 				}
-				return childState.Phase != ""
+				return s.Issues[parent.Key].Phase == phase.Admitted
 			})
-			if state.Issues[child.Key].Tree != parent.Key {
-				t.Fatal("child lost its ordinary source tree")
-			}
 			composedCapture(t, form+"-state.json", json.RawMessage(raw), r.baseURL, "http://dispatch.example", r.d.base, "http://daemon.example")
 			composedHTTP(t, r, form+"-events.json", http.MethodGet, "/api/v1/issues/"+child.Key+"/events", nil, http.StatusOK)
 			composedDump(t, form+"-daemon.dump", r.cfg.PostgresDSN)
@@ -253,7 +255,7 @@ func TestComposedWorkflowsCaptureWriter(t *testing.T) {
 			composedCapture(t, form+"-operations.json", map[string]any{
 				"producer": producer, "form": form, "parent": parent.Key, "child": child.Key,
 				"operations": operations,
-				"release":    json.RawMessage(answer), "complete": true,
+				"todo":       json.RawMessage(answer), "complete": true,
 			})
 			fmt.Printf("captured %s from unchanged producer %s\n", form, producer)
 		})

@@ -534,6 +534,12 @@ func TestAWaitForChecksIsAWaitByDesign(t *testing.T) {
 		t.Fatalf("%s stands at %s/%s after the pass, want it still waiting in verifying: a root the pass took out of the workflow is told to nobody for another reason",
 			merged, got.Phase, got.Status)
 	}
+	var holds lineHolds
+	unread := record.Issue{Key: merged, Tree: merged, Phase: phase.Verifying, CloseWait: []byte("{")}
+	if holds.waitsForItsChecks(unread) {
+		t.Fatalf("a close wait of %q waits for its checks, want false: a stored wait this release cannot read tells the controller rather than silencing the tree",
+			unread.CloseWait)
+	}
 }
 
 // A root that waits in verifying is told to nobody whatever the rest of its project does. The
@@ -733,8 +739,7 @@ func lineMoves(t *testing.T, pool *pgxpool.Pool, admission *Admission) bool {
 // are. A tree every quiet issue of which is held by one of the five is working as designed:
 // something the daemon itself knows about will move it, and telling the controller it has
 // stopped would send a person to read a tree that is exactly where the rules put it. The fifth
-// is a parent waiting in awaiting_children on its open children (dispatch://INFRA-3320 R13),
-// which the measure reads as it reads a first phase that waits on its children.
+// is a parent in awaiting_children; its wait is read like a first phase held for children.
 //
 // The fourth wait, the cap's own hold, stands here in both its shapes, because they are held
 // by different rows: the issue whose start is written and marked for a slot the slots table
@@ -742,12 +747,11 @@ func lineMoves(t *testing.T, pool *pgxpool.Pool, admission *Admission) bool {
 // because the start is written by the promotion that grants the slot (the LineFirstPhase arm
 // of the pass, which calls Engine.StartFirstPhase). So nothing of that second issue is in
 // record.LineFacts.Owed, and a rule that reads the cap's hold from the owed row alone finds it
-// held by nothing and tells its tree. That second shape is the commonest one a tree waiting
-// for the cap takes — a root at admitted waiting for its children with one released child in
-// the line — and eight trees of the INFRA deployment stood in it at 2026-11-11T16:36Z.
+// held by nothing and tells its tree. A root waiting for its todo child to start
+// can have exactly that shape.
 //
 // The test of that fourth wait is the need and not the mechanism, which is why two more trees
-// stand here that no row of the line names: a root waiting on a person with one released child
+// stand here that no row of the line names: a root waiting on a person with one todo child
 // at admitted under it, and a tree whose design gate has closed again over a member at
 // admitted. The daemon keeps each of those members out of the waiting line itself — it starts
 // nothing of a tree whose root waits on a person, and nothing under a closed design gate — so
@@ -759,11 +763,8 @@ func lineMoves(t *testing.T, pool *pgxpool.Pool, admission *Admission) bool {
 // stopped tree; a held issue and an issue awaiting its merge, neither of which the daemon holds
 // for anybody; a tree with a notice queued to a suspended role, which is a delivery waiting for
 // a role nothing brings back; and
-// two mixed trees, each with one issue in a wait of the daemon's and one that has simply
-// stopped. The mixed two are what holds the rule to every quiet issue rather than any
-// (dispatch://INFRA-2560, R5): a rule answered on one member would silence a tree whose other
-// member nothing is going to move. They are the control for the waits as well: the pass that
-// leaves the waiting trees alone is a pass that still names every tree that has stopped.
+// two mixed trees, each with an issue waiting by design and one that cannot move. Either tree
+// must still be reported: one quiet issue cannot stand for the entire tree.
 //
 // The five waits silence a tree only while the project's line can still move, save a wait on
 // work outside the tree, which silences it whatever the line does
@@ -830,9 +831,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		seedMirror(t, pool, blocker, "in_progress")
 		idle(blockedRoot, blockedRoot)
 
-		// 3. A root whose own first phase has not started while a Dispatch child of it is open: the
-		// children-first rule holds it until that child is released and leaves the workflow. Its
-		// design gate stands open, which is where that wait begins.
+		// An open child holds the root even though its design gate is open.
 		const childrenFirst, openChild = "LEGION-520", "LEGION-521"
 		seedQuietRoot(t, pool, childrenFirst, "C", phase.Admitted)
 		approved := 1
@@ -861,7 +860,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 
 		// 5. A child waiting in the line for the first slot of its first phase, under a root that
 		// waits for it: the other shape of the fourth wait, and the one no owed start row names.
-		// The root's design gate stands open, which is what puts its released child in the line.
+		// The root's open gate lets its todo child wait in the admission line.
 		const firstSlotRoot, firstSlot = "LEGION-760", "LEGION-761"
 		seedQuietRoot(t, pool, firstSlotRoot, "L", phase.Admitted)
 		firstSlotApproved := 1
@@ -878,10 +877,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		idle(stopped, stopped)
 
 		// 7. An issue whose phases have started, waiting in awaiting_children on an open Dispatch
-		// child of its own that nobody has released (dispatch://INFRA-3320 R9). The measure reads
-		// that phase as it reads a first phase that waits on its children (R13): a wait on a child
-		// nobody released is a wait by design while the project's line can move, which this
-		// project's can, so its tree is not told.
+		// child of its own that the workflow does not run.
 		const working, workingChild = "LEGION-550", "LEGION-551"
 		seedQuietRoot(t, pool, working, "F", phase.AwaitingChildren)
 		seedMirror(t, pool, working, "in_progress")
@@ -938,7 +934,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		seedMirror(t, pool, mixedBlocker, "in_progress")
 		idle(mixedBlocked, mixedBlocked)
 
-		// 13. A root waiting on a person with one released child of its own standing at admitted.
+		// 13. A root waiting on a person with one todo child at admitted.
 		// The daemon starts nothing of a tree whose root waits, so it keeps that child out of the
 		// waiting line itself: the child needs a slot, holds none, and the slot it waits for comes
 		// with its root's answer. Its tree's design gate stands open, so the root's wait is the
@@ -1076,7 +1072,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 
 		want := []string{stopped, held, awaitingMerge, suspended, mixedAwaiting, mixedBlocked}
 		if got := stalledRoots(t, pool); !reflect.DeepEqual(got, want) {
-			t.Fatalf("the controller was told of %v, want %v: a tree is silent only where every quiet issue of it waits by design, the two mixed trees are told, %s waits for its children while %s waits in the line for its first slot, which is the cap's own hold, and %s waits in awaiting_children on a child nobody released",
+			t.Fatalf("the controller was told of %v, want %v: a tree is silent only where every quiet issue of it waits by design, the two mixed trees are told, %s waits for its children while %s waits in the line for its first slot, which is the cap's own hold, and %s waits in awaiting_children on a child the workflow does not run",
 				got, want, firstSlotRoot, firstSlot, working)
 		}
 	})
@@ -1623,22 +1619,7 @@ func waitPasses(t *testing.T, pool *pgxpool.Pool, admission *Admission, waiters 
 	return told
 }
 
-// A root whose own first phase waits for an open child (the children-first wait) gave its slot
-// back for that wait, and whether the wait is on work outside its tree depends on the child
-// (lineHolds.waitsOnWorkOutsideItsTree). A child the daemon has released is released work, which
-// nothing of the waiting tree moves: the tree is told to nobody however the line stands. A child
-// the architect filed and never released is work of the tree that its architect can release, so
-// the wait leaves the tree to the stall measure exactly as any other wait of the daemon's does:
-// told once the project's line can no longer move.
-//
-// What fails without the rule: with waitsOnWorkOutsideItsTree true for every
-// record.LineWaitingOnIssue entry whatever its children, the unreleased child's tree is told to
-// nobody and unreleased-child fails; with it false for every children-first wait, released-child
-// fails.
-//
-// Each project is the root alone at admitted under a design gate that has opened, with its
-// architect idle, under a cap of four, measured over three passes past the bound.
-func TestAWaitOnAChildIsAWaitByDesignOnlyOnceTheChildIsReleased(t *testing.T) {
+func TestAWaitOnAnUnrecordedChildIsNotAnOutsideWorkWait(t *testing.T) {
 	t.Parallel()
 	const (
 		root  = "LEGION-950"
@@ -1661,23 +1642,18 @@ func TestAWaitOnAChildIsAWaitByDesignOnlyOnceTheChildIsReleased(t *testing.T) {
 		return pool, admission, records
 	}
 
-	// A child the architect filed and has not released, so the daemon holds no record of it.
-	// Nothing else of the project can move, and the tree is told on every pass.
-	t.Run("unreleased-child", func(t *testing.T) {
+	t.Run("unrecorded backlog child", func(t *testing.T) {
 		pool, admission, _ := project(t)
 		seedMirrorChild(t, pool, child, "backlog", root)
 		for pass, roots := range waitPasses(t, pool, admission, []string{root}, root) {
 			if want := []string{root}; !reflect.DeepEqual(roots, want) {
-				t.Fatalf("after pass %d the controller was told of %v, want %v: a wait on a child nobody released is the tree's own work, which its architect can do",
+				t.Fatalf("after pass %d the controller was told of %v, want %v: a wait on a paused child the workflow does not run is the tree's own work, which the controller or a person resumes",
 					pass+1, roots, want)
 			}
 		}
 	})
 
-	// The released child: recorded in the tree, in implementing, and itself waiting on an issue
-	// of another project, so it gave its own slot back. Nothing of the project can move, and
-	// neither wait is the tree's own work: the tree is told to nobody.
-	t.Run("released-child", func(t *testing.T) {
+	t.Run("recorded child blocked by another project", func(t *testing.T) {
 		pool, admission, records := project(t)
 		seedQuietChild(t, pool, root, child, "A1", phase.Implementing, "in_progress")
 		takeSlot(t, pool, child)
@@ -1686,18 +1662,17 @@ func TestAWaitOnAChildIsAWaitByDesignOnlyOnceTheChildIsReleased(t *testing.T) {
 		seedClaim(t, records, root, child, claim.RoleImplementer, supervise.StateIdle)
 		for pass, roots := range waitPasses(t, pool, admission, []string{root, child}, root, child) {
 			if roots != nil {
-				t.Fatalf("pass %d told the controller of %v, want nothing: %s waits on a child the daemon released, and that child waits on %s",
+				t.Fatalf("pass %d told the controller of %v, want nothing: %s waits on a child the workflow runs, and that child waits on %s",
 					pass+1, roots, root, other)
 			}
 		}
 	})
 }
 
-// A child of another project is never released by this daemon, since it runs as the top of a tree
-// of its own in its own project, so no act of the waiting tree moves it: a parent whose every open
-// child is of another project or released waits on work outside its tree, in awaiting_children and
-// in a children-first wait alike (lineHolds.waitsOnWorkOutsideItsTree), and is no stall. An open
-// child of the parent's own project that nobody released is still the tree's own work, beside a
+// The waiting tree cannot start a child in another project. A wait on only such
+// children or children already in the workflow is not a stall, either before the
+// parent's first phase or in awaiting_children (lineHolds.waitsOnWorkOutsideItsTree). An open
+// child of the parent's own project with no Legion record is still the tree's own work, beside a
 // child of another project or alone.
 func TestAParentWaitingOnlyOnAChildOfAnotherProjectIsNoStall(t *testing.T) {
 	t.Parallel()
@@ -1709,8 +1684,8 @@ func TestAParentWaitingOnlyOnAChildOfAnotherProjectIsNoStall(t *testing.T) {
 		open    []record.OpenChild
 		outside bool
 	}{
-		{name: "only an unreleased child of another project", open: []record.OpenChild{other}, outside: true},
-		{name: "an unreleased child of its own project", open: []record.OpenChild{own}},
+		{name: "only an unrecorded child of another project", open: []record.OpenChild{other}, outside: true},
+		{name: "an unrecorded child of its own project", open: []record.OpenChild{own}},
 		{name: "both", open: []record.OpenChild{other, own}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

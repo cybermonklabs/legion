@@ -284,8 +284,8 @@ func (r *mnwRig) apply(source string, fact intake.Fact) {
 // trusts (dispatchCall's identity).
 const mnwPerson = "smoke"
 
-// mnwMove is key's move to status at seq under parent ("" for a root), as who made it: "person"
-// is a Dispatch user's event, and "controller" the controller's set_status, a route's own write.
+// mnwMove builds the fact for a person's or controller's Dispatch move. The controller case
+// represents a write already attributed to the controller; the fixture does not test authorization.
 func mnwMove(key, parent, status string, seq int64, who string) intake.DispatchIssue {
 	fact := intake.DispatchIssue{Key: key, Seq: seq, Type: "issue.updated", Status: status, Title: key, Parent: parent, Rank: mnwRank(key),
 		HandedOver: true, ResolvedRepo: liveRepo}

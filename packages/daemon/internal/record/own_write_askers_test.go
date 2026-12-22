@@ -42,7 +42,7 @@ func TestOwnWriteAskersAreTakenByTheFirstFactPastTheirReading(t *testing.T) {
 			t.Fatalf("the first write of ACME-1 at sequence 3 answered %+v, recorded %t; want it recorded as given", held, recorded)
 		}
 		for _, second := range []OwnWriteAsker{
-			{Issue: "ACME-1", ReadingSeq: 3, Status: "backlog", Requester: claim.RoleArchitect, Operation: "legion:rerun_child:ACME-1:k2"},
+			{Issue: "ACME-1", ReadingSeq: 3, Status: "backlog", Requester: claim.RoleArchitect, Operation: "legion:write_back:ACME-1:k2"},
 			{Issue: "ACME-1", ReadingSeq: 3, Status: "todo", Requester: RequesterPerson, Person: "operator", Operation: "legion:set_status:ACME-1:k3"},
 			{Issue: "ACME-1", ReadingSeq: 3, Status: "todo", Requester: claim.RoleController, Operation: "legion:set_status:ACME-1:k4"},
 			{Issue: "ACME-1", ReadingSeq: 3, Status: "todo", Operation: "legion:outbox:9"},
@@ -73,7 +73,7 @@ func TestOwnWriteAskersAreTakenByTheFirstFactPastTheirReading(t *testing.T) {
 		}
 		for _, asker := range []OwnWriteAsker{
 			{Issue: "ACME-1", ReadingSeq: 5, Status: "todo", Requester: RequesterPerson, Person: "operator", Operation: "legion:set_status:ACME-1:k5"},
-			{Issue: "ACME-1", ReadingSeq: 7, Status: "todo", Requester: claim.RoleArchitect, Operation: "legion:rerun_child:ACME-1:k6"},
+			{Issue: "ACME-1", ReadingSeq: 7, Status: "todo", Requester: claim.RoleArchitect, Operation: "legion:write_back:ACME-1:k6"},
 			{Issue: "ACME-2", ReadingSeq: 4, Status: "icebox", Operation: "legion:outbox:3"},
 		} {
 			if _, recorded := record(tx, asker); !recorded {
@@ -85,17 +85,17 @@ func TestOwnWriteAskersAreTakenByTheFirstFactPastTheirReading(t *testing.T) {
 		if want := (OwnWriteAsker{Issue: "ACME-1", ReadingSeq: 5, Status: "todo", Requester: RequesterPerson, Person: "operator", Operation: "legion:set_status:ACME-1:k5"}); taken == nil || *taken != want {
 			t.Fatalf("the event of ACME-1 at sequence 6 took %+v, want %+v, the row of the highest reading below it", taken, want)
 		}
-		if got, want := rowsText(t, tx, askers), []string{`(ACME-1,7,todo,architect,"",legion:rerun_child:ACME-1:k6)`, `(ACME-2,4,icebox,"","",legion:outbox:3)`}; !reflect.DeepEqual(got, want) {
+		if got, want := rowsText(t, tx, askers), []string{`(ACME-1,7,todo,architect,"",legion:write_back:ACME-1:k6)`, `(ACME-2,4,icebox,"","",legion:outbox:3)`}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("the rows after the take = %q, want %q: every row of ACME-1 below 6 goes, and no other", got, want)
 		}
 		if again, err := records.TakeOwnWriteAsker(ctx, tx, "ACME-1", 6); err != nil || again != nil {
 			t.Fatalf("a second event of ACME-1 at sequence 6 took %+v, %v, want none", again, err)
 		}
-		must(t, records.DropOwnWriteAsker(ctx, tx, OwnWriteAsker{Issue: "ACME-1", ReadingSeq: 7, Operation: "legion:rerun_child:ACME-1:another"}))
+		must(t, records.DropOwnWriteAsker(ctx, tx, OwnWriteAsker{Issue: "ACME-1", ReadingSeq: 7, Operation: "legion:write_back:ACME-1:another"}))
 		if got := rowsText(t, tx, askers); len(got) != 2 {
 			t.Fatalf("the rows after a drop under another operation = %q, want both left", got)
 		}
-		must(t, records.DropOwnWriteAsker(ctx, tx, OwnWriteAsker{Issue: "ACME-1", ReadingSeq: 7, Operation: "legion:rerun_child:ACME-1:k6"}))
+		must(t, records.DropOwnWriteAsker(ctx, tx, OwnWriteAsker{Issue: "ACME-1", ReadingSeq: 7, Operation: "legion:write_back:ACME-1:k6"}))
 		if got, want := rowsText(t, tx, askers), []string{`(ACME-2,4,icebox,"","",legion:outbox:3)`}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("the rows after the drop = %q, want %q", got, want)
 		}
@@ -123,7 +123,7 @@ func TestOwnWriteAskersBelowASequenceAndTheIssuesThatHoldThem(t *testing.T) {
 		controller := OwnWriteAsker{Issue: "ACME-1", ReadingSeq: 5, Status: "todo", Requester: claim.RoleController, Operation: "legion:set_status:ACME-1:k5"}
 		for _, asker := range []OwnWriteAsker{
 			controller, operator,
-			{Issue: "ACME-1", ReadingSeq: 8, Status: "todo", Requester: claim.RoleArchitect, Operation: "legion:rerun_child:ACME-1:k8"},
+			{Issue: "ACME-1", ReadingSeq: 8, Status: "todo", Requester: claim.RoleArchitect, Operation: "legion:write_back:ACME-1:k8"},
 			{Issue: "ACME-2", ReadingSeq: 4, Status: "icebox", Operation: "legion:outbox:3"},
 			{Issue: "ACME-3", ReadingSeq: 2, Status: "backlog", Requester: claim.RoleController, Operation: "legion:set_status:ACME-3:k2"},
 		} {
@@ -157,7 +157,7 @@ func TestARecordOfAnOwnWriteAnswersTheRowThatReplacedTheOneItWaitedOn(t *testing
 	st := migratedStore(t)
 	records := NewStore()
 	deleted := OwnWriteAsker{Issue: "ACME-1", ReadingSeq: 3, Status: "todo", Requester: claim.RoleController, Operation: "legion:set_status:ACME-1:deleted"}
-	replacement := OwnWriteAsker{Issue: "ACME-1", ReadingSeq: 3, Status: "backlog", Requester: claim.RoleArchitect, Operation: "legion:rerun_child:ACME-1:replacement"}
+	replacement := OwnWriteAsker{Issue: "ACME-1", ReadingSeq: 3, Status: "backlog", Requester: claim.RoleArchitect, Operation: "legion:write_back:ACME-1:replacement"}
 	asking := OwnWriteAsker{Issue: "ACME-1", ReadingSeq: 3, Status: "todo", Requester: claim.RoleController, Operation: "legion:set_status:ACME-1:asking"}
 	inTx(t, st, func(tx pgx.Tx) {
 		if _, recorded, err := records.RecordOwnWriteAsker(ctx, tx, deleted); err != nil || !recorded {
@@ -225,7 +225,7 @@ func TestARecordWhoseRowIsDeletedBeforeItsReadRecordsItsOwn(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
-	deleted := OwnWriteAsker{Issue: "ACME-1", ReadingSeq: 3, Status: "backlog", Requester: claim.RoleArchitect, Operation: "legion:rerun_child:ACME-1:deleted"}
+	deleted := OwnWriteAsker{Issue: "ACME-1", ReadingSeq: 3, Status: "backlog", Requester: claim.RoleArchitect, Operation: "legion:write_back:ACME-1:deleted"}
 	asking := OwnWriteAsker{Issue: "ACME-1", ReadingSeq: 3, Status: "todo", Requester: claim.RoleController, Operation: "legion:set_status:ACME-1:asking"}
 	inTx(t, st, func(tx pgx.Tx) {
 		if _, recorded, err := records.RecordOwnWriteAsker(ctx, tx, deleted); err != nil || !recorded {

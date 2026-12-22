@@ -156,10 +156,8 @@ type treeSnapshot struct {
 // setting goes off, and not by record.OnNextChange, which stays true after a person parks the
 // issue during a next change (workflow's endTaskWithLeave writes phase done and keeps the change).
 // So that kind is judged by record.InWorkflow alone, and its verifying form is still published on
-// an open next change. close-waits is not judged: its set-back form is queued on the issue of the
-// architect whose done was set back (workflow's architectsDoneSetBack), so its row's issue says
-// nothing of whether it still holds. For a notice that is not judged, holds is false and nothing
-// reads it.
+// an open next change. A close-waits notice need not be queued on the issue it describes, so
+// the queued issue's phase is not evidence that the notice is stale.
 func closeWaitHolds(kind record.NoticeKind, issue record.Issue) (holds, judged bool) {
 	switch kind {
 	case record.CloseWaitStandingNotice:

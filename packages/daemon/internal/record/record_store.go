@@ -581,11 +581,6 @@ type Store interface {
 	CarryRunRetro(ctx context.Context, tx pgx.Tx, issue string, fromGen, toGen uint64, toTree string) error
 	// SessionClaimsTree says whether the agent session holds a claim in the tree.
 	SessionClaimsTree(ctx context.Context, tx pgx.Tx, tree, session string) (bool, error)
-	// ArchitectIssueOfSession is the issue of the architect claim that the agent session holds in
-	// the tree, and whether it holds one. It reads the claim in any state, as SessionClaimsTree
-	// does: a suspended architect's session is still the session of its claim, and a write in
-	// Dispatch names that session.
-	ArchitectIssueOfSession(ctx context.Context, tx pgx.Tx, tree, session string) (string, bool, error)
 	// SessionOfTree says whether a claim of the tree recorded the agent session: as its session now,
 	// or as one it left behind, which claim_sessions still holds for that claim (kind session) while
 	// the claim names another. Every name a claim records as its session is held for it in
@@ -599,12 +594,9 @@ type Store interface {
 	//
 	// It answers whose claim stands on an issue, and two readers ask that: the claim release
 	// executor, which may release a left session's claim as the tree's own leftover, and
-	// workflow.Unresumable, which keeps a waiting root whose claim such a session holds. A reader
-	// that asks whether an act carries the tree's authority (sessionStatusWrite,
-	// owningArchitectsMove, the ask mirror's dispatchAskOpened, closer and replyToAsk) reads
-	// SessionClaimsTree instead: a left session works no claim of the tree now, and the session that
-	// replaced it holds that authority, so a status write or an ask of a left session is an
-	// outsider's (dispatch://INFRA-3144/comment/5e38193d-eb7b-4eef-b740-e4b42c1f96ed).
+	// workflow.Unresumable, which keeps a waiting root whose claim such a session holds.
+	// Readers of current authority, such as the ask mirror, use SessionClaimsTree instead.
+	// A left session can identify a surviving claim but cannot act for it.
 	SessionOfTree(ctx context.Context, tx pgx.Tx, tree, session string) (bool, error)
 	// SessionClaim is the claim of project that claim_sessions holds the agent session's name for
 	// (kind session), with that claim's tree, role and current session, and whether there is one:
@@ -1339,6 +1331,7 @@ type Store interface {
 	// as each audience took it, the credit of every confirmed delivery not yet final counted on the
 	// record of the agent it names (Postgres.TreeTold).
 	TreeTold(ctx context.Context, tx pgx.Tx, tree string) ([]DesignTold, error)
+	ResetDesignNewsPlacement(ctx context.Context, tx pgx.Tx, issues []string) error
 	// BaselineTold writes the record the architect's entry starts from: the architect's row at the
 	// approved versions root's gate rows hold in this transaction, when issue holds no such row
 	// (Postgres.BaselineTold).
@@ -1757,9 +1750,6 @@ type Store interface {
 	// SweepStatusWrites deletes each identity of project's issues whose outbox row is gone and
 	// whose read sequence is below its issue's record's, and answers how many it deleted.
 	SweepStatusWrites(ctx context.Context, tx pgx.Tx, project string) (int64, error)
-	ReleaseRetry(ctx context.Context, tx pgx.Tx, issue string) (*ReleaseRetry, error)
-	PutReleaseRetry(ctx context.Context, tx pgx.Tx, retry ReleaseRetry) error
-	DeleteReleaseRetry(ctx context.Context, tx pgx.Tx, issue string) error
 	// HandedOverRoot is issue's record as a root a hand-over created, nil for none;
 	// PutHandedOverRoot records it.
 	HandedOverRoot(ctx context.Context, tx pgx.Tx, issue string) (*HandedOverRoot, error)

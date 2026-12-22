@@ -868,6 +868,41 @@ const (
 // name it, so a fixture below it that reads through record applies it first (applyVersion).
 const coreAgentWaitVersion = 20261217084907
 
+// designNewsPlacementVersion is the version of 20261221122153_design_news_placement, which adds
+// issues.design_news_placement: record's read of an issue names it, so a fixture below it that
+// reads an issue through record applies it first (applyVersion).
+const designNewsPlacementVersion = 20261221122153
+
+// The way back of 20261221122153_design_news_placement is the rollback of the release that adds it,
+// which also queues two controller notices the release before refuses at every attempt:
+// child-release-stalled and tree-member-moved. The way back deletes each unsent one, and keeps the
+// architect's child-release-stalled notice, which the release before reads, and every other
+// controller notice. A second run deletes nothing more.
+func TestTheDesignNewsPlacementWayBackDeletesTheControllerNoticesTheReleaseBeforeRefuses(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	execAll(t, st, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token) values
+		('controller_notice', 'LEGION-1', '{"kind":"child-release-stalled","reason":"LEGION-1 is todo, but it started nothing"}', 0, now(), '', ''),
+		('controller_notice', 'LEGION-2', '{"kind":"tree-member-moved","reason":"LEGION-2 moved under LEGION-9"}', 0, now(), '', ''),
+		('notice', 'LEGION-3', '{"kind":"child-release-stalled","role":"architect","reason":"LEGION-4 is todo, but it started nothing"}', 0, now(), '', ''),
+		('controller_notice', 'LEGION-5', '{"kind":"merge-unread","reason":"LEGION-5 waits for its merge read"}', 0, now(), '', '')`)
+	const queued = `select kind || ' ' || issue || ' ' || (payload->>'kind') from outbox order by id`
+	if got := rowsAsText(t, st, queued); len(got) != 4 {
+		t.Fatalf("the queued notices before the way back = %q, want the four the fixture wrote", got)
+	}
+	block := wayBackOf(t, designNewsPlacementVersion, "the release that moves a parked member with its records")
+	want := []string{"notice LEGION-3 child-release-stalled", "controller_notice LEGION-5 merge-unread"}
+	for run := 1; run <= 2; run++ {
+		if _, err := st.Pool().Exec(ctx, block, pgx.QueryExecModeSimpleProtocol); err != nil {
+			t.Fatalf("run %d of the way back: %v", run, err)
+		}
+		if got := rowsAsText(t, st, queued); !slices.Equal(got, want) {
+			t.Fatalf("the queued notices after run %d of the way back = %q, want %q", run, got, want)
+		}
+	}
+}
+
 // answerRecordVersions are the answer records' seven migrations, 20261202073000 through
 // 20261202073005 and 20261202073007. None carries a way back, so a rollback to a release below
 // them leaves each one recorded and its tables and columns standing.

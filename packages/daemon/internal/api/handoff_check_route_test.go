@@ -433,7 +433,7 @@ func closedBehindAnImplementingTurn(t *testing.T) (*harness, *factRecorder, live
 	}); err != nil {
 		t.Fatalf("start the first step of %s: %v", root, err)
 	}
-	if got := recordedChild(t, h, root); got == nil || got.Phase != phase.Implementing {
+	if got := readIssue(t, h, root); got == nil || got.Phase != phase.Implementing {
 		t.Fatalf("%s once its first step started = %#v, want implementing, the plan's first step", root, got)
 	}
 	implementer := newLiveClaim(t, h, root, claim.RoleImplementer)

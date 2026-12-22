@@ -7,6 +7,8 @@
   "lean": {
     "modules": [
       "Cores.Workflow",
+      "Cores.Workflow.ChildStart",
+      "Cores.Workflow.Faults.ChildStart",
       "Cores.Acceptance.Settle.Common",
       "Cores.Acceptance.Settle.DoneMidLoop",
       "Cores.Acceptance.Settle.DoneUnattested",
@@ -157,6 +159,26 @@
     }
   },
   "theorems": [
+    {
+      "name": "Workflow.ChildStart.first_start_iff_admitted",
+      "module": "Cores.Workflow.ChildStart",
+      "test": "TestLean_ChildStart_first_start_iff_admitted"
+    },
+    {
+      "name": "Workflow.ChildStart.replay_after_start",
+      "module": "Cores.Workflow.ChildStart",
+      "test": "TestLean_ChildStart_replay_after_start"
+    },
+    {
+      "name": "Workflow.ChildStart.architect_keeps_or_observes",
+      "module": "Cores.Workflow.ChildStart",
+      "test": "TestLean_ChildStart_architect_keeps_or_observes"
+    },
+    {
+      "name": "Workflow.ChildStart.scheduling_checks_separate",
+      "module": "Cores.Workflow.ChildStart",
+      "test": "TestLean_ChildStart_scheduling_checks_separate"
+    },
     {
       "name": "Workflow.step_good",
       "module": "Cores.Workflow.C5",
@@ -8474,6 +8496,24 @@
     }
   ],
   "faults": [
+    {
+      "id": "child-todo-treats-architect-as-person",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ChildStart",
+      "refutes": "Workflow.ChildStart.architect_keeps_or_observes",
+      "witness": "Workflow.ChildStart.Faults.refutes_architect_as_person",
+      "test": "TestLean_ChildStart_refutes_architect_as_person",
+      "valid_test": "TestChildTodoAgreesWithLean"
+    },
+    {
+      "id": "child-todo-ignores-phase",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ChildStart",
+      "refutes": "Workflow.ChildStart.first_start_iff_admitted",
+      "witness": "Workflow.ChildStart.Faults.refutes_ignore_phase",
+      "test": "TestLean_ChildStart_refutes_ignore_phase",
+      "valid_test": "TestChildTodoAgreesWithLean"
+    },
     {
       "id": "go-unrelated-task-moot",
       "kind": "go",

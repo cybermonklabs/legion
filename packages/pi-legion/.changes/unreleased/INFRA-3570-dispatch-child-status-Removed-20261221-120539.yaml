@@ -1,0 +1,11 @@
+kind: Removed
+body: |-
+  The Legion tool no longer offers `set_status`, `release_children` or `rerun_child`. Use
+  `dispatch issue-update` from the authenticated session. A managing architect can move its own
+  unstarted, unpaused child to `todo`; only a person or the project's controller can park, resume
+  a paused child, or close it by hand: `escalate` now carries an architect's request for those to
+  the controller. `register_plan` takes a plan only for an issue of the architect's own live tree,
+  so a member of a parked tree takes one once Dispatch's parent link moves it there.
+time: 2026-12-21T12:05:39Z
+custom:
+    Issue: INFRA-3570

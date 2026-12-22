@@ -273,11 +273,6 @@ type overrides struct {
 	// the lane's goroutine, so a test can act while the daemon records a move that Dispatch may not
 	// show yet, and release the row by returning. nil, in production, tells no one.
 	beforeOutboxStatusWrite func(record.OutboxRow)
-	// statusWriteRead is api.Options.StatusWriteRead: told of each status write of set_status,
-	// release_children and rerun_child once the route holds the reading it writes at and before
-	// the write goes to Dispatch, on the route's goroutine, so a test can act on Dispatch between
-	// the two and release the write by returning. nil, in production, tells no one.
-	statusWriteRead func(ctx context.Context, route, issue string)
 	// dropConsumedEvent answers whether the workflow's handlers skip a fact the intake consumers
 	// delivered (workflowRuntime.consumerHandlers): the event is acknowledged and recorded as
 	// applied (processed_events), as every delivered event is, and nothing of the workflow acts
@@ -685,15 +680,11 @@ type plan struct {
 	// did not write.
 	enqueue func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
 	// enqueueOnce also marks an event in processed_events, for adoption notices across restarts.
-	enqueueOnce func(ctx context.Context, issue, eventID string, notice record.Notice) (bool, error)
-	// holdOutbox, beforeStartTask, gateRegistrationRead, statusWriteRead, afterSignOffStatusWrite,
-	// beforeOutboxStatusWrite, dropConsumedEvent and failOutboxFinish are the overrides of those
-	// names; nil holds, runs, tells, drops and fails nothing.
+	enqueueOnce             func(ctx context.Context, issue, eventID string, notice record.Notice) (bool, error)
 	holdOutbox              func(record.OutboxRow) bool
 	outboxLaneCount         func(int)
 	beforeStartTask         func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
 	gateRegistrationRead    func(ctx context.Context, issue string)
-	statusWriteRead         func(ctx context.Context, route, issue string)
 	afterSignOffStatusWrite func(ctx context.Context, issue string)
 	beforeOutboxStatusWrite func(record.OutboxRow)
 	dropConsumedEvent       func(intake.Fact) bool
@@ -816,7 +807,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		strandedReportContext: o.strandedReportContext,
 		beforeServingLatched:  o.beforeServingLatched,
 		pluginRelaunchable:    pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
-		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, statusWriteRead: o.statusWriteRead, dropConsumedEvent: o.dropConsumedEvent,
+		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, dropConsumedEvent: o.dropConsumedEvent,
 		outboxLaneCount:         o.outboxLaneCount,
 		afterSignOffStatusWrite: o.afterSignOffStatusWrite, beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,
 		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,

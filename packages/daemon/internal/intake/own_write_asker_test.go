@@ -84,8 +84,7 @@ func (r *ownWriteRig) rows() []string {
 	return held
 }
 
-// routeWrite is a route's status write of the issue to status at reading, asked by requester and
-// person, under a key of its own.
+// Use the stored operation key so the cases exercise rows that can survive a daemon restart.
 func routeWrite(reading int64, status string, requester claim.Role, person string) record.OwnWriteAsker {
 	return record.OwnWriteAsker{Issue: ownWriteIssue, ReadingSeq: reading, Status: status, Requester: requester, Person: person,
 		Operation: "legion:set_status:" + ownWriteIssue + ":" + string(requester) + person}
@@ -152,7 +151,7 @@ func TestAnEventTakesTheAskerOfTheWriteItIsTheEventOf(t *testing.T) {
 			fact: echoOf(7, "todo"), want: want{requester: claim.RoleController, move: true}},
 		{name: "the echo of the operator's write", rows: []record.OwnWriteAsker{routeWrite(4, "todo", record.RequesterPerson, "operator")},
 			fact: echoOf(5, "todo"), want: want{requester: record.RequesterPerson, person: "operator", move: true}},
-		{name: "the echo of an architect's rerun", rows: []record.OwnWriteAsker{routeWrite(4, "todo", claim.RoleArchitect, "")},
+		{name: "the echo of a recorded architect todo", rows: []record.OwnWriteAsker{routeWrite(4, "todo", claim.RoleArchitect, "")},
 			fact: echoOf(5, "todo"), want: want{requester: claim.RoleArchitect, move: true}},
 		{name: "a person's own move", rows: []record.OwnWriteAsker{routeWrite(4, "todo", claim.RoleController, "")},
 			fact: DispatchIssue{Key: ownWriteIssue, Seq: 5, Type: "issue.updated", Status: "todo", PersonActor: "a-person"}, want: want{person: "a-person"}},
@@ -211,25 +210,25 @@ func TestAnEventTakesTheAskerOfTheWriteItIsTheEventOf(t *testing.T) {
 }
 
 // An echo that takes its route's asker is the route's own fact as the handlers read it: the asker,
-// the person, StatusMoveSeq and the daemon's own actor of OwnStatusWrite for the same write, so its
-// status is a move even where the record already shows Dispatch at that status. Applied first, the
-// route's own fact takes the row, and the echo after it, at the same sequence, takes nothing.
+// StatusMoveSeq and the daemon's own actor of OwnStatusWrite for the same write, so its status is
+// a move even where the record already shows Dispatch at that status. Applied first, the route's
+// own fact takes the row, and the echo after it, at the same sequence, takes nothing.
 func TestAnEchoThatTakesItsAskerIsTheRoutesOwnFact(t *testing.T) {
 	t.Parallel()
 	written := dispatch.Issue{Key: ownWriteIssue, Status: "todo", LastSeq: 5, ResolvedRepo: "acme/widgets"}
-	own := OwnStatusWrite(written, record.RequesterPerson, "operator")
+	own := OwnStatusWrite(written, claim.RoleController)
 
 	rig := newOwnWriteRig(t)
-	rig.record(routeWrite(4, "todo", record.RequesterPerson, "operator"))
+	rig.record(routeWrite(4, "todo", claim.RoleController, ""))
 	echo := rig.apply(echoOf(5, "todo"))
 	if echo.Requester != own.Requester || echo.PersonActor != own.PersonActor || echo.StatusMoveSeq != own.StatusMoveSeq || echo.DaemonActor != own.DaemonActor ||
 		echo.Seq != own.Seq || echo.Status != own.Status {
-		t.Fatalf("the echo reached the handlers as %+v, want the asker, person, move, actor, sequence and status of the route's own fact %+v", echo, own)
+		t.Fatalf("the echo reached the handlers as %+v, want the asker, move, actor, sequence and status of the route's own fact %+v", echo, own)
 	}
 
 	rig = newOwnWriteRig(t)
-	rig.record(routeWrite(4, "todo", record.RequesterPerson, "operator"))
-	if got := rig.apply(own); got.Requester != record.RequesterPerson || got.PersonActor != "operator" {
+	rig.record(routeWrite(4, "todo", claim.RoleController, ""))
+	if got := rig.apply(own); got.Requester != claim.RoleController {
 		t.Fatalf("the route's own fact reached the handlers as %+v, want its own asker", got)
 	}
 	if left := rig.rows(); len(left) != 0 {
@@ -417,13 +416,9 @@ func TestTheEventLogSettlesAWriteWhoseOutcomeItsWriterNeverLearned(t *testing.T)
 	}
 }
 
-// A view, an Observed fact prepared in place of no event (release_children's view of a child
-// Dispatch already showed todo, a turn's re-read), is no event: applied to an issue the workflow does
-// not record, it takes no row, and the echo of the route's write that comes after it still takes
-// the route's asker. A view prepared in place of an event takes the rows below that event: once
-// the issue is recorded, that event, the route's echo, reaches the handlers with the route's asker.
-// The negative control is the release before, which took the rows below the view's settled
-// sequence, so the echo after the plain view took nothing.
+// A plain Dispatch view may show todo at a later sequence than the write's echo.
+// It must leave the asker row for the echo. If the view was prepared for that event
+// and the issue already exists, the original event reaches the handlers with its asker.
 func TestAViewTakesNoAskerAndLeavesItToTheEcho(t *testing.T) {
 	t.Parallel()
 	t.Run("a plain view of an issue the workflow does not record", func(t *testing.T) {

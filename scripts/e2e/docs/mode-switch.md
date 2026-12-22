@@ -23,7 +23,7 @@ The run keeps each text whole:
 
 - `resume-task.txt`, the task that stands for the notice after a person approves the second root's spec while that root waits on them.
 
-- `child-architect-prompt.md`, the child architect's composed prompt after the first root releases it.
+- `child-architect-prompt.md`, the child architect's composed prompt while the child is planning in the first root's tree, after the person moves it to todo in Dispatch.
 
 The two controls capture the same files from a scratch copy carrying one mutation (`mode-switch/mutate.py`):
 `no-owning-notice` removes the workflow's owning-the-work message from the notice and resume task; `no-owning-mode` removes the mode from the architect texts.

@@ -203,7 +203,7 @@ func TestPrepareReadsTheDispatchChainAboveAParent(t *testing.T) {
 // a backlog child of a running tree is recorded as a root of its own and takes no slot or architect
 // with one free. The boot walks the chain as its listing shows it, so a listed ancestor costs no
 // read of Dispatch.
-func TestBootReconcileHoldsATodoUnderAnUnreleasedChildOfALiveTree(t *testing.T) {
+func TestBootReconcileHoldsATodoUnderABacklogChildOfALiveTree(t *testing.T) {
 	t.Parallel()
 	const tree, parent, child = "CAPTURE-168", "CAPTURE-169", "CAPTURE-214"
 	ctx := context.Background()
@@ -309,7 +309,7 @@ func TestBootReconcileHoldsATodoUnderAnUnreleasedChildOfALiveTree(t *testing.T) 
 // is held only while that parent is under the tree: once a person moves the parent out of it, the
 // parent's own event leaves the issue a root of its own under no live tree, and it queues and takes
 // the free slot as any labelled todo root does. Its own next event must not be what releases it.
-func TestATodoHeldUnderAnUnreleasedChildQueuesOnceItsParentLeavesTheLiveTree(t *testing.T) {
+func TestATodoHeldUnderAnUnrecordedParentQueuesOnceTheParentLeavesTheLiveTree(t *testing.T) {
 	t.Parallel()
 	const tree, parent, child = "LEGION-168", "LEGION-169", "LEGION-214"
 	ctx := context.Background()
@@ -476,11 +476,8 @@ func (l *ancestryLine) waiting(key string) bool {
 	return waiting
 }
 
-// A labelled todo issue whose chain reaches a running tree through a recorded member of it is held
-// under that tree's root, as release_children's walk of the chain reaches the root. Once a person
-// moves that member out from under the tree, the member's own event, though the workflow records
-// it, reads the held issue's chain again, and the issue takes the free slot: release_children
-// would no longer reach it from the tree, so nothing would ever release it.
+// The ancestor's committed parent change must clear the hold on its descendant even though
+// the descendant receives no event of its own.
 func TestAnAncestryHeldRootQueuesOnceARecordedAncestorLeavesTheLiveTree(t *testing.T) {
 	t.Parallel()
 	const tree, member, parent, child = "LEGION-168", "LEGION-170", "LEGION-169", "LEGION-214"
@@ -558,10 +555,8 @@ func TestARootHeldPastAParkedRootOnItsChainTakesNoSlot(t *testing.T) {
 	}
 }
 
-// An event of an issue on no held root's chain reads nothing of Dispatch and reads no chain again;
-// an event of a key on one held root's chain reads that root's chain again, and no other's; and
-// release_children's view of a child (prepareObserved) reads no chain again at all, though the
-// same issue's event would.
+// Only the live event can invalidate other roots' ancestry. An observed row for that same
+// issue must not stand in for a parent-link change.
 func TestARereadReadsOnlyTheRootsWhoseChainHoldsTheEventsIssue(t *testing.T) {
 	t.Parallel()
 	const tree, movedParent, moved, keptParent, kept, unrelated = "LEGION-168", "LEGION-171", "LEGION-215", "LEGION-169", "LEGION-214", "LEGION-300"
@@ -582,7 +577,7 @@ func TestARereadReadsOnlyTheRootsWhoseChainHoldsTheEventsIssue(t *testing.T) {
 	line.client.reads = nil
 	observed, err := line.w.prepareObserved(ctx, intake.ObservedIssue(line.client.issues[movedParent]))
 	if err != nil || observed.Reread != nil || line.client.reads[movedParent] != 0 {
-		t.Fatalf("release_children's view of %s prepared as %#v, %v, reading %v from Dispatch; want no chain read again", movedParent, observed, err, line.client.reads)
+		t.Fatalf("the observed view of %s prepared as %#v, %v, reading %v from Dispatch; want no chain read again", movedParent, observed, err, line.client.reads)
 	}
 
 	line.client.reads = nil

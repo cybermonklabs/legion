@@ -17,10 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A route's own status write says who asked for it (Requester), and the person who asked through
-// the operator's grant (PersonActor), on the event OwnStatusWrite makes. Both reach the handlers
-// when the fact api's recordOwnStatusWrite builds applies to a recorded issue, where the event the
-// view was prepared in place of is what applies.
+// An observed issue has no actor of its own. When it carries a recorded status event
+// instead, the handlers must see the event's requester.
 func TestAnOwnWriteSaysWhoAsked(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -37,17 +35,15 @@ func TestAnOwnWriteSaysWhoAsked(t *testing.T) {
 	for i, tc := range []struct {
 		name      string
 		requester claim.Role
-		person    string
 	}{
-		{"the controller's set_status", claim.RoleController, ""},
-		{"an architect's rerun_child", claim.RoleArchitect, ""},
-		{"the operator's legion issue status", record.RequesterPerson, "operator"},
+		{"the controller's todo", claim.RoleController},
+		{"an architect's todo", claim.RoleArchitect},
 	} {
 		written := dispatch.Issue{Key: "ACME-1", Title: "ACME-1", Status: "todo", Rank: "A", HandedOver: true, LastSeq: int64(2 + i), ResolvedRepo: "acme/widgets"}
-		event := OwnStatusWrite(written, tc.requester, tc.person)
-		if event.Requester != tc.requester || event.PersonActor != tc.person || !event.DaemonActor || event.StatusMoveSeq != written.LastSeq {
-			t.Fatalf("%s's event = %+v, want Requester %q and PersonActor %q on the daemon's own status move, proved at its sequence %d",
-				tc.name, event, tc.requester, tc.person, written.LastSeq)
+		event := OwnStatusWrite(written, tc.requester)
+		if event.Requester != tc.requester || event.PersonActor != "" || !event.DaemonActor || event.StatusMoveSeq != written.LastSeq {
+			t.Fatalf("%s's event = %+v, want Requester %q and no PersonActor on the daemon's own status move, proved at its sequence %d",
+				tc.name, event, tc.requester, written.LastSeq)
 		}
 		view := ObservedIssue(written)
 		view.Delivered = &event
@@ -55,8 +51,8 @@ func TestAnOwnWriteSaysWhoAsked(t *testing.T) {
 		if _, err := ApplyFact(ctx, counted, "api", "own-write-"+string(rune('a'+i)), view, recorder); err != nil {
 			t.Fatalf("apply %s: %v", tc.name, err)
 		}
-		if len(seen) != 1 || seen[0].Requester != tc.requester || seen[0].PersonActor != tc.person {
-			t.Fatalf("the handlers saw %+v for %s, want one fact with Requester %q and PersonActor %q", seen, tc.name, tc.requester, tc.person)
+		if len(seen) != 1 || seen[0].Requester != tc.requester || seen[0].PersonActor != "" {
+			t.Fatalf("the handlers saw %+v for %s, want one fact with Requester %q and no PersonActor", seen, tc.name, tc.requester)
 		}
 	}
 }

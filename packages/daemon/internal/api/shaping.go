@@ -441,9 +441,12 @@ func identityAnswer(id AnswerID) bool { return registry().identityAnswers[id] }
 // have rows of their own in shapeAnswer now. AnswerPlanRegister keeps its row here although the
 // running-step and several-tasks entries later added `running`, `needs` and `added` to it: its case
 // of shapeAnswer, which runs before the identity check, takes each off a caller below its entry.
+// answerWaveRelease keeps its row as its frozenAnswers row stays, although its route is removed
+// and no handler writes it: these rows are what the numbered entries recorded, which no entry
+// edits.
 var frozenIdentityAnswers = []AnswerID{AnswerHealth, AnswerNoContent,
 	AnswerGrant, AnswerHandoffComplete, AnswerEmptyObject, AnswerFreshSession,
-	AnswerCompact, AnswerTurnOutcome, AnswerWaveRelease, AnswerProjectPause, AnswerProjectResume,
+	AnswerCompact, AnswerTurnOutcome, answerWaveRelease, AnswerProjectPause, AnswerProjectResume,
 	AnswerPlanRegister, AnswerIntakeReplay, AnswerIntakeDiscard}
 
 // tookOff is what one shaping of the state took off that body: the rows of stateNarrowings and

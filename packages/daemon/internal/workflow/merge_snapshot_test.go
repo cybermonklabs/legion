@@ -446,7 +446,7 @@ func TestTheTakeOfALinkedMergeFillsNothingIntoTheSnapshotOfTheSameNumber(t *test
 			if err != nil {
 				return err
 			}
-			holds, err := rig.engine.closeMerged(ctx, tx, s, pr, pr)
+			holds, _, err := rig.engine.closeMerged(ctx, tx, s, pr, pr)
 			if err == nil && len(holds) == 0 {
 				err = fmt.Errorf("the take of %s's merge found nothing that holds the close, want the owed read of %s", prName(repo, waitRootNumber),
 					prName(deploy, waitRootNumber+1))

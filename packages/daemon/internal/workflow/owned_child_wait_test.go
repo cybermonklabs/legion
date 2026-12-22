@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -786,12 +785,12 @@ func TestEveryGenerationAdvanceClearsTheChildWaitOwner(t *testing.T) {
 		advance func(ctx context.Context, tx pgx.Tx, engine *Engine, issue record.Issue, root record.Issue) error
 		refused bool
 	}{
-		{name: "adoption of a todo member", advance: func(ctx context.Context, tx pgx.Tx, engine *Engine, issue, root record.Issue) error {
-			issue.Status = "todo"
-			return engine.moveIntoTree(ctx, tx, issue, root, intake.AdoptedChild{Issue: issue.Key, Parent: root.Key})
+		{name: "queued root with todo", advance: func(ctx context.Context, tx pgx.Tx, engine *Engine, issue, root record.Issue) error {
+			issue.Status, issue.Parent = "todo", record.ParentOf(root.Key)
+			return engine.moveIntoTree(ctx, tx, issue, root)
 		}},
-		{name: "adoption of a member parked at done", advance: func(ctx context.Context, tx pgx.Tx, engine *Engine, issue, root record.Issue) error {
-			return engine.moveIntoTree(ctx, tx, issue, root, intake.AdoptedChild{Issue: issue.Key, Parent: root.Key})
+		{name: "parked record of a queued root's tree", advance: func(ctx context.Context, tx pgx.Tx, engine *Engine, issue, root record.Issue) error {
+			return engine.moveIntoTree(ctx, tx, issue, root)
 		}},
 		{name: "re-entry of a child", advance: func(ctx context.Context, tx pgx.Tx, engine *Engine, issue, _ record.Issue) error {
 			return engine.ReenterChild(ctx, tx, issue, RecordedFact(issue))

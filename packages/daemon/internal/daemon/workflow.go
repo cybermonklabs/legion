@@ -63,7 +63,7 @@ type workflowRuntime struct {
 	// route, never to the controller; without a topic they are logged as undelivered.
 	alerts *alertline.Route
 	// Nil for a workflow that authenticates with dispatch_token_file.
-	putProjectController func(context.Context, string, *string, int64) (dispatch.ProjectControllerRecord, error)
+	putProjectController func(context.Context, string, dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error)
 	// controllerP0 is `controller_p0`, which each outbox's controller publication reads.
 	controllerP0 bool
 	// recordStore is the Postgres store openWorkflow builds records over (projectRecords), kept so
@@ -331,9 +331,9 @@ type workflowRuntime struct {
 	// (readAnswered, deferUnreadIssues), under recoveringMu. silenced is, by the same
 	// repository, each issue whose apply said nothing because the repository was unread
 	// (noteUnread), which the repository's recovery takes into its scope whatever the issue
-	// resolves to by then; releaseWaits is, by repository, each child a release_children left
-	// unrecorded on it (awaitRecovery), whose architect the recovery tells of each it did not
-	// record (tellReleaseWaits), and which leave with the repository's own marker where a pass
+	// resolves to by then; childTodoWaits tracks Todo children still unrecorded on each unread
+	// repository (awaitRecovery). The recovery tells the architect about children it does not
+	// record (tellChildTodoWaits). The waits leave with the repository's unread marker where a pass
 	// stops reading GitHub for it (settleRecovery, tellLetGoWaits); recoveryHeldSince is when a
 	// recovery's listing was first found held with waits to tell (zero for none), so a hold past
 	// the read bounds' holdBound (repositoryReadBounds) tells them, and recoveryBoundChecked
@@ -351,15 +351,11 @@ type workflowRuntime struct {
 	recoveringMu         sync.Mutex
 	recovering           map[string]bool
 	silenced             map[string]map[string]bool
-	releaseWaits         map[string]map[string]releaseWait
+	childTodoWaits       map[string]map[string]childTodoWait
 	recoveryHeldSince    time.Time
 	recoveryBoundChecked bool
 	recheckAfter         func(time.Duration) <-chan time.Time
-	// listedWritesOwed is each recorded issue a listing left out of admission because the read of
-	// its event log for the write of its listed status failed on Dispatch's side
-	// (listedWriteLeftOut), with what the retry after the boot owes it (listedWriteOwed), under
-	// listedWritesMu: that retry, the refresher's eighth job, reads each one again
-	// (retryListedWritesOnce).
+	// listedWritesOwed is under listedWritesMu.
 	listedWritesMu   sync.Mutex
 	listedWritesOwed map[string]listedWriteOwed
 	// issueReconcileWake is the issue reconcile's wake, the refresher's ninth job (reconcileOwed),
@@ -856,9 +852,7 @@ func (w *workflowRuntime) reconcile(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// The issues the listing left out on a read of the write of their listed status that failed on
-	// Dispatch's side are read again once the boot is over (retryListedWritesOnce).
-	w.oweListedWrites(leftOut)
+	w.replaceOwedListedWrites(leftOut)
 	// The boot's listing is read before the catch-up, the API and the consumers apply any fact, so
 	// no applied fact should be newer than it and it should refuse no summary (reconcileListing).
 	// A summary it did refuse leaves its issue unrecorded until that issue's next event or the next
@@ -879,11 +873,10 @@ func (w *workflowRuntime) reconcile(ctx context.Context) error {
 // commits it answers the keys admission found older than an issue fact of theirs the daemon
 // applied and so recorded nothing from (admit's Reconcile), for a recovery to keep in the scope of
 // its next pass. The boot's listing finds none: it is read after every fact the daemon applied
-// before it starts, and before the consumers apply any. It answers too each recorded issue it left
-// out of admission on a read of the write of its listed status that failed on Dispatch's side
-// (listedWriteLeftOut), with what the retry after the boot owes it, for the boot's reconcile and
-// the retry to owe it (oweListedWrites); a recovery's listing takes no recorded issue, so it
-// leaves none out. watch, where one is given, is filled in the listing's own transaction
+// before it starts, and before the consumers apply any. It answers too each issue it left out of
+// admission on a read of its event log that failed on Dispatch's side (listedWriteLeftOut), with
+// what the retry after the boot owes it (replaceOwedListedWrites, addOwedListedWrites). watch,
+// where one is given, is filled in the listing's own transaction
 // (listingWatch): the issue reconcile's (reconcileIssues), which counts a repair only where that
 // transaction changed the record.
 func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatch.IssueSummary, keep func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool, boot bool, watch *listingWatch) ([]string, map[string]listedWriteOwed, error) {
@@ -926,13 +919,11 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	if err != nil {
 		return nil, nil, err
 	}
+	histories := w.prefetchListedChildTodoHistories(ctx, records, walk, issues, scope)
 	listed := make([]intake.DispatchIssue, 0, len(scope))
-	// leftOut is each recorded issue this listing leaves out of admission on a failed read of the
-	// write of its listed status (listedWriteLeftOut), with what the retry after the boot owes it
-	// once the listing commits.
 	leftOut := map[string]listedWriteOwed{}
 	reconcile := watch != nil
-	for _, summary := range scope {
+	for i, summary := range scope {
 		fact := intake.ListedIssue(summary)
 		// The links of the row the issue reconcile read for this key ride on the fact, where the
 		// read is the summary itself: admission takes them where it applies the summary, at once
@@ -945,20 +936,14 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 			}
 		}
 		labelledTriageRoot := fact.LabelledTriageRoot()
+		recorded := records[summary.Key]
+		unrecordedChildTodo := recorded == nil && fact.ChildTodo()
 		switch {
-		// Every recorded issue of the listing is prepared, whatever its status, and so is every
-		// todo: admission's reconcile has the engine follow Dispatch's resolution for each issue it
-		// holds a record of (admit's applySummary, workflow.Engine.ApplyRepositoryChange), and a
-		// correction writes only what a preparation read of GitHub for it. The boot's listing
-		// reads GitHub for no repository, so its preparation of a recorded issue Dispatch moved
-		// asks for the follow after the boot instead (prepareRecorded), which reads it; a
-		// recovery's listing takes no recorded issue, and the retry after the boot
-		// (retryListedWritesOnce) takes only the recorded issues a listing left out, whose preparation
-		// reads GitHub as an event's does. An unrecorded todo is what admission records, from the
-		// repository this reads for it. Only a todo that queues under its parent takes an ancestry
-		// (intake.DispatchIssue.QueuesUnderParent), so an issue of any other status gains none: it
-		// gains the repository read alone.
-		case records[summary.Key] != nil || fact.Status == "todo":
+		// An unrecorded child todo whose author the listing did not read is left out of admission's
+		// decision, so that no todo whose author nobody read is taken for an authorized one.
+		case unrecordedChildTodo && !sourceRead(histories, i):
+			continue
+		case recorded != nil || fact.Status == "todo":
 			prepared, err := w.prepareListed(ctx, records, walk, fact, boot)
 			if err != nil {
 				return nil, nil, fmt.Errorf("prepare the repository of %s for admission: %w", summary.Key, err)
@@ -976,43 +961,6 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 			fact.Ancestry, fact.RepositoryRead = prepared.Ancestry, prepared.RepositoryRead
 			fact.RepositoryRefusal, fact.RepositoryRefusalKind = prepared.RepositoryRefusal, prepared.RepositoryRefusalKind
 			fact.PreparedAgainst = prepared.PreparedAgainst
-			// The listing carries no write id and no author, so a recorded issue's fact takes them
-			// from the status change it shows, where listedWrite reads one. A person's proven move
-			// carries that change's sequence (intake.DispatchIssue.StatusMoveSeq), so it bypasses the
-			// edit test when it returns to the last observed Dispatch status only while the record
-			// has not applied that change when the fact applies (workflow's statusMoved). It names
-			// that person too (intake.DispatchIssue.PersonActor), as the change's own event would, so
-			// a request it makes keeps who asked, and a done or a backlog it shows is that person's.
-			// A session's change other than the daemon's own names that session
-			// (intake.DispatchIssue.ActorSession), by the rule the decoder names an event's session by,
-			// so the engine sets its lifecycle status back as it sets back that change's own event
-			// (workflow's sessionStatusWrite), rather than taking it as a person's move.
-			// A read that failed on Dispatch's side leaves the issue out of admission's decision,
-			// its record and identity as they stand, and owes it to the caller that reads it again,
-			// the retry after the boot or the issue reconcile; every other failed read fails the
-			// listing (listedWriteLeftOut says which is which).
-			if recorded := records[summary.Key]; recorded != nil {
-				change, err := w.listedWrite(ctx, *recorded, fact, decides[summary.Key])
-				if w.listedWriteLeftOut(summary.Key, err, reconcile, reconcile && !issueStale(*recorded, summary)) {
-					leftOut[summary.Key] = listedWriteOwed{seq: summary.LastSeq, inWorkflow: record.InWorkflow(*recorded)}
-					continue
-				}
-				if err != nil {
-					return nil, nil, fmt.Errorf("prepare the write of the status the listing shows of %s for admission: %w", summary.Key, err)
-				}
-				if change != nil {
-					fact.DaemonActor = change.DaemonActor
-					if change.Actor.Person() {
-						fact.StatusMoveSeq, fact.PersonActor = change.Seq, change.Person()
-					}
-					if change.Actor.Kind == "session" && !change.DaemonActor {
-						fact.ActorSession = change.Actor.ID
-					}
-					if change.WriteID != "" {
-						fact.WriteID, fact.WriteSeq = change.WriteID, change.Seq
-					}
-				}
-			}
 		case labelledTriageRoot:
 			// A labelled triage root the workflow records nothing of, which the arm above takes
 			// every recorded one out of. The listing carries no actor, so the setter is read from
@@ -1043,6 +991,29 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 			}
 			if err != nil {
 				return nil, nil, fmt.Errorf("prepare who set the label of %s for admission: %w", summary.Key, err)
+			}
+		}
+		if recorded != nil {
+			change, err := w.listedWrite(ctx, *recorded, fact, decides[summary.Key])
+			if w.listedWriteLeftOut(summary.Key, err, reconcile, reconcile && !issueStale(*recorded, summary)) {
+				leftOut[summary.Key] = listedWriteOwed{summarySeq: summary.LastSeq, wasInWorkflow: record.InWorkflow(*recorded)}
+				continue
+			}
+			if err != nil {
+				return nil, nil, fmt.Errorf("prepare the write of the status the listing shows of %s for admission: %w", summary.Key, err)
+			}
+			if change != nil {
+				fact.TakeStatusSource(*change)
+			}
+		}
+		if unrecordedChildTodo {
+			err := histories[i].take(&fact)
+			if err != nil && w.listedWriteLeftOut(summary.Key, err, reconcile, false) {
+				leftOut[summary.Key] = listedWriteOwed{summarySeq: summary.LastSeq, wasUnrecordedTodoChild: true}
+				continue
+			}
+			if err != nil {
+				return nil, nil, err
 			}
 		}
 		listed = append(listed, fact)

@@ -39,6 +39,16 @@ func TestUnfinishedHoldsOnEveryBlockerThatIsNotDone(t *testing.T) {
 			want: []string{"LEGION-901"},
 		},
 		{
+			name: "unfinished blockers keep their order and repeats",
+			rows: map[string]Row{
+				"LEGION-900": {Status: "todo", Blockers: []string{"LEGION-903", "LEGION-901", "LEGION-902", "LEGION-903"}},
+				"LEGION-901": {Status: "done"},
+				"LEGION-902": {Status: "in_progress"},
+			},
+			key:  "LEGION-900",
+			want: []string{"LEGION-903", "LEGION-902", "LEGION-903"},
+		},
+		{
 			name: "a key with no row of its own waits on nothing",
 			rows: map[string]Row{"LEGION-901": {Status: "todo"}},
 			key:  "LEGION-900",
@@ -61,18 +71,6 @@ func TestUnfinishedHoldsOnEveryBlockerThatIsNotDone(t *testing.T) {
 				t.Fatalf("Unfinished(%s) = %#v, want %#v in the row's own order", tc.key, got, tc.want)
 			}
 		})
-	}
-}
-
-// UnfinishedOf judges a list its caller holds, so an issue the mirror has no row of yet is judged
-// all the same, and by the same rule as a mirrored one: a blocker with no row is not done.
-func TestUnfinishedOfJudgesAListWhoseIssueHasNoRow(t *testing.T) {
-	rows := map[string]Row{"LEGION-901": {Status: "done"}, "LEGION-902": {Status: "in_progress"}}
-	if got, want := UnfinishedOf(rows, []string{"LEGION-901", "LEGION-902", "LEGION-903"}), []string{"LEGION-902", "LEGION-903"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("UnfinishedOf = %#v, want %#v in the list's own order", got, want)
-	}
-	if got := UnfinishedOf(rows, nil); got == nil || len(got) != 0 {
-		t.Fatalf("UnfinishedOf of no blockers = %#v, want an empty list", got)
 	}
 }
 

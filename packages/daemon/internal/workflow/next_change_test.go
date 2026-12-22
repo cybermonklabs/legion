@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -73,15 +74,20 @@ func (r *waitRig) readAt(issue string, generation uint64, answer record.CheckRea
 func (r *waitRig) observe(fact intake.DispatchIssue) {
 	r.t.Helper()
 	r.fact(fact)
-	if err := store.Transact(r.t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	recordStatusObservation(r.t, r.pool, r.engine, fact)
+}
+
+func recordStatusObservation(t *testing.T, pool *pgxpool.Pool, engine *Engine, fact intake.DispatchIssue) {
+	t.Helper()
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := record.NewStore().Issue(ctx, tx, fact.Key)
 		if err != nil || issue == nil || issue.Outdates(record.EventSeq, fact.Seq) {
 			return err
 		}
 		issue.Status, issue.DispatchStatus, issue.LastDispatchSeq = fact.Status, fact.Status, fact.Seq
-		return r.engine.WriteIssue(ctx, tx, *issue)
+		return engine.WriteIssue(ctx, tx, *issue)
 	}); err != nil {
-		r.t.Fatalf("record the observation of %s at sequence %d: %v", fact.Key, fact.Seq, err)
+		t.Fatalf("record the observation of %s at sequence %d: %v", fact.Key, fact.Seq, err)
 	}
 }
 

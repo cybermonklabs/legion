@@ -379,7 +379,7 @@ func TestAnIssueReachingMergingOnAMergedPullRequestWaitsForItsTree(t *testing.T)
 // Which members hold a merged root's close up: an issue is in the workflow when its status is one
 // the workflow runs in and its phase is short of done, so a child in backlog and a child already
 // done hold it not at all, while one held because its worker ran out of launches does. So does a
-// released child that has not started a phase: the merged root's close waits for it too.
+// todo child that has not started a phase: the merged root's close waits for it too.
 func TestWhichChildrenHoldAMergedRootsCloseUp(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

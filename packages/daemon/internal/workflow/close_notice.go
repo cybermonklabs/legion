@@ -114,16 +114,20 @@ func (e *Engine) tellKeptTurns(ctx context.Context, tx pgx.Tx, issue record.Issu
 
 // movedBy names who moved the issue of fact out of the workflow, for the notice a close publishes
 // to a kept turn (closedTurnNotice): the person who wrote the event (PersonActor), else the role
-// that asked a route's own write (Requester), else the session that wrote it (ActorSession), else
-// Legion itself (DaemonActor). An event that names none of them is said to name no actor.
+// that asked a route's own write (Requester), else the session that wrote it
+// (intake.DispatchIssue.StatusSession), else a person who wrote it through a session's bearer
+// (PersonScoped), whom Dispatch names by no name, else Legion itself (DaemonActor). An event
+// that names none of them is said to name no actor.
 func movedBy(fact intake.DispatchIssue) string {
 	switch {
 	case fact.PersonActor != "":
 		return "the person " + fact.PersonActor
 	case fact.Requester != "":
 		return "the " + string(fact.Requester) + " (through Legion)"
-	case fact.ActorSession != "":
-		return "session " + fact.ActorSession
+	case fact.StatusSession() != "":
+		return "session " + fact.StatusSession()
+	case fact.PersonScoped && fact.ActorSession != "":
+		return "a person (through session " + fact.ActorSession + ")"
 	case fact.DaemonActor:
 		return "Legion"
 	}

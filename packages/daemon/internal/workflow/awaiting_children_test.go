@@ -22,9 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The parent and the open child most of these tests stand up (dispatch://INFRA-3320 R9 to R12):
-// LEGION-208, a root of its own at work on its open pull request #42, and LEGION-209, a Dispatch
-// child of it that its architect filed and has not released, which is open (record.ChildOpen).
 const (
 	cwParent = "LEGION-208"
 	cwChild  = "LEGION-209"
@@ -293,7 +290,7 @@ func TestTheAwaitingChildrenNoticeNamesTheWaitAndCarriesWhatItReplaces(t *testin
 				"The wait ends when no child under " + cwParent + " is open",
 				"goes back to the start it held by itself",
 				"(" + waitingOnChildren + ")",
-				"A child you released and a child you did not release leave by the same status write. " + record.EndChildRule,
+				record.ChildStatusRule,
 			}, tc.carries...) {
 				if !strings.Contains(notice.Reason, want) {
 					t.Fatalf("the notice's reason %q does not say %q", notice.Reason, want)
@@ -325,34 +322,22 @@ func TestTheChildrenNoticesEndEachCycleSentenceWithAFullStop(t *testing.T) {
 	}
 }
 
-// The children-first notice suggests no move of a child under another issue of the parent's tree,
-// since an open child holds every phase start of the issue it stands under, so that issue would
-// wait too (dispatch://INFRA-3320 R11, "so the texts stop suggesting it"): the one move it names
-// takes a child out from under the parent to an issue outside its tree or to no parent, and it
-// says the child goes never under another issue of this tree, with the reason.
-func TestTheChildrenFirstNoticeNamesNoMoveUnderAnotherIssueOfTheTree(t *testing.T) {
+func TestTheChildrenFirstNoticeNamesTheWaitingChildAndWhoCanAct(t *testing.T) {
 	t.Parallel()
-	reason := ChildrenFirstNotice(record.ChildWait{Parent: cwParent, Open: []record.OpenChild{{Key: cwChild, Status: "todo"}}}).Reason
-	for _, want := range []string{
-		"moved out from under " + cwParent + " to an issue outside its tree or to no parent;",
-		"Move out from under " + cwParent + ", to no parent, only a child you have not released and that should not run now, and never under another issue of this tree: an open child holds every phase start of the issue it stands under.",
-	} {
-		if !strings.Contains(reason, want) {
-			t.Errorf("the children-first notice's reason %q does not say %q", reason, want)
+	notice := ChildrenFirstNotice(record.ChildWait{Parent: cwParent, Open: []record.OpenChild{{Key: cwChild, Status: "todo"}}})
+	if notice.Kind != ChildrenFirstNoticeKind || notice.Role != claim.RoleArchitect {
+		t.Fatalf("the children-first notice = %+v; want it addressed to the architect", notice)
+	}
+	for _, want := range []string{cwParent, cwChild + " (todo)", "dispatch issue-update --issue <KEY> --status todo", "person or the project's controller"} {
+		if !strings.Contains(notice.Reason, want) {
+			t.Errorf("the children-first notice %q does not name %q", notice.Reason, want)
 		}
 	}
 }
 
-// A child of another project counts as an open child of its parent, but the parent's architect
-// neither releases nor ends it: it runs as the top of a tree of its own, in its own project, once
-// it has the legion label. Each text that tells that architect to release and run each open child
-// says so once: the children-first notice, the awaiting_children notice, the sign-off's and the
-// close's refusals over an open Dispatch child, the retro-held notice of such a child, and the
-// WAITING_ON_CHILDREN refusal an architect receives.
 func TestTheChildrenWaitNoticesSayAChildOfAnotherProjectIsNotTheirs(t *testing.T) {
 	t.Parallel()
-	const sentence = "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
-		"once it has the legion label, and its own architect or a person moves it."
+	const sentence = "A child of another project runs in that project. Ask its own architect, controller or a person to act on it."
 	open := []record.OpenChild{{Key: "OTHR-9", Status: "todo"}, {Key: cwChild, Status: "backlog"}}
 	held := acceptanceHold{code: signOffChildOpen, names: openChildNames(open)}
 	signOff, refused := held.refusal(actSignOff, cwParent, "")
@@ -720,15 +705,6 @@ func TestAReleaseOfAHoldWithAnOpenChildWaitsOnTheChildren(t *testing.T) {
 // (ReturnFromChildren; dispatch://INFRA-3320 R12).
 const cwBackAsTesting = "goes back to testing by itself, or to %[1]s, the start it holds, if its pull request merged during the wait (a merge into another issue's branch is no merge of it)"
 
-// request_backward_move — the architect's and a worker's — and sign_off on a parent in
-// awaiting_children are refused WAITING_ON_CHILDREN, naming the open children and the start the
-// parent holds, and change nothing. A parent whose last open child has gone since the last pass is
-// told that the next pass brings it back. The parent holds a start of reviewing, which comes back as
-// testing, and both refusals say so. The architect's refusals end with its levers, the children:
-// how to act on them, the sentence on a status not taken yet and the rules for ending a child
-// (record.StatusNotTakenYet, record.EndChildRule), as every refusal over children still in the
-// workflow does. A worker acts on no child, so its refusal ends by naming the architect that does
-// and gives none of the architect's rules.
 func TestABackwardMoveAndASignOffOfAWaitingParentAreRefused(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -736,8 +712,8 @@ func TestABackwardMoveAndASignOffOfAWaitingParentAreRefused(t *testing.T) {
 	seedMirrorChild(t, pool, cwChild, "in_progress", cwParent)
 	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 	back := fmt.Sprintf(cwBackAsTesting, phase.Reviewing)
-	architects := "Act on the children: release one that should run, or move one out from under " + cwParent + " to an issue outside its tree or to no parent. " +
-		otherProjectChild + " " + record.StatusNotTakenYet + " " + record.EndChildRule
+	architects := "A child of another project runs in that project. Ask its own architect, controller or a person to act on it. " +
+		record.StatusNotTakenYet + " " + record.ChildStatusRule
 	workers := "The architect of " + cwParent + " acts on its children; tell it what you found."
 
 	for _, tc := range []struct {

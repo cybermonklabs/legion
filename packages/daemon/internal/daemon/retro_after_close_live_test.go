@@ -72,7 +72,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -335,37 +334,30 @@ func (r *retroLive) until(what string, bound time.Duration, cond func() bool) {
 
 // ---- the steps -----------------------------------------------------------------------------------
 
-// grandchild-closed (A1): T's architect releases child C and C's first phase starts; C's planner
-// runs C into implementing; C's architect files and releases grandchild G and G's first phase
-// starts; C's implementer pushes a head; C's architect writes done on G. A parent starts no phase
-// while a Dispatch child of it is open (main's awaiting_children, #4592): G's filing moves C, its
-// implementer in the middle of its phase, into awaiting_children, and the implementer pushes what
-// it has, as the move tells it to, and stops; G's close brings C back to implementing. G's retro
-// agent gets one task after the close, whose text holds each clause of R2 and names T's architect's
-// role topic, not C's; the retro completes with a plan rating; G's status stays done.
+// The grandchild's close must start its retro, route the retro's finding past the parent, and
+// return the parent to the implementation that was waiting on the grandchild.
 func (r *retroLive) grandchildClosed() {
 	c, g := r.newKey(), r.newKey()
 	r.child = c
 	r.board.place(c, "triage", r.tree, false)
-	r.releaseBy(r.root, c)
+	r.sessionTodo(r.root, c)
 	r.startsPlanning(c)
 	childArchitect := r.register(c, r.tree, claim.RoleArchitect)
 	r.childArchitect = childArchitect
 	r.walkTo(c, phase.Implementing)
 	implementer := r.registerTask(c, r.tree, claim.RoleImplementer)
 	r.board.place(g, "triage", c, false)
-	r.releaseBy(childArchitect, g)
+	r.sessionTodo(childArchitect, g)
 	r.startsPlanning(g)
 	r.waitPhase(c, phase.AwaitingChildren)
-	r.note("T's architect released %s, run into implementing, and %s's architect released %s, which started its first phase: %s waits for it in awaiting_children",
-		c, c, g, c)
+	r.note("after the architects' Dispatch todo moves, %s waits in awaiting_children on %s", c, g)
 	r.openPullRequest(c)
 	implementer.endTurn()
 	r.note("%s's implementer pushed head %s on pull request #%d and stopped", c, stepRecordsHead[:7], r.pullRequestOf(c))
 
 	mark := r.markOf(g, claim.RoleImplementer)
-	r.sessionWrite(childArchitect, g, "done")
-	r.note("%s's architect wrote done on %s: an issue.updated envelope, actor %s", c, g, childArchitect.session)
+	r.person(g, "done", c, false)
+	r.note("a person closed %s in Dispatch while %s waits on it", g, c)
 	agent, task := r.retroTask(g, r.tree, mark)
 	r.requireR2(g, r.tree, task.Message, childArchitect)
 	r.note("read back: one retro task went to %s (the implementer of %s, %s) after the close: %s", agent.token, g, r.launchKind(agent.token), firstLine(task.Message))
@@ -379,18 +371,16 @@ func (r *retroLive) grandchildClosed() {
 	r.note("read back: with %s closed, %s came back to implementing and its implementer took the task of the return", g, c)
 }
 
-// child-closed (A1): T's architect writes done on C, whose implementer pushed a head. The same as
-// the grandchild's: one task, whose text holds each clause of R2 and names T's architect's role
-// topic, not that of C's own architect, which step 1 registered; a retro that completes; C's status
-// stays done; and a backward move of C with the retro agent's grant is refused BACKWARD_REFUSED.
+// The retro of a child closed by a person reports to the root's architect, without giving its
+// implementer authority to move the closed child backward.
 func (r *retroLive) childClosed() {
 	c := r.child
 	if c == "" || r.childArchitect == nil {
 		r.fail("step 1 left no child C with its own architect registered")
 	}
 	mark := r.markOf(c, claim.RoleImplementer)
-	r.sessionWrite(r.root, c, "done")
-	r.note("%s's architect wrote done on %s: an issue.updated envelope, actor %s", r.tree, c, r.root.session)
+	r.person(c, "done", r.tree, false)
+	r.note("a person closed %s in Dispatch", c)
 	agent, task := r.retroTask(c, r.tree, mark)
 	r.requireR2(c, r.tree, task.Message, r.childArchitect)
 	r.note("read back: one retro task went to %s (the implementer of %s, which pushed the head) after the close, naming the role topic of %s's architect and not that of %s's own architect %s: %s",
@@ -1590,6 +1580,10 @@ func (r *retroLive) publishIssue(actor map[string]string, key, status, parent st
 		"key": key, "status": status, "title": key, "parent": parentKey, "rank": "M",
 		"labels": liveDispatchLabels(handed), "last_seq": seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
 	}
+	if parent != "" {
+		issue["changed"] = []string{"status"}
+		issue["status_rights"] = true
+	}
 	if len(blockers) > 0 {
 		issue["blocked_by"] = blockers
 	}
@@ -1622,40 +1616,12 @@ func (r *retroLive) backlogThenTodo(key, parent string, blockers []string, hande
 	r.waitProcessedAny(r.publishIssue(userActor, key, "todo", parent, blockers, handed))
 }
 
-// sessionWrite is by's own write of status on key in Dispatch, as Dispatch delivers it: the issue
-// as the board holds it, with by's session as its actor. An architect writes a status in Dispatch
-// itself with `dispatch issue-update`, and the daemon reads that write only from this event.
-func (r *retroLive) sessionWrite(by *retroAgent, key, status string) {
+func (r *retroLive) sessionTodo(by *retroAgent, key string) {
 	r.t.Helper()
 	r.board.mu.Lock()
 	issue := r.board.issues[key]
 	r.board.mu.Unlock()
-	r.publishIssue(map[string]string{"kind": "session", "id": by.session}, key, status, issue.parent, r.links.of(key), issue.handed)
-}
-
-// echo publishes the event of the daemon's own status write on key as Dispatch delivers it.
-func (r *retroLive) echo(key string) {
-	r.t.Helper()
-	r.board.mu.Lock()
-	issue := r.board.issues[key]
-	r.board.mu.Unlock()
-	r.publishIssue(map[string]string{"kind": "session", "id": dispatch.DaemonSession(key)}, key, issue.status, issue.parent, r.links.of(key), issue.handed)
-}
-
-// releaseBy is by's release_children of keys, as POST /legion/v1/waves/release with a grant by's
-// session buys now, and the daemon's write of todo to each child echoed back as Dispatch delivers it.
-func (r *retroLive) releaseBy(by *retroAgent, keys ...string) {
-	r.t.Helper()
-	status, body := by.post("/legion/v1/waves/release", api.WaveReleaseRequest{GrantID: by.grant(), Issues: keys})
-	if status != http.StatusOK {
-		r.fail("release_children of %v by %s's architect = %d %s, want 200", keys, by.issue, status, strings.TrimSpace(body))
-	}
-	for _, key := range keys {
-		if !r.board.wrote(key, "todo") {
-			r.fail("the release wrote no todo of %s to the Dispatch stand-in", key)
-		}
-		r.echo(key)
-	}
+	r.publishIssue(map[string]string{"kind": "session", "id": by.session}, key, "todo", issue.parent, r.links.of(key), issue.handed)
 }
 
 // todoChild is a person's move of a new child under parent to todo, which starts its first phase;

@@ -393,10 +393,7 @@ func settleSequences() []sequence {
 			start:   childOpen,
 			steps: []step{
 				{NewSettle(300), childOpenTold, []Effect{{ID: 4, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeRetroHeld, Task: "a",
-					Place: 5, Role: Implementer, Phase: Retro, Why: heldNoticeWords("these Dispatch children of it are open: LEG-8 (todo)",
-						"A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released. "+
-							"A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, once it has the legion label, and its own architect or a person moves it. "+
-							"A child that runs as a tree of its own is moved by its own architect or a person.", true)}}}},
+					Place: 5, Role: Implementer, Phase: Retro, Why: heldNoticeWords(heldBeforeRetro, signOffChildOpen, "LEG-8 (todo)")}}}},
 				unchanged(400, childOpenTold),
 			},
 		},
@@ -470,8 +467,7 @@ func settleSequences() []sequence {
 					s.Tasks[0].RetroHeldTold = []string{signOffChildInWorkflow}
 					s.LastEffect = 4
 				}), []Effect{{ID: 4, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeRetroHeld, Task: "a", Place: 5, Role: Implementer,
-					Phase: Retro, Why: heldNoticeWords("these issues beneath it are still in the workflow: LEG-9",
-						"A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done, or end it.", true)}}}},
+					Phase: Retro, Why: heldNoticeWords(heldBeforeRetro, signOffChildInWorkflow, "LEG-9")}}}},
 			},
 		},
 		{

@@ -12,13 +12,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A repository's recovery tells each child its release_children left unrecorded to the architect
-// that releases that child: its notice is queued on the child's parent when the record holds that
-// parent in the child's tree, so the owner walk takes it to the architect that owns that parent
-// (the parent's own while it holds its role, else the nearest one above it that does), and two
-// children under one parent share one notice. A child under the root, one whose parent is not
-// recorded, and one whose parent is recorded in another tree have no architect of the tree between
-// them and the root, so their notice is queued on the tree root, as every such notice was.
+// A Todo child still unrecorded after recovery is reported on its parent if the parent
+// is recorded in the child's tree. Siblings share a notice. A missing parent or a parent
+// recorded in another tree cannot route the notice, so those cases go to the root.
 func TestARecoveryTellsEachChildItDidNotRecordOnItsRecordedParent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -34,14 +30,14 @@ func TestARecoveryTellsEachChildItDidNotRecordOnItsRecordedParent(t *testing.T) 
 		putOutboxIssue(t, pool, records, issue)
 	}
 	w := &workflowRuntime{pool: pool, records: records, log: quietLogger()}
-	waits := map[string]releaseWait{
+	waits := map[string]childTodoWait{
 		"LEGION-3": {tree: root, parent: own},
 		"LEGION-4": {tree: root, parent: own},
 		"LEGION-5": {tree: root, parent: "LEGION-9"},
 		"LEGION-6": {tree: root, parent: root},
 		"LEGION-7": {tree: root, parent: foreign},
 	}
-	if err := w.tellReleaseWaits(ctx, []string{"zeta/tools"}, waits); err != nil {
+	if err := w.tellChildTodoWaits(ctx, []string{"zeta/tools"}, waits); err != nil {
 		t.Fatalf("tell the release waits: %v", err)
 	}
 
@@ -72,13 +68,13 @@ func TestARecoveryTellsEachChildItDidNotRecordOnItsRecordedParent(t *testing.T) 
 		names, not []string
 	}{
 		{[]string{
-			"LEGION-5 (its parent LEGION-9 is not recorded: release LEGION-9 first, then LEGION-5)",
-			"LEGION-6 (its parent LEGION-1 is recorded now: release LEGION-6 again)",
-			"LEGION-7 (its parent LEGION-50 is recorded now: release LEGION-7 again)",
+			"LEGION-5 (its parent LEGION-9 is not recorded; Legion cannot start LEGION-5 before its parent is recorded)",
+			"LEGION-6 (its parent LEGION-1 is recorded; read the child in Dispatch for its current wait)",
+			"LEGION-7 (its parent LEGION-50 is recorded; read the child in Dispatch for its current wait)",
 		}, []string{"LEGION-3", "LEGION-4"}},
 		{[]string{
-			"LEGION-3 (its parent LEGION-2 is recorded now: release LEGION-3 again)",
-			"LEGION-4 (its parent LEGION-2 is recorded now: release LEGION-4 again)",
+			"LEGION-3 (its parent LEGION-2 is recorded; read the child in Dispatch for its current wait)",
+			"LEGION-4 (its parent LEGION-2 is recorded; read the child in Dispatch for its current wait)",
 		}, []string{"LEGION-5", "LEGION-6", "LEGION-7"}},
 	} {
 		notice := got[i]

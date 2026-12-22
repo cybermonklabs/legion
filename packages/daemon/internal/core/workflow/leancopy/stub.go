@@ -9,4 +9,5 @@ var (
 	FaultMovedAt   = leanlink.Module{Name: "Cores.Workflow.Faults.Compare moved_at"}
 	FaultMovedBack = leanlink.Module{Name: "Cores.Workflow.Faults.Compare moved_back"}
 	ReadAnswer     = leanlink.Module{Name: "Cores.Workflow.Link read answer"}
+	ChildTodo      = leanlink.Module{Name: "Cores.Workflow.Link child todo"}
 )

@@ -7,11 +7,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The children-first wait is read from the mirror's parent column (Store.DispatchChildren), and
-// it ends when the child is released and leaves the workflow, is closed, is moved to icebox, or
-// is moved out from under the parent. A person can do the last one in two ways: move the child
-// to another parent, or take the parent off it altogether. Dispatch reports both the same way,
-// as the issue's parent now, so the mirror has to take "no parent" as the fact it is.
+// Children-first reads the mirror's parent column. Removing a link must write an
+// explicit no-parent value; a missing value would leave the old relationship in place.
 func TestTheMirrorTakesAChildOutFromUnderItsParent(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)

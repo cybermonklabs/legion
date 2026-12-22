@@ -10,7 +10,12 @@ package api
 // recorded field, unless the field is a row of AcceptedByName below, and a later daemon that
 // reads no body at a recorded route, unless the route is a row of RemovedRoutes below.
 
-import "reflect"
+import (
+	"net/http"
+	"reflect"
+
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
 
 // AcceptedField is one field of a plugin's request body that a contract took out of its request
 // type and that this daemon still reads by name, because a plugin below that contract sends it.
@@ -54,18 +59,14 @@ var frozenAcceptedByName = []AcceptedField{
 			"which no daemon at contract 86 or later makes, so true is refused (READY_RETIRED)"},
 }
 
-// childRouteRemovedContract is the contract of version.go's entry for dispatch://INFRA-3178,
-// which removed the child route removedChildRoute now answers: the owning architect writes the
-// child's status in Dispatch instead. frozenContracts names it, as the entry's constant.
-const childRouteRemovedContract = 205
+const parkRouteRemovedContract = 205
 
 // RemovedRoutes is every route a recorded contract's plugin sends a body to that this daemon
 // reads no body at any more, with the first contract whose plugin does not call it: the rows of
 // the numbered entries (frozenRemovedRoutes) and then each entry's (contracts.go). The daemon
-// still registers each such route and answers every call with a refusal of its own that says what
-// the caller does instead, so a plugin below that contract is told why its call did nothing, where
-// an unregistered route would answer "no route". The route reads no body, so no body it is sent
-// is refused as an unknown member.
+// still registers each such route and answers every call with removedRoute's refusal, so a plugin
+// below that contract is told what to do instead, where an unregistered route would answer "no
+// route". The route reads no body, so no body it is sent is refused as an unknown member.
 //
 // The request gate reads it (request_shapes_test.go). A record of a route that no row of
 // pluginRequests reads passes only where this table names the route at a contract above the
@@ -75,8 +76,17 @@ func RemovedRoutes() map[string]int { return registry().removedRoutes }
 
 // frozenRemovedRoutes is the rows of RemovedRoutes that the numbered entries removed.
 var frozenRemovedRoutes = map[string]int{
-	// The child route removedChildRoute answers.
-	"POST /legion/v1/children/park": childRouteRemovedContract,
+	"POST /legion/v1/children/park": parkRouteRemovedContract,
+}
+
+// removedRoute answers an older plugin's call of a route in RemovedRoutes. Each of them wrote an
+// issue's status for its caller, which the caller writes in Dispatch with its own session. It
+// answers 410 ROUTE_REMOVED: an older plugin's tool gives its agent the code and the reason of any
+// 4xx as the call's result, where a 502 or a 503 would be retried and STALE_PLUGIN_CONTRACT would
+// end the plugin.
+func (s *server) removedRoute(w http.ResponseWriter, r *http.Request) {
+	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route is removed. Write the status in Dispatch with your own session; "+
+		"Dispatch decides whether you may, and the daemon takes the write from its event. "+record.ChildStatusRule)
 }
 
 // requestDecoded is told the pattern of the route and the Go type of every body decodeJSON

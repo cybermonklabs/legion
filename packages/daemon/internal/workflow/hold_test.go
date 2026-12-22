@@ -425,28 +425,8 @@ func TestARetrysTaskNamesThePullRequest(t *testing.T) {
 	}
 }
 
-// A todo written on a held root whose tree does not linger releases the hold, which is the
-// effect of its architect's retry_or_escalate with retry (R7): the issue returns to the phase
-// the hold came from, the hold is cleared, and that phase's role is started with its task,
-// carrying the daemon's own reason, which names the status write that made the release — no
-// caller of the status route names one. The release writes the Dispatch status of the phase the
-// issue ends in, as a phase transition writes it, so the board shows the phase the issue works
-// and a later todo on the same issue is a status change again. Nothing else moves: the
-// generation, the pass, the rounds, the conflict rounds, the backward moves, the cap count and
-// the admission slot all stand as they were.
-//
-// A person's move in the Dispatch dashboard and the daemon's own write — which the controller's
-// set_status and an operator's `legion issue status` both reach the record as — are the same event
-// here, so each is a row. Each row then fails the worker again, which holds the issue a second
-// time, and writes todo again: the second release runs as the first did, because the first
-// recorded the event it took with the recorded status kept rather than leaving the record to
-// say the issue is todo.
-//
-// The last two rows are releases whose own path moves the issue — a hold from testing whose
-// head is red, and a hold from reviewing whose round is decided — where the phase the issue
-// ends in is not the phase the hold came from. The status written is that phase's either way,
-// which is the whole of R7: the move's own write reaches Dispatch at a status it does not show,
-// or is never queued at all, and the release's is the write the board stands on.
+// Restoring the phase's status in Dispatch makes a later todo a move rather than
+// an edit of an issue that already shows todo.
 func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-208"
@@ -581,16 +561,9 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 	})
 }
 
-// A todo a session wrote on a held root whose tree runs is none of the moves that release the hold
-// (TestATodoOnAHeldRootReleasesTheHold): the workflow reads who wrote the status before it reads
-// the hold (sessionStatusWrite), and a session's lifecycle status is set back. The hold stays from
-// the phase it is from, and the root keeps its generation and its counts. The record keeps its own
-// status, in_progress, and takes the observation: Dispatch shown at todo, at the event's sequence.
-// Legion writes no status of a phase the issue works: it writes its own status back over the todo,
-// in a set-back that names the todo and its sequence (record.ReassertStatusWrite). No worker is
-// started, so no worker is told anything. A session that holds a claim in the tree, the tree's
-// architect here, is an agent, and nobody is told; a session that holds none, from outside the
-// tree, has the tree's architect told, in a status-reasserted notice.
+// An unproven session todo on a running root must not release a hold or reset the
+// worker's counters. Record what Dispatch showed so the set-back can be fenced at
+// that event's sequence without starting a worker.
 func TestASessionsTodoOnAHeldRootKeepsTheHold(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-208"

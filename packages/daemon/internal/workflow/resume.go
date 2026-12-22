@@ -163,7 +163,8 @@ func (e *Engine) handBackRefusedStarts(ctx context.Context, tx pgx.Tx) error {
 }
 
 // AwaitBoot holds, until the fact of this process's boot, applied under source and eventID
-// (intake.DaemonBooted), has been applied, a merge in merging (closeMerged), the close of an issue
+// (intake.DaemonBooted), has been applied, the take of a merge (closeMerged) by an issue that may
+// take it (mayTakeItsMerge: in merging, or a child held for a stopped task), the close of an issue
 // in verifying (judgeCloseNoting) and the opening of its production checks (openChecksInVerifying).
 // Facts apply while the boot still reads the running issues' links from Dispatch and GitHub, and
 // until that read lands the store lacks each link Dispatch gained while no daemon of this release
@@ -179,7 +180,7 @@ func (e *Engine) AwaitBoot(source, eventID string) {
 }
 
 // awaitsBoot says whether the boot AwaitBoot names is still to be applied as tx reads the store,
-// so whether a merge in merging, the close of an issue in verifying or the opening of its
+// so whether the take of a merge, the close of an issue in verifying or the opening of its
 // production checks waits for it: its fact's mark commits with the fact (record.Store.Processed),
 // so the answer holds under the fact lock, and inside the boot's own transaction the fact is
 // already applied, since its mark is taken before its handlers run.
@@ -552,8 +553,10 @@ func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspe
 }
 
 // sweepMerged takes every merge of the project's issues that GitHub already reported while the
-// issue awaited it (booted): the merge of the pull request of its task that merges, the one its
-// merger's run names, ended or not, and before any run the one the record ranks
+// issue may take it (booted, mayTakeItsMerge): it awaits it in merging, or it is a child held for a
+// stopped task, whose merge waits while another task of its plan is not done
+// (stoppedChildMergeScope). The merge is that of the pull request of its task that merges, the one
+// its merger's run names, ended or not, and before any run the one the record ranks
 // (record.Store.MergeRunPullRequestRow), which that task takes (pullRequestScope), so a merged pull
 // request of another task of its plan takes nothing. A release before left such an issue in
 // merging, waiting for the issues beneath it, and so does a merge this process applied before its
@@ -576,7 +579,7 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 		return err
 	}
 	for _, listed := range issues {
-		if !awaitsMerge(listed) {
+		if !mayTakeItsMerge(listed) {
 			continue
 		}
 		pr, err := e.store.MergeRunPullRequestRow(ctx, tx, listed.Key)
@@ -587,7 +590,7 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 			continue
 		}
 		issue, err := e.store.Issue(ctx, tx, listed.Key)
-		if err != nil || issue == nil || !awaitsMerge(*issue) {
+		if err != nil || issue == nil || !mayTakeItsMerge(*issue) {
 			if err != nil {
 				return err
 			}
@@ -600,11 +603,11 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 		if err != nil {
 			return err
 		}
-		holds, err := e.closeMerged(ctx, tx, s, pr, nil)
+		holds, eligible, err := e.closeMerged(ctx, tx, s, pr, nil)
 		if err != nil {
 			return err
 		}
-		if len(holds) > 0 {
+		if !eligible || len(holds) > 0 {
 			continue
 		}
 		e.logOnCommit(ctx, "workflow: the boot takes the merge of an issue whose pull request merged before the upgrade", "issue", issue.Key,

@@ -7,14 +7,13 @@ import (
 	"flag"
 	"io"
 	"os"
-	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
+	"github.com/sjawhar/envoy/clitest"
 	"github.com/sjawhar/legion/daemon/internal/registry"
 )
 
@@ -49,9 +48,6 @@ func treeOf(root *cobra.Command) string {
 	return strings.Join(treeLines(root), "\n") + "\n"
 }
 
-// `legion`'s tree is the golden one: `config check`, `config reference` and `issue status` where
-// they are, `start` without --check-config, and the commands a program runs hidden. Each case
-// after the walk is a full invocation against a test double, with its exit code and effect.
 func TestLegionTreeGolden(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (legionState).
 	got := treeOf(newRoot(io.Discard, io.Discard, processWorkspace()))
@@ -103,28 +99,6 @@ func TestLegionTreeGolden(t *testing.T) {
 			t.Fatalf("legion config-reference --json = %d, stdout %q, stderr %q; want 2 naming legion config reference", code, stdout, stderr)
 		}
 	})
-	t.Run("issue status sets the status through the daemon", func(t *testing.T) {
-		daemon := newControllerDaemon(t)
-		tokenFile := writeFile(t, "operator-token", controllerOperatorToken+"\n")
-		code, stdout, stderr := legionRun(t, "issue", "status", "DEMO-1", "todo", "--operator-token-file", tokenFile, "--port", strconv.Itoa(daemon.port), "--sequence", "3")
-		if code != 0 {
-			t.Fatalf("legion issue status DEMO-1 todo = %d, stdout %q, stderr %q; want 0", code, stdout, stderr)
-		}
-		if got := daemon.dispatch.writes; !slices.Equal(got, []string{"DEMO-1=todo"}) {
-			t.Fatalf("Dispatch was asked for %v, want one write of DEMO-1=todo", got)
-		}
-	})
-	t.Run("status <issue> <status> names issue status", func(t *testing.T) {
-		daemon := newControllerDaemon(t)
-		tokenFile := writeFile(t, "operator-token", controllerOperatorToken+"\n")
-		code, stdout, stderr := legionRun(t, "status", "DEMO-1", "todo", "--operator-token-file", tokenFile, "--port", strconv.Itoa(daemon.port))
-		if code != 2 || stdout != "" || !strings.Contains(stderr, `"legion issue status DEMO-1 todo --sequence <n>"`) {
-			t.Fatalf("legion status DEMO-1 todo = %d, stdout %q, stderr %q; want 2 naming legion issue status", code, stdout, stderr)
-		}
-		if requests := daemon.requests(); len(requests) != 0 {
-			t.Fatalf("%d requests reached the daemon, want none", len(requests))
-		}
-	})
 	t.Run("a mutant that keeps config-reference at the top fails the walk", func(t *testing.T) {
 		mutant := newRoot(io.Discard, io.Discard, processWorkspace())
 		moved := newConfigReferenceCommand(io.Discard, io.Discard)
@@ -134,6 +108,31 @@ func TestLegionTreeGolden(t *testing.T) {
 			t.Fatal("a tree with config-reference at the top level reads as the golden tree")
 		}
 	})
+}
+
+func TestLegionRejectsIssueStatusWrites(t *testing.T) {
+	// Not parallel: it sets LEGION_DAEMON_URL for the whole process (t.Setenv).
+	daemon := clitest.NewRecorder(t)
+	t.Setenv("LEGION_DAEMON_URL", daemon.URL())
+	for _, row := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"top-level status", []string{"status", "DEMO-1", "todo"}, "legion status: name one team"},
+		{"issue status", []string{"issue", "status", "DEMO-1", "todo", "--sequence", "3", "--operator-token-file", "operator-token"},
+			`legion issue: unknown command "status" for "legion issue"`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			code, stdout, stderr := legionRun(t, row.args...)
+			if code != 2 || stdout != "" || !strings.HasPrefix(stderr, row.want) {
+				t.Errorf("legion %v = %d, stdout %q, stderr %q; want exit 2 with %q", row.args, code, stdout, stderr, row.want)
+			}
+		})
+	}
+	if requests := daemon.Requests(); len(requests) != 0 {
+		t.Errorf("rejected commands reached the daemon: %q", requests)
+	}
 }
 
 // legionRun runs `legion args…` in this process and answers what it exited with and printed.

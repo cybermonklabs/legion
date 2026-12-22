@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
@@ -56,9 +57,6 @@ const (
 	openLaterIdentity
 )
 
-// writeEvent is one issue.updated event of the child's Dispatch event log, as EventsAfter serves it,
-// at seq: by the daemon's own session where by is "daemon" and by a person otherwise, moving the
-// child to status, and carrying writeID where it is set (the marked write's own event).
 func writeEvent(seq int64, by, status, writeID string) json.RawMessage {
 	return childEvent(seq, by, status, writeID, "status")
 }
@@ -70,11 +68,6 @@ func editEvent(seq int64, by, status string) json.RawMessage {
 	return childEvent(seq, by, status, "", "title")
 }
 
-// childEvent is one issue.updated event of the child's Dispatch event log, as EventsAfter serves
-// it, at seq: by the daemon's own session where by is "daemon", another session where it is
-// "session", the person b-person where it is "b-person", and the person a-person otherwise. It
-// leaves the child at status, names changed as the field changed (none where empty), and carries
-// writeID where it is set.
 func childEvent(seq int64, by, status, writeID, changed string) json.RawMessage {
 	actor := map[string]string{"kind": "user", "id": "a-person"}
 	switch by {
@@ -82,10 +75,26 @@ func childEvent(seq int64, by, status, writeID, changed string) json.RawMessage 
 		actor = map[string]string{"kind": "session", "id": dispatch.DaemonSession(writeChild)}
 	case "session":
 		actor = map[string]string{"kind": "session", "id": "ses_worker"}
+	case "controller":
+		actor = map[string]string{"kind": "session", "id": "ses_controller"}
 	case "b-person":
 		actor = map[string]string{"kind": "user", "id": "b-person"}
+	case "person-token":
+		actor = map[string]string{"kind": "session", "id": "ses_persons_token"}
 	}
 	payload := map[string]any{"key": writeChild, "status": status, "title": writeChild, "external_links": []any{}}
+	// Dispatch marks each status change it authorized on a managed child (status_rights): the
+	// controller's, and the daemon's own. A person's write through a person-scoped token names the
+	// token's session, and Dispatch marks it by_person.
+	switch {
+	case by == "controller":
+		payload["status_rights"] = true
+		payload["status_role"] = "controller"
+	case by == "daemon" && changed == "status":
+		payload["status_rights"] = true
+	case by == "person-token":
+		payload["by_person"] = true
+	}
 	if changed != "" {
 		payload["changed"] = []string{changed}
 	}
@@ -269,11 +278,9 @@ func writeReasserts(t *testing.T, pool *store.Pool) []record.StatusWrite {
 //   - with no identity or an identity already matched, the log is read, and the listing takes
 //     main's path: the guard's kept change with its status written back over the todo, as above,
 //     and an edit respectively;
-//   - a parked child, out of the workflow with no close (parkedWriteChild), whose listing shows
-//     todo: its log is read only while an identity is open (record.Store.OpenStatusWrites); with
-//     none, nothing is read and the todo re-enters the child at generation 3; with one, read after
-//     a person's backlog and testing, the marked write is the newest status change, matched at its
-//     sequence, and the child stays parked, with Dispatch's todo at the listing's sequence;
+//   - a parked child whose listing shows Todo needs the actual writer from the log even if no
+//     marked write is open. A person's Todo re-enters the child. The daemon's own marked write
+//     from an earlier change instead leaves it parked, with its write matched at its sequence;
 //   - a page the client cannot read (an *dispatch.EventLogError) and a log the daemon cannot decode:
 //     the child is left out of admission's decision, its record and its identity as they stand, with
 //     one ERROR line naming it, the event's place in the log and its sequence, and the listing goes
@@ -371,8 +378,8 @@ func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
 			log: []json.RawMessage{writeEvent(2, "daemon", "todo", write)}, reads: 1, matched: -1, child: guarded(2), reasserted: 2},
 		{name: "the status source is read with a matched identity", identity: matchedIdentity, status: "todo", seq: 3,
 			log: []json.RawMessage{commentEvent(3)}, reads: 1, matched: 2, child: kept(3)},
-		{name: "a parked child's log is not read without an identity", identity: noIdentity, parked: true, status: "todo", seq: 3,
-			log: []json.RawMessage{writeEvent(3, "person", "todo", "")}, reads: 0, matched: -1, child: reentered},
+		{name: "a parked child's Todo source is read without an identity", identity: noIdentity, parked: true, status: "todo", seq: 3,
+			log: []json.RawMessage{writeEvent(3, "person", "todo", "")}, reads: 1, matched: -1, child: reentered},
 		{name: "a parked child's log is read with an open identity", identity: openLaterIdentity, parked: true, status: "todo", seq: 5,
 			log:   []json.RawMessage{writeEvent(3, "person", "testing", ""), writeEvent(4, "daemon", "todo", write), commentEvent(5)},
 			reads: 1, matched: 4, child: keptParked(5)},
@@ -577,18 +584,15 @@ func TestABootListingOfAClosedChildTakesTheAuthorOfItsNewestStatusChange(t *test
 	}
 }
 
-// The boot listing's request on a closed child names the person whose own todo the issue's event
-// log shows (listedWrite), as that todo's own event would (intake's decoder). The child has no
-// proof of its merge, so the request waits for its merge read, which keeps who asked: only that
-// person's done then ends it with no pull request. A session's todo names nobody, and any person's
-// done ends that request.
 func TestABootListingsRequestNamesThePersonWhoseTodoTheLogShows(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, by, person string
+		requester        claim.Role
 	}{
-		{name: "a person's todo", by: "person", person: "a-person"},
-		{name: "a session's todo", by: "session"},
+		{name: "a person's todo", by: "person", person: "a-person", requester: record.RequesterPerson},
+		{name: "the controller's todo", by: "controller", requester: claim.RoleController},
+		{name: "an unproven session's todo", by: "session"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w, client, _ := writeBoard(t, noIdentity, "", "todo", 2, []json.RawMessage{writeEvent(2, tc.by, "todo", "")}, nil)
@@ -609,8 +613,14 @@ func TestABootListingsRequestNamesThePersonWhoseTodoTheLogShows(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("read the merge read of %s: %v", writeChild, err)
 			}
-			if pending == nil || pending.Read.Requester != record.RequesterPerson || pending.Read.Person != tc.person {
-				t.Fatalf("the merge read of %s after the listing's todo = %+v, want a person's request naming %q", writeChild, pending, tc.person)
+			if tc.requester == "" {
+				if pending != nil {
+					t.Fatalf("the merge read of %s after an unproven session's Todo = %+v, want none", writeChild, pending)
+				}
+				return
+			}
+			if pending == nil || pending.Read.Requester != tc.requester || pending.Read.Person != tc.person {
+				t.Fatalf("the merge read of %s after the listing's Todo = %+v, want requester %q and person %q", writeChild, pending, tc.requester, tc.person)
 			}
 		})
 	}
@@ -619,7 +629,8 @@ func TestABootListingsRequestNamesThePersonWhoseTodoTheLogShows(t *testing.T) {
 // A person's backlog that the boot listing shows on a closed child whose merge the record cannot
 // prove confirms that the work never merged (workflow's closedHistoryMove), as the backlog's own
 // event would: the listing names the person whose status change the issue's event log shows
-// (listedWrite). A session's backlog names nobody and confirms nothing.
+// (listedWrite), and takes a person's backlog through a person-scoped token, which names the
+// token's session, as a person's. A session's backlog names nobody and confirms nothing.
 func TestABootListingsPersonsBacklogConfirmsNeverMergedWork(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -627,6 +638,7 @@ func TestABootListingsPersonsBacklogConfirmsNeverMergedWork(t *testing.T) {
 		confirmed bool
 	}{
 		{name: "a person's backlog", by: "person", confirmed: true},
+		{name: "a person's backlog through a person-scoped token", by: "person-token", confirmed: true},
 		{name: "a session's backlog", by: "session"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1084,6 +1096,9 @@ func liveChildStatusEvent(seq int64, by, status, changed string) json.RawMessage
 	if changed != "" {
 		payload["changed"] = []string{changed}
 	}
+	if by == "daemon" && changed == "status" {
+		payload["status_rights"] = true
+	}
 	raw, err := json.Marshal(map[string]any{
 		"id": seq, "issue_key": writeChild, "project": "CAPTURE", "seq": seq,
 		"type": "issue.updated", "actor": actor, "notify": true, "payload": payload,
@@ -1202,5 +1217,190 @@ func TestABootListingOfAClosedChildReadsAcrossAnEventPageBoundary(t *testing.T) 
 		if got == nil || got.Phase != phase.Done || got.Status != "testing" || got.DispatchStatus != "testing" || got.LastDispatchSeq != 204 {
 			t.Fatalf("page-2 person round trip did not apply testing: got %+v", got)
 		}
+	})
+}
+
+// The unrecorded todo issues the tests below add to writeBoard's listing: architectTodo, a child
+// of writeRoot, and grandchildTodo, a child of architectTodo; strayTodo, a child of strayParent,
+// an unlabelled backlog issue the workflow does not record, at the top of its chain.
+const architectTodo, grandchildTodo, strayParent, strayTodo = "CAPTURE-890", "CAPTURE-891", "CAPTURE-892", "CAPTURE-893"
+
+// childTodoSummary is the listing's summary of key, an unrecorded todo under parent at sequence 2,
+// labelled for Legion where handed is set.
+func childTodoSummary(key, parent, rank string, handed bool) dispatch.IssueSummary {
+	return dispatch.IssueSummary{Key: key, ResolvedRepo: "acme/widgets", Title: key, Status: "todo", Rank: rank, Parent: &parent, HandedOver: handed, LastSeq: 2}
+}
+
+// childTodoLog is key's Dispatch event log as EventsAfter serves it: session's move of key to todo
+// at sequence 2, which Dispatch marked as authorized (status_rights) where authorized is set.
+func childTodoLog(key, session string, authorized bool) []json.RawMessage {
+	payload := map[string]any{"key": key, "status": "todo", "title": key, "changed": []string{"status"}}
+	if authorized {
+		payload["status_rights"] = true
+	}
+	raw, err := json.Marshal(map[string]any{"id": 2, "issue_key": key, "seq": 2, "type": "issue.updated", "notify": true,
+		"actor": map[string]string{"kind": "session", "id": session}, "payload": payload})
+	if err != nil {
+		panic(err)
+	}
+	return []json.RawMessage{raw}
+}
+
+// The boot listing reads the Dispatch event log of an unrecorded todo child only where the child's
+// parent chain, as the listing shows it, reaches an issue the workflow records or one labelled for
+// Legion, or the child carries the label itself (prefetchListedChildTodoHistories): a pass of
+// admission records such a child only under a recorded parent, under a parent the same pass
+// records first (admit's parentsFirst), or as a root of its own. It takes from that log who set the
+// todo (childTodoHistory.take, intake.NewestStatusChange), and admission records only a todo
+// Dispatch authorized, at todo for admission's first start. Each case runs the whole boot reconcile
+// over writeBoard with writeChild closed:
+//
+//   - the managing architect's marked todo under writeRoot: recorded in writeRoot's tree;
+//   - a session's unmarked todo under writeRoot: read, and recorded nowhere;
+//   - a grandchild's todo under a todo child the same pass records: read, and recorded in
+//     writeRoot's tree with its parent where marked, nowhere where not;
+//   - a todo under an unlabelled backlog issue nothing records: no read, and no record, whoever
+//     set it;
+//   - a labelled todo under that issue: read, and recorded as a root of its own.
+func TestTheBootListingReadsWhoSetAnUnrecordedChildsTodoOnlyOnAChainLegionHolds(t *testing.T) {
+	t.Parallel()
+	marked := func(key string) []json.RawMessage { return childTodoLog(key, "ses_architect", true) }
+	unmarked := func(key string) []json.RawMessage { return childTodoLog(key, "ses_worker", false) }
+	stray := dispatch.IssueSummary{Key: strayParent, ResolvedRepo: "acme/widgets", Title: strayParent, Status: "backlog", Rank: "D", LastSeq: 1}
+	for _, tc := range []struct {
+		name   string
+		listed []dispatch.IssueSummary
+		logs   map[string][]json.RawMessage
+		// reads is the number of reads of each listed key's event log, and trees the tree each
+		// listed key is recorded in, "" for none.
+		reads map[string]int
+		trees map[string]string
+	}{
+		{name: "the managing architect's marked todo under the recorded parent",
+			listed: []dispatch.IssueSummary{childTodoSummary(architectTodo, writeRoot, "A1", false)},
+			logs:   map[string][]json.RawMessage{architectTodo: marked(architectTodo)},
+			reads:  map[string]int{architectTodo: 1}, trees: map[string]string{architectTodo: writeRoot}},
+		{name: "a session's unmarked todo under the recorded parent",
+			listed: []dispatch.IssueSummary{childTodoSummary(architectTodo, writeRoot, "A1", false)},
+			logs:   map[string][]json.RawMessage{architectTodo: unmarked(architectTodo)},
+			reads:  map[string]int{architectTodo: 1}, trees: map[string]string{architectTodo: ""}},
+		{name: "a grandchild's unmarked todo under a child the same pass records",
+			listed: []dispatch.IssueSummary{childTodoSummary(grandchildTodo, architectTodo, "A2", false), childTodoSummary(architectTodo, writeRoot, "A1", false)},
+			logs:   map[string][]json.RawMessage{architectTodo: marked(architectTodo), grandchildTodo: unmarked(grandchildTodo)},
+			reads:  map[string]int{architectTodo: 1, grandchildTodo: 1}, trees: map[string]string{architectTodo: writeRoot, grandchildTodo: ""}},
+		{name: "a grandchild's marked todo under a child the same pass records",
+			listed: []dispatch.IssueSummary{childTodoSummary(grandchildTodo, architectTodo, "A2", false), childTodoSummary(architectTodo, writeRoot, "A1", false)},
+			logs:   map[string][]json.RawMessage{architectTodo: marked(architectTodo), grandchildTodo: marked(grandchildTodo)},
+			reads:  map[string]int{architectTodo: 1, grandchildTodo: 1}, trees: map[string]string{architectTodo: writeRoot, grandchildTodo: writeRoot}},
+		{name: "a marked todo under an unlabelled issue nothing records",
+			listed: []dispatch.IssueSummary{stray, childTodoSummary(strayTodo, strayParent, "D1", false)},
+			logs:   map[string][]json.RawMessage{strayTodo: marked(strayTodo)},
+			reads:  map[string]int{strayParent: 0, strayTodo: 0}, trees: map[string]string{strayParent: "", strayTodo: ""}},
+		{name: "an unmarked todo under an unlabelled issue nothing records",
+			listed: []dispatch.IssueSummary{stray, childTodoSummary(strayTodo, strayParent, "D1", false)},
+			logs:   map[string][]json.RawMessage{strayTodo: unmarked(strayTodo)},
+			reads:  map[string]int{strayParent: 0, strayTodo: 0}, trees: map[string]string{strayParent: "", strayTodo: ""}},
+		{name: "a labelled marked todo under an unlabelled issue nothing records",
+			listed: []dispatch.IssueSummary{stray, childTodoSummary(strayTodo, strayParent, "D1", true)},
+			logs:   map[string][]json.RawMessage{strayTodo: marked(strayTodo)},
+			reads:  map[string]int{strayParent: 0, strayTodo: 1}, trees: map[string]string{strayParent: "", strayTodo: strayTodo}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, client, logs := writeBoard(t, noIdentity, "", record.DoneStatus, 1, nil, nil)
+			putOutboxIssue(t, w.pool, w.records, closedWriteChild())
+			client.listed = append(client.listed, tc.listed...)
+			for key, log := range tc.logs {
+				client.logs[key] = log
+			}
+
+			if err := w.reconcile(t.Context()); err != nil {
+				t.Fatalf("reconcile: %v", err)
+			}
+
+			for key, want := range tc.reads {
+				if got := client.logReads[key]; got != want {
+					t.Errorf("the event log of %s was read %d times, want %d", key, got, want)
+				}
+			}
+			for key, tree := range tc.trees {
+				got := readIssue(t, w.pool, key)
+				switch {
+				case tree == "" && got != nil:
+					t.Errorf("%s after the listing = %+v, want no record", key, got)
+				case tree != "" && (got == nil || got.Tree != tree || got.Status != "todo"):
+					t.Errorf("%s after the listing = %+v, want it recorded at todo in the tree of %s", key, got, tree)
+				}
+			}
+			if lines := loggedMessages(t, logs.String(), leftOutLine); len(lines) != 0 {
+				t.Errorf("the listing logged %v, want no issue left out", lines)
+			}
+		})
+	}
+}
+
+// A listing leaves out of admission an unrecorded todo child under writeRoot whose event log read
+// Dispatch answered with a 5xx, with one ERROR line naming it, and applies the rest of the
+// listing; the retry after the boot reads the log again, and admission records the child the
+// managing architect's marked todo moved (retryListedWritesOnce): the boot's listing, and a
+// repository recovery's, which owes the child to that retry too.
+func TestTheRetryAfterTheBootTakesAnUnrecordedChildTodoAListingLeftOutOnAServerError(t *testing.T) {
+	t.Parallel()
+	board := func(t *testing.T) (*workflowRuntime, *eventLogDispatch, *syncBuffer) {
+		t.Helper()
+		w, client, logs := writeBoard(t, noIdentity, "", record.DoneStatus, 1, nil, nil)
+		putOutboxIssue(t, w.pool, w.records, closedWriteChild())
+		client.listed = append(client.listed, childTodoSummary(architectTodo, writeRoot, "A1", false))
+		client.logs[architectTodo] = childTodoLog(architectTodo, "ses_architect", true)
+		client.logErrs[architectTodo] = &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "DATABASE_UNAVAILABLE", Message: "database unavailable"}
+		return w, client, logs
+	}
+	leftOut := func(t *testing.T, w *workflowRuntime, logs *syncBuffer) {
+		t.Helper()
+		if got := readIssue(t, w.pool, writeTodo); got == nil {
+			t.Fatalf("%s has no record after the listing left %s out, want the listing to go on and record it", writeTodo, architectTodo)
+		}
+		if got := readIssue(t, w.pool, architectTodo); got != nil {
+			t.Fatalf("%s after the listing = %+v, want no record while its log is unread", architectTodo, got)
+		}
+		if lines := loggedMessages(t, logs.String(), serverErrorLine); len(lines) != 1 || lines[0]["level"] != "ERROR" ||
+			lines[0]["issue"] != architectTodo || lines[0]["status"] != float64(http.StatusServiceUnavailable) {
+			t.Fatalf("the lines leaving an issue out on a 5xx = %v, want one ERROR line naming %s and 503:\n%s", lines, architectTodo, logs.String())
+		}
+		if !w.owesListedWrites() {
+			t.Fatalf("the retry after the boot owes no read after the listing left %s out", architectTodo)
+		}
+	}
+	recorded := func(t *testing.T, w *workflowRuntime, client *eventLogDispatch) {
+		t.Helper()
+		client.logErrs[architectTodo] = nil
+
+		retried(t, w)
+
+		if got := readIssue(t, w.pool, architectTodo); got == nil || got.Tree != writeRoot {
+			t.Fatalf("%s after the retry = %+v, want it recorded in the tree of %s", architectTodo, got, writeRoot)
+		}
+		if got := client.logReads[architectTodo]; got != 2 {
+			t.Fatalf("the event log of %s was read %d times, want twice: the listing's and the retry's", architectTodo, got)
+		}
+	}
+
+	t.Run("the boot's listing", func(t *testing.T) {
+		w, client, logs := board(t)
+		if err := w.reconcile(t.Context()); err != nil {
+			t.Fatalf("reconcile with a 5xx on %s's log = %v, want the boot to end", architectTodo, err)
+		}
+		leftOut(t, w, logs)
+		recorded(t, w, client)
+	})
+
+	t.Run("a repository recovery's listing", func(t *testing.T) {
+		w, client, logs := board(t)
+		w.recovering = map[string]bool{"acme/widgets": true}
+		w.recoverRepositories(t.Context())
+		if warnings := loggedMessages(t, logs.String(), notRecovered); len(warnings) != 0 {
+			t.Fatalf("the recovery warned %v, want its listing applied with %s left out", warnings, architectTodo)
+		}
+		leftOut(t, w, logs)
+		recorded(t, w, client)
 	})
 }

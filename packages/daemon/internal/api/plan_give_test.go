@@ -213,7 +213,7 @@ func ownersVersion(version int, giver liveClaim, earlier ...liveClaim) versionRo
 // phaseOf is the phase LEGION-209 stands in.
 func (w planWorld) phaseOf(t *testing.T) phase.Phase {
 	t.Helper()
-	got := recordedChild(t, w.h, "LEGION-209")
+	got := readIssue(t, w.h, "LEGION-209")
 	if got == nil {
 		t.Fatal("LEGION-209 is not recorded")
 	}
@@ -683,7 +683,7 @@ func TestAPlanVersionThatMovesTheMergeOfAClosedChildStartsItsWorkAndStopsNothing
 					t.Fatalf("open the closed child's retro: %v", err)
 				}
 			}
-			if issue := recordedChild(t, w.h, key); issue == nil || issue.Phase != phase.Done {
+			if issue := readIssue(t, w.h, key); issue == nil || issue.Phase != phase.Done {
 				t.Fatalf("the child before its new plan = %+v, want it closed", issue)
 			}
 			w.h.handoffs.givePlan(childDoc, 2, taskBlock("a", "implementer reviewer"), needing(taskBlock("b", "implementer reviewer"), "a"))
@@ -698,7 +698,7 @@ func TestAPlanVersionThatMovesTheMergeOfAClosedChildStartsItsWorkAndStopsNothing
 			if state != string(record.TaskRunning) {
 				t.Fatalf("task b = %s, want running", state)
 			}
-			issue := recordedChild(t, w.h, key)
+			issue := readIssue(t, w.h, key)
 			if issue.Phase != phase.Implementing {
 				t.Fatalf("issue phase = %s, want implementing", issue.Phase)
 			}

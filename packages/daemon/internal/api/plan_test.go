@@ -1038,17 +1038,9 @@ func TestRegisterPlanAnswersTheWorkflowsRefusals(t *testing.T) {
 	}
 }
 
-// An owner gives the plan before the work starts: a root after its own start and before
-// its gate opens, and a child before release_children records it, which the daemon has no record
-// of yet. The route takes a plan for such a child when Dispatch's parent chain reaches the
-// architect's tree and the child has not entered the workflow, and records it at generation 0;
-// it answers an issue whose chain does not reach the tree, a key Dispatch does not have, one in
-// the workflow already, and a recorded issue of another tree, as release_children answers them.
-//
-// This is the route's half: what the engine does with the fact — the
-// root's gate opens and its first step is implementing, the released child's first phase is
-// implementing, and the same child released with no plan given starts planning — is the engine's
-// half, which reads these facts by these names (intake.PlanGiven).
+// The root's plan goes to its recorded generation. A plan for an unrecorded child
+// reaches generation zero only if it is still eligible to start and the Dispatch
+// parent chain reaches the architect's tree.
 func TestAPlanGivenBeforeTheWorkStartsIsTheFirstStep(t *testing.T) {
 	h, facts, statuses := planHarness(t)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
@@ -1088,18 +1080,8 @@ func TestAPlanGivenBeforeTheWorkStartsIsTheFirstStep(t *testing.T) {
 	}
 }
 
-// A plan names the owner that gave it: the architect of tree LEGION-208 gives a plan for
-// LEGION-209 before releasing it, and the fact names that architect. Once LEGION-209 is admitted
-// again as a root of its own, the plan is its new architect's to give: that architect's plan is
-// recorded at the issue's run, naming it. Dispatch still puts LEGION-209 under LEGION-208, so the
-// first architect's next give reaches the workflow at generation 0, naming LEGION-208 as the tree
-// whose release would have to take the issue (intake.PlanGiven.Adopting). The workflow refuses it
-// for a root handed over as a root of its own (workflow's releasedToFirstStep, AdoptionRefusal),
-// which TestAPlanGivenBeforeAParkedTreesMembersReleaseIsTheOneItsFirstStepRuns holds on the engine.
-//
-// This is the route's half: that the first step of the re-admitted root
-// takes no plan of an earlier owner — the default steps or its own owner's plan, the log line and
-// the `plan-not-taken` notice — is the engine's half, which reads GivenBy.
+// An old architect's plan registration cannot reach the workflow after the issue left its tree,
+// even if Dispatch still shows the old parent.
 func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
 	h, facts, statuses := planHarness(t)
 	earlier := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
@@ -1120,16 +1102,10 @@ func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
 	if recorder := registerPlan(h, owner.grant(t), "LEGION-209", childDoc, 2); recorder.Code != http.StatusOK {
 		t.Fatalf("the new owner's plan = %d %s, want 200", recorder.Code, recorder.Body)
 	}
-	if recorder := registerPlan(h, earlier.grant(t), "LEGION-209", childDoc, 3); recorder.Code != http.StatusOK {
-		t.Fatalf("the first owner's give after the issue left its tree = %d %s, want it handed to the workflow", recorder.Code, recorder.Body)
-	}
-
-	adopting := givenPlan("LEGION-209", 0, earlier.token, childDoc, 3, implementerReviewer...)
-	adopting.Adopting = "LEGION-208"
+	refused(t, registerPlan(h, earlier.grant(t), "LEGION-209", childDoc, 3), http.StatusForbidden, "ISSUE_OUTSIDE_TREE")
 	want := []intake.Fact{
 		givenPlan("LEGION-209", 0, earlier.token, childDoc, 1, implementerReviewer...),
 		givenPlan("LEGION-209", 1, owner.token, childDoc, 2, implementerReviewer...),
-		adopting,
 	}
 	if got := facts.recorded(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("facts = %#v, want %#v: each plan naming the owner that gave it", got, want)

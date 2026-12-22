@@ -36,6 +36,8 @@ const (
 	doorBlocker    = "LEGION-9"
 )
 
+var doorManagingArchitect = dispatch.Actor{Kind: "session", ID: "ses-root-architect"}
+
 // childArchitectRig is one daemon's workflow and supervision over a database of its own, wired as
 // the daemon wires them: the Dispatch mirror, the workflow engine and admission as the handlers
 // every fact is applied through (workflowRuntime's handlers); the real outbox runner over a
@@ -55,9 +57,7 @@ type childArchitectRig struct {
 	rt        *fake.Runtime
 	runner    *outbox
 	published *outboxPublisher
-	// dispatch is Dispatch as the runner reads and writes the child in it: the status a route's
-	// own write left (written) or the last status row the runner wrote.
-	dispatch *outboxDispatch
+	dispatch  *outboxDispatch
 }
 
 func newChildArchitectRig(t *testing.T) *childArchitectRig {
@@ -159,17 +159,10 @@ func (r *childArchitectRig) complete(id string, fact intake.HandoffComplete) {
 	applyCompletion(r.t, r.pool, id, fact, r.handlers...)
 }
 
-// written is a route of the daemon's own write of the child's status in Dispatch — an architect's
-// release_children or rerun_child — as Dispatch answered it (issue), and the fact the route then
-// applies (api's recordOwnStatusWrite): Dispatch's view of the issue, which applies to an issue the
-// record does not hold, carrying the write's own event, which applies to one it holds.
-func (r *childArchitectRig) written(id string, issue dispatch.Issue) {
+func (r *childArchitectRig) written(id string, issue dispatch.Issue, actor dispatch.Actor) {
 	r.t.Helper()
 	r.dispatch.issue = issue
-	event := intake.OwnStatusWrite(issue, "", "")
-	fact := intake.ObservedIssue(issue)
-	fact.Delivered = &event
-	r.apply(id, fact)
+	r.apply(id, childTodoEvent(r.t, issue, actor, true))
 }
 
 // drain runs the outbox as the lanes would until no row is due: each pass runs every row due when
@@ -289,31 +282,22 @@ func (r *childArchitectRig) wantChildsArchitectToldItsIssues(want []string) {
 	}
 }
 
-// Every door a child comes through starts its own architect when it starts the child's first
-// phase, and that architect is told what it owns at its launch. The child is released by the
-// architect above it (release_children's own write of todo), run again by that architect
-// (rerun_child's write of todo on a done child), set todo by a person under a live tree, or freed
-// by the close of the issue it waited on. Each door's facts go through the daemon's own handlers,
-// the rows they write through the real outbox runner, and the architect's launch through its
-// claim's machine: the start creates and spawns the child's architect claim, on the child and in
-// the root's tree, and the first notice published to that architect is its catch-up, naming the
-// child and every issue under it. A child that waits for the issue it is held by gets no architect
-// while it waits: the architect starts with the child's first phase and not with its entry.
-func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
+// A Todo can record a child without starting its architect. The architect starts with the
+// child's first phase and its first catch-up names the child and the work beneath it.
+func TestAChildsArchitectStartsWithItsFirstPhase(t *testing.T) {
 	t.Parallel()
-	t.Run("release_children", func(t *testing.T) {
+	t.Run("the architect's Dispatch todo", func(t *testing.T) {
 		rig := newChildArchitectRig(t)
-		rig.written("release", childAt("todo", 2))
+		rig.written("release", childAt("todo", 2), doorManagingArchitect)
 		rig.wantChildsArchitectToldItsIssues([]string{doorChild})
 	})
 
-	t.Run("rerun_child", func(t *testing.T) {
+	t.Run("todo after a person confirms no merge", func(t *testing.T) {
 		rig := newChildArchitectRig(t)
 		rig.put(rig.member(doorChild, doorRoot, phase.Done, "done", "V"), rig.member(doorGrandchild, doorChild, phase.Done, "done", "W"))
-		// The child closed with no merge in its record: an architect's rerun runs it as today only
-		// on a person's confirmation that its work never merged (D17).
+		// Silence in the merge record cannot authorize a fresh run of a closed child.
 		confirmOutboxNeverMerged(t, rig.pool, doorChild)
-		rig.written("rerun", childAt("todo", 2))
+		rig.written("rerun", childAt("todo", 2), smoke)
 		rig.wantChildsArchitectToldItsIssues([]string{doorChild, doorGrandchild})
 	})
 
@@ -349,22 +333,10 @@ func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 	})
 }
 
-// A child's first phase start tells the architect above the child of the start once, with the
-// child-status of workflow.ChildStartedNotice. The child's move out of admitted tells nobody
-// (workflow's noticeFor), so the child's own architect, which that move starts, is told nothing of
-// its own start: its first notice is its catch-up, and no later notice is of the start.
-//
-// Here the child's parent is a child of the root, in implementing. The release of an open child
-// under it holds the parent in awaiting_children (dispatch://INFRA-3320), and that move tells the
-// architect above the child first, with the awaiting-children notice of the parent; the child's
-// start is the one other notice it gets. The parent's architect works, or the idle release took
-// its pod, or it failed. A released claim holds its role (record.HoldsRole), so the first attempt
-// of each notice wakes the pod and waits on its backoff, as on INFRA's daemon (INFRA-4640,
-// INFRA-4318), and the child's start waits behind the parent's earlier notice to the same
-// architect. The child's architect starts while the notices wait, and the attempt after the
-// backoff walks the owner again and finds that architect launching: the notices still go to the
-// parent's architect. A failed claim holds no role, so the notices go on up to the root's
-// architect.
+// A child's start notice follows the parent's awaiting-children notice to the architect
+// above it; the child's own architect hears its catch-up, not its own start. An idle-released
+// parent architect still owns the role and wakes for delivery. A failed claim no longer owns
+// the role, so the notices go on up to the root.
 func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 	t.Parallel()
 	const parent = "LEGION-5"
@@ -394,7 +366,7 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 			}
 
 			rig.written("release", dispatch.Issue{Key: doorChild, Status: "todo", Title: doorChild, Parent: new(parent), Rank: "V",
-				ResolvedRepo: "acme/widgets", LastSeq: 2})
+				ResolvedRepo: "acme/widgets", LastSeq: 2}, smoke)
 			rig.drain()
 			if told := rig.noticesTo(parent); tc.released && len(told) != 0 {
 				t.Fatalf("the released architect of %s was published %+v before its pod came back, want nothing", parent, told)

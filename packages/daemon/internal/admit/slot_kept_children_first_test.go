@@ -135,14 +135,13 @@ func keptAdmittedNow(t *testing.T, pool *pgxpool.Pool, key string) {
 // through the mirror, the engine and the admission pass), and the lane's own DueRows and ClaimRow
 // at their transaction boundaries. What is seeded: the parent's slot, gate, pull request and
 // reviewer completion (reviewedRoot), the two roots that never started (seedWaiting), the child's
-// record at admitted and its Dispatch mirror row (the release of a child, written as a project
-// listing writes the mirror), the read of the delivery rank that release asks for, and the finish
+// todo record at admitted, its Dispatch mirror row, the delivery rank read and the finish
 // of the child's branch row, which its own lane makes once GitHub holds the branch (runBranchRows).
 //
 // The readings, in order:
 //   - After the approval the parent stands in accepting on the slot tuple it held in reviewing, and
 //     the root that never started holds none.
-//   - With the child released, the sign-off is refused naming it, and the parent stays in accepting
+//   - With the child recorded at todo, the sign-off is refused naming it, and the parent stays in accepting
 //     on that tuple.
 //   - One ordinary pass moves the parent into awaiting_children holding its acceptance and naming
 //     the child, gives the parent's slot up, and starts the child's planning on the only slot as a

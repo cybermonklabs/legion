@@ -55,7 +55,7 @@ func TestAVersionNobodyGaveChangesNothing(t *testing.T) {
 		t.Fatalf("start the first step of %s: %v", root, err)
 	}
 
-	if got := recordedChild(t, h, root); got == nil || got.Phase != phase.Implementing {
+	if got := readIssue(t, h, root); got == nil || got.Phase != phase.Implementing {
 		t.Fatalf("%s once its first step started = %#v, want implementing, the first step of version 1", root, got)
 	}
 	var versions []int

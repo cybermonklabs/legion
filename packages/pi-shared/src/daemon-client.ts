@@ -2,7 +2,6 @@ import { mayHaveReachedServer, outage, retryAfterMs } from "@legion/contracts/ht
 import {
   type LegionActivityRequest,
   LegionAgentActionResponse,
-  LegionChildRequest,
   LegionClaimRequest,
   LegionCompactResponse,
   LegionControllerGrantRequest,
@@ -31,7 +30,6 @@ import {
   LegionIntakeReplayResponse,
   type LegionIssue,
   LegionIssueRecordResponse,
-  LegionIssueStatusRequest,
   type LegionOwed,
   LegionOwedRequest,
   LegionOwedResponse,
@@ -71,8 +69,6 @@ import {
   LegionWaitNewsResponse,
   LegionWaitRequest,
   LegionWaitResponse,
-  LegionWaveReleaseRequest,
-  LegionWaveReleaseResponse,
 } from "@legion/contracts/legion-api";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { messageFor } from "@legion/envoy-client/errors";
@@ -234,9 +230,6 @@ export interface LegionDaemonClient {
   readonly reviewSubmit: (
     input: z.input<typeof LegionReviewSubmitRequest>
   ) => Promise<z.output<typeof LegionReviewSubmitResponse>>;
-  readonly issueStatus: (
-    input: z.input<typeof LegionIssueStatusRequest>
-  ) => Promise<z.output<typeof LegionEmptyResponse>>;
   /** The controller's `fresh_session`: the agent on `role` of `issue` leaves its recorded session
    * behind and starts again in a new one, the effect
    * `legion claims retry --fresh-session` runs for an operator. The answer comes once the start is
@@ -387,9 +380,6 @@ export interface LegionDaemonClient {
   readonly intakeDiscard: (
     input: z.input<typeof LegionIntakeDiscardRequest>
   ) => Promise<z.output<typeof LegionIntakeDiscardResponse>>;
-  readonly waveRelease: (
-    input: z.input<typeof LegionWaveReleaseRequest>
-  ) => Promise<z.output<typeof LegionWaveReleaseResponse>>;
   readonly phaseBackward: (
     input: z.input<typeof LegionPhaseBackwardRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
@@ -399,9 +389,11 @@ export interface LegionDaemonClient {
   /** The architect's `escalate` (`POST /legion/v1/escalations`, entry 20261130065724,
    * architect-escalation): the daemon queues one `architect-escalation` notice on the architect's
    * own issue for the project's controller, with `reason`, the architect's words and evidence for
-   * an action on an agent or a move of a tree to the backlog. A request under a `requestId` the
-   * same architect already sent queues nothing and is answered the same, so one call keeps one id
-   * across its retries. Refused for a grant that is no architect's (`ARCHITECT_REQUIRED`). */
+   * an action on an agent, a move of a tree to the backlog, or a park, a resume or a close of a
+   * child, which Dispatch takes only from a person or the controller. A request under a
+   * `requestId` the same architect already sent queues nothing and is answered the same, so one
+   * call keeps one id across its retries. Refused for a grant that is no architect's
+   * (`ARCHITECT_REQUIRED`). */
   readonly escalate: (
     input: z.input<typeof LegionEscalateRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
@@ -436,9 +428,6 @@ export interface LegionDaemonClient {
   ) => Promise<z.output<typeof LegionDefectWithdrawResponse>>;
   readonly rootClose: (
     input: z.input<typeof LegionRootCloseRequest>
-  ) => Promise<z.output<typeof LegionEmptyResponse>>;
-  readonly childRerun: (
-    input: z.input<typeof LegionChildRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
   /** The architect's `assign_review` (`POST /legion/v1/reviews/assign`, entry 20261213110235,
    * review-assignment): the reviewer of an issue of its tree reviews one pull request of the
@@ -1145,8 +1134,6 @@ export function createLegionDaemonClient(
         LegionReviewSubmitResponse,
         input
       ),
-    issueStatus: (input) =>
-      post("/legion/v1/issues/status", LegionIssueStatusRequest, LegionEmptyResponse, input),
     freshSession: (input) =>
       post(
         "/legion/v1/claims/fresh-session",
@@ -1224,8 +1211,6 @@ export function createLegionDaemonClient(
       ),
     gateRegister: (input) =>
       post("/legion/v1/gates/register", LegionGateRegisterRequest, LegionEmptyResponse, input),
-    waveRelease: (input) =>
-      post("/legion/v1/waves/release", LegionWaveReleaseRequest, LegionWaveReleaseResponse, input),
     phaseBackward: (input) =>
       post("/legion/v1/phase/backward", LegionPhaseBackwardRequest, LegionEmptyResponse, input),
     phaseRetry: (input) =>
@@ -1252,8 +1237,6 @@ export function createLegionDaemonClient(
       ),
     rootClose: (input) =>
       post("/legion/v1/roots/close", LegionRootCloseRequest, LegionEmptyResponse, input),
-    childRerun: (input) =>
-      post("/legion/v1/children/rerun", LegionChildRequest, LegionEmptyResponse, input),
     reviewAssign: (input) =>
       post("/legion/v1/reviews/assign", LegionReviewAssignRequest, LegionEmptyResponse, input),
     planRegister: (input) =>

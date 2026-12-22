@@ -4,10 +4,9 @@
 // Admission decides whether to admit a root, and the workflow whether to start a child's first
 // phase, inside a transaction that performs no I/O: neither can ask Dispatch what an issue is
 // blocked by at the moment it decides. So the daemon keeps its own copy of what Dispatch said
-// (record.DispatchIssueRow), which only a reading of Dispatch writes — Mirror, from each issue
-// event or view of one issue, the release's read of the children it adopts and the periodic
-// turn's re-read, and Reconcile, from a listing — each value at the sequence of the reading that
-// wrote it, and reads it back for the issues a judgement names, with what they wait on.
+// (record.DispatchIssueRow). Only a Dispatch reading writes it: Mirror takes issue facts and
+// the controller turn's re-reads, and Reconcile takes a listing. Each value keeps the sequence
+// of the reading that wrote it, so an older observation cannot change a newer decision's inputs.
 package blockers
 
 import (
@@ -95,16 +94,8 @@ func Judged(issues, waiting []record.Issue) []string {
 // arrives with the next event, the periodic turn or the next boot, and the wait ends then. A key
 // with no row of its own, on the other hand, names no blockers at all and so waits on nothing.
 func Unfinished(rows map[string]Row, key string) []string {
-	return UnfinishedOf(rows, rows[key].Blockers)
-}
-
-// UnfinishedOf is the keys of blockedBy that are not done, in its order, judged as Unfinished
-// judges a mirrored issue's own list. It takes the list from the caller for an issue whose own
-// row may not exist yet: release_children answers for a child it has only just written todo,
-// whose row arrives with that write's event, from the blockers Dispatch just showed it.
-func UnfinishedOf(rows map[string]Row, blockedBy []string) []string {
 	unfinished := []string{}
-	for _, blocker := range blockedBy {
+	for _, blocker := range rows[key].Blockers {
 		if row, ok := rows[blocker]; !ok || row.Status != doneStatus {
 			unfinished = append(unfinished, blocker)
 		}
@@ -242,7 +233,7 @@ func ChildRows(issues []record.Issue, facts record.LineFacts) []record.BlockedIs
 // is exempt for is the run it arrived with. A root waiting on a person (awaiting_person, answered or
 // not) carries its run (record.Issue.CarriesRun): its links were read when it was first admitted,
 // and it resumes on the slot it holds whatever they say now (waitsOf). Everything else is checked like
-// any other issue: a child that has been released but never started, a waiting root that only left
+// any other issue: a Todo child that has never started, a waiting root that only left
 // the line and came back, and a child handed over from a finished tree as a root of its own without
 // its run, whether or not it ran there, a done child a person labels as an orphan root among them. A
 // child held at phase.Admitted in its own tree is no candidate here at all: the workflow holds it,
@@ -309,7 +300,7 @@ func HeldIssues(rows map[string]Row, issues []record.Issue) map[string][]string 
 // SendOwedEntry (admit, catch-up, resume, silence), and each of those acts only on an issue that
 // already has a claim or a phases row. The three are one question — has this issue's work begun
 // — asked of the three states a started issue can be in, and the mark is why the second is told
-// at all: a released issue is told from a child at admitted that never started by nothing else.
+// at all: nothing else distinguishes a started issue that lost its slot from a child at admitted.
 func startedIssues(issues []record.Issue, slots []record.Slot, facts record.LineFacts) map[string]struct{} {
 	slotted := make(map[string]struct{}, len(slots))
 	for _, slot := range slots {

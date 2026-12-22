@@ -6,60 +6,33 @@ import (
 )
 
 // The words the architect's texts over children carry, which record.StatusNotTakenYet,
-// record.EndChildRule and intake.HeldParentRetroStarts hold for the daemon's other texts.
+// record.ChildStatusRule and intake.HeldParentRetroStarts hold for the daemon's other texts.
 const (
-	statusNotTakenYet = "A status that you wrote and that the daemon has not taken yet does not count until read_record shows it."
-	endChildRule      = "End a child with your own status write in Dispatch. " +
-		"Write done with a reason when the child's work is done, folded into another issue or no longer needed: " +
-		"dispatch issue-update --issue <KEY> --status done --reason '<why>'. " +
-		"For a fold, name the carrier in the reason: the issue that carries the work. " +
-		"Before the done of a fold, move each issue that is blocked_by the child onto the carrier: " +
-		"dispatch issue blocker add --issue <dependent> --blocked-by <carrier> first, then dispatch issue blocker remove --issue <dependent> --blocked-by <child>. " +
-		"Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. " +
-		"Before done on a running child, have its worker push the work that the carrier needs. " +
-		"Done stops workers the close does not keep. " +
-		"It keeps the agent and session of a retro it starts or finds open. " +
-		"A merged child's production-check worker is also kept. " +
-		"The pod stays while an agent it keeps still needs it. " +
-		"A move out of the workflow keeps the running turn of any agent it keeps. " +
-		"The daemon tells a kept phase turn that its phase work stops. " +
-		"For a retro's agent, the notice also says the retro follows. " +
-		"Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). " +
-		"When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). " +
-		"Do this before done, or at once after a done that you wrote first. " +
-		"Write backlog or icebox only when a person asked for that move, or as the first step of a restart. " +
-		"A restart is backlog, then rerun_child. " +
-		"Say why in a dispatch comment. " +
-		"Write no status on a child that is already done, because a move out of done ends an open production check. " +
-		"After each move, read the child back (dispatch read --issue <KEY>). " +
-		"When the daemon set the move back, write it again."
-	endChildWords         = statusNotTakenYet + " " + endChildRule
+	statusNotTakenYet = "Read the child in Dispatch for its status, and its Legion record (read_record) for why a todo child has not started."
+	childStatusRule   = "Set an eligible unstarted child to todo in Dispatch: dispatch issue-update --issue <KEY> --status todo. " +
+		"Only a person or the project's controller can park, resume a paused child, or close it by hand: ask the controller with escalate."
+	childStatusWords      = statusNotTakenYet + " " + childStatusRule
 	heldParentRetroStarts = "Legion starts its merger and its retro together, or its retro alone on a run that started before this release, " +
 		"by itself once nothing holds it any longer: no issue beneath it is still in the workflow and not in verifying, " +
 		"no root that rests on its approval is still in the workflow, and no Dispatch child of it is open."
 	heldBeforeRetro   = "its retro"
 	heldBeforeMerge   = "its merge and its retro"
-	otherProjectChild = "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
-		"once it has the legion label, and its own architect or a person moves it."
-	childrenLeave     = otherProjectChild + " A child you released and a child you did not release leave by the same status write. " + endChildRule
+	otherProjectChild = "A child of another project runs in that project. Ask its own architect, controller or a person to act on it."
+	childrenLeave     = otherProjectChild + " " + childStatusRule
 	waitingOnChildren = "WAITING_ON_CHILDREN"
 )
 
-// retroHoldTexts is what a hold's words say: the clause before the issues it names, what the owner
-// does about them (a format of the parent's key), and whether the rules for ending a child follow,
-// which a resting root, a tree of its own, needs none of.
 func retroHoldTexts(code string) (holding, retro string, childRules bool) {
 	switch code {
 	case signOffChildInWorkflow:
 		return "these issues beneath it are still in the workflow",
-			"A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done, or end it.", true
+			"A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each child to completion.", true
 	case signOffRestingRoot:
 		return "these roots that rest on its approval are still in the workflow",
 			"The design-gate step of each rests on an approval of %[1]s, so %[1]s is accepted after them. Each is a tree of its own: its own architect, or a person, moves it.", false
 	}
 	return "these Dispatch children of it are open",
-		"A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released. " +
-			otherProjectChild + " A child that runs as a tree of its own is moved by its own architect or a person.", true
+		"A parent is accepted after its children, including those that run in another tree. " + otherProjectChild, true
 }
 
 func retroHeldWords(parent string, hold retroHold) string {
@@ -67,7 +40,7 @@ func retroHeldWords(parent string, hold retroHold) string {
 	words := fmt.Sprintf("%[1]s passed its last step, and Legion holds it before %[4]s while %[2]s. "+retro+" %[3]s",
 		parent, holding+": "+hold.names, heldParentRetroStarts, hold.before)
 	if childRules {
-		words += " " + endChildWords
+		words += " " + childStatusWords
 	}
 	return words
 }
@@ -149,7 +122,7 @@ func awaitingChildrenWords(parent string, t Task, cause string, open []OpenChild
 	if place := childrenReturnPlace(t); place != t.At {
 		back = fmt.Sprintf(", as %s unless its pull request merged meanwhile (a merge into another issue's branch is no merge of it)", startNamed(t, place))
 	}
-	return words + fmt.Sprintf(" The wait ends when no child under %[1]s is open: each one released and run until it leaves the workflow, closed, moved to icebox, or moved out from under %[1]s to an issue outside its tree or to no parent."+
+	return words + fmt.Sprintf(" The wait ends when no child under %[1]s is open."+
 		" Then %[1]s goes back to the start it held by itself%[4]s, on a task that names each child that merged during the wait; the return asks for no forward merge, and each testing round of %[1]s runs on its head merged with the tip of the pull request's base branch."+
 		" It holds no admission slot while it waits, and request_backward_move, sign_off and stop_task on it are refused (%[2]s)."+
 		" %[3]s",

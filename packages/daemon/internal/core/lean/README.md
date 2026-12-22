@@ -55,6 +55,9 @@ Every fuzz run runs `<id>_fuzz_binary`: the fuzz package's test built with `-d=l
 Each fuzz run names its workers: two beside the entry's tests, and four for `<id>_fuzz_test` on any machine, the CPUs of the hosted runner the scheduled run takes. Left to itself, the engine starts a worker for every CPU Go counts, each a process with the Lean runtime, which on a large machine is far too many: 288 workers filled 24 GiB and stalled a 30-minute run. `nproc` is no bound either: it reads 288 on a dev box with no CPU limit.
 The deep runs, `<id>_seeded_test` (the comparison over seeds of its own for 20 minutes) and `<id>_fuzz_test` (30 minutes of the fuzz target), run on CI's scheduled run alone; by hand, `bazel test` them by name.
 
+Run only the child todo comparison with `bazel run //packages/daemon/internal/core/lean:child_todo_compare`.
+Set `LEANCOMPARE_PLANT=1` to make it fail when a rule ignores the stored phase or treats the architect's todo as a person's.
+
 By hand, from the repository root, with the toolchain `lean-toolchain` names on PATH:
 
 ```sh

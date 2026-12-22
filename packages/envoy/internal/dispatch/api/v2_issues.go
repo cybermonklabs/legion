@@ -301,6 +301,11 @@ type issueReadV2 struct {
 	// /api/v1/issues/{key}/legion answers and a legion_issue live view carries (readLegionIssue),
 	// so its runs_revision is the one that view moves on.
 	Legion *legionIssueResponse `json:"legion,omitempty"`
+	// StartWait names what holds a Todo child that has not been observed starting, with include=legion.
+	// It depends on this issue read's status, not only on the daemon state in the Legion live view.
+	StartWait string `json:"start_wait,omitempty" enum:"daemon_not_configured,daemon_unreachable,dependency,capacity,approval,held,awaiting_daemon"`
+	// StartHoldReason is the daemon's reason word for a held Todo child, if the daemon reported one.
+	StartHoldReason string `json:"start_hold_reason,omitempty"`
 	// ComponentsReasonTree is the tree of the reason the issue's attachment gives for touching no
 	// component (Components.Reason, of mode `none`), for a caller that sent Dispatch-Trees: 1, as
 	// GET /api/v1/issues/{key} answers it (issueDetail).
@@ -329,12 +334,14 @@ type patchIssueV2Input struct {
 	// so a false one is taken as absent.
 	IncludeChildren *bool `json:"include_children,omitempty"`
 	UnlinkChildren  *bool `json:"unlink_children,omitempty"`
-	IncludeParent   *bool `json:"include_parent,omitempty"`
 	DryRun          *bool `json:"dry_run,omitempty"`
+	// IncludeParent is taken and ignored, as statusChangeInput.IncludeParent is: it selects no
+	// status-change form.
+	IncludeParent *bool `json:"include_parent,omitempty"`
 }
 
 func (body patchIssueV2Input) isStatusChange() bool {
-	for _, option := range []*bool{body.IncludeChildren, body.UnlinkChildren, body.IncludeParent, body.DryRun} {
+	for _, option := range []*bool{body.IncludeChildren, body.UnlinkChildren, body.DryRun} {
 		if option != nil && *option {
 			return true
 		}
@@ -367,7 +374,6 @@ func (body patchIssueV2Input) statusChangeInput() (statusChangeInput, error) {
 	}
 	input.IncludeChildren = body.IncludeChildren != nil && *body.IncludeChildren
 	input.UnlinkChildren = body.UnlinkChildren != nil && *body.UnlinkChildren
-	input.IncludeParent = body.IncludeParent != nil && *body.IncludeParent
 	input.DryRun = body.DryRun != nil && *body.DryRun
 	return input, nil
 }
@@ -837,12 +843,14 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		answer.Reach = &reach
 	}
 	if wants("legion") {
-		state, err := s.readLegionIssue(r.Context(), key)
+		state, err := s.readLegionIssue(r.Context(), key, &parts.issue)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
 		answer.Legion = &state
+		answer.StartWait = state.startWait
+		answer.StartHoldReason = state.startHoldReason
 	}
 	if parts.issue.Components.Mode == "none" {
 		reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))

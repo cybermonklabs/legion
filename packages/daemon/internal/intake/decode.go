@@ -671,7 +671,10 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			BlockedBy []string `json:"blocked_by"`
 			// Claim is present on every issue event of a Dispatch that has claims (null for none),
 			// and absent from an event retained from before it did, which says nothing of the claim.
-			Claim json.RawMessage `json:"claim"`
+			Claim        json.RawMessage `json:"claim"`
+			StatusRights bool            `json:"status_rights"`
+			StatusRole   string          `json:"status_role"`
+			PersonScoped bool            `json:"by_person"`
 			// ExternalLinks is the issue's links (issueEventLinks).
 			ExternalLinks json.RawMessage `json:"external_links"`
 			// WriteID is on the issue of the event of a marked status write alone
@@ -702,12 +705,10 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			}
 			parent = *issue.Parent
 		}
-		actorSession := ""
 		daemonActor := event.daemonActor()
-		if event.Actor.Kind == "session" && !daemonActor {
-			actorSession = event.Actor.ID
-		}
-		personActor := personOf(dispatch.Actor(event.Actor))
+		actor := dispatch.Actor(event.Actor)
+		actorSession := sessionOf(actor, daemonActor)
+		personActor := personOf(actor)
 		claimedBy, claimKnown := issueEventClaim(issue.Claim, unread)
 		links, linksKnown := issueEventLinks(issue.ExternalLinks, unread)
 		// The event that carries a write id is that write's status event, so its own sequence is
@@ -717,9 +718,11 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			writeSeq = event.Seq
 		}
 		return DispatchIssue{Key: event.IssueKey, Seq: event.Seq, RankRevision: issue.RankRevision, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, Rank: issue.Rank,
-			Priority: issueEventPriority("priority", issue.Priority, unread), Resolved: issueEventResolved(issue.ResolvedPriority, issue.PriorityFrom, unread),
+			ParentChanged: slices.Contains(issue.Changed, "parent"),
+			Priority:      issueEventPriority("priority", issue.Priority, unread), Resolved: issueEventResolved(issue.ResolvedPriority, issue.PriorityFrom, unread),
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
 			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),
+			StatusRights: issue.StatusRights, PersonScoped: issue.PersonScoped, Requester: statusRequester(actorSession, issue.StatusRole),
 			ResolvedRepoMissing: missing, Blockers: issue.BlockedBy, ClaimedBy: claimedBy, ClaimKnown: claimKnown, Links: links, LinksKnown: linksKnown,
 			WriteID: issue.WriteID, WriteSeq: writeSeq, StatusChanged: statusChanged(event.Type, issue.Changed)}, nil
 	}

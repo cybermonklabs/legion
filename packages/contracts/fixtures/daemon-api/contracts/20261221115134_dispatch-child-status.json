@@ -1,0 +1,24 @@
+{
+  "answers": [
+    {
+      "answer": "wave-release",
+      "change": "remove"
+    }
+  ],
+  "routes": [
+    {
+      "route": "POST /legion/v1/children/rerun",
+      "change": "remove"
+    },
+    {
+      "route": "POST /legion/v1/issues/status",
+      "change": "remove"
+    },
+    {
+      "route": "POST /legion/v1/waves/release",
+      "change": "remove"
+    }
+  ],
+  "answerRows": [],
+  "enumeratedRows": []
+}

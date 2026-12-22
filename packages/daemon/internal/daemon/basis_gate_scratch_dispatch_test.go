@@ -617,12 +617,8 @@ func (r *personHandoverRig) approvedByNobody(root, parent scratchIssue, ownAppro
 		root.Key, parent.Key, root.Key, root.Key, root.Key, ownApproval)
 }
 
-// callHold holds one call of the daemon's at a seam of its own until the test, which acts on
-// Dispatch meanwhile, releases it: a register_gate call between its Dispatch reads and its fact
-// (overrides.gateRegistrationRead, through hook, keyed by the issue), or a status write of
-// set_status, release_children or rerun_child between the route's reading and its write
-// (overrides.statusWriteRead, through statusWriteHook, keyed by statusWriteKey). It holds the next
-// call of the key armed, and every other call passes at once.
+// Hold the next gate registration for the armed issue after it reads Dispatch. An edit
+// can then land before the daemon applies the registration without stopping other issues' calls.
 type callHold struct {
 	mu      sync.Mutex
 	key     string
@@ -660,14 +656,6 @@ func (h *callHold) hook(ctx context.Context, key string) {
 	case <-ctx.Done():
 	}
 }
-
-// statusWriteHook is hook for the status write of route on issue, keyed by statusWriteKey.
-func (h *callHold) statusWriteHook(ctx context.Context, route, issue string) {
-	h.hook(ctx, statusWriteKey(route, issue))
-}
-
-// statusWriteKey is the key callHold holds the status write of route on issue by.
-func statusWriteKey(route, issue string) string { return route + " " + issue }
 
 // outboxHold defers selected kinds of an issue's outbox rows without keeping a lease.
 // release clears an issue's holds; releaseKind clears only one kind.
@@ -1802,11 +1790,11 @@ func repairTickInsideSignOff(r *personHandoverRig, ticks chan<- time.Time, key s
 // triage, is then put under it and no tick runs. LEGION-2 stands at admitted, and OTHR-2, in
 // triage, is put under it after the tick. Only LEGION's daemon runs: OTHR is a project of the same
 // Dispatch whose daemon this proof needs no part of. The close is taken over the iceboxed child
-// with Dispatch's parent status rule off (DISPATCH_PARENT_STATUS_RULE), as the scratch Dispatch
-// runs it. With that rule on, Dispatch refuses a done over any child that is not done, an
-// iceboxed one included (PARENT_STATUS_CONFLICT), and close_root answers SIGNOFF_CHILD_OPEN
-// naming that child, which TestACloseRootRefusedByTheParentStatusRuleNamesTheChildrenThatHoldIt
-// (internal/api) holds.
+// with Dispatch's parent status rule in no project (DISPATCH_PARENT_STATUS_RULE_PROJECTS), as the
+// scratch Dispatch runs it. With the rule in LEGION, Dispatch refuses a done over any issue below
+// that is not done, an iceboxed one included (PARENT_STATUS_CONFLICT), and close_root answers
+// SIGNOFF_CHILD_OPEN naming that issue, which
+// TestACloseRootRefusedByTheParentStatusRuleNamesTheChildrenThatHoldIt (internal/api) holds.
 func TestSignOffAndCloseRootRefuseAChildOfAnotherProjectFiledAfterTheTick(t *testing.T) {
 	t.Parallel()
 	ticks := make(chan time.Time)

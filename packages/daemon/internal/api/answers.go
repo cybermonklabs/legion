@@ -53,18 +53,7 @@ func SupportedContracts() []int { return registry().supported }
 // TestSupportedContractsAreTheNumberedEntriesFromTheFloorUp (`version_test.go`) reads the entry
 // headers out of version.go and holds this list to them in both directions, and
 // TestReleasedContractsGolden writes it as `released-contracts.json`.
-//
-// 193, 202, 205, 213, 219, 220, 228, 246, 250, 256 and 275 are constants rather than their
-// numbers, because the entries that added them name them (shapedAnswersContract, the shaped
-// answers' entry; repositoriesLiveContract, dispatch://INFRA-4401's; childRouteRemovedContract,
-// dispatch://INFRA-3178's; cachesSourceContract, dispatch://INFRA-4036's; OwnerPlanContract, the
-// owner's plan's; assignmentPlanContract, the experiment group's; intakeGiveUpsContract,
-// dispatch://INFRA-1575's 228; podHoldContract, the pod hold's 246; priorityContract, the waiting
-// line's priority's 250; causeTimesContract, the claim views' cause times, #5349's 256; and
-// dispatchCredentialContract, the Dispatch credential's, #4392's 275). The other entries above 193
-// are written as numbers: 199 is version.go's entry for INFRA-4605, 217 its entry for
-// dispatch://INFRA-3531 and dispatch://INFRA-4567, and 232 its entry for dispatch://INFRA-4508.
-var frozenContracts = []int{46, 48, 49, 51, 52, 53, 54, 55, 56, 57, 58, 59, 62, 64, 68, 73, 75, 85, 86, 87, 94, 98, 104, 111, 123, 132, 133, 137, 141, 144, 146, 151, 152, 160, 168, 178, 188, 189, shapedAnswersContract, 199, repositoriesLiveContract, childRouteRemovedContract, cachesSourceContract, 217, OwnerPlanContract, assignmentPlanContract, intakeGiveUpsContract, 232, podHoldContract, priorityContract, causeTimesContract, dispatchCredentialContract}
+var frozenContracts = []int{46, 48, 49, 51, 52, 53, 54, 55, 56, 57, 58, 59, 62, 64, 68, 73, 75, 85, 86, 87, 94, 98, 104, 111, 123, 132, 133, 137, 141, 144, 146, 151, 152, 160, 168, 178, 188, 189, shapedAnswersContract, 199, repositoriesLiveContract, parkRouteRemovedContract, cachesSourceContract, 217, OwnerPlanContract, assignmentPlanContract, intakeGiveUpsContract, 232, podHoldContract, priorityContract, causeTimesContract, dispatchCredentialContract}
 
 // AnswerID names one answer a plugin parses. It is stable: every write of this package goes
 // through `shapeAnswer(id, …)`, so the id outlives the route that happens to carry the answer
@@ -86,7 +75,7 @@ const (
 	AnswerFreshSession       AnswerID = "fresh-session"
 	AnswerCompact            AnswerID = "compact"
 	AnswerTurnOutcome        AnswerID = "turn-outcome"
-	AnswerWaveRelease        AnswerID = "wave-release"
+	answerWaveRelease        AnswerID = "wave-release"
 	AnswerRefusal            AnswerID = "refusal"
 	AnswerProjectPause       AnswerID = "project-pause"
 	AnswerProjectResume      AnswerID = "project-resume"
@@ -161,6 +150,20 @@ var frozenTypedSettings = []TypedSetting{
 // controller's secret and credential answers are no rows: no plugin parses them.
 func Answers() []Answer { return registry().answers }
 
+func withoutRemovedAnswerRoutes(answers []Answer, removed func(string) bool) []Answer {
+	active := make([]Answer, 0, len(answers))
+	for _, answer := range answers {
+		if slices.ContainsFunc(answer.Routes, removed) {
+			answer.Routes = slices.DeleteFunc(slices.Clone(answer.Routes), removed)
+			if len(answer.Routes) == 0 {
+				continue
+			}
+		}
+		active = append(active, answer)
+	}
+	return active
+}
+
 // frozenAnswers is the rows of Answers that the numbered entries wrote. Its state's row types the
 // numbered entries' settings alone (frozenTypedSettings), which the registry's copy replaces with
 // typedSettings.
@@ -197,9 +200,7 @@ var frozenAnswers = []Answer{
 	{ID: AnswerHandoffComplete, Routes: []string{"POST /legion/v1/handoff/complete"}, Since: ServingFloor},
 	// Older than the floor: the empty object the fact routes answer. `tasks/stop` is
 	// OwnerPlanContract's, and the answer it shares is older than it, as the no-content answer is
-	// older than two of its routes. The child route that childRouteRemovedContract removed
-	// answered it too: that route now answers every call with the refusal (removedChildRoute), and
-	// no plugin at that contract calls it.
+	// older than two of its routes.
 	{ID: AnswerEmptyObject, Routes: []string{
 		"POST /legion/v1/issues/status",
 		"POST /legion/v1/gates/register",
@@ -219,9 +220,7 @@ var frozenAnswers = []Answer{
 	// (`claim.TurnOutcomeResponse`). The route arrives with the answer, so no contract below 86
 	// records either.
 	{ID: AnswerTurnOutcome, Routes: []string{"POST /legion/v1/claims/turn-outcome"}, Since: stateMachineContract},
-	// Older than the floor: the wave release's answer, which version.go's 38 gave its `started`
-	// and `held` and which 46 is the floor for here.
-	{ID: AnswerWaveRelease, Routes: []string{"POST /legion/v1/waves/release"}, Since: ServingFloor},
+	{ID: answerWaveRelease, Routes: []string{"POST /legion/v1/waves/release"}, Since: ServingFloor},
 	// Older than the floor: one sentence under `error`, which every route refuses with and which
 	// a client parses on every answer that is not a success. It has no route of its own.
 	{ID: AnswerRefusal, Routes: []string{}, Since: ServingFloor},

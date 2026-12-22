@@ -153,18 +153,10 @@ func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesReportDefect(t *tes
 	}
 }
 
-// A pull request that merged into another issue's branch (record.PullRequest.MergedIntoIssueBase)
-// is no merge of the issue, which never reaches a next change: it stays in merging until its owner
-// writes done. So its retro sends an unmet requirement to the tree's root architect, as a retro
-// after the close does (findingsClause with LEGION-208's topic), and never to report_defect
-// (openMergedFindingsClause), on both paths: the retro phase of a run of today's line, which the
-// sign-off starts (startReport), and the retro beside the merge, which the sign-off of a run on that
-// line opens in merging (retroStackedMergeTask). The control is the same issue whose pull request
-// merged into main, whose retro phase task carries openMergedFindingsClause and names no root
-// architect's topic. Each merges in testing, after the implementer's move on, which no merge into
-// another issue's branch lets the issue make (record.LetsImplementationMove), and walks on from
-// there to its retro by the moves walkTo makes (retroRig.walkTo, which starts its walk at the
-// issue's current place).
+// Each case merges in testing, after the implementer's move on, which no merge into another
+// issue's branch lets the issue make (record.LetsImplementationMove), and walks on from there to
+// its retro by the moves walkTo makes (retroRig.walkTo, which starts its walk at the issue's
+// current place).
 func TestAStackedRetroSendsItsFindingsToTheRootArchitect(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

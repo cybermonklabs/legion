@@ -172,8 +172,7 @@ func ClosedHistory(issue Issue, pending *PendingMergeRead) bool {
 // not read a person's confirmation that the work never merged, which RouteRequest takes and so
 // spends; its answer is the one RouteRequest gives a request that carries none. Two readers ask it
 // before any request is made: register_plan, which takes a plan for such an issue at generation 0
-// to wait for that first step (api's planOwner), and the workflow, which judges whether that plan
-// waits there (workflow's waitsAtZero and releasedToFirstStep).
+// to wait for that first step (api's planOwner and workflow's waitsAtZero).
 func RequestRunsToday(ctx context.Context, store Store, tx pgx.Tx, issue Issue) (bool, error) {
 	pending, history, err := MergeReadsOf(ctx, store, tx, issue.Key)
 	if err != nil || history.Class == MergeHistoryAnswered {
@@ -182,15 +181,10 @@ func RequestRunsToday(ctx context.Context, store Store, tx pgx.Tx, issue Issue) 
 	return !ClosedHistory(issue, pending), nil
 }
 
-// ReentersAtFirstStep says, writing nothing, whether issue, a child of its tree parked at done
-// (StandsAt phase.Done) and no next change of its own, runs again at a first step at the next
-// request for new work on it: that request runs as today (RequestRunsToday), so its todo, from a
-// person, rerun_child or release_children, re-enters it at a new generation (workflow's
-// ReenterChild), whose first step takes the newest plan its owner gave. An adoption leaves such a
-// record of each record it moves beneath a released member, and a person's move to the backlog
-// leaves one of a child. register_plan takes such a record's plan at generation 0, to wait for that
-// step (api's planOwner, workflow's waitsAtZero). A tree's root at done is admission's to re-admit,
-// so it is none.
+// ReentersAtFirstStep distinguishes a parked child whose next Todo will start again at
+// a first step from a child that continues a merged change. A plan for the first step waits
+// at generation zero, so the new run can take the owner's newest plan without replacing the
+// parked generation's plan. Roots are re-admitted separately.
 func ReentersAtFirstStep(ctx context.Context, store Store, tx pgx.Tx, issue Issue) (bool, error) {
 	if StandsAt(issue) != phase.Done || claim.IsTreeRoot(issue.Key, issue.Tree) || OnNextChange(issue) {
 		return false, nil

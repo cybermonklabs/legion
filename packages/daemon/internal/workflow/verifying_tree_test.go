@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"context"
 	"slices"
 	"testing"
 	"time"
@@ -116,9 +115,8 @@ func TestAChildInVerifyingHoldsTheCloseAndNotTheSignOff(t *testing.T) {
 	})
 }
 
-// A child the architect filed in Dispatch and never released, standing in backlog with no record
-// of its own, holds its root's close: the read answers it under the issue, and the children-first
-// rule reads it as open. Its move to icebox frees the close at the next read.
+// A backlog child can hold the close without a Legion record because the checks
+// read the open Dispatch children. Moving that child to icebox clears the wait.
 func TestTheCloseWaitsForAFiledChildInBacklog(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -139,10 +137,7 @@ func TestTheCloseWaitsForAFiledChildInBacklog(t *testing.T) {
 	closedOnChecks(t, rig, waitRoot)
 }
 
-// A child's next change waits at admitted in a tree whose root is done and no longer lingers.
-// Another tree's release_children names it, and it is refused: its generation and its gate stand
-// as they were, since an adoption would clear the change the daemon started. The control is the
-// same member on the generation its tree left it at, which the release takes.
+// Admission of a next change is not a first start, even if the record still says admitted.
 func TestANextChangeInAClosedTreeIsNotAdopted(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -169,21 +164,21 @@ func TestANextChangeInAClosedTreeIsNotAdopted(t *testing.T) {
 			before, gates := rig.issue(waitChild), gatesOf(t, rig.pool, waitChild)
 			other := otherRoot(t, rig.pool)
 
-			var refusal *intake.Refusal
+			var moved bool
 			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 				var err error
-				refusal, err = rig.engine.AdoptionRefusal(context.Background(), tx, before, other.Key)
+				moved, err = rig.engine.AdoptMember(t.Context(), tx, &member, intake.DispatchIssue{Key: waitChild, Seq: 2, Parent: other.Key, ParentChanged: true})
 				return err
 			})
-
-			if tc.adoptable {
-				if refusal != nil {
-					t.Fatalf("the adoption of the control = %+v, want it taken: its tree closed and it started nothing", refusal)
-				}
-				return
+			if moved != tc.adoptable {
+				t.Fatalf("%s moved = %t, want %t (next change %d)", waitChild, moved, tc.adoptable, tc.nextChange)
 			}
-			if refusal == nil {
-				t.Fatalf("the adoption of %s, whose next change waits, was taken; want it refused", waitChild)
+			wantTree := before.Tree
+			if tc.adoptable {
+				wantTree = other.Key
+			}
+			if got := rig.issue(waitChild); got.Tree != wantTree {
+				t.Fatalf("%s after the link stands in tree %s, want %s", waitChild, got.Tree, wantTree)
 			}
 			if got := rig.issue(waitChild); got.Generation != before.Generation || got.NextChange != before.NextChange {
 				t.Fatalf("%s after the refusal stands at generation %d with change %d, want %d and %d",

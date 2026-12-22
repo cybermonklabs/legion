@@ -312,8 +312,6 @@ func (r *retroRig) person(t *testing.T, key, status string) {
 	}
 }
 
-// ownerSession is the session of the root's architect, which holds its claim in the tree, so its
-// status write on a child is the owning architect's (owningArchitectsMove).
 const ownerSession = "ses-root-architect"
 
 // owner is the root architect's move of key to status, from its session (ownerSession, which
@@ -825,24 +823,6 @@ func closedInItsRetro(t *testing.T, newsQueued bool) {
 	}
 }
 
-// Every way an issue reaches done today, each a row of the inventory of INFRA-5602's plan (R1 and
-// R3 are over the class of closes): a close of a run that started — by the issue's own first phase
-// or by the first phase of an issue beneath it — whose retro never started owes that run its retro,
-// and the close starts it after the fact, as a production check's look starts after a merge. The
-// start is the implementer's (the agent of the retro on main), names the run and no phase, and
-// carries the retro's task; the implementer's claim is spared, with any checking role, so no
-// IssueSuspend takes the pod; the retro's step row starts under that claim, and the run's record
-// opens the retro with its bound, 24 hours after that start. A close of a run that had its retro —
-// one that passed, one that moved the work back, one after an earlier close of the run — owes none,
-// nor does a close of an issue Legion never started; such a close stops the claims as it did
-// before. A merged issue closes on its checks once its production check closed in verifying, so
-// that close spares no checking role and writes the one IssueSuspend; one whose next change ended
-// before its retro owes that change's run its retro there, and the retro's end writes the
-// suspension at the tree's run, which a root's next change leaves. An issue parked in backlog,
-// icebox or triage and then closed gets its retro at the close, never at the park. A retro running
-// at the close keeps its turn and its step row; one whose start is queued and not delivered goes
-// out with no phase on the same step row. The owning architect's done on a child whose work merged
-// is set back, since its checks decide its close (D16), so a person closes such a child here.
 func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 	t.Parallel()
 	parks := []string{"backlog", "icebox", "triage"}
@@ -851,7 +831,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 		run  func(t *testing.T)
 	}
 	rows := []row{
-		{"c1 a child in implementing, its owning architect's done", func(t *testing.T) {
+		{"c1 a child in implementing, Dispatch done from a session", func(t *testing.T) {
 			r := newRetroRig(t)
 			r.root(t, phase.Implementing)
 			r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)

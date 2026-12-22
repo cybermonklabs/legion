@@ -921,10 +921,9 @@ type Issue struct {
 	LingerUntil *time.Time `json:"lingerUntil,omitempty"`
 	// Ancestry is the keys of a labelled root's Dispatch parent chain, from its parent upward
 	// (record.Issue.Ancestry), and is absent for every issue the record holds none for — a root
-	// that ran as a tree of its own, and every member of a tree. It is what a root held under an
-	// unreleased child of a live tree is held by: that root waits for no slot while any live root
-	// stands on its chain, and until now the chain reached no surface at all, so the wait had no
-	// reading on this wire.
+	// that ran as a tree of its own, and every member of a tree. A live ancestor on
+	// this chain can hold the root out of the slot queue even when the intervening
+	// parent has no Legion record.
 	Ancestry  []string   `json:"ancestry,omitempty"`
 	Architect *ClaimView `json:"architect,omitempty"`
 	// Priority is the issue's own Dispatch priority (record.Issue.Priority): its number, 0 for P0

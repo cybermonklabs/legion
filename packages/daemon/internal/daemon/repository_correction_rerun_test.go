@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"testing"
 
@@ -11,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
@@ -20,59 +18,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// rerunChildKey is the child of the correction rig's live root that the test here takes out of the
-// workflow and runs again, and rerunChildTitle and rerunChildRank are what Dispatch shows of it.
 const (
 	rerunChildKey   = "LEGION-401"
 	rerunChildTitle = "the child"
 	rerunChildRank  = "B"
 )
 
-// childStatusWrite applies the daemon's own write of the child's status, at seq and with the
-// child resolved to resolved, the way api's recordOwnStatusWrite applies the issue Dispatch
-// answered rerun_child's write with: Dispatch's view of the issue
-// (intake.ObservedIssue) carrying the event that write makes (intake.OwnStatusWrite) as Delivered,
-// which ApplyFact applies in the view's place for an issue the workflow records, through the
-// workflow then admission. The route prepares the fact first (its PrepareRepository), which for a
-// recorded issue moving to another repository reads GitHub for it (prepareRecorded); the rig's
-// reads stand in for that preparation, and ApplyFact carries the view's read onto the event it
-// applies in the view's place (intake's settleObserved).
-func (r *correctionRig) childStatusWrite(seq int64, status, resolved string) {
-	r.t.Helper()
-	parent := correctionKey
-	written := dispatch.Issue{Key: rerunChildKey, Project: correctionProject, Title: rerunChildTitle, Status: status, Parent: &parent,
-		Rank: rerunChildRank, LastSeq: seq, ResolvedRepo: resolved}
-	event := intake.OwnStatusWrite(written, claim.RoleArchitect, "")
-	fact := r.prepared(intake.ObservedIssue(written))
-	fact.Delivered = &event
-	applyFact(r.t, r.pool, "api", fmt.Sprintf("status/own-write-%d", seq), fact, r.engine, r.admission)
-}
-
-// TestRepositoryCorrectionFollowsRerunChildIntoTheFirstLaunch is the launch half of api's
-// TestRepositoryCorrectionFollowsRerunChild, which proves the record half: a child out of the
-// workflow on acme/widgets that Dispatch moves to acme/tools meanwhile, then run again by
-// rerun_child, starts its next run (generation 2) on acme/tools, with acme/widgets kept as the
-// repository it left. This proves that the first worker launch of that run, the planner's, is
-// addressed so: its task names acme/tools at its default branch as the issue's repository, says
-// the daemon changed the repository from acme/widgets and when, and says the work is on
-// acme/tools now; and the launch itself works acme/tools at release/v7.1.
-//
-// The child leaves the workflow by a backlog written in Dispatch, delivered as the event consumer
-// delivers a move with no session (intake.DispatchIssue): the owning architect's own backlog is
-// taken as that move is (workflow's owningArchitectsMove, dispatch://INFRA-3178). The rerun is the
-// route's own status write applied as the route applies it (childStatusWrite:
-// intake.ObservedIssue of the issue Dispatch answered, with intake.OwnStatusWrite of it as
-// Delivered). Each goes through the rig's engine then admission, the handler pair the api applies
-// a fact through. The launch is built by the daemon's own specs over
-// the workflow's own launch read (workflowRuntime.issueLaunchRepository) on the same database, as
-// newLeftPullRequestRig builds it, so nothing between the record and the task is faked.
-func TestRepositoryCorrectionFollowsRerunChildIntoTheFirstLaunch(t *testing.T) {
+// A repository correction learned when the child returns to Todo must be visible to its
+// first worker launch. The test reads the launch spec, not just the record, because the task
+// and checkout could still use the old repository even when the record is correct.
+func TestRepositoryCorrectionFollowsAChildsTodoIntoItsFirstLaunch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	r := newCorrectionRig(t)
-	// The api harness's tree: the project admits two issues, the root holds one slot and its spec
-	// gate is open, so the child's next run is offered the other slot and the promotion in the
-	// rerun's own fact starts its planner, as the api test reads the rerun child planning.
+	// The open gate and second slot keep admission from masking a bad launch repository.
 	r.admission = admit.New(r.records, r.engine, 2, correctionProject, quietLogger())
 	root := correctionKey
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -96,9 +55,10 @@ func TestRepositoryCorrectionFollowsRerunChildIntoTheFirstLaunch(t *testing.T) {
 		t.Fatalf("the child out of the workflow = %#v, want it at generation 1, backlog, on acme/widgets and corrected in nothing", out)
 	}
 
-	// Dispatch moves the child to acme/tools while it is out of the workflow, so the issue
-	// Dispatch answers rerun_child's todo with resolves to acme/tools.
-	r.childStatusWrite(4, "todo", "acme/tools")
+	// The current Dispatch row resolves to acme/tools; the parked record still names acme/widgets.
+	applyFact(t, r.pool, "dispatch", "child-todo-4", r.prepared(intake.DispatchIssue{Key: rerunChildKey, Seq: 4, Type: "issue.updated",
+		Status: "todo", Title: rerunChildTitle, Parent: correctionKey, Rank: rerunChildRank, ResolvedRepo: "acme/tools",
+		StatusChanged: true, PersonActor: "operator"}), r.engine, r.admission)
 	rerun := recordOf(t, r.pool, r.records, rerunChildKey)
 	r.correctedOn(rerun, "acme/tools", "release/v7.1", "acme/tools", "acme/widgets")
 	if rerun.Generation != 2 || rerun.Phase != phase.Planning {

@@ -1,20 +1,14 @@
 //go:build e2e
 
-// The live proof's driver for dispatch://INFRA-3320's check k14 (R9 to R12): a parent starts no
-// phase while a Dispatch child of it is open. A root implementing in its slot, whose architect
-// releases a child under it, stands in awaiting_children at the next admission pass, holding no
-// slot; its implementer, in the middle of the phase, is told on its own role topic that the phase
-// ended and why, and its architect gets one awaiting-children notice; a completion of the ended
-// phase is refused HANDOFF_NOT_CURRENT_PHASE while the root waits; and once the child's pull
-// request has merged and the child is done, the root goes back to the start it held,
-// implementing, and its implementer is started with a task that names the child that merged and
-// asks for no merge of the default branch.
+// A Todo from the architect in Dispatch can make an implementing parent yield its slot.
+// The worker's in-flight completion must not advance the ended phase. The parent can
+// return to implementing once the child is done, with the child's merge named in its task.
 //
 // A second run, in parent_waits_close_live_test.go, closes the merged child through the daemon's
 // checks while its mirror still shows testing. Real admission passes and durable outbox history
 // must leave the running parent's slot, entry and confirmed task intact before and after the
 // close echo. A newer mirror reopen must hold it before and after that event reaches the record;
-// a filed child that was never released must still hold it too.
+// a filed child can hold it even before the child is Todo in Dispatch.
 // scripts/e2e/parent-waits.sh builds one driver binary with `-tags e2e` and gives each test a
 // fresh nats-server through lib/live-daemon-proof.sh. PostgreSQL is LEGION_TEST_PG_DSN's server.
 //
@@ -26,8 +20,8 @@
 // message among them. Facts enter only as production's do: Dispatch's issue envelopes on the
 // ENVOY_NOTIFICATIONS stream for the child's moves, and GitHub's pull-request envelopes on the
 // same stream for the opening and the merge of the child's pull request; the daemon's own HTTP
-// routes for each role's registration, readiness, grants, the architect's release_children and the
-// implementer's completion; and the daemon's worker stream for the implementer's turns.
+// routes for role registration, readiness, grants, and completion; and the worker stream for
+// the implementer's turns.
 // The second run also applies controller observations through the supervising hook, with the
 // daemon's own mirror, workflow and admission handlers.
 // Each step reads the state API, the Dispatch and listener stand-ins and the implementer's
@@ -36,22 +30,20 @@
 //
 // What the proof stands in for lies outside the change. The broker is a native nats-server the
 // script starts and names in LEGION_E2E_NATS_URL. Dispatch is the board the package's whole-daemon
-// live proofs share (liveDispatch), which lists no issue at boot, so the child is in no mirror row
-// until its release's own event. Envoy's listener is the package's noticeListener. GitHub is the
+// live proofs share (liveDispatch), which lists no issue at boot, so the child's todo event is
+// the daemon's first view of it. Envoy's listener is the package's noticeListener. GitHub is the
 // harness's REST stand-in for the root's one pull request (liveGitHub), which answers the default
 // branch's ref and the create of the issue branch the child's first phase makes. The two Apps'
 // tokens are workflowTokenRecorder's placeholders. No agent runs: every claim is launched by the
 // package's fake runtime, which provisions each workspace in the claim's own pod, and each role
 // the proof acts as is driven over the daemon's own worker stream and HTTP routes. The root, its
 // pull request, its slot, its approved design gate and its implementer's and architect's claims
-// are seeded through the store, as every daemon test seeds its fixture. In the released-child
-// case, the daemon records the child from its release and envelope. The second run seeds the
-// child at merging, then drives GitHub's merge through the daemon to verifying and its real
-// checks close.
+// are seeded through the store. In the Todo case the child first reaches intake in the
+// architect's Dispatch event. The close case seeds the child at merging, then exercises
+// the real merge and check handling.
 package daemon
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -82,10 +74,6 @@ const (
 	parentWaitsChildMerge = "pw-child-merge"
 )
 
-// parentWaitsLive is one run of the proof: the booted daemon, the root it drives and the child
-// released under it with the number of the child's pull request, the root's implementer and
-// architect as their agents reach the daemon, and the Dispatch sequence the next envelope the
-// driver publishes carries.
 type parentWaitsLive struct {
 	liveIssueProof
 	child   string
@@ -95,7 +83,6 @@ type parentWaitsLive struct {
 	seq     int64
 }
 
-// TestParentWaitsLive drives the released-child case's four steps, from the wait to the return.
 func TestParentWaitsLive(t *testing.T) {
 	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream
 	// ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it
@@ -109,17 +96,15 @@ func TestParentWaitsLive(t *testing.T) {
 
 // newParentWaitsLive boots the daemon over the script's broker once seed has recorded the root as
 // seedGatedRoot records it, with its design gate approved and its architect's claim mid-launch too.
-// Before the boot it files the child on the Dispatch stand-in alone, unlabelled in backlog under
-// the root, as an architect files a child it has not released: the board lists nothing at boot,
-// so the daemon has neither a record nor a mirror row of the child until its release.
+// The child is unlabelled, in triage on the Dispatch stand-in alone until the architect's todo.
 func newParentWaitsLive(t *testing.T) *parentWaitsLive {
 	t.Helper()
 	r := &parentWaitsLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/parent-waits.sh", parentWaitsBase, "the parent whose child goes first")}
 	r.child, r.childPR, r.seq = r.cfg.Project+"-2", r.number+1, 1
 	r.serveGitHub(&liveGitHub{sha: parentWaitsHead})
 	r.seed()
-	r.board.place(r.child, "backlog", r.key, false)
-	r.note("seeded: %s on the Dispatch stand-in alone, backlog under %s, unlabelled", r.child, r.key)
+	r.board.place(r.child, "triage", r.key, false)
+	r.note("seeded: %s on the Dispatch stand-in alone, triage under %s, unlabelled", r.child, r.key)
 	r.boot(nil)
 	return r
 }
@@ -136,26 +121,31 @@ func (r *parentWaitsLive) seed() {
 		r.key, r.number, parentWaitsHead, parentWaitsBase)
 }
 
-// publishIssue publishes Dispatch's own issue.updated event of key at status under parent, which
-// the daemon's consumer reads as it reads any issue event: the echo of the daemon's own write
-// (daemon true, the daemon's session its actor) or a person's move (daemon false). The board moves
-// with it, as Dispatch's board moves, and stores the event (publishDispatch), and each event
-// carries the next sequence.
 func (r *parentWaitsLive) publishIssue(key, status, parent string, daemon bool) {
 	r.t.Helper()
-	r.board.place(key, status, parent, false)
-	r.seq++
 	actor := map[string]string{"kind": "user", "id": "operator"}
 	if daemon {
 		actor = map[string]string{"kind": "session", "id": dispatch.DaemonSession(key)}
 	}
+	r.publishIssueBy(key, status, parent, actor)
+}
+
+func (r *parentWaitsLive) publishIssueBy(key, status, parent string, actor map[string]string) {
+	r.t.Helper()
+	r.board.place(key, status, parent, false)
+	r.seq++
+	payload := map[string]any{
+		"key": key, "status": status, "title": key, "parent": parent, "rank": "M",
+		"labels": liveDispatchLabels(false), "last_seq": r.seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
+		"changed": []string{"status"},
+	}
+	if parent != "" && actor["id"] != dispatch.DaemonSession(key) {
+		payload["status_rights"] = true
+	}
 	r.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", map[string]any{
 		"issue_key": key, "project": r.cfg.Project, "seq": r.seq, "type": "issue.updated",
 		"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
-		"payload": map[string]any{
-			"key": key, "status": status, "title": key, "parent": parent, "rank": "M",
-			"labels": liveDispatchLabels(false), "last_seq": r.seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
-		},
+		"payload": payload,
 	})
 	r.note("drove Dispatch's issue.updated envelope of %s: %s under %s, actor %s %s, sequence %d", key, status, parent, actor["kind"], actor["id"], r.seq)
 }
@@ -218,9 +208,8 @@ func (r *parentWaitsLive) implementerTopic() string {
 	return notify.RoleTopicPrefix + string(r.token(claim.RoleImplementer))
 }
 
-// Step 1. The root is implementing and holds a slot of the cap; its implementer's relaunched
-// claim is registered and ready, and works a turn of its own, the phase under way; its architect's
-// is registered and ready too, which is the session that releases the child in step 2.
+// Keep the root's worker turn connected while its architect sets the child to Todo.
+// That lets the test exercise completion of a phase the daemon has ended.
 func (r *parentWaitsLive) rootHoldsASlot() {
 	t := r.t
 	r.arch = r.register(claim.RoleArchitect, "ses_architect")
@@ -252,31 +241,15 @@ func (r *parentWaitsLive) rootHoldsASlot() {
 		root.Architect.State, r.arch.session)
 }
 
-// Step 2. The architect releases the child with release_children: the release writes todo to
-// Dispatch, and Dispatch's echo of that write records the child in the root's tree. The admission
-// pass of that event finds the child open under the root, whose implementer is in the middle of
-// its phase, so the root stands in awaiting_children: in admission.blocked naming the child, in
-// neither admission.active nor admission.waiting, with no slot. Its implementer gets one message
-// on its own role topic naming the child and saying its phase ended, and keeps its turn; its
-// architect gets one awaiting-children notice. The role topic is read first: with no open child,
-// nothing reaches it, and that is where a daemon that never moves the root fails this step.
+// Starting the child requires the parent's in-flight worker and its architect to hear the hold
+// once, while the worker's current turn remains connected.
 func (r *parentWaitsLive) releaseMovesTheRoot() {
 	t := r.t
-	status, body := r.d.request(http.MethodPost, "/legion/v1/waves/release",
-		api.WaveReleaseRequest{GrantID: r.arch.grant(), Issues: []string{r.child}}, false)
-	if status != http.StatusOK {
-		t.Fatalf("release_children of %s = %d %s, want 200", r.child, status, body)
-	}
-	r.note("drove POST /legion/v1/waves/release {%s} by %s's architect: %d %s", r.child, r.key, status, bytes.TrimSpace(body))
-	if !r.board.wrote(r.child, "todo") {
-		t.Fatalf("the Dispatch stand-in took writes %+v, want the release's todo for %s", r.board.writes(), r.child)
-	}
-	r.note("read back: the Dispatch stand-in took the release's status write of %s to todo", r.child)
-	r.publishIssue(r.child, "todo", r.key, true)
+	r.publishIssueBy(r.child, "todo", r.key, map[string]string{"kind": "session", "id": r.arch.session})
 
 	topic := r.implementerTopic()
 	var told []listenerPublish
-	testwait.Eventually(t, fmt.Sprintf("a message on %s's implementer's role topic %s after the release of %s", r.key, topic, r.child), func() bool {
+	testwait.Eventually(t, fmt.Sprintf("a message on %s's implementer's role topic %s after Dispatch todo for %s", r.key, topic, r.child), func() bool {
 		told = r.notices.acceptedOn(topic)
 		return len(told) > 0
 	})

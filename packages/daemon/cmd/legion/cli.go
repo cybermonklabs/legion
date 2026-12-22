@@ -53,8 +53,7 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 		newRankReadersCommand(stdout),
 		newLegionsCommand(stdout, own),
 		newStatusCommand(stdout, own),
-		group(&cobra.Command{Use: "issue", Short: "the operator's hand on an issue: its Dispatch status, and the release of its pod"},
-			newIssueStatusCommand(stdout, own),
+		group(&cobra.Command{Use: "issue", Short: "confirm or inspect the release of an issue's pod"},
 			newIssueConfirmPodReleaseCommand(stdout, own),
 			newIssuePodReleaseRecordsCommand(stdout, own),
 		),
@@ -182,11 +181,10 @@ func runIn(ctx context.Context, argv []string, stdout, stderr io.Writer, ws work
 	return 1
 }
 
-// movedForm answers the refusal of args when they are one of the three forms the command tree
+// movedForm answers the refusal of args when they are one of the two forms the command tree
 // moved, and false for anything else. Each is read as the form was before it moved, so the call
 // that used to run is the one refused: `start` given --check-config (Go's flag package also read
-// it with one dash), `config-reference` in any form, and `status` whose first two words are not
-// flags, which is how the old `legion status` told an issue's status from a team's.
+// it with one dash), and `config-reference` in any form.
 func movedForm(args []string) (string, bool) {
 	if len(args) == 0 {
 		return "", false
@@ -203,10 +201,6 @@ func movedForm(args []string) (string, bool) {
 		}
 	case "config-reference":
 		return `legion config-reference: config-reference is now "legion config reference"`, true
-	case "status":
-		if len(args) >= 3 && !strings.HasPrefix(args[1], "-") && !strings.HasPrefix(args[2], "-") {
-			return fmt.Sprintf(`legion status: setting an issue's status is now "legion issue status %s %s --sequence <n>", where <n> is the last_seq of your newest reading of %s`, args[1], args[2], args[1]), true
-		}
 	}
 	return "", false
 }

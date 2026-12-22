@@ -127,14 +127,6 @@ func awaitingRun(t *testing.T) (*pgxpool.Pool, *Admission) {
 	return pool, admission
 }
 
-// The stalled-tree measure reads a parent in awaiting_children as it reads a parent whose own first
-// phase waits on its children (dispatch://INFRA-3320 R13; dispatch://INFRA-3036's rule, which
-// lineHolds.waitsOnWorkOutsideItsTree states): a wait on children the daemon has released is a
-// wait by design whatever the line does, and a wait on a child nobody released is a wait by
-// design only while the project's line can move, since releasing that child is the tree's own
-// work. Each project is the waiting root alone, quiet past the bound, measured over three passes.
-// The case of a line that moves, because a claim of another tree is at work, is a subtest of
-// TestParentWaitsHoldsNoSlotAndComesBack, over the same seed.
 func TestTheMeasureReadsAWaitingParentAsAFirstPhaseChildrenWait(t *testing.T) {
 	t.Parallel()
 	const (
@@ -143,21 +135,20 @@ func TestTheMeasureReadsAWaitingParentAsAFirstPhaseChildrenWait(t *testing.T) {
 		other = "OTHER-9"
 	)
 
-	t.Run("a child nobody released, the line stopped", func(t *testing.T) {
+	t.Run("an unrecorded backlog child, the line stopped", func(t *testing.T) {
 		pool, admission := awaitingRun(t)
 		seedMirrorChild(t, pool, child, "backlog", root)
 		for pass, roots := range waitPasses(t, pool, admission, nil, root) {
 			if want := []string{root}; !reflect.DeepEqual(roots, want) {
-				t.Fatalf("after pass %d the controller was told of %v, want %v: a wait on a child nobody released is the tree's own work", pass+1, roots, want)
+				t.Fatalf("after pass %d the controller was told of %v, want %v: a wait on a paused child the workflow does not run is the tree's own work", pass+1, roots, want)
 			}
 		}
 	})
 
-	t.Run("a child the daemon released, the line stopped", func(t *testing.T) {
+	t.Run("a recorded child blocked by another project, the line stopped", func(t *testing.T) {
 		pool, admission := awaitingRun(t)
-		// The released child: recorded in the tree, in implementing, and itself waiting on an
-		// issue of another project, so it gave its own slot back and nothing of the project can
-		// move. Neither wait is the tree's own work.
+		// The child returned its slot to wait for another project. No architect in
+		// this tree controls the blocker.
 		seedQuietChild(t, pool, root, child, "A1", phase.Implementing, "in_progress")
 		takeSlot(t, pool, child)
 		seedMirrorChild(t, pool, child, "in_progress", root, other)
@@ -165,12 +156,12 @@ func TestTheMeasureReadsAWaitingParentAsAFirstPhaseChildrenWait(t *testing.T) {
 		seedClaim(t, claimStore(t, pool), root, child, claim.RoleImplementer, supervise.StateIdle)
 		for pass, roots := range waitPasses(t, pool, admission, []string{child}, root, child) {
 			if roots != nil {
-				t.Fatalf("pass %d told the controller of %v, want nothing: %s waits on a child the daemon released, and that child waits on %s",
+				t.Fatalf("pass %d told the controller of %v, want nothing: %s waits on a child the workflow runs, and that child waits on %s",
 					pass+1, roots, root, other)
 			}
 		}
 		if got := issue(t, pool, root); got.Phase != phase.AwaitingChildren {
-			t.Fatalf("%s after the passes = %s, want it waiting still on its released child", root, got.Phase)
+			t.Fatalf("%s after the passes = %s, want it waiting still on its running child", root, got.Phase)
 		}
 	})
 }

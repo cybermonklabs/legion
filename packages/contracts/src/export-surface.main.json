@@ -781,7 +781,6 @@
     "LegionCapabilityReport": "schema:strict",
     "LegionCapabilityReportBody": "type",
     "LegionCapabilityRow": "type",
-    "LegionChildRequest": "schema:strict",
     "LegionClaimRequest": "schema:strict",
     "LegionClaimState": "type",
     "LegionCompactResponse": "schema:tolerant",
@@ -802,7 +801,6 @@
     "LegionHandoffCompleteResponse": "schema:tolerant",
     "LegionInstant": "schema:tolerant",
     "LegionIssue": "type",
-    "LegionIssueStatusRequest": "schema:strict",
     "LegionOperatorClaim": "type",
     "LegionOperatorClaimResponse": "schema:tolerant",
     "LegionOperatorClaimsResponse": "schema:tolerant",
@@ -825,8 +823,6 @@
     "LegionSignOffRequest": "schema:strict",
     "LegionStallStoppedRequest": "schema:strict",
     "LegionState": "type",
-    "LegionStateResponse": "schema:tolerant",
-    "LegionWaveReleaseRequest": "schema:strict",
-    "LegionWaveReleaseResponse": "schema:tolerant"
+    "LegionStateResponse": "schema:tolerant"
   }
 }

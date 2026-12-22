@@ -82,6 +82,15 @@ func settleDesignNews(ctx context.Context, tx pgx.Tx, token claim.Token, d super
 	if d.ConfirmedAt.IsZero() || !d.Ran || len(carried) == 0 {
 		return nil
 	}
+	// A placement clears the old projection under a write lock on these same issue rows.
+	// Lock before evaluating eligibility so an old fold cannot repopulate it after the clear.
+	if _, err := tx.Exec(ctx, `select key from issues where key in (
+		select item ->> 'issue' from jsonb_array_elements(coalesce($1::jsonb -> 'items', '[]'::jsonb)) item
+		union
+		select opened ->> 'issue' from jsonb_array_elements(coalesce($1::jsonb -> 'openings', '[]'::jsonb)) opened
+	) order by key for share`, carried); err != nil {
+		return fmt.Errorf("lock the issues named by delivery %s's design news: %w", d.ID, err)
+	}
 	if err := foldDesignNews(ctx, tx, token, d.ID, carried, d.ConfirmedAt, mark); err != nil {
 		return err
 	}

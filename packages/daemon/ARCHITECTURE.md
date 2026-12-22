@@ -68,11 +68,17 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - The daemon alone starts phase workers, and an architect hands code, tests, reviews and merges to them rather than starting their processes itself; phase state lives in the daemon's record, not in GitHub or Dispatch labels.
 
 - A worker asks for a phase move through `handoff_complete` or `request_backward_move`.
-  An architect moves phases too, through `sign_off`, `retry_or_escalate`, `release_children`, `rerun_child`, `close_root` and, from accepting, `request_backward_move`; so do a person's Dispatch status write and the controller's `set_status`, and the workflow acts on GitHub's review and merge events.
+  An architect moves phases through `sign_off`, `retry_or_escalate`, `close_root` and, from accepting, `request_backward_move`; so does a status write Dispatch authorized, and the workflow acts on GitHub's review and merge events.
+  The daemon keeps its own status writes at the completion of work.
 
-- A Dispatch status write by a tree session, or by any other session on a running root, is set back, apart from an owning architect's narrow exceptions on its own children (`sessionStatusWrite`, `internal/workflow/engine_dispatch.go`); a person's write and the daemon's own take effect.
+- Dispatch decides who may set a child's lifecycle status (`status_rights` on the event).
+  A managing architect can set its own unstarted, unpaused child to `todo`; a person or the project's controller can park, resume a paused child, or close it by hand.
+  The daemon applies the authorized Dispatch event rather than writing a status for the caller; the routes that wrote one for their caller answer 410 `ROUTE_REMOVED`.
+  The workflow core decides what an authorized `todo` on a recorded child does (`ChildTodoOf`, with its Lean copy), on its stored phase: a first start only while the child stands admitted, its run kept for the managing architect's signal seen again on a started child, and a new run for a person's or the controller's `todo`. So a replayed, relisted or redelivered `todo` starts no second worker.
+  This needs Dispatch to judge the project's child status writes: a session's `todo` on a child that Dispatch did not mark authorized starts nothing.
+  A committed parent change moves a parked member and its descendants into a live tree without resuming them or replacing their records.
 
-- Only an architect grant may `release_children`, `rerun_child`, `sign_off` or `close_root`; the first two reach only issues below that architect's own.
+- A session's status write on a running root that Dispatch did not authorize, and that is not the controller's, is set back (`foreignRootStatusWrite`, `internal/workflow/engine_dispatch.go`); the root's architect is told when the session holds no claim in the tree.
 
 - Legion admits a root, or an orphan as a root of its own, only when it carries the `legion` label, so it can share a Dispatch project with people and other agents; a child runs under its tree without the label.
   `admission_cap` caps the counted slot holders, roots and children alike; under the main admission rule, P0 issues hold slots outside it, under a bound of their own.
@@ -187,7 +193,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   The `gh` shim picks the credential for the owner a command names, so no agent supplies a token; the jj overlay and `legion git`, not roles, write commit attribution.
 
 - The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may stop, retry, suspend, resume or compact an agent, or give it a fresh session.
-  Its `set_status` is fenced to the Dispatch sequence it read, and its `replace_pod` replaces a pod only when no unpushed work remains.
+  It changes issue status through its Dispatch session, and `replace_pod` replaces a pod only when no unpushed work remains.
 
 - A failed role-lane delivery is the daemon's liveness signal, not a worker's recovery task: the outbox keeps and retries the notice, and the supervisor resumes a released claim on its next wake.
 

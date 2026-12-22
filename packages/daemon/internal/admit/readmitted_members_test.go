@@ -110,7 +110,7 @@ func readmittedTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, clea
 // line behind it, and its members stand mid-phase, one implementing, one merging, one in accepting
 // whose own architect and implementer have run, and one a person reopened at done. Their claims
 // are suspended by the daemon, as the suspends the tree's close queues leave them. With cleaned
-// set the tree also holds a released child at admitted.
+// set the tree also holds a todo child at admitted.
 func runningTree(t *testing.T, pool *pgxpool.Pool, cleaned bool) {
 	t.Helper()
 	seedSlottedInPhase(t, pool, testProject, rmRoot, "B", phase.Admitted, func(root *record.Issue) {

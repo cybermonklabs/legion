@@ -29,12 +29,6 @@ func TestWaitingLinePartAndKeyOnEveryEntry(t *testing.T) {
 	answered.Awaiting = &Awaiting{Ask: "ask-1", Since: EventMark{Seq: 9},
 		AnsweredAt: &answeredAt, AnsweredBy: AnsweredByReply}
 	issues := []Issue{
-		// A live tree whose gate is open: its root's own first phase is still to come, one
-		// released child waits for its first, and a third member owes its tester a start. That
-		// member stands at testing and not in accepting, retro or merging: those phases need
-		// none of the cap's slots and so stand in no line at all (SlotRule.PhaseKeepsSlot, NeedsSlot), and
-		// the kind this entry is here for — an issue whose work came back — is a kind of the
-		// line and would leave the fixture with it.
 		linePartIssue("LEGION-10", "LEGION-10", "in_progress", phase.Admitted, "M"),
 		linePartIssue("LEGION-11", "LEGION-10", "todo", phase.Admitted, "N"),
 		linePartIssue("LEGION-12", "LEGION-10", "in_progress", phase.Testing, "O"),

@@ -1341,8 +1341,8 @@ func (e *Engine) readBasisOnCue(ctx context.Context, tx pgx.Tx, fact intake.Fact
 // nothing, and leaves the wait to the seed, whose verdict reads the same copy first
 // (record.SeedAcceptance).
 //
-// It ends nothing on a session's write (intake.DispatchIssue.ActorSession), which the daemon may
-// set back (sessionStatusWrite) later in this transaction. The daemon's own retro needs no rule
+// A session's write is not proof of a person's acceptance; a foreign session's root
+// write can also be set back later in this transaction. The daemon's own retro needs no rule
 // here: a sign_off's write ahead of its fact is no cue at all (signOffWriteAhead), and every other
 // retro the daemon writes is of an issue its record holds accepted, whose move ended these waits.
 // Nor does it end them while the daemon has a set-back over retro queued
@@ -1370,7 +1370,7 @@ func (e *Engine) readBasisOnCue(ctx context.Context, tx pgx.Tx, fact intake.Fact
 // write ahead of a fact since refused, whose write back and the set-back it retired can both come
 // before this edit's event reaches the daemon; the seed reads Dispatch instead.
 func (e *Engine) endPendingOnLeave(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue, gates []record.DesignGate) (bool, error) {
-	if fact.ActorSession != "" {
+	if fact.StatusSession() != "" {
 		return false, nil
 	}
 	shown, _, err := record.CopyAcceptance(ctx, e.store, tx, fact.Key)

@@ -1,0 +1,13 @@
+kind: Removed
+body: |-
+  Remove the daemon request schemas for issue status, wave release and child rerun, and the
+  wave-release response schema. The contract records for releases that served them are unchanged.
+  The daemon-api fixtures of those routes' answers are gone: `child-rerun.json`,
+  `issue-status.json` and `wave-release.json`. `end-child-rule.json` is now
+  `child-status-rule.json`, which holds the daemon's new child status rule and its sentence on
+  why a todo child has not started. The answer rows of contract entry 20261221115134
+  (dispatch-child-status) lose the removed routes: the empty object's row no longer names the
+  issue status and child rerun routes, and the wave release's answer has no row.
+time: 2026-12-21T12:05:39Z
+custom:
+    Issue: INFRA-3570

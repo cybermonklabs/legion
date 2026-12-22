@@ -42,7 +42,7 @@ func TestRankLineUsesDispatchBandsAcrossParts(t *testing.T) {
 		},
 		Gates:      map[string]TreeGate{"LEGION-10": openGate("LEGION-10", opened), "LEGION-20": openGate("LEGION-20", opened)},
 		Owed:       map[string]OwedStart{"LEGION-20": {Issue: "LEGION-20", ID: 42, CreatedAt: owedAt}},
-		ChildWaits: map[string]ChildWait{"LEGION-10": {Parent: "LEGION-10", Open: []OpenChild{{Key: "LEGION-11", Status: "todo", Released: true}}}},
+		ChildWaits: map[string]ChildWait{"LEGION-10": {Parent: "LEGION-10", Open: []OpenChild{{Key: "LEGION-11", Status: "todo", InWorkflow: true}}}},
 	}
 	slots := []Slot{{Issue: "LEGION-10", Index: 0, AdmittedAt: opened}}
 
@@ -103,7 +103,7 @@ func TestRankLineUsesDispatchOrderWithinAStartingBand(t *testing.T) {
 	facts := LineFacts{
 		Lifecycles: map[string]treelifecycle.Lifecycle{"LEGION-40": {Tree: "LEGION-40", Authority: treelifecycle.AuthorityWorkflow}},
 		Gates:      map[string]TreeGate{"LEGION-40": openGate("LEGION-40", opened)},
-		ChildWaits: map[string]ChildWait{"LEGION-40": {Parent: "LEGION-40", Open: []OpenChild{{Key: "LEGION-41", Status: "todo", Released: true}}}},
+		ChildWaits: map[string]ChildWait{"LEGION-40": {Parent: "LEGION-40", Open: []OpenChild{{Key: "LEGION-41", Status: "todo", InWorkflow: true}}}},
 	}
 	slots := []Slot{{Issue: "LEGION-40", Index: 0, AdmittedAt: opened}}
 

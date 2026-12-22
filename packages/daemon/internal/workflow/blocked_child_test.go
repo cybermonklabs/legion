@@ -79,11 +79,7 @@ func seedAdmittedChild(t *testing.T, pool *pgxpool.Pool, key string) {
 		Generation: 4, Status: "todo", Rank: "V", LastDispatchSeq: 1})
 }
 
-// A child released into a tree whose gate is open, but which waits on an issue Dispatch has not
-// finished, is recorded and left at phase.Admitted with nothing queued for it — exactly where a
-// child whose tree's gate is still closed is left. A sibling that waits on nothing is released as
-// it always was.
-func TestAChildReleasedWhileABlockerIsUnfinishedStaysAdmitted(t *testing.T) {
+func TestATodoChildWithAnUnfinishedBlockerStaysAdmitted(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedHeldTree(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 3, ApprovedVersion: new(3)})
@@ -99,8 +95,7 @@ func TestAChildReleasedWhileABlockerIsUnfinishedStaysAdmitted(t *testing.T) {
 	}
 	assertOutboxKinds(t, pool, []string{})
 
-	// Neither child starts at its release now: each is an issue the cap counts, so each waits at
-	// admitted until the line reaches it. The pass below is the line's.
+	// An unblocked sibling also has to wait for admission, not just for the todo event.
 	applyMirrored(t, pool, engine, "child-free", intake.DispatchIssue{
 		Key: "LEGION-210", ResolvedRepo: "sjawhar/legion", Seq: 3, Type: "issue.updated", Status: "todo",
 		Title: "a child that waits on nothing", Parent: "LEGION-208", Rank: "W"})

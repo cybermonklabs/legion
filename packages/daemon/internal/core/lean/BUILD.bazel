@@ -1,3 +1,4 @@
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/go:defs.bzl", "all_files")
 load("//bazel/sh:defs.bzl", "harness_test")
 load(":cores.bzl", "lean_cores")
@@ -46,6 +47,14 @@ lean_cores(
         ],
         "step-workflow": ["//packages/daemon/internal/core/workflow/leancopy:leancopy_test"],
     },
+)
+
+sh_binary(
+    name = "child_todo_compare",
+    testonly = True,
+    srcs = ["child-todo-compare.sh"],
+    args = ["$(rlocationpath :step_workflow_go_tests)"],
+    data = [":step_workflow_go_tests"],
 )
 
 # entry-test.sh's deep fuzz runs four workers whatever CPU count the box reports.

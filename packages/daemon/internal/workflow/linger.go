@@ -958,7 +958,7 @@ func (e *Engine) judgeMergeWait(ctx context.Context, tx pgx.Tx, key string, appl
 	if issue.Phase == phase.Verifying {
 		return e.judgeVerifyingSet(ctx, tx, *issue, applied, why)
 	}
-	if !awaitsMerge(*issue) {
+	if !mayTakeItsMerge(*issue) {
 		return judgedMerge{}, nil
 	}
 	return e.closeAwaitingMerge(ctx, tx, *issue, applied, why)
@@ -1053,15 +1053,15 @@ func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged recor
 	if err != nil {
 		return judgedMerge{}, err
 	}
-	holds, err := e.closeMerged(ctx, tx, s, pr, applied)
-	if err != nil || len(holds) > 0 {
+	holds, eligible, err := e.closeMerged(ctx, tx, s, pr, applied)
+	if err != nil || !eligible || len(holds) > 0 {
 		return judgedMerge{holds: holds}, err
 	}
 	now, err := e.store.Issue(ctx, tx, merged.Key)
 	if err != nil {
 		return judgedMerge{}, err
 	}
-	if now == nil || !awaitsMerge(*now) {
+	if now == nil || !awaitsMerge(*now) && (awaitsMerge(merged) || now.Phase != merged.Phase) {
 		e.logOnCommit(ctx, "workflow: a merge in hand moves its issue on where the wait of its merge is judged again",
 			"issue", merged.Key, "pullRequest", prName(pr.Repo, pr.Number), "why", why)
 		return judgedMerge{moved: true}, nil
@@ -1071,16 +1071,14 @@ func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged recor
 }
 
 // awaitsMerge says whether issue awaits its merge: it stands in merging (record.StandsIn), held
-// from it included, as by a failed merger's claim, an escalation, a stopped task's hold or the hold
-// the upgrade's data move left an issue that was held in production_check. The merge is what ends
-// merging, so a merged pull request there is a merge still to be taken rather than a merger still
-// at work. It stays a question of its own rather than folding into record.Accepted: a root in
-// retro has been accepted and does not await its merge, and this is what takes an issue's merge
-// (merged, closeMerged), what takes a merge in hand whose wait on its set is judged again
-// (judgeMergeWait) and what takes a merge already recorded at the boot (sweepMerged). A reader of
-// one task reads that task's own standing in its place (TaskScope.awaitsMerge).
+// from it included. It stays a question of its own rather than folding into record.Accepted: a
+// root in retro has been accepted and does not await its merge.
 func awaitsMerge(issue record.Issue) bool {
 	return record.StandsIn(issue, phase.Merging)
+}
+
+func mayTakeItsMerge(issue record.Issue) bool {
+	return awaitsMerge(issue) || stoppedChildMergeCandidate(issue)
 }
 
 // awaitsMerge reads the same merge wait for one task, rather than the aggregate issue.
@@ -1209,7 +1207,7 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 //
 // It is the record's status (record.Issue.Status) that says a member is in the workflow, under
 // either rule, and under a done root the phase is not read at all: a member a person took out of
-// the workflow is left with the tree (record.OutOfWorkflow), an unreleased child among them,
+// the workflow is left with the tree (record.OutOfWorkflow),
 // while a member whose phase is done that a person set back to todo during the linger is handed
 // over, and is admitted fresh because its phase carries no run.
 //
@@ -1381,6 +1379,18 @@ func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.Linge
 		closed = append(closed, "retrosOpen", kept)
 	}
 	e.logOnCommit(ctx, "workflow: linger closed the tree", closed...)
+	// A member whose own move out of this tree the linger held back (memberMoveOwed) moves now,
+	// before the hand-overs, so it joins the tree its link names rather than becoming a root of its
+	// own.
+	moved, err := e.FollowOwedMoves(ctx, tx, members, nil)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if moved {
+		if members, err = e.treeMembers(ctx, tx, *issue); err != nil {
+			return intake.Result{}, err
+		}
+	}
 	handed, err := e.unfinishedHandOvers(ctx, tx, *issue, members)
 	if err != nil {
 		return intake.Result{}, err

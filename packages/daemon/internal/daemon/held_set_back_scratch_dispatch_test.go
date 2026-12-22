@@ -8,14 +8,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// heldSetBackWorld boots a rig whose outbox holds what held holds and builds one pending run in it:
-// R's spec step registered on P's open approval request, P a live root of its own tree, and none of
-// either issue's Dispatch rows left in the outbox. It then holds P's status lane and has a session
-// that holds no claim in P's tree write retro on P, which the daemon sets back
-// (workflow's sessionStatusWrite): the set-back over retro, observed at that write's sequence,
-// stays queued behind the hold. R's pending-basis seed the session's retro cued reads P in retro
-// while that set-back stands, changes nothing and is left unspent, and R still waits. It answers
-// the session's retro as Dispatch's event log holds it.
+// heldSetBackWorld holds the outbox so the ancestor's unauthorized retro remains visible
+// on the Dispatch board beside the queued set-back. A pending-basis seed must not use that
+// status as acceptance evidence while the set-back is still owed.
 func heldSetBackWorld(t *testing.T, held *outboxHold, names []string) (*personHandoverRig, pendingRun, scratchEvent) {
 	t.Helper()
 	r := newPersonHandoverRig(t, 16)

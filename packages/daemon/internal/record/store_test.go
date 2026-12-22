@@ -930,9 +930,8 @@ func TestStoreRoundTripsATreeTakenBack(t *testing.T) {
 	})
 }
 
-// The tree a root left is what keeps it its own tree on every later pass of the admission sweep
-// and every release of children (workflow's RanAsRoot), so PutStanding stores it and every read
-// behind issueColumns gives it back.
+// Admission needs the tree a root left even before its own lifecycle opens; otherwise it
+// could join another tree rather than open its own.
 func TestStoreRoundTripsTheTreeARootLeft(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -1544,13 +1543,8 @@ func TestEntryRunsReadARolesEntryNow(t *testing.T) {
 	})
 }
 
-// A row keeps the current agent's reviewed head and every agent's per-place review history.
-// Both round-trip through PutPhase and Phases. A row the release before wrote names no history
-// column and reads an empty map. A new generation clears both with the generation's other
-// facts, for one issue (ClearGeneration: the rerun of a child, an adoption) and for a whole tree
-// (ClearTreeGeneration: the re-admission of a root), so the first review of a new generation is
-// told no commit. The issue keeps no decision, so the forget each clear is required to be handed
-// (KeptForget) is run over nothing.
+// A new issue or tree generation clears review credit so the first review in that run
+// reads the whole change. A move that preserves the run is not a generation clear.
 func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 	ctx := context.Background()
 	const reviewed = "aaa111"

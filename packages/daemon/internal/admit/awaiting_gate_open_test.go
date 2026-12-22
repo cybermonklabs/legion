@@ -43,9 +43,7 @@ func childStarts(t *testing.T, pool *pgxpool.Pool) (starts, branches, notices in
 	return starts, branches, notices
 }
 
-// seedReleasedChild records LEGION-209, a child of LEGION-208 released under its closed gate and
-// held at admitted.
-func seedReleasedChild(t *testing.T, pool *pgxpool.Pool) {
+func seedWaitingTodoChild(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	putIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: testProject, Title: "child", Tree: "LEGION-208", Parent: new("LEGION-208"), Phase: phase.Admitted,
@@ -60,17 +58,13 @@ func freeTheSlot(t *testing.T, pool *pgxpool.Pool) {
 	putIssue(t, pool, done)
 }
 
-// The resume of a root whose wait a person's approval answered starts each child released under
-// its gate once: the resume advances the tree, and the child takes the next free slot in the
-// same pass. The cap is 2 because the root's own first phase is an issue at work beside its
-// child's now — the gate's opening starts neither of them, and both wait in the line — so under
-// a cap of 1 the root would take the only slot and the child would start nowhere.
-// (Round 1, standard P2 and adversarial P2-2.)
-func TestAResumeStartsEachReleasedChildOnce(t *testing.T) {
+// Give the root and its todo child separate slots to test that resuming the root's
+// approval wait starts the child once. At a cap of one, the root would take the only slot.
+func TestAResumeStartsEachWaitingTodoChildOnce(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := awaitingRig(t, pool, 2)
-	seedReleasedChild(t, pool)
+	seedWaitingTodoChild(t, pool)
 	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 3})
 	tick(t, pool, admission, "tick-1")
 	if got := issue(t, pool, "LEGION-208").Phase; got != phase.AwaitingPerson {

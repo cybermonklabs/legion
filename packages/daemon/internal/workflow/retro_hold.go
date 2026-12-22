@@ -48,12 +48,8 @@ func (e *Engine) retroHeld(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 // retro beside the merge, from merging, its merge and its retro, which start together); each issue
 // of that hold, in the words of the sign-off's refusal of it (acceptanceHold.holding); what that
 // refusal tells the owner to do about them (holdTexts.retro); and what starts the retro
-// (intake.HeldParentRetroStarts). A notice of the issues beneath it or of its open Dispatch
-// children ends with the sentence on a write the daemon has not taken yet and that write's rules
-// word for word (endChildWords), as the sign-off's refusal does (endChildrenFirst); a resting root
-// is a tree of its own, which no status write of this architect ends. It names the retro and the
-// implementer whose work the hold keeps, as the held notice of any hold names the phase it is from
-// (HeldNotice).
+// (intake.HeldParentRetroStarts). It names the retro and the implementer whose work the hold
+// keeps, as the held notice of any hold names the phase it is from (HeldNotice).
 func retroHeldNotice(parent string, held acceptanceHold, movedBack bool, from phase.Phase) record.Notice {
 	texts := acceptanceHolds[held.code]
 	entered := "%[1]s passed its last step"
@@ -63,7 +59,7 @@ func retroHeldNotice(parent string, held acceptanceHold, movedBack bool, from ph
 	reason := fmt.Sprintf(entered+", and Legion holds it before %[4]s while %[2]s. "+texts.retro+" %[3]s", parent, held.holding(), intake.HeldParentRetroStarts,
 		intake.HeldParentWaitsBefore(from))
 	if texts.childRules {
-		reason += " " + endChildWords
+		reason += " " + childStatusWords
 	}
 	return record.Notice{Kind: "retro-held", Role: record.PlaceRole(record.PlaceRetro, record.PlanStep{}), Phase: phase.Retro, Reason: reason}
 }
@@ -165,11 +161,6 @@ func (w heldParentWait) refusal() *intake.Refusal {
 	return intake.RetryOfHeldParentUntilTreeRuns(w.parent.Key, w.from, w.parent.Tree, w.lingers)
 }
 
-// reason is the reason posted beside the status a todo on the held root is set back to, which the
-// person who set the todo reads: the hold that holds the root, naming each of its issues
-// (intake.HeldParentWaitsForChildren), or why its tree runs nothing yet
-// (intake.HeldParentWaitsForTree). It carries none of the architect's rules for ending a child,
-// which only the architect's retro-held notice gives (retroHeldNotice).
 func (w heldParentWait) reason() string {
 	if w.held.code != "" {
 		return intake.HeldParentWaitsForChildren(w.parent.Key, w.from, w.held.holding())
@@ -190,9 +181,9 @@ func (w heldParentWait) reason() string {
 // readmit), and the promotion or the reopen of a root, which makes a tree that ran nothing run
 // again. A root that rests on the parent's approval stops resting on it when it leaves the workflow
 // or when its step's wait on the parent's approval request ends, each of which names the parent
-// (restEnded). The end of a hold over a Dispatch child, a child never released among them, changes
-// the daemon's mirror of Dispatch alone, which the admission pass reads for every held parent of
-// its project (admit's childrenWaits, StartHeldRetro). So nothing leaves a parent held with nothing
+// (restEnded). Closing an unrecorded Dispatch child can update only the mirror.
+// The admission pass reads it for every held parent in its project (admit.childrenWaits,
+// StartHeldRetro). So nothing leaves a parent held with nothing
 // holding it in a tree that runs past the next settle or pass: such a parent stands in a tree that
 // runs nothing, whose root lingers or waits in the line, and the hold's refusal of a retry names
 // that wait (planHoldRefusal) where it names no issue that holds it.
@@ -207,10 +198,9 @@ func (w heldParentWait) reason() string {
 // and that settle starts the retro. The settle reads each held parent of each tree the fact wrote
 // that the workflow core does not settle (settleBeside). The admission pass reads, with nobody
 // acting, a held parent of its project whose holds its own facts show changed or gone (admit's
-// childrenWaits), because the end of a hold over a Dispatch child, a child closed, moved to icebox
-// or moved out from under the parent, never released or not, and the start of one, change the
-// daemon's mirror of Dispatch alone, which no settle of the engine reads. The release itself is
-// releaseHeld.
+// childrenWaits). An open child can lose its hold through a close, icebox or a parent
+// link change without applying any workflow transition. The admission pass sees the
+// mirror change and calls releaseHeld.
 func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Issue) (bool, error) {
 	if !record.HeldForChildren(parent) || !record.InWorkflow(parent) {
 		return false, nil

@@ -110,10 +110,8 @@ type outbox struct {
 	tokens     appauth.Tokens
 	handlers   []intake.Handler
 	// Only a broker-enabled outbox may claim or send controller publications.
-	putProjectController func(context.Context, string, *string, int64) (dispatch.ProjectControllerRecord, error)
-	// controllerP0 is `controller_p0` (config.Config.ControllerP0): a controller publication sends
-	// the registered session only while it is on, and null otherwise, which clears the binding
-	// Dispatch grants the controller its P0 writes by (publishProjectController).
+	putProjectController func(context.Context, string, dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error)
+	// controllerP0 adds the P0 grant to the controller's separate status authority.
 	controllerP0 bool
 	project      string
 	// dispatchProject is the Dispatch project whose issues' rows this outbox claims: the database
@@ -1142,13 +1140,13 @@ func refusedPreview(body string) string {
 	return first
 }
 
-// statusWrites is which of a status row's two writes — the reason posted beside the status, and
-// the status itself — stand when the row's run ends. Only that run knows: nothing the finish can
+// statusWriteOutcome is which of a status row's two writes — the reason posted beside the status,
+// and the status itself — stand when the row's run ends. Only that run knows: nothing the finish can
 // read afterwards holds it, since the reason is one message among the issue's and the status
 // Dispatch holds says nothing about which write set it. The architect's notice asks something
 // else of the architect in each outcome (statusWriteRefused), so a run that ends with a refusal
-// carries both facts back on it (statusWriteFailure).
-type statusWrites struct {
+// carries the outcome back on it (statusWriteFailure).
+type statusWriteOutcome struct {
 	// status is whether the status this row writes is the status Dispatch holds. A row whose
 	// reason Dispatch refused for good writes the status all the same and counts it set, and so
 	// does a run that finds the issue already at that status: either way no status write of this
@@ -1156,18 +1154,19 @@ type statusWrites struct {
 	status bool
 	// reason is whether the reason the row posts beside the status is on the issue. It is false
 	// for a row that carries no reason, whose notice says nothing of one.
-	reason bool
+	reason          bool
+	statusAtRefusal string
 }
 
 // statusWriteFailure is the failure that ended a status row's run, carried back by status()
-// together with the writes that stand (statusWrites). permanentRefusal reads Dispatch's own
+// together with the writes that stand (statusWriteOutcome). permanentRefusal reads Dispatch's own
 // refusal through it, so a refusal is finished as any permanent refusal is and anything else
 // retries, both exactly as they would without the wrapper. A failure before either write — the
 // issue read that opens the run — is returned as it is, and finishRefused reads it as a run
 // whose writes both still stand to be made.
 type statusWriteFailure struct {
-	err   error
-	wrote statusWrites
+	err     error
+	outcome statusWriteOutcome
 }
 
 func (e *statusWriteFailure) Error() string { return e.err.Error() }
@@ -1175,23 +1174,29 @@ func (e *statusWriteFailure) Error() string { return e.err.Error() }
 func (e *statusWriteFailure) Unwrap() error { return e.err }
 
 // statusWriteRefused is the architect's notice of a status row Dispatch refused: what it refused,
-// and which of the row's two writes stand (wrote, which finishRefused reads off the failure).
+// and which of the row's two writes stand (outcome, which finishRefused reads off the failure).
 // Each outcome leaves the architect something else to do. A reason refused beside a status that
 // is set leaves the daemon's only word on why the issue ended on no issue, so the notice says how
 // long that reason was and how it began, and the architect posts what a person still needs
 // itself. A status Dispatch refused leaves the issue at the status it had while the daemon's own
-// record reads the one the row wrote, which only a person's move on the issue settles, and the
-// reason beside it may be posted already, which nobody should post a second time.
-func statusWriteRefused(issue string, payload record.StatusWrite, cause error, wrote statusWrites) record.Notice {
+// record reads the one the row wrote. Only a person or the project's controller moves the issue
+// then: where they paused it, the pause is theirs to end and the architect leaves it, and
+// otherwise the architect asks the controller. The reason beside it may be posted already, which
+// nobody should post a second time.
+func statusWriteRefused(issue string, payload record.StatusWrite, cause error, outcome statusWriteOutcome) record.Notice {
 	told := fmt.Sprintf("Dispatch refused a write Legion was making on %s and the daemon will not make it again. Dispatch answered: %s.", issue, storetext.FarSideError(cause.Error()))
-	if wrote.status {
+	switch {
+	case outcome.status:
 		told += fmt.Sprintf(" The status %s was set on the issue all the same.", payload.Status)
-	} else {
-		told += fmt.Sprintf(" The status %s is not set, so the issue keeps the status it has while the daemon's own record reads %s: the two disagree, and settling that is yours — ask a person with `dispatch ask` to set the status on the issue.",
+	case dispatch.Parked(outcome.statusAtRefusal):
+		told += fmt.Sprintf(" The status %s is not set: the issue stands at %s, where a person or the project's controller paused it, while the daemon's own record reads %s. Leave it as it stands: whoever paused it resumes it.",
+			payload.Status, outcome.statusAtRefusal, payload.Status)
+	default:
+		told += fmt.Sprintf(" The status %s is not set, so the issue keeps the status it has while the daemon's own record reads %s: the two disagree, and only a person or the project's controller can set the status. Ask the controller with escalate.",
 			payload.Status, payload.Status)
 	}
 	if payload.Reason != "" {
-		if wrote.reason {
+		if outcome.reason {
 			told += " The reason the write posts beside the status is on the issue already, so no one need post it again."
 		} else {
 			told += fmt.Sprintf(" The reason the write posts beside the status is on no issue. It is %d characters and begins %q; post what a person still needs yourself.",
@@ -1211,11 +1216,11 @@ func statusWriteRefused(issue string, payload record.StatusWrite, cause error, w
 // takes no fact lock (finishRefused).
 func statusRefusalTold(r *outbox, row record.OutboxRow, payload record.StatusWrite, cause error) (func(context.Context, pgx.Tx) error, func(), bool) {
 	var failure *statusWriteFailure
-	var wrote statusWrites
+	var outcome statusWriteOutcome
 	if errors.As(cause, &failure) {
-		wrote = failure.wrote
+		outcome = failure.outcome
 	}
-	notice, err := record.NewOutboxRow(row.Issue, statusWriteRefused(row.Issue, payload, cause, wrote), r.now().UTC())
+	notice, err := record.NewOutboxRow(row.Issue, statusWriteRefused(row.Issue, payload, cause, outcome), r.now().UTC())
 	if err != nil {
 		return func(context.Context, pgx.Tx) error { return err }, nil, false
 	}
@@ -1223,7 +1228,7 @@ func statusRefusalTold(r *outbox, row record.OutboxRow, payload record.StatusWri
 	told := func() {
 		r.log.Error("outbox status write refused by Dispatch; its architect is told what the issue holds now",
 			"row", row.ID, "issue", row.Issue, "status", payload.Status,
-			"status_set", wrote.status, "reason_posted", wrote.reason, "error", storetext.FarSideError(cause.Error()))
+			"status_set", outcome.status, "reason_posted", outcome.reason, "error", storetext.FarSideError(cause.Error()))
 	}
 	return follow, told, false
 }
@@ -1889,14 +1894,14 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 			return fmt.Errorf("read Dispatch issue %s after posting the reason of its status write: %w", row.Issue, err)
 		}
 	}
-	if err := r.writeStatus(ctx, row, payload, rule, issue); err != nil {
-		return &statusWriteFailure{err: err, wrote: statusWrites{reason: refused == nil && payload.Reason != ""}}
+	if statusAtWrite, err := r.writeStatus(ctx, row, payload, rule, issue); err != nil {
+		return &statusWriteFailure{err: err, outcome: statusWriteOutcome{reason: refused == nil && payload.Reason != "", statusAtRefusal: statusAtWrite}}
 	}
 	// The status stands, so a reason Dispatch refused for good is reported with that fact rather
 	// than retried: the row is finished refused and the architect told which of the two writes
 	// the issue holds (the kind's refused rule).
 	if refused != nil {
-		return &statusWriteFailure{err: refused, wrote: statusWrites{status: true}}
+		return &statusWriteFailure{err: refused, outcome: statusWriteOutcome{status: true}}
 	}
 	return nil
 }
@@ -1942,7 +1947,7 @@ const statusWriteReads = 3
 // answers the same question to this loop: whether the issue changed under it, which Dispatch's
 // ISSUE_CHANGED and ownWrite's fence of another write at that reading (errOwnWriteFenced) both say,
 // and which this loop then reads and judges by the row's rule as for every kind.
-func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, rule statusRowRule, read dispatch.Issue) error {
+func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, rule statusRowRule, read dispatch.Issue) (string, error) {
 	send := r.patchStatus
 	if payload.Kind == record.NextChangeStatusRow {
 		send = (&nextChangeWrite{r: r, rule: rule}).send
@@ -1955,31 +1960,31 @@ func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload 
 		if read.Status == payload.Status {
 			r.log.Info("outbox status write found Dispatch already at its status and wrote nothing",
 				"row", row.ID, "issue", row.Issue, "status", payload.Status)
-			return nil
+			return read.Status, nil
 		}
 		changed, err := send(ctx, row, payload, read)
 		if err != nil || !changed {
-			return err
+			return read.Status, err
 		}
 		if read, err = r.dispatch.IssueRow(ctx, row.Issue); err != nil {
-			return fmt.Errorf("read Dispatch issue %s again after it changed under the status write: %w", row.Issue, err)
+			return read.Status, fmt.Errorf("read Dispatch issue %s again after it changed under the status write: %w", row.Issue, err)
 		}
 		if read.Status == payload.Status {
 			r.log.Info("outbox status write found Dispatch already at its status after the issue changed under it",
 				"row", row.ID, "issue", row.Issue, "status", payload.Status)
-			return nil
+			return read.Status, nil
 		}
 		if read.Status != payload.ObservedStatus {
 			r.log.Info("outbox status write finished without writing: its issue was moved to another status after the row read it",
 				"row", row.ID, "issue", row.Issue, "status", payload.Status, "observed", payload.ObservedStatus, "dispatch", read.Status)
-			return r.finishUnwrittenReading(ctx, row, payload)
+			return read.Status, r.finishUnwrittenReading(ctx, row, payload)
 		}
 		wanted, err := rule.stillWanted(ctx, r, row, payload, read)
 		if err != nil || !wanted {
-			return err
+			return read.Status, err
 		}
 	}
-	return fmt.Errorf("set Dispatch issue %s to %s: it changed under each of the %d reads this attempt made",
+	return read.Status, fmt.Errorf("set Dispatch issue %s to %s: it changed under each of the %d reads this attempt made",
 		row.Issue, payload.Status, statusWriteReads)
 }
 
@@ -2046,6 +2051,10 @@ func (r *outbox) patchStatus(ctx context.Context, row record.OutboxRow, payload 
 	})
 	if err == nil {
 		return false, nil
+	}
+	if payload.Kind == record.ReassertStatusRow && dispatch.Kept(err) {
+		r.log.Info("outbox set-back finished without writing: Dispatch kept the issue as it stands, since a person later closed an ancestor", "row", row.ID, "issue", row.Issue)
+		return false, r.finishUnwrittenReading(ctx, row, payload)
 	}
 	var refusal *dispatch.Error
 	if !errors.Is(err, errOwnWriteFenced) && (!errors.As(err, &refusal) || refusal.Code != "ISSUE_CHANGED") {
@@ -2309,8 +2318,9 @@ func (r *outbox) finishUnwrittenReading(ctx context.Context, row record.OutboxRo
 
 // finishUnwritten finishes row, a set-back that writes nothing, where events, the issue's Dispatch
 // events after the write it undoes, end on a person's move to an accepted status: the newest event
-// of them that changed the status (intake.NewestStatusChangeTo) is a user's, neither a session's
-// nor the daemon's, to a status record.AcceptedStatus takes. In that one transaction it deletes the
+// of them that changed the status (intake.NewestStatusChangeTo) is a person's
+// (intake.StatusChange.ByPerson), neither a session's nor the daemon's, to a status
+// record.AcceptedStatus takes. In that one transaction it deletes the
 // row under the lease this run holds (record.Store.FinishLeasedOutbox) and queues the pending-basis
 // seed of each step waiting on the issue (queueWaitingSeeds), so the seed reads Dispatch again;
 // settle's finish that follows finds the row finished and deletes nothing. Such a move's event may
@@ -2340,7 +2350,7 @@ func (r *outbox) finishUnwritten(ctx context.Context, row record.OutboxRow, even
 			"row", row.ID, "issue", row.Issue, "error", err)
 		return nil
 	}
-	if change == nil || !change.Actor.Person() || !record.AcceptedStatus(change.Status) {
+	if change == nil || !change.ByPerson() || !record.AcceptedStatus(change.Status) {
 		return nil
 	}
 	var deleted bool
@@ -2584,12 +2594,8 @@ func (r *outbox) publishGatedSteps(ctx context.Context, payload record.GatedStep
 	return nil
 }
 
-// publishProjectController reads the session and revision on every attempt, including retries of
-// a publication queued before a later registration or mint. Dispatch orders the effects by
-// revision even if this runner has lost the lease by the time the request arrives. With
-// controller_p0 off it sends null in place of the session, at the same revision: Dispatch then
-// holds no controller session, and refuses the controller a P0 write as it refuses every other
-// role, and a binding an earlier boot published with the setting on is cleared at the next boot.
+// Read the registration on each attempt: a retry can run after the controller changes.
+// Dispatch uses the revision to fence delivery after the runner loses its lease.
 func (r *outbox) publishProjectController(ctx context.Context, project string) error {
 	if r.putProjectController == nil {
 		return errors.New("project controller publication requires a broker-enabled Dispatch client")
@@ -2606,29 +2612,38 @@ func (r *outbox) publishProjectController(ctx context.Context, project string) e
 	}); err != nil {
 		return err
 	}
-	var controller *string
-	if session != "" && r.controllerP0 {
-		controller = &session
+	publication := dispatch.ProjectControllerPublication{Revision: revision}
+	if session != "" {
+		publication.StatusSession = &session
+		if r.controllerP0 {
+			publication.Session = &session
+		}
 	}
-	stored, err := r.putProjectController(ctx, project, controller, revision)
+	stored, err := r.putProjectController(ctx, project, publication)
 	if err != nil {
 		return fmt.Errorf("publish the controller of %s: %w", project, err)
 	}
-	sameSession := (controller == nil && stored.Session == nil) ||
-		(controller != nil && stored.Session != nil && session == *stored.Session)
-	if !sameSession || stored.Revision == nil || *stored.Revision != revision {
-		var sentSession, returnedSession, returnedRevision any
-		if controller != nil {
+	sameP0 := (publication.Session == nil && stored.Session == nil) ||
+		(publication.Session != nil && stored.Session != nil && session == *stored.Session)
+	sameStatus := (publication.StatusSession == nil && stored.StatusSession == nil) ||
+		(publication.StatusSession != nil && stored.StatusSession != nil && session == *stored.StatusSession)
+	if !sameP0 || !sameStatus || stored.Revision == nil || *stored.Revision != revision {
+		var sentSession, returnedSession, returnedStatusSession, returnedRevision any
+		if publication.Session != nil {
 			sentSession = session
 		}
 		if stored.Session != nil {
 			returnedSession = *stored.Session
+		}
+		if stored.StatusSession != nil {
+			returnedStatusSession = *stored.StatusSession
 		}
 		if stored.Revision != nil {
 			returnedRevision = *stored.Revision
 		}
 		r.log.Warn("Dispatch kept a different project controller publication", "project", project,
 			"sent_session", sentSession, "returned_session", returnedSession,
+			"sent_status_session", session, "returned_status_session", returnedStatusSession,
 			"sent_revision", revision, "returned_revision", returnedRevision)
 	}
 	return nil
@@ -5446,7 +5461,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// A start that finds an architect running is a return of its issue while its session
 		// lived on: a tree's re-admission for a root's architect; for a child's own, the tree's
 		// re-admission while the child stands past admitted (admit's startMidPhaseMembers) or the
-		// child's next first phase start (a rerun, or a person's move back to todo). The linger
+		// child's next first phase start after a person or controller sets it to Todo in Dispatch. The linger
 		// suspends every claim of the tree, and a child's leave suspends or closes the child's
 		// architect. After either, this happens only when the claim was mid-launch when the
 		// suspend ran (the machine ignores a suspend while launching), or the start ran before

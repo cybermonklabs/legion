@@ -619,10 +619,9 @@ func TestALostRoundTripOfAClosedChildReachesTheListingsProof(t *testing.T) {
 	}
 }
 
-// A session's backlog of a running root, whose event the daemon lost, is set back by the reconcile
-// as its delivered event is (workflow's sessionStatusWrite): the root keeps working, where a
-// person's backlog would stop it, and the set-back's own status write is queued through the outbox,
-// as the delivered event queues it. The reconcile itself calls no write of the Dispatch client.
+// The event log must supply the session identity when the delivered event is missing.
+// Otherwise reconciliation could mistake the backlog of a running root for a person's
+// move and stop it instead of queuing a set-back.
 func TestALostSessionBacklogIsSetBackAsItsEventIs(t *testing.T) {
 	t.Parallel()
 	backlog := func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }

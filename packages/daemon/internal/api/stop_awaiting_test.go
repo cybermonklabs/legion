@@ -59,7 +59,7 @@ func TestAStopOfATaskWhoseRootWaitsOnAPersonIsRefused(t *testing.T) {
 			refusal := intake.TaskAwaitsPerson(root, tc.task)
 			refusedSaying(t, stopTask(h, architect.grant(t), root, tc.task), refusal.Status, refusal.Code, refusal.Message)
 
-			got := recordedChild(t, h, root)
+			got := readIssue(t, h, root)
 			if got == nil || got.Phase != phase.AwaitingPerson || got.Hold != nil || got.Awaiting == nil || got.Awaiting.Ask != "ask-1" {
 				t.Fatalf("%s once its stop was refused = %#v, want it still awaiting the person on ask-1 with no hold", root, got)
 			}

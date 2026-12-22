@@ -40,7 +40,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -63,15 +62,11 @@ const (
 	admissionIssuesHead = "head-accepting"
 )
 
-// admissionIssuesLive is one run of the proof: the booted daemon, the keys of the two trees it
-// drives, the architect session of the tree whose children it releases and moves to backlog, and
-// the stand-ins the steps read the daemon's own writes back from.
 type admissionIssuesLive struct {
 	liveProof
 	rt    *fake.Runtime
 	built *built
-	// root is the parent whose phases wait for its children; childOne and childTwo are the two
-	// children Dispatch shows beneath it, filed and not yet released.
+	// The initial triage children hold the parent before either child receives its Todo.
 	root, childOne, childTwo string
 	// accepting is the second tree's root, in accepting on an open pull request: an issue in the
 	// workflow that holds no slot, and the one the red head returns to implementing.
@@ -79,12 +74,7 @@ type admissionIssuesLive struct {
 	acceptingPR int
 	// architect is the root's architect session, registered once over the daemon's own routes.
 	architect *admissionIssuesArchitect
-	// seq is the Dispatch sequence of the newest issue event this run published (publishStatus).
-	// It starts at 1, the last_seq the Dispatch stand-in answers for every issue
-	// (liveDispatch.issueBody), so every event lies past the reading a route's status write was
-	// fenced on, as Dispatch's fence puts the event of that write: an event of the issue at or
-	// below that reading is none of the write's, and leaves its row to hold the issue's later
-	// events (intake's PendingOwnWrite).
+	// The first child move must follow the sequence the board reports at boot.
 	seq int
 }
 
@@ -95,13 +85,9 @@ type admissionIssuesArchitect struct {
 	secret  string
 }
 
-// TestTheCapCountsIssuesAndAParentWaitsForItsChildrenLive drives the four steps of the proof
-// against one booted daemon, in the order each step's state follows from the last: two live trees
-// holding no admission row at all, the two released children holding both rows of a cap that
-// counts issues while their parent waits, a red head that returns the second tree's root to
-// implementing and leaves its start waiting for a row the full cap has none of, and the owning
-// architect's backlog of the two children, which frees the rows that return and that parent's
-// first phase then take.
+// Two Todo children can fill an issue cap while their parent holds no slot. A ready
+// return must wait while the cap is full. Parking both children lets that return take
+// a slot and lets the parent start, without treating the parked work as completed.
 func TestTheCapCountsIssuesAndAParentWaitsForItsChildrenLive(t *testing.T) {
 	t.Parallel()
 	r := newAdmissionIssuesLive(t)
@@ -325,23 +311,6 @@ func (r *admissionIssuesLive) registerArchitectOf(root, session string) *admissi
 	return &admissionIssuesArchitect{session: session, secret: registered.Secret}
 }
 
-// grant is a capability grant minted for the root's architect now, as its `legion` tool mints one
-// per operation.
-func (r *admissionIssuesLive) grant() string {
-	t := r.t
-	t.Helper()
-	status, body := r.d.request(http.MethodPost, "/legion/v1/grants",
-		api.GrantRequest{SessionID: r.architect.session, Secret: r.architect.secret, Tree: r.root, Issue: r.root}, false)
-	if status != http.StatusOK {
-		t.Fatalf("the architect's grant = %d %s, want 200", status, body)
-	}
-	var granted api.GrantResponse
-	if err := json.Unmarshal(body, &granted); err != nil {
-		t.Fatalf("decode the architect's grant: %v", err)
-	}
-	return granted.GrantID
-}
-
 // quoted is GET /legion/v1/state now, with its `admission` member printed under the step as the
 // route served it and one line per issue of the run naming the fields the step turns on. Every
 // assertion of this proof reads the value it returns, so what the run prints is the answer the
@@ -442,20 +411,12 @@ func (r *admissionIssuesLive) liveTreesHoldNoSlot() {
 	r.note("read back: one children-first notice on %s's architect topic — %s", r.root, told[0].Payload)
 }
 
-// Step 2. The architect releases the two children. Each takes a slot of its own and starts
-// planning, which fills a cap of 2 from one tree — the count that was one slot before this change
-// — and their parent still holds none and stays at admitted, because its children are now in the
-// workflow it waits for.
+// Starting two children of one tree must consume both slots while their parent waits.
 func (r *admissionIssuesLive) childrenHoldTheSlots() {
 	t := r.t
-	status, body := r.d.request(http.MethodPost, "/legion/v1/waves/release",
-		api.WaveReleaseRequest{GrantID: r.grant(), Issues: []string{r.childOne, r.childTwo}}, false)
-	if status != http.StatusOK {
-		t.Fatalf("release_children of %s and %s = %d %s, want 200", r.childOne, r.childTwo, status, body)
-	}
-	r.note("drove POST /legion/v1/waves/release {%s, %s} by %s's architect: %d %s", r.childOne, r.childTwo, r.root, status, body)
+	architect := map[string]string{"kind": "session", "id": r.architect.session}
 	for _, child := range []string{r.childOne, r.childTwo} {
-		r.publishStatus(child, "todo", r.root, dispatch.DaemonSession(child))
+		r.publishStatus(child, "todo", r.root, architect)
 	}
 
 	state := r.waitForState("both children holding a slot", func(state api.State) bool {
@@ -518,16 +479,11 @@ func (r *admissionIssuesLive) backwardMoveReturnsAWaitingIssue() {
 		r.accepting, got.Phase, state.Admission.Waiting)
 }
 
-// Step 4. The architect writes backlog on both children in Dispatch, which takes them out of the
-// workflow and frees the two slots they held: the daemon takes the write of the architect that
-// owns a child as it takes a person's move. The line hands the slots to the returning issue first,
-// whose work came back, and to the parent, whose children have now left: the parent's first phase
-// starts, which is the order children-first keeps, and both issues hold slots of the same cap that
-// held the children.
+// Use a person's Dispatch backlog to free slots without completing either child.
 func (r *admissionIssuesLive) freedSlotsGoToTheReturnAndTheParent() {
 	t := r.t
 	for _, child := range []string{r.childOne, r.childTwo} {
-		r.publishStatus(child, "backlog", r.root, r.architect.session)
+		r.publishStatus(child, "backlog", r.root, map[string]string{"kind": "user", "id": "operator"})
 	}
 
 	state := r.waitForState("the freed slots taken by the return and by the parent", func(state api.State) bool {
@@ -555,25 +511,20 @@ func (r *admissionIssuesLive) freedSlotsGoToTheReturnAndTheParent() {
 		len(state.Admission.Active), state.Admission.Cap, r.accepting, r.root)
 }
 
-// publishStatus publishes Dispatch's own event of key's move to status under parent, written by
-// session, which the daemon's consumer reads as it reads any issue event. session is the daemon's
-// own (dispatch.DaemonSession) for the event Dispatch relays for a write the architect's route made,
-// or the architect's registered session for the architect's own write in Dispatch. The board is
-// moved with it, as Dispatch's board moves, and stores the event (publishDispatch).
-func (r *admissionIssuesLive) publishStatus(key, status, parent, session string) {
+func (r *admissionIssuesLive) publishStatus(key, status, parent string, actor map[string]string) {
 	r.t.Helper()
 	r.board.place(key, status, parent, false)
 	r.seq++
-	actor := map[string]string{"kind": "session", "id": session}
 	r.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", map[string]any{
 		"issue_key": key, "project": r.cfg.Project, "seq": r.seq, "type": "issue.updated",
 		"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
 		"payload": map[string]any{
 			"key": key, "status": status, "title": key, "parent": parent, "rank": "M",
 			"labels": liveDispatchLabels(false), "last_seq": r.seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
+			"changed": []string{"status"}, "status_rights": true,
 		},
 	})
-	r.note("drove Dispatch's own event of that write: %s is %s under %s, actor %s", key, status, parent, session)
+	r.note("drove Dispatch's issue.updated event: %s is %s under %s, actor %s", key, status, parent, actor["id"])
 }
 
 // sendBackFromAccepting is the architect's request_backward_move of the accepting issue to

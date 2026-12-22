@@ -374,53 +374,61 @@ func TestOutboxWritesOneIssuesStatusesInOrderWhenTheOlderFailsFirst(t *testing.T
 	}
 }
 
-// A status Dispatch refuses outright — the issue is gone, or the status is one it will not take —
-// can never be written, and an issue's status writes run one at a time: retried forever, it held
-// every later status of that issue behind it, so nothing the workflow decided afterwards ever
-// reached the board. The refused row is finished, its architect is told that the status did not
-// land (statusWriteRefused), and the issue's later writes run. What each of them then does is the
-// ordinary rule: this one finds the board at a status neither its own nor the one it was made
-// from, takes that for someone else's move, and leaves it.
+// A status Dispatch refuses outright — the issue is gone, the status is one it will not take, or
+// its rule of who may set the status refuses the daemon's write — can never be written, and an
+// issue's status writes run one at a time: retried forever, it held every later status of that
+// issue behind it, so nothing the workflow decided afterwards ever reached the board. The refused
+// row is finished, its architect is told that the status did not land (statusWriteRefused), and
+// the issue's later writes run. What each of them then does is the ordinary rule: this one finds
+// the board at a status neither its own nor the one it was made from, takes that for someone
+// else's move, and leaves it.
 func TestAPermanentlyRefusedStatusWriteDoesNotHoldBackTheIssuesLaterWrites(t *testing.T) {
 	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	now := time.Now().UTC()
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("testing", "in_progress", ""), now))
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("needs_review", "testing", ""), now))
-	board := &refusingDispatch{status: "in_progress", refuse: map[string]*dispatch.Error{
-		"testing": {Status: 422, Code: "INVALID_STATUS", Message: "testing is not a status of this issue"},
-	}}
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: board, now: func() time.Time { return now }, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
+	for _, refusal := range []*dispatch.Error{
+		{Status: 422, Code: "INVALID_STATUS", Message: "testing is not a status of this issue"},
+		{Status: 403, Code: dispatch.StatusWriteNotPermitted, Message: "LEGION-208 stays in_progress: only a person or the project's controller can move it to testing."},
+		{Status: 403, Code: dispatch.LegionLabelNotPermitted, Message: "only a person or the project's controller removes the legion label"},
+	} {
+		t.Run(refusal.Code, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			now := time.Now().UTC()
+			enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("testing", "in_progress", ""), now))
+			enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("needs_review", "testing", ""), now))
+			board := &refusingDispatch{status: "in_progress", refuse: map[string]*dispatch.Error{"testing": refusal}}
+			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: board, now: func() time.Time { return now }, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 
-	for range 3 {
-		if err := runner.RunOnce(context.Background()); err != nil {
-			t.Fatalf("run: %v", err)
-		}
-		now = now.Add(time.Minute)
-		runner.now = func() time.Time { return now }
-	}
+			for range 3 {
+				if err := runner.RunOnce(context.Background()); err != nil {
+					t.Fatalf("run: %v", err)
+				}
+				now = now.Add(time.Minute)
+				runner.now = func() time.Time { return now }
+			}
 
-	var kinds []string
-	rows, err := pool.Query(context.Background(), "select kind from outbox where issue = 'LEGION-208' order by id")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for rows.Next() {
-		var kind string
-		if err := rows.Scan(&kind); err != nil {
-			t.Fatal(err)
-		}
-		kinds = append(kinds, kind)
-	}
-	if rows.Err() != nil {
-		t.Fatal(rows.Err())
-	}
-	if fmt.Sprint(kinds) != "[notice]" {
-		t.Fatalf("outbox holds %v for LEGION-208, want the architect's notice alone: the refused row is finished and the one behind it runs", kinds)
-	}
-	if board.reads < 2 {
-		t.Fatalf("Dispatch was read %d times, want the later write to have run too", board.reads)
+			var kinds []string
+			rows, err := pool.Query(context.Background(), "select kind from outbox where issue = 'LEGION-208' order by id")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for rows.Next() {
+				var kind string
+				if err := rows.Scan(&kind); err != nil {
+					t.Fatal(err)
+				}
+				kinds = append(kinds, kind)
+			}
+			if rows.Err() != nil {
+				t.Fatal(rows.Err())
+			}
+			if fmt.Sprint(kinds) != "[notice]" {
+				t.Fatalf("outbox holds %v for LEGION-208, want the architect's notice alone: the refused row is finished and the one behind it runs", kinds)
+			}
+			if board.reads < 2 {
+				t.Fatalf("Dispatch was read %d times, want the later write to have run too", board.reads)
+			}
+		})
 	}
 }
 
@@ -734,15 +742,10 @@ func TestAPersonsHandoverIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing.T
 	}
 }
 
-// The daemon's re-assert of its own status over one a session wrote is the other row queued at a
-// status the issue is not meant to be at (workflow's sessionStatusWrite): the session set the
-// issue done, backlog or icebox, the record kept the daemon's status, and this row sets Dispatch
-// back. One interleaved change — the agent's next comment is enough — refuses its first write, and
-// the retry must write again. Before, it asked the ordinary rule, whose record.OutOfWorkflow is
-// true for exactly those three statuses, so the re-assert was dropped and the session's own close
-// stood; and the retry applied its read, which carries no actor, so the engine took the session's
-// close for a person's, lingered the tree and freed its slot. Neither happens now: the read
-// decides whether to write and nothing else.
+// An unrelated Dispatch edit can fence the first set-back without changing the status
+// that needs to be restored. The re-read is only evidence for retrying the write. Applying
+// its actorless status as a fact could mistake a session's move for a person's and close
+// or park the running root.
 func TestTheDaemonsReassertIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -919,7 +922,8 @@ func TestAStatusRowKindWithNoRuleFailsBothPathsWithoutWriting(t *testing.T) {
 				if err != nil {
 					return fmt.Errorf("outbox row %d: %w", row.ID, err)
 				}
-				return runner.writeStatus(ctx, row, payload, rule, shown)
+				_, err = runner.writeStatus(ctx, row, payload, rule, shown)
+				return err
 			}},
 		{name: "the drop a permanent refusal makes", run: func(ctx context.Context, runner *outbox) error {
 			// finishRefused asks the kind what it leaves behind, so a kind with no rule fails
@@ -1039,9 +1043,8 @@ func TestAMigratedStatusRowRunsUnderItsOwnRule(t *testing.T) {
 			payload: `{"status":"todo","observedStatus":"backlog","personHandover":true}`},
 		{name: "an unmarked close, as a merge queued one", issue: "LEGION-214", want: record.CloseStatusRow, wanted: true,
 			payload: `{"status":"done","observedStatus":"in_progress","reason":"merged"}`},
-		// A write of done observed at done matches the re-assert arm and the close arm alike. The
-		// re-assert arm is first and wins, which is right for the row main queued in that shape:
-		// its sessionStatusWrite re-asserting the daemon's own done over a session's.
+		// The ambiguous legacy shape must stay a re-assert: the row restores committed done
+		// over another done write, rather than closing the issue again.
 		{name: "a write that matches the re-assert arm and the close arm", issue: "LEGION-216",
 			want: record.ReassertStatusRow, wanted: true,
 			payload: `{"status":"done","observedStatus":"done"}`},

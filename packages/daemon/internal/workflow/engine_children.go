@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -11,25 +12,112 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// recordChildUnderLiveTree owns the otherwise unrecorded-child edge from decision 13. Admission
-// records only roots and orphans because this runs first in intake.ApplyFact.
+// Admission records only roots and orphans because this runs first in intake.ApplyFact.
 func (e *Engine) recordChildUnderLiveTree(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) (intake.Result, error) {
-	if fact.Status != "todo" || fact.Parent == "" {
+	if !fact.ChildTodo() {
 		return intake.Result{}, nil
+	}
+	if fact.UnprovenChildTodo() {
+		return intake.Result{}, e.TellUnprovenChildTodo(ctx, tx, fact)
 	}
 	parent, err := e.store.Issue(ctx, tx, fact.Parent)
 	if err != nil || parent == nil {
 		return intake.Result{}, err
 	}
-	root, err := e.store.Issue(ctx, tx, parent.Tree)
+	root, err := e.liveRoot(ctx, tx, parent.Tree)
 	if err != nil || root == nil {
 		return intake.Result{}, err
 	}
+	return intake.Result{}, e.recordChild(ctx, tx, *root, fact)
+}
+
+const unprovenTodoTold = "unproven-child-todo-told"
+
+// TellUnprovenChildTodo tells who manages the child fact shows, where fact is a session's todo
+// that Dispatch did not mark authorized (intake.DispatchIssue.UnprovenChildTodo), that the todo
+// started nothing, and logs it at Warn: Dispatch marks a child's status write only in a project its
+// parent-status rule lists, so in any other project every todo of an architect or the controller
+// lands here, and nothing else shows that the child waits.
+//
+// A child of no live tree that Legion neither records nor was handed is a person's subtask outside
+// Legion, and nobody is told of it.
+func (e *Engine) TellUnprovenChildTodo(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) error {
+	if !fact.UnprovenChildTodo() {
+		return nil
+	}
+	on, architect, err := e.unprovenTodoOwner(ctx, tx, fact)
+	if err != nil || on == "" {
+		return err
+	}
+	seq := fact.Seq
+	if !fact.StatusChanged {
+		seq = fact.StatusSourceSeq
+	}
+	fresh, err := e.store.MarkProcessed(ctx, tx, unprovenTodoTold, fmt.Sprintf("%s:%d", fact.Key, seq))
+	if err != nil || !fresh {
+		return err
+	}
+	project := claim.ProjectOfKey(fact.Key)
+	reason := fmt.Sprintf("%s is todo, but it started nothing: session %s set it at Dispatch sequence %d, and Dispatch did not mark the change authorized. "+
+		"A person's todo starts it. Its managing architect's or the controller's todo starts it only once the operator lists project %s in "+
+		"Dispatch's parent-status rule (DISPATCH_PARENT_STATUS_RULE_PROJECTS).", fact.Key, fact.ActorSession, seq, project)
+	told := "controller"
+	if architect {
+		told = "architect of " + on
+	}
+	e.warnOnCommit(ctx, "workflow: a session's todo on a child started nothing: Dispatch did not mark it authorized",
+		"issue", fact.Key, "session", fact.ActorSession, "sequence", seq, "told", told)
+	if architect {
+		return e.notice(ctx, tx, on, record.Notice{Kind: record.ChildReleaseStalledNotice, Role: claim.RoleArchitect, Reason: reason})
+	}
+	return e.enqueue(ctx, tx, on, record.ControllerNotice{Kind: record.ChildReleaseStalledNotice, Reason: reason})
+}
+
+// unprovenTodoOwner puts an architect's notice on the child's parent rather than the child, so the
+// owner walk starts at the architect that manages the child.
+func (e *Engine) unprovenTodoOwner(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) (string, bool, error) {
+	parent, err := e.store.Issue(ctx, tx, fact.Parent)
+	if err != nil {
+		return "", false, err
+	}
+	if parent != nil {
+		root, err := e.liveRoot(ctx, tx, parent.Tree)
+		if err != nil {
+			return "", false, err
+		}
+		if root != nil {
+			return parent.Key, true, nil
+		}
+	}
+	child, err := e.store.Issue(ctx, tx, fact.Key)
+	if err != nil {
+		return "", false, err
+	}
+	if child != nil {
+		root, err := e.liveRoot(ctx, tx, child.Tree)
+		if err != nil {
+			return "", false, err
+		}
+		if root != nil {
+			return child.Tree, true, nil
+		}
+	}
+	if child != nil || fact.HandedOver {
+		return fact.Key, false, nil
+	}
+	return "", false, nil
+}
+
+func (e *Engine) liveRoot(ctx context.Context, tx pgx.Tx, tree string) (*record.Issue, error) {
+	root, err := e.store.Issue(ctx, tx, tree)
+	if err != nil || root == nil {
+		return nil, err
+	}
 	live, err := record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps)
 	if err != nil || !live {
-		return intake.Result{}, err
+		return nil, err
 	}
-	return intake.Result{}, e.recordChild(ctx, tx, *root, fact)
+	return root, nil
 }
 
 // recordChild records an unrecorded todo child under root's live tree on the repository its event
@@ -119,12 +207,8 @@ func recordedResolution(issue record.Issue) Resolution {
 // (CarryOpenRequests): the run's merge ends them, and the judge of its close starts no change for
 // them.
 func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue, fact intake.DispatchIssue) error {
-	root, err := e.store.Issue(ctx, tx, child.Tree)
+	root, err := e.liveRoot(ctx, tx, child.Tree)
 	if err != nil || root == nil {
-		return err
-	}
-	live, err := record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps)
-	if err != nil || !live {
 		return err
 	}
 	if runsNextChange(child) {
@@ -148,12 +232,8 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	if err := e.ClearGeneration(ctx, tx, child, e.now()); err != nil {
 		return err
 	}
-	// The new run is the child's re-admission where a person or the controller moved it back to
-	// todo, or admission promotes a child such a move stranded: its first phase's starts name it, so
-	// each claim of the child starts the hour of its failed launches over once
-	// (record.Issue.Readmitted). An architect's rerun_child is no such
-	// move (intake.DispatchIssue.Requester): the count resets for a retry by a person or the
-	// controller alone, as the architect's retry of a held phase resets nothing.
+	// Re-admission by a person or the controller gives each claim one fresh launch-failure
+	// window. The first-phase starts carry that reset; a recorded architect request does not.
 	readmitted := fact.Requester != claim.RoleArchitect
 	if err := e.enterChild(ctx, tx, *root, fact, next, readmitted, recordedResolution(child)); err != nil {
 		return err
@@ -168,18 +248,13 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 // repository at names, at its default branch and with GitHub's spelling of it. A re-entered child
 // keeps the repository it was first recorded with, but not the mark of a run it had before
 // (record.Issue.TakenBack): the run this opens is a new one, which has stood in no phase yet, and
-// a blocker it now waits on holds it like any other child's. readmitted says the run is a person's
-// re-admission of the child (ReenterChild), which the record keeps as the generation it opened and
-// the sequence of fact, the move (record.Issue.ReadmittedGeneration, ReadmittedSeq); a child
-// entered for the first time or adopted is none.
+// a blocker it now waits on holds it like any other child's. The re-admission mark names
+// both the generation and the Dispatch move so a retry of the same fact cannot reset
+// a claim's launch-failure window again. A first entry or an adoption is not a re-admission.
 //
-// It is the one door every child enters its tree through — the architect's release_children, a
-// person's move of a child to todo, and a rerun or reopen through ReenterChild — and it starts
-// nothing. A child is an issue the admission cap counts now, so what starts its first phase is
-// its slot: it waits at phase.Admitted in the waiting line (record.Waiting), behind its tree's
-// design gate and behind whatever unfinished Dispatch issue it names, and admission's promotion
-// starts it (gateOpened) when the line reaches it. The gate and the blockers are therefore read
-// where the line is read, once for the whole project, rather than here once per child.
+// Admission reads the dependency mirror and the tree's approval once per project pass,
+// not once per todo event. The child waits in admitted until those conditions and the
+// waiting line give it a slot.
 //
 // It draws nothing: the one entry the daemon holds no record of the child before is
 // recordChild's, which draws that child's issue-unit experiments in this same transaction once

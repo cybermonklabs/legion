@@ -424,11 +424,9 @@ func TestAHeldQueuedRootIsAdoptedOnlyOnceTheHoldReleases(t *testing.T) {
 	assertJoinedAndPlanning(t, pool, child, tree, 2)
 }
 
-// A labelled todo issue under a backlog child of a running tree, which that tree's architect has
-// not released, is recorded as a root of its own (its parent is not recorded) but waits for no
-// slot while the tree runs: it takes no slot and no architect, even with a slot free. Once the
-// tree leaves the workflow, it waits as its own root again and takes the slot.
-func TestAQueuedRootUnderAnUnreleasedChildOfALiveTreeTakesNoSlot(t *testing.T) {
+// The backlog parent has no record. The live tree further up the Dispatch chain
+// still holds the queued issue out of the line, even with a free slot.
+func TestAQueuedRootUnderAnUnrecordedChildOfALiveTreeTakesNoSlot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -550,10 +548,8 @@ func TestARootHeldPastAParkedRootOnItsChainQueuesOnceTheTreeLingers(t *testing.T
 	assertSlots(t, pool, []record.Slot{{Issue: child, Index: 0, AdmittedAt: fixedNow}})
 }
 
-// A labelled todo child of a root held under a running tree's unreleased child is recorded in the
-// held root's tree, as any todo child of a waiting root is: it waits with the held root and takes no
-// slot and no architect, even with a slot free. When the running tree's architect releases the held
-// root, the child joins that tree with it.
+// The labelled child follows its waiting root: it must not open another tree just
+// because a slot is free, and both join the live tree when the parent's link permits it.
 func TestAChildOfAnAncestryHeldRootWaitsWithIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -578,26 +574,30 @@ func TestAChildOfAnAncestryHeldRootWaitsWithIt(t *testing.T) {
 		}
 	}
 
-	applyFact(t, pool, admission, "release", intake.ChildAdoption{Tree: tree, Children: []intake.AdoptedChild{{Issue: held, Parent: parent}}})
+	observeParent(t, pool, admission, held, tree)
 	for _, key := range []string{held, child} {
 		if got := issue(t, pool, key); got.Tree != tree || got.Generation != 2 || got.Phase != phase.Planning {
 			t.Fatalf("%s = %#v, want it planning in the tree of %s at generation 2", key, got, tree)
 		}
 	}
 	assertWaiting(t, pool, nil)
-	// Both joined the tree and took slots of their own, behind the tree's root: the child ranks
-	// above the root it was held under, so it is the first of the two.
-	assertSlots(t, pool, []record.Slot{{Issue: tree, Index: 0, AdmittedAt: fixedNow},
-		{Issue: child, Index: 1, AdmittedAt: fixedNow}, {Issue: held, Index: 2, AdmittedAt: fixedNow}})
+	for _, key := range []string{held, child} {
+		var found bool
+		for _, slot := range slots(t, pool) {
+			found = found || slot.Issue == key
+		}
+		if !found {
+			t.Fatalf("%s did not take a slot after joining the live tree", key)
+		}
+	}
 	if starts := architectStarts(t, pool, child); starts != 1 {
 		t.Fatalf("%s has %d architect starts queued, want one: its own architect starts with its first phase in the tree of %s", child, starts, tree)
 	}
 }
 
-// A root that ran as a tree of its own, or carries a run handed over to it, keeps queueing as its
-// own root under a running tree's unreleased child, since no release adopts it: it records no
-// ancestor to be held under, waits in the line and takes the free slot.
-func TestARootThatRanKeepsQueueingUnderAnUnreleasedChild(t *testing.T) {
+// A root with its own lifecycle or a handed-over run cannot be adopted. An ancestry
+// hold behind the unrecorded parent would strand it, so it keeps its place in line.
+func TestARootThatRanKeepsQueueingUnderAnUnrecordedChild(t *testing.T) {
 	t.Parallel()
 	const tree, parent, root = "LEGION-168", "LEGION-169", "LEGION-214"
 	for _, tc := range []struct {

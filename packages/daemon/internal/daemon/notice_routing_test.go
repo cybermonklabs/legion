@@ -508,12 +508,9 @@ func TestANoticeHeldForOneArchitectHoldsNoOtherArchitectsNotice(t *testing.T) {
 	}
 }
 
-// A sub-architect the workflow suspended (a person moved its child out of the workflow) is not
-// coming back for a notice: only its child's next first phase start, after a todo (a person's, or
-// the rerun_child of the architect above), or an operator's resume or delivery starts it again. A
-// notice that would reach it goes to the architect above instead, and so does the child's close,
-// which starts at the parent; neither waits on the suspended claim, and neither holds up the
-// tree's later notices.
+// A suspended sub-architect will not wake merely for a notice. Until the child starts again
+// after a person or controller sets it to Todo in Dispatch, the architect above must receive
+// those notices without delaying the rest of the tree's deliveries.
 func TestNoNoticeWaitsOnASuspendedSubArchitect(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

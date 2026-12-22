@@ -30,8 +30,8 @@ const (
 	// HeldLabelOff is a root of its own tree whose record says the Legion label is off
 	// (Issue.HandedOver): nothing hands it to the daemon.
 	HeldLabelOff HeldReason = "label_off"
-	// HeldAncestry is a root whose Dispatch chain names a live root that is not itself: it
-	// stands as that tree's unreleased work (the ancestry hold of Waiting).
+	// HeldAncestry prevents a labelled issue from opening its own tree while its
+	// Dispatch parents still lead to a live tree.
 	HeldAncestry HeldReason = "ancestry"
 	// HeldRootAwaitingPerson is an issue of a tree whose root has handed work to a person
 	// (Issue.AwaitingPerson, answered or not): the daemon starts no issue of that tree before

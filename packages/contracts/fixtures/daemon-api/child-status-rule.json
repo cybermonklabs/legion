@@ -1,0 +1,4 @@
+{
+  "notTakenYet": "Read the child in Dispatch for its status, and its Legion record (read_record) for why a todo child has not started.",
+  "rule": "Set an eligible unstarted child to todo in Dispatch: dispatch issue-update --issue \u003cKEY\u003e --status todo. Only a person or the project's controller can park, resume a paused child, or close it by hand: ask the controller with escalate."
+}

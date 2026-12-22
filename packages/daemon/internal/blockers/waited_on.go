@@ -36,12 +36,9 @@ const ReadFanout = 25
 // (admit's childrenWaits). Both kinds of parent are sorted together by key, and each parent's open
 // children are added in that order, a key already added keeping the place it took first.
 //
-// An open child is in the set because the tick's re-read is what writes its row of the copy
-// again: a reading of all five values, each of which replaces the one an older reading wrote. A
-// child the architect filed and has not released has no event the daemon consumes — it reaches
-// the copy from a reading of Dispatch alone — so without this its row would stand until the next
-// boot, and its move to icebox, to another parent or out from under its parent would not end the
-// wait it holds.
+// A child can hold its parent before the daemon records the child. The periodic re-read
+// repairs missed parent-link or status events, so an unrecorded child moved to icebox or
+// out from under its parent does not hold that parent until the next boot.
 //
 // parents is every issue whose phases have started (record.StartedParents): one in planning
 // through accepting, held from one of them, owing its worker a start, or waiting in

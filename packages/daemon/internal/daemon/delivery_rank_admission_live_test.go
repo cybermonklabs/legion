@@ -3,7 +3,6 @@
 package daemon
 
 import (
-	"net/http"
 	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -79,14 +78,12 @@ func (p *deliveryRankProof) returnedOldestFirst() {
 	p.cliActive(r, r90)
 }
 
-// ownPlaceAdmission is c-own-place's admission paragraph: root T1 has place 10, its released child
-// C has place 90 and can start its first phase, and root T2 has place 50 and has not started. With
-// one free slot, T2 takes it and C waits.
+// The holder keeps the slot until the daemon has ranked both contenders by their own places.
 func (p *deliveryRankProof) ownPlaceAdmission() {
 	board := p.board()
 	r := board.project("A", 1)
 	t1 := r.file("T1: parent tree", 2, nil)
-	c := r.file("C: released child", 2, map[string]any{"parent": t1.Key})
+	c := r.file("C: child with its own rank", 2, map[string]any{"parent": t1.Key})
 	r.setStatus(c.Key, "backlog")
 	r.seedTree(t1, phase.Admitted)
 	r.boot()
@@ -94,13 +91,8 @@ func (p *deliveryRankProof) ownPlaceAdmission() {
 	t2 := r.file("T2: middle root", 2, nil)
 	r.before(t2.Key, c.Key)
 	board.places(t1, t2, c)
-	session, secret := r.launch(t1.Key, claim.RoleArchitect)
-	grant := sessionGrants(r.t, r.d, session, secret, t1.Key)
-	code, body := r.d.request(http.MethodPost, "/legion/v1/waves/release", api.WaveReleaseRequest{GrantID: grant(), Issues: []string{c.Key}}, false)
-	if code != http.StatusOK {
-		r.t.Fatalf("release %s: %d %s", c.Key, code, body)
-	}
-	p.note("architect of %s released %s: HTTP %d", t1.Key, c.Key, code)
+	r.launch(t1.Key, claim.RoleArchitect)
+	r.todo(c)
 	r.todo(t2)
 	// A decision Dispatch read before T2 joined the line ranks C alone, and a decision whose line
 	// changed still starts the issues it ranks (record.RankReasonLineChanged), so the holder is

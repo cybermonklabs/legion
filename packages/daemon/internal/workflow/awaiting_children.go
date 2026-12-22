@@ -550,14 +550,14 @@ func openChildNames(open []record.OpenChild) string {
 // the held start at its place on the walk of the issue's run and the start the return takes it to
 // where the pull request has not merged (Walk.childrenReturn of hold.Start: the first step after
 // the implementer's, record.ReturnStep), each with the role of its step. It carries the summary and
-// the verdict the phase-finished notice it replaces carried, and the phase the parent left. The
-// architect's levers are the children: the notice names no move of a child under another started
-// issue, which would make that issue wait too (dispatch://INFRA-3320 R11).
+// the verdict the phase-finished notice it replaces carried, and the phase the parent left.
+// Do not suggest moving a child just to bypass the wait: the new parent could
+// then be held by that open child.
 func awaitingChildrenNotice(parent string, from phase.Phase, hold childrenHold, returns childrenReturn) record.Notice {
 	reason := fmt.Sprintf("%s is in awaiting_children, holding the start of %s: %s. No phase of %s starts while Dispatch shows an open child under it: %s.",
 		parent, returns.Held.named(), hold.Cause, parent, openChildNames(hold.Open)) + childCycleSentences(hold.Open)
 	back := returnClause(returns)
-	reason += fmt.Sprintf(" The wait ends when no child under %[1]s is open: each one released and run until it leaves the workflow, closed, moved to icebox, or moved out from under %[1]s to an issue outside its tree or to no parent."+
+	reason += fmt.Sprintf(" The wait ends when no child under %[1]s is open."+
 		" Then %[1]s goes back to the start it held by itself%[4]s, on a task that names each child that merged during the wait; the return asks for no forward merge, and each testing round of %[1]s runs on its head merged with the tip of the pull request's base branch."+
 		" It holds no admission slot while it waits, and request_backward_move, sign_off and stop_task on it are refused (%[2]s)."+
 		" %[3]s",
@@ -1181,7 +1181,7 @@ func (e *Engine) mergedChildren(ctx context.Context, tx pgx.Tx, parent string, c
 // KeepWaitChildren adds to the children issue's wait was on (record.ChildrenWait.Children) each of
 // open, the children the admission pass finds open under it while it waits (admit's
 // childrenWaits), in awaiting_children or beside another task's work, that the list does not hold
-// yet: a child filed or released under the parent during the wait holds the wait as one the move
+// yet: a child filed or started under the parent during the wait holds the wait as one the move
 // named does, and the return names each of them that merged (ReturnFromChildren). The wait keeps
 // its owner. It answers whether it wrote. It moves nothing and marks no movement, since the parent
 // stays where it stands.
@@ -1198,19 +1198,8 @@ func (e *Engine) KeepWaitChildren(ctx context.Context, tx pgx.Tx, issue record.I
 	return true, e.WriteIssue(ctx, tx, issue)
 }
 
-// waitingRefusal refuses act — request_backward_move, sign_off or stop_task (actBackwardMove,
-// actSignOff, actStopTask) — of requester on issue, which stands in awaiting_children
-// (WAITING_ON_CHILDREN, dispatch://INFRA-3320 R11): each acts on a phase or on the task standing
-// in one, and the parent stands in none, so none writes anything. The reason names the open
-// children as the daemon reads them now, the start the parent holds and where the return takes it
-// on w, the walk of its run, which the caller has read (goesBack). To the architect, whose
-// sign-off, move back and stop these are, it ends with the architect's levers, which are the
-// children, the sentence on a status not taken yet and the rules for ending a child
-// (record.StatusNotTakenYet, record.EndChildRule), as every refusal over children still in the
-// workflow does. A phase worker's move back is refused here before the guard reads its role
-// (backward), and a worker acts on no child, so its refusal ends by naming the architect that does
-// instead. A parent whose last open child has gone since the last admission pass is told that the
-// next pass brings it back.
+// A backward move can be refused before the role check, so send that worker to
+// the architect rather than asking it to change a child's status.
 func (e *Engine) waitingRefusal(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, act architectAct, requester claim.Role) (intake.Result, error) {
 	open, err := e.childrenOpen(ctx, tx, issue, nil)
 	if err != nil {
@@ -1228,8 +1217,7 @@ func (e *Engine) waitingRefusal(ctx context.Context, tx pgx.Tx, issue record.Iss
 	}
 	var ending string
 	if requester == claim.RoleArchitect {
-		ending = fmt.Sprintf("Act on the children: release one that should run, or move one out from under %s to an issue outside its tree or to no parent. %s %s",
-			issue.Key, otherProjectChild, endChildWords)
+		ending = otherProjectChild + " " + childStatusWords
 	} else {
 		ending = fmt.Sprintf("The architect of %s acts on its children; tell it what you found.", issue.Key)
 	}

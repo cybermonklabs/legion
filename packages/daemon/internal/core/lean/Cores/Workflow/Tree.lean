@@ -59,35 +59,13 @@ def childrenReturnPlace (t : Task) : Int64 := Id.run do
 /-! ## The words -/
 
 def statusNotTakenYet : String :=
-  "A status that you wrote and that the daemon has not taken yet does not count until read_record shows it."
+  "Read the child in Dispatch for its status, and its Legion record (read_record) for why a todo child has not started."
 
-def endChildRule : String :=
-  "End a child with your own status write in Dispatch. " ++
-  "Write done with a reason when the child's work is done, folded into another issue or no longer needed: " ++
-  "dispatch issue-update --issue <KEY> --status done --reason '<why>'. " ++
-  "For a fold, name the carrier in the reason: the issue that carries the work. " ++
-  "Before the done of a fold, move each issue that is blocked_by the child onto the carrier: " ++
-  "dispatch issue blocker add --issue <dependent> --blocked-by <carrier> first, then dispatch issue blocker remove --issue <dependent> --blocked-by <child>. " ++
-  "Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. " ++
-  "Before done on a running child, have its worker push the work that the carrier needs. " ++
-  "Done stops workers the close does not keep. " ++
-  "It keeps the agent and session of a retro it starts or finds open. " ++
-  "A merged child's production-check worker is also kept. " ++
-  "The pod stays while an agent it keeps still needs it. " ++
-  "A move out of the workflow keeps the running turn of any agent it keeps. " ++
-  "The daemon tells a kept phase turn that its phase work stops. " ++
-  "For a retro's agent, the notice also says the retro follows. " ++
-  "Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). " ++
-  "When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). " ++
-  "Do this before done, or at once after a done that you wrote first. " ++
-  "Write backlog or icebox only when a person asked for that move, or as the first step of a restart. " ++
-  "A restart is backlog, then rerun_child. " ++
-  "Say why in a dispatch comment. " ++
-  "Write no status on a child that is already done, because a move out of done ends an open production check. " ++
-  "After each move, read the child back (dispatch read --issue <KEY>). " ++
-  "When the daemon set the move back, write it again."
+def childStatusRule : String :=
+  "Set an eligible unstarted child to todo in Dispatch: dispatch issue-update --issue <KEY> --status todo. " ++
+  "Only a person or the project's controller can park, resume a paused child, or close it by hand: ask the controller with escalate."
 
-def endChildWords : String := statusNotTakenYet ++ " " ++ endChildRule
+def childStatusWords : String := statusNotTakenYet ++ " " ++ childStatusRule
 
 def heldParentRetroStarts : String :=
   "Legion starts its merger and its retro together, or its retro alone on a run that started before this release, " ++
@@ -98,25 +76,23 @@ def heldBeforeRetro : String := "its retro"
 def heldBeforeMerge : String := "its merge and its retro"
 
 def otherProjectChild : String :=
-  "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " ++
-  "once it has the legion label, and its own architect or a person moves it."
+  "A child of another project runs in that project. Ask its own architect, controller or a person to act on it."
 
 def childrenLeave : String :=
-  otherProjectChild ++ " A child you released and a child you did not release leave by the same status write. " ++ endChildRule
+  otherProjectChild ++ " " ++ childStatusRule
 
 def waitingOnChildren : String := "WAITING_ON_CHILDREN"
 
 def retroHoldTexts (code : String) : String × String × Bool :=
   if code == signOffChildInWorkflow then
     ("these issues beneath it are still in the workflow",
-      "A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done, or end it.", true)
+      "A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each child to completion.", true)
   else if code == signOffRestingRoot then
     ("these roots that rest on its approval are still in the workflow",
       "The design-gate step of each rests on an approval of %[1]s, so %[1]s is accepted after them. Each is a tree of its own: its own architect, or a person, moves it.", false)
   else
     ("these Dispatch children of it are open",
-      "A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released. " ++
-        otherProjectChild ++ " A child that runs as a tree of its own is moved by its own architect or a person.", true)
+      "A parent is accepted after its children, including those that run in another tree. " ++ otherProjectChild, true)
 
 /-- What Go's `fmt.Sprintf` makes of the `%[1]s` verbs a hold's text carries, which `retroHeldWords`
 splices into its format: the hold texts hold no other verb. -/
@@ -131,7 +107,7 @@ def retroHeldWords (parent : String) (hold : RetroHold) : String := Id.run do
     s!"{parent} passed its last step, and Legion holds it before {hold.before} while {holding ++ ": " ++ hold.names}. " ++
       String.ofList (fillFirst parent.toList retro.toList) ++ s!" {heldParentRetroStarts}"
   if childRules then
-    words := words ++ " " ++ endChildWords
+    words := words ++ " " ++ childStatusWords
   return words
 
 def stepsPhrase (steps : List String) : String :=
@@ -176,7 +152,7 @@ def awaitingChildrenWords (parent : String) (t : Task) (cause : String) («open�
   if place != t.«at» then
     back := s!", as {startNamed t place} unless its pull request merged meanwhile (a merge into another issue's branch is no merge of it)"
   return words ++
-    s!" The wait ends when no child under {parent} is open: each one released and run until it leaves the workflow, closed, moved to icebox, or moved out from under {parent} to an issue outside its tree or to no parent." ++
+    s!" The wait ends when no child under {parent} is open." ++
     s!" Then {parent} goes back to the start it held by itself{back}, on a task that names each child that merged during the wait; the return asks for no forward merge, and each testing round of {parent} runs on its head merged with the tip of the pull request's base branch." ++
     s!" It holds no admission slot while it waits, and request_backward_move, sign_off and stop_task on it are refused ({waitingOnChildren})." ++
     s!" {childrenLeave}"

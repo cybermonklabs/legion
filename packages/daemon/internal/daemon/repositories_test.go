@@ -157,6 +157,12 @@ func (d *repositoryDispatch) IssueEvent(ctx context.Context, key string, id int6
 	return d.events.readOr(ctx, key, id, d.outboxDispatch.IssueEvent)
 }
 
+func (d *repositoryDispatch) EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.outboxDispatch.EventsAfter(ctx, key, after)
+}
+
 func (d *repositoryDispatch) WebhookAppInstalled(_ context.Context, repo string) (bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -908,13 +914,10 @@ func TestTheRepositoriesBlockServesAPairsOldNameWhereTheRenameRuleDoes(t *testin
 	}
 }
 
-// One lookup of the entries answers for a repository, and every reader takes it from that lookup:
-// what an issue on it is recorded with (ResolveRepository), whether release_children waits for it
-// (repositoryUnread), and whether the preparation of a todo issue on it reads GitHub itself
-// (prepareUnrecorded). A repository an entry records issues on is answered from that entry, under
-// either name of a configured pair, and its preparation asks GitHub nothing of its installations;
-// one no entry records issues on is answered unread and its preparation reads both role Apps, and
-// release_children waits for it only while GitHub's reads for it went unanswered (the marker).
+// A repository recorded under a paired name must not trigger recovery or another
+// installation read. Conversely, an absent entry alone is not an unread marker:
+// preparation still reads GitHub, but only an unanswered read leaves a child waiting
+// for repository recovery.
 func TestEveryReaderOfARepositoryTakesItsAnswerFromOneLookup(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -933,10 +936,8 @@ func TestEveryReaderOfARepositoryTakesItsAnswerFromOneLookup(t *testing.T) {
 		name, resolved string
 		recorded       bool
 		resolution     workflow.Resolution
-		// unread is release_children's answer, and reads how many installation reads the
-		// preparation of a todo issue on the repository makes of its own.
-		unread bool
-		reads  int
+		unread         bool
+		reads          int
 	}{
 		{name: "a repository an entry records issues on", resolved: "acme/widgets", recorded: true, resolution: recorded},
 		{name: "the pair's other name, which no read of its own names", resolved: "acme/widgets-legacy", recorded: true, resolution: recorded},
@@ -1063,7 +1064,7 @@ func TestAnUnlabelledTodoIssueUnderAParentOfAnotherProjectIsNoAdmissionEvent(t *
 func TestARecoverySettlesOnlyTheRepositoriesGitHubAnsweredFor(t *testing.T) {
 	t.Parallel()
 	const repo = "stranger/tools"
-	waits := map[string]map[string]releaseWait{repo: {"LEGION-2": {tree: "LEGION-1", parent: "LEGION-1"}}}
+	waits := map[string]map[string]childTodoWait{repo: {"LEGION-2": {tree: "LEGION-1", parent: "LEGION-1"}}}
 	for _, tc := range []struct {
 		name string
 		// unread and recovering are how the repository stands once the pass's listing has
@@ -1096,7 +1097,7 @@ func TestARecoverySettlesOnlyTheRepositoriesGitHubAnsweredFor(t *testing.T) {
 			if tc.silent {
 				w.noteUnread("LEGION-3", repo)
 			}
-			w.releaseWaits = map[string]map[string]releaseWait{repo: maps.Clone(waits[repo])}
+			w.childTodoWaits = map[string]map[string]childTodoWait{repo: maps.Clone(waits[repo])}
 			// The pass takes its set, the repository's mark among it, before anything below.
 			marks := map[string]uint64{repo: w.unreadMarks[repo]}
 			if tc.failed {
@@ -1112,21 +1113,18 @@ func TestARecoverySettlesOnlyTheRepositoriesGitHubAnsweredFor(t *testing.T) {
 			if _, kept := w.unread[repo]; kept != tc.kept {
 				t.Fatalf("%s is left unread after the pass: %v, want %v", repo, kept, tc.kept)
 			}
-			taken := len(waitingLetGo(dropped)) == 1 && len(w.releaseWaits[repo]) == 0
+			taken := len(waitingLetGo(dropped)) == 1 && len(w.childTodoWaits[repo]) == 0
 			if taken != tc.gone {
 				t.Fatalf("the pass took %v out to tell, leaving %d waits on %s; want its release wait taken out with its marker: %v",
-					dropped, len(w.releaseWaits[repo]), repo, tc.gone)
+					dropped, len(w.childTodoWaits[repo]), repo, tc.gone)
 			}
 		})
 	}
 }
 
-// release_children leaves a child to a repository's recovery only while the daemon holds the
-// repository unread, and is told so: a wait on a repository its recovery has stopped waiting on
-// (let go, or answered) is refused and holds nothing, so the route falls back to the
-// child-release retry. Before, the wait was held all the same, on a repository no pass lists
-// again, where no recovery read it and no architect was told of it.
-func TestAReleaseWaitIsHeldOnlyWhileItsRepositoryIsUnread(t *testing.T) {
+// A child's wait would never be noticed on a repository the recovery pass has dropped.
+// A repository already ready to record issues takes precedence over its unread marker.
+func TestAChildWaitsForRecoveryOnlyWhileItsRepositoryIsUnread(t *testing.T) {
 	t.Parallel()
 	const repo = "stranger/tools"
 	for _, tc := range []struct {
@@ -1157,25 +1155,16 @@ func TestAReleaseWaitIsHeldOnlyWhileItsRepositoryIsUnread(t *testing.T) {
 			if got := w.awaitRecovery("Stranger/Tools", "LEGION-1", "LEGION-2", "LEGION-1"); got != tc.held {
 				t.Fatalf("awaitRecovery = %v, want %v", got, tc.held)
 			}
-			if got := len(w.releaseWaits[repo]) == 1; got != tc.held {
-				t.Fatalf("%d waits held on %s, want one exactly when the wait is accepted", len(w.releaseWaits[repo]), repo)
+			if got := len(w.childTodoWaits[repo]) == 1; got != tc.held {
+				t.Fatalf("%d waits held on %s, want one exactly when the wait is accepted", len(w.childTodoWaits[repo]), repo)
 			}
 		})
 	}
 }
 
-// A release wait in flight while a preparation records the repository GitHub answered for, and
-// its recovery's pass takes its set, is refused and holds nothing, while a wait filed before the
-// answer is in that pass's set and told by it. So every wait the daemon holds is one a pass reads,
-// and every one it refuses goes to the route's child-release retry
-// (TestWaveReleaseRetriesAChildWhoseRepositoryTheDaemonStoppedHoldingUnread, in the api package,
-// shows that retry records the child). Before, the call read the answer before taking the lock:
-// descheduled between the two, it read the repository unread, then filed the wait after the pass
-// had taken its set, or committed, and no pass ever read it or told its architect.
-//
-// The call is held at recoveringMu by holding it here, as the pass's own lock is held while it
-// takes its set. The pause only lets the call reach that lock: with the entries read under it,
-// there is nothing the call does before it, so the answer does not depend on the pause.
+// Use the recovery lock to distinguish a wait filed before GitHub answers from one
+// arriving after the pass has taken its set. Without that fence, the second wait could
+// be accepted after the only pass that could tell its architect.
 func TestAReleaseWaitInFlightAcrossAnAnswerIsRefusedRatherThanStranded(t *testing.T) {
 	t.Parallel()
 	const repo, tree, filed, inFlight = "zeta/tools", "LEGION-1", "LEGION-2", "LEGION-3"
@@ -1196,7 +1185,7 @@ func TestAReleaseWaitInFlightAcrossAnAnswerIsRefusedRatherThanStranded(t *testin
 	w.repositories.fill(ghrepo.MustParse(repo))
 	delete(w.unread, repo)
 	w.recovering = map[string]bool{repo: true}
-	taken := maps.Clone(w.releaseWaits[repo])
+	taken := maps.Clone(w.childTodoWaits[repo])
 	w.recoveringMu.Unlock()
 	held := <-answered
 
@@ -1204,7 +1193,7 @@ func TestAReleaseWaitInFlightAcrossAnAnswerIsRefusedRatherThanStranded(t *testin
 		t.Fatalf("the pass took the waits %v, want %s, filed before the answer, among them to tell", taken, filed)
 	}
 	w.recoveringMu.Lock()
-	_, stranded := w.releaseWaits[repo][inFlight]
+	_, stranded := w.childTodoWaits[repo][inFlight]
 	w.recoveringMu.Unlock()
 	if held || stranded {
 		t.Fatalf("the wait for %s in flight across the answer was held (%v, holding it: %v) though the pass had taken its set %v: no pass will read it, so it must be refused, for the route to retry the child",

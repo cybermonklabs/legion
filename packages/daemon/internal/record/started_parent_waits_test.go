@@ -57,14 +57,14 @@ func TestStartedParentsAreTheIssuesWhosePhasesStarted(t *testing.T) {
 	}
 }
 
-// A released child is still open when an ancestor is merging. The started-parent wait counts
-// it and an unreleased child, but omits a done child and a parent with no open children.
+// A recorded child in the workflow is still open when an ancestor is merging. The started-parent
+// wait counts it and an unrecorded child, but omits a done child and a parent with no open children.
 func TestStartedParentWaitsReadsTheOpenChildrenOfAStartedParent(t *testing.T) {
 	const (
 		root       = "LEGION-700" // merging: accepted
 		parent     = "LEGION-701" // a member in accepting, its own children open
 		readyChild = "LEGION-702" // admitted and ready to start
-		filed      = "LEGION-703" // filed under the parent, never released
+		filed      = "LEGION-703" // filed under the parent, not recorded
 		finished   = "LEGION-704" // done
 		quiet      = "LEGION-710" // a started root whose only child is done
 		quietChild = "LEGION-711"
@@ -102,7 +102,7 @@ func TestStartedParentWaitsReadsTheOpenChildrenOfAStartedParent(t *testing.T) {
 		facts, err := ReadLineFacts(ctx, tx, records, "LEGION", issues, nil)
 		must(t, err)
 		want := map[string]ChildWait{parent: {Parent: parent, Open: []OpenChild{
-			{Key: readyChild, Status: "todo", Released: true},
+			{Key: readyChild, Status: "todo", InWorkflow: true},
 			{Key: filed, Status: "backlog"},
 		}}}
 		if !reflect.DeepEqual(facts.StartedParentWaits, want) {

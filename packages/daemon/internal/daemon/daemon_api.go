@@ -69,8 +69,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var handoffCompleted func(issue, task string)
 	var roleHoldersChanged func(context.Context, supervise.Claim) error
 	var prepare func(context.Context, intake.DispatchIssue) (intake.DispatchIssue, error)
-	var unread func(string) bool
-	var await func(repo, tree, child, parent string) bool
 	var githubAPI string
 	var consumerLag func(context.Context) []intake.ConsumerLag
 	var streamPoint func(context.Context) (intake.StreamPoint, error)
@@ -102,7 +100,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	if workflow != nil {
 		catchUps = workflow.catchUps
 		records, handlers, client, tokens, grants = workflow.records, workflow.handlers, workflow.dispatch, workflow.apps, workflow.grants
-		claimReady, prepare, unread, await = workflow.claimReady, workflow.prepareObserved, workflow.repositoryUnread, workflow.awaitRecovery
+		claimReady, prepare = workflow.claimReady, workflow.prepareObserved
 		handoffCompleted = workflow.handoffCompleted
 		roleHoldersChanged = workflow.roleHoldersChanged
 		githubAPI = workflow.githubAPI
@@ -169,41 +167,36 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		NoPluginInstall: func(ctx context.Context, c supervise.Claim) (bool, error) {
 			return noPluginInstall(ctx, cfg, s.backends, c)
 		},
-		Backend:              s.backends,
-		Stopping:             s.stopping,
-		Drained:              s.draining,
-		Decisions:            s.decided,
-		Log:                  s.log,
-		Pool:                 st.Pool(),
-		StateTransactions:    st.Pool(),
-		Handlers:             handlers,
-		PrepareRepository:    prepare,
-		RepositoryUnread:     unread,
-		AwaitRecovery:        await,
-		Record:               records,
-		Dispatch:             client,
-		Tokens:               tokens,
-		RepositoryVisibility: visibility.read,
-		Served:               p.repositories.servesRepository,
-		RepositoryRenames:    cfg.RepositoryRenames,
-		Serving:              p.repositories.serving,
-		GitHubAPI:            githubAPI,
-		Grants:               grants,
-		Releaser:             s.supervisor.deps.Runtime,
-		Trees:                st,
-		Experiments:          cfg.ExperimentsDeclared(),
-		ClaimReady:           claimReadyHook(keeper, claimReady),
-		HandoffCompleted:     handoffCompleted,
-		WorkingCopyArg:       workingCopyArg,
-		PromptAgents:         promptAgents(p.roleReferences),
-		CapabilityReported:   s.capabilityReported,
-		RoleHoldersChanged:   roleHoldersChanged,
-		ReleaseRecords:       st,
-		ClaimActivity:        st,
-		// Three test seams alone (overrides.gateRegistrationRead, overrides.statusWriteRead,
-		// overrides.afterSignOffStatusWrite); nil in production.
+		Backend:                 s.backends,
+		Stopping:                s.stopping,
+		Drained:                 s.draining,
+		Decisions:               s.decided,
+		Log:                     s.log,
+		Pool:                    st.Pool(),
+		StateTransactions:       st.Pool(),
+		Handlers:                handlers,
+		PrepareRepository:       prepare,
+		Record:                  records,
+		Dispatch:                client,
+		Tokens:                  tokens,
+		RepositoryVisibility:    visibility.read,
+		Served:                  p.repositories.servesRepository,
+		RepositoryRenames:       cfg.RepositoryRenames,
+		Serving:                 p.repositories.serving,
+		GitHubAPI:               githubAPI,
+		Grants:                  grants,
+		Releaser:                s.supervisor.deps.Runtime,
+		Trees:                   st,
+		Experiments:             cfg.ExperimentsDeclared(),
+		ClaimReady:              claimReadyHook(keeper, claimReady),
+		HandoffCompleted:        handoffCompleted,
+		WorkingCopyArg:          workingCopyArg,
+		PromptAgents:            promptAgents(p.roleReferences),
+		CapabilityReported:      s.capabilityReported,
+		RoleHoldersChanged:      roleHoldersChanged,
+		ReleaseRecords:          st,
+		ClaimActivity:           st,
 		GateRegistrationRead:    p.gateRegistrationRead,
-		StatusWriteRead:         p.statusWriteRead,
 		AfterSignOffStatusWrite: p.afterSignOffStatusWrite,
 		Acceptance:              acceptance,
 		Completions:             completions,

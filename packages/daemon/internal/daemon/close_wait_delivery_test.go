@@ -497,11 +497,8 @@ func TestACloseWaitNoticeWhoseIssueCameBackToVerifyingIsPublished(t *testing.T) 
 	}
 }
 
-// A notice of any other kind is published as it is, and its published line names no phase, no
-// status and no phase_read_at: the read of the issue is close-wait-standing's and
-// close-wait-no-result's alone. The notice is the close-waits the workflow queues on the
-// architect's own issue when it sets back that architect's done on a merged child (workflow's
-// architectsDoneSetBack), here on the root in implementing.
+// The fixture queues a close-waits notice on the recipient's issue rather than the issue
+// named by the notice. The recipient's phase cannot decide whether that notice is current.
 func TestANoticeOfAnotherKindPublishesWithNoIssueRead(t *testing.T) {
 	t.Parallel()
 	r := newCloseWaitRig(t, claim.RoleTester)

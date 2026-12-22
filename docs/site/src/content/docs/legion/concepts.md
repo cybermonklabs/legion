@@ -264,25 +264,12 @@ and review, and its attestation of their joined work gates the merge.
 The owner writes the plan as the issue's `plan.md` document, with a `plan_task` block for each task,
 such as `:::plan_task{#a steps="implementer reviewer"}`, whose text says what the task must deliver, and
 gives that version to Legion with the `legion` tool's `register_plan` before the issue's work
-starts: for a child, before `release_children` releases it, since a released child can start its
-first step in the next admission pass, which runs within one rest and one pass of the release (the
-rest is twice the summed duration of the passes that began since the last rest ran out, and at
-least two seconds), so a plan given after the release comes too late.
-Legion holds a plan given for a child it has not recorded
-yet, and the child's first step takes the newest plan its owner gave. The same holds for a child
-Legion records in another tree that the release would adopt: a member of a parked tree, or of a
-closed tree, that a person moved under the architect's tree, or a queued root that never ran.
-Before the release, `register_plan` takes its plan at generation 0, as for a child not recorded
-yet, and the first step of the run the release starts takes it. Legion decides this as the
-release does: a member whose record is todo enters the tree at a first step, and any other runs
-again at one only where a request for new work on it would run as today. A member whose merge
-history shows its merge starts a next change at its release, one that is closed waits for the read
-of its merge, and a member of a live tree is another architect's: each is refused
-`ISSUE_OUTSIDE_TREE`. A member Dispatch shows done, which no release takes, is refused
-`ISSUE_ALREADY_RELEASED`. A child of the architect's own tree parked at done, which such a release
-leaves of each record it moves beneath the member and a person's backlog leaves of a child, takes
-its plan the same way where its next todo, from `release_children` or `rerun_child`, runs it again
-at a first step: the plan waits at generation 0, and that step runs it. Legion runs only those steps,
+starts: for a child, before setting it to `todo` in Dispatch. Legion holds a plan for an
+unrecorded child, and the child's first step takes the newest plan its owner gave.
+To take existing work into a live tree, move its parent link in Dispatch. A member adopted from
+a parked tree keeps its records and the records of its descendants; the parent move does not
+resume paused work. A person or the project's controller resumes that work in Dispatch.
+Legion runs only the plan's steps,
 in the order the plan names them, then the merge with the retro beside it, so an issue with that plan runs no
 planner and no tester. Legion refuses with `PLAN_REFUSED` and its reasons a plan that breaks a
 rule it checks, among them the roles and their order, the keys `acceptance` and the other roles
@@ -540,9 +527,9 @@ it marks with a comment that begins `Parked by Legion while it waits on:`, and t
 the work a next step, the controller sets the root back to `todo`, and the architect starts by
 reading that decision. The controller's walk also sets such a root back to `todo`, with a comment
 that cites the mark, once the hold's cause is gone or the event it waits on has happened. Every
-other park, a root you parked yourself, one another agent's session parked, or one an operator
-parked with `legion issue status`, stays parked until a person sets the root to `todo`, approves its
-spec as above, or asks the controller to start it. The controller says so in a comment, and the
+other park stays parked until a person sets the root to `todo`, approves its
+spec as above, or asks the controller to start it.
+The controller says so in a comment, and the
 architect then starts with the decision. When the approval no longer stands for the spec's current
 version, the architect asks for approval of the current one. A question alone leaves the root parked:
 the controller answers it on its ask from the issue's record, or says that setting the root to
@@ -1159,14 +1146,8 @@ and Legion closes nothing over a fail.
 Work that is owed after the merge and is no defect is a check of the Verification document whose
 `when` is after the merge, which the owning architect adds before its acceptance.
 Legion keeps no second list.
-The owning architect's `done` on a child whose pull request merged is set back: such a child closes
-by its checks.
-A child held with its task stopped before its merge does not await its merge, so the merge moves it
-nowhere, and its owning architect's `done` then stands it in `verifying` at that merge, where its
-checks decide its close.
-Where that cannot be done (a next change of it has merged no pull request of its own, another task
-of its plan is not done, a pull request of its set holds the close, or the daemon's boot has still
-to take the running issues' links), the child stays held and the set-back says why.
+Legion closes a merged child after its checks pass. If a person or the project's controller
+needs to close a child by hand, they do so in Dispatch.
 `close_root` is refused for a root whose own pull request merged, which closes by its checks.
 Where its architect judges the rest moot, it withdraws each defect with its reason and asks a
 person, whose `done` closes the root.
@@ -1183,8 +1164,8 @@ notice, `closed-check-failed`.
 **New work on a merged issue.**
 A request for new work on a closed issue whose work merged starts one next change of it, never a
 new run of its tree.
-A request is a person's, an operator's or the controller's `todo`; an architect's `rerun_child`, or
-its `release_children` of a parked child; or a person's approval of a parked root's spec.
+A request is a person's or the project's controller's `todo` in Dispatch, or a person's approval
+of a parked root's spec.
 A `todo` on an issue in `verifying` is a request too.
 The approved design gate, the branch and the other issues' work stay.
 Before the change ends, its owner writes the requested work as checks of the Verification document
@@ -1213,8 +1194,6 @@ Dispatch.
 A `backlog` by anyone else leaves the issue closed, so its next `todo` waits again.
 A `backlog` that Legion reads only in its boot listing is that person's own where the issue's event log shows the person made that change, so it confirms that the work never merged.
 Where the log shows no person, it names nobody and leaves the issue closed.
-That holds for the operator's `legion issue status` too: under `controller: operator`, the
-controller's agent holds the operator token as well.
 For a closed issue, only that confirmation runs the tree again whole, as a new generation from its
 architect.
 An issue parked before it closed is no closed issue: where its record shows no merge, its `todo`
@@ -1414,9 +1393,8 @@ claim's launches failed launch_failure_limit times within the hour; …`, with `
 `legion state --json` shows the claim's `wake` as `launch-held`, due at that moment, and does not
 list it under `wakesWaiting`, which holds only the wakes the pacing lets out in turn. Only the
 agent's ready, a retry by a person or the controller (`legion claims retry`, with or without
-`--fresh-session`, or the controller's retry or fresh session), or a person's re-admission of the
-issue (a move of it, or of its tree's root, back to `todo`, the controller's restart of a tree
-among them, but not an architect's `rerun_child`) clears the count: each launches the claim at
+`--fresh-session`, or the controller's retry or fresh session), or a re-admission by a person
+or the project's controller clears the count: each launches the claim at
 once, a claim already held for the hour too, and a phase worker, whose retry starts its phase
 again. A re-admission clears each claim's count once, at the first of its starts to reach the
 claim, whatever the claim is doing then: a claim still running when the person moves the issue
@@ -1436,9 +1414,8 @@ beside it, and the notice of the hold carries it as well, so the first reader of
 knows what ran out. The held issue names the phase the hold took it out of.
 
 Four moves release a held issue. The architect's own retry puts it back in that phase. Setting a
-held root to `todo` releases the hold the same way, whether you move it in the Dispatch
-dashboard, the controller sets it, or an operator runs `legion issue status`: the issue returns to
-that phase and its worker starts again at the same generation, in the same pod and at the same place
+held root to `todo` in Dispatch releases the hold the same way: the issue returns to that phase
+and its worker starts again at the same generation, in the same pod and at the same place
 in the admission line. Where the pull request's head is red, the issue goes on to implementing
 instead, and a held review whose round is already decided goes where that decision sends it; the
 board then shows the phase the issue ends in. Starting the worker's claim in a fresh session

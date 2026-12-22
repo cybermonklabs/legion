@@ -2,6 +2,7 @@ import Cores.Workflow.Codec
 import Cores.Workflow.Step
 import Cores.Workflow.Fact
 import Cores.Workflow.Faults.Compare
+import Cores.Workflow.ChildStart
 
 /-!
 # `Workflow.Link`: the exports Go's `internal/core/workflow/leancopy` links
@@ -57,6 +58,20 @@ def readAnswerBytes (kind : UInt32) (b : ByteArray) : Option ByteArray := do
   let (compared, bs) ← Wire.get (α := String) bs
   guard bs.isEmpty
   pure (encode (Progress.answeredTask s t inputs digest compared))
+
+/-- The round-trip convention carries a phase and two booleans in, and the decision word out. -/
+@[export cores_workflow_child_todo]
+def childTodoBytes (_kind : UInt32) (b : ByteArray) : Option ByteArray := do
+  let (phase, bs) ← Wire.get (α := String) b.data.toList
+  let (byArchitect, bs) ← Wire.get (α := Bool) bs
+  let (inWorkflow, bs) ← Wire.get (α := Bool) bs
+  guard bs.isEmpty
+  let result := match ChildStart.childTodoOf phase byArchitect inWorkflow with
+    | .firstStart => "first_start"
+    | .keep => "keep"
+    | .observe => "observe"
+    | .reenter => "reenter"
+  pure (encode result)
 
 /-- The type numbers of `leancopy`'s `KindState` to `KindAgentWaitIdentity`. -/
 @[export cores_workflow_roundtrip]

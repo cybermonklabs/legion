@@ -208,12 +208,10 @@ func summaryOf(issue dispatch.Issue) dispatch.IssueSummary {
 // writes has applied: through admission's reconcile (admit's Recover), which runs a status move
 // through the engine's own transition table as the move's event would, the move's author read from
 // the issue's event log (listedWrite), and records a label or parent as that event's observation.
-// That is the path the boot's listing takes, so the reconcile adds no second writer and no second
-// decision: a lost backlog stops the issue, a lost done closes it in the record, a lost label removal
-// takes a waiting root out of the line, and a session's lost status is set back, each as the
-// delivered event would. The reconcile makes no Dispatch write of its own; the writes the path
-// makes are the delivered event's own, queued through the outbox (a session's set-back queues a
-// record.ReassertStatusWrite row, as workflow's sessionStatusWrite does for that event).
+// The boot uses the same path. Recovery of a missed event cannot change its authority:
+// a person's backlog stops work, an unauthorized session backlog on a protected root does
+// not, and Dispatch's authorized child moves are applied from their own source. A set-back
+// owed by the transition goes through the outbox, not through the reconcile's Dispatch client.
 //
 // Each record the reading has run past (record.Issue.Behind) that shows Dispatch's status, label
 // and parent already is level, not stale, and is applied through the same listing: admission

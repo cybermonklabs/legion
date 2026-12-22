@@ -858,9 +858,14 @@ test("refuses before the claim registered, an operation a phase worker has not, 
     handoffReport,
     branchHead: noBranchHead,
   }
-  await expect(
-    executeLegionTool(runtime, { op: "set_status", issue: "LEGION-208" }),
-  ).rejects.toThrow()
+  for (const input of [
+    { op: "set_status", issue: "LEGION-208", status: "todo", sequence: 7 },
+    { op: "release_children", issues: ["LEGION-208"] },
+    { op: "rerun_child", issue: "LEGION-208" },
+    { op: "park_child", issue: "LEGION-208" },
+  ]) {
+    await expect(executeLegionTool(runtime, input)).rejects.toThrow("op is one of")
+  }
   await expect(
     executeLegionTool(runtime, { op: "read_record", issue: "LEGION-208", summary: "x" }),
   ).rejects.toThrow('read_record does not accept field "summary"')

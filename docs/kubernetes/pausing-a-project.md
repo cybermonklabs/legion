@@ -45,7 +45,11 @@ The reconcile of a tree's news of its approved design (`design_changes`) is such
 The entry sweep's backstop for that news queues no reconcile while the project is paused, and its first tick after the resume queues one for each tree still owed news (`queueOwedDesignNews`, `internal/daemon/design_news.go`).
 The workflow still records what happens.
 A handoff, a review, a CI result or a merge moves its issue's phase as it does while the project runs, and the start that the move writes waits with the other held rows.
-`legion claims suspend`, `legion claims stop`, `legion issue status` and the controller's `set_status` still work, because none of them starts a turn, and so do the controller's `stop` and `suspend`, two of the actions on an agent (stop, retry, suspend, resume_agent, compact and fresh session of one agent, named by its issue and role), which the daemon serves to the project's controller alone.
+The operator's `legion claims suspend` and `legion claims stop` still work.
+The controller's `stop` and `suspend` also still work. The daemon serves those operations to no other agent.
+A pause does not prevent Dispatch status updates.
+For example, to move an issue to the backlog, read its `last_seq` with `dispatch api --path /api/v1/issues/<KEY>`.
+Run `dispatch issue-update --issue <KEY> --status backlog --expected-sequence <last_seq>` with your Dispatch credential.
 A suspension of the controller's or the operator's and the pause's stop each keep their own source: the pause stops no agent such a suspension already holds, an agent the pause stopped that such a suspension then takes over stays suspended by it after the resume, and the resume brings back only what the pause stopped.
 
 **How each role stops.**

@@ -214,6 +214,7 @@ func composeEntries(base contractRecords, entries []numberedFixture) ([]contract
 		if answerRows, err = withAnswerRows(entry, answerRows, refused); err != nil {
 			return nil, err
 		}
+		answerRows = answerRowsAfterRouteChanges(answerRows, entry.fixture.Routes)
 		if enumeratedRows, err = withEnumeratedRows(entry, enumeratedRows, refused); err != nil {
 			return nil, err
 		}
@@ -632,7 +633,7 @@ func entryFixtureOf(before, at contractRecords) (entryFixture, error) {
 			fixture.Routes = append(fixture.Routes, change)
 		}
 	}
-	rows, err := answerRowsOf(before.Answers, at.Answers, at.Contract)
+	rows, err := answerRowsOf(answerRowsAfterRouteChanges(before.Answers, fixture.Routes), at.Answers, at.Contract)
 	if err != nil {
 		return entryFixture{}, err
 	}
@@ -673,6 +674,14 @@ func setDifferences(was, is []string) (added, removed []string) {
 	slices.Sort(added)
 	slices.Sort(removed)
 	return added, removed
+}
+
+func answerRowsAfterRouteChanges(rows []Answer, changes []routeChange) []Answer {
+	return withoutRemovedAnswerRoutes(rows, func(route string) bool {
+		return slices.ContainsFunc(changes, func(change routeChange) bool {
+			return change.Change == changeRemove && change.Route == route
+		})
+	})
 }
 
 // answerRowsOf is the rows of answers.json an entry at number adds to before, as at holds them
