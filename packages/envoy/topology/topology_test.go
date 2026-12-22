@@ -48,8 +48,8 @@ func rowNamed(t *testing.T, name string) topology.Store {
 	return topology.Store{}
 }
 
-// The table must name every intended store, no extras, with one kind and a source for each row.
-func TestTheTableDeclaresExactlyTheSevenStoresAndFourDurables(t *testing.T) {
+// The table names every intended store, with one kind and a source for each row.
+func TestTheTableDeclaresExactlyTheEightStoresAndFourDurables(t *testing.T) {
 	t.Parallel()
 	stores := topology.Declared()
 	var names, consumers []string
@@ -74,19 +74,20 @@ func TestTheTableDeclaresExactlyTheSevenStoresAndFourDurables(t *testing.T) {
 			}
 		}
 	}
-	if want := []string{"ENVOY_CI_REVISIONS", "KV_envoy_listener", "ENVOY_MEASURE", "KV_legion_tasks", "ENVOY_CI_EVENTS", "ENVOY_INTAKE_DELIVERIES", "OBJ_envoy_intake_bodies"}; !slices.Equal(names, want) {
+	if want := []string{"ENVOY_CI_REVISIONS", "KV_envoy_listener", "ENVOY_MEASURE", "KV_legion_tasks", "KV_envoy_private_projects", "ENVOY_CI_EVENTS", "ENVOY_INTAKE_DELIVERIES", "OBJ_envoy_intake_bodies"}; !slices.Equal(names, want) {
 		t.Fatalf("Declared() names %v, want exactly %v", names, want)
 	}
 	if want := []string{"ENVOY_CI_REVISIONS/dispatch-ci-revisions", "ENVOY_CI_EVENTS/clickhouse-ci", "ENVOY_INTAKE_DELIVERIES/envoy-intake-github", "ENVOY_INTAKE_DELIVERIES/envoy-intake-slack"}; !slices.Equal(consumers, want) {
 		t.Fatalf("Declared() declares the consumers %v, want exactly %v", consumers, want)
 	}
 
-	revisions, listener, measure, tasks, ciEvents := stores[0].Stream, stores[1].Bucket, stores[2].Stream, stores[3].Bucket, stores[4].Stream
+	revisions, listener, measure, tasks := stores[0].Stream, stores[1].Bucket, stores[2].Stream, stores[3].Bucket
+	privateProjects, ciEvents := stores[4].Bucket, stores[5].Stream
 	durable := stores[0].Consumers[0].Config
-	if len(stores[4].Consumers) != 1 {
-		t.Fatalf("ENVOY_CI_EVENTS declares %d consumers, want one, %s", len(stores[4].Consumers), topology.ClickHouseCIDurable)
+	if len(stores[5].Consumers) != 1 {
+		t.Fatalf("ENVOY_CI_EVENTS declares %d consumers, want one, %s", len(stores[5].Consumers), topology.ClickHouseCIDurable)
 	}
-	clickhouse := stores[4].Consumers[0].Config
+	clickhouse := stores[5].Consumers[0].Config
 	for _, row := range []struct {
 		field     string
 		got, want any
@@ -124,6 +125,11 @@ func TestTheTableDeclaresExactlyTheSevenStoresAndFourDurables(t *testing.T) {
 		{"legion_tasks storage", tasks.Storage, nats.FileStorage},
 		{"legion_tasks replicas", tasks.Replicas, 3},
 		{"legion_tasks byte limit (none)", tasks.MaxBytes, int64(0)},
+		{"envoy_private_projects bucket", privateProjects.Bucket, "envoy_private_projects"},
+		{"envoy_private_projects history", privateProjects.History, uint8(1)},
+		{"envoy_private_projects age", privateProjects.TTL, time.Duration(0)},
+		{"envoy_private_projects storage", privateProjects.Storage, nats.FileStorage},
+		{"envoy_private_projects replicas", privateProjects.Replicas, 3},
 		{"ENVOY_CI_EVENTS subjects", ciEvents.Subjects, []string{"notifications.ci.>"}},
 		{"ENVOY_CI_EVENTS retention", ciEvents.Retention, nats.LimitsPolicy},
 		{"ENVOY_CI_EVENTS storage", ciEvents.Storage, nats.FileStorage},
@@ -145,7 +151,7 @@ func TestTheTableDeclaresExactlyTheSevenStoresAndFourDurables(t *testing.T) {
 		{"clickhouse-ci filter subject", clickhouse.FilterSubject, "notifications.ci.>"},
 		{"clickhouse-ci replicas (none of its own, so its stream's)", clickhouse.Replicas, 0},
 		{"clickhouse-ci memory storage", clickhouse.MemoryStorage, false},
-		{"clickhouse-ci named by the consumer-name mode", stores[4].Consumers[0].FreshlyNamed, false},
+		{"clickhouse-ci named by the consumer-name mode", stores[5].Consumers[0].FreshlyNamed, false},
 	} {
 		if !reflect.DeepEqual(row.got, row.want) {
 			t.Errorf("%s = %v, want %v", row.field, row.got, row.want)

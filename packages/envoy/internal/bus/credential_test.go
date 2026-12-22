@@ -553,3 +553,25 @@ func TestHoldsSeedCostIsLinear(t *testing.T) {
 		})
 	}
 }
+
+// A process connects as a static user only with a seed and no service token: a service token, alone
+// or beside a seed (which the connect refuses), and no credential at all are not static users.
+func TestConnectsAsStaticUserReadsTheSeedAndTheServiceVariables(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		set  []string
+		want bool
+	}{
+		"a seed":                 {[]string{bus.NkeySeedEnvVar}, true},
+		"a seed file":            {[]string{"NATS_NKEY_SEED_FILE"}, true},
+		"a service token file":   {[]string{bus.ServiceTokenFileEnvVar}, false},
+		"a Google audience":      {[]string{bus.ServiceGoogleAudienceEnvVar}, false},
+		"a seed beside a token":  {[]string{bus.NkeySeedEnvVar, bus.ServiceTokenFileEnvVar}, false},
+		"no credential variable": {nil, false},
+	} {
+		lookup := func(key string) (string, bool) { return "set", slices.Contains(row.set, key) }
+		if got := bus.ConnectsAsStaticUser(lookup); got != row.want {
+			t.Errorf("%s: ConnectsAsStaticUser = %v, want %v", name, got, row.want)
+		}
+	}
+}
