@@ -4184,6 +4184,34 @@ func TestAConsumerCarriesTheInactiveThresholdItsHandleWasOpenedWith(t *testing.T
 	}
 }
 
+func TestGitHubWildcardNarrowingCountsOnlyTheCICopyPassedOver(t *testing.T) {
+	t.Parallel()
+	owner, consumers := sessionConsumersOnStream(t)
+	consumers.SetNarrowed(func(string, map[string]uint64, bool) {})
+	const prefix = "notifications.github.acme.widgets"
+	const ci = prefix + ".ci.>"
+	for _, subject := range []string{prefix + ".pr.7", prefix + ".stream.7.read", prefix + ".ci.workflow_job.completed"} {
+		publishStored(t, owner, subject, subject)
+	}
+	info := &jetstream.ConsumerInfo{Config: jetstream.ConsumerConfig{FilterSubject: prefix + ".>"}}
+	filters := contracts.GithubTopicWithoutCI(prefix + ".>")
+	for _, row := range []struct {
+		name    string
+		filters []string
+		want    map[string]uint64
+	}{
+		{"without a CI follow", filters, map[string]uint64{ci: 1}},
+		{"with a CI follow", append(slices.Clone(filters), prefix+".ci.workflow_job.>"), map[string]uint64{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			got, err := consumers.passedOverBy(testwait.Context(t), "s-ci-narrowing", info, row.filters, 1)
+			if err != nil || !maps.Equal(got, row.want) {
+				t.Fatalf("passed over %v, %v; want %v", got, err, row.want)
+			}
+		})
+	}
+}
+
 // A narrowing whose count of passed-over messages loses its connection before the counting
 // consumer's create is sent returns that loss, unsent, and changes nothing, through each call
 // that narrows a session consumer's filter: the filter update (update), the fixed mode's restart

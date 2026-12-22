@@ -17,7 +17,6 @@
         "annotations": {
           "cluster-autoscaler.kubernetes.io/safe-to-evict": "false",
           "io.katacontainers.config.hypervisor.default_memory": "256",
-          "io.katacontainers.config.hypervisor.kernel_params": "virtio_net.gso=0",
           "karpenter.sh/do-not-disrupt": "true",
           "legion.dev/daemon-api-version": "1000",
           "legion.dev/gateway-class-seq": "0",

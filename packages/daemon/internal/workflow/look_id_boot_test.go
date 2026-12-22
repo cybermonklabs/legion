@@ -152,7 +152,7 @@ func (task lookBootTask) openedAt(check record.ProductionCheck) *time.Time {
 
 // seedLookBootTask records the claim of check's role on issue with task pending on it, as the
 // claim store holds a delivery that this release or the release before wrote
-// (docs/kubernetes.md, "Rolling back the release whose look report gives its look id", says what
+// (docs/rollbacks/20261127171352_production_check_look_id.md, "Rolling back the release whose look report gives its look id", says what
 // the release before writes).
 func seedLookBootTask(t *testing.T, pool *pgxpool.Pool, issue record.Issue, check record.ProductionCheck, task lookBootTask) {
 	t.Helper()

@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `MergeBotRankV2` adds `ranked`, required and nullable: a `MergeBotRankedV2` of the issue's own
+  and effective rank, each a `MergeBotRankBaseV2` (`issue`, `project`, `board`, `created_at`).
+time: 2026-12-20T06:46:50Z
+custom:
+  Issue: INFRA-7964

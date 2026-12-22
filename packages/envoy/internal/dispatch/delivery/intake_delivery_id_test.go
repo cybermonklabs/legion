@@ -115,7 +115,7 @@ func TestADeliverySeenAgainWritesNoSecondEffect(t *testing.T) {
 	// A deploy the delivery timeline recorded before, which a stored attribution names as the one
 	// that shipped #42, and a production run it has not recorded yet.
 	seedDeployRun(t, ctx, pool, 76, base.Add(3*time.Hour), base.Add(4*time.Hour), DeliveryJobConclusionSuccess)
-	if _, err := RecordProductionDeploys(ctx, pool, settings); err != nil {
+	if _, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `insert into pull_request_deploys (repo, number, merge_sha, deploy_id)
