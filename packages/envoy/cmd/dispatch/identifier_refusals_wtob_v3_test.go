@@ -19,7 +19,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -412,8 +411,9 @@ func wtobFxShownJSON(v any) string {
 
 // ---- WB-12e: B records a person token's removal of its own session's subscription as that session ----
 
-// wtobWB12eTypes are the events a subscriber removal appends, each once (unsubscribeSession,
-// api/subscribers.go:665,574 at B, :426,335 at W).
+// wtobWB12eTypes are the events a subscriber removal appends, each once: its request
+// (unsubscribeSession, api/subscribers.go:665 at B, :426 at W) and its completion
+// (completeSubscriptionRemoval, :574 at B, :335 at W).
 var wtobWB12eTypes = []string{"subscription.remove_requested", "subscription.removed"}
 
 // wtobWB12eAnswer permits a subscriber removal both builds perform for a personal token that holds
@@ -573,10 +573,11 @@ func wtobWB12ePairs(w, b *identifierRequestEffectDelta) (map[string][2]map[strin
 }
 
 // wtobWB12eActors holds the two images of one subscription event, W's l and B's r, an events row's
-// or an envelope's payload, to WB-12e's actors: W's the person as actingPerson records a personal
-// token's, kind user, proven, its act naming the token, with notify true; B's exactly the path's
-// session owned by W's login, with no act and no proven mark, with notify false; and on each side
-// the payload's by that side's actor, as a removal that requested itself records it
+// or an envelope's payload, to WB-12e's actors: W's exactly the person as actingPerson records a
+// personal token's that names no session (api/server.go:2392-2417 at W), {kind: user, id: <login>,
+// act: {token_id, token_name, scopes: [person]}, proven: true}, with notify true; B's exactly the
+// path's session owned by W's login, with no act and no proven mark, with notify false; and on each
+// side the payload's by that side's actor, as a removal that requested itself records it
 // (subscriptionRemovedPayload, api/subscribers.go:667 at B, :428 at W).
 func wtobWB12eActors(l, r map[string]any, session string) error {
 	lActor, _ := l["actor"].(map[string]any)
@@ -584,8 +585,11 @@ func wtobWB12eActors(l, r map[string]any, session string) error {
 	login, _ := lActor["id"].(string)
 	act, _ := lActor["act"].(map[string]any)
 	token, _ := act["token_id"].(string)
-	if lActor["kind"] != "user" || lActor["proven"] != true || token == "" || login == "" || l["notify"] != true {
-		return errors.New("WB-12e requires W's subscription event to record the person as actingPerson records a personal token's, with notify true")
+	name, _ := act["token_name"].(string)
+	scopes, _ := wtobFxStrings(act["scopes"])
+	if len(lActor) != 4 || lActor["kind"] != "user" || lActor["proven"] != true || login == "" ||
+		len(act) != 3 || token == "" || name == "" || !slices.Equal(scopes, []string{"person"}) || l["notify"] != true {
+		return errors.New("WB-12e requires W's subscription event to record exactly the person as actingPerson records a personal token's that names no session, with notify true")
 	}
 	if len(rActor) != 3 || rActor["kind"] != "session" || rActor["id"] != session || rActor["owner"] != login || r["notify"] != false {
 		return errors.New("WB-12e requires B's subscription event's actor to be exactly the path's session owned by W's person, with notify false")
@@ -631,9 +635,8 @@ func wtobWB12eAsW(lText, rText []byte) ([]byte, error) {
 }
 
 // wtobWB12eAgentCopy is the index of W's one publish on agent, the removed session's agent
-// subject: W's own copy of its subscription.removed, event, on another subject but for that
-// subject, its envelope's topic, which is its own subject, and its Nats-Msg-Id, which names the
-// event on it. B's publishes hold none on agent.
+// subject, which must be W's copy of its subscription.removed, event, beside that event's owner
+// publish, as WB-10a holds B's project-keyed copy (wtobFxCopyOf). B's publishes hold none on agent.
 func wtobWB12eAgentCopy(w, b *identifierRequestEffectDelta, agent, event string) (int, error) {
 	on := func(d *identifierRequestEffectDelta) []int {
 		var found []int
@@ -656,17 +659,8 @@ func wtobWB12eAgentCopy(w, b *identifierRequestEffectDelta, agent, event string)
 	if wtobFxCallEvent(copied) != event || owner < 0 {
 		return 0, fmt.Errorf("WB-12e: W's copy on the removed session's agent subject is not its subscription.removed %s beside that event's owner publish", event)
 	}
-	if id, _ := wtobFxHeader(copied, "Nats-Msg-Id"); !slices.Equal(id, []string{bus.ForwardMsgID("dispatch-"+event, agent)}) {
-		return 0, errors.New("WB-12e: W's copy's Nats-Msg-Id is not its event's on the agent subject")
-	}
-	raw := func(call map[string]any) []byte {
-		data, _ := call["data"].(map[string]any)
-		envelope, _ := identifierEffectBytes(data["raw"])
-		return envelope
-	}
-	want, err := wtobFxWithTopic(raw(w.Calls["nats"][owner]), agent)
-	if err != nil || !bytes.Equal(raw(copied), want) {
-		return 0, errors.New("WB-12e: W's copy's envelope is not its owner publish's with the agent subject as topic")
+	if err := wtobFxCopyOf("W's copy on the agent subject", "its owner publish", w.Calls["nats"][owner], copied, "dispatch-"+event, agent); err != nil {
+		return 0, fmt.Errorf("WB-12e: %w", err)
 	}
 	return copies[0], nil
 }
@@ -807,13 +801,18 @@ func wtobWB24URINames(text string, _ int) bool {
 }
 
 // wtobFxURIsInNameOrder permits the request URIs an error text prints in B's words with B's query
-// members in name order: B's REST errors print the method and the request URI
-// (githubapp/rest.go:431-447 at B, githubapp/client.go:1701,1713 at W), and B builds a page's URI
-// with url.Values.Encode (pageTarget and walkPages, githubapp/pages.go:59-80 at B) where W writes
-// created, per_page and page in that order (delivery/github_runs.go:265-266 at W). Where B's text
-// prints as many URIs as W's, each URI of B's whose path is W's at the same place takes W's order
-// with B's values (wtobFxTargetInNameOrder), so the window bindings and WB-36's words judge the rest
-// of the text as before; a query twice, a member W does not send or another order fails, named.
+// members in name order. Each build words a failed request as its method and request URI before
+// the failure: a 408, a 5xx, a 401 or a limit GitHub answered as a failedAnswer, which the request's
+// read attempt notes as its cause (failedAnswer.Error, githubapp/client.go:1662-1667 at B and
+// :1770-1775 at W; noted by B's REST transport, githubapp/rest.go:140-144,163-167, whose result
+// hands such an answer back with no error, :410-415, and by W's sendPartial, client.go:1722-1724,
+// and requestVia's keepAnsweredLimit, :1410-1416,1424-1429), and a transport, read or size failure
+// as the request's own error (githubapp/rest.go:431-447 at B, client.go:1700-1714 at W). B builds a
+// page's URI with url.Values.Encode (pageTarget and walkPages, githubapp/pages.go:59-80 at B) where
+// W writes created, per_page and page in that order (delivery/github_runs.go:265-266 at W). Where
+// B's text prints as many URIs as W's, each URI of B's whose path is W's at the same place takes W's
+// order with B's values (wtobFxTargetInNameOrder), and the window bindings and WB-36's words judge
+// the rest of the text; a query twice, a member W does not send or another order fails, named.
 func wtobFxURIsInNameOrder(left, right any) (any, any, bool, error) {
 	l, lok := left.(string)
 	r, rok := right.(string)

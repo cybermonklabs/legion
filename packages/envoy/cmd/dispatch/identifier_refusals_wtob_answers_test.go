@@ -1376,13 +1376,17 @@ func wtobWB4cAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 }
 
 // wtobWB4cReplay permits the repeat, without the preference, of a key B created for a 204 that both
-// builds replay: B's replayStoredAnswer delivers the stored 204 through deliverWriteAnswer, which
-// merges the stored Vary lines and adds Prefer to a 2xx answer that is no object
-// (api/request_keys.go:1528-1537 and api/write_recipients.go:458-472 at B), where W's copies the
-// headers its key stored, none of them Vary (api/request_keys.go:1506-1515 at W). Both send
-// Idempotency-Replayed ?1. Such a repeat reads no interests and rewrites no key row, which the
-// comparison holds both windows to. The repeat of a bare array and a repeat with the preference
-// stay gaps.
+// builds replay, on any keyed route (wtobWB4cReplayRoutes): B answers every kept answer that names
+// no post through replayStoredAnswer (replayAnswer, api/request_keys.go:1495-1510 at B), which
+// delivers the stored 204 through deliverWriteAnswer, and that merges the stored Vary lines and adds
+// Prefer to a 2xx answer that is no object (:1528-1537 and api/write_recipients.go:458-472 at B).
+// W's replayStoredAnswer copies the headers its key stored (api/request_keys.go:1506-1515 at W):
+// those its handler set inside the keyed layer, which collects them apart (keyedAnswer.Header and
+// settleRequestKey, :1959-1971,1719-1729 at W), while both Vary lines come from writers outside it
+// (keyedWrites, compressAnswers and varyOnDisplayTrees, api/server.go:1171,1270,1304,
+// api/response_compression.go:55 and api/display_trees.go:39 at W). Both send Idempotency-Replayed
+// ?1. Such a repeat reads no interests and rewrites no key row, which the comparison holds both
+// windows to. The repeat of a bare array and a repeat with the preference are gaps.
 func wtobWB4cReplay(c *identifierWToBCase, out *identifierWToBRules) error {
 	if c.Shape != wtobShapeEmptyOrArray || c.Preference || c.W.Status != http.StatusNoContent || c.B.Status != http.StatusNoContent {
 		return nil
