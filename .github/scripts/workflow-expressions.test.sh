@@ -426,8 +426,8 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
             env = clean_git_env(root / "home")
             (root / "home").mkdir()
             # The history step's own pkill and pgrep, after a fetch that does not complete, would
-            # kill every git process of the machine the harness runs on, so stand-ins that find no
-            # process come first on its PATH.
+            # kill every git process of the machine the harness runs on
+            # (fetch-main-history.test.sh), so stand-ins that find no process come first on its PATH.
             stubs = root / "history-stubs"
             stubs.mkdir()
             for tool in ("pkill", "pgrep"):

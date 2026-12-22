@@ -567,7 +567,7 @@ A target whose `targetConfigured` event carries the tag `bun-runner`, which `baz
 Any other target is a harness only where its package's BUILD file, or a `.bzl` file of the main repository that BUILD file loads, gives its name as a literal string to a call of another function and to no `bun_test` call, and no `bun_test` call of those files gives a name that is no literal string, since a list comprehension's or a macro's call can name any target.
 A report that binds a harness's result is refused, since the reader prints no line of it.
 A `bun_test` call is a call of `bun_test`, or of a name a `load` of the same file binds to it.
-So a harness that a family file of `.github/scripts` declares is left out, and the untagged public target of a `bun_test` with services, which a literal `bun_test` call declares, is read.
+So the harness `//.github/scripts:bun_test_reports_test`, which `.github/scripts/families/ci_run.bzl` declares, is left out, and the untagged public target of a `bun_test` with services, which a literal `bun_test` call declares, is read.
 Each result the reader reads of a run needs a report of its own, and no two such results of one run may share a label, run, shard and attempt under two configurations, since the reader names a result without its configuration.
 Each such label that a `targetCompleted`, `testSummary` or `testResult` id of the run, an event's or one an event announces, names in a configuration must have a result in that configuration, so a result in one configuration never stands for another that holds none.
 A result of a harness needs no report, since the reader leaves it out.

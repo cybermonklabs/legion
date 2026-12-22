@@ -917,9 +917,10 @@ func (d *bunDeclarations) declared(pkg string) (*bunDeclared, error) {
 
 // harness says whether the label's package gives its name to a call of another function and to no
 // bun_test call, in its BUILD file or a .bzl file that file loads, where no bun_test call there
-// gives a name that is no literal, as the reader's other_target does: such a target is named as a
-// bun_test's and is none. A bun_test call whose name is no literal, a list comprehension's or a
-// macro's that passes its own name on, can name any target, so its package declares no harness.
+// gives a name that is no literal, as the reader's other_target does: such a target, such as
+// //.github/scripts:bun_test_reports_test, is named as a bun_test's and is none. A bun_test call
+// whose name is no literal, a list comprehension's or a macro's that passes its own name on, can
+// name any target, so its package declares no harness.
 func (d *bunDeclarations) harness(label string) (bool, error) {
 	m := bunLabel.FindStringSubmatch(label)
 	if m == nil || !validMember(m[1]) {

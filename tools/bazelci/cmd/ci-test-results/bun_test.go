@@ -1033,20 +1033,6 @@ service_bun(
 )
 `,
 	}
-	// harnessFamilyFiles replaces .github/scripts/BUILD.bazel with one that calls the targets
-	// function of a family file, which gives a bun_test-named target to a harness_test, as the
-	// tree's families/*.bzl do.
-	harnessFamilyFiles = map[string]string{
-		".github/scripts/BUILD.bazel": "load(\":families/fixture.bzl\", \"fixture_targets\")\n\nfixture_targets()\n",
-		".github/scripts/families/fixture.bzl": `load("//bazel/sh:defs.bzl", "harness_test")
-
-def fixture_targets():
-    harness_test(
-        name = "bun_test_fixture_test",
-        src = "fixture.test.sh",
-    )
-`,
-	}
 	aliasSuiteFiles = map[string]string{
 		"packages/contracts/BUILD.bazel": suiteFiles["packages/contracts/BUILD.bazel"],
 		"packages/contracts/suite.bzl":   "load(\"//bazel/bun:defs.bzl\", bun = \"bun_test\")\n\ndef suite(name):\n    bun(name = \"bun_test_suite\", srcs = [\"src/a.test.ts\"])\n",
@@ -1062,8 +1048,8 @@ func fixtureGitEnv() []string {
 
 // bunCommits makes a Git repository of two commits, the base and the head, each holding its tree
 // of files, which runKeptBun reads at each side's commit, and this tree's
-// .github/scripts/BUILD.bazel with the family files it loads; harnessFamilyFiles replaces that
-// BUILD file with one whose family file declares the harness bun_test_fixture_test.
+// .github/scripts/BUILD.bazel with the family files it loads, which declare the harnesses
+// bun_test_reports_test and bun_test_steps_test.
 func bunCommits(t *testing.T, baseTree, headTree map[string]string) (gitDir, base, head string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -1170,8 +1156,8 @@ func TestKeptBunReadsACurrentLegThroughTheEmbeddedReader(t *testing.T) {
 		late bool
 		// unbound are labels of .github/scripts whose results each leg holds with no report.
 		unbound []string
-		// files are added to the tree at both commits, and targets are results of the contracts
-		// package's targets that each leg holds beside the contracts result.
+		// files are added to the contracts package at both commits, and targets are results of its
+		// targets that each leg holds beside the contracts result.
 		files   map[string]string
 		targets []legTarget
 		// announce names the configurations the head's targetConfigured event of the contracts
@@ -1201,8 +1187,8 @@ func TestKeptBunReadsACurrentLegThroughTheEmbeddedReader(t *testing.T) {
 			"KEPT-BUN base_pass=2 kept=0 lost=2 unsupported=3",
 		}, shows: "UNSUPPORTED head head-leg: the reader reads the run fresh/, and the manifest does not bind fresh/bep.json"},
 		{name: "a job that started after the Bazel command", runs: ordinary, late: true, status: 1, want: kept("KEPT-BUN base_pass=2 kept=2 lost=0 unsupported=2")},
-		{name: "the harnesses .github/scripts' family files declare, with no report", runs: ordinary, files: harnessFamilyFiles,
-			unbound: []string{"//.github/scripts:bun_test_fixture_test"}, want: kept("KEPT-BUN base_pass=2 kept=2 lost=0 unsupported=0")},
+		{name: "the harnesses .github/scripts' family files declare, with no report", runs: ordinary,
+			unbound: []string{"//.github/scripts:bun_test_reports_test", "//.github/scripts:bun_test_steps_test"}, want: kept("KEPT-BUN base_pass=2 kept=2 lost=0 unsupported=0")},
 		{name: "a bun_test-named target no file declares with another rule, with no report", runs: ordinary,
 			unbound: []string{"//.github/scripts:bun_test_other_test"}, status: 1, want: []string{"KEPT-BUN base_pass=0 kept=0 lost=0 unsupported=6"}},
 		{name: "a leg of a validated empty part beside the head leg", runs: ordinary, empty: []string{},

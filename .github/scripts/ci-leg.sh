@@ -1275,8 +1275,8 @@ cmd_restores() {
   # A leg that runs its fast tests alone (fast_only) restores no host Go cache and starts no buildx
   # builder. Every test that runs the job's host go over its module cache is external: it runs in
   # the checkout (no-sandbox, not cacheable) or fetches modules (requires-network). The fast tests
-  # that run the host go over the job's build cache (go_name_lists_test and part of
-  # check_go_work_sum_test) find it empty and compile more, with the same result: Go keys
+  # that run the host go over the job's build cache (go_build_tags_test, go_name_lists_test and
+  # part of check_go_work_sum_test) find it empty and compile more, with the same result: Go keys
   # each entry by its inputs, and no test key holds the cache's content. Every image the builder
   # builds is a long or eternal test (worker_image, smoke_image, heldport_image,
   # merge_window_image, intake_receiver_image_amd64) or prepare's build for a reader of the

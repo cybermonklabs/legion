@@ -131,6 +131,19 @@ def ci_run_targets():
         ],
     )
 
+    # Job test-arm64: the e2e proof selector. Cases read this repository's proof list and the proofs
+    # under scripts/e2e.
+    harness_test(
+        name = "select_e2e_proofs_test",
+        src = "select-e2e-proofs.test.sh",
+        data = [
+            "select-e2e-proofs.sh",
+            "test-lib.sh",
+            "//:.github/e2e-scripts.json",
+            "//scripts:e2e_proofs",
+        ],
+    )
+
     # Job test-arm64: the hosted named Go dispatch's routing, exact checkout and evidence.
     tool_harness_test(
         name = "named_go_test_test",
@@ -145,6 +158,19 @@ def ci_run_targets():
         tools = [
             "jq",
             "pyyaml",
+        ],
+    )
+
+    # Job test-arm64: go_build_tags.py's cross-platform tag sets, and the vet commands that
+    # //bazel/go:defs.bzl's go_vet_darwin and go_code_rules_vet run for each set.
+    harness_test(
+        name = "go_build_tags_test",
+        src = "go-build-tags.test.sh",
+        data = [
+            "go-vet-tool.sh",
+            "go_build_tags.py",
+            "test-lib.sh",
+            "//bazel/go:defs.bzl",
         ],
     )
 
@@ -191,6 +217,32 @@ def ci_run_targets():
         ],
     )
 
+    # Job test-arm64: the one fetch of history every CI job that reads history makes, HEAD's and
+    # main's history and the release tags without their files (a fixture git remote; pkill and
+    # pgrep stand-ins).
+    harness_test(
+        name = "fetch_main_history_test",
+        src = "fetch-main-history.test.sh",
+        data = [
+            "fetch-main-history.sh",
+            "test-lib.sh",
+        ],
+    )
+
+    # Job test-arm64: the wrapper and the reader of the bun test reports. It runs the Bun on PATH
+    # over test files of its own.
+    harness_test(
+        name = "bun_test_reports_test",
+        src = "bun_test_reports.test.sh",
+        data = [
+            "bun_test_record.py",
+            "bun_test_reports.py",
+            "bun_test_run.py",
+            "test-lib.sh",
+            "//:.bun-version",
+        ],
+    )
+
     # Job test-arm64: the machine watch. It starts the watch in a user, mount and PID namespace of
     # its own (unshare, setpriv) and mounts tmpfs there, which the sandbox's own namespaces refuse;
     # the job lets unprivileged user namespaces first (sudo sysctl). Under GITHUB_ACTIONS a refused
@@ -208,6 +260,21 @@ def ci_run_targets():
         tags = [
             "no-sandbox",
             "requires-userns",
+        ],
+    )
+
+    # Job test-arm64: the build cache prune of the cache fills. It builds a scratch module with the
+    # host go, under a GOCACHE and GOMODCACHE of its own. Its real-go cases hold the marking of the
+    # Go the job installs from the daemon's go.mod, and the cache fills' prunes rest on the Go of
+    # Envoy's go.mod too.
+    harness_test(
+        name = "go_cache_working_set_test",
+        src = "go-cache-working-set.test.sh",
+        data = [
+            "go-cache-working-set.sh",
+            "test-lib.sh",
+            "//packages/daemon:go.mod",
+            "//packages/envoy:go.mod",
         ],
     )
 

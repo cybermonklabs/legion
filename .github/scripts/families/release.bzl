@@ -159,9 +159,29 @@ def release_targets():
         tools = ["pyyaml"],
     )
 
-    # Job test-arm64: the legion build release-build-legion.sh runs. Its build cases run the host
-    # go's go build for linux/amd64 and darwin/arm64 over a scratch module of its own, which writes
-    # the job's build cache (GOCACHE): the sandbox mounts that read-only, so no-sandbox.
+    # Job test-arm64: the legion release path check and the legion build it asks. It runs the host
+    # go's go list and go build over scratch modules of its own, which write the job's build cache
+    # (GOCACHE): the sandbox mounts that read-only, so no-sandbox. The check reads release.yaml with
+    # the declared PyYAML.
+    tool_harness_test(
+        name = "check_legion_release_paths_test",
+        src = "check-legion-release-paths.test.sh",
+        data = [
+            "check-legion-release-paths.sh",
+            "gh-read.sh",
+            "release-build-legion.sh",
+            "release-bump.sh",
+            "release-push.sh",
+            "test-lib.sh",
+        ],
+        tags = ["no-sandbox"],
+        tools = ["pyyaml"],
+    )
+
+    # Job test-arm64: the legion release path check and the legion build it asks, its second
+    # harness. Its build cases run the host go's go build for linux/amd64 and darwin/arm64 over a
+    # scratch module of its own, which writes the job's build cache (GOCACHE): the sandbox mounts
+    # that read-only, so no-sandbox, as check_legion_release_paths_test above.
     harness_test(
         name = "release_build_legion_test",
         src = "release-build-legion.test.sh",

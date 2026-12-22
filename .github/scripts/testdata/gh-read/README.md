@@ -1,14 +1,14 @@
 # GitHub CLI response traces
 
-The 12 tabled SDK `.stderr` traces below are verbatim output from gh 2.98.0 (2026-08-20), captured on 2026-12-08 against the local HTTP stand-in.
+The 14 tabled SDK `.stderr` traces below are verbatim output from gh 2.98.0 (2026-08-20), captured on 2026-12-08 against the local HTTP stand-in.
 The executable was `/usr/local/bin/gh`, SHA-256 `62885b97de6a0cd85e616cdd94bcda908bf5cf1018094385892b05cea3537163`.
 Its version command was `/usr/local/bin/gh --version`.
 The upstream release is https://github.com/cli/cli/releases/tag/v2.98.0.
 Each refused command exited 1.
-None of those 12 capture commands used a real credential or contacted GitHub.
+None of those 14 capture commands used a real credential or contacted GitHub.
 The token was the dummy string `t`.
 Every proxy and destination host was loopback or a `.localhost` placeholder.
-The thirteenth member, `gh-run-list-404.stderr`, is an imported one-line workflow-resolution diagnostic, described separately below.
+The fifteenth member, `gh-run-list-404.stderr`, is an imported one-line workflow-resolution diagnostic, described separately below.
 
 The original capture archive has SHA-256 `d63dfab0f55c6d795ea5aa21b1b9221f8d5ce36e760a7e4f73cbfbb180ff6d2c`.
 Only the stderr members used by these harnesses are imported here.
@@ -39,6 +39,8 @@ env -i GH_CONFIG_DIR="$capture/gh-config" GH_DEBUG=api GH_HOST=github.localhost 
 | api-502 | 45433 | `api repos/o/r/pulls/1` | 502, `Bad Gateway` |
 | check-run-patch | 37713 | `api --method PATCH repos/o/r/check-runs/7 -f conclusion=failure` | Permission 403 |
 | check-run-post | 39829 | `api --method POST repos/o/r/check-runs -f name=ci-ok -f head_sha=0000000000000000000000000000000000000000` | Permission 403 |
+| label-post | 39267 | `api --method POST repos/o/r/issues/7/labels -f 'labels[]=fixture'` | Permission 403 |
+| label-delete | 34155 | `api --method DELETE repos/o/r/issues/7/labels/fixture` | Permission 403 |
 | run-list-runs-403 | 40565 | `run list --repo o/r --workflow ci.yaml --limit 1` | Workflow lookup 200, then runs 403 |
 | run-list-runs-404 | 35347 | `run list --repo o/r --workflow ci.yaml --limit 1` | Workflow lookup 200, then runs 404 |
 | run-list-lookup-404 | 37057 | `run list --repo o/r --workflow ci.yaml --limit 1` | Workflow lookup 404, no runs request |
@@ -63,6 +65,8 @@ The second response is the actual 404, not metadata inferred from Location.
 | api-502.stderr | 2e76e8824d7d786c1d6d86f8dcd4b076adc07625715d42612829644a88eb18cf |
 | check-run-patch.stderr | fed90c7ab4e17f7b4f5a450e6185d6bade9bd27674167b36ee8dec92f2fd21a1 |
 | check-run-post.stderr | 236ccad2376db4ada3c957c3f430556f387baf08d9d9ffaf38a080ec89cfd691 |
+| label-post.stderr | 4e8c1043408e817108c78069276986e33ec75a6f7ab1f8502e88a568c33b6439 |
+| label-delete.stderr | 187bdef7ae3e5c04f786942263bea48363db48504bb5c0cf24eb617f4d533307 |
 | run-list-runs-403.stderr | 2dc5a1738e0a31b81b05d58098c5beaf3ced06983e6ae802f8cc1bd38d494809 |
 | run-list-runs-404.stderr | cfe058da193e835cefcd4c7a11116c79bc4fd1557a7806cd5e1c77c38795a452 |
 | run-list-lookup-404.stderr | 039a45d6fd2842ff797dce7e9ca5ccf2a4e3b6f5d8547b1c1b0e58037b5c9ebf |
@@ -90,5 +94,5 @@ The silent-secondary case retains both the response message in the actual trace 
 Those generated scenarios and separately retained captures are not additional committed `.stderr` members.
 
 The targets of `//.github/scripts` (`.github/scripts/families/*.bzl`) declare the helper's whole capture family and each reading caller's exact members.
-No separate inventory holds those declarations to the harnesses any more: each target's `data` is the list, and the closed thirteen-member `*.stderr` family is what those lists name.
+No separate inventory holds those declarations to the harnesses any more: each target's `data` is the list, and the closed fifteen-member `*.stderr` family is what those lists name.
 BUILD data declares inputs: a test leg of `.github/workflows/ci.yaml` runs a harness's target wherever a change reaches that data.

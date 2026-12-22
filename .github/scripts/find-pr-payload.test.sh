@@ -111,8 +111,8 @@ GH
 chmod +x "$work/bin/gh"
 
 # The history step's own pkill and pgrep, after a fetch that does not complete, would kill every
-# git process of the machine the harness runs on, so stand-ins that find no process come first on
-# its PATH.
+# git process of the machine the harness runs on (fetch-main-history.test.sh), so stand-ins that
+# find no process come first on its PATH.
 mkdir "$work/history-stubs"
 for tool in pkill pgrep; do
   printf '#!/usr/bin/env bash\nexit 1\n' > "$work/history-stubs/$tool"

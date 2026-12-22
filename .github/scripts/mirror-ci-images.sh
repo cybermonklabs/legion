@@ -68,7 +68,7 @@
 # CI runs it in the ci-images job of .github/workflows/image-publish.yaml, on each push to main
 # and on a dispatch of any branch: that job is the one copy path. The package mode of
 # .github/scripts/check-ci-images.sh, the Bazel test //.github/scripts:check_ci_images_package,
-# reads the package after it.
+# reads the package after it. Its tests are the Bazel test //.github/scripts:mirror_ci_images_test.
 #
 # PIN-BUILT. `mirror-ci-images.sh pin-built <dockerfile> <digest>` moves the built row of a
 # Dockerfile .github/scripts/ci_images.py registers onto a digest a run of image-publish.yaml

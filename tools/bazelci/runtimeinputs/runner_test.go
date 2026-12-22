@@ -160,10 +160,10 @@ func TestRunnerIncludesFormatterBytes(t *testing.T) {
 // censusPrograms are host programs that cached tests run and no declared tool supplies, each
 // beside a test that runs it: wrapper.sh's tee, database-skips.sh's awk, comm, wc and paste,
 // repocache_test's stat, red_at_base_test's ls, wc, cat, env and sleep, harness_pool_test's stat,
-// release_push_test's changie and ssh, release_build_legion_test's go,
+// main_bypass_check_test's yq, release_push_test's changie and ssh, go_cache_working_set_test's go,
 // workspace_test's codegraph, bun_test_harness's psql, test-fixtures'
 // echo, Bazel's own test-setup.sh's whoami (every test), the wrapped Go tests' file, the dispatch
-// e2e shards' locale, weed and wget, leakguard_test's tput and yes, ci_leg_test's yq and df; and every
+// e2e shards' locale, weed and wget, leakguard_test's tput and yes, ci_leg_test's df; and every
 // other program the PATH-shim observation saw run, from a call it could tie to a test or not
 // (getopt, lsb_release, stdbuf and tree among them), since a test that starts a program with an
 // environment of its own hides the test's name from it. mise is not among them although the

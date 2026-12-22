@@ -49,14 +49,28 @@ def workflow_checks_targets():
         tools = ["pyyaml"],
     )
 
-    # Job test-arm64: the workflow file check's rule for the private-names job, over fixtures of
-    # its own, through the real check-workflow-files.sh, which reads them with the declared PyYAML.
+    # Job test-arm64: the workflow file check's rules 12 to 14 and 18, ci_workflow_rules.py's,
+    # over fixtures of its own, through the real check-workflow-files.sh, which reads them with the
+    # declared PyYAML.
     tool_harness_test(
         name = "ci_workflow_rules_test",
         src = "ci-workflow-rules.test.sh",
         data = _WORKFLOW_CHECK_MODULES + [
             "check-workflow-files.sh",
             "test-lib.sh",
+        ],
+        tools = ["pyyaml"],
+    )
+
+    # Job test-arm64: the workflow file check's bun test reports rule. A case reads the upload
+    # action. The check reads the workflows with the declared PyYAML.
+    tool_harness_test(
+        name = "bun_test_steps_test",
+        src = "bun_test_steps.test.sh",
+        data = _WORKFLOW_CHECK_MODULES + [
+            "check-workflow-files.sh",
+            "test-lib.sh",
+            "//.github/actions/bun-test-reports-upload:action.yml",
         ],
         tools = ["pyyaml"],
     )

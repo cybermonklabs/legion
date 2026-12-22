@@ -53,8 +53,9 @@ is one whatever any file declares. Any other is left out, as the reader leaves o
 target, where its package's BUILD.bazel under
 --root, or a .bzl file of the main repository that BUILD file loads (not the files that one
 loads), gives its name as a literal string to a call of another function, where none of them
-gives it to a bun_test call and none gives a bun_test call a name that is no literal string.
-A loaded file the reader cannot look up, read or parse
+gives it to a bun_test call and none gives a bun_test call a name that is no literal string
+(.github/scripts/BUILD.bazel calls ci_run_targets() of families/ci_run.bzl, which gives
+bun_test_reports_test to a harness_test). A loaded file the reader cannot look up, read or parse
 gives no name, so a target only it declares stays unknown, on a line that names the file.
 The names decide because the BEP's kind of a bun_test target without services, of a harness and of
 a job's steps target is `sh_test rule`, and the runner's --junit, which marks a bun_test, is an
@@ -183,7 +184,7 @@ store it can list or not, is refused, and keeps the record the store had while t
 other id for it, else gets a pending record, or an expired one where the run lists it expired.
 Once the inventory cannot be published, the read writes nothing more to the store.
 
---offline reads DIR alone.
+--offline reads DIR alone. Its tests are in bun_test_reports.test.sh.
 
 Each compressed artifact is bounded to 64 MiB and 10,000 zip members. A wrapper artifact's entire
 unpacked size is bounded to 64 MiB. For a Bazel artifact that bound covers only each run's bep.json
@@ -794,8 +795,9 @@ def bun_calls(root: Path, package: str):
 def other_target(root: Path, package: str, name: str) -> bool:
     """Whether the package's BUILD file under `root`, or a .bzl file it loads (bun_calls), gives
     `name`, a literal string, to a call of a function other than bun_test, and none of them gives
-    it to a bun_test call: such a target is named as defs.bzl names a bun_test's and is none.
-    A package where any bun_test call of those files gives a name that is no
+    it to a bun_test call: such a target is named as defs.bzl names a bun_test's and is none
+    (//.github/scripts:bun_test_reports_test is a harness_test, which families/ci_run.bzl declares
+    for that BUILD file). A package where any bun_test call of those files gives a name that is no
     literal declares no such target, since that call (a list comprehension's, or a macro's that
     passes its own name on) can name any target. An invalid package, a BUILD file that cannot be
     read, or files that give the name to no call say no, so bun_directory names the target unknown

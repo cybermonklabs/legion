@@ -32,14 +32,24 @@ def github_targets():
         ],
     )
 
-    # Job test-arm64: the harness pool, which ci.yaml's pr-title job queues its quality report
-    # through, starts each harness with SIGINT and SIGQUIT at their defaults.
+    # Job test-arm64: the harness pool ci.yaml's pr-title job queues its quality report through, and
+    # its line stamper.
     harness_test(
         name = "harness_pool_test",
         src = "harness-pool.test.sh",
         data = [
             "harness-pool.sh",
             "harness_line_times.py",
+            "test-lib.sh",
+        ],
+    )
+
+    # Job test-arm64: the reader of the record the harness pool stamps.
+    harness_test(
+        name = "harness_case_times_test",
+        src = "harness_case_times.test.sh",
+        data = [
+            "harness_case_times.py",
             "test-lib.sh",
         ],
     )
@@ -138,13 +148,17 @@ def github_targets():
         tools = ["pyyaml"],
     )
 
-    # Job test-arm64: GitHub's skip markers and skip-checks trailer syntax.
+    # Job test-arm64: the main bypass check's decision. Cases read the workflow and recorded
+    # histories.
     harness_test(
         name = "main_bypass_check_test",
         src = "main-bypass-check.test.sh",
-        data = [
+        data = native.glob(["testdata/main-bypass-check/**"]) + [
+            "gh-read.sh",
             "main-bypass-check.sh",
             "test-lib.sh",
+            "//:.github/workflows/ci.yaml",
+            "//:.github/workflows/main-bypass-check.yaml",
         ],
     )
 

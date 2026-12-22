@@ -57,7 +57,8 @@ runs about six minutes of tests; a spec those lists do not name joins the group 
 to, so a pull request that adds a spec changes one group and edits no list of them. A group added
 at the end changes the number the hash is taken modulo, and so the group of every spec placed by
 its hash: a change that adds one names each such spec in the group it ran in first. The files no
-group holds are `e2e/browser-step-specs.bzl`'s, which the step targets run. The stub specs, the
+group holds are `e2e/browser-step-specs.bzl`'s, which the step targets run; `e2e/__tests__/full-lane.test.ts`
+holds the groups' union to the files the full lane's projects select. The stub specs, the
 layout rows among them, are one group, which serves the web build and starts no server; a
 real-stack group starts its own file store, database and servers. The concurrent-edit witness,
 the lane's longest spec, runs in two parts (Playwright's `--shard`). A group target that is not
@@ -1054,7 +1055,8 @@ runs one project on one stack
 (`.github/scripts/dispatch-browser-alone-suite.sh#--project="$project" --workers="$workers"`, one worker unless the layout target gives four), which is the
 whole of what the bus project asks. Its rows read no clock. Like the three clock projects, it
 takes the binaries and the dashboard from Bazel, builds the contracts, and starts one stack's Postgres
-without a file store. The shard script names no bus project, and the shard split places none of its
+without a file store. `packages/dispatch/e2e/__tests__/shard-split.test.ts#shardSuiteScript`
+holds the shard script to naming no bus project, and the shard split places none of its
 rows. The merge job reads the leg as it reads every alone leg, `alone-share (chromium-bus)` becoming
 `alone-chromium-bus`, so the artifact key does not change.
 
@@ -1187,6 +1189,7 @@ They run in the Playwright project `chromium-layout` (`packages/dispatch/e2e/pla
 `chromium`, `iphone`, `webkit` and `firefox` ignore those files, and the full lane's projects in `.github/scripts/dispatch-browser-shard-suite.sh` do not include the project, so no spec group runs one of their rows.
 `packages/dispatch/e2e/browser-step-specs.bzl` lists the three files in `E2E_OTHER_STEP_SPECS`, so no group target declares them, and in `E2E_LAYOUT_SPECS`, which the layout target declares.
 The project stays in Playwright's default selection, so the duplicate-row and no-browser listings, which name no project, still read every row.
+`packages/dispatch/e2e/__tests__/full-lane.test.ts` holds `E2E_LAYOUT_SPECS` to the files the project owns, lists the full lane and the project's own rows, and holds each row to the layout target alone.
 
 The target is `//packages/dispatch:e2e_layout`, a step target of the `browser` class with the identity `e2e-project:chromium-layout`.
 Its command is `.github/scripts/dispatch-browser-alone-suite.sh chromium-layout 4`: the alone legs' script, with a worker count of 4, since these rows call no `measureDraw`, which refuses a run of more than one worker.

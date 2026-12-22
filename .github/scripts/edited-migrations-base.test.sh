@@ -186,8 +186,8 @@ unrelated=${shas[$unrelated_mark]}
 git_fixture -C "$origin" update-ref --stdin < "$work/refs"
 
 # The stand-ins the history step runs beside git: its own pkill and pgrep would kill every git
-# process of the machine the harness runs on, so each records its arguments instead and finds no
-# process. A case fails if the step ever calls one, since that
+# process of the machine the harness runs on, as fetch-main-history.test.sh says, so each records
+# its arguments instead and finds no process. A case fails if the step ever calls one, since that
 # means a fetch of the fixture origin did not complete.
 stubs="$work/stubs"
 mkdir -p "$stubs"

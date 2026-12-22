@@ -22,7 +22,8 @@
 # old azure-cli.
 #
 # Run from anywhere: .github/scripts/check-azure-cli-lock.sh
-# CI runs it as //.github/scripts:check_azure_cli_lock, in a test leg of ci.yaml.
+# CI runs it as //.github/scripts:check_azure_cli_lock, and its tests as
+# //.github/scripts:check_azure_cli_lock_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

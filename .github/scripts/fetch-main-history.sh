@@ -23,7 +23,8 @@
 # and deletes each lock file under .git. It exits 0 on the first attempt that completes, printing
 # the counts of commits in HEAD's history and of release tags (git's own line for each of the
 # more than a thousand tags it fetches is left out with --quiet, since every such job runs it), and
-# 1 with an error annotation when all three fail.
+# 1 with an error annotation when all three fail. Its tests are in fetch-main-history.test.sh,
+# which a test leg of ci.yaml runs.
 set -euo pipefail
 
 for attempt in 1 2 3; do

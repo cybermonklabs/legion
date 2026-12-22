@@ -76,12 +76,48 @@ def images_targets():
         tools = _PYYAML,
     )
 
+    # Job test-arm64: the Playwright version check. A case runs the check over this repository's own
+    # lock, browser image and image list.
+    tool_harness_test(
+        name = "check_playwright_version_test",
+        src = "check-playwright-version.test.sh",
+        data = [
+            "check-playwright-version.sh",
+            "ci_images.py",
+            "test-lib.sh",
+            "//:.github/ci-images.yaml",
+            "//:.github/docker/browser.Dockerfile",
+            "//:bun.lock",
+        ],
+        tools = _PYYAML,
+    )
+
     # Job test-arm64: the frozen Bun workspace manifest check.
     harness_test(
         name = "check_bun_workspace_manifests_test",
         src = "check-bun-workspace-manifests.test.sh",
         data = [
             "check-bun-workspace-manifests.sh",
+            "test-lib.sh",
+        ],
+    )
+
+    # Job test-arm64: the zod version check.
+    harness_test(
+        name = "check_zod_version_test",
+        src = "check-zod-version.test.sh",
+        data = [
+            "check-zod-version.sh",
+            "test-lib.sh",
+        ],
+    )
+
+    # Job test-arm64: the gh version check.
+    harness_test(
+        name = "check_gh_version_test",
+        src = "check-gh-version.test.sh",
+        data = [
+            "check-gh-version.sh",
             "test-lib.sh",
         ],
     )
@@ -126,30 +162,33 @@ def images_targets():
         ],
     )
 
-    # Job test-arm64: the CI image check holds a job's services: and container: images to the
-    # spelling the runner pulls with no login, and keeps bearer tokens inside the TLS tunnel on every
-    # proxy retry. Each case builds a fixture tree of its own.
+    # Job test-arm64: the CI image check. Its last case runs the package mode over this repository's
+    # own image list, whose built rows it holds each to the recipe ci_images.recipe_sha256 hashes:
+    # every file of that row's Dockerfile directory (.github/docker for the browser image,
+    # .github/pgvector-textsearch for the pgvector-textsearch image, .github/tar-build for the
+    # tar-build image) and .github/workflows/ci-image-build.yaml, the build workflow, and whose pins
+    # it reads in every file of CI's reach.
     tool_harness_test(
         name = "check_ci_images_test",
         src = "check-ci-images.test.sh",
         data = [
             "check-ci-images.sh",
-            "ci_images.py",
             "test-lib.sh",
-        ],
+        ] + _CI_IMAGES_PACKAGE_DATA,
         tools = _PYYAML,
     )
 
-    # Job test-arm64: the CI image mirror's registry-copy behavior.
+    # Job test-arm64: the CI image mirror. A case hashes this repository's recipes as the check
+    # above does: every Dockerfile directory and the build workflow, and runs the check's package
+    # mode, which reads the pins of every file of CI's reach.
     tool_harness_test(
         name = "mirror_ci_images_test",
         src = "mirror-ci-images.test.sh",
         data = [
-            "ci_images.py",
+            "check-ci-images.sh",
             "mirror-ci-images.sh",
             "test-lib.sh",
-            "//:.github/workflows/ci-image-build.yaml",
-        ],
+        ] + _CI_IMAGES_PACKAGE_DATA,
         tools = _PYYAML,
     )
 
@@ -231,8 +270,10 @@ def images_targets():
         tools = _PYYAML,
     )
 
-    # Job test-arm64: the Azure CLI lock check's PEP 503 distribution-name normalization, over a
-    # fixture copy of the worker image's requirements.in and its lock.
+    # Job test-arm64: the Azure CLI lock check, which :check_azure_cli_lock runs on every change.
+    # Every case copies the worker image's requirements.in and its lock into a fixture of its own,
+    # and the first passes over the two as they stand; stand-ins for uv, pip, pip3, curl and wget
+    # first on PATH hold that the check runs none of them.
     harness_test(
         name = "check_azure_cli_lock_test",
         src = "check-azure-cli-lock.test.sh",
@@ -285,6 +326,20 @@ def images_targets():
             "testdata/gh-read/api-502.stderr",
             "//:github_workflows",
         ],
+    )
+
+    # Job test-arm64: the testcontainers link check. The check runs go list over fixture modules
+    # with the host go, GOPROXY=off and GOWORK=off, which writes the job's build cache (GOCACHE):
+    # the sandbox mounts that read-only, so no-sandbox.
+    harness_test(
+        name = "testcontainers_links_test",
+        src = "testcontainers_links.test.sh",
+        data = [
+            "go_build_tags.py",
+            "test-lib.sh",
+            "testcontainers_links.py",
+        ],
+        tags = ["no-sandbox"],
     )
 
     # Job test-arm64: the go.work.sum check over fixture workspaces and a file proxy. The host go,
@@ -363,7 +418,8 @@ def images_targets():
 
     # Job test-arm64: no command or self-starting test binary links testcontainers-go, by go list
     # over the envoy and daemon modules of the checkout (the script finds the repository from its
-    # own path), with the module cache go fills as it needs, so it runs in the checkout.
+    # own path), with the module cache go fills as it needs, so it runs in the checkout. Not
+    # testcontainers_links_test, which is its harness's target.
     harness_test(
         name = "testcontainers_links",
         src = "testcontainers_links.py",

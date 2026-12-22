@@ -49,7 +49,7 @@ exports_files(
 )
 
 # Files of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
-# that check's package mode (//.github/scripts, families/images.bzl).
+# that check's package mode and its tests (//.github/scripts, families/images.bzl).
 # keep
 exports_files(
     [
@@ -62,13 +62,14 @@ exports_files(
 )
 
 # The paths the model manifest names, for its test (tools/models/internal/manifest), and go.mod
-# for //:go_work and bus_test of //packages/envoy/internal/bus, whose give-up census reads the
-# module path from it.
+# for //:go_work, the harnesses of .github/scripts that read it or run its Go too, and bus_test of
+# //packages/envoy/internal/bus, whose give-up census reads the module path from it.
 # keep
 exports_files(
     ["go.mod"],
     visibility = [
         "//:__pkg__",
+        "//.github/scripts:__pkg__",
         "//packages/envoy/internal/bus:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],

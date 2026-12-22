@@ -884,8 +884,8 @@ rgit -C "$real/build" push -q "$real/origin.git" "$main_then:refs/heads/main" "$
   "$group_head:$group_ref"
 
 # The stand-ins the history step runs beside git: its own pkill and pgrep, after a fetch that does
-# not complete, would kill every git process of the machine the harness runs on, so each records
-# its arguments instead and finds no process.
+# not complete, would kill every git process of the machine the harness runs on, as
+# fetch-main-history.test.sh says, so each records its arguments instead and finds no process.
 real_stubs=$real/stubs
 mkdir -p "$real_stubs"
 for tool in pkill pgrep; do

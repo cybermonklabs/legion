@@ -34,8 +34,8 @@ history_script="$script_dir/fetch-main-history.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 # The stand-ins the history step runs beside git: its own pkill and pgrep, after a fetch that does
-# not complete, would kill every git process of the machine the harness runs on, so each finds
-# no process instead.
+# not complete, would kill every git process of the machine the harness runs on, as
+# fetch-main-history.test.sh says, so each finds no process instead.
 history_stubs="$work/history-stubs"
 mkdir -p "$history_stubs"
 for tool in pkill pgrep; do

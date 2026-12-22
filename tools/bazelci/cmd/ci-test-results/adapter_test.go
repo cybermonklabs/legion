@@ -218,8 +218,8 @@ func countRows(text string, prefixes ...string) map[string]int {
 	return counts
 }
 
-//nolint:paralleltest // t.Setenv puts the dispatch stand-in first on PATH.
 func TestReadingReportAttachesTheReportThenPostsACommentThatFits(t *testing.T) {
+	// Not parallel: t.Setenv puts the dispatch stand-in first on PATH.
 	p := postReport(t, postCase{report: sevenDayReport()})
 	if p.status != 0 || p.err != nil {
 		t.Fatalf("status %d, error %v", p.status, p.err)
@@ -313,9 +313,8 @@ func TestReadingReportAttachesTheReportThenPostsACommentThatFits(t *testing.T) {
 // The command posts the comment Dispatch takes and refuses, before it writes or uploads anything,
 // the one Dispatch refuses, with Dispatch's own refusal: each case is decided by dispatchbody.Check
 // over the comment the command builds, and refused says which way Dispatch decides it.
-//
-//nolint:paralleltest // t.Setenv puts the dispatch stand-in first on PATH.
 func TestReadingReportDecidesEachCommentAsDispatchDoes(t *testing.T) {
+	// Not parallel: t.Setenv puts the dispatch stand-in first on PATH.
 	paragraphs := make([]string, 0, 2*dispatchbody.ItemBlocks)
 	for range dispatchbody.ItemBlocks {
 		paragraphs = append(paragraphs, "p", "")
@@ -390,9 +389,8 @@ func TestAcceptCommentTakesWhatDispatchTakes(t *testing.T) {
 // The report's own lines decide a run, whatever Dispatch reads in them: a list whose first item is
 // empty (`-`) is no item line, so the 150 lines under it are a run of 150, cut to 100, and the 100
 // lines under it a run of 100, left whole.
-//
-//nolint:paralleltest // t.Setenv puts the dispatch stand-in first on PATH.
 func TestReadingReportCutsTheLinesUnderAnEmptyFirstItem(t *testing.T) {
+	// Not parallel: t.Setenv puts the dispatch stand-in first on PATH.
 	for _, children := range []int{150, 100} {
 		t.Run(fmt.Sprintf("%d children", children), func(t *testing.T) {
 			report := []string{"# Report", "", "-"}
@@ -416,9 +414,8 @@ func TestReadingReportCutsTheLinesUnderAnEmptyFirstItem(t *testing.T) {
 
 // A list whose items stand two columns in is a list run, and every item line of it counts, nested
 // ones too.
-//
-//nolint:paralleltest // t.Setenv puts the dispatch stand-in first on PATH.
 func TestReadingReportCutsAnIndentedList(t *testing.T) {
+	// Not parallel: t.Setenv puts the dispatch stand-in first on PATH.
 	report := []string{"## Runs", "", "  - parent"}
 	for i := range 150 {
 		report = append(report, fmt.Sprintf("    - child %d", i+1))
@@ -436,9 +433,8 @@ func TestReadingReportCutsAnIndentedList(t *testing.T) {
 // A table that stands inside a list item is indented, so its lines are no table run and no list
 // run: the one item and the table under it stay whole, and no note counts the table's rows as the
 // list's.
-//
-//nolint:paralleltest // t.Setenv puts the dispatch stand-in first on PATH.
 func TestReadingReportLeavesATableInAListWhole(t *testing.T) {
+	// Not parallel: t.Setenv puts the dispatch stand-in first on PATH.
 	report := []string{"# Report", "", "- parent", "", "  | a | b |", "  | --- | --- |"}
 	for i := range 150 {
 		report = append(report, fmt.Sprintf("  | %d | x |", i))
@@ -479,8 +475,8 @@ func TestBuildCommentCountsTheReportsOwnLines(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // t.Setenv puts the dispatch stand-in first on PATH.
 func TestReadingReportLinksTheSlugDispatchNames(t *testing.T) {
+	// Not parallel: t.Setenv puts the dispatch stand-in first on PATH.
 	taken := postedRef + "-2"
 	p := postReport(t, postCase{report: sevenDayReport(), answer: uploaded(taken)})
 	if p.status != 0 || p.err != nil {
@@ -497,9 +493,8 @@ func TestReadingReportLinksTheSlugDispatchNames(t *testing.T) {
 
 // A run again after one that attached the report and wrote it but posted no comment links the file
 // the issue holds, under the slug Dispatch gave it, and uploads nothing.
-//
-//nolint:paralleltest // t.Setenv puts the dispatch stand-in first on PATH.
 func TestReadingReportLinksTheReportTheIssueHolds(t *testing.T) {
+	// Not parallel: t.Setenv puts the dispatch stand-in first on PATH.
 	slug := "ci-reading-4242-txt-2"
 	p := postReport(t, postCase{report: sevenDayReport(), held: func(report []byte) string { return heldAs(slug, report) }, written: true})
 	if p.status != 0 || p.err != nil {
@@ -513,8 +508,8 @@ func TestReadingReportLinksTheReportTheIssueHolds(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // t.Setenv puts the dispatch stand-in first on PATH.
 func TestReadingReportRefusesAnotherTextUnderItsName(t *testing.T) {
+	// Not parallel: t.Setenv puts the dispatch stand-in first on PATH.
 	other := []byte("another reading's report\n")
 	p := postReport(t, postCase{report: sevenDayReport(), held: func([]byte) string { return heldAs("ci-reading-4242-txt", other) }})
 	want := fmt.Sprintf("ACME-7798 already holds ci-reading-4242.txt with sha256 %x, not the report's %x; nothing is posted", sha256.Sum256(other), sha256.Sum256(p.report))
@@ -529,8 +524,8 @@ func TestReadingReportRefusesAnotherTextUnderItsName(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // t.Setenv puts the dispatch stand-in first on PATH.
 func TestReadingArtifactNameIsTheRunThatInventoriedTheSummary(t *testing.T) {
+	// Not parallel: t.Setenv puts the dispatch stand-in first on PATH.
 	summary := []byte(`{"profile":"ci-reading-v23"}`)
 	digest := fmt.Sprintf("%x", sha256.Sum256(summary))
 	invocation := func(run string, of []byte) []byte {

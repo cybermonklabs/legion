@@ -422,6 +422,7 @@ The job `.github/workflows/release.yaml#worker_image_attest` passes `needs.worke
 
 Hosted proofs that read their checkout's own worker image use ghcr.io/cybermonklabs/legion-worker:sha-<12 hex of HEAD>, which `scripts/e2e/lib/kind-sandbox.sh#kind_sandbox_worker_image` reads by digest.
 Their rows in .github/e2e-scripts.json carry `"head_worker_image": true`.
+The script scan in .github/scripts/select-e2e-proofs.test.sh finds those calls and wrapper scripts, requires the flag on their hosted rows, and checks the real selector's output for every hosted row.
 
 No pull request publishes that image now.
 ci.yaml builds the image target and pushes nothing ([its section](#why-the-ci-build-pushes-and-attests-nothing)).

@@ -1274,8 +1274,8 @@ group_checkout="$work/group-checkout"
 group_git clone -q --depth=1 --no-tags --single-branch \
   --branch "gh-readonly-queue/main/pr-7-$group_ahead" "file://$group_origin" "$group_checkout"
 # The history step's own pkill and pgrep, after a fetch that does not complete, would kill every
-# git process of the machine the harness runs on, so stand-ins that find no process come first on
-# its PATH.
+# git process of the machine the harness runs on (fetch-main-history.test.sh), so stand-ins that
+# find no process come first on its PATH.
 mkdir -p "$work/history-stubs"
 for tool in pkill pgrep; do
   printf '#!/usr/bin/env bash\nexit 1\n' > "$work/history-stubs/$tool"

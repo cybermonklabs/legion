@@ -21,7 +21,7 @@ load(":families/workflow_limits.bzl", "workflow_limits_targets")
 # a target of this package (//.github/scripts:<name>).
 #
 # Not targets, each named in bazel/test-inventory.sh's EXCLUDED with the reason:
-# daemon-api-contract-merge-order.test.sh.
+# check-fragment-contracts.test.sh and daemon-api-contract-merge-order.test.sh.
 
 browser_targets()
 
@@ -97,8 +97,12 @@ filegroup(
 
 filegroup(
     name = "reads_dispatch_harness",
+    # The full-lane and shard-split tests read the shard runner's project selection.
     # browser-job.test.ts copies the shared runtime script to its fixture checkout.
-    srcs = ["dispatch-browser-runtime-inputs.sh"],
+    srcs = [
+        "dispatch-browser-runtime-inputs.sh",
+        "dispatch-browser-shard-suite.sh",
+    ],
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
@@ -140,6 +144,7 @@ exports_files(
         "go-vet-tool.sh",
         "go_build_tags.py",
         "gofmt-check.sh",
+        "leg_selection.py",
         "postgres-service-settings.sh",
         "proof-sdk-offline.sh",
         "repo-paths.sh",
@@ -147,6 +152,7 @@ exports_files(
         "test-intake-receiver-image.sh",
         "test-lib.sh",
         "with-legion-base.sh",
+        "workflow_expressions.py",
         "workflow_paths.py",
     ],
     visibility = ["//visibility:public"],

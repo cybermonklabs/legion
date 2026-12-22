@@ -37,7 +37,7 @@ bun's own options before `test` (`bun --cwd x test`); a bun given by its path
 `bun <script>` with no `run`; `bunx`; a script whose name does not start with `test`; bun words
 from a variable or an array; a bun test that a script or a local action the step runs starts; and
 every workflow ci.yaml does not reach (dispatch-unit-repeat.yaml's leg). The names it holds steps
-to are bun_test_record.py's.
+to are bun_test_record.py's. Its tests are in bun_test_steps.test.sh.
 """
 import re
 from dataclasses import dataclass
