@@ -755,7 +755,12 @@ type PullRequestClear struct {
 	RetiredTask bool
 }
 
+// PullRequestOpening reads retirement by pull request identity even when it was cleared by a
+// different issue. That read needs the project barrier, not just the opening issue's tree.
 func (s *Postgres) PullRequestOpening(ctx context.Context, tx pgx.Tx, repo, otherRepo string, number int, issue, branch string) (PullRequestClear, bool, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return PullRequestClear{}, false, err
+	}
 	var clock *time.Time
 	var retired, preparing bool
 	err := tx.QueryRow(ctx, `select coalesce(max(head_updated_at) filter (where lower(repo) = lower($1)), max(head_updated_at)),
