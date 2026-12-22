@@ -377,44 +377,53 @@ func (p *graphQLReceipt) accept(a *nativeAttempt) {
 
 func ignoreGraphQLBody([]byte) {}
 
-// GraphQLReceipt pairs an already-read body with the native attempt.
+// GraphQLReceipt pairs an already-read body with the native attempt and retains any HTTP
+// refusal. A caller that classifies the provider's GraphQL envelope uses GraphQLReceiptWithQuota.
 func (c *Counter) GraphQLReceipt(ctx context.Context) (context.Context, func([]byte)) {
-	ctx, p := c.captureGraphQL(ctx, false)
+	ctx, p, _ := c.captureGraphQL(ctx, false)
 	if p == nil {
 		return ctx, ignoreGraphQLBody
 	}
 	return ctx, p.finishUnclassified
 }
 
-func ignoreGraphQLAnswer([]byte, bool) {}
+func ignoreGraphQLAnswer([]byte, LimitKind) {}
 
-// GraphQLReceiptWithQuota pairs already-read bytes with quota and native pricing.
-// Call finish even on read errors, and set complete only after the full body was read.
-func (c *Counter) GraphQLReceiptWithQuota(ctx context.Context) (context.Context, func([]byte, bool)) {
-	ctx, p := c.captureGraphQL(ctx, true)
+// GraphQLReceiptWithQuota returns the completion hook and whether quota needs the provider's
+// explicit refusal class. Finish even if reading the answer failed, before pacing or returning.
+func (c *Counter) GraphQLReceiptWithQuota(ctx context.Context) (context.Context, func([]byte, LimitKind), bool) {
+	ctx, p, observe := c.captureGraphQL(ctx, false)
 	if p == nil {
-		return ctx, ignoreGraphQLAnswer
+		return ctx, ignoreGraphQLAnswer, false
 	}
-	return ctx, p.finish
+	return ctx, p.finishClassified, observe
 }
 
-func (c *Counter) captureGraphQL(ctx context.Context, bufferedQuota bool) (context.Context, *graphQLReceipt) {
+func (c *Counter) captureGraphQL(ctx context.Context, bufferedQuota bool) (context.Context, *graphQLReceipt, bool) {
 	if c == nil {
-		return ctx, nil
+		return ctx, nil, false
 	}
-	bufferedQuota = bufferedQuota && c.quota.Load() != nil
-	if !bufferedQuota && c.ReceiptStream() == nil {
-		return ctx, nil
+	observe := c.quota.Load() != nil
+	if !observe && c.ReceiptStream() == nil {
+		return ctx, nil, false
 	}
 	p := &graphQLReceipt{bufferedQuota: bufferedQuota}
-	return context.WithValue(ctx, graphQLReceiptKey{}, p), p
+	return context.WithValue(ctx, graphQLReceiptKey{}, p), p, observe
 }
 
 func (p *graphQLReceipt) finishUnclassified(body []byte) {
-	p.finish(body, false)
+	p.finishClassified(body, NoLimit)
 }
 
-func (p *graphQLReceipt) finish(body []byte, complete bool) {
+func (p *graphQLReceipt) finishClassified(body []byte, kind LimitKind) {
+	p.finishPrice(body).finishClassified(kind)
+}
+
+func (p *graphQLReceipt) finishBuffered(body []byte, complete bool) {
+	p.finishPrice(body).finishBuffered(body, complete)
+}
+
+func (p *graphQLReceipt) finishPrice(body []byte) graphQLQuotaAnswer {
 	p.mu.Lock()
 	quota := p.quota
 	p.quota = graphQLQuotaAnswer{}
@@ -423,9 +432,17 @@ func (p *graphQLReceipt) finish(body []byte, complete bool) {
 		p.pending = nil
 	}
 	p.mu.Unlock()
-	quota.finish(body, complete)
+	return quota
 }
 
-func (t countingTransport) GraphQLReceiptWithQuota(ctx context.Context) (context.Context, func([]byte, bool)) {
-	return t.counter.GraphQLReceiptWithQuota(ctx)
+func ignoreBufferedGraphQLAnswer([]byte, bool) {}
+
+// GraphQLBufferedReceipt lets a caller that does not classify GraphQL pass along its existing
+// body read. Finish even on read errors, and mark complete only after reading the full body.
+func (t countingTransport) GraphQLBufferedReceipt(ctx context.Context) (context.Context, func([]byte, bool)) {
+	ctx, p, _ := t.counter.captureGraphQL(ctx, true)
+	if p == nil {
+		return ctx, ignoreBufferedGraphQLAnswer
+	}
+	return ctx, p.finishBuffered
 }

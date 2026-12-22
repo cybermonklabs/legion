@@ -1422,7 +1422,11 @@ func (r *personHandoverRig) mustLinkAcross(child, parent string) {
 func (r *personHandoverRig) controllerTick(ticks chan<- time.Time) {
 	r.t.Helper()
 	before := controllerTicks(r.t, r.pool)
-	ticks <- time.Now()
+	select {
+	case ticks <- time.Now():
+	case <-testwait.Context(r.t).Done():
+		r.t.Fatal("the daemon took no controller tick before testwait.Context ended")
+	}
 	testwait.Eventually(r.t, "the daemon to apply the controller tick", func() bool {
 		return controllerTicks(r.t, r.pool) > before
 	})
@@ -1757,8 +1761,8 @@ func repairTickInsideSignOff(r *personHandoverRig, ticks chan<- time.Time, key s
 	}
 	select {
 	case ticks <- time.Now():
-	case <-ctx.Done():
-		return fmt.Errorf("hand OTHR's daemon the controller tick: %w", ctx.Err())
+	case <-time.After(time.Until(giveUp)):
+		return fmt.Errorf("OTHR's daemon took no controller tick before %s, when the test's own wait gives up", giveUp.Format(time.RFC3339Nano))
 	}
 	if !testwait.Holds(time.Until(giveUp), testwait.Poll, func() bool {
 		now, err := ticked()
