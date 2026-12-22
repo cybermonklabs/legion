@@ -223,6 +223,73 @@ func TestAnOwnMergeObservationTakesOnlyItsMergingTask(t *testing.T) {
 	})
 }
 
+// s5NoPlanRowsStanding is s5MergeStanding as the loader reads a run with no plan rows: its one task,
+// standing at its merge with its own o/r#7 merged to main and selected by its merge run, is task ""
+// (corerun/workflowcore's line of today's steps, the engine's noPlanScope), and so are its runs and
+// its rows.
+func s5NoPlanRowsStanding() State {
+	return with(s5MergeStanding(), func(s *State) {
+		s.Tasks[0].ID, s.PullRequest.Task = "", ""
+		for i := range s.Rows {
+			s.Rows[i].Task = ""
+		}
+		for i := range s.Runs {
+			s.Runs[i].Task = ""
+		}
+		for i := range s.OpenRuns {
+			s.OpenRuns[i].Task = ""
+		}
+	})
+}
+
+// S5 (INFRA-3570): the recheck of a task at its merge (merge_recheck) names the task, and the task
+// of a run with no plan rows is "", as the engine's recheckMerges names it (TaskScope.taskID). That
+// recheck is the task's own: with no hold of the issue's close it takes the merge the task's merge
+// run selected, o/r#7, and the task, the issue's last, stands in verifying; while a hold stands it
+// tells what holds the close (tell_close_holds) and keeps o/r#7 as the task's witness, as the
+// recheck of a planned task does ("an issue-final close hold waits, and its recheck takes once").
+//
+// The fault it catches: a recheck that reads task "" as the issue-final decision of an issue none of
+// whose tasks stands at its merge, under which the task at its merge takes nothing and the hold is
+// told nothing: the boot's sweep and the clear of a link never take the merge of a run with no plan
+// rows.
+func TestARecheckOfTheTaskOfARunWithNoPlanRowsDecidesItsMerge(t *testing.T) {
+	t.Parallel()
+	for _, held := range []bool{false, true} {
+		name := "no hold of the close"
+		if held {
+			name = "a hold of the close"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := s5NoPlanRowsStanding()
+			s.CloseHeld = held
+			next, effects := s5Step(t, s, NewPullRequest(300, PullRequestEvent{PullRequest: s.PullRequest, Cause: CauseMergeRecheck}))
+			task := taskIn(t, next, "")
+			if held {
+				if !slices.Equal(effectKinds(effects), []EffectKind{EffectTellCloseHolds}) || effects[0].Merge != s5Key7 {
+					t.Fatalf("the held recheck of task \"\" emitted %+v; want only tell_close_holds of o/r#7", effects)
+				}
+				if task.State != TaskRunning || task.At != 6 || task.TakenMerge != s5Key7 {
+					t.Fatalf("the held recheck left task \"\" %s at %d with taken merge %+v; want it running at its merge, o/r#7 kept as its witness",
+						task.State, task.At, task.TakenMerge)
+				}
+				return
+			}
+			f := s5RequireTake(t, effects, s5Key7)
+			want := s5MergeRun
+			want.Task = ""
+			if !slices.Equal(effectKinds(effects), []EffectKind{EffectTakeMerge}) || f.Step != want {
+				t.Errorf("the recheck of task \"\" emitted %+v; want only take_merge naming its open merge run %+v", effects, want)
+			}
+			if task.State != TaskVerifying || task.At != 6 || task.TakenMerge != s5Key7 {
+				t.Fatalf("after the take task \"\" is %s at %d with taken merge %+v; want it verifying at its merge 6, having taken o/r#7",
+					task.State, task.At, task.TakenMerge)
+			}
+		})
+	}
+}
+
 // The engine's handed merge entry (merge_entry) comes right after its own move wrote the task into
 // its merge, with no merger started and no merge run open there: it carries the row that move
 // selected, the zero pull request for a known absence. The core decides on that row alone, as a
