@@ -1,0 +1,10 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+# Size enormous: only the nightly run selects it, and it checks the timeout Bazel gives an enormous
+# test there against the deep formal-model budget (probe_test.go).
+go_test(
+    name = "nightlyprobe_test",
+    size = "enormous",  # keep
+    srcs = ["probe_test.go"],
+    deps = ["//tools/models/internal/manifest"],
+)

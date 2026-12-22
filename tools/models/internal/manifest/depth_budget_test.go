@@ -1,38 +1,6 @@
 package manifest
 
-import (
-	"os"
-	"strconv"
-	"strings"
-	"testing"
-)
-
-// TestDeepTimeoutMatchesTheNightlyConfig: the validator holds a deep depth's bounds to the timeout
-// the nightly run gives an enormous test, and both name one number. The test runs in the checkout's
-// directory of this package (testcheckout), and its data holds //:.bazelrc.
-func TestDeepTimeoutMatchesTheNightlyConfig(t *testing.T) {
-	data, err := os.ReadFile("../../../../.bazelrc")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var found []string
-	for _, line := range strings.Split(string(data), "\n") {
-		if value, ok := strings.CutPrefix(strings.TrimSpace(line), "test:nightly --test_timeout="); ok {
-			found = append(found, value)
-		}
-	}
-	if len(found) != 1 {
-		t.Fatalf(".bazelrc has %d test:nightly --test_timeout lines, want 1: %q", len(found), found)
-	}
-	timeouts := strings.Split(found[0], ",")
-	enormous, err := strconv.Atoi(timeouts[len(timeouts)-1])
-	if err != nil || len(timeouts) != 4 {
-		t.Fatalf("test:nightly --test_timeout=%s: want four seconds values, short to enormous", found[0])
-	}
-	if enormous != DeepTimeoutSeconds {
-		t.Fatalf("test:nightly gives an enormous test %d s, but the deep budget is %d s", enormous, DeepTimeoutSeconds)
-	}
-}
+import "testing"
 
 func TestDeepFuzzBudgetCountsSelectedFuzzGroupsNotProperties(t *testing.T) {
 	f := newFixture(t)

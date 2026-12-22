@@ -36,8 +36,8 @@ const DefaultTLCTimeout = "1800s"
 
 // DeepTimeoutSeconds bounds a deep depth's checks. Each leg of a deep depth is a Bazel test of
 // size enormous (tests/models/matrix-leg.sh), and the nightly run that alone runs them gives an
-// enormous test this many seconds: .bazelrc's test:nightly --test_timeout, which
-// TestDeepTimeoutMatchesTheNightlyConfig holds to this value.
+// enormous test this many seconds (.bazelrc's test:nightly --test_timeout). The enormous test
+// //tools/models/internal/manifest/nightlyprobe compares Bazel's TEST_TIMEOUT with this value.
 const DeepTimeoutSeconds = 21000
 
 type modelFacts struct {
