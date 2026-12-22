@@ -553,6 +553,49 @@ func awaitWait(t *testing.T, rig *podUpdateRig, answered <-chan podUpdateAnswer,
 	}
 }
 
+// A request for an issue whose round is open is answered with that round at once, also while that
+// round's own replacement is in flight: the operation the request waits for is one beside a round
+// it would open, never the round it answers. Here A's round is open over A's pod, A's architect has
+// answered, and the scheduler's replacement of A's pod holds its runtime call, so A's operation is
+// registered in flight. The request answers 200 with that round, opened false, well within a bound
+// that a wait for the replacement would run out.
+//
+// The negative control is the request that looks for an operation in flight before it answers an
+// open round (decideRequestedPodUpdate's podOperationEnd case moved above the open-round answer):
+// it waits out the bound and answers 503 POD_UPDATE_BUSY.
+func TestPodUpdateTheControllerAsksForOverAnOpenRoundIsAnsweredAtOnceWhileItsReplacementIsInFlight(t *testing.T) {
+	t.Parallel()
+	rig := newLimitRig(t, fleetIssueA, fleetIssueB)
+	rig.tick()
+	rig.awaitRounds("the initial walk", fleetIssueA, fleetIssueB)
+	rig.answer(fleetIssueA)
+	blocked := &blockedSchedulingRuntime{Runtime: rig.rt, held: rig.tokens[fleetClaim{fleetIssueA, claim.RoleArchitect}],
+		orphanEntered: make(chan struct{}), callEntered: make(chan struct{}), release: make(chan struct{})}
+	rig.s.runtime = blocked
+	rig.s.plan.orphanSweep = time.Second
+	rig.s.podRoundRecordBound = 10 * time.Second
+	rig.s.refreshGate = supervise.NewRefreshGate(0)
+	ctx, cancel := context.WithCancel(context.Background())
+	rig.s.wg.Add(1)
+	go func() { defer rig.s.wg.Done(); rig.s.schedulePodUpdates(pg.Worker(ctx, pg.ClassSupervise)) }()
+	t.Cleanup(func() { cancel(); close(blocked.release); rig.s.wg.Wait() })
+	testwait.Receive(t, "the replacement of A's pod to hold its runtime call", blocked.callEntered)
+	if _, active := rig.s.podOperationEnd(fleetIssueA); !active {
+		t.Fatal("A's replacement is not registered in flight")
+	}
+	round := rig.round(fleetIssueA)
+	if c := rig.claimOf(fleetIssueA, claim.RoleArchitect); c.UpdateRound != round {
+		t.Fatalf("A's architect records round %q, want the open round %q", c.UpdateRound, round)
+	}
+
+	route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
+	status, body := route.ask(fleetIssueA)
+	var got api.PodUpdateResponse
+	if err := json.Unmarshal(body, &got); status != http.StatusOK || err != nil || got.Round != round || got.Opened {
+		t.Fatalf("the request answered %d %s, want 200 with the open round %q, not opened", status, body, round)
+	}
+}
+
 // podUpdatePostedLine is the line the daemon writes for a round the controller's request opened
 // (postRequestedPodUpdate). Its roles field names the claims whose machines record the round
 // (noticeClaims): each claim the round is posted to that has not failed.
