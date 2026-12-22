@@ -188,8 +188,10 @@ const noRecordReadAgain = 7 * 24 * time.Hour
 // them at a read that brings no record, so the check states settler withdraws a state computed
 // from a record that is gone. It writes no stamp where the pass has ended, where a read of the
 // bucket or of MaxAge fails, where the mark fails, where the record's expiry is unknown, where
-// the write fails, and where the row no longer holds the head (a push moved it). A failed read of
-// the bucket, of MaxAge or of the mark, and a failed write, are logged, unless the pass itself ended.
+// the write fails, and where the row no longer holds the head (a push moved it). The write is a try
+// of the row (headWriteTry): a row another transaction holds is left as it is, for the head's next
+// read. A failed read of the bucket, of MaxAge or of the mark, and a failed write, are logged,
+// unless the pass itself ended.
 func (r *Reconciler) stampAnswered(ctx context.Context, writer Writer, head unreadHead) (expires pgtype.Timestamptz, ok bool) {
 	if ctx.Err() != nil {
 		return pgtype.Timestamptz{}, false
@@ -223,20 +225,20 @@ func (r *Reconciler) stampAnswered(ctx context.Context, writer Writer, head unre
 			return pgtype.Timestamptz{}, false
 		}
 	}
-	err = r.Pool.QueryRow(ctx, `
+	err = r.Pool.TryQueryRow(ctx, func(row pgx.Row) error { return row.Scan(&expires) }, `
 		update pull_request_heads
 		set ci_read_sha = $3,
 		    ci_record_expires_at = greatest(ci_record_expires_at,
 		      coalesce($4::timestamptz, now() + make_interval(secs => $5::float8)))
 		where repo = $1 and number = $2 and head_sha = $3
 		returning ci_record_expires_at
-	`, head.repo, head.number, head.sha, deadline, age.Seconds()).Scan(&expires)
+	`, head.repo, head.number, head.sha, deadline, age.Seconds())
 	if errors.Is(err, pgx.ErrNoRows) {
 		return pgtype.Timestamptz{}, false
 	}
 	if err != nil {
 		if ctx.Err() == nil {
-			r.Logger.Warn("ci reconcile did not stamp a head its read answered", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
+			r.noteHeadWrite(head, "ci reconcile did not stamp a head its read answered", err)
 		}
 		return pgtype.Timestamptz{}, false
 	}

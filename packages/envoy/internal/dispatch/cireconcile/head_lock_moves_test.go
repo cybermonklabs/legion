@@ -143,6 +143,20 @@ var headTries = []headTry{
 	{"stampGivenUp", `null, null, null`,
 		func(ctx context.Context, r *Reconciler, head unreadHead) { r.stampGivenUp(ctx, head) },
 		`ci_gave_up_sha = head_sha`},
+	{"stampAnswered", `null, null, null`,
+		func(ctx context.Context, r *Reconciler, head unreadHead) {
+			r.recordAge = recordAge{read: true, ok: true, age: time.Hour}
+			r.stampAnswered(ctx, noRecordWriter{}, head)
+		},
+		`ci_read_sha = head_sha`},
+}
+
+// noRecordWriter answers that the bucket holds no record of any head (HasRecord), as a read of a
+// head GitHub answered for before its CI put anything; it reads nothing else.
+type noRecordWriter struct{ Writer }
+
+func (noRecordWriter) HasRecord(context.Context, string, string, string, string) (bool, time.Time, error) {
+	return false, time.Time{}, nil
 }
 
 // headTryCase is a database of its own holding acme/widgets#7, open at head-7 with columns, a
