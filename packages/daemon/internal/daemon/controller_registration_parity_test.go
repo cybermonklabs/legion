@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 func retiredControllerRegistrationOutcome(t *testing.T, keep, launched bool, session string) (int, string) {
@@ -28,6 +29,7 @@ func retiredControllerRegistrationOutcome(t *testing.T, keep, launched bool, ses
 	}
 	st.Pool().UseProject(pool.Project())
 	t.Cleanup(st.Close)
+	testpg.ForProject(st.Pool())
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	onTheClaimsStore(sup, st, keep)
 	token := claim.ControllerToken("legion")

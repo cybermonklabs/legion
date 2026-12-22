@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-func TestTheLiveRepositoryRefreshReadsUnderTheExclusiveBarrierReadOnly(t *testing.T) {
+func TestTheLiveRepositoryRefreshReadsUnderTheProjectBarrierReadOnly(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	base := isolatedOutboxPool(t)

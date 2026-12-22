@@ -357,6 +357,8 @@ type outbox struct {
 	// unread is the rows this build cannot read that the lanes' latest lists hold, and those it has
 	// logged (outbox_unreadable.go).
 	unread unreadableRows
+	// gatewayUnread is the separate gateway-class lane's count source, when boot starts it.
+	gatewayUnread *unreadableRows
 }
 
 // outboxNotices is the Envoy listener as the outbox uses it: its publishes (notify.Publisher) and

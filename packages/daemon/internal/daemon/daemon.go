@@ -404,16 +404,19 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		st.Close()
 		return fmt.Errorf("pre-migration boot checks: %w", context.DeadlineExceeded)
 	}
+	stopOrFail := func(message string, err error) error {
+		st.Close()
+		if ctx.Err() != nil {
+			log.Info(message, "project", cfg.Project)
+			return nil
+		}
+		return err
+	}
 	migrationCtx, cancelMigration := context.WithTimeout(pg.Track(ctx, pg.ClassBoot), migrationTimeout)
 	applied, err := st.Migrate(migrationCtx)
 	cancelMigration()
 	if err != nil {
-		st.Close()
-		if ctx.Err() != nil {
-			log.Info("legion daemon stopped during database migrations", "project", cfg.Project)
-			return nil
-		}
-		return err
+		return stopOrFail("legion daemon stopped during database migrations", err)
 	}
 	// The boot takes its project's next leader epoch after the hold and the migrations and before
 	// any other write: the take waits for each open write of the epoch before (pg.Pool.TakeEpoch),
@@ -422,12 +425,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	epoch, err := st.PG().TakeEpoch(taking)
 	cancelTake()
 	if err != nil {
-		st.Close()
-		if ctx.Err() != nil {
-			log.Info("legion daemon stopped while it took its project's leader epoch", "project", cfg.Project)
-			return nil
-		}
-		return err
+		return stopOrFail("legion daemon stopped while it took its project's leader epoch", err)
 	}
 	log.Info("legion daemon took the leader epoch of its project", "project", cfg.Project, "epoch", epoch.Epoch, "previous", epoch.Previous)
 	boot, cancelAfterMigration := context.WithTimeout(pg.Track(context.WithoutCancel(ctx), pg.ClassBoot), remaining)

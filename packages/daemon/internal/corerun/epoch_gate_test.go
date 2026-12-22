@@ -57,17 +57,14 @@ func (s *sentText) len() int {
 	return len(s.sql)
 }
 
-// A corerun apply opens its transaction through the scoped runner (store.TransactScoped), so the
-// leader gate refuses it as it refuses every write: on a gated store before the boot's epoch take, the
-// apply is refused (pg.ErrNoEpoch) and the server receives no statement of it. After the take the
-// same apply commits, so the refusal is the gate's and not the apply's own failure.
-//
-// Control: let a gated pool write before its take (drop admitWrite's ErrNoEpoch refusal), and the
-// apply before the take commits its tally: the test fails.
+// Both standalone core openers use the scoped transaction runner. Before the epoch take, neither
+// sends any SQL. After the take, both commit through the epoch gate and project barrier.
 func TestACorerunApplyBeforeTheEpochTakeIsRefusedBeforeItIsSent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	raw := tallyPool(t)
+	raw := pointPool(t)
+	point := tallyPoint("s", 1)
+	openObligation(t, raw, point)
 	sent := &sentText{}
 	const project = "LEGION"
 	st, err := store.OpenGated(ctx, raw.Config().ConnString(), pg.Gate{Project: project, Deposed: func(*pg.DeposedError) {}}, sent)
@@ -76,13 +73,16 @@ func TestACorerunApplyBeforeTheEpochTakeIsRefusedBeforeItIsSent(t *testing.T) {
 	}
 	t.Cleanup(st.Close)
 	st.Pool().UseProject(project)
-	r := corerun.NewComposed[tallyState, tallyEvent, tallyEffect](st.Pool(), tally{}).WithClock(clocktest.New(epoch))
+	r := corerun.NewComposed[tallyState, tallyEvent, tallyEffect](st.Pool(), pointTally{}).WithClock(clocktest.New(epoch))
 	before := sent.len()
 	if _, err := r.Apply(ctx, "s", "add-before-take", tallyEvent{Kind: "add", N: 5}); !errors.Is(err, pg.ErrNoEpoch) {
 		t.Fatalf("a corerun apply before the epoch take = %v, want pg.ErrNoEpoch", err)
 	}
+	if delivered, err := r.DeliverPoint(ctx, point); delivered || !errors.Is(err, pg.ErrNoEpoch) {
+		t.Fatalf("a corerun point before the epoch take = %v, %v; want false, pg.ErrNoEpoch", delivered, err)
+	}
 	if got := sent.since(before); len(got) != 0 {
-		t.Fatalf("the refused apply sent %q, want nothing", got)
+		t.Fatalf("the refused apply and point sent %q, want nothing", got)
 	}
 	if n := count(t, raw, `select count(*) from corerun_tallies`); n != 0 {
 		t.Fatalf("the refused apply left %d tally rows, want none", n)
@@ -94,16 +94,22 @@ func TestACorerunApplyBeforeTheEpochTakeIsRefusedBeforeItIsSent(t *testing.T) {
 	if _, err := r.Apply(ctx, "s", "add-after-take", tallyEvent{Kind: "add", N: 5}); err != nil {
 		t.Fatalf("the same apply after the epoch take: %v", err)
 	}
-	if n := count(t, raw, `select count(*) from corerun_tallies where total = 5`); n != 1 {
-		t.Fatalf("the apply after the take left %d tally rows of total 5, want 1", n)
+	if delivered, err := r.DeliverPoint(ctx, point); err != nil || !delivered {
+		t.Fatalf("the same point after the epoch take = %v, %v; want true, nil", delivered, err)
 	}
-	gated := 0
+	if n := total(t, raw, "s"); n != 6 {
+		t.Fatalf("the apply and point after the take left a total of %d, want 6", n)
+	}
+	gated, barriers := 0, 0
 	for _, sql := range sent.since(afterTake) {
 		if strings.Contains(sql, "pg_advisory_xact_lock_shared(1208002") {
 			gated++
 		}
+		if strings.Contains(sql, "legion_take_exclusive") {
+			barriers++
+		}
 	}
-	if gated == 0 {
-		t.Fatalf("the apply after the take sent no gate lock: %q", sent.since(afterTake))
+	if gated != 2 || barriers != 2 {
+		t.Fatalf("apply and point took %d epoch locks and %d project barriers, want 2 each: %q", gated, barriers, sent.since(afterTake))
 	}
 }

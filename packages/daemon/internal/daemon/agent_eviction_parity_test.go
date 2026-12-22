@@ -256,6 +256,7 @@ func retiredRegistrationOutcome(t *testing.T, keep bool, session string) (int, s
 	}
 	st.Pool().UseProject(pool.Project())
 	t.Cleanup(st.Close)
+	testpg.ForProject(st.Pool())
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	onTheClaimsStore(sup, st, keep)
 	token := mustClaimToken(t, "LEGION-209", claim.RoleTester)
@@ -327,6 +328,7 @@ func retiredTurnOutcome(t *testing.T, keep bool, generation uint64) (int, string
 	}
 	st.Pool().UseProject(pool.Project())
 	t.Cleanup(st.Close)
+	testpg.ForProject(st.Pool())
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	onTheClaimsStore(sup, st, keep)
 	token := mustClaimToken(t, "LEGION-209", claim.RoleTester)

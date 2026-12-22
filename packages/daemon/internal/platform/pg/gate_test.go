@@ -147,6 +147,44 @@ func TestAWriteOfAnOlderEpochCommitsNothing(t *testing.T) {
 	}
 }
 
+func TestADeclaredWriteErrorDoesNotHideADeposedEpoch(t *testing.T) {
+	t.Parallel()
+	ctx := poolguard.WithTransactionTracking(context.Background())
+	dsn := leaderDatabase(t, "legion_pg_epoch_first_error")
+	a, _, deposed := gatedPool(t, dsn, "LEGION")
+	b, _, _ := gatedPool(t, dsn, "LEGION")
+	if _, err := a.TakeEpoch(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	declared := WithFirst(ctx, Write("insert into statement_probe values (7)"),
+		Write("insert into statement_probe values ($1::int / $2::int)", 1, 0))
+	body := func(context.Context, Tx) error {
+		t.Error("the body ran after the declared write failed")
+		return nil
+	}
+	if err := a.Write(declared, body); err == nil || !strings.Contains(err.Error(), "22012") {
+		t.Fatalf("current epoch with a failing declared write = %v, want division by zero", err)
+	}
+	if n := deposed.Load(); n != 0 {
+		t.Fatalf("the current pool was deposed %d times, want none", n)
+	}
+	if _, err := b.TakeEpoch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	err := a.Write(declared, body)
+	var stale *DeposedError
+	if !errors.As(err, &stale) || stale.Epoch != 1 || stale.StoredEpoch != 2 {
+		t.Fatalf("older epoch with the same failing write = %v, want ErrDeposed (1 against 2)", err)
+	}
+	if n := deposed.Load(); n != 1 {
+		t.Fatalf("the older pool was deposed %d times, want once", n)
+	}
+	if n := rowsOf(t, dsn, 7); n != 0 {
+		t.Fatalf("a declared write committed %d rows, want none", n)
+	}
+}
+
 // The take waits for each open write of the older epoch, and a write that asks for the gate's
 // shared lock after the take asked waits behind it and then reads the take's epoch: it is deposed
 // and commits nothing. That second write is an old opener's, whose options name no level, on a

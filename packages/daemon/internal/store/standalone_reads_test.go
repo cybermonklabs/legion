@@ -72,7 +72,7 @@ func (s *sentStatements) opened() (begins, readOnly, ids, locks int) {
 // A read the store opens a transaction of its own for, which writes nothing and takes no row lock,
 // opens it read-only (pgx.ReadOnly): PostgreSQL then refuses a write the read would
 // make, and the commit costs no read of the transaction's id, which only a transaction that may
-// write needs. A read that serializes with writes takes its advisory lock inside that read-only
+// write needs. A read that serializes with writes takes the project barrier inside that read-only
 // transaction (locks). Each method runs the store on a pool whose connections record what they
 // send. Controller is the control: a read that opened read-only before the others were held to it.
 func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
