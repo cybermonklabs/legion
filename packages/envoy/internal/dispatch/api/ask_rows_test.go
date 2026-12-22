@@ -1,16 +1,8 @@
 package api
 
 import (
-	"encoding/json"
-	"net/http"
-	"strings"
-	"sync"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -78,116 +70,4 @@ func describeBool(value *bool) string {
 		return "true"
 	}
 	return "false"
-}
-
-// The read of one ask runs every statement of its batch under the generic plan the batch's first
-// statement sets (queueLocalSetting), as auto_explain reports the planner settings each ran
-// under on the read's connection; the server sends no other notice for the read, so it logs no
-// warning (PostgreSQL logs "SET LOCAL can only be used in transaction blocks" for SET LOCAL in a
-// batch, since it runs no transaction block); and the connection's plan_cache_mode is its own
-// again once the batch's implicit transaction has ended.
-func TestTheAskReadPlansItsBatchGenericAndLogsNoWarning(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
-	issue := createInteractionIssue(t, handler, "TEST", "Ask read plans", "A spec")
-	created := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
-		"question": "Read under the generic plan?",
-		"options":  []map[string]string{{"label": "Yes"}},
-		"actor":    sessionActor(),
-	})
-	if created.Code != http.StatusCreated {
-		t.Fatalf("create the ask: status=%d body=%s", created.Code, created.Body.String())
-	}
-	ask, err := served.loadAsk(ctx, database.Pool, decodeBody[askIdentity](t, created).ID)
-	if err != nil {
-		t.Fatalf("load the ask: %v", err)
-	}
-
-	var heard readNotices
-	reading := storetest.Reopened(t, database, func(config *pgxpool.Config) {
-		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
-		config.ConnConfig.OnNotice = heard.notice
-	})
-	for _, statement := range []string{
-		"load 'auto_explain'",
-		"set auto_explain.log_min_duration = 0",
-		"set auto_explain.log_level = notice",
-		"set auto_explain.log_format = json",
-		"set auto_explain.log_settings = on",
-	} {
-		if _, err := reading.Pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s on the read's connection: %v", statement, err)
-		}
-	}
-	heard.take()
-
-	if err := attachAskReadFields(ctx, reading.Pool, model.Actor{Kind: "user", ID: "alice"}, []*model.Ask{&ask}); err != nil {
-		t.Fatalf("read the ask's fields: %v", err)
-	}
-	plans, others := heard.take()
-	if len(others) > 0 {
-		t.Errorf("the ask read sent notices other than its plans: %q", others)
-	}
-	read := 0
-	for _, plan := range plans {
-		if plan.text == localSettingSQL {
-			continue
-		}
-		read++
-		if mode := plan.settings["plan_cache_mode"]; mode != "force_generic_plan" {
-			t.Errorf("a statement of the ask read ran with plan_cache_mode %q, want force_generic_plan: %.200s", mode, plan.text)
-		}
-	}
-	if read == 0 {
-		t.Fatalf("auto_explain reported no statement of the ask read besides its first; it reported %d", len(plans))
-	}
-
-	var after string
-	if err := reading.Pool.QueryRow(ctx, "show plan_cache_mode").Scan(&after); err != nil {
-		t.Fatalf("read plan_cache_mode after the ask read: %v", err)
-	}
-	if after != "auto" {
-		t.Fatalf("plan_cache_mode after the ask read = %q, want the connection's own auto", after)
-	}
-}
-
-// readNotices are the notices a connection's server sent: each plan auto_explain reported, as its
-// statement's text and the planner settings it ran under, and every other notice as its severity
-// and message. A plan it cannot read is kept with the other notices.
-type readNotices struct {
-	mu     sync.Mutex
-	plans  []settingsPlan
-	others []string
-}
-
-// settingsPlan is one statement auto_explain reported with auto_explain.log_settings on.
-type settingsPlan struct {
-	text     string
-	settings map[string]string
-}
-
-func (r *readNotices) notice(_ *pgconn.PgConn, notice *pgconn.Notice) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if _, plan, found := strings.Cut(notice.Message, " plan:\n"); found && strings.HasPrefix(notice.Message, "duration: ") {
-		var explained struct {
-			Text     string            `json:"Query Text"`
-			Settings map[string]string `json:"Settings"`
-		}
-		if json.Unmarshal([]byte(plan), &explained) == nil {
-			r.plans = append(r.plans, settingsPlan{text: strings.TrimSpace(explained.Text), settings: explained.Settings})
-			return
-		}
-	}
-	r.others = append(r.others, notice.Severity+": "+notice.Message)
-}
-
-// take answers the notices heard since the last take.
-func (r *readNotices) take() ([]settingsPlan, []string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	plans, others := r.plans, r.others
-	r.plans, r.others = nil, nil
-	return plans, others
 }

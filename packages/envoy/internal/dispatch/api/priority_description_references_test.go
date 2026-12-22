@@ -282,13 +282,16 @@ func TestThePrioritiesReadResolvesOneBatchOfReferencesAtMost(t *testing.T) {
 // failedCommentRead marks the request whose reads of comments failingCommentReads fails.
 type failedCommentRead struct{}
 
-// failingCommentReads is a query tracer that fails every statement reading comments' nodes (the
-// resolver's comment loader, `from comments c`) on a request context that carries
-// failedCommentRead, by handing pgx a cancelled context for it, and counts them.
+// failingCommentReads is a query tracer that fails every read of comments' nodes (the resolver's
+// comment loader, `from comments c`) on a request context that carries failedCommentRead, by
+// handing pgx a cancelled context for it, and counts them. The resolver sends each kind's loader
+// in one batch (refs' resolveNodesWith), so the read fails as the batch that carries the comment
+// loader, which the store hands a batch tracer whole (TraceBatchStart); a statement sent alone
+// fails the same way (TraceQueryStart).
 type failingCommentReads struct{ failed atomic.Int32 }
 
-func (f *failingCommentReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if ctx.Value(failedCommentRead{}) == nil || !strings.Contains(data.SQL, "from comments c") {
+func (f *failingCommentReads) failing(ctx context.Context, sql ...string) context.Context {
+	if ctx.Value(failedCommentRead{}) == nil || !slices.ContainsFunc(sql, func(sql string) bool { return strings.Contains(sql, "from comments c") }) {
 		return ctx
 	}
 	f.failed.Add(1)
@@ -297,7 +300,23 @@ func (f *failingCommentReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, 
 	return failed
 }
 
+func (f *failingCommentReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return f.failing(ctx, data.SQL)
+}
+
 func (*failingCommentReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (f *failingCommentReads) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	sql := make([]string, len(data.Batch.QueuedQueries))
+	for index, queued := range data.Batch.QueuedQueries {
+		sql[index] = queued.SQL
+	}
+	return f.failing(ctx, sql...)
+}
+
+func (*failingCommentReads) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (*failingCommentReads) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // A resolver that fails costs the listing its references and nothing else: the listing answers
 // 200 with every description and no description_references, and the page reads each reference

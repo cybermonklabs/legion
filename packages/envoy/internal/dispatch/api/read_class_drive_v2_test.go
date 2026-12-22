@@ -106,7 +106,7 @@ func init() {
 	asks := readRowDrives["GET /api/v2/asks"]
 	asks.volatile = []volatileMember{{"as_of", readTime}}
 	readRowDrives["GET /api/v2/asks"] = asks
-	read("/asks/{id}", "/asks/$ask?include=thread", `\bfrom\s+ask_followers\s+where\s+ask_id\s*=\s*any\b`)
+	read("/asks/{id}", "/asks/$ask?include=thread", `\bfrom\s+ask_followers\s+where\s+ask_id\s*=\s*\$1\b`)
 	read("/events/pages", "/events/pages?issue=$issue", `\bfrom\s+events\s+e\b`)
 	read("/issues/{key}/artifacts", "/issues/$issue/artifacts?include=text,blocks&limit=10", `\bfrom\s+artifacts\s+where\b`)
 	// Even when the first reader populated the response cache, the handler reads its watermark.
@@ -128,14 +128,15 @@ func init() {
 		target: "/api/v2/openapi", fromMemory: "the OpenAPI document is rendered from the mounted route table and held in memory",
 	}
 	// Rows served at both versions by one declaration take the same drive at each mount. The CI
-	// verification stamp's head is of driveRepo, the drive issue's repository by its project's
-	// default, and the drive's CI reader stamps every head (stampedCIStamps); the read resolves
-	// that repository through the walk of the issue's chain (refs.IssueRepoTerms).
+	// verification stamp's head is of driveRepo ($githubOwner/$githubRepo), the drive issue's
+	// repository by its project's default, and the drive's CI reader stamps every head
+	// (stampedCIStamps); the read resolves that repository through the walk of the issue's chain
+	// (refs.IssueRepoTerms).
 	for _, both := range []struct{ pattern, target, sql string }{
 		{"/definitions/{id}", "/definitions/$definition", `\bfrom\s+definitions\s+where\s+id\b`},
 		{"/me/definitions", "/me/definitions", `\bfrom\s+definitions\s+where\s+person\b`},
 		{"/words", "/words?reader=$person", `\bfrom\s+word_questions\s+q\b`},
-		{"/ci-verification", "/ci-verification?issue=$issue&owner=acme&repo=widgets&number=17&sha=" + strings.Repeat("a", 40), `\brepo_chain\b`},
+		{"/ci-verification", "/ci-verification?issue=$issue&owner=$githubOwner&repo=$githubRepo&number=17&sha=" + strings.Repeat("a", 40), `\brepo_chain\b`},
 		{"/server-processes", "/server-processes", `\bfrom\s+server_processes\s+where\s+heartbeat_at\b`},
 		{"/issues/{key}/attestations", "/issues/$issue/attestations", `\bt\.from_kind\s*=\s*'attestation'`},
 	} {

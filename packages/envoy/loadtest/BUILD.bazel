@@ -1,5 +1,13 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
+
+# The tests that open Dispatch's test database (storetest.Open, DISPATCH_TEST_DATABASE_URL):
+# loadtest_test skips them, and loadtest_dispatch_db_test runs them under the postgres service.
+# keep
+DISPATCH_DB = [
+    "TestTheCensusCountsANodesEdgesAsTheRouteAnswersThem",
+    "TestTheReadLimitsPreflightPassesOnARealDispatch",
+]
 
 go_library(
     name = "loadtest_lib",
@@ -19,6 +27,7 @@ go_library(
         "editors.go",
         "events.go",
         "guard.go",
+        "listener_census.go",
         "live.go",
         "lockprobe.go",
         "locksampler.go",
@@ -46,9 +55,12 @@ go_library(
         "pgwire.go",
         "plandocs.go",
         "proxy.go",
+        "read_limits_verdict.go",
+        "readers.go",
         "reconnect.go",
         "recovery.go",
         "refs.go",
+        "refs_census.go",
         "relay.go",
         "replay_anchor.go",
         "replay_bundle.go",
@@ -70,11 +82,17 @@ go_library(
         "restart.go",
         "restartreport.go",
         "rooms.go",
+        "route_seed_ids.go",
         "routes.go",
         "run.go",
         "sample.go",
         "schedule.go",
         "seed.go",
+        "seed_asks.go",
+        "seed_asks_census.go",
+        "seed_asks_plan.go",
+        "seed_asks_refs.go",
+        "seed_asks_verify.go",
         "seed_polls.go",
         "seed_polls_check.go",
         "seed_polls_write.go",
@@ -101,18 +119,22 @@ go_library(
     importpath = "github.com/sjawhar/envoy/loadtest",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/dispatchwire/documents",
+        "//packages/envoy/dispatchwire/search",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/asks",
-        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/fold",
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/internal/oauthrefusal",
+        "//packages/envoy/internal/session",
         "//packages/envoy/listenerwire",
         "//packages/envoy/loadtest/listenerclient",
         "//packages/envoy/natsconn",
@@ -130,6 +152,7 @@ go_library(
         "@org_golang_x_oauth2//:oauth2",
         "@org_golang_x_oauth2//google",
         "@org_golang_x_sync//errgroup",
+        "@org_golang_x_time//rate",
     ],
 )
 
@@ -144,6 +167,7 @@ go_test(
     srcs = [
         "cloudsqlcpu_test.go",
         "guard_test.go",
+        "listener_census_test.go",
         "loopseed_check_test.go",
         "loopseed_export_test.go",
         "oidcmint_test.go",
@@ -152,14 +176,26 @@ go_test(
         "opendocs_mix_test.go",
         "opendocs_monitoring_test.go",
         "pullspy_test.go",
+        "read_limits_mix_test.go",
+        "read_limits_preflight_test.go",
+        "read_limits_verdict_test.go",
+        "readers_test.go",
+        "refs_census_test.go",
+        "route_counts_test.go",
         "run_test.go",
+        "seed_asks_test.go",
         "seedfinish_test.go",
         "stubembed_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(DISPATCH_DB),
+    ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/listener",  # keep
     ],
     embed = [":loadtest_lib"],
+    # It starts no server and skips DISPATCH_DB, which loadtest_dispatch_db_test runs.
     # oidcmint_test.go runs the listener Bazel built, not a host go build of it (cmdtest's
     # ENVOY_TEST_BINARIES).
     env = {
@@ -175,15 +211,42 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/docs/docstest",
         "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/loadtest/listenerclient",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
+)
+
+# DISPATCH_DB, under the Postgres server its service starts.
+# keep
+go_test_part(
+    name = "loadtest_dispatch_db_test",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored(DISPATCH_DB),
+    ],
+    services = ["postgres"],
 )
 
 # The shell harnesses of loadtest, loadtest/cluster and loadtest/vm. The cluster and vm harnesses

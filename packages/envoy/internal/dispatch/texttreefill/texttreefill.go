@@ -52,7 +52,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -739,54 +738,66 @@ func scanText(rows pgx.Rows) (owner, id string, texts []string, err error) {
 // resolved with. The list itself is texttrees.VisitAskTexts, the one walk every path over an ask's
 // texts makes (api's shapedAsk.shape is the read's), so the pass stores the trees that read answers
 // and no others. The three jsonb columns are decoded here rather than read as columns because that
-// is how the row holds them.
+// is how the row holds them, each into the texts of it the walk reads and no other field
+// (storedAskOption, storedAskAnswer, storedAskResolution): those are all the pass stores, so a
+// field that holds no text - an answer's time, a resolution's actor, an option's id - costs no
+// text when it does not decode.
 //
-// A column this process cannot decode is logged and skipped, and the rest of the ask is stored:
-// the pass must not stop on one row, since a pass that fails on it would take the same batch
-// again on every tick and never reach the texts past it.
+// A column whose texts this process cannot decode is logged and skipped, and the rest of the ask
+// is stored: the pass must not stop on one row, since a pass that fails on it would take the same
+// batch again on every tick and never reach the texts past it.
 func scanAsk(rows pgx.Rows) (owner, id string, texts []string, err error) {
 	var question string
 	var options, answer, resolution []byte
 	if err := rows.Scan(&owner, &id, &question, &options, &answer, &resolution); err != nil {
 		return "", "", nil, err
 	}
-	var carried []model.AskOption
-	if _, err := decodeAskPart(options, &carried); err != nil {
+	content := texttrees.AskContent[storedAskOption]{Question: question}
+	if err := decodeAskPart(options, &content.Options); err != nil {
 		slog.Warn("dispatch: display tree fill read an ask's options", "ask", id, "error", err)
 		// Skipped whole, as the answer and the resolution are: a half-decoded slice holds
 		// whichever options the decode reached, which is no part of what a reader is shown.
-		carried = nil
+		content.Options = nil
 	}
-	var given model.AskAnswer
-	var carriedAnswer *model.AskAnswer
-	if _, err := decodeAskPart(answer, &given); err != nil {
+	var given storedAskAnswer
+	if err := decodeAskPart(answer, &given); err != nil {
 		slog.Warn("dispatch: display tree fill read an ask's answer", "ask", id, "error", err)
-	} else {
-		carriedAnswer = &given
+	} else if given.Text != nil {
+		content.AnswerText = *given.Text
 	}
-	var resolved model.AskResolution
-	var carriedResolution *model.AskResolution
-	if held, err := decodeAskPart(resolution, &resolved); err != nil {
+	var resolved storedAskResolution
+	if err := decodeAskPart(resolution, &resolved); err != nil {
 		slog.Warn("dispatch: display tree fill read an ask's resolution", "ask", id, "error", err)
-	} else if held {
-		carriedResolution = &resolved
+	} else {
+		content.ResolutionReason = resolved.Reason
 	}
-	return owner, id, texttrees.AppendAskTexts(nil, texttrees.AskContent{
-		Question:   question,
-		Options:    carried,
-		Answer:     carriedAnswer,
-		Resolution: carriedResolution,
-	}), nil
+	return owner, id, texttrees.AppendAskTexts(nil, content), nil
 }
 
-// decodeAskPart decodes one of an ask's jsonb columns and reports whether the column held one:
-// an unanswered ask's answer and an open ask's resolution are null, and the value it was given
-// is left alone for those.
-func decodeAskPart(encoded []byte, into any) (bool, error) {
+// storedAskOption, storedAskAnswer and storedAskResolution are the texts scanAsk reads of an
+// ask's options, answer and resolution.
+type storedAskOption struct {
+	Label       string `json:"label"`
+	Description string `json:"description"`
+}
+
+func (o storedAskOption) AskOptionTexts() (label, description string) { return o.Label, o.Description }
+
+type storedAskAnswer struct {
+	Text *string `json:"text"`
+}
+
+type storedAskResolution struct {
+	Reason string `json:"reason"`
+}
+
+// decodeAskPart decodes one of an ask's jsonb columns into into, which it leaves alone for a
+// column that holds none: an unanswered ask's answer and an open ask's resolution are null.
+func decodeAskPart(encoded []byte, into any) error {
 	if len(encoded) == 0 || string(encoded) == "null" {
-		return false, nil
+		return nil
 	}
-	return true, json.Unmarshal(encoded, into)
+	return json.Unmarshal(encoded, into)
 }
 
 // storeTexts reads the display tree of each of texts in the mode it carries and stores it in that

@@ -2,6 +2,7 @@ package refs
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -53,7 +54,7 @@ func TestIssueCountReadsCommentBlocksAsASet(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Release()
-	seen, _ := VisibilityArg(reader).([]byte)
+	seen, _ := VisibilityArg(reader).(json.RawMessage)
 	types := []string{"text", "text[]", "jsonb"}
 	literals := []string{`'IBLOCK-1'::text`, textArrayLiteral(nodeKinds), `'` + string(seen) + `'::jsonb`}
 	target := backlinkTarget{kind: "issue", one: true}

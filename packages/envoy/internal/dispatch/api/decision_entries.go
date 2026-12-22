@@ -666,16 +666,13 @@ func (entry *decisionEntry) readReadings(encoded []byte) error {
 // askContent is the texts of the entry's ask as the one walk of an ask's texts names them
 // (texttrees.VisitAskTexts): its options, its answer's text and its resolution's reason. Its
 // question is the entry's own text, which the read registers with the footnotes its block calls.
-func (entry *decisionEntry) askContent() texttrees.AskContent {
-	content := texttrees.AskContent{Options: make([]model.AskOption, len(entry.Options))}
-	for index := range entry.Options {
-		content.Options[index] = entry.Options[index].AskOption
-	}
+func (entry *decisionEntry) askContent() texttrees.AskContent[askOptionRead] {
+	content := texttrees.AskContent[askOptionRead]{Options: entry.Options}
 	if entry.Answer != nil {
-		content.Answer = &model.AskAnswer{Text: entry.Answer}
+		content.AnswerText = *entry.Answer
 	}
 	if entry.Resolution != nil {
-		content.Resolution = &entry.Resolution.AskResolution
+		content.ResolutionReason = entry.Resolution.Reason
 	}
 	return content
 }

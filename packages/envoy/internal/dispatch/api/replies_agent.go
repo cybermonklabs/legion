@@ -1,13 +1,13 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -330,19 +330,11 @@ func myAgentPageQuery(state string, from *myRepliesCursor, counted bool) string 
 	}
 }
 
-// readMyAgentRows reads one state's Agent rows under the parameters myRepliesPageArgs built, and
-// the state's own total when the query carries it (counted), which is the same number for every
-// row of the page and 0 when the page holds none - the read having matched no root at all, since
-// the route cuts the offset itself and the statement takes none. readMyReplies names the sessions
-// once the merged page is cut.
-func (s *server) readMyAgentRows(
-	ctx context.Context, tx pgx.Tx, query string, args []any, counted bool,
-) ([]displaymodel.MyReplyRow, int, error) {
-	rows, err := tx.Query(ctx, query, args...)
-	if err != nil {
-		return nil, 0, fmt.Errorf("list my agent threads: %w", err)
-	}
-	defer rows.Close()
+// scanMyAgentRows reads one state's Agent rows and, when counted, the state's own total, the same
+// number on every row of the page and 0 when the page holds none - the read having matched no
+// root at all, since the route cuts the offset itself and the statement takes none. readMyReplies
+// names the sessions once the merged page is cut (queueAgentSessionNames).
+func (s *server) scanMyAgentRows(rows pgx.Rows, counted bool) ([]displaymodel.MyReplyRow, int, error) {
 	read := []displaymodel.MyReplyRow{}
 	total := 0
 	for rows.Next() {
@@ -375,4 +367,25 @@ func (s *server) readMyAgentRows(
 		return nil, 0, fmt.Errorf("list my agent threads: %w", err)
 	}
 	return read, total, nil
+}
+
+// queueAgentSessionNames queues in b the names of the sessions of the Agent rows of the cut page,
+// and answers the apply that names each row once b has been sent. A session's name is the newest
+// title it stamped on anything it wrote (delivery.QueueSessionTitles, the Delivery page's own
+// read), which outlives the session; one it never stamped is named by its id.
+func queueAgentSessionNames(b *pgx.Batch, rows []displaymodel.MyReplyRow) func() {
+	sessions := []string{}
+	for i := range rows {
+		if session := rows[i].Session; session != nil {
+			sessions = append(sessions, session.ID)
+		}
+	}
+	titles := delivery.QueueSessionTitles(b, sessions)
+	return func() {
+		for index := range rows {
+			if session := rows[index].Session; session != nil {
+				session.Name = delivery.SessionTitle(titles, session.ID)
+			}
+		}
+	}
 }

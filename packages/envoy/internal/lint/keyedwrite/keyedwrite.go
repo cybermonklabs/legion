@@ -21,10 +21,13 @@
 // pool or connection of PoolStatementReceivers is reported, and so is a CopyFrom or a SendBatch on
 // one, a transaction begun on one of the others, which the commit step never joins, unless it is
 // read-only, and a statement whose SQL the rule cannot read at all, since it cannot be told from a
-// write. A statement's SQL is read as package sqltext folds it, through the caller that names it
-// where its function takes it as a parameter it never assigns, and a statement that calls a SQL
-// function of WritingSQLFunctions counts as a write. Allowed names the bare writes a keyed route
-// may make, each with its reason.
+// write. The shared pool's SendBatchInOneTrip sends its batch on a bare connection at the present,
+// so each statement queued in it is judged as a bare statement is, and a batch whose statements
+// the rule cannot read (one not queued in a local batch by direct Queue calls) is reported. A
+// statement's SQL is read as package sqltext folds it, through the caller that names it where its
+// function takes it as a parameter it never assigns, and a statement that calls a SQL function of
+// WritingSQLFunctions counts as a write. Allowed names the bare writes a keyed route may make,
+// each with its reason.
 //
 // A statement sent through an interface that may hold a pool (an Exec, a Query or a QueryRow of
 // an interface that has no Commit, such as api's queryer) is judged the same way on each keyed
@@ -73,7 +76,7 @@ import (
 // the rule no longer sees as it says.
 var Analyzer = &analysis.Analyzer{
 	Name:     "keyedwrite",
-	Doc:      "reports a bare pool write, CopyFrom, SendBatch, unreadable statement or non-read-only transaction on another pool, and a write or unreadable statement sent through an interface that may hold a pool on a path that hands it one, that a keyed route's handler reaches in the non-test files of the program outside the shared pool's transactions, which the commit step that marks the request's key committed never joins, and a stale entry of keyedwrite's censuses",
+	Doc:      "reports a bare pool write, CopyFrom, SendBatch, write queued in or unreadable batch of the shared pool's SendBatchInOneTrip, unreadable statement or non-read-only transaction on another pool, and a write or unreadable statement sent through an interface that may hold a pool on a path that hands it one, that a keyed route's handler reaches in the non-test files of the program outside the shared pool's transactions, which the commit step that marks the request's key committed never joins, and a stale entry of keyedwrite's censuses",
 	Requires: []*analysis.Analyzer{program.Analyzer},
 	Run:      run,
 }
@@ -135,6 +138,7 @@ var Stops = []Exception{
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Begin"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.BeginTx"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.begin"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool_one_trip.go", "Pool.SendBatchInOneTrip"}, Reason: pool},
 }
 
 // Allowed are the bare writes a keyed route may make, each with the reason the request's key
@@ -231,9 +235,11 @@ var Reached = []Function{
 }
 
 // ReadsThroughAPool are reached functions that read through a bare pool statement, which the
-// rule must see.
+// rule must see: the message route's read, and the read of stored display trees, which queues its
+// one statement in a bare one-trip batch.
 var ReadsThroughAPool = []Function{
 	{"internal/dispatch/api/message_delivery.go", "server.messageDeliveryRoute"},
+	{"internal/dispatch/texttrees/texttrees.go", "Table.ReadKeys"},
 }
 
 // ReadsThroughAnInterface are reached functions that send a statement through an interface that
@@ -484,6 +490,18 @@ func (g *guard) report(pass *analysis.Pass, functions []*program.Func) {
 				}
 			case "CopyFrom", "SendBatch":
 				refuse(fn, statement.At, "%s, which writes outside a transaction", what)
+			case "SendBatchInOneTrip":
+				// At the present the batch is sent on a bare connection, so each statement queued in
+				// it is judged as a bare statement is; at a cut the store sends it in a read-only
+				// transaction of its own, which no keyed write's context carries.
+				if !statement.BatchKnown {
+					refuse(fn, statement.At, "%s of a batch whose SQL the rule cannot read, so cannot tell from a write: queue each statement into a local batch with a constant", what)
+					continue
+				}
+				g.pool[fn] += len(statement.Batch)
+				for _, queued := range statement.Batch {
+					judge(fn, statement.At, queued.Text, queued.Known, what)
+				}
 			case "Exec", "Query", "QueryRow":
 				if statement.SQL == nil {
 					continue

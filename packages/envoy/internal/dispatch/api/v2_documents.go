@@ -703,33 +703,45 @@ func (s *server) listArtifactAsksV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	artifact, _, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r, readsDeleted)
+	ctx := r.Context()
+	var b pgx.Batch
+	id, err := queueDocumentAskOwner(&b, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	query := v2Query[artifactAsksV2Query](r)
+	// Validate the document owner before checking for the person a mark requires.
+	if slices.Contains(query.Include, "mark") {
+		if err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &b).Close(); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		b = pgx.Batch{}
+	}
 	include, ok := s.askIncludeOf(w, r, query.Include)
 	if !ok {
 		return
 	}
 	read := askV2Read{order: "a.created_at, a.id", markOf: include.markOf}
-	read.where("a.artifact_id = " + read.argument(artifact.ID))
+	read.where("a.artifact_id = " + read.argument(id))
 	if condition := askStateCondition(query.State, false); condition != "" {
 		read.where(condition)
 	}
-	// The count reads the ask's own columns alone, so it reads them through no join.
 	var total int
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), `select count(*) from asks a where `+read.clause(), read.arguments...).Scan(&total); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("count the document's asks: %w", err))
-		return
-	}
-	rows, err := s.askV2Rows(r.Context(), s.deps.Store.Pool, read, &query.pageQuery)
-	if err != nil {
+	b.Queue(read.ownerCountQuery(), read.arguments...).QueryRow(func(row pgx.Row) error {
+		if err := row.Scan(&total); err != nil {
+			return fmt.Errorf("count the document's asks: %w", err)
+		}
+		return nil
+	})
+	var rows []askV2
+	queueAskV2Rows(&b, read, &query.pageQuery, &rows)
+	if err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &b).Close(); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := s.completeAsksV2(r.Context(), r, who, rows, include.thread, false); err != nil {
+	if err := s.completeAsksV2(ctx, r, who, rows, include.thread); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

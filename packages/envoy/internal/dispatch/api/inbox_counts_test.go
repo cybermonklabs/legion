@@ -568,7 +568,7 @@ func TestTheAskReadDoesNotMixOldAccessWithNewAsks(t *testing.T) {
 		t.Run(tc.path, func(t *testing.T) {
 			database := storetest.Open(t)
 			commits := storetest.NewCommitBetweenReads(access.Marker + "VisibleProjectsSQL")
-			handler, _, _ := newTestServer(t, testServerOptions{store: storetest.TracedStore(t, database, commits)})
+			handler, _, _ := newTestServer(t, testServerOptions{store: storetest.TracedStore(t, database, batchedCommitBetweenReads{commits})})
 			writer, _, deps := newTestServer(t, testServerOptions{store: database})
 			createTestProject(t, writer, countsPrivateProject)
 			issue := requireCreatedIssue(t, dispatchRequest(t, writer, http.MethodPost, "/api/v1/issues",
@@ -611,7 +611,7 @@ func TestAnAskThreadHydratesInItsListSnapshot(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			database := storetest.Open(t)
 			commits := storetest.NewCommitBetweenReads(" as waiting_on_person")
-			reader, _, _ := newTestServer(t, testServerOptions{store: storetest.TracedStore(t, database, commits)})
+			reader, _, _ := newTestServer(t, testServerOptions{store: storetest.TracedStore(t, database, batchedCommitBetweenReads{commits})})
 			writer, _, deps := newTestServer(t, testServerOptions{store: database})
 			createTestProject(t, writer, countsPrivateProject)
 			issue := requireCreatedIssue(t, dispatchRequest(t, writer, http.MethodPost, "/api/v1/issues",

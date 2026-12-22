@@ -97,7 +97,9 @@ func QueueBacklinkCounts(ctx context.Context, b *pgx.Batch, who model.Actor, toK
 //
 // One address is bound as itself rather than as an array, so the planner knows the read
 // addresses one node. A multi-address read binds an array. Direct calls can use PostgreSQL's
-// generic plan; the issue read forces a custom plan because its backlink counts vary widely.
+// generic plan; the issue read forces a custom plan because its backlink counts vary widely. The
+// single-ask read sends the count as an unnamed statement in a one-trip batch, so PostgreSQL
+// plans it on every execution.
 func backlinkCountStatement(ctx context.Context, who model.Actor, toKind string, ids, excludeKinds []string) (string, []any, error) {
 	one := len(ids) == 1
 	statement, ok := backlinkCountSQL(toKind, excludeKinds, one)

@@ -517,12 +517,13 @@ var (
 // statement is the one statement loader sends for ids, as somebody who proves no author reads
 // them, recorded as it sent it. It fails unless the loader sends one statement that binds the
 // ids, as main's statement binds them, and the acting credential, and nothing else: the ids as
-// their array, which the block loader binds as the one id itself where it is passed one, under
-// the plan mode it names for more (blockNodesAddressed).
+// their array, which the block loader binds as the one id itself where it is passed one
+// (blockNodesAddressed).
 func (loader timedLoader) statement(t *testing.T, runner *benchtime.Runner, ids []string) recordedStatement {
 	t.Helper()
 	recorder := &statementRecorder{Queryer: runner.Conn()}
-	if err := loader.load(context.Background(), recorder, model.Actor{}, loader.kind, false, ids, map[[2]string]resolvedNode{}); err != nil {
+	read := nodeRead{ctx: context.Background(), q: recorder, credential: VisibilityArg(model.Actor{})}
+	if err := loader.load(read, loader.kind, false, ids, map[[2]string]resolvedNode{}); err != nil {
 		t.Fatalf("%s over %s: %v", loader.name, idCount(len(ids)), err)
 	}
 	if len(recorder.statements) != 1 {
@@ -531,7 +532,7 @@ func (loader timedLoader) statement(t *testing.T, runner *benchtime.Runner, ids 
 	head := recorder.statements[0]
 	want := []any{ids, VisibilityArg(model.Actor{})}
 	if loader.kind == BlockNodeKind {
-		_, want = blockNodesAddressed(ids, model.Actor{})
+		_, _, want = blockNodesAddressed(ids, VisibilityArg(model.Actor{}))
 	}
 	if !reflect.DeepEqual(head.args, want) {
 		t.Fatalf("%s binds %d arguments, and not the ids it was passed and the acting credential alone", loader.name, len(head.args))

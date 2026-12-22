@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -118,7 +117,7 @@ var (
 // myRepliesPage reads the caller's Reply rows in one state, newest reply first, and what a row
 // shows: who wrote the newest write someone else made and its text (last_reply_id: a comment for
 // an ask or a comment thread, a message for a message thread, or the ask itself when that write is
-// its answer, which the statement only marks and answerReplyRows reads off the ask's node), what
+// its answer, which the statement marks and scanMyReplyAnswers reads off the ask's node), what
 // the thread is about (the ask's question, or its root's text) and who wrote it (the ask's asker,
 // or its root's author, as stored), where it lives (the row's own owner columns, its issue's own
 // priority and the one it resolves to, and its project), how far the caller has read it, whether
@@ -659,9 +658,9 @@ type myRepliesRead struct {
 // the merged list. Each read is asked for no more rows than the cut can reach, since a row past
 // offset+limit of its own order cannot be inside the merged page, and the total is then counted by
 // a statement of its own. An unpaged read needs neither: in the same snapshot over the same filter
-// it reads every matching row, so what it read is the total. The Agent rows' sessions are named
-// after the cut (delivery.QueueSessionTitles, on the page's batch below), so a row the page throws
-// away costs no title.
+// it reads every matching row, so what it read is the total. Only rows on the merged page need
+// their ask answers, approval gates and agent session titles, which a second stage reads once
+// the page is cut, so a row the page throws away costs none of them.
 //
 // The two kinds' blocks below stay two blocks. They share a shape - count when the read is
 // paged, then read the rows - but every line of it differs: a pair of queries each, a login
@@ -698,12 +697,14 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	if err != nil {
 		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
 	}
-	defer tx.Rollback(ctx)
-	if err := tx.QueryRow(ctx, "select now()").Scan(&response.AsOf); err != nil {
-		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
-	}
-
-	rows := []displaymodel.MyReplyRow{}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var first pgx.Batch
+	first.Queue(selectNowQuery).QueryRow(func(row pgx.Row) error {
+		if err := row.Scan(&response.AsOf); err != nil {
+			return fmt.Errorf("read my replies: %w", err)
+		}
+		return nil
+	})
 	// How many rows a paged read asks each kind for: a row past offset+limit of its own order
 	// cannot be inside the merged page, so neither half reads one. An unpaged read asks for every
 	// row (null). The offset is the caller's, up to math.MaxInt (parseMyRepliesPage), so the sum
@@ -724,6 +725,9 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	// that read took. Its total is the page it answers (contracts' MyRepliesResponse), which GET
 	// /api/v2/me/threads answers as null (listMyThreadsV2).
 	counted := limit != nil && state != myRepliesStateDismissed
+	var replyRows, agentRows []displaymodel.MyReplyRow
+	var answered map[string]struct{}
+	var replyTotal, agentTotal int
 	if wantReply {
 		// Resolve access in the read snapshot so that the page and the total use the same grants.
 		viewer, err := access.Resolve(ctx, tx, credential)
@@ -734,19 +738,21 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 		if forward {
 			pageQuery = myRepliesDismissedForwardQuery(from)
 		}
-		args := []any{login, read.issue, read.artifact, access.VisibilityArgument(viewer)}
+		// As text: the page's batch binds a []byte as bytea (store.Pool.SendTxBatchInOneTrip).
+		args := []any{login, read.issue, read.artifact, string(access.VisibilityArgument(viewer))}
 		if counted {
-			var total int
-			if err := tx.QueryRow(ctx, countQuery, args...).Scan(&total); err != nil {
-				return displaymodel.MyRepliesResponse{}, fmt.Errorf("count my replies: %w", err)
-			}
-			response.Total += total
+			first.Queue(countQuery, args...).QueryRow(func(row pgx.Row) error {
+				if err := row.Scan(&replyTotal); err != nil {
+					return fmt.Errorf("count my replies: %w", err)
+				}
+				return nil
+			})
 		}
-		replyRows, err := s.readMyReplyRows(ctx, tx, pageQuery, withAfter(myRepliesPageArgs(args, reach, from), after))
-		if err != nil {
-			return displaymodel.MyRepliesResponse{}, err
-		}
-		rows = append(rows, replyRows...)
+		first.Queue(pageQuery, withAfter(myRepliesPageArgs(args, reach, from), after)...).Query(func(rows pgx.Rows) error {
+			var err error
+			replyRows, answered, err = s.scanMyReplyRows(rows)
+			return err
+		})
 	}
 	if wantAgent {
 		// The Agent half answers its own total beside its rows when the read is counted, rather
@@ -756,14 +762,17 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 		if forward {
 			pageQuery = myAgentDismissedForwardQuery(from)
 		}
-		agentRows, total, err := s.readMyAgentRows(ctx, tx,
-			pageQuery, withAfter(myRepliesPageArgs(args, reach, from), after), counted)
-		if err != nil {
-			return displaymodel.MyRepliesResponse{}, err
-		}
-		response.Total += total
-		rows = append(rows, agentRows...)
+		first.Queue(pageQuery, withAfter(myRepliesPageArgs(args, reach, from), after)...).Query(func(rows pgx.Rows) error {
+			var err error
+			agentRows, agentTotal, err = s.scanMyAgentRows(rows, counted)
+			return err
+		})
 	}
+	if err := s.deps.Store.Pool.SendTxBatchInOneTrip(ctx, tx, &first).Close(); err != nil {
+		return displaymodel.MyRepliesResponse{}, err
+	}
+	response.Total = replyTotal + agentTotal
+	rows := append(replyRows, agentRows...)
 	// An unpaged read of either kind read every matching row, so the rows in hand are the total,
 	// taken before the offset cut below throws any away. The Dismissed view's total is the page it
 	// answers, so it is taken after that cut, below.
@@ -799,35 +808,30 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 		response.NextCursor = myRepliesCursorOf(rows[len(rows)-1])
 	}
 	// Enrich only the rows on the cut page, in the same snapshot as the reads that picked it.
-	showGates := state == myRepliesStateInbox || state == myRepliesStateDismissed
-	var issueKeys, sessions []string
-	for index := range rows {
-		row := &rows[index]
-		if showGates && row.Issue != nil {
-			issueKeys = append(issueKeys, row.Issue.Key)
-		}
-		if row.Session != nil {
-			sessions = append(sessions, row.Session.ID)
-		}
-	}
-	var gates map[string][]displaymodel.ApprovalGateLine
-	if len(issueKeys) != 0 || len(sessions) != 0 {
-		var batch pgx.Batch
-		gates = queueApprovalGates(ctx, &batch, issueKeys)
-		titles := delivery.QueueSessionTitles(&batch, sessions)
-		if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
-			return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies' page details: %w", err)
-		}
+	var issueKeys []string
+	if state == myRepliesStateInbox || state == myRepliesStateDismissed {
 		for index := range rows {
-			row := &rows[index]
-			if issue := row.Issue; issue != nil && gates != nil {
-				row.ApprovalGate = gates[issue.Key]
-			}
-			if session := row.Session; session != nil {
-				session.Name = delivery.SessionTitle(titles, session.ID)
+			if issue := rows[index].Issue; issue != nil {
+				issueKeys = append(issueKeys, issue.Key)
 			}
 		}
 	}
+	var second pgx.Batch
+	ids, answerRows := myReplyAnswerTargets(rows, answered)
+	second.Queue(myReplyAnswersQuery, ids).Query(func(result pgx.Rows) error {
+		return scanMyReplyAnswers(result, answerRows, s.deps.Origins)
+	})
+	gates := queueApprovalGates(ctx, &second, issueKeys)
+	applySessionNames := queueAgentSessionNames(&second, rows)
+	if err := s.deps.Store.Pool.SendTxBatchInOneTrip(ctx, tx, &second).Close(); err != nil {
+		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies' page details: %w", err)
+	}
+	for index := range rows {
+		if issue := rows[index].Issue; issue != nil && gates != nil {
+			rows[index].ApprovalGate = gates[issue.Key]
+		}
+	}
+	applySessionNames()
 	if err := tx.Commit(ctx); err != nil {
 		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
 	}
@@ -928,19 +932,12 @@ func myRepliesOrderOf(state string, row displaymodel.MyReplyRow) time.Time {
 	return row.Reply.CreatedAt
 }
 
-// readMyReplyRows reads one state's Reply rows under the parameters myRepliesPageArgs built, then
-// the answer of each row whose newest write by somebody else is its ask's answer
-// (answerReplyRows).
-func (s *server) readMyReplyRows(
-	ctx context.Context, tx pgx.Tx, query string, args []any,
-) ([]displaymodel.MyReplyRow, error) {
-	rows, err := tx.Query(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("list my replies: %w", err)
-	}
-	defer rows.Close()
+// scanMyReplyRows reads one state's Reply rows, and the threads of the rows whose newest write by
+// somebody else is their ask's answer, which the page's second stage reads once the page is cut
+// (myReplyAnswerTargets).
+func (s *server) scanMyReplyRows(rows pgx.Rows) ([]displaymodel.MyReplyRow, map[string]struct{}, error) {
 	read := []displaymodel.MyReplyRow{}
-	var answered []int
+	var answered map[string]struct{}
 	for rows.Next() {
 		var row displaymodel.MyReplyRow
 		var issueKey, issueTitle, project, slug, name, replyID, askType *string
@@ -961,7 +958,7 @@ func (s *server) readMyReplyRows(
 			&row.Priority, &row.ResolvedPriority, &row.PriorityFrom, &projectKey, &readThrough, &row.Unread, &row.UnreadCount, &anchor,
 			&row.DismissedAt, &version, &rootAuthor, &askType,
 		); err != nil {
-			return nil, fmt.Errorf("scan my reply: %w", err)
+			return nil, nil, fmt.Errorf("scan my reply: %w", err)
 		}
 		if askType != nil {
 			row.AskType = *askType
@@ -972,14 +969,17 @@ func (s *server) readMyReplyRows(
 		row.EditedAt = subjectEditedAt
 		var err error
 		if row.DeletedAt, row.DeletedBy, err = model.DeletedPostMark(subjectDeletedAt, subjectDeletedBy); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if row.Reply.DeletedAt, row.Reply.DeletedBy, err = model.DeletedPostMark(replyDeletedAt, replyDeletedBy); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		row.Reply.Kind = "reply"
 		if answerWrite {
-			answered = append(answered, len(read))
+			if answered == nil {
+				answered = make(map[string]struct{})
+			}
+			answered[row.ThreadID] = struct{}{}
 		}
 		if issueKey != nil {
 			row.Issue = &model.OpenAskIssue{Key: *issueKey, Title: *issueTitle}
@@ -995,19 +995,19 @@ func (s *server) readMyReplyRows(
 		}
 		if author != nil {
 			if err := json.Unmarshal(author, &row.Reply.Author); err != nil {
-				return nil, fmt.Errorf("decode my reply author: %w", err)
+				return nil, nil, fmt.Errorf("decode my reply author: %w", err)
 			}
 		}
 		if rootAuthor != nil {
 			row.RootAuthor = &model.Actor{}
 			if err := json.Unmarshal(rootAuthor, row.RootAuthor); err != nil {
-				return nil, fmt.Errorf("decode my reply root author: %w", err)
+				return nil, nil, fmt.Errorf("decode my reply root author: %w", err)
 			}
 		}
 		if len(anchor) > 0 {
 			var value model.Anchor
 			if err := model.DecodeAnchor(anchor, &value); err != nil {
-				return nil, fmt.Errorf("decode my reply anchor: %w", err)
+				return nil, nil, fmt.Errorf("decode my reply anchor: %w", err)
 			}
 			row.Anchor = &value
 		}
@@ -1015,41 +1015,47 @@ func (s *server) readMyReplyRows(
 		read = append(read, row)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list my replies: %w", err)
+		return nil, nil, fmt.Errorf("list my replies: %w", err)
 	}
-	rows.Close()
-	if err := answerReplyRows(ctx, tx, read, answered, s.deps.Origins); err != nil {
-		return nil, err
-	}
-	return read, nil
+	return read, answered, nil
 }
 
-// answerReplyRows sets the reply of each row of read that answered names, a row whose newest write
-// by somebody else is its ask's answer, from that answer as the ask's node holds it
-// (asks.ReadAnswer), as every read of an answer reads it (R3): kind answer, the answerer as its
-// author, and the answer's one line (model.AskAnswer.Line) as its first line, cut as the page
-// cuts every other first line (refs.FirstLine), so no reference is cut in half. A row
-// whose ask holds no answer as its node holds it keeps the reply the page's statement read for it,
-// a reply with no author and no line. It is a statement of its own, over the asks of those rows
-// alone, rather than a lateral of the page's: the node's facts are read through one text
-// (asks.NodeAnswerTuples), whose relations and values no one index orders, and the page's plan is
-// held to sorting nothing (TestMyRepliesQueriesReadTheirStatesIndex). It runs in the page's
-// transaction, so it reads the snapshot the page read.
-func answerReplyRows(ctx context.Context, tx pgx.Tx, read []displaymodel.MyReplyRow, answered []int, origins text.Origins) error {
+// myReplyAnswersQuery reads the answer of each ask whose id $1 holds as the ask's node holds it
+// (asks.NodeAnswerColumn), as every read of an answer reads it (R3). It is a statement of its own,
+// over the asks of the page's answered rows alone, rather than a lateral of the page's: the node's
+// facts are read through one text (asks.NodeAnswerTuples), whose relations and values no one
+// index orders, and the page's plan is held to sorting nothing
+// (TestMyRepliesQueriesReadTheirStatesIndex). It runs in the page's transaction, so it reads the
+// snapshot the page read.
+var myReplyAnswersQuery = `select a.id::text, a.state, a.answer, ` + asks.NodeAnswerColumn("a") + ` from asks a where a.id = any($1::uuid[])`
+
+// myReplyAnswerTargets selects the page rows whose newest write is the ask's answer.
+func myReplyAnswerTargets(page []displaymodel.MyReplyRow, answered map[string]struct{}) ([]string, map[string]*displaymodel.MyReplyRow) {
 	if len(answered) == 0 {
-		return nil
+		return []string{}, nil
 	}
-	ids := make([]string, len(answered))
-	rowOf := make(map[string]int, len(answered))
-	for index, row := range answered {
-		ids[index] = read[row].ThreadID
-		rowOf[read[row].ThreadID] = row
+	ids := []string{}
+	var rowOf map[string]*displaymodel.MyReplyRow
+	for i := range page {
+		row := &page[i]
+		if _, ok := answered[row.ThreadID]; !ok || row.Kind != "ask" {
+			continue
+		}
+		if rowOf == nil {
+			rowOf = make(map[string]*displaymodel.MyReplyRow)
+		}
+		ids = append(ids, row.ThreadID)
+		rowOf[row.ThreadID] = row
 	}
-	rows, err := tx.Query(ctx, `select a.id::text, a.state, a.answer, `+asks.NodeAnswerColumn("a")+` from asks a where a.id = any($1::uuid[])`, ids)
-	if err != nil {
-		return fmt.Errorf("read the answers of my replies: %w", err)
-	}
-	defer rows.Close()
+	return ids, rowOf
+}
+
+// scanMyReplyAnswers sets the reply of each row of rowOf from its ask's answer as
+// myReplyAnswersQuery reads it: kind answer, the answerer as its author, and the answer's one line
+// (model.AskAnswer.Line) as its first line, cut as the page cuts every other first line
+// (refs.FirstLine), so no reference is cut in half. A row whose ask holds no answer as its node
+// holds it keeps the reply the page's statement read for it, a reply with no author and no line.
+func scanMyReplyAnswers(rows pgx.Rows, rowOf map[string]*displaymodel.MyReplyRow, origins text.Origins) error {
 	for rows.Next() {
 		var id, state string
 		var answer, nodeAnswer []byte
@@ -1063,7 +1069,7 @@ func answerReplyRows(ctx context.Context, tx pgx.Tx, read []displaymodel.MyReply
 		if ask.Answer == nil {
 			continue
 		}
-		reply := &read[rowOf[id]].Reply
+		reply := &rowOf[id].Reply
 		reply.Kind = "answer"
 		reply.Author = model.Actor{Kind: "user", ID: ask.Answer.User}
 		reply.FirstLine, _ = refs.FirstLine(ask.Answer.Line(), origins)

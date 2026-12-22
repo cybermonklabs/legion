@@ -253,3 +253,13 @@ func TestNoMigrationSpellsWhoWaits(t *testing.T) {
 			sqlCopies)
 	}
 }
+
+// TestTheActivityPageReadsTheSharedProjectMatch: the activity page's read of its asks
+// (askThreadRowsQuery) reaches the project through ownerProjectMatch, the one spelling of the
+// match askedofexpr holds to ask_rows.go, so it answers the person the other reads answer.
+func TestTheActivityPageReadsTheSharedProjectMatch(t *testing.T) {
+	t.Parallel()
+	if !strings.Contains(askThreadRowsQuery, ownerProjectMatch) {
+		t.Fatal("the activity page does not use the shared project match")
+	}
+}

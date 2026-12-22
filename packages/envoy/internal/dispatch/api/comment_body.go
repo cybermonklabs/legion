@@ -157,7 +157,7 @@ func writeCommentBody(w http.ResponseWriter, answer commentBodyV2) {
 // getCommentBodyV2 answers GET /api/v2/comments/{id}/body: the comment's body (readCommentBody),
 // read in a read-only transaction at repeatable read, whose snapshot is taken when its statement
 // begins, before the statement waits on any lock a save holds, as the comment's read with
-// include=blocks is read (readCommentThreadWithBlocks). It is its own validator: the read is made
+// include=blocks is read (readCommentThread). It is its own validator: the read is made
 // whatever the request names, since its ETag is computed from what it reads (etag), and a request
 // whose If-None-Match names the answer's ETag is answered 304 with no body (answerNotModified),
 // which the conditional-read layer passes through with that tag (tagAnswers). The tag is one for

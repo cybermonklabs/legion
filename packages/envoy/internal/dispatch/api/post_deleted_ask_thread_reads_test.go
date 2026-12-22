@@ -36,11 +36,11 @@ func TestEveryReadOfAnAsksThreadSaysADeletedReplyIsDeletedAndGivesNoneOfIt(t *te
 	// the body and the excerpt the quote serves.
 	post := postCopies{kind: "comment", id: reply.ID, by: "alice", posts: 1, quotes: 1, edited: true}
 	rows := []struct{ read, path string }{
-		// listIssueAsks with ?thread=1: loadAskThreads, loadInboxAskReplyChains, scanComment.
+		// listIssueAsks with ?thread=1: queueListedAskThreads, inboxAskReplyChainsQuery, scanComment.
 		{"1.13 GET /api/v1/issues/{key}/asks?thread=1", "/api/v1/issues/" + issue.Key + "/asks?thread=1"},
-		// getAsk: loadReplyChain, scanComment.
+		// getAsk: queueSingleAskThread, queueReplyChain, scanComment.
 		{"1.14 GET /api/v1/asks/{id}", "/api/v1/asks/" + askID},
-		// listInbox: loadAskThreads, as 1.13.
+		// listInbox: queueListedAskThreads, as 1.13.
 		{"1.15 GET /api/v1/inbox", "/api/v1/inbox"},
 	}
 	for _, row := range rows {

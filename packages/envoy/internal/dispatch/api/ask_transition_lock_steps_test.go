@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -219,7 +220,7 @@ func (r *storeWriterRig) decisionKeep(t *testing.T, ctx context.Context) storeWr
 	requireAgentWrite(t, "upload the agent's decision", sessionRequest(t, r.handler, http.MethodPost, "/api/v1/issues/"+r.issue+"/artifacts", map[string]any{
 		"name": name, "content": "::::decision{#d1}\nThe lock steps hold REST first.\n::::\n", "actor": sessionActor(),
 	}), http.StatusCreated)
-	choices := readDecisionDocument(t, r.database, r.issue, model.ArtifactSlug(name))
+	choices := readDecisionDocument(t, r.database, r.issue, documentwire.ArtifactSlug(name))
 	document, err := r.direct.loadArtifact(ctx, r.database.Pool, choices.id)
 	if err != nil {
 		t.Fatalf("load %s: %v", name, err)

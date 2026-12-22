@@ -13,6 +13,7 @@ import (
 	"database/sql/driver"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -23,7 +24,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // hiddenDocumentStatements is the statements a server sends on the context of a request the
@@ -295,18 +298,26 @@ func TestAHiddenDocumentsHandlerReadsNothingOfIt(t *testing.T) {
 
 // TestAHiddenDocumentsCommentIsRefusedBeforeItsDocumentOrItsThreadsSideTablesAreRead: GET
 // /api/v1/comments/{id} of an anchored comment on the private project's document, with a reply,
-// sent by every credential that does not read the project (deniedCallers, credentialCallers),
-// answers as it answers a comment id no row holds (answerDifferences), and before that answer
+// sent by every credential that does not read the project (deniedCallers, credentialCallers) in
+// three forms - plain, with Dispatch-Trees: 1, and at a cut (as_of) with that header - answers as
+// the same form answers a comment id no row holds (answerDifferences), and before that answer
 // sends no statement naming the document, by its id in any spelling or by its address, but the read
-// of its project the refusal is made of (artifactProject), and none of the statements that read the
-// thread's side tables (hydrateCommentSideTables: its comments' mentions and delivery attempts, and
-// the blocks its replies answer). Only the comment's row, read by its id, comes before the refusal
-// (loadComment); its replies, the side tables, the cut and the anchor's block come after it. The
-// route names no document, so each request is marked with it (heardDocumentKey) for the trace to
-// hear. The control: the owner's read of the same comment, marked the same way, is heard reading
-// the side tables.
+// of its project the refusal is made of (artifactProject); none of the statements that read the
+// thread's side tables (queueCommentSideTables: its comments' mentions and delivery attempts, and
+// the blocks its replies answer); none of those the owner's read with the header sends and its
+// plain read does not (the display trees' reads); and none of those the owner's read at the cut
+// sends and its plain read does not (the cut's reads). Each statement is held in its text at the
+// present and as the cut binds it (asof.Bind). Only the comment's row and its replies, read by the
+// comment's id, come before the refusal (commentThreadOptions.hold); the side tables, the cut, the
+// anchor's block and the display trees come after it. Each read with the header starts with the
+// process holding no display tree (pmdoc.ForgetDisplayTreesForTest), so it reads the stored trees.
+// The route names no document, so each request is marked with it (heardDocumentKey) for the trace
+// to hear. The controls: the owner's read of the same comment, marked the same way, is heard
+// reading the side tables, at the present and at the cut; its read with the header is heard
+// reading text_trees; and its read at the cut is heard sending a statement its plain read does not.
+//
+//nolint:paralleltest // it empties the process's display-tree cache (pmdoc.ForgetDisplayTreesForTest), which every test of the process reads.
 func TestAHiddenDocumentsCommentIsRefusedBeforeItsDocumentOrItsThreadsSideTablesAreRead(t *testing.T) {
-	t.Parallel()
 	trace := &hiddenDocumentStatements{}
 	rig := newPrivateDocumentRig(t, testServerOptions{tracer: trace})
 	var address string
@@ -326,19 +337,19 @@ func TestAHiddenDocumentsCommentIsRefusedBeforeItsDocumentOrItsThreadsSideTables
 	replied := dispatchRequest(t, rig.handler, http.MethodPost, comments, map[string]any{"body": "Noted.", "reply_to": comment.ID}, brokerTestPerson)
 	requireTaken(t, "reply to the comment", replied, http.StatusCreated)
 
-	heardContext := context.WithValue(context.Background(), heardDocumentKey{}, rig.private.document)
-	trace.take()
-	if _, err := rig.served.hydrateCommentSideTables(heardContext, rig.database.Pool, model.Actor{}, []model.Comment{comment, decodeBody[model.Comment](t, replied)}); err != nil {
-		t.Fatalf("read the thread's side tables: %v", err)
+	var sides pgx.Batch
+	if _, err := queueCommentSideTables(&sides, model.Actor{}, []model.Comment{comment, decodeBody[model.Comment](t, replied)}); err != nil {
+		t.Fatalf("queue the thread's side tables: %v", err)
 	}
-	sideTableStatements, _ := trace.take()
 	sideTables := map[string]bool{}
-	for _, statement := range sideTableStatements {
-		sideTables[statement] = true
+	for _, queued := range sides.QueuedQueries {
+		sideTables[queued.SQL] = true
 	}
 	if len(sideTables) == 0 {
-		t.Fatal("the read of the thread's side tables was heard sending nothing")
+		t.Fatal("the thread's side tables queued no statement")
 	}
+	heardContext := context.WithValue(context.Background(), heardDocumentKey{}, rig.private.document)
+	trace.take()
 	if _, _, err := artifactProject(heardContext, rig.database.Pool, rig.private.document); err != nil {
 		t.Fatalf("read the private document's project: %v", err)
 	}
@@ -346,6 +357,15 @@ func TestAHiddenDocumentsCommentIsRefusedBeforeItsDocumentOrItsThreadsSideTables
 	if len(projectRead) == 0 {
 		t.Fatal("the read of the private document's project was heard naming nothing of it")
 	}
+	settleServed(t, rig.served)
+	cut := databaseCut(t, rig.database)
+	// Each read at the cut runs in a read-only transaction the pool opens of its own (store.Pool):
+	// its begin and its rollback, which this read sends too, read nothing of the comment's.
+	trace.take()
+	if err := rig.database.Pool.QueryRow(asof.WithCut(heardContext, cut), `select 1`).Scan(new(int)); err != nil {
+		t.Fatalf("read at the cut: %v", err)
+	}
+	cutTransaction, _ := trace.take()
 
 	// tableRoute's handlers are bound to an empty server; this one must read the rig's.
 	var route apiRoute
@@ -363,48 +383,141 @@ func TestAHiddenDocumentsCommentIsRefusedBeforeItsDocumentOrItsThreadsSideTables
 	}
 	mux := http.NewServeMux()
 	mux.Handle(route.Method+" "+route.Pattern, rig.served.routeHandler(route))
-	read := func(caller documentCaller, id string) (answer *httptest.ResponseRecorder, sent, naming []string) {
+	type readForm struct {
+		name         string
+		trees, atCut bool
+	}
+	plain := readForm{name: "plain"}
+	withTrees := readForm{name: "with " + displayTreesHeader + ": 1", trees: true}
+	atCut := readForm{name: "at the cut", atCut: true}
+	read := func(caller documentCaller, form readForm, id string) (answer *httptest.ResponseRecorder, sent, naming []string) {
+		target := "/api/v1/comments/" + id
+		if form.atCut {
+			target = withAsOf(t, target, cut)
+		}
+		if form.trees {
+			present := caller.present
+			caller.present = func(r *http.Request) {
+				present(r)
+				r.Header.Set(displayTreesHeader, "1")
+			}
+			pmdoc.ForgetDisplayTreesForTest()
+		}
 		trace.take()
-		answer = rig.answerOn(mux, caller, http.MethodGet, "/api/v1/comments/"+id, "", "")
+		answer = rig.answerOn(mux, caller, http.MethodGet, target, "", "")
+		// A read stores the display trees it built once it has answered, on its own context
+		// (storeTreesDetached), so the store is the read's statement too.
+		awaitBackgroundWrites(t, rig.served)
 		sent, naming = trace.take()
 		return answer, sent, naming
 	}
-	heard := 0
-	for _, caller := range append(rig.deniedCallers(t), rig.credentialCallers(t)...) {
-		hidden, sent, naming := read(caller, comment.ID)
-		missing, _, _ := read(caller, missingComment)
-		heard += len(sent)
-		for _, difference := range answerDifferences(hidden, missing, rig.private.missingAs(comment.ID)) {
-			t.Errorf("GET /api/v1/comments/{id} of the private project's document's comment, %s: %s", caller.name, difference)
+	owner := documentCaller{name: "the owner at a browser", present: func(r *http.Request) { r.Header.Set("X-Dispatch-User", brokerTestPerson) }}
+	ownerRead := func(form readForm) []string {
+		answer, sent, _ := read(owner, form, comment.ID)
+		if answer.Code != http.StatusOK {
+			t.Fatalf("the owner's read of the comment %s: status=%d body=%s", form.name, answer.Code, answer.Body.String())
 		}
-		var early []string
-		for _, statement := range naming {
-			if !slices.Contains(projectRead, statement) {
-				early = append(early, statement)
-			}
+		return sent
+	}
+	ownerPlain, ownerTrees, ownerAtCut := ownerRead(plain), ownerRead(withTrees), ownerRead(atCut)
+
+	compact := func(statement string) string { return strings.Join(strings.Fields(statement), " ") }
+	// boundToTheCut is statement as a read at the cut sends it (asof.Bind), and "" for one the cut
+	// does not bind, which no read at the cut sends.
+	boundToTheCut := func(statement string) string {
+		bound, err := asof.Bind(statement, cut)
+		if err != nil {
+			return ""
 		}
+		return bound
+	}
+	// beyond is each statement of sent that none of others holds.
+	beyond := func(sent []string, others ...[]string) []string {
+		held := map[string]bool{}
+		for _, statement := range slices.Concat(others...) {
+			held[statement] = true
+		}
+		left := map[string]bool{}
 		for _, statement := range sent {
-			if sideTables[statement] {
-				early = append(early, strings.Join(strings.Fields(statement), " "))
+			if !held[statement] {
+				left[statement] = true
 			}
 		}
-		if len(early) > 0 {
-			t.Errorf("GET /api/v1/comments/{id} of the private project's document's comment, %s (%d): before its refusal it sent statements naming the document or reading the thread's side tables: %s",
-				caller.name, hidden.Code, strings.Join(early, "; "))
+		return slices.Sorted(maps.Keys(left))
+	}
+	treeReads := beyond(ownerTrees, ownerPlain)
+	textTrees := slices.IndexFunc(treeReads, func(statement string) bool { return strings.Contains(statement, "text_trees") })
+	if textTrees < 0 {
+		t.Fatalf("the owner's read of the comment %s sent %d statements its plain read does not, none of them a read of text_trees", withTrees.name, len(treeReads))
+	}
+	plainAtCut := make([]string, 0, len(ownerPlain))
+	for _, statement := range ownerPlain {
+		plainAtCut = append(plainAtCut, boundToTheCut(statement))
+	}
+	cutReads := beyond(ownerAtCut, ownerPlain, plainAtCut, cutTransaction)
+	if len(cutReads) == 0 {
+		t.Fatalf("the owner's read of the comment %s sent no statement its plain read does not", atCut.name)
+	}
+	t.Logf("the owner's read %s sent %d statements its plain read does not, among them %s; its read %s sent %d",
+		withTrees.name, len(treeReads), compact(treeReads[textTrees]), atCut.name, len(cutReads))
+	// late names each statement that comes after the hold, in its text at the present and as the
+	// cut binds it, as a failure names it.
+	late := map[string]string{}
+	boundSideTables := map[string]bool{}
+	for _, statement := range slices.Concat(slices.Collect(maps.Keys(sideTables)), treeReads) {
+		late[statement] = compact(statement)
+		if bound := boundToTheCut(statement); bound != "" && bound != statement {
+			late[bound] = compact(statement) + " (bound to the cut)"
+		}
+		if sideTables[statement] {
+			boundSideTables[boundToTheCut(statement)] = true
+		}
+	}
+	for _, statement := range cutReads {
+		late[statement] = compact(statement)
+	}
+
+	heard := 0
+	forms := []readForm{plain, withTrees, {name: atCut.name + " " + withTrees.name, trees: true, atCut: true}}
+	for _, caller := range append(rig.deniedCallers(t), rig.credentialCallers(t)...) {
+		for _, form := range forms {
+			hidden, sent, naming := read(caller, form, comment.ID)
+			missing, _, _ := read(caller, form, missingComment)
+			heard += len(sent)
+			request := "GET /api/v1/comments/{id} of the private project's document's comment " + form.name + ", " + caller.name
+			for _, difference := range answerDifferences(hidden, missing, rig.private.missingAs(comment.ID)) {
+				t.Errorf("%s: %s", request, difference)
+			}
+			var early []string
+			for _, statement := range naming {
+				if !slices.Contains(projectRead, statement) {
+					early = append(early, statement)
+				}
+			}
+			for _, statement := range sent {
+				if name, after := late[statement]; after {
+					early = append(early, name)
+				}
+			}
+			if len(early) > 0 {
+				t.Errorf("%s (%d): before its refusal it sent statements naming the document or reading the thread's side tables, its display trees or the cut: %s",
+					request, hidden.Code, strings.Join(early, "; "))
+			}
 		}
 	}
 	if heard == 0 {
 		t.Fatal("no request of the private project's document's comment was heard sending a statement, so the walk heard nothing of its handler")
 	}
 
-	t.Run("control: the owner's read of the comment is heard reading the thread's side tables", func(t *testing.T) {
-		owner := documentCaller{name: "the owner at a browser", present: func(r *http.Request) { r.Header.Set("X-Dispatch-User", brokerTestPerson) }}
-		answer, sent, _ := read(owner, comment.ID)
-		if answer.Code != http.StatusOK {
-			t.Fatalf("the owner's read of the comment: status=%d body=%s", answer.Code, answer.Body.String())
-		}
-		if !slices.ContainsFunc(sent, func(statement string) bool { return sideTables[statement] }) {
-			t.Errorf("the owner's read of the comment sent %d statements, none of them a read of the thread's side tables", len(sent))
+	t.Run("control: the owner's read of the comment, at the present and at the cut, is heard reading the thread's side tables", func(t *testing.T) {
+		for _, owners := range []struct {
+			form  readForm
+			sent  []string
+			sides map[string]bool
+		}{{plain, ownerPlain, sideTables}, {atCut, ownerAtCut, boundSideTables}} {
+			if !slices.ContainsFunc(owners.sent, func(statement string) bool { return owners.sides[statement] }) {
+				t.Errorf("the owner's read of the comment %s sent %d statements, none of them a read of the thread's side tables", owners.form.name, len(owners.sent))
+			}
 		}
 	})
 }

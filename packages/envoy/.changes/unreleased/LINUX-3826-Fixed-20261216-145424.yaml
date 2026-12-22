@@ -3,10 +3,11 @@ body: |-
   `GET /api/v1/comments/{id}` now holds a comment on a project's document to the document's
   project, as the document's own comment list already did. A caller who cannot see the project
   gets the answer the route gives an id that no comment holds, `404 NOT_FOUND`. Before that answer
-  the handler reads nothing of the thread but the comment's own row, and nothing of the document
-  but its project. A reply in such a document's thread is held the same way. A token is held to its
-  own project list, so a token whose list does not name the project is refused too, a member's own
-  token included. A comment on an issue is answered as before.
+  the handler reads only the comment's row and its replies' rows, by the comment's id, and nothing
+  of the document but its project: not the replies' mentions, delivery attempts or answered blocks.
+  A reply in such a document's thread is held the same way. A token is held to its own project
+  list, so a token whose list does not name the project is refused too, a member's own token
+  included. A comment on an issue is answered as before.
 time: 2026-12-16T14:54:24Z
 custom:
     Issue: LINUX-3826

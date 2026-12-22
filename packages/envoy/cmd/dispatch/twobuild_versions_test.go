@@ -29,10 +29,10 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -169,7 +169,7 @@ func seedFileUnderRoleName(t *testing.T, database *store.Store, issueKey, name, 
 	if err := database.Pool.QueryRow(ctx, `
 		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
 		select key, project_key, $2, $3, 'file', jsonb_build_object('kind', 'user', 'id', $4::text) from issues where key = $1
-		returning id::text`, issueKey, model.ArtifactSlug(name), name, dispatchTestLogin).Scan(&id); err != nil {
+		returning id::text`, issueKey, documentwire.ArtifactSlug(name), name, dispatchTestLogin).Scan(&id); err != nil {
 		t.Fatalf("store %s on %s as a file: %v", name, issueKey, err)
 	}
 	sum := sha256.Sum256(content)

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"testing"
 
+	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -195,7 +196,7 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 					return document, true
 				}
 			case model.GatedStepCriteria:
-				if document.Role == model.ArtifactRoleVerification {
+				if document.Role == documentwire.ArtifactRoleVerification {
 					return document, true
 				}
 			}

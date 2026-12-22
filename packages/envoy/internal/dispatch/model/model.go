@@ -1178,61 +1178,6 @@ type SearchFilters struct {
 	UpdatedSince string `json:"updated_since,omitempty"`
 }
 
-// SearchCoverage is how much of what meaning search covers has a current vector from the
-// configured embedder (INFRA-393, GET /api/v1/search/coverage and GET /api/v2/search-coverage).
-// Identity is the embedder's identity (embed.Embedder.Identity), Place ("bedrock", "azure", or
-// "dev" for the local harness's own embedder, which no deployment runs) and Model are read from
-// it; all three are null when no embedder is configured, and then nothing is current.
-//
-// Kinds and Total cover what the index holds; NotIndexed names what it does not, so a reader
-// can tell a kind that is covered and complete from one nothing indexes at all.
-type SearchCoverage struct {
-	Identity   *string                    `json:"identity"`
-	Place      *string                    `json:"place"`
-	Model      *string                    `json:"model"`
-	Total      SearchCoverageCounts       `json:"total"`
-	Kinds      SearchCoverageKinds        `json:"kinds"`
-	NotIndexed []SearchCoverageNotIndexed `json:"not_indexed"`
-}
-
-// SearchCoverageKinds is SearchCoverage's counts for each kind meaning search ranks: the issue,
-// whose vector is its title and the head of its spec, and one kind for each kind of window of
-// blocks - a document's, a comment's, a message's and an ask's parts - whose items are the
-// windows themselves, not the documents or the comments they belong to.
-type SearchCoverageKinds struct {
-	Issue         SearchCoverageCounts `json:"issue"`
-	DocumentBlock SearchCoverageCounts `json:"document_block"`
-	CommentBlock  SearchCoverageCounts `json:"comment_block"`
-	MessageBlock  SearchCoverageCounts `json:"message_block"`
-	AskPart       SearchCoverageCounts `json:"ask_part"`
-}
-
-// SearchCoverageNotIndexed is one kind of node neither search leg holds a row of: Kind names it
-// and Items is how many of it the database holds, counted from the table that holds it. It is a
-// list of its own rather than a kind of SearchCoverageKinds on purpose: a kind with no row of
-// its own would read there as items 0, current 0, lacking 0, which is what a covered kind with
-// nothing left to embed reads as, and the two mean opposite things. A row here carries no
-// current, lacking or failed, because none of those is defined for a kind nothing indexes, and
-// its Items is in no total: Total sums the covered kinds alone.
-type SearchCoverageNotIndexed struct {
-	Kind  string `json:"kind"`
-	Items int64  `json:"items"`
-}
-
-// SearchCoverageCounts splits Items, the searchable items of a kind (or of all of them), into
-// Current (embedded at the item's current text by the configured identity), Failed (dead and not
-// current) and Lacking (the rest). An item whose text is empty or only white space is not
-// searchable by meaning and is in none of them: it needs no vector. OldestLackingSeconds is how
-// long the longest-waiting lacking item has waited for its vector, counted from when its row last
-// became pending or from when the item was written, whichever is later; null when nothing lacks.
-type SearchCoverageCounts struct {
-	Items                int64  `json:"items"`
-	Current              int64  `json:"current"`
-	Lacking              int64  `json:"lacking"`
-	Failed               int64  `json:"failed"`
-	OldestLackingSeconds *int64 `json:"oldest_lacking_seconds"`
-}
-
 // DispatchLimits is what GET /api/v1/limits and GET /api/v2/limit-set answer: the bounds the server
 // holds a write to, each read from the constant that enforces it. BlockUnits and AskUnits are
 // UTF-16 code units, as is EventBodyUnits, the longest body an event carries whole; ItemBlocks is
@@ -1523,12 +1468,12 @@ type Artifact struct {
 	Name      string  `json:"name"`
 	Kind      string  `json:"kind"`
 	Primary   bool    `json:"primary"`
-	// Role is the part an issue's document plays beside its spec: ArtifactRoleVerification for
-	// the document created as verification.md, ArtifactRolePlan for the one created as plan.md,
-	// "" for every other document. It is set from the document's slug when the row is created, as
-	// Primary is, and no request field sets it; the one write that clears it is the document's
-	// retirement. A decisions document an earlier release stored answers its stored role,
-	// `decisions`, until the decisions step retires it.
+	// Role is the part an issue's document plays beside its spec: documents.ArtifactRoleVerification
+	// (dispatchwire/documents) for the document created as verification.md,
+	// documents.ArtifactRolePlan for the one created as plan.md, "" for every other document. It is
+	// set from the document's slug when the row is created, as Primary is, and no request field sets
+	// it; the one write that clears it is the document's retirement. A decisions document an earlier
+	// release stored answers its stored role, `decisions`, until the decisions step retires it.
 	Role      string    `json:"role,omitempty"`
 	CreatedBy Actor     `json:"created_by"`
 	CreatedAt time.Time `json:"created_at"`
@@ -1550,68 +1495,6 @@ type Artifact struct {
 	// Approval is the document's approval as of its latest version, derived from
 	// version-pinned reviews and any open approval ask; nil for non-documents.
 	Approval *ArtifactApproval `json:"approval,omitempty"`
-}
-
-// ArtifactRoleVerification and ArtifactRolePlan are the parts Artifact.Role names that this build
-// writes. A document that plays none of them holds "".
-const (
-	ArtifactRoleVerification = "verification"
-	ArtifactRolePlan         = "plan"
-)
-
-// ArtifactRoles are the non-empty document roles this build writes.
-var ArtifactRoles = []string{ArtifactRoleVerification, ArtifactRolePlan}
-
-// ArtifactSlug is the slug Dispatch gives an artifact named name, the word its reference key and
-// every `dispatch://.../artifact/<slug>` reference to it name: the name lower-cased, each run of
-// other characters one dash, no dash at either end, and "artifact" for a name that leaves nothing.
-// An upload's slug (api's nextArtifactSlug) and a priority's id taken from its title
-// (priorityIDFromTitle) are spelled by it.
-func ArtifactSlug(name string) string {
-	var slug strings.Builder
-	previousDash := false
-	for _, r := range strings.ToLower(name) {
-		// ASCII only: every grammar that reads a slug back - text.artifactSlugPattern, the
-		// dashboard's own artifactSlugPattern, 0009's cleanup of malformed references - spells it
-		// [a-z0-9]+(-[a-z0-9]+)*, so a slug holding another letter would be stored and then name
-		// nothing, and the picture a `![name](dispatch://.../artifact/<slug>@vN)` line shows would
-		// never load (LEGION-541).
-		if ('a' <= r && r <= 'z') || ('0' <= r && r <= '9') {
-			slug.WriteRune(r)
-			previousDash = false
-			continue
-		}
-		if slug.Len() > 0 && !previousDash {
-			slug.WriteByte('-')
-			previousDash = true
-		}
-	}
-	result := strings.Trim(slug.String(), "-")
-	if result == "" {
-		return "artifact"
-	}
-	return result
-}
-
-// RoleDocumentSlugs pairs each role a document plays (Artifact.Role) with the slug that names it:
-// the one place the two spellings are written. Everything that asks what part a document plays is
-// built from it — api's documentRole, which writes the role on a new row, the SQL predicates that
-// hold a row to a role (documentRolePredicate), documentPlays, which asks the same of a row already
-// read, and documentRoleOf, which names the part one row plays. Read it, never write it.
-var RoleDocumentSlugs = map[string]string{
-	ArtifactRoleVerification: "verification-md",
-	ArtifactRolePlan:         "plan-md",
-}
-
-// RoleOfDocumentSlug is the role of RoleDocumentSlugs whose document slug names, or "" for a slug
-// that names none of them.
-func RoleOfDocumentSlug(slug string) string {
-	for role, named := range RoleDocumentSlugs {
-		if named == slug {
-			return role
-		}
-	}
-	return ""
 }
 
 // ArtifactReview is one human review of a document, pinned to the version it was
@@ -3124,6 +3007,10 @@ type AskOption struct {
 	Description string `json:"description,omitempty"`
 }
 
+// AskOptionTexts is the option's label and description, the texts of it that the walk of an ask's
+// stored texts reads (texttrees.VisitAskTexts).
+func (o AskOption) AskOptionTexts() (label, description string) { return o.Label, o.Description }
+
 // AskAnswer is a human response to an ask. ID is the id of the block the ask's current answer is
 // stored as, read as an option's is and never written by a caller; a superseded answer, which no
 // part of the ask holds, carries none. Act names the agent that made this answer for the person
@@ -3163,7 +3050,7 @@ func (a *AskAnswer) UnmarshalJSON(data []byte) error {
 // shows: the labels it selected, ", " between them, then " - " and the text it was given, with
 // either half alone where the other is empty, and nothing where both are. An ask's answer part
 // (refs.AskParts), whose text and identity hash its index stores, the summary of an ask.answered
-// event (outbox's askAnswerText) and the Inbox's reply row of an answer (api's answerReplyRows)
+// event (outbox's askAnswerText) and the Inbox's reply row of an answer (api's scanMyReplyAnswers)
 // are each this line. The TypeScript client renders its own copy (askAnswerText in
 // packages/envoy-client/src/ask-answer.ts); the shared cases of
 // testdata/cases/ask-answer-lines.json hold both to the same line.

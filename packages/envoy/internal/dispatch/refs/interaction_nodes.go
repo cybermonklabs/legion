@@ -37,16 +37,16 @@ import (
 // paging. Only a read of the run's own address answers them (Node, interactionFrames). A run is
 // readable for one hour; then the sweep states its node gone (api's sweepGoingRequests), and every
 // read here answers it as absent.
-func loadInteractionNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
-	rows, err := q.Query(ctx, `
+func loadInteractionNodes(read nodeRead, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+	return read.query(graphstore.KindInteraction, `
 		select id, made_by, made_at, state, visibility, project_key, coalesce(attributes->>'`+graphstore.AttributeWords+`', '')
 		from graph_nodes held
 		where kind = $1 and id = any($2) and state <> $3 and `+VisibleKindRow(graphstore.KindInteraction, "held", "$4"),
-		graphstore.KindInteraction, ids, graphstore.StateGone, VisibilityArg(who))
-	if err != nil {
-		return fmt.Errorf("load interaction nodes: %w", err)
-	}
-	defer rows.Close()
+		func(rows pgx.Rows) error { return scanInteractionNodes(rows, nodes) },
+		graphstore.KindInteraction, ids, graphstore.StateGone, read.credential)
+}
+
+func scanInteractionNodes(rows pgx.Rows, nodes map[[2]string]resolvedNode) error {
 	for rows.Next() {
 		node := model.GraphNode{Kind: graphstore.KindInteraction}
 		var madeBy []byte
