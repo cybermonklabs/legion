@@ -81,6 +81,7 @@ go_test(
         "settle_fixpoint_table_test.go",
         "settle_gen0_test.go",
         "settle_workstands_test.go",
+        "sibling_testers_table_test.go",
         "start_handed_off_test.go",
         "step_attest_test.go",
         "step_gate_causes_test.go",

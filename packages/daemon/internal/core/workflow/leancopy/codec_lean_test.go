@@ -262,7 +262,7 @@ func (g *codecGen) report() workflow.Report {
 		Summary: g.text(), ReturnTo: g.num(), FailedTasks: codecList(g, (*codecGen).text), Body: g.text(),
 		Record: g.text(), Version: g.num(), Session: g.text(),
 		GitHubUnread: g.flag(), Rating: g.num(), Reason: g.text(), MustRate: g.flag(), OwnClaim: g.flag(),
-		Read: g.attestationRead()}
+		Read: g.attestationRead(), Place: g.num()}
 }
 
 func (g *codecGen) attestationRead() workflow.AttestationRead {

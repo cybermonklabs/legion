@@ -68,6 +68,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var grants *credential.Grants
 	var claimReady func(supervise.Claim)
 	var handoffCompleted func(issue, task string)
+	var confirmReportedMerge func(context.Context, record.PullRequest, string, string) (bool, error)
 	var roleHoldersChanged func(context.Context, supervise.Claim) error
 	var prepare func(context.Context, intake.DispatchIssue) (intake.DispatchIssue, error)
 	var unread func(string) bool
@@ -109,6 +110,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		records, handlers, client, tokens, grants = workflow.records, workflow.handlers, workflow.dispatch, workflow.apps, workflow.grants
 		claimReady, prepare, unread, await = workflow.claimReady, workflow.prepareObserved, workflow.repositoryUnread, workflow.awaitRecovery
 		handoffCompleted = workflow.handoffCompleted
+		confirmReportedMerge = workflow.confirmReportedMerge
 		roleHoldersChanged = workflow.roleHoldersChanged
 		githubAPI = workflow.githubAPI
 		consumerLag = workflow.consumers.Lag
@@ -135,6 +137,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var keeper *controllerKeeper
 	if cfg.ControllerLaunch == config.ControllerLaunchDaemon {
 		keeper = newControllerKeeper(s.supervisor.ctx, s.supervisor, p.project, p.controllerRetry, cfg.ControllerTurnBound, s.log)
+		keeper.release = p.release
 		keeper.recordLaunchesIn(s.runtime, st)
 	}
 	// The runtime's read of which pod an issue's Sandbox holds now, which the confirmation of an
@@ -200,12 +203,15 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Experiments:          cfg.ExperimentsDeclared(),
 		ClaimReady:           claimReadyHook(keeper, claimReady),
 		HandoffCompleted:     handoffCompleted,
+		ConfirmReportedMerge: confirmReportedMerge,
 		WorkingCopyArg:       workingCopyArg,
 		PromptAgents:         promptAgents(p.roleReferences),
 		CapabilityReported:   s.capabilityReported,
 		RoleHoldersChanged:   roleHoldersChanged,
 		ReleaseRecords:       st,
 		ClaimActivity:        st,
+		ProjectReleaseHolds:  p.release.held,
+		ProjectRelease:       newProjectReleaser(s, st, workflow),
 		// Three test seams alone (overrides.gateRegistrationRead, overrides.statusWriteRead,
 		// overrides.afterSignOffStatusWrite); nil in production.
 		GateRegistrationRead:    p.gateRegistrationRead,
