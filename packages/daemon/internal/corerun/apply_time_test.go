@@ -45,7 +45,7 @@ func TestASubjectsApplyTimeNeverGoesBack(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := tallyPool(t)
-			r := corerun.NewComposed[tallyState, tallyEvent, tallyEffect](store.NewPool(pool), tally{}).
+			r := corerun.NewComposed[tallyState, tallyEvent, tallyEffect](factPool(pool), tally{}).
 				WithClock(&backClock{times: []time.Time{later, epoch}})
 			first := tc.apply(t, r, pool, "add-1")
 			second := tc.apply(t, r, pool, "add-2")
