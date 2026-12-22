@@ -251,7 +251,7 @@ func WithoutJIT(name string) string {
 
 // WithRoleStatementTimeout is the statement that gives the role of the login that runs it a
 // default statement_timeout of d, in whole milliseconds, for every session of that role on the
-// database name from then on: Dispatch's migration 20261221223000_role_statement_timeout gives the
+// database name from then on: Dispatch's migration 20261222063000_role_statement_timeout gives the
 // server's role its default in its own database the same way (store.RoleStatementTimeout). It
 // names the role current_user, so the connection that runs it signs in as the login the test's own
 // sessions use, as an admin connection to the same server does. A copy of a database keeps none of
@@ -260,6 +260,31 @@ func WithoutJIT(name string) string {
 // statement_timeout of its role's, so a test can read what a migration gives it.
 func WithRoleStatementTimeout(name string, d time.Duration) string {
 	return "alter role current_user in database " + name + " set statement_timeout = '" + strconv.FormatInt(d.Milliseconds(), 10) + "ms'"
+}
+
+// Warm runs statements once on connection, a *pgx.Conn or a *pgxpool.Conn, in a transaction that
+// turns its own statement_timeout off and then rolls back, and fails t if one fails. pgx prepares
+// a statement new to a connection in a round trip of its own, under the session's default
+// statement_timeout and before a batch that lifts that default runs, so on a loaded runner the
+// prepare alone can pass a short role default (WithRoleStatementTimeout). A test that times
+// statements under such a default warms each connection it times them on: pgx keys a prepared
+// statement by its text, so statements sends the texts the timed run sends.
+func Warm(t testing.TB, connection interface {
+	Begin(context.Context) (pgx.Tx, error)
+}, statements func(context.Context, pgx.Tx) error) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := connection.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the warm-up: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '0', true)`); err != nil {
+		t.Fatalf("turn the warm-up's statement_timeout off: %v", err)
+	}
+	if err := statements(ctx, tx); err != nil {
+		t.Fatalf("run the statements once to prepare them: %v", err)
+	}
 }
 
 // ExecSetupMaintenance runs statement, a VACUUM or an ANALYZE that a test's setup runs over the rows
