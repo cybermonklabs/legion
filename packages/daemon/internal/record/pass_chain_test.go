@@ -12,15 +12,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// One pass walks one chain (chainOf): the hold under an accepted ancestor (Waiting) and the
-// children-first cycle (childWaits) are two walks of the same records, so the map they walk is
-// built in one place. It holds the pass's own records and the records above them that its read
-// leaves out (LineFacts.Parents), which is what lets either walk cross an ancestor already done;
-// the pass's own records stay a map of their own, since what runs and what an issue ranks against
-// is read from those alone.
+// Children-first cycle detection walks the pass's records and the records that its live read
+// leaves out (LineFacts.Parents), so it can cross a parent already done.
 func TestOnePassWalksOneChain(t *testing.T) {
 	root := chainIssue("LEGION-900", "LEGION-900", "", phase.Admitted, "in_progress")
 	merging := chainIssue("LEGION-901", "LEGION-900", "LEGION-900", phase.Merging, "needs_review")
@@ -35,13 +32,12 @@ func TestOnePassWalksOneChain(t *testing.T) {
 		t.Fatalf("the chain of the pass holds %v, want %v: its own records and the records above them",
 			slices.Sorted(maps.Keys(chain)), slices.Sorted(maps.Keys(want)))
 	}
-	// The one walk both readers make crosses the done parent and names the merging ancestor,
-	// which is the whole reason the records above the pass are in the map at all.
-	if ancestor := AcceptedAncestor(child, chain); ancestor != merging.Key {
-		t.Fatalf("the accepted ancestor of %s over the pass's chain = %q, want %s past the done parent %s", child.Key, ancestor, merging.Key, doneParent.Key)
+	descendant := DispatchIssueRow{Key: "LEGION-904", Blockers: []string{merging.Key}}
+	if blocker := cycleAncestor(descendant, child, chain); blocker != merging.Key {
+		t.Fatalf("the cycle through %s names %s, want %s past the done parent %s", child.Key, blocker, merging.Key, doneParent.Key)
 	}
-	if ancestor := AcceptedAncestor(child, byKey(issues)); ancestor != "" {
-		t.Fatalf("the accepted ancestor of %s over the pass's own records alone = %q, want none: that walk stops at the parent they leave out", child.Key, ancestor)
+	if blocker := cycleAncestor(descendant, child, byKey(issues)); blocker != "" {
+		t.Fatalf("the cycle with no record of %s names %s, want none", doneParent.Key, blocker)
 	}
 }
 
@@ -65,17 +61,8 @@ func allocated(do func()) uint64 {
 	return after.TotalAlloc - before.TotalAlloc
 }
 
-// One pass builds its parent chain once (passChain), and every walk of the pass reads that one
-// map. The pass here reads it in each place passChain names, as the admission pass, the state and
-// the controller's tick read it (blockers.JudgeLine, admit's tickRows, projection's HeldList). A
-// started root and a root held before its retro, each with a child filed under it that no tree
-// records, give ReadLineFacts its four walks: the cycle of each child, the child left out of each
-// parent's open children, and the issues beneath the held root. An admitted child under a done
-// parent beneath an issue in merging gives the line (Waiting) its walk past that parent, where the
-// hold keeps the child out of the line (HeldUnderAccepted) and where the ladder names the hold
-// (HeldReasonOf). The held list (HeldList) takes the chain for its own ladder, which a pass gives
-// no issue to here: the line leaves a row for every issue it does not place, and the held list
-// keeps that row.
+// The pass must share one parent chain between cycle detection and the lookup of work beneath a
+// parent held before retro. Building another copy just to place an issue in admission is waste.
 //
 // Nothing of a build shows outside the pass but its cost, so the builds are counted by their bytes.
 // The records above the pass are many (aboveRecords, which the read of them answers), each a done
@@ -95,7 +82,7 @@ func TestAPassBuildsItsParentChainOnce(t *testing.T) {
 		acceptedRoot = "LEGION-965" // the root of a running tree, at admitted
 		merging      = "LEGION-966" // a member of that tree in merging, so accepted
 		doneParent   = "LEGION-967" // done under the merging member: a record above the pass
-		heldAtAdmit  = "LEGION-968" // admitted under the done parent, held under the merging member
+		readyChild   = "LEGION-968" // admitted under the done parent
 		aboveRecords = 4000
 	)
 	ctx := context.Background()
@@ -105,7 +92,7 @@ func TestAPassBuildsItsParentChainOnce(t *testing.T) {
 		chainIssue(acceptedRoot, acceptedRoot, "", phase.Admitted, "in_progress"),
 		chainIssue(merging, acceptedRoot, acceptedRoot, phase.Merging, "needs_review"),
 		chainIssue(doneParent, acceptedRoot, merging, phase.Done, DoneStatus),
-		chainIssue(heldAtAdmit, acceptedRoot, doneParent, phase.Admitted, "todo"),
+		chainIssue(readyChild, acceptedRoot, doneParent, phase.Admitted, "todo"),
 	}
 	issues := []Issue{chainIssue(started, started, filedUnder, phase.Implementing, "in_progress"), heldRoot, tree[0], tree[1], tree[3]}
 	above := []Issue{chainIssue(filedUnder, filedUnder, "", phase.Done, DoneStatus), tree[2]}
@@ -122,13 +109,13 @@ func TestAPassBuildsItsParentChainOnce(t *testing.T) {
 		} {
 			must(t, records.PutDispatchIssue(ctx, tx, reading))
 		}
-		// The accepted root's tree runs under an open gate, so its admitted child reaches the hold.
+		// The merging ancestor's tree runs under an open gate, so the child is eligible.
 		for _, issue := range tree {
 			seedAt(t, tx, issue, issue.Phase)
 		}
 		approved := 1
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: acceptedRoot, ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: &approved}))
-		if _, err := treelifecycle.Open(ctx, tx, "legion", acceptedRoot, treelifecycle.AuthorityWorkflow); err != nil {
+		if _, err := treelifecycle.Open(testpg.Held(t, ctx), tx, "legion", acceptedRoot, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("open the tree of %s: %v", acceptedRoot, err)
 		}
 		var facts LineFacts
@@ -151,19 +138,8 @@ func TestAPassBuildsItsParentChainOnce(t *testing.T) {
 				len(facts.Parents), facts.StartedParentWaits[started].Open, started, facts.RetroHolds[held], held, len(line)+len(heldRows), len(issues),
 				aboveRecords, startedChild, heldChild)
 		}
-		want := HeldIssue{Issue: heldAtAdmit, Reason: HeldAcceptedAncestor, HeldBy: []string{merging}}
-		first := slices.IndexFunc(dropped, func(row HeldIssue) bool { return row.Issue == heldAtAdmit })
-		named := slices.IndexFunc(heldRows, func(row HeldIssue) bool { return row.Issue == heldAtAdmit })
-		if inLine(line, heldAtAdmit) || first < 0 || !reflect.DeepEqual(dropped[first], want) || named < 0 || !reflect.DeepEqual(heldRows[named], want) {
-			t.Fatalf("the line holds %s: in the line %v, its rows %+v, the held list %+v; want it out of the line and held as %+v in both: without the line's walk past %s this test proves nothing",
-				heldAtAdmit, inLine(line, heldAtAdmit), dropped, heldRows, want, doneParent)
-		}
-		// The control: with the records above the pass taken away the walk stops at the done
-		// parent, and the line offers the child its first phase, so the hold is the chain's.
-		bare := facts
-		bare.Parents = nil
-		if bareLine, _ := Waiting(issues, nil, bare); !inLine(bareLine, heldAtAdmit) {
-			t.Fatalf("%s is out of the line with no record of %s above the pass: the hold is not the walk past it, and this test proves nothing", heldAtAdmit, doneParent)
+		if !inLine(line, readyChild) || slices.ContainsFunc(heldRows, func(row HeldIssue) bool { return row.Issue == readyChild }) {
+			t.Fatalf("%s is not offered a slot under the merging ancestor: line %+v, held rows %+v", readyChild, line, heldRows)
 		}
 		read := allocated(func() { _, err = ReadParents(ctx, tx, records, "LEGION", issues) })
 		must(t, err)

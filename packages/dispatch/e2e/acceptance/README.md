@@ -237,6 +237,61 @@ DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE \
   bash packages/dispatch/e2e/acceptance/ci-check.sh
 ```
 
+`e2e/acceptance/results-commit-pulls.sh` drives the GitHub reads of the results read as an operator reads them: the commit-pulls requests (`GET /repos/{o}/{r}/commits/{sha}/pulls`) that real `envoy-dispatch` processes send for each result commit, across two processes over one database and a restart, while a real signed `pull_request` delivery moves a head, and the commit reads of a repeated deploy record.
+It starts the two fakes `e2e/run-server.sh` needs, `packages/envoy`'s `natsd` (`lib-processes.sh`'s `start_nats`) and the real `envoy-listener` over it (`start_ci_listener`), seeds the fake GitHub with `acme/widgets` and `acme/forked`, a fork, and boots process A over the run's empty database.
+Through A it writes two projects, an issue in each whose `verification.md` holds one `before_merge` check, and passes of that check at ten commits.
+It then posts a signed `pull_request` delivery through the listener (`post_github_webhook`) and waits until the intake has written the head and recorded its effect in `applied_deliveries`, the fact by which a server knows it hears GitHub's `pull_request` events.
+It makes one result commit a commit GitHub no longer holds, clears the fake's counts and boots process B.
+Its header names each pull request, commit and row.
+Its inputs are `DATABASE_URL` (an empty database on this machine that the run created and may drop), and optionally `DISPATCH_E2E_SERVER_BIN` (the `envoy-dispatch` every process serves, default `$TMPDIR/bin/envoy-dispatch`; the fakes, `natsd` and the listener are always this tree's), `DEV_SIGNIN_LOGIN` (the projects' default assignee, default `alice`) and `RESULTS_COMMIT_PULLS_EVIDENCE_DIR`.
+From the repository root:
+
+```bash
+go -C packages/envoy build -o "$TMPDIR/bin/envoy-dispatch" ./cmd/dispatch
+createdb -h 127.0.0.1 -U postgres results_commit_pulls
+DATABASE_URL=postgres://postgres@127.0.0.1:5432/results_commit_pulls?sslmode=disable \
+  RESULTS_COMMIT_PULLS_EVIDENCE_DIR="$TMPDIR/results-commit-pulls" \
+  bash packages/dispatch/e2e/acceptance/results-commit-pulls.sh
+```
+
+Its rows are:
+
+- `first-read-holds`: process A's first reads ask GitHub once for each result commit; an answer that names no pull request headed at its commit is held for 12 to 24 hours (the row reads a span of 11 h 50 min to 24 h), the fork's answers and the one naming another repository's pull request keep an hour or five minutes, and every result stands `other_commit`.
+
+- `other-process-asks-nothing`: process B's read asks nothing.
+
+- `no-pull-request-past-the-claim`: past the claim's five minutes, neither process asks again about the commit GitHub named no pull request for, nor about the one it no longer holds, whose result still stands `other_commit`.
+
+- `fork-keeps-the-span`: the fork's commit that GitHub named no pull request for is asked again once its five minutes end, the control that the counts see a read asked again.
+
+- `head-write-ends-the-hold`: a signed delivery that writes a closed head at a held commit deletes its hold, the next read asks once, and its answer is held again.
+
+- `head-at-commit-is-a-basis`: a signed delivery that writes the issue's open head at a held commit deletes its hold, and the result stands `at_basis` with no ask.
+
+- `restart-asks-nothing`: once both processes stop, process C asks nothing about the held commits.
+
+- `deploy-repeat`: a repeated deploy record, with no generation and with one, answers `200` and reads its commit from GitHub once in all.
+
+Each row prints `== <row>`, then `ok <row>` or `FAIL <row> at <assertion>`, with a line for each assertion that failed.
+Every row runs, whatever an earlier row did, and the driver exits 1 after the last row where any failed.
+The evidence directory gets `commits.txt` (each commit's name and sha), `requests-<row>.json` (the fake's `GET /__fixture/requests` after each row), `holds-<row>.txt` (the `commit_pull_reads` rows with each span, after each row), `metrics-<process>-<row>.txt` (each live process's `envoy_dispatch_github_requests_total` lines, the counter an operator reads, which no row asserts), and `process-a.log`, `process-b.log`, `process-c.log`, `listener.log` and `nats.log`.
+
+Four negative controls show what the rows can and cannot see:
+
+1. ME1: `DISPATCH_E2E_SERVER_BIN` set to an `envoy-dispatch` built from a commit before the held answers, the driver and the rig this tree's.
+   It fails at `first-read-holds` (`held`: that build keeps an hour and five minutes), `no-pull-request-past-the-claim`, `head-write-ends-the-hold` (`ended` and `asked-once-more`: that build deletes no hold, and its hour still holds), `head-at-commit-is-a-basis` (`ended`) and `deploy-repeat`.
+   It is `ok` at `other-process-asks-nothing`, `fork-keeps-the-span` and `restart-asks-nothing`; the last passes within that build's hour, so it guards and does not discriminate.
+
+2. ME2: this tree's server with no `endCommitPullReads` call in `upsertPullRequestHeadInTx`.
+   It fails at `head-write-ends-the-hold` and `head-at-commit-is-a-basis` (`ended`).
+
+3. ME3: this tree's server with `holdsUntilHeadMoves` taking `PullRequestEventsArrive` as false.
+   It fails at `first-read-holds`, `no-pull-request-past-the-claim` and `head-write-ends-the-hold` (`held-again`: the new answer keeps the hour).
+
+4. ME4: this tree's server with `CommitPullHeldUntil` taking the hash as nanoseconds (`time.Duration(h) % (CommitPullHeldMost/2)`), which ends every hold within about 4 s of 12 hours.
+   It is `ok` at every row: a held span of 11 h 50 min to 24 h cannot tell one end from another, so the driver does not check how the ends spread.
+   `TestAHeldAnswerEndsAtItsBackstop` in the delivery package does.
+
 `e2e/acceptance/block-coverage.sh` takes the first three inputs, with `PROJECT` optional (unset,
 every project), and only reads. For every document it can list (each project's documents and each
 issue's documents), it counts the document as not indexed when `GET /api/v1/artifacts/{id}/blocks`
@@ -775,6 +830,51 @@ who has signed in, so the project may name her.
 The browser suite starts its stacks through Playwright's own global setup, which no shell driver
 can reach.
 
+`e2e/acceptance/ci-reconcile-reads.sh` drives Dispatch's CI reconcile pass as an operator reads
+it: the real `envoy-dispatch`'s `ci reconcile pass` lines and its GitHub requests for each head,
+beside the real GitHub webhook listener, which marks the records it writes, across a real process
+restart (INFRA-3663). It starts the two fakes `e2e/run-server.sh` needs, `packages/envoy`'s
+`natsd` (`lib-processes.sh`'s `start_nats`) and the real `envoy-listener` over it
+(`start_ci_listener`, healthy before it takes a signed `check_run` delivery through
+`post_github_webhook`), seeds the fake GitHub with seven heads of `acme/widgets` and their check
+runs and check suites, boots the server with a CI reconcile pass every 20 s from its start
+(`DISPATCH_TEST_CI_RECONCILE_INTERVAL`, `DISPATCH_TEST_CI_RECONCILE_AT_START`), and stages the
+seven open rows of `pull_request_heads` with `psql`. Its header names each head and each row.
+Its inputs are `DATABASE_URL` (an empty database on this machine that the run created and may
+drop), and optionally `DISPATCH_E2E_SERVER_BIN` (the `envoy-dispatch` it serves, default
+`$TMPDIR/bin/envoy-dispatch`; the fakes, `natsd` and the listener are always this tree's) and
+`CI_RECONCILE_READS_EVIDENCE_DIR`. From the repository root:
+
+```bash
+go -C packages/envoy build -o "$TMPDIR/bin/envoy-dispatch" ./cmd/dispatch
+createdb -h 127.0.0.1 -U postgres ci_reconcile_reads
+DATABASE_URL=postgres://postgres@127.0.0.1:5432/ci_reconcile_reads?sslmode=disable \
+  CI_RECONCILE_READS_EVIDENCE_DIR="$TMPDIR/ci-reconcile-reads" \
+  bash packages/dispatch/e2e/acceptance/ci-reconcile-reads.sh
+```
+
+Its rows are `beside-marking-listener`, `named-stamped`, `empty-stamped`, `head-branch-stamped`,
+`fork-waits`, `parent-pr-waits`, `running-waits`, `pass-line`, `no-read-within-process`,
+`restart-keeps-stamps` and `restart-forgets-waits`, the last a control that shows the fake's
+counts see a read after the restart. Each row prints `== <row>`, then `ok <row>` or
+`FAIL <row> at <assertion>`, every row runs whatever an earlier row did, and the driver exits 1
+after the last row where any failed. The evidence directory gets `requests-<row>.json`, the
+fake's `GET /__fixture/requests` after each row, `heads.txt`, the seven rows after each process,
+and `process-1.log`, `process-2.log`, `listener.log` and `nats.log`.
+
+Three negative controls show that the rows can fail:
+
+1. `DISPATCH_E2E_SERVER_BIN` set to main's `envoy-dispatch`, built from a checkout at main with
+   `go -C <main>/packages/envoy build -o "$TMPDIR/bin/envoy-dispatch-main" ./cmd/dispatch`, the
+   driver and the rig this tree's: it fails at `named-stamped`, `empty-stamped`,
+   `head-branch-stamped`, `pass-line` and `restart-keeps-stamps`, where main reads every head
+   whose record no webhook marked again after its wait, and is `ok` at the other rows.
+2. This tree's server with `headAnswer.namesPull` comparing the pull request's number alone,
+   whatever its base repository: it fails at `parent-pr-waits`, since a parent repository's pull
+   request listed on the head's suites stamps H6.
+3. This tree's server with `stampAnswered` writing no deadline for a head with no record: it
+   fails at `no-read-within-process` on H2, which every pass then reads again.
+
 `e2e/acceptance/lib.sh` is the preamble and the check vocabulary the drivers in `e2e/acceptance/`
 share: it refuses an unset input or a missing command with exit 2, reads the bearer from
 `DISPATCH_TOKEN` or `DISPATCH_TOKEN_FILE` without printing it, unsetting both so no process the
@@ -808,20 +908,22 @@ It holds the steps `priority-page-lab.sh` judges its browser run's loads with:
 Every driver sources it, most of them directly, except those the list after "These drivers source
 none of it" names.
 `answer-attribute-removal.sh`, `answered-decisions.sh`, `decision-nodes.sh` and
-`restore-redirects.sh` source `lib-baseline.sh` beside it, and `lens-schema.sh` and
-`node-visibility-census.sh` source it through `lib-processes.sh`, which sources `lib-baseline.sh`,
-which sources `lib.sh`.
+`restore-redirects.sh` source `lib-baseline.sh` beside it, and `lens-schema.sh`,
+`node-visibility-census.sh`, `results-commit-pulls.sh`, and `ci-reconcile-reads.sh` source it through `lib-processes.sh`,
+which sources `lib-baseline.sh`, which sources `lib.sh`.
 These drivers source none of it:
 `document-roundtrip.sh` and `omp-roundtrip.sh` check with functions of their own,
 `outside-path-reach.sh` is handed to a person as one file (below), `outside-edge-refusals.sh`
 is one file that sources nothing (below), and the outside agent's legs, `outside-agent-public.sh`,
 `outside-agent-tailnet.sh` and `outside-agent-codex.sh`, source `outside-agent-lib.sh`, since
 `outside-agent-lib.sh` is written for bash 3.2, as the public leg is, and `lib.sh` is not (it runs
-`declare -A` and `mapfile`).
+`declare -A` and `mapfile`); `outside-agent-codex.sh` sources `outside-agent-codex-install.sh`
+too, the Codex release it pins and its install, which `scripts/e2e/envoy-session-delivery.sh`
+shares.
 `with-harness.sh` is no driver and sources none of it, and a file another script of the directory
 sources, such as `lib-baseline.sh`, `lib-processes.sh`, `seed-decisions.sh`,
-`node-visibility-census-lib.sh` or `outside-agent-lib.sh`, is a file a driver sources, not a
-driver.
+`node-visibility-census-lib.sh`, `outside-agent-lib.sh` or `outside-agent-codex-install.sh`, is a
+file a driver sources, not a driver.
 `e2e/acceptance/node-projects.sh`, which sources it directly, is the driver of the check
 `c-a-node-projects`.
 

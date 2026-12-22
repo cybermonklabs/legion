@@ -74,11 +74,10 @@ def reportByPhase (s : State) («at» : Core.Time) (r : Report) : State × List 
     let (word, _) := handoffOf stands
     let clause := behindClause (word != "") r.commit s.pullRequest.head entry.movedBack
     if clause != "" then
-      let (step, _) := stepAt t entry.place
       let owed : Owe := { (default : Owe) with
-        claim := r.claim, role := entry.role, task := entry.task, place := entry.place, phase := step.phase,
-        entry := entry.entry, movedBack := entry.movedBack }
-      if runsFreeAt s.tasks entry.task entry.place then
+        claim := r.claim, role := entry.role, task := entry.task, place := entry.place,
+        phase := entryStepPhase s.tasks entry, entry := entry.entry, movedBack := entry.movedBack }
+      if freeTaskAt s.tasks entry.task entry.place then
         if owes s.owed r.claim entry then
           st := (emit st { (default : Effect) with kind := EffectOweEntry, owe := { owed with resent := true } }).2
         else
@@ -112,10 +111,6 @@ def reportByPhase (s : State) («at» : Core.Time) (r : Report) : State × List 
   if !takes && r.body != "" then
     return refuse st 400 "HANDOFF_REPORT_UNEXPECTED" (reportUnexpectedWords r.role reported s.issue)
   let endsRetro := current && stands == Retro
-  if endsRetro && r.rating == 0 && r.mustRate then
-    return refuse st 400 "PLAN_RATING_REQUIRED" (ratingRequiredWords (completionOfWords reported s.issue))
-  if !endsRetro && r.rating != 0 then
-    return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
 
   let before := reviewRound s t row «at»
   row := { row with reviews := reviewHistory s t row r.role }
@@ -148,7 +143,8 @@ def reportByPhase (s : State) («at» : Core.Time) (r : Report) : State × List 
   if !takes then
     word := ""
   let carried : Handoff := { word, version := row.version, role := row.role, session := row.session,
-                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report }
+                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report,
+                             record := row.record }
   if lateReview then
     let (run, _) := reportedRun s r
     st := tellLateReview st ti run.entry carried row

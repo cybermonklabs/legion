@@ -1,5 +1,6 @@
 -- replaces: 0120_artifact_reviews_event_seq.up.sql sha256:caa930d238acd26dc8545436f4ce2d5c77869382c8dd973e3a0c583413b717d8
 -- replaces: 0120_artifact_reviews_event_seq.up.sql sha256:30cb229eff0584e9b819e738bb66d1aa4c6910a23aac22ccd604844837d28252
+-- replaces: 0120_artifact_reviews_event_seq.up.sql sha256:b1836c9118d4c755403eb8e66f4cd9adabfb1194b4b26ccedcbbd312580924aa
 --
 -- 0120_artifact_reviews_event_seq.up.sql The sequence of the artifact.approved or
 -- artifact.changes_requested event each review appended on its document's owner (its issue, else
@@ -22,9 +23,10 @@
 --
 -- `artifact_reviews_by_artifact_event_seq` is on `(artifact_id, event_seq desc nulls last,
 -- created_at desc, id desc)`, in `docs.ReviewOrder` per document, so `docs.LatestApprovedReview`
--- and `docs.NewestReview` can get the first matching index entry. This unmarked migration runs in
--- a single transaction (`internal/pgmigrate`, `pgmigrate.Exec`). The build adds no table lock; it
--- holds the `ACCESS EXCLUSIVE` lock while reading the rows and refuses and rewrites none.
+-- and `docs.NewestReview` can get the first matching index entry. It is a plain `create index`,
+-- not `concurrently`: this unmarked migration runs in a single transaction (`internal/pgmigrate`,
+-- `pgmigrate.Exec`), where `concurrently` cannot run. The build adds no table lock; it holds the
+-- `ACCESS EXCLUSIVE` lock while reading the rows and refuses and rewrites none.
 -- `artifact_reviews_by_artifact` (`0014`, `created_at desc, id desc`) remains for the
 -- earlier release.
 --
@@ -33,13 +35,15 @@
 -- changes requested before it, or a changes request would be overridden by the approval before
 -- it. The rolling rule in `internal/dispatch/store/README.md` permits a
 -- trigger. The `artifact_reviews_event_seq` constraint trigger runs at commit, after the event
--- append; it gives an unsequenced review the sequence of the `artifact.*` event its own
--- transaction appended for its type, document and version. The owner lock keeps those events
--- newest on that owner until commit. `artifact_reviews_own_row` uses `pg_xact_status` and the
--- event's `xmin` to recognize the transaction or its subtransactions, so an event written in a
--- savepoint counts and one in another transaction with the same `now()` does not. Except for
--- inserts with no matching event, an unsequenced review therefore predates `0120`; its `ACCESS
--- EXCLUSIVE` lock waits for transactions that already inserted a review.
+-- append, because every release inserts a review before it appends the review's event; it gives an
+-- unsequenced review the sequence of the `artifact.*` event its own transaction appended for its
+-- type, document and version. The owner lock keeps those events newest on that owner until
+-- commit. An event is the transaction's own when it carries the transaction's `now()` and when
+-- `artifact_reviews_own_row`, through `pg_xact_status` and the event's `xmin`, finds the
+-- transaction or one of its subtransactions wrote it, so an event written in a savepoint counts
+-- and one in another transaction with the same `now()` does not.
+-- Except for inserts with no matching event, an unsequenced review therefore predates `0120`; its
+-- `ACCESS EXCLUSIVE` lock waits for transactions that already inserted a review.
 --
 -- The trigger adds no second table lock. A trigger on `events` would need its `SHARE ROW EXCLUSIVE`
 -- while holding `artifact_reviews`, against a carried approval that appended an event and then

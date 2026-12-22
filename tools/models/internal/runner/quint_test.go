@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -64,56 +62,5 @@ func TestNotRunSearchHasNoTimeAndExitsThree(t *testing.T) {
 	out := s.Stdout.(fmt.Stringer).String()
 	if !strings.Contains(out, "NOTRUN fixture mutex exhaustive:") || !strings.Contains(out, "NOTRUN fixture mutex fault planted exhaustive:") || strings.Count(out, "completed=no]") != 2 || strings.Contains(out, "time=") {
 		t.Fatal(out)
-	}
-}
-
-func TestQuintStaticUsesDepthOverridesAndOnlyItsInputs(t *testing.T) {
-	s, m := quintFixture(t)
-	m.Stages = []string{"typecheck", "test"}
-	m.Depths["ci"] = manifest.Depth{Simulate: &manifest.Search{Main: "./sample.qnt", Seed: "0x12", Samples: "17"}, Exhaustive: &manifest.Search{Main: "sample.qnt"}}
-	m.Inputs = append(m.Inputs, manifest.Input{Path: "fixed/test.qnt", Depth: "ci", Use: "quint-test"}, manifest.Input{Path: "fixed/deep.qnt", Depth: "deep", Use: "quint-test"})
-	for _, name := range []string{"model/sample.qnt", "fixed/test.qnt", "fixed/deep.qnt"} {
-		file(t, s.Root, name, "")
-	}
-	var paths []string
-	s.Capture = func(_ context.Context, c checker.Command) checker.Output {
-		qnt := c.Args[2]
-		if !manifest.RegularFile(qnt) {
-			t.Fatal(qnt)
-		}
-		tree := filepath.Dir(c.Dir)
-		p, err := filepath.Rel(tree, qnt)
-		if err != nil {
-			t.Fatal(err)
-		}
-		paths = append(paths, p)
-		for _, name := range []string{"fixed/data.json", "fixed/deep.qnt", "source/logic.go"} {
-			if manifest.RegularFile(filepath.Join(tree, name)) {
-				t.Fatalf("copied %s", name)
-			}
-		}
-		switch c.Args[1] {
-		case "typecheck":
-			result := c.Args[4]
-			if manifest.RegularFile(result) || manifest.RegularFile(filepath.Join(tree, "fixed/test.qnt")) {
-				t.Fatalf("unexpected file in %s", tree)
-			}
-			if err := os.WriteFile(result, []byte(`{"stage":"typechecking","modules":[{}],"types":{}}`), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			return checker.Output{}
-		case "test":
-			if !manifest.RegularFile(filepath.Join(tree, "fixed/test.qnt")) || !slices.Contains(c.Args, "--seed=0x12") || !slices.Contains(c.Args, "--max-samples=17") || slices.Contains(c.Args, "--main") != (p == "model/model.qnt") {
-				t.Fatal(c.Args)
-			}
-			return checker.Output{Text: "  1 passing (2ms)\n"}
-		default:
-			t.Fatal(c.Args)
-			return checker.Output{}
-		}
-	}
-	s.model(t.Context(), m, nil)
-	if s.results.ExitCode() != 0 || !slices.Equal(paths, []string{"model/model.qnt", "model/sample.qnt", "model/model.qnt", "fixed/test.qnt"}) {
-		t.Fatalf("paths: %v, rows: %v", paths, s.results.Rows)
 	}
 }

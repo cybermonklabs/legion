@@ -3,12 +3,12 @@ import Cores.Acceptance.Settle.Common
 /-!
 # A settle that makes done a task whose attestation is not complete is no settle
 
-doc.go:651-652 makes done "each task whose attestation is complete", and only those: a task is done once its
-attestation (doc.go:565-569) holds. At `e6eeae09` `settle_moves`' frame let the output of any task be
-`{ T with state := TaskDone, wait := "" }` whatever `T` was, and `AttestRule` said only that a complete one is made
-done, never that an incomplete one is not. The pass is now the chain of its tasks' steps (`SettleAttest.SettleChain`):
-it starts from the tasks the rounds leave (`finishedTasks`), which make done only complete tasks, and a task that
-neither rejoins nor moves on by the rule is left (`chain_left`).
+doc.go "To settle the attestations" makes done "each task whose attestation is complete", and only those: a task is done
+once its attestation (doc.go "The merge's gate opens") holds. At `e6eeae09` `settle_moves`' frame let the output of any
+task be `{ T with state := TaskDone, wait := "" }` whatever `T` was, and `AttestRule` said only that a complete one is
+made done, never that an incomplete one is not. The pass is now the chain of its tasks' steps
+(`SettleAttest.SettleChain`): it starts from the tasks the rounds leave (`finishedTasks`), which make done only complete
+tasks, and a task that neither rejoins nor moves on by the rule is left (`chain_left`).
 
 `incompleteCase` is `completeCase` without the read that proves its own head (`joinedInputs` empty): its attestation
 is not complete, and the copy leaves it passed. `runCase` has one task that runs and waits for nothing. The
@@ -41,8 +41,7 @@ theorem doneOut_is_not_a_settle :
     ¬ AttestationsSettled incompleteCase doneOut ∧ ¬ SettleMovesFor (patched incompleteCase doneOut) := by
   have hlen : (finishedTasks incompleteCase.s).length = 1 := by decide +kernel
   have hL : ∀ k, k < 1 →
-      ¬ (RejoinsIdle incompleteCase.s (incompleteCase.s.tasks.getD k default) ∨
-        RejoinsWaiting incompleteCase.s (incompleteCase.s.tasks.getD k default)) ∧
+      ¬ Rejoins incompleteCase.s (incompleteCase.s.tasks.getD k default) ∧
       ¬ SettleAttest.MovesOn incompleteCase.s (incompleteCase.s.tasks.getD k default) := by decide +kernel
   have hne : doneOut.s.tasks ≠ finishedTasks incompleteCase.s := by decide +kernel
   have key : SettleChain incompleteCase doneOut → False := fun hc =>
@@ -80,8 +79,7 @@ theorem runOut_is_not_a_settle :
     ¬ AttestationsSettled runCase runOut ∧ ¬ SettleMovesFor (patched runCase runOut) := by
   have hlen : (finishedTasks runCase.s).length = 1 := by decide +kernel
   have hL : ∀ k, k < 1 →
-      ¬ (RejoinsIdle runCase.s (runCase.s.tasks.getD k default) ∨
-        RejoinsWaiting runCase.s (runCase.s.tasks.getD k default)) ∧
+      ¬ Rejoins runCase.s (runCase.s.tasks.getD k default) ∧
       ¬ SettleAttest.MovesOn runCase.s (runCase.s.tasks.getD k default) := by decide +kernel
   have hne : runOut.s.tasks ≠ finishedTasks runCase.s := by decide +kernel
   have key : SettleChain runCase runOut → False := fun hc =>

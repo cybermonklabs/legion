@@ -112,8 +112,9 @@ func reachedAs(t *testing.T, srv *httptest.Server, host string) string {
 // a request's id and state, its grant id, who decided it, the broker's sentence about it and the
 // approver it waits on, a session's enrollment, kind and operator and its grants' ids, Go-quoted
 // where the broker's answer holds a control character.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (main.forgedBroker, t.Setenv at broker_values_line_test.go:69); it signals the test process or changes its signal handling (main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it sets a package variable the package's other tests read (main.run, main.loadClientConfig, clientConfig set at config.go:98).
 func TestTheRequestFormsPrintTheBrokersValuesOnOneLine(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.forgedBroker, t.Setenv at broker_values_line_test.go:69); it signals the test process or changes its signal handling (main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it sets a package variable the package's other tests read (main.run, main.loadClientConfig, clientConfig set at config.go:98).
 	t.Run("request, pending", func(t *testing.T) {
 		forgedBroker(t, map[string]any{"POST /v1/requests": map[string]any{
 			"request_id": forged, "state": "pending", "approver": forged, "approve_url": "https://broker.example/approve/r-1", "detail": forged,
@@ -145,13 +146,14 @@ func TestTheRequestFormsPrintTheBrokersValuesOnOneLine(t *testing.T) {
 	t.Run("status", func(t *testing.T) {
 		forgedBroker(t, map[string]any{"GET /v1/requests/": map[string]any{
 			"state": "granted", "grant_id": forged, "decision": map[string]any{"by": forged, "at": time.Now()}, "detail": forged,
+			"session_id": forged, "reason": forged, "secrets": []any{map[string]any{"name": forged, "decision": "approval"}},
 		}})
 		var stdout, stderr bytes.Buffer
 		if code := run([]string{"status", "req-1"}, &stdout, &stderr); code != 0 {
 			t.Fatalf("status = %d (stderr %q), want 0", code, stderr.String())
 		}
-		// grant_id, decided_by and detail.
-		everyLineIsOne(t, "status's stdout", stdout.String(), 3)
+		// session, reason, secrets, grant_id, decided_by and detail.
+		everyLineIsOne(t, "status's stdout", stdout.String(), 6)
 	})
 	t.Run("status, pending", func(t *testing.T) {
 		forgedBroker(t, map[string]any{"GET /v1/requests/": map[string]any{"state": forged}})
@@ -238,8 +240,9 @@ func TestTheTablesPrintTheBrokersValuesOnOneLine(t *testing.T) {
 // AGENT_SECRETS_URL that carries a credential, which whoever answers there can repeat in any
 // value, each prints as cipheraddr.WordsNotPrinted. Control: beside a clean address the same
 // values print, so the check sees them.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (t.Setenv at broker_values_line_test.go:245); it signals the test process or changes its signal handling (main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it sets a package variable the package's other tests read (main.run, main.loadClientConfig, clientConfig set at config.go:98).
 func TestTheBrokersValuesPrintNothingBesideACredentialedAddress(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at broker_values_line_test.go:245); it signals the test process or changes its signal handling (main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it sets a package variable the package's other tests read (main.run, main.loadClientConfig, clientConfig set at config.go:98).
 	planted := "hunter2pw-" + "brokervalue-" + "51c7"
 	credentialed := func(t *testing.T, srv *httptest.Server) {
 		t.Setenv("AGENT_SECRETS_URL", strings.Replace(srv.URL, "http://", "http://demouser7q:demopass9z-not-a-secret@", 1))

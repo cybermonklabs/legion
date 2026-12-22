@@ -65,9 +65,7 @@ func (s *shell) run(st *syntax.Stmt) result {
 	case *syntax.DeclClause:
 		s.declare(c)
 	case *syntax.FuncDecl:
-		s.abstract++
-		s.stmt(c.Body)
-		s.abstract--
+		// command reads the body where a call reaches it, with that call's arguments.
 	default:
 		s.once(st)
 	}

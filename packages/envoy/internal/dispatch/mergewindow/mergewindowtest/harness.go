@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -60,16 +61,18 @@ type PullStack struct {
 // its head branch is a fork's, Stack its GitHub stack (nil for none), Approvals its reviewers'
 // latest opinions, one per reviewer, and Mergeable GitHub's mergeable answer (MERGEABLE,
 // CONFLICTING or UNKNOWN; "" answers none, as before GitHub computes one). MoreReviewPages leaves
-// the reviews incomplete by answering no pull request for their next page.
+// the reviews incomplete by answering no pull request for their next page. Body and Commits, the
+// messages of its commits in order, are what the REST reads of it answer (ServePullReads).
 type Pull struct {
-	Number                        int
-	Head, HeadRef, BaseRef, Title string
-	Labels                        []string
-	Cross, Queued                 bool
-	Stack                         *PullStack
-	Approvals                     []Review
-	MoreReviewPages               bool
-	Mergeable                     string
+	Number                              int
+	Head, HeadRef, BaseRef, Title, Body string
+	Commits                             []string
+	Labels                              []string
+	Cross, Queued                       bool
+	Stack                               *PullStack
+	Approvals                           []Review
+	MoreReviewPages                     bool
+	Mergeable                           string
 }
 
 // PostedCheckRun is one create (POST) or patch (PATCH) of a check run the fake GitHub took, and
@@ -77,6 +80,7 @@ type Pull struct {
 // run.
 type PostedCheckRun struct {
 	Method                                              string
+	Name, Status                                        string
 	ID                                                  int64
 	Head, Conclusion, Title, Summary, Token, ExternalID string
 	CompletedAt                                         time.Time
@@ -91,6 +95,7 @@ type GitHub struct {
 	mu            sync.Mutex
 	pulls         map[int]Pull
 	base          string
+	private       bool
 	checks        string
 	nextRun       int64
 	runs          map[int64]string // run id -> head
@@ -338,6 +343,9 @@ func (g *GitHub) latestCheckRun(head string) (PostedCheckRun, bool) {
 			latest = p
 		} else if p.Method == http.MethodPatch && p.ID == latest.ID {
 			latest.Title, latest.Summary = p.Title, p.Summary
+			if p.Conclusion != "" {
+				latest.Conclusion = p.Conclusion
+			}
 		}
 	}
 	return latest, latest.ID != 0
@@ -350,8 +358,8 @@ type PullRead struct{ Path, Token string }
 // ServePullReads makes the fake answer the REST read of each pull request it holds, and of its
 // commits, as GitHub does, where it answers 404 otherwise: the one read of a pull request
 // Dispatch's attribution makes (delivery.Attributor.RefreshPullRequestHead). The pull request is
-// open at the head it holds, its head repository Repo unless it is a fork's, its title Title and
-// its body empty, and it has no commits to list. A number the fake does not hold is 404.
+// open at the head it holds, its head repository Repo unless it is a fork's, its title Title, its
+// body Body and its commits' messages Commits. A number the fake does not hold is 404.
 func (g *GitHub) ServePullReads() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -416,7 +424,11 @@ func (g *GitHub) pullAnswer(w http.ResponseWriter, path string) {
 	case !g.servePulls || err != nil || !held || (tail != "" && tail != "commits" && tail != "files"):
 		g.encode(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
 	case tail == "commits":
-		g.encode(w, http.StatusOK, []any{})
+		commits := make([]any, len(p.Commits))
+		for i, message := range p.Commits {
+			commits[i] = map[string]any{"commit": map[string]any{"message": message, "author": map[string]any{"date": "2026-01-01T00:00:00Z"}}}
+		}
+		g.encode(w, http.StatusOK, commits)
 	case tail == "files" && g.changedFiles == nil:
 		g.encode(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
 	case tail == "files":
@@ -437,7 +449,7 @@ func (g *GitHub) pullAnswer(w http.ResponseWriter, path string) {
 			headRepo = "fork/r"
 		}
 		g.encode(w, http.StatusOK, map[string]any{
-			"number": n, "title": p.Title, "body": "", "html_url": fmt.Sprintf("https://github.com/%s/pull/%d", Repo, n),
+			"number": n, "title": p.Title, "body": p.Body, "html_url": fmt.Sprintf("https://github.com/%s/pull/%d", Repo, n),
 			"state": "open", "merged": false, "updated_at": "2026-01-01T00:00:00Z",
 			"head": map[string]any{"ref": p.HeadRef, "sha": p.Head, "repo": map[string]any{"full_name": headRepo}},
 			"base": map[string]any{"ref": p.BaseRef},
@@ -564,6 +576,13 @@ type Harness struct {
 	reviews   int
 }
 
+// NewPublicationGitHub serves check writes without setting up a conflict-worker repository.
+func NewPublicationGitHub(t *testing.T) (*GitHub, *githubapp.Client) {
+	t.Helper()
+	gh := &GitHub{t: t, checks: "write", nextRun: 1000, runs: map[int64]string{}}
+	return gh, appClient(t, gh)
+}
+
 // NewHarness seeds the caller's migrated test database with Repo at the origin's main, read
 // just now and requiring ci-ok. It starts a conflict worker over the origin fixture and an
 // evaluator for Repo on a held fake clock.
@@ -629,7 +648,9 @@ func (h *Harness) RequireCodeOwnerReview(codeOwners string) {
 
 // Issue writes issue key of project, open, at priority (none for a negative priority) and board
 // rank rank, as a new issue or over the one there. The window ranks it by that board rank, then
-// its creation time, then its key; its priority orders nothing.
+// its creation time, then its key; its priority orders nothing. A project Issue makes has Repo as
+// its default repository, so the issue is one of Repo's, which a pull request's claim or key must
+// name; a project the test made before keeps its own.
 func (h *Harness) Issue(key, project string, priority int, rank string) {
 	h.t.Helper()
 	number, err := strconv.Atoi(key[strings.LastIndex(key, "-")+1:])
@@ -640,11 +661,22 @@ func (h *Harness) Issue(key, project string, priority int, rank string) {
 	if priority >= 0 {
 		stored = &priority
 	}
-	h.Exec(`insert into projects (key, name, default_assignee) values ($1, $1, 'alice') on conflict do nothing`, project)
+	h.Exec(`insert into projects (key, name, default_assignee, default_repo) values ($1, $1, 'alice', $2) on conflict do nothing`, project, Repo)
 	h.Exec(`
 		insert into issues (key, project_key, number, title, status, priority, created_by, rank)
 		values ($1, $2, $3, $1, 'todo', $4, '{"kind":"system","id":"merge-window-test"}', $5)
 		on conflict (key) do update set priority = excluded.priority, rank = excluded.rank`, key, project, number, stored, rank)
+}
+
+// SetPrivate makes Repo private, or public, as the fake answers the read of its queue and as the
+// recorded read holds it, so a pass before the reconcile's next read judges it so too. A harness
+// starts with Repo public.
+func (h *Harness) SetPrivate(private bool) {
+	h.t.Helper()
+	h.GitHub.mu.Lock()
+	h.GitHub.private = private
+	h.GitHub.mu.Unlock()
+	h.Exec(`update merge_window_repositories set private = $2 where repo = $1`, Repo, private)
 }
 
 // BlockedBy records issue as blocked by each of targets: each target is a start prerequisite of
@@ -688,6 +720,7 @@ func (h *Harness) Deliver(payload map[string]any) {
 		head := delivery.PullRequestHead{
 			Repo: Repo, Number: number, HeadSHA: fmt.Sprint(payload["head_sha"]), HeadRef: fmt.Sprint(payload["head_ref"]),
 			BaseRef: fmt.Sprint(payload["base_ref"]), State: "open", Title: fmt.Sprint(payload["title"]),
+			URL: fmt.Sprintf("https://github.com/%s/pull/%d", Repo, number),
 		}
 		now := time.Now()
 		head.CheckedAt, head.AttributionComplete = &now, true
@@ -725,6 +758,14 @@ func (h *Harness) pr(n int, action string) map[string]any {
 func (h *Harness) Open(n int, issue, head, headRef, baseRef string) {
 	h.t.Helper()
 	h.OpenFrom(n, issue, head, headRef, baseRef, Repo)
+}
+
+// OpenLinked opens the pull request and stores the issue's exact external link to it.
+func (h *Harness) OpenLinked(n int, issue, head, headRef, baseRef string) {
+	h.t.Helper()
+	h.Open(n, issue, head, headRef, baseRef)
+	h.Exec(`insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
+		issue, fmt.Sprintf("https://github.com/%s/pull/%d", Repo, n))
 }
 
 // OpenFrom is Open from a branch of headRepo, a fork where it is not Repo. The fake GitHub holds
@@ -1042,9 +1083,20 @@ func (h *Harness) Pass() time.Time {
 
 // Posted is every create and patch the fake GitHub took, in order.
 func (h *Harness) Posted() []PostedCheckRun {
-	h.GitHub.mu.Lock()
-	defer h.GitHub.mu.Unlock()
-	return append([]PostedCheckRun(nil), h.GitHub.posted...)
+	return h.GitHub.Posted()
+}
+
+// LandLatePatch records a PATCH that GitHub applies after the caller lost its answer.
+func (g *GitHub) LandLatePatch(run PostedCheckRun) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.posted = append(g.posted, run)
+}
+
+func (g *GitHub) Posted() []PostedCheckRun {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.posted)
 }
 
 // appClient is a GitHub App client, signed with the test binary's App key (githubtest.Key), of the
@@ -1124,7 +1176,8 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/check-runs") && strings.Contains(path, "/commits/"):
 		g.publicationReads++
 		filter := r.URL.Query().Get("filter")
-		if r.URL.Query().Get("check_name") != mergewindow.CheckRunName || (filter != "latest" && filter != "all") || r.URL.Query().Get("per_page") != "100" {
+		checkName := r.URL.Query().Get("check_name")
+		if (checkName != checknames.MergeWindowCheck && checkName != checknames.DispatchVerificationCheck) || (filter != "latest" && filter != "all") || r.URL.Query().Get("per_page") != "100" {
 			g.t.Errorf("unbounded or unfiltered check observation: %s", r.URL)
 		}
 		if g.publicationReadFailures > 0 {
@@ -1137,7 +1190,7 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		accepted := map[int64]PostedCheckRun{}
 		var ids []int64
 		for _, p := range g.posted {
-			if p.Head != head {
+			if p.Head != head || p.Name != checkName {
 				continue
 			}
 			if appID := r.URL.Query().Get("app_id"); appID != "" && appID != strconv.FormatInt(g.runApp(p.ID), 10) {
@@ -1152,6 +1205,9 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 			} else {
 				run := accepted[p.ID]
 				run.Title, run.Summary = p.Title, p.Summary
+				if p.Conclusion != "" {
+					run.Conclusion = p.Conclusion
+				}
 				accepted[p.ID] = run
 			}
 		}
@@ -1177,7 +1233,7 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		runs := []any{}
 		for _, id := range ids[start:end] {
 			run := accepted[id]
-			runs = append(runs, map[string]any{"id": run.ID, "name": mergewindow.CheckRunName, "head_sha": head,
+			runs = append(runs, map[string]any{"id": run.ID, "name": run.Name, "head_sha": head,
 				"conclusion": run.Conclusion, "completed_at": run.CompletedAt, "app": map[string]any{"id": g.runApp(id)},
 				"external_id": run.ExternalID, "output": map[string]any{"title": run.Title, "summary": run.Summary}})
 		}
@@ -1194,7 +1250,7 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 			g.encode(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
 			return
 		}
-		g.encode(w, http.StatusOK, map[string]any{"id": id, "name": mergewindow.CheckRunName, "head_sha": head, "app": map[string]any{"id": g.runApp(id)}})
+		g.encode(w, http.StatusOK, map[string]any{"id": id, "name": checknames.MergeWindowCheck, "head_sha": head, "app": map[string]any{"id": g.runApp(id)}})
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/installation"):
 		owner, _, _ := strings.Cut(strings.TrimPrefix(path, "/repos/"), "/")
 		id := g.installations[owner]
@@ -1292,7 +1348,7 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 			Output                   struct{ Title, Summary string }
 			CompletedAt              time.Time `json:"completed_at"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&run); err != nil || run.Name != mergewindow.CheckRunName || run.Status != "completed" || !commitid.Valid(run.HeadSHA) {
+		if err := json.NewDecoder(r.Body).Decode(&run); err != nil || (run.Name != checknames.MergeWindowCheck && run.Name != checknames.DispatchVerificationCheck) || run.Status != "completed" || !commitid.Valid(run.HeadSHA) {
 			g.t.Errorf("a check run create the window should not make: %+v, %v", run, err)
 		}
 		var fault *CheckCreateFault
@@ -1307,7 +1363,7 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		g.nextRun++
 		id := g.nextRun
 		g.runs[id] = run.HeadSHA
-		g.posted = append(g.posted, PostedCheckRun{Method: http.MethodPost, ID: id, Head: run.HeadSHA, Conclusion: run.Conclusion, Title: run.Output.Title, Summary: run.Output.Summary,
+		g.posted = append(g.posted, PostedCheckRun{Method: http.MethodPost, ID: id, Name: run.Name, Status: run.Status, Head: run.HeadSHA, Conclusion: run.Conclusion, Title: run.Output.Title, Summary: run.Output.Summary,
 			Token: strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), ExternalID: run.ExternalID, CompletedAt: run.CompletedAt})
 		if fault != nil {
 			if fault.After != nil {
@@ -1329,13 +1385,14 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPatch && strings.Contains(path, "/check-runs/"):
 		id, _ := strconv.ParseInt(path[strings.LastIndex(path, "/")+1:], 10, 64)
 		var patch struct {
-			Output struct{ Title, Summary string }
+			Conclusion, Status string
+			Output             struct{ Title, Summary string }
 		}
 		head, ok := g.runs[id]
 		if err := json.NewDecoder(r.Body).Decode(&patch); err != nil || !ok {
 			g.t.Errorf("a patch of run %d: %v (known run %v)", id, err, ok)
 		}
-		g.posted = append(g.posted, PostedCheckRun{Method: http.MethodPatch, ID: id, Head: head, Title: patch.Output.Title, Summary: patch.Output.Summary,
+		g.posted = append(g.posted, PostedCheckRun{Method: http.MethodPatch, ID: id, Name: g.latestCheckName(id), Status: patch.Status, Conclusion: patch.Conclusion, Head: head, Title: patch.Output.Title, Summary: patch.Output.Summary,
 			Token: strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")})
 		g.encode(w, http.StatusOK, map[string]any{"id": id})
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/repos/"+Repo+"/pulls/"):
@@ -1343,6 +1400,15 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 	default:
 		githubtest.Unexpected(g.t, w, r)
 	}
+}
+
+func (g *GitHub) latestCheckName(id int64) string {
+	for _, run := range g.posted {
+		if run.Method == http.MethodPost && run.ID == id {
+			return run.Name
+		}
+	}
+	return ""
 }
 
 func (g *GitHub) encode(w http.ResponseWriter, status int, v any) {
@@ -1450,7 +1516,7 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 					"position": len(entries) + 1, "state": "AWAITING_CHECKS"})
 			}
 		}
-		data["repository"] = map[string]any{"nameWithOwner": Repo, "defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": g.base}},
+		data["repository"] = map[string]any{"nameWithOwner": Repo, "isPrivate": g.private, "defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": g.base}},
 			"mergeQueue": map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": entries}}}
 	case strings.Contains(body.Query, "pullRequests(states:OPEN"):
 		pulls := g.sorted()

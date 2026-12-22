@@ -169,6 +169,63 @@ interface StyleIdCache {
 const MAX_STYLE_SNAPSHOT_ENTRIES = 1024;
 const MAX_STYLE_SNAPSHOT_CHARACTERS = 1_048_576;
 
+/** What one top-level rule tells `idsUsedByStyles`: whether it and every rule nested in it leave
+ *  ids irrelevant to fonts, and the ids its selectors name. */
+interface RuleVerdict {
+  readonly safe: boolean;
+  readonly ids: readonly string[];
+}
+
+/** Each top-level rule's verdict by its kind and its text, which hold all the verdict reads: a
+ *  grouping rule's text holds its nested rules' selectors and declarations. A page reads its sheets
+ *  again at every change of any of them (a code-split chunk's sheet arriving, a host taking out a
+ *  rule and putting it back), so a rule read before is not read again. Shared by every editor of
+ *  this realm, as a verdict depends on nothing else. Its keys hold at most four snapshots' worth
+ *  of text; past that it starts again empty. */
+const ruleVerdicts = new Map<string, RuleVerdict>();
+const MAX_RULE_VERDICT_CHARACTERS = 4 * MAX_STYLE_SNAPSHOT_CHARACTERS;
+let ruleVerdictCharacters = 0;
+
+/** Whether `rule`, and each rule nested in it, leaves ids irrelevant to fonts. The ids its
+ *  selectors name are added to `ids`. */
+function ruleIsSafe(rule: CSSRule, ids: Set<string>): boolean {
+  const styled = rule as CSSStyleRule;
+  if (rule.type === 1) {
+    // A hash escaped inside a utility class is not an id selector. Escapes elsewhere
+    // remain uncertain, including escaped attribute names and pseudo-classes.
+    const selector = styled.selectorText
+      .replace(/\.(?:\\(?:[0-9a-f]{1,6}\s?|[^\r\n\f])|[-\w\u0080-\uffff])+/gi, "")
+      .replace(/#([-\w\u0080-\uffff]+)/g, (_, id: string) => {
+        ids.add(id.toLowerCase());
+        return "";
+      });
+    if (/[#\\]|\[\s*(?:[-\w*]*\|)?id\b|:target\b|\/\*/i.test(selector)) return false;
+  } else if (
+    ![4, 5, 7, 8, 10, 12].includes(rule.type) &&
+    rule.constructor.name !== "CSSLayerBlockRule" &&
+    rule.constructor.name !== "CSSLayerStatementRule" &&
+    rule.constructor.name !== "CSSContainerRule" &&
+    rule.constructor.name !== "CSSNestedDeclarationsRule" &&
+    rule.constructor.name !== "CSSPropertyRule"
+  ) {
+    return false;
+  }
+  const initial = (rule as CSSRule & { initialValue?: string }).initialValue ?? "";
+  if (styled.style !== undefined || initial !== "") {
+    const declarations = `${styled.style?.cssText ?? ""} ${initial}`
+      .replace(/\\([0-9a-f]{1,6})\s?|\\(.)/gi, (_, hex: string | undefined, character: string) =>
+        hex === undefined ? character : String.fromCodePoint(Number.parseInt(hex, 16))
+      )
+      .replace(/\/\*[\s\S]*?\*\//g, "");
+    if (/\battr\(\s*(?:[-\w*]*\|)?id\b/i.test(declarations)) return false;
+  }
+  const nested = rule as CSSGroupingRule;
+  if (nested.cssRules !== undefined) {
+    for (const inner of nested.cssRules) if (!ruleIsSafe(inner, ids)) return false;
+  }
+  return true;
+}
+
 function idsUsedByStyles(root: Element, cache: StyleIdCache): ReadonlySet<string> | undefined {
   const document = root.ownerDocument;
   if (root.getRootNode() !== document) {
@@ -177,11 +234,12 @@ function idsUsedByStyles(root: Element, cache: StyleIdCache): ReadonlySet<string
     cache.dirty = true;
     return undefined;
   }
-  let sheets: CSSStyleSheet[];
   const snapshot: string[] = [];
+  // Each top-level rule with its text, the snapshot's entry for it.
+  const rules: { readonly rule: CSSRule; readonly text: string }[] = [];
   let cacheable = true;
   try {
-    sheets = [...document.styleSheets, ...(document.adoptedStyleSheets ?? [])];
+    const sheets = [...document.styleSheets, ...(document.adoptedStyleSheets ?? [])];
     let characters = 0;
     for (const sheet of sheets) {
       const context = JSON.stringify([sheet.href, sheet.disabled, sheet.media.mediaText]);
@@ -211,6 +269,7 @@ function idsUsedByStyles(root: Element, cache: StyleIdCache): ReadonlySet<string
           break;
         }
         snapshot.push(text);
+        rules.push({ rule, text });
       }
       if (!cacheable) break;
     }
@@ -233,55 +292,35 @@ function idsUsedByStyles(root: Element, cache: StyleIdCache): ReadonlySet<string
   cache.dirty = true;
   if (!cacheable) return undefined;
   const ids = new Set<string>();
-  const rulesAreSafe = (rules: CSSRuleList): boolean => {
-    for (const rule of rules) {
-      const styled = rule as CSSStyleRule;
-      if (rule.type === 1) {
-        // A hash escaped inside a utility class is not an id selector. Escapes elsewhere
-        // remain uncertain, including escaped attribute names and pseudo-classes.
-        const selector = styled.selectorText
-          .replace(/\.(?:\\(?:[0-9a-f]{1,6}\s?|[^\r\n\f])|[-\w\u0080-\uffff])+/gi, "")
-          .replace(/#([-\w\u0080-\uffff]+)/g, (_, id: string) => {
-            ids.add(id.toLowerCase());
-            return "";
-          });
-        if (/[#\\]|\[\s*(?:[-\w*]*\|)?id\b|:target\b|\/\*/i.test(selector)) return false;
-      } else if (
-        ![4, 5, 7, 8, 10, 12].includes(rule.type) &&
-        rule.constructor.name !== "CSSLayerBlockRule" &&
-        rule.constructor.name !== "CSSLayerStatementRule" &&
-        rule.constructor.name !== "CSSContainerRule" &&
-        rule.constructor.name !== "CSSNestedDeclarationsRule" &&
-        rule.constructor.name !== "CSSPropertyRule"
-      ) {
-        return false;
-      }
-      const initial = (rule as CSSRule & { initialValue?: string }).initialValue ?? "";
-      if (styled.style !== undefined || initial !== "") {
-        const declarations = `${styled.style?.cssText ?? ""} ${initial}`
-          .replace(
-            /\\([0-9a-f]{1,6})\s?|\\(.)/gi,
-            (_, hex: string | undefined, character: string) =>
-              hex === undefined ? character : String.fromCodePoint(Number.parseInt(hex, 16))
-          )
-          .replace(/\/\*[\s\S]*?\*\//g, "");
-        if (/\battr\(\s*(?:[-\w*]*\|)?id\b/i.test(declarations)) return false;
-      }
-      const nested = rule as CSSGroupingRule;
-      if (nested.cssRules !== undefined && !rulesAreSafe(nested.cssRules)) return false;
-    }
-    return true;
-  };
   try {
-    if (sheets.every((sheet) => rulesAreSafe(sheet.cssRules))) {
-      cache.snapshot = snapshot;
-      cache.ids = ids;
-      return ids;
+    for (const { rule, text } of rules) {
+      const key = `${rule.constructor.name}\n${text}`;
+      let verdict = ruleVerdicts.get(key);
+      if (verdict === undefined) {
+        const named = new Set<string>();
+        verdict = { safe: ruleIsSafe(rule, named), ids: [...named] };
+        if (ruleVerdictCharacters + key.length > MAX_RULE_VERDICT_CHARACTERS) {
+          ruleVerdicts.clear();
+          ruleVerdictCharacters = 0;
+        }
+        ruleVerdicts.set(key, verdict);
+        ruleVerdictCharacters += key.length;
+      }
+      if (!verdict.safe) {
+        // The same sheets give the same verdict, so they are kept, with no ids, and read again
+        // only once they change.
+        cache.snapshot = snapshot;
+        return undefined;
+      }
+      for (const id of verdict.ids) ids.add(id);
     }
   } catch {
     // An opaque sheet can contain contextual selectors just as a readable one can.
+    return undefined;
   }
-  return undefined;
+  cache.snapshot = snapshot;
+  cache.ids = ids;
+  return ids;
 }
 
 function replacedTextBlock(

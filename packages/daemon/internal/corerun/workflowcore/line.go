@@ -23,10 +23,16 @@ type line struct {
 
 // linesOf is the line of each task of stored, in task id order, and the one line of today's steps
 // for a run with no plan rows, which merges. A plan with no one task that merges
-// (record.StoredPlan.MergingTask: more than one task no task needs, which plan.Supported refuses)
-// gives the line of a task that stands at its retro or its merge that retro and merge, as the
-// engine's walk resolves those places of any task (Walk.resolveSite), so the runs of that place
-// read as the core's own and not as runs of no place.
+// (record.StoredPlan.MergingTask: more than one task no task needs, which plan.Supported refuses,
+// and not one of them standing at its merge with every other done) gives the line of a task that
+// stands at its retro or its merge that retro and merge, as the engine's walk resolves those places
+// of any task (Walk.resolveSite), so the runs of that place read as the core's own and not as runs
+// of no place. The load refuses such a plan of an issue whose change has not merged where its two
+// or more tasks record no needs (record.SinksHold, record.NeedsUnrecorded, record.ChangeMerged,
+// Load), so such lines reach the core only of an issue in verifying or at done, of a held issue
+// for the delivery of an owe (workflow.EventDelivered), the one event Load lets through the hold,
+// which closes that owe and steps no work, and from a plan whose needs are recorded, which intake
+// refuses with more than one such task and only rows no writer of a plan stores hold.
 func linesOf(stored *record.StoredPlan) []line {
 	if stored == nil {
 		return []line{{steps: record.TodaysSteps, phases: phase.Order}}
@@ -174,6 +180,7 @@ func (l line) lineSteps(project, issue string) ([]workflow.LineStep, error) {
 			Implements: tp.Kind == record.PlaceStep && step.Type == plan.TypeImplementation}
 		if tp.Kind == record.PlaceStep && found {
 			read.Attests, read.Type, read.Owner = record.AttestingStep(step), string(step.Type), step.PlanAgent().Owner()
+			read.Key = step.AgentKey
 		}
 		steps[i] = read
 	}

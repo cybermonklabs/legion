@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/checknames"
 )
 
 // QueueCaps is each repository's queue cap, by the repository's name as the window's repository
@@ -45,11 +47,11 @@ func ParseQueueCaps(raw string, repos []string) (QueueCaps, error) {
 	return caps, nil
 }
 
-// Apply is s with its repository's cap only while its required checks name CheckRunName. It is
+// Apply is s with its repository's cap only while its required checks name merge-window. It is
 // the one place a cap enters a snapshot, so the evaluator and tail removal read the setting alike.
 func (caps QueueCaps) Apply(s Snapshot) Snapshot {
 	s.QueueCap = 0
-	if slices.Contains(s.RequiredChecks, CheckRunName) {
+	if slices.Contains(s.RequiredChecks, checknames.MergeWindowCheck) {
 		s.QueueCap = caps[s.Repo]
 	}
 	return s
@@ -84,7 +86,7 @@ func (w *window) candidate(k int, h headJudgement) (capCandidate, bool) {
 			return capCandidate{}, false
 		case Free:
 			c.subjects = append(c.subjects, h.members[m])
-			c.ready = c.ready || w.readiness[h.members[m]].Ready
+			c.ready = c.ready || w.rankReady(h.members[m])
 		}
 	}
 	for _, i := range c.subjects {
@@ -93,15 +95,16 @@ func (w *window) candidate(k int, h headJudgement) (capCandidate, bool) {
 				c.below = append(c.below, x)
 			}
 		}
-		if c.ready && !w.readiness[i].Ready {
+		ready := w.rankReady(i)
+		if c.ready && !ready {
 			continue
 		}
-		for _, s := range w.sources[i] {
+		for _, s := range w.sources[i].holds {
 			if !slices.Contains(c.sources, s) {
 				c.sources = append(c.sources, s)
 			}
 		}
-		if since := w.readiness[i].Since; !since.IsZero() && (c.since.IsZero() || since.Before(c.since)) {
+		if since := w.readiness[i].Since; ready && !since.IsZero() && (c.since.IsZero() || since.Before(c.since)) {
 			c.since = since
 		}
 	}

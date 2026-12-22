@@ -15,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
 // resultsFixtureDir is where Dispatch's captured answers live, from this package.
@@ -149,7 +151,7 @@ func TestIssueResultsReadsEachCheckState(t *testing.T) {
 			_, _ = w.Write(body)
 		}))
 		defer server.Close()
-		client := New(server.URL, BearerTransport(dispatchToken, nil))
+		client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
 		var decoded IssueResults
 		var err error
 		if at == "" {
@@ -244,7 +246,7 @@ func TestIssueChildrenReadsTheChildrenAndFallsBackOnADispatchWithoutTheRead(t *t
 	rowWithAChild := written(http.StatusOK, `{"key":"ACME-1","project":"ACME","title":"A parent","status":"triage","parent":null,"rank":"U",`+
 		`"labels":[],"last_seq":3,"resolved_repo":"acme/widgets","blocked_by":[],"claim":null,"external_links":[],"children":[`+
 		`{"key":"ACME-2","title":"A child","status":"backlog","subtree_done":0,"subtree_total":1,`+
-		`"active_at":"2026-01-01T00:00:05Z","external_links":[]}]}`)
+		`"active_at":"2026-01-01T00:00:05Z","external_links":[],"blockers":[]}]}`)
 	rowWithNoChild := written(http.StatusOK, `{"key":"ACME-1","project":"ACME","title":"A parent","status":"triage","parent":null,"rank":"U",`+
 		`"labels":[],"last_seq":3,"resolved_repo":"acme/widgets","blocked_by":[],"claim":null,"external_links":[],"children":[]}`)
 	includeRefused := written(http.StatusBadRequest, `{"code":"INVALID_QUERY","error":"include names children, which this route does not answer"}`)
@@ -293,7 +295,7 @@ func TestIssueChildrenReadsTheChildrenAndFallsBackOnADispatchWithoutTheRead(t *t
 			}))
 			defer server.Close()
 			records := &keptRecords{}
-			client := New(server.URL, BearerTransport(dispatchToken, nil), Logs(slog.New(records)))
+			client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil), Logs(slog.New(records)))
 
 			got, err := client.IssueChildren(context.Background(), "ACME-1")
 			switch {
@@ -336,7 +338,7 @@ func TestIssueRowKeepsItsLinks(t *testing.T) {
 		writeJSON(t, w, map[string]any{"key": "ACME-1", "external_links": []map[string]any{{"url": "https://github.com/acme/widgets/pull/70", "kind": "github_pr"}, {"url": "https://tracker.example/ACME-1"}}})
 	}))
 	defer server.Close()
-	issue, err := New(server.URL, BearerTransport(dispatchToken, nil)).IssueRow(context.Background(), "ACME-1")
+	issue, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).IssueRow(context.Background(), "ACME-1")
 	if err != nil {
 		t.Fatalf("read the issue: %v", err)
 	}

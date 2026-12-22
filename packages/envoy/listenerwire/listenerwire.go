@@ -786,7 +786,8 @@ type SubscribeResponse struct {
 	Warnings []string `json:"warnings,omitempty"`
 	// Delivery is the session's delivery, present whenever the registration carried a delivery
 	// object.
-	Delivery *DeliveryAnswer `json:"delivery,omitempty"`
+	Delivery       *DeliveryAnswer `json:"delivery,omitempty"`
+	SubagentDirect bool            `json:"subagent_direct,omitempty"`
 }
 
 // DeliveryAnswer is the delivery field of a registration's answer. Every registration the

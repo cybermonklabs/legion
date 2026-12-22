@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  `scripts/e2e/daemon-go-job.sh` runs main's own tests that failed in its Job. The Job puts first
+  on `PATH` the jj the tested tree's `.github/ci-tools.yaml` pins, as CI does, so the pinned-jj test
+  runs that binary. The pod has no Docker, so the Job builds the tested tree's NATS image helper and
+  gives it the nats-server release binary, which the helper now runs as a process
+  (`TESTNATS_SERVER_<release>`); the daemon's real-server grant tests run in the Job. The
+  client now needs PyYAML also with `--no-nats`.
+  A whole-package step takes its test names from Go on the tested checkout and fails if a result
+  is missing. Dispatch API tests that need pg_stat_statements run on their own PostgreSQL server.
+time: 2026-12-22T08:26:53Z
+custom:
+  Issue: INFRA-3570

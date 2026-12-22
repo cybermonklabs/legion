@@ -656,30 +656,27 @@ export function documentTextRead(page: Page, artifactId: string): DocumentTextRe
   };
 }
 
-export interface HeldRead {
-  /** Serves every held read, and every read after it. */
-  readonly release: () => Promise<void>;
-}
-
-/** Holds one read of the page's, so a row decides when its answer lands. */
-async function holdRead(page: Page, read: string): Promise<HeldRead> {
+/** Holds the Inbox's read of one comment thread until the row lets the server answer it. */
+export async function holdThreadReplies(page: Page, threadId: string) {
+  const read = `**/api/v1/comments/${threadId}`;
   const held = Promise.withResolvers<void>();
+  let requested = false;
   await page.route(read, async (route) => {
+    if (route.request().method() !== "GET") {
+      await route.fallback();
+      return;
+    }
+    requested = true;
     await held.promise;
     await route.continue();
   });
   return {
+    requested: () => requested,
     release: async () => {
       held.resolve();
       await page.unroute(read);
     },
   };
-}
-
-/** Holds the read that serves a document's comment threads, so the thread under the opened
- *  block is drawn only once the row lets it be. */
-export function holdThreadReplies(page: Page, artifactId: string): Promise<HeldRead> {
-  return holdRead(page, `**/api/v1/artifacts/${artifactId}/comments`);
 }
 
 // ---------------------------------------------------------------------------
