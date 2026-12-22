@@ -15,6 +15,7 @@ go_library(
 
 go_test(
     name = "buckets_test",
+    size = "medium",
     srcs = [
         "break_glass_test.go",
         "buckets_test.go",
@@ -22,7 +23,7 @@ go_test(
         "recreate_test.go",
         "restore_test.go",
     ],
-    deadline = 1800,  # keep
+    deadline = 300,  # keep
     embed = [":buckets"],
     race = "on",  # keep
     # The real broker refusal controls wait for unanswered requests. Run independent cases in

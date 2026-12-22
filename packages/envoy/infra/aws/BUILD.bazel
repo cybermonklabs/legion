@@ -69,6 +69,7 @@ go_library(
 
 go_test(
     name = "aws_test",
+    size = "medium",
     srcs = [
         "dispatch_defaults_test.go",
         "dispatch_master_secret_test.go",
@@ -99,7 +100,7 @@ go_test(
         # TestTheComponentsBundleIsTheImagesBundle compares the embedded bundle with the image's.
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
     ],
-    deadline = 1800,  # keep
+    deadline = 300,  # keep
     embed = [":aws"],
     race = "on",  # keep
     deps = [
