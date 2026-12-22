@@ -803,6 +803,7 @@ MODULES = {
         "Cores.Workflow.CaseRules",
     ],
     "Cores.Workflow.Fact": [
+        "Cores.Workflow.C5Queue",
         "Cores.Workflow.ReviewHandler",
         "Cores.Workflow.Step",
     ],

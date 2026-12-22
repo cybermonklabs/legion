@@ -1,3 +1,4 @@
+import Cores.Workflow.C5Queue
 import Cores.Workflow.Step
 import Cores.Workflow.ReviewHandler
 
@@ -47,12 +48,6 @@ The names are in namespace `Workflow.Progress`.
 -/
 
 namespace Workflow
-
-/-- Strictly before in the order the copy keeps its occupants in (`rememberRunningAgent`, `Step.lean:79-86`; Go's,
-`core/workflow/agent_wait.go:98-101`): by task, then place. -/
-def OccBefore (a b : AgentOccupant) : Prop := a.task < b.task ∨ a.task = b.task ∧ a.place < b.place
-
-instance (a b : AgentOccupant) : Decidable (OccBefore a b) := by unfold OccBefore; infer_instance
 
 namespace Progress
 
