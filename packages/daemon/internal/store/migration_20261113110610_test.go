@@ -18,7 +18,7 @@ const dropUpdateAnswerMarksVersion = 20261113110610
 //
 // What the migration must not take with it is the claim. A claim in an open round, answered, is
 // written before the migration, and after it the release's own claim read
-// (Store.EveryClaimOfProject, claimSelect) reads it back with its round, its reasons, its answer
+// (claimSelect, through projectClaimsForTest) reads it back with its round, its reasons, its answer
 // and its head as they were, and with an opening, which the reset below sets to the migration's
 // moment.
 func TestTheClaimsUpdateAnswerMarksAreGoneAfter20261113110610(t *testing.T) {

@@ -1,6 +1,8 @@
 {
   "kinds": {
+    "capture-read": false,
     "consumer-age": false,
+    "consumer-drill": false,
     "daemon": false,
     "dispatch": true,
     "edge-listener": true,

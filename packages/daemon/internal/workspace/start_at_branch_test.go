@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 // nextBranch is the issue branch of every StartAtBranch test.
@@ -103,13 +102,13 @@ func (f *branchFixture) advanceMain() string {
 }
 
 // start is StartAtBranch of the issue's branch in the fixture's workspace (startAt).
-func (f *branchFixture) start() (runtime.StartedAt, error) {
+func (f *branchFixture) start() (StartedAt, error) {
 	f.t.Helper()
 	return f.startAt(nextBranch)
 }
 
 // startAt is StartAtBranch of bookmark in the fixture's workspace, as the shim runs it (runner).
-func (f *branchFixture) startAt(bookmark string) (runtime.StartedAt, error) {
+func (f *branchFixture) startAt(bookmark string) (StartedAt, error) {
 	f.t.Helper()
 	return StartAtBranch(f.runner(), f.jj, f.ws, bookmark, "main", f.mergedHead)
 }
@@ -127,7 +126,7 @@ func (f *branchFixture) runner() func(args ...string) (string, error) {
 // pod update round make.
 func (f *branchFixture) work() []string {
 	f.t.Helper()
-	_, _, work, err := ReadWork(f.runner(), f.jj, f.ws, nil)
+	_, _, work, err := ReadWork(f.runner(), f.jj, f.ws, f.t.TempDir(), nil)
 	if err != nil {
 		f.t.Fatalf("ReadWork: %v", err)
 	}
@@ -178,7 +177,7 @@ func TestStartAtBranchMovesTheWorkingCopyToTheMovedBranch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StartAtBranch: %v", err)
 	}
-	if want := (runtime.StartedAt{Moved: true, From: old, At: merged}); started != want {
+	if want := (StartedAt{Moved: true, From: old, At: merged}); started != want {
 		t.Fatalf("StartAtBranch = %+v, want %+v", started, want)
 	}
 	if got := f.read("parents(@)"); got != merged {
@@ -210,7 +209,7 @@ func TestStartAtBranchMovesUnderJJsDefaultForUnreachableCommits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StartAtBranch: %v", err)
 	}
-	if want := (runtime.StartedAt{Moved: true, From: old, At: merged}); started != want {
+	if want := (StartedAt{Moved: true, From: old, At: merged}); started != want {
 		t.Fatalf("StartAtBranch = %+v, want %+v", started, want)
 	}
 	if got := f.inWorkspace("log", "-r", "parents(@)", "--no-graph", "-T", "commit_id"); got != merged {
@@ -241,7 +240,7 @@ func TestStartAtBranchStartsAtTheBranchsCommitNotARefNamedWithItsID(t *testing.T
 			if err != nil {
 				t.Fatalf("StartAtBranch: %v", err)
 			}
-			if want := (runtime.StartedAt{Moved: true, From: old, At: merged}); started != want {
+			if want := (StartedAt{Moved: true, From: old, At: merged}); started != want {
 				t.Errorf("StartAtBranch = %+v, want %+v", started, want)
 			}
 			if got := f.read("parents(@)"); got != merged {
@@ -251,8 +250,8 @@ func TestStartAtBranchStartsAtTheBranchsCommitNotARefNamedWithItsID(t *testing.T
 	}
 }
 
-// A move leaves the old working copy as no working copy, and the idle release and the pod update
-// round count only work a working copy or a bookmark reaches (WorkRevset). So a working copy that
+// A move leaves the old working copy as a side head that no working copy and no bookmark reaches,
+// where a role no longer sees its work (leftBehindRevset). So a working copy that
 // reaches work no bookmark and no tag holds is refused with that work and its ways out, and does
 // not move: the working copy's own edit, and a commit under it that no push reached. The same
 // commit held by a local bookmark moves, since the release still counts it through the bookmark.
@@ -316,10 +315,51 @@ func TestStartAtBranchRefusesToLeaveWorkOnlyTheWorkingCopyReaches(t *testing.T) 
 	})
 }
 
+// A job can write in the working copy while a start runs: the role's own, which no longer holds its
+// next task, or another role's whose step has ended. An edit written after the start's first read,
+// here while its fetch runs, is read again right before the move, with a snapshot, and the start is
+// refused as it is for an edit made before the first read: the working copy does not move, and the
+// work the idle release and the pod update round count still holds the edit. The fault: the read
+// of the work a move would leave behind ran once, before the fetch, so a later snapshot (the
+// fetch's, while it took one, else `jj new`'s own) took the edit into the old working copy, and
+// `jj new` moved the working copy to the branch, whose tree does not hold it: the edit was left on
+// a change no working copy and no bookmark reaches.
+func TestStartAtBranchRefusesAnEditWrittenAfterItsFirstRead(t *testing.T) {
+	t.Parallel()
+	f := newBranchFixture(t)
+	parents := f.read("parents(@)")
+	f.squashMerge()
+	inner, wrote := f.runner(), false
+	run := func(args ...string) (string, error) {
+		if !wrote && slices.Contains(args, "fetch") {
+			wrote = true
+			f.writeIn(f.ws, "notes.txt")
+		}
+		return inner(args...)
+	}
+	started, err := StartAtBranch(run, f.jj, f.ws, nextBranch, "main", f.mergedHead)
+	if !wrote {
+		t.Fatal("the start ran no fetch to write the edit during")
+	}
+	if err == nil {
+		t.Fatalf("StartAtBranch = %+v, want a refusal: the move would leave the edit written during the fetch to no working copy and no bookmark", started)
+	}
+	for _, want := range []string{"reaches work that no bookmark and no tag holds", "The working copy did not move.", "then start again"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal %q does not say %q", err, want)
+		}
+	}
+	if got := f.read("parents(@)"); got != parents {
+		t.Fatalf("the working copy's parents are %q after the refusal, want %q", got, parents)
+	}
+	if edit, counted := f.workingCopy(), f.work(); !slices.Contains(counted, edit) {
+		t.Fatalf("the work ReadWork counts after the refusal is %v, want the edited working copy %s in it", counted, edit)
+	}
+}
+
 // An edit no snapshot has read when the start begins is work a move would leave behind: the
 // start's first read snapshots it, so the start refuses to move and names it. Unlike the subtests
-// above, nothing here snapshots the edit before the start does, so the test fails if that read
-// stops snapshotting.
+// above, nothing here snapshots the edit before the start does: the start's own reads must.
 func TestStartAtBranchRefusesAnEditNoSnapshotHasRead(t *testing.T) {
 	t.Parallel()
 	f := newBranchFixture(t)
@@ -451,7 +491,7 @@ func TestStartAtBranchChangesNothingWhereTheWorkspaceIsAtTheBranch(t *testing.T)
 	if err != nil {
 		t.Fatalf("the second StartAtBranch: %v", err)
 	}
-	if want := (runtime.StartedAt{From: at, At: merged}); started != want {
+	if want := (StartedAt{From: at, At: merged}); started != want {
 		t.Fatalf("the second StartAtBranch = %+v, want %+v", started, want)
 	}
 	if got := f.workingCopy(); got != at {
@@ -465,9 +505,18 @@ func TestStartAtBranchChangesNothingWhereTheWorkspaceIsAtTheBranch(t *testing.T)
 // Each jj command run without --ignore-working-copy first snapshots the working copy, and a
 // snapshot reads every file of it: on the checkout of a large repository under a slow filesystem
 // one takes about a minute, so a start whose fetch snapshots too spends its budget before it moves.
-// The start snapshots the working copy to read it, at its first command, and `jj new` snapshots it
-// again to move it. No other command of the start snapshots: the fetch, the track and the reads
-// that follow the first one leave the working copy alone.
+// The start snapshots the working copy to read it, at its first command, and again at its read
+// right before the move, of the work the move would leave behind; `jj new` snapshots it to move it.
+// No other command of the start snapshots: the fetch, the track and the reads between leave the
+// working copy alone.
+//
+// An edit written after the first read is in none of the reads before the one right before the
+// move, which snapshots it and refuses the move: `jj new`'s own snapshot would take the edit into
+// the working copy it leaves, and move the working copy to the branch, whose tree does not hold the
+// edit, leaving it on a change no working copy and no bookmark reaches
+// (TestStartAtBranchRefusesAnEditWrittenAfterItsFirstRead). So a start whose every command after
+// its first read meets a new edit takes one snapshot after that read, the read's, and does not
+// move; one that also snapshotted at its fetch or its track would take two.
 func TestStartAtBranchSnapshotsOnlyToReadTheWorkingCopyAndToMoveIt(t *testing.T) {
 	t.Parallel()
 	t.Run("a start that changes nothing snapshots at its first read alone", func(t *testing.T) {
@@ -483,29 +532,30 @@ func TestStartAtBranchSnapshotsOnlyToReadTheWorkingCopyAndToMoveIt(t *testing.T)
 	})
 	// A move refuses to leave an edit its first read snapshots, so the edits begin after that read,
 	// whose snapshot then reads no change and records nothing.
-	t.Run("a move snapshots after its first read only to move", func(t *testing.T) {
+	refusedAfterOneSnapshot := func(t *testing.T, f *branchFixture) {
+		t.Helper()
+		started, snapshots, err := f.snapshotsOfStart(1)
+		if err == nil || started.Moved {
+			t.Fatalf("StartAtBranch = %+v, %v; want a refusal of the edits written after its first read", started, err)
+		}
+		if !strings.Contains(err.Error(), "reaches work that no bookmark and no tag holds") {
+			t.Fatalf("StartAtBranch = %v, want the refusal of work the move would leave behind", err)
+		}
+		if snapshots != 1 {
+			t.Fatalf("the start took %d snapshots of the working copy after its first read, want 1, its read's right before the move", snapshots)
+		}
+	}
+	t.Run("a move snapshots after its first read only right before the move", func(t *testing.T) {
 		t.Parallel()
 		f := newBranchFixture(t)
 		f.squashMerge()
-		started, snapshots, err := f.snapshotsOfStart(1)
-		if err != nil || !started.Moved {
-			t.Fatalf("StartAtBranch = %+v, %v; want a move to the moved branch", started, err)
-		}
-		if snapshots != 1 {
-			t.Fatalf("the start took %d snapshots of the working copy after its first read, want 1, its move's", snapshots)
-		}
+		refusedAfterOneSnapshot(t, f)
 	})
-	t.Run("a move that tracks the recreated branch snapshots after its first read only to move", func(t *testing.T) {
+	t.Run("a move that tracks the recreated branch snapshots after its first read only right before the move", func(t *testing.T) {
 		t.Parallel()
 		f := newBranchFixture(t)
 		f.recreateBranch()
-		started, snapshots, err := f.snapshotsOfStart(1)
-		if err != nil || !started.Moved {
-			t.Fatalf("StartAtBranch = %+v, %v; want a move to the recreated branch", started, err)
-		}
-		if snapshots != 1 {
-			t.Fatalf("the start took %d snapshots of the working copy after its first read, want 1, its move's", snapshots)
-		}
+		refusedAfterOneSnapshot(t, f)
 	})
 }
 
@@ -513,7 +563,7 @@ func TestStartAtBranchSnapshotsOnlyToReadTheWorkingCopyAndToMoveIt(t *testing.T)
 // on (0 for every one) runs with a file in the working copy that no snapshot has read, and how
 // many snapshots of the working copy those commands took: jj records an operation for each
 // snapshot that reads a change, so each such command that snapshots records one.
-func (f *branchFixture) snapshotsOfStart(first int) (runtime.StartedAt, int, error) {
+func (f *branchFixture) snapshotsOfStart(first int) (StartedAt, int, error) {
 	f.t.Helper()
 	run, ran := f.runner(), 0
 	edited := func(args ...string) (string, error) {
@@ -707,7 +757,7 @@ func TestStartAtBranchMovesPastAnotherWorkspacesWorkingCopy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StartAtBranch: %v", err)
 	}
-	if want := (runtime.StartedAt{Moved: true, From: old, At: merged}); started != want {
+	if want := (StartedAt{Moved: true, From: old, At: merged}); started != want {
 		t.Fatalf("StartAtBranch = %+v, want %+v", started, want)
 	}
 	if got := f.read("parents(@)"); got != merged {
@@ -744,7 +794,7 @@ func TestStartAtBranchMovesAfterAFetchLeftTheMergedHeadHeldByNothing(t *testing.
 	if err != nil {
 		t.Fatalf("the second StartAtBranch: %v", err)
 	}
-	if want := (runtime.StartedAt{Moved: true, From: old, At: merged}); started != want {
+	if want := (StartedAt{Moved: true, From: old, At: merged}); started != want {
 		t.Fatalf("the second StartAtBranch = %+v, want %+v", started, want)
 	}
 	if got := f.read("parents(@)"); got != merged {
@@ -768,7 +818,7 @@ func TestStartAtBranchMovesWhenTheBranchWasDeletedThenRecreated(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StartAtBranch: %v", err)
 	}
-	if want := (runtime.StartedAt{Moved: true, From: old, At: recreated}); started != want {
+	if want := (StartedAt{Moved: true, From: old, At: recreated}); started != want {
 		t.Fatalf("StartAtBranch = %+v, want %+v", started, want)
 	}
 	if got := f.read("parents(@)"); got != recreated {
@@ -796,8 +846,8 @@ func (f *branchFixture) recreateBranch() string {
 
 // An empty merged head is refused before the start fetches or runs any jj command: without the
 // merged pull request's final head the start cannot tell that pull request's commits from work only
-// this workspace holds. The working copy does not move, and no bookmark is created or moved. The
-// wire refuses an empty mergedHead too (shimwire.StartAtBranch.Validate).
+// this workspace holds. The working copy does not move, and no bookmark is created or moved.
+// `legion working-copy` refuses --base without --merged-head too, before it runs anything.
 func TestStartAtBranchRefusesWithoutAMergedHead(t *testing.T) {
 	t.Parallel()
 	f := newBranchFixture(t)
@@ -841,7 +891,7 @@ func TestStartAtBranchMovesWhenTheCloneLacksTheMergedHead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StartAtBranch: %v", err)
 	}
-	if want := (runtime.StartedAt{Moved: true, From: old, At: merged}); started != want {
+	if want := (StartedAt{Moved: true, From: old, At: merged}); started != want {
 		t.Fatalf("StartAtBranch = %+v, want %+v", started, want)
 	}
 }

@@ -1,6 +1,8 @@
 package mergewindowtest_test
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,7 +17,9 @@ func TestMain(m *testing.M) { os.Exit(mergewindowtest.Main(m)) }
 
 // Each origin is a test's own copy of the binary's one origin: what one origin's test pushes,
 // serves or moves aside reaches no other origin, made before the change or after it, and the copy
-// keeps the configuration origin.sh gives the repository.
+// keeps the configuration origin.sh gives the repository. Neither the origin's repository nor a
+// clone holds a description file, which only git's template directory writes: the fixture's git
+// reads no template directory, a host path outside the inputs a test target declares.
 func TestEachOriginIsItsTestsOwnCopy(t *testing.T) {
 	t.Parallel()
 	a, b := mergewindowtest.NewOrigin(t), mergewindowtest.NewOrigin(t)
@@ -44,12 +48,21 @@ func TestEachOriginIsItsTestsOwnCopy(t *testing.T) {
 		t.Errorf("b's server answers o/s, which only a serves:\n%s", out)
 	}
 
-	repository := filepath.Join(strings.TrimPrefix(a.URL(), "file://"), "o", "r.git")
+	repository := a.Repository()
 	for key, want := range map[string]string{
 		"uploadpack.allowFilter": "true", "uploadpack.allowAnySHA1InWant": "true", "gc.auto": "0", "maintenance.auto": "false",
 	} {
 		if got, err := git(a, scratch, "config", "--file", filepath.Join(repository, "config"), "--get", key); err != nil || got != want {
 			t.Errorf("a's repository's %s = %q (%v), want %q as origin.sh sets it", key, got, err, want)
+		}
+	}
+
+	for made, path := range map[string]string{
+		"testdata/origin.sh's git init":               filepath.Join(repository, "description"),
+		"the binary's git clone (which Clone copies)": filepath.Join(work, ".git", "description"),
+	} {
+		if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s copied a template directory: it wrote %s (stat error %v)", made, path, err)
 		}
 	}
 
@@ -101,7 +114,7 @@ func TestACommitReachesTheOriginWhetherOrNotTheOriginHeldItsParent(t *testing.T)
 func TestACloneHoldsTheOriginsBranchesAsTheyStand(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
-	repository := filepath.Join(strings.TrimPrefix(o.URL(), "file://"), "o", "r.git")
+	repository := o.Repository()
 	moved := o.SHA("p11")
 	o.Git(t, repository, "update-ref", "refs/heads/main", moved)
 	work := o.Clone(t)

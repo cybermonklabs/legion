@@ -96,6 +96,7 @@
   "children": [
     {
       "active_at": "2026-01-01T00:00:05Z",
+      "blockers": [],
       "external_links": [],
       "key": "ACME-2",
       "status": "backlog",

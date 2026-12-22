@@ -106,6 +106,7 @@ step_test(
         "//packages/envoy:smoke_image",
     ],
     deadline = 900,
+    env = {"BUILDX_METADATA_PROVENANCE": "disabled"},
     env_inherit = [
         "ENVOY_SMOKE_HELD_PORT_IMAGE",
         "ENVOY_SMOKE_IMAGE",

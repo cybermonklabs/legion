@@ -471,6 +471,20 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 			})
 		})
 	}
+	// The ask's count read (QueueAskBacklinkCounts) answers a stored count where one is exact and
+	// counts the rest with the live statement in the same statement, and counts only asks.
+	family("QueueAskBacklinkCounts", func(recorder *recordingQueryer, record recordCall) {
+		record("QueueAskBacklinkCounts", "QueueAskBacklinkCounts of an ask", func() error {
+			batch := &pgx.Batch{}
+			if err := QueueAskBacklinkCounts(ctx, batch, who, []string{"00000000-0000-4000-8000-000000000003"}, map[string]int{}); err != nil {
+				return err
+			}
+			for _, queued := range batch.QueuedQueries {
+				recorder.statements = append(recorder.statements, queued.SQL)
+			}
+			return database.Pool.SendBatch(ctx, batch).Close()
+		})
+	})
 	// Nodes is Node over a batch, ExcerptedNodes is Nodes with each node's excerpt, and
 	// TargetNames is Nodes with each node's name: one target of every kind, so each kind's loader
 	// issues its statement in the one call. BlockTexts reads each kind of block among them in a

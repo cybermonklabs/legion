@@ -30,9 +30,11 @@ close's sorry is the one it reaches, that the result keeps the invariant and `Ke
 | A pass at no head (`HeadsRecorded` false) | `headsUnrecorded_stalls` |
 | A task on main waiting at its merge's gate for another task (`MainGateWaits`) | `mainGate_stalls` |
 | A task idle at its review whose reviewer's report was taken (`ReviewRoundOpen`) | `reviewRound_stalls` |
-| The close's settle leaves a state one more attestation settle pass would change (`SettleUnfixed`) | `settleFixpoint_stalls` |
 | A carried running task idle at a step with nothing owed after a re-admission (`Writes.ReadmitStalls`), one that waited for its agent among them | `readmit_stalls`, `readmit_agent_stalls` |
 | A tree-cleared member left at its step, its pull request deleted, no owe and no run | ProgressProof's `treeClear_route_breaks` (`infra-6532/progress-b`) |
+
+`settleFixpoint_onePass` is the fault the settle's repeated pass removes: one pass of it at a fact's close leaves a
+task passed with its attestation complete, which the copy's settle makes done.
 -/
 
 namespace Workflow
@@ -130,26 +132,28 @@ theorem stalls_static {s : State} {tm : Core.Time} {t : Task} (hc : factOf step 
 
 /-! ## Reading no next move -/
 
-/-- No task of `s` has a next move where no task of `s` waits for nothing, for its agent or for a join, or has its
-read due: every case but M6 needs one of these of its own task (`needsWait` and `startReady` need it unstarted, so
-idle), and M6 needs a next move of another task of `s`. By induction on `NextMove`, so a cycle of waits (M6) has no
-next move. -/
+/-- No task of `s` has a next move where no task of `s` waits for nothing, for its agent or for a join, has its read due,
+or is held by a verifying: every case but M6 needs one of these of its own task (`needsWait` and `startReady` need it
+unstarted, so idle), and M6 needs a next move of another task of `s`. By induction on `NextMove`, so a cycle of waits
+(M6) has no next move. -/
 theorem no_move_all {reaches : Notice → Prop} {s : State}
     (h : ∀ x ∈ s.tasks, ¬ Idle x ∧ ¬ (x.state = TaskRunning ∧ x.wait = WaitAgent) ∧
-      ¬ (x.state = TaskRunning ∧ x.wait = WaitJoin) ∧ ¬ (Attesting x ∧ ReadDue s x)) :
+      ¬ (x.state = TaskRunning ∧ x.wait = WaitJoin) ∧ ¬ (Attesting x ∧ ReadDue s x) ∧
+      ¬ (x.wait = WaitVerifying ∧ ∃ u ∈ s.tasks, u.state = TaskVerifying)) :
     ∀ x, NextMove reaches s x → x ∉ s.tasks := by
   intro x hx
   induction hx with
   | owed hi _ => exact fun hm => (h _ hm).1 hi
   | held _ hs hw => exact fun hm => (h _ hm).2.1 ⟨hs, hw⟩
   | report hi _ => exact fun hm => (h _ hm).1 hi
-  | read ha hr => exact fun hm => (h _ hm).2.2.2 ⟨ha, hr⟩
+  | read ha hr => exact fun hm => (h _ hm).2.2.2.1 ⟨ha, hr⟩
   | join hs hw => exact fun hm => (h _ hm).2.2.1 ⟨hs, hw⟩
   | waitsOn _ hw _ ih => exact fun _ => ih hw.mem
   | notice _ hn _ => exact fun hm => by cases hn <;> exact (h _ hm).1 ‹Idle _›
   | mergeQueued hq => exact fun hm => (h _ hm).1 hq.1
   | needsWait hu => exact fun hm => (h _ hm).1 hu.idle
   | startReady _ hu => exact fun hm => (h _ hm).1 hu.idle
+  | heldByVerifying hw hv => exact fun hm => (h _ hm).2.2.2.2 ⟨hw, hv⟩
 
 /-- A task idle at a step that is neither an acceptance, an implementation nor a merge, at a place above 0, has no next
 move where no start is owed to it and its run's report is not owed: M7's notices need an acceptance, an implementation
@@ -183,6 +187,7 @@ theorem idle_other_no_move {reaches : Notice → Prop} {s : State} {t : Task} (h
   | mergeQueued hq => exact hM hq.2.1
   | needsWait hu => exact h0 hu.2.2
   | startReady _ hu => exact h0 hu.2.2
+  | heldByVerifying hw' => rw [hw] at hw'; exact absurd hw' (by decide +kernel)
 
 /-- A task idle at its merge has no next move where no start is owed to it, its run's report is not owed, and its own
 pull request is neither open, merged nor closed: M7's merge notices read its own pull request merged
@@ -220,14 +225,19 @@ theorem idle_merge_no_move {reaches : Notice → Prop} {s : State} {t : Task} (h
   | mergeQueued hq => exact hOp hq.2.2
   | needsWait hu => exact h0 hu.2.2
   | startReady _ hu => exact h0 hu.2.2
+  | heldByVerifying hw' => rw [hw] at hw'; exact absurd hw' (by decide +kernel)
 
-/-- A task that is neither idle, waiting for its agent nor for a join, whose read is not due, and that waits for no
-other task (the decidable `WaitsForCases` false of every task), has no next move (`not_nextMove`, `Progress.lean`),
-whatever notices reach. -/
+/-- A task that is neither idle, waiting for its agent nor for a join, whose read is not due, that waits for no other
+task (the decidable `WaitsForCases` false of every task) and that no verifying holds, has no next move
+(`not_nextMove`, `Progress.lean`), whatever notices reach. The last premise `hV` excludes the case `heldByVerifying`
+(the task waits for a verifying while a task of `s` verifies); where it is not given, `decide +kernel` decides it on
+the concrete state. -/
 theorem stuck_of {s : State} {t : Task} (hI : ¬ Idle t) (hA : ¬ (t.state = TaskRunning ∧ t.wait = WaitAgent))
     (hJ : ¬ (t.state = TaskRunning ∧ t.wait = WaitJoin)) (hR : ¬ (Attesting t ∧ ReadDue s t))
-    (hW : ∀ u ∈ s.tasks, ¬ WaitsForCases s t u) : ∀ reaches, ¬ NextMove reaches s t :=
-  fun _ => not_nextMove hI hA hJ hR hW
+    (hW : ∀ u ∈ s.tasks, ¬ WaitsForCases s t u)
+    (hV : ¬ (t.wait = WaitVerifying ∧ ∃ u ∈ s.tasks, u.state = TaskVerifying) := by decide +kernel) :
+    ∀ reaches, ¬ NextMove reaches s t :=
+  fun _ => not_nextMove hI hA hJ hR hW hV
 
 /-! ## The steps -/
 
@@ -395,11 +405,11 @@ theorem finishedAttester_stalls :
 /-! ## A pull request that moved after the pass (row: Pull request moved after the pass) -/
 
 /-- Task `a` implements, passed at `h1`, joined at `h1`, and the read of its own head `h1` stands; its own pull request
-is open at `h2`; its run stands. -/
+is closed at `h2`; its run stands. -/
 def movedTask : Task :=
   { (default : Task) with
     id := "a", line := [implStep], «at» := 1, state := TaskPassed, passedHead := "h1", joinedHead := "h1",
-    joinedInputs := [{ key := "head:a", head := "h1" }], pullState := PullRequestOpen, pullHead := "h2",
+    joinedInputs := [{ key := "head:a", head := "h1" }], pullState := PullRequestClosed, pullHead := "h2",
     readComparedKnown := true }
 
 def pullMoved : State :=
@@ -409,11 +419,11 @@ def pullMoved : State :=
 /-- **Stall: `PullMovedAfterPass`** (the classification's row "Pull request moved after the pass; review approved
 behind the head"; after-cutover PR: pull moved after its pass and the approval re-entry,
 `infra-6532/pull-moved-after-pass`). Task `a` passed at `h1` and the read of its own head stands, while its own pull
-request is open at `h2` (a push after the pass, which the engine's GitHub write records). The close changes nothing:
-`finishAttested` needs its pull request at its joined head (`passedHeadCurrent`), and #10082's `returnLacking` returns
-only a read that lacks an input or a head no read can serve (`returnsLacking`, `Step.lean:961-964`). Its read stands,
-so none is due, and it waits for no task. With the rule (`ProgressCloseCx.pullMoved_control` on b66fed97) the settle
-returns `a` to its implementation (M1). -/
+request stands closed at `h2`. The close changes nothing: `finishAttested` needs its pull request at its joined head or
+at a head to which only merges of main lead from it (`passedHeadCurrent`, `carriedTo`); the read of whether they do is
+asked, and a pass it finds stale is returned, only of an open pull request (`forwardDue`, `movedFrom`). Its
+read stands, so none is due, and it waits for no task. Of an open pull request the settle asks that read
+(`MergesOfMain.passed_unanswered_asks`). -/
 theorem pullMoved_stalls :
     Stalls pullMoved [] 300 [] [] movedTask ∧ factOf step pullMoved [] 300 [] [] = pullMoved ∧ Kept pullMoved ∧
       Close.PullMovedAfterPass pullMoved := by
@@ -551,10 +561,13 @@ def doneImpl : Task :=
   { (default : Task) with id := "a", line := [implStep], «at» := 1, state := TaskDone, passedHead := "h1", joinedHead := "h1" }
 
 /-- Task `w` implements nothing; it needs `a` and waits for its attestation at its test, place 1, whose row is not
-written. -/
+written. It joined once, on `a` at `h1` (its joined head `h1`): the settle's rejoin before a first join (LEGION
+2026-12-19 11:30:16Z, `SettleAttest.RejoinsUnjoined`) takes only a task with no joined head and no run at its first
+attesting place. -/
 def unstoodWait : Task :=
   { (default : Task) with
-    id := "w", line := [testStep], «at» := 1, state := TaskRunning, wait := WaitAttestation, needs := ["a"] }
+    id := "w", line := [testStep], «at» := 1, state := TaskRunning, wait := WaitAttestation, needs := ["a"],
+    joinedHead := "h1", joinedInputs := [{ key := "a", head := "h1" }], joinAttempt := 1 }
 
 def workUnstood : State :=
   { (default : State) with attests := true, tasks := [doneImpl, unstoodWait], runningAgentsKnown := true }
@@ -565,11 +578,12 @@ def unstoodRank (x : String) : Nat := if x = "w" then 1 else 0
 /-- **Stall: a wait for attestation whose work does not stand** (`WorkNotStanding`, its non-implementing, off-main
 part; the classification's row "Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1)";
 after-cutover PR: the review handler as an engine write, `infra-6532/review-handler`). Task `w` implements nothing, is
-not on main, and waits for its attestation at its test, its input `a` done, while its row there is not completed and
-holds no approval (the engine's review handler writes a decision on a row no report completed). The close changes
-nothing: #10082's settle skips a wait whose work does not stand (`Step.lean:493-494`). No run of `w` stands, so no
-read is due, and it waits for no task. With the unstood rejoin (`ProgressCloseCx.workUnstood_control` on b66fed97) the
-settle rejoins it (M5). -/
+not on main, has joined once, and waits for its attestation at its test, its input `a` done, while its row there is not
+completed and holds no approval (the engine's review handler writes a decision on a row no report completed). The close
+changes nothing: #10082's settle skips a wait whose work does not stand (`Step.lean`'s `settlePass`) unless it
+waits before its first join (`Close.Cx.workNotStanding_unjoined_rejoins`). No run of `w` stands, so no read is due, and it
+waits for no task. With the unstood rejoin (`ProgressCloseCx.workUnstood_control` on b66fed97) the settle rejoins it
+(M5). -/
 theorem workNotStanding_stalls :
     Stalls workUnstood [] 300 [] [] unstoodWait ∧ factOf step workUnstood [] 300 [] [] = workUnstood ∧
       Kept workUnstood ∧ Close.WorkNotStanding workUnstood ∧ implements unstoodWait = false ∧
@@ -682,7 +696,7 @@ theorem reviewRound_stalls :
   simp only [roundFact, FactActs, ActsOK, CloseOK]
   decide +kernel
 
-/-! ## The settle's one pass (row: Settle fixpoint) -/
+/-! ## The settle's one pass -/
 
 /-- `w` at its implementation step, its run open, its own pull request merged to main. -/
 def w0 : Task := { (default : Task) with
@@ -707,10 +721,8 @@ def tA : Task := { (default : Task) with
     { key := "w", head := "hw" }], readComparedKnown := true }
 
 /-- Before the fact: `w`'s implementer completed at `hw` (its row), `u`'s tester passed `w` at `hw` (its row and its
-evidence), `w`'s run open; the issue's pull request is open at `hw`. After ProgressProof's fixture `sA`
-(`Witnesses/SettleAgain.lean` on b66fed97, `wA` the state after the event), whose tester failed `w` and moved on through
-its gate only because its work is on main: since the waiting rejoin takes such an attester (`Step.lean:500`,
-`OnMainRejoin.rejoins_waiting_on_main`), the tester here passes. -/
+evidence), `w`'s run open; the issue's pull request is open at `hw`. The state is `Witnesses/SettleAgain.lean`'s
+`preSpared` with `tAs`: the tester passes, so the waiting rejoin (`OnMainRejoin.rejoins_waiting_on_main`) spares it. -/
 def settleOnce : State :=
   { (default : State) with
     attests := true, tasks := [w0, u0, tA],
@@ -727,9 +739,10 @@ def settleOnce : State :=
     openRuns := [{ generation := 0, task := "w", place := 1, role := Implementer, claim := "i", entry := 1,
                    retroOpen := false }] }
 
-/-- The issue's own pull request's event at `hw`, for `w`. -/
+/-- The issue's own pull request's event at `hw`, for `w`: the core derives it own, as it has the Repo and Number of
+`settleOnce`'s pull request (`State.ownsPullRequest`). -/
 def passes : Event := NewPullRequest 4 {
-  task := "w", own := true, tells := false,
+  task := "w", tells := false,
   pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "hw" } }
 
 def settleFact : List Act := [.event passes]
@@ -737,8 +750,8 @@ def settleFact : List Act := [.event passes]
 /-- The state the fact's close settles. -/
 def beforeSettle : State := runActs step settleOnce settleFact
 
-/-- The close's one pass of the settle of the attestations over that state (`settleFix`, `ProgressCloseLacking.lean`). -/
-def settledOnce : Stepping := settleAttestations { s := beforeSettle, effects := [], «at» := 5 }
+/-- One pass of the settle of the attestations over that state (`settlePass`). -/
+def settledOnce : Stepping := settlePass { s := beforeSettle, effects := [], «at» := 5 }
 
 /-- The fact's result. -/
 def settleResult : State := factOf step settleOnce settleFact 5 [] []
@@ -746,24 +759,23 @@ def settleResult : State := factOf step settleOnce settleFact 5 [] []
 /-- `u` needs `w`, `t` needs `u`. -/
 def rankA (x : String) : Nat := if x = "w" then 0 else if x = "u" then 1 else 2
 
-/-- **Stall: the close's settle leaves a state one more attestation settle pass would change** (the classification's
-row "Settle fixpoint"; after-cutover PR: settle fixpoint, `infra-6532/settle-fixpoint`). The fact: the issue's own pull
-request's event moves `w` on (its implementer's row at the pull request's head): `w` passed. The close's one pass of
-the settle of the attestations (`settleAttestations`, `Step.lean:469-509`) finishes before it moves: `t`'s finish
-waits for `u`, which then moves on (its tester's pass of `w` at `w`'s head) to passed. So `t` passed with its
-attestation complete, which one more settle makes done, while the close leaves it passed. `u` and `w` stand on main, so
-`t` waits for no task, and its read stands, so it has no next move. With the fixpoint (`Witnesses/SettleAgain.lean` on
-b66fed97) the same close makes `t` done. -/
-theorem settleFixpoint_stalls :
-    Stalls settleOnce settleFact 5 [] [] tA ∧ Inv settleResult ∧ Kept settleResult ∧ Close.SettleUnfixed settledOnce ∧
-      ((settleAttestations settledOnce).s.tasks.getD 2 default).state = TaskDone ∧
-      (settledOnce.s.tasks.getD 2 default).state = TaskPassed := by
-  refine ⟨⟨by inv_dec rankA, by decide +kernel, ?_, by decide +kernel, by decide +kernel, by decide +kernel, ?_⟩,
-    by unfold settleResult; inv_dec rankA, by decide +kernel, by unfold Close.SettleUnfixed; decide +kernel,
-    by decide +kernel, by decide +kernel⟩
-  · simp only [settleFact, FactActs, ActsOK, CloseOK]
-    decide +kernel
-  · exact stuck_of (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+/-- **The one-pass fault of the close's settle.** The fact: the issue's own pull request's event moves `w` on (its
+implementer's row at the pull request's head): `w` passed. One pass of the settle of the attestations (`settlePass`)
+finishes before it moves: `t`'s finish waits for `u`, which then moves on (its tester's pass of `w` at `w`'s head) to
+passed. So one pass leaves `t` passed with its attestation complete (`settledOnce`), and the next pass changes the
+tasks. The copy's settle repeats its pass until a pass changes nothing, so it makes `t` done, and so does the fact's
+close (`settleResult`). -/
+theorem settleFixpoint_onePass :
+    Inv settleOnce ∧ Kept settleOnce ∧ FactActs step 5 [] [] settleOnce [] settleFact ∧ Inv settleResult ∧
+      Kept settleResult ∧ (settledOnce.s.tasks.getD 2 default).state = TaskPassed ∧
+      SettleAttest.AttestationComplete settledOnce.s (settledOnce.s.tasks.getD 2 default) ∧
+      (settlePass settledOnce).s.tasks ≠ settledOnce.s.tasks ∧
+      ((settleAttestations { s := beforeSettle, effects := [], «at» := 5 }).s.tasks.getD 2 default).state = TaskDone ∧
+      (settleResult.tasks.getD 2 default).state = TaskDone := by
+  refine ⟨by inv_dec rankA, by decide +kernel, ?_, by unfold settleResult; inv_dec rankA, by decide +kernel,
+    by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
+  simp only [settleFact, FactActs, ActsOK, CloseOK]
+  decide +kernel
 
 /-! ## A re-admission that carries a running task (row: p-guarantee-reach PR-9) -/
 
@@ -953,9 +965,9 @@ info: 'Workflow.Progress.Stalls.headsUnrecorded_stalls' depends on axioms: [prop
 /-- info: 'Workflow.Progress.Stalls.reviewRound_stalls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms reviewRound_stalls
 /--
-info: 'Workflow.Progress.Stalls.settleFixpoint_stalls' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Workflow.Progress.Stalls.settleFixpoint_onePass' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
-#guard_msgs in #print axioms settleFixpoint_stalls
+#guard_msgs in #print axioms settleFixpoint_onePass
 /-- info: 'Workflow.Progress.Stalls.readmit_stalls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms readmit_stalls
 /--
