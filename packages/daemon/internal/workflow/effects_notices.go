@@ -137,8 +137,7 @@ func ChildReenteredNotice(child, root string) record.Notice {
 // its first phase (Engine.StartFirstPhase), its reason naming that phase, first, the first step of
 // the child's plan (planning on today's default steps), saying why it starts now and that the
 // child's own architect starts with it. waited is every issue the child's mirror row still names,
-// in Dispatch's own order, all of them done by now: the last of them closed, which is what freed
-// the child.
+// in Dispatch's own order. Each wait has ended, but the links do not say how.
 //
 // Empty, the child's own links say nothing about why it starts, and the reason says what is true
 // of every child the line starts instead: it reached the front of the waiting line and took a
@@ -160,9 +159,10 @@ func ChildReenteredNotice(child, root string) record.Notice {
 // the architect above the child — and not phase-finished: no phase of the child ended, it is
 // beginning its first.
 func ChildStartedNotice(child, root string, first phase.Phase, waited []string) record.Notice {
-	why := fmt.Sprintf("every issue it waited on (%s) is done", strings.Join(waited, ", "))
-	if len(waited) == 0 {
-		why = "it reached the front of the waiting line and took an admission slot"
+	why := "it reached the front of the waiting line and took an admission slot"
+	if len(waited) != 0 {
+		why = fmt.Sprintf("it no longer waits on %s: each is done or has its required merges on the default branch",
+			strings.Join(waited, ", "))
 	}
 	reason := fmt.Sprintf("%s starts %s under %s: %s. Its own architect starts with it and owns it while that architect "+
 		"holds its role: its decomposition, its children and its acceptance. You hear its child-status and child-closed "+
