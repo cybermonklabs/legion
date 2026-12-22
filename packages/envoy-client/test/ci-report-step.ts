@@ -1,5 +1,6 @@
 import { cpSync } from "node:fs";
 import { join } from "node:path";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import type { CIResultsStack, JobRun } from "./ci-results-stack";
 
 // The last step of a CI job as the live tests of packages/envoy's ci-report run it: a checkout of
@@ -128,6 +129,7 @@ export async function runStep(stack: CIResultsStack, step: StepRun): Promise<Rep
         GITHUB_SHA: step.run.sha,
         ...stack.jobEnv(step.run),
         ...step.env,
+        ...bunCacheOff,
       },
       stdout: "pipe",
       stderr: "pipe",
