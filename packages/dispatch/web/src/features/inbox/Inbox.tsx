@@ -94,6 +94,7 @@ import {
   type InboxGroupBy,
   type InboxShow,
   type InboxSort,
+  itemRoute,
   NO_FILTER_VALUE,
 } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
@@ -3036,6 +3037,14 @@ function InboxBody({
       run: () => {
         const owner = inHand("[data-inbox-owner]");
         const row = handRow();
+        // The card's More menu opens the owning page; the shortcut opens the selected Ask.
+        if (row?.kind === "ask") {
+          const route = itemRoute("ask", row.ask, row.ask.document);
+          if (route !== undefined) {
+            navigate(buildReferencePath(route), { replace: false });
+            return;
+          }
+        }
         // An answered ask's short row draws no link to the ask: its owner link opens the issue or
         // document itself, as the Answered by you page's did. `o` opens the ask's own page, as
         // its column's Open page and its card's Open do.
