@@ -195,7 +195,6 @@ test("a type the model gives no state has no state words, and the ask, the check
   expect(Object.keys(NODE_STATE_WORDS.check).sort()).toEqual([
     "failed",
     "no-result",
-    "not-yet-due",
     "older",
     "passed",
     "retracted",
