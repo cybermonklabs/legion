@@ -378,7 +378,8 @@ func TestGoalPublicationAndPersonStartWithAFormerDirectGoal(t *testing.T) {
 
 func TestGoalsFollowArchitectAndRecordOnlyOpenItemsAtClose(t *testing.T) {
 	t.Parallel()
-	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true})
+	trace := &roundTrips{}
+	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true, tracer: trace})
 	managed := createPlainIssue(t, rig.handler, brokerTestProject)
 	created := rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]string{
 		"project": brokerTestProject, "title": "A person closes this issue",
@@ -394,7 +395,7 @@ func TestGoalsFollowArchitectAndRecordOnlyOpenItemsAtClose(t *testing.T) {
 	requireTaken(t, "give the issue to Legion", rig.asPerson(t, http.MethodPatch, issueURL, map[string]any{
 		"labels": []string{"legion"},
 	}), http.StatusOK)
-	publish := func(issue, session string) {
+	publish := func(issue, session string) bool {
 		t.Helper()
 		holders := []issueRoleHolderSetEntry{}
 		if session != "" {
@@ -406,7 +407,10 @@ func TestGoalsFollowArchitectAndRecordOnlyOpenItemsAtClose(t *testing.T) {
 		req := caller.presenting(t, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-session-set", "daemon", map[string]any{
 			"actor": model.Actor{Kind: "session", ID: daemon.Session}, "holders": holders,
 		})
-		requireTaken(t, "publish the architect holder set", rig.serve(req), http.StatusOK)
+		requireTaken(t, "publish the architect holder set", rig.serve(req.WithContext(context.WithValue(req.Context(), countedRead{}, true))), http.StatusOK)
+		trips, batched := trace.takeBatched()
+		takesOwnerLock := func(sql string) bool { return strings.Contains(sql, "as owner_lock") }
+		return slices.ContainsFunc(trips, takesOwnerLock) || slices.ContainsFunc(batched, takesOwnerLock)
 	}
 	readGoal := func(issue string) *model.Goal {
 		t.Helper()
@@ -414,7 +418,9 @@ func TestGoalsFollowArchitectAndRecordOnlyOpenItemsAtClose(t *testing.T) {
 		requireTaken(t, "read the active goal", resp, http.StatusOK)
 		return decodeBody[goalAnswer](t, resp).Goal
 	}
-	publish(managed, "goal-first-architect")
+	if !publish(managed, "goal-first-architect") {
+		t.Fatal("the lock probe missed the first architect publication's owner lock")
+	}
 	original := readGoal(managed)
 	if original == nil || original.Holder.Kind != goalArchitectHolder || deref(original.Holder.SessionID) != "goal-first-architect" {
 		t.Fatalf("initial architect goal = %+v", original)
@@ -489,6 +495,9 @@ func TestGoalsFollowArchitectAndRecordOnlyOpenItemsAtClose(t *testing.T) {
 	}
 	daemonClose()
 	assertClose(managed, original.ID, "goal.ended", goalIssueDone, managedOpen)
+	if publish(managed, "goal-next-architect") {
+		t.Error("repeating the architect publication on a done issue took the owner lock")
+	}
 
 	directOpen := openItem(direct)
 	started := rig.asPerson(t, http.MethodPut, "/api/v2/issues/"+direct+"/goal", map[string]string{"session_id": "goal-direct-holder"})
