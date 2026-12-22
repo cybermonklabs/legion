@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  A Dispatch delivery or Legion state intake's late token write can no longer erase a take-over's
+  start. A token write that the intake had sent and given up on could land after a later write of
+  the same intake, in the same hold or a later one, and clear the start that write recorded. A stop
+  or a lost hold before the create then let the next holder create the durable after the stream's
+  last message, so the messages from the start on were never delivered. Each token write and each
+  take of a hold now records a write id of its own (migration 20261222023259, duty_holds.token_write),
+  and a token write lands only while the row records the id of a write of its own hold that it
+  expects, so a late write finds another id and changes nothing, whatever token was written since.
+  During the rolling release that ships this, a holder still on the build before writes its token
+  as before, so the fix holds once every process runs this build.
+time: 2026-12-19T02:36:14Z
+custom:
+    Issue: pr10697

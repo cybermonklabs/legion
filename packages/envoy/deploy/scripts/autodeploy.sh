@@ -35,9 +35,9 @@ esac
 
 mkdir -p "$BACKUPS"
 
-# The env file owns the deployed tag: the deployer writes it there (env_file set) and reads it back
-# through Compose (deployed_tag), where a value in its own environment would win over the file's and
-# never change, so every poll would deploy the same image again. One it inherits is ignored.
+# The env file owns the deployed reference: the deployer writes it there (env_file set) and reads
+# it back through Compose. A value in the deployer's environment would win over the file's and
+# never change, so an inherited ENVOY_IMAGE_TAG is ignored.
 unset ENVOY_IMAGE_TAG
 
 # env_stage is the staging file a write of the env file holds while it runs (env_file set): it
@@ -163,8 +163,8 @@ compose_values() {
   environment_values read "$what" "$@" <<<"$answer"
 }
 
-# deployed_tag prints the tag the env file names, ENVOY_IMAGE_TAG as Compose interpolates it, the
-# image that serves now; WHAT ends the line it logs when it cannot read it, and it then fails.
+# deployed_tag prints ENVOY_IMAGE_TAG as Compose interpolates it: the tag or pinned reference
+# serving now. WHAT ends the line it logs when it cannot read it, and it then fails.
 deployed_tag() {
   local value
   value=$(compose_values "$1" ENVOY_IMAGE_TAG) || return 1
@@ -181,8 +181,8 @@ deployed_tag() {
 # `env_file set NAME VALUE` makes VALUE the value Compose reads for NAME from the env file: every
 # `NAME=` line, with blanks before it or around `=` or an `export` prefix, is removed and
 # `NAME=VALUE` appended (a `NAME: value` line, which Compose also reads, is kept, and loses to the
-# appended line, which Compose reads last). VALUE is one of the deployer's own, a tag or a schema
-# record, which needs no quoting. The new file is written to a staging file beside the env file,
+# appended line, which Compose reads last). VALUE is one of the deployer's own, an image selector
+# or a schema record, which needs no quoting. The new file is written beside the env file to
 # `.env.stage.XXXXXX`, mode 0600 (mktemp's), which env_stage names so the EXIT trap above removes
 # it, and renamed over the env file, which on one filesystem cannot fail for a reason the write did
 # not already meet; the env file then gets back the target's mode, following an env-file symlink
@@ -216,10 +216,10 @@ env_file() {
   esac
 }
 
-# resolved_settings SHA reads the five settings deploy() checks, as Compose resolves them with the
-# candidate SHA's tag (`docker compose config --format json` over the checked-out compose file and
-# the env file, the dispatch service's environment), into the associative array `resolved`. The
-# JSON, which holds DATABASE_URL with its password, goes from Compose into a shell variable and to
+# resolved_settings SHA IMAGE_REF reads the five settings deploy() checks, as Compose resolves
+# them with the promoted image reference (`docker compose config --format json` over the
+# checked-out compose file and the env file, the dispatch service's environment), into `resolved`.
+# The JSON, which holds DATABASE_URL with its password, goes from Compose into a shell variable and to
 # python3 on its standard input, never into a process argument or the log. It refuses, logging why
 # and no text of Compose's or of the file: when `docker compose` cannot run or python3 is not on
 # PATH, by name; when Compose does not answer within 60 s; when Compose refuses the configuration
@@ -227,11 +227,11 @@ env_file() {
 # answer (environment_values).
 declare -A resolved=()
 resolved_settings() {
-  local sha=$1 err answer values value i=0 status command
+  local sha=$1 image_ref=$2 err answer values value i=0 status command
   local -a names=(DISPATCH_SERVER_URL ENVOY_ACCOUNT_GOOGLE_AUDIENCE ENVOY_ACCOUNT_TOKEN_FILE DATABASE_URL DISPATCH_PORT)
-  command="ENVOY_IMAGE_TAG=$sha docker compose -p $COMPOSE_PROJECT -f $COMPOSE_FILE config"
+  command="ENVOY_IMAGE_TAG=$image_ref docker compose -p $COMPOSE_PROJECT -f $COMPOSE_FILE config"
   err=$(mktemp)
-  answer=$(compose_with_tag "$sha" 60 config --format json 2>"$err") || {
+  answer=$(compose_with_tag "$image_ref" 60 config --format json 2>"$err") || {
     status=$?
     config_failed "$status" "$err" "$command" "not deploying $sha"
     rm -f "$err"
@@ -456,11 +456,12 @@ schema_label() {
   fi
 }
 
-# newest_published_main prints the commit whose image `latest` names, when that commit is one of
-# origin main's last 30. Its caller reads it in a command substitution, so it logs why it prints
-# none on file descriptor 3.
+# newest_published_main prints `<commit>@<digest>` for the image `latest` names, when that commit
+# is one of origin main's last 30. Its caller reads it in a command substitution, so it logs why it
+# prints none on file descriptor 3.
 newest_published_main() {
-  local tip sha fetched latest_sha
+  local tip sha fetched latest latest_digest latest_sha
+  local LC_ALL=C
   # jj's fetch writes to standard error even when nothing changed, so what it wrote is logged
   # only when it failed, on the stop line itself.
   if ! fetched=$(jj -R "$REPO" git fetch 2>&1 >/dev/null); then
@@ -479,21 +480,29 @@ newest_published_main() {
   fi
   # Follow `latest`: release-envoy-listener.yaml annotates it with the commit SHA it promotes,
   # and moves it only for commits whose tree was tested by a passing CI run.
-  # imagetools' template reads the index's org.opencontainers.image.revision annotation,
-  # which `docker manifest inspect` drops.
-  if ! latest_sha=$(timeout 60 docker buildx imagetools inspect \
-    --format '{{index .Manifest.Annotations "org.opencontainers.image.revision"}}' "$IMAGE:latest" 2>/dev/null); then
+  # Read the digest and revision of the same index in one response. The revision is not a
+  # pull reference: an off-main build can overwrite that commit's tag.
+  # Put the annotation first: older Buildx treats templates starting with `{{.Manifest` as
+  # requests for its human-readable report.
+  if ! latest=$(timeout 60 docker buildx imagetools inspect \
+    --format '{{index .Manifest.Annotations "org.opencontainers.image.revision"}}@{{.Manifest.Digest}}' "$IMAGE:latest" 2>/dev/null); then
     log "could not read latest image" >&3
     return 1
   fi
+  latest_sha=${latest%@*}
+  latest_digest=${latest##*@}
   if [[ -z "$latest_sha" ]]; then
     log "latest image has no readable revision annotation" >&3
+    return 1
+  fi
+  if [[ "$latest" != *@* || ! "$latest_digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    log "latest image has no valid sha256 manifest digest" >&3
     return 1
   fi
   # Verify the revision is on main's history.
   while IFS= read -r sha; do
     if [[ "$sha" == "$latest_sha" ]]; then
-      printf '%s\n' "$latest_sha"
+      printf '%s\n' "$latest"
       return 0
     fi
   done < <(jj --ignore-working-copy -R "$REPO" log -r "ancestors(commit_id(\"$tip\"), 30)" --no-graph -T 'commit_id ++ "\n"')
@@ -543,8 +552,8 @@ rollback() {
   local previous="$1"
   local dispatchPort="$2"
   env_file set ENVOY_IMAGE_TAG "$previous" ||
-    log "could not write ENVOY_IMAGE_TAG=$previous to the env file in $COMPOSE_DIR; rolling back with the tag Compose resolves there"
-  if ! compose 300 up -d --no-deps dispatch; then
+    log "could not write ENVOY_IMAGE_TAG=$previous to the env file in $COMPOSE_DIR; restarting the previous image without updating the env file"
+  if ! compose_with_tag "$previous" 300 up -d --no-deps dispatch; then
     log "rollback compose failed for $previous"
     return 1
   fi
@@ -599,7 +608,8 @@ roll_back_or_stop() {
 }
 
 deploy() {
-  local sha="$1"
+  local image_ref="$1"
+  local sha="${image_ref%@*}"
   local previous
   local databaseUrl
   local db_url
@@ -614,14 +624,14 @@ deploy() {
   local redirect
   local expected
 
-  # The tag that serves now, as Compose resolves it, which a failed deploy rolls back to: read by
-  # run_once, which refuses by name a read that fails, so an empty one here is a file naming none.
+  # The reference that serves now, as Compose resolves it, which a failed deploy rolls back to.
+  # run_once refuses a read that fails, so an empty value here is a file naming none.
   previous=$2
   # The settings below are read from Compose's own resolution of the checked-out compose file and
-  # .env with the candidate's tag (resolved_settings), the configuration `up` then starts, never from
+  # .env with the pinned reference (resolved_settings), the configuration `up` then starts, never from
   # the .env's text: Compose expands `${...}`, unquotes, takes an `export` prefix and the shell's
   # value over the file's, and only its reading is what the container gets.
-  resolved_settings "$sha" || return 1
+  resolved_settings "$sha" "$image_ref" || return 1
   origin=${resolved[DISPATCH_SERVER_URL]}
   if [[ -z "$origin" ]]; then
     log "Compose resolves DISPATCH_SERVER_URL empty from the env file in $COMPOSE_DIR; not deploying $sha"
@@ -661,17 +671,17 @@ deploy() {
     log "could not read the schema version (status $status); not deploying $sha"
     return 1
   }
-  # ENVOY_IMAGE_SCHEMA is <tag>:<value>, where <value> stands for the set of migrations the
-  # deployed tag was running against when the deployer first tried to replace it (schema_applied,
-  # above). Kept while that tag stays deployed, it is what a rollback to it needs: a retry after a
-  # failed deploy that migrated starts from the moved schema. A value the deployer before this one
-  # wrote is a bare max(version), which roll_back_or_stop compares the old way. run_once read it,
-  # in the one read of the env file that also gave the deployed tag.
+  # ENVOY_IMAGE_SCHEMA is <ENVOY_IMAGE_TAG>:<value>, where <value> stands for the set of migrations
+  # the previous image ran against when the deployer first tried to replace it. Split at the
+  # last colon: a digest-qualified reference itself contains a colon. Keep the baseline while
+  # that reference is deployed, so retries don't mistake a schema the failed image changed for
+  # the previous image's schema. A legacy value is a bare max(version). run_once read the record
+  # in the same call as the deployed reference.
   recorded=$3
   if [[ -n "$recorded" && "${recorded%:*}" == "$previous" ]]; then
     baseline="${recorded##*:}"
     if [[ ! "$baseline" =~ ^[0-9]+-[0-9]+-[0-9a-f]{64}$ && ! "$baseline" =~ ^[0-9]+$ ]]; then
-      log "ENVOY_IMAGE_SCHEMA in the env file in $COMPOSE_DIR is '$recorded', not <tag>:<max>-<count>-<digest>; not deploying $sha"
+      log "ENVOY_IMAGE_SCHEMA in the env file in $COMPOSE_DIR is '$recorded', not <ENVOY_IMAGE_TAG>:<max>-<count>-<digest>; not deploying $sha"
       return 1
     fi
   else
@@ -689,11 +699,11 @@ deploy() {
     return 1
   fi
   prune_backups
-  if ! compose_with_tag "$sha" 900 pull -q dispatch; then
+  if ! compose_with_tag "$image_ref" 900 pull -q dispatch; then
     log "could not pull $sha; $previous still serves"
     return 1
   fi
-  if ! compose_with_tag "$sha" 300 up -d --no-deps dispatch; then
+  if ! compose_with_tag "$image_ref" 300 up -d --no-deps dispatch; then
     log "compose up failed for $sha"
     roll_back_or_stop "$sha" "$previous" "$baseline" "$dispatchPort"
     return 1
@@ -710,8 +720,8 @@ deploy() {
     roll_back_or_stop "$sha" "$previous" "$baseline" "$dispatchPort"
     return 1
   fi
-  if ! env_file set ENVOY_IMAGE_TAG "$sha"; then
-    log "could not persist deployed tag $sha"
+  if ! env_file set ENVOY_IMAGE_TAG "$image_ref"; then
+    log "could not persist deployed reference $image_ref"
     roll_back_or_stop "$sha" "$previous" "$baseline" "$dispatchPort"
     return 1
   fi
@@ -719,17 +729,20 @@ deploy() {
 }
 
 run_once() {
-  local sha deployed recorded values
-  if sha=$(newest_published_main); then
+  local image_ref sha deployed recorded values
+  if image_ref=$(newest_published_main); then
+    sha=${image_ref%@*}
     python3_ready "not deploying $sha" || return 1
     # A tag that cannot be read is refused by name, never taken for "no tag". The schema record
     # deploy compares comes from the same read of the env file, which no step before it writes.
     values=$(compose_values "could not read the deployed ENVOY_IMAGE_TAG; not deploying $sha" ENVOY_IMAGE_TAG ENVOY_IMAGE_SCHEMA) || return 1
     { IFS= read -r deployed && IFS= read -r recorded; } <<<"$values"
     deployed=${deployed#=}
-    if [[ "$sha" != "$deployed" ]]; then
-      log "main has a newer published image: $sha (deployed $deployed)"
-      deploy "$sha" "$deployed" "${recorded#=}"
+    # An existing tag-only install of this revision stays a no-op. Once pinned, compare both
+    # the revision and digest; only the exact same reference is a no-op.
+    if [[ "$deployed" != "$image_ref" && "$deployed" != "$sha" ]]; then
+      log "main has a newer published image: $image_ref (deployed $deployed)"
+      deploy "$image_ref" "$deployed" "${recorded#=}"
     fi
   fi
 }
