@@ -91,6 +91,258 @@ func TestARejectedReviewWhileATaskVerifiesReturnsNoInput(t *testing.T) {
 	}
 }
 
+// The second route to an unheld reviewer while m verifies is a person's: r's claim fails, which
+// holds r at its review step, and with a passed and m verifying no task runs, so the issue stands
+// held; a person's todo restarts r at that step and entry (releaseHeldRoot, restart). The restart
+// is the person's, so r runs its review again and returns nothing by itself; but its request for
+// changes at r's head must still return no input while m verifies: a stays passed, waiting for the
+// verifying, with no implementer start owed, and the issue stands in verifying. Its control is
+// TestARestartWhereNothingVerifiesWritesNoOwnState. The fault it catches is a todo release that
+// clears the own state, or a rejection after the restart that returns a.
+func TestAReviewerRestartedAfterItsFailedClaimWhileATaskVerifiesReturnsNoInput(t *testing.T) {
+	t.Parallel()
+	rig := reviewerBesideA(t, true)
+	restartAfterFailedClaim(t, rig, claim.RoleReviewer, "rev-r", 1, true)
+	if a := tasksOf(t, rig.pool, rig.engine, waitRoot)["a"]; a.State != record.TaskPassed || a.Counts.Pass != 0 {
+		t.Fatalf("after the todo a = %s, pass %d; want it passed: the restart of r returns nothing", a.State, a.Counts.Pass)
+	}
+	deliverStart(t, rig.pool, waitRoot, "r", claim.RoleReviewer)
+	startsBefore := len(startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a"))
+	rejection := intake.PullRequestReview{Repo: waitRepo, Number: 45, State: "changes_requested", CommitID: "head-r", HeadSHA: "head-r",
+		Author: "maintainer", AuthorCanWrite: true, Body: "A fails its review."}
+	mustTake(t, "the request for changes on r's round", applyFactsRaw(t, rig.pool, rig.engine)("r-rejects-a", rejection))
+	a := tasksOf(t, rig.pool, rig.engine, waitRoot)["a"]
+	starts := len(startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a"))
+	if a.State != record.TaskPassed || a.StepWait != record.StepWaitVerifying || a.Counts.Pass != 0 || starts != startsBefore {
+		t.Fatalf("while m verifies, a = %s at %+v waiting for %q, pass %d, with %d implementer starts after %d; want it held passed, "+
+			"waiting for the verifying, with no start owed", a.State, a.Place, a.StepWait, a.Counts.Pass, starts, startsBefore)
+	}
+	if issue := rig.issue(waitRoot); issue.Phase != phase.Verifying || issue.OwnState != record.IssueVerifying {
+		t.Fatalf("after the request for changes the issue stands in %s with own state %q, want verifying", issue.Phase, issue.OwnState)
+	}
+}
+
+// A person's todo restarts a but cannot start r before a passes again: keeping r at no act must not
+// end the verifying, and the start r gets when a passes must not end it either (startReady). No
+// route of today's release puts a back at its implementation step while m verifies (nothing returns
+// a passed input while a task verifies), so the state the todo releases is seeded: a held at its
+// step 1 on an open run of entry 2, the failed claim's hold, and r waiting at no act, its first
+// step never gone out. The control is the same with m's pull request still open, nothing verifying,
+// and m held at its merge as well, so the root stands held. The earlier release's case of r
+// stopped after its first step is gone: a todo now restarts a held step at its own place and entry
+// (restart), so nothing puts a started r back at no act.
+func TestARestartWaitingForItsNeedDoesNotEndVerifying(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		want record.IssueState
+	}{
+		{name: "m verifies", want: record.IssueVerifying},
+		{name: "control: nothing verifies", want: record.IssueStateNone},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			verifies := tc.want == record.IssueVerifying
+			rig, gen := walkedReviewerBesideA(t, verifies)
+			apply := applyFactsRaw(t, rig.pool, rig.engine)
+			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+				ctx, store := t.Context(), record.NewStore()
+				a := storedTaskID(t, tx, store, waitRoot, gen, "a")
+				if err := store.MoveTask(ctx, tx, a, stepPlace(1), record.TaskRunning); err != nil {
+					return err
+				}
+				if err := store.HoldTask(ctx, tx, a, ""); err != nil {
+					return err
+				}
+				if err := store.MoveTask(ctx, tx, storedTaskID(t, tx, store, waitRoot, gen, "r"), record.TaskPlace{}, record.TaskWaiting); err != nil {
+					return err
+				}
+				if verifies {
+					return nil
+				}
+				return store.HoldTask(ctx, tx, storedTaskID(t, tx, store, waitRoot, gen, "m"), "")
+			})
+			seedRunAt(t, rig.pool, waitRoot, gen, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1},
+				agentClaim(t, waitRoot, "impl-a"), record.RunEntry{Entry: 2}, stepClock, true)
+			standAsRows(t, rig.pool, waitRoot)
+			held := rig.issue(waitRoot)
+			if held.Phase != phase.Held || held.OwnState != tc.want {
+				t.Fatalf("before the todo the issue stands in %s with own state %q, want held with own state %q", held.Phase, held.OwnState, tc.want)
+			}
+			tasks := tasksOf(t, rig.pool, rig.engine, waitRoot)
+			assertHeld(t, tasks, "a", stepPlace(1), "")
+			assertTask(t, tasks, "r", record.TaskWaiting, record.TaskPlace{})
+
+			todo := personsTodo(waitRoot)
+			todo.Seq = held.LastDispatchSeq + 1
+			mustTake(t, "a person's todo on the held root", apply("todo", todo))
+			tasks = tasksOf(t, rig.pool, rig.engine, waitRoot)
+			assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
+			assertTask(t, tasks, "r", record.TaskWaiting, record.TaskPlace{})
+			if issue := rig.issue(waitRoot); issue.OwnState != tc.want {
+				t.Errorf("after the todo, with r waiting at no act, the issue's own state = %q, want %q", issue.OwnState, tc.want)
+			}
+
+			joinsEnd(t, rig.pool, rig.engine, waitRoot)
+			deliverStart(t, rig.pool, waitRoot, "a", claim.RoleImplementer)
+			again := completedBy(t, waitRoot, claim.RoleImplementer, "impl-a", "a", "")
+			again.Generation, again.Commit, again.HandoffRecord = gen, "head-a", "a-again"
+			again.Entry = taskRoleRun(t, rig.pool, rig.engine, waitRoot, "a", claim.RoleImplementer).Entry.Entry
+			mustTake(t, "a's implementation again at head-a", apply("a-again", again))
+			tasks = tasksOf(t, rig.pool, rig.engine, waitRoot)
+			assertTask(t, tasks, "a", record.TaskPassed, stepPlace(1))
+			assertTask(t, tasks, "r", record.TaskRunning, stepPlace(1))
+			if issue := rig.issue(waitRoot); issue.OwnState != tc.want {
+				t.Errorf("after a passed and r started, the issue's own state = %q, want %q", issue.OwnState, tc.want)
+			}
+		})
+	}
+}
+
+// Approval ends the restarted review, not the verification of m's merge. Only the check's pass and
+// the next read can close the merged issue. r runs its review again on entry 2, restarted after its
+// claim failed (restartAfterFailedClaim: a person's todo where m verifies, the architect's retry
+// where it does not), reports at head-r, and its round is approved: r passes, and where m verifies
+// the issue stays in verifying with its checks pending, until the checks close it. The control is
+// the same with m's pull request still open: the approval writes no own state and closes nothing.
+func TestAnApprovedRestartedReviewerDoesNotCloseTheVerifying(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		merged bool
+	}{
+		{name: "m verifies", merged: true},
+		{name: "control: m's pull request still open"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig, gen := walkedReviewerBesideA(t, tc.merged)
+			apply := applyFactsRaw(t, rig.pool, rig.engine)
+			if tc.merged {
+				mustTake(t, "the read of m's checks", apply("read-checks", passingRead(waitRoot, gen)))
+				if check := productionCheck(t, rig.pool, waitRoot); check == nil || !check.Open() {
+					t.Fatalf("production check before restarting r = %+v, want open", check)
+				}
+			}
+			rejoinReviewer(t, rig, gen)
+			restartAfterFailedClaim(t, rig, claim.RoleReviewer, "rev-r", 1, tc.merged)
+			deliverStart(t, rig.pool, waitRoot, "r", claim.RoleReviewer)
+			report := completedBy(t, waitRoot, claim.RoleReviewer, "rev-r", "r", "")
+			report.Generation, report.Commit, report.HandoffRecord = gen, "head-r", "r-reviewed"
+			report.Entry = taskRoleRun(t, rig.pool, rig.engine, waitRoot, "r", claim.RoleReviewer).Entry.Entry
+			mustTake(t, "r's review of head-r", apply("r-reviewed", report))
+			mustTake(t, "the approval of r's round", apply("r-approved", intake.PullRequestReview{
+				Repo: waitRepo, Number: 45, State: "approved", CommitID: "head-r", HeadSHA: "head-r",
+				Author: "maintainer", AuthorCanWrite: true,
+			}))
+			tasks := tasksOf(t, rig.pool, rig.engine, waitRoot)
+			assertTask(t, tasks, "r", record.TaskPassed, stepPlace(1))
+			issue := rig.issue(waitRoot)
+			if !tc.merged {
+				if issue.OwnState != record.IssueStateNone || issue.ClosedOnChecksAt != nil {
+					t.Fatalf("the approval without a merge left own state %q and closed on checks at %v; want neither",
+						issue.OwnState, issue.ClosedOnChecksAt)
+				}
+				return
+			}
+			if issue.OwnState != record.IssueVerifying || issue.Phase != phase.Verifying || issue.ClosedOnChecksAt != nil {
+				t.Fatalf("the approval left the issue in %s with own state %q and closed on checks at %v; want verifying with its checks pending",
+					issue.Phase, issue.OwnState, issue.ClosedOnChecksAt)
+			}
+			closeFromVerifying(t, rig, gen)
+		})
+	}
+}
+
+// The tester's pass enters the restarted attester's second step without ending m's verifying. A
+// request for changes at that step must still hold the passed input instead of returning it. r is
+// a tester then a reviewer of a, running again at its tester's step on entry 2 and restarted after
+// that claim failed (restartAfterFailedClaim); its tester passes at head-r, which moves r to its
+// review, and the review's request for changes fails a. Where m verifies, a stays passed, waiting
+// for the verifying, with no new start; the control, m's pull request still open, returns a to its
+// step 1, pass 1, with one implementer start.
+func TestARejectionAfterARestartedAttesterAdvancesStillHoldsItsInput(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		merged bool
+	}{
+		{name: "m verifies", merged: true},
+		{name: "control: m's pull request still open"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig, gen := walkedAttesterBesideA(t, tc.merged, []string{"tester", "reviewer"}, []claim.Agent{"test-r", "rev-r"})
+			apply := applyFactsRaw(t, rig.pool, rig.engine)
+			if tc.merged {
+				mustTake(t, "the read of m's checks", apply("read-checks", passingRead(waitRoot, gen)))
+				if check := productionCheck(t, rig.pool, waitRoot); check == nil || !check.Open() {
+					t.Fatalf("production check before restarting r = %+v, want open", check)
+				}
+			}
+			runningAgainAt(t, rig, gen, 1, "test-r")
+			restartAfterFailedClaim(t, rig, claim.RoleTester, "test-r", 1, tc.merged)
+			deliverStart(t, rig.pool, waitRoot, "r", claim.RoleTester)
+			test := completedBy(t, waitRoot, claim.RoleTester, "test-r", "r", "pass")
+			test.Generation, test.Commit, test.HandoffRecord = gen, "head-r", "r-tested"
+			test.Entry = taskRoleRun(t, rig.pool, rig.engine, waitRoot, "r", claim.RoleTester).Entry.Entry
+			mustTake(t, "r's passing test at its first step", apply("r-tested", test))
+			tasks := tasksOf(t, rig.pool, rig.engine, waitRoot)
+			assertTask(t, tasks, "r", record.TaskRunning, stepPlace(2))
+			assertTask(t, tasks, "a", record.TaskPassed, stepPlace(1))
+			if tc.merged && rig.issue(waitRoot).OwnState != record.IssueVerifying {
+				t.Error("the move from r's testing to its review ended m's verifying")
+			}
+			deliverStart(t, rig.pool, waitRoot, "r", claim.RoleReviewer)
+			before := len(startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a"))
+			mustTake(t, "the request for changes at r's second step", apply("r-rejected", intake.PullRequestReview{
+				Repo: waitRepo, Number: 45, State: "changes_requested", CommitID: "head-r", HeadSHA: "head-r",
+				Author: "maintainer", AuthorCanWrite: true, Body: "A fails its review.",
+			}))
+			tasks = tasksOf(t, rig.pool, rig.engine, waitRoot)
+			a := tasks["a"]
+			starts := len(startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a"))
+			if !tc.merged {
+				if a.State != record.TaskRunning || a.Place != stepPlace(1) || a.Counts.Pass != 1 || starts != before+1 {
+					t.Fatalf("with nothing verifying, a is %s at %+v, pass %d, with %d starts after %d; want it returned to step 1",
+						a.State, a.Place, a.Counts.Pass, starts, before)
+				}
+				return
+			}
+			if a.State != record.TaskPassed || a.StepWait != record.StepWaitVerifying || a.Counts.Pass != 0 || starts != before {
+				t.Fatalf("while m verifies, a is %s waiting for %q, pass %d, with %d starts after %d; want it held passed with no new start",
+					a.State, a.StepWait, a.Counts.Pass, starts, before)
+			}
+		})
+	}
+}
+
+// The control of TestAReviewerRestartedAfterItsFailedClaimWhileATaskVerifiesReturnsNoInput: a
+// person's todo on a root of one task that a failed claim holds from testing, where nothing
+// verifies. The restart runs the task again at its testing step, the step its hold kept (restart),
+// and leaves the own state the move writes, none; a restart that kept or wrote a verifying where
+// none was would fail here.
+func TestARestartWhereNothingVerifiesWritesNoOwnState(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine, _ := loggedEngine()
+	root := stepRoot(t, pool, phase.Held)
+	root.Hold = &record.Hold{From: phase.Testing}
+	seedAt(t, pool, root, phase.Held)
+	held := taskOf(t, pool, engine, root.Key)
+	if before := issueOf(t, pool, engine, root.Key); before.OwnState == record.IssueVerifying || before.Phase != phase.Held || held.State != record.TaskHeld {
+		t.Fatalf("before the todo %s stands in %s with own state %q and its task %s, want held with no verifying and its task held",
+			root.Key, before.Phase, before.OwnState, held.State)
+	}
+	mustTake(t, "a person's todo on the held root", applyFactsRaw(t, pool, engine)("todo", personsTodo(root.Key)))
+	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskRunning || task.Place != held.Place {
+		t.Fatalf("after the todo the task is %s at %+v, want running again at its testing step %+v", task.State, task.Place, held.Place)
+	}
+	if issue := issueOf(t, pool, engine, root.Key); issue.OwnState != record.IssueStateNone || issue.Phase != phase.Testing {
+		t.Fatalf("after the todo %s stands in %s with own state %q, want testing with no own state", root.Key, issue.Phase, issue.OwnState)
+	}
+}
+
 // Closing a member on its checks ends the whole verification, whether its merging task
 // sorts first or last in the plan's bulk close.
 func TestALingeringMemberEndsVerificationInEitherTaskOrder(t *testing.T) {
@@ -320,10 +572,18 @@ func walkedAttesterBesideA(t *testing.T, merged bool, steps []string, agents []c
 }
 
 // reviewerBesideA is walkedReviewerBesideA with the record main's unguarded rejoin of r seeded:
-// r running again at its review step, its start taken, no wait.
+// r running again at its review step, its start taken, no wait (rejoinReviewer).
 func reviewerBesideA(t *testing.T, merged bool) *waitRig {
 	t.Helper()
 	rig, gen := walkedReviewerBesideA(t, merged)
+	rejoinReviewer(t, rig, gen)
+	return rig
+}
+
+// rejoinReviewer seeds r of walkedReviewerBesideA running again at its review step, its start
+// taken, no wait: the record main's unguarded rejoin left, on a run of entry 2.
+func rejoinReviewer(t *testing.T, rig *waitRig, gen uint64) {
+	t.Helper()
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(t.Context(), `update plan_tasks set state = 'running', step_wait = '', step_wait_since = null
 			where issue = $1 and generation = $2 and task = 'r'`, waitRoot, int64(gen))
@@ -332,5 +592,61 @@ func reviewerBesideA(t *testing.T, merged bool) *waitRig {
 	seedRunAt(t, rig.pool, waitRoot, gen, record.StepPlace{Task: "r", Kind: record.PlaceStep, Place: 1},
 		agentClaim(t, waitRoot, "rev-r"), record.RunEntry{Entry: 2}, stepClock, true)
 	standAsRows(t, rig.pool, waitRoot)
-	return rig
+}
+
+// runningAgainAt seeds r of walkedAttesterBesideA running again at its step place, no wait, on an
+// open run of entry 2 of agent, as rejoinReviewer seeds a reviewer at its one step.
+func runningAgainAt(t *testing.T, rig *waitRig, gen uint64, place int, agent claim.Agent) {
+	t.Helper()
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		ctx, store := t.Context(), record.NewStore()
+		if err := store.MoveTask(ctx, tx, storedTaskID(t, tx, store, waitRoot, gen, "r"), stepPlace(place), record.TaskRunning); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `update plan_tasks set step_wait = '', step_wait_since = null
+			where issue = $1 and generation = $2 and task = 'r'`, waitRoot, int64(gen))
+		return err
+	})
+	seedRunAt(t, rig.pool, waitRoot, gen, record.StepPlace{Task: "r", Kind: record.PlaceStep, Place: place},
+		agentClaim(t, waitRoot, agent), record.RunEntry{Entry: 2}, stepClock, true)
+	standAsRows(t, rig.pool, waitRoot)
+}
+
+// restartAfterFailedClaim fails the claim of r's agent of role, running at place, which holds r
+// there, and restarts r at that place and entry: where m verifies, no task runs, so the issue
+// stands held from r's step, and a person's todo releases it (releaseHeldRoot, restart); where m's
+// pull request is still open, m runs, so the issue is not held, and the architect's retry releases
+// r (retryOrEscalate, restart). It fails the test unless each of those holds and r then runs
+// again at place on the same entry.
+func restartAfterFailedClaim(t *testing.T, rig *waitRig, role claim.Role, agent claim.Agent, place int, merged bool) {
+	t.Helper()
+	apply := applyFactsRaw(t, rig.pool, rig.engine)
+	entry := taskRoleRun(t, rig.pool, rig.engine, waitRoot, "r", role).Entry.Entry
+	mustTake(t, "the failure of r's "+string(role), apply(string(agent)+"-failed", failedClaimOf(t, waitRoot, role, agent)))
+	assertHeld(t, tasksOf(t, rig.pool, rig.engine, waitRoot), "r", stepPlace(place), "")
+	held := rig.issue(waitRoot)
+	if merged {
+		if held.Phase != phase.Held || held.OwnState != record.IssueVerifying {
+			t.Fatalf("after the failure of r's %s the issue stands in %s with own state %q, want held with own state verifying: m's merge still verifies",
+				role, held.Phase, held.OwnState)
+		}
+		todo := personsTodo(waitRoot)
+		todo.Seq = held.LastDispatchSeq + 1
+		mustTake(t, "a person's todo on the held root", apply("todo", todo))
+		if issue := rig.issue(waitRoot); issue.OwnState != record.IssueVerifying {
+			t.Fatalf("after the todo the issue stands in %s with own state %q, want own state verifying: a person's restart of r ends no verifying",
+				issue.Phase, issue.OwnState)
+		}
+	} else {
+		if held.Phase == phase.Held {
+			t.Fatalf("after the failure of r's %s the issue stands held, want it not held: m still runs", role)
+		}
+		mustTake(t, "the architect's retry of r", apply("retry-r", intake.RetryOrEscalate{Issue: waitRoot, Decision: intake.RetryDecision, Reason: "try r again"}))
+	}
+	if r := tasksOf(t, rig.pool, rig.engine, waitRoot)["r"]; r.State != record.TaskRunning || r.Place != stepPlace(place) {
+		t.Fatalf("after its restart r = %s at %+v, want running again at step %d", r.State, r.Place, place)
+	}
+	if again := taskRoleRun(t, rig.pool, rig.engine, waitRoot, "r", role).Entry.Entry; again != entry {
+		t.Fatalf("after its restart r's %s runs entry %d, want the entry %d it ran: a restart keeps the step's place and entry", role, again, entry)
+	}
 }
