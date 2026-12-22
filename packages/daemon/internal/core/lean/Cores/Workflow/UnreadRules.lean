@@ -21,7 +21,8 @@ not returned (`readLacksInput` needs a read that stands), and its read never ask
 - `unread_returns` (06:33Z) and `gate_unread_returns` (08:05Z): over every stepping whose tasks keep the rows'
   contract, a task in `UnreadCase` (passed) or `UnreadGateCase` (waiting for attestation at its merge's gate) is
   returned by the settle's last pass to its last implementation step, its count of returns raised, entered there with
-  its start owed or held (`ReturnsIn`): it is never left waiting.
+  its start owed or held (`ReturnsIn`). `Unread` requires that no task verifies; otherwise the pass holds the task
+  waiting for that verifying.
 - `attester_unread_rejoins` (08:05Z): over every such stepping, a task in `UnreadAttesterCase` (passed, implementing
   nothing, its first attesting place on its line) is rejoined: back at its first attesting place, running, waiting for
   the join of its next attempt, its Pass and JoinAttempt raised (`RejoinsIn`); `rejoinAttester` asks that join.
@@ -30,11 +31,11 @@ not returned (`readLacksInput` needs a read that stands), and its read never ask
   its merge's gate (`UnreadGateAttesterCase`). Before, the pass rejoined only a passed task and left it waiting forever
   (`Faults/GateAttesterUnreadWaits.lean`). LEGION decided the same rule at 2026-12-18 08:34Z (#10082);
   `GateUnreadRules.lean` states it with what the rejoin leads to and that the pass is otherwise the pass of 08:05Z.
-- `returnsLacking_iff`, `cases_disjoint` and `returnLacking_frame`: every other case of the pass is as it was. The pass
-  returns a task exactly where the pass before the decisions (`lackingPass`, whose case is `lackingCase`: LEGION's
-  decisions of 2026-12-16 22:36Z and 22:53Z) returns it, or where it is in a new return case (`unreadCase`), and the two
-  cases never meet; from every stepping no task of which is in a new case (`unreadCase`, `rejoinsUnread`), the pass is
-  the pass before, state and effects.
+- `returnsLacking_iff`, `cases_disjoint` and `returnLacking_frame`: where the task's pass is not stale (`passMoved`),
+  the pass returns it exactly where the pass before the decisions (`lackingPass`, whose case is `lackingCase`) returns
+  it or where it is in a new return case (`unreadCase`), and the two cases never meet. Where no task verifies and no
+  task is in a new case (`unreadCase`, `rejoinsUnread`), stale, or waiting for a forward read (`forwardWaits`), the
+  pass is the pass before, state and effects.
 - `merged_unread_stands`: a passed task no read of whose own head stands, whose own pull request merged to main, is
   not returned, not rejoined, not made done by the finish, and holds no task: it stands as on main (LEGION's decision
   of 2026-12-16 22:42Z), whether or not a run of it stands.
@@ -192,9 +193,13 @@ def lackingPass (st : Stepping) : Stepping := Id.run do
       st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
   return st
 
-/-- The pass's return cases are the case before the decisions and the decided cases. -/
-theorem returnsLacking_iff (s : State) (t : Task) : returnsLacking s t = (lackingCase s t || unreadCase s t) := by
+/-- The pass's return cases are the case before the decisions and the decided cases, where the task's pass did not go
+stale (`passMoved`). -/
+theorem returnsLacking_iff (s : State) (t : Task) (hm : passMoved s t = false) :
+    returnsLacking s t = (lackingCase s t || unreadCase s t) := by
   unfold returnsLacking lackingCase unreadCase
+  rw [hm]
+  simp only [Bool.and_false, Bool.or_false]
   generalize s.attests = a
   generalize s.lingers = l
   generalize readLacksInput s t = r
@@ -224,10 +229,13 @@ theorem forIn_congr_mem {α β : Type} (l : List α) (init : β) {f g : α → �
     simp only [hrest]
 
 /-- From every stepping no task of which verifies, and no task of which is in a decided case, neither returned as one
-the settle cannot read nor rejoined, the settle's last pass is the pass before the decisions: the same state and the
-same effects. Where a task verifies, `LackingRules.returnLacking_verifying` states the pass. -/
+the settle cannot read nor rejoined, stale, or waiting for the read of whether only merges of main lead to its pull
+request's head, the settle's last pass is the pass before the decisions: the same state and the same effects. The
+no-verifying condition is main's (`UnreadRules.lean:229` at b57518e80412); where a task verifies,
+`SettleAttest.returnLacking_verifying` states the pass. -/
 theorem returnLacking_frame (st : Stepping) (hv : aTaskVerifies st.s.tasks = false)
-    (h : ∀ t ∈ st.s.tasks, unreadCase st.s t = false ∧ rejoinsUnread st.s t = false) :
+    (h : ∀ t ∈ st.s.tasks, unreadCase st.s t = false ∧ rejoinsUnread st.s t = false ∧ passMoved st.s t = false ∧
+      (forwardWaits st.s t).2 = false) :
     returnLacking st = lackingPass st := by
   rw [returnLacking_eq]
   unfold lackingPass
@@ -236,7 +244,7 @@ theorem returnLacking_frame (st : Stepping) (hv : aTaskVerifies st.s.tasks = fal
   · rfl
   · refine congrArg Id.run (forIn_congr_mem _ _ fun t ht p => ?_)
     unfold lackingStep
-    rw [returnsLacking_iff, (h t ht).1, Bool.or_false, (h t ht).2, hv]
+    rw [returnsLacking_iff _ _ (h t ht).2.2.1, (h t ht).1, Bool.or_false, (h t ht).2.1, (h t ht).2.2.2, hv]
     simp only [Bool.false_eq_true, ↓reduceIte]
     split
     · rw [← returnInput_moved]

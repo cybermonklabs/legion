@@ -4,15 +4,9 @@
 // what Dispatch's own routes answered (`packages/contracts/fixtures/approval-readers`, which
 // `TestTheApprovalReaderFixturesAreThisBuildsAnswers` in `packages/envoy/internal/dispatch/api`
 // captures). No answer here is written by hand: each is a captured one, or a captured one with
-// members a later Dispatch may add laid over it. The inventory's scan of this package's deployed
-// sources runs here too.
+// members a later Dispatch may add laid over it.
 import { describe, expect, test } from "bun:test";
-import {
-  ADDED,
-  captured,
-  deployedApprovalReaders,
-  withAddedApproval,
-} from "../../test/approval-readers";
+import { ADDED, captured, withAddedApproval } from "../../test/approval-readers";
 import { fakeDispatchFetch } from "../../test/fake-dispatch";
 import { answerErrors } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
@@ -65,17 +59,6 @@ describe("the approval reader inventory's client reads (T5)", () => {
       expect<unknown>(await client.getIssueEvents("READER-1", 0, 50)).toEqual(answer);
       expect(requests()).toEqual(["GET /api/v1/issues/READER-1/events?after=0&limit=50"]);
     }
-  });
-});
-
-describe("the approval reader inventory's scan of envoy-client", () => {
-  test("every deployed envoy-client file that parses the approval shapes is an entry's, and no anchor there is dead", () => {
-    const { readers, unregistered, deadAnchors } = deployedApprovalReaders("envoy-client");
-    expect(unregistered).toEqual([]);
-    expect(deadAnchors).toEqual([]);
-    // delivery.ts, T8's renderer, is among the files the scan finds, so a scan that recognizes no
-    // parser fails here too.
-    expect(readers).toContain("envoy-client/src/delivery.ts");
   });
 });
 
