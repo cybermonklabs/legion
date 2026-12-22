@@ -13,9 +13,11 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
@@ -195,6 +197,11 @@ func TestGitFactsReadsAStackedPullRequestThatLandsThroughAnother(t *testing.T) {
 	// forward merge, and #1's that it was stacked on.
 	if got, want := h.store.mergesCurrent(survivalRepo, 4), slices.Sorted(slices.Values([]string{m4, h.m1})); !slices.Equal(got, want) {
 		t.Fatalf("#4's current merges = %v, want %v", got, want)
+	}
+	// #1's first-parent chain holds its merge of #4 and its own forward merge. #4's forward merge
+	// is on #1's history only through a second parent, so it is not #1's.
+	if got, want := h.store.mergesCurrent(survivalRepo, 1), slices.Sorted(slices.Values([]string{m1c, h.m1})); !slices.Equal(got, want) {
+		t.Fatalf("#1's current merges = %v, want %v", got, want)
 	}
 }
 
@@ -514,6 +521,57 @@ func TestGitFactsBackfillsTheNamedPullRequests(t *testing.T) {
 	}
 	if got := named.store.runs[0].BackfillFrom; got != factsAt(-19).Format(millisLayout) {
 		t.Fatalf("backfill_from = %s, want #9's creation", got)
+	}
+}
+
+// TestGitHubClientWaitsOutARateLimit has GitHub refuse a read for its spent primary limit, then
+// for a secondary limit, then answer it: the client waits as long as each answer says and reads
+// again. The control: a 403 that names no rate limit fails at once.
+func TestGitHubClientWaitsOutARateLimit(t *testing.T) {
+	reset := time.Now().Add(90 * time.Second).Unix()
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		switch {
+		case r.URL.Query().Get("state") != "open":
+			http.Error(w, "Resource not accessible by integration", http.StatusForbidden)
+		case calls == 1:
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset, 10))
+			http.Error(w, "API rate limit exceeded", http.StatusForbidden)
+		case calls == 2:
+			w.Header().Set("Retry-After", "7")
+			http.Error(w, "You have exceeded a secondary rate limit", http.StatusTooManyRequests)
+		default:
+			fmt.Fprint(w, `[{"number": 1, "state": "open"}]`)
+		}
+	}))
+	t.Cleanup(server.Close)
+	client := newGitHubClient(server.URL, "", server.Client().Transport)
+	var waits []time.Duration
+	client.wait = func(_ context.Context, d time.Duration) error {
+		waits = append(waits, d)
+		return nil
+	}
+	pulls, err := client.openPulls(context.Background(), survivalRepo)
+	if err != nil || len(pulls) != 1 || calls != 3 {
+		t.Fatalf("openPulls = %+v, %v after %d reads; want the one pull request on the third read", pulls, err, calls)
+	}
+	if len(waits) != 2 || waits[0] < 85*time.Second || waits[0] > 92*time.Second || waits[1] != 7*time.Second {
+		t.Fatalf("waits = %v, want about 91s to the reset and then Retry-After's 7s", waits)
+	}
+	if _, err := client.pullsCreatedSince(context.Background(), survivalRepo, gitBackfillSince); err == nil || !strings.Contains(err.Error(), "403") || len(waits) != 2 {
+		t.Fatalf("control: a 403 that names no rate limit = %v after waits %v; want a failure and no wait", err, waits)
+	}
+	// One wait is at most maxRateLimitWait, whatever the answer says.
+	now := time.Now()
+	for _, header := range []http.Header{
+		{"Retry-After": {"7200"}},
+		{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {strconv.FormatInt(now.Add(3*time.Hour).Unix(), 10)}},
+	} {
+		if d, limited := rateLimitWait(&http.Response{StatusCode: http.StatusTooManyRequests, Header: header}, now); !limited || d != maxRateLimitWait {
+			t.Errorf("rateLimitWait(%v) = %v, %v; want the cap %v", header, d, limited, maxRateLimitWait)
+		}
 	}
 }
 
