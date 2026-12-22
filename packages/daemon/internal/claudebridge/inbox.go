@@ -436,6 +436,7 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 			case d.Kind == "receipts":
 				receipts = newReceiptsWatch(d.ID)
 				receipts.unsynced = slices.Contains(d.Reads, JournalAckUnsynced)
+				receipts.taken = slices.Contains(d.Reads, JournalAckTaken)
 				receipts.rehand = slices.Contains(d.Reads, receiptRehand)
 				receipts.handoff = slices.Contains(d.Reads, receiptHandoff)
 			case d.Kind == "waiting" && (d.ID == "" || d.UUID == ""):

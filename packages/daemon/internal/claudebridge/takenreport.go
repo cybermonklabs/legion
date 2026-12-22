@@ -6,10 +6,11 @@ import (
 )
 
 // takenReport is what the bridge tells a client of a take whose transcript record is missing, on
-// the take's cannot-tell answer (InboxAnswer.Taken) and on its transcript_unread receipts line
-// (receiptLine.Taken). Its client posts it to Dispatch as the attempt's taken receipt in place of
-// the cannot-tell reply, so the person reads that the session took the Send, in Dispatch's words
-// for Reason. Dispatch's DeliveryTake has the same fields.
+// the take's cannot-tell answer (InboxAnswer.Taken), on its transcript_unread receipts line
+// (receiptLine.Taken), and on the taken line of a take proved after that answer or line
+// (JournalLateTake). Its client posts it to Dispatch as the attempt's taken receipt in place of,
+// or over, the cannot-tell reply, so the person reads that the session took the Send, in
+// Dispatch's words for Reason. Dispatch's DeliveryTake has the same fields.
 //
 //   - row_unsaved: evidence other than the take's row, an echo or a result naming the Send alone,
 //     proves the take, and no sync of the transcript covers its row.

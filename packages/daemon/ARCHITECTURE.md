@@ -332,6 +332,9 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A line marked `handoff_record`, a Send its plugin accepted with Dispatch keeping its handoff record, goes to Claude Code only once that plugin acknowledges the bridge's `handoff` line of it, which it does once Dispatch holds the record, so Dispatch's gone deadline never fails a Send that Claude Code may hold; against a Dispatch that has no handoffs route the plugin acknowledges with no record (`packages/claude-envoy/ARCHITECTURE.md`).
   The bridge waits for that acknowledgement with no bound, since the plugin decides when a Send may reach Claude Code with no record, and it asks only when it would write the line, never while the line waits behind a turn or a read.
 
+- A Send's take that its echo, or a result naming it alone, proves only after its `transcript_unread` answer or line went out, as where the row's fsync stalls past the take's bound and the echo follows, gets a `taken` line with the bridge's report of the take, which the journal owes until the plugin acknowledges it: that answer or line told only what the journal held when it went out.
+  The line goes only to a receipts connection whose opening line lists it, and not once the Send's settled line goes out, whose written receipt replaces the taken one.
+
 - Claude Code skips a stdin line whose uuid it has read, answering with its echo alone, so the bridge never writes one uuid twice to the Claude Code process that read it, on any path that brings a line back.
   It hands a line over again under a row id of its own only once Claude Code can no longer take the line it has, which only Claude Code's report of a lasting drop shows: a cancel Claude Code confirmed, a prompt check's error, or a hook's removal or block of the line.
   This rests on Claude Code never running such a line again in that process.
