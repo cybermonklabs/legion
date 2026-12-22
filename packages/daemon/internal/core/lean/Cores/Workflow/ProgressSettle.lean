@@ -17,7 +17,8 @@ A `Settle` first releases waits for verification (`releaseVerifying`) if no task
 attestations (`ProgressReport`) and ends over runs. It releases a retro held for children (`releaseHeldRetro`, which
 moves no task where none is held, `NoHolds`) and emits the carried joins (`joinCarried`, which clears `joinUnqueued`
 and sends any carried gate snapshot with the join, `SettleKeeps.joinedAgain_joinCarried`). Its last pass
-(`returnLacking`) holds, returns or rejoins a task, or tells the architect about a gate stall.
+(`returnLacking`) holds, returns or rejoins a task, or tells the architect about a gate stall, and asks a due forward
+read (`readForward`) after that tell or where it neither returns nor rejoins.
 `eventKeeps_settle_of` reduces the result to what each of those moves keeps.
 -/
 
@@ -374,8 +375,8 @@ theorem tellGateStalled_keeps {P : List (String × Int64)} {st : Stepping} (h : 
   · exact ProgressEntry.Keeps.fr h ((ProgressEntry.fr_told _ _).trans (ProgressEntry.fr_emit _ _))
 
 /-- **The settle's last pass keeps the invariant**, given what a return (`returnMoved`, the copy's `returnInput`) and a
-rejoin (`rejoinAttester`) keep. The wait for a verifying task (`waitVerifying`) and the notice of a gate stall
-(`tellGateStalled`) also keep it. -/
+rejoin (`rejoinAttester`) keep. The wait for a verifying task (`waitVerifying`), the notice of a gate stall
+(`tellGateStalled`) and the due forward read after it or alone (`readForward`) also keep it. -/
 theorem returnLacking_keeps_of
     (hRM : ∀ (Q : List (String × Int64)) (st : Stepping) (id : String) (why : FailedInput), ProgressEntry.Keeps Q st →
       (taskIndex st.s.tasks id).1 < st.s.tasks.length →
@@ -409,16 +410,15 @@ theorem returnLacking_keeps_of
           decide
       exact hRM P b t.id _ hb hlt h0
     · split
-      · have hRejoin : ProgressEntry.Keeps P (rejoinAttester b (taskIndex b.s.tasks t.id).1) := by
-          by_cases hl : (taskIndex b.s.tasks t.id).1 < b.s.tasks.length
+      · split
+        · have hTell : ProgressEntry.Keeps P (tellGateStalled b t) := tellGateStalled_keeps hb t
+          split
+          · exact readForward_of (P := ProgressEntry.Keeps P) hTell
+              (fun f _ => ProgressEntry.emit_keeps hTell f) _ _
+          · exact hTell
+        · by_cases hl : (taskIndex b.s.tasks t.id).1 < b.s.tasks.length
           · exact hRJ P b _ hb hl
           · rw [rejoinAttester_past b _ (Nat.le_of_not_lt hl)]; exact hb
-        repeat' first
-          | exact ProgressEntry.waitVerifying_keeps hb _
-          | exact tellGateStalled_keeps hb t
-          | exact hRejoin
-          | exact hb
-          | split
       · split
         · exact readForward_of (P := ProgressEntry.Keeps P) hb
             (fun f _ => hb.frame (by constructor <;> rfl) (ProgressEntry.grows_emit b f)) _ _

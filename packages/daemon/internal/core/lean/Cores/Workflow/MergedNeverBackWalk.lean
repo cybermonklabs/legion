@@ -1140,9 +1140,9 @@ theorem MergedNeverBack.onMain_at {x p : Stepping} (hp : KeepsMerged x p) {t : T
     rw [hp.index, e, hm] at this
     exact absurd this (by decide)
 
-/-- The settle's last pass returns or rejoins only tasks not on main, and tells a stalled gate (`tellGateStalled`),
-which writes no task. The loop reads each task as `x` holds it, so a pass keeps both `a` and `x` as references
-(`km_forIn2`): a task off main in `x` is off main where the pass writes it. -/
+/-- The settle's last pass returns or rejoins only tasks not on main, and tells a stalled gate (`tellGateStalled`)
+before any due forward read (`readForward`); neither writes a task. The loop reads each task as `x` holds it, so a pass
+keeps both `a` and `x` as references (`km_forIn2`): a task off main in `x` is off main where the pass writes it. -/
 theorem KeepsMerged.returnLacking {a x : Stepping} (h : KeepsMerged a x) : KeepsMerged a (returnLacking x) := by
   rw [returnLacking_eq]
   split
@@ -1165,7 +1165,10 @@ theorem KeepsMerged.returnLacking {a x : Stepping} (h : KeepsMerged a x) : Keeps
         exact ⟨KeepsMerged.returnMoved hp hm', KeepsMerged.returnMoved hq hm'⟩
     · split
       · split
-        · exact ⟨KeepsMerged.tellGateStalled hp, KeepsMerged.tellGateStalled hq⟩
+        · split
+          · exact ⟨KeepsMerged.readForward (KeepsMerged.tellGateStalled hp),
+              KeepsMerged.readForward (KeepsMerged.tellGateStalled hq)⟩
+          · exact ⟨KeepsMerged.tellGateStalled hp, KeepsMerged.tellGateStalled hq⟩
         · rename_i _ hc _
           have hm : onMain t = false := by
             have hu : rejoinsUnread x.s t = true := by

@@ -1206,8 +1206,9 @@ theorem Ph.releaseVerifying {st : Stepping} (h : Ph st) : Ph (releaseVerifying s
   ok_unfold [Workflow.releaseVerifying, Std.Legacy.Range.forIn_eq_forIn_range']
   repeat' ph_step
 
-/-- The last pass holds tasks while a task verifies, returns or rejoins other tasks that lack inputs, and tells
-the architect when a gate stalls. None of these operations writes evidence. -/
+/-- The last pass holds tasks while a task verifies, returns or rejoins other tasks that lack inputs, tells
+the architect when a gate stalls, and asks a due forward read after that tell or where it neither returns nor
+rejoins. None of these operations writes evidence. -/
 theorem Ph.returnLacking {st : Stepping} (h : Ph st) : Ph (returnLacking st) := by
   rw [returnLacking_eq]
   split
@@ -1220,12 +1221,11 @@ theorem Ph.returnLacking {st : Stepping} (h : Ph st) : Ph (returnLacking st) := 
       · rw [← returnInput_moved]
         exact Ph.returnInput hy
     · split
-      · repeat' first
-          | exact Ph.waitVerifying hy
-          | exact Ph.tellGateStalled hy
-          | exact Ph.rejoinAttester hy
-          | exact hy
-          | split
+      · split
+        · split
+          · exact Ph.readForward (Ph.tellGateStalled hy)
+          · exact Ph.tellGateStalled hy
+        · exact Ph.rejoinAttester hy
       · split
         · exact Ph.readForward hy
         · exact hy

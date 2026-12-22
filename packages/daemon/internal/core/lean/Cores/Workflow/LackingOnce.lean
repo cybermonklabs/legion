@@ -1205,8 +1205,13 @@ theorem returnLacking_again (st : Stepping) (hc : Contract st.s) :
           (congrArg (stallsAtGate st.s) he)
         refine ⟨fun hs => ?_, fun hs => ?_⟩
         · have hs0 : stallsAtGate st.s (st.s.tasks.getD j default) = true := by simpa [hV, hS] using hs
-          rw [gateStalledTold_congr t hTold.2.1 hTold.2.2, he]
-          exact (hStall hq0 hv hs0).2
+          refine ⟨?_, fun hf => ?_⟩
+          · rw [gateStalledTold_congr t hTold.2.1 hTold.2.2, he]
+            exact (hStall hq0 hv hs0).2
+          · -- the first pass told that stall, then asked its due forward read
+            have hlow := lacking_low st hc
+            rw [he] at hf ⊢
+            exact returnLacking_stall_forward_asked st hc hlow.attests hlow.lingers hj' hq0 hv hs0 hf
         · have hs0 : stallsAtGate st.s (st.s.tasks.getD j default) = false := by simpa [hV, hS] using hs
           cases hok : (stepAt t (firstAttesting t)).2
           · exact Or.inl rfl

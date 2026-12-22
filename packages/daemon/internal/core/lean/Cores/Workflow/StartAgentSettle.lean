@@ -14,7 +14,7 @@ of a `Settle` and of a `SettleStart`, where it held before:
 - `settleAttestations` repeats its pass until quiet. A pass can make passed tasks done, hold or rejoin an attester,
   ask for the ancestry read at a task's run, tell the architect of a stall, or move a task on (`moveOn`).
 - `returnLacking` can hold a task, return it to its last implementation step (`returnInput_keeps`), rejoin it,
-  or tell the architect of a stalled gate. A stall notice changes only the told records and effects.
+  tell the architect of a stalled gate, or ask a due forward read. A stall notice changes only the told records and effects.
 -/
 
 namespace Workflow
@@ -420,7 +420,7 @@ theorem index_lt_of_implementation {l : List Task} {i : Nat} (h : lastImplementa
   exact lastImplementation_default
 
 /-- The return pass keeps the start invariant. A return enters the last implementation step, a hold or rejoin
-starts nothing, and a stall notice writes no task. -/
+starts nothing, and a stall notice, with any forward read after it, writes no task. -/
 theorem returnLacking_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (returnLacking st).s := by
   rw [returnLacking_eq]
   split
@@ -440,7 +440,10 @@ theorem returnLacking_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (retu
         exact returnInput_keeps _ _ _ _ _ (index_lt_of_implementation hi) hq
     · split
       · split
-        · exact calm_keeps (tellGateStalled_calm q t) hq
+        · split
+          · have hs := calm_keeps (tellGateStalled_calm q t) hq
+            exact readForward_of (P := fun x => AgentInv x.s) hs (fun f _ => StartAgentMove.keeps_emit f hs) _ _
+          · exact calm_keeps (tellGateStalled_calm q t) hq
         · exact calm_keeps (rejoin_calm q _) hq
       · split
         · exact readForward_of (P := fun x => AgentInv x.s) hq (fun f _ => StartAgentMove.keeps_emit f hq) _ _

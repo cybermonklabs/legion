@@ -958,7 +958,9 @@ theorem KeepsStarts.returnLacking {a x : Stepping} (h : KeepsStarts a x) : Keeps
       · exact KeepsStarts.returnMoved hp
     · split
       · split
-        · exact KeepsStarts.tellGateStalled hp
+        · split
+          · exact KeepsStarts.readForward (KeepsStarts.tellGateStalled hp)
+          · exact KeepsStarts.tellGateStalled hp
         · exact KeepsStarts.rejoinAttester hp
       · split
         · exact KeepsStarts.readForward hp

@@ -867,7 +867,9 @@ theorem KeepsDone.lackingStep {a p : Stepping} {s0 : State} {t : Task} (h : Keep
     · exact KeepsDone.returnMoved h
   · split
     · split
-      · exact KeepsDone.tellGateStalled h
+      · split
+        · exact KeepsDone.readForward (KeepsDone.tellGateStalled h)
+        · exact KeepsDone.tellGateStalled h
       · exact KeepsDone.rejoinAttester h
     · split
       · exact KeepsDone.readForward h

@@ -594,7 +594,7 @@ theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.a
     exact ho
 
 /-- `returnLacking` only adds effects: a hold for a verifying writes a task alone (`waitVerifying`), and a return, a
-rejoin and a tell of a stall only add effects. -/
+rejoin, a tell of a stall and a due forward read after that tell or alone only add effects. -/
 theorem returnLacking_grows (st : Stepping) : ProgressEntry.Grows st (returnLacking st) := by
   rw [returnLacking_eq]
   split
@@ -611,10 +611,12 @@ theorem returnLacking_grows (st : Stepping) : ProgressEntry.Grows st (returnLack
       · rw [← returnInput_moved]
         exact ProgressEntry.grows_returnInput _ _ _ _ _
     · split
-      · repeat' split
-        all_goals first
-          | exact grows_tellGateStalled _ _
-          | exact ProgressEntry.grows_rejoinAttester _ _ _
+      · split
+        · split
+          · exact readForward_of (P := ProgressEntry.Grows b) (grows_tellGateStalled b t)
+              (fun f _ => (grows_tellGateStalled b t).trans (ProgressEntry.grows_emit _ f)) _ _
+          · exact grows_tellGateStalled _ _
+        · exact ProgressEntry.grows_rejoinAttester _ _ _
       · split
         · exact readForward_of (P := ProgressEntry.Grows b) (ProgressEntry.Grows.refl _)
             (fun f _ => ProgressEntry.grows_emit b f) _ _

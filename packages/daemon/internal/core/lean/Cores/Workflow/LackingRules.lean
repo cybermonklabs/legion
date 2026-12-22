@@ -25,11 +25,13 @@ asks carries the gate's snapshot and its captured head (`Join.snapshot`), which 
 the join. A task that runs, and whose last join already carried the snapshot its gate reads
 now (`stallsAtGate`, `gateSnapshotSame`), is not rejoined, since a new join would bring in nothing new: unless the told
 record of its stall stands (one per issue, generation, task and join attempt, `gateStalledTold`), the pass tells its
-architect the stall and puts that record (`tellGateStalled`); it leaves the task as it was. `LackingTold.lean` reads
-that tell and what each move of the pass keeps beside the tasks (`ToldKept`). While a task of the state the pass begins
-with verifies (`aTaskVerifies`), the pass returns, rejoins and tells nothing (LEGION's rule): each task it would
-return, rejoin or tell stalled stays where it stands, and a passed one, or one that waits for its attestation, records
-the verifying it waits for (`waitVerifying`); the hold comes before the stall's tell.
+architect the stall and puts that record (`tellGateStalled`); it leaves the task as it was, and then asks the task's
+due read of whether only merges of main lead from its head to its pull request's head (`forwardWaits`, `readForward`),
+which writes no task. `LackingTold.lean` reads that tell and what each move of the pass keeps beside the tasks
+(`ToldKept`). While a task of the state the pass begins with verifies (`aTaskVerifies`), the pass returns, rejoins and
+tells nothing (LEGION's rule): each task it would return, rejoin or tell stalled stays where it stands, and a passed
+one, or one that waits for its attestation, records the verifying it waits for (`waitVerifying`); the hold comes before
+the stall's tell.
 
 - `returnLacking_spec`: where no task verifies, the settle's last pass (`returnLacking`) returns each task
   `returnsLacking` names to its last implementation step, its count of returns raised, entered with its start owed or
@@ -312,8 +314,9 @@ held; each task its rejoin case names (`rejoinsUnread`: a task that implements n
 LEGION's decision of 2026-12-17 08:05Z, or waiting for attestation at the merge's gate, 2026-12-18 08:34Z, or waiting
 there with a standing read that lacks an attestation head its gate needs) stands rejoined (`RejoinedBy`),
 unless it stalls at its gate (`stallsAtGate`): then it stands as it was, the told record of its stall standing
-(`StalledBy`); every other task is as it was, also while a task verifies; no start and no told record is removed, and
-the issue and the generation are kept (`ToldKept`). While a task verifies the pass returns, rejoins and tells nothing:
+(`StalledBy`), and the pass may ask its due forward read after the tell, which writes no task; every other task is as
+it was, also while a task verifies; no start and no told record is removed, and the issue and the generation are kept
+(`ToldKept`). While a task verifies the pass returns, rejoins and tells nothing:
 the hold comes before the stall's tell, and each task the pass names stays where it stands or waits for that verifying
 (`SettleAttest.returnLacking_verifying`, LEGION's rule). -/
 theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
@@ -489,44 +492,56 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
           rw [hlt]
           exact hq
         by_cases hs : stallsAtGate st.s (X n) = true
-        · -- An unchanged, non-moved snapshot is told once; its task stays as it was.
+        · -- An unchanged, non-moved snapshot is told once, then any due forward read is asked; its task stays as
+          -- it was, and neither move writes a task.
           have hs' : (((st.s.tasks.getD n default).state == TaskRunning &&
               !passMoved st.s (st.s.tasks.getD n default)) &&
               gateSnapshotSame st.s (st.s.tasks.getD n default)) = true := hs
-          have hstepEq : lackingStep st.s (st.s.tasks.getD n default) x =
-              tellGateStalled x (st.s.tasks.getD n default) := by
+          have hstepEq : ∃ y, lackingStep st.s (st.s.tasks.getD n default) x = y ∧ y.s.tasks = x.s.tasks ∧
+              gateStalledTold st.s (st.s.tasks.getD n default) ∈ y.s.told ∧
+              (∀ i, Rows.starts i x ≤ Rows.starts i y) := by
+            obtain ⟨g1, -, g3, -, -, g6, -, -⟩ := tellGateStalled_spec x (st.s.tasks.getD n default)
+            rw [gateStalledTold_congr _ htk.2.1 htk.2.2] at g3
             unfold lackingStep
             simp only [hguard, hq', hv, hs', Bool.not_false, Bool.true_and, Bool.and_true, Bool.false_and,
               Bool.false_eq_true, ↓reduceIte]
-          rw [hstepEq] at htk'
-          rw [hstepEq]
-          obtain ⟨g1, -, g3, -, -, g6, -, -⟩ := tellGateStalled_spec x (st.s.tasks.getD n default)
-          rw [gateStalledTold_congr _ htk.2.1 htk.2.2] at g3
-          generalize tellGateStalled x (st.s.tasks.getD n default) = y at g1 g3 g6 htk' ⊢
-          have hlen' : y.s.tasks.length = x.s.tasks.length := by rw [g1]
+            split
+            · refine ⟨_, rfl, (readForward_tasks _ _ _).trans g1,
+                (toldKept_readForward (tellGateStalled x (st.s.tasks.getD n default)) _ _).1 _ g3,
+                fun i => Nat.le_trans (starts_le_of_prefix g6 i) ?_⟩
+              rcases readForward_eq (tellGateStalled x (st.s.tasks.getD n default)) (st.s.tasks.getD n default)
+                (forwardWaits st.s (st.s.tasks.getD n default)).1 with e | ⟨f, e, -⟩ <;> rw [e]
+              · exact Nat.le_refl _
+              · simp only [Rows.starts, Rows.count, emit, List.countP_append]
+                omega
+            · exact ⟨_, rfl, g1, g3, starts_le_of_prefix g6⟩
+          obtain ⟨y, hy, hyt, hyg, hys⟩ := hstepEq
+          rw [hy] at htk'
+          rw [hy]
+          have hlen' : y.s.tasks.length = x.s.tasks.length := by rw [hyt]
           have hcy := contract_congr hcx hlen' fun j _ => by
-            rw [g1]
+            rw [hyt]
             exact ⟨rfl, rfl⟩
           refine ⟨hcy.1, hcy.2.trans hids, fun j hj => ⟨fun hjn hrj => ?_, fun hjn huj hsj => ?_,
             fun hjn huj hsj => ?_, fun hnot => ?_⟩,
-            fun i => Nat.le_trans (hst i) (starts_le_of_prefix g6 i), htk.trans htk'⟩
+            fun i => Nat.le_trans (hst i) (hys i), htk.trans htk'⟩
           · by_cases hjn' : j = n
             · subst hjn'
               exact absurd hrj hr
             · obtain ⟨r1, r2, r3⟩ := (hall j hj).1 (by omega) hrj
-              rw [g1]
-              exact ⟨r1, Nat.lt_of_lt_of_le r2 (starts_le_of_prefix g6 _), r3⟩
+              rw [hyt]
+              exact ⟨r1, Nat.lt_of_lt_of_le r2 (hys _), r3⟩
           · by_cases hjn' : j = n
             · subst hjn'
               rw [hs] at hsj
               exact absurd hsj (by decide)
-            · rw [g1]
+            · rw [hyt]
               exact (hall j hj).2.1 (by omega) huj hsj
           · by_cases hjn' : j = n
             · subst hjn'
-              exact ⟨by rw [g1]; exact hxn, g3⟩
-            · exact StalledBy.step ((hall j hj).2.2.1 (by omega) huj hsj) (by rw [g1]) htk'
-          · rw [g1]
+              exact ⟨by rw [hyt]; exact hxn, hyg⟩
+            · exact StalledBy.step ((hall j hj).2.2.1 (by omega) huj hsj) (by rw [hyt]) htk'
+          · rw [hyt]
             by_cases hjn' : j = n
             · subst hjn'
               exact hxn

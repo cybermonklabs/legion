@@ -2672,7 +2672,8 @@ theorem Ok.returnMoved {p : Stepping} {id : String} {why : FailedInput} (h : Ok 
 
 /-- A `Settle`'s last pass: each task it returns enters at its last implementation (`InputReturnEntry`), each task
 it rejoins (LEGION's decision of 2026-12-17 08:05Z) is rejoined as the attestation settle rejoins a task, and each
-task stalled at its merge's gate is told, not rejoined (`tellGateStalled`). -/
+task stalled at its merge's gate is told, not rejoined (`tellGateStalled`), then has its due forward read asked
+(`readForward`). -/
 theorem Ok.returnLacking {st : Stepping} (h : Ok s e A st) (he : e.kind = EventSettle) :
     Ok s e A (returnLacking st) := by
   rw [returnLacking_eq]
@@ -2698,7 +2699,9 @@ theorem Ok.returnLacking {st : Stepping} (h : Ok s e A st) (he : e.kind = EventS
       exact Ok.returnMoved hp h0 fun _ => ⟨Or.inr he, hat⟩
     · split
       · split
-        · exact Ok.tellGateStalled hp
+        · split
+          · exact Ok.readForward (Ok.tellGateStalled hp)
+          · exact Ok.tellGateStalled hp
         · exact Ok.rejoinAttester hp (Or.inr he) hat hal
       · split
         · exact Ok.readForward hp

@@ -1325,7 +1325,7 @@ theorem KeepsMain.returnMoved {a p : Stepping} {id : String} {why : FailedInput}
       exact hT)))
 
 /-- The settle's last pass makes no task verifying or done: it returns or rejoins a task, holds it while a task
-verifies, or tells the architect of a stalled gate without writing a task. -/
+verifies, or tells the architect of a stalled gate and asks any due forward read, without writing a task. -/
 theorem KeepsMain.returnLacking {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (returnLacking x) := by
   rw [returnLacking_eq]
   split
@@ -1339,7 +1339,9 @@ theorem KeepsMain.returnLacking {a x : Stepping} (h : KeepsMain a x) : KeepsMain
         · exact KeepsMain.returnMoved hp
       · split
         · split
-          · exact KeepsMain.tellGateStalled hp
+          · split
+            · exact KeepsMain.readForward (KeepsMain.tellGateStalled hp)
+            · exact KeepsMain.tellGateStalled hp
           · exact KeepsMain.rejoinAttester hp
         · split
           · exact KeepsMain.readForward hp

@@ -151,6 +151,115 @@ def rejoinsMerged (s : State) (e : Event) : State × List Effect :=
 theorem rejoins_at : rejoinsMerged (staleJoin PullRequestMerged) settleEvent = rejoinsOut := by
   simp only [rejoinsMerged, and_self, ↓reduceIte]
 
+/-- Two states are equal where each field is. -/
+private theorem state_eq {a b : State} (issue : a.issue = b.issue) (tree : a.tree = b.tree)
+    (generation : a.generation = b.generation) (owner : a.owner = b.owner) (lingers : a.lingers = b.lingers)
+    (mergerOwed : a.mergerOwed = b.mergerOwed) (receipts : a.receipts = b.receipts) (attests : a.attests = b.attests)
+    (evidence : a.evidence = b.evidence) (told : a.told = b.told) (pullRequest : a.pullRequest = b.pullRequest)
+    (implementer : a.implementer = b.implementer) (movedAt : a.movedAt = b.movedAt) (tasks : a.tasks = b.tasks)
+    (runs : a.runs = b.runs) (rows : a.rows = b.rows) (applied : a.applied = b.applied) (owed : a.owed = b.owed)
+    (lastEffect : a.lastEffect = b.lastEffect) (planRoles : a.planRoles = b.planRoles)
+    (outOfWorkflow : a.outOfWorkflow = b.outOfWorkflow) (ownArchitect : a.ownArchitect = b.ownArchitect)
+    (childrenWait : a.childrenWait = b.childrenWait) (childrenWaitedAt : a.childrenWaitedAt = b.childrenWaitedAt)
+    (openChildren : a.openChildren = b.openChildren) (beneath : a.beneath = b.beneath) (resting : a.resting = b.resting)
+    (linked : a.linked = b.linked) (closeHeld : a.closeHeld = b.closeHeld) (entries : a.entries = b.entries)
+    (agentWaiters : a.agentWaiters = b.agentWaiters) (runningAgentsKnown : a.runningAgentsKnown = b.runningAgentsKnown)
+    (runningAgents : a.runningAgents = b.runningAgents) (openRuns : a.openRuns = b.openRuns)
+    (treeWaits : a.treeWaits = b.treeWaits) (mergeCannotLand : a.mergeCannotLand = b.mergeCannotLand) : a = b := by
+  cases a; cases b
+  try dsimp only at *
+  subst_eqs
+  rfl
+
+/-- Two tasks are equal where each field is. -/
+private theorem task_eq {a b : Task} (id : a.id = b.id) (line : a.line = b.line) («at» : a.«at» = b.«at»)
+    (state : a.state = b.state) (pass : a.pass = b.pass) (ownersRetro : a.ownersRetro = b.ownersRetro)
+    (retroHeldTold : a.retroHeldTold = b.retroHeldTold) (needs : a.needs = b.needs)
+    (passedHead : a.passedHead = b.passedHead) (joinedHead : a.joinedHead = b.joinedHead)
+    (joinedInputs : a.joinedInputs = b.joinedInputs) (joinAttempt : a.joinAttempt = b.joinAttempt)
+    (wait : a.wait = b.wait) (joinBlocked : a.joinBlocked = b.joinBlocked)
+    (joinUnqueued : a.joinUnqueued = b.joinUnqueued)
+    (pullState : a.pullState = b.pullState) (pullHead : a.pullHead = b.pullHead)
+    (pullMergeForward : a.pullMergeForward = b.pullMergeForward)
+    (pullMergedIntoIssueBase : a.pullMergedIntoIssueBase = b.pullMergedIntoIssueBase)
+    (agentHeldByChildren : a.agentHeldByChildren = b.agentHeldByChildren)
+    (passedHeadOnMain : a.passedHeadOnMain = b.passedHeadOnMain) (readCompared : a.readCompared = b.readCompared)
+    (readComparedKnown : a.readComparedKnown = b.readComparedKnown) (pullRepo : a.pullRepo = b.pullRepo)
+    (pullNumber : a.pullNumber = b.pullNumber) (gateSnapshot : a.gateSnapshot = b.gateSnapshot)
+    (forward : a.forward = b.forward) : a = b := by
+  cases a; cases b
+  try dsimp only at *
+  subst_eqs
+  rfl
+
+/-- Two effects are equal where each field is. -/
+private theorem effect_eq {a b : Effect} (id : a.id = b.id) (kind : a.kind = b.kind) (owe : a.owe = b.owe)
+    (notice : a.notice = b.notice) (refuse : a.refuse = b.refuse) («open» : a.«open» = b.«open»)
+    (close : a.close = b.close) (moot : a.moot = b.moot) (step : a.step = b.step) (read : a.read = b.read)
+    (merge : a.merge = b.merge) (tell : a.tell = b.tell) (late : a.late = b.late) (inputs : a.inputs = b.inputs)
+    (join : a.join = b.join) (agentWait : a.agentWait = b.agentWait) (message : a.message = b.message)
+    (forward : a.forward = b.forward) : a = b := by
+  cases a; cases b
+  try dsimp only at *
+  subst_eqs
+  rfl
+
+/-- Two lists of the same length are equal where each element is. -/
+private theorem list_eq {α : Type} [Inhabited α] {l m : List α} (hlen : l.length = m.length)
+    (h : ∀ i, i < l.length → l.getD i default = m.getD i default) : l = m :=
+  List.ext_getElem hlen fun i h₁ _ => by
+    rw [List.getElem_eq_getD (default : α), List.getElem_eq_getD (default : α)]
+    exact h i h₁
+
+/-- `i`'s join on its rejoin (`rejoinAttester`): its join's second attempt, at its tester's place 1, from its test, with
+the rejoin's reason, not carried, and no gate snapshot. -/
+private def iJoin : Join :=
+  { task := "i", attempt := 2, role := Tester, place := 1, phase := Testing, «from» := Testing, reason := rejoinReason,
+    carried := false, snapshot := { present := false, head := "", generation := 0, compared := [], needed := [] } }
+
+/-- A join is `iJoin` where each of its fields, and each field of its snapshot, is `iJoin`'s. -/
+private theorem join_iJoin {j : Join} (task : j.task = "i") (attempt : j.attempt = 2) (role : j.role = Tester)
+    (place : j.place = 1) (phase : j.phase = Testing) («from» : j.«from» = Testing) (reason : j.reason = rejoinReason)
+    (carried : j.carried = false) (present : j.snapshot.present = false) (head : j.snapshot.head = "")
+    (generation : j.snapshot.generation = 0) (compared : j.snapshot.compared = [])
+    (needed : j.snapshot.needed = []) : j = iJoin := by
+  rcases j with ⟨_, _, _, _, _, _, _, _, ⟨_, _, _, _, _⟩⟩
+  try dsimp only at *
+  subst_eqs
+  rfl
+
+/-- The copy's settle with `i`'s pull request open, its merge written back, is the copy's settle with it merged, read
+field by field: each field of the state, each field of each of its two tasks, and each field of each of the two
+effects (the read of `a`'s head and `i`'s join), each by its own kernel check, not one check of the whole pair. The
+kernel does not reduce a check of `i`'s join on one settle against the same join on the other, though both are equal
+field by field, so each settle's join is checked against the literal join `iJoin`, field by field, instead. -/
+private theorem rejoins_same : rejoinsOut = step (staleJoin PullRequestMerged) settleEvent := by
+  refine Prod.ext ?_ ?_
+  · apply state_eq
+    case tasks =>
+      have hl : rejoinsOut.1.tasks.length = 2 := by decide +kernel
+      refine list_eq (by decide +kernel) fun i hi => ?_
+      have hi2 : i < 2 := by omega
+      match i, hi2 with
+      | 0, _ => apply task_eq <;> decide +kernel
+      | 1, _ => apply task_eq <;> decide +kernel
+      | _ + 2, h => exact absurd h (by omega)
+    all_goals decide +kernel
+  · have hl : rejoinsOut.2.length = 2 := by decide +kernel
+    refine list_eq (by decide +kernel) fun i hi => ?_
+    have hi2 : i < 2 := by omega
+    match i, hi2 with
+    | 0, _ => apply effect_eq <;> decide +kernel
+    | 1, _ =>
+      apply effect_eq
+      case join =>
+        have h1 : (rejoinsOut.2.getD 1 default).join = iJoin := by apply join_iJoin <;> decide +kernel
+        have h2 : ((step (staleJoin PullRequestMerged) settleEvent).2.getD 1 default).join = iJoin := by
+          apply join_iJoin <;> decide +kernel
+        exact h1.trans h2.symm
+      all_goals decide +kernel
+    | _ + 2, h => exact absurd h (by omega)
+
 /-- **Control of LEGION's 2026-12-18 20:16Z rule**, the plant `rejoins_refuted` refuted before it: the copy's settle
 rejoins the merged `i`, as the plant does, so the plant's answer is the copy's own; `i` runs, waits for its join, its
 count raised, and it meets the guarantee: it implements nothing and is not sent back from its rejoin. -/
@@ -160,7 +269,7 @@ theorem rejoins_control :
     (rejoinsOut.1.tasks.getD 1 default).state = TaskRunning ∧ (rejoinsOut.1.tasks.getD 1 default).wait = WaitJoin ∧
     (rejoinsOut.1.tasks.getD 1 default).pass = 1 ∧ NoneSentBack (staleJoin PullRequestMerged) rejoinsOut ∧
     RejoinedNotBack ((staleJoin PullRequestMerged).tasks.getD 1 default) (rejoinsOut.1.tasks.getD 1 default) := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+  refine ⟨?_, rejoins_same, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 /-! ## R7's refusal: a failure that names only merged work -/
 

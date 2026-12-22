@@ -177,3 +177,52 @@ func TestMovedPassWithBlockedWorkDoesNotTellStall(t *testing.T) {
 		})
 	}
 }
+
+func TestStalledGateAsksForwardBeforeAnInputReturns(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		due  bool
+	}{
+		{name: "forward read due", due: true},
+		{name: "no forward read due"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			impl := LineStep{Phase: Implementing, Role: Implementer, Claim: "impl", Implements: true}
+			review := LineStep{Phase: Reviewing, Role: Reviewer, Claim: "review", Attests: true}
+			merge := LineStep{Phase: Merging, Role: Merger, Claim: "merge"}
+			s := State{Issue: "LEG-7", Attests: true, Tasks: []Task{
+				{ID: "a", Line: []LineStep{impl}, At: 1, State: TaskPassed, PassedHead: "ha"},
+				{ID: "b", State: TaskDone, PassedHead: "hb", Needs: []string{"a"}},
+				{ID: "x", Line: []LineStep{review, merge}, At: 1, State: TaskRunning, Wait: WaitAttestation,
+					Needs: []string{"b"}, JoinedHead: "hx", PullState: PullRequestOpen, PullHead: "hx",
+					GateSnapshot: GateSnapshot{Present: true, Head: "hx", Compared: []Input{{Key: "a", Head: "ha"}, {Key: "b", Head: "hb"}}}},
+			}}
+			if tc.due {
+				s.Tasks[2].PullHead = "hy"
+			}
+			a, gate := s.Tasks[0], s.Tasks[2]
+			if !returnsLacking(s, a) || !rejoinsUnread(s, gate) || !gateSnapshotSame(s, gate) || passMoved(s, gate) {
+				t.Fatal("fixture must return a while x stalls on an unchanged snapshot")
+			}
+			if head, due := forwardWaits(s, gate); due != tc.due || tc.due && head != "hx" {
+				t.Fatalf("fixture forward read head=%q due=%t, want due=%t", head, due, tc.due)
+			}
+			st := &stepping{s: s, at: 7}
+			st.returnLacking()
+			if st.s.Tasks[0].State != TaskRunning || !slices.ContainsFunc(st.effects, func(e Effect) bool {
+				return e.Kind == EffectNotice && e.Notice.Task == "x"
+			}) {
+				t.Fatalf("pass 1 must return a and tell x's stall: task=%+v effects=%+v", st.s.Tasks[0], st.effects)
+			}
+			forward := func(e Effect) bool { return e.Kind == EffectReadForward && e.Forward.Task == "x" }
+			first := slices.ContainsFunc(st.effects, forward)
+			before := len(st.effects)
+			st.returnLacking()
+			second := slices.ContainsFunc(st.effects[before:], forward)
+			if first != tc.due || second || len(st.effects) != before {
+				t.Fatalf("x forward read in pass 1=%t, pass 2=%t; new effects=%+v; want pass 1=%t and none in pass 2", first, second, st.effects[before:], tc.due)
+			}
+		})
+	}
+}

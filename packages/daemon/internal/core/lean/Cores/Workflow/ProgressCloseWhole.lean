@@ -28,9 +28,9 @@ engine's acts before the `AgentAvailable` (`mid`: the end of the settle's apply 
 release of the agents, then the engine's acts after it (`post`: that apply's end and its hand-offs; `closeFact_eq`).
 From an input that keeps the invariant the run end and the release keep every task (`release_none`), and the carried
 joins write only a task's `joinUnqueued` (`settleInput_fix`). Where no task verifies, the last pass returns, rejoins or
-keeps each task (it keeps a task of its rejoin case that stalls at its merge's gate, and tells the stall); while one
-does, it keeps each task or holds one it would return or rejoin for that verifying, and tells nothing
-(`returnLacking_tasks_verifying`). It keeps the generation, and writes the rows of the tasks it returns alone
+keeps each task (it keeps a task of its rejoin case that stalls at its merge's gate, tells the stall and asks any due
+forward read); while one does, it keeps each task or holds one it would return or rejoin for that verifying, and tells
+nothing (`returnLacking_tasks_verifying`). It keeps the generation, and writes the rows of the tasks it returns alone
 (`returnLacking_tasks`); each act of the engine inside the close keeps
 each task, moves a running one to a state that is neither passed nor waiting for its attestation, of the same view, or
 writes the gate snapshot of a task waiting for its join (`MidMoved`), and writes the rows of no attesting task
@@ -588,8 +588,7 @@ theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : In
   generalize hA5 : (settleInput s «at») = A5 at hc5 hlen6 hall6 hver hrows6 hev6 hat6 hli6 hgen6 hrun6 hoo6 hlp0
   have hA6 : settleOutput s «at» = (returnLacking A5).s := by rw [← hA5]; rfl
   rw [hA6] at hS hMid hPost ⊢
-  generalize hResult : (returnLacking A5).s = A6 at hlen6 hall6 hver hrows6 hev6 hat6 hli6 hgen6 hrun6 hoo6 hS hMid
-    hPost hlp0 ⊢
+  generalize hResult : (returnLacking A5).s = A6 at hlen6 hall6 hver hrows6 hev6 hat6 hli6 hgen6 hrun6 hoo6 hS hMid hPost hlp0 ⊢
   generalize runActs step A6 mid = X at hS hMid hPost ⊢
   obtain ⟨-, -, -, hbeS, hreS, hocS, -, -, -, -⟩ := agentAvailable_fields X «at» A6.generation
   have hNH := hS.2.1
@@ -680,9 +679,11 @@ theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : In
     intro j hw
     by_cases hj : j < S.tasks.length
     · obtain ⟨-, hwt, -⟩ := carried_of_inv hS (Rows.getD_mem hj)
-      rcases hwt with h | ⟨h, -⟩
+      -- `Carried`'s waits: none, a running task's own wait, or the verifying's hold; only the second is a join's
+      rcases hwt with h | ⟨h, -⟩ | ⟨-, h⟩
       · rw [hw] at h; exact absurd h (by decide)
       · exact h
+      · rw [hw] at h; exact absurd (show WaitJoin = WaitVerifying from h) (by decide)
     · rw [show S.tasks.getD j default = default by
         simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hj), Option.getD_none]] at hw
       exact absurd hw (by decide)

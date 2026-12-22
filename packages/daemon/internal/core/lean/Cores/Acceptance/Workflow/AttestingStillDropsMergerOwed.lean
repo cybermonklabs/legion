@@ -115,6 +115,7 @@ theorem finish_no_wait (st : Stepping) (h : ∀ u ∈ st.s.tasks, u.wait ≠ Wai
   · exact h _ hmem
   · simp [WaitAttestation]
 
+set_option backward.split false in
 /-- Where no task waits for its attestation, one pass of the copy's settle moves no task on, so MergerOwed stays and
 still no task waits for its attestation. -/
 theorem pass_keeps_mergerOwed (st : Stepping) (h : ∀ u ∈ st.s.tasks, u.wait ≠ WaitAttestation) :

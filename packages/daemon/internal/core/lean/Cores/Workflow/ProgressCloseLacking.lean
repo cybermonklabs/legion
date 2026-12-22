@@ -13,10 +13,10 @@ file reads:
   (`returnsLacking`) stands at its last implementation step, running, waiting for nothing or its agent, its count of
   returns raised, every other field kept (`Rows.returnInput_exact`); one it rejoins (`rejoinsUnread`) stands rejoined
   where its first attesting place is a step (`RejoinedBy`), unless it stalls at its merge's gate
-  (`LackingRules.stallsAtGate`), where the pass tells the stall and leaves it (`tellGateStalled`); every other task is
-  as it was. It is `LackingRules.returnLacking_spec` with the exact form of the return. While a task verifies the pass
-  returns, rejoins and tells nothing, and holds each task it would return or rejoin for that verifying
-  (`returnLacking_tasks_verifying`).
+  (`LackingRules.stallsAtGate`), where the pass tells the stall (`tellGateStalled`), asks any due forward read, and
+  leaves it; every other task is as it was. It is `LackingRules.returnLacking_spec` with the exact form of the return.
+  While a task verifies the pass returns, rejoins and tells nothing, and holds each task it would return or rejoin for
+  that verifying (`returnLacking_tasks_verifying`).
 -/
 
 namespace Workflow
@@ -155,10 +155,10 @@ theorem rowsOf_returnInput (st : Stepping) (id : String) (place : Int64) (why : 
 set_option linter.unusedSimpArgs false in
 /-- **The settle's last pass**, task by task: where no task verifies, each task it returns stands returned
 (`ReturnedBy`); each it rejoins stands rejoined (`RejoinedBy`), unless it has an unchanged, non-moved gate snapshot,
-where the pass tells its stall and leaves it as it was. Other tasks remain as they were; rows stand unless their task is
-returned or rejoined into a step. While a task verifies, the pass holds each return or rejoin, keeps rows and may emit a
-forward-read effect (`SettleAttest.returnLacking_verifying_full`). An empty line cannot rejoin; its forward read changes
-neither tasks nor rows. -/
+where the pass tells its stall, asks any due forward read, and leaves it as it was. Other tasks remain as they were;
+rows stand unless their task is returned or rejoined into a step. While a task verifies, the pass holds each return or
+rejoin, keeps rows and may emit a forward-read effect (`SettleAttest.returnLacking_verifying_full`). An empty line cannot
+rejoin; a forward read, after a stall's tell or on its own, changes neither tasks nor rows. -/
 theorem returnLacking_tasks (st : Stepping) (hc : Rows.Contract st.s) :
     let out := returnLacking st
     out.s.tasks.length = st.s.tasks.length ∧
@@ -337,7 +337,8 @@ theorem returnLacking_tasks (st : Stepping) (hc : Rows.Contract st.s) :
         have hi : implements (X n) = false := not_implements_of_rejoinsUnread hu
         have hu' : rejoinsUnread st.s (st.s.tasks.getD n default) = true := hu
         by_cases hs : G n = true
-        · -- no task verifying, the pass tells the stall of the task at `n` at its merge's gate and leaves it
+        · -- no task verifying, the pass tells the stall of the task at `n` at its merge's gate, then asks its due
+          -- forward read (`readForward`); it leaves the task and the rows
           have hs' : (((st.s.tasks.getD n default).state == TaskRunning &&
               !passMoved st.s (st.s.tasks.getD n default)) &&
               gateSnapshotSame st.s (st.s.tasks.getD n default)) = true := hs
@@ -358,14 +359,17 @@ theorem returnLacking_tasks (st : Stepping) (hc : Rows.Contract st.s) :
               !(lackingTask x (st.s.tasks.getD n default)).line.isEmpty) = true := by
             rw [hu', hlt, hnonempty]
             rfl
-          have hstepEq : lackingStep st.s (st.s.tasks.getD n default) x =
-              tellGateStalled x (st.s.tasks.getD n default) := by
+          have hstepEq : ∃ y, lackingStep st.s (st.s.tasks.getD n default) x = y ∧ y.s.tasks = x.s.tasks ∧
+              y.s.rows = x.s.rows := by
+            obtain ⟨g1, g2⟩ := tellGateStalled_frame x (st.s.tasks.getD n default)
             unfold lackingStep
             simp only [hguard, hq', hv, hs', Bool.false_eq_true, Bool.not_false, Bool.true_and, Bool.and_true,
               ↓reduceIte]
-          rw [hstepEq]
-          obtain ⟨g1, g2⟩ := tellGateStalled_frame x (st.s.tasks.getD n default)
-          generalize tellGateStalled x (st.s.tasks.getD n default) = y at g1 g2 ⊢
+            split
+            · exact ⟨_, rfl, by rw [readForward_tasks, g1], by rw [readForward_rows, g2]⟩
+            · exact ⟨_, rfl, g1, g2⟩
+          obtain ⟨y, hy, g1, g2⟩ := hstepEq
+          rw [hy]
           have hlen' : y.s.tasks.length = x.s.tasks.length := by rw [g1]
           have hcy := contract_congr hcx hlen' fun j _ => by
             rw [g1]

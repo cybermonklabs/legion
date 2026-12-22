@@ -663,7 +663,9 @@ theorem AddsOwes.returnLacking {a x : Stepping} (h : AddsOwes a x) : AddsOwes a 
       · exact AddsOwes.returnMoved hp
     · split
       · split
-        · exact AddsOwes.tellGateStalled hp
+        · split
+          · exact AddsOwes.readForward (AddsOwes.tellGateStalled hp)
+          · exact AddsOwes.tellGateStalled hp
         · exact AddsOwes.rejoinAttester hp
       · split
         · exact AddsOwes.readForward hp

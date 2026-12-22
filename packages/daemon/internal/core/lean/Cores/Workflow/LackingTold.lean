@@ -9,16 +9,18 @@ The settle's last pass (`returnLacking`, whose rule `LackingRules.lean` states t
 rejoin case (`rejoinsUnread`) unless the task stalls at its merge's gate (`stallsAtGate`): it runs, and the snapshot its
 last join carried is the one its gate reads now (`gateSnapshotSame`). A new join would carry that same snapshot, so it
 would bring in nothing new; where no task verifies, the pass tells the architect the stall instead (`tellGateStalled`)
-and leaves the task as it was. The told record of that stall (`gateStalledTold`, one per issue, generation, task and
-join attempt) keeps a later pass from telling it again, so this file reads what each move of the pass keeps of the told
-records, the issue and the generation (`ToldKept`):
+and leaves the task as it was, then asks the task's due forward read (`readForward`), which writes no task. The told
+record of that stall (`gateStalledTold`, one per issue, generation, task and join attempt) keeps a later pass from
+telling it again, so this file reads what each move of the pass keeps of the told records, the issue and the generation
+(`ToldKept`):
 
 - `tellGateStalled_spec`: where the stall's told record stands, the tell changes nothing; else it puts the record and
   emits the architect's notice (`gateStalledNotice`) as its one effect. It writes no task. It is the one reading of the
   tell both stall notices share (`GateNotice.tellGateNotice_spec`), with the stall's notice.
 - `toldKept_lackingStep`: one pass of the loop removes no told record and keeps the issue and the generation, whichever
   of its branches it takes: the return (`returnMoved_told`), the hold while a task verifies (`waitVerifying_told`), the
-  stall's tell, the rejoin (`rejoin_keeps`), or none. `rejoin_tasks` is what a rejoin writes of the tasks.
+  stall's tell and the forward read after it, the rejoin (`rejoin_keeps`), a forward read (`toldKept_readForward`), or
+  none. `rejoin_tasks` is what a rejoin writes of the tasks.
 -/
 
 namespace Workflow
@@ -254,7 +256,8 @@ theorem toldKept_readForward (x : Stepping) (t : Task) (head : String) :
   readForward_of (P := ToldKept x) (ToldKept.refl x) (fun _ _ => ⟨fun _ h => h, rfl, rfl⟩) t head
 
 /-- One pass of `returnLacking`'s loop removes no told record and keeps the issue and the generation, whichever of its
-branches it takes: the return, the hold while a task verifies, the stall's tell, the rejoin, a forward read, or none. -/
+branches it takes: the return, the hold while a task verifies, the stall's tell with or without the forward read after
+it, the rejoin, a forward read, or none. -/
 theorem toldKept_lackingStep (s0 : State) (t : Task) (x : Stepping)
     (hlt : (taskIndex x.s.tasks t.id).1 < x.s.tasks.length) : ToldKept x (lackingStep s0 t x) := by
   unfold lackingStep
@@ -263,6 +266,7 @@ theorem toldKept_lackingStep (s0 : State) (t : Task) (x : Stepping)
     | with_reducible exact toldKept_returnMoved x _ _ hlt
     | with_reducible exact toldKept_waitVerifying x _
     | with_reducible exact toldKept_tellGateStalled x t
+    | with_reducible exact (toldKept_tellGateStalled x t).trans (toldKept_readForward (tellGateStalled x t) t _)
     | with_reducible exact toldKept_rejoin x _
     | with_reducible exact toldKept_readForward x t _
     | with_reducible exact ToldKept.refl x

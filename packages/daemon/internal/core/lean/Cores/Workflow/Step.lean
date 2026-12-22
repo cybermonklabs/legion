@@ -1217,9 +1217,9 @@ its own head as the one that failed, so its implementer brings the input in, or 
 can read; a task that merges reaches the merge's gate again only through a read of its new head. When a task of `s0`
 verifies (`aTaskVerifies`), the pass holds an eligible return instead (`waitVerifying`). An eligible rejoin with a
 nonempty line goes through `rejoinAttester`, which holds it while a task verifies. A task whose own pull request merged
-to main stays: it stands as on main and holds no task, or stands as merged at the merge's gate. If neither branch is
-selected, including when the line is empty, a due read of whether only merges of main lead from its head to its pull
-request's head (`forwardWaits`) is asked (`readForward`), once per step. -/
+to main stays: it stands as on main and holds no task, or stands as merged at the merge's gate. A due read of whether
+only merges of main lead from its head to its pull request's head (`forwardWaits`) is asked (`readForward`) after a
+stall's tell, or if neither return nor rejoin branch is selected, including an empty line, once per step. -/
 def returnLacking (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
@@ -1235,6 +1235,8 @@ def returnLacking (st : Stepping) : Stepping := Id.run do
     else if rejoinsUnread s0 t && !u.line.isEmpty then
       if !aTaskVerifies s0.tasks && t.state == TaskRunning && !passMoved s0 t && gateSnapshotSame s0 t then
         st := tellGateStalled st t
+        if (forwardWaits s0 t).2 then
+          st := readForward st t (forwardWaits s0 t).1
       else
         st := rejoinAttester st (taskIndex st.s.tasks t.id).1 false
     else if (forwardWaits s0 t).2 then

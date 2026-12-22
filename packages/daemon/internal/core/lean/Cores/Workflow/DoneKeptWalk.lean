@@ -780,7 +780,7 @@ theorem KeepsPast.returnMoved {a p : Stepping} {id : String} {why : FailedInput}
       (EnterPast.notDone (KeepsPast.fresh_id h id) rfl hs)))
 
 /-- The settle's last pass makes no task done: it returns or rejoins a task, holds it while a task verifies, or
-tells the architect of a stalled gate without writing a task. -/
+tells the architect of a stalled gate and asks any due forward read, without writing a task. -/
 theorem KeepsPast.returnLacking {a x : Stepping} (h : KeepsPast a x) : KeepsPast a (returnLacking x) := by
   rw [returnLacking_eq]
   split
@@ -794,7 +794,9 @@ theorem KeepsPast.returnLacking {a x : Stepping} (h : KeepsPast a x) : KeepsPast
         · exact KeepsPast.returnMoved hp
       · split
         · split
-          · exact KeepsPast.tellGateStalled hp
+          · split
+            · exact KeepsPast.readForward (KeepsPast.tellGateStalled hp)
+            · exact KeepsPast.tellGateStalled hp
           · exact KeepsPast.rejoinAttester hp
         · split
           · exact KeepsPast.readForward hp

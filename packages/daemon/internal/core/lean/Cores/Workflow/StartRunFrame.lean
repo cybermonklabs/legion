@@ -623,8 +623,8 @@ theorem Rf.releaseVerifying {st : Stepping} (h : Rf X G st) : Rf X G (releaseVer
   ok_unfold [Workflow.releaseVerifying, Std.Legacy.Range.forIn_eq_forIn_range']
   repeat' rf_step
 
-/-- The return pass opens no run, whether it returns or rejoins a task, holds it for a verifying task, or tells
-the architect of a stalled gate. -/
+/-- The return pass opens no run, whether it returns or rejoins a task, holds it for a verifying task, tells
+the architect of a stalled gate, or asks a forward read. -/
 theorem Rf.returnLacking {st : Stepping} (h : Rf X G st) : Rf X G (returnLacking st) := by
   rw [returnLacking_eq]
   split
@@ -638,7 +638,9 @@ theorem Rf.returnLacking {st : Stepping} (h : Rf X G st) : Rf X G (returnLacking
         exact Rf.returnInput hy
     · split
       · split
-        · exact Rf.tellGateStalled hy
+        · split
+          · exact Rf.readForward (Rf.tellGateStalled hy)
+          · exact Rf.tellGateStalled hy
         · exact Rf.rejoinAttester hy
       · split
         · exact Rf.readForward hy

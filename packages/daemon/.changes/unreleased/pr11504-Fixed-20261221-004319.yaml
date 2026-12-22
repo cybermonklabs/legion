@@ -5,8 +5,8 @@ body: |-
   lacks an attestation head after its ordinary work is current, the architect is told once.
   Missing ordinary work rejoins if possible; a blocked join tells the architect what it lacks.
   If a fresh read cannot be queued, an unblocked task rejoins. A moved pass rejoins without a
-  stall notice even when the previous join was blocked. A read that holds the head still lets
-  the task move into its merge.
+  stall notice even when the previous join was blocked. An unchanged gate stall asks any due
+  forward read in the same pass. A read that holds the head still lets the task move into its merge.
 time: 2026-12-21T00:43:19Z
 custom:
   Issue: pr11504

@@ -885,10 +885,11 @@
 //     rejoin while a task verifies, before the pass can send the gate-stall notice. A held passed
 //     task, or a running task waiting for attestation, waits for that verifying ("verifying"); the
 //     settle that finds none verifying restores its earlier wait and acts where it still would.
-//     Where neither the return nor the rejoin branch is taken, including where the line has no step
-//     to rejoin, a due forward read is asked (read_forward), once in a step for that task and head
-//     pair. It is due where the task's own pull request is open at a different head from the nonempty
-//     head its pass waits on, and no Forward answer names the pair. That head is its JoinedHead where
+//     The stall's tell also asks a due forward read. Where neither the return nor the rejoin branch
+//     is taken, including where the line has no step to rejoin, a due forward read is asked
+//     (read_forward), once in a step for that task and head pair. It is due where the task's open
+//     pull request has a different head from the nonempty head its pass waits on, and no Forward
+//     answer names the pair. That head is its JoinedHead where
 //     it passed or waits at the merge's gate; at a review waiting for attestation it is the review's
 //     approved head, where a person's approval has a report. A task whose work is on main stays:
 //     passed, it stands as on main (below), and the checks at verifying raise the defect; at the

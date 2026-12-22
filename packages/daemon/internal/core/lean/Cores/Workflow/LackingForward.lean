@@ -55,7 +55,15 @@ theorem lackingStep_grows (st p : Stepping) (t : Task) (ht : t ∈ st.s.tasks) (
       · exact Workflow.grows_with_tasks _ _
     · exact returnMoved_grows p t.id _ hf
   · split
-    · exact SettleAttest.grows_rejoin p _
+    · split
+      · -- the stall's tell, then the task's due forward read
+        have hg : Workflow.Grows p (tellGateStalled p t) := (SettleAttest.same_tellGate p t).2.2.2
+        split
+        · rcases readForward_eq (tellGateStalled p t) t (forwardWaits st.s t).1 with h | ⟨f, h, -⟩
+          · rw [h]; exact hg
+          · rw [h]; exact Workflow.Grows.trans hg (Workflow.grows_emit _ _)
+        · exact hg
+      · exact SettleAttest.grows_rejoin p _
     · split
       · rcases readForward_eq p t (forwardWaits st.s t).1 with h | ⟨f, h, -⟩
         · rw [h]; exact Workflow.Grows.refl _
@@ -111,6 +119,60 @@ theorem returnLacking_asked_input (st : Stepping) (hc : Contract st.s) (t : Task
             simp only [hlast, hr, Bool.false_eq_true, ↓reduceIte, hline, hq, hf]
           rw [hstep]
           exact readForward_asked p t _)
+    exact hinv.2 ht
+
+/-- If the input's actual branch tells a stall at the merge's gate while the task's forward read is due, the first pass
+has asked that read by its end: the tell is followed by the read. -/
+theorem returnLacking_asked_stall (st : Stepping) (hc : Contract st.s) (t : Task) (ht : t ∈ st.s.tasks)
+    (hr : (returnsLacking st.s t && lastImplementation t != 0) = false)
+    (hq : (rejoinsUnread st.s t && !t.line.isEmpty) = true)
+    (hs : (!aTaskVerifies st.s.tasks && t.state == TaskRunning && !passMoved st.s t &&
+      gateSnapshotSame st.s t) = true)
+    (hf : (forwardWaits st.s t).2 = true) :
+    (returnLacking st).effects.any (fun e => e.kind == EffectReadForward &&
+      e.forward == { task := t.id, «from» := (forwardWaits st.s t).1, to := t.pullHead }) = true := by
+  rw [returnLacking_eq]
+  split
+  · rename_i hg
+    simp only [Bool.or_eq_true, Bool.not_eq_true'] at hg
+    rcases hg with hg | hg <;> simp [forwardWaits, hg] at hf
+  · have hinv := forIn_yield_mem st.s.tasks st
+      (fun u p => pure (ForInStep.yield (lackingStep st.s u p)))
+      (fun done p => KeepsDone st p ∧ (t ∈ done →
+        p.effects.any (fun e => e.kind == EffectReadForward &&
+          e.forward == { task := t.id, «from» := (forwardWaits st.s t).1, to := t.pullHead }) = true))
+      ⟨KeepsDone.refl st hc.1, by simp⟩ (by
+        intro done u p hu hp
+        obtain ⟨hk, ha⟩ := hp
+        have hg := lackingStep_grows st p u hu hk
+        refine ⟨lackingStep st.s u p, rfl, KeepsDone.lackingStep hk, ?_⟩
+        intro hm
+        rcases List.mem_append.mp hm with hm | hm
+        · obtain ⟨m, he⟩ := hg
+          simp [he, List.any_append, ha hm]
+        · have heq : u = t := (List.mem_singleton.mp hm).symm
+          subst u
+          obtain ⟨j, hj, hjt⟩ := List.getElem_of_mem ht
+          have hget : st.s.tasks.getD j default = t := by
+            simp [List.getD_eq_getElem?_getD, hj, hjt]
+          have hidx : taskIndex p.s.tasks t.id = (j, true) := by
+            rw [hk.index t.id, ← hget]
+            exact SettleFrame.taskIndex_nodup hc.1 hj
+          have hshape := (hk.task j).1
+          rw [hget] at hshape
+          have hline : (lackingTask p t).line = t.line := by
+            unfold lackingTask
+            rw [hidx]
+            exact (DoneOnly.shape_eq hshape).2.2
+          have hlast : lastImplementation (lackingTask p t) = lastImplementation t := by
+            unfold lackingTask
+            rw [hidx]
+            exact DoneOnly.lastImplementation_shape hshape
+          have hstep : lackingStep st.s t p = readForward (tellGateStalled p t) t (forwardWaits st.s t).1 := by
+            unfold lackingStep
+            simp only [hlast, hr, Bool.false_eq_true, ↓reduceIte, hline, hq, hs, hf]
+          rw [hstep]
+          exact readForward_asked _ t _)
     exact hinv.2 ht
 
 @[simp] theorem rejoined_state (t : Task) : (Rejoined t).state = TaskRunning := rfl
@@ -179,22 +241,55 @@ theorem returnLacking_verifying_guards (st : Stepping) (hc : Contract st.s)
         exact he
   have hdone : inputsDone (returnLacking st).s.tasks t = inputsDone st.s.tasks t :=
     (Progress.Close.inputsDone_congr (fun id _ => hfound id)).symm
-  have hjoin : joinInputs (returnLacking st).s.tasks t = joinInputs st.s.tasks t :=
-    (Progress.Close.joinInputs_congr (Progress.Close.implementationInputs_agree hview t).symm
+  have hwork : workInputs (returnLacking st).s.tasks t = workInputs st.s.tasks t :=
+    (Progress.Close.workInputs_congr (Progress.Close.implementationInputs_agree hview t).symm
       (fun id _ => hfound id)).symm
   have hneeded := Progress.Close.neededAttestationHeads_agree hview hKD.2.2.1 t
   have hread : readInputs (returnLacking st).s t = readInputs st.s t :=
-    Progress.Close.readInputs_congr hjoin hneeded
+    Progress.Close.readInputs_congr hwork hneeded
   have hstands : readStands (returnLacking st).s t = readStands st.s t :=
     Progress.Close.readStands_congr hread
   have hcurrent : joinedCurrent (returnLacking st).s.tasks t = joinedCurrent st.s.tasks t :=
-    Progress.Close.joinedCurrent_congr hjoin
+    Progress.Close.joinedCurrent_congr hwork
   have hcontains := Progress.Close.containsAttestationHeads_agree hview hKD.2.2.1 t
   obtain ⟨L, -, -, -, -, -, -, -, hframe⟩ := returnLacking_verifying_full st hc.1 hv
   have hruns : (returnLacking st).s.runs = st.s.runs := by
     rw [hframe]
-  simp only [returnsLacking, rejoinsUnread, readLacksInput, unreadable, passMoved,
+  simp only [returnsLacking, rejoinsUnread, readLacksInput, unreadable, passMoved, gateReadLacksHead,
     ha, hl, hdone, hread, hstands, hcurrent, hcontains, hruns, true_and]
+
+/-- Where no task verifies, a task the first pass stalls at its merge's gate (`stallsAtGate`) stands as it was, its rows
+kept, and its due forward read was asked after the stall's tell: the read the output's fallback, or its stall's tell
+again, would ask stands among the first pass's effects. An empty line takes no rejoin branch, so the fallback asked it. -/
+theorem returnLacking_stall_forward_asked (st : Stepping) (hc : Contract st.s)
+    (ha : (returnLacking st).s.attests = st.s.attests) (hl : (returnLacking st).s.lingers = st.s.lingers)
+    {j : Nat} (hj : j < st.s.tasks.length) (hq : rejoinsUnread st.s (st.s.tasks.getD j default) = true)
+    (hv : aTaskVerifies st.s.tasks = false) (hs : stallsAtGate st.s (st.s.tasks.getD j default) = true)
+    (hf : (forwardWaits (returnLacking st).s (st.s.tasks.getD j default)).2 = true) :
+    (returnLacking st).effects.any (fun e => e.kind == EffectReadForward &&
+      e.forward == { task := (st.s.tasks.getD j default).id,
+        «from» := (forwardWaits (returnLacking st).s (st.s.tasks.getD j default)).1,
+        to := (st.s.tasks.getD j default).pullHead }) = true := by
+  -- the last pass rejoins only a task that implements nothing, and returns only one that implements
+  have hret : returnsLacking st.s (st.s.tasks.getD j default) = false := by
+    cases h : returnsLacking st.s (st.s.tasks.getD j default)
+    · rfl
+    · have hi := implements_of_returnsLacking h
+      rw [not_implements_of_rejoinsUnread hq] at hi
+      exact absurd hi (by decide)
+  have hrows : RowsOf (st.s.tasks.getD j default).id st (returnLacking st) :=
+    ((Progress.Close.returnLacking_tasks st hc).2 j hj).2.2.2 hret
+      (fun _ _ hg => absurd (hs.symm.trans hg) (by decide))
+  rw [forwardWaits_rows st (returnLacking st) (st.s.tasks.getD j default) ha hl hrows] at hf ⊢
+  cases hle : (st.s.tasks.getD j default).line.isEmpty
+  · have hs' : (!aTaskVerifies st.s.tasks && (st.s.tasks.getD j default).state == TaskRunning &&
+        !passMoved st.s (st.s.tasks.getD j default) && gateSnapshotSame st.s (st.s.tasks.getD j default)) = true := by
+      rw [hv, Bool.not_false, Bool.true_and]
+      exact hs
+    exact returnLacking_asked_stall st hc _ (getD_mem hj) (by rw [hret, Bool.false_and])
+      (by rw [hq, hle, Bool.not_false, Bool.and_self]) hs' hf
+  · exact returnLacking_asked_input st hc _ (getD_mem hj) (by rw [hret, Bool.false_and])
+      (by rw [hle, Bool.not_true, Bool.and_false]) hf
 
 /-- A forward read due in the output's fallback was already asked by the first pass. -/
 theorem returnLacking_forward_asked_of_flags (st : Stepping) (hc : Contract st.s)
@@ -252,9 +347,13 @@ theorem returnLacking_forward_asked_of_flags (st : Stepping) (hc : Contract st.s
       have hreturn : returnsLacking st.s (Waited X) = returnsLacking st.s X := by
         simp only [returnsLacking, hmain, hstate, hpass, beq_self_eq_true, Bool.true_or,
           hlack, himpl, hunread, hmoved]
+      -- the gate's lacking-head case reads a running task, and `X` passed: neither `X` nor its hold is in it
+      have hgate : gateReadLacksHead st.s (Waited X) = gateReadLacksHead st.s X := by
+        have hpr : (TaskPassed == TaskRunning) = false := by decide
+        simp only [gateReadLacksHead, hstate, hpass, hpr, Bool.false_and]
       have hrejoin : rejoinsUnread st.s (Waited X) = rejoinsUnread st.s X := by
         simp only [rejoinsUnread, hmain, hstate, hpass, beq_self_eq_true, Bool.true_or,
-          himpl, hunread, hmoved]
+          himpl, hunread, hmoved, hgate]
       have hforward : forwardWaits (returnLacking st).s (Waited X) = forwardWaits st.s X := by
         simp [forwardWaits, Waited, ha, hl, hpass, onMain, onMainByOwnPullRequest, forwardDue]
       rw [(returnLacking_verifying_guards st hc hv ha hl (Waited X)).1, hreturn] at hr
@@ -262,7 +361,7 @@ theorem returnLacking_forward_asked_of_flags (st : Stepping) (hc : Contract st.s
       rw [hforward] at hf ⊢
       exact returnLacking_asked_input st hc X (getD_mem hj') hr hq hf
   have hv' : aTaskVerifies st.s.tasks = false := Bool.eq_false_iff.mpr hv
-  obtain ⟨hR, hJ, hU⟩ := hall j hj'
+  obtain ⟨hR, hJ, hS, hU⟩ := hall j hj'
   have hret : returnsLacking st.s X = false := by
     cases hr0 : returnsLacking st.s X
     · rfl
@@ -276,12 +375,22 @@ theorem returnLacking_forward_asked_of_flags (st : Stepping) (hc : Contract st.s
       have hn := forwardWaits_no_state (returnLacking st).s t hs' hw'
       rw [hf] at hn
       contradiction
-  have hstay : t = X ∧ (rejoinsUnread st.s X && !X.line.isEmpty) = false ∧
-      (rejoinsUnread st.s X = true → (stepAt X (firstAttesting X)).2 = false) := by
-    cases hq0 : rejoinsUnread st.s X
-    · exact ⟨hget.symm.trans (hU hret hq0), by simp [hq0], by simp [hq0]⟩
+  -- the rows of `X` stand unless the pass returns it, or rejoins it into a step (`returnLacking_tasks`)
+  have hrowsOf : (rejoinsUnread st.s X = true → aTaskVerifies st.s.tasks = false →
+      ((X.state == TaskRunning && !passMoved st.s X) && gateSnapshotSame st.s X) = false →
+      (stepAt X (firstAttesting X)).2 = false) → RowsOf X.id st (returnLacking st) :=
+    ((Progress.Close.returnLacking_tasks st hc).2 j hj').2.2.2 hret
+  cases hq0 : rejoinsUnread st.s X
+  · -- neither returned nor rejoined: `X` as it was, its due read asked by the first pass's fallback
+    have he : t = X := hget.symm.trans (hU hret hq0)
+    have hforward : forwardWaits (returnLacking st).s X = forwardWaits st.s X :=
+      forwardWaits_rows st (returnLacking st) X ha hl (hrowsOf (fun h => absurd h (by simp [hq0])))
+    rw [he, hforward] at hf ⊢
+    exact returnLacking_asked_input st hc X (getD_mem hj') (by simp [hret]) (by simp [hq0]) hf
+  · cases hs0 : stallsAtGate st.s X
     · cases hok : (stepAt X (firstAttesting X)).2
-      · have he : t = X := hget.symm.trans ((hJ hq0 hv').2 hok)
+      · -- no attesting place on its line: `X` as it was, and its line is empty, so the fallback asked its read
+        have he : t = X := hget.symm.trans ((hJ hq0 hv' hs0).2 hok)
         have hempty : X.line = [] := by
           by_cases hn : X.line = []
           · exact hn
@@ -289,8 +398,12 @@ theorem returnLacking_forward_asked_of_flags (st : Stepping) (hc : Contract st.s
             have hv0 := Progress.Close.firstAttesting_ok X hlen (hc.2.2 X (getD_mem hj'))
             rw [hok] at hv0
             contradiction
-        exact ⟨he, by simp [hempty], fun _ => rfl⟩
-      · have he : t = Rejoined X := hget.symm.trans ((hJ hq0 hv').1 hok)
+        have hforward : forwardWaits (returnLacking st).s X = forwardWaits st.s X :=
+          forwardWaits_rows st (returnLacking st) X ha hl (hrowsOf (fun _ _ _ => hok))
+        rw [he, hforward] at hf ⊢
+        exact returnLacking_asked_input st hc X (getD_mem hj') (by simp [hret]) (by simp [hempty]) hf
+      · -- rejoined: it waits for its join, and no forward read is due
+        have he : t = Rejoined X := hget.symm.trans ((hJ hq0 hv' hs0).1 hok)
         have hs : t.state ≠ TaskPassed := by
           rw [he, rejoined_state]
           decide
@@ -301,21 +414,20 @@ theorem returnLacking_forward_asked_of_flags (st : Stepping) (hc : Contract st.s
         have hn := forwardWaits_no_state (returnLacking st).s t hs hw
         rw [hf] at hn
         contradiction
-  obtain ⟨he, hguard, hstep⟩ := hstay
-  have hrows := ((Progress.Close.returnLacking_tasks st hc).2 j hj').2.2.2 hret hstep
-  have hforward : forwardWaits (returnLacking st).s X = forwardWaits st.s X :=
-    forwardWaits_rows st (returnLacking st) X ha hl hrows
-  rw [he, hforward] at hf ⊢
-  exact returnLacking_asked_input st hc X (getD_mem hj') (by simp [hret]) hguard hf
+    · -- stalled: `X` as it was, its stall told, then its due forward read asked
+      rw [hget.symm.trans (hS hq0 hv' hs0).1] at hf ⊢
+      exact returnLacking_stall_forward_asked st hc ha hl hj' hq0 hv' hs0 hf
 
-/-- A last pass is a no-op if its returns and rejoins are inert, its gate stalls are told, and
-every forward read selected by the fallback is already among the effects. -/
+/-- A last pass is a no-op if its returns and rejoins are inert, its gate stalls are told with their due forward reads
+asked, and every forward read selected by the fallback is already among the effects. -/
 theorem returnLacking_noop (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup)
     (h : ∀ t ∈ x.s.tasks,
       (returnsLacking x.s t = true → lastImplementation t ≠ 0 →
         aTaskVerifies x.s.tasks = true ∧ (holdable t = false ∨ t.wait = WaitVerifying)) ∧
       (rejoinsUnread x.s t = true →
-        ((!aTaskVerifies x.s.tasks && stallsAtGate x.s t) = true → gateStalledTold x.s t ∈ x.s.told) ∧
+        ((!aTaskVerifies x.s.tasks && stallsAtGate x.s t) = true → gateStalledTold x.s t ∈ x.s.told ∧
+          ((forwardWaits x.s t).2 = true → x.effects.any (fun e => e.kind == EffectReadForward &&
+            e.forward == { task := t.id, «from» := (forwardWaits x.s t).1, to := t.pullHead }) = true)) ∧
         ((!aTaskVerifies x.s.tasks && stallsAtGate x.s t) = false →
           (stepAt t (firstAttesting t)).2 = false ∨
           aTaskVerifies x.s.tasks = true ∧ (holdable t = false ∨ t.wait = WaitVerifying))))
@@ -357,8 +469,15 @@ theorem returnLacking_noop (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup)
         obtain ⟨hTold, hRejoin⟩ := hrej hq.1
         split
         · rename_i hs
+          obtain ⟨hTold', hFwd⟩ := hTold (by simpa only [stallsAtGate, Bool.and_assoc] using hs)
           obtain ⟨-, -, -, -, -, -, hSame, -⟩ := tellGateStalled_spec p t
-          exact hSame (hTold (by simpa only [stallsAtGate, Bool.and_assoc] using hs))
+          have htell : tellGateStalled p t = p := hSame hTold'
+          split
+          · rename_i hf
+            rw [htell]
+            unfold readForward
+            simp only [hFwd hf, ↓reduceIte]
+          · exact htell
         · rename_i hs
           have hNoStall : (!aTaskVerifies p.s.tasks && stallsAtGate p.s t) = false := by
             simpa only [stallsAtGate, Bool.and_assoc, Bool.not_eq_true] using hs
