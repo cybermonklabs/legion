@@ -22,6 +22,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
+func TestSessionEvidenceDoesNotMakeExchangeDriftBreakKeptPods(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(enrolledWith(keptBrokerURL)))
+	loc := g.spawn(claudeWorkerSpec(t))
+	captureRuntime := restartedOver(t, g, loc, func(o *Options) {
+		exchangeKeyed()(g, o)
+		o.CaptureSessionEvidence = true
+	})
+	got := driftReasonsOf(t, g, captureRuntime, loc)
+	if !slices.Contains(got.Kinds(), runtime.DriftExchangeIdentityServed) || got.Breaks() {
+		t.Fatalf("capture changed a kept Claude Code pod's exchange drift into breaking drift: %v", got)
+	}
+}
+
 // shippedContracts are the contracts this change ships, which a test of the shipped floor runs
 // under.
 var shippedContracts = Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor}
@@ -101,7 +115,7 @@ func facetCases() map[string]facetCase {
 			o.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets",
 				TokenExpiry: time.Hour, ExchangeAudience: testExchangeAudience}
 			o.CaptureSessionEvidence = true
-		}, kind: runtime.DriftExchangeIdentity},
+		}, kind: runtime.DriftExchangeIdentityServed},
 		// The same pod under a deployment that trades every role's Dispatch credential through the
 		// broker and names no transition token: a launch into it is refused until a round replaces
 		// it, so the drift breaks.

@@ -601,8 +601,10 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// Oh My Pi can read as one, is refused here, before anything of the pod is touched, and a
 	// launch that trades nothing resumes by its file as before (ompResumeRefusal).
 	trades := l.trades(r)
-	if r.evidenceAwaitsPodRound(trades) && !l.runsClaude() {
-		return runtime.Locator{}, r.awaitingPodRound(&l, pod, "capture_session_evidence needs a named Oh My Pi session")
+	if r.captureSessionEvidence && !trades && !l.runsClaude() {
+		// Staging must release old pods before opting in. Do not classify evidence-only
+		// drift as breaking: that could let a replacement discard unrelated unpushed work.
+		return runtime.Locator{}, r.awaitingPodRound(&l, pod, "capture_session_evidence needs a named Oh My Pi session; release or replace the old staging pod")
 	}
 	if !trades {
 		l.omp = ompInputs{}
@@ -1154,16 +1156,9 @@ func (r *Runtime) dispatchCredential(l *launch, pod *corev1.Pod) error {
 
 // awaitsPodRound is whether a launch into a pod that trades as trades says (tradesIn) is refused
 // until the pod's update round replaces it: the pod carries no identity the exchange trades, and
-// its role would hold no required Dispatch or Envoy credential, or opted-in Oh My Pi evidence
-// could not be tied to its native session. Each launch gate uses its own condition here.
-// PodDrift uses their union to open a replacement round for the same live pod.
+// its role would hold no required Dispatch or Envoy credential.
 func (r *Runtime) awaitsPodRound(trades bool) bool {
-	return r.dispatchAwaitsPodRound(trades) || r.listenerAwaitsPodRound(trades) ||
-		r.evidenceAwaitsPodRound(trades)
-}
-
-func (r *Runtime) evidenceAwaitsPodRound(trades bool) bool {
-	return r.captureSessionEvidence && !trades
+	return r.dispatchAwaitsPodRound(trades) || r.listenerAwaitsPodRound(trades)
 }
 
 // dispatchAwaitsPodRound is awaitsPodRound's Dispatch part: the deployment sets

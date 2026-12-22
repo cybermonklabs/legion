@@ -7,6 +7,8 @@ import (
 	"net"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const evidenceTable = `CREATE TABLE IF NOT EXISTS public.legion_session_evidence (
@@ -100,6 +102,58 @@ func (e *Evidence) AgentEnd(ctx context.Context, raw []byte) error {
 
 // Close releases the writer's session database connection.
 func (e *Evidence) Close(ctx context.Context) error { return e.conn.Close(ctx) }
+
+// evidenceSocket is owned by one evidence connection, including its physical reconnects.
+// Cancellation callbacks close only the socket they captured and never read or mutate this state.
+type evidenceSocket struct {
+	transport net.Conn
+	ctx       context.Context
+	stop      func() bool
+}
+
+func configureEvidenceTransport(config *pgx.ConnConfig) *evidenceSocket {
+	s := new(evidenceSocket)
+	// Leave the original transport visible to pgx. Its SCRAM channel binding requires the
+	// concrete *tls.Conn type, not a net.Conn wrapper.
+	config.AfterNetConnect = func(_ context.Context, _ *pgconn.Config, transport net.Conn) (net.Conn, error) {
+		s.observe(transport)
+		return transport, nil
+	}
+	onError := config.OnPgError
+	config.OnPgError = func(conn *pgconn.PgConn, err *pgconn.PgError) bool {
+		keep := onError == nil || onError(conn, err)
+		if !keep {
+			// pgx calls TLS Close synchronously after a server error that ends the connection.
+			closeEvidenceTransport(s.transport)
+		}
+		return keep
+	}
+	return s
+}
+
+func (s *evidenceSocket) begin(ctx context.Context) {
+	s.ctx = ctx
+	s.observe(s.transport)
+}
+
+func (s *evidenceSocket) end() {
+	if s.stop != nil {
+		s.stop()
+		s.stop = nil
+	}
+	s.ctx = nil
+}
+
+func (s *evidenceSocket) observe(transport net.Conn) {
+	if s.stop != nil {
+		s.stop()
+		s.stop = nil
+	}
+	s.transport = transport
+	if s.ctx != nil && transport != nil {
+		s.stop = context.AfterFunc(s.ctx, func() { closeEvidenceTransport(transport) })
+	}
+}
 
 // Close the actual socket first. An ordinary TLS Close attempts a close-notify write and
 // installs its own longer deadline, even when the caller already canceled its context.

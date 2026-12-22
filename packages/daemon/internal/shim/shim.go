@@ -265,7 +265,12 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	// the daemon asked for and which the wait behind it reaps; the renewer ends with the loop as
 	// well; and the warm-up — ended with the loop too — is waited for last, inside the stop grace.
 	defer s.drainWarmUp()
-	defer s.closeEvidence()
+	defer func() {
+		// A started pump owns the writer until it exits. A startup refusal has no pump.
+		if s.child == nil {
+			s.closeEvidence()
+		}
+	}()
 	defer s.renewers.Wait()
 	defer s.drainCommands()
 	defer s.stop()
@@ -705,6 +710,7 @@ func (s *shim) spawnOnce() bool {
 func (s *shim) pump(stdout *os.File, done chan<- struct{}) {
 	defer close(done)
 	defer stdout.Close()
+	defer s.closeEvidence()
 	var frames harnessFrames
 	// A sequence the harness left open at the end of its stdout goes on as it came.
 	defer func() { s.out.send(frames.take()) }()

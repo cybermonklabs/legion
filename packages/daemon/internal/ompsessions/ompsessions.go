@@ -203,9 +203,13 @@ func (p pinned) query(ctx context.Context, sql string, arguments ...any) (pgx.Ro
 func inTransaction(ctx context.Context, conn *Conn, readOnly bool, fn func(pinned) error) error {
 	// Normally use a separate short deadline to let pgx send Terminate. The evidence writer
 	// closes its private socket first so worker shutdown cannot wait on database traffic.
+	if conn.evidenceSocket != nil {
+		conn.evidenceSocket.begin(ctx)
+		defer conn.evidenceSocket.end()
+	}
 	drop := func() {
-		if conn.abortTransport {
-			closeEvidenceTransport(conn.c.PgConn().Conn())
+		if conn.evidenceSocket != nil {
+			closeEvidenceTransport(conn.evidenceSocket.transport)
 			_ = conn.c.Close(ctx)
 			return
 		}
@@ -557,15 +561,15 @@ type Conn struct {
 	c              *pgx.Conn
 	closed         bool
 	openingVersion openingVersion
-	abortTransport bool // set only on a private evidence connection
+	evidenceSocket *evidenceSocket // set only on a private evidence connection
 }
 
 // Close closes the connection, its caller's to call once it has done with it. It is final: a call
 // of the package on the Conn is then refused, and opens no new connection.
 func (c *Conn) Close(ctx context.Context) error {
 	c.closed = true
-	if c.abortTransport {
-		closeEvidenceTransport(c.c.PgConn().Conn())
+	if c.evidenceSocket != nil {
+		closeEvidenceTransport(c.evidenceSocket.transport)
 	}
 	return c.c.Close(ctx)
 }
@@ -616,12 +620,17 @@ func connectSessionURL(ctx context.Context, dsn string, closePolicy sessionClose
 		return nil, pgdsn.ConnectError(dsnFileSetting, dsn, err)
 	}
 	config.DefaultQueryExecMode = execMode
-	abortTransport := closePolicy == abortEvidenceSocket
+	var socket *evidenceSocket
+	if closePolicy == abortEvidenceSocket {
+		socket = configureEvidenceTransport(config)
+		socket.begin(ctx)
+		defer socket.end()
+	}
 	conn, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
 		return nil, pgdsn.ConnectError(dsnFileSetting, dsn, err)
 	}
-	return &Conn{c: conn, abortTransport: abortTransport}, nil
+	return &Conn{c: conn, evidenceSocket: socket}, nil
 }
 
 // dsnFileSetting is how a refusal names where the session database's URL comes from: the file

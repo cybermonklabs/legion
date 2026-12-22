@@ -279,11 +279,6 @@ func statementsOutside(fset *token.FileSet, files []*ast.File, info *types.Info,
 		if slices.Contains(allowedDriverMethods, key+"."+method.Name()) {
 			continue
 		}
-		// Conn's private close path may take the underlying socket only to abort it.
-		if key+"."+method.Name() == "github.com/jackc/pgx/v5/pgconn.PgConn.Conn" &&
-			inAny(connMethodBodies, selector.Pos()) {
-			continue
-		}
 		if inAny(bodies, selector.Pos()) {
 			inside++
 			continue
