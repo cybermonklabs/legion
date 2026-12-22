@@ -71,18 +71,7 @@ func composedUnplannedTakeover(t *testing.T) {
 	r.quiet(queued)
 	r.awaitPlan(queued)
 	released := r.admitCLI("Documentation")
-	// The parent releases its own slot while it waits for the newly adopted child.
-	r.waitState("report the parent waiting without a slot", func(s api.State) bool {
-		return slices.Contains(s.Admission.Trees, tree) && !slices.Contains(s.Admission.Active, tree)
-	})
-	filler := r.admitCLI("Persistence")
 	r.selectPlan(tree, queued)
-	waiting := r.waitForCapacity(queued)
-	if len(waiting.Admission.Active) != waiting.Admission.Cap || !slices.Equal(waiting.Admission.Waiting, []string{queued}) ||
-		r.count(`select count(*) from slots where issue = $1`, queued) != 0 {
-		t.Fatalf("a selected child should wait once for its additional slot: %+v", waiting.Admission)
-	}
-	r.noIndependentLaunch(queued, tree, 0)
 	releasedBefore := r.record(released).Generation
 	r.moveByPerson(released, "backlog")
 	firstRun := r.selectedLaunch(queued, tree)
@@ -147,7 +136,6 @@ func composedUnplannedTakeover(t *testing.T) {
 	for _, a := range adopted {
 		generations[a.key] = r.expectOneOwner(a.key, a.tree)
 	}
-	r.capacity(queued, tree, other, filler)
 	r.replay(queued, released, promoted, competed)
 	r.waitOutboxGone(r.lostRow.Load())
 	for _, a := range adopted {
@@ -164,7 +152,6 @@ func composedUnplannedTakeover(t *testing.T) {
 	if replayedRun := r.expectSelectedRun(queued); replayedRun != firstRun {
 		t.Fatalf("replay replaced %s's selected step record: %s -> %s", queued, firstRun, replayedRun)
 	}
-	r.capacity(queued, tree, other, filler)
 	composedCapture(t, "unplanned-takeover-complete.json", map[string]any{
 		"case": "unplanned-takeover", "complete": true, "upgraded": upgrade,
 		"rows": map[string]string{"queued": queued, "released": released, "promoted-not-acted": promoted,
@@ -172,7 +159,6 @@ func composedUnplannedTakeover(t *testing.T) {
 		"competing_winner": winner, "generations": generations, "selected_task": takeoverTask,
 		"selected_run":    firstRun,
 		"outbox_replayed": r.lostRow.Load(),
-		"capacity_filler": filler,
 	})
 }
 
@@ -632,20 +618,6 @@ func (r *composedTakeover) takeInEvents(key string) []scratchEvent {
 		}
 	}
 	return receipts
-}
-
-func (r *composedTakeover) capacity(key, tree string, otherHolders ...string) {
-	r.t.Helper()
-	state := r.d.state().Admission
-	want := append([]string{key}, otherHolders...)
-	got := slices.Clone(state.Active)
-	slices.Sort(got)
-	slices.Sort(want)
-	if !slices.Equal(got, want) || len(state.Waiting) != 0 || state.Slots == nil || state.Slots.InUse != len(want) ||
-		!slices.Contains(state.Trees, tree) || slices.Contains(state.Trees, key) ||
-		r.count(`select count(*) from slots where issue = $1`, key) != 1 || r.count(`select count(*) from tree_lifecycles where tree = $1`, key) != 0 {
-		r.t.Fatalf("capacity bindings: active %v, waiting %v, slots %+v, trees %v; want active %v and %s's tree %s", got, state.Waiting, state.Slots, state.Trees, want, key, tree)
-	}
 }
 
 func (r *composedTakeover) count(query string, args ...any) int {

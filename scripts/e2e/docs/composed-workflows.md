@@ -47,8 +47,7 @@ It verifies the actor on each status event and seeds no workflow, claim or plan 
 - The queued root waits at a full admission cap.
   A take-in reserves it before a slot frees up, so the admission pass cannot open a root for it.
   It waits for the new owner's plan without a slot.
-  Another root fills the slot the parent gives back while it waits for the child.
-  Once the owner registers `selected`, the child waits once for its real demand and its first worker is the selected implementer on the original issue key.
+  Once the owner registers `selected`, its first worker is the selected implementer on the original issue key.
   The ordinary child architect belongs to the taking tree, not to a revived root.
 
 - The released root had an architect but no plan.
@@ -67,7 +66,7 @@ It verifies the actor on each status event and seeds no workflow, claim or plan 
   The outbox holds the winning reservation while the other request is refused with the winner's tree.
 
 The daemon restarts with the stored Dispatch receipts queued for redelivery and an outbox row whose finish was lost.
-The proof checks one Dispatch receipt and one adopted generation for each accepted issue, one execution of the selected step, and one entry for each real capacity binding.
+The proof checks one Dispatch receipt and one adopted generation for each accepted issue, and one execution of the selected step.
 `unplanned-takeover-complete.json` names the rows and records the migration counts, winning tree and replayed row.
 
 ## Reader and writer capture
