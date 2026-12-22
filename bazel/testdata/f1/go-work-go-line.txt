@@ -392,7 +392,6 @@
 # expect: //packages/envoy/internal/testpg/testdb:testdb_test
 # expect: //packages/envoy/internal/testport:testport_test
 # expect: //packages/envoy/internal/tests3:tests3_test
-# expect: //packages/envoy/internal/testtmp:testtmp_test
 # expect: //packages/envoy/internal/testwait:testwait_test
 # expect: //packages/envoy/internal/textcheck:textcheck_test
 # expect: //packages/envoy/internal/tlsalert:tlsalert_test
@@ -1340,7 +1339,6 @@
 //packages/envoy/internal/tests3:tests3_test
 //packages/envoy/internal/testsocks5:testsocks5
 //packages/envoy/internal/testtmp:testtmp
-//packages/envoy/internal/testtmp:testtmp_test
 //packages/envoy/internal/testwait:testwait
 //packages/envoy/internal/testwait:testwait_test
 //packages/envoy/internal/textcheck:textcheck
