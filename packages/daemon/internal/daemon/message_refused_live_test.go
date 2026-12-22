@@ -105,8 +105,9 @@ const (
 // `outbox row failed` line of it; and that the small role message reaches the merger's session.
 // Its control is a copy of the head in which permanentRefusal does not call messageRefused, which
 // fails at 413-once, row-left and refusal-line (the file header says how).
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestTheListenersRefusalEndsEveryKindThatPublishesToARoleLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 	p := &refusalProof{}
 	r := startRig(t, rigOptions{script: "scripts/e2e/message-refused-rig.sh", model: rigModelStandin, supervising: p.supervising})
 	p.rig = r
