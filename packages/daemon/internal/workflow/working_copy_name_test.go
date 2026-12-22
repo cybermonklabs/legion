@@ -100,7 +100,7 @@ func TestImportedWorkingCopyKeepsItsHeadBranchAtSend(t *testing.T) {
 	text := taskOpening(issue, at)
 	_, rest, _ := strings.Cut(text, "\n")
 	repo := ghrepo.MustParse("new/widgets")
-	want := "Working copy: branch deps/widgets#1, directory /work/new/widgets/LEGION-208.b.\n" + rest
+	want := "Working copy: branch 'deps/widgets#1', directory /work/new/widgets/LEGION-208.b.\n" + rest
 	if got := engine.WorkingCopyAtSendForBranch(text, issue.Key, repo, branch); got != want {
 		t.Fatalf("sent = %q, want %q", got, want)
 	}
