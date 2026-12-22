@@ -32,21 +32,22 @@ import { type HeldNatsTimers, holdNatsTimers, NATS_ROOT, natsUtilTimer } from ".
 // nats.js 2.29.3, as this repository patches it, does when a server closes or refuses a dial. No
 // verdict reads a clock. A row that holds nats.js to a time reads the timers nats.js's own code
 // armed and ran on the way (`@legion/test-fixtures/timer-record`), each with the delay nats.js
-// chose, which a loaded machine cannot change; a dial that waited out its handshake's timeout
-// shows that timer there. The rows of a dial's bound run `connectNats`'s waits and bounds on a
-// clock the row drives (`./driven-dial-clock`), which holds each bound until the row ends it, and
-// hold nats.js's own timers (`./held-nats-timers`), which run only when the row runs them: so no
-// real time orders a bound against a handshake, or against nats.js's move to the next address,
-// and a row reads the bound and the handshake timers a dial armed and what ending each does. One
-// row runs a silent dial's bound on the process's own timers, nats.js's held, so the bound is the
-// one timer that can end it: on Bun's fake clock, which the row moves only once the server holds
-// the dial's connection, which it never answers, to a millisecond short of the bound and then to
-// it. A fake clock moved while a socket is read runs ahead of it: moved a millisecond each turn of
-// the event loop, it ran 1,356 ms ahead while a refused dial's socket was read (merge6's pod run).
-// Each other wait for a fact goes through the shared wait. A row that says no dial follows a close
-// waits for the end of nats.js's dial loop (`dialLoopEnd`), which comes after every dial the loop
-// makes; the row that says no second report of one reconnect follows holds a named span, since no
-// state shows it.
+// chose, which a loaded machine cannot change. Such a row gives each dial the time it has left as
+// its handshake timeout, so a dial that waits it out ends at the row's deadline. The rows of a
+// dial's bound run `connectNats`'s waits and bounds on a clock the row drives
+// (`./driven-dial-clock`), which holds each bound until the row ends it, and hold nats.js's own
+// timers (`./held-nats-timers`), which run only when the row runs them: so no real time orders a
+// bound against a handshake, or against nats.js's move to the next address, and a row reads the
+// bound and the handshake timers a dial armed and what ending each does. One row runs a silent
+// dial's bound on the process's own timers, nats.js's held, so the bound is the one timer that can
+// end it: on Bun's fake clock, which the row moves only once the server holds the dial's
+// connection, which it never answers, to a millisecond short of the bound and then to it. A fake
+// clock moved while a socket is read runs ahead of it: moved a millisecond each turn of the event
+// loop, it ran 1,356 ms ahead while a refused dial's socket was read (merge6's pod run). Each other
+// wait for a fact goes through the shared wait. A row that says no dial follows a close waits for
+// the end of nats.js's dial loop (`dialLoopEnd`), which comes after every dial the loop makes; the
+// row that says no second report of one reconnect follows holds a named span, since no state shows
+// it.
 
 /** nats.js's own code and this package's, whose timers a row reads. */
 const TIMED_ROOTS = [NATS_ROOT, join(import.meta.dir, "..")];
@@ -87,9 +88,10 @@ function options(urls: readonly string[]) {
 
 /**
  * `options(urls)` with the time left before the row's deadline as the handshake's timeout, in
- * place of the product's 10 s: client and server are one process, and a loaded machine that
- * stalls it past 10 s would run that timer out before the dial reads the server's answer, which
- * is what the row reads. Called inside the row, so it reads that row's deadline.
+ * place of the product's {@link NATS_DIAL_TIMEOUT_MS}: client and server are one process, and a
+ * loaded machine that stalls it past that timeout would run that timer out before the dial reads
+ * the server's answer, which is what the row reads. Called inside the row, so it reads that row's
+ * deadline.
  */
 function rowOptions(urls: readonly string[]) {
   return { ...options(urls), timeout: timeLeft() };
@@ -135,7 +137,8 @@ function delaysOf(timers: readonly TimerOnTheWay[]): number {
 /**
  * Dials with `dialing` under the timer record, and resolves with how the dial ended once it has.
  * "At once" is held to nats.js's own timers: what ran out between the dial and its end must stay
- * under 1 s, where a dial that waited out its handshake's timeout would show that timer.
+ * under 1 s. A dial that waits out its handshake's timeout, the row's time left, ends at the row's
+ * deadline instead.
  */
 async function dialedAtOnce(
   what: string,
