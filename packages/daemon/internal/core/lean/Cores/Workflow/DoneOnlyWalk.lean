@@ -697,8 +697,8 @@ theorem KeepsDone.rerunStart {a x : Stepping} {view : Task} {step : LineStep} {c
   · exact KeepsDone.enterReady h ht
 
 /-- S3 (points 1-3): the start of the first stale step keeps every task as it stood. -/
-theorem KeepsDone.oweRerun {a x : Stepping} {ti : Nat} {why : String} (h : KeepsDone a x) :
-    KeepsDone a (oweRerun x ti why) := by
+theorem KeepsDone.oweRerun {a x : Stepping} {ti : Nat} (h : KeepsDone a x) :
+    KeepsDone a (oweRerun x ti) := by
   unfold Workflow.oweRerun
   dsimp only
   split
@@ -714,19 +714,59 @@ theorem KeepsDone.oweRerun {a x : Stepping} {ti : Nat} {why : String} (h : Keeps
     · have hr := KeepsDone.rerunStart (view := { x.s.tasks.getD ti default with «at» := place })
         (step := (stepAt (x.s.tasks.getD ti default) place).1)
         (claim := claimOf x.s (x.s.tasks.getD ti default) place)
-        (reason := rerunWords (x.s.tasks.getD ti default) why)
+        (reason := rerunWords (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).rerunWhy)
         (KeepsDone.forgetRunningAgent (task := (x.s.tasks.getD ti default).id) h)
         (EnterOK.congr (KeepsDone.fresh_at h hti) rfl rfl rfl)
       exact KeepsDone.mk h rfl (hr.2.2.1.trans h.2.2.1.symm) (hr.2.1.trans h.2.1.symm)
     · exact h
 
-/-- S3 (R1): what follows an entry keeps every task as it stood. -/
+theorem KeepsDone.withdrawAgentWaits {a x : Stepping} {which : AgentWaiter → Bool} {by_ : Core.Withdrawal}
+    (h : KeepsDone a x) : KeepsDone a (withdrawAgentWaits x which by_) := by
+  ok_unfold [Workflow.withdrawAgentWaits]
+  repeat' kd_step
+
+theorem KeepsDone.supersedeReruns {a x : Stepping} {t : Task} (h : KeepsDone a x) :
+    KeepsDone a (supersedeReruns x t) := by
+  ok_unfold [Workflow.supersedeReruns]
+  repeat' kd_step
+
+/-- 08819779: the bind of a task's merge to its own pull request writes that task's binding alone. -/
+theorem KeepsDone.bindMergePull {a x : Stepping} {ti : Nat} (h : KeepsDone a x) : KeepsDone a (bindMergePull x ti) := by
+  ok_unfold [Workflow.bindMergePull, Workflow.boundToOwn]
+  repeat' kd_step
+
+/-- 08819779: the join of a reset's stale steps writes the task's reruns and their reason alone, withdraws the reruns'
+unrun starts and starts the first. -/
+theorem KeepsDone.bindReruns {a x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
+    (h : KeepsDone a x) : KeepsDone a (bindReruns x ti why stale newCommit) := by
+  ok_unfold [Workflow.bindReruns, Workflow.withoutReruns]
+  repeat' kd_step
+
+theorem KeepsDone.rerunAgain {a x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
+    (h : KeepsDone a x) : KeepsDone a (rerunAgain x ti why stale newCommit) := by
+  ok_unfold [Workflow.rerunAgain]
+  repeat' kd_step
+
+/-- a0b5c07f: the reset of a replacement pull request at a task's merge writes that task's binding and reruns, the
+approval and the reviewer's decision taken back, and makes no task done. -/
+theorem KeepsDone.resetForReplacement {a x : Stepping} {ti : Nat} (h : KeepsDone a x) :
+    KeepsDone a (resetForReplacement x ti) := by
+  ok_unfold [Workflow.resetForReplacement, Workflow.boundToOwn]
+  repeat' kd_step
+
+/-- S3 (R1): what follows an entry makes no task done: the start of the first stale step keeps every task as it stood,
+and since a0b5c07f (commit 250e434d) a reset recorded before the merge runs its stale steps again (`rerunAgain`). -/
 theorem KeepsDone.afterEntry {a x : Stepping} {t : Task} {step : LineStep} (h : KeepsDone a x) :
     KeepsDone a (afterEntry x t step) := by
   unfold Workflow.afterEntry
   split
-  · exact KeepsDone.tellMerger (KeepsDone.oweRerun h)
   · exact h
+  · dsimp only
+    split
+    · split
+      · exact h
+      · exact KeepsDone.rerunAgain h
+    · exact KeepsDone.tellMerger (KeepsDone.oweRerun h)
 
 /-- S3: leaving the merge's reruns writes only the task's reruns. -/
 theorem KeepsDone.clearReruns {a x : Stepping} {ti : Nat} (h : KeepsDone a x) : KeepsDone a (clearReruns x ti) :=
@@ -1023,10 +1063,12 @@ theorem DoneOnly.entry_state {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c
   have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
       EntryOutput next last ra pre suf s' effs → s'.tasks = next.tasks :=
     fun ho => by rw [ho.1]
+  -- What follows the entry keeps every task's state (a0b5c07f's reset writes the task's binding and reruns alone).
   have hafter : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre : List Effect} {a : Core.Time}
       {u : Task} {st : LineStep} {suf : List Effect},
-      AfterOutput next last ra pre a u st suf s' effs → s'.tasks = next.tasks :=
-    fun ho => (congrArg State.tasks ho.1).trans (Rows.afterEntry_tasks _ _ _)
+      AfterOutput next last ra pre a u st suf s' effs →
+        (s'.tasks.getD i default).state = (next.tasks.getD i default).state :=
+    fun ho => by rw [ho.1]; exact Rows.afterEntry_state _ _ _ _
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
@@ -1222,21 +1264,6 @@ theorem KeepsDone.mergerCompleted {a x : Stepping} {r : Report} {entry : Run} (h
 
 /-! S3: the functions of the widened `pull_request` event (the review event and the change). They write no evidence and
 make no task done; what the round after does is `settleRound`'s (`DoneOnlyStep.lean`). -/
-
-theorem KeepsDone.withdrawAgentWaits {a x : Stepping} {which : AgentWaiter → Bool} {by_ : Core.Withdrawal}
-    (h : KeepsDone a x) : KeepsDone a (withdrawAgentWaits x which by_) := by
-  ok_unfold [Workflow.withdrawAgentWaits]
-  repeat' kd_step
-
-theorem KeepsDone.supersedeReruns {a x : Stepping} {t : Task} (h : KeepsDone a x) :
-    KeepsDone a (supersedeReruns x t) := by
-  ok_unfold [Workflow.supersedeReruns]
-  repeat' kd_step
-
-theorem KeepsDone.rerunAgain {a x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
-    (h : KeepsDone a x) : KeepsDone a (rerunAgain x ti why stale newCommit) := by
-  ok_unfold [Workflow.rerunAgain]
-  repeat' kd_step
 
 theorem KeepsDone.resetApproval {a x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
     (h : KeepsDone a x) : KeepsDone a (resetApproval x ti why stale newCommit) := by

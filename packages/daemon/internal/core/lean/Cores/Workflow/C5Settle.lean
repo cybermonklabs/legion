@@ -445,9 +445,57 @@ theorem AddsOwes.rerunStart {a x : Stepping} {view : Task} {step : LineStep} {cl
   repeat' adds_step
 
 /-- S3 (points 1-3): the first stale step runs again in place; the tasks are kept. -/
-theorem AddsOwes.oweRerun {a x : Stepping} {ti : Nat} {why : String} (h : AddsOwes a x) :
-    AddsOwes a (oweRerun x ti why) := by
+theorem AddsOwes.oweRerun {a x : Stepping} {ti : Nat} (h : AddsOwes a x) :
+    AddsOwes a (oweRerun x ti) := by
   ok_unfold [Workflow.oweRerun]
+  repeat' adds_step
+
+/-- A withdrawal of held starts emits start moots alone: no run-end effect, no owe. -/
+theorem AddsOwes.withdrawAgentWaits {a x : Stepping} {which : AgentWaiter → Bool} {by_ : Core.Withdrawal}
+    (h : AddsOwes a x) : AddsOwes a (withdrawAgentWaits x which by_) := by
+  have hs : StartMoots x (withdrawAgentWaits x which by_) (fun m => m.kind = "start") := by
+    unfold Workflow.withdrawAgentWaits
+    simp only [Id.run_bind]
+    refine forIn_inv (fun b : Stepping × Nat => StartMoots x b.1 (fun m => m.kind = "start")) (StartMoots.refl _ _) ?_
+    intro _ _ b hb
+    split
+    · exact hb
+    · split
+      · exact hb.removeAgentWait _
+      · exact hb.mootAgentWait _ _ rfl
+  obtain ⟨l, hl, hlk⟩ := hs.effects
+  refine h.trans ⟨l, hl, fun f hf => ?_, fun o ho => Or.inl (hs.owed ▸ ho)⟩
+  have hk : f.kind = EffectMoot := (hlk f hf).1
+  have hm : f.moot.kind = "start" := (hlk f hf).2
+  exact not_runEnd (Or.inr (Or.inl (by rw [hm]; decide))) (Or.inl (by rw [hk]; decide))
+
+/-- A reset's withdrawal of the reruns' unrun starts moots them as superseded: no run end, no owe. -/
+theorem AddsOwes.supersedeReruns {a x : Stepping} {t : Task} (h : AddsOwes a x) : AddsOwes a (supersedeReruns x t) := by
+  ok_unfold [Workflow.supersedeReruns]
+  repeat' adds_step
+
+/-- 08819779: the bind of a task's merge to its own pull request writes that task alone. -/
+theorem AddsOwes.bindMergePull {a x : Stepping} {ti : Nat} (h : AddsOwes a x) : AddsOwes a (bindMergePull x ti) := by
+  ok_unfold [Workflow.bindMergePull]
+  repeat' adds_step
+
+/-- 08819779: the join of a reset's stale steps withdraws the reruns' unrun starts and starts the first. -/
+theorem AddsOwes.bindReruns {a x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
+    (h : AddsOwes a x) : AddsOwes a (bindReruns x ti why stale newCommit) := by
+  ok_unfold [Workflow.bindReruns]
+  repeat' adds_step
+
+/-- S3: a reset's rerun binds the task's merge, joins the stale steps and tells the merger. -/
+theorem AddsOwes.rerunAgain {a x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
+    (h : AddsOwes a x) : AddsOwes a (rerunAgain x ti why stale newCommit) := by
+  ok_unfold [Workflow.rerunAgain]
+  repeat' adds_step
+
+/-- a0b5c07f: the reset of a replacement pull request at a task's merge, which the settle's carried-rerun pass runs
+first (`oweCarriedRerun`): no run end, and a task owed only by an owe. -/
+theorem AddsOwes.resetForReplacement {a x : Stepping} {ti : Nat} (h : AddsOwes a x) :
+    AddsOwes a (resetForReplacement x ti) := by
+  ok_unfold [Workflow.resetForReplacement]
   repeat' adds_step
 
 /-- S3: after an entry at a merging step, the first stale step runs again and the merger is told. -/
@@ -683,7 +731,8 @@ theorem settle_run_end_owes : SettleRunEndOwes step := by
   have hR := endOverRuns_pass sa none
   generalize endOverRuns sa none = mid at hR hg ho ⊢
   have hF := AddsOwes.returnLacking (Rows.oweCarriedReruns_induct _
-    (AddsOwes.joinCarried (AddsOwes.releaseHeldRetro (AddsOwes.refl mid))) (fun _ _ _ hx => AddsOwes.oweRerun hx))
+    (AddsOwes.joinCarried (AddsOwes.releaseHeldRetro (AddsOwes.refl mid))) (fun _ _ hx => AddsOwes.oweRerun hx)
+    (fun _ _ hx => AddsOwes.resetForReplacement hx))
   generalize returnLacking (oweCarriedReruns (joinCarried (releaseHeldRetro mid))) = fin at hF hg ho ⊢
   obtain ⟨l0, e0, n0, -⟩ := hA
   obtain ⟨m, em, -, -, mc⟩ := hR

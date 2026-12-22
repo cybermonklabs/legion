@@ -37,7 +37,9 @@ def settleOld (s : State) (at_ : Core.Time) : State × List Effect :=
 def passOld (st : Stepping) : Stepping := st
 
 /-- ee7c1f79: where the one task at its merge has a first stale step at `place`, a step of its line that is not a merge,
-and nothing starts it in the state's generation (`rerunStarted`), the pass owes or holds that start. -/
+and nothing starts it in the state's generation (`rerunStarted`), the pass owes or holds that start. Restated for
+a0b5c07f (commits 4187ac3c and 54283899): a lingering tree starts no rerun, and a task whose merge a replacement pull
+request took is reset instead (`resetForReplacement`), so the tree does not linger and the task is no replacement. -/
 def CarriedStarts (pass : Stepping → Stepping) : Prop :=
   ∀ st ti place, ti < st.s.tasks.length →
     (∀ j, j ≠ ti → standing (st.s.tasks.getD j default) ≠ Merging) →
@@ -46,32 +48,46 @@ def CarriedStarts (pass : Stepping → Stepping) : Prop :=
     standing (st.s.tasks.getD ti default) = Merging →
     (stepAt (st.s.tasks.getD ti default) place).1.phase ≠ Merging →
     rerunStarted st.s (st.s.tasks.getD ti default) place = false →
+    st.s.lingers = false → replacedAtMerge (st.s.tasks.getD ti default) = false →
     ∃ f ∈ (pass st).effects, StartsAt f (st.s.tasks.getD ti default).id place
 
-theorem oweCarriedRerun_tasks (x : Stepping) (j : Nat) : (oweCarriedRerun x j).s.tasks = x.s.tasks := by
+/-- One task of the pass writes no task where that task is no replacement at its merge. -/
+theorem oweCarriedRerun_tasks (x : Stepping) (j : Nat) (hr : replacedAtMerge (x.s.tasks.getD j default) = false) :
+    (oweCarriedRerun x j).s.tasks = x.s.tasks := by
   unfold oweCarriedRerun
   dsimp only
+  rw [Rows.resetsForReplacement_of_not hr, ite_eq_right Bool.false_ne_true]
   split
   · rfl
   · split
     · rfl
-    · exact Rows.oweRerun_tasks _ _ _
+    · exact Rows.oweRerun_tasks _ _
 
-theorem oweCarriedRerun_ext (x : Stepping) (j : Nat) : Rows.Ext x.effects (oweCarriedRerun x j).effects := by
+theorem oweCarriedRerun_ext (x : Stepping) (j : Nat) (hr : replacedAtMerge (x.s.tasks.getD j default) = false) :
+    Rows.Ext x.effects (oweCarriedRerun x j).effects := by
   unfold oweCarriedRerun
   dsimp only
+  rw [Rows.resetsForReplacement_of_not hr, ite_eq_right Bool.false_ne_true]
   split
   · exact List.prefix_refl _
   · split
     · exact List.prefix_refl _
-    · exact Rows.ext_oweRerun _ _ _ (List.prefix_refl _)
+    · exact Rows.ext_oweRerun _ _ (List.prefix_refl _)
 
 theorem oweCarriedReruns_starts : CarriedStarts oweCarriedReruns := by
-  intro st ti place hlt hothers hh hok hs hm hns
+  intro st ti place hlt hothers hh hok hs hm hns hlg hrep
   let Done : Stepping → Prop := fun x => ∃ f ∈ x.effects, StartsAt f (st.s.tasks.getD ti default).id place
   let Inv : Stepping → Prop := fun x => x.s.tasks = st.s.tasks ∧ (x = st ∨ Done x)
-  have hdone : ∀ x j, Done x → Done (oweCarriedRerun x j) := fun x j ⟨f, hf, hsf⟩ =>
-    ⟨f, mem_of_ext hf (oweCarriedRerun_ext x j), hsf⟩
+  -- No task of the pass is a replacement at its merge: the others do not stand there, and `ti` is none.
+  have hrj : ∀ (x : Stepping) (j : Nat), x.s.tasks = st.s.tasks →
+      replacedAtMerge (x.s.tasks.getD j default) = false := by
+    intro x j hx
+    rw [hx]
+    by_cases hj : j = ti
+    · rw [hj]; exact hrep
+    · exact Rows.replacedAtMerge_of_standing (hothers j hj)
+  have hdone : ∀ x j, x.s.tasks = st.s.tasks → Done x → Done (oweCarriedRerun x j) := fun x j hx ⟨f, hf, hsf⟩ =>
+    ⟨f, mem_of_ext hf (oweCarriedRerun_ext x j (hrj x j hx)), hsf⟩
   have hstep : ∀ x j, Inv x → Inv (oweCarriedRerun x j) ∧ (j = ti → Done (oweCarriedRerun x j)) := by
     intro x j ⟨hxt, hx⟩
     have hat : x = st → j = ti → Done (oweCarriedRerun x j) := by
@@ -79,11 +95,11 @@ theorem oweCarriedReruns_starts : CarriedStarts oweCarriedReruns := by
       rw [e, hj]
       unfold oweCarriedRerun
       dsimp only
-      rw [hh]
+      rw [Rows.resetsForReplacement_of_not hrep, ite_eq_right Bool.false_ne_true, hh]
       dsimp only
-      rw [ite_eq_right (by rw [hs, hns]; simp)]
-      exact (oweRerun_starts _ _ _ place hh hok hs hm).1
-    refine ⟨⟨(oweCarriedRerun_tasks x j).trans hxt, ?_⟩, fun hj => ?_⟩
+      rw [ite_eq_right (by rw [hlg, hs, hns]; simp)]
+      exact (oweRerun_starts _ _ place hh hok hs hm).1
+    refine ⟨⟨(oweCarriedRerun_tasks x j (hrj x j hxt)).trans hxt, ?_⟩, fun hj => ?_⟩
     · rcases hx with e | hx
       · by_cases hj : j = ti
         · exact Or.inr (hat e hj)
@@ -91,13 +107,16 @@ theorem oweCarriedReruns_starts : CarriedStarts oweCarriedReruns := by
           rw [e]
           unfold oweCarriedRerun
           dsimp only
+          rw [Rows.resetsForReplacement_of_not (hrj st j rfl), ite_eq_right Bool.false_ne_true]
           split
           · rfl
-          · rw [ite_eq_left (by rw [Bool.or_eq_true]; exact Or.inl (bne_iff_ne.mpr (hothers j hj)))]
-      · exact Or.inr (hdone x j hx)
+          · rw [ite_eq_left (by
+              rw [Bool.or_eq_true, Bool.or_eq_true]
+              exact Or.inl (Or.inr (bne_iff_ne.mpr (hothers j hj))))]
+      · exact Or.inr (hdone x j hxt hx)
     · rcases hx with e | hx
       · exact hat e hj
-      · exact hdone x j hx
+      · exact hdone x j hxt hx
   have hfold : ∀ (l : List Nat) (x : Stepping), Inv x →
       Inv (l.foldl oweCarriedRerun x) ∧ (ti ∈ l ∨ Done x → Done (l.foldl oweCarriedRerun x)) := by
     intro l
@@ -112,7 +131,7 @@ theorem oweCarriedReruns_starts : CarriedStarts oweCarriedReruns := by
       · rcases List.mem_cons.mp h with e | h
         · exact Or.inr (hd e.symm)
         · exact Or.inl h
-      · exact Or.inr (hdone x j h)
+      · exact Or.inr (hdone x j hx.1 h)
   exact (hfold (List.range st.s.tasks.length) st ⟨rfl, Or.inl rfl⟩).2 (Or.inl (List.mem_range.mpr hlt))
 
 /-- Task `a` at its merge, the reviewer's step at 3 stale; the runs raised are the implementer's and the tester's, the
@@ -141,6 +160,7 @@ theorem refutes : ¬ CarriedStarts passOld := fun h => by
     decide +kernel
   obtain ⟨f, hf, -⟩ := h { s := carried, effects := [], «at» := 500 } 0 3 (by rw [hlen]; decide) hothers
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel)
   exact absurd hf List.not_mem_nil
 
 /-- The control: the copy's pass owes or holds the start of every carried rerun nothing starts. -/

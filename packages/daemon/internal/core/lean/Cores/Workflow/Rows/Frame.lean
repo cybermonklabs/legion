@@ -424,6 +424,14 @@ theorem key_reranTask (t : Task) (why : String) (stale : List Int64) : key (rera
   unfold reranTask
   split <;> rfl
 
+theorem reranTask_id (t : Task) (why : String) (stale : List Int64) : (reranTask t why stale).id = t.id := by
+  unfold reranTask
+  split <;> rfl
+
+theorem reranTask_state (t : Task) (why : String) (stale : List Int64) : (reranTask t why stale).state = t.state := by
+  unfold reranTask
+  split <;> rfl
+
 /-- 08819779: the join of a reset's stale steps writes the task at `ti` alone (`reranTask`): the withdrawal of the
 reruns' unrun starts and the start of the first write no task. -/
 theorem bindReruns_tasks (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool) :
@@ -469,6 +477,46 @@ theorem afterEntry_frame (st : Stepping) (t : Task) (step : LineStep) :
       · exact rerunAgain_frame _ _ _ _ _
     · rw [tellMerger_tasks, oweRerun_tasks]
       exact Frame.refl _ _
+
+/-- A write of a task in its own state keeps every task's state. -/
+theorem getD_putTask_state {l : List Task} {i j : Nat} {u : Task} (hu : u.state = (l.getD i default).state) :
+    ((putTask l i u).getD j default).state = (l.getD j default).state := by
+  unfold putTask
+  by_cases hij : i = j
+  · subst hij
+    by_cases hi : i < l.length
+    · rw [List.getD_eq_getElem?_getD, List.getElem?_set_self hi, Option.getD_some]
+      exact hu
+    · rw [List.set_eq_of_length_le (by omega)]
+  · rw [List.getD_eq_getElem?_getD, List.getElem?_set_ne hij, ← List.getD_eq_getElem?_getD]
+
+/-- 08819779: the bind of a task's merge keeps every task's state. -/
+theorem boundTasks_state (ts : List Task) (ti j : Nat) :
+    ((boundTasks ts ti).getD j default).state = (ts.getD j default).state := by
+  unfold boundTasks
+  dsimp only
+  split
+  · rfl
+  · exact getD_putTask_state rfl
+
+/-- S3: a reset's rerun keeps every task's state: it writes the task's merge binding and reruns alone. -/
+theorem rerunAgain_state (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool) (j : Nat) :
+    ((rerunAgain st ti why stale newCommit).s.tasks.getD j default).state = (st.s.tasks.getD j default).state := by
+  rw [rerunAgain_tasks]
+  exact (getD_putTask_state (reranTask_state _ why stale)).trans (boundTasks_state _ _ _)
+
+/-- S3: what follows an entry keeps every task's state, a0b5c07f's reset (`rerunAgain`) included. -/
+theorem afterEntry_state (st : Stepping) (t : Task) (step : LineStep) (j : Nat) :
+    ((afterEntry st t step).s.tasks.getD j default).state = (st.s.tasks.getD j default).state := by
+  unfold afterEntry
+  split
+  · rfl
+  · dsimp only
+    split
+    · split
+      · rfl
+      · exact rerunAgain_state _ _ _ _ _ _
+    · rw [tellMerger_tasks, oweRerun_tasks]
 
 /-- S3: what follows an entry writes no task where it runs no reset recorded before the merge: off a merge, with stale
 steps to run (the start of the first writes no task), or with no such reset (no reviewer's step, the pull request not

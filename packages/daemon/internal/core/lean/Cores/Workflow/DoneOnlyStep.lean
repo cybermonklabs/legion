@@ -495,25 +495,77 @@ theorem din_enterReady {x : Stepping} {t : Task} {step : LineStep} {claim reason
     | exact h
     | exact din_takeMerge (by (try simp only [mootOwed_tasks, mootAgentTask_tasks']); exact h) ht
 
+/-- 08819779: a reset's rerun writes the task's merge binding and reruns alone (`Rows.rerunAgain_tasks`): it makes no
+task done. -/
+theorem din_rerunAgain {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
+    (h : AllDoneIn X st.s.tasks) : AllDoneIn X (rerunAgain st ti why stale newCommit).s.tasks := by
+  rw [Rows.rerunAgain_tasks]
+  have hb : AllDoneIn X (Rows.boundTasks st.s.tasks ti) := by
+    unfold Rows.boundTasks
+    dsimp only
+    split
+    · exact h
+    · exact h.set (DoneIn.fields (h.getD ti) rfl id)
+  exact hb.set (DoneIn.fields (hb.getD ti) (Rows.reranTask_id _ _ _) (fun hd => by rwa [Rows.reranTask_state] at hd))
+
+/-- S3 (R1): what follows an entry makes no task done: the start of the first stale step writes no task, and since
+a0b5c07f (commit 250e434d) a reset recorded before the merge runs its stale steps again (`din_rerunAgain`). -/
+theorem din_afterEntry {x : Stepping} {t : Task} {step : LineStep} (h : AllDoneIn X x.s.tasks) :
+    AllDoneIn X (afterEntry x t step).s.tasks := by
+  unfold afterEntry
+  split
+  · exact h
+  · dsimp only
+    split
+    · split
+      · exact h
+      · exact din_rerunAgain h
+    · rw [Rows.tellMerger_tasks, Rows.oweRerun_tasks]
+      exact h
+
+/-- An entry makes no task done. Since 08819779 it first binds the task found at its index to its own open pull request
+at its merge (`bindMergePull`) and reads it again there, which writes that task's binding alone. -/
 theorem din_enter {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : AllDoneIn X x.s.tasks) (ht : DoneIn X t) : AllDoneIn X (enter x t mb c reason n).s.tasks := by
-  have h1 : AllDoneIn X (holdsStart (forgetRunningAgent x t.id) t mb c reason n).2.s.tasks :=
-    din_holdsStart (by rw [forget_tasks]; exact h) ht
   unfold enter
   simp only []
-  generalize holdsStart (forgetRunningAgent x t.id) t mb c reason n = q at h1 ⊢
-  obtain ⟨b, st'⟩ := q
-  cases b <;> dsimp only [Id.run, pure, bind] at h1 ⊢
-  · simp only [Bool.false_eq_true, ↓reduceIte]
-    repeat' split
-    all_goals (try simp only [tellEnded_tasks, Rows.afterEntry_tasks])
-    all_goals first
-      | with_reducible exact h1
-      | with_reducible exact din_waitAgent (by (try simp only [mootOwed_tasks]); exact h1) (AllDoneIn.getD h1 _)
-      | with_reducible exact din_enterReady h1 (AllDoneIn.getD h1 _)
-  · simp only [↓reduceIte]
-    rw [rememberHeld_tasks]
-    exact h1
+  generalize taskIndex (forgetRunningAgent x t.id).s.tasks t.id = I
+  obtain ⟨bi, bound⟩ := I
+  dsimp only
+  cases bound
+  case' false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    have hS1 : AllDoneIn X (forgetRunningAgent x t.id).s.tasks := by rw [forget_tasks]; exact h
+    have ht1 : DoneIn X t := ht
+    generalize forgetRunningAgent x t.id = S1 at hS1 ⊢
+    generalize t = t1 at ht1 ⊢
+  case' true =>
+    simp only [eq_self_iff_true, ↓reduceIte]
+    have hS1 : AllDoneIn X (bindMergePull (forgetRunningAgent x t.id) bi).s.tasks := by
+      rw [Rows.bindMergePull_tasks, forget_tasks]
+      unfold Rows.boundTasks
+      dsimp only
+      split
+      · exact h
+      · exact h.set (DoneIn.fields (h.getD bi) rfl id)
+    generalize bindMergePull (forgetRunningAgent x t.id) bi = S1 at hS1 ⊢
+    have ht1 : DoneIn X (S1.s.tasks.getD bi default) := hS1.getD bi
+    generalize S1.s.tasks.getD bi default = t1 at ht1 ⊢
+  all_goals
+    have h1 : AllDoneIn X (holdsStart S1 t1 mb c reason n).2.s.tasks := din_holdsStart hS1 ht1
+    generalize holdsStart S1 t1 mb c reason n = q at h1 ⊢
+    obtain ⟨b, st'⟩ := q
+    cases b <;> dsimp only [Id.run, pure, bind] at h1 ⊢
+    · simp only [Bool.false_eq_true, ↓reduceIte]
+      repeat' split
+      all_goals (try simp only [tellEnded_tasks])
+      all_goals first
+        | with_reducible exact h1
+        | with_reducible exact din_waitAgent (by (try simp only [mootOwed_tasks]); exact h1) (AllDoneIn.getD h1 _)
+        | exact din_afterEntry (din_enterReady h1 (AllDoneIn.getD h1 _))
+    · simp only [↓reduceIte]
+      rw [rememberHeld_tasks]
+      exact h1
 
 theorem din_waitAttestation {st : Stepping} {ti : Nat} (h : AllDoneIn X st.s.tasks) :
     AllDoneIn X (waitAttestation st ti).s.tasks := by
@@ -611,9 +663,13 @@ theorem din_clearReruns {st : Stepping} {ti : Nat} (h : AllDoneIn X st.s.tasks) 
 
 theorem din_resetApproval {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
     (h : AllDoneIn X st.s.tasks) : AllDoneIn X (resetApproval st ti why stale newCommit).s.tasks := by
-  rcases Rows.resetApproval_tasks st ti why stale newCommit with hr | hr <;> rw [hr]
+  unfold resetApproval
+  split
   · exact h
-  · exact h.set (DoneIn.fields (h.getD ti) rfl id)
+  · dsimp only
+    split
+    · exact din_rerunAgain h
+    · exact h
 
 theorem din_resetOn {st : Stepping} {ti : Nat} {o : OwnEvent} (h : AllDoneIn X st.s.tasks) :
     AllDoneIn X (resetOn st ti o).s.tasks := by
@@ -623,8 +679,7 @@ theorem din_resetOn {st : Stepping} {ti : Nat} {o : OwnEvent} (h : AllDoneIn X s
     split
     · exact din_resetApproval h
     · split
-      · rw [Rows.rerunAgain_tasks]
-        exact h.set (DoneIn.fields (h.getD ti) rfl id)
+      · exact din_rerunAgain h
       · exact h
   · exact h
 
@@ -825,7 +880,7 @@ theorem step_doneOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) 
     exact doneOut_keeps (NoNew.refl hN [] _) (KeepsDone.returnLacking (Rows.oweCarriedReruns_induct _
       (KeepsDone.joinCarried (KeepsDone.releaseHeldRetro (KeepsDone.endOverRuns
         (KeepsDone.settleAttestations (KeepsDone.releaseVerifying (KeepsDone.refl _ hN))))))
-      (fun _ _ _ hx => KeepsDone.oweRerun hx)))
+      (fun _ _ hx => KeepsDone.oweRerun hx) (fun _ _ hx => KeepsDone.resetForReplacement hx)))
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
     unfold settleStart

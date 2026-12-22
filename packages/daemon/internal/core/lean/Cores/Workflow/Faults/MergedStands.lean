@@ -103,8 +103,28 @@ def staleJoin (pull : String) : Stepping :=
 /-! ## Site 5 -/
 
 def retroStep : LineStep := { (default : LineStep) with phase := Retro, role := Implementer, claim := "i" }
+<<<<<<< worktree
 def reviewStep : LineStep := { (default : LineStep) with phase := Reviewing, role := Reviewer, claim := "v" }
 
+/-- Task `b`'s own pull request #12 on `o/r`, in `state` at `head`, merged into another issue's branch where
+`intoIssue`. -/
+def pullB (state head : String) (intoIssue : Bool) : PullRequest :=
+  { (default : PullRequest) with
+    state, head, repo := "o/r", number := 12, task := "b", mergeState := "clean", mergedIntoIssueBase := intoIssue }
+||||||| base
+=======
+def reviewStep : LineStep := { (default : LineStep) with phase := Reviewing, role := Reviewer, claim := "v" }
+>>>>>>> main854
+
+<<<<<<< worktree
+/-- Task `b` passed at place `place` of `line`, its implementer's row holding `b1`, as the loader reads it at the event
+of `pr`: the record holds `pr` and `b`'s own pull request is `pr`. The issue holds an open child, so a retro is held. -/
+def passedAt (pr : PullRequest) (line : List LineStep) (place : Int64) : State :=
+||||||| base
+/-- Task `b` passed at its implementation, before its retro, its own pull request in `pull`; the issue holds an open
+child, so the retro is held. -/
+def passedBefore (pull : String) : State :=
+=======
 /-- Task `b`'s own pull request #12 on `o/r`, in `state` at `head`, merged into another issue's branch where
 `intoIssue`. -/
 def pullB (state head : String) (intoIssue : Bool) : PullRequest :=
@@ -114,6 +134,7 @@ def pullB (state head : String) (intoIssue : Bool) : PullRequest :=
 /-- Task `b` passed at place `place` of `line`, its implementer's row holding `b1`, as the loader reads it at the event
 of `pr`: the record holds `pr` and `b`'s own pull request is `pr`. The issue holds an open child, so a retro is held. -/
 def passedAt (pr : PullRequest) (line : List LineStep) (place : Int64) : State :=
+>>>>>>> main854
   { (default : State) with
     issue := "L-7", tree := "L-1", generation := 3, owner := "L-1/architect", movedAt := 100,
     pullRequest := pr,
@@ -241,6 +262,7 @@ theorem site1_control :
       (settleOld (staleJoin PullRequestMerged)).effects = (settleAttestations (staleJoin PullRequestMerged)).effects := by
   decide +kernel
 
+<<<<<<< worktree
 /-- The facts a site 5 refutation reads, for the plant `f` at a state `s` whose task `b` passed and its own pull
 request `pr`: the event is own, no review, and names `b`, at index 0, which stands at implementing and whose steps
 passed; and `f`'s answer is not the pull request recorded and nothing more. -/
@@ -304,11 +326,94 @@ theorem refutes_merged_into_issue : ¬ HeldCompletion.PassedHolds stepOld := ref
 /-- Site 5's move of 22:52Z: the rule gives the recorded pull request and no effect at the own pull request event of a
 passed task whose own pull request merged to main at its passed head; `stepNoGuard` moves it into its retro hold. -/
 theorem refutes_pull_request : ¬ PullRequestEventRule stepNoGuard := by
+||||||| base
+/-- Site 5: the rule gives no effect at a merged passed task's own pull request event; today's gave three. -/
+theorem refutes_pull_request : ¬ PullRequestEventRule movesMerged := by
+=======
+/-- The facts a site 5 refutation reads, for the plant `f` at a state `s` whose task `b` passed and its own pull
+request `pr`: the event is own and names `b`, at index 0, whose steps passed; and `f`'s answer is not the pull request
+recorded and nothing more. -/
+def Site5 (f : State → Event → State × List Effect) (s : State) (pr : PullRequest) (tells : Bool) : Prop :=
+  PullRequestRules.Own s (prEvent pr tells).pullRequest ∧
+    PullRequestRules.namedTask s (prEvent pr tells).pullRequest = some 0 ∧
+    stepsPassed (s.tasks.getD 0 default) = true ∧
+    f s (prEvent pr tells) ≠ (PullRequestRules.recorded s (prEvent pr tells).pullRequest, [])
+
+instance (f : State → Event → State × List Effect) (s : State) (pr : PullRequest) (tells : Bool) :
+    Decidable (Site5 f s pr tells) := by unfold Site5; infer_instance
+
+/-- What the plants do. `stepOld`, at a passed `b` not on main: open at the passed head, it moves `b` into its retro
+hold (two notices and the end of its step); synchronized to another head and told, it tells the owner the pull request
+is missing, so `b` "stays in implementing", and so where `b`'s last step is a reviewer's; merged into another issue's
+branch at the passed head, it moves `b` on again into its retro hold. `stepNoGuard`, at `b` on main, its own pull
+request merged to main at the passed head, moves `b` into its retro hold. -/
+theorem site5_facts :
+    Site5 stepOld (passedBefore openAtHead) openAtHead false ∧
+    Site5 stepOld (passedBefore openElsewhere) openElsewhere true ∧
+    Site5 stepOld (passedBefore mergedIntoIssue) mergedIntoIssue false ∧
+    Site5 stepOld (passedReviewLast openElsewhere) openElsewhere true ∧
+    Site5 stepNoGuard (passedBefore mergedToMainPr) mergedToMainPr false ∧
+    onMain ((passedBefore openAtHead).tasks.getD 0 default) = false ∧
+    onMain ((passedBefore openElsewhere).tasks.getD 0 default) = false ∧
+    onMain ((passedBefore mergedIntoIssue).tasks.getD 0 default) = false ∧
+    onMain ((passedReviewLast openElsewhere).tasks.getD 0 default) = false ∧
+    onMain ((passedBefore mergedToMainPr).tasks.getD 0 default) = true ∧
+    (stepOld (passedBefore openAtHead) (prEvent openAtHead false)).2.map (·.kind) =
+      [EffectNotice, EffectNotice, EffectEndStep] ∧
+    ((stepOld (passedBefore openAtHead) (prEvent openAtHead false)).1.tasks.map (·.state)) = [TaskHeldForChildren] ∧
+    (stepOld (passedBefore openElsewhere) (prEvent openElsewhere true)).2.map (fun f => (f.kind, f.notice.kind)) =
+      [(EffectNotice, NoticePullRequestMissing)] ∧
+    (stepOld (passedReviewLast openElsewhere) (prEvent openElsewhere true)).2.map (fun f => (f.kind, f.notice.kind)) =
+      [(EffectNotice, NoticePullRequestMissing)] ∧
+    (stepOld (passedBefore mergedIntoIssue) (prEvent mergedIntoIssue false)).2.any (·.kind == EffectEndStep) = true ∧
+    ((stepOld (passedBefore mergedIntoIssue) (prEvent mergedIntoIssue false)).1.tasks.map (·.state)) =
+      [TaskHeldForChildren] ∧
+    ((stepNoGuard (passedBefore mergedToMainPr) (prEvent mergedToMainPr false)).1.tasks.map (·.state)) =
+      [TaskHeldForChildren] := by
+  decide +kernel
+
+/-- A plant whose site 5 facts hold holds no passed task there. -/
+theorem refutes_of {f : State → Event → State × List Effect} {s : State} {pr : PullRequest} {tells : Bool}
+    (hf : Site5 f s pr tells) : ¬ HeldCompletion.PassedHolds f := by
   intro h
+  obtain ⟨ho, hn, hp, hne⟩ := hf
+  exact hne (h s 200 (prEvent pr tells).pullRequest 0 ho hn hp)
+
+/-- Open at the passed head, `stepOld` moves the passed task. -/
+theorem refutes_open : ¬ HeldCompletion.PassedHolds stepOld := refutes_of site5_facts.1
+
+/-- Synchronized to another head and told, `stepOld` tells the owner a passed task stays in implementing (the review's
+red case). -/
+theorem refutes_told : ¬ HeldCompletion.PassedHolds stepOld := refutes_of site5_facts.2.1
+
+/-- Merged into another issue's branch at the passed head, `stepOld` moves the passed task on again. -/
+theorem refutes_merged_into_issue : ¬ HeldCompletion.PassedHolds stepOld := refutes_of site5_facts.2.2.1
+
+/-- Site 5's move of 22:52Z: the rule gives the recorded pull request and no effect at the own pull request event of a
+passed task whose own pull request merged to main at its passed head; `stepNoGuard` moves it into its retro hold. -/
+theorem refutes_pull_request : ¬ PullRequestEventRule stepNoGuard := by
+>>>>>>> main854
+  intro h
+<<<<<<< worktree
   obtain ⟨ho, hc, hn, hI, hp, hne⟩ := site5_facts.2.2.2.2.1
   have h1 := h (passedBefore mergedToMainPr) (prEvent mergedToMainPr false) rfl rfl
   rw [← pull_request_event_rule (passedBefore mergedToMainPr) (prEvent mergedToMainPr false) rfl rfl] at h1
   exact hne (h1.trans (HeldCompletion.passed_holds _ 200 _ 0 ho hc rfl hn hI hp))
+||||||| base
+  have h1 := h (passedBefore PullRequestMerged) prEvent rfl
+  have h2 := pull_request_event_rule (passedBefore PullRequestMerged) prEvent rfl
+  have hp : movesMerged (passedBefore PullRequestMerged) prEvent = todayOut := by
+    simp only [movesMerged, and_self, ↓reduceIte]
+  rw [hp, ← h2] at h1
+  have := congrArg (fun o : State × List Effect => o.2.length) h1
+  simp only [controls.2.2.2.1, controls.2.2.2.2.2.1, List.length_nil] at this
+  exact absurd this (by decide)
+=======
+  obtain ⟨ho, hn, hp, hne⟩ := site5_facts.2.2.2.2.1
+  have h1 := h (passedBefore mergedToMainPr) (prEvent mergedToMainPr false) rfl
+  rw [← pull_request_event_rule (passedBefore mergedToMainPr) (prEvent mergedToMainPr false) rfl] at h1
+  exact hne (h1.trans (HeldCompletion.passed_holds _ 200 _ 0 ho hn hp))
+>>>>>>> main854
 
 /-- info: 'Workflow.Faults.MergedStands.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms controls

@@ -667,14 +667,60 @@ theorem KeepsPast.tellMerger {a x : Stepping} {ti : Nat} (h : KeepsPast a x) : K
   KeepsPast.same h (Rows.tellMerger_tasks x ti) (tellMerger_attests x ti)
 
 /-- S3 (points 1-3): the start of the first stale step keeps every task as it stood, and the plan. -/
-theorem KeepsPast.oweRerun {a x : Stepping} {ti : Nat} {why : String} (h : KeepsPast a x) :
-    KeepsPast a (oweRerun x ti why) :=
-  KeepsPast.same h (Rows.oweRerun_tasks x ti why) (oweRerun_attests x ti why)
+theorem KeepsPast.oweRerun {a x : Stepping} {ti : Nat} (h : KeepsPast a x) :
+    KeepsPast a (oweRerun x ti) :=
+  KeepsPast.same h (Rows.oweRerun_tasks x ti) (oweRerun_attests x ti)
 
-/-- S3 (R1): what follows an entry keeps every task as it stood, and the plan. -/
+theorem KeepsPast.withdrawAgentWaits {a x : Stepping} {which : AgentWaiter → Bool} {by_ : Core.Withdrawal}
+    (h : KeepsPast a x) : KeepsPast a (withdrawAgentWaits x which by_) := by
+  ok_unfold [Workflow.withdrawAgentWaits]
+  repeat' kp_step
+
+/-- S3: a reset's withdrawal of the reruns' unrun starts writes no task. -/
+theorem KeepsPast.supersedeReruns {a x : Stepping} {t : Task} (h : KeepsPast a x) :
+    KeepsPast a (supersedeReruns x t) := by
+  ok_unfold [Workflow.supersedeReruns]
+  repeat' kp_step
+
+/-- 08819779: the bind of a task's merge to its own pull request writes that task's binding alone. -/
+theorem KeepsPast.bindMergePull {a x : Stepping} {ti : Nat} (h : KeepsPast a x) : KeepsPast a (bindMergePull x ti) := by
+  ok_unfold [Workflow.bindMergePull, Workflow.boundToOwn]
+  repeat' kp_step
+
+/-- 08819779: the join of a reset's stale steps writes the task's reruns and their reason alone, withdraws the reruns'
+unrun starts and starts the first. -/
+theorem KeepsPast.bindReruns {a x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
+    (h : KeepsPast a x) : KeepsPast a (bindReruns x ti why stale newCommit) := by
+  ok_unfold [Workflow.bindReruns, Workflow.withoutReruns]
+  repeat' kp_step
+
+/-- S3: a reset's rerun binds the task's merge, joins the stale steps and tells the merger: it makes no task done. -/
+theorem KeepsPast.rerunAgain {a x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
+    (h : KeepsPast a x) : KeepsPast a (rerunAgain x ti why stale newCommit) := by
+  ok_unfold [Workflow.rerunAgain]
+  repeat' kp_step
+
+/-- a0b5c07f: the reset of a replacement pull request at a task's merge writes that task's binding and reruns, the
+approval and the reviewer's decision taken back, and makes no task done. -/
+theorem KeepsPast.resetForReplacement {a x : Stepping} {ti : Nat} (h : KeepsPast a x) :
+    KeepsPast a (resetForReplacement x ti) := by
+  ok_unfold [Workflow.resetForReplacement, Workflow.boundToOwn]
+  repeat' kp_step
+
+/-- S3 (R1): what follows an entry makes no task done and keeps the plan: the start of the first stale step keeps every
+task as it stood, and since a0b5c07f (commit 250e434d) a reset recorded before the merge runs its stale steps again
+(`rerunAgain`), writing that task's binding and reruns alone. -/
 theorem KeepsPast.afterEntry {a x : Stepping} {t : Task} {step : LineStep} (h : KeepsPast a x) :
-    KeepsPast a (afterEntry x t step) :=
-  KeepsPast.same h (Rows.afterEntry_tasks x t step) (afterEntry_attests x t step)
+    KeepsPast a (afterEntry x t step) := by
+  unfold Workflow.afterEntry
+  split
+  · exact h
+  · dsimp only
+    split
+    · split
+      · exact h
+      · exact KeepsPast.rerunAgain h
+    · exact KeepsPast.tellMerger (KeepsPast.oweRerun h)
 
 /-- S3: leaving the merge's reruns writes only the task's reruns. -/
 theorem KeepsPast.clearReruns {a x : Stepping} {ti : Nat} (h : KeepsPast a x) : KeepsPast a (clearReruns x ti) :=

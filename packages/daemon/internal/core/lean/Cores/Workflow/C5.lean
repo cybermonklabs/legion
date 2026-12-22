@@ -1825,6 +1825,11 @@ theorem Ok.queueAttestationRead {st : Stepping} {s' : State} {t : Task} (h : Ok 
   ok_unfold [Workflow.queueAttestationRead]
   repeat' ok_step
 
+theorem Ok.readForward {st : Stepping} {t : Task} {head : String} (h : Ok s e A st) :
+    Ok s e A (readForward st t head) := by
+  ok_unfold [Workflow.readForward]
+  repeat' ok_step
+
 theorem Ok.keepAttestations {st : Stepping} {ti : Nat} {r : Report} {kept : List Attestation} (h : Ok s e A st) :
     Ok s e A (keepAttestations st ti r kept) := by
   ok_unfold [Workflow.keepAttestations]
@@ -2962,8 +2967,8 @@ theorem Ok.rerunStart {st : Stepping} {view : Task} {step : LineStep} {claim rea
 
 /-- S3: the first stale step of the task at `ti` runs again at its own place, an entry of the event
 (`C5Frames.RerunEntry`); every task is kept. -/
-theorem Ok.oweRerun {st : Stepping} {ti : Nat} {why : String} (h : Ok s e A st) (hev : RerunEvent s e) :
-    Ok s e A (oweRerun st ti why) := by
+theorem Ok.oweRerun {st : Stepping} {ti : Nat} (h : Ok s e A st) (hev : RerunEvent s e) :
+    Ok s e A (oweRerun st ti) := by
   have hlink := C5Frames.linked_getD h.lines ti
   unfold Workflow.oweRerun
   dsimp only
@@ -3273,7 +3278,9 @@ theorem Ok.returnLacking {st : Stepping} (h : Ok s e A st) (he : e.kind = EventS
       exact Ok.returnMoved hp h0 (fun _ => ⟨Or.inr (Or.inr he), hat⟩) (Or.inr (Or.inr he))
     · split
       · exact Ok.rejoinAttester hp (Or.inr he) hat hal
-      · exact hp
+      · split
+        · exact Ok.readForward hp
+        · exact hp
 
 theorem Ok.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Ok s e A st)
     (hin : InputsReturn s e st)
@@ -4087,8 +4094,13 @@ theorem startApproval_attests (st : Stepping) (d : ReviewDecision) (rv : Review)
 
 theorem resetApproval_ids (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool) :
     (resetApproval st ti why stale newCommit).s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
-  rcases Rows.resetApproval_tasks st ti why stale newCommit with hr | hr <;> rw [hr]
-  exact C5Reach.ids_put rfl (by first | rfl | simp only [C5Reach.ids])
+  unfold resetApproval
+  split
+  · rfl
+  · dsimp only
+    split
+    · exact (Rows.rerunAgain_frame _ _ _ _ _).ids
+    · rfl
 
 theorem resetOn_ids (st : Stepping) (ti : Nat) (o : OwnEvent) :
     (resetOn st ti o).s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
@@ -4098,8 +4110,7 @@ theorem resetOn_ids (st : Stepping) (ti : Nat) (o : OwnEvent) :
     split
     · exact resetApproval_ids _ _ _ _ _
     · split
-      · rw [Rows.rerunAgain_tasks]
-        exact C5Reach.ids_put rfl (by first | rfl | simp only [C5Reach.ids])
+      · exact (Rows.rerunAgain_frame _ _ _ _ _).ids
       · rfl
   · rfl
 
