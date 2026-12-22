@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -554,10 +555,10 @@ func requireBacklogMoveThroughItsIndex(t testing.TB, keys *explaintest.IndexKeys
 // and the listing's rows as the route resolves them (issueSummaryRow), each with its two cells of
 // the move.
 type backlogMoveAnswer struct {
-	Count      int                   `json:"count"`
-	ByPriority map[string]int        `json:"by_priority"`
-	Backlog    []model.PriorityIssue `json:"backlog"`
-	Listing    []model.IssueSummary  `json:"listing"`
+	Count      int                         `json:"count"`
+	ByPriority map[string]int              `json:"by_priority"`
+	Backlog    []model.PriorityIssue       `json:"backlog"`
+	Listing    []displaymodel.IssueSummary `json:"listing"`
 }
 
 // backlogMoveAnswers runs the priorities read's statement (priorityReadQuery), with the arguments
