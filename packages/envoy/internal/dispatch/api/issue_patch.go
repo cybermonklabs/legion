@@ -547,6 +547,18 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 	}
 
+	// The dependency lock holds the issue's own and inherited priorities stable. Read
+	// the controller grant before the project owner lock, but answer a refusal at the
+	// usual point after loading the locked issue.
+	var p0Decision patchP0Decision
+	var p0Err error
+	if move.found {
+		p0Decision, p0Err = decidePatchP0(ctx, tx, call.writer, move.project, key, p0, move.own, move)
+		if p0Err == nil && p0Decision != patchP0NoController && s.afterPatchP0Grant != nil {
+			s.afterPatchP0Grant(ctx, key)
+		}
+	}
+
 	// Membership can change anywhere in the subtree, even below an issue with its own level.
 	// The dependency lock keeps this candidate set stable until commit.
 	var membershipKeys, feedKeys []string
@@ -633,12 +645,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if s.afterIssueLoad != nil {
 		s.afterIssueLoad(ctx, key)
 	}
-	// Check explicit P0 first against the issue's own priority, then moves and clears
-	// against the effective priority held still by the dependency lock. These are the
-	// first refusals that read the issue. Recheck a controller grant in the write phase.
-	p0Decision, err := decidePatchP0(ctx, tx, call.writer, before.Project, key, p0, before.Priority, move)
-	if err != nil {
-		return issueWriteResult{}, err
+	if p0Err != nil {
+		return issueWriteResult{}, p0Err
 	}
 	if input.ExpectedSeq != nil && *input.ExpectedSeq != int64(before.LastSeq) {
 		if call.step == nil {
