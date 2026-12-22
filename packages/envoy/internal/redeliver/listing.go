@@ -556,7 +556,7 @@ func (r *sweepRun) decidePage(attempts []githubapp.Delivery, seg segment) (reach
 // no sweep had decided the delivery from that attempt (countLate), and a request for one the
 // look-back missed is counted under LateCaller. A delivery held for the answer to its last request
 // (Decision.held) is not reported and not marked decided, so the sweep decides it again once it has
-// read for that answer.
+// read for that answer; one the index loop still holds leaves the sweep incomplete (Sweep).
 func (r *sweepRun) act(guid string, attempts []githubapp.Delivery, delivered bool, below *lateAttempt) (left, limited bool, err error) {
 	if refused := r.s.keyRefusal(guid, r.now); refused != nil {
 		r.s.Logger.Warn("webhook redelivery left out a delivery whose GUID the bucket cannot key",

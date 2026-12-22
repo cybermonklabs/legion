@@ -548,6 +548,12 @@ func (s *Sweeper) Sweep(ctx context.Context) (Report, error) {
 			run.stopShort(cursor, cursorRevision)
 			return run.report, err
 		}
+		// A delivery held for its answer (Decision.held) keeps its index entry where it is, which
+		// may lie below the floor the cursor of a complete sweep would set (openDue), and then no
+		// sweep would read it again. So the sweep that holds one is not complete.
+		if !run.decided[open.guid] {
+			run.report.Complete = false
+		}
 	}
 	if limited, err := run.readOwed(); limited || err != nil {
 		run.stopShort(cursor, cursorRevision)

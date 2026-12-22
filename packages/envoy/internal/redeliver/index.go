@@ -168,9 +168,10 @@ const strayMargin = cursorOverlap + time.Minute
 // A floor is safe because of what a complete sweep leaves behind. After one that started at T,
 // every entry still in the bucket names a record whose attention time is at or after T: every entry
 // that sweep selected was either acted on, which moved the entry forward, or left in place with an
-// entry already at or after T. The floor is taken down to its own minute because an entry is keyed
-// by the minute: one due at 10:00:30 is keyed 10:00, and a sweep that started at 10:00:10 and found
-// it not yet due must still be able to select it afterwards.
+// entry already at or after T. A delivery held for its answer (Decision.held) moves nothing, so a
+// sweep that holds one is not complete (Sweep). The floor is taken down to its own minute because
+// an entry is keyed by the minute: one due at 10:00:30 is keyed 10:00, and a sweep that started at
+// 10:00:10 and found it not yet due must still be able to select it afterwards.
 //
 // The completeness check matters more here than anywhere else in the sweep.
 // kvwatch.ScanFilteredKeys is whole only once it has handed over every listed key the bucket still
