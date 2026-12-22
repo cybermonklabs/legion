@@ -173,10 +173,10 @@ type legionBoardColumn struct {
 // issues table, joined on the daemon's key (the plan's D13; the daemon's state carries none of the
 // three), and so do ResolvedPriority and PriorityFrom, as the issue read resolves them. Phase,
 // PhaseSince, Slot, Roles and WaitingOn are the newest observations of that issue, PhaseSince
-// being when the issue entered the phase it is in: legion_current.changed_at of its `phase`, or
-// where Dispatch stored no change of it, when it first observed the phase (legion.Newest's
-// ChangedAt) — the time in the phase the card shows, the one age the board shows without the
-// event store.
+// being when the issue entered the phase it is in, as far as Dispatch saw: the `phase` row's
+// legion_current.changed_at, the moment the intake saw the phase take its value or first saw it
+// (legion.Newest's ChangedAt) — the time in the phase the card shows, the one age the board shows
+// without the event store.
 // BlockedBy names the issues a blocker link holds it on; for a parent in
 // `awaiting_children` it names the open children the daemon lists it as blocked on, not blocker
 // links. Children counts the issues of its tree that its tree has not started, which are on no

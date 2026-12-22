@@ -617,8 +617,10 @@ func TestAReadWhoseObservationsAreRefusedLeavesNoReadSayingItSucceeded(t *testin
 // project's own admission block and settings under AdmissionKey; its Reported, by which the board
 // places an issue in a tree, keeps an issue that left the daemon's state after Dispatch observed a
 // phase of it, with no tree, since its `tree` left with it, and names no issue for the admission
-// block. legion_current holds each field once, `null` rows included, with changed_at set where the
-// second read moved the field's value, and null where no read moved it since its first insert.
+// block. legion_current holds each field once, `null` rows included, with changed_at the moment of
+// the read that first held the field's value: the second read's where it moved the value or first
+// carried the field, and the first read's where the second read carried the same value, which it
+// writes no row of.
 func TestTheNewestReadsAnswerTheNewestGoodReadAndKeepAnIssueItDropped(t *testing.T) {
 	t.Parallel()
 	daemon := newFakeDaemon(t, `{"daemon":{"project":"INFRA","stateSeq":1,"stateId":"`+rigStateID+`"},
@@ -667,18 +669,22 @@ func TestTheNewestReadsAnswerTheNewestGoodReadAndKeepAnIssueItDropped(t *testing
 	}
 	moved := rowsOf(`
 		select issue_key || '/' || field || '=' || value::text
-		from legion_current where project = 'INFRA' and changed_at = observed_at order by issue_key, field`)
-	if want := []string{`INFRA-1/claim.implementer=null`, `INFRA-1/phase="reviewing"`, `INFRA-2/phase=null`, `INFRA-2/tree=null`}; !slices.Equal(moved, want) {
-		t.Errorf("the rows whose changed_at is their write's moment are %v, want %v: the second read moved those values", moved, want)
+		from legion_current where project = 'INFRA' and changed_at = observed_at
+			and changed_at = (select max(observed_at) from legion_current where project = 'INFRA')
+		order by issue_key, field`)
+	if want := []string{`/admission={"cap": 2}`, `INFRA-1/claim.implementer=null`, `INFRA-1/phase="reviewing"`, `INFRA-2/phase=null`, `INFRA-2/tree=null`}; !slices.Equal(moved, want) {
+		t.Errorf("the rows whose changed_at is their write's moment are %v, want %v: the second read moved those values or first carried them", moved, want)
 	}
 	found := rowsOf(`
 		select issue_key || '/' || field || '=' || value::text
-		from legion_current where project = 'INFRA' and changed_at is null order by issue_key, field`)
-	if want := []string{`/admission={"cap": 2}`, settingsObserved, `INFRA-1/tree="INFRA-1"`}; !slices.Equal(found, want) {
-		t.Errorf("the rows with no changed_at are %v, want %v: no read moved those values since their first insert", found, want)
+		from legion_current where project = 'INFRA' and changed_at = observed_at
+			and changed_at < (select max(observed_at) from legion_current where project = 'INFRA')
+		order by issue_key, field`)
+	if want := []string{settingsObserved, `INFRA-1/tree="INFRA-1"`}; !slices.Equal(found, want) {
+		t.Errorf("the rows that took their value at the first read are %v, want %v: the second read carried the same values, so it wrote no row of them", found, want)
 	}
 	if all := rowsOf(`select field from legion_current where project = 'INFRA'`); len(all) != len(moved)+len(found) {
-		t.Errorf("legion_current holds %d rows of INFRA, want %d: every row was moved by the second read or first inserted", len(all), len(moved)+len(found))
+		t.Errorf("legion_current holds %d rows of INFRA, want %d: every row took its value at the second read or kept the first read's", len(all), len(moved)+len(found))
 	}
 }
 
