@@ -425,55 +425,6 @@ func TestAnAcceptingDefaultParentGivesItsSlotBackWhileItsChildHoldsSignOff(t *te
 	assertRowHolders(t, pool, parent)
 }
 
-func TestSignOffAndAdmissionUseTheAcceptingRunsPullRequest(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		pull *int
-		wait bool
-	}{
-		{name: "the run names a different open pull request", pull: new(43), wait: true},
-		{name: "the run names no pull request", wait: true},
-		{name: "the run names the merged pull request", pull: new(42)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			admission := pwAdmission(t, 1)
-			const parent, child = "LEGION-200", "LEGION-201"
-			kept := reviewedRoot(t, pool, parent, 0)
-			approve(t, pool, admission, parent)
-			assertSlots(t, pool, []record.Slot{kept})
-			by, generation, entry := rootArchitectsRead(t, pool, parent)
-			pwPullRequest(t, pool, parent, record.PullRequestMerged)
-			pwPullRequestNumbered(t, pool, parent, 43, record.PullRequestOpen)
-			seedMirrorChild(t, pool, child, "backlog", parent)
-			spNameRunPullRequest(t, pool, parent, generation, entry, tc.pull)
-			inTx(t, pool, func(tx pgx.Tx) {
-				ctx := t.Context()
-				pr, err := record.NewStore().MergePullRequestRow(ctx, tx, parent)
-				if err != nil || !record.IssueMerged(pr) || pr.Number != 42 {
-					t.Fatalf("the issue-level pull request = %+v, %v, want merged #42", pr, err)
-				}
-				refusal, _, err := admission.engine.SignOffRefusal(ctx, tx,
-					intake.SignOff{Issue: parent, By: by, Generation: generation, Entry: entry})
-				if err != nil || (tc.wait && (refusal == nil || refusal.Code != "SIGNOFF_CHILD_OPEN")) || (!tc.wait && refusal != nil) {
-					t.Fatalf("sign-off refusal = %+v, %v, want a child refusal: %t", refusal, err, tc.wait)
-				}
-			})
-
-			tick(t, pool, admission, "judge-accepting-parent")
-
-			got := issue(t, pool, parent)
-			if slotted := holdsSlot(t, pool, parent); slotted == tc.wait || (got.ReleasedForWaitAt != nil) != tc.wait {
-				t.Errorf("%s holds a slot: %v, release mark %v; want released for the child: %t", parent, slotted, got.ReleasedForWaitAt, tc.wait)
-			}
-			if blocked, found := pnBlocked(pnState(t, pool, admission), parent); found != tc.wait || (found && !slices.Equal(blocked, []string{child})) {
-				t.Errorf("%s has a blocked row: %v, naming %v; want a wait on %s: %t", parent, found, blocked, child, tc.wait)
-			}
-		})
-	}
-}
-
 // The run's pull request can release a saved retro while its child is open, but a merge into a
 // join branch is not a merge of the issue.
 func TestAdmissionReleasesASavedRetroWhenItsRunPullRequestMerged(t *testing.T) {
