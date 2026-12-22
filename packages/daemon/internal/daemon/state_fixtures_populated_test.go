@@ -861,8 +861,9 @@ func populatedDeployment(s *seeding) composition {
 		},
 		// Two launches since this boot kept pods built before dispatch_token_broker and carried the
 		// transition token, the latest two minutes after the boot, and three live generations still
-		// hold a Dispatch token, one of them started before this boot.
-		dispatchTokens: &sandbox.DispatchTokens{TransitionLaunches: 2, LastTransitionLaunch: at(22, 9, 17, 3), LiveLaunches: 3},
+		// hold a Dispatch token, one of them started before this boot and already read, so the count
+		// is complete.
+		dispatchTokens: &sandbox.DispatchTokens{TransitionLaunches: 2, LastTransitionLaunch: at(22, 9, 17, 3), LiveLaunches: 3, Complete: true},
 		// The broker login holds a credential. The image passed its probe after two attempts the
 		// pool had no room for, a gap the deployment's file decides
 		// (capabilities.decided.pool-capacity).
