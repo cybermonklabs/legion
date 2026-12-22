@@ -28,8 +28,9 @@ import (
 
 var repoName = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 
-// requestTimeout bounds each GitHub and Dispatch request, from its send to the end of its body. It
-// is a variable only so a test can lower it.
+// requestTimeout bounds each GitHub and Dispatch request, from its send to the end of its body,
+// except an artifact download, which artifactDeadline bounds. It is a variable only so a test can
+// lower it.
 var requestTimeout = 2 * time.Minute
 
 type options struct {
