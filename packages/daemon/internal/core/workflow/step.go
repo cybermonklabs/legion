@@ -595,8 +595,9 @@ func takesMergeAtMove(s State, t Task) bool {
 // merger of t already at its merge (awaitAgent), rec naming that step's run: no merger is owed, the
 // merger's completion is owed for t's merge alone and only where a run of the merger given its task
 // stands there (the engine's mergedEntry), t keeps merge as taken (TakenMerge) unless it holds a
-// witness already (a hold that ended on main left one, applyOnMain; the record keeps one per task,
-// the carrier's keepTakenMerge), and the runner takes the merge after the owner is told of the step
+// witness already (an early merge of its own pull request to main or a hold that ended on main
+// left one, keepWitness; the record keeps one per task, the carrier's keepTakenMerge), and the
+// runner takes the merge after the owner is told of the step
 // the move ended. t's running agent is forgotten: no merger starts, and the record reads the
 // occupant of a task at its merge from no step. t stands done at its merge, and the issue goes on
 // with its other tasks; the take that leaves no other task unfinished (lastToFinish) stands t in

@@ -387,11 +387,12 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 	return standing, nil
 }
 
-// keepTakenMerge marks taken, the merge task took in this step, on issue's generation
-// (record.TakenMergeSource, takenMergeKey), in the apply that writes the take, so a failed apply keeps no
-// mark and the next Load reads the task's evidence back (takenMerges). The same mark again is the
-// same evidence. A task that took another merge on this generation, was, fails the apply: a task
-// takes its merge once.
+// keepTakenMerge marks taken, the witness task keeps in this step that its work is on main (the merge
+// it took, or the earlier merge of its own pull request to main), on issue's generation
+// (record.TakenMergeSource, takenMergeKey), in the apply that writes the step, so a failed apply keeps
+// no mark and the next Load reads the task's evidence back (takenMerges). The same mark again is the
+// same evidence. A task that kept another witness on this generation fails the apply: the core
+// keeps a task's first witness and never writes a second one.
 func (c Core) keepTakenMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, was, taken workflow.PullRequestKey) error {
 	if was != (workflow.PullRequestKey{}) {
 		return fmt.Errorf("keep the merge %s#%d that task %s of %s took: it took %s#%d on generation %d already",

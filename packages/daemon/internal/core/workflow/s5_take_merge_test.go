@@ -86,6 +86,9 @@ func TestAnOwnMergeObservationTakesOnlyItsMergingTask(t *testing.T) {
 		name, cause string
 		change      func(*State, *PullRequest)
 		takes       bool
+		// witness: the own merge to main observed outside the merge place keeps o/r#7 as the
+		// task's witness that its work is on main, with no take (earlyOwnMerge).
+		witness bool
 	}{
 		{name: "own merge", cause: CauseMerge, takes: true},
 		{name: "own merge at a batch's trigger", cause: CauseMergeBatch, takes: true},
@@ -101,10 +104,10 @@ func TestAnOwnMergeObservationTakesOnlyItsMergingTask(t *testing.T) {
 		}},
 		{name: "before its merge", cause: CauseMerge, change: func(s *State, _ *PullRequest) {
 			s.Tasks[0].At, s.OpenRuns = 5, nil
-		}},
+		}, witness: true},
 		{name: "held with no known place", cause: CauseMerge, change: func(s *State, _ *PullRequest) {
 			s.Tasks[0].At, s.Tasks[0].State, s.OpenRuns = 0, TaskHeld, nil
-		}},
+		}, witness: true},
 		{name: "stacked", cause: CauseMerge, change: func(s *State, pr *PullRequest) {
 			pr.MergedIntoIssueBase, s.PullRequest.MergedIntoIssueBase, s.Tasks[0].PullMergedIntoIssueBase = true, true, true
 			s.Tasks[0].DepartingPull.MergedIntoIssueBase = true
@@ -117,7 +120,7 @@ func TestAnOwnMergeObservationTakesOnlyItsMergingTask(t *testing.T) {
 		{name: "the gate's own event of the stored merge", cause: ""},
 		{name: "already verifying", cause: CauseMerge, change: func(s *State, _ *PullRequest) {
 			s.Tasks[0].State, s.OpenRuns = TaskVerifying, nil
-		}},
+		}, witness: true},
 		{name: "taken early while its issue runs", cause: CauseMergeRecheck, change: func(s *State, _ *PullRequest) {
 			s.Tasks[0].State, s.Tasks[0].TakenMerge, s.OpenRuns = TaskDone, s5Key7, nil
 		}},
@@ -141,9 +144,13 @@ func TestAnOwnMergeObservationTakesOnlyItsMergingTask(t *testing.T) {
 				if before.At != after.At || before.State != after.State {
 					t.Errorf("unrelated task b changed from %s at %d to %s at %d", before.State, before.At, after.State, after.At)
 				}
-				if a.State != s.Tasks[0].State || a.At != s.Tasks[0].At || a.TakenMerge != s.Tasks[0].TakenMerge {
+				taken := s.Tasks[0].TakenMerge
+				if tc.witness {
+					taken = s5Key7
+				}
+				if a.State != s.Tasks[0].State || a.At != s.Tasks[0].At || a.TakenMerge != taken {
 					t.Errorf("without a take, a is %s at %d with taken merge %+v; want %s at %d with %+v", a.State, a.At, a.TakenMerge,
-						s.Tasks[0].State, s.Tasks[0].At, s.Tasks[0].TakenMerge)
+						s.Tasks[0].State, s.Tasks[0].At, taken)
 				}
 				return
 			}
