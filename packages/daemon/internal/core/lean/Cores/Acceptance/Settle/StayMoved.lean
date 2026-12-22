@@ -3,13 +3,12 @@ import Cores.Acceptance.Settle.Common
 /-!
 # A settle that moves a task the rule leaves waiting is no settle
 
-doc.go:652: only "each task whose join is ready (each input it joins passed at a recorded head) is settled";
-doc.go:659-660: a task waiting at reviewing moves "only on an approval of its pull request's head". At `e6eeae09`
+doc.go "To settle the attestations": only "each task whose join is ready (each input it joins passed at a recorded head)
+is settled", and a task waiting at reviewing moves "only on an approval of its pull request's head". At `e6eeae09`
 `AttestRule` stated nothing about a task its clauses did not name, and the frame let a task that waited for attestation
 become anything once an `end_step` named it, so `notReadyOut` and `reviewOut` met `settle_moves` and `settle_passes`.
-The pass is now the chain of its tasks' steps (`SettleAttest.SettleStep`), in which a task that neither rejoins, moves
-on nor enters its review again by the rule is left (`chain_left`), and a task that enters its review again is entered
-there (`ReenteredStep`: R13's stale-pass rerun, LEGION 2026-12-18 08:34Z).
+`chain_left` shows that a task is left as it was when none of the rejoin cases, move-on, or review re-entry applies.
+`ReenteredStep` shows that a stale review enters the same step again.
 
 `notReadyCase`: `x` waits for attestation and needs `z`, which still runs, so `x`'s join is not ready and the copy
 leaves it waiting. `reviewCase`: `r` waits for attestation at reviewing on a completed review approving head `old`,
@@ -74,8 +73,7 @@ theorem notReadyOut_is_not_a_settle :
     ¬ AttestationsSettled notReadyCase notReadyOut ∧ ¬ SettleMovesFor (patched notReadyCase notReadyOut) := by
   have hlen : (finishedTasks notReadyCase.s).length = 2 := by decide +kernel
   have hL2 : ∀ k, k < 2 →
-      ¬ (RejoinsIdle notReadyCase.s (notReadyCase.s.tasks.getD k default) ∨
-        RejoinsWaiting notReadyCase.s (notReadyCase.s.tasks.getD k default)) ∧
+      ¬ Rejoins notReadyCase.s (notReadyCase.s.tasks.getD k default) ∧
       ¬ SettleAttest.MovesOn notReadyCase.s (notReadyCase.s.tasks.getD k default) ∧
       ¬ ReentersReview notReadyCase.s (notReadyCase.s.tasks.getD k default) := by decide +kernel
   have hne : notReadyOut.s.tasks ≠ finishedTasks notReadyCase.s := by decide +kernel

@@ -70,7 +70,7 @@ theorem KeepsMain.reenterReview {a x : Stepping} {ti : Nat} (h : KeepsMain a x)
 /-- One pass leaves the stepping, rejoins a task, re-enters a review, or moves on a task waiting at a line step. -/
 theorem settleBody_moves (settled : State) (t : Task) (st : Stepping) :
     ∃ y, MergedNeverBack.settleBody settled t st = ForInStep.yield y ∧
-      (y = st ∨ y = rejoinAttester st (taskIndex st.s.tasks t.id).1 ∨
+      (y = st ∨ (∃ c, y = rejoinAttester st (taskIndex st.s.tasks t.id).1 c) ∨
         (stepAt t t.«at»).1.phase = Reviewing ∧ y = reenterReview st (taskIndex st.s.tasks t.id).1 ∨
         t.wait = WaitAttestation ∧ (stepAt t t.«at»).2 = true ∧
           ∃ c e w, y = moveOn st (taskIndex st.s.tasks t.id).1 c e w) := by
@@ -79,7 +79,7 @@ theorem settleBody_moves (settled : State) (t : Task) (st : Stepping) :
   repeat' split
   all_goals first
     | exact ⟨_, rfl, Or.inl rfl⟩
-    | exact ⟨_, rfl, Or.inr (Or.inl rfl)⟩
+    | exact ⟨_, rfl, Or.inr (Or.inl ⟨_, rfl⟩)⟩
     | (refine ⟨_, rfl, Or.inr (Or.inr (Or.inl ⟨?_, rfl⟩))⟩ <;> simp_all)
     | (refine ⟨_, rfl, Or.inr (Or.inr (Or.inr ⟨?_, ?_, _, _, _, rfl⟩))⟩ <;> simp_all)
 
@@ -126,10 +126,10 @@ theorem KeepsMain.settlePass {a x : Stepping} (h : KeepsMain a x) : KeepsMain a 
       rcases hfr.2 _ hij with e | ⟨-, e⟩ <;> rw [e] <;> exact hat u hu hud'
     obtain ⟨y', hb, hc⟩ := settleBody_moves S.s t y
     refine ⟨y', hb, ?_⟩
-    rcases hc with rfl | rfl | ⟨hph, rfl⟩ | ⟨hwt, hok, c, e, w, rfl⟩
+    rcases hc with rfl | ⟨carried, rfl⟩ | ⟨hph, rfl⟩ | ⟨hwt, hok, c, e, w, rfl⟩
     · exact ⟨hy, fun u hu hud =>
         hat u hu (fun hm => hud (by simp only [List.map_append]; exact List.mem_append_left _ hm))⟩
-    · exact ⟨KeepsMain.rejoinAttester hy, hother _ (SettleFrame.rejoin_frame y _).1⟩
+    · exact ⟨KeepsMain.rejoinAttester hy, hother _ (SettleFrame.rejoin_frame y _ carried).1⟩
     · have hat' : (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default).«at» = t.«at» := hat t ht htd
       have hline : (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default).line = t.line := by
         have h1 := (hy.task (taskIndex y.s.tasks t.id).1).1

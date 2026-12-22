@@ -309,7 +309,7 @@ theorem settle_pass_quiet (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (h
   have hsteps : ∀ k, k < n → SettleStep x k (settleAt x k) (settleAt x (k + 1)) := hL.2.2.2.2.2.1
   have hgood : ∀ k, k < n → SettleAttest.Good x k (settlePass x) := fun k hk => hL.2.2.2.1 k hk
   obtain ⟨hqe, hqd, hqw⟩ := hq
-  obtain ⟨m, hm, -⟩ := (settled_pass x hN).2.2.2
+  obtain ⟨m, hm, hframe⟩ := (settled_pass x hN).2.2.2
   have hm0 : m = [] := by
     rw [hm, List.length_append] at hqe
     exact List.eq_nil_of_length_eq_zero (by omega)
@@ -318,8 +318,7 @@ theorem settle_pass_quiet (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (h
     rw [hX]; exact ext_settleAt x hk (by rw [hn]; exact Nat.le_refl _)
   have hlen : ∀ k, k ≤ n → (settleAt x k).effects.length ≤ x.effects.length := fun k hk => by
     rw [← hxe]; exact (hlen' k hk).le
-  have hnorej : ∀ k, k < n → (RejoinsIdle x.s (x.s.tasks.getD k default) ∨
-      RejoinsWaiting x.s (x.s.tasks.getD k default)) →
+  have hnorej : ∀ k, k < n → Rejoins x.s (x.s.tasks.getD k default) →
       (stepAt (x.s.tasks.getD k default) (firstAttesting (x.s.tasks.getD k default))).2 = true →
         aTaskVerifies (settleAt x k).s.tasks = true := by
     intro k hk hr hok
@@ -349,36 +348,30 @@ theorem settle_pass_quiet (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (h
       exact ⟨hc.1, hc.2⟩
   have hlenF : (finishAttested x).s.tasks.length = x.s.tasks.length :=
     length_of_ids (whole_finishAttested x).1.2.2.1
-  -- A review entered again emits its start, and the pass emitted nothing: no task re-enters its review.
+  -- Reentry clears the attestation wait and cannot create a verifying wait. Its frame requires a start effect.
   have hnoreenter : ∀ k, k < n → ¬ ReentersReview x.s (x.s.tasks.getD k default) := by
     intro k hk hR
     have hkx : k < x.s.tasks.length := by rw [← hlenF, hn]; exact hk
     have hne := (reenters_after_pass x hN ha hl k hkx hR).2.1
-    obtain ⟨m', hm', hall⟩ := (settled_pass x hN).2.2.2
-    have hm'0 : m' = [] := by
-      rw [hxe] at hm'
-      have := congrArg List.length hm'
-      rw [List.length_append] at this
-      exact List.eq_nil_of_length_eq_zero (by omega)
-    rcases hall k with h | ⟨hp, -⟩ | ⟨-, ⟨h, -⟩ | ⟨f, hf, -⟩⟩ | ⟨-, -, -, hh⟩
+    rcases hframe k with h | ⟨hp, -⟩ | ⟨-, ⟨h, -⟩ | ⟨f, hf, -⟩⟩ | ⟨-, -, -, hh⟩
     · rw [h] at hne; exact hne hR.1.2.1
     · rw [hR.1.1] at hp; exact absurd hp (by decide)
     · exact hne h
-    · rw [hm'0] at hf; exact absurd hf List.not_mem_nil
+    · rw [hm0] at hf; exact absurd hf List.not_mem_nil
     · obtain ⟨-, hw, -⟩ := reenters_after_pass_wait x hN ha hl k hkx hR
       rw [hh] at hw
       exact absurd hw (by decide)
   have hstep : ∀ k, k < n → settleAt x (k + 1) = settleAt x k ∨
       (SettleAttest.MovesOn x.s (x.s.tasks.getD k default) ∧
         settleAt x (k + 1) = waitAttestation (gateRead (settleAt x k) k) k) ∨
-      ((RejoinsIdle x.s (x.s.tasks.getD k default) ∨ RejoinsWaiting x.s (x.s.tasks.getD k default)) ∧
+      (Rejoins x.s (x.s.tasks.getD k default) ∧
         (stepAt (x.s.tasks.getD k default) (firstAttesting (x.s.tasks.getD k default))).2 = true ∧
         settleAt x (k + 1) = waitVerifying (settleAt x k) k) := by
     intro k hk
     have hs := hsteps k hk
     unfold SettleStep at hs
     dsimp only at hs
-    by_cases hr : RejoinsIdle x.s (x.s.tasks.getD k default) ∨ RejoinsWaiting x.s (x.s.tasks.getD k default)
+    by_cases hr : Rejoins x.s (x.s.tasks.getD k default)
     · cases hok : (stepAt (x.s.tasks.getD k default) (firstAttesting (x.s.tasks.getD k default))).2
       · exact Or.inl ((hs.1 hr).2 hok)
       · exact Or.inr (Or.inr ⟨hr, rfl,

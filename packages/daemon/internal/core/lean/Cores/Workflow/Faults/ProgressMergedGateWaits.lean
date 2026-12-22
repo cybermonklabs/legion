@@ -157,6 +157,8 @@ def settlePassGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping
       continue
     let row := rowAt st.s.rows t.id t.«at» step.role
     if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
+      if !implements t && t.joinedHead == "" && !(latestRunAt settled.runs t.id (firstAttesting t)).2 then
+        st := rejoinAttester st ti true
       continue
     let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
     if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
@@ -210,7 +212,7 @@ def pullRequestEventGate (gate : Stepping → Nat → Bool × Stepping) (s : Sta
   let t := s.tasks.getD ti default
   if onMain t && stepsPassed t then
     return (st.s, [])
-  let row := rowAt s.rows t.id (rolePlace t Implementer) Implementer
+  let row := stepRow s t
   if row.commit == "" && row.record == "" then
     return (st.s, [])
   let pr := p.pullRequest
@@ -218,18 +220,18 @@ def pullRequestEventGate (gate : Stepping → Nat → Bool × Stepping) (s : Sta
     if !s.lingers && !stepsPassed t then
       if onMain t || mergedToMain pr then
         let (word, _) := handoffOf Implementing
-        let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1
+        let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1
         st := applyOnMainGate gate st «at» ti { word, version := row.version, role := row.role, session := row.session,
                                                 head := row.commit, verdict := row.verdict, summary := row.summary,
                                                 body := row.report } ended worked (mainHead t pr)
       else
         st := endHold st ti (settledPullRequestWords t.id row.commit pr)
-          (endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1).2
+          (endingOf s t Implementing row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1).2
   else if row.commit == pr.head then
     if !s.lingers && appliesImplementation pr then
       let (word, _) := handoffOf Implementing
       st := { st with s.movedAt := «at» }
-      let (entry, _) := entryRun s.runs t.id row.place Implementer
+      let (entry, _) := entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role
       let (ended, worked) := endingOf s t Implementing row entry
       st := moveOnGate gate st ti { word, version := row.version, role := row.role, session := row.session,
                                     head := row.commit, verdict := row.verdict, summary := row.summary,

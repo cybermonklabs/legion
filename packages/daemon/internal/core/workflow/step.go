@@ -599,6 +599,14 @@ func stepAt(t Task, place int64) (LineStep, bool) {
 	return t.Line[place-1], true
 }
 
+// stepRow is the row of the step t stands at: its role's row at t's place, or the zero row rowAt
+// answers where none is kept. The settle of the attestations reads the same row inline
+// (attest.go:1033), and a pull request event reads it through stepRow.
+func stepRow(s State, t Task) Row {
+	step, _ := stepAt(t, t.At)
+	return rowAt(s.Rows, t.ID, t.At, step.Role)
+}
+
 func isStepPlace(t Task, place int64) bool {
 	step, ok := stepAt(t, place)
 	return ok && step.Phase != Retro && step.Phase != Merging

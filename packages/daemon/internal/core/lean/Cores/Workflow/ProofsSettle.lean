@@ -917,16 +917,16 @@ theorem waitVerifying_frame (st : Stepping) (ti : Nat) : Frame ti st (waitVerify
   · exact Frame.refl _ _
   · exact frame_set _ _ _ rfl
 
-theorem rejoin_frame (st : Stepping) (j : Nat) :
-    Frame j st (rejoinAttester st j) ∧
-    (rejoinAttester st j = st ∨
+theorem rejoin_frame (st : Stepping) (j : Nat) (c : Bool := false) :
+    Frame j st (rejoinAttester st j c) ∧
+    (rejoinAttester st j c = st ∨
       (aTaskVerifies st.s.tasks = true ∧ holdable (st.s.tasks.getD j default) = true ∧
         (st.s.tasks.getD j default).wait ≠ WaitVerifying ∧
-        rejoinAttester st j = waitVerifying st j ∧
-        (rejoinAttester st j).s.tasks.getD j default = { st.s.tasks.getD j default with wait := WaitVerifying }) ∨
+        rejoinAttester st j c = waitVerifying st j ∧
+        (rejoinAttester st j c).s.tasks.getD j default = { st.s.tasks.getD j default with wait := WaitVerifying }) ∨
       (implements (st.s.tasks.getD j default) = false ∧ aTaskVerifies st.s.tasks = false ∧
-        (j < st.s.tasks.length → ((rejoinAttester st j).s.tasks.getD j default).wait = WaitJoin) ∧
-        ∃ l, (rejoinAttester st j).effects = st.effects ++ l ∧
+        (j < st.s.tasks.length → ((rejoinAttester st j c).s.tasks.getD j default).wait = WaitJoin) ∧
+        ∃ l, (rejoinAttester st j c).effects = st.effects ++ l ∧
           ∃ f ∈ l, f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id)) := by
   have fromJoin (out : Stepping) (hv : aTaskVerifies st.s.tasks = false)
       (leaf : Frame j st out ∧ (out = st ∨ implements (st.s.tasks.getD j default) = false ∧
@@ -1301,14 +1301,14 @@ theorem Inv.step {st0 x y : Stepping} {S : List Task} {n : Nat} (h : Inv st0 S n
     exact hn m l hl (hM j)
   · exact (hM j).done (hrest j hj) hv l
 
-theorem rejoin_step {st0 x : Stepping} {S : List Task} {n : Nat} (h : Inv st0 S n x)
+theorem rejoin_step {st0 x : Stepping} {S : List Task} {n : Nat} {c : Bool} (h : Inv st0 S n x)
     (hS : aTaskVerifies x.s.tasks = true → holdable (x.s.tasks.getD n default) = true →
       (x.s.tasks.getD n default).wait ≠ WaitVerifying →
-      (rejoinAttester x n).s.tasks.getD n default = { x.s.tasks.getD n default with wait := WaitVerifying } →
+      (rejoinAttester x n c).s.tasks.getD n default = { x.s.tasks.getD n default with wait := WaitVerifying } →
       DoneOrSame (st0.s.tasks.getD n default) (S.getD n default)) :
-    Inv st0 S (n + 1) (rejoinAttester x n) := by
-  obtain ⟨hF, hr⟩ := rejoin_frame x n
-  have hv : aTaskVerifies x.s.tasks = true → aTaskVerifies (rejoinAttester x n).s.tasks = true := by
+    Inv st0 S (n + 1) (rejoinAttester x n c) := by
+  obtain ⟨hF, hr⟩ := rejoin_frame x n c
+  have hv : aTaskVerifies x.s.tasks = true → aTaskVerifies (rejoinAttester x n c).s.tasks = true := by
     intro hv
     rcases hr with he | ⟨-, -, -, -, he⟩ | ⟨-, hf, -⟩
     · rw [he]; exact hv

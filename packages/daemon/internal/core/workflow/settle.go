@@ -117,7 +117,7 @@ func (st *stepping) returnLacking() {
 				st.returnToJoin(ii, place)
 			}
 		} else if rejoinsUnread(s0, t) {
-			st.rejoinAttester(ii)
+			st.rejoinAttester(ii, false)
 		}
 	}
 }
