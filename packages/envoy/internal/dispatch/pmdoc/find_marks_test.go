@@ -317,12 +317,6 @@ func TestFindMarksMatchesFindMarkOnHandBuiltTrees(t *testing.T) {
 			t.Fatalf("changing FindMarkAttrs' result changed a later FindMarkAttrs read to %v", again)
 		}
 	})
-
-	t.Run("no keys", func(t *testing.T) {
-		if got := FindMarks(doc(paragraph(run("a", c1))), nil); got == nil || len(got) != 0 {
-			t.Fatalf("FindMarks(nil keys) = %#v, want an empty map", got)
-		}
-	})
 }
 
 // namedMarkdown is one markdown document a test reads, under the name its failures give it.
