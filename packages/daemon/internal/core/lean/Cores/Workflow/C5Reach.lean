@@ -621,7 +621,7 @@ theorem waits_moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : 
       | (refine waits_enter ?_ (WaitOK.of_wait (by dsimp only; rw [hw]; decide))
          dsimp only [putTask]
          exact hp.set (WaitOK.of_wait (by dsimp only; rw [hw]; decide)))
-      | (dsimp only [putTask]; exact hp.set (WaitOK.of_state (by dsimp only; exact doneState_ne _ _)))
+      | (try dsimp only [putTask]; exact hp.set (WaitOK.of_state (by try dsimp only; exact doneState_ne _ _)))
   · simp only [↓reduceIte]
     split <;> (try simp only [emit_tasks]) <;> exact hp
 

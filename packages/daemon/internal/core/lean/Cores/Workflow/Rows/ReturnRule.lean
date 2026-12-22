@@ -348,9 +348,10 @@ theorem return_listed_rule : ListedReturnRule returnWork := by
   rw [returnInputs_trace]
   constructor
   · intro ho
-    simp [ho, Id.run_bind, Id.run_pure]
+    simp only [ho, Bool.not_false, ↓reduceIte, Id.run]
   · intro ho
-    simp [ho, Id.run_bind, Id.run_pure]
+    simp only [ho, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Id.run]
+    split <;> rfl
 
 theorem return_rule : ReturnRule returnWork ∧ ListedReturnRule returnWork :=
   ⟨return_own_rule, return_listed_rule⟩

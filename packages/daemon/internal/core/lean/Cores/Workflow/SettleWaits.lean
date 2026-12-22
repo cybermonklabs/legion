@@ -344,9 +344,9 @@ theorem moveOn_waits (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : St
           change mid.effects ++ [endStep] = _
           rw [hl, List.append_assoc]
         refine ⟨hw, pre, j, hl2, ?_, ?_, ?_, ⟨l ++ [endStep], he.symm⟩, endStep, ?_, rfl, ?_⟩
-        · simpa only [ht1] using hpre
-        · simpa only [ht1] using hretry
-        · simpa only [ht1] using hout
+        · simpa only [next, ht1] using hpre
+        · simpa only [next, ht1] using hretry
+        · simpa only [next, ht1] using hout
         · rw [he, List.drop_left]; simp
         · dsimp only [endStep, workEnd]; split <;> exact hWorked
       · intro hwa
