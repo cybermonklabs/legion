@@ -58,7 +58,7 @@ type heldSizes struct {
 	mu     sync.Mutex
 	counts map[heldBlock]map[string][]float64
 	issue  string
-	refs   map[heldBlock]map[string]heldReferences
+	refs   issueTreeHolds
 	// scanned is set only by tests, under the document lock.
 	scanned func(full bool, id string)
 }
@@ -66,13 +66,94 @@ type heldSizes struct {
 // heldBlock is a typed block's id and type, under which heldSizes keeps its counts.
 type heldBlock struct{ id, typ string }
 
-type heldReferences struct {
-	element weak.Pointer[crdt.YXmlElement]
-	values  []string
+// issueTreeHolds tracks the live elements of each typed ID that can carry qualified references.
+// A task with only local needs is tracked by ID, but has no reference entries. The reverse map
+// lets a deletion retire an element even after the CRDT has removed its ID attribute.
+type issueTreeHolds struct {
+	byBlock   map[heldBlock]issueTreeOwners
+	byElement map[weak.Pointer[crdt.YXmlElement]]heldBlock
 }
 
-// rememberIssueTree keeps only references into another issue. A second live element with the
-// same typed ID cannot take the hold from its owner.
+// The first slot is inline: only a repeated ID needs the extra slice. A first slot with no
+// element holds the last values of a temporarily absent block.
+type issueTreeOwners struct {
+	first issueTreeOwner
+	more  []issueTreeOwner
+}
+
+type issueTreeOwner struct {
+	element weak.Pointer[crdt.YXmlElement]
+	values  map[string][]string
+}
+
+func (g *issueTreeOwners) owner(element weak.Pointer[crdt.YXmlElement]) *issueTreeOwner {
+	if g.first.element == (weak.Pointer[crdt.YXmlElement]{}) {
+		g.first = issueTreeOwner{element: element}
+	}
+	if g.first.element == element {
+		return &g.first
+	}
+	for i := range g.more {
+		if g.more[i].element == element {
+			return &g.more[i]
+		}
+	}
+	g.more = append(g.more, issueTreeOwner{element: element})
+	return &g.more[len(g.more)-1]
+}
+
+func (r *issueTreeHolds) forget(block heldBlock, element weak.Pointer[crdt.YXmlElement]) {
+	delete(r.byElement, element)
+	group := r.byBlock[block]
+	if group.first.element == element {
+		if len(group.more) == 0 {
+			delete(r.byBlock, block)
+			return
+		}
+		group.first = group.more[0]
+		group.more = slices.Delete(group.more, 0, 1)
+	} else if i := slices.IndexFunc(group.more, func(owner issueTreeOwner) bool { return owner.element == element }); i >= 0 {
+		group.more = slices.Delete(group.more, i, i+1)
+	}
+	r.byBlock[block] = group
+}
+
+func (o issueTreeOwner) live(view *crdt.ApplyView) bool {
+	element := o.element.Value()
+	return element != nil && !view.Deleted(element)
+}
+
+// retire keeps a cut block's values only when its whole typed ID is absent. A surviving duplicate
+// keeps its own values, not the deleted element's. Neither case needs to revisit other blocks.
+func (r *issueTreeHolds) retire(view *crdt.ApplyView, element *crdt.YXmlElement) {
+	key := weak.Make(element)
+	block, ok := r.byElement[key]
+	if !ok {
+		return
+	}
+	group := r.byBlock[block]
+	if group.first.live(view) || slices.ContainsFunc(group.more, func(owner issueTreeOwner) bool { return owner.live(view) }) {
+		r.forget(block, key)
+		return
+	}
+	kept := group.first.values
+	delete(r.byElement, group.first.element)
+	for _, owner := range group.more {
+		delete(r.byElement, owner.element)
+		if len(kept) == 0 {
+			kept = owner.values
+		}
+	}
+	if len(kept) == 0 {
+		delete(r.byBlock, block)
+	} else {
+		r.byBlock[block] = issueTreeOwners{first: issueTreeOwner{values: kept}}
+	}
+}
+
+// rememberIssueTree refreshes only canonical references into another issue. It still records the
+// identity of a live task with no qualified references so that a cut cannot transfer another
+// task's hold to it.
 func (h *heldSizes) rememberIssueTree(view *crdt.ApplyView, element *crdt.YXmlElement, block heldBlock) {
 	if h.issue == "" {
 		return
@@ -81,42 +162,71 @@ func (h *heldSizes) rememberIssueTree(view *crdt.ApplyView, element *crdt.YXmlEl
 	if len(names) == 0 {
 		return
 	}
-	attributes := h.refs[block]
+	key := weak.Make(element)
+	if previous, ok := h.refs.byElement[key]; ok && previous != block {
+		h.refs.forget(previous, key)
+	}
+	if block.id == "" {
+		return
+	}
+	if h.refs.byBlock == nil {
+		h.refs.byBlock = make(map[heldBlock]issueTreeOwners)
+		h.refs.byElement = make(map[weak.Pointer[crdt.YXmlElement]]heldBlock)
+	}
+	h.refs.byElement[key] = block
+	group := h.refs.byBlock[block]
+	owner := group.owner(key)
 	for _, name := range names {
-		held := attributes[name]
-		if old := held.element.Value(); old != nil && old != element && !view.Deleted(old) {
-			continue
-		}
 		value, _ := view.XMLAttribute(element, name)
 		refs := pmdoc.CrossIssueReferences(h.issue, value)
 		if len(refs) == 0 {
-			delete(attributes, name)
+			delete(owner.values, name)
 			continue
 		}
-		if attributes == nil {
-			attributes = make(map[string]heldReferences)
+		if owner.values == nil {
+			owner.values = make(map[string][]string)
 		}
-		attributes[name] = heldReferences{element: weak.Make(element), values: refs}
+		owner.values[name] = refs
 	}
-	if len(attributes) == 0 {
-		delete(h.refs, block)
-	} else {
-		if h.refs == nil {
-			h.refs = make(map[heldBlock]map[string]heldReferences)
+	if len(owner.values) == 0 {
+		owner.values = nil
+	}
+	h.refs.byBlock[block] = group
+}
+
+// references lets each live element keep only its own values. A new element may use the
+// departed block's values if no old element of that ID survives in this update.
+func (g issueTreeOwners) references(view *crdt.ApplyView, node *crdt.YXmlElement, attribute string) []string {
+	if len(g.first.values) == 0 && len(g.more) == 0 {
+		return nil
+	}
+	first := g.first.element.Value()
+	if first == node {
+		return g.first.values[attribute]
+	}
+	held, live := g.first.values[attribute], first != nil && !view.Deleted(first)
+	for _, owner := range g.more {
+		element := owner.element.Value()
+		if element == node {
+			return owner.values[attribute]
 		}
-		h.refs[block] = attributes
+		live = live || element != nil && !view.Deleted(element)
+		if len(held) == 0 {
+			held = owner.values[attribute]
+		}
 	}
+	if live {
+		return nil
+	}
+	return held
 }
 
 func (h *heldSizes) checkIssueTree(view *crdt.ApplyView, node *crdt.YXmlElement, id, attribute string, value any) error {
 	if h == nil || h.issue == "" {
 		return nil
 	}
-	held := h.refs[heldBlock{id: id, typ: node.NodeName}][attribute]
-	if old := held.element.Value(); old != nil && old != node && !view.Deleted(old) {
-		held.values = nil
-	}
-	return pmdoc.CheckIssueTreeCreation(node.NodeName, attribute, id, h.issue, value, held.values)
+	group := h.refs.byBlock[heldBlock{id: id, typ: node.NodeName}]
+	return pmdoc.CheckIssueTreeCreation(node.NodeName, attribute, id, h.issue, value, group.references(view, node, attribute))
 }
 
 // heldSizesOf reads fragment, doc's, once for its heldSizes.
@@ -126,6 +236,9 @@ func heldSizesOf(doc *crdt.Doc, fragment *crdt.YXmlFragment, issue string) *held
 		holds.scan(view, fragment, func(element *crdt.YXmlElement, id string) {
 			block := heldBlock{id: id, typ: element.NodeName}
 			holds.rememberIssueTree(view, element, block)
+			if id == "" {
+				return
+			}
 			for name, value := range view.XMLAttributes(element) {
 				count, outside := pmdoc.SetOutsideBound(element.NodeName, name, value)
 				if !outside {
@@ -155,8 +268,8 @@ func (h *heldSizes) holds(id, typ, name string, count float64) bool {
 
 // noteCommit shares one walk for both indexes over each changed live top-level subtree. An
 // empty reference index is not a reason to skip: a trusted commit can add its first reference.
-func (h *heldSizes) noteCommit(view *crdt.ApplyView, changed map[crdt.SharedType]bool) {
-	if h == nil || len(changed) == 0 {
+func (h *heldSizes) noteCommit(view *crdt.ApplyView, changes *noteScratch) {
+	if h == nil || (len(changes.changed) == 0 && len(changes.removed) == 0) {
 		return
 	}
 	h.mu.Lock()
@@ -164,9 +277,17 @@ func (h *heldSizes) noteCommit(view *crdt.ApplyView, changed map[crdt.SharedType
 	if h.issue == "" && len(h.counts) == 0 {
 		return
 	}
+	if len(h.refs.byElement) != 0 {
+		for _, element := range changes.removed {
+			h.refs.retire(view, element)
+		}
+	}
 	refresh := func(element *crdt.YXmlElement, id string) {
 		block := heldBlock{id: id, typ: element.NodeName}
 		h.rememberIssueTree(view, element, block)
+		if id == "" {
+			return
+		}
 		names := h.counts[block]
 		for name := range names {
 			value, _ := view.XMLAttribute(element, name)
@@ -178,26 +299,25 @@ func (h *heldSizes) noteCommit(view *crdt.ApplyView, changed map[crdt.SharedType
 			delete(h.counts, block)
 		}
 	}
-	for block, elementChanged := range changed {
+	for block, elementChanged := range changes.changed {
 		if element, ok := block.(*crdt.YXmlElement); ok && elementChanged && !view.Deleted(element) {
 			h.scan(view, element, refresh)
 		}
 	}
 }
 
-// scan visits typed blocks with IDs. The root fragment is scanned at install; a commit starts
+// scan visits typed blocks. The root fragment is scanned at install; a commit starts
 // at a changed element, which may itself be typed or may contain nested typed blocks.
 func (h *heldSizes) scan(view *crdt.ApplyView, root crdt.SharedType, fn func(*crdt.YXmlElement, string)) {
 	visit := func(element *crdt.YXmlElement) {
 		if !pmdoc.IsTypedBlock(element.NodeName) {
 			return
 		}
-		if id := blockIDOf(view, element); id != "" {
-			if h.scanned != nil {
-				h.scanned(false, id)
-			}
-			fn(element, id)
+		id := blockIDOf(view, element)
+		if h.scanned != nil {
+			h.scanned(false, id)
 		}
+		fn(element, id)
 	}
 	var fragment *crdt.YXmlFragment
 	switch node := root.(type) {
@@ -624,7 +744,7 @@ func restoreGuardedScratch(doc *crdt.Doc, guarded []byte, issue string) error {
 		doc.SetCommitNote(func(_ *crdt.Transaction, view *crdt.ApplyView) any {
 			defer scratch.clear()
 			scratch.collectChanged(view, fragment)
-			holds.noteCommit(view, scratch.changed)
+			holds.noteCommit(view, &scratch)
 			return nil
 		})
 		listResident(&scratchSizes, doc, holds)

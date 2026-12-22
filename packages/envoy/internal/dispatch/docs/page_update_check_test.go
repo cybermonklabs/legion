@@ -401,9 +401,8 @@ func TestHeldIndexesInspectOnlyChangedSubtrees(t *testing.T) {
 				}
 				row.doc.View(func(*crdt.ApplyView) {
 					row.holds.scanned = nil
-					var attrs map[string]heldReferences
-					attrs, hasEntry = row.holds.refs[heldBlock{id: id, typ: "plan_task"}]
-					indexed = attrs["needs"].values
+					group := row.holds.refs.byBlock[heldBlock{id: id, typ: "plan_task"}]
+					indexed, hasEntry = group.first.values["needs"]
 				})
 				if full != 0 || !reflect.DeepEqual(inspected, want) {
 					t.Errorf("trusted edit made %d full scans and inspected %q, want no full scan and %q", full, inspected, want)
@@ -451,12 +450,14 @@ func TestAPageUpdateCannotIntroduceAQualifiedNeedWhileStaged(t *testing.T) {
 	const fresh = "dispatch://DOC-2/artifact/plan-md#b-fresh"
 	const seed = ":::plan_task{#build needs=\"" + kept + "\"}\nBody.\n:::\n"
 	for _, tc := range []struct {
-		name    string
-		stage   bool
-		trusted bool
+		name      string
+		stage     bool
+		trusted   bool
+		duplicate bool
 	}{
 		{name: "off", stage: true},
 		{name: "first qualified need arrives in a trusted commit", stage: true, trusted: true},
+		{name: "a surviving duplicate cannot borrow a deleted task's need", stage: true, duplicate: true},
 		{name: "on"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -495,14 +496,30 @@ func TestAPageUpdateCannotIntroduceAQualifiedNeedWhileStaged(t *testing.T) {
 			if got := send(kept, local); got != 1 {
 				t.Fatalf("the kept qualified need and a new local need got status %d, want accepted", got)
 			}
-			// An outliner move sends the cut and paste as two separate updates. The pasted
-			// task has fresh Yjs items, but it keeps the stable id and needs of the cut task.
 			fragment := writer.GetXmlFragment(fragmentName)
+			if tc.duplicate {
+				insert := docspeer.Transact(writer, func(tx *crdt.Transaction) {
+					task := crdt.NewYXmlElement("plan_task")
+					fragment.InsertElement(tx, 1, task)
+					task.SetAttribute(tx, pmdoc.BlockIDAttr, "build")
+					task.InsertElement(tx, 0, crdt.NewYXmlElement("paragraph"))
+				})
+				if got := sendFrame(insert); got != 1 {
+					t.Fatalf("inserting the second task without a qualified need got status %d, want accepted", got)
+				}
+			}
+			// An outliner move sends the cut and paste as separate updates.
 			cut := docspeer.Transact(writer, func(tx *crdt.Transaction) { fragment.Delete(tx, 0, 1) })
 			if got := sendFrame(cut); got != 1 {
 				t.Fatalf("cut got status %d, want accepted", got)
 			}
 			waitForLandedAppends(t, s, room)
+			if tc.duplicate {
+				if got := send(kept); got != 0 {
+					t.Fatalf("the surviving task borrowed a deleted task's qualified need: status %d, want refused", got)
+				}
+				return
+			}
 			if findElement(s.srv.GetDoc(room).GetXmlFragment(fragmentName), "plan_task") != nil {
 				t.Fatal("the task was still in the room after its cut was stored")
 			}
@@ -1741,7 +1758,7 @@ func TestTheSizeBoundJudgesAnUpdateAgainstTheCountsTheDocumentHeld(t *testing.T)
 			live.SetCommitNote(func(_ *crdt.Transaction, view *crdt.ApplyView) any {
 				defer scratch.clear()
 				scratch.collectChanged(view, fragment)
-				holds.noteCommit(view, scratch.changed)
+				holds.noteCommit(view, &scratch)
 				return nil
 			})
 			live.SetApplyCheck(insertedMembershipCheck(fragment, holds, nil))

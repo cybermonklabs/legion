@@ -281,6 +281,10 @@ func (s *noteScratch) topLevelBlock(root, changed crdt.SharedType) (block crdt.S
 // an insertion into an existing block also changes its parent. No root child list is needed.
 func (s *noteScratch) collectChanged(view *crdt.ApplyView, fragment *crdt.YXmlFragment) (fragmentChanged, inFragment bool) {
 	for _, kind := range view.ChangedTypes() {
+		element, isElement := kind.(*crdt.YXmlElement)
+		if isElement && view.Deleted(element) && len(pmdoc.IssueTreeAttributes(element.NodeName)) != 0 {
+			s.removed = append(s.removed, element)
+		}
 		block, under := s.topLevelBlock(fragment, kind)
 		if !under {
 			continue
@@ -293,8 +297,7 @@ func (s *noteScratch) collectChanged(view *crdt.ApplyView, fragment *crdt.YXmlFr
 		if s.changed == nil {
 			s.changed = make(map[crdt.SharedType]bool)
 		}
-		_, element := kind.(*crdt.YXmlElement)
-		s.changed[block] = s.changed[block] || element
+		s.changed[block] = s.changed[block] || isElement
 	}
 	return fragmentChanged, inFragment
 }
@@ -409,6 +412,7 @@ type takenRendering struct {
 // returns, so it holds no reference to a block between commits.
 type noteScratch struct {
 	changed     map[crdt.SharedType]bool
+	removed     []*crdt.YXmlElement
 	tops        map[crdt.SharedType]topBlockResult
 	path        []crdt.SharedType
 	index       map[crdt.SharedType]int
@@ -423,6 +427,8 @@ type noteScratch struct {
 // maxMemoizedTopTypes.
 func (s *noteScratch) clear() {
 	clear(s.changed)
+	clear(s.removed)
+	s.removed = s.removed[:0]
 	if len(s.tops) > maxMemoizedTopTypes {
 		s.tops = nil
 	} else {
@@ -497,8 +503,8 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 		value = note
 	}()
 	fragmentChanged, inFragment := r.scratch.collectChanged(view, fragment)
+	r.sizeHolds.noteCommit(view, &r.scratch)
 	if inFragment {
-		r.sizeHolds.noteCommit(view, r.scratch.changed)
 		r.moveGeneration()
 	}
 	moved = true
