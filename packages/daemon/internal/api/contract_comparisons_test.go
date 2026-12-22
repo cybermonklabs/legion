@@ -208,11 +208,12 @@ var contractComparisonRows = []contractComparisonRow{
 	{row: "A work item's minimum plugin contract kept with the work", compares: []comparisonSite{
 		comparedIn("internal/daemon/outbox.go", "keptPluginBlockedTask", "pending.MinPluginContract == task.MinPluginContract"),
 		comparedIn("internal/daemon/supervisor.go", "supervisor.restore", "floor != p.MinPluginContract"),
-		comparedIn("internal/daemon/owner_step_notice.go", "ownerStepPluginFloor", "notice.MinPluginContract > 0"),
 		comparedIn("internal/record/outbox_validate.go", "validateOutboxPayload", "value.MinPluginContract < 0", "value.MinPluginContract > 0"),
 		comparedIn("internal/store/claims.go", "upsertClaim", "c.Start.MinPluginContract < 0", "c.Start.MinPluginContract != 0"),
 		comparedIn("internal/store/claims.go", "scanClaim", "start.MinPluginContract < 0"),
 		comparedIn("internal/store/claims.go", "pluginContractFloorColumn", "d.MinPluginContract == 0", "d.MinPluginContract < 0"),
+	}, declares: []declarationSite{
+		{"internal/daemon/owner_step_notice.go", "ownerStepPluginFloor"},
 	}},
 	// A registration on this daemon's own contract ends a plugin round an earlier daemon left; one on
 	// any other contract stands (R43).

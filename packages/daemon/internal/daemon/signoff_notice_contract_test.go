@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -173,12 +174,42 @@ func TestOwnerStepNoticeWaitsForACompatibleSignOffPlugin(t *testing.T) {
 	}
 }
 
+func TestOwnerStepPluginFloorRetainsBothRequirements(t *testing.T) {
+	t.Parallel()
+	current := api.AcceptancePluginContract()
+	for _, tc := range []struct {
+		name          string
+		stamped, want int
+	}{
+		{"legacy notice", 0, current},
+		{"lower floor from another build", current - 1, current},
+		{"higher stamped floor", current + 1, current + 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ownerStepPluginFloor(record.Notice{MinPluginContract: tc.stamped}); got != tc.want {
+				t.Fatalf("floor = %d, want %d (stamped %d, current %d)", got, tc.want, tc.stamped, current)
+			}
+		})
+	}
+}
+
 func TestOwnerStepReplacesAnOlderEnvoyPluginEvenIfLegionIsCurrent(t *testing.T) {
 	t.Parallel()
 	proof := newLiveProofOn(t, workflowNATS(t))
 	dispatch := startScratchDispatchOn(t, scratchDispatchOptions{})
 	r := seededOwnerStepsRig(t, proof, dispatch, 1, config.Project{}, newStepRecordsGitHub(t))
-	var legacyLaunch atomic.Uint64
+	pair := runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: api.DaemonAPIVersion()}
+	r.cfg.Runtime = config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{
+		Namespace: "legion", Image: idleRigImage, StorageClass: "standard", IssueVolume: "1Gi",
+		Kubeconfig: writeKubeconfig(t, "https://127.0.0.1:1", "test"), Resources: config.DefaultResources(),
+		RepositoryCache: config.DefaultRepositoryCache(),
+		Plugins:         &config.PluginsConfig{PiLegion: pair.PiLegion, PiEnvoy: pair.PiEnvoy},
+	}}
+	r.tune = func(o *overrides) {
+		o.clock = supervise.RealClock{}
+		o.podLoadSettle = tasksRigLoadSettle
+	}
+	var installedLaunch atomic.Uint64
 	var refused atomic.Int32
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Method == http.MethodPost && req.URL.Path == "/v1/messages/publish-registered" {
@@ -190,7 +221,7 @@ func TestOwnerStepReplacesAnOlderEnvoyPluginEvenIfLegionIsCurrent(t *testing.T) 
 				return
 			}
 			req.Body = io.NopCloser(bytes.NewReader(body))
-			if launch := legacyLaunch.Load(); launch != 0 && publish.ExpectedLaunch == launch {
+			if publish.ExpectedLaunch != installedLaunch.Load() {
 				refused.Add(1)
 				w.WriteHeader(http.StatusConflict)
 				_, _ = io.WriteString(w, `{"code":"legion_launch_registration_required","error":"the Envoy plugin did not register its Legion launch"}`)
@@ -205,7 +236,9 @@ func TestOwnerStepReplacesAnOlderEnvoyPluginEvenIfLegionIsCurrent(t *testing.T) 
 	owner := r.workerOfOnContract(r.key, claim.RoleArchitect, api.DaemonAPIVersion())
 	r.notices.holds(string(owner.token), owner.session)
 	original := r.d.claim(owner.token)
-	legacyLaunch.Store(original.Generation)
+	if launch := lastLaunch(t, r.rt, owner.token); launch.Plugins != nil {
+		t.Fatalf("the original launch unexpectedly installed plugins: %+v", *launch.Plugins)
+	}
 	r.givePlan("implementer", "tester", "acceptance:owner")
 	r.openGate(phase.Implementing)
 	r.runStep("implementer", answerPass, phase.Testing)
@@ -233,6 +266,16 @@ func TestOwnerStepReplacesAnOlderEnvoyPluginEvenIfLegionIsCurrent(t *testing.T) 
 	if got := count(original.Generation + 1); got != 0 {
 		t.Fatalf("sent %d acceptances before the replacement registered", got)
 	}
+	resumed := lastLaunch(t, r.rt, owner.token)
+	if resumed.Generation != original.Generation+1 || resumed.ResumeSessionFile != sessionFile(owner.session) {
+		t.Fatalf("replacement launch %d resumes file %q, want launch %d resuming %q",
+			resumed.Generation, resumed.ResumeSessionFile, original.Generation+1, sessionFile(owner.session))
+	}
+	if resumed.Plugins == nil || *resumed.Plugins != pair {
+		t.Fatalf("replacement launch installs %+v, want the configured pair %+v", resumed.Plugins, pair)
+	}
+	// The stand-in represents the plugin the new process installed, not merely a newer launch.
+	installedLaunch.Store(resumed.Generation)
 	release()
 	owner.relaunched()
 	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the compatible replacement to get the acceptance", func() bool {

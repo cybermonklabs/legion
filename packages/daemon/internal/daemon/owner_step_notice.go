@@ -77,11 +77,8 @@ func (r *outbox) admitOwnerStep(ctx context.Context, row record.OutboxRow, issue
 }
 
 func ownerStepPluginFloor(notice record.Notice) int {
-	if notice.MinPluginContract > 0 {
-		return notice.MinPluginContract
-	}
-	// An open notice can have been queued before this release started stamping it.
-	return api.AcceptancePluginContract()
+	// A notice can have been queued by a build where this contract entry had a different number.
+	return max(notice.MinPluginContract, api.AcceptancePluginContract())
 }
 
 // Envoy checks its registration at the forwarding boundary, after Legion checks its own.
