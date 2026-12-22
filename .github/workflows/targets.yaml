@@ -1,0 +1,399 @@
+name: Row 113 reached targets (scratch)
+# Each test that row 113's fix reaches and that no run at its head has run, once, at the commit
+# targets/targets.env names, on the runner and Docker that ci.yaml's test leg of its class gives
+# it: test-arm64's or test-x86_64's steps, as a leg runs them for a part that holds these labels on
+# a route other than pull_request, with no remote cache. It lives on its scratch branch alone,
+# whose tree holds no other workflow, so the push runs nothing else; and its name is neither "CI"
+# nor "Release Envoy Listener", the two workflows main's workflow_run triggers follow
+# (quality-report-post.yaml, image-candidate.yaml).
+
+on:
+  push:
+    branches: ['scratch/infra-8094-row113-targets']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: row113-targets
+  cancel-in-progress: false
+
+jobs:
+  commit:
+    if: github.ref == 'refs/heads/scratch/infra-8094-row113-targets'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    outputs:
+      head: ${{ steps.commit.outputs.head }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read the commit this push names
+        id: commit
+        run: |
+          set -euo pipefail
+          head=$(sed -n 's/^HEAD_COMMIT=//p' targets/targets.env)
+          [[ $head =~ ^[0-9a-f]{40}$ ]] || { echo "::error::targets/targets.env names no HEAD_COMMIT of 40 hex digits"; exit 1; }
+          workflows=$(git ls-tree --name-only HEAD .github/workflows/)
+          if [ "$workflows" != .github/workflows/targets.yaml ]; then
+            echo "::error::the scratch commit holds other workflows: $workflows"
+            exit 1
+          fi
+          echo "head=$head" >> "$GITHUB_OUTPUT"
+
+  # The arm64 class: a test with neither the browser nor the x86_64 tag. The test Docker's setup
+  # holds the requires-docker labels, the job Docker's the no-sandbox ones (targets/targets.tsv).
+  test-arm64:
+    needs: commit
+    name: test-arm64 (${{ matrix.setup }})
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - setup: arm64-test-docker
+            test-docker: 'true'
+          - setup: arm64-job-docker
+            test-docker: 'false'
+    services:
+      postgres:
+        image: ghcr.io:443/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1255 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
+        options: >-
+          --shm-size=1g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-start-period 60s
+          --health-start-interval 1s
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      LEGION_E2E_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      TESTCONTAINERS_RYUK_DISABLED: "true"
+      GOPROXY: https://proxy.golang.org|direct
+      TARGETS_SETUP: ${{ matrix.setup }}
+      HEAD_COMMIT: ${{ needs.commit.outputs.head }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The next checkout replaces this tree with the head commit's, so the kit is copied out first.
+      - name: Copy the kit out of the scratch tree
+        run: |
+          set -euo pipefail
+          kit=$RUNNER_TEMP/targets-kit
+          mkdir -p "$kit"
+          cp targets/run.sh targets/targets.tsv "$kit/"
+          {
+            echo "TARGETS_KIT=$kit"
+            echo "TARGETS_OUT=$RUNNER_TEMP/row113-targets"
+          } >> "$GITHUB_ENV"
+      - name: Check out the head commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.commit.outputs.head }}
+          persist-credentials: false
+      # From here, test-arm64's steps in its order, with its pins and keys, each that a leg whose
+      # part holds these labels runs on a route other than pull_request.
+      - name: Fetch HEAD's and main's history, without their files
+        timeout-minutes: 2
+        run: .github/scripts/fetch-main-history.sh
+      - id: setup-go
+        name: Read the Go version go.work names
+        run: bash .github/actions/setup-bazel/go-version.sh --output
+      - id: go-daemon
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
+      - name: Make the module cache writable for the go-envoy-test restore
+        run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
+      - id: go-envoy-test
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      - name: Make the module cache writable for the go-envoy-race restore
+        run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
+      - id: go-envoy-race
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-race-{0}-{1}-', runner.os, runner.arch) }}
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/elan
+          key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain') }}
+      - uses: ./.github/actions/setup-bun
+      - uses: ./.github/actions/install-jj
+      - uses: ./.github/actions/install-zsh
+      - uses: ./.github/actions/install-changie
+      - uses: ./.github/actions/install-crane
+      - uses: ./.github/actions/install-elan
+      - uses: ./.github/actions/install-model-tools
+        with:
+          java: 'true'
+      - name: Pull the test container images
+        uses: ./.github/actions/pull-test-images
+        with:
+          consts: |
+            packages/envoy/internal/testnats/nats.go Image
+            packages/envoy/internal/testnats/nats.go HubImage
+            packages/envoy/internal/testnats/nats.go LegacyImage
+            packages/envoy/internal/testpg/testpg.go Image
+            packages/envoy/internal/tests3/seaweedfs.go Image
+          images: |
+            ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f
+      # No R2 input, so no remote cache: no result of another run serves these tests, and this run
+      # writes nothing to the shared cache.
+      - name: Set up Bazel
+        id: setup-bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          export-go-env: 'true'
+          host-go: 'true'
+          test-docker: ${{ matrix.test-docker }}
+      - name: Check the test Docker's contract
+        if: matrix.test-docker == 'true'
+        run: bazel test --config=ci //packages/envoy/internal/dockercanary:dockercanary_test
+      - name: Read the service's settings back
+        timeout-minutes: 2
+        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      - name: Run each target once
+        if: ${{ !cancelled() && steps.setup-bazel.outcome == 'success' }}
+        env:
+          TARGETS_GO_CACHES: >-
+            go-daemon ${{ steps.go-daemon.outputs.cache-matched-key || 'missed' }},
+            go-envoy-test ${{ steps.go-envoy-test.outputs.cache-matched-key || 'missed' }},
+            go-envoy-race ${{ steps.go-envoy-race.outputs.cache-matched-key || 'missed' }}
+        run: bash "$TARGETS_KIT/run.sh"
+      - name: Sum the evidence
+        if: always()
+        run: |
+          set -euo pipefail
+          [ -d "${TARGETS_OUT:-}" ] || exit 0
+          cd "$TARGETS_OUT"
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: row113-targets-${{ matrix.setup }}
+          path: ${{ runner.temp }}/row113-targets
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+  # The x86_64 class: a test with the x86_64 tag and no browser tag. The listener image's reader
+  # runs with the image this job builds, as test-x86_64's image leg builds it for its readers.
+  test-x86_64:
+    needs: commit
+    name: test-x86_64 (${{ matrix.setup }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - setup: x86_64-test-docker
+            test-docker: 'true'
+          - setup: x86_64-job-docker
+            test-docker: 'false'
+    services:
+      postgres:
+        image: ghcr.io:443/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1255 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
+        options: >-
+          --shm-size=1g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-start-period 60s
+          --health-start-interval 1s
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      nats:
+        image: ghcr.io:443/cybermonklabs/legion/ci@sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d
+        ports: ["4222:4222", "8222:8222"]
+    env:
+      DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      LEGION_E2E_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      LEGION_TEST_NATS_URL: nats://127.0.0.1:4222
+      LEGION_TEST_NATS_MONITOR_URL: http://127.0.0.1:8222
+      TESTCONTAINERS_RYUK_DISABLED: "true"
+      GOPROXY: https://proxy.golang.org|direct
+      TWO_BUILDS_PREVIOUS: ""
+      TARGETS_SETUP: ${{ matrix.setup }}
+      HEAD_COMMIT: ${{ needs.commit.outputs.head }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The next checkout replaces this tree with the head commit's, so the kit is copied out first.
+      - name: Copy the kit out of the scratch tree
+        run: |
+          set -euo pipefail
+          kit=$RUNNER_TEMP/targets-kit
+          mkdir -p "$kit"
+          cp targets/run.sh targets/targets.tsv "$kit/"
+          {
+            echo "TARGETS_KIT=$kit"
+            echo "TARGETS_OUT=$RUNNER_TEMP/row113-targets"
+          } >> "$GITHUB_ENV"
+      - name: Check out the head commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.commit.outputs.head }}
+          persist-credentials: false
+      # From here, test-x86_64's steps in its order, with its pins and keys, each that a leg whose
+      # part holds these labels runs on a route other than pull_request.
+      - name: Fetch HEAD's and main's history, without their files
+        timeout-minutes: 2
+        run: .github/scripts/fetch-main-history.sh
+      - id: setup-go
+        name: Read the Go version go.work names
+        run: bash .github/actions/setup-bazel/go-version.sh --output
+      - id: go-daemon
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
+      - name: Make the module cache writable for the go-envoy-test restore
+        run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
+      - id: go-envoy-test
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+      - uses: ./.github/actions/install-jj
+      - uses: ./.github/actions/install-tmux
+      - uses: ./.github/actions/install-changie
+      - uses: ./.github/actions/install-helm
+      - uses: ./.github/actions/install-pulumi
+      - name: Generate en_US.UTF-8 where the runner lacks it
+        run: LC_ALL=en_US.UTF-8 bash -c '[[ "ä" =~ ^[a-z]$ ]]' 2>/dev/null || sudo locale-gen en_US.UTF-8
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          cleanup: false
+          driver-opts: |
+            provenance-add-gha=false
+            image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+      - name: Pull the test container images
+        uses: ./.github/actions/pull-test-images
+        with:
+          consts: |
+            packages/envoy/internal/testnats/nats.go Image
+            packages/envoy/internal/testnats/nats.go HubImage
+            packages/envoy/internal/testnats/nats.go LegacyImage
+      - name: Install the prepush strace recorder
+        timeout-minutes: 5
+        uses: ./.github/actions/install-strace
+      # No R2 input, so no remote cache: no result of another run serves these tests, and this run
+      # writes nothing to the shared cache.
+      - name: Set up Bazel
+        id: setup-bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          export-go-env: 'true'
+          host-go: 'true'
+          test-docker: ${{ matrix.test-docker }}
+      - name: Check the test Docker's contract
+        if: matrix.test-docker == 'true'
+        run: bazel test --config=ci //packages/envoy/internal/dockercanary:dockercanary_test
+      - name: Read the service's settings back
+        timeout-minutes: 2
+        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      - name: Run each target once
+        if: ${{ !cancelled() && steps.setup-bazel.outcome == 'success' }}
+        env:
+          TARGETS_GO_CACHES: >-
+            go-daemon ${{ steps.go-daemon.outputs.cache-matched-key || 'missed' }},
+            go-envoy-test ${{ steps.go-envoy-test.outputs.cache-matched-key || 'missed' }}
+        run: bash "$TARGETS_KIT/run.sh"
+      - name: Sum the evidence
+        if: always()
+        run: |
+          set -euo pipefail
+          [ -d "${TARGETS_OUT:-}" ] || exit 0
+          cd "$TARGETS_OUT"
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: row113-targets-${{ matrix.setup }}
+          path: ${{ runner.temp }}/row113-targets
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+  # One row a label of targets/targets.tsv, from the four jobs' results, NOT RUN for a label none
+  # of them left a result for.
+  table:
+    needs: [commit, test-arm64, test-x86_64]
+    if: ${{ !cancelled() && needs.commit.result == 'success' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    env:
+      HEAD_COMMIT: ${{ needs.commit.outputs.head }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A job that uploaded nothing leaves its labels NOT RUN in the table, not a failed download.
+      - name: Download the four jobs' evidence
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: row113-targets-*
+          path: ${{ runner.temp }}/row113-targets-jobs
+      - name: Write the table
+        run: bash targets/summarize.sh "$RUNNER_TEMP/row113-targets-jobs" targets/targets.tsv "$RUNNER_TEMP/row113-targets"
+      - name: Sum the evidence
+        if: always()
+        run: |
+          set -euo pipefail
+          [ -d "$RUNNER_TEMP/row113-targets" ] || exit 0
+          cd "$RUNNER_TEMP/row113-targets"
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+      - name: Keep the table
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: row113-targets
+          path: ${{ runner.temp }}/row113-targets
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
