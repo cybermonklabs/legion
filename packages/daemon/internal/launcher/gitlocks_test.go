@@ -335,26 +335,26 @@ func newGatedProc(t *testing.T, pids ...int) *gatedProc {
 // Every wait of the package's tests for a fact whose span is not the claim is bounded by it, or by
 // cleanupBound in a cleanup, in the test process and in every process the test binary re-enters
 // alike (a *Helper test, the role stage, role-init, the session-peer stand-ins, the PID 1 helpers).
-// The exceptions are main's own: the sites #4901 wrote bound their waits with testwait.Bounded of
-// three years and a margin of their own, 30 s at reaperBound (the waits on PID 1's reaper), at
-// pidNamespace's probe, at runAsPIDOne's wait for sudo and at the put-back case's checks of the
-// restored workspaces, and 15 s at the put-back helper's wait for a put-back, which must give up
-// after the waits on the reaper. Each has waitBound's latest end and no testwait.DefaultSpan, or is
-// ordered against that end, but hands back a bound already spent where waitBound fails t; each site
-// names its margin in its own failure. A re-entered process is given a -test.timeout that ends
-// reentryMargin before its starter's own deadline (reentry), or helperDeadlineGap before it for
+// The exceptions bound their waits with testwait.Bounded and a margin of their own: 30 s at
+// reaperBound (the waits on PID 1's reaper, whose span is testwait.DefaultSpan), and 15 s at the
+// leak-check PID 1 helper's wait for an install, whose span is 15 s longer, so it gives up after
+// the waits on the reaper. Each hands back a bound already spent where waitBound fails t, and each
+// site names its end in its own failure. runAsPIDOne's wait for sudo has no span: its backstop,
+// 30 s before the test binary's deadline, must end after its helper's own deadline. A re-entered
+// process is given a -test.timeout that ends reentrySpan from its start, or reentryMargin before
+// its starter's own deadline where that is sooner (reentry), or helperDeadlineGap before it for
 // runAsPIDOne's helpers, so waitBound there ends before the starter's own waitBound where the
 // starter's deadline, not testwait.DefaultSpan, sets that end. A starter's wait for a child's end
 // ends no sooner than the child's own deadline, so the child's failure, its cleanups and its alarm
-// all come while the starter still waits (reentry). A child started with too little time for a wait
-// of its own fails at that wait, on the line above, which its starter prints with the rest of what
-// it said. The re-entries whose argv the test does not write wait on nothing of their own: the
-// session peer's shim (roleShim's `worker-shim`) hands its agent the deadline its plan carries
-// (peerPlan.End), and mainHelpers, the controller guard's shim, agent and eval kernel, which
-// TestMain runs with no testing.T, live until their parent's pipe ends (untilStdinEnds), with two
-// minutes as a cap on what a failed run leaves behind, never a wait a case reads. The role stage
-// and its agents wait to the Deadline their plan carries (stagePlan): the case's waitBound, read
-// once in the case, which ends before the stage's own.
+// all come while the starter still waits, within reentrySpan of the child's start (reentry). A
+// child started with too little time for a wait of its own fails at that wait, on the line above,
+// which its starter prints with the rest of what it said. The re-entries whose argv the test does
+// not write wait on nothing of their own: the session peer's shim (roleShim's `worker-shim`) hands
+// its agent the end its plan carries (peerPlan.End), and mainHelpers, the controller guard's shim,
+// agent and eval kernel, which TestMain runs with no testing.T, live until their parent's pipe
+// ends (untilStdinEnds), with two minutes as a cap on what a failed run leaves behind, never a wait
+// a case reads. The role stage and its agents wait to the Deadline their plan carries (stagePlan):
+// the case's waitBound, read once in the case, which ends before the stage's own.
 //
 // Not hang guards, so not bounded by it: a span that is part of a case's claim, or an answer a
 // re-entered process prints and then goes on from. These are the race cases' two-minute search
@@ -1128,7 +1128,7 @@ func TestTheSweepRunsAgainOnItsClockForTheLifeOfThePod(t *testing.T) {
 	s.interval = 20 * time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	done := s.serve(ctx)
-	t.Cleanup(func() { cancel(); <-done })
+	t.Cleanup(func() { cancel(); testwait.Receive(t, "the sweep's ticker to return", done) })
 	// Each of these is planted after the pass before it has run, so each goes on a clock pass of
 	// its own, and the last two are passes the sweep ran with nothing but its ticker to run them.
 	// The wait is for the line and not for the file: the pass removes the lock and writes its

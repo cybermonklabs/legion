@@ -651,8 +651,8 @@ type IdleView struct {
 	// report. An active look holds the pod of an issue that waits in verifying, and that of an
 	// issue out of the workflow or in a lingering tree (workflow.IdleRelease, LeftPodClose). It
 	// holds nothing of the pod of an issue that works a change again, whether a new run or its
-	// next change while the check stays open. Between looks an open check keeps the pod eligible
-	// for ordinary release, with its workspace and other-role safety checks.
+	// next change while the check stays open. Between looks an open check can keep a pod
+	// eligible for ordinary release after the issue has left the workflow.
 	RoleStopQueued     bool
 	IssueSuspendQueued bool
 	CheckLookOpen      bool
