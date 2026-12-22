@@ -23,8 +23,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/cipher"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -217,12 +217,13 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	// (volumeTrimReports, daemon.Run). It hangs off the plan by pointer, so the plan's own copy
 	// carries the one holder the factory closed over, as plan.repositories does.
 	p.volumeReports = &volumeTrimReports{}
-	// The holder the runtime's launches read the update round over a pod through, and tell what a
-	// launch's own replacement of an issue pod took through, made here and filled once the
-	// supervision is open: openSupervision builds the runtime before the supervision exists
-	// (launchRounds, daemon.run). The runtime takes it in its Options, so the factory carries it as
-	// it carries every other option; the plan holds it by pointer, as it holds the two holders
-	// above.
+	// The holder the runtime's launches read the update round over a pod through, tell what a
+	// launch's own replacement of an issue pod took through, read whether a stop of a project's
+	// pause covers a pod through, and record a keep of such a pod through, made here and filled
+	// once the supervision is open: openSupervision builds the runtime before the supervision
+	// exists (launchRounds, daemon.run). The runtime takes it in its Options, so the factory
+	// carries it as it carries every other option; the plan holds it by pointer, as it holds the
+	// two holders above.
 	p.launchRounds = &launchRounds{}
 	// The holder the runtime's repository cache sweep reads the project's pause through, made
 	// here and filled once the pause is built with the workflow (pauseFlag, daemon.run), held by
@@ -232,6 +233,8 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	opts.RoundPodEnds = p.launchRounds.ends
 	opts.LaunchTakes = p.launchRounds.takes
 	opts.LaunchTook = p.launchRounds.took
+	opts.PauseStopCovers = p.launchRounds.stopCovers
+	opts.PauseStopKept = p.launchRounds.kept
 	opts.LaunchMarkRefused = p.launchMarks.refused
 	opts.Paused = p.pauseFlag.paused
 	// A test's own edit of them (overrides.editSandboxOptions), none in production.
@@ -459,6 +462,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		LaunchSecrets:           launchSecretNames(cfg, lookup),
 		ProvidersSecrets:        providersSecrets(cfg, lookup),
 		SessionStore:            k.SessionStore,
+		CaptureSessionEvidence:  k.CaptureSessionEvidence,
 		Setup:                   k.Setup,
 		TestPostgres:            k.TestPostgres,
 		TestPostgresDisk:        testPostgresDisk,

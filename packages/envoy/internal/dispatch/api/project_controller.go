@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -119,8 +120,8 @@ func queryProjectControllerMatch(ctx context.Context, q queryer, statement, proj
 // refuseUnseenProject answers nil when actor sees the project key, by the request's one read of
 // what it sees (viewerAt, the read the sight gate held this path's project to); errProjectNotFound
 // when it does not, since a key no project holds and a private project the caller does not see
-// are one answer (project_scope.go); and the read's error where it fails. getProjectController
-// and getLegionFence call it.
+// are one answer (project_scope.go); and the read's error where it fails. getLegionFence calls
+// it.
 func (s *server) refuseUnseenProject(ctx context.Context, actor model.Actor, key string) error {
 	viewer, err := s.viewerAt(ctx, actor)
 	if err != nil {
@@ -146,18 +147,24 @@ func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	key := r.PathValue("key")
-	// The project is held to the request's one read of what its caller sees (viewerAt), the read
-	// the sight gate held this path's project to; the binding is read in a snapshot of its own.
-	if err := s.refuseUnseenProject(ctx, actor, key); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
+	// What the caller sees is read first in the binding's snapshot, on its own connection, so the
+	// project is held to that snapshot's grants: a project the caller lost after the sight gate's
+	// read answers as one that does not exist, and no binding written since is read for it.
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
+	viewer, err := access.Resolve(ctx, tx, actor)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !slices.Contains(viewer.Sees, key) {
+		s.writeHandlerError(w, r, errProjectNotFound())
+		return
+	}
 	state, err := readProjectController(ctx, tx, key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

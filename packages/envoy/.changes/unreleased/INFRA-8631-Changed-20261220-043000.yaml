@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `native.DecodeFrame(headers, body []byte)` takes the received message's body beside its headers,
+  and refuses a body on a withheld gap (`RefusalForbiddenBody`): each caller passes the message's
+  data. `RoleCatchupSubject` builds `envoy.roles.v1.catchup.session.<sid>.<ctx>`
+  (`RoleServicePrefix`), the role service's request subject, in place of
+  `envoy.catchup.v1.role.session.<sid>.<ctx>`, and `RoleCatchupVerb` is removed.
+time: 2026-12-20T04:30:00Z
+custom:
+    Issue: INFRA-8631
