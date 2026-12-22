@@ -28,7 +28,14 @@
 
 import * as Y from "yjs";
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
-import { type ItemId, type ItemRange, ItemRangeSet, itemKey } from "./item-ranges";
+import {
+  type ItemId,
+  type ItemRange,
+  ItemRangeSet,
+  itemKey,
+  type NearestItems,
+  nearestEachWay,
+} from "./item-ranges";
 import { absentCandidate, absentNodes } from "./structural-carry-absent";
 import {
   ALIGNMENT_BOUND,
@@ -148,19 +155,7 @@ export function planCarry(
   }
   if (!deletesOwn && !touchesTheRecords(transaction, deletionLog, pendingMoves)) return undefined;
   carryWork.passed += 1;
-  const { earlierCopy, frameDeleted, parksMore, suppressed = false } = options;
-  const unwritten = new ItemRangeSet(options.unwritten ?? NOTHING_UNWRITTEN);
-  return new Carry(
-    transaction,
-    ownClients,
-    deletionLog,
-    pendingMoves,
-    unwritten,
-    parksMore,
-    earlierCopy,
-    suppressed,
-    frameDeleted
-  ).plan();
+  return new Carry(transaction, ownClients, deletionLog, pendingMoves, options).plan();
 }
 
 /**
@@ -237,14 +232,20 @@ class Carry {
     private readonly own: ReadonlySet<number>,
     private readonly log: DeletionLog,
     pending: PendingMoves,
-    unwritten: ItemRangeSet,
-    private readonly parks: (() => boolean) | undefined,
-    earlierCopy: ((id: ItemId) => boolean) | undefined,
-    suppressed: boolean,
-    private readonly frameDeleted: ((id: ItemId) => boolean) | undefined
+    private readonly options: PlanCarryOptions
   ) {
-    this.reading = { transaction, unwritten };
-    this.units = new ReplacedUnits(this.reading, own, log, pending, earlierCopy, suppressed);
+    this.reading = {
+      transaction,
+      unwritten: new ItemRangeSet(options.unwritten ?? NOTHING_UNWRITTEN),
+    };
+    this.units = new ReplacedUnits(
+      this.reading,
+      own,
+      log,
+      pending,
+      options.earlierCopy,
+      options.suppressed
+    );
   }
 
   plan(): CarryPlan | undefined {
@@ -338,14 +339,14 @@ class Carry {
       } else if (aligned.length === 0 || targetLength === 0) {
         matches = new Int32Array(aligned.length).fill(-1);
       } else if ((aligned.length + 1) * (targetLength + 1) <= ALIGNMENT_BOUND) {
-        matches = alignTokens(aligned, targetTokens, replacer, this.frameDeleted);
+        matches = alignTokens(aligned, targetTokens, replacer, this.options.frameDeleted);
       } else {
         matches = alignTokensBanded(
           aligned,
           targetTokens,
           replacer,
           ALIGNMENT_BOUND,
-          this.frameDeleted
+          this.options.frameDeleted
         );
       }
     } catch (error) {
@@ -535,7 +536,7 @@ class Carry {
    * not received. A planner given no reading places as if none was left.
    */
   private parkedMore(): boolean {
-    this.parkedArrival ??= this.parks?.() ?? false;
+    this.parkedArrival ??= this.options.parksMore?.() ?? false;
     return this.parkedArrival;
   }
 
@@ -945,28 +946,18 @@ function absentOffset(
 /**
  * For each token of `target`, the nearest live token before it and after it that `deleted` does
  * not hold, as the item a logged character stands beside once the carry deleted those, or `null`
- * at the target's start or end: read in one walk each way, so a run of deleted tokens is walked
- * once, not once for each of them.
+ * at the target's start or end.
  */
 function visibleNeighbours(
   target: readonly TargetToken[],
   deleted: ReadonlySet<number>
-): { readonly before: readonly (ItemId | null)[]; readonly after: readonly (ItemId | null)[] } {
-  const before = new Array<ItemId | null>(target.length);
-  const after = new Array<ItemId | null>(target.length);
-  let last: ItemId | null = null;
-  for (let at = 0; at < target.length; at++) {
-    before[at] = last;
+): NearestItems {
+  return nearestEachWay(target.length, (at) => {
     const token = target[at];
-    if (token.live && !deleted.has(at)) last = { client: token.client, clock: token.clock };
-  }
-  last = null;
-  for (let at = target.length - 1; at >= 0; at--) {
-    after[at] = last;
-    const token = target[at];
-    if (token.live && !deleted.has(at)) last = { client: token.client, clock: token.clock };
-  }
-  return { after, before };
+    return token.live && !deleted.has(at)
+      ? { client: token.client, clock: token.clock }
+      : undefined;
+  });
 }
 
 /** The index of each live child element of `element` that holds a block id, by that id. */

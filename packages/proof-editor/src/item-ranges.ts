@@ -3,7 +3,9 @@
  * structural carry (./structural-carry-plugin.ts) and the promotion yield (./promotion-yield.ts)
  * delete what another writer wrote. Each caller keeps its own content guard, transaction metadata,
  * history policy and report; this module only finds the items, deletes them, and cleans the
- * formats around a delete as the pages that receive it do.
+ * formats around a delete as the pages that receive it do. It also holds the reads by id that the
+ * carry's modules share: the ids a run of items holds (`ItemClocks`), and the nearest item before
+ * and after each place (`nearestEachWay`).
  */
 
 import * as Y from "yjs";
@@ -19,10 +21,9 @@ export function itemKey({ client, clock }: ItemId): string {
   return `${client}:${clock}`;
 }
 
-/** The id `key` names, as `itemKey` writes it. */
-export function itemIdOf(key: string): ItemId {
-  const colon = key.indexOf(":");
-  return { client: Number(key.slice(0, colon)), clock: Number(key.slice(colon + 1)) };
+/** Whether `a` and `b` name the same item, or are both `null`. */
+export function sameId(a: ItemId | null, b: ItemId | null): boolean {
+  return a === null || b === null ? a === b : a.client === b.client && a.clock === b.clock;
 }
 
 /** Hands `visit` each of `structs`, one client's structs, that `ranges`, that client's delete set ranges, name. */
@@ -106,6 +107,36 @@ export class ItemClocks {
     while (end < clocks.length && clocks[end] < clock + length) end++;
     return low === end ? NO_CLOCKS : clocks.slice(low, end);
   }
+}
+
+/** For each of a run of places, the item nearest before it and after it, `null` past an end. */
+export interface NearestItems {
+  readonly before: readonly (ItemId | null)[];
+  readonly after: readonly (ItemId | null)[];
+}
+
+/**
+ * For each of `length` places, the item `standing` names at the nearest place before it and after
+ * it, or `null` where it names none that way: read in one walk each way, so a run of places it
+ * names nothing at is walked once, not once for each of them.
+ */
+export function nearestEachWay(
+  length: number,
+  standing: (at: number) => ItemId | undefined
+): NearestItems {
+  const before = new Array<ItemId | null>(length);
+  const after = new Array<ItemId | null>(length);
+  let last: ItemId | null = null;
+  for (let at = 0; at < length; at++) {
+    before[at] = last;
+    last = standing(at) ?? last;
+  }
+  last = null;
+  for (let at = length - 1; at >= 0; at--) {
+    after[at] = last;
+    last = standing(at) ?? last;
+  }
+  return { after, before };
 }
 
 /**

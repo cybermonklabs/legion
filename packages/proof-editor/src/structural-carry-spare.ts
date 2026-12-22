@@ -8,12 +8,13 @@
  */
 
 import * as Y from "yjs";
-import { ItemClocks, itemIdOf, itemKey } from "./item-ranges";
+import { type ItemClocks, itemKey } from "./item-ranges";
 import { inCopy } from "./structural-carry-alignment";
 import {
   addedBy,
   characterAt,
   formatted,
+  loggedClocks,
   marksKey,
   type Reading,
   shownBefore,
@@ -330,10 +331,7 @@ function keepSurplus(
   for (const { content, marks } of unit.logged) spare.takeInLookOrAny(content, marks);
   if (unit.element === undefined) return;
   const logged = new Set(unit.logged.map(({ id }) => itemKey(id)));
-  const named = new ItemClocks([
-    ...unit.logged.map(({ id }) => id),
-    ...Array.from(log.removedFormats(unit.targetBlockId).keys(), itemIdOf),
-  ]);
+  const named = loggedClocks(unit.logged, log.removedFormats(unit.targetBlockId));
   for (let child = unit.element._start; child !== null; child = child.right) {
     carryWork.walked += 1;
     const { content } = child;

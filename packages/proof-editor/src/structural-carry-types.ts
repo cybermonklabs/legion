@@ -243,8 +243,9 @@ export interface DeletionLog {
   writtenLook(id: ItemId): string | undefined;
 }
 
-/** A format item the page removed: its key and the value it set. */
+/** A format item the page removed: its item, its key and the value it set. */
 export interface RemovedFormat {
+  readonly id: ItemId;
   readonly key: string;
   readonly value: unknown;
 }

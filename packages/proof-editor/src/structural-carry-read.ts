@@ -16,7 +16,6 @@ import {
   ItemClocks,
   type ItemId,
   type ItemRangeSet,
-  itemIdOf,
   itemKey,
 } from "./item-ranges";
 import { COLLECTED, type UnitToken, WILDCARD } from "./structural-carry-alignment";
@@ -521,7 +520,7 @@ export function unitTokens(
       return true;
     },
     skip,
-    { byItem: formats, clocks: new ItemClocks(Array.from(formats.keys(), itemIdOf)) }
+    { byItem: formats, clocks: new ItemClocks(Array.from(formats.values(), ({ id }) => id)) }
   );
   return read ? tokens : undefined;
 }
@@ -682,6 +681,20 @@ export function collectedArrived(transaction: Y.Transaction): boolean {
 }
 
 /**
+ * The clocks of the page's logged deletes in an element, `logged`, and of the format items the
+ * page removed from it, `formats`: a collected item the log names is one of these.
+ */
+export function loggedClocks(
+  logged: readonly LoggedCharacter[],
+  formats: ReadonlyMap<string, RemovedFormat>
+): ItemClocks {
+  return new ItemClocks([
+    ...logged.map(({ id }) => id),
+    ...Array.from(formats.values(), ({ id }) => id),
+  ]);
+}
+
+/**
  * `element`'s characters and inline nodes on the page, in Yjs order, as members a copy of it can
  * hold: those visible before the transaction, those deleted earlier, those the transaction
  * inserted before it replaced `element`, and each child Yjs collected whole, whose content is
@@ -699,10 +712,7 @@ export function members(
   replacer: number
 ): Member[] | undefined {
   const entries = new Map(logged.map((entry) => [itemKey(entry.id), entry]));
-  const named = new ItemClocks([
-    ...logged.map(({ id }) => id),
-    ...Array.from(formats.keys(), itemIdOf),
-  ]);
+  const named = loggedClocks(logged, formats);
   const found: Member[] = [];
   for (let child = element._start; child !== null; child = child.right) {
     carryWork.walked += 1;
