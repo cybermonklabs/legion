@@ -155,7 +155,7 @@ func (p *identifierNATSProxy) wakeChangedLocked() {
 
 // identifierWakePublishOf is a wake report publish on subject as its PUB or HPUB frame carries it:
 // the Nats-Msg-Id of its header block, and the kind and session of the report its envelope's
-// payload holds as JSON text (wakeReport, cmd/listener/wake.go:174-180 at B).
+// payload holds as JSON text (wakeReport, cmd/listener/wake.go:174-181 at B).
 func identifierWakePublishOf(subject string, header, body []byte) identifierWakePublish {
 	out := identifierWakePublish{Subject: subject, MsgID: identifierNATSHeaderValue(header, "Nats-Msg-Id")}
 	var envelope struct {

@@ -398,7 +398,7 @@ func TestPreparedBindingsRejectUnverifiedValues(t *testing.T) {
 	})
 	t.Run("historical-replay-echoes-the-key-its-side-sent", func(t *testing.T) {
 		// Each side replays its stored broadcast under the key the case sent on that side, and
-		// each answer names that key back (api/request_keys.go:564 at B, :571 at H). The comparison pairs the B
+		// each answer names that key back (api/request_keys.go:562 at B, :569 at H). The comparison pairs the B
 		// key with the H key and no other value.
 		for _, form := range r4PreparedHistoryIDForms {
 			if r4PreparedHoldsLoneCR(form.id) {
