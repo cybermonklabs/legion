@@ -338,7 +338,7 @@ func signOffAccepts(s TaskScope, pr *record.PullRequest) bool {
 // for the move of a join the end of each of its steps (reports, endNotices), and the hold, naming
 // what holds the parent and the move that entered the hold (tellRetroHeld, trigger). The hold asks
 // nothing of the merge forward: the retro is where the merge comes next
-// (classify.MergeComesNext), where a move asks nothing (mergeForwardOnEntry). An ask made in
+// (classify.MergeComesNext), where the core's entry rule asks nothing. An ask made in
 // implementing stays on the record, neither the hold nor its release (StartHeldRetro) asks it
 // again, and the move into merging asks the merger. On the line of the retro beside the merge, to
 // is merging, which the pass of the last step moves into: the task moves to its merge's place, the

@@ -453,8 +453,7 @@ func othersRun(key string, stored *record.StoredPlan, task string) bool {
 // the one pull request this start chooses on its task's branch. The step the task stood in ended
 // when it stopped (stopTask), so none is ended here. After the start, the restart does what a move
 // does after its start: it queues the reconcile of the tree's news (queueMovedNews), and it acts on the
-// pull request's merge forward as a move from the phase the hold is from into step 1's phase does
-// (mergeForwardOnEntry), so a restart into implementing drops
+// pull request's merge forward through the core's entry observation, so a restart into implementing drops
 // an ask made before the hold, which would otherwise hold back every later ask of its head
 // (mergeForward asks once for each head). The act is task_restarted, which the log line names: no
 // row of the table moves a held issue.
