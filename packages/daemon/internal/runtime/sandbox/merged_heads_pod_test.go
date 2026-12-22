@@ -4,15 +4,15 @@ import "testing"
 
 // mergedHeadsContracts are the contracts the tests below read a pod's record of its maker against:
 // the first contract whose shim and launcher leave a workspace read's merged heads out at 245,
-// above the task-branch adoption entry 235 and below this daemon's 250.
-var mergedHeadsContracts = Contracts{Daemon: 250, Floor: 230, FirstFloor: 219, TaskBranch: 235, MergedHeads: 245}
+// above the resume entry 235 (ResumeInCWD) and below this daemon's 250.
+var mergedHeadsContracts = Contracts{Daemon: 250, Floor: 230, FirstFloor: 219, ResumeInCWD: 235, MergedHeads: 245}
 
-// BelowMergedHeads reads a pod's record of its maker as BelowTaskBranch does, against its own
+// BelowMergedHeads reads a pod's record of its maker as BelowResumeInCWD does, against its own
 // entry: a record below MergedHeads is below, at or above it is not, a pod that records no maker
 // counts as made at the first floor and is below, and a record that cannot be read as a number is
-// below. The record between the two entries is below MergedHeads and at or above TaskBranch, so a
-// rule that read the task-branch entry in its place fails it. A zero MergedHeads holds no pod
-// below it, whatever the pod records.
+// below. The record between the two entries is below MergedHeads and at or above ResumeInCWD, so a
+// rule that read the resume entry in its place fails it. A zero MergedHeads holds no pod below it,
+// whatever the pod records.
 func TestBelowMergedHeadsReadsThePodsRecordOfItsMaker(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -20,7 +20,7 @@ func TestBelowMergedHeadsReadsThePodsRecordOfItsMaker(t *testing.T) {
 		pod   PodContract
 		below bool
 	}{
-		{name: "recorded below the entry, above the task-branch entry", pod: PodContract{Present: true, Recorded: "240"}, below: true},
+		{name: "recorded below the entry, above the resume entry", pod: PodContract{Present: true, Recorded: "240"}, below: true},
 		{name: "recorded at the entry", pod: PodContract{Present: true, Recorded: "245"}},
 		{name: "recorded above the entry", pod: PodContract{Present: true, Recorded: "246"}},
 		{name: "recording no maker", pod: PodContract{}, below: true},
