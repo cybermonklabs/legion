@@ -92,6 +92,7 @@ go_test(
         "dispatch_unfollow_live_test.go",
         "endpoints_live_test.go",
         "epochs_test.go",
+        "evidence_cost_live_test.go",
         "export_coll_test.go",
         "export_land_test.go",
         "export_res_test.go",
