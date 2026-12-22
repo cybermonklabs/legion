@@ -21,6 +21,7 @@ import {
   ROW_TIMEOUT_MS,
   startReopenServer,
 } from "./reopen-server"
+import { rowReleases } from "./row-release"
 
 interface Host {
   readonly name: string
@@ -57,6 +58,8 @@ const nothingLine = INBOUND_UNAVAILABLE_LINES.no_relay.line("\u0000")
 const RECEIVES_NOTHING = nothingLine.slice(0, nothingLine.indexOf("\u0000"))
 const RECEIVES_AGAIN = INBOUND_RESTORED_LINES.no_relay.line
 
+const releases = rowReleases()
+
 async function startWithPendingFlush(host: Host): Promise<ReopenServer> {
   const seed = new TextDecoder().decode(nkeys.createUser().getSeed())
   const interests = `/v1/interests/${host.sessionId}`
@@ -73,19 +76,15 @@ async function startWithPendingFlush(host: Host): Promise<ReopenServer> {
       broker.answerPings = false
       pingsAtInterests = broker.pings
     },
+    releases,
   }
   const run = await startReopenServer(options)
-  try {
-    await whileRunning(
-      run,
-      "the start's flush to wait on the hub",
-      async () => pingsAtInterests !== undefined && run.broker.pings > pingsAtInterests,
-    )
-    return run
-  } catch (error) {
-    await run.stop()
-    throw error
-  }
+  await whileRunning(
+    run,
+    "the start's flush to wait on the hub",
+    async () => pingsAtInterests !== undefined && run.broker.pings > pingsAtInterests,
+  )
+  return run
 }
 
 function whileRunning(
@@ -112,73 +111,66 @@ for (const host of HOSTS) {
       useRowGuard(ROW_TIMEOUT_MS)
       const run = await startWithPendingFlush(host)
       const { broker, stderr } = run
-      try {
-        broker.refuseConnects = true
-        await broker.closeClients()
-        await whileRunning(
-          run,
-          "the close taken up and a replacement dial refused",
-          async () =>
-            stderr().includes(`${CLOSED}; dialing a new one`) && stderr().includes(GAVE_UP),
-        )
-        // Nothing was registered. A registration with no relay subject is refused naming why,
-        // and the session is not told that it receives nothing: until the session's first
-        // accepted registration, that is the start race, held for its bound
-        // (`INBOUND_FIRST_OPEN_BOUND_MS`).
-        await whileRunning(run, "a registration refused naming why", async () =>
-          stderr().includes(
-            "because its relay subject could not be opened: Authorization Violation",
-          ),
-        )
-        expect(count(stderr(), RECEIVES_NOTHING)).toBe(0)
-        expect(run.sessions).toEqual([])
+      broker.refuseConnects = true
+      await broker.closeClients()
+      await whileRunning(
+        run,
+        "the close taken up and a replacement dial refused",
+        async () => stderr().includes(`${CLOSED}; dialing a new one`) && stderr().includes(GAVE_UP),
+      )
+      // Nothing was registered. A registration with no relay subject is refused naming why,
+      // and the session is not told that it receives nothing: until the session's first
+      // accepted registration, that is the start race, held for its bound
+      // (`INBOUND_FIRST_OPEN_BOUND_MS`).
+      await whileRunning(run, "a registration refused naming why", async () =>
+        stderr().includes("because its relay subject could not be opened: Authorization Violation"),
+      )
+      expect(count(stderr(), RECEIVES_NOTHING)).toBe(0)
+      expect(run.sessions).toEqual([])
 
-        // The hub admits again: the session registers with its relay on a new connection. It was
-        // told nothing of the outage, so it is told nothing of its end.
-        broker.refuseConnects = false
-        broker.answerPings = true
-        await whileRunning(
-          run,
-          "a registration with the relay on a new connection",
-          async () =>
-            run.deliveries.length > 0 &&
-            run.relaySubscriptions() === 2 &&
-            broker.liveConnections === 1,
-        )
-        expect(run.sessions.every((session) => session === host.sessionId)).toBe(true)
-        expect(run.deliveries.at(-1)).toMatchObject({ consumer: true })
-        expect(count(stderr(), RECEIVES_AGAIN)).toBe(0)
-        expect(count(stderr(), RECEIVES_NOTHING)).toBe(0)
-        const registered = run.deliveries.length
-        await whileRunning(run, "a heartbeat after the registration", async () => {
-          return run.deliveries.length > registered
-        })
-        expect(run.server.exitCode).toBeNull()
-        expect(stderr()).not.toContain("channel server failed")
+      // The hub admits again: the session registers with its relay on a new connection. It was
+      // told nothing of the outage, so it is told nothing of its end.
+      broker.refuseConnects = false
+      broker.answerPings = true
+      await whileRunning(
+        run,
+        "a registration with the relay on a new connection",
+        async () =>
+          run.deliveries.length > 0 &&
+          run.relaySubscriptions() === 2 &&
+          broker.liveConnections === 1,
+      )
+      expect(run.sessions.every((session) => session === host.sessionId)).toBe(true)
+      expect(run.deliveries.at(-1)).toMatchObject({ consumer: true })
+      expect(count(stderr(), RECEIVES_AGAIN)).toBe(0)
+      expect(count(stderr(), RECEIVES_NOTHING)).toBe(0)
+      const registered = run.deliveries.length
+      await whileRunning(run, "a heartbeat after the registration", async () => {
+        return run.deliveries.length > registered
+      })
+      expect(run.server.exitCode).toBeNull()
+      expect(stderr()).not.toContain("channel server failed")
 
-        // The control of the counts above: the same outage after the session's first accepted
-        // registration is no start race. The hub closes the connection for good and refuses each
-        // dial for a while, so a registration finds no relay subject and the session is told at
-        // once: the row requires it within a quarter of the start race's bound, so a loss held as
-        // the start race fails here. The hub admits again, and the accepted registration tells the
-        // session that it receives again.
-        broker.refuseConnects = true
-        await broker.closeClients()
-        const closed = performance.now()
-        await whileRunning(
-          run,
-          "the lost relay told",
-          async () => count(stderr(), RECEIVES_NOTHING) === 1,
-        )
-        expect(performance.now() - closed).toBeLessThan(INBOUND_FIRST_OPEN_BOUND_MS / 4)
-        broker.refuseConnects = false
-        await whileRunning(run, "the relay's return told", async () => {
-          return count(stderr(), RECEIVES_AGAIN) === 1
-        })
-        expect(count(stderr(), RECEIVES_NOTHING)).toBe(1)
-      } finally {
-        await run.stop()
-      }
+      // The control of the counts above: the same outage after the session's first accepted
+      // registration is no start race. The hub closes the connection for good and refuses each
+      // dial for a while, so a registration finds no relay subject and the session is told at
+      // once: the row requires it within a quarter of the start race's bound, so a loss held as
+      // the start race fails here. The hub admits again, and the accepted registration tells the
+      // session that it receives again.
+      broker.refuseConnects = true
+      await broker.closeClients()
+      const closed = performance.now()
+      await whileRunning(
+        run,
+        "the lost relay told",
+        async () => count(stderr(), RECEIVES_NOTHING) === 1,
+      )
+      expect(performance.now() - closed).toBeLessThan(INBOUND_FIRST_OPEN_BOUND_MS / 4)
+      broker.refuseConnects = false
+      await whileRunning(run, "the relay's return told", async () => {
+        return count(stderr(), RECEIVES_AGAIN) === 1
+      })
+      expect(count(stderr(), RECEIVES_NOTHING)).toBe(1)
     },
     ROW_TIMEOUT_MS,
   )
@@ -189,64 +181,55 @@ for (const host of HOSTS) {
       useRowGuard(ROW_TIMEOUT_MS)
       const run = await startWithPendingFlush(host)
       const { broker, server, stderr } = run
-      try {
-        broker.refuseConnects = true
-        await broker.closeClients()
-        await whileRunning(
-          run,
-          "the close taken up and a replacement dial refused",
-          async () =>
-            stderr().includes(`${CLOSED}; dialing a new one`) && stderr().includes(GAVE_UP),
-        )
-        // The hub turns from refusing each dial to holding the next one. A dial it greeted while it
-        // refused can have its CONNECT on the way as it turns. Were refusals lifted first, that
-        // CONNECT would be admitted, and with PINGs unanswered (`startWithPendingFlush`) its
-        // handshake would wait out the dial's own timeout (`NATS_DIAL_TIMEOUT_MS`, 10 s) before the
-        // held dial came. So the hub holds first, and stops refusing only once no dial it greeted is
-        // left open. The row turns as the hub greets a dial, before that dial's CONNECT can arrive,
-        // so each run meets that dial.
-        const greetedAt = broker.connections
-        await settled(
-          "a dial the hub greets while it refuses",
-          broker.until(() => broker.connections > greetedAt),
-        )
-        const acceptedAt = broker.connections
-        broker.holdNext()
-        await whileRunning(
-          run,
-          "each dial the hub greeted refused and closed",
-          async () => broker.liveConnections === broker.heldConnections,
-        )
-        broker.refuseConnects = false
-        await whileRunning(run, "a replacement dial in flight", async () => {
-          if (broker.liveConnections > broker.heldConnections) {
-            throw new Error(
-              `a dial the hub does not hold is open after it stopped refusing: its CONNECT is admitted, so the stop would meet that dial's handshake rather than the held dial: ${run.state()}`,
-            )
-          }
-          return broker.connections > acceptedAt
-        })
+      broker.refuseConnects = true
+      await broker.closeClients()
+      await whileRunning(
+        run,
+        "the close taken up and a replacement dial refused",
+        async () => stderr().includes(`${CLOSED}; dialing a new one`) && stderr().includes(GAVE_UP),
+      )
+      // The hub turns from refusing each dial to holding the next one. A dial it greeted while it
+      // refused can have its CONNECT on the way as it turns. Were refusals lifted first, that
+      // CONNECT would be admitted, and with PINGs unanswered (`startWithPendingFlush`) its
+      // handshake would wait out the dial's own timeout (`NATS_DIAL_TIMEOUT_MS`, 10 s) before the
+      // held dial came. So the hub holds first, and stops refusing only once no dial it greeted is
+      // left open. The row turns as the hub greets a dial, before that dial's CONNECT can arrive,
+      // so each run meets that dial.
+      const greetedAt = broker.connections
+      await settled(
+        "a dial the hub greets while it refuses",
+        broker.until(() => broker.connections > greetedAt),
+      )
+      const acceptedAt = broker.connections
+      broker.holdNext()
+      await whileRunning(
+        run,
+        "each dial the hub greeted refused and closed",
+        async () => broker.liveConnections === broker.heldConnections,
+      )
+      broker.refuseConnects = false
+      await whileRunning(run, "a replacement dial in flight", async () => {
+        if (broker.liveConnections > broker.heldConnections) {
+          throw new Error(
+            `a dial the hub does not hold is open after it stopped refusing: its CONNECT is admitted, so the stop would meet that dial's handshake rather than the held dial: ${run.state()}`,
+          )
+        }
+        return broker.connections > acceptedAt
+      })
 
-        server.kill("SIGTERM")
-        // Bounded, so a server the stop does not end fails here by name rather than at the row's
-        // timeout.
-        const exited = await Promise.race([
-          server.exited,
-          Bun.sleep(PROCESS_WAIT_MS).then(() => "still running" as const),
-        ])
-        if (exited !== "still running") await run.stderrEnded
-        expect({ exited, stderr: stderr() }).toMatchObject({ exited: 0 })
-        expect(stderr()).not.toContain("channel server failed")
-        expect(run.sessions).toEqual([])
-        broker.release()
-        await waitFor(
-          async () => broker.liveConnections === 0,
-          "no connection left open",
-          run.state,
-        )
-      } finally {
-        await run.stop()
-      }
+      server.kill("SIGTERM")
+      // Bounded, so a server the stop does not end fails here by name rather than at the row's
+      // timeout.
+      const exited = await Promise.race([
+        server.exited,
+        Bun.sleep(PROCESS_WAIT_MS).then(() => "still running" as const),
+      ])
+      if (exited !== "still running") await run.stderrEnded
+      expect({ exited, stderr: stderr() }).toMatchObject({ exited: 0 })
+      expect(stderr()).not.toContain("channel server failed")
+      expect(run.sessions).toEqual([])
+      broker.release()
+      await waitFor(async () => broker.liveConnections === 0, "no connection left open", run.state)
     },
     ROW_TIMEOUT_MS,
   )
