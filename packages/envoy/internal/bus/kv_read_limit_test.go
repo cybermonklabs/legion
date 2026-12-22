@@ -18,11 +18,17 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// countedReads is ctx with the first read limit at the caller's whole wait (firstReadLimitKey),
-// for a row that counts a start's requests: a read a loaded machine answers past firstReadLimit is
-// then waited for rather than abandoned and read again, so the count is the requests' own.
+// countedReads is ctx with the first read limit at the caller's whole wait (firstReadLimitKey): the
+// time left to ctx's deadline, or RequestTimeout where ctx has none. It is for a row that counts a
+// start's requests: a read a loaded machine answers late is then waited for rather than abandoned
+// and read again, so the count is the requests' own, and every later read of the run waits as
+// long (readLimit.ceiling).
 func countedReads(ctx context.Context) context.Context {
-	return context.WithValue(ctx, firstReadLimitKey{}, RequestTimeout)
+	first := RequestTimeout
+	if deadline, ok := ctx.Deadline(); ok {
+		first = time.Until(deadline)
+	}
+	return context.WithValue(ctx, firstReadLimitKey{}, first)
 }
 
 // clockedJetStream is a connection to url, a client's whose own timers run on fake (WithClock),

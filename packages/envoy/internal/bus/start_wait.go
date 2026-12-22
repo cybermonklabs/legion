@@ -465,7 +465,8 @@ const firstReadLimit = 630 * time.Millisecond
 // firstReadLimitKey is the context key a test that counts a start's requests sets its first read
 // limit under (countedReads, in this package's tests), at the caller's whole wait, so a read
 // a loaded machine answers past firstReadLimit is not read again and the count is the requests'
-// own. Nothing outside the tests sets it.
+// own. A first limit past RequestTimeout is the ceiling of every later read of its run too
+// (readLimit.ceiling). Nothing outside the tests sets it.
 type firstReadLimitKey struct{}
 
 // firstReadLimitOf is the first read limit of the reads made under ctx: firstReadLimit, unless a
@@ -513,15 +514,23 @@ func readLimitOf(ctx context.Context) *readLimit {
 }
 
 // lost records a read the server left unanswered within the limit: the next one waits twice as
-// long, up to RequestTimeout.
+// long, up to the run's ceiling.
 func (r *readLimit) lost() {
-	r.limit = min(2*r.limit, RequestTimeout)
+	r.limit = min(2*r.limit, r.ceiling())
 }
 
 // answered records a read the server answered in took: the next one waits three times that, never
-// less than the first limit and never more than RequestTimeout.
+// less than the first limit and never more than the run's ceiling.
 func (r *readLimit) answered(took time.Duration) {
-	r.limit = min(max(r.first, 3*took), RequestTimeout)
+	r.limit = min(max(r.first, 3*took), r.ceiling())
+}
+
+// ceiling is the longest a read of the run waits: RequestTimeout, or the first limit where a test
+// set it past RequestTimeout (firstReadLimitKey), so that a row counting a start's reads waits for
+// each later read as it does for the first. firstReadLimit is under RequestTimeout, so every run
+// outside the tests keeps RequestTimeout.
+func (r *readLimit) ceiling() time.Duration {
+	return max(RequestTimeout, r.first)
 }
 
 // limitedRead is one send of read, a read of a stream's state, waited for up to limit's limit on
