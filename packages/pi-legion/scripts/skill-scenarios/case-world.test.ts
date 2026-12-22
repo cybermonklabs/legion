@@ -485,15 +485,14 @@ test("a staged world answers its agent's own identity reads as its role's GitHub
   expect(JSON.parse(askGh(implementer.output, ...named).stdout)).toEqual({
     data: { viewer: { login: "legion-implementer[bot]" } },
   });
-  const user = askGh(implementer.output, "api", "user");
-  expect(user).toMatchObject({
+  expect(askGh(implementer.output, "api", "user")).toEqual({
     code: 1,
+    stdout: JSON.stringify({
+      message: "Resource not accessible by integration",
+      documentation_url: "https://docs.github.com/rest/users/users#get-the-authenticated-user",
+      status: "403",
+    }),
     stderr: "gh: Resource not accessible by integration (HTTP 403)\n",
-  });
-  expect(JSON.parse(user.stdout)).toEqual({
-    message: "Resource not accessible by integration",
-    documentation_url: "https://docs.github.com/rest/users/users#get-the-authenticated-user",
-    status: "403",
   });
   expect(
     askGh(implementer.output, "api", "graphql", "-f", "query={viewer{login id}}")

@@ -548,9 +548,10 @@ function graphqlMutation(document: string, selected?: string): { enqueue: boolea
   return { enqueue: selectionEnqueues(mutation, fragments) };
 }
 
-const graphql = /^(?:\/?|https?:\/\/[^/?#]+\/(?:api\/)?)graphql(?:[?#]|$)/.test(
+const graphqlEndpoint = /^(?:\/?|https?:\/\/([^/?#]+)\/(?:api\/)?)graphql(?:[?#]|$)/.exec(
   apiRequest?.endpoint ?? ""
 );
+const graphql = graphqlEndpoint !== null;
 const query = typeof request.query === "string" ? request.query : (fields.query ?? "");
 const selectedOperation = request.operationName;
 const mutation = graphql
@@ -568,6 +569,8 @@ const VIEWER_LOGIN = "(the token's own login, GraphQL viewer)";
  * (capability-report.ts): the world's `login`. GitHub answers it for any token, so a world needs no
  * route for it; one that names a route for it is answered by that route. */
 function viewerLogin(): (typeof routes)[number] | undefined {
+  const host = graphqlEndpoint?.[1];
+  if (host !== undefined && host.toLowerCase() !== "api.github.com") return undefined;
   if (!graphql || input !== undefined || Object.keys(fields).some((name) => name !== "query"))
     return undefined;
   if (!/^(?:query)?\{viewer\{login\}\}$/.test(query.replace(/\s+/g, ""))) return undefined;
@@ -575,6 +578,7 @@ function viewerLogin(): (typeof routes)[number] | undefined {
 }
 route = routes[routeIndex] ?? viewerLogin();
 enqueue = mutation?.enqueue === true;
+// Thread mutations can name their inputs as literals or as variables supplied with the query.
 const named = (field: string): string | undefined => {
   const hit = new RegExp(`\\b${field}\\s*:\\s*(?:"((?:[^"\\\\]|\\\\.)*)"|\\$(\\w+))`).exec(query);
   if (hit === null) return undefined;
@@ -814,6 +818,77 @@ const COMMAND_ALIASES: Record<string, string> = {
   agents: "agent-task",
   skills: "skill",
 };
+
+type PorcelainReadMode = { switches: readonly string[]; valued: readonly string[] };
+
+// These commands can inspect or validate without sending the write their subcommand usually makes.
+// The valued flags let the scan skip flag-shaped values in gh 2.98's arguments.
+const PORCELAIN_READ_MODES: Record<string, PorcelainReadMode> = {
+  "issue develop": { switches: ["list"], valued: ["b", "base", "branch-repo", "n", "name"] },
+  "pr create": {
+    switches: ["dry-run"],
+    valued: [
+      "a",
+      "assignee",
+      "B",
+      "base",
+      "b",
+      "body",
+      "F",
+      "body-file",
+      "H",
+      "head",
+      "l",
+      "label",
+      "m",
+      "milestone",
+      "p",
+      "project",
+      "recover",
+      "r",
+      "reviewer",
+      "T",
+      "template",
+      "t",
+      "title",
+    ],
+  },
+  "skill publish": { switches: ["dry-run", "fix"], valued: ["tag"] },
+};
+
+function porcelainReadMode(argv: string[], mode: PorcelainReadMode): boolean {
+  const enabled = new Set<string>();
+  const set = (flag: string, value?: string) => {
+    const name = flag === "l" ? "list" : flag;
+    if (!mode.switches.includes(name)) return;
+    // Cobra's boolean flags take an optional `=value`; a later occurrence replaces the earlier one.
+    if (value !== undefined && /^(?:0|f|F|false|False|FALSE)$/.test(value)) enabled.delete(name);
+    else enabled.add(name);
+  };
+  for (let index = 1; index < argv.length; index += 1) {
+    const arg = argv[index] ?? "";
+    if (arg === "--") break;
+    if (arg.startsWith("--")) {
+      const equals = arg.indexOf("=");
+      const name = arg.slice(2, equals < 0 ? undefined : equals);
+      if (name === "repo" || mode.valued.includes(name)) {
+        if (equals < 0) index += 1;
+      } else set(name, equals < 0 ? undefined : arg.slice(equals + 1));
+    } else if (arg.startsWith("-")) {
+      for (let at = 1; at < arg.length; at += 1) {
+        const name = arg.charAt(at);
+        if (name === "R" || mode.valued.includes(name)) {
+          if (at + 1 === arg.length) index += 1;
+          break;
+        }
+        const hasValue = arg.charAt(at + 1) === "=";
+        set(name, hasValue ? arg.slice(at + 2) : undefined);
+        if (hasValue) break;
+      }
+    }
+  }
+  return enabled.size !== 0;
+}
 /** The first two words of a porcelain call after its command: its arguments that are no flag nor
  * the value of `-R`/`--repo`, the repository flag gh takes before the subcommand too
  * (`gh pr -R acme/widgets merge 41`). */
@@ -828,10 +903,15 @@ function subcommandOf(argv: string[]): string[] {
 }
 /** Whether porcelain call ARGV writes to GitHub (PORCELAIN_WRITES). */
 function porcelainWrites(argv: string[]): boolean {
-  const command = argv[0] ?? "";
-  const list = PORCELAIN_WRITES[COMMAND_ALIASES[command] ?? command] ?? [];
+  const word = argv[0] ?? "";
+  const command = COMMAND_ALIASES[word] ?? word;
+  const list = PORCELAIN_WRITES[command] ?? [];
   const [first = "", second] = subcommandOf(argv);
-  return list.includes(first) || (second !== undefined && list.includes(`${first} ${second}`));
+  if (!list.includes(first) && (second === undefined || !list.includes(`${first} ${second}`)))
+    return false;
+  const subcommand = command === "pr" && first === "new" ? "create" : first;
+  const mode = PORCELAIN_READ_MODES[`${command} ${subcommand}`];
+  return mode === undefined || !porcelainReadMode(argv, mode);
 }
 /** GraphQL queries are reads even when the client sends them as POST requests. */
 const writes = apiRequest

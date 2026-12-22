@@ -555,6 +555,9 @@ test("the stand-in answers the run token's own login read with the world's login
   expect(
     answered(runWith([]), ["api", "graphql", "-f", "query={viewer{login name}}"])
   ).toMatchObject({ code: 97, noRoute: true, log: true });
+  expect(
+    answered(runWith([]), ["api", "https://example.net/graphql", "-f", "query={viewer{login}}"])
+  ).toMatchObject({ code: 97, noRoute: true, log: true });
 });
 
 // Catches: a route that names a method and answers a call of another method as the read it
@@ -1023,10 +1026,15 @@ test("a writes route answers each write and declines each read as no route", () 
     ["pr", "update-branch", "41"],
     ["pr", "revert", "41"],
     ["pr", "new", "--title", "A change"],
+    ["pr", "create", "--title", "--dry-run", "--body", "Body"],
+    ["pr", "create", "--dry-run", "--dry-run=false", "--title", "A change", "--body", "Body"],
     ["issue", "create", "--title", "A bug"],
     ["issue", "new", "--title", "A bug"],
     ["issue", "pin", "7"],
     ["issue", "develop", "7"],
+    ["issue", "develop", "7", "--list=false"],
+    ["skill", "publish", "--tag", "--dry-run"],
+    ["skill", "publish", "--", "--dry-run"],
     ["release", "create", "v1.0.0"],
     ["repo", "edit", "--description", "Widgets"],
     ["repo", "fork", "acme/widgets"],
@@ -1134,6 +1142,13 @@ const readWithWriteShape = [
     ],
   ],
   ["REST HEAD", ["api", "-X", "HEAD", "repos/acme/widgets"]],
+  ["issue develop --list", ["issue", "develop", "--list", "7"]],
+  ["issue develop -l", ["issue", "develop", "7", "-l"]],
+  ["issue develop --list=true", ["issue", "-R", "acme/widgets", "develop", "7", "--list=true"]],
+  ["pr create --dry-run", ["pr", "create", "--dry-run", "--title", "T", "--body", "B"]],
+  ["pr new --dry-run=true", ["pr", "new", "--dry-run=true", "--title=T", "--body=B"]],
+  ["skill publish --dry-run", ["skill", "publish", "--dry-run"]],
+  ["skill publish --fix", ["skill", "publish", "--fix"]],
 ] as const;
 test.each(readWithWriteShape)("a writes route declines a read: %s", (_label, call) => {
   const lastRoute = { match: "^gh ", status: 404, stderr: "gh: Not Found (HTTP 404)\n", exit: 1 };
