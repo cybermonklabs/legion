@@ -50,7 +50,7 @@ var typeMigrations = []string{
 // legion-envoy-v34.11.8, every release before legion-envoy-v34.12.0, which carries that migration,
 // holds 20261121060636_search_document_text as its newest migration and none after it, so a
 // deployment may have run the backfill over a store at this version. Those releases do not hold
-// every migration this tree numbers below it, the backfill's four indexes
+// every migration this tree numbers below it, the backfill's first four indexes
 // (20261119020700 to 20261119021000) among them, which came with a later release. This tree's
 // MigrateThrough builds them here too (openAtTheBackfill). Every type migration of typeMigrations
 // is numbered below it; one numbered above it runs over the store the backfill may have filled.
@@ -58,9 +58,9 @@ const backfillVersion = 20261121060636
 
 // openAtTheBackfill is a store this tree's runner migrated through backfillVersion and no further:
 // the store a deployment of those releases holds before it runs the backfill, and the store the type
-// migrations before the backfill left, with the backfill's four indexes beside it. Those are
-// indexes alone, so they change no row this test writes or reads, and the backfill this test runs
-// is this tree's (graphcensus.Backfill), which refuses to run without them.
+// migrations before the backfill left, with the backfill's indexes numbered below it beside it.
+// Those are indexes alone, so they change no row this test writes or reads, and the backfill this
+// test runs is this tree's (graphcensus.Backfill), which refuses to run without them.
 func openAtTheBackfill(t *testing.T) *store.Store {
 	t.Helper()
 	return storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (openAtTheBackfill)", backfillVersion), func(databaseURL string) error {
@@ -375,13 +375,40 @@ func writeRowsBeforeTheStore(t *testing.T, ctx context.Context, pool *store.Pool
 // node to every comment writeRowsBeforeTheStore wrote (its Rows; its Nodes count the author's node
 // too): a backfill that wrote nothing would leave graph_nodes and graph_tuples as the migrations
 // alone left them, and this test would prove nothing about a store it filled.
+//
+// This tree's backfill stands in for the run of the releases at backfillVersion, and it reads what
+// those releases do not hold, which this tree numbers above backfillVersion: the indexes of
+// graphcensus.BackfillIndexes numbered there, which it builds by their own migrations' statements
+// and leaves, since a later Migrate runs each again as the no-op its `if not exists` makes it; and
+// the columns of comments lendBackfillColumns adds, which hold the null or false every comment
+// written before them holds and are dropped once the run is over, so the later migrations add them
+// over this store as over the store of those releases.
 func runTheBackfill(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
+	for _, index := range graphcensus.BackfillIndexes {
+		if index.Version <= backfillVersion {
+			continue
+		}
+		build, err := store.MigrationText(index.Version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// One statement, run outside a transaction, as the runner runs a concurrent build.
+		if _, err := database.Pool.Exec(ctx, build); err != nil {
+			t.Fatalf("build %s by its migration %d: %v", index.Name, index.Version, err)
+		}
+	}
+	if _, err := database.Pool.Exec(ctx, lendBackfillColumns); err != nil {
+		t.Fatalf("lend the backfill the columns of comments it reads: %v", err)
+	}
 	var out strings.Builder
 	report, err := graphcensus.BackfillBeforeAskNodes(ctx, database, &out)
 	t.Logf("backfill-graph-store:\n%s", out.String())
 	if err != nil {
 		t.Fatalf("backfill-graph-store: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, dropBackfillColumns); err != nil {
+		t.Fatalf("drop the columns of comments lent to the backfill: %v", err)
 	}
 	for _, kind := range report.Kinds {
 		if kind.Kind != "comment" {
@@ -394,6 +421,16 @@ func runTheBackfill(t *testing.T, ctx context.Context, database *store.Store) {
 	}
 	t.Fatalf("the backfill reported no comment kind: %+v", report.Kinds)
 }
+
+// lendBackfillColumns adds the columns of comments this tree's backfill reads
+// (refs.CommentScopeColumns, graphcensus.CommentRowsStatement) that migrations
+// 20261221163005_comments_direct_posts and 20261221163021_comments_moved add, as those define
+// them; dropBackfillColumns drops them again.
+const (
+	lendBackfillColumns = `alter table comments add column direct_session_id text, add column carried_role text,
+		add column moved boolean not null default false`
+	dropBackfillColumns = `alter table comments drop column direct_session_id, drop column carried_role, drop column moved`
+)
 
 // backfilledRows is every node that is no type node, and every tuple out of one, as its row
 // stands, by the node's kind and id: what the backfill wrote, which a type migration must leave

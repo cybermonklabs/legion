@@ -134,7 +134,10 @@ func TestTheStampedHeadAnnouncesItReadsNoMessageTable(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the announcement: %v", err)
 		}
-		return readWith(fmt.Sprintf("reads_no_message_table=%v", reads), process.Output), true
+		if reads == nil {
+			return readWith("reads_no_message_table=null", process.Output), true
+		}
+		return readWith(fmt.Sprintf("reads_no_message_table=%t", *reads), process.Output), true
 	})
 	if readsNone.read != "reads_no_message_table=true" {
 		t.Errorf("the stamped head's announcement records %s, want that it reads no message table", readsNone.read)
