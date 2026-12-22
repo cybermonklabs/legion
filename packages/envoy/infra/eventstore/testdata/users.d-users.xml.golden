@@ -1,0 +1,66 @@
+<!--
+  The event store's logins. Each password is held as its SHA-256 alone.
+  default is the image's administrator, with no password: it is reached over loopback alone, by
+  the access-sync sidecar and by an operator inside the server's pod.
+  A role users.d grants takes effect only when the server reads this file, and the roles are made
+  by Dispatch's first migration, after the server starts: so legion_connect holds legion_bus_writer's
+  grants itself, and the access-sync sidecar reloads this file once the roles exist.
+-->
+<clickhouse>
+    <users>
+        <default>
+            <networks replace="replace">
+                <ip>127.0.0.1</ip>
+                <ip>::1</ip>
+            </networks>
+            <access_management>1</access_management>
+        </default>
+        <legion_schema>
+            <password_sha256_hex>062fc17327de8183511d96b326d4608aae16f68fa747a41bd267accb0dc0e273</password_sha256_hex>
+            <networks>
+                <ip>::/0</ip>
+            </networks>
+            <profile>default</profile>
+            <quota>default</quota>
+            <grants>
+                <query>GRANT SELECT, INSERT, CREATE TABLE, CREATE VIEW, ALTER TABLE, ALTER VIEW, DROP TABLE, DROP VIEW ON events.* WITH GRANT OPTION</query>
+                <query>GRANT CREATE ROLE, CLUSTER ON *.*</query>
+                <query>GRANT ALTER ROLE ON legion_reader</query>
+                <query>GRANT ALTER ROLE ON legion_dispatch_reader</query>
+            </grants>
+        </legion_schema>
+        <legion_connect>
+            <password_sha256_hex>b4f5ee5ee550ca456571168c70dd700c6617401a4e2297a944083a521b0296a4</password_sha256_hex>
+            <networks>
+                <ip>::/0</ip>
+            </networks>
+            <profile>default</profile>
+            <quota>default</quota>
+            <grants>
+                <query>GRANT INSERT, SELECT ON events.bus_in</query>
+            </grants>
+        </legion_connect>
+        <legion_read>
+            <password_sha256_hex>937631849ddca5b3f4058681e850a5e73bfcc63f8536140ef3951bf4d4b0570c</password_sha256_hex>
+            <networks>
+                <ip>::/0</ip>
+            </networks>
+            <profile>default</profile>
+            <quota>default</quota>
+            <grants>
+                <query>GRANT legion_reader</query>
+            </grants>
+        </legion_read>
+        <legion_dispatch>
+            <password_sha256_hex>5f9ce600759881858b76e59b6c4c51b1e6287ae0b8d87c977dc0f95a6d12d5a0</password_sha256_hex>
+            <networks>
+                <ip>::/0</ip>
+            </networks>
+            <profile>default</profile>
+            <quota>default</quota>
+            <grants>
+                <query>GRANT legion_dispatch_reader</query>
+            </grants>
+        </legion_dispatch>
+    </users>
+</clickhouse>
