@@ -860,8 +860,9 @@ theorem KeepsMain.tellInputHead {a x : Stepping} {input source verdict head : St
   ok_unfold [Workflow.tellInputHead]
   repeat' kmn_step
 
-theorem KeepsMain.queueAttestationRead {a x : Stepping} {s' : State} {t : Task} (h : KeepsMain a x) :
-    KeepsMain a (queueAttestationRead x s' t) := by
+theorem KeepsMain.queueAttestationRead {a x : Stepping} {s' : State} {t : Task}
+    (h : KeepsMain a x) (scoped : Bool := false) :
+    KeepsMain a (queueAttestationRead x s' t scoped) := by
   ok_unfold [Workflow.queueAttestationRead]
   repeat' kmn_step
 
@@ -1078,8 +1079,8 @@ theorem KeepsMain.mergeAttested {a x : Stepping} {ti : Nat} (h : KeepsMain a x) 
   have hF : KeepsMain a (Workflow.finishAttested x) := KeepsMain.finishAttested h
   dsimp only
   split
+  · exact KeepsMain.queueAttestationRead hF true
   · exact hF
-  · exact KeepsMain.queueAttestationRead hF
 
 /-- The settle's finish keeps each task's line and place: it makes tasks done, no more. -/
 theorem finishPass_lineAt (x : Stepping) :

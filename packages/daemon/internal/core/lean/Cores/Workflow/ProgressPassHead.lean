@@ -752,8 +752,8 @@ theorem Ph.tellInputHead {st : Stepping} {input source verdict head : String} (h
   ok_unfold [Workflow.tellInputHead]
   repeat' ph_step
 
-theorem Ph.queueAttestationRead {st : Stepping} {s' : State} {t : Task} (h : Ph st) :
-    Ph (queueAttestationRead st s' t) := by
+theorem Ph.queueAttestationRead {st : Stepping} {s' : State} {t : Task}
+    (h : Ph st) (scoped : Bool := false) : Ph (queueAttestationRead st s' t scoped) := by
   ok_unfold [Workflow.queueAttestationRead]
   repeat' ph_step
 
@@ -896,8 +896,8 @@ theorem Ph.mergeAttested {st : Stepping} {ti : Nat} (h : Ph st) : Ph (mergeAttes
   rw [SettleAttest.mergeAttested_reads]
   dsimp only
   split
+  · exact Ph.queueAttestationRead (Ph.finishAttested h) true
   · exact Ph.finishAttested h
-  · exact Ph.queueAttestationRead (Ph.finishAttested h)
 
 theorem Ph.passAttested {st : Stepping} {ti : Nat} (h : Ph st) : Ph (passAttested st ti).2 := by
   show PhP _

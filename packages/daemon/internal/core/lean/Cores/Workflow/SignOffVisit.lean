@@ -40,8 +40,8 @@ theorem Fields.finishAttested {a st : Stepping} (h : Fields a st) : Fields a (Wo
   rw [hs']
   exact h
 
-theorem Fields.queueAttestationRead {a st : Stepping} {s' : State} {t : Task} (h : Fields a st) :
-    Fields a (Workflow.queueAttestationRead st s' t) := by
+theorem Fields.queueAttestationRead {a st : Stepping} {s' : State} {t : Task}
+    (h : Fields a st) (scoped : Bool := false) : Fields a (Workflow.queueAttestationRead st s' t scoped) := by
   fields_unfold [Workflow.queueAttestationRead]
   repeat' fields_step
 
@@ -50,8 +50,8 @@ theorem Fields.mergeAttested {a st : Stepping} {ti : Nat} (h : Fields a st) :
   rw [SettleAttest.mergeAttested_reads]
   dsimp only
   split
+  · exact Fields.queueAttestationRead (Fields.finishAttested h) true
   · exact Fields.finishAttested h
-  · exact Fields.queueAttestationRead (Fields.finishAttested h)
 
 theorem Fields.waitAttestation {a st : Stepping} {ti : Nat} (h : Fields a st) :
     Fields a (Workflow.waitAttestation st ti) := by

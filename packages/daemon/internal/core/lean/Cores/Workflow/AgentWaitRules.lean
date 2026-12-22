@@ -43,9 +43,12 @@ def staleWait (s : State) (w : AgentWaiter) : Core.Withdrawal :=
   else match taskWithId s w.task with
     | none => Core.TaskWithdrawn
     | some t =>
-      if ¬ KeepsWaitAt t w.place then Core.EntrySuperseded
-      else if ¬ WantsWait s t w then Core.NoLongerWanted
-      else ""
+      if let some read := w.start.auxiliaryRead then
+        if auxiliaryWaitCurrent s w read then "" else Core.NoLongerWanted
+      else
+        if ¬ KeepsWaitAt t w.place then Core.EntrySuperseded
+        else if ¬ WantsWait s t w then Core.NoLongerWanted
+        else ""
 
 /-- `a` and `b` are one agent: the same logical agent or the same claim agent, not empty. -/
 def SameAgent (a b : AgentIdentity) : Prop :=
@@ -87,9 +90,10 @@ def MergerHeld (s : State) (except : String) (a : AgentIdentity) : Prop :=
 instance (s : State) (except : String) (a : AgentIdentity) : Decidable (MergerHeld s except a) := by
   unfold MergerHeld; infer_instance
 
-/-- A merge checks the merger's hold; any other step checks the holds of the running agents. -/
+/-- An auxiliary run can hold the agent of any step. Otherwise a merge checks other merges and
+an ordinary step checks the running agents. -/
 def HoldsForStep (s : State) (except : String) (step : LineStep) (a : AgentIdentity) : Prop :=
-  if step.phase = Merging then MergerHeld s except a else RunsUnder s except a
+  auxiliaryAgentHeld s a = true ∨ (if step.phase = Merging then MergerHeld s except a else RunsUnder s except a)
 
 instance (s : State) (except : String) (step : LineStep) (a : AgentIdentity) :
     Decidable (HoldsForStep s except step a) := by unfold HoldsForStep; infer_instance
@@ -99,8 +103,8 @@ the current generation, not held by children and not stale; else a running task 
 its children. -/
 def WaitsFor (s : State) (except : String) (a : AgentIdentity) : Prop :=
   if s.runningAgentsKnown = true then
-    ∃ w ∈ s.agentWaiters, w.task ≠ except ∧ w.generation = s.generation ∧ w.childrenHeld = false ∧
-      staleWait s w = "" ∧ SameAgent a ⟨w.agent, w.claimAgent⟩
+    ∃ w ∈ s.agentWaiters, (w.task ≠ except ∨ w.start.auxiliaryRead.isSome = true) ∧
+      w.generation = s.generation ∧ w.childrenHeld = false ∧ staleWait s w = "" ∧ SameAgent a ⟨w.agent, w.claimAgent⟩
   else
     ∃ u ∈ s.tasks, u.id ≠ except ∧ (stepAt u u.«at»).2 = true ∧ u.state = TaskRunning ∧ u.wait = WaitAgent ∧
       u.agentHeldByChildren = false ∧ SameAgent a (agentOfStep (stepAt u u.«at»).1 (claimOf s u u.«at»))
@@ -140,7 +144,8 @@ instance (s : State) (t : Task) (step : LineStep) (claim : String) : Decidable (
 no step at that place. -/
 def WaitAgentOf (s : State) (w : AgentWaiter) : AgentIdentity :=
   match taskWithId s w.task with
-  | some t => if (stepAt t w.place).2 = true then startIdentity s t (stepAt t w.place).1 w.claim
+  | some t => if (!w.start.auxiliaryRead.isSome && (stepAt t w.place).2) = true then
+                startIdentity s t (stepAt t w.place).1 w.claim
               else ⟨w.agent, w.claimAgent⟩
   | none => ⟨w.agent, w.claimAgent⟩
 
@@ -252,7 +257,10 @@ theorem staleWait_eq (s : State) (w : AgentWaiter) : staleWait s w = invalidAgen
   by_cases hg : w.generation = s.generation
   · cases found
     · simp [hg]
-    · by_cases hk : KeepsWaitAt t w.place
+    · cases haux : w.start.auxiliaryRead
+      all_goals try (simp [hg, haux]; done)
+      simp only [haux]
+      by_cases hk : KeepsWaitAt t w.place
       · obtain ⟨hk1, hk2, hk3⟩ := hk
         have hs : ¬ (((¬t.state = TaskRunning ∧ ¬t.state = TaskAwaitingChildren) ∧ ¬t.state = TaskHeldForChildren) ∧
             ¬t.state = TaskHeld) := by
@@ -378,8 +386,8 @@ theorem mergerHeld_iff (s : State) (except : String) (a : AgentIdentity) :
 theorem holdsForStep_iff (s : State) (except : String) (step : LineStep) (a : AgentIdentity) :
     HoldsForStep s except step a ↔ agentHeld s except step a = true := by
   by_cases h : step.phase = Merging
-  · simpa [HoldsForStep, agentHeld, beq_iff_eq, h] using mergerHeld_iff s except a
-  · simpa [HoldsForStep, agentHeld, beq_iff_eq, h] using runsUnder_iff s except a
+  · simp [HoldsForStep, agentHeld, Bool.or_eq_true, beq_iff_eq, h, ← mergerHeld_iff]
+  · simp [HoldsForStep, agentHeld, Bool.or_eq_true, beq_iff_eq, h, ← runsUnder_iff]
 
 /-- The busy rule under one agent is the copy's `agentBusyUnder`. -/
 theorem agentBusyUnder_iff (s : State) (t : Task) (step : LineStep) (claim : String) (a : AgentIdentity) :
@@ -404,19 +412,20 @@ theorem agentBusyUnder_iff (s : State) (t : Task) (step : LineStep) (claim : Str
       by_cases hk : s.runningAgentsKnown = true
       · simp only [hk, ↓reduceIte, Id.run_bind]
         rw [forIn_any]
-        by_cases hany : (s.agentWaiters.any fun w => w.task != t.id && w.generation == s.generation &&
+        by_cases hany : (s.agentWaiters.any fun w => (w.task != t.id || w.start.auxiliaryRead.isSome) && w.generation == s.generation &&
             !w.childrenHeld && invalidAgentWait s w == "" &&
             agentsMatch a { planned := w.agent, claim := w.claimAgent }) = true
         · simp only [hany, ↓reduceIte]
           obtain ⟨w, hw, hc⟩ := List.any_eq_true.1 hany
-          simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq, Bool.not_eq_true'] at hc
+          simp only [Bool.and_eq_true, Bool.or_eq_true, bne_iff_ne, beq_iff_eq, Bool.not_eq_true'] at hc
           exact iff_of_true ⟨w, hw, hc.1.1.1.1, hc.1.1.1.2, hc.1.1.2, by rw [staleWait_eq]; exact hc.1.2,
             (sameAgent_iff _ _).2 hc.2⟩ rfl
         · simp only [hany, Bool.false_eq_true, ↓reduceIte]
           refine iff_of_false ?_ (by intro h; cases h)
           rintro ⟨w, hw, c1, c2, c3, c4, c5⟩
           rw [staleWait_eq] at c4
-          exact hany (List.any_eq_true.2 ⟨w, hw, by simp [c1, c2, c3, c4, (sameAgent_iff _ _).1 c5]⟩)
+          exact hany (List.any_eq_true.2 ⟨w, hw, by
+            rcases c1 with c1 | c1 <;> simp [c1, c2, c3, c4, (sameAgent_iff _ _).1 c5]⟩)
       · have hk' : s.runningAgentsKnown = false := by simpa using hk
         simp only [hk', Bool.false_eq_true, ↓reduceIte, Id.run_bind]
         let Q := fun u : Task => u.id ≠ t.id ∧ (stepAt u u.«at»).2 = true ∧ u.state = TaskRunning ∧

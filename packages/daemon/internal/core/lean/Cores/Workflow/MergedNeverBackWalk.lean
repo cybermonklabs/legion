@@ -768,8 +768,9 @@ theorem KeepsMerged.tellInputHead {a x : Stepping} {input source verdict head : 
   ok_unfold [Workflow.tellInputHead]
   repeat' km_step
 
-theorem KeepsMerged.queueAttestationRead {a x : Stepping} {s' : State} {t : Task} (h : KeepsMerged a x) :
-    KeepsMerged a (queueAttestationRead x s' t) := by
+theorem KeepsMerged.queueAttestationRead {a x : Stepping} {s' : State} {t : Task}
+    (h : KeepsMerged a x) (scoped : Bool := false) :
+    KeepsMerged a (queueAttestationRead x s' t scoped) := by
   ok_unfold [Workflow.queueAttestationRead]
   repeat' km_step
 
@@ -915,8 +916,8 @@ theorem KeepsMerged.mergeAttested {a x : Stepping} {ti : Nat} (h : KeepsMerged a
   have hF : KeepsMerged a (Workflow.finishAttested x) := KeepsMerged.finishAttested h
   dsimp only
   split
+  · exact KeepsMerged.queueAttestationRead hF true
   · exact hF
-  · exact KeepsMerged.queueAttestationRead hF
 
 /-! ### The pass recorded and the merge's gate keep what `TaskOK` reads -/
 

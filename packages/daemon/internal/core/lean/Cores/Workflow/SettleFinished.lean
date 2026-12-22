@@ -199,9 +199,10 @@ theorem stable_congr {sa sb : State} (ht : sb.tasks = sa.tasks) (he : sb.evidenc
   stable_rej ⟨rejoinI_of_eq ht |>.le, ha, he⟩ h
 
 theorem gateOpen_congr {sa sb : State} (ht : sb.tasks = sa.tasks) (he : sb.evidence = sa.evidence)
-    (ha : sb.attests = sa.attests) (t : Task) : GateOpen sb t ↔ GateOpen sa t :=
-  ⟨gateOpen_rej ⟨rejoinI_of_eq ht |>.le, ha, he⟩ t,
-   gateOpen_rej ⟨rejoinI_of_eq ht.symm |>.le, ha.symm, he.symm⟩ t⟩
+    (ha : sb.attests = sa.attests) (t : Task)
+    (hp : auxiliaryPending sb t.id 0 = auxiliaryPending sa t.id 0) : GateOpen sb t ↔ GateOpen sa t :=
+  ⟨gateOpen_rej ⟨rejoinI_of_eq ht |>.le, ha, he⟩ t (by rw [hp]; exact id),
+   gateOpen_rej ⟨rejoinI_of_eq ht.symm |>.le, ha.symm, he.symm⟩ t (by rw [hp]; exact id)⟩
 
 /-! ## What a tell and a read write -/
 

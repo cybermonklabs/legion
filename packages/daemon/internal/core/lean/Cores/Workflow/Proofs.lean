@@ -5517,8 +5517,8 @@ theorem map_at_set {l : List Task} {i : Nat} {x : Task} (h : x.«at» = (l.getD 
   conv => rhs; rw [← set_getD_self l i, List.map_set]
   rw [h]
 
-theorem queueAttestationRead_frame (st : Stepping) (s : State) (T : Task) :
-    AttestFrame st (queueAttestationRead st s T) := by
+theorem queueAttestationRead_frame (st : Stepping) (s : State) (T : Task) (scoped : Bool := false) :
+    AttestFrame st (queueAttestationRead st s T scoped) := by
   unfold queueAttestationRead
   dsimp only
   repeat' split
@@ -5579,8 +5579,8 @@ theorem mergeAttested_frame (st : Stepping) (ti : Nat) : AttestFrame st (mergeAt
   rw [SettleAttest.mergeAttested_reads]
   dsimp only
   split
+  · exact (finishAttested_frame st).trans (queueAttestationRead_frame _ _ _ true)
   · exact finishAttested_frame st
-  · exact (finishAttested_frame st).trans (queueAttestationRead_frame _ _ _)
 
 theorem length_of_frame {a b : Stepping} (h : AttestFrame a b) : b.s.tasks.length = a.s.tasks.length := by
   have := congrArg List.length h.2.2.2.2.1
@@ -5827,8 +5827,8 @@ theorem HeldFrame.told {a b : Stepping} (h : HeldFrame a b) (o : List Told) :
     HeldFrame a { b with s.told := o } :=
   h.trans ⟨b.s.tasks, o, b.s.runningAgents, b.s.lastEffect, rfl⟩
 
-theorem queueAttestationRead_held (st : Stepping) (s : State) (T : Task) :
-    HeldFrame st (queueAttestationRead st s T) := by
+theorem queueAttestationRead_held (st : Stepping) (s : State) (T : Task) (scoped : Bool := false) :
+    HeldFrame st (queueAttestationRead st s T scoped) := by
   unfold queueAttestationRead
   dsimp only
   repeat' split
@@ -5886,8 +5886,8 @@ theorem mergeAttested_held (st : Stepping) (ti : Nat) : HeldFrame st (mergeAttes
   rw [SettleAttest.mergeAttested_reads]
   dsimp only
   split
+  · exact (finishRounds_held _ st).trans (queueAttestationRead_held _ _ _ true)
   · exact finishRounds_held _ st
-  · exact (finishRounds_held _ st).trans (queueAttestationRead_held _ _ _)
 
 /-- `b`'s state is `a`'s but for its tasks, its told messages, its running agents, its last effect id and its owed
 tasks (the attestation wait withdraws the starts still owed at the held task's place). -/
@@ -6000,8 +6000,8 @@ theorem doneEvery_set_done (l : List Task) (k : Nat) (hp : (l.getD k default).st
         simp [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by simpa using hl), hl]
     · exact Or.inl (getD_set_ne_proof h)
 
-theorem queueAttestationRead_tasks (st : Stepping) (s : State) (T : Task) :
-    (queueAttestationRead st s T).s.tasks = st.s.tasks := by
+theorem queueAttestationRead_tasks (st : Stepping) (s : State) (T : Task) (scoped : Bool := false) :
+    (queueAttestationRead st s T scoped).s.tasks = st.s.tasks := by
   unfold queueAttestationRead
   dsimp only
   repeat' split
@@ -6114,10 +6114,10 @@ theorem mergeAttested_tasks (st : Stepping) (ti : Nat) : DoneEvery st.s.tasks (m
   rw [SettleAttest.mergeAttested_reads]
   dsimp only
   split
-  · exact finishAttested_tasks st
-  · show DoneEvery st.s.tasks (queueAttestationRead (finishAttested st) _ _).s.tasks
+  · change DoneEvery st.s.tasks (queueAttestationRead (finishAttested st) _ _ true).s.tasks
     rw [queueAttestationRead_tasks]
     exact finishAttested_tasks st
+  · exact finishAttested_tasks st
 
 /-! ### What a step function does to the tasks: one index, and tasks made done -/
 
