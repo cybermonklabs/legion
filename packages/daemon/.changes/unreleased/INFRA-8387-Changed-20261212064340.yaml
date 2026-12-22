@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The daemon keeps intake's consumer-position and processed-event statements in the record layer.
+time: 2026-12-12T06:43:40Z
+custom:
+    Issue: INFRA-8387

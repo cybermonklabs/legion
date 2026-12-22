@@ -50,8 +50,9 @@ func boundRowState(t *testing.T) string {
 // package's (TestARunAsThePaneUserEndsAtItsBound), and the gate as the boot and each launch run
 // it, which ends at a tighter bound of its own, TestALaunchsRunOfTheGateEndsAtItsOwnBound and
 // TestABootUnderAPaneUserEndsItsGateAtTheOneAttemptsBound.
+//
+//nolint:paralleltest // it gives each op a bound of its own (paneusertest.Bound), which its rows, run beside each other, share.
 func TestEveryActAsThePaneUserEndsAtItsBound(t *testing.T) {
-	// Not parallel: it gives each op a bound of its own (paneusertest.Bound), which its rows, run beside each other, share.
 	ctx := context.Background()
 	acts := []struct {
 		name string
@@ -203,9 +204,9 @@ printf '%s\n' '{"kind":"done"}'
 // lock, its act and a second provision of the same repository only to its op's bound: the stopped
 // act then fails naming the op and the bound, its helper is gone, the lock is free again, and the
 // second provision, which waited for the lock, takes it and finishes.
+//
+//nolint:paralleltest // the stopped act's op has a bound of its own (paneusertest.Bound), and the second act, started once the first holds the lock, has the product's.
 func TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound(t *testing.T) {
-	// Not parallel: the stopped act's op has a bound of its own (paneusertest.Bound), and the
-	// second act, started once the first holds the lock, has the product's.
 	product := *paneuser.Bounds[paneuser.OpWorkspace]
 	paneusertest.Bound(t, paneuser.OpWorkspace, paneusertest.RowBound)
 	account := boundRowAccount(t)
@@ -229,7 +230,7 @@ func TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound(t *testing.T) {
 	}()
 
 	// An act that holds the store lock past its op's bound holds it for ever: its helper is
-	// stopped. The test binary's deadline catches that.
+	// stopped. testwait.Receive catches that.
 	err := testwait.Receive(t, "the stopped helper's act's answer", first)
 	var bound *paneuser.BoundError
 	if !errors.As(err, &bound) || bound.Op != paneuser.OpWorkspace || bound.Bound != paneusertest.RowBound {
@@ -237,7 +238,7 @@ func TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound(t *testing.T) {
 	}
 	stopped.Gone(t)
 	// A second provision whose lock the stopped act never let go waits the workspace op's four
-	// hours, past the test binary's deadline, which catches it.
+	// hours, past testwait.Receive's bound, which catches it.
 	if err := testwait.Receive(t, "the second provision's answer", finished); err != nil {
 		t.Fatalf("the second provision of the repository failed: %v", err)
 	}
@@ -258,7 +259,7 @@ func TestAWaitForTheStoreLockEndsAtTheActsContext(t *testing.T) {
 	ctx, stop := context.WithTimeout(context.Background(), paneusertest.RowBound)
 	defer stop()
 	// An act that waits for the store lock past its context's end waits for ever: the row holds
-	// the lock until the act has answered. The test binary's deadline catches that (Ended).
+	// the lock until the act has answered. paneusertest.Ended catches that, with testwait.Receive.
 	err := paneusertest.Ended(t, paneuser.OpWorkspace, func() error {
 		_, err := PaneAct(ctx, waiting.Switch, paneuser.OpWorkspace, paneuser.WorkspaceRequest{Act: paneuser.ActRemove}, PaneAnswers{Store: store})
 		return err

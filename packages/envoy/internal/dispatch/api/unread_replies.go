@@ -31,11 +31,9 @@ import "github.com/sjawhar/envoy/internal/dispatch/model"
 //	$3  one session id to narrow to, or null for every session
 //
 // The login is bound once by unreadDirectRepliesArgs, referenced only inside this fragment
-// (direct_roots, direct_marks and unread_direct_replies), and never inside a union arm - the
-// window's candidates union takes $3 alone. The hazard a future edit opens is exactly that: put a
-// login predicate into one candidate branch (filtering the delivered branch to roots the viewer
-// authored, say) and the surface genuinely doubles, with only the call-site mutation's test
-// standing behind it.
+// (direct_roots, direct_marks and unread_direct_replies), and never in the window's root
+// selection. An author predicate there would make the window omit conversations the caller did
+// not start, instead of just excluding them from the caller's unread count.
 //
 // unreadDirectRepliesArgs builds them, so no call site spells the canonical login itself.
 const unreadDirectRepliesCTE = `

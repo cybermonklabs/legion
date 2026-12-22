@@ -18,6 +18,7 @@ import {
   PhaseOpArguments,
   type PhaseOpField,
   type PhaseOpRuntime,
+  PLAN_SINKS_HELD_INSTRUCTION,
   phaseOpParameters,
   RUN_SUPERSEDED_INSTRUCTION,
   STALE_ENTRY_INSTRUCTION,
@@ -442,6 +443,27 @@ test("the description ends HANDOFF_RUN_SUPERSEDED's clause with the instruction 
   expect(clause).toEndWith(RUN_SUPERSEDED_INSTRUCTION);
 });
 
+// The daemon refuses a completion of an issue held for its plan's unrecorded needs
+// PLAN_SINKS_HELD, unspent, and ends that refusal with an instruction of its own
+// (`PlanSinksHeldInstruction` in packages/daemon/internal/record/record_holds.go). The daemon's
+// golden test (`packages/daemon/internal/api`, TestPlanSinksHeldInstructionGolden) writes its code
+// and its constant to `plan-sinks-held.json`: this case holds the tool's constant to the daemon's,
+// and the description to ending that code's clause, `PLAN_SINKS_HELD (` up to its `), `, with the
+// constant. It holds no word of the description.
+test("the description ends PLAN_SINKS_HELD's clause with the instruction the daemon's refusal ends with", () => {
+  const { code, instruction } = daemonFixture("plan-sinks-held.json") as {
+    readonly code: string;
+    readonly instruction: string;
+  };
+  expect(code).toBe("PLAN_SINKS_HELD");
+  expect(PLAN_SINKS_HELD_INSTRUCTION).toBe(instruction);
+  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
+  const opens = description.indexOf(`${code} (`);
+  expect(opens, `the description names no ${code} (`).toBeGreaterThan(-1);
+  const clause = description.slice(opens, description.indexOf("), ", opens));
+  expect(clause).toEndWith(PLAN_SINKS_HELD_INSTRUCTION);
+});
+
 // The daemon refuses a completion that is not of its task's own current run at the step the task
 // stands at HANDOFF_NOT_CURRENT_STEP and ends that refusal with an instruction of its own
 // (`NotCurrentStepInstruction` in packages/daemon/internal/core/workflow/words.go), which its golden
@@ -475,7 +497,7 @@ test("the description's HANDOFF_NO_PULL_REQUEST remedy runs jj in the task's wor
   const clause = description.slice(opens, description.indexOf("; one naming a closed", opens));
   expect([...clause.matchAll(/`(jj [^`]*)`/g)].map(([, command]) => command)).toEqual([
     "jj -R <copy> git fetch",
-    "jj -R <copy> new <branch>@origin",
+    'jj -R <copy> new \'exactly(remote_bookmarks(exact:"<branch>", exact:"origin"), 1)\'',
     "jj -R <copy> new --no-edit --insert-after @- -m '<issue>: carry the pull request to the pushed commit'",
   ]);
   expect(clause).toContain(

@@ -143,7 +143,7 @@ if [ -n "$own_port" ]; then
   port_env=(DISPATCH_PORT="$own_port" DISPATCH_SERVER_URL="${dashboard_origin:-http://127.0.0.1:$own_port}"
     DISPATCH_GITHUB_LINK_CALLBACK_URL="${dashboard_origin:-http://127.0.0.1:$own_port}/auth/github/callback")
 else
-  listen=(python3 "$held_port" exec)
+  listen=(python3 -S "$held_port" exec)
   if [ -n "${DISPATCH_E2E_LISTEN_FROM:-}" ]; then
     listen+=(--from "$DISPATCH_E2E_LISTEN_FROM")
   fi
@@ -186,7 +186,7 @@ case "$identity" in
       echo "run-server.sh: DISPATCH_E2E_IDENTITY=iap is a pair behind its IAP fixture proxy: it needs DISPATCH_E2E_PROCESSES=2 and no DISPATCH_E2E_SIGNIN" >&2
       exit 2
     fi
-    : "${DISPATCH_E2E_IAP_SERVER_BIN:?DISPATCH_E2E_IAP_SERVER_BIN must name the test-only IAP process entry (the cmd/dispatch test binary: the Bazel-built dispatch-iap-e2e, or go test -c ./cmd/dispatch)}"
+    : "${DISPATCH_E2E_IAP_SERVER_BIN:?DISPATCH_E2E_IAP_SERVER_BIN must name the test-only IAP process entry (the cmd/dispatch test binary: the Bazel-built dispatch-iap-e2e, or go test -c -tags testhooks ./cmd/dispatch)}"
     : "${DISPATCH_E2E_IAP_AUDIENCE:?DISPATCH_E2E_IAP_AUDIENCE must name the audience the IAP fixture proxy signs for}"
     : "${DISPATCH_E2E_SIGNING_KEY:?DISPATCH_E2E_SIGNING_KEY must give both processes of the IAP pair one signing key}"
     # GO_TEST_WRAP=0: a test binary rules_go built (the Bazel-built dispatch-iap-e2e) that finds
@@ -502,14 +502,12 @@ if [ -n "${DISPATCH_TEST_PROCESS_HEARTBEAT:-}" ]; then
   process_heartbeat_env=(DISPATCH_TEST_PROCESS_HEARTBEAT="$DISPATCH_TEST_PROCESS_HEARTBEAT")
 fi
 
-# Whether the server keeps a parent's status in line with its children's
-# (DISPATCH_PARENT_STATUS_RULE), read before the sweep below. Unset is the server's own off, which
-# every e2e run keeps, since none sets it. A caller that sets it
-# (`DISPATCH_PARENT_STATUS_RULE=on bun run dispatch:local`) gets that value passed on as it set it,
-# and the server refuses a value other than on or off.
+# Read the project list before the environment sweep so the close-rule stack can pass the
+# project it created on its first boot (e2e/acceptance/writer-refusals.sh). The ordinary stack
+# passes no project because its fixtures create projects only after boot.
 parent_status_rule_env=()
-if [ -n "${DISPATCH_PARENT_STATUS_RULE+set}" ]; then
-  parent_status_rule_env=(DISPATCH_PARENT_STATUS_RULE="$DISPATCH_PARENT_STATUS_RULE")
+if [ -n "${DISPATCH_PARENT_STATUS_RULE_PROJECTS+set}" ]; then
+  parent_status_rule_env=(DISPATCH_PARENT_STATUS_RULE_PROJECTS="$DISPATCH_PARENT_STATUS_RULE_PROJECTS")
 fi
 
 # The addresses the server answers at beside its dashboard origin (DISPATCH_SERVED_ORIGINS) and the
@@ -653,7 +651,7 @@ cd "$(dirname "$0")/../../envoy"
 # inode it started from. The port is chosen only after the build, and held-port.py execs `env`,
 # which execs the server, so the pid a caller started is still the server's.
 if [ -z "$server_bin" ]; then
-  flock ./.dispatch-e2e.lock go build -o ./dispatch-e2e ./cmd/dispatch
+  flock ./.dispatch-e2e.lock go build -tags testhooks -o ./dispatch-e2e ./cmd/dispatch
   server_bin=./dispatch-e2e
 fi
 # The server inherits the database URL, App key and sign-in keys through its

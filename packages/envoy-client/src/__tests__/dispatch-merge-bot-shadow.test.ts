@@ -13,6 +13,7 @@ const rank = {
   project: "",
   resolved_priority: null,
   board_rank: "",
+  ranked: null,
 };
 const run = {
   attempt: 1,

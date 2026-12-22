@@ -35,7 +35,7 @@ var _ supervise.Store = (*Store)(nil)
 // rolling the image back need a database restore.
 // The two marks of how a claim answered its update round are an exception, dropped by
 // migration 20261113110610 once no rule read them: an operator who rolls the image back runs the
-// statements in docs/kubernetes.md under "Rolling back the release whose update round ends at its
+// statements in docs/rollbacks/20261113082214_outbox_kinds_with_the_update_ask.md under "Rolling back the release whose update round ends at its
 // bound" first, which add them again and let a roll forward run the migration again, and needs no
 // restore.
 //
@@ -57,10 +57,11 @@ var _ supervise.Store = (*Store)(nil)
 // alone. The column keeps the name of the news it was first written for, and only a delivery with
 // a copy holds a credit for the mark to make final (settleDesignNews).
 //
-// Where a task of a next change written before the generation's start at the branch ran starts
-// the working copy, and what that start answered (supervise.Delivery.StartAt), is the delivery's
-// start_at, null for every other task: a restart between the queue and the send still starts the
-// working copy first, and one after the start neither moves it again nor loses what moved.
+// Where the role of a task of a next change on the issue's own branch starts its working copy
+// (supervise.Delivery.StartAt) is the delivery's start_at, null for every other task: a restart
+// between the queue and the send still names the start. A row an earlier release wrote, which
+// also holds what its start answered and whether a refusal was told, reads back with the start
+// alone.
 //
 // The claim's launch profile (supervise.Claim.LaunchProfile) is the role_profile of the claim's
 // latest claim_launches row, the one of the highest generation that holds a row, and "" where that
@@ -332,11 +333,8 @@ func (s *Store) ClaimStep(ctx context.Context, token claim.Token) (supervise.Ste
 // ClaimActivity is the activity report the store holds for launch generation of token's claim
 // (PutClaimActivity's columns, the phase reminder aside), and whether it holds one: what a
 // machine reads of the process it is letting go, which its own claim carries only as the machine
-// read it at boot (supervise.Deps.ClaimActivity, the machine's recordEnd), and what the adoption
-// hold reads of every claim that may hold a working copy (internal/daemon's claimBackgroundWork),
-// whose notice counts from the stretch's start (ActivityReport.BackgroundSince). It is read
-// before the launch's own write, which clears the five columns as it moves the generation
-// (putClaim).
+// read it at boot (supervise.Deps.ClaimActivity, the machine's recordEnd). It is read before the
+// launch's own write, which clears the five columns as it moves the generation (putClaim).
 //
 // Only a report of that launch is answered. The columns hold the report of the launch the row
 // records and of no other — a report is written onto the launch it was authenticated for alone
@@ -2038,7 +2036,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 			// task names no review round (supervise's Delivery.message).
 			RoundNamed: orFalse(roundNamed),
 			// A delivery of the release before can hold a look id that its task does not give
-			// (docs/kubernetes.md, "Rolling back the release whose look report gives its look id"),
+			// (docs/rollbacks/20261127171352_production_check_look_id.md, "Rolling back the release whose look report gives its look id"),
 			// or none, which reads as none. An id holds the task only where it is the current look
 			// id of the look the task names (record.LookHolds).
 			LookID: lookID,

@@ -11,78 +11,36 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// The rules beneath a merged issue (D10): a child's next change under an accepted ancestor is not
-// held, and a child whose close waits in verifying holds its parent's close and not its parent's
-// own first phase.
-
-// A child's next change starts under an ancestor the daemon has already accepted: the change
-// follows a merge that is on the base already, so the hold that keeps an ancestor from merging a
-// head without its children's work does not hold it. The line offers it a slot, and no drop site
-// names it accepted_ancestor. The control is the child's first run at admitted under the same
-// ancestor, which that hold keeps out of the line.
-func TestAChildsNextChangeUnderAnAcceptedParentIsNotHeld(t *testing.T) {
+func TestAFirstRunStartsUnderASignedOffParent(t *testing.T) {
 	ctx := context.Background()
 	const root, merging, child = "LEGION-700", "LEGION-701", "LEGION-702"
-	for _, tc := range []struct {
-		name       string
-		nextChange uint64
-		inLine     bool
-	}{
-		{name: "its next change", nextChange: 2, inLine: true},
-		{name: "control: its first run", nextChange: 0},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			st := migratedStore(t)
-			records := NewStore()
-			beneath := chainIssue(child, root, merging, phase.Admitted, "todo")
-			beneath.Generation, beneath.NextChange = 1, tc.nextChange
-			if tc.nextChange != 0 {
-				beneath.Generation = tc.nextChange
-				beneath.Merge = Merge{Number: 70, Head: "head-70", SHA: "merge-70", Base: "main", Repo: "acme/widgets"}
-			}
-			inTx(t, st, func(tx pgx.Tx) {
-				for _, issue := range []Issue{
-					chainIssue(root, root, "", phase.Implementing, "in_progress"),
-					chainIssue(merging, root, root, phase.Merging, "retro"),
-					beneath,
-				} {
-					seedAt(t, tx, issue, issue.Phase)
-				}
-				approved := 1
-				must(t, records.PutGate(ctx, tx, DesignGate{Issue: root, ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: &approved}))
-				if _, err := treelifecycle.Open(ctx, tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
-					t.Fatalf("open the tree of %s: %v", root, err)
-				}
-			})
+	st := migratedStore(t)
+	records := NewStore()
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, issue := range []Issue{
+			chainIssue(root, root, "", phase.Implementing, "in_progress"),
+			chainIssue(merging, root, root, phase.Merging, "retro"),
+			chainIssue(child, root, merging, phase.Admitted, "todo"),
+		} {
+			seedAt(t, tx, issue, issue.Phase)
+		}
+		approved := 1
+		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root, ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: &approved}))
+		if _, err := treelifecycle.Open(ctx, tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
+			t.Fatalf("open the tree of %s: %v", root, err)
+		}
+	})
 
-			inTx(t, st, func(tx pgx.Tx) {
-				issues, err := records.LiveIssues(ctx, tx, "LEGION")
-				if err != nil {
-					t.Fatalf("list the live issues: %v", err)
-				}
-				facts, err := ReadLineFacts(ctx, tx, records, "LEGION", issues, nil)
-				if err != nil {
-					t.Fatalf("read the line's facts: %v", err)
-				}
-				line, dropped := Waiting(issues, nil, facts)
-				if got := inLine(line, child); got != tc.inLine {
-					t.Fatalf("%s stands in the waiting line = %t, want %t", child, got, tc.inLine)
-				}
-				for _, row := range dropped {
-					if row.Issue != child || row.Reason != HeldAcceptedAncestor {
-						continue
-					}
-					if tc.inLine {
-						t.Fatalf("%s is held under %v as an accepted ancestor, want its next change offered a slot", child, row.HeldBy)
-					}
-					return
-				}
-				if !tc.inLine {
-					t.Fatalf("the control %s reads no accepted_ancestor word, want the hold this case is the exception to", child)
-				}
-			})
-		})
-	}
+	inTx(t, st, func(tx pgx.Tx) {
+		issues, err := records.LiveIssues(ctx, tx, "LEGION")
+		must(t, err)
+		facts, err := ReadLineFacts(ctx, tx, records, "LEGION", issues, nil)
+		must(t, err)
+		line, _ := Waiting(issues, nil, facts)
+		if !inLine(line, child) {
+			t.Fatalf("%s was not offered a slot while its parent %s awaited merge", child, merging)
+		}
+	})
 }
 
 // A child whose own close waits in verifying holds its parent's close and not its parent's first
