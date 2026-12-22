@@ -304,14 +304,9 @@ const (
 // The conditions are the ones a resume by rule already uses (resume.go's booted), read for this
 // one claim: the issue is recorded and in the workflow, the worker of one of its steps that take
 // work is this claim's (readyStepOf), its tree does not linger, and its phase's terminating fact
-// has not arrived —
-// a root whose pull request merged into another issue's branch stands in merging, since that
-// merge moves nothing (record.PullRequest.MergedIntoIssueBase), and its merger must not be handed
-// merging again at every launch. A claim of another project's issue finds no record
-// here, as a claim of an issue nobody records finds none: the daemon's store reads no record of
-// another project (internal/daemon's projectRecords). A claim that holds a task is left alone: it
-// has work, and a second task would be a second prompt for work under way. So is a role a queued
-// row already covers (queuedRowCovers).
+// has not arrived. A recorded merge ends the merger's assignment even if the issue has not
+// entered verifying yet. The project's store reads no issue of another project. The ready event
+// gives no second task to a claim that holds work or is covered by an already queued row.
 //
 // The ready gives an update-round replacement its unfinished task before the silence sweep.
 // A matching completion record suppresses the automatic resume only for the same registered

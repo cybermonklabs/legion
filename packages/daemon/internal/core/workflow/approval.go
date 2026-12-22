@@ -321,7 +321,7 @@ func boundToOwn(t Task) Task {
 // the replacement's row for settling (workflowcore's settleSubject).
 func ReplacedAtMerge(t Task) bool {
 	return standing(t) == Merging && t.MergePull != 0 && t.PullNumber != 0 && t.PullNumber != t.MergePull &&
-		(t.PullState == PullRequestOpen || ownMergeTakes(t))
+		(t.PullState == PullRequestOpen || taskPullRequestMerged(t))
 }
 
 // resetForReplacement is the one rule for a replacement pull request at the task's merge

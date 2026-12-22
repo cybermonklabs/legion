@@ -30,11 +30,11 @@ const msNotOwn = "it is no task's own pull request"
 // another pull request, and the merge is taken into verifying at #43, by the last rerun's pass (the
 // core's rerunPassed, takesMergeNow) or by the engine's take of a merge with no rerun owed
 // (closeMerged). Before the fix the engine read the ended merge run's #42 as the task's own, so #43's
-// merge was another pull request's: no merge as own, the architect told so, and after a passed rerun
-// no take at all. A bound #42 that merged into another issue's branch instead (MergedIntoIssueBase)
-// is no merge of this issue, and #43, opened later onto main, carries its work: it is a replacement
-// as a closed #42's is (the quality and deep reviews at 0bb019a7: before that fix the stacked #42
-// stayed the task's own, so #43 was never bound and its review and merge counted for nothing).
+// merge went unrecognized and the task stayed at its merge even after the rerun passed.
+//
+// A legacy row records #42 as merged into another issue's branch, but not as the task's own merge.
+// There, #43 can replace it as it replaces a closed #42. When the merge event records bound #42 as
+// the task's own merge, it keeps that identity even if #43 is also open.
 //
 // The control is a pull request the merge is not bound to: #42 stands open, bound, on another base
 // (release/v1), and owes the reviewer's step after a push of new work; #43 opens onto the task's
@@ -153,6 +153,29 @@ func TestTheMergeStandsOnItsBoundPullRequestThroughItsTake(t *testing.T) {
 			t.Fatalf("after the App approved #42 task a owes %v on #%d, #42's approval %+v; want the rerun passed on #42, "+
 				"#42 approved at %s and its merger told to merge it", passed.Reruns, passed.MergePull, pr42.Approval, headTwo)
 		}
+	})
+	t.Run("the bound pull request merges while another pull request is open to main", func(t *testing.T) {
+		t.Parallel()
+		const target = "LEGION-209"
+		r := approvedAtItsMerge(t, key)
+		base := claim.IssueBranch(target)
+		seedRecord(t, r.pool, func(tx pgx.Tx) error {
+			_, err := tx.Exec(t.Context(), `update pull_requests set base = $1 where issue = $2 and number = 42`, base, key)
+			return err
+		})
+		r.at(time.Hour)
+		mustSpend(t, "#43 opens on the same task branch", r.apply("opened-43", intake.PullRequestOpened{Repo: repo, Number: 43,
+			Branch: claim.IssueBranch(key), Base: "main", HeadSHA: headTwo, UpdatedAt: r.engine.Now()}))
+		if bound, competing := taskOf(t, r.pool, r.engine, key).MergePull, msPull(t, r, 43); bound != 42 || competing.State != record.PullRequestOpen {
+			t.Fatalf("premise: the task is bound to #%d and #43 is %s, want bound #42 and an open #43", bound, competing.State)
+		}
+		mustSpend(t, "#42 merges into another issue's branch", r.apply("merged-42", intake.PullRequestMerged{Repo: repo, Number: 42,
+			Base: base, HeadSHA: headOne, MergeSHA: "merge-42", MergedAt: r.engine.Now()}))
+		if pr := msPull(t, r, 42); pr.State != record.PullRequestMerged || !pr.MergedIntoIssueBase || !pr.MergedAsOwn {
+			t.Fatalf("bound pull request #42: state %s, merged into another issue's branch %t, merged as own %t; want all three while #43 is open",
+				pr.State, pr.MergedIntoIssueBase, pr.MergedAsOwn)
+		}
+		issueStandsIn(t, r.pool, key, phase.Verifying)
 	})
 }
 

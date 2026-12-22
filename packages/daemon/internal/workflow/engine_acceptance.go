@@ -30,9 +30,8 @@ func endChildrenFirst(hold string) string {
 // instead.
 const endChildWords = record.StatusNotTakenYet + " " + record.EndChildRule
 
-// endRootWords is who ends a root whose merge moves nothing, a merge into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase): the end of the notice of that merge
-// (otherIssueBaseReason) and of a carried root's task in merging (writeCarriedPhase).
+// endRootWords names who can close a root whose own pull request did not merge.
+// otherIssueBaseReason uses it for a merge that is not the task's own.
 const endRootWords = "A person closes the root issue. `close_root` refuses it once its phase has started."
 
 // childrenLeave is what the awaiting-children notice (awaitingChildrenNotice) and the

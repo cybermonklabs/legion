@@ -261,7 +261,7 @@ func pullRequestNotes(issue record.Issue, at phase.Phase, pr *record.PullRequest
 		return "", nil
 	}
 	var text string
-	if at == phase.Retro && ownMergeTakes(pr) {
+	if at == phase.Retro && pr.State == record.PullRequestMerged {
 		text += openMergedFindingsClause
 	}
 	if at == phase.Merging && mergedForwardHead(*pr) {

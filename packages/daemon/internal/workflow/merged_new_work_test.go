@@ -940,7 +940,7 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 					if merged, err = record.NewStore().MergePullRequestRow(t.Context(), tx, waitChild); err != nil || merged == nil {
 						return err
 					}
-					paths, err := rig.engine.checkPathsAtClose(t.Context(), tx, []*record.PullRequest{merged})
+					paths, err := rig.engine.checkPathsAtClose(t.Context(), tx, rig.issue(waitChild), []*record.PullRequest{merged}, nil)
 					if err != nil {
 						return err
 					}

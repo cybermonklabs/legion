@@ -718,7 +718,8 @@ func TestTheRetroOfAMergeMadeBeforeTheSignOffNamesNoMerger(t *testing.T) {
 	if len(retros) != 1 {
 		t.Fatalf("starts of the retro at the sign-off = %+v, want one", retros)
 	}
-	const waits = "This issue is not closed: its pull request merged before the merge's start, so no merger runs, and the issue waits in verifying until the terms of its close are met, its checks among them."
+	const waits = "This issue is not closed: its pull request merged before the merge's start, so no merger runs, and the issue waits in verifying. " +
+		"It closes automatically only when its tasks are done or cancelled and its required checks pass as Dispatch computes them."
 	if !strings.Contains(retros[0].Task, waits) {
 		t.Fatalf("the retro's task of %s, whose pull request merged before the sign-off, = %q; want it to say %q", key, retros[0].Task, waits)
 	}
@@ -876,7 +877,8 @@ func TestTheMergeOfAParentHeldForItsChildrenLeavesItHeld(t *testing.T) {
 		if mergers := phaseStartsOf(supervises, phase.Merging); len(mergers) != 0 {
 			t.Fatalf("starts of the merger at the release = %+v, want none: the pull request merged already", mergers)
 		}
-		if retros := retroStartsOf(supervises); len(retros) != 1 || !strings.Contains(retros[0].Task, "the issue waits in verifying until the terms of its close are met, its checks among them") ||
+		if retros := retroStartsOf(supervises); len(retros) != 1 || !strings.Contains(retros[0].Task, "the issue waits in verifying. "+
+			"It closes automatically only when its tasks are done or cancelled and its required checks pass as Dispatch computes them.") ||
 			strings.Contains(retros[0].Task, "This issue is closed") {
 			t.Fatalf("starts of the retro at the release = %+v, want one, whose task says the issue waits in verifying and never that it is closed", retros)
 		}

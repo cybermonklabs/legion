@@ -534,7 +534,7 @@ func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bo
 		MovedBack: movedBack, Report: carried, Reason: reason, Failed: failed, FromAgentWait: fromAgent, Fresh: fresh})
 	st.rememberRunningAgent(t, step, claim)
 	st.tellEnded(ended)
-	if step.Phase == Merging && ownMergeTakes(t) {
+	if step.Phase == Merging && taskPullRequestMerged(t) {
 		st.emit(Effect{Kind: EffectTellCloseHolds, Merge: PullRequestKey{Repo: t.PullRepo, Number: t.PullNumber}})
 	}
 }
@@ -596,11 +596,11 @@ func startBusy(s State, t Task, step LineStep, claim string) bool {
 // takesMergeAtMove takes an already-recorded merge of the task's own pull request
 // when no link of the issue's set holds the close.
 func takesMergeAtMove(s State, t Task) bool {
-	return ownMergeTakes(t) && !s.CloseHeld
+	return taskPullRequestMerged(t) && !s.CloseHeld
 }
 
-// ownMergeTakes reads the merge state of the pull request bound to the task.
-func ownMergeTakes(t Task) bool {
+// taskPullRequestMerged reports whether the task's own pull request is recorded as merged.
+func taskPullRequestMerged(t Task) bool {
 	return t.PullState == PullRequestMerged
 }
 

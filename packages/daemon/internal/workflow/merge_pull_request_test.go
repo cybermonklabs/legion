@@ -294,7 +294,7 @@ func TestTheMergeOfAnIssueIsItsMergingTasksPullRequest(t *testing.T) {
 					LookID: "LOOKIDOFANEARLIERRUN000001", LookIDLook: 1, LookIDOpenedAt: checkOpened, OpenedGeneration: 2,
 				})
 				m.on(t, func(ctx context.Context, tx pgx.Tx, _, child record.Issue) error {
-					return m.engine.closeCheckOfARunThatLeft(ctx, tx, child, record.DoneStatus)
+					return m.engine.closeCheckOfARunThatLeft(ctx, tx, child, record.DoneStatus, nil)
 				})
 				if check := productionCheck(t, m.pool, "LEGION-209"); check == nil || check.Open() || check.Outcome != record.CheckNotRun {
 					t.Fatalf("the check of an earlier run after a done of LEGION-209 while #45 is open = %+v, want it closed as not run", check)
@@ -324,7 +324,7 @@ func openCheckOfMerge(ctx context.Context, tx pgx.Tx, e *Engine, child record.Is
 	if err != nil {
 		return err
 	}
-	paths, err := e.checkPathsAtClose(ctx, tx, merges)
+	paths, err := e.checkPathsAtClose(ctx, tx, child, merges, nil)
 	if err != nil {
 		return err
 	}

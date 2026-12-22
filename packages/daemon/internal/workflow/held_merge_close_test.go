@@ -332,6 +332,86 @@ func TestAChildClosesOnItsOwnChecksWithoutALaterMerge(t *testing.T) {
 	closedOnChecks(t, rig, waitChild)
 }
 
+// The child's own merge opens a production check. The later base merge must not open a second
+// one when the child closes on its checks, or leave a wait to open one later.
+func TestAStackedChildClosesWithOneProductionCheck(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, claim.RoleTester)
+	rig.seedRoot(phase.Implementing, "in_progress")
+	rig.seedChild(waitChild, phase.Merging, "retro")
+	base := claim.IssueBranch(waitRoot)
+	rig.fact(intake.PullRequestMerged{Repo: waitRepo, Number: waitChildNumber,
+		Base: base, HeadSHA: headTwo, MergeSHA: waitChildMerge, MergedAt: waitMergedAt})
+	rig.stands(waitChild, phase.Verifying, "testing")
+
+	passed := passing("c-child", waitChildMerge)
+	passed.ComparedWith[0].Branch = base
+	rig.read(waitChild, answerOf(waitChild, nil, passed))
+	if got := productionCheck(t, rig.pool, waitChild); got == nil || got.Number != waitChildNumber || got.MergeSHA != waitChildMerge || !got.Open() {
+		t.Fatalf("premise: the passing read opened %+v, want an open check on the child's merge", got)
+	}
+	rig.stands(waitChild, phase.Verifying, "testing")
+	rig.ranOut(waitChild, "close_read")
+	mustTake(t, "the child's production check passes", rig.report(waitChild, 1, "pass", "the build contains the child's merge", nil))
+	rig.fact(intake.PullRequestMerged{Repo: waitRepo, Number: waitRootNumber, Base: "main",
+		HeadSHA: headOne, MergeSHA: waitRootMerge, MergedAt: waitMergedAt.Add(time.Minute)})
+	rig.read(waitChild, answerOf(waitChild, nil, passed))
+	closedOnChecks(t, rig, waitChild)
+	assertWaitOf(t, rig.pool, waitChild, "", time.Time{})
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		checks, err := record.NewStore().ProductionChecksOfIssue(t.Context(), tx, waitChild)
+		if err != nil {
+			return err
+		}
+		if len(checks) != 1 || checks[0].Number != waitChildNumber || checks[0].MergeSHA != waitChildMerge || checks[0].Outcome != record.CheckRecorded {
+			t.Fatalf("after the child's close, production checks = %+v, want only the recorded pass on its own merge", checks)
+		}
+		return nil
+	})
+}
+
+func TestAStoppedChildTakesItsMergeWhenThePlanCancelsAnotherTask(t *testing.T) {
+	t.Parallel()
+	merging := stoppedBeforeItsFirstStep
+	merging.place, merging.needs = stepPlace(1), []string{"b"}
+	notStarted := planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskStopped}
+	rig := heldChild(t, merging, notStarted)
+	rig.mergeChild()
+	stoppedMergeNotice(t, rig, `task "b" is not done`)
+	rig.stands(waitChild, phase.Held, "todo")
+
+	updated := ownersPlan(t, waitChild, waitGeneration, 2, givenTask(t, "Do a.", "implementer", "reviewer"))
+	updated.Plan.ArtifactID = "plan-artifact"
+	mustTake(t, "select a plan that removes task b", rig.fact(updated))
+	if tasks := tasksOf(t, rig.pool, rig.engine, waitChild); len(tasks) != 1 {
+		t.Fatalf("the selected plan keeps tasks %+v, want only a", tasks)
+	}
+	rig.entryStands(waitChild, waitChildNumber, waitChildMerge, headTwo)
+}
+
+func TestFinishingTheOtherTaskStandsAStoppedChildInVerifyingAtItsMerge(t *testing.T) {
+	t.Parallel()
+	rig := heldChildAwaitingAttestation(t, false)
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		ctx, records := t.Context(), record.NewStore()
+		if err := records.SetPassedHead(ctx, tx, waitChild, waitGeneration, "b", "head-b"); err != nil {
+			return err
+		}
+		return records.SetJoinedHeads(ctx, tx, waitChild, waitGeneration, "b", "head-b", nil)
+	})
+	rig.mergeChild()
+	staysHeld(rig, phase.Implementing, PhaseStatus(phase.Implementing), "its merge before the input's attestation")
+
+	f := &attestationFixture{t: t, pool: rig.pool, engine: rig.engine, issue: rig.issue(waitChild)}
+	read, queued := f.queuedRead("b")
+	if !queued {
+		t.Fatal("no ancestry read was queued for b's passed head")
+	}
+	f.answerRead(read, "head-b", nil, map[string]string{record.HeadReadKey("b"): "head-b"})
+	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitChild), "b", record.TaskDone, stepPlace(1))
+	rig.entryStands(waitChild, waitChildNumber, waitChildMerge, headTwo)
+}
+
 // A child its merge stood in verifying from its task's stop stays there while a check of its goal
 // has no pass: the read that answers c-child with no result writes no done, and close-wait.md, which
 // the stored wait renders, names the check it waits for.

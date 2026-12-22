@@ -1628,7 +1628,7 @@ func sequences() []sequence {
 			},
 		},
 		{
-			name:    "a root takes its own merge even with the legacy into-issue-base marker",
+			name:    "a root takes its own merge into another issue's branch",
 			control: "declining an own merge because its base is another issue's branch leaves the task at merging",
 			start:   with(mergedAtRetro(), func(s *State) { intoIssueBase(s); asRoot(s) }),
 			steps: []step{

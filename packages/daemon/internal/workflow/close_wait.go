@@ -898,11 +898,9 @@ func (e *Engine) openCheckAtRead(ctx context.Context, tx pgx.Tx, issue record.Is
 // issue's generation and merge (record.ProductionCheck.CountsFor), since the opening and the term
 // read one rule, or the close would wait for an opening that nothing makes. The merges are its
 // merge snapshot (Issue.Merge), whose check the term waits for, and each other merge its record
-// admits as its run's (mergesOfRun), with its own merge (mergeOf), so each merge of the set, a
-// linked one included, has a check of its own and none replaces another. A merge into another
-// issue's branch (record.PullRequest.MergedIntoIssueBase) opens none here: its change reaches the
-// default branch only through a later merge, which the leave follows
-// (checkPathsAtClose). The read in verifying (openCheckAtRead) and the end of a next change
+// admits as its run's (mergesOfRun) that did not merge into another issue's branch. At closure,
+// checkPathsAtClose reads the assessments this opener recorded, so a later merge cannot open a
+// second check for work already assessed. The read in verifying (openCheckAtRead) and the end of a next change
 // with no pull request (endChange) open the checks of an issue in verifying here. No
 // check opens here while this process's boot has still to take the links of the running issues
 // (awaitsBoot): until then the store lacks each link Dispatch gained while no daemon of this
@@ -1985,7 +1983,7 @@ func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue reco
 // or when the issue still names a held merged row as its snapshot (heldSnapshotMerge).
 func (e *Engine) ownPullRequestMergedInRun(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	row, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
-	if err != nil || !ownMergeTakes(row) {
+	if err != nil || row == nil || row.State != record.PullRequestMerged {
 		return false, err
 	}
 	run, err := e.store.RunRetro(ctx, tx, issue.Key, issue.Generation)

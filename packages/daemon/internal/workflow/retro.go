@@ -508,9 +508,7 @@ func (e *Engine) retroScope(ctx context.Context, tx pgx.Tx, stood record.Issue) 
 
 // rootArchitectTopic is the Envoy role topic of the architect of issue's tree root: the role topic
 // prefix and that architect's claim token, as the daemon spells every role topic it publishes to.
-// A retro sends its findings there (R2), whichever architect owns the issue, after the issue's
-// close and where the issue's pull request merged into another issue's branch, since such an issue
-// never reaches a next change (findingsClause).
+// After an issue closes, its retro sends findings to that topic (findingsClause).
 func rootArchitectTopic(issue record.Issue) (string, error) {
 	token, err := stepClaim(issue, issue.Tree, claim.RoleArchitect)
 	if err != nil {
@@ -523,10 +521,8 @@ func rootArchitectTopic(issue record.Issue) (string, error) {
 // the same parent carries stays pending and goes to no one.
 const pendingSiblingClause = " A requirement that another open child of the same parent carries is pending and goes to no one."
 
-// findingsClause is what the task of a retro says of its findings (R2) after its issue's close, and
-// where its issue's pull request merged into another issue's branch: an unmet requirement goes to
-// the tree's root architect on its role topic, which puts it to the person as one decision. The
-// task also includes pendingSiblingClause.
+// findingsClause routes an unmet requirement from the retro of a closed issue to the root
+// architect and includes pendingSiblingClause.
 func findingsClause(topic string) string {
 	return " A requirement this retro finds unmet goes to the tree's root architect: publish it to " + topic +
 		", and that architect puts it to the person as one decision." + pendingSiblingClause

@@ -505,16 +505,15 @@ func (e *Engine) changeOpenedNoPullRequest(ctx context.Context, tx pgx.Tx, issue
 	return e.followedMerge(pr, issue.NextChangeFollowsRepo, issue.NextChangeFollows), nil
 }
 
-// followedMerge says whether pr, a pull request row of issue, is the merged pull request issue's
-// open change follows: the same repository (under the configured renames, without case) and the
-// same number (Issue.NextChangeFollowsRepo and NextChangeFollows). A pull request is named by both,
-// and the merge a change follows can be a linked pull request's in another repository whose number
+// followedMerge says whether pr is the merged pull request named by repo and number. Repository
+// names match without case and across configured renames. The merge a change follows may be of a
+// linked pull request in another repository whose number
 // the change's own pull request carries too. The change's start deletes that merge's row with every
 // row that is not open (record.Store.ClearChangeGeneration) but a row whose end was written while
 // its issue worked elsewhere (record's notOpen), and its opened and its merge delivered again write
 // it back, so such a row is no pull request of the change. It is the one rule of an open
-// change's end with no pull request (changeOpenedNoPullRequest) and of a held child's take of its
-// merge where its task stands (takeStoppedMerge).
+// change's end with no pull request (changeOpenedNoPullRequest) and of a merge observed while its
+// next change is open (followedChangeMerge).
 func (e *Engine) followedMerge(pr *record.PullRequest, repo string, number int) bool {
 	return pr != nil && pr.State == record.PullRequestMerged && pr.Number == number && e.sameRepository(pr.Repo, repo)
 }

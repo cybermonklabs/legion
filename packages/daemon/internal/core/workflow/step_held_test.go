@@ -53,7 +53,8 @@ func TestTheHeldNoticeNamesTheTopicNotifyServes(t *testing.T) {
 func TestAMergeAtAnotherHeadEndsAHeldCompletion(t *testing.T) {
 	t.Parallel()
 	words := "pull request acme/widgets#42 of task a is merged at head h1, not at this completion's commit h2, so this completion cannot move the task; nothing was recorded. " +
-		"If h1 holds your work, complete again with a report whose head is h1; otherwise open a pull request of the task's branch to its base and complete again."
+		"If h1 holds your work, complete again with a report whose head is h1; otherwise tell your architect what h1 lacks: " +
+		"it stops task a with stop_task, then gives a plan version with a new task in its place for that work."
 	intoIssue := heldPullRequest("h1")
 	intoIssue.State, intoIssue.MergedIntoIssueBase = PullRequestMerged, true
 	got, effects := Step(held(), pullRequestAt(300, intoIssue, true))

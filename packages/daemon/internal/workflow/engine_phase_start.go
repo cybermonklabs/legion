@@ -143,9 +143,10 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 		}
 		pr = pull.row
 	}
-	standing := record.MergedInMerging(pr, move.into)
+	merged := record.MergedInMerging(pr, move.into)
+	standing := merged
 	linkHolds := false
-	if record.MergedInMerging(pr, move.into) {
+	if merged {
 		holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key)
 		if err != nil {
 			return err
@@ -188,16 +189,11 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 			return err
 		}
 	}
-	if !record.MergedInMerging(pr, move.into) {
+	if !merged {
 		return nil
 	}
 	_, err = e.closeMerged(ctx, tx, s, pr, nil)
 	return err
-}
-
-// ownMergeTakes reads the recorded state of the caller's already-selected own pull request.
-func ownMergeTakes(pr *record.PullRequest) bool {
-	return pr != nil && pr.State == record.PullRequestMerged
 }
 
 // markRunStarted records that issue's run started now, at its own first phase: the run of issue

@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -48,47 +47,6 @@ func stackedClaim(t *testing.T, issue string, role claim.Role) claim.Token {
 		t.Fatal(err)
 	}
 	return token
-}
-
-func assertStackedMergeNotice(t *testing.T, pool *pgxpool.Pool, issue record.Issue) record.Notice {
-	t.Helper()
-	notices := noticesOf(t, pool, issue.Key, record.PRMergedIntoBaseNotice)
-	if len(notices) != 1 || notices[0].Role != claim.RoleArchitect {
-		t.Fatalf("merge notices for %s = %+v, want one %s for an architect", issue.Key, notices, record.PRMergedIntoBaseNotice)
-	}
-	notice := notices[0]
-	parent, child := stackedArchitect(t, issue.Tree), stackedArchitect(t, issue.Key)
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		walk, err := record.ReadOwnerWalk(t.Context(), record.NewStore(), tx, "acme", issue.Tree)
-		if err != nil {
-			return err
-		}
-		// Without the parent start, this fixture must route to the child's own architect.
-		if got, err := walk.Architect(issue, false); err != nil || got != child {
-			t.Fatalf("child's architect does not hold its role: walk from %s = %s, %v; want %s", issue.Key, got, err, child)
-		}
-		recipient, err := walk.Architect(issue, record.NoticeStartsAtParent(notice.Kind, notice.Role))
-		if err != nil {
-			return err
-		}
-		if recipient != parent {
-			t.Errorf("%s's architect did not get the %s notice: got %s, want %s", issue.Tree, notice.Kind, recipient, parent)
-		}
-		if recipient == child {
-			t.Errorf("%s's own architect got the %s notice, want none", issue.Key, notice.Kind)
-		}
-		return nil
-	})
-	return notice
-}
-
-func assertStackedNoticeNames(t *testing.T, notice record.Notice, merge intake.PullRequestMerged) {
-	t.Helper()
-	for _, want := range []string{fmt.Sprintf("#%d", merge.Number), merge.Base} {
-		if !strings.Contains(notice.Reason, want) {
-			t.Fatalf("merge notice = %q, want it to name %q", notice.Reason, want)
-		}
-	}
 }
 
 func assertStackedWait(t *testing.T, pool *pgxpool.Pool, issue, wantBase string, wantAfter time.Time) {
@@ -198,7 +156,7 @@ func TestAMergeIntoAProjectBaseIsTheIssuesMerge(t *testing.T) {
 }
 
 // The child's recorded own merge enters verifying even when the base names no live pull request.
-// This case varies the base, including names that legacy code classified as an issue or join branch.
+// The bases include another issue's branch and a join branch.
 func TestAChildsMergeIntoAnotherIssuesBranchWithNoPullRequestIsItsMerge(t *testing.T) {
 	t.Parallel()
 	const child, repo = "ACME-1", "acme/widgets"
@@ -813,10 +771,8 @@ func mergedIntoTheRootsBranch(t *testing.T) (*pgxpool.Pool, func(id string, fact
 	return pool, apply
 }
 
-// A stacked child's merge into another issue's branch is its merge (ownMergeTakes): it writes the
-// child's merge snapshot (merged), so after a person closes the child, its merge history answers
-// that merge (record.MergeHistoryAnswered, the snapshot's #43 at merge-43), and a later todo on it
-// reads merged work, not a run that merged nothing.
+// The child's own merge into another issue's branch writes its merge snapshot. After a person
+// closes the child, a later todo reads the recorded merge rather than a run that merged nothing.
 //
 // The fault it catches is a child's stacked merge that writes no snapshot, under which the closed
 // child's history is PARTIAL and a todo on it would rerun work that merged.

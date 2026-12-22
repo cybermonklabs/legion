@@ -38,9 +38,6 @@ const (
 	carriedHeldClosing   = " No worker works that phase, so the daemon starts none for it."
 	carriedMergedClosing = " Its pull request has merged, so the daemon starts no worker for that phase. The root moves into " +
 		"verifying, where it waits for its checks and the rest of its tree before the daemon closes it."
-	carriedStackedClosing = " Pull request #42 merged into `legion/LEGION-300`, so the daemon starts no worker for that phase. " +
-		"This merge closes nothing and moves no phase, so the root stays in merging. " +
-		"A person closes the root issue. `close_root` refuses it once its phase has started."
 	gateStandingClosing  = " Its own first phase starts only once its design gate opens."
 	readmittedClosing    = " Its own first phase starts only once its design gate opens again."
 	gateOpenInstructions = "Take it up in this turn, as your role says: claim it in Dispatch and take the tree up from where it stands."
@@ -48,7 +45,7 @@ const (
 
 // closings is every closing sentence above, which no task of the second rule carries.
 var closings = []string{freshClosing, carriedClosing, carriedOwnClosing, carriedHeldClosing, carriedMergedClosing,
-	carriedStackedClosing, gateStandingClosing, readmittedClosing}
+	gateStandingClosing, readmittedClosing}
 
 // openGateClosing is the closing of the task of a root whose design gate is open: what the task
 // holds after its instructions (gateOpenInstructions), which says what holds the root's first
@@ -744,12 +741,8 @@ func TestTheArchitectStartReadsWhetherAMemberOfTheTreeRuns(t *testing.T) {
 // the merge itself ended (PhaseFinished), so the promotion that opens its tree starts no merger
 // (admit's startMidPhaseMembers), and its architect's task says so rather than that the daemon
 // starts that phase's worker. The reader reads it from the record (ArchitectStartOf), over the
-// same pull request the promotion reads. A pull request that merged into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase) ended the merger's work too, but it is no merge of the
-// root: it closes nothing and moves no phase (merged, transition), so the task names the base it
-// merged into, says the root stays in merging and that a person closes it, as the merge's own
-// notice says (otherIssueBaseReason), and never that the root moves into verifying. The control
-// is the same root whose pull request is still open, whose merger the promotion does start.
+// same pull request the promotion reads. An own merge into another issue's branch gives the
+// same instruction as a merge to main. An open pull request is the control: its merger still starts.
 func TestTheArchitectTaskOfACarriedRootInMergingReadsWhetherItsPullRequestMerged(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -760,7 +753,7 @@ func TestTheArchitectTaskOfACarriedRootInMergingReadsWhetherItsPullRequestMerged
 		closing  string
 	}{
 		{"a pull request that has merged", record.PullRequestMerged, false, true, carriedMergedClosing},
-		{"a pull request that merged into another issue's branch", record.PullRequestMerged, true, true, carriedStackedClosing},
+		{"a pull request that merged into another issue's branch", record.PullRequestMerged, true, true, carriedMergedClosing},
 		{"a pull request still open", record.PullRequestOpen, false, false, carriedClosing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -797,9 +790,8 @@ func TestTheArchitectTaskOfACarriedRootInMergingReadsWhetherItsPullRequestMerged
 			if !strings.HasSuffix(task, tc.closing) {
 				t.Fatalf("the architect's start task = %q, want it to end %q", task, tc.closing)
 			}
-			if tc.stacked && strings.Contains(task, "verifying") {
-				t.Fatalf("the architect's start task = %q; it says the root moves into verifying, which a merge into another issue's "+
-					"branch never moves it to", task)
+			if strings.Contains(task, "A person closes the root issue") {
+				t.Fatalf("the architect's start task = %q; want no instruction to ask a person to close the root", task)
 			}
 		})
 	}

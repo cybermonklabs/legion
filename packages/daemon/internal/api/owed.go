@@ -259,12 +259,9 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 //     claim that holds one unconfirmed and has served no run serves none either.
 //   - The claim runs its task's current step or its first rerun at the merge. The tree does not
 //     linger, where a completion moves nothing, and the work is not merging with its pull request
-//     merged (record.MergedInMerging), which is what finishes merging (workflow.PhaseFinished) until the
-//     merge moves the issue on to verifying (closeMerged), or for good where the merge went into
-//     another issue's branch, which moves nothing (record.PullRequest.MergedIntoIssueBase). So a
-//     role whose phase has ended owes nothing, whatever it was handed: the issue moved to another
-//     role's phase or another step's role, to one no role works (awaiting_person,
-//     awaiting_children, done, held), or its tree closed. A merger in merging whose pull request is
+//     merged (record.MergedInMerging), which ends the merger's assignment even if the issue has
+//     not entered verifying yet. A worker whose phase has ended owes nothing, whatever task it
+//     received. A merger in merging whose pull request is
 //     not merged owes the merge, since the merger merges.
 //   - The claim is neither behind nor above the run's entry. A rerun must match its open run's
 //     entry exactly; for the ordinary phase where either entry is 0 nothing is compared. The

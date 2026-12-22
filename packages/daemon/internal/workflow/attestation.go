@@ -377,9 +377,8 @@ func (e *Engine) ownPullRequestMerged(ctx context.Context, tx pgx.Tx, issue reco
 	return err == nil && record.IssueMerged(pr), err
 }
 
-// inputDone is whether need holds no stopped merge (takeStoppedMerge): it is done, or its steps
-// passed and its own pull request merged, so it stands as merged, as the workflow core's gate reads
-// it (core/workflow's inputDone).
+// inputDone says whether a dependency is done or has passed its steps and merged its own pull
+// request into the issue's base. This is the workflow core's inputDone rule.
 func (e *Engine) inputDone(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, need record.PlanTask) (bool, error) {
 	if need.State == record.TaskDone {
 		return true, nil

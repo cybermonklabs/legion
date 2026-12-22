@@ -52,7 +52,7 @@
 //   - PullRequest: the pull request the record holds for the task the event names (workflow's
 //     scopePullRequestRow, a pull_requests row): State "" (none), "open", "merged" or "closed"; its
 //     Head, Repo, Number and Branch, and the Task whose pull request it is; MergedIntoIssueBase,
-//     the legacy marker for a merge into another issue's branch (merged_into_issue_base);
+//     the marker for a merge into another issue's branch (merged_into_issue_base);
 //     WorkingCopy, the working copy a jj command of a remedy names for Branch (workflow's
 //     Engine.WorkingCopyArg of the issue and Branch); and MergeForward, the record's ask that a role
 //     merge Base forward onto Head (record.PullRequest.MergeForward), which the merge-forward fence
@@ -81,7 +81,7 @@
 //     re-admission leaves the join wait it carries from a generation the issue left;
 //     PullState, PullHead and PullMergeForward, the pull request of its own branch and the record's
 //     merge-forward ask on it (as PullRequest.MergeForward); PullMergedIntoIssueBase, that the
-//     pull request merged into another issue's branch, a legacy marker that onMain still reads
+//     pull request merged into another issue's branch, a marker that onMain reads
 //     (record.PullRequest.MergedIntoIssueBase);
 //     and PassedHeadOnMain, that its last passed head is an ancestor of the head of the issue's base
 //     branch, the fact the loader reads with each task. Its work is on main (onMain) by either of
@@ -722,12 +722,11 @@
 // hands the architect the acceptance. A merging place takes a merge already made where T's own pull
 // request is recorded merged, never the unrelated pull request PullRequest holds, and CloseHeld
 // is false. Where CloseHeld, the merger is owed as at any place, and after the move's
-// phase-finished notice tell_close_holds has the runner tell the owner what holds the close, as the
-// engine's closeMerged does through tellHolds): its role's row there loses its completion; no
-// entry rises and no task is owed; every task still owed for that
-// place and role is mooted as entry superseded; T stands verifying at its merge; MergerOwed is
-// whether a run of the merger given its task stands there, the highest entry (the engine's
-// mergedEntry); the move's phase-finished notice follows; and take_merge asks the runner to take the
+// phase-finished notice tell_close_holds tells the owner what holds the close (tellHolds).
+// Otherwise the merge step loses its completion, raises no entry and owes no task. It moots
+// the tasks still owed for that place and role and sets T to verifying. MergerOwed records whether
+// the latest merger entry was given its task (mergedEntry). The phase-finished notice follows,
+// then take_merge asks the runner to take the
 // merge. The pull request's base does not decide the take.
 // A move holds the start of the place it reaches, entering nothing, in two cases, where from is the
 // phase T stood at:

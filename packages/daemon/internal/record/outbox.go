@@ -583,16 +583,14 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // changes that wait starts. No earlier release decodes any of them, so block A of the
 // done-by-checks migration deletes their unsent rows.
 //
-// `pr-merged-into-base` is written by workflow's merged when an issue's pull request merges
+// `pr-merged-into-base` is written when a pull request other than the task's own merges
 // into another Legion issue's branch (workflow's Engine.OtherIssueBase): a non-default branch
 // recorded as the head of another issue's pull request in the same project and repository, or
 // one whose name is another issue's Legion branch, whether or not that issue has a pull request
-// yet. The merge of the issue's own pull request closes no issue
-// and moves no phase; the merge of a pull request the issue links holds its close no longer, so
-// the close is judged again. The notice tells the architect
-// above a child, or a root's own architect, what the merge means for the issue and its production
-// check. Workflow's strandedNotice writes it too, at an issue's close or at a merge its production
-// check waited for, where the change of the issue's merge went on into another issue's join branch
+// yet. The merge of a pull request the issue links no longer holds its close, so the close is
+// judged again. The notice tells the architect what the merge means for the issue's checks.
+// Workflow's strandedNotice writes it too, at an issue's close or at a merge its production
+// check waited for, where the change went on into another issue's join branch
 // and stays there, so no production check opens or waits for it. Earlier releases decode outbox
 // payloads strictly and refuse this kind, so the way back of migration 20261130100000 deletes its
 // unsent rows before rollback.

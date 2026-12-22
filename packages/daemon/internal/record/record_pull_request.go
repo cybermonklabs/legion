@@ -448,7 +448,7 @@ func LetsImplementationMove(pr *PullRequest) bool {
 }
 
 // IssueMerged reports whether pr records a merge to the issue's base: merged, and not into another
-// issue's branch (MergedIntoIssueBase). This is the legacy test for reaching the base, not for
+// issue's branch (MergedIntoIssueBase). This tests whether the merge reached the base, not
 // whether a task's own pull request merged. Three readers hold no PullRequest and spell this rule
 // over their own fields: the merge evidence over a MergeEvidencePullRequest's State and
 // MergedIntoIssueBase (mergeEvidenceOf), and the store over the state and merged_into_issue_base
@@ -457,17 +457,10 @@ func IssueMerged(pr *PullRequest) bool {
 	return pr != nil && pr.State == PullRequestMerged && !pr.MergedIntoIssueBase
 }
 
-// MergedIntoIssueBranch reports whether pr records a merge into another Legion issue's branch
-// (MergedIntoIssueBase): merged, but not to the issue's base (IssueMerged). It is nil-safe: no pull
-// request recorded is no such merge.
-func MergedIntoIssueBranch(pr *PullRequest) bool {
-	return pr != nil && pr.State == PullRequestMerged && pr.MergedIntoIssueBase
-}
-
 // MergedInMerging is whether the issue stands in merging (at) with pr, its pull request, merged:
 // the fact that finishes merging, by the rule workflow.PhaseFinished applies, since the merger
 // merges and the merge then moves the issue on to verifying (workflow's closeMerged), where its
-// close waits for its checks and for the issues beneath it.
+// close waits for its checks and for the issues beneath it. A
 // merger in merging owes nothing once it holds (PhaseOwed), and owes the merge while the pull
 // request is not merged. A pull request the record does not hold (nil) is not merged.
 func MergedInMerging(pr *PullRequest, at phase.Phase) bool {
