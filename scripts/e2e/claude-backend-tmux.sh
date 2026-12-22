@@ -628,9 +628,9 @@ start_dispatch() {
   dispatch_base="http://127.0.0.1:$port_dispatch"
 }
 
-# The one setting under test is worker_backends; the design gate is off, so the architect's gate
-# registration starts planning with no human approval. One runtime.tmux.pane_env block holds every
-# plain variable the run adds to its panes. Every pane is told the run's mark (LEGION_E2E_RUN,
+# The design gate is off so the architect can finish the design without a person. One
+# runtime.tmux.pane_env block holds every plain variable the run adds to its panes.
+# Every pane is told the run's mark (LEGION_E2E_RUN,
 # which the sweep reads the run's processes by, run_marks, lib/process-tree.sh, and which a pane
 # inherits from no LEGION_* name of the daemon's) and the four XDG base directories under the
 # state directory, where an agent's configuration, cache, data and state belong to the run rather
@@ -1396,7 +1396,7 @@ begin architect-registers-the-gate
 architect_registers_gate "$issue" "the proof's"
 wait_for_phase "$issue" planning
 wait_for_worker "$issue" planner
-note "the design gate is off: the architect's registration started planning"
+note "the design gate is off: the architect's design report started planning"
 pass
 
 begin planner-handoff

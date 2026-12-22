@@ -131,8 +131,7 @@ type retroLive struct {
 	natsURL  string
 	// tree is the test root T, whose children each step closes; r2 and r3 are the two more roots
 	// steps 12 and 13 park and close, and r4 the root whose child's retro step 23 leaves open past
-	// r4's linger. Each is seeded at admitted with its design gate approved, so the boot starts its
-	// first phase.
+	// r4's linger.
 	tree, r2, r3, r4 string
 	root             *retroAgent
 	// seq is the Dispatch sequence the next envelope the driver publishes carries; number is the
@@ -243,15 +242,11 @@ func newRetroLive(t *testing.T) *retroLive {
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.github.url
 	r.d = startDaemonLogging(t, r.cfg, o, r.log())
-	r.root = r.register(r.tree, r.tree, claim.RoleArchitect)
-	r.note("booted the daemon over the proof's nats-server and its own PostgreSQL, with the Envoy listener beside the stand-ins; registered and readied %s's architect as session %s", r.tree, r.root.session)
+	r.root = r.startsPlanning(r.tree)
 	return r
 }
 
-// seedRoot records key as the daemon holds a root the moment its architect's spec is approved: at
-// admitted, handed to Legion, its gate opened, its lifecycle under the workflow, and its
-// architect's claim a launch a previous daemon began and never recorded, which the boot relaunches.
-// The boot's admission pass then starts its first phase, which is the start of its run.
+// The roots already have approved gates so the proof can play their architects without a person.
 func (r *retroLive) seedRoot(key, rank string) {
 	t := r.t
 	t.Helper()
@@ -348,8 +343,7 @@ func (r *retroLive) grandchildClosed() {
 	r.child = c
 	r.board.place(c, "triage", r.tree, false)
 	r.releaseBy(r.root, c)
-	r.startsPlanning(c)
-	childArchitect := r.register(c, r.tree, claim.RoleArchitect)
+	childArchitect := r.startsPlanning(c)
 	r.childArchitect = childArchitect
 	r.walkTo(c, phase.Implementing)
 	implementer := r.registerTask(c, r.tree, claim.RoleImplementer)
@@ -977,9 +971,7 @@ func (r *retroLive) expiredRootClosed() {
 // (tree_lifecycles.cleanup_started).
 func (r *retroLive) pastLingerTodoReservesCleanup() {
 	root := r.r4
-	r.waitIssue(root+" in planning", root, func(i api.Issue) bool { return i.Phase == phase.Planning })
-	architect := r.register(root, root, claim.RoleArchitect)
-	r.note("registered and readied %s's architect as session %s", root, architect.session)
+	architect := r.startsPlanning(root)
 	c := r.leaveRetroOpen(root)
 	mark := r.markOf(root, claim.RoleImplementer)
 	r.person(root, "done", "", true)
@@ -1030,12 +1022,7 @@ func (r *retroLive) pastLingerTodoReservesCleanup() {
 // its linger (step 12), root's architect is live before the park, and its retro's agent publishes
 // a finding to it and reports at once.
 func (r *retroLive) parkedRootClosed(root, status string, expired bool) {
-	r.waitIssue(root+" in planning", root, func(i api.Issue) bool { return i.Phase == phase.Planning })
-	var architect *retroAgent
-	if !expired {
-		architect = r.register(root, root, claim.RoleArchitect)
-		r.note("registered and readied %s's architect as session %s", root, architect.session)
-	}
+	architect := r.startsPlanning(root)
 	r.walkTo(root, phase.Implementing)
 	implementer := r.registerTask(root, root, claim.RoleImplementer)
 	implementer.endTurn()
@@ -1048,7 +1035,7 @@ func (r *retroLive) parkedRootClosed(root, status string, expired bool) {
 	})
 	implementer.end()
 	var architectFile string
-	if architect != nil {
+	if !expired {
 		r.until("the architect of "+root+" suspended with its session kept by the park", retroWait, func() bool {
 			held := r.d.claim(architect.token)
 			return held.State == string(supervise.StateSuspended) && held.SuspendedBy == string(supervise.SuspendedByDaemon)
@@ -1062,6 +1049,7 @@ func (r *retroLive) parkedRootClosed(root, status string, expired bool) {
 		r.until("every claim of "+root+" retired by its linger's end", retroWait*3, func() bool {
 			return r.d.claim(implementer.token).State == string(supervise.StateRetired)
 		})
+		architect.end()
 		r.note("read back: %s's linger ended early (its linger_close row brought due), and its implementer's claim is retired with its session kept", root)
 	}
 	mark := r.markOf(root, claim.RoleImplementer)
@@ -1080,7 +1068,7 @@ func (r *retroLive) parkedRootClosed(root, status string, expired bool) {
 	}
 	r.requireTaskOnce(root, mark)
 	r.note("read back: one retro task went to %s, resumed in its kept session file %s: %s", agent.token, file, firstLine(task.Message))
-	if architect == nil {
+	if expired {
 		r.completesRetro(root, agent, mark, 4)
 		return
 	}
@@ -1684,10 +1672,17 @@ func (r *retroLive) heldChild(parent string) string {
 	return key
 }
 
-// startsPlanning waits for key's first phase to start: the daemon shows it in planning.
-func (r *retroLive) startsPlanning(key string) {
+func (r *retroLive) startsPlanning(key string) *retroAgent {
 	r.t.Helper()
-	r.waitIssue(key+" in planning", key, func(i api.Issue) bool { return i.Phase == phase.Planning })
+	var tree string
+	r.waitIssue(key+" with its architect", key, func(i api.Issue) bool {
+		tree = i.Tree
+		return i.Architect != nil
+	})
+	architect := r.register(key, tree, claim.RoleArchitect)
+	reportOwnerDesign(r.t, r.d, architect.grant())
+	r.waitPhase(key, phase.Planning)
+	return architect
 }
 
 // waitIssue waits for GET /legion/v1/state to show key as want says.
