@@ -570,7 +570,7 @@ theorem pull_request_moves_on_own_row : MovesOnOwnRow step := by
     by_cases hJ : Judged T (stepRow s T)
     · rw [ite_eq_left hJ]
       have hC : Progress.CompletionsCompleted s → (stepRow s T).completed ≠ 0 :=
-        fun hc => hc _ (stepRow_kept s T hJ.2) hJ.2
+        fun hc => hc _ (stepRow_kept s T hJ.2.2) hJ.2.2
       by_cases hS : SettledAt p.pullRequest (stepRow s T).commit
       · rw [ite_eq_left hS]
         by_cases hl : s.lingers = false
