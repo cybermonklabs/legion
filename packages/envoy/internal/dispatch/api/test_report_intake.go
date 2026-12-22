@@ -9,48 +9,17 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/testreportwire"
 )
 
-type testReportInput struct {
-	Repository string           `json:"repository" required:"true"`
-	Commit     string           `json:"commit" required:"true"`
-	RunID      int64            `json:"run_id" required:"true"`
-	RunAttempt int              `json:"run_attempt" required:"true"`
-	RunKind    string           `json:"run_kind" required:"true" enum:"pull_request,group,main"`
-	Tests      []testReportTest `json:"tests" required:"true" nullable:"false"`
-}
-
-type testReportTest struct {
-	TestID  string            `json:"test_id" required:"true"`
-	Checks  []testReportCheck `json:"checks" required:"true" nullable:"false"`
-	Outcome string            `json:"outcome" required:"true" enum:"pass,fail,not_run"`
-}
-
-type testReportCheck struct {
-	Issue    string `json:"issue" required:"true"`
-	Block    string `json:"block" required:"true"`
-	Revision int    `json:"revision" required:"true"`
-}
-
-type testReportReceipt struct {
-	ReportID int64               `json:"report_id"`
-	Refused  []testReportRefusal `json:"refused" nullable:"false"`
-	Stale    []testReportStale   `json:"stale,omitempty"`
-}
-
-type testReportRefusal struct {
-	Issue  string `json:"issue"`
-	Block  string `json:"block"`
-	TestID string `json:"test_id"`
-}
-
-type testReportStale struct {
-	Issue           string `json:"issue"`
-	Block           string `json:"block"`
-	TestID          string `json:"test_id"`
-	Revision        int    `json:"revision"`
-	CurrentRevision int    `json:"current_revision"`
-}
+type (
+	testReportInput   = testreportwire.TestReportInput
+	testReportTest    = testreportwire.TestReportTest
+	testReportCheck   = testreportwire.TestReportCheck
+	testReportReceipt = testreportwire.TestReportReceipt
+	testReportRefusal = testreportwire.TestReportRefusal
+	testReportStale   = testreportwire.TestReportStale
+)
 
 func (s *server) postTestReport(w http.ResponseWriter, r *http.Request) {
 	credential := s.requireResultsCredential(w, r, "only a CI job's results token writes test reports")

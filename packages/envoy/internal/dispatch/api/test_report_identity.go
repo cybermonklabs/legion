@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
+	"github.com/sjawhar/envoy/internal/dispatch/testreportwire"
 )
 
 const (
@@ -227,15 +228,7 @@ func (s *server) testReportManualMode(ctx context.Context, run oauthwire.Run, ow
 		return "", githubUnanswered(artifactName, apicode.CheckRunUnreadable, err)
 	}
 	// GitHub's run response names the ref, not the requested commit or the scope of its tests.
-	var event struct {
-		RunID      int64  `json:"run_id"`
-		RunAttempt int64  `json:"run_attempt"`
-		Name       string `json:"event"`
-		Ref        string `json:"ref"`
-		SHA        string `json:"sha"`
-		Commit     string `json:"commit"`
-		Mode       string `json:"mode"`
-	}
+	var event testreportwire.ManualEventFields
 	if err := json.Unmarshal(data, &event); err != nil {
 		return "", githubUnanswered(artifactName, apicode.CheckRunUnreadable, err)
 	}
