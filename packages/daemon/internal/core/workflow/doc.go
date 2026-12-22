@@ -486,7 +486,9 @@
 //  4. r.Role is the architect: refuse 409 ACCEPTANCE_IS_SIGN_OFF; spent.
 //  5. r's scope is no task of the state: refuse 409 HANDOFF_NOT_CURRENT_PHASE (no step of the plan);
 //     spent.
-//  6. T is passed: refuse 409 HANDOFF_NOT_CURRENT_PHASE (waits for attestation); spent.
+//  6. T is passed and this report is not of its current stale-step run: refuse 409
+//     HANDOFF_NOT_CURRENT_PHASE (waits for attestation); spent. A merger cannot report while its
+//     task owes a stale step: refuse 409 STALE_STEPS_PENDING; unspent.
 //  7. On a task of a plan (ID not ""), the step's worker is entry's claim, or where no run is, the
 //     claim of the step at rolePlace(T, role) (OwnArchitect at the retro of a task whose owner does
 //     it), or none at place 0. A worker that is not r.Claim, both named: refuse 409

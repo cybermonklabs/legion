@@ -172,6 +172,8 @@ func TestRealGitHeadMovesAtAnOpenMerge(t *testing.T) {
 			if tc.newWork {
 				mergeHeadStanding(t, r, number, head, "", []int64{test, reviewAt, accept}, "hold")
 				signOff(http.StatusConflict)
+				r.waitProcessed(r.personReviews(number, "approved", head))
+				mergeHeadStanding(t, r, number, head, "", []int64{test, reviewAt, accept}, "hold")
 				for _, stale := range []struct {
 					phase   phase.Phase
 					session string
@@ -194,6 +196,10 @@ func TestRealGitHeadMovesAtAnOpenMerge(t *testing.T) {
 					}
 				}
 				mergeHeadStanding(t, r, number, head, head, []int64{accept}, "hold")
+				if code, body := r.complete(merger, api.HandoffCompleteRequest{Summary: "ready to merge", Commit: head}); code != http.StatusConflict ||
+					!strings.Contains(body, "STALE_STEPS_PENDING") {
+					t.Fatalf("merge preflight without renewed acceptance = %d %s, want STALE_STEPS_PENDING", code, body)
+				}
 				if got := r.d.claim(owner.token).Session; got != ownerSession {
 					t.Fatalf("renewed acceptance is on session %q, want original owner %s", got, ownerSession)
 				}

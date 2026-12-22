@@ -68,7 +68,7 @@ func TestAReturnedCarriedTaskIsItsChangesWork(t *testing.T) {
 		s := msBase()
 		s.Tasks = []Task{{ID: "a", State: TaskDone, At: 1, Line: []LineStep{impl}, EndedUnmerged: true}, tester, x}
 		st := &stepping{s: s, at: 200}
-		st.returnInput(0, 1, FailedInput{Task: "t", Input: "a"}, Handoff{})
+		st.returnInput(0, 1, FailedInput{Task: "t", Input: "a"}, Handoff{}, "")
 		a := st.s.Tasks[0]
 		if a.EndedUnmerged || a.State != TaskRunning {
 			t.Fatalf("a after its return = %s, marked %t; want running with no mark", a.State, a.EndedUnmerged)
