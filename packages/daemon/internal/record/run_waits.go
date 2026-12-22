@@ -74,7 +74,8 @@ func (s *Postgres) EndRunWait(ctx context.Context, tx pgx.Tx, ref StepRef, id, c
 	return written.RowsAffected() == 1, nil
 }
 
-// RunOfWait resolves a timer or news report to the stored run that owns its wait id.
+// RunOfWait resolves a wait's timer, and a send guard's check of a wait id, to the stored run that
+// owns that id. A news report reads its wait by its claim as well (RunOfClaimWait).
 func (s *Postgres) RunOfWait(ctx context.Context, tx pgx.Tx, issue, id string) (Run, bool, error) {
 	if issue == "" || id == "" {
 		return Run{}, false, errors.New("read a wait: its issue and id are required")
@@ -83,6 +84,22 @@ func (s *Postgres) RunOfWait(ctx context.Context, tx pgx.Tx, issue, id string) (
 		from step_starts where issue = $1 and declared_wait->>'id' = $2`, issue, id))
 	if err != nil {
 		return Run{}, false, fmt.Errorf("read wait %s of %s: %w", id, issue, err)
+	}
+	return run, found, nil
+}
+
+// RunOfClaimWait resolves a news report to the stored run of issue whose claim is token and whose
+// wait id is id, the whole id: the run of another claim is never the one it reads, whatever either
+// id holds; a report that names no claim reads no run. A timer names its wait by the id alone
+// (RunOfWait).
+func (s *Postgres) RunOfClaimWait(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, id string) (Run, bool, error) {
+	if issue == "" || id == "" {
+		return Run{}, false, errors.New("read a reported wait: its issue and id are required")
+	}
+	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+string(runColumns)+`
+		from step_starts where issue = $1 and claim = $2 and declared_wait->>'id' = $3`, issue, string(token), id))
+	if err != nil {
+		return Run{}, false, fmt.Errorf("read wait %s of %s on %s: %w", id, token, issue, err)
 	}
 	return run, found, nil
 }
@@ -104,7 +121,10 @@ func (s *Postgres) WaitingRuns(ctx context.Context, tx pgx.Tx, project string) (
 }
 
 // WaitEndCause reads whether run still owns its open phase and declaring session.
-// A same-session relaunch, release or update round changes none of these terms.
+// A same-session relaunch, release or update round changes none of these terms. The retro of no
+// phase is judged on its own run (RetroOfNoPhase): it moves the issue nowhere and holds neither
+// the merge nor the close, so neither the issue's standing nor its task's place at the merge
+// ends its wait.
 func WaitEndCause(ctx context.Context, records Store, tx pgx.Tx, issue Issue, run Run) (string, error) {
 	if run.Mark != RunOpen {
 		return "run ended", nil
@@ -112,6 +132,37 @@ func WaitEndCause(ctx context.Context, records Store, tx pgx.Tx, issue Issue, ru
 	if run.Ref.Generation() != issue.Generation {
 		return "new generation", nil
 	}
+	ownRun, err := RetroOfNoPhase(ctx, records, tx, run)
+	if err != nil {
+		return "", err
+	}
+	if !ownRun {
+		if cause, err := phaseWaitEndCause(ctx, records, tx, issue, run); err != nil || cause != "" {
+			return cause, err
+		}
+	}
+	rows, err := records.Phases(ctx, tx, issue.Key)
+	if err != nil {
+		return "", err
+	}
+	row, _ := StepRowOf(rows, run.Role, run.Ref.Task().String(), run.Ref.Place().Place)
+	if row.Completed() {
+		return "completed", nil
+	}
+	session, _, err := records.ClaimSession(ctx, tx, run.Claim)
+	if err != nil {
+		return "", err
+	}
+	if run.Wait != nil && session != run.Wait.Session {
+		return "fresh session", nil
+	}
+	return "", nil
+}
+
+// phaseWaitEndCause is the part of WaitEndCause that reads where the issue and the run's task
+// stand: the issue in the workflow, its tree neither closed nor lingering, and the run's step
+// open at its phase with its task neither held nor stopped (StepStands).
+func phaseWaitEndCause(ctx context.Context, records Store, tx pgx.Tx, issue Issue, run Run) (string, error) {
 	if !InWorkflow(issue) {
 		return "left the workflow", nil
 	}
@@ -137,20 +188,20 @@ func WaitEndCause(ctx context.Context, records Store, tx pgx.Tx, issue Issue, ru
 	if !stands {
 		return "step no longer open", nil
 	}
-	rows, err := records.Phases(ctx, tx, issue.Key)
-	if err != nil {
-		return "", err
-	}
-	row, _ := StepRowOf(rows, run.Role, run.Ref.Task().String(), run.Ref.Place().Place)
-	if row.Completed() {
-		return "completed", nil
-	}
-	session, _, err := records.ClaimSession(ctx, tx, run.Claim)
-	if err != nil {
-		return "", err
-	}
-	if run.Wait != nil && session != run.Wait.Session {
-		return "fresh session", nil
-	}
 	return "", nil
+}
+
+// RetroOfNoPhase is whether run is the step run of the open retro of no phase of its run, beside
+// the merge or after the close (RunRetro.Open), worked by that retro's agent: a retro run whose
+// claim is the agent the retro opened for. It reads the retro of the run's own issue and
+// generation; the run's task is the task that merges, whose retro it is.
+func RetroOfNoPhase(ctx context.Context, records Store, tx pgx.Tx, run Run) (bool, error) {
+	if run.Ref.Kind() != PlaceRetro {
+		return false, nil
+	}
+	retro, err := records.RunRetro(ctx, tx, run.Ref.Issue(), run.Ref.Generation())
+	if err != nil || retro == nil {
+		return false, err
+	}
+	return retro.Open() && retro.Agent == run.Claim, nil
 }
