@@ -5,7 +5,7 @@ import Cores.Workflow.Step
 namespace Workflow
 
 def needLets (s : State) (t need : Task) : Bool :=
-  if !merges need then isDone need || (s.attests && need.state == TaskPassed)
+  if !merges need || need.mergeMoved then isDone need || (s.attests && need.state == TaskPassed)
   else if taskAttestsInput s t need.id then isDone need || waitsAtMergeGate need || need.«at» > stepCount need
   else onMain need
 
@@ -194,6 +194,17 @@ example :
     (withReady (fun s _ => (s, [])) s e).2.map (fun f => (f.ready.task, f.ready.completedTask)) = [("c", "m")] ∧
       (selectAfter s s []).2 = [] ∧
       (withReady (fun s _ => (s, [])) { s with ownState := "admitted" } e).2 = [] := by
+  decide +kernel
+
+/-- A completed need off main no longer blocks an ordinary dependent when a later plan moved its merge. -/
+example :
+    let line := [{ (default : LineStep) with phase := Merging, role := Merger }]
+    let need : Task := { (default : Task) with id := "a", line, «at» := 1, state := TaskDone }
+    let waiting : Task := { (default : Task) with
+      id := "b", needs := ["a"], state := TaskRunning, waitingForNeeds := true }
+    let s : State := { (default : State) with tasks := [need, waiting] }
+    (readyTasks s).map (·.id) = [] ∧
+      (readyTasks { s with tasks := [{ need with mergeMoved := true }, waiting] }).map (·.id) = ["b"] := by
   decide +kernel
 
 end Workflow

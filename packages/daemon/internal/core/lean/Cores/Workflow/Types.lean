@@ -299,6 +299,8 @@ structure Task where
   firstStepAvailability : String := ""
   /-- The loader compares `PlanTask.BranchOf(issue.Key)` with `claim.IssueBranch(issue.Key)`. -/
   onIssueBranch : Bool := false
+  /-- The loaded line keeps a merge that the plan in force no longer gives the task. -/
+  mergeMoved : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where
