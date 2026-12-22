@@ -258,7 +258,10 @@ go_test(
         "resources:memory:2100",
         "x86_64",
     ],  # keep
+    # git: the workspace reads of its origin_held and round-read tests run `git --no-lazy-fetch`,
+    # which a runner's older host git refuses (exit 129).
     tools = [
+        "git",
         "jj",
         "omp",
         "uv",
