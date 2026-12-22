@@ -69,6 +69,7 @@ def before (onMain' : Bool) : State :=
                    phase := Testing, role := Tester, claim := cTester, attests := true, type := TypeTesting },
                  { (default : LineStep) with phase := Merging, role := Merger, claim := "LEG-7/merger" }],
         «at» := 1, state := TaskRunning, needs := ["a", "c"], joinedHead := "t0",
+        attestationTargets := some ["a", "c"],
         joinedInputs := [{ key := "a", head := "a0" }, { key := "c", head := "c0" }], joinAttempt := 1,
         pullState := PullRequestOpen, pullHead := "t1" }],
     runs := [

@@ -24,17 +24,16 @@ import (
 
 // legacyWaitConversionStamp is the stamp of 20261218200127_legacy_agent_waits, the migration that
 // gives each wait for an agent an earlier release wrote the workflow core's held start at the deploy.
-// A release that ships no such migration has none at or above it.
 const legacyWaitConversionStamp = 20261218200127
 
 // seedReadColumns are the migrations after legacyWaitConversionStamp that add a column this
 // release's reads of a plan name (record's planTaskColumns, planVersionColumns and
 // planTaskAttestations): 20261221042130_ended_unmerged, 20261221042131_verifying_over,
-// 20261221181800_carried_task_attestations, 20261222023602_start_fresh,
+// 20261221101726_plan_task_attests, 20261221181800_carried_task_attestations, 20261222023602_start_fresh,
 // 20261222043544_task_merger_debts, 20261222060122_plan_needs_recorded and
 // 20261222064132_task_started_base.
-var seedReadColumns = map[int]bool{20261221042130: true, 20261221042131: true, 20261221181800: true, 20261222023602: true,
-	20261222043544: true, 20261222060122: true, 20261222064132: true}
+var seedReadColumns = map[int]bool{20261221042130: true, 20261221042131: true, 20261221101726: true,
+	20261221181800: true, 20261222023602: true, 20261222043544: true, 20261222060122: true, 20261222064132: true}
 
 // missingHeldStarts names each task of s, the state the workflow core's loader gave for key, that
 // runs and waits for its agent with no held start of its own: a waiter of that task at s's
@@ -84,8 +83,8 @@ func waitingTasks(s coreworkflow.State) []string {
 // conversion of legacy waits left it: every embedded migration stamped below
 // legacyWaitConversionStamp, applied as the store applies one (the SQL and its schema_version row in
 // one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0. The
-// fixtures seed it through this release's store, whose reads of plan_tasks name the columns of
-// seedReadColumns, so those migrations, which add columns and touch no wait, are applied too. It
+// fixtures seed it through this release's store, whose plan reads and writes need the columns of
+// seedReadColumns, including attests. Those migrations add columns and touch no wait. The helper
 // answers a pool for the fixtures, with migratedPool's legacy-mode runs, and the store whose Migrate
 // is the deploy of this release: it applies what the binary embeds that the database lacks.
 func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Store) {

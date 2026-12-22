@@ -35,6 +35,7 @@ def firstStartCase (head : String) : State :=
                    phase := Implementing, role := Implementer, claim := "ia", implements := true }] },
       { (default : Task) with
         id := "d", state := TaskRunning, needs := ["a"]
+        attestationTargets := some ["a"]
         line := [{ (default : LineStep) with phase := Testing, role := Tester, claim := "t", attests := true }] }]
     runs := [{ (default : Run) with task := "a", place := 1, role := Implementer, claim := "ia", entry := 1, given := true }]
     rows := [{ (default : Row) with

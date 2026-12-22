@@ -729,6 +729,15 @@ test("the state fixture preserves each served task", () => {
   expect(issue?.tasks?.map((task) => task.id)).toEqual(["a", "b", "c", "d", "e"]);
 });
 
+test("state and issue record answers keep a task's explicit attestation targets", () => {
+  const task = { id: "integration", needs: ["a", "b"], attests: ["a"] };
+  const state = LegionStateResponse.parse(fixture("state-tasks.json"));
+  const issue = { ...state.issues["LEGION-208"], tasks: [task] };
+  const updated = { ...state, issues: { "LEGION-208": issue } };
+  expect(LegionStateResponse.parse(updated).issues["LEGION-208"]?.tasks).toEqual([task]);
+  expect(LegionIssueRecordResponse.parse(issue).tasks).toEqual([task]);
+});
+
 // The operator's list answers a keyset page with `next`, the token of the page's last claim, while
 // more claims follow, and answers its last page, and every answer that is no page, with none
 // (contract entry 20261205113131 operator-claims-page). A schema that drops or renames the key
@@ -2209,6 +2218,17 @@ test("register_plan answers what its version added and each task with its steps,
   expect(LegionPlanRegisterResponse.parse(several)).toEqual(several);
   const addsNone = { plan: { version: 3, added: [], tasks: several.plan.tasks } };
   expect(LegionPlanRegisterResponse.parse(addsNone)).toEqual(addsNone);
+  const explicit = {
+    plan: {
+      version: 4,
+      tasks: [
+        { id: "a", steps: ["implementer"] },
+        { id: "b", steps: ["implementer", "reviewer"] },
+        { id: "integration", steps: ["tester"], needs: ["a", "b"], attests: ["a"] },
+      ],
+    },
+  };
+  expect(LegionPlanRegisterResponse.parse(explicit)).toEqual(explicit);
   const atRetro = {
     plan: {
       version: 2,
@@ -2231,6 +2251,9 @@ test("register_plan answers what its version added and each task with its steps,
     { id: "a", steps: [], needs: null },
     { id: "a", steps: [], needs: [""] },
     { id: "a", steps: [], needs: "a" },
+    { id: "a", steps: [], attests: null },
+    { id: "a", steps: [], attests: [""] },
+    { id: "a", steps: [], attests: "a" },
   ]) {
     expect(
       LegionPlanRegisterResponse.safeParse({ plan: { version: 1, tasks: [task] } }).success

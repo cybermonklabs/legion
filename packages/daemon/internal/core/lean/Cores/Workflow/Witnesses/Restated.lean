@@ -89,6 +89,7 @@ def lateState : State := { (default : State) with
       line := [lineStep Implementing Implementer "i" true] },
     { (default : Task) with
       id := "d", «at» := 1, state := TaskRunning, wait := WaitAttestation, needs := ["a"],
+      attestationTargets := some ["a"],
       line := [{ (lineStep Reviewing Reviewer "v") with attests := true }] }],
   runs := [lateRun "a" Implementer "i", lateRun "d" Reviewer "v"],
   rows := [{ (default : Row) with

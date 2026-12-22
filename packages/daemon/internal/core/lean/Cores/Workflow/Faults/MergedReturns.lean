@@ -111,6 +111,7 @@ def passedAgain (tPull inPull : String) : State :=
     tasks := [doneInput "a" "ia" "a1" inPull, doneInput "c" "ic" "c1" inPull,
       { (default : Task) with
         id := "t", line := [testStep], «at» := 1, state := TaskRunning, needs := ["a", "c"], joinedHead := "t0",
+        attestationTargets := some ["a", "c"],
         joinedInputs := [{ key := "a", head := "a0" }, { key := "c", head := "c0" }], joinAttempt := 1,
         pullState := tPull, pullHead := "t1" }],
     runs := [{ (default : Run) with task := "a", place := 1, role := Implementer, claim := "ia", entry := 1, given := true },

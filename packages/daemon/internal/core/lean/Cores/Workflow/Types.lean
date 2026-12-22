@@ -286,6 +286,7 @@ structure Task where
   (`record.PullRequest.ForwardRead`): the answer to the read a pass of the task asked (`EffectReadForward`), `from` ""
   where none is. -/
   forward : Forward := default
+  attestationTargets : Option (List String) := none
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where
