@@ -8,6 +8,7 @@ The Job starts PostgreSQL 18 and, unless `--no-nats` is set, a NATS server with 
 CI's Bazel targets with `services = ["postgres"]`, which hold these packages' tests, run on `//bazel/postgres:server`: `bazel/postgres/pg_server.sh` on the Bazel-pinned PostgreSQL 18.7.
 The Job runs `.github/workflows/ci.yaml`'s Postgres service image beside the tests instead, with that server's settings: the command line that `.github/scripts/postgres-service-settings.sh --command` prints, the `en_US.utf8` locale the image makes its database with, and the password verifier at one SCRAM iteration.
 It also has the service's password and a 1 GiB `/dev/shm`.
+Both servers require password authentication over TCP, including connections from the test container over the pod's shared loopback interface.
 Two differences remain:
 
 - The image is PostgreSQL 18.6, not 18.7.

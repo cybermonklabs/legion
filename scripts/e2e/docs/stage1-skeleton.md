@@ -122,3 +122,4 @@ In every merge group and train, a test leg of `.github/workflows/ci.yaml` runs `
 That job installs `tmux` (`.github/actions/install-tmux`), without which the daemon refuses to start, and the pinned `jj` (`.github/actions/install-jj`), which the daemon resolves at boot and refuses to start without.
 The test runner provides `psql` and libpq.
 The hosted proof in `.github/workflows/e2e.yaml` also uses the runner's PostgreSQL client and connects to that workflow's PostgreSQL service.
+Both workflows require password authentication over TCP, including on the database container's loopback interface.

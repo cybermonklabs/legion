@@ -2551,7 +2551,7 @@ test("dry-run carries steps, environment and race into its Job", () => {
     expect(server?.env).toContainEqual({ name: "POSTGRES_PASSWORD", value: ciPostgresPassword });
     expect(server?.env).toContainEqual({
       name: "POSTGRES_INITDB_ARGS",
-      value: `-c scram_iterations=${bazelScramIterations}`,
+      value: `--auth-host=scram-sha-256 -c scram_iterations=${bazelScramIterations}`,
     });
     expect(server?.securityContext).toEqual(pod.containers[0]?.securityContext);
     const shm = server?.volumeMounts.find((mount) => mount.mountPath === "/dev/shm");
