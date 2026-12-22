@@ -510,6 +510,7 @@ func storedRosterSentAt(t *testing.T, conn *pgx.Conn) time.Time {
 // comment of the seed's big issue is given other text between the head's reads and the base's, and
 // the run must fail naming the bodies that carry it.
 func TestEveryChangedV1ReadAnswersTheBaseBytes(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	started := time.Now()
 	older := baseBuild(t)

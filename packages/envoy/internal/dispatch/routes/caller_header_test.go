@@ -634,9 +634,9 @@ func (walk *callerWalk) send(t *testing.T, row callerRow, probe callerProbe, cre
 //     not counted.
 //
 // A row that resolves no caller says why, and none of its answers carries the header.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through captureAccessLog), whose access-log lines say whether each request's credential resolved.
 func TestEveryAuthenticatedAnswerNamesItsCaller(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault, through
-	// captureAccessLog), whose access-log lines say whether each request's credential resolved.
 	started := time.Now()
 	rig := newCallerRig(t)
 	logged := captureAccessLog(t)
@@ -705,9 +705,9 @@ func (rig *callerRig) readWithLine(t *testing.T, logged *logBuffer, credential c
 // GET /api/v2/me, so the two reads resolve their callers alike. The count of answers the cache
 // wrote (listAnswerCache.answered) is the api package's own and no route of it answers it, so this
 // package reads the line.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through captureAccessLog), whose access-log lines count each read's statements.
 func TestAKeptCommentListAnswerNamesEachRequestsOwnCaller(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault, through
-	// captureAccessLog), whose access-log lines count each read's statements.
 	rig := newCallerRig(t)
 	logged := captureAccessLog(t)
 	alice := rig.cookie(t, "alice's cookie", callerAlice, testSigningKey)

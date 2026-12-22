@@ -65,8 +65,9 @@ func agentsListLine(t *testing.T, logged *logBuffer, agent string) (line string,
 // client goes (awaitRosterWaits), so the leaving read ends in readRouteRoster's wait rather than
 // before it. The server's clock stands still (clocktest.Held), so no fetch bound or listener
 // window ends the held call in place of the client.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestAnAgentsListWhoseClientLeftWhileItWaitedIsLoggedClosed(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	listenerURL, calls, release := heldRosterListener(t)
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listenerURL, clock: clocktest.Held()})
 	served.rosters.ttl = pastTheRun
@@ -104,8 +105,9 @@ func TestAnAgentsListWhoseClientLeftWhileItWaitedIsLoggedClosed(t *testing.T) {
 // (routeRosterTimeout) ends the call, and its line says 503, not 499: a listener's silence stays a
 // server fault. The bound is armed on the server's clock, a fake the test moves to it once the call
 // has reached the listener, as TestAListenerThatDoesNotAnswerHoldsAReadOnlyForTheFetchBound does.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestAnAgentsListWhoseListenerTimedOutIsStillLogged503(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	fake := clocktest.New(rosterTestStart)
 	listenerURL, calls, _ := heldRosterListener(t)
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listenerURL, clock: fake})

@@ -99,9 +99,9 @@ func whoamiLineStatus(t *testing.T, logged *logBuffer) int {
 // and no line of the run says 5xx. The session store's read waits on the request's own context and
 // ends with that context's error, as a database read on the request's context ends once its client
 // has gone; the client leaves only once the read has begun, so the request ends inside the read.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through captureAccessLog).
 func TestAWhoamiWhoseClientLeftDuringTheSessionReadIsLoggedClosed(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault, through
-	// captureAccessLog).
 	reading := make(chan struct{}, 1)
 	handler := whoamiOnSessions(t, sessionReads{read: func(ctx context.Context, _ string) (int64, bool, error) {
 		select {
@@ -133,9 +133,9 @@ func TestAWhoamiWhoseClientLeftDuringTheSessionReadIsLoggedClosed(t *testing.T) 
 // fails under a live client is answered 500 IDENTITY_ERROR and logged a 5xx, never 499, and the
 // store's error is in the log on a WARN or ERROR line, so an operator reading a 500 of whoami can
 // tell what the read failed on.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through captureAccessLog).
 func TestAWhoamiWhoseSessionStoreFailsIsStillAFault(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault, through
-	// captureAccessLog).
 	const storeFault = "the session store stopped answering the whoami fault control"
 	handler := whoamiOnSessions(t, sessionReads{read: func(context.Context, string) (int64, bool, error) {
 		return 0, false, errors.New(storeFault)
