@@ -3,6 +3,7 @@ package e2e
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/hooks"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -68,10 +70,11 @@ func TestDevboxGuards(t *testing.T) {
 			r, c, sid := bootDevboxGuards(t, m, guards, options, nil,
 				guardCall("bash", "command", "cat notes.txt"),
 				guardCall("bash", "command", "ls && echo x > f"),
-				guardCall("bash", "command", "ps | grep x"))
+				guardCall("bash", "command", "ls && cat notes.txt"),
+				guardCall("bash", "command", "ps | head -n1"))
 			r.file("work/notes.txt", "private fixture text")
 			runGuardPrompt(t, c, sid)
-			checkGuardCalls(t, r, sid, "has a dedicated tool, `read`", "has a dedicated tool, `write`", "")
+			checkGuardCalls(t, r, sid, "has a dedicated tool, `read`", "has a dedicated tool, `write`", "has a dedicated tool, `read`", "")
 			if _, err := os.Stat(filepath.Join(r.workDir, "f")); !os.IsNotExist(err) {
 				t.Fatalf("denied redirection created f or stat failed: %v", err)
 			}
@@ -151,6 +154,17 @@ func TestDevboxGuards(t *testing.T) {
 				runGuardPrompt(t, c, sid)
 				const want = "failed: it exited"
 				checkGuardCalls(t, r, sid, want, want, want, want, want)
+				failed := map[string]int{}
+				for _, ev := range ofKind(r.events(sid), event.KindHookRan) {
+					ran := decode[event.HookRan](t, ev)
+					if ran.Status != hooks.StatusFailed {
+						t.Errorf("hook %s (%s) on %s did not fail: %s", ran.HookID, ran.Matcher, ran.CallID, ran.Status)
+					}
+					failed[ran.Subject]++
+				}
+				if want := map[string]int{"bash": 2, "write": 2, "edit": 2, "apply_patch": 2, "read": 1}; !maps.Equal(failed, want) {
+					t.Errorf("failed hooks per tool = %v, want %v", failed, want)
+				}
 			})
 			t.Run("timeout", func(t *testing.T) {
 				r, c, sid := bootDevboxGuards(t, m, guards, []string{"--sleep", "40"}, nil, guardCall("read", "path", "notes.txt"))

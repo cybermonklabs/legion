@@ -31,7 +31,12 @@ function toolCall({ tool_name, tool_input: args }: HookInput): Call {
     case "Edit":
       return {
         toolName: "edit",
-        input: { path: args.file_path, old_text: args.old_string, new_text: args.new_string },
+        input: {
+          path: args.file_path,
+          old_string: args.old_string,
+          new_string: args.new_string,
+          replace_all: args.replace_all,
+        },
       };
     case "apply_patch":
       return { toolName: "edit", input: { input: args.patch } };
