@@ -79,9 +79,11 @@ func (input attestationInput) write(r *http.Request) (workflowstore.AttestationW
 
 // putIssueAttestation answers PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place}:
 // the issue held to exist first (404 ISSUE_NOT_FOUND), the writer to its daemon
-// (requireIssueDaemon), then the write under the issue's lock (lockRecordedIssue), answering the
-// attestation as it stands after it. A write whose attempt and entry are below the ones the
-// attestation holds answers it as it stands and writes nothing.
+// (requireIssueDaemon), then the write in a transaction that opens holding the issue's owner shared,
+// waited for before it began, as a step's and a plan's write open (writeIssueStep), and locks the
+// issue's row there (lockRecordedIssue), answering the attestation as it stands after it. A write
+// whose attempt and entry are below the ones the attestation holds answers it as it stands and
+// writes nothing.
 func (s *server) putIssueAttestation(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
@@ -96,7 +98,7 @@ func (s *server) putIssueAttestation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.StepInput, err.Error())
 		return
 	}
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginHolding(r.Context(), issueOwner(key).holdShared())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
