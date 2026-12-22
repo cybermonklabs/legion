@@ -57,8 +57,8 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 		s.writeFailure(w, r, http.StatusConflict, "ATTESTATION_WAITING", attestationWaitingMessage(p.plan, task))
 		return nil, false
 	}
-	// A shared failure can name the joined head even when the input has a newer pass.
-	inputs, ready := workflowcore.SharedReturnReadInputs(*p.issue, p.plan, p.task, place.Position, row, role, verdict, failedTasks)
+	// The core selects the heads for a rerun or a report of older work.
+	inputs, ready := workflowcore.CompletionReadOverride(*p.issue, p.plan, p.task, place.Position, row, role, verdict, failedTasks)
 	if !ready {
 		inputs, ready = p.plan.CompletionInputs(p.task, place.Position)
 	}

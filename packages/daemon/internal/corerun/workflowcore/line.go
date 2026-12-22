@@ -26,7 +26,7 @@ type line struct {
 	overNamed bool
 }
 
-func SharedReturnReadInputs(issue record.Issue, stored *record.StoredPlan, task string, position int, row record.PhaseRow, role claim.Role, verdict string, failed []string) (map[string]string, bool) {
+func CompletionReadOverride(issue record.Issue, stored *record.StoredPlan, task string, position int, row record.PhaseRow, role claim.Role, verdict string, failed []string) (map[string]string, bool) {
 	state := workflow.State{Attests: stored.TaskAttestations, Tasks: make([]workflow.Task, 0, len(stored.Tasks))}
 	var reporting workflow.Task
 	for _, l := range linesOf(stored) {
@@ -47,7 +47,7 @@ func SharedReturnReadInputs(issue record.Issue, stored *record.StoredPlan, task 
 	if row.Decision != nil {
 		reportRow.Decision.State = row.Decision.State
 	}
-	inputs, ready := workflow.SharedReturnReadInputs(state, reporting, int64(position), reportRow, workflow.Report{
+	inputs, ready := workflow.CompletionReadOverride(state, reporting, int64(position), reportRow, workflow.Report{
 		Role: string(role), Verdict: verdict, FailedTasks: failed,
 	})
 	if !ready {

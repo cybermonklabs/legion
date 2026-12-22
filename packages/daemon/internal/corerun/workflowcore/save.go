@@ -222,13 +222,6 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		if !ok || !l.planned {
 			continue
 		}
-		// The stale steps that run again in place at the merge are the core's alone (S3): written
-		// whenever the step changed them.
-		if !slices.Equal(task.Reruns, before.Reruns) {
-			if err := c.store.SetTaskReruns(ctx, tx, issue.Key, issue.Generation, task.ID, task.Reruns); err != nil {
-				return "", err
-			}
-		}
 		// Each rise of the task's count of returns is one return, counted once (Engine.RecordPass: the
 		// pass and its phase pair, and the deployment's hooks that count it), a return to the place it
 		// stood at among them, whose pair is `<phase>-<phase>`.
@@ -291,6 +284,12 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 				if err := queueReady(ctx, issue.Key, task.ID, claim.Role(role)); err != nil {
 					return "", err
 				}
+			}
+		}
+		// Moving the task to passed clears the old queue. Save this step's new queue after that move.
+		if !slices.Equal(task.Reruns, before.Reruns) {
+			if err := c.store.SetTaskReruns(ctx, tx, issue.Key, issue.Generation, task.ID, task.Reruns); err != nil {
+				return "", err
 			}
 		}
 		if err := c.saveRetroHeld(ctx, tx, issue, l, before, task); err != nil {

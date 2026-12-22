@@ -523,12 +523,15 @@ func completionInputs(s State, t Task, place int64, fails bool) ([]Input, bool) 
 	return inputs, true
 }
 
-// SharedReturnReadInputs supplies the heads for a route's ancestry read when the ordinary input
-// snapshot is not ready. Step judges the report again after the read.
-func SharedReturnReadInputs(s State, t Task, place int64, row Row, r Report) ([]Input, bool) {
+// CompletionReadOverride supplies the heads for an in-place rerun or a delayed failure.
+// Step judges the report on the current record again after the ancestry read.
+func CompletionReadOverride(s State, t Task, place int64, row Row, r Report) ([]Input, bool) {
 	inputs := attestedInputs(s, t, place)
 	fails := reportFails(r, row)
 	_, code, _ := attestationReport(t.ID, inputs, r.FailedTasks, fails)
+	if code == "" && rerunWaits(t, place) {
+		return completionInputs(s, t, place, fails)
+	}
 	if fails && code == "" {
 		for _, id := range inputs {
 			input, _ := taskOf(s.Tasks, id)
