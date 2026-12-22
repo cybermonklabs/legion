@@ -31,3 +31,9 @@ func withSubWorkflowWitness(state State) State {
 	}
 	return state
 }
+
+func TestSubWorkflowReportAnswerGoldens(t *testing.T) {
+	t.Parallel()
+	golden(t, "sub-workflow-report.json", SubWorkflowReportResponse{Taken: true})
+	golden(t, "sub-workflow-report-unchanged.json", SubWorkflowReportResponse{Unchanged: true})
+}
