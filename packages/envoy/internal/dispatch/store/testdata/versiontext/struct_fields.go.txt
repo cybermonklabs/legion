@@ -1,0 +1,16 @@
+package structfields
+
+// treeSource is the SQL fragments of one kind of row, which a later function joins into its
+// statements.
+type treeSource struct{ kind, columns, from, filter string }
+
+// versionSource names the table in one field and the version's markdown in another.
+var versionSource = treeSource{
+	kind:    "version",
+	columns: `'', stored.id::text, stored.markdown`,
+	from:    `artifact_versions stored`,
+	filter:  `stored.created_at < $1`,
+}
+
+// vectorSource writes its fields in order, with no names: its type is a struct the package declares.
+var vectorSource = treeSource{"vector", `stored.id::text, stored.search`, `artifact_versions stored`, `true`}
