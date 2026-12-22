@@ -1806,7 +1806,16 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 				}
 				if project != "" {
 					judged.step = keptCopyEnd
-					judged.publishes = false
+					if judged.report == nil {
+						item, reason := judged.item, judged.drop.reason
+						judged.report = func() {
+							cfg.messagesDelivered.Inc([2]string{"delivery_status", "failed"})
+							cfg.logger.DeliveryLog(slog.LevelWarn, "listener dropped a kept role message without waking its controller sender",
+								"", item.Topic, item.EventID, "failed",
+								slog.String("role", role), slog.String("source_session", item.SourceSession),
+								slog.Uint64("sequence", stored.Sequence), slog.String("reason", string(reason)))
+						}
+					}
 				}
 			}
 		}

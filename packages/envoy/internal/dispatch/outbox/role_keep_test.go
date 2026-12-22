@@ -166,12 +166,9 @@ func (p *keepRecorder) keeps() []keptPublish {
 	return append([]keptPublish(nil), p.kept...)
 }
 
-// roleClaimStub is a role-claim store and session reader with one claim and no session at all,
-// for a test that resolves a role without a NATS server: holder is the session the claim names,
-// empty for a role no session claims. Every session read answers "no record", which this build
-// judges session.Gone, so a claim this store names is always a lapsed one whose claim stands:
-// no resolution releases one (dispatch://INFRA-392).
+// roleClaimStub answers one claim so a test can resolve that role without a NATS server.
 type roleClaimStub struct {
+	role   string
 	holder string
 	// seenAgo dates a record on the clock that judges it, when Holder reads it.
 	// Zero means there is no session record.
@@ -181,14 +178,17 @@ type roleClaimStub struct {
 
 const retainedHolder = "ses_restored"
 
-func liveClaim(holder string) roleClaimStub {
-	return roleClaimStub{holder: holder, seenAgo: time.Millisecond, windows: roles.Windows{Now: roleRigNow}}
+func liveClaim(role, holder string) roleClaimStub {
+	return roleClaimStub{role: role, holder: holder, seenAgo: time.Millisecond, windows: roles.Windows{Now: roleRigNow}}
 }
 
 // unclaimedRoles is the store in which no role is claimed.
 var unclaimedRoles = roleClaimStub{}
 
-func (s roleClaimStub) RoleClaim(context.Context, string) (envoystore.RoleClaim, error) {
+func (s roleClaimStub) RoleClaim(_ context.Context, role string) (envoystore.RoleClaim, error) {
+	if role != s.role {
+		return envoystore.RoleClaim{}, nil
+	}
 	return envoystore.RoleClaim{HolderSessionID: s.holder}, nil
 }
 
@@ -344,7 +344,7 @@ func TestARoleRouteToAnUnresponsiveHolderErrsWithNothingKept(t *testing.T) {
 	const role = "kept-unresponsive"
 	database, broker, event := keptRoleEvent(t, "T-1", role)
 	publisher := &keepRecorder{}
-	claim := liveClaim(retainedHolder)
+	claim := liveClaim(role, retainedHolder)
 	claim.seenAgo = session.LiveWindow + time.Minute
 	deps := Deps{Store: database, Publisher: publisher, Broker: broker, RoleClaims: claim, Sessions: claim}
 

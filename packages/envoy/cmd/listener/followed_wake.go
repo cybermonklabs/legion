@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strconv"
 	"sync"
@@ -10,6 +11,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -197,11 +199,14 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 			started = true
 		}
 		reports.Go(func() error {
-			if !controllerAgentSubject(sessionID, subject) && !controllerHumanMention(subject, item.Source, item.Topic, item.Payload) {
+			if !controllerAgentSubject(sessionID, subject) {
 				ctx, cancel := clock.WithShownTimeout(cfg.clk(), context.Background(), legionRegistryReadBound())
-				project, err := controllerClaimProject(ctx, cfg.registry, sessionID)
+				err := controllerFramePermission(ctx, cfg.registry, sessionID, subject, controllerHumanMention(subject, item.Source, item.Topic, item.Payload))
 				cancel()
-				if err != nil || project != "" {
+				if errors.Is(err, errControllerFrameRefused) {
+					return nil
+				}
+				if err != nil {
 					return err
 				}
 			}

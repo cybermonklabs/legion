@@ -7,6 +7,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -94,6 +95,61 @@ func TestAReleaseThatKeepsEveryTopicItNamedLeavesTheRecordWhole(t *testing.T) {
 	assertInterestTopicsForSession(t, reg, holder, releaseKeptTopic, roleTopic)
 	// Nothing left the record, so the release answers no topic at all.
 	assertRemovedTopics(t, removed)
+}
+
+func TestDeregistrationKeepsAPendingControllerMarker(t *testing.T) {
+	t.Parallel()
+	const role, holder = "legion-acme-controller", "ses_pending_controller_grant"
+	reg, _, _, _ := clockedColdRegistry(t)
+	if _, err := reg.Upsert(Interest{SessionID: holder, MachineID: "machine"}, []string{releaseKeptTopic}); err != nil {
+		t.Fatal(err)
+	}
+	lane := contracts.RoleTopicPrefix + role
+	req := RoleClaimRequest{
+		Role: role, SessionID: holder, MachineID: "machine", ClientInstanceID: roleClaimInstance,
+		BeforeTry: func(ctx context.Context, _ RoleClaim) error {
+			assertRoleHolder(t, reg, role, "")
+			assertInterestTopicsForSession(t, reg, holder, releaseKeptTopic, lane)
+			if _, err := reg.Remove(ctx, holder, nil, RoleReleaseAuthority{ClientInstanceID: roleClaimSecondInstance}, nil); err != nil {
+				return err
+			}
+			// Read before SetRoleWithPrevious's final repair has a chance to mask the deletion.
+			assertInterestTopicsForSession(t, reg, holder, lane)
+			return nil
+		},
+	}
+	if _, err := reg.SetRoleWithPrevious(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	assertRoleHolder(t, reg, role, holder)
+	if _, err := reg.Remove(t.Context(), holder, nil, releasedByItsProcess, nil); err != nil {
+		t.Fatal(err)
+	}
+	assertRoleHolder(t, reg, role, "")
+	assertInterestMissing(t, reg, holder)
+}
+
+func TestDeregistrationCannotEraseTheRegrantedControllerMarker(t *testing.T) {
+	t.Parallel()
+	const role, holder = "legion-acme-controller", "ses_regranted_controller"
+	reg := releasableRoleClaim(t, role, holder, roleClaimInstance)
+	lane := contracts.RoleTopicPrefix + role
+	raced := &putBeforeDeleteKeyValue{
+		KeyValue: reg.watcher.KV().Legacy(),
+		beforeDelete: func() {
+			assertRoleHolder(t, reg, role, "")
+			claimRoleAs(t, reg, holder, "example-host", role, roleClaimSecondInstance)
+		},
+	}
+	useKV(t, reg, raced)
+	if _, err := reg.Remove(t.Context(), holder, nil, releasedByItsProcess, nil); !errors.Is(err, ErrInterestTopicsNotRemoved) {
+		t.Errorf("deregistration racing the new grant = %v, want %v", err, ErrInterestTopicsNotRemoved)
+	}
+	claim := storedRoleClaim(t, reg, role)
+	if claim.HolderSessionID != holder || claim.ClientInstanceID != roleClaimSecondInstance {
+		t.Fatalf("the new grant did not land: %+v", claim)
+	}
+	assertInterestTopicsForSession(t, reg, holder, releaseKeptTopic, lane)
 }
 
 // The whole of the incident, on one session id: a first process takes the role and renews it; it

@@ -246,6 +246,8 @@ project's `slack_channels` names, for as long as it holds the controller role.
 The listener delivers app mentions from people on those topics, not mentions from bots or ordinary channel messages.
 General subscriptions such as an issue or a GitHub repository do not reach the controller.
 The controller keeps its own inbox and role delivery while it holds the role.
+The listener mutes saved follows while the controller holds its role. It restores them when the role ends.
+The Slack webhook is the only HTTP entry point that can publish an app mention.
 
 An agent replies in a thread, or posts a new message in a channel, with the `slack_post` tool, as
 the same Slack app. The listener holds no Slack token: the tool asks the

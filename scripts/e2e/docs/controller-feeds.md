@@ -12,7 +12,8 @@ bash scripts/e2e/controller-feeds.sh --control ordinary-route
 
 The run creates two projects whose daemons publish no controller session to Dispatch because Priority 0 authority is off.
 Each controller still takes its Envoy role.
-The driver writes through the Dispatch HTTP application programming interface and counts copies and turns in the controller transcripts.
+The driver writes through Dispatch's HTTP API. It counts immediate feeds and their turns in the controller transcripts.
+For retained feeds, it checks for one card and confirms that the controller's model receives its event. The event can arrive in the startup turn.
 
 - Project A gets six messages: issue creation, issue close, priority level, priority title, priority membership and priority deletion.
 - Project B gets three messages: priority title, priority membership and priority deletion.

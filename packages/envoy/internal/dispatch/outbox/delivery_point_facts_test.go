@@ -58,7 +58,7 @@ func TestDeliveredToIsAPointFactTheFenceDoesNotDrop(t *testing.T) {
 
 	// The claim store names the session recordingPublisher takes a role forward to, so a
 	// forward is acknowledged unless the publisher fails it.
-	claim := liveClaim(roleHolder)
+	claim := liveClaim(role, roleHolder)
 	publisher := &recordingPublisher{failSummary: payloadSummary(earlier, "")}
 	outbox := holding(t, Deps{Store: database, Publisher: publisher, Broker: broker,
 		RoleClaims: claim, Sessions: claim})

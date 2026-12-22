@@ -196,6 +196,8 @@ func (r *Registry) SetRole(sessionID, machineID, role string, soft bool, superse
 // refuses this one rather than being overwritten by it. A nil IfClaimRevision claims as before.
 func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest) (Interest, error) {
 	roleTopic := contracts.RoleTopicPrefix + req.Role
+	_, controller := bus.ControllerNoticeLane(req.Role)
+	marker := Interest{SessionID: req.SessionID, MachineID: req.MachineID}
 	// The claim's own work runs under tries, which ends a reserve before ctx does, so the rollback
 	// of a claim that wrote nothing still has that reserve of ctx's budget (claimCleanupContext):
 	// a claim whose tries ran to their end is answered inside ctx's deadline, rollback included.
@@ -223,7 +225,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 		return Interest{}, &ErrRoleHeld{Role: req.Role, Holder: oldSessionID}
 	}
 
-	item, err := r.UpsertWithin(tries, Interest{SessionID: req.SessionID, MachineID: req.MachineID}, []string{roleTopic}, req.Sent)
+	item, err := r.UpsertWithin(tries, marker, []string{roleTopic}, req.Sent)
 	if err != nil {
 		return Interest{}, err
 	}
@@ -353,6 +355,9 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 		heldByClaimant := heldBySession && current.HeldByProcess(req.ClientInstanceID)
 		conditionalLoss := req.IfClaimRevision != nil && holderErr == nil && bus.IsCASConflict(err)
 		if heldByClaimant && !conditionalLoss {
+			if controller {
+				return r.upsertWithin(cleanup, marker, []string{roleTopic}, true, req.Sent)
+			}
 			return item, nil
 		}
 		if holderErr != nil {
@@ -375,14 +380,13 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 	}
 	oldSessionID = oldClaim.HolderSessionID
 	r.setOwnRoleHolder(req.Role, req.SessionID, revision, epoch)
-	// A claim of another process of this session that wrote nothing can have taken the topic back
-	// off the record between this claim's merge of it and its write: its rollback decides on a read
-	// of the claim made before that write landed (restoreClaimTopic). The topic is merged again,
-	// in the reserve of ctx's budget, which writes nothing while the record carries it; a merge that
-	// fails is logged and changes nothing the claim answers, since the claim record, which every
-	// role route reads, stands.
+	// A concurrent rollback can have removed the marker while this grant was in flight. Confirm
+	// it now. A controller grant must advance the revision even if it reuses a live row: the
+	// previous process can have fenced a deregistration on that row after releasing its grant.
 	ensureCtx, cancelEnsure := r.claimCleanupContext(ctx)
-	if ensured, ensureErr := r.UpsertWithin(ensureCtx, Interest{SessionID: req.SessionID, MachineID: req.MachineID}, []string{roleTopic}, req.Sent); ensureErr == nil {
+	ensured, ensureErr := r.upsertWithin(ensureCtx, marker, []string{roleTopic}, controller, req.Sent)
+	cancelEnsure()
+	if ensureErr == nil {
 		item = ensured
 	} else {
 		r.logger().Warn("registry role claim could not confirm its role topic on the claimant's interest record",
@@ -390,7 +394,6 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 			slog.String("session_id", req.SessionID),
 			slog.String("error", ensureErr.Error()))
 	}
-	cancelEnsure()
 	if oldSessionID != "" && oldSessionID != req.SessionID {
 		err := r.removeInterestTopics(ctx, oldSessionID, []string{roleTopic}, req.Sent)
 		switch {
@@ -418,6 +421,9 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 				slog.String("error", err.Error()),
 			)
 		}
+	}
+	if controller && ensureErr != nil {
+		return Interest{}, fmt.Errorf("confirm the controller role %s's interest marker after recording its grant: %w", req.Role, ensureErr)
 	}
 	return item, nil
 }

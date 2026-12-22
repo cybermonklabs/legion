@@ -1829,6 +1829,10 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// are: a reader of each takes an event there as its publisher's own, and on the listener
 		// beside envoy-dispatch and on the webhook listener no grant refuses a caller of this route
 		// the lane (publisherLanes).
+		if controllerSlackMention(request.Topic) {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "only the Slack webhook publishes app mentions", "topic")
+			return
+		}
 		for _, lane := range publisherLanes {
 			if strings.HasPrefix(request.Topic, lane.prefix) {
 				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
@@ -4314,7 +4318,7 @@ func (d *listenerDeps) registerPass(
 // answer waits for none of it.
 func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger) http.HandlerFunc {
 	// registrationAnswer renews the role claims and assembles the response on both paths.
-	registrationAnswer := func(ctx context.Context, body listenerwire.SubscribeRequest, requested []string, hold *edgeTopicHold, released []string, registered registeredSession) (listenerwire.SubscribeResponse, map[string]struct{}) {
+	registrationAnswer := func(ctx context.Context, body listenerwire.SubscribeRequest, requested []string, hold *edgeTopicHold, released, muted []string, registered registeredSession) (listenerwire.SubscribeResponse, map[string]struct{}) {
 		item, plan, delivery := registered.row, registered.plan, registered.delivery
 		// A topic this registration did not store, and one it stored that no stream subject
 		// captures yet, is named in a warning, with the rest of the registration stored, rather
@@ -4360,6 +4364,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			uncaptured = d.consumers.uncapturedTopics(ctx, requested)
 		}
 		warnings := make([]string, 0)
+		for _, topic := range muted {
+			warnings = append(warnings, fmt.Sprintf("%s is muted while this session holds the controller role", topic))
+		}
 		for _, topic := range requested {
 			if bus.ReachesPrivateStreamSubject(body.SessionID, topic, plan.Roles) {
 				warnings = append(warnings, fmt.Sprintf("%s was not registered: it reaches a private stream subject (another session's inbox, a failed-delivery lane, or a Legion controller notice lane), and of those a session registers only its own agent subject, %s, and the notice lane of a project whose controller role it holds",
@@ -4625,7 +4632,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			writeEdgeReleaseRefusal(ctx, w, err)
 			return
 		}
-		controllerRefusal, err := d.controllerSubscriptionRefusal(ctx, body.SessionID, body.Topics)
+		muted, controllerRefusal, err := d.controllerSubscriptionPolicy(ctx, body.SessionID, body.Topics)
 		if err != nil {
 			writeBusUnavailable(w, err)
 			return
@@ -4639,9 +4646,14 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// (edge_frames.go). It is recorded before the registration writes the session's entry, so
 		// the relay the entry's write starts already has it.
 		d.consumers.admitHeld(r, body.SessionID)
-		// Keep the desired topics in the row so a role ending can restore existing follows.
-		// The consumer and relay check the standing claim separately.
-		requested := append(slices.Clone(body.Topics), contracts.LegacyAgentSubject(body.SessionID))
+		// The merge keeps saved muted topics. Do not add one back if another listener removed it.
+		requested := make([]string, 0, len(body.Topics)+1)
+		for _, topic := range body.Topics {
+			if !slices.Contains(muted, topic) {
+				requested = append(requested, topic)
+			}
+		}
+		requested = append(requested, contracts.LegacyAgentSubject(body.SessionID))
 		// Every requested topic is planned: the merge drops a private-subject topic from the plan
 		// (store.MergedTopics), each pass keeps out of its plan the topics the session's consumer
 		// filter leaves out as no topic it can follow (planWithoutLeftOut), which the answer names
@@ -4707,7 +4719,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			if d.afterRegistrationUnlock != nil {
 				d.afterRegistrationUnlock(body.SessionID)
 			}
-			answer, _ := registrationAnswer(ctx, body, requested, hold, released, registered)
+			answer, _ := registrationAnswer(ctx, body, requested, hold, released, muted, registered)
 			fenceCtx, cancelFence := clock.WithShownTimeout(d.clk(), r.Context(), knownRecordWriteBound())
 			holds := d.known.LeaderHoldsAdmission(fenceCtx, body.SessionID, admission)
 			cancelFence()
@@ -4747,7 +4759,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		if d.afterRegistrationUnlock != nil {
 			d.afterRegistrationUnlock(body.SessionID)
 		}
-		answer, uncaptured := registrationAnswer(ctx, body, requested, hold, released, registered)
+		answer, uncaptured := registrationAnswer(ctx, body, requested, hold, released, muted, registered)
 		// The answer goes through answerRegistration, which writes the session's known-session
 		// record first, fenced on the admission above, and the registration's "listener subscribe"
 		// line just before its 200; its comment states the rule every answer of this route keeps,

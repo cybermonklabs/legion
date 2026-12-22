@@ -133,7 +133,13 @@ func (r *Registry) releaseRoleClaims(ctx context.Context, sessionID string, topi
 // or skips one no KV call can delete. Nothing can say whose that claim is either, so it stands
 // for no topic, and the one the caller named is removed from the record like any other.
 func (r *Registry) releaseRoleClaim(ctx context.Context, sessionID, role string, release RoleReleaseAuthority) (bool, error) {
-	claim, err := r.RoleClaim(ctx, role)
+	var claim RoleClaim
+	var err error
+	if _, controller := bus.ControllerNoticeLane(role); controller {
+		claim, err = r.RoleClaimFromLeader(ctx, role)
+	} else {
+		claim, err = r.RoleClaim(ctx, role)
+	}
 	if errors.Is(err, bus.ErrRefused) {
 		r.logger().Warn("role registry left a stored claim it cannot read to the role reaper", slog.Int("key_bytes", len(role)), slog.String("error", err.Error()))
 		return false, nil
@@ -431,11 +437,31 @@ func (r *Registry) releaseReadExpiredRoleClaim(ctx context.Context, role string,
 // grant made since that read is left standing, as it is where the view names the role, and a
 // release that failed has already ended this one. That scan releases each claim from the record
 // it delivered rather than reading it again, and says there what that costs.
-func (r *Registry) releaseAllRoleClaims(ctx context.Context, sessionID string, topics []string, release RoleReleaseAuthority) error {
+// It returns the controller roles this request was authorized to release. All other markers
+// in the row must survive: the role can still belong to another process or be awaiting a grant.
+func (r *Registry) releaseAllRoleClaims(ctx context.Context, sessionID string, topics []string, release RoleReleaseAuthority) ([]string, error) {
 	weighed, viewErr := r.weighedRoles(sessionID, topics)
+	var released []string
 	for _, role := range weighed {
-		if _, err := r.releaseRoleClaim(ctx, sessionID, role, release); err != nil {
-			return err
+		if _, controller := bus.ControllerNoticeLane(role); !controller {
+			if _, err := r.releaseRoleClaim(ctx, sessionID, role, release); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		claim, err := r.RoleClaimFromLeader(ctx, role)
+		if err != nil {
+			return nil, err
+		}
+		if !release.frees(claim, sessionID) {
+			continue
+		}
+		stands, err := r.releaseReadRoleClaim(ctx, sessionID, role, claim, release)
+		if err != nil {
+			return nil, err
+		}
+		if !stands {
+			released = append(released, role)
 		}
 	}
 	// weighedRoles returns only RolesHeldBy's refusal, which is only ErrRoleViewNotReady -
@@ -444,9 +470,9 @@ func (r *Registry) releaseAllRoleClaims(ctx context.Context, sessionID string, t
 	// failed returned above, so the loop weighed every role of weighed, and the scan leaves them
 	// all alone.
 	if viewErr != nil {
-		return r.releaseAllRoleClaimsByScan(ctx, sessionID, weighed, viewErr, release)
+		return released, r.releaseAllRoleClaimsByScan(ctx, sessionID, weighed, viewErr, release)
 	}
-	return nil
+	return released, nil
 }
 
 // releaseAllRoleClaimsByScan releases every claim sessionID holds that the role bucket holds a

@@ -78,8 +78,8 @@ func TestControllerFeedsLive(t *testing.T) {
 
 	aWant := []controllerFeedExpected{{"created", created, ""}, {"closed", created, ""}, {"level", memberA, ""}, {"priority", shared, "title"}, {"membership", memberA, moved}, {"priority", moved, "deleted"}}
 	bWant := []controllerFeedExpected{{"priority", shared, "title"}, {"membership", memberB, moved}, {"priority", moved, "deleted"}}
-	assertControllerFeedProof(t, a, db, baseline, "FEEDA", aWant)
-	assertControllerFeedProof(t, b, db, baseline, "FEEDB", bWant)
+	assertControllerFeedProof(t, a, db, baseline, "FEEDA", aWant, false)
+	assertControllerFeedProof(t, b, db, baseline, "FEEDB", bWant, false)
 	if t.Failed() {
 		return
 	}
@@ -100,14 +100,16 @@ func TestControllerFeedsLive(t *testing.T) {
 	baseline = controllerFeedHorizon(t, db)
 	kept := createControllerFeedIssue(t, a, "FEEDA", "Record work while the role is empty", "")
 	awaitControllerFeedRow(t, db, baseline, "FEEDA", true)
-	controllerFeedOperator(t, a, "retry", map[string]bool{"freshSession": true})
+	// The controller's operator path uses the suspended session's exact ID to start fresh.
+	controllerFeedOperator(t, a, "forget-session", map[string]string{"session": previous})
+	controllerFeedOperator(t, a, "resume", nil)
 	if !testwait.Holds(paneReady, time.Second, func() bool {
 		holder, state, err := a.roleHolder(a.controller)
 		return err == nil && holder != "" && holder != previous && state == notify.StateLive
 	}) {
 		t.Fatalf("release: no new controller took the role from %s", previous)
 	}
-	assertControllerFeedProof(t, a, db, baseline, "FEEDA", []controllerFeedExpected{{"created", kept, ""}})
+	assertControllerFeedProof(t, a, db, baseline, "FEEDA", []controllerFeedExpected{{"created", kept, ""}}, true)
 
 	session := a.controllerSession()
 	launch := a.rt.current(a.controller)
@@ -153,7 +155,7 @@ func TestControllerFeedsLive(t *testing.T) {
 	}) {
 		t.Fatalf("restart: no replacement process made the same holder %s live", session)
 	}
-	assertControllerFeedProof(t, a, db, baseline, "FEEDA", []controllerFeedExpected{{"created", waiting, ""}})
+	assertControllerFeedProof(t, a, db, baseline, "FEEDA", []controllerFeedExpected{{"created", waiting, ""}}, true)
 }
 
 func requireControllerFeedPublication(t *testing.T, r *controllerInboundRig, project string) int64 {
@@ -266,7 +268,7 @@ func drainControllerFeed(t *testing.T, r *controllerInboundRig, db *pgxpool.Pool
 	r.awaitInboundIdle(r.controller)
 }
 
-func assertControllerFeedProof(t *testing.T, r *controllerInboundRig, db *pgxpool.Pool, after int64, project string, want []controllerFeedExpected) {
+func assertControllerFeedProof(t *testing.T, r *controllerInboundRig, db *pgxpool.Pool, after int64, project string, want []controllerFeedExpected, replayed bool) {
 	t.Helper()
 	rows, err := db.Query(t.Context(), `
 		select id, payload->>'text',
@@ -306,8 +308,15 @@ func assertControllerFeedProof(t *testing.T, r *controllerInboundRig, db *pgxpoo
 			t.Fatalf("feed %d has no text", feed.id)
 		}
 		observer.await(t, func(input controllerInboundInput) bool {
-			return input.EventID == feed.eventID() && input.Card && input.StartedTurn &&
-				controllerInboundFeedText(input.Text) == feed.text
+			if input.EventID != feed.eventID() || !input.Card || controllerInboundFeedText(input.Text) != feed.text {
+				return false
+			}
+			if replayed {
+				// A kept copy can join the startup turn before its separate startup prompt.
+				// Verify its text reaches the actual model input, not merely the transcript.
+				return r.standin.turnsHolding("id: "+feed.eventID()+`\n`) > 0
+			}
+			return input.StartedTurn
 		})
 	}
 	r.awaitInboundIdle(r.controller)
@@ -329,6 +338,10 @@ func assertControllerFeedProof(t *testing.T, r *controllerInboundRig, db *pgxpoo
 		if count != 1 {
 			t.Fatalf("feed copies: %s controller read feed %d %d times, want once", project, feed.id, count)
 		}
+	}
+	if replayed {
+		t.Logf("%s: %d retained feed messages reached the model, once each in the transcript", project, len(feeds))
+		return
 	}
 	t.Logf("%s: %d controller feed messages started one turn each", project, len(feeds))
 }

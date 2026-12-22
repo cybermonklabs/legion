@@ -56,7 +56,7 @@ func TestRecordBatchTakesAPrefixOfTheStoreLockOrder(t *testing.T) {
 	broker := events.NewBroker()
 	route := "role:" + role
 	seedIssue(t, database, key, &route)
-	claim := liveClaim(holder)
+	claim := liveClaim(role, holder)
 	deps := Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker,
 		RoleClaims: claim, Sessions: claim}
 	event := appendEvent(t, database, broker, model.Event{

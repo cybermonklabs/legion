@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -64,32 +63,23 @@ func interestRevision(t *testing.T, interests natsgo.KeyValue, sessionID string)
 	return entry.Revision()
 }
 
-// TestAFreshPlanThatDiffersFromTheKeptRowTakesTheFullPath follows a session that holds its
-// project's controller role, and so follows the role's notice lane, from its claim to the role
-// claim reaper's freeing of it. The session's process hands the role back naming no process, so the
-// claim, which names that process, is marked handed back and not freed (store.RoleClaim.HandedBack),
-// and no registration renews it; the reaper's pass then frees it. The plan the next heartbeat makes
-// from the cache no longer gives the session the lane, so that heartbeat takes the full path, warns
-// that the lane was not registered, and leaves the lane out of the interest row and the consumer's
-// filter; the heartbeat after it takes the unchanged path.
+// A handed-back controller claim still restricts its saved follows until the reaper frees it.
+// The first heartbeat after that release must re-filter even when its requested topics did not
+// change. The following heartbeat can use the unchanged path.
 func TestAFreshPlanThatDiffersFromTheKeptRowTakesTheFullPath(t *testing.T) {
 	t.Parallel()
 	c := newHeartbeatCase(t, causeRigConfig{})
 	interests := openInterestBucket(t, c.url)
-	s := newCauseSession(t, "fresh_plan", "notifications.team.fresh-plan", causeControllerLane)
+	s := newCauseSession(t, "fresh_plan", causeAmbientFollow, causeControllerMention)
 	s.body = s.body.with("client_instance_id", holdingProcess)
 	c.register(t, s, "the first registration, while no claim names the session", wantFullPath)
 	awaitPulled(t, c.a.consumers, []string{s.id})
 	c.a.postOK(t, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q,"client_instance_id":%q}`, s.id, causeControllerRole, holdingProcess))
-	held := c.register(t, s, "the registration after the session's claim of its project's controller role", wantFullPath)
-	if slices.ContainsFunc(held.Warnings, func(warning string) bool {
-		return strings.HasPrefix(warning, causeControllerLane+" was not registered")
-	}) {
-		t.Fatalf("the plant did not take: the registration after the claim warns of the lane %s: %v", causeControllerLane, held.Warnings)
-	}
-	c.register(t, s, "the heartbeat that finds the session kept with its lane", wantUnchangedPath)
-	if topics := requireOnNewestRow(t, c, s, "while the session holds the role"); !slices.Contains(topics, causeControllerLane) {
-		t.Fatalf("the plant did not take: the interest row of %s holds %v, without the lane %s its claim gives it", s.id, topics, causeControllerLane)
+	c.register(t, s, "the registration after the session's claim of its project's controller role", wantFullPath)
+	c.register(t, s, "the heartbeat that finds the session kept with its muted follow", wantUnchangedPath)
+	if got := c.a.filters(t, s.id); slices.Contains(got, causeAmbientFollow) ||
+		!slices.Contains(got, causeControllerMention) {
+		t.Fatalf("while the claim stands the filters are %v; want the mention but no ambient follow", got)
 	}
 
 	before := interestRevision(t, interests, s.id)
@@ -114,15 +104,10 @@ func TestAFreshPlanThatDiffersFromTheKeptRowTakesTheFullPath(t *testing.T) {
 		t.Fatalf("the plant did not take: the claim after the reaper's pass is %+v, want none", freed)
 	}
 
-	requireCauseLaneDropped(t, c.register(t, s, "the heartbeat after the reaper freed the handed-back claim", wantFullPath), s)
-	topics := requireOnNewestRow(t, c, s, "after the full registration that followed the freed claim")
-	if slices.Contains(topics, causeControllerLane) {
-		t.Errorf("after the freed claim the interest row of %s holds %v, want the lane %s gone from it", s.id, topics, causeControllerLane)
-	}
-	for _, filter := range bus.SessionConsumerFilters([]string{causeControllerLane}) {
-		if slices.Contains(c.a.filters(t, s.id), filter) {
-			t.Errorf("after the freed claim the consumer of %s still filters on %s, the lane %s", s.id, filter, causeControllerLane)
-		}
+	c.register(t, s, "the heartbeat after the reaper freed the handed-back claim", wantFullPath)
+	requireOnNewestRow(t, c, s, "after the full registration that followed the freed claim")
+	if got := c.a.filters(t, s.id); !slices.Contains(got, causeAmbientFollow) {
+		t.Errorf("after the freed claim the consumer of %s filters on %v, want %s restored", s.id, got, causeAmbientFollow)
 	}
 	c.register(t, s, "the heartbeat after that full registration", wantUnchangedPath)
 }

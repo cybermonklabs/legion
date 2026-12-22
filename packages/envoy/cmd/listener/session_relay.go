@@ -2540,8 +2540,8 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	}
 	msg := bus.SessionMessage{Subject: stored.Subject, Header: stored.Header, Data: stored.Data,
 		StreamSeq: stored.Sequence, StoredAt: stored.Time, Delivered: frame.delivered, SessionAcker: frame.acker}
-	if !controllerFrameAllowed(run.sessionID, msg) {
-		if err := m.controllerFramePermission(locked, run.sessionID, msg.Subject); err != nil {
+	if !controllerAgentSubject(run.sessionID, msg.Subject) {
+		if err := controllerFramePermission(locked, m.registry, run.sessionID, msg.Subject, controllerFrameIsHumanMention(msg)); err != nil {
 			return rewind(filterChanged)
 		}
 	}
@@ -3165,7 +3165,7 @@ func (m *sessionRelays) pullEnded(run *relayRun, err error) relayOutcome {
 // receipt wait passes over it (receiptDeadline), and the error is returned for the caller to
 // acknowledge the message (passTooLarge).
 func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, streamID string, gap bool, gapReason, owed string) error {
-	if !controllerFrameAllowed(run.sessionID, msg) {
+	if !controllerAgentSubject(run.sessionID, msg.Subject) {
 		checkCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 		defer cancel()
 		unlock, err := m.delivery.locks.lockWithin(checkCtx, run.sessionID)
@@ -3174,7 +3174,7 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 		}
 		defer unlock()
 		ctx = bus.WithLockHeld(checkCtx)
-		if err := m.controllerFramePermission(ctx, run.sessionID, msg.Subject); err != nil {
+		if err := controllerFramePermission(ctx, m.registry, run.sessionID, msg.Subject, controllerFrameIsHumanMention(msg)); err != nil {
 			return err
 		}
 	}

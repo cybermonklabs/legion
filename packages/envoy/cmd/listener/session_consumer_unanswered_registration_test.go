@@ -268,9 +268,9 @@ func TestARegistrationThisListenerDidNotAnswerSettlesOnTheRowStoredUnderItsWrite
 // The case above cannot say which of the two kept it, since a settle built from the cache is
 // corrected by the fence reading the bucket after it. So here the other listener's registration
 // lands in the window before the session entry's write, with this listener's watch stopped from
-// before its own registration, which stands for a watch that has not delivered that row yet;
-// and the connection this listener's registry reads the bucket through is closed once the
-// settle has read it, so nothing of this listener corrects what the settle wrote.
+// before its own registration, which stands for a watch that has not delivered that row yet.
+// The test closes the registry connection after the settle updates the filter, so the fence
+// cannot make a corrective pass.
 func TestARegistrationThisListenerDidNotAnswerSettlesOnTheBucketsRowWhereTheFenceReadsNoFurther(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
@@ -295,18 +295,16 @@ func TestARegistrationThisListenerDidNotAnswerSettlesOnTheBucketsRowWhereTheFenc
 		}}
 	})
 	var closed sync.Once
-	rig.deps.consumers.afterStoredRowRead = func() {
-		// The connection this listener's registry reads the bucket through, closed between the
-		// settle's read and the consumer call built from it, which goes over the session-consumer
-		// connection: the fence's read of the bucket is then the one that cannot be made, so no
-		// pass of its own follows this one (store.Registry.RefreshAt, fenceFilterWrite).
+	rig.deps.consumers.afterFilterUpdate = func() {
+		// The settle has read both the row and the claims it needs. The consumer call uses a
+		// different connection, so only the fence's following bucket read sees this fault.
 		closed.Do(rig.harness.client.Close)
 	}
 
 	recorder := httptest.NewRecorder()
 	rig.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe",
 		strings.NewReader(consumerRegistration(sessionID, "epoch-1", followed))))
-	rig.deps.consumers.afterStoredRowRead = nil
+	rig.deps.consumers.afterFilterUpdate = nil
 	if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), "session registry unavailable") {
 		t.Fatalf("status = %d, body = %s; want the 503 of a session entry that could not be written", recorder.Code, recorder.Body.String())
 	}

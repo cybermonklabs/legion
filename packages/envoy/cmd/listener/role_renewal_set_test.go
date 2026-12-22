@@ -112,18 +112,9 @@ func TestARenewOnSubscribeRenewsAClaimTheCopyLost(t *testing.T) {
 	}
 }
 
-// c-set-read-from-the-store, listener half. The listener's interest cache holds the session's row
-// from before another listener's grant, without the role's lane topic, while the bucket's row has
-// it, and the role claim copy has lost the claim. One registration plans from the cache, has its
-// write refused the stale revision (store.ErrInterestPlanConflict), and plans and writes again
-// over the bucket; the renewal is handed the row that second write returned, and renews the claim.
-//
-// The interest bucket's direct gets are counted on the server's subject for them, as
-// internal/store/kv_test.go counts the role bucket's, up to the renewal's read of the claim and
-// after it. The renewal's count must be zero: its set is the row it was handed. The registration's
-// is logged as measured: its three plans and writes, the read confirmRegistered makes through
-// RefreshAt (storedTopics), and any the consumer filter fence adds; fewer than the three would say
-// the count is not counting.
+// Another listener grants the role after the registration plans its first filter but before it
+// writes its interest row. The stale write must lose. The renewal must use the successful retry's
+// row even when the role claim copy lacks the grant, and must not reread the interest bucket.
 func TestTheSetReadFromTheStoreRenewsOnTheRegistrationsConflictPath(t *testing.T) {
 	t.Parallel()
 	const (
@@ -136,7 +127,7 @@ func TestTheSetReadFromTheStoreRenewsOnTheRegistrationsConflictPath(t *testing.T
 	rig.register(t, holder, holdingProcess)
 	holdInterestCache(t, registry)
 
-	// Another listener grants the role: the claim, and the lane topic on the bucket's row.
+	// The competing grant writes through a second registry, not the registering listener's cache.
 	other, err := store.Open(t.Context(), rig.client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the other listener's registry: %v", err)
@@ -145,22 +136,6 @@ func TestTheSetReadFromTheStoreRenewsOnTheRegistrationsConflictPath(t *testing.T
 	if err := other.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the other listener's registry's caches: %v", err)
 	}
-	if _, err := other.SetRoleWithPrevious(testwait.Context(t), store.RoleClaimRequest{SessionID: holder, MachineID: "other-machine", ClientInstanceID: holdingProcess, Role: role}); err != nil {
-		t.Fatalf("grant %s to %s on the other listener: %v", role, holder, err)
-	}
-	testwait.Until(t, fmt.Sprintf("%s's claim to reach the role claim copy", role), func() (string, bool) {
-		held, err := registry.RolesHeldBy(holder)
-		return fmt.Sprintf("%s holds %v (%v)", holder, held, err), err == nil && slices.Contains(held, role)
-	})
-	dropRoleFromCopy(t, registry, role)
-	requireDrift(t, registry, role, "", holder)
-	cached, _ := registry.Cached(holder)
-	stored := bucketInterestRow(t, rig.client, holder)
-	t.Logf("the cache holds %s's topics %v and the bucket %v", holder, cached.Topics, stored.Topics)
-	if slices.Contains(cached.Topics, roleTopic) || !slices.Contains(stored.Topics, roleTopic) {
-		t.Fatalf("the cache holds %v and the bucket %v, want the lane topic %s in the bucket's row alone", cached.Topics, stored.Topics, roleTopic)
-	}
-	claimed := rig.storedClaim(t, role)
 
 	// A read of the interest bucket is a direct get, or, for a write's re-read after the bucket
 	// refused it, a stream message get answered by the stream's leader (store's readLeader): both
@@ -194,6 +169,37 @@ func TestTheSetReadFromTheStoreRenewsOnTheRegistrationsConflictPath(t *testing.T
 		}
 		return total
 	}
+	var granted sync.Once
+	var claimed store.RoleClaim
+	var fixtureReads int
+	rig.deps.consumers.afterRegisterFilter = func() {
+		granted.Do(func() {
+			before := count()
+			if _, err := other.SetRoleWithPrevious(testwait.Context(t), store.RoleClaimRequest{SessionID: holder, MachineID: "other-machine", ClientInstanceID: holdingProcess, Role: role}); err != nil {
+				t.Fatalf("grant %s to %s on the other listener: %v", role, holder, err)
+			}
+			testwait.Until(t, fmt.Sprintf("%s's claim to reach the role claim copy", role), func() (string, bool) {
+				held, err := registry.RolesHeldBy(holder)
+				return fmt.Sprintf("%s holds %v (%v)", holder, held, err), err == nil && slices.Contains(held, role)
+			})
+			dropRoleFromCopy(t, registry, role)
+			if held, err := registry.RolesHeldBy(holder); err != nil || slices.Contains(held, role) {
+				t.Fatalf("the role claim copy of %s read %v (%v), want it to miss %s", holder, held, err, role)
+			}
+			cached, _ := registry.Cached(holder)
+			stored := bucketInterestRow(t, rig.client, holder)
+			if slices.Contains(cached.Topics, roleTopic) || !slices.Contains(stored.Topics, roleTopic) {
+				t.Fatalf("the cache holds %v and the bucket %v, want the role topic %s in the bucket's row alone", cached.Topics, stored.Topics, roleTopic)
+			}
+			var err error
+			claimed, err = other.RoleClaimFromLeader(testwait.Context(t), role)
+			if err != nil || claimed.HolderSessionID != holder {
+				t.Fatalf("read competing grant of %s: %+v, %v", role, claimed, err)
+			}
+			// The grant and the fixture's controls share the wire, but are not registration reads.
+			fixtureReads = count() - before
+		})
+	}
 	start := count()
 	// The mark runs on the goroutine the renewal's bounded read runs on (bus.BoundedOn).
 	var atRenewal atomic.Int64
@@ -208,13 +214,14 @@ func TestTheSetReadFromTheStoreRenewsOnTheRegistrationsConflictPath(t *testing.T
 	at := rig.clock.Now()
 
 	rig.register(t, holder, holdingProcess)
+	rig.deps.consumers.afterRegisterFilter = nil
 
 	end := count()
 	marked := int(atRenewal.Load())
 	if marked < 0 {
 		t.Fatalf("the registration never read %s's claim: no renewal of it ran", role)
 	}
-	registrationReads, renewalReads := marked-start, end-marked
+	registrationReads, renewalReads := marked-start-fixtureReads, end-marked
 	t.Logf("interest bucket reads (direct gets and leader reads): the registration's %d, the renewal's %d", registrationReads, renewalReads)
 	if renewalReads != 0 {
 		t.Fatalf("the renewal read the interest bucket %d times, want none: its set is the row the registration's write returned", renewalReads)
@@ -232,6 +239,9 @@ func TestTheSetReadFromTheStoreRenewsOnTheRegistrationsConflictPath(t *testing.T
 		t.Fatalf("the registration planned again on a refused write %d times, want once: the case is the conflict path\n%s", replanned, rig.logs.String())
 	}
 	renewed := rig.storedClaim(t, role)
+	if claimed.RenewedAt == at.UnixMilli() {
+		t.Fatal("the fixture grant already has the renewal timestamp")
+	}
 	t.Logf("the claim was renewed at %d before the registration and at %d after it (the registration's moment is %d)",
 		claimed.RenewedAt, renewed.RenewedAt, at.UnixMilli())
 	if renewed.RenewedAt != at.UnixMilli() || renewed.HolderSessionID != holder || renewed.ClientInstanceID != holdingProcess {

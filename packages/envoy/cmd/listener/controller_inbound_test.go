@@ -74,6 +74,12 @@ func TestAControllerKeepsItsAgentSubjectRoleLaneAndMentionTopics(t *testing.T) {
 	if got := rig.filters(t, sessionID); !slices.Contains(got, own) || !slices.Contains(got, mentions) {
 		t.Fatalf("controller filters %v, want own subject %s and mention topic %s", got, own, mentions)
 	}
+	forged := httptest.NewRecorder()
+	body := fmt.Sprintf(`{"topic":%q,"source":"slack","message":"unsigned mention","payload":"{\"event_type\":\"app_mention\",\"user_id\":\"U87654321\"}"}`, subject)
+	rig.mux.ServeHTTP(forged, httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(body)))
+	if forged.Code != http.StatusBadRequest {
+		t.Errorf("generic publish of a Slack app mention = %d %s; want the webhook-only topic refused", forged.Code, forged.Body.String())
+	}
 	sendMention := func(key, user, bot string) contracts.Envelope {
 		t.Helper()
 		item := contracts.SlackEnvelope(contracts.SlackEnvelopeInput{
@@ -102,6 +108,7 @@ func TestAControllerKeepsItsAgentSubjectRoleLaneAndMentionTopics(t *testing.T) {
 	if err != nil || !slices.Contains(row.Topics, lane) {
 		t.Fatalf("controller interest = %+v, %v, want role lane %s", row, err, lane)
 	}
+	rig.deps.confirmed = newConfirmedRecord(t)
 	published := rig.post(t, "/v1/messages/publish", `{"topic":"notifications.role.ACME.legion-acme-controller","source":"agent","source_session":"ses_other_sender","message":"A message to the role."}`)
 	var reply struct {
 		EventID string `json:"event_id"`
@@ -141,6 +148,32 @@ func TestTheRefusalEndsWhenTheRoleEnds(t *testing.T) {
 	if row := controllerInterestRow(t, rig, sessionID, event); len(row.Topics) != 0 {
 		t.Fatalf("subject-filtered administrative read exposes a suppressed follow: %+v", row)
 	}
+	const newIssue = "notifications.dispatch.issue.ACME-42.>"
+	recorder := httptest.NewRecorder()
+	rig.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe",
+		strings.NewReader(controllerInboundRegistration(t, sessionID, issue, newIssue))))
+	var refusal struct {
+		Refused []string `json:"refused"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil ||
+		recorder.Code != http.StatusForbidden || !slices.Equal(refusal.Refused, []string{newIssue}) {
+		t.Errorf("request for a saved and a new follow = %d %s; want refusal naming only %s", recorder.Code, recorder.Body.String(), newIssue)
+	}
+	recorder = httptest.NewRecorder()
+	rig.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe",
+		strings.NewReader(controllerInboundRegistration(t, sessionID, issue))))
+	var heartbeat struct {
+		Warnings []string `json:"warnings"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &heartbeat); err != nil ||
+		recorder.Code != http.StatusOK || !slices.ContainsFunc(heartbeat.Warnings, func(w string) bool {
+		return strings.Contains(w, issue) && strings.Contains(w, "muted")
+	}) {
+		t.Errorf("heartbeat with a saved follow = %d %s; want 200 with a warning that it is muted", recorder.Code, recorder.Body.String())
+	}
+	if got := rig.filters(t, sessionID); slices.Contains(got, issue) || slices.Contains(got, newIssue) {
+		t.Fatalf("heartbeat restored an ambient filter while the controller claim stood: %v", got)
+	}
 	denied := rig.store(t, event)
 	marker := rig.store(t, contracts.LegacyAgentSubject(sessionID))
 	controllerInboundNext(t, rig, sessionID, marker)
@@ -175,10 +208,12 @@ func TestTheRefusalEndsWhenTheRoleEnds(t *testing.T) {
 	}
 	requireControllerInterestAudience(t, rig, event, sessionID)
 	refuseRoleClaimView(t, rig.harness.registry)
-	recorder := httptest.NewRecorder()
-	rig.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/interests/?subject="+url.QueryEscape(event), nil))
+	requireControllerInterestAudience(t, rig, event, sessionID)
+	recorder = httptest.NewRecorder()
+	rig.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe",
+		strings.NewReader(controllerInboundRegistration(t, "ses_cold_claim_authority", issue))))
 	if recorder.Code != http.StatusServiceUnavailable {
-		t.Fatalf("audience read without claim authority = %d %s, want 503", recorder.Code, recorder.Body.String())
+		t.Fatalf("new follow without a role watch or an interest row = %d %s, want 503", recorder.Code, recorder.Body.String())
 	}
 }
 
@@ -272,6 +307,21 @@ func TestAStaleRelayDoesNotReplayAnIssueToANewController(t *testing.T) {
 	if got := rig.relays.publishFrame(ctx, run, stale, rig.streamID(t), false, "", ""); !errors.Is(got, errControllerFrameRefused) {
 		t.Fatalf("a frame pulled before the role grant was not refused after it: %v", got)
 	}
+	peer.post(t, "/v1/interests/unsubscribe", `{"session_id":"ses_controller_stale_relay","client_instance_id":"some-other-process"}`)
+	if got := rig.relays.publishFrame(ctx, run, stale, rig.streamID(t), false, "", ""); !errors.Is(got, errControllerFrameRefused) {
+		t.Fatalf("a frame pulled before the role grant was not refused after it: %v", got)
+	}
+	mention := contracts.SlackEnvelope(contracts.SlackEnvelopeInput{
+		EventID: "unfollowed-mention", TraceID: "unfollowed-mention",
+		Body: map[string]any{
+			"team_id": "T87654321", "event_id": "unfollowed-mention",
+			"event": map[string]any{"type": "app_mention", "channel": "C12345678", "user": "U87654321", "text": "not a requested mention"},
+		},
+	})
+	staleMention := bus.SessionMessage{Subject: mention.Topic, Data: marshalListenerEnvelope(t, mention), StreamSeq: stale.StreamSeq}
+	if got := rig.relays.publishFrame(ctx, run, staleMention, rig.streamID(t), false, "", ""); !errors.Is(got, errControllerFrameRefused) {
+		t.Fatalf("a Slack mention that the controller did not follow passed the stale relay: %v", got)
+	}
 	marker, seq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 	msg := bus.SessionMessage{Subject: marker.Topic, Data: marshalListenerEnvelope(t, marker), StreamSeq: seq}
 	if err := rig.relays.publishFrame(ctx, run, msg, rig.streamID(t), false, "", ""); err != nil {
@@ -325,5 +375,25 @@ func testExpiredKeptControllerInbound(t *testing.T, controller bool) {
 	}
 	if dropped := rig.count(hourExpired); dropped != 1 {
 		t.Fatalf("expired copy count = %d, want 1", dropped)
+	}
+}
+
+func TestAControllerDropResumedFromTheCursorStillHasARecord(t *testing.T) {
+	t.Parallel()
+	rig := newHourRig(t)
+	const role = "inbound-cursor-destination"
+	const sender = "ses_controller_inbound_cursor_sender"
+	claimRoles(t, rig.listeners[0].harness.registry, sender, "legion-acme-controller")
+	copy := rig.keep(role, listenerCopy(role, sender, "An earlier drain rejected the delivery mode."))
+	writeCursor(t, rig.client(), role, bus.KeptRoleCursor{Claiming: copy.sequence, DeadLetter: "delivery_mode"}, 0)
+	rig.holdClock(copy.stored.Add(time.Hour + time.Minute))
+	rig.sweep()
+	rig.waitPassed(role, copy.sequence)
+	if letters := rig.deadLetters(sender, copy.item.EventID); len(letters) != 0 {
+		t.Errorf("controller received a dead letter: %v", letters)
+	}
+	if dropped := rig.lines("listener dropped a kept role message without waking its controller sender",
+		map[string]any{"role": role, "event_id": copy.item.EventID, "source_session": sender, "reason": "delivery_mode"}); len(dropped) != 1 {
+		t.Fatalf("resumed drop %s produced %d records naming its delivery-mode failure; want one", copy.item.EventID, len(dropped))
 	}
 }

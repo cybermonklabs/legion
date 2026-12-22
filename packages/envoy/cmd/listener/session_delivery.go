@@ -1198,7 +1198,11 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 		}
 		return m.consumerAnswer(body.SessionID, streamID, epoch, creating.start, gap, true), nil, unlock
 	}
-	allowed, err := controllerConsumerTopics(bus.WithLockHeld(ctx), d.registry, body.SessionID, topics)
+	var registry *store.Registry
+	if d != nil {
+		registry = d.registry
+	}
+	allowed, err := controllerConsumerTopics(bus.WithLockHeld(ctx), registry, body.SessionID, topics)
 	if err != nil {
 		return sessionDeliveryOutcome{}, &deliveryRefusal{unanswered: err}, unlock
 	}

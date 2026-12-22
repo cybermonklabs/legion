@@ -55,7 +55,7 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 
 	// A resolution that reads a live holder: the claim store names it, and its record was
 	// written now, so the holder is live by every window the resolution judges it with.
-	held := liveClaim(holder)
+	held := liveClaim(role, holder)
 	deps := Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker,
 		RoleClaims: held, Sessions: held}
 	appendEvent(t, database, broker, model.Event{

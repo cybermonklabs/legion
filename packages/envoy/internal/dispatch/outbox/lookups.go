@@ -365,7 +365,10 @@ func loadLookups(ctx context.Context, db store.Queryer, want *wanted) (*lookups,
 		return nil, err
 	}
 	if err := loadRootCommentAuthors(ctx, db, comments, found); err != nil {
-		return nil, err
+		if !lostToContextEnd(ctx, err) {
+			return nil, err
+		}
+		failRecipients(comments, "comment", err, found.failed)
 	}
 	if err := loadMessageAuthors(ctx, db, messages, messageRoots, found); err != nil {
 		return nil, err

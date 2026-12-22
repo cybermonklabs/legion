@@ -64,7 +64,7 @@ func controllerClaimProject(ctx context.Context, registry *store.Registry, sessi
 			return project, err
 		}
 	}
-	plan, err := registry.PlanInterestAfterConflict(ctx, session, nil)
+	row, readable, err := registry.InterestFromLeader(ctx, session)
 	if errors.Is(err, bus.ErrInvalidKey) && watchErr == nil {
 		// A role grant cannot write an interest row for a key the store refuses.
 		return "", nil
@@ -72,7 +72,10 @@ func controllerClaimProject(ctx context.Context, registry *store.Registry, sessi
 	if err != nil {
 		return "", err
 	}
-	for _, topic := range plan.Topics {
+	if !readable {
+		return "", watchErr
+	}
+	for _, topic := range row.Topics {
 		lane, roleTopic := strings.CutPrefix(topic, contracts.RoleTopicPrefix)
 		if !roleTopic {
 			continue
@@ -85,7 +88,9 @@ func controllerClaimProject(ctx context.Context, registry *store.Registry, sessi
 			return project, err
 		}
 	}
-	return "", watchErr
+	// Completed controller grants leave a marker in this row. When the watch is unavailable,
+	// the readable leader row and the checked markers are enough to settle the question.
+	return "", nil
 }
 
 func controllerAgentSubject(session, topic string) bool {
@@ -134,10 +139,7 @@ func controllerHumanMention(subject, source, topic, payload string) bool {
 		strings.TrimSpace(mention.User) != "" && mention.Bot == ""
 }
 
-func controllerFrameAllowed(session string, msg bus.SessionMessage) bool {
-	if controllerAgentSubject(session, msg.Subject) {
-		return true
-	}
+func controllerFrameIsHumanMention(msg bus.SessionMessage) bool {
 	if !controllerSlackMention(msg.Subject) {
 		return false
 	}
@@ -173,31 +175,49 @@ func controllerTopicAllowed(ctx context.Context, registry *store.Registry, sessi
 	return claim.HolderSessionID == session, err
 }
 
-func (d *listenerDeps) controllerSubscriptionRefusal(ctx context.Context, session string, topics []string) (*edgeRefusal, error) {
+func (d *listenerDeps) controllerSubscriptionPolicy(ctx context.Context, session string, topics []string) (muted []string, refusal *edgeRefusal, err error) {
 	if !slices.ContainsFunc(topics, func(topic string) bool { return !controllerDeliverySubject(session, topic) }) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	project, err := controllerClaimProject(ctx, d.registry, session)
 	if err != nil || project == "" {
-		return nil, err
+		return nil, nil, err
 	}
 	var refused []string
+	var saved []string
 	for _, topic := range topics {
 		allowed, err := controllerTopicAllowed(ctx, d.registry, session, project, topic)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		if !allowed && !slices.Contains(refused, topic) {
-			refused = append(refused, topic)
+		if allowed || slices.Contains(refused, topic) || slices.Contains(muted, topic) {
+			continue
 		}
+		if _, legacy := bus.ControllerNoticeRole(topic); !legacy {
+			if saved == nil {
+				plan, err := d.registry.PlanInterestAfterConflict(ctx, session, nil)
+				if err != nil {
+					return nil, nil, err
+				}
+				saved = plan.Topics
+				if saved == nil {
+					saved = []string{}
+				}
+			}
+			if slices.Contains(saved, topic) {
+				muted = append(muted, topic)
+				continue
+			}
+		}
+		refused = append(refused, topic)
 	}
 	if len(refused) == 0 {
-		return nil, nil
+		return muted, nil, nil
 	}
 	answer := refuseEdge(http.StatusForbidden, edgeTopicNotInProject,
 		fmt.Sprintf("%s not followed: a controller receives its own agent messages, its role messages and Slack app mentions", strings.Join(refused, ", ")), "topics")
 	answer.body.Refused = refused
-	return answer, nil
+	return muted, answer, nil
 }
 
 func controllerConsumerTopics(ctx context.Context, registry *store.Registry, session string, topics []string) ([]string, error) {
@@ -241,17 +261,26 @@ func controllerMatchingTopics(ctx context.Context, registry *store.Registry, row
 
 var errControllerFrameRefused = errors.New("the controller does not receive this topic")
 
-func (m *sessionRelays) controllerFramePermission(ctx context.Context, session, subject string) error {
+func controllerFramePermission(ctx context.Context, registry *store.Registry, session, subject string, humanMention bool) error {
 	// The notice lane is retired even when a stale consumer still belongs to its former holder.
 	if _, legacy := bus.ControllerNoticeRole(subject); legacy {
 		return errControllerFrameRefused
 	}
-	project, err := controllerClaimProject(ctx, m.registry, session)
+	project, err := controllerClaimProject(ctx, registry, session)
 	if err != nil {
 		return err
 	}
-	if project != "" {
-		return errControllerFrameRefused
+	if project == "" {
+		return nil
 	}
-	return nil
+	if humanMention {
+		plan, err := registry.PlanInterestAfterConflict(ctx, session, nil)
+		if err != nil {
+			return err
+		}
+		if slices.ContainsFunc(store.MatchingTopics(plan.Topics, subject), controllerSlackMention) {
+			return nil
+		}
+	}
+	return errControllerFrameRefused
 }
