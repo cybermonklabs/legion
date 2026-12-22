@@ -231,17 +231,17 @@ structure Excluded (s : State) : Prop where
   workNotStanding : ¬ WorkNotStanding s
   headsRecorded : HeadsRecorded s
 
-/-- **The exclusions the guarantee states** (`ProgressStated.lean`): `Excluded` without the four fields the invariants
+/-- **The exclusions the guarantee states** (`ProgressStated.lean`): `Excluded` without the three fields the invariants
 of the evidence and the plan give on a state that keeps them (`KeptAll`, `ProgressKeptAll.excluded_of_stated`):
-`mergeAtClosedPull` (`noMergeAtClosedPull_of_pullKept`: a merge whose merger reported stands on a recorded pull request,
-`PullKept`, `ProgressPullKept.lean`), `headsRecorded` (`Heads.headsRecorded_of_inv`), `ownAttestationStale` and
-`failedAtHead` (`SelfCovStep.excludes_of_frame`). Each field left names a configuration the copy leaves with no next
-move: `finishedAttesterUncovered`, the rerun's guard (a) as LEGION decided it (2026-12-18 15:08Z,
-`Cx.cx_finishedAttesterVerifying`); `workNotStanding`, a wait for attestation of a task that implements at a step whose
-work does not stand (`Cx.cx_workNotStandingImpl`). -/
+`mergeAtClosedPull` (`noMergeAtClosedPull_of_pullKept`), `ownAttestationStale` and `failedAtHead`
+(`SelfCovStep.excludes_of_frame`). The remaining fields exclude an uncovered finished attester, work that does not
+stand, and an open attester reading an input that passed without a recorded head. The last configuration is the stall
+`Witnesses/HeadsUnrecordedStall.lean` demonstrates. -/
 structure StatedExcluded (s : State) : Prop where
   finishedAttesterUncovered : ¬ FinishedAttesterUncovered s
   workNotStanding : ¬ WorkNotStanding s
+  /-- No open attester reads an input that passed without a recorded head. -/
+  headsUnrecorded : HeadsRecorded s
 
 /-! ## What the close leaves of the attesting tasks -/
 

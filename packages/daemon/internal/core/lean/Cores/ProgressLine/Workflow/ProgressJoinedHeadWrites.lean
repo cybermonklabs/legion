@@ -574,7 +574,7 @@ theorem reads_prefix {a : Bool} {t u : Task} (h : t.line <+: u.line) (hu : u.lin
 
 /-- **A version keeps a started attester's attested inputs** (`plan/blocks.go:474-498`): the attester keeps its place,
 id, needs and step, it implements as it did (`Heads.implements_addsEnd_at`), and its walk finds what it found
-(`Heads.implInputs_replan`), as `Heads.replan_failHeld` reads them. -/
+(`Heads.implInputs_replan`). -/
 theorem attested_replan {s : State} {tasks : List Task} {rows : List Row} {planRoles : List String}
     (hN : (s.tasks.map (·.id)).Nodup) (hSt : Heads.StartsKept s)
     (hkeep : ∀ t ∈ s.tasks, ¬ Unstarted t → ∃ t' ∈ tasks, t' = { t with line := t'.line } ∧ t.line <+: t'.line ∧
@@ -921,9 +921,10 @@ theorem step_jha {s : State} {e : Event} (h : JHA s)
     (hR : e.kind = EventReport → SelfCovStep.ReportOK s e.report)
     (hC : e.kind = EventReport → e.report.read.head = "" ∨ e.report.read.head = e.report.commit)
     (hRh : e.kind = EventReport → Heads.ReportOfStep s e.report)
-    (hP : e.kind = EventPullRequest → Heads.PullOfStep s e.pullRequest) : JHA (step s e).1 := by
+    (hcm : e.kind = EventReport → Progress.ReportCommits e.report)
+    (hP : e.kind = EventPullRequest → Heads.PullOfStep e.pullRequest) : JHA (step s e).1 := by
   obtain ⟨hJ, hH, hN⟩ := h
-  refine ⟨?_, Heads.step_headsInv s e hH hN hRh hP, Heads.step_nodup s e hN⟩
+  refine ⟨?_, Heads.step_headsInv s e hH hN hRh hcm hP, Heads.step_nodup s e hN⟩
   rcases hJ with ho | ⟨hK, hRc⟩
   · exact Or.inl ((step_outOfWorkflow s e).trans ho)
   · exact Or.inr ⟨(step_joinedHeadKept s e hN hK hM hR hC).1, (MergedNeverBack.step_keeps_contract hRc).2⟩
@@ -950,7 +951,7 @@ theorem acts_jha {guard : State → Act → Prop} {final : State → Prop} :
     obtain ⟨-, hE, hR, -, hA⟩ := hA
     obtain ⟨hRh, hP, hH⟩ := hH
     obtain ⟨hc, hRC⟩ := hRC
-    exact acts_jha acts (step s e).1 _ (step_jha h hE.1 hR hc hRh hP) hA hH hRC
+    exact acts_jha acts (step s e).1 _ (step_jha h hE.1 hR hc hRh hE.2.2.2.2.1 hP) hA hH hRC
   | .write s' :: acts, s, P, h, hA, hH, hRC => by
     obtain ⟨-, Q, R, hw, hCs, -, -, -, hA⟩ := hA
     obtain ⟨hr, hH⟩ := hH
@@ -981,11 +982,13 @@ theorem close_jha (s : State) (at_ : Core.Time) (mid post : List Act) (h : JHA s
   have h1 := step_jha (e := NewSettle at_) h (fun he => absurd (k1.symm.trans he) (by decide))
     (fun he => absurd (k1.symm.trans he) (by decide)) (fun he => absurd (k1.symm.trans he) (by decide))
     (fun he => absurd (k1.symm.trans he) (by decide)) (fun he => absurd (k1.symm.trans he) (by decide))
+    (fun he => absurd (k1.symm.trans he) (by decide))
   obtain ⟨h2, -, hpost⟩ := acts_jha mid _ [] h1 hCl.2 hM hRC
   have h3 := step_jha (e := NewAgentAvailable at_ (step s (NewSettle at_)).1.generation) h2
     (fun he => absurd ((k2 _).symm.trans he) (by decide))
     (fun he => absurd ((k2 _).symm.trans he) (by decide)) (fun he => absurd ((k2 _).symm.trans he) (by decide))
     (fun he => absurd ((k2 _).symm.trans he) (by decide)) (fun he => absurd ((k2 _).symm.trans he) (by decide))
+    (fun he => absurd ((k2 _).symm.trans he) (by decide))
   exact (acts_jha post _ [] h3 hpost hP (readsCommit_of_avail post _ _ hpost)).1
 
 /-- **Every fact keeps `JoinedHeadKept`** with the rows' contract, or leaves the issue out of the workflow: its acts and

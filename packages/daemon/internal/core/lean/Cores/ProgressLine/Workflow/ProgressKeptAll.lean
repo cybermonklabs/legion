@@ -53,10 +53,9 @@ proofs' act contracts, and the shape of the lines the fact leaves:
 `FactsLoads` is the same of each fact of a run, from the state the facts before it left.
 
 `factOf_keptAll` and `runFacts_keptAll`: every fact, and every prefix of a run, keeps `KeptAll`. `excluded_of_stated`:
-on a state in the workflow that keeps `Inv` and `KeptAll`, whose lines have the shape, the stated exclusions
-(`Close.StatedExcluded`) give all of `Close.Excluded`: `NoMergeAtClosedPull` by `noMergeAtClosedPull_of_pullKept`,
-`HeadsRecorded` by `Heads.headsRecorded_of_keptOrEnded`, `¬ OwnAttestationStale` and `¬ FailedAtHead` by
-`SelfCovStep.excludes_of_frame`.
+on a state that keeps `KeptAll`, the stated exclusions (`Close.StatedExcluded`) give all of `Close.Excluded`:
+`NoMergeAtClosedPull` by `noMergeAtClosedPull_of_pullKept`, `¬ OwnAttestationStale` and `¬ FailedAtHead` by
+`SelfCovStep.excludes_of_frame`; `HeadsRecorded` is stated (`headsUnrecorded`).
 -/
 
 namespace Workflow
@@ -90,7 +89,7 @@ state `s` it is applied to. -/
 def ActsHeadsOf (stepFn : State → Event → State × List Effect) : State → List Act → Prop
   | _, [] => True
   | s, .event e :: acts => (e.kind = EventReport → Heads.ReportOfStep s e.report) ∧
-      (e.kind = EventPullRequest → Heads.PullOfStep s e.pullRequest) ∧ ActsHeadsOf stepFn (stepFn s e).1 acts
+      (e.kind = EventPullRequest → Heads.PullOfStep e.pullRequest) ∧ ActsHeadsOf stepFn (stepFn s e).1 acts
   | _, .write s' :: acts => Heads.RowsSorted s'.rows ∧ ActsHeadsOf stepFn s' acts
 
 /-- `ActsHeadsOf step` is `Heads.ActsHeads`. -/
@@ -168,16 +167,12 @@ theorem FactsLoads.toFactsOKN :
   | [], _, _ => trivial
   | (_acts, _at, _mid, _post) :: facts, _s, ⟨hL, hrest⟩ => ⟨hL.contract, FactsLoads.toFactsOKN facts _ hrest⟩
 
-/-- **The stated exclusions give all of `Close.Excluded`** on a state in the workflow that keeps `Inv` and `KeptAll` and
-whose lines have the shape: `NoMergeAtClosedPull` by `noMergeAtClosedPull_of_pullKept`, `HeadsRecorded` by
-`Heads.headsRecorded_of_keptOrEnded` (an attesting task's plan attests, `Carried`), `¬ OwnAttestationStale` and
-`¬ FailedAtHead` by `SelfCovStep.excludes_of_frame`. -/
-theorem excluded_of_stated {s : State} (hI : Inv s) (h : KeptAll s) (hS : ∀ u ∈ s.tasks, Heads.Shape u)
-    (hout : s.outOfWorkflow = false) (hX : StatedExcluded s) : Excluded s :=
+/-- **The stated exclusions give all of `Close.Excluded`** on a state that keeps `KeptAll`: `NoMergeAtClosedPull` by
+`noMergeAtClosedPull_of_pullKept`, `¬ OwnAttestationStale` and `¬ FailedAtHead` by `SelfCovStep.excludes_of_frame`,
+and `HeadsRecorded` from the stated field `headsUnrecorded`. -/
+theorem excluded_of_stated {s : State} (h : KeptAll s) (hX : StatedExcluded s) : Excluded s :=
   ⟨noMergeAtClosedPull_of_pullKept h.pull, (SelfCovStep.excludes_of_frame h.frame).1,
-    (SelfCovStep.excludes_of_frame h.frame).2, hX.finishedAttesterUncovered, hX.workNotStanding,
-    Heads.headsRecorded_of_keptOrEnded (h.heads.resolve_left (by rw [hout]; decide)) hS (Close.nodup_of_inv hI)
-      fun t ht hA => (Close.carried_of_inv hI ht).2.2.2.1 (by rcases hA with h | ⟨-, h⟩ <;> simp [h])⟩
+    (SelfCovStep.excludes_of_frame h.frame).2, hX.finishedAttesterUncovered, hX.workNotStanding, hX.headsUnrecorded⟩
 
 /-! ## Deciding the invariants and the loads on a concrete state
 
@@ -198,11 +193,10 @@ instance (u : Task) (j : Nat) : Decidable (Records u j) := by unfold Records; in
 instance (u : Task) (p : Int64) : Decidable (PastRecord u p) := by unfold PastRecord; infer_instance
 instance (u : Task) : Decidable (Prem u) := by unfold Prem; infer_instance
 instance (a : Bool) (u : Task) : Decidable (Good a u) := by unfold Good; infer_instance
-instance (s : State) (u : Task) : Decidable (FailHeld s u) := by unfold FailHeld; infer_instance
 instance (s : State) (u : Task) : Decidable (WaitOK s u) := by unfold WaitOK; infer_instance
 instance (s : State) : Decidable (HeadsKept s) := by unfold HeadsKept; infer_instance
 instance (s : State) (r : Report) : Decidable (ReportOfStep s r) := by unfold ReportOfStep; infer_instance
-instance (s : State) (p : PullRequestEvent) : Decidable (PullOfStep s p) := by unfold PullOfStep; infer_instance
+instance (p : PullRequestEvent) : Decidable (PullOfStep p) := by unfold PullOfStep; infer_instance
 
 end Heads
 
