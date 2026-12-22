@@ -14,44 +14,14 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 # On main it also publishes the nats-hub image (//bazel/images/nats-hub), the NATS image the
 # clustered hub is to run: the stock nats:2.15.4-alpine with its nats-server replaced by the
 # nats-server fork's release that the Go modules replace nats-server with. nats_hub_build builds
-# it and its test with Bazel; nats_hub_publish pushes it by digest to ghcr.io/cybermonklabs/legion/ci
-# under the tag nats-hub-sha-<commit> and attests that digest, so a deployment pins the digest and
-# verifies it against this workflow's signing identity. The build is reproducible, so a run whose
-# image inputs did not change pushes the same digest under a new tag.
+# it and its test with Bazel on every run. The build is reproducible, so the image's digest moves
+# only when one of its inputs does: nats_hub_publish, from a tested main tree, pushes a digest the
+# registry does not hold yet to ghcr.io/cybermonklabs/legion/ci under the tag nats-hub-sha-<commit>
+# and attests it, so a deployment pins the digest and verifies it against this workflow's signing
+# identity.
 on:
   push:
     branches: [main]
-    # Every input the plugin's and the command's builds read: packages/envoy (their module, and the
-    # Envoy module whose packages they compile in), the root go.work and go.work.sum and the go.mod
-    # and go.sum of the workspace's other modules, which choose the versions they build with, the
-    # notices script that writes their archives' notices with the module it builds go-licenses
-    # from, the list of the targets they build, the Pulumi CLI install the smoke test runs, with the
-    # tool manifest that names both sources of that CLI's row and the fetch helper the install reads
-    # them through, and this workflow. Which of them cut a version, the version step decides from
-    # what the two compile. The nats-hub image reads bazel/images/nats-hub, MODULE.bazel (its base
-    # image's digest, its server archives' sha256 and the rules that build it), MODULE.bazel.lock,
-    # .bazelversion and the go.mod files its test holds the server to, which packages/envoy/** and
-    # packages/daemon/go.mod cover.
-    paths:
-      - "packages/envoy/**"
-      - "go.work"
-      - "go.work.sum"
-      - "packages/daemon/go.mod"
-      - "packages/daemon/go.sum"
-      - "tools/go.mod"
-      - "tools/go.sum"
-      - "scripts/go-third-party-notices.sh"
-      - "tools/pinned/go-licenses/go.mod"
-      - "tools/pinned/go-licenses/go.sum"
-      - ".github/envoy-infra-targets.json"
-      - ".github/actions/install-pulumi/**"
-      - ".github/ci-tools.yaml"
-      - ".github/scripts/ci-tools.sh"
-      - "bazel/images/nats-hub/**"
-      - "MODULE.bazel"
-      - "MODULE.bazel.lock"
-      - ".bazelversion"
-      - ".github/workflows/release-envoy-infra.yaml"
   workflow_dispatch:
     inputs:
       request_id:
@@ -81,6 +51,14 @@ env:
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
+  # A release is cut only from a main commit whose tree a passing CI run tested.
+  # why: .github/scripts/release-tree-check.sh
+  tree_tested:
+    uses: ./.github/workflows/release-tree-tested.yaml
+    permissions:
+      actions: read
+      checks: read
+
   # Says whether the run is on main, for build's `if:`, which cannot test that itself: GitHub
   # compares `github.ref` with a string ignoring case, so a branch named `Main` would release.
   # It holds no permission and checks nothing out.
@@ -104,8 +82,8 @@ jobs:
   build:
     # Only main releases them: a workflow_dispatch from another branch skips this job, and publish
     # with it.
-    needs: ref
-    if: needs.ref.outputs.main == 'true'
+    needs: [ref, tree_tested]
+    if: needs.ref.outputs.main == 'true' && needs.tree_tested.outputs.tested == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
@@ -148,19 +126,10 @@ jobs:
           # module's README or its live-test harness, cuts no version.
           infra=packages/envoy/infra
           paths=(scripts/go-third-party-notices.sh tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum .github/envoy-infra-targets.json)
-          # add <absolute path>: the path relative to the checkout. Every path the plugin builds
-          # from must be one the push paths cover (packages/envoy, the root go.work and go.work.sum,
-          # and the go.mod and go.sum of the workspace's other modules): any other path is refused,
-          # since a push touching only that path would start no run.
+          # add <absolute path>: the path relative to the checkout. Every path the plugin
+          # builds from is recorded for the version step.
           add() {
-            case $1 in
-              "$PWD"/packages/envoy/* | "$PWD"/go.work | "$PWD"/go.work.sum | \
-                "$PWD"/packages/daemon/go.mod | "$PWD"/packages/daemon/go.sum | \
-                "$PWD"/tools/go.mod | "$PWD"/tools/go.sum | \
-                "$PWD"/tools/pinned/go-licenses/go.mod | "$PWD"/tools/pinned/go-licenses/go.sum)
-                paths+=("${1#"$PWD"/}") ;;
-              *) echo "::error::$1, a path the plugin builds from, is not one the push paths cover"; exit 1 ;;
-            esac
+            paths+=("${1#"$PWD"/}")
           }
           targets=$(jq -r '.["envoy-infra"][]' .github/envoy-infra-targets.json)
           [ -n "$targets" ] || { echo "::error::.github/envoy-infra-targets.json lists no envoy-infra target"; exit 1; }
@@ -414,9 +383,9 @@ jobs:
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release "$TAG" "envoy-infra v$VERSION" "${assets[@]}"
 
   # Builds the nats-hub image for linux/amd64 and linux/arm64 and runs its test, and hands
-  # nats_hub_publish the image index as an OCI archive and its digest. It runs Bazel and the rules
-  # MODULE.bazel pins, so it holds no write scope and no secret. A dispatch from another branch
-  # builds it and pushes nothing.
+  # nats_hub_publish the image index as an OCI archive, its digest and whether the registry already
+  # holds that digest. It runs Bazel and the rules MODULE.bazel pins, so it holds no write scope and
+  # no secret. A dispatch from another branch builds it and pushes nothing.
   nats_hub_build:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -424,6 +393,7 @@ jobs:
       contents: read
     outputs:
       digest: ${{ steps.archive.outputs.digest }}
+      published: ${{ steps.published.outputs.published }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -446,6 +416,21 @@ jobs:
           tar -C "$layout" --dereference -cf "$RUNNER_TEMP/nats-hub.oci.tar" .
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "nats-hub image index: $digest"
+      # The package is public, so this read needs no credential. Only a manifest whose sha256 is the
+      # digest counts as published; any other answer, a refusal or a network error included, leaves
+      # the push to nats_hub_publish, which pushes the same bytes again at worst.
+      - name: Read whether the registry holds the digest
+        id: published
+        env:
+          DIGEST: ${{ steps.archive.outputs.digest }}
+        run: |
+          published=false
+          if skopeo inspect --raw "docker://ghcr.io/cybermonklabs/legion/ci@$DIGEST" > "$RUNNER_TEMP/manifest.json" 2>/dev/null; then
+            held=$(sha256sum < "$RUNNER_TEMP/manifest.json")
+            [ "sha256:${held%% *}" != "$DIGEST" ] || published=true
+          fi
+          echo "published=$published" >> "$GITHUB_OUTPUT"
+          echo "ghcr.io/cybermonklabs/legion/ci@$DIGEST published: $published"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: nats-hub-oci
@@ -455,11 +440,13 @@ jobs:
         run: .github/scripts/release-push.sh no-credential
 
   # Pushes nats_hub_build's archive as it is, by tag, to the digest that job recorded, reads the
-  # registry's copy back, and attests that digest. It runs only skopeo, sha256sum and the pinned
-  # actions below, so the scopes it holds never meet the code nats_hub_build runs.
+  # registry's copy back, and attests that digest: on main, from a tree a passing CI run tested, and
+  # only where the registry does not hold the digest yet, so a commit that leaves the image's inputs
+  # alone pushes no tag and no attestation. It runs only skopeo, sha256sum and the pinned actions
+  # below, so the scopes it holds never meet the code nats_hub_build runs.
   nats_hub_publish:
-    needs: [ref, nats_hub_build]
-    if: needs.ref.outputs.main == 'true'
+    needs: [ref, tree_tested, nats_hub_build]
+    if: needs.ref.outputs.main == 'true' && needs.tree_tested.outputs.tested == 'true' && needs.nats_hub_build.outputs.published != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # packages: write pushes to ghcr.io; id-token and attestations: write are for the image's
