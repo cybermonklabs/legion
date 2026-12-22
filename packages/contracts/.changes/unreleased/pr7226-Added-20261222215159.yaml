@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The /api/v2 OpenAPI document adds the handoff-clears route of a message delivery attempt, by
+  which the accepting session puts its handoff back to pending with no handed_over_at, and the
+  delivery receipts notes say what a clear changes and what keeps the record.
+time: 2026-12-22T21:51:59Z
+custom:
+  Issue: pr7226
