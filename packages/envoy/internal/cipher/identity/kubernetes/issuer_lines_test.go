@@ -58,8 +58,9 @@ func readsOf(issuers []oidc.NamedIssuer) (identity.PodVerifier, *issuerReads) {
 // key set answers, the first token of B that verifies writes one line, and the tokens after it
 // none. A token of C whose caller hung up while C's discovery document could not be read writes
 // no line.
+//
+//nolint:paralleltest // it captures the process's default logger.
 func TestAnIssuerTheBrokerCannotReadIsLoggedOnceAndOnceWhenReadAgain(t *testing.T) {
-	// Not parallel: it captures the process's default logger.
 	logged := captureLog(t)
 	a, b, c := oidctest.New(t), oidctest.New(t), oidctest.New(t)
 	aKey, bKey, cKey := a.PublishKey(t, "a-key"), b.PublishKey(t, "b-key"), c.PublishKey(t, "c-key")
@@ -145,8 +146,9 @@ func TestAnIssuerTheBrokerCannotReadIsLoggedOnceAndOnceWhenReadAgain(t *testing.
 // the boot's line says B was not read, and a token of B, answered ErrIssuerUnavailable, writes no
 // line more. Once B answers, tokens of B are sent from four callers while the background read of
 // B succeeds too, and the two paths write one issuerReadableMessage line naming B between them.
+//
+//nolint:paralleltest // it captures the process's default logger.
 func TestAnIssuerTheBootCouldNotReadWritesOneLineWhenRead(t *testing.T) {
-	// Not parallel: it captures the process's default logger.
 	logged := captureLog(t)
 	a, b := oidctest.New(t), oidctest.New(t)
 	a.PublishKey(t, "a-key")
