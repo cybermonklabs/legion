@@ -1019,8 +1019,6 @@ dispatch_build_pins(
 )
 
 # //scripts:owner_steps_client_test runs the release immediately before the newest API contract.
-http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
-
 http_file(
     name = "owner_client_archive",
     downloaded_file_path = "owner-client.tar.gz",
