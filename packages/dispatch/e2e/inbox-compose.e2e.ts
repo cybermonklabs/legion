@@ -28,7 +28,7 @@ import { controlRow, listTrigger } from "./filters";
 import { describeFocus, frameAndTask, holdsFocus } from "./focus";
 import { inboxList, inboxPane } from "./inbox-pane";
 import { agentRowId, seedAgentThread } from "./inbox-threads";
-import { answerTo, keyedWrite, pendingWrites } from "./keyed-writes";
+import { answerTo, keptWrites, keyedWrite, pendingWrites } from "./keyed-writes";
 import { holdPosts } from "./sends";
 import { sessionIds } from "./session-ids";
 import { INBOX_TOP, readBar, resetScroll, topOf } from "./table-controls";
@@ -277,6 +277,20 @@ test("the n key opens a message to one or more agents from the Inbox", async ({ 
     );
     await composer.getByRole("button", { name: "Send to 3" }).click();
     const agentsManyInput = keyedWrite(await agentsMany).input;
+    // Both writes land before the page goes: the Inbox's load takes a write still out up again
+    // under its key, and that request would count below as one of the dialog's. The Agents page
+    // then opens the broadcast it sent, a navigation of its own that would cancel a `goto` it
+    // overlaps (as `gotoOnceAnswerSettles` in ask-answer-area.e2e.ts says).
+    await expect
+      .poll(() => keptWrites(page), {
+        message: "the Agents page's writes the tab keeps for a reload",
+        timeout: 0,
+      })
+      .toBe(0);
+    await expect(page, "the Agents page opens the broadcast it sent").toHaveURL(
+      /\/agents\/broadcasts\/[^/?#]+$/,
+      { timeout: 0 }
+    );
 
     // The Inbox, with nothing focused and no text field active: `n` opens the dialog.
     await page.goto("/");
