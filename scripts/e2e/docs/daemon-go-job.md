@@ -138,10 +138,10 @@ The output directory holds the Job manifest, `config.json` (the configuration th
 The same run data, except the manifest, is copied to the bucket.
 The client prints `RESULT <name> pass|fail|skip|missing packages=<packages> skipped_subtests=<count>` for each name and a final `VERDICT pass|fail|skip`.
 `run.json` records nonzero subtest skip counts by step and test.
-For an Envoy step, the Job runs the tested tree's `database-skips.sh` on its JSON log.
-The checker uses Bazel's `EXPECTED_SKIPS` allowance for the tests in the step.
+For an Envoy step, the Job runs the shared `database-skips.sh` checker on its JSON log.
+It reads the `EXPECTED_SKIPS` allowance from the tested tree, even when that tree predates the checker's machine result.
 For a whole package, the selections from the two database servers together are the inventory of that build.
-The Job reads the tested tree's Bazel targets to identify tests selected only by targets tagged `ci-excluded`.
+The Job queries Bazel in the tested checkout and uses the CI Go target resolver to identify tests selected only by targets tagged `ci-excluded`.
 The client prints `NOT RUN BY CI` with the opt-in target for those tests.
 Their top-level skips still make the verdict skip, but do not enter the database skip check.
 The client prints each checked skip and its reason.
@@ -149,7 +149,8 @@ An allowed skip does not change a passing verdict.
 An unexpected test or subtest skip makes the verdict skip, even when Go reported its parent test as passing.
 If every checked test in a package skipped, the checker cannot prove a pass.
 The client prints `UNVERIFIED SKIP` for those tests and returns the skip verdict if nothing else failed.
-The Job records these decisions in `run.json` under `database_skip_checks` and saves the checker output in the step's stderr log.
+The Job records one disposition per skip in `run.json` under `database_skip_checks` and saves the checker's usual output in the step's stderr log.
+The Envoy subtest skip counts come from those same skip records.
 A failing or missing named test, a nonzero Go exit, or a checker error makes the verdict fail.
 Otherwise a skip verdict names the tests and subtests that caused it: `VERDICT skip tests=<comma-separated names>`.
 The runner reads the top-level test events from `go test -json`.

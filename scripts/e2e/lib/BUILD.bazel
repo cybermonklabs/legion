@@ -35,10 +35,13 @@ bun_test(
         # daemon-go-job-run.sh fetches the nats-server row with it, nats-server.sh's
         # fetch_nats_release that same row, and source-scan.ts the shfmt row.
         "//.github/scripts:fetch_ci_tool",
+        "//.github/scripts:go_build_tags.py",
+        "//.github/scripts:go_name_lists.py",
         # daemon-go-job.test.ts reads the Postgres service's command, ci.yaml's service and
         # //bazel/postgres:server_pg_stat's arguments, and its fixture checkout copies the last.
         "//.github/scripts:postgres-service-settings.sh",
         "//:.github/workflows/ci.yaml",
+        "//bazel:bazel_patterns.py",
         "//bazel/postgres:all_files",
         "//docs/site:reads_scripts_e2e_lib",
         "//packages/contracts:api_documents",

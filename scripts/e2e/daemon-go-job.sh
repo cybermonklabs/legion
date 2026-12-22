@@ -62,6 +62,8 @@ root=$(cd "$here/../.." && pwd)
 daemon_go_tools_tar() {
   tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-envoy.py daemon-go-job-shared.sh report-port.sh \
     -C "$root" .github/scripts/fetch-ci-tool.sh .github/scripts/ci-tools.sh \
+    .github/scripts/go_name_lists.py .github/scripts/go_build_tags.py bazel/bazel_patterns.py \
+    packages/envoy/scripts/database-skips.sh \
     -C "${2:-$root}" .github/ci-tools.yaml
 }
 # daemon_go_pg_stat_tests: the tests that the go_test_part targets of the BUILD.bazel text on stdin
@@ -518,14 +520,19 @@ done < <(jq -r '.skipped_subtests[]? | [.step, .test, .count] | @tsv' "$out/run.
 if jq -e 'any(.step_exit_codes[]; . != 0)' "$out/run.json" >/dev/null; then result=1; fi
 declare -A checked_envoy_steps=() envoy_skips=()
 checks=$(jq -ce --slurpfile steps <(printf '%s' "$step_json") '
+  def valid_detail:
+    .disposition as $d |
+    ((["allowed", "rejected", "unverified", "opt-in", "opt-in-skip"] | index($d)) != null) and
+    (.test | type == "string" and length > 0) and
+    (.package | type == "string" and length > 0) and (.reason | type == "string") and
+    (if ($d == "opt-in" or $d == "opt-in-skip") then (.target | type == "string" and length > 0)
+     else .target == null end);
   . as $run |
   [$steps[0] | to_entries[] | select(.value.dir == "packages/envoy") |
     (.key + 1) as $step | $run.database_skip_checks[.key] as $check |
     if (($check.status == 0 or $check.status == 1) and ($check.tests | type == "array") | not) then
       error("no database skip verdict for Envoy step \($step)")
-    elif any($run.skipped_subtests[]? | select(.step == $step); . as $count |
-      ([$check.tests[] | select(.action == "skip" and (.test | startswith($count.test + "/")))] | length) != $count.count)
-      then error("no complete Envoy subtest skip detail for step \($step)")
+    elif any($check.tests[]; valid_detail | not) then error("malformed Envoy skip detail for step \($step)")
     else $check + {step: $step} end]' "$out/run.json") || exit 3
 while IFS=$'\t' read -r check_code number; do
   [ -n "$number" ] || continue
@@ -536,17 +543,22 @@ while IFS=$'\t' read -r check_code number; do
     result=1
   fi
 done < <(jq -r '.[] | [.status, .step] | @tsv' <<<"$checks")
-jq -r '.[] | .tests[] | if .target then
-  "NOT RUN BY CI \(.test) (opt-in target \(.target))" +
-  (if .action == "skip" then ": \(.reason)" else "" end)
-  elif .rejected then "SKIP \(.test) packages=\(.package): \(.reason)"
-  elif .unverified then "UNVERIFIED SKIP \(.test) packages=\(.package): \(.reason)"
-  else "ALLOWED SKIP \(.test) packages=\(.package): \(.reason)" end' <<<"$checks"
-while IFS=$'\t' read -r number name; do
-  envoy_skips["$number:$name"]=1
-done < <(jq -r '.[] | .step as $step | .tests[] | select(.action == "skip") | [$step, .test] | @tsv' <<<"$checks")
-mapfile -t skipped < <(jq -r '[.[] | .tests[] | select(.rejected or .unverified or
-  (.target != null and .action == "skip" and (.test | contains("/") | not))) | .test] | unique[]' <<<"$checks")
+while IFS=$'\t' read -r number disposition test_name package target reason; do
+  case "$disposition" in
+    opt-in)
+      printf 'NOT RUN BY CI %s (opt-in target %s)\n' "$test_name" "$target"
+      continue ;;
+    opt-in-skip)
+      printf 'NOT RUN BY CI %s (opt-in target %s): %s\n' "$test_name" "$target" "$reason" ;;
+    rejected) printf 'SKIP %s packages=%s: %s\n' "$test_name" "$package" "$reason" ;;
+    unverified) printf 'UNVERIFIED SKIP %s packages=%s: %s\n' "$test_name" "$package" "$reason" ;;
+    allowed) printf 'ALLOWED SKIP %s packages=%s: %s\n' "$test_name" "$package" "$reason" ;;
+  esac
+  envoy_skips["$number:$test_name"]=1
+  if [[ $disposition = rejected || $disposition = unverified || ( $disposition = opt-in-skip && $test_name != */* ) ]]; then
+    [[ " ${skipped[*]} " == *" $test_name "* ]] || skipped+=("$test_name")
+  fi
+done < <(jq -r '.[] | .step as $n | .tests[] | [$n, .disposition, .test, .package, (.target // "-"), .reason] | @tsv' <<<"$checks")
 while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
   [ -n "$number" ] && [ -n "$name" ] && [ -n "$packages" ] || exit 3
   case "$job_verdict" in PASS|FAIL|SKIP|MISSING) ;; *) exit 3 ;; esac

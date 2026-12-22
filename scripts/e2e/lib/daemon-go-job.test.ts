@@ -169,8 +169,12 @@ function checkout(
     ".github/ci-tools.yaml",
     ".github/scripts/ci-tools.sh",
     ".github/scripts/fetch-ci-tool.sh",
+    ".github/scripts/go_name_lists.py",
+    ".github/scripts/go_build_tags.py",
     ".github/scripts/postgres-service-settings.sh",
     "bazel/postgres/BUILD.bazel",
+    "bazel/bazel_patterns.py",
+    "packages/envoy/scripts/database-skips.sh",
   ]) {
     mkdirSync(dirname(join(repo, file)), { recursive: true });
     copyFileSync(join(root, file), join(repo, file));
@@ -2474,6 +2478,9 @@ test.each([
   ["test also selected by CI", "TestOptInCorpus", 4, false],
   ["missing skip detail", "TestPrioritiesReadTimeOnTheClock", 3, false],
   ["skip before a repeated pass", "TestArtifact/database", 4, false],
+  ["evaluated opt-in selector", "TestOptInCorpus", 4, false],
+  ["skip-only report with different wording", "TestPrioritiesReadTimeOnTheClock", 4, false],
+  ["missing disposition", "TestPrioritiesReadTimeOnTheClock", 3, false],
 ] as const)(
   "the client judges an Envoy %s using CI's database skip rule",
   (scenario, skipped, code, whole) => {
@@ -2481,10 +2488,10 @@ test.each([
     const Package = "github.com/sjawhar/envoy/internal/dispatch/api";
     const checker = "packages/envoy/scripts/database-skips.sh";
     const policy = readFileSync(join(root, checker), "utf8");
+    const skipOnly = scenario === "skip-only report with different wording";
     const { dir, fixture, repo, step } = artifactJob({
       "packages/envoy/go.mod": "module github.com/sjawhar/envoy\n\ngo 1.24\n",
-      "packages/envoy/internal/dispatch/api/bench.bzl":
-        'BENCH_ARGS = ["-test.run", "^$$"]\nOPT_IN_TAGS = ["manual", "ci-excluded"]\n',
+      "packages/envoy/internal/dispatch/api/bench.bzl": `${scenario === "evaluated opt-in selector" ? 'BENCH_ARGS = ["-test.run"] + ["^$$"]' : 'BENCH_ARGS = ["-test.run", "^$$"]'}\nOPT_IN_TAGS = ["manual", "ci-excluded"]\n`,
       "packages/envoy/internal/dispatch/api/BUILD.bazel": `
 load(":bench.bzl", "BENCH_ARGS", "OPT_IN_TAGS")
 
@@ -2505,10 +2512,14 @@ ${scenario === "test also selected by CI" ? 'go_test_part(name = "api_ci_test", 
           : policy,
     });
     const goLog = join(dir, "go.log");
-    const tests = skipped.includes("/") ? ["TestArtifact"] : ["TestArtifact", skipped];
+    const tests = skipOnly
+      ? [skipped]
+      : skipped.includes("/")
+        ? ["TestArtifact"]
+        : ["TestArtifact", skipped];
     const events = [
       { Action: "start" },
-      { Action: "run", Test: "TestArtifact" },
+      ...(skipOnly ? [] : [{ Action: "run", Test: "TestArtifact" }]),
       { Action: "run", Test: skipped },
       { Action: "output", Test: skipped, Output: "    api_test.go:7: fixture is unavailable\n" },
       { Action: "skip", Test: skipped },
@@ -2519,7 +2530,7 @@ ${scenario === "test also selected by CI" ? 'go_test_part(name = "api_ci_test", 
             { Action: "pass", Test: skipped },
           ]
         : []),
-      { Action: "pass", Test: "TestArtifact" },
+      ...(skipOnly ? [] : [{ Action: "pass", Test: "TestArtifact" }]),
       { Action: "pass" },
     ];
     const listing = join(dir, "list.log");
@@ -2540,6 +2551,59 @@ ${scenario === "test also selected by CI" ? 'go_test_part(name = "api_ci_test", 
     const runnerBin = join(dir, "runner-bin");
     mkdirSync(runnerBin);
     fakePostgres(runnerBin);
+    const bazelRules = join(dir, "bazel-rules.jsonl");
+    const target = "//packages/envoy/internal/dispatch/api";
+    const rule = (
+      name: string,
+      kind: string,
+      args: string[],
+      tags: string[] = [],
+      data: string[] = []
+    ) => ({
+      type: "RULE",
+      rule: {
+        name: `${target}:${name}`,
+        ruleClass: kind,
+        attribute: [
+          { name: "args", stringListValue: args },
+          { name: "tags", stringListValue: tags },
+          { name: "data", stringListValue: data },
+        ],
+      },
+    });
+    const rules = [
+      rule("api_test", "go_test", ["-test.skip", "^(TestOptInCorpus)$$"]),
+      rule("api_bench", "go_test", ["-test.run", "^$$"]),
+      rule("api_inner", "go_test", [], ["ci-inner"]),
+      rule(
+        "api_corpus_measurement_test",
+        "sh_test",
+        ["$(rootpath :api_inner)", "-test.run", "^(TestOptInCorpus)$$"],
+        ["manual", "ci-excluded"],
+        [`${target}:api_inner`]
+      ),
+      ...(scenario === "test also selected by CI"
+        ? [rule("api_ci_test", "go_test", ["-test.run", "^(TestOptInCorpus)$$"])]
+        : []),
+    ];
+    writeFileSync(bazelRules, `${rules.map((entry) => JSON.stringify(entry)).join("\n")}\n`);
+    const bazel = join(runnerBin, "bazel");
+    writeFileSync(
+      bazel,
+      `#!/bin/bash
+set -eu
+[[ "$1 $2" == "--batch query" ]] || exit 3
+for arg; do
+  if [[ $arg == --query_file=* ]]; then
+    IFS= read -r query < "\${arg#*=}"
+    [[ $query == '//packages/envoy/internal/dispatch/api:*' ]] || exit 3
+    exec cat "$BAZEL_RULES"
+  fi
+done
+exit 3
+`,
+      { mode: 0o755 }
+    );
     writeFileSync(
       join(runnerBin, "go"),
       `#!/bin/bash
@@ -2570,12 +2634,26 @@ esac
         ],
       })
     );
+    const staged = stagedRunner(dir);
+    const stagedChecker = join(dirname(staged), checker);
+    if (skipOnly) {
+      const script = readFileSync(stagedChecker, "utf8");
+      writeFileSync(
+        stagedChecker,
+        script.replace(
+          "holds no test of $package that passed or failed",
+          "has no completed test of $package"
+        )
+      );
+    }
     const ran = Bun.spawnSync(
-      ["bash", stagedRunner(dir), config, join(dir, "job-out"), fixture, join(dir, "job-work")],
+      ["bash", staged, config, join(dir, "job-out"), fixture, join(dir, "job-work")],
       {
         cwd: repo,
         env: {
           ...process.env,
+          BAZEL: bazel,
+          BAZEL_RULES: bazelRules,
           GO_LOG: goLog,
           GO_LIST: listing,
           PATH: `${runnerBin}:${process.env.PATH}`,
@@ -2585,10 +2663,15 @@ esac
       }
     );
     expect(ran.exitCode, ran.stderr.toString()).toBe(0);
-    if (scenario === "missing skip detail") {
+    if (scenario === "missing skip detail" || scenario === "missing disposition") {
       const path = join(fixture, "run.json");
       const run = JSON.parse(readFileSync(path, "utf8"));
-      run.database_skip_checks[0].tests = [];
+      if (scenario === "missing skip detail") {
+        run.database_skip_checks[0].tests = [];
+      } else {
+        const row = run.database_skip_checks[0].tests[0];
+        delete row.disposition;
+      }
       writeFileSync(path, JSON.stringify(run));
     }
     const selection = `packages/envoy:${packageDir}`;
@@ -2600,14 +2683,21 @@ esac
       expect(stdout).not.toContain("VERDICT pass\n");
       return;
     }
+    if (scenario === "missing disposition") {
+      expect(result.stderr.toString()).toContain("malformed Envoy skip detail");
+      expect(stdout).not.toContain("VERDICT pass\n");
+      return;
+    }
     expect(stdout).toContain(code === 0 ? "VERDICT pass\n" : `VERDICT skip tests=${skipped}\n`);
-    if (scenario === "opt-in test") {
+    if (scenario === "opt-in test" || scenario === "evaluated opt-in selector") {
       expect(stdout).toContain(
         `NOT RUN BY CI ${skipped} (opt-in target //packages/envoy/internal/dispatch/api:api_corpus_measurement_test)`
       );
       expect(readFileSync(join(fixture, "step-1.stderr.log"), "utf8")).toContain(
         "database_skips=0"
       );
+    } else if (skipOnly) {
+      expect(stdout).toContain(`UNVERIFIED SKIP ${skipped}`);
     } else if (scenario === "test also selected by CI") {
       expect(stdout).not.toContain(`NOT RUN BY CI ${skipped}`);
       expect(stdout).toContain(`SKIP ${skipped} packages=${Package}: fixture is unavailable`);

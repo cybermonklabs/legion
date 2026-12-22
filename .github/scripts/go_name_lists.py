@@ -261,17 +261,18 @@ GO_TEST_KIND = re.compile(r"(go|sh|service|timed_service)_test rule")
 GO_TEST_ROOTS = ("//packages/", "//packages:", "//tools/", "//tools:")
 
 
-def go_test_rules(saved=None) -> dict:
+def go_test_rules(saved=None, *, graph=None) -> dict:
     """{label: rule as the query prints it} for each Go test target (GO_TEST_KIND), read from the
     graph the other graph checks read (bazel_patterns.RuleGraph.load, from the file `saved` names
     where graph-checks.sh shares one), not from a query of its own:
     kind("(go|sh|service|timed_service)_test rule", //packages/... + //tools/...) except
     labels(binaries, kind("^rig_binaries rule$", //packages/...)), and except the service and test
     of each service test that leaves out, and of theirs."""
-    try:
-        graph = bazel_patterns.RuleGraph.load(saved)
-    except bazel_patterns.QueryFailed as error:
-        raise SystemExit(f"go_name_lists.py: {error}") from None
+    if graph is None:
+        try:
+            graph = bazel_patterns.RuleGraph.load(saved)
+        except bazel_patterns.QueryFailed as error:
+            raise SystemExit(f"go_name_lists.py: {error}") from None
     rig = {label for name, rule in graph.rules.items()
            if rule.kind == "rig_binaries" and name.startswith(("//packages/", "//packages:"))
            for label in graph.values(name, "binaries")}
@@ -343,8 +344,10 @@ def build_of(attributes: dict) -> tuple:
             tuple(sorted(string_dict(attributes, "x_defs").items())))
 
 
-def go_tests(saved=None) -> dict:
+def go_tests(saved=None, *, graph=None) -> dict:
     """Each Go test target CI runs, by its public label: label -> GoTest.
+
+    A caller can supply an already evaluated, scoped graph instead of the full CI inventory.
 
     A go_test not tagged ci-inner is itself. An sh_test holds its inner in data and names it in
     its args or LEGION_WRAPPED_TEST. A service_test or timed_service_test holds the inner in data;
@@ -353,8 +356,7 @@ def go_tests(saved=None) -> dict:
     tests are not independent targets.
     """
     tests, inners, wrappers, services = {}, {}, [], []
-    internal, rules = set(), go_test_rules(saved)
-    telemetry_parts = 0
+    internal, rules = set(), go_test_rules(saved, graph=graph)
     for label, rule in rules.items():
         package = label[2:].partition(":")[0]
         attributes = attributes_of(rule)
@@ -453,7 +455,7 @@ def go_tests(saved=None) -> dict:
             if "--test" in before and before.index("--test") + 1 < len(before):
                 args = ["-test.run", f"^{before[before.index('--test') + 1]}$"] + args
         tests[label] = GoTest(inner.package, args, inner.race, tag, inner.build)
-    if Path(TELEMETRY_PACKAGE).is_dir() and not telemetry_parts:
+    if graph is None and Path(TELEMETRY_PACKAGE).is_dir() and not telemetry_parts:
         problems.append(f"//{TELEMETRY_PACKAGE}: no container parts were found in the test graph")
     return tests
 
