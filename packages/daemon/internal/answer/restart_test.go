@@ -76,6 +76,7 @@ func TestAnswerEndedAtOnce(t *testing.T) {
 		{name: "context", detail: "context canceled", end: func(_ *rig, cancel context.CancelFunc) { cancel() }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r := newRig(t, anthropicMessages)
 			held := make(chan struct{})
 			r.stand.then(step{during: func() { close(held) }, delay: 45 * time.Second, body: anthropicMessages.calls(standInUsage, firstReply)})
@@ -162,6 +163,7 @@ func abortUnanswered(t *testing.T, logs *testlog.Buffer) (string, bool) {
 // returns that reply, the first of the turn's two, and the stand-in gets no model call: the session
 // holds the question's prompt once.
 func TestAnswerAgainReturnsTheReplyTheSessionHolds(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, anthropicMessages)
 	r.stand.then(step{body: anthropicMessages.calls(standInUsage, firstReply, secondReply)})
 	if reply := r.answer(r.request()); reply.Fault != "" || !strings.HasPrefix(reply.Text, "FIRST:") {
@@ -200,6 +202,7 @@ func TestAnswerAgainReturnsTheReplyTheSessionHolds(t *testing.T) {
 // or, where the daemon recorded none, says its outcome is unknown. A gh call the run makes then is
 // numbered after the earlier one.
 func TestAnswerAgainFinishesTheInterruptedTurn(t *testing.T) {
+	t.Parallel()
 	recorded := "Merged pull request acme/widgets#7 (the daemon's record)."
 	ran := 0
 	for _, tc := range []struct {
@@ -212,6 +215,7 @@ func TestAnswerAgainFinishesTheInterruptedTurn(t *testing.T) {
 		{name: "no recorded result", want: "its outcome is unknown"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r := newRig(t, anthropicMessages)
 			gh := newBlockingGH()
 			r.stand.then(step{body: anthropicMessages.calls(standInUsage, ghView)})
@@ -275,6 +279,7 @@ func TestAnswerAgainFinishesTheInterruptedTurn(t *testing.T) {
 // says it is every gh, dispatch and web_search call Legion recorded for the message, and that
 // such a call made while answering it, after its prompt, that the list does not hold did not run.
 func TestAnswerAgainListsEveryRecordOfTheQuestion(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, anthropicMessages)
 	held := make(chan struct{})
 	r.stand.then(
@@ -589,6 +594,7 @@ func TestARecordedOutputIsCutToItsFirst4000Characters(t *testing.T) {
 // and gives each call with its record's arguments as the tool ran them and what Legion recorded of
 // it, so the model replies with no call: no write is made again unseen.
 func TestAnswerAgainGivesTheRecordedCallsWhereTheSessionLacksThePrompt(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, anthropicMessages)
 	commented, merged := "https://github.com/acme/widgets/pull/7#issuecomment-5", "Merged pull request acme/widgets#7."
 	footer := `<!-- legion: {"session":"01a2","phase":"implement","answer":"q-1.1"} -->`
@@ -631,6 +637,7 @@ func TestAnswerAgainGivesTheRecordedCallsWhereTheSessionLacksThePrompt(t *testin
 // reads the session and replies, where under protocol 1 Oh My Pi would answer that page with an
 // error in its place, and every question to the session would end omp_failed.
 func TestAnswerAgainReadsASessionWithAMessagePastTheLineBound(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, anthropicMessages, withAgentNote(strings.Repeat("Noted: the code word is plum. ", 50_000)))
 	r.stand.then(step{body: anthropicMessages.calls(standInUsage, firstReply)})
 	again := r.request()

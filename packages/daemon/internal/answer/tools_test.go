@@ -145,6 +145,7 @@ func (fakeSearch) Run(context.Context, websearch.Call) websearch.Result {
 // dispatch and web_search and no other, and every request of an answer on the same session that
 // offers no web_search lists reply, gh and dispatch alone.
 func TestAnswerOffersTheLoopToolsAndNoOther(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, anthropicMessages)
 	for _, tc := range []struct {
 		name      string
@@ -189,6 +190,7 @@ func TestAnswerOffersTheLoopToolsAndNoOther(t *testing.T) {
 // question to the controller is internal/answerloop's to show
 // (TestTheReplyKindDecidesWhatIsPostedAndPassedOn, its case "the tool list refused").
 func TestAnswerRefusesAToolAddedInTheConfigurationDirectory(t *testing.T) {
+	t.Parallel()
 	testBinary, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -218,6 +220,7 @@ func TestAnswerRefusesAToolAddedInTheConfigurationDirectory(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r := newRig(t, anthropicMessages)
 			tc.place(r.engine.agentDir())
 			before := len(r.stand.requests())
@@ -312,6 +315,7 @@ func TestAnswerSendsNoPromptWhileAnMCPServerConnects(t *testing.T) {
 // servers (mcp.enableProjectConfig false), so the answer's Oh My Pi offers the loop's tools alone,
 // and the answer is made, with no tool_list fault.
 func TestAnswerLoadsNoMCPServerOfTheAgentsProject(t *testing.T) {
+	t.Parallel()
 	testBinary, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -340,6 +344,7 @@ func TestAnswerLoadsNoMCPServerOfTheAgentsProject(t *testing.T) {
 // holds, and asks the engine for another answer on the same session meanwhile: the second is
 // refused at once, with no process of its own, and the first goes on to its reply.
 func TestAnswerRefusesASecondAnswerOnTheSameSession(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, anthropicMessages)
 	held := make(chan struct{})
 	release := make(chan struct{})
@@ -374,6 +379,7 @@ func TestAnswerRouteVariantsDeclareOnlyCurrentTools(t *testing.T) {
 		{name: "priced unlisted built-in", providerResultID: "true"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r := newRig(t, anthropicMessages, withRoutes(func(api apiCase, baseURL string) string {
 				return builtInRoutes(api, baseURL) +
 					"    compat:\n      supportsMidConversationToolChanges: true\n      requiresToolResultId: " + tc.providerResultID + "\n      supportsThinkingBindingControls: false\n" +
@@ -456,6 +462,7 @@ func TestAnswerRouteVariantsDeclareOnlyCurrentTools(t *testing.T) {
 // races these two captured requests. The subsequent real fallback must still end no_price,
 // whether or not its HTTP request beats the abort.
 func TestAnswerRoutesKeepAnUnpricedFallbacksCurrentTools(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, openaiResponses, withSecondProvider(anthropicMessages, nil), func(r *rig) {
 		writeFile(t, r.answers.RoutesFile, agentRoutes(openaiResponses, r.stand.baseURL())+
 			strings.TrimPrefix(builtInRoutes(anthropicMessages, r.second.baseURL()), "providers:\n"))
@@ -517,6 +524,7 @@ func TestAnswerRoutesKeepAnUnpricedFallbacksCurrentTools(t *testing.T) {
 // No model request is sent.
 // Valid compat maps are covered by TestAnswerRouteVariantsDeclareOnlyCurrentTools.
 func TestAnswerRefusesARoutesFileWhoseCompatIsNotAnObject(t *testing.T) {
+	t.Parallel()
 	const listed = "answer-compat-validation"
 	api := anthropicMessages
 	r := newRig(t, api, withRoutes(builtInRoutes))
