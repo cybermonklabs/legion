@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -156,22 +157,25 @@ func TestProjectRepositoriesRefuseAProjectWithAChainTheWalkCannotFinish(t *testi
 	}
 }
 
-// The read ends at its own bound (ProjectRepositoriesBound): while another transaction holds
-// issues ACCESS EXCLUSIVE, the read's statement waits for the table as it binds, and PostgreSQL
-// ends it at its statement_timeout with SQLSTATE 57014 before the client's deadline
-// (projectRepositoriesDeadline). Each form reads in a transaction, as its route does, on one
-// connection that has read in that form before, so its statements are prepared there and the wait
-// is the bound statement's own. The caller's context gives up at 6 s, past both, so a read with no
-// bound of its own answers its client's end instead.
+// The read ends at its own bound (ProjectRepositoriesBound), which its transaction's BEGIN carries
+// (ProjectRepositoriesBegin): while another transaction holds issues ACCESS EXCLUSIVE, the read's
+// statement waits for the table, and PostgreSQL ends it at its statement_timeout with SQLSTATE
+// 57014 before the client's deadline (projectRepositoriesDeadline). Each form reads in a
+// transaction begun as its route begins it, on a connection that has read in that form before, so
+// its statement is prepared there and waits as it binds, and on one that has not read at all, so
+// it waits as PostgreSQL parses it, in the round trip pgx sends before the one that runs it. The
+// caller's context gives up at 6 s, past both, so a read with no bound in force at its wait
+// answers its client's end instead.
 func TestProjectRepositoriesEndsAtItsBound(t *testing.T) {
 	t.Parallel()
 	database := newProjectRepositoriesGround(t,
 		`insert into issues (key, project_key, number, title, status, created_by, rank) values
 			('WID-1', 'WID', 1, 'Takes the default', 'todo', '{"kind":"user","id":"alice"}', '00000001')`)
 	ctx := context.Background()
-	reader := storetest.SingleConnection(t, database)
-	read := func(ctx context.Context, filled bool) error {
-		tx, err := reader.Pool.Begin(ctx)
+	prepared := storetest.SingleConnection(t, database)
+	unprepared := storetest.SingleConnection(t, database)
+	read := func(ctx context.Context, reader *store.Store, filled bool) error {
+		tx, err := reader.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: ProjectRepositoriesBegin})
 		if err != nil {
 			return err
 		}
@@ -180,7 +184,7 @@ func TestProjectRepositoriesEndsAtItsBound(t *testing.T) {
 		return err
 	}
 	for _, form := range projectRepositoryForms {
-		if err := read(ctx, form.filled); err != nil {
+		if err := read(ctx, prepared, form.filled); err != nil {
 			t.Fatalf("read WID's repositories %s before the table is held: %v", form.name, err)
 		}
 	}
@@ -192,18 +196,26 @@ func TestProjectRepositoriesEndsAtItsBound(t *testing.T) {
 	if _, err := holder.Exec(ctx, `lock table issues in access exclusive mode`); err != nil {
 		t.Fatalf("hold issues: %v", err)
 	}
-	for _, form := range projectRepositoryForms {
-		caller, cancel := context.WithTimeout(ctx, 6*time.Second)
-		started := time.Now()
-		err := read(caller, form.filled)
-		elapsed := time.Since(started)
-		cancel()
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "57014" || elapsed >= projectRepositoriesDeadline {
-			t.Fatalf("the read %s beside the held table answered after %s with %v; want PostgreSQL to end it at its %s bound with 57014, before the client's %s deadline",
-				form.name, elapsed, err, ProjectRepositoriesBound, projectRepositoriesDeadline)
+	for _, connection := range []struct {
+		name   string
+		reader *store.Store
+	}{
+		{"on a connection that prepared it", prepared},
+		{"on a connection that never read it", unprepared},
+	} {
+		for _, form := range projectRepositoryForms {
+			caller, cancel := context.WithTimeout(ctx, 6*time.Second)
+			started := time.Now()
+			err := read(caller, connection.reader, form.filled)
+			elapsed := time.Since(started)
+			cancel()
+			var pgErr *pgconn.PgError
+			if !errors.As(err, &pgErr) || pgErr.Code != "57014" || elapsed >= projectRepositoriesDeadline {
+				t.Fatalf("the read %s %s beside the held table answered after %s with %v; want PostgreSQL to end it at its %s bound with 57014, before the client's %s deadline",
+					form.name, connection.name, elapsed, err, ProjectRepositoriesBound, projectRepositoriesDeadline)
+			}
+			t.Logf("the read %s %s ended after %s with %v", form.name, connection.name, elapsed, err)
 		}
-		t.Logf("the read %s ended after %s with %v", form.name, elapsed, err)
 	}
 }
 

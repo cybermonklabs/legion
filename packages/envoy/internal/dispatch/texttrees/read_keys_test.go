@@ -18,10 +18,11 @@ import (
 
 // A statement of ReadKeys ends at its own bound (readKeysBound), before its client's deadline and
 // within the 5 s a transaction of Dispatch keeps: while another transaction holds text_trees ACCESS
-// EXCLUSIVE, the read waits for the table as it binds, and PostgreSQL ends it at its
-// statement_timeout with 57014. It runs on one connection that has read the tree before, so its
-// statements are prepared there and the wait is the bound statement's own; the caller gives up at
-// 7 s, past both, so a read with no bound of its own answers its caller's end instead.
+// EXCLUSIVE, the read waits for the table, and PostgreSQL ends it at its statement_timeout with
+// 57014. It runs on a connection that has read the tree before, so its statement is prepared there
+// and waits as it binds, and on one that has never read, so it waits as PostgreSQL parses it, in
+// the round trip pgx sends before the one that runs it; the caller gives up at 7 s, past both, so
+// a read with no bound in force at its wait answers its caller's end instead.
 func TestAReadOfStoredTreesEndsAtItsBound(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -29,9 +30,10 @@ func TestAReadOfStoredTreesEndsAtItsBound(t *testing.T) {
 	if err := New(database.Pool).Store(ctx, pmdoc.DisplayBody, text); err != nil {
 		t.Fatalf("store the tree: %v", err)
 	}
-	reader := New(storetest.SingleConnection(t, database).Pool)
+	prepared := New(storetest.SingleConnection(t, database).Pool)
+	unprepared := New(storetest.SingleConnection(t, database).Pool)
 	key := Key{Sum: pmdoc.TextSum(text), Mode: pmdoc.DisplayBody}
-	if stored, err := reader.ReadKeys(ctx, []Key{key}); err != nil || len(stored) != 1 {
+	if stored, err := prepared.ReadKeys(ctx, []Key{key}); err != nil || len(stored) != 1 {
 		t.Fatalf("the read before the table is held = %d trees, %v; want the one stored", len(stored), err)
 	}
 	holder, err := database.Pool.Begin(ctx)
@@ -42,25 +44,35 @@ func TestAReadOfStoredTreesEndsAtItsBound(t *testing.T) {
 	if _, err := holder.Exec(ctx, `lock table text_trees in access exclusive mode`); err != nil {
 		t.Fatalf("hold text_trees: %v", err)
 	}
-	caller, cancel := context.WithTimeout(ctx, 7*time.Second)
-	defer cancel()
-	started := time.Now()
-	_, err = reader.ReadKeys(caller, []Key{key})
-	elapsed := time.Since(started)
-	if store.ReadSQLState(err).Code() != "57014" || elapsed >= readKeysDeadline {
-		t.Fatalf("the read beside the held table answered after %s with %v; want PostgreSQL to end it at its %s bound with 57014, before the client's %s deadline",
-			elapsed, err, readKeysBound, readKeysDeadline)
+	for _, connection := range []struct {
+		name   string
+		reader Table
+	}{
+		{"on a connection that prepared it", prepared},
+		{"on a connection that never read it", unprepared},
+	} {
+		caller, cancel := context.WithTimeout(ctx, 7*time.Second)
+		started := time.Now()
+		_, err = connection.reader.ReadKeys(caller, []Key{key})
+		elapsed := time.Since(started)
+		cancel()
+		if store.ReadSQLState(err).Code() != "57014" || elapsed >= readKeysDeadline {
+			t.Fatalf("the read %s beside the held table answered after %s with %v; want PostgreSQL to end it at its %s bound with 57014, before the client's %s deadline",
+				connection.name, elapsed, err, readKeysBound, readKeysDeadline)
+		}
+		t.Logf("the read %s ended after %s with %v", connection.name, elapsed, err)
 	}
-	t.Logf("the read ended after %s with %v", elapsed, err)
 }
 
-// readKeysStatements records the arguments of each statement of ReadKeys a traced pool sends.
+// readKeysStatements records the arguments of each statement of ReadKeys a traced pool sends,
+// alone at the present or in a batch at a cut.
 type readKeysStatements struct {
 	mu   sync.Mutex
 	args [][]any
 }
 
-func (*readKeysStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+func (s *readKeysStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	s.record(data.SQL, data.Args)
 	return ctx
 }
 
@@ -71,12 +83,16 @@ func (*readKeysStatements) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ p
 }
 
 func (s *readKeysStatements) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
-	if data.SQL != readKeysQuery {
+	s.record(data.SQL, data.Args)
+}
+
+func (s *readKeysStatements) record(sql string, args []any) {
+	if sql != readKeysQuery {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.args = append(s.args, data.Args)
+	s.args = append(s.args, args)
 }
 
 func (*readKeysStatements) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}

@@ -583,6 +583,11 @@ Any other connection still serves: at 2 s the watch sends the server a cancel re
 Every transaction of a search, by meaning or by keywords, at the present and at a cut, and the transaction of each related-item check, which opens through the same `beginSearchScan`, ends within 5 s: it sets `transaction_timeout` to 0 and then to 4.75 s, past its statements' 4.5 s bound (`api`'s `searchScanSettings`), so a login's or a database's default ends none of them with 25P04 sooner.
 At the present those settings go in the one Exec of settings the transaction already sends; at a cut each setting is an Exec of its own, so there they cost round trips.
 
+A bound is in force before PostgreSQL parses the first statement it bounds.
+On a connection that has not prepared a statement, pgx parses it in a round trip of its own before the one that runs it (a batch parses every new statement before it runs the first), and the parse waits for the lock of each table the statement names and, under REPEATABLE READ, fixes the transaction's snapshot; a bound sent in the statement's own batch, or after the BEGIN with an argument, is not in force there.
+So a transaction's bounds go in BEGIN's own message (`pgx.TxOptions.BeginQuery`, no argument, one round trip: refs' scope read and project repositories read, the display tree read, embedqueue's reads), or in a statement before the first that names a table, as `BeginTry` and the row tries do; a statement under a `transaction_timeout` already armed needs neither.
+At a cut the pool refuses a begin query, and sends a batch's statements one at a time, so there a bound queued before the statement has run before the statement is parsed (the display tree read keeps that batch there).
+
 A serving connection sends these before the watch follows it, so no candidate covers them:
 
 - With the span threshold unset, the observer's own connection's backend-start read (`transaction_spans.go:80`), sent from the pgconn AfterConnect the watch chains (`transaction_watch.go:179`).
