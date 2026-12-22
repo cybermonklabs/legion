@@ -984,8 +984,9 @@ type Store interface {
 	// of kind DefectKindRequest whose role is RequesterPerson, as OpenDefects would answer it),
 	// true by its key, in one read.
 	OpenPersonRequests(ctx context.Context, tx pgx.Tx, keys []string) (map[string]bool, error)
-	// OpenCarriedPersonRequest is the oldest open request by a person carried by this change.
-	OpenCarriedPersonRequest(ctx context.Context, tx pgx.Tx, key string, generation uint64) (*Defect, error)
+	// OpenCarriedPersonRequest reads the initiating request if it is an open person request
+	// carried by this change. If its ID is unknown, it reports whether any such request is open.
+	OpenCarriedPersonRequest(ctx context.Context, tx pgx.Tx, key string, generation uint64, requestID int64) (*Defect, error)
 	// Defects is every reason of a next change the issue holds, of any kind and whatever its
 	// state, oldest first: the judge of the close reads it before it records a check's fail as a
 	// reason, so a fail whose deciding result an earlier change carried records none.

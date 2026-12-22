@@ -143,7 +143,7 @@ func (s *Postgres) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx,
 	}
 	writtenHigh := issue.StartsNow()
 	raiseGatewaySeq := before.existed && before.high != writtenHigh
-	args = append(args, raiseGatewaySeq)
+	args = append(args, raiseGatewaySeq, issue.NextChangeRequestID)
 	var due time.Time
 	after, err := scanObservedIssue(tx.QueryRow(ctx, string(putIssueSQL), args...), &due)
 	if err != nil {
@@ -251,7 +251,7 @@ func (s *Postgres) IssuesWithoutCloseWaits(ctx context.Context, tx pgx.Tx, proje
 	// computes running steps from claims, which is not work the backfill needs to do.
 	rows, err := tx.Query(ctx, `select key, tree, project, phase, generation, status, coalesce(merge_number, 0),
 		coalesce(merge_repo, ''), coalesce(next_change, 0), coalesce(next_change_follows, 0),
-		coalesce(next_change_follows_repo, '')
+		coalesce(next_change_follows_repo, ''), coalesce(next_change_request_id, 0)
 		from issues where project = $1 and observed_close_waits is null order by key`, project)
 	if err != nil {
 		return nil, fmt.Errorf("read close decision inputs for project %s: %w", project, err)
@@ -259,7 +259,7 @@ func (s *Postgres) IssuesWithoutCloseWaits(ctx context.Context, tx pgx.Tx, proje
 	issues, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Issue, error) {
 		var issue Issue
 		err := row.Scan(&issue.Key, &issue.Tree, &issue.Project, &issue.Phase, &issue.Generation, &issue.Status,
-			&issue.Merge.Number, &issue.Merge.Repo, &issue.NextChange, &issue.NextChangeFollows, &issue.NextChangeFollowsRepo)
+			&issue.Merge.Number, &issue.Merge.Repo, &issue.NextChange, &issue.NextChangeFollows, &issue.NextChangeFollowsRepo, &issue.NextChangeRequestID)
 		return issue, err
 	})
 	if err != nil {

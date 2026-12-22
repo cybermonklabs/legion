@@ -88,6 +88,7 @@ func TestTheStateRouteAndEventsAgreeOnWhichClosesWait(t *testing.T) {
 		person          string
 		waits           bool
 		boot            bool
+		legacy          bool
 	}{
 		{name: "ordinary issue"},
 		{name: "verifying", verifying: true, waits: true},
@@ -97,7 +98,8 @@ func TestTheStateRouteAndEventsAgreeOnWhichClosesWait(t *testing.T) {
 		{name: "the person's next change before a pull request", next: true, request: record.RequesterPerson, person: "the-asker", waits: true},
 		{name: "the operator's unnamed request before a pull request", next: true, request: record.RequesterPerson, waits: true},
 		{name: "next change with no requester or pull request", next: true},
-		{name: "boot backfills a person's next change before a pull request", boot: true, next: true, request: record.RequesterPerson, waits: true},
+		{name: "boot backfills a change with a recorded initiator", boot: true, next: true, request: record.RequesterPerson, person: "the-asker", waits: true},
+		{name: "boot backfills a legacy change without naming a carried requester", boot: true, next: true, request: record.RequesterPerson, person: "the-asker", waits: true, legacy: true},
 		{name: "boot backfills a next change with no requester or pull request", boot: true, next: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -120,8 +122,15 @@ func TestTheStateRouteAndEventsAgreeOnWhichClosesWait(t *testing.T) {
 				if tc.request != "" {
 					request := record.Defect{Issue: key, Generation: issue.Generation, Kind: record.DefectKindRequest,
 						Text: "Please revise the change.", Role: tc.request, Person: tc.person, CarriedBy: issue.Generation, ReportedAt: pullRequestsNow}
-					if _, err := records.PutDefect(ctx, tx, request); err != nil {
+					id, err := records.PutDefect(ctx, tx, request)
+					if err != nil {
 						return err
+					}
+					if !tc.legacy {
+						issue.NextChangeRequestID = id
+						if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: issue.Phase}); err != nil {
+							return err
+						}
 					}
 				}
 				if tc.pull == "" {
@@ -157,8 +166,12 @@ func TestTheStateRouteAndEventsAgreeOnWhichClosesWait(t *testing.T) {
 			}
 			assertView(key, want, current)
 			assertChanges(key, changes)
-			assertRequester(key, tc.person, current)
-			if tc.person != "" {
+			wantRequester := tc.person
+			if tc.legacy {
+				wantRequester = ""
+			}
+			assertRequester(key, wantRequester, current)
+			if wantRequester != "" {
 				var published string
 				if err := st.Pool().QueryRow(ctx, `select change->>'new'
 					from outbox cross join lateral jsonb_array_elements(payload->'changes') change

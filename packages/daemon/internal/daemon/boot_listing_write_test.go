@@ -743,12 +743,12 @@ func (s *personsMoveReads) OpenPersonRequests(ctx context.Context, tx pgx.Tx, ke
 	return s.Store.OpenPersonRequests(ctx, tx, keys)
 }
 
-func (s *personsMoveReads) OpenCarriedPersonRequest(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*record.Defect, error) {
+func (s *personsMoveReads) OpenCarriedPersonRequest(ctx context.Context, tx pgx.Tx, issue string, generation uint64, requestID int64) (*record.Defect, error) {
 	s.carriedRequests.Add(1)
 	if issue != writeChild {
 		s.unrelatedCarriedRequests.Add(1)
 	}
-	return s.Store.OpenCarriedPersonRequest(ctx, tx, issue, generation)
+	return s.Store.OpenCarriedPersonRequest(ctx, tx, issue, generation, requestID)
 }
 
 // Three closed children with a newer listing cost one batched authority read and no full

@@ -325,16 +325,28 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
 		return nil, err
 	}
 	if issue.Phase == phase.Done && record.OnNextChange(*issue) {
-		issue.NextChange = 0
+		issue.NextChange, issue.NextChangeRequestID = 0, 0
 	}
 	open, err := e.store.OpenDefects(ctx, tx, issue.Key)
 	if err != nil {
 		return nil, err
 	}
-	kept := slices.ContainsFunc(open, func(d record.Defect) bool {
-		return d.Open() && d.Kind == record.DefectKindRequest && d.Role == request.Requester && d.Text == request.Text
+	kept := slices.IndexFunc(open, func(d record.Defect) bool {
+		return d.Kind == record.DefectKindRequest && d.Role == request.Requester && d.Person == request.Person && d.Text == request.Text
 	})
-	if kept || request.Recorded && slices.ContainsFunc(open, keptRequest) {
+	switch {
+	case kept >= 0:
+		place.requestID = open[kept].ID
+	case request.Recorded:
+		// With no new event, the kept todo can supply the initiator only if there is one
+		// candidate. Several kept requests are carried, but their IDs cannot prove who
+		// started the change.
+		kept = slices.IndexFunc(open, keptRequest)
+		if kept >= 0 && !slices.ContainsFunc(open[kept+1:], keptRequest) {
+			place.requestID = open[kept].ID
+		}
+	}
+	if kept >= 0 {
 		now := e.now()
 		place.WaitsSince = &now
 	} else {

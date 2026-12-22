@@ -2404,7 +2404,7 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	// promotion's starts, the return of the tree's members and the first phase of the root — and
 	// each claim those starts reach starts the hour of its failed launches over once for it.
 	stored.ReadmittedGeneration, stored.ReadmittedSeq = stored.Generation, o.Seq
-	stored.NextChange, stored.MergerCompletionOwed = 0, false
+	stored.NextChange, stored.NextChangeRequestID, stored.MergerCompletionOwed = 0, 0, false
 	stored.Status, stored.DispatchStatus = "todo", "todo"
 	stored.Rank = o.Rank
 	stored.Priority = o.Priority

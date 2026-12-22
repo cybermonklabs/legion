@@ -81,6 +81,7 @@ const GatewayClass = 20261204093820
 const PhaseCompletedAtBackfill = 20261221145941
 
 const ObservedCloseWaits = 20261222071414
+const NextChangeRequest = 20261222121631
 
 // ErrNoWayBack is what WayBack answers, wrapped with the migration's file name, for a migration
 // whose header says it carries no way back: a rollback past it runs nothing for it.

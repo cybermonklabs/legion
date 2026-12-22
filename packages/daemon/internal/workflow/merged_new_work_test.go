@@ -64,6 +64,84 @@ func todoBy(who string, seq int64) intake.DispatchIssue {
 	return fact
 }
 
+func TestOnlyTheInitiatorClosesTheNextChangeAfterRestart(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		kept bool
+	}{
+		{name: "fresh todo"},
+		{name: "kept todo with the older person's text", kept: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const older, initiator = "older-person", "initiating-person"
+			rig := newWaitRig(t, "")
+			closedChild(t, rig, true)
+			issue := rig.issue(waitChild)
+			todo := todoBy("person", issue.LastDispatchSeq+1)
+			todo.PersonActor = initiator
+			request := RequestOf(todo)
+			factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+				oldText := "Work left open by the previous change."
+				if tc.kept {
+					oldText = request.Text
+				}
+				_, err := record.NewStore().PutDefect(ctx, tx, record.Defect{
+					Issue: issue.Key, Generation: issue.Generation, CarriedBy: issue.Generation,
+					Kind: record.DefectKindRequest, Role: record.RequesterPerson, Person: older,
+					Text: oldText, ReportedAt: rig.now,
+				})
+				if err != nil || !tc.kept {
+					return err
+				}
+				return rig.engine.KeepRequest(ctx, tx, issue, request)
+			})
+			if tc.kept {
+				request.Recorded = true
+				factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+					_, err := rig.engine.StartRequestedChange(ctx, tx, issue.Key, request, ChangeInPlace(issue))
+					return err
+				})
+			} else {
+				rig.fact(todo)
+			}
+			started := rig.started(waitChild, changeGeneration, 1)
+			carried := rig.requests(waitChild)
+			if len(carried) != 2 || carried[0].person != older || carried[1].person != initiator ||
+				carried[0].carriedBy != changeGeneration || carried[1].carriedBy != changeGeneration {
+				t.Fatalf("carried requests = %+v, want the older request and the initiating todo", carried)
+			}
+			// Rebuild the workflow engine over the same database, with no state from its predecessor.
+			restarted := newWaitRigOn(t, rig.pool, "")
+			restarted.now, restarted.facts = rig.now, rig.facts
+			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+				issue, err := record.NewStore().Issue(t.Context(), tx, waitChild)
+				if err != nil {
+					return err
+				}
+				waits, requester, err := restarted.engine.CloseWaits(t.Context(), tx, *issue)
+				if err == nil && (!waits || requester != initiator) {
+					t.Errorf("close decision after restart = (%t, %q), want (true, %q)", waits, requester, initiator)
+				}
+				return err
+			})
+			done := todoBy("person", started.LastDispatchSeq+1)
+			done.Status, done.Type, done.PersonActor = "done", "issue.closed", older
+			restarted.fact(done)
+			held := restarted.issue(waitChild)
+			if held.NextChange != changeGeneration {
+				t.Fatalf("the older requester's done closed the change; only %s can close it", initiator)
+			}
+			done.Seq, done.StatusMoveSeq, done.PersonActor = held.LastDispatchSeq+1, held.LastDispatchSeq+1, initiator
+			restarted.fact(done)
+			if got := restarted.issue(waitChild); got.Phase != phase.Done || got.NextChange != 0 {
+				t.Fatalf("the initiator's done left the issue in %s with change %d, want done with no open change", got.Phase, got.NextChange)
+			}
+		})
+	}
+}
+
 // pendingRead is the issue's standing merge_read row, and whether one stands. It fails the test
 // where more than one stands: one row stands for an issue at a time.
 func (r *waitRig) pendingRead(issue string) (record.MergeRead, bool) {

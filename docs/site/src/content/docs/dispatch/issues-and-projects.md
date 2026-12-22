@@ -92,7 +92,7 @@ Only a person or the project's controller can park a Legion child, or move a Leg
 The controller can do this without permission to set priority P0.
 The daemon still records the work and its completion, but cannot start or resume a child in Triage, Icebox or Backlog.
 Only a person or the issue's proven Legion daemon can close an issue in a listed project or below an issue in a listed project while the daemon reports that its close waits.
-When the daemon names the person who requested a change with no pull request, only that person or the daemon can close the issue.
+When the daemon names the person whose Todo started a change that has no pull request, only that person or the daemon can close the issue. Dispatch refuses another person's close before saving it and names the requester.
 Dispatch refuses the controller's close too. The daemon reports that a close waits in four cases:
 
 - The issue is in verification.

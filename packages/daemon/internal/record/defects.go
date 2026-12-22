@@ -165,10 +165,10 @@ func (s *Postgres) OpenDefects(ctx context.Context, tx pgx.Tx, issue string) ([]
 		"select "+defectColumns+" from defects where issue = $1 and "+openDefect+" order by id", issue)
 }
 
-func (s *Postgres) OpenCarriedPersonRequest(ctx context.Context, tx pgx.Tx, key string, generation uint64) (*Defect, error) {
+func (s *Postgres) OpenCarriedPersonRequest(ctx context.Context, tx pgx.Tx, key string, generation uint64, requestID int64) (*Defect, error) {
 	request, err := scanDefect(tx.QueryRow(ctx, "select "+defectColumns+` from defects
-		where issue = $1 and carried_by = $2 and kind = $3 and role = $4 and `+openDefect+` order by id limit 1`,
-		key, generation, string(DefectKindRequest), string(RequesterPerson)))
+		where issue = $1 and carried_by = $2 and kind = $3 and role = $4 and ($5::bigint = 0 or id = $5)
+		and `+openDefect+` order by id limit 1`, key, generation, string(DefectKindRequest), string(RequesterPerson), requestID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

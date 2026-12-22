@@ -1932,7 +1932,7 @@ func (e *Engine) personClosedPast(ctx context.Context, tx pgx.Tx, issue *record.
 	if err := putStoredWait(issue, stored); err != nil {
 		return err
 	}
-	issue.NextChange = 0
+	issue.NextChange, issue.NextChangeRequestID = 0, 0
 	e.logOnCommit(ctx, "workflow: an issue closed before its checks closed it", "issue", issue.Key, "waited", items,
 		"actor", actor, "ended", ended, "requests_left_open", ids)
 	return e.WriteIssue(ctx, tx, *issue)
@@ -2018,6 +2018,11 @@ func (e *Engine) CloseWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 	if request == nil || err != nil {
 		return false, "", err
 	}
+	if issue.NextChangeRequestID == 0 {
+		// Keep the existing wait on old changes without assigning their close to an older
+		// request that the change happened to carry.
+		return true, "", nil
+	}
 	return true, request.Person, nil
 }
 
@@ -2030,7 +2035,7 @@ func (e *Engine) personsOpenRequest(ctx context.Context, tx pgx.Tx, issue record
 	if err != nil || !noPullRequest {
 		return nil, err
 	}
-	return e.store.OpenCarriedPersonRequest(ctx, tx, issue.Key, issue.NextChange)
+	return e.store.OpenCarriedPersonRequest(ctx, tx, issue.Key, issue.NextChange, issue.NextChangeRequestID)
 }
 
 func (e *Engine) refreshWrittenCloseWaits(ctx context.Context, tx pgx.Tx) error {

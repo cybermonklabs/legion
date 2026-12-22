@@ -964,9 +964,12 @@ the issue's status. If a session or the controller writes a status the workflow 
 the daemon sets it back to the status the workflow chooses.
 The daemon reports `closeWaits` when the issue is verifying, its own pull request merged in this
 generation, its next change has an open or merged pull request, or it is running a person's
-request for a next change with no pull request yet. While its close waits, Dispatch refuses
-`done` from anyone but a person or the daemon in a project its parent-status rule covers or
-under one. The daemon still tries to set back a close that reached Dispatch before it knew.
+request for a next change with no pull request yet. In a project the parent-status rule covers
+or below one, Dispatch refuses a close that waits unless it comes from the daemon or a person.
+If the daemon names the person whose Todo started the change, Dispatch takes only that
+person's close or the daemon's. It refuses another person's close before saving it and names the
+requester. An older daemon that gives no name leaves the permission for people unchanged.
+The daemon can restore a close that reached Dispatch before it knew.
 If Dispatch only permits restoration of the status before the close, the daemon restores that
 status first. Its subsequent phase-status write uses the event sequence of the restoration.
 The issue holds no admission slot, no worker starts for the phase, and the move suspends no role.

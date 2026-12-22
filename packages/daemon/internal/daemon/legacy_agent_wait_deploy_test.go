@@ -40,7 +40,7 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	}
 	widened := false
 	for _, migration := range all {
-		if migration.Version >= legacyAgentWaitsMigration && migration.Version != migrations.ObservedCloseWaits {
+		if migration.Version >= legacyAgentWaitsMigration && migration.Version != migrations.ObservedCloseWaits && migration.Version != migrations.NextChangeRequest {
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

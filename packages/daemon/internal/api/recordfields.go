@@ -314,6 +314,8 @@ var IssueRecordFields = []RecordFieldDecision{
 		Reason: "the mark that the issue closed because the checks of its goal passed, which alone decides whether a fail recorded after the close tells the controller: the time of the close reaches a reader in the last version of close-wait.md, and a closed issue waits for nothing"},
 	{Field: "NextChange", Column: ColumnWithheld,
 		Reason: "the generation of the open next change, the guard that keeps a second change of the issue from starting while one is open and what starts its branch at the merge it starts from (record.IssueBranchOf, `NextChangeStart`): a reader sees the open change as the issue's own `generation` and `phase`, and close-wait.md names it with its reasons"},
+	{Field: "NextChangeRequestID", Column: ColumnWithheld,
+		Reason: "the stored ID of the request that started the open change; readers see the decision and any named requester, not its database ID"},
 	{Field: "NextChangeFollows", Column: ColumnWithheld,
 		Reason: "the number of the merged pull request the newest next change started from, which tells that change's own pull request from the merge it follows once a person merges the change's pull request before the issue reaches merging: it is the daemon's own record of the merge a change began at, and a reader is told which pull request a change merged as by close-wait.md"},
 	{Field: "NextChangeFollowsRepo", Column: ColumnWithheld,
