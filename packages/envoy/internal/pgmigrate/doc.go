@@ -157,57 +157,61 @@
 // lacks, to [CheckAdded]: the command's stores table sets checkAdded on its row, so the rule is not
 // tied to [StatementRule], and the broker's and the event store's added migrations are not read.
 // [CheckEdits] counts the added migrations ([EditCheck.Added]), and [EditCheck.Write] prints that
-// count and each of CheckAdded's refusals. CheckAdded reads each added migration as
-// [ReadStatements] does, its do and function bodies included, and the body of each function or
-// procedure it calls that an earlier migration of the head defines ([FollowCalls] over
-// [DefinedBelow]), as the calling migration's own. It keeps one map of table names as the guard
-// does, by last name: the base's tables, then each table the change creates, drops or renames, in
-// order, and a table the change creates becomes the base's once the change attaches a table of the
-// base to it or makes one its inheritance child; a name is a table the change creates only where
-// every table of its last name, in any schema, is one, so a temporary table or a table of another
-// schema that takes the name of a table of the base leaves the name the base's, whatever the
-// search_path; a name the map does not hold, and a placeholder, counts as a table of the base. It
-// reads an index's name the same way, against each index a base statement builds, names by its
-// constraint, renames to or renames a constraint to, and each name PostgreSQL gives a base table's
-// key (<table>_pkey, <table>_…_key, <table>_…_excl). It refuses, with no waiver, each kind
-// [RefusedAtAnySize] names (a statement the reader does not know, dynamic SQL the reader cannot
-// read, among it a format template of any shape but the one the reader reads, a template whose
-// format call a function named format outside pg_catalog in the base or the change may take, which
-// the refusal names ([Shadows]), and a body or an execute string a plain string of which holds a
-// backslash right before a quote, a template's placeholder for a whole constraint, a composite
-// type's attribute change, a rename of a function or a schema), each naming its route, a text the
-// reader refuses, a call it cannot follow, and a definition of a function or a procedure whose
-// body runs a statement other than a data statement (a row write, a read, a truncate or a lock)
-// ([DefinitionRefusals]), on any table and whether or not anything calls it. A grant, a revoke, a
-// policy, a role and default privileges build nothing and touch no table's storage, at top level
-// and in a do body, where they leave every name known. A do body's statement other than a data
-// statement is judged where it stands and then not followed: each name it touches is a table of
-// the base for each later statement, and from a loop's first statement for a statement of the
-// loop, until a plain create table of the name with its schema written holds in the same statement
-// list, never in its block's exception handler ([NameEffect], [KnownNames]). On a table of the base
-// it refuses a non-unique index build without concurrently but on only a partitioned table, a
-// reindex table, and a reindex index of any index but one the change alone built by that name on a
-// table it creates.
-// Each of these has a marked build as its route, and no comment changes them, a -- squawk-ignore
-// line among them. On a table of the base, a unique index build without concurrently, a unique
-// constraint and an inline unique, whose other route is a marked unique build, a rewrite (set
-// expression, set logged or unlogged, set access method), a column type change, an added column
-// that is a primary key, stored generated, identity, of a serial type or with a default calling a
-// function other than now, statement_timestamp and transaction_timestamp, or whose type or
-// default's function names something the base or the change defines outside pg_catalog
-// ([Shadows]: a type, a domain or a table of a pg_catalog type's name, other than a keyword type or
-// a pg_catalog-qualified one, or a function of the default's function's name), cluster, a
-// primary-key or exclusion constraint, an attach partition of a table of the base, and an alter
-// index other than set, reset or rename of an index the change did not build on a table it
-// creates have no cheap route. Each of them passes
-// only where a -- pgmigrate:large-table-reviewed <reason> comment stands between the end of the
-// statement before it and its first token, or before the do block, create function or call that
-// holds it; its reason says that the table stays below the guard's bound in production or that the
-// release accepts the guard's refusal, and the guard judges the statement at the step either way.
-// A key a waived unique constraint or inline unique adds is one a later migration may name, and
-// so is a waived plain unique build's key that no marked build declares: the store's
-// later-migrations rule counts a marked build's key as that build's whatever plain unique build
-// also holds it.
+// count and each of CheckAdded's refusals. CheckAdded reads each added migration with the guard's
+// reader and list: [ReadPlaced], statement by statement, its do and function bodies included, and
+// the body of each function or procedure it calls that an earlier migration of the head defines
+// ([FollowCalls] over [DefinedBelow]), as a body of the calling migration. It refuses, with no
+// waiver, each statement [AnySizeRefusal] refuses (among them a statement of a body or an execute
+// other than a data statement), a text the reader refuses and a call it cannot follow, except what
+// an entry of the caller's [AdmittedTexts] lifts where it names the migration's version and the
+// checksum of its text's tokens at the head ([TokenChecksum]; Dispatch's list:
+// store.AdmittedAnySize), so an edit of a statement of a listed text fails until its entry moves,
+// and an edit of a comment or of spacing moves none. A landed text's entry admits it as written: it
+// is not judged, and each table it changes by DDL counts as a table of the base from it on. A new
+// entry, which a pull request that adds DDL depending on data or on the server adds with a reason
+// the review reads, lifts only the refusal of its do bodies' DDL ([BodyDDL]): in a body written in
+// a dollar quote and outside any block with an exception clause, a statement written out or an
+// execute with no using of a plain-shape template whose names are literal and whose arguments are
+// each a declared variable or a string or number constant with no type, ::, cast or collate.
+// CheckAdded judges each such statement as a top-level statement, under the waiver before its do,
+// and each table it changes counts as a table of the base from it on, since a branch of the body
+// decides whether it ran; a function's body is never lifted, and every other rule holds the whole
+// text. Every name is public's, so it keeps one map of public's tables by name: the base's, as its
+// text leaves them (a top-level rename or drop takes the old name away), then each table the change
+// creates, drops or renames, in order. A create table if not exists, a temporary table and a table
+// of another schema never make a table the change creates. A table the change creates becomes the
+// base's once the change attaches a table of the base to it, makes one its inheritance child, or
+// writes rows into it from a table of the base by a statement of the change (insert … select,
+// create table … as, select … into, update … from); the guard measures each table again right
+// before each statement it judges by size, which meets every other way rows reach it. A name the
+// map does not hold, and a placeholder, counts as a table of the base. An attach or a partition of
+// that makes a partition tree deeper than one level is refused at any size, from the base's replay
+// and the change, in either order, and so are an attach or a partition of whose bound holds
+// anything but literals, minvalue, maxvalue or default (a template's %s or %L reads as a literal),
+// and a create or alter domain whose check or default calls a function outside pg_catalog or one of
+// [RunsQuery]'s. It reads an index's name against each index a base statement
+// builds, names by its constraint, renames to or renames a constraint to, and each name PostgreSQL
+// gives a base table's key (<table>_pkey, <table>_…_key, <table>_…_excl). On a table of the base it
+// refuses a non-unique index build without concurrently but on only a partitioned table, a reindex
+// table, and a reindex index of any index but one the change alone built by that name on a table it
+// creates. Each of these has a marked build as its route, and no comment changes them, a
+// -- squawk-ignore line among them. A unique index build without concurrently, a unique constraint
+// and an inline unique, whose other route is a marked unique build, a primary-key or exclusion
+// constraint (an added primary-key column among them), an attach partition and an alter index
+// other than set, reset or rename of an index the change did not build on a table it creates have
+// no cheap route on a table of the base. A rewrite (set expression, set logged or unlogged, set
+// access method), a column type change, an added column that is stored generated, identity, of a
+// serial type or with a default calling a function other than now, statement_timestamp and
+// transaction_timestamp, and cluster have none on any table, one the change creates included,
+// since each can widen a table the change filled after the guard measured it and then rebuild every
+// index of the table over the wider heap. Each of them passes only where a
+// -- pgmigrate:large-table-reviewed <reason> comment stands between the end of the statement before
+// it and its first token; its reason says that the table stays below the guard's bound in
+// production, after the statement for a rewrite or cluster, or, for a table above the bound before
+// the statement, that the release accepts the guard's refusal, and the guard judges the statement
+// at the step either way. A key that a waived unique key of any form adds is one a later migration
+// may name only where no marked build declares the same key: the store's later-migrations rule
+// counts a marked build's key as that build's whatever other unique key also holds it.
 // An added column of a domain type is left to the guard where no pg_catalog type bears its name:
 // text cannot tell a domain from a base type. An alter table subcommand the reader does not
 // classify (UnclassifiedAlter) is the store's
