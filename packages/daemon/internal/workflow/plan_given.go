@@ -360,33 +360,51 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	return given, nil, nil
 }
 
-// attestersOf is each other task of p whose attests list, as attestsForComparison cut it, names
-// task, in p's task order.
-func attestersOf(p plan.Plan, task string) []string {
-	var attesters []string
-	for _, t := range p.Tasks {
-		if t.ID != task && slices.Contains(t.Attests, task) {
-			attesters = append(attesters, t.ID)
+func backfilledAttests(stored *record.StoredPlan) map[string][]string {
+	var lists map[string][]string
+	if stored != nil {
+		for _, row := range stored.Tasks {
+			if row.AttestsFromNeeds {
+				if lists == nil {
+					lists = make(map[string][]string)
+				}
+				lists[row.Task] = row.Attests
+			}
 		}
 	}
-	return attesters
+	return lists
 }
 
-// attestsForComparison is p with each task's attests list cut to the entries the run uses: those
-// that name an implementing task, where the run attests by task and the task has a step that
-// attests. An entry the run ignores changes the work of no existing step, so an edit to it alone
-// does not change a running task; the plan still stores the list as given, for a fresh run.
-func attestsForComparison(p plan.Plan, stored *record.StoredPlan) plan.Plan {
+func attestsForVersion(task plan.Task, backfilled map[string][]string) (targets []string, fromNeeds bool) {
+	if task.Attests != nil {
+		return task.Attests, false
+	}
+	targets, fromNeeds = backfilled[task.ID]
+	return targets, fromNeeds
+}
+
+// attestsForComparison ignores lists the run cannot use. The targets are the plan in force's
+// implementation tasks: a change to a stopped input's steps is not a change to its attester's block.
+func attestsForComparison(p plan.Plan, stored *record.StoredPlan, backfilled map[string][]string, canAttest func(plan.Task) bool) plan.Plan {
 	var tasks []plan.Task
 	for i, task := range p.Tasks {
-		if task.Attests == nil {
-			continue
-		}
+		list, fromNeeds := attestsForVersion(task, backfilled)
 		var targets []string
-		if stored.TaskAttestations && slices.ContainsFunc(stored.Steps[task.ID], record.AttestingStep) {
-			targets = slices.DeleteFunc(slices.Clone(task.Attests), func(id string) bool { return !stored.Implements(id) })
+		if stored.TaskAttestations && len(list) != 0 && canAttest(task) {
+			targets = list
+			if skip := slices.IndexFunc(list, func(id string) bool { return !stored.Implements(id) }); skip >= 0 {
+				targets = slices.Clone(list[:skip])
+				for _, id := range list[skip+1:] {
+					if stored.Implements(id) {
+						targets = append(targets, id)
+					}
+				}
+			}
 		}
-		if targets != nil && len(targets) == len(task.Attests) {
+		if len(targets) == 0 {
+			targets = nil
+		}
+		if !fromNeeds && (task.Attests == nil) == (targets == nil) && len(targets) == len(task.Attests) {
 			continue
 		}
 		if tasks == nil {
@@ -501,8 +519,18 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 			return refusal, err
 		}
 	}
-	held := attestsForComparison(heldPlan(given.stored, fact.Held), given.stored)
-	next := attestsForComparison(fact.Plan, given.stored)
+	held := attestsForComparison(heldPlan(given.stored, fact.Held), given.stored, nil, func(task plan.Task) bool {
+		return slices.ContainsFunc(given.stored.Steps[task.ID], record.AttestingStep)
+	})
+	var roles map[string]plan.RoleDef
+	next := attestsForComparison(fact.Plan, given.stored, backfilledAttests(given.stored), func(task plan.Task) bool {
+		if roles == nil {
+			roles = plan.RolesOf(fact.Plan, e.cfg.Deployment)
+		}
+		return slices.ContainsFunc(plan.StepsOf(task, e.cfg.DefaultSteps), func(step plan.Step) bool {
+			return plan.StepAttests(step, roles[step.Role].Type)
+		})
+	})
 	changed := plan.ChangedTasks(held, next) // sorted
 	var refused []plan.Refusal
 	for _, id := range changed {
@@ -536,26 +564,11 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 			given.changed = append(given.changed, id)
 			continue
 		}
-		if refusal := plan.RunningChange(held, next, id); refusal != nil && !e.definesRefusedRole(fact, given.stored, task, held) {
+		if refusal := plan.RunningChange(held, next, id); refusal != nil && !e.definesRefusedRole(fact, given.stored, task, held, next) {
 			refused = append(refused, *refusal)
 			continue
 		}
 		given.textOnly = append(given.textOnly, id)
-	}
-	// Who attests a task decides when it is done, which is behaviour, not text: a version that adds
-	// or removes an attester of a running, held or passed task changes that task, as R20 runs a
-	// running plan to its end as registered.
-	for _, task := range given.stored.Tasks {
-		if !task.State.RunningOrHeld() && task.State != record.TaskPassed {
-			continue
-		}
-		if slices.ContainsFunc(refused, func(r plan.Refusal) bool { return r.Task == task.Task }) {
-			continue
-		}
-		if !slices.Equal(attestersOf(held, task.Task), attestersOf(next, task.Task)) {
-			refused = append(refused, plan.RunningTaskChanged(task.Task))
-			given.textOnly = slices.DeleteFunc(given.textOnly, func(id string) bool { return id == task.Task })
-		}
 	}
 	// The version keeps the stored steps of each task it leaves as it was and of each running task
 	// it changes in its text alone (givenRows), so each of those steps is judged at its stored type.
@@ -651,7 +664,7 @@ func mergeMovedToPassed(stored *record.StoredPlan, next plan.Plan, refused []pla
 // (plan.RunningChange of the version with held's definition of the role). A version that runs the
 // step as another role still changes the running task beyond its text and is refused, since the
 // start the core owes names the role, and so is one whose definition leaves the step lost.
-func (e *Engine) definesRefusedRole(fact intake.PlanGiven, stored *record.StoredPlan, task record.PlanTask, held plan.Plan) bool {
+func (e *Engine) definesRefusedRole(fact intake.PlanGiven, stored *record.StoredPlan, task record.PlanTask, held, next plan.Plan) bool {
 	if task.State != record.TaskRunning {
 		return false
 	}
@@ -666,12 +679,11 @@ func (e *Engine) definesRefusedRole(fact intake.PlanGiven, stored *record.Stored
 		return false
 	}
 	named := func(r plan.PlanRole) bool { return r.Name == role }
-	kept := fact.Plan
-	kept.Roles = slices.DeleteFunc(slices.Clone(fact.Plan.Roles), named)
+	next.Roles = slices.DeleteFunc(slices.Clone(next.Roles), named)
 	if i := slices.IndexFunc(held.Roles, named); i >= 0 {
-		kept.Roles = append(kept.Roles, held.Roles[i])
+		next.Roles = append(next.Roles, held.Roles[i])
 	}
-	return plan.RunningChange(held, kept, task.Task) == nil
+	return plan.RunningChange(held, next, task.Task) == nil
 }
 
 // startedTasksMoved is the refusal of the version for each task of the plan in force that runs or
@@ -1039,9 +1051,11 @@ func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, 
 	roles := plan.RolesOf(fact.Plan, d)
 	var tasks []record.PlanTask
 	var steps []record.PlanStep
+	backfilled := backfilledAttests(given.stored)
 	for _, task := range fact.Plan.Tasks {
+		attests, fromNeeds := attestsForVersion(task, backfilled)
 		tasks = append(tasks, record.PlanTask{Issue: fact.Issue, Generation: fact.Generation, Task: task.ID, PlanVersion: fact.Plan.Version,
-			BlockText: task.Text, Needs: task.Needs, Attests: task.Attests, Merges: task.Merges,
+			BlockText: task.Text, Needs: task.Needs, Attests: attests, AttestsFromNeeds: fromNeeds, Merges: task.Merges,
 			StepsByDefault: !task.NamesSteps() && task.Owner == "", State: record.TaskWaiting})
 		if !given.writesAnew(task.ID) {
 			steps = append(steps, given.stored.Steps[task.ID]...)
