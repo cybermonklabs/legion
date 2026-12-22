@@ -21,7 +21,10 @@ code-survival reads its settings from the environment:
                                   JSON object with a "token", or the token alone
   GITHUB_TOKEN                    the GitHub token for the whole run, where GITHUB_TOKEN_FILE
                                   is unset
-  EVENT_JOBS_WORK_DIR             a writable directory for the clones`
+  EVENT_JOBS_WORK_DIR             a writable directory for the clones
+  EVENT_JOBS_GITHUB_RESERVE       optional: the calls of the token's hourly GitHub rate limit
+                                  left to its other users; under it, each GitHub read waits for
+                                  the limit's reset, at most an hour (default 5000, 0 for none)`
 
 func main() {
 	args := os.Args[1:]
