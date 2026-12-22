@@ -564,14 +564,16 @@ start it by hand. Without `answeredAt`, check, in order:
    question Dispatch retracted or a session closed, or one a session handed back to the agent's
    turn, wakes it once nothing else is with the person. An agent's answer or resolution of another
    ask never wakes it, nor does a person's act from before the wait began.
-2. **The hand-over label.** A root whose `legion` label was taken off is not resumed: the daemon
-   takes it out of the workflow (`phase: done`) and tells nobody; `legion state` shows the root at
-   `phase: done` beside the status it ran with. Put the label back and set the root to `todo` to
-   queue it again.
+2. **Dispatch backlog.** Dispatch shows the root, or an issue above it, in `backlog`: a person or
+   the controller moved it there, or took the root's `legion` label off, which moves the root to
+   `backlog` too. The daemon stops the root and keeps it at its wait (`phase: awaiting_person`). A
+   `todo` on the root, with the label back on or without it, returns it to that wait, as does the
+   issue above it leaving `backlog`.
 3. **The Dispatch claim.** `dispatch read <KEY>` shows `Claimed by:`. A claim held by a person or a
-   session outside the tree stops the resume and takes the root out of the workflow the same way:
-   Legion never resumes work another owner took. Release the claim, then `todo` with the label
-   queues the root again.
+   session outside the tree stops the resume: the daemon takes the root out of the workflow
+   (`phase: done`) and tells nobody, and `legion state` shows the root at `phase: done` beside the
+   status it ran with. Legion never resumes work another owner took. Release the claim, then
+   `todo` with the label queues the root again.
 4. **An answer the daemon never saw.** When `dispatch read <KEY>` shows the person already
    answered after `since` and none of the above holds, the answer's event never reached the
    daemon, and nothing re-reads a waiting root's asks until the next boot. Restarting the daemon

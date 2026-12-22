@@ -529,9 +529,9 @@ so neither the place nor the wait is anything for you to act on. An
 agent's answer or resolution of another ask answers nothing, and an act of yours from before the
 wait began is one the architect already read. Taking the label off moves the root to `backlog` in
 Dispatch, so Legion stops it as any backlog does ([Stop, park or rerun](/legion/legion/using-legion/#stop-park-or-rerun))
-and it keeps its place in the workflow: a `todo` with the label back on returns it to its wait, and
-a `todo` while the label is still off takes it out of the workflow. A person or an outside session
-claiming the root on Dispatch takes it out of the workflow too: Legion never resumes work
+and it keeps its place in the workflow: a `todo` returns it to its wait, with the label back on or
+without it. A person or an outside session claiming the root on Dispatch takes it out of the
+workflow instead: Legion never resumes work
 another owner took. A root whose architect requested approval of its spec and registered that version waits the same way, on the design gate, until the person reviews the spec or a newer version hands the request back to the architect. A root's
 wait on you is no reason for the controller to label or admit anything: a root you
 handed to Legion takes its place through the waiting line.
