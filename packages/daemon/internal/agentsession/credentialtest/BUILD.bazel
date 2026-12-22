@@ -1,7 +1,6 @@
 load("//bazel/go:defs.bzl", "go_library")
 
-# The E2E and executor packages build their own launchers from this file and
-# supply different guest test binaries. Neither guest links this library.
+# The launcher packages compile the exported test sources; no guest test binary links this library.
 # gazelle:exclude mcp_e2e_test.go
 # gazelle:exclude mcp_stdio_test.go
 # gazelle:exclude slice_a_test.go
