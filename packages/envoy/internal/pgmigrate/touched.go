@@ -43,7 +43,6 @@ var touchedTablePatterns = []struct {
 	// The table may carry an alias (update comments c set …), as 0043 and 0044 write it.
 	{regexp.MustCompile(`(?is)\bupdate\s+(?:only\s+)?([\w."]+)(?:\s+(?:as\s+)?[\w"]+)?\s+set\b`), writesRows, nil},
 	{regexp.MustCompile(`(?is)\bdelete\s+from\s+(?:only\s+)?([\w."]+)`), writesRows, nil},
-	{regexp.MustCompile(`(?is)\binsert\s+into\s+([\w."]+)`), writesRows, nil},
 	{regexp.MustCompile(`(?is)\block\s+(?:table\s+)?(?:only\s+)?([\w."]+(?:\s*,\s*[\w."]+)*)`), 0, nil},
 	// A foreign key takes SHARE ROW EXCLUSIVE on the table it references, which holds that
 	// table's writes for as long as the migration runs.
