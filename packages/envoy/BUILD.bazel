@@ -30,17 +30,6 @@ exports_files(
 # keep
 exports_files(
     [
-        ".changes/unreleased/pr4183-Added-20261116-091606.yaml",
-    ],
-    visibility = [
-        "//packages/envoy/cmd/spec-check:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
         ".gitignore",
     ],
     visibility = [
@@ -83,6 +72,7 @@ exports_files(
         "//:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/envoy/internal/bus:__pkg__",
+        "//packages/envoy/internal/dispatch/store:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],
 )
@@ -1000,18 +990,6 @@ go_srcs(
     ],
 )
 
-# What packages/pi-legion's :repository_parsers builds of this checkout: dispatch-blocks.ts's
-# overlaid parser and ask-oracle.ts's oracle, whose imports are in cmd/dispatch's transitive source
-# closure.
-# keep
-go_srcs(
-    name = "pi_legion_parser_go_srcs",
-    visibility = ["//packages/pi-legion:__pkg__"],
-    deps = [
-        "//packages/envoy/cmd/dispatch",
-    ],
-)
-
 # The paths of go_tree's files, each the same empty file (bazel/tree_names.bzl), for the census
 # tests of the code-rule analyzers, which stat each file or package directory a rule names and read
 # none of them: an edit to a file of the module leaves their keys as they were, and a file added,
@@ -1023,9 +1001,10 @@ tree_names(
     visibility = ["//packages/envoy/internal/lint:__subpackages__"],
 )
 
-# The guides' layout target reads this package's architecture.
+# The guides' line-break test (//scripts:bun_test_semantic_line_breaks_guides) reads this package's
+# architecture.
 # keep
 exports_files(
     ["ARCHITECTURE.md"],
-    visibility = ["//:__pkg__"],
+    visibility = ["//scripts:__pkg__"],
 )

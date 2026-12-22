@@ -2243,10 +2243,9 @@ func TestARelayWhosePullEndedWhileItsConnectionWasDownHandsOverWholeAfterTheReco
 // The pull request was sent after the session's registration, so no tick comes sooner than 15 s
 // after it. The row therefore stores the message only within 15 s of the registration: a run that
 // took longer fails as one that did not hold the order, rather than passing a control.
+//
+//nolint:paralleltest // the restart holds its calls to sessionConsumerCallTimeout (5 s) and the server holds the old pull request for the 30 s a pull request lasts, both across the row's waits, and the row must store its second message within 15 s of the registration.
 func TestARelayWhosePullLostWhileItsConnectionWasDownLeavesNoMessageToTheAckWait(t *testing.T) {
-	// Not parallel: the restart holds its calls to sessionConsumerCallTimeout (5 s) and the server
-	// holds the old pull request for the 30 s a pull request lasts, both across the row's waits, and
-	// the row must store its second message within 15 s of the registration.
 	url := testnats.URL(t)
 	// The main connection and the session-consumer connection each go through a proxy of their
 	// own. The session's stand-in, the row's view of the consumers and the row's own stores reach
@@ -3357,4 +3356,18 @@ func testPausedProbeNakPacing(t *testing.T, phase string) {
 		standIn.reply(replayed, relayReplyDone)
 	}
 	awaitAcked(t, rig.consumers, sessionID, frames[1].seq)
+}
+
+// decodeStoredEnvelope reads a stored body with no format member as it read it before the envelope
+// had one: a member whose name differs from "format" only in case is no format, as the TypeScript
+// decoder passes over it as an unknown key, so encoding/json must not fold it onto Envelope.Format.
+func TestDecodeStoredEnvelopeTakesNoCaseFoldedFormatMember(t *testing.T) {
+	t.Parallel()
+	for _, member := range []string{`"Format":"x"`, `"FORMAT":0`, `"fOrMaT":null`} {
+		body := []byte(`{"event_id":"e1","source":"agent","source_event_id":"s1","topic":"notifications.agent.INFRA.x","dedupe_key":"d1","issued_at":1700000000,"payload_summary":"p","trace_id":"t1",` + member + `}`)
+		var item contracts.Envelope
+		if err := decodeStoredEnvelope(body, &item); err != nil {
+			t.Errorf("%s: decodeStoredEnvelope = %v; want the envelope decoded with no format", member, err)
+		}
+	}
 }
