@@ -148,6 +148,12 @@ func checkInertForms(ctx context.Context, path pathValues, state string) error {
 	if plantinert.OnceBounded() != nil || plantinert.Shaped(ctx, state) != nil || plantinert.Pinged(ctx, state) != nil {
 		return nil
 	}
+	if plantinert.Attempt(ctx) != nil || plantinert.Released(ctx) != nil || plantinert.LoadedTwice() != nil {
+		return nil
+	}
+	plantinert.Kept(state)
+	plantinert.HeldOutside(plantinert.NewReleaser())
+	plantinert.Chimed(plantinert.NewChime())
 	return refuseClosedForm(cmp.Or[string](path.PathValue("state"), state))
 }
 

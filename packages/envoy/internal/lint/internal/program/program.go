@@ -191,6 +191,11 @@ type Package struct {
 	// type parameter, and whose method set holds a function the summaries keep: the candidates
 	// an interface method call is resolved to.
 	Types []Type
+	// Generics is the same for each such type with type parameters, by its origin, where a method
+	// whose signature names a type parameter has an empty signature, which matches any: a call of
+	// an interface method is resolved to such a type's method too where an instantiation can match
+	// the interface's method set.
+	Generics []Type
 	// Interfaces are the interfaces whose methods a Value names.
 	Interfaces []Interface
 	// Conversions is each conversion the package's non-test files make to a named interface of the
@@ -579,7 +584,10 @@ type Call struct {
 	Funcs []ArgFrom
 	// Through is where the func value a call runs through comes from (Sink.FuncOrigins), for a
 	// call of no function or method: the capability census walks into each function it can be.
-	Through []Read
+	// Arguments is, for such a call, each argument whose value can run code of the module
+	// (ReadArgument), which a function outside the module the value can be can run.
+	Through   []Read
+	Arguments []Read
 	// Kept is how the calling function keeps each result of the call that can hold a refusal, for
 	// the capability census's carry rule (kept.go); none where no result can.
 	Kept []Kept
@@ -809,15 +817,18 @@ type Interface struct {
 // write copies there (Strings[Copies[i]], its key), as a local the write stores is read back to
 // where its value comes from, Inert whether a write stores the result of a call of a function
 // outside the module, which runs nothing a rule reads, as ReadInert says, and Open whether a write
-// stores anything else or takes its address. Strings[Elem-1] is the func type of a slice's, an
-// array's or a map's elements, whose writes through any other slice OpenElements holds; 0 for a
-// func.
+// stores anything else or takes its address. Passed is each argument of an interface type or of a
+// named type of the module with methods given to a call outside the module whose result a write
+// stores (ReadArgument), whose methods that code can run; an argument of a func type is stored as
+// the func value it is. Strings[Elem-1] is the func type of a slice's, an array's or a map's
+// elements, whose writes through any other slice OpenElements holds; 0 for a func.
 type Store struct {
 	Var     int
 	Values  []Value
 	Params  []StoredParam
 	Results []StoredResult
 	Copies  []int
+	Passed  []Read
 	Inert   bool
 	Open    bool
 	Elem    int

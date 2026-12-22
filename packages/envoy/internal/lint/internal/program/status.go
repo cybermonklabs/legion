@@ -93,14 +93,27 @@ const (
 	// condition of its form: fmt.Errorf's constant format that holds no %w, errors.New and
 	// context.Context's Err always, and any other function, or method of a package-level variable
 	// of an inert type, where every argument is inert (inert). As a func value (FuncOrigins), it is
-	// the result of Call, a call of a function outside the module: a context's cancel function.
+	// result Result of Call, a call of a function outside the module (a context's cancel function;
+	// in a Read, Call is the call's index + 1 in Calls where the summary keeps it, as it keeps a
+	// call of an interface's method), which runs that code and what it can run of the module
+	// through the call's arguments: Of reads each argument of a func type, an interface type or a
+	// named type of the module with methods (ReadArgument).
 	ReadOutside
+	// ReadArgument is argument Value of a call that runs a function outside the module, one whose
+	// value can run code of the module: Of reads one of a func type as a func value; one of an
+	// interface type or of a named type of the module with methods can run the methods of each
+	// type of the module that can be its value. In an Origin, Expr is the argument; in a Read,
+	// Strings[Name] is its type, "<path>.<name>" for a named type of the module, and Interface,
+	// for an interface, the index + 1 in Interfaces of that interface.
+	ReadArgument
 	// ReadFuncCall is result Result of Call, a call through a func value, which Of reads as a func
 	// value (FuncOrigins); Name is the call as an unread origin names it, which the capability
 	// census reads where it cannot follow the func value.
 	ReadFuncCall
 	// ReadFunc is a function a func value names: a function literal or a function expression
-	// (Origin's Expr); in a Read, Value is the function as a Value's Func names it.
+	// (Origin's Expr), a method value of an interface among them; in a Read, Value is the function
+	// as a Value's Func names it, or, where Interface is set, the method's index in
+	// Interfaces[Interface-1].Methods, which each type of the module that implements it runs.
 	ReadFunc
 	// ReadCapture is a variable a function literal captures, which the function that declares it
 	// never assigns after the literal: Of reads it as a func value in that function's frame
@@ -133,17 +146,19 @@ const (
 // (a value the literal assigns to a variable of the reading function), the index + 1 in
 // Functions of that literal, whose Calls Call indexes. Result is the result a ReadParamCall or a
 // ReadCallback reads, and Ended marks a value whose pgx.ErrNoRows the body tests with errors.Is
-// and leaves on every path to it.
+// and leaves on every path to it. Interface is the index + 1 in Interfaces of the interface of a
+// ReadArgument or of a ReadFunc's method.
 type Read struct {
-	Kind     ReadKind
-	Value    int
-	Name     int
-	Call     int
-	In       int
-	Result   int
-	Variadic int
-	Ended    bool
-	Of       []Read
+	Kind      ReadKind
+	Value     int
+	Name      int
+	Call      int
+	In        int
+	Result    int
+	Variadic  int
+	Ended     bool
+	Interface int
+	Of        []Read
 }
 
 // Returned is where one result of a function, an error or a code, comes from at its returns.
@@ -154,9 +169,9 @@ type Returned struct {
 
 // Origin is a Read as the syntax gives it: Name is the name itself, Call the call a ReadResult
 // reads a result of, At, for a ReadNotFound, the read's call, Expr a ReadFunc's function
-// expression, and Var the variable of a ReadCapture or a ReadStored, or the field of a ReadUnread
-// that reads an error off a field. Elements marks a ReadCapture of a slice, an array or a map of
-// func values, read as its elements (Sink.CapturedElements).
+// expression or a ReadArgument's argument, and Var the variable of a ReadCapture or a ReadStored,
+// or the field of a ReadUnread that reads an error off a field. Elements marks a ReadCapture of a
+// slice, an array or a map of func values, read as its elements (Sink.CapturedElements).
 type Origin struct {
 	Kind     ReadKind
 	Value    int
@@ -379,12 +394,13 @@ func (s *Sink) Origins(expression ast.Expr) []Origin {
 }
 
 // FuncOrigins is where expression, a func value of the body, comes from: a function literal or a
-// function expression (ReadFunc), nil, a parameter the body never assigns or the receiver of a
-// method of a func type (ReadParam), a call's result (ReadResult), a capture (ReadCapture), a
-// package-level variable or a field, or an element of a slice, an array or a map held in one, and
-// a context's value under a key type, asserted (ReadStored with no Var, its Name the key,
-// contextLoad), through a local the body gives each value it holds, a slice it builds, a range
-// over such a slice and a conversion; any other value is unread.
+// function expression, an interface's method value among them (ReadFunc), nil, a parameter the
+// body never assigns or the receiver of a method of a func type (ReadParam), a call's result
+// (ReadResult, ReadOutside, ReadFuncCall), a capture (ReadCapture), a package-level variable or a
+// field, or an element of a slice, an array or a map held in one, and a context's value under a
+// key type, asserted (ReadStored with no Var, its Name the key, contextLoad), through a local the
+// body gives each value it holds, a slice it builds, a range over such a slice and a conversion;
+// any other value is unread.
 func (s *Sink) FuncOrigins(expression ast.Expr) []Origin {
 	return s.values(expression, readsFunc, map[*types.Var]bool{})
 }
@@ -1219,7 +1235,7 @@ func (s *Sink) result(c *ast.CallExpr, index int, as valueKind, seen map[*types.
 	}
 	if !report.InModule(fn.Pkg().Path()) {
 		if as == readsFunc {
-			return Origin{Kind: ReadOutside, Name: guardName(fn), Call: c}
+			return Origin{Kind: ReadOutside, Name: guardName(fn), Call: c, Result: index, Of: s.passed(c, seen)}
 		}
 		return s.unreadOf(c)
 	}
@@ -1231,6 +1247,48 @@ func (s *Sink) result(c *ast.CallExpr, index int, as valueKind, seen map[*types.
 		return Origin{Kind: ReadResult, Value: index, Call: c, Name: InterfaceResult + key, Of: []Origin{s.unreadOf(c)}}
 	}
 	return Origin{Kind: ReadResult, Value: index, Call: c}
+}
+
+// passed is each argument of c, a call that runs a function outside the module, whose value can
+// run code of the module (ReadArgument): one of a func type, read as a func value (a spread
+// slice's elements, Elements marked), and one of an interface type or of a named type of the
+// module with methods (a spread slice's by its elements' type).
+func (s *Sink) passed(c *ast.CallExpr, seen map[*types.Var]bool) []Origin {
+	var origins []Origin
+	for index, argument := range c.Args {
+		t := s.info.TypeOf(argument)
+		spread := c.Ellipsis.IsValid() && index == len(c.Args)-1
+		if slice, ok := t.Underlying().(*types.Slice); ok && spread {
+			t = slice.Elem()
+		}
+		switch _, isFunc := t.Underlying().(*types.Signature); {
+		case isFunc && spread:
+			origins = append(origins, Origin{Kind: ReadArgument, Value: index, Expr: argument, Elements: true, Of: s.elements(argument, maps.Clone(seen))})
+		case isFunc:
+			origins = append(origins, Origin{Kind: ReadArgument, Value: index, Expr: argument, Of: s.values(argument, readsFunc, maps.Clone(seen))})
+		case types.IsInterface(t) || ModuleMethods(t):
+			origins = append(origins, Origin{Kind: ReadArgument, Value: index, Expr: argument, Elements: spread})
+		}
+	}
+	return origins
+}
+
+// Passed is each argument of c, a call through a func value of the body that can run a function
+// outside the module, whose value can run code of the module (passed, Call.Arguments).
+func (s *Sink) Passed(c *ast.CallExpr) []Origin {
+	return s.passed(c, map[*types.Var]bool{})
+}
+
+// ModuleMethods reports whether t, or the type it points to, is a named type of the module that is
+// no interface and has a method.
+func ModuleMethods(t types.Type) bool {
+	if moduleTypeKey(t) == "" {
+		return false
+	}
+	if pointer, ok := types.Unalias(t).(*types.Pointer); ok {
+		t = pointer.Elem()
+	}
+	return types.NewMethodSet(types.NewPointer(t)).Len() > 0
 }
 
 // moduleInterface is the interface c, a call of an interface method, calls it through, as
@@ -2162,7 +2220,7 @@ func (s *Sink) funcValues(expression ast.Expr, seen map[*types.Var]bool) []Origi
 		switch {
 		case selection.Kind() == types.FieldVal:
 			return []Origin{{Kind: ReadStored, Var: selection.Obj().(*types.Var)}}
-		case types.IsInterface(selection.Recv()):
+		case types.IsInterface(selection.Recv()) && selection.Kind() != types.MethodVal:
 			return unread
 		}
 		return []Origin{{Kind: ReadFunc, Expr: x}}
@@ -3083,11 +3141,18 @@ func (b *builder) reads(n *node, origins []Origin) []Read {
 		case origin.Kind == ReadFunc:
 			read = Read{Kind: ReadUnread, Name: b.str("function the summary keeps none of")}
 			for _, t := range b.functionValue(origin.Expr) {
-				if value, ok := b.value(t); ok && value.Func != 0 {
+				switch value, ok := b.value(t); {
+				case ok && value.Func != 0:
 					read = Read{Kind: ReadFunc, Value: value.Func}
-				} else if !ok {
+				case ok && value.Interface > 0 && value.Method >= 0:
+					read = Read{Kind: ReadFunc, Value: value.Method, Interface: value.Interface}
+				case !ok:
 					read = Read{Kind: ReadInert, Name: b.str(b.inertName(t))}
 				}
+			}
+		case origin.Kind == ReadArgument:
+			if name, iface, typed := b.argumentType(origin.Expr, origin.Elements); typed {
+				read.Name, read.Interface = name, iface
 			}
 		case origin.Kind == ReadCapture:
 			read = b.capture(n, origin.Var, origin.Elements)
@@ -3098,7 +3163,7 @@ func (b *builder) reads(n *node, origins []Origin) []Read {
 			if key := b.keyer.Key(origin.Var.Origin()); key != "" {
 				read = Read{Kind: ReadStored, Name: b.str(key)}
 			}
-		case origin.Kind == ReadFuncCall:
+		case origin.Kind == ReadFuncCall, origin.Kind == ReadOutside && origin.Call != nil:
 			for _, c := range n.calls {
 				if c.expr == origin.Call && c.index >= 0 {
 					read.Call = c.index + 1
@@ -3275,6 +3340,9 @@ func (p *Package) readText(read Read) string {
 	case ReadFuncCall:
 		return fmt.Sprintf("(result %d of a call of %s)", read.Result, of())
 	case ReadFunc:
+		if read.Interface > 0 {
+			return fmt.Sprintf("method %d of interface %d", read.Value, read.Interface-1)
+		}
 		return "func " + strconv.Itoa(read.Value)
 	case ReadCapture:
 		return fmt.Sprintf("(capture in function %d of %s)", read.Value-1, of())
@@ -3283,10 +3351,18 @@ func (p *Package) readText(read Read) string {
 	case ReadVariadic:
 		return "element of param " + strconv.Itoa(read.Value)
 	case ReadOutside:
-		if read.Value == 1 {
+		switch {
+		case read.Value == 1:
 			return "inert " + name
+		case len(read.Of) > 0:
+			return "(outside " + name + " passing " + of() + ")"
 		}
 		return "outside " + name
+	case ReadArgument:
+		if len(read.Of) > 0 {
+			return fmt.Sprintf("(argument %d %s)", read.Value, of())
+		}
+		return fmt.Sprintf("(argument %d %s)", read.Value, name)
 	case ReadInert:
 		return "inert"
 	case ReadUnread:
