@@ -1227,8 +1227,9 @@ async function writeFiles(paths: readonly string[]): Promise<number> {
       process.stderr.write(`${path}: refusing to write: ${refusal}\n`);
       status = 2;
     }
-    if (refusals.length === 0 && next !== text) {
-      await writeFile(path, hasByteOrderMark(bytes) ? BYTE_ORDER_MARK + next : next);
+    if (refusals.length === 0) {
+      const written = next === text ? next + "\n" : next;
+      await writeFile(path, hasByteOrderMark(bytes) ? BYTE_ORDER_MARK + written : written);
     }
   }
   return status;
