@@ -1,0 +1,32 @@
+"""Command-line entry point for instruction analysis."""
+
+import argparse
+import importlib
+import importlib.util
+
+COMMANDS = {
+    'diagnose': ('report', 'Diagnose corrected failures in a window'),
+    'weekly': ('weekly', 'Review a week with a frozen codebook'),
+    'rerun': ('rerun', 'Compare actions after changing an instruction'),
+    'claims': ('claims', 'Check agent claims against tool output'),
+}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest='command', required=True)
+    handlers = {}
+    for name, (module, description) in COMMANDS.items():
+        command = commands.add_parser(name, help=description, description=description)
+        if importlib.util.find_spec(module) is not None:
+            implementation = importlib.import_module(module)
+            implementation.configure(command)
+            handlers[name] = implementation.run
+    args = parser.parse_args(argv)
+    if args.command not in handlers:
+        parser.error(f'{args.command} is not available in this checkout')
+    return handlers[args.command](args)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

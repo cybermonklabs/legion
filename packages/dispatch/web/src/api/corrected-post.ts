@@ -245,7 +245,7 @@ const THREADS_PAGE_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
  * which the query holds as its error rather than as an answer (`correctRefusal`). Each has a test
  * of the refusal's write (`corrected-post-families.test.ts`).
  */
-export const REFUSAL_FAMILIES: Readonly<Record<string, RefusalWrite>> = {
+const REFUSAL_FAMILIES: Readonly<Record<string, RefusalWrite>> = {
   /** The graph read every surface resolves an id written short through (`useWholeRouteRead`),
    *  which Dispatch refuses where the id names several items (`ID_AMBIGUOUS`), listing each with
    *  its first line for the match list (`ItemMatchList`). An edit adds its time (`edited_at`) to

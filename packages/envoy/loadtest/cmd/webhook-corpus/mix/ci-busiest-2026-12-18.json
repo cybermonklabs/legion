@@ -1,0 +1,96 @@
+{
+  "provisional": true,
+  "reading": "The CI kinds dispatch-ci reads at the busiest hour, 2026-12-18T20Z, as plan-ci-on-github-lane.md part 2 counts them: workflow_job 134,395, check_run 121,212, workflow_run 14,877 and check_suite 6,042 deliveries, 276,526 in all.",
+  "about": [
+    "Action shares: check_run and check_suite by that hour's deliveries of each action (check_run created 60,631 and completed 60,581; check_suite completed 5,048 and requested 994), and workflow_job's 134,395 by mix-w1b's action weights (completed 40,901, queued 40,415, in_progress 15,451, waiting 486 of 97,253), all as rates-w1c.json states them at commit 930a3e5275fe82efecd776c4914811339826c0d9. Each pair's basis names its numbers.",
+    "workflow_run's split by action was not measured: its deliveries are divided evenly between its two recorded actions, completed and requested.",
+    "Body sizes were read as one mean for each kind, not as a histogram (W1-B's readings in plan-ci-on-github-lane.md part 2: job 10,615 B, suite 11,056 B, check run 14,247 B, run 24,963 B). The histogram puts each kind's share of the deliveries at its kind's mean size, within one byte; the generator gives those sizes in order of payload size, not by kind, and keeps a payload's own size where it is larger. This is why the file is provisional."
+  ],
+  "routes": [
+    {
+      "route": "github",
+      "body_bytes": [
+        { "le": 10614, "share": 0 },
+        { "le": 10615, "share": 0.4860121652213535 },
+        { "le": 11055, "share": 0.4860121652213535 },
+        { "le": 11056, "share": 0.5078618285441514 },
+        { "le": 14246, "share": 0.5078618285441514 },
+        { "le": 14247, "share": 0.9462003572900921 },
+        { "le": 24962, "share": 0.9462003572900921 },
+        { "le": 24963, "share": 1 }
+      ]
+    }
+  ],
+  "pairs": [
+    {
+      "route": "github",
+      "event": "workflow_job",
+      "action": "completed",
+      "share": 0.2043986670819263,
+      "basis": { "kind_deliveries": 134395, "action_weight": 40901, "weights_total": 97253 }
+    },
+    {
+      "route": "github",
+      "event": "workflow_job",
+      "action": "queued",
+      "share": 0.20196993056688226,
+      "basis": { "kind_deliveries": 134395, "action_weight": 40415, "weights_total": 97253 }
+    },
+    {
+      "route": "github",
+      "event": "workflow_job",
+      "action": "in_progress",
+      "share": 0.07721483105750088,
+      "basis": { "kind_deliveries": 134395, "action_weight": 15451, "weights_total": 97253 }
+    },
+    {
+      "route": "github",
+      "event": "workflow_job",
+      "action": "waiting",
+      "share": 0.002428736515044038,
+      "basis": { "kind_deliveries": 134395, "action_weight": 486, "weights_total": 97253 }
+    },
+    {
+      "route": "github",
+      "event": "check_run",
+      "action": "created",
+      "share": 0.2192596717849316,
+      "basis": { "deliveries": 60631 }
+    },
+    {
+      "route": "github",
+      "event": "check_run",
+      "action": "completed",
+      "share": 0.2190788569610091,
+      "basis": { "deliveries": 60581 }
+    },
+    {
+      "route": "github",
+      "event": "workflow_run",
+      "action": "completed",
+      "share": 0.026899821354953963,
+      "basis": { "kind_deliveries": 14877 }
+    },
+    {
+      "route": "github",
+      "event": "workflow_run",
+      "action": "requested",
+      "share": 0.026899821354953963,
+      "basis": { "kind_deliveries": 14877 }
+    },
+    {
+      "route": "github",
+      "event": "check_suite",
+      "action": "completed",
+      "share": 0.01825506462321807,
+      "basis": { "deliveries": 5048 }
+    },
+    {
+      "route": "github",
+      "event": "check_suite",
+      "action": "requested",
+      "share": 0.0035945986995797865,
+      "basis": { "deliveries": 994 }
+    }
+  ]
+}

@@ -10,12 +10,13 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -27,7 +28,7 @@ func settleLine(t *testing.T, cfg config.Config, project, name string, rows []co
 	seedConflicts(t, cfg.PostgresDSN, project, rows, holds, args...)
 	if len(open) > 0 {
 		ctx := context.Background()
-		st, err := store.Open(ctx, cfg.PostgresDSN)
+		st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -62,7 +63,7 @@ func settleLine(t *testing.T, cfg config.Config, project, name string, rows []co
 func operatorSQL(t *testing.T, dsn, statement, conforming string) int64 {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, dsn)
+	st, err := testpg.OpenStore(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +126,7 @@ func TestTheSettleStatementMovesOnlyItsNameUnderEitherStringSetting(t *testing.T
 }
 
 // A first settle run that names the wrong one of the line's claims is undone by the steps the
-// docs give (docs/kubernetes.md, review of round 11 of #4220, F2): suspend the claim the first
+// docs give (docs/kubernetes/operator-configuration.md, review of round 11 of #4220, F2): suspend the claim the first
 // run named, forget its session, move the name to the rightful claim, and resume both. The forget
 // comes before the move, while the wrong claim still holds the name, so it asks the listener
 // nothing, and it empties that claim's machine of the hold it was answered with: the wrong claim

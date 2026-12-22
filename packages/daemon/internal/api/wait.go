@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -131,6 +132,9 @@ func (s *server) waitNews(w http.ResponseWriter, r *http.Request) {
 		field{"claimToken", string(req.ClaimToken)}, field{"sessionId", req.SessionID}, field{"secret", req.Secret}, field{"waitId", req.WaitID}) {
 		return
 	}
+	// A wait id is matched whole, whatever it holds, a slash among it: the news reads the wait by
+	// the claim and the id together (workflow's waitNews), and its fact id reads back to one claim
+	// and one id (waitNewsFactID).
 	held, ok := s.waitClaim(w, r, req.ClaimToken, req.SessionID, req.Secret)
 	if !ok {
 		return
@@ -139,7 +143,7 @@ func (s *server) waitNews(w http.ResponseWriter, r *http.Request) {
 		s.writeAnswer(w, r, AnswerWaitNews, http.StatusOK, WaitNewsResponse{UpdateAsk: true})
 		return
 	}
-	result, err := s.apply(r.Context(), "api", "wait-news:"+string(held.Token)+":"+req.WaitID, intake.WaitNews{
+	result, err := s.apply(r.Context(), "api", waitNewsFactID(held.Token, req.WaitID), intake.WaitNews{
 		Issue: held.Issue, Claim: held.Token, Session: held.Session, ID: req.WaitID})
 	if err != nil {
 		s.logRequestFailure(r, err, "api: a wait request failed", "route", r.URL.Path, "claim", held.Token, "code", "FACT_APPLY_FAILED")
@@ -147,6 +151,13 @@ func (s *server) waitNews(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeAnswer(w, r, AnswerWaitNews, http.StatusOK, WaitNewsResponse{Ended: result.WaitEnded})
+}
+
+// waitNewsFactID is the fact id of the news report of claim token about its wait id: the claim
+// stands after its length, so the fact id reads back to one claim and one wait id whatever either
+// holds, and the report of one claim never spends the fact id of another claim's report.
+func waitNewsFactID(token claim.Token, id string) string {
+	return "wait-news:" + strconv.Itoa(len(token)) + ":" + string(token) + ":" + id
 }
 
 func (s *server) waitClaim(w http.ResponseWriter, r *http.Request, token claim.Token, session, secret string) (supervise.Claim, bool) {

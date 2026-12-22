@@ -21,6 +21,7 @@ import {
   REQUIREMENT_ANCHOR,
   requireCaseEvidence,
 } from "./forward-world";
+import { appLogin, identityRoutes } from "./github-identity";
 import { commitId, issueKey, nonEmpty } from "./record-values";
 import { GhRoute, RigDaemonRequest, repository } from "./scored-runs-contracts";
 import { capturedSeedDocuments } from "./seed-documents";
@@ -330,7 +331,7 @@ async function writeCaseWorld(
   const { world, source } = caseIdentity(bundle.id);
   try {
     const { role, moment, steps, pull, anchors, github, input, evidence } = bundle.world;
-    requireCaseEvidence({ id: bundle.id, world, evidence, anchors });
+    requireCaseEvidence({ world, evidence });
     // Before anything is written: the label daemon must record a stacked case's base pull request
     // before its boot, and refuses a world.json that lacks it (caseBasePull).
     const baseProblem = pullBaseProblem(world, bundle.issue.key, pull);
@@ -459,13 +460,20 @@ async function writeCaseWorld(
     });
     write("spec.md", issue.spec);
     if (verification !== undefined) write("verification.md", verification);
-    // After the case's own routes, one that matches every gh call answers each call they lack
-    // with GitHub's 404 and exit 1, as owner-walk's world does: the stand-in makes a call no route
-    // matches a rig error (gh-standin.ts, NO_ROUTE_EXIT).
+    // After the case's own routes, the agent's own identity reads, answered as its role's GitHub App
+    // (github-identity.ts), whose login the stand-in also writes as (`login`). Then one route that
+    // matches every gh call answers each write they lack with GitHub's 404 and exit 1, so a scorer
+    // still reads the write as tried (merge-stacked's enqueue). It declines each read they lack
+    // (`writes`), which the stand-in makes a rig error that names the read (gh-standin.ts,
+    // NO_ROUTE_EXIT): a read the case did not capture is the rig's gap, never a "not found" the agent
+    // takes as GitHub's.
+    const login = appLogin(role);
     json("fixtures.json", {
+      login,
       routes: [
         ...github,
-        { match: "^gh ", status: 404, stderr: "gh: Not Found (HTTP 404)\n", exit: 1 },
+        ...identityRoutes(login),
+        { match: "^gh ", writes: true, status: 404, stderr: "gh: Not Found (HTTP 404)\n", exit: 1 },
       ],
     });
     json("anchors.json", anchors);

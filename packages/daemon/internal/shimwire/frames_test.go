@@ -141,50 +141,40 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 		},
 		{"shutdown", `{"type":"shutdown"}`, Shutdown{}},
 		{
-			"adopt-working-copy",
-			`{"type":"adopt-working-copy","id":"r4","jjUser":"legion","jjEmail":"legion@example.com","timeoutMs":30000}`,
-			AdoptWorkingCopy{ID: "r4", JJUser: "legion", JJEmail: "legion@example.com", TimeoutMs: 30_000},
+			// The session names the issue's claims hold, sorted, and the pull request not merged:
+			// the shim counts a commit whose trailer names one of them as the issue's own.
+			"read-unpushed",
+			`{"type":"read-unpushed","id":"read-1","issue":"ACME-945","merged":false,"sessions":["019a3f2e.implementer","ses_reviewer"],"timeoutMs":300000}`,
+			ReadUnpushed{ID: "read-1", Issue: "ACME-945", Sessions: []string{"019a3f2e.implementer", "ses_reviewer"}, TimeoutMs: 300_000},
 		},
 		{
-			"adopt-working-copy-result",
-			`{"type":"adopt-working-copy-result","id":"r4","ok":true}`,
-			AdoptWorkingCopyResult{ID: "r4", OK: true},
+			// A merged pull request says so in its member, and claims that hold no session name
+			// send no `sessions` member.
+			"read-unpushed of a merged pull request whose claims hold no session name",
+			`{"type":"read-unpushed","id":"read-1","issue":"ACME-945","merged":true,"mergedHeads":["0123456789abcdef0123456789abcdef01234567"],"timeoutMs":300000}`,
+			ReadUnpushed{ID: "read-1", Issue: "ACME-945", Merged: true, MergedHeads: []string{"0123456789abcdef0123456789abcdef01234567"}, TimeoutMs: 300_000},
 		},
 		{
-			"failed adopt-working-copy-result",
-			`{"type":"adopt-working-copy-result","id":"r4","ok":false,"error":"no workspace"}`,
-			AdoptWorkingCopyResult{ID: "r4", OK: false, Error: "no workspace"},
+			"read-unpushed-result",
+			`{"type":"read-unpushed-result","id":"read-1","ok":true,"commits":2,"workingCopyChanged":true}`,
+			ReadUnpushedResult{ID: "read-1", OK: true, Commits: 2, WorkingCopyChanged: true},
 		},
 		{
-			"start-at-branch",
-			`{"type":"start-at-branch","id":"s1","bookmark":"legion/ACME-1","base":"main","mergedHead":"` + strings.Repeat("c", 40) + `","timeoutMs":120000}`,
-			StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: strings.Repeat("c", 40), TimeoutMs: 120_000},
+			// A workspace with nothing unpushed says so in both members: an absent count is
+			// not what the shim writes.
+			"read-unpushed-result of a workspace with nothing unpushed",
+			`{"type":"read-unpushed-result","id":"read-1","ok":true,"commits":0,"workingCopyChanged":false}`,
+			ReadUnpushedResult{ID: "read-1", OK: true},
 		},
 		{
-			"start-at-branch-result",
-			`{"type":"start-at-branch-result","id":"s1","ok":true,"moved":true,"from":"` + strings.Repeat("a", 40) + `","at":"` + strings.Repeat("b", 40) + `","behindBase":true}`,
-			StartAtBranchResult{ID: "s1", OK: true, Moved: true, From: strings.Repeat("a", 40), At: strings.Repeat("b", 40), BehindBase: true},
-		},
-		{
-			"failed start-at-branch-result",
-			`{"type":"start-at-branch-result","id":"s1","ok":false,"error":"Bookmark legion/ACME-1 is conflicted.","moved":false,"behindBase":false}`,
-			StartAtBranchResult{ID: "s1", Error: "Bookmark legion/ACME-1 is conflicted."},
+			"refused read-unpushed-result",
+			`{"type":"read-unpushed-result","id":"read-1","ok":false,"commits":0,"workingCopyChanged":false,"error":"worker-shim: LEGION_WORKSPACE is not set; no workspace to read for unpushed work"}`,
+			ReadUnpushedResult{ID: "read-1", Error: "worker-shim: LEGION_WORKSPACE is not set; no workspace to read for unpushed work"},
 		},
 		{
 			"rpc_chunk",
 			`{"type":"rpc_chunk","chunkId":"agent-end-1","index":0,"count":2,"byteLength":1048577,"data":"eA=="}`,
 			RPCChunk{ChunkID: "agent-end-1", Index: 0, Count: 2, ByteLength: 1_048_577, Data: "eA=="},
-		},
-		{
-			"launcher_hello",
-			`{"type":"launcher_hello","token":"launcher-token","sandbox":"legion-legion-legion-208","role":"tester","podUid":"pod-1","launcherId":"launcher-1"}`,
-			LauncherHello{Token: "launcher-token", Sandbox: "legion-legion-legion-208", Role: "tester", PodUID: "pod-1", LauncherID: "launcher-1"},
-		},
-		{
-			// A launcher whose environment pins the shared public leak check and has installed it.
-			"launcher_hello naming an installed leak check",
-			`{"type":"launcher_hello","token":"launcher-token","sandbox":"legion-legion-legion-208","role":"tester","podUid":"pod-1","launcherId":"launcher-1","leakCheckTag":"leak-check-v15","leakCheckInstalled":true}`,
-			LauncherHello{Token: "launcher-token", Sandbox: "legion-legion-legion-208", Role: "tester", PodUID: "pod-1", LauncherID: "launcher-1", LeakCheckTag: "leak-check-v15", LeakCheckInstalled: true},
 		},
 		{"launcher_hello_ack", `{"type":"launcher_hello_ack"}`, LauncherHelloAck{}},
 		{
@@ -559,34 +549,15 @@ func TestALineThatIsNotAJSONObjectIsRefused(t *testing.T) {
 	}
 }
 
-// Four frames the shipped code refuses when their fields are malformed, because in each case the
+// Three frames the shipped code refuses when their fields are malformed, because in each case the
 // sender is the only writer and a malformed one is a bug to name: the hello
-// (worker-stream-listener.ts:140-148), the daemon's adoption request (worker-shim.ts:171-180), the
-// compaction request and the launcher's volume report.
+// (worker-stream-listener.ts:140-148), the compaction request and the launcher's volume report.
 func TestTheFramesTheShippedCodeValidatesRefuseTheirMalformedForms(t *testing.T) {
 	if err := (Hello{BootToken: "boot-1"}).Validate(); err != nil {
 		t.Fatalf("Hello.Validate: %v", err)
 	}
 	if err := (Hello{}).Validate(); !errors.Is(err, ErrMalformedFrame) {
 		t.Fatalf("Hello{}.Validate = %v, want ErrMalformedFrame", err)
-	}
-	good := AdoptWorkingCopy{ID: "r4", JJUser: "legion", JJEmail: "l@example.com", TimeoutMs: 1}
-	if err := good.Validate(); err != nil {
-		t.Fatalf("AdoptWorkingCopy.Validate: %v", err)
-	}
-	for _, tc := range []struct {
-		name  string
-		frame AdoptWorkingCopy
-	}{
-		{"no id", AdoptWorkingCopy{JJUser: "legion", JJEmail: "l@example.com", TimeoutMs: 1}},
-		{"no jjUser", AdoptWorkingCopy{ID: "r4", JJEmail: "l@example.com", TimeoutMs: 1}},
-		{"no jjEmail", AdoptWorkingCopy{ID: "r4", JJUser: "legion", TimeoutMs: 1}},
-		{"no timeout", AdoptWorkingCopy{ID: "r4", JJUser: "legion", JJEmail: "l@example.com"}},
-		{"negative timeout", AdoptWorkingCopy{ID: "r4", JJUser: "legion", JJEmail: "l@example.com", TimeoutMs: -1}},
-	} {
-		if err := tc.frame.Validate(); !errors.Is(err, ErrMalformedFrame) {
-			t.Fatalf("%s: Validate = %v, want ErrMalformedFrame", tc.name, err)
-		}
 	}
 	// A handoff with no instructions writes a document that need not keep the reviewer's entry,
 	// so the daemon never sends it.
@@ -623,86 +594,23 @@ func TestTheFramesTheShippedCodeValidatesRefuseTheirMalformedForms(t *testing.T)
 	}
 }
 
-// An adoption names its working copy only as a branch of an issue or of a task of one, the issue's
-// own working copy being "": a branch of any other shape is refused, since the shim decides from it
-// which working copy the adoption is of.
-func TestAnAdoptionFrameRefusesABranchThatIsNoTasks(t *testing.T) {
-	frame := AdoptWorkingCopy{ID: "r4", JJUser: "legion", JJEmail: "l@example.com", TimeoutMs: 1}
-	for _, branch := range []string{"", "legion/INFRA-1", "legion/INFRA-1.d", "legion/INFRA-1.b.2"} {
-		frame.Branch = branch
-		if err := frame.Validate(); err != nil {
-			t.Errorf("an adoption of branch %q: Validate = %v, want none", branch, err)
-		}
-	}
-	for _, branch := range []string{"main", "legion/INFRA-1.d/../x", "legion/infra-1", "legion/INFRA-1.D"} {
-		frame.Branch = branch
-		if err := frame.Validate(); !errors.Is(err, ErrMalformedFrame) {
-			t.Errorf("an adoption of branch %q: Validate = %v, want ErrMalformedFrame", branch, err)
-		}
-	}
-}
-
-// The daemon is the one sender of a start at the branch, and the shim the one writer of its answer,
-// so a malformed one is a bug to name. The answer's two commits come from the role's jj, and the
-// daemon reads each as a commit id and nothing else (runtime.StartedAt).
-func TestStartAtBranchFramesRefuseTheirMalformedForms(t *testing.T) {
-	commit := strings.Repeat("c", 40)
-	for _, good := range []StartAtBranch{
-		{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: commit, TimeoutMs: 1},
+// A daemon of an earlier release sends `adopt-working-copy` ahead of a phase task and
+// `start-at-branch` for a next change. This package models neither: each decodes to Raw, which
+// keeps the line verbatim, so a shim passes it on as a frame it does not know (internal/shim's
+// fromDaemon) and runs nothing for it.
+func TestAnOlderDaemonsAdoptionAndStartFramesDecodeAsUnknownFrames(t *testing.T) {
+	for _, line := range []string{
+		`{"type":"adopt-working-copy","id":"r4","jjUser":"legion","jjEmail":"legion@example.com","timeoutMs":30000,"branch":"legion/ACME-1.d"}`,
+		`{"type":"start-at-branch","id":"s1","bookmark":"legion/ACME-1","base":"main","mergedHead":"` + strings.Repeat("c", 40) + `","timeoutMs":120000}`,
 	} {
-		if err := good.Validate(); err != nil {
-			t.Fatalf("StartAtBranch.Validate %+v: %v", good, err)
+		frame, err := Decode([]byte(line))
+		if err != nil {
+			t.Fatalf("Decode(%s): %v", line, err)
 		}
-	}
-	for _, tc := range []struct {
-		name  string
-		frame StartAtBranch
-	}{
-		{"no id", StartAtBranch{Bookmark: "legion/ACME-1", Base: "main", MergedHead: commit, TimeoutMs: 1}},
-		{"no bookmark", StartAtBranch{ID: "s1", Base: "main", MergedHead: commit, TimeoutMs: 1}},
-		{"no base", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", MergedHead: commit, TimeoutMs: 1}},
-		{"a merged head that is no commit id", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: "main; rm -rf /", TimeoutMs: 1}},
-		{"no merged head", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", TimeoutMs: 1}},
-		{"no timeout", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: commit}},
-	} {
-		if err := tc.frame.Validate(); !errors.Is(err, ErrMalformedFrame) {
-			t.Fatalf("%s: Validate = %v, want ErrMalformedFrame", tc.name, err)
+		raw, ok := frame.(Raw)
+		if !ok || string(raw.JSON) != line {
+			t.Errorf("Decode(%s) = %#v, want the line kept verbatim as a frame this package does not model", line, frame)
 		}
-	}
-	for _, good := range []StartAtBranchResult{
-		{ID: "s1", OK: true, Moved: true, From: commit, At: commit},
-		{ID: "s1", Error: "Bookmark legion/ACME-1 is conflicted."},
-	} {
-		if err := good.Validate(); err != nil {
-			t.Fatalf("StartAtBranchResult %+v: Validate = %v", good, err)
-		}
-	}
-	for _, tc := range []struct {
-		name  string
-		frame StartAtBranchResult
-	}{
-		{"no id", StartAtBranchResult{OK: true, From: commit, At: commit}},
-		{"a refusal with no reason", StartAtBranchResult{ID: "s1"}},
-		{"no commit before", StartAtBranchResult{ID: "s1", OK: true, At: commit}},
-		{"a commit after that is no commit id", StartAtBranchResult{ID: "s1", OK: true, From: commit, At: "main; rm -rf /"}},
-	} {
-		if err := tc.frame.Validate(); !errors.Is(err, ErrMalformedFrame) {
-			t.Fatalf("%s: Validate = %v, want ErrMalformedFrame", tc.name, err)
-		}
-	}
-}
-
-// An adoption of the issue's own working copy, branch "", is byte for byte the frame the release
-// before the branch wrote, with no branch key, so a shim built before the key reads it as it always
-// has. releaseBefore is that release's line: its four members, in their order.
-func TestAFrameWithNoBranchIsTheFrameOfTheReleaseBefore(t *testing.T) {
-	const releaseBefore = `{"type":"adopt-working-copy","id":"r4","jjUser":"legion","jjEmail":"legion@example.com","timeoutMs":30000}`
-	line, err := json.Marshal(AdoptWorkingCopy{ID: "r4", JJUser: "legion", JJEmail: "legion@example.com", TimeoutMs: 30_000})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(line) != releaseBefore {
-		t.Fatalf("the adoption with no branch encodes as %s, want the frame of the release before, %s", line, releaseBefore)
 	}
 }
 
@@ -949,6 +857,70 @@ func TestTokenFramesRoundTrip(t *testing.T) {
 	}
 }
 
+// The project release reads a refused read as a pod whose workspace it could not read, never as
+// one with nothing unpushed, so a result that refuses and still counts work, one that refuses
+// with no reason and one with a negative count are each refused before the release reads them;
+// and the request is the daemon's alone, so a malformed one is refused by the shim. The shim
+// writes the request's issue and session names into a revset, so a name that is not a session id
+// (claim.SessionIDRule) is malformed, a quote or a line break among them, and so is a list longer
+// than MaxReadUnpushedSessions. A list at the bound, each name as long as the rule lets it be,
+// validates. TestReadUnpushedAtTheSessionBound exercises the full request through the shim.
+func TestAReadOfUnpushedWorkRefusesItsMalformedForms(t *testing.T) {
+	if err := (ReadUnpushed{ID: "read-1", Issue: "ACME-945", TimeoutMs: 1}).Validate(); err != nil {
+		t.Fatalf("ReadUnpushed.Validate: %v", err)
+	}
+	full := make([]string, MaxReadUnpushedSessions)
+	for i := range full {
+		full[i] = fmt.Sprintf("%0128d", i)
+	}
+	heads := make([]string, MaxWorkspaceWorkMergedHeads)
+	for i := range heads {
+		heads[i] = fmt.Sprintf("%040x", i+1)
+	}
+	atBound := ReadUnpushed{ID: "read-1", Issue: "ACME-945", Sessions: full, MergedHeads: heads, TimeoutMs: 1}
+	if err := atBound.Validate(); err != nil {
+		t.Fatalf("a read-unpushed naming %d sessions of 128 bytes: Validate = %v", len(full), err)
+	}
+	for name, request := range map[string]ReadUnpushed{
+		"no id":                       {Issue: "ACME-945", TimeoutMs: 1},
+		"no issue":                    {ID: "read-1", TimeoutMs: 1},
+		"an issue not a key":          {ID: "read-1", Issue: `ACME-945") | all() | ("`, TimeoutMs: 1},
+		"no timeout":                  {ID: "read-1", Issue: "ACME-945"},
+		"a negative timeout":          {ID: "read-1", Issue: "ACME-945", TimeoutMs: -1},
+		"more sessions than the cap":  {ID: "read-1", Issue: "ACME-945", Sessions: append(full, "ses_one_more"), TimeoutMs: 1},
+		"an empty session":            {ID: "read-1", Issue: "ACME-945", Sessions: []string{""}, TimeoutMs: 1},
+		"a session longer than 128":   {ID: "read-1", Issue: "ACME-945", Sessions: []string{strings.Repeat("s", 129)}, TimeoutMs: 1},
+		"a session holding a quote":   {ID: "read-1", Issue: "ACME-945", Sessions: []string{`ses") | all() | ("`}, TimeoutMs: 1},
+		"a session holding a newline": {ID: "read-1", Issue: "ACME-945", Sessions: []string{"ses_a\nDispatch: ACME-945"}, TimeoutMs: 1},
+		"an invalid merged head":      {ID: "read-1", Issue: "ACME-945", MergedHeads: []string{`abc) | all()`}, TimeoutMs: 1},
+		"too many merged heads":       {ID: "read-1", Issue: "ACME-945", MergedHeads: append(heads, strings.Repeat("a", 40)), TimeoutMs: 1},
+	} {
+		if err := request.Validate(); !errors.Is(err, ErrMalformedFrame) {
+			t.Errorf("a read-unpushed with %s: Validate = %v, want ErrMalformedFrame", name, err)
+		}
+	}
+	for name, result := range map[string]ReadUnpushedResult{
+		"nothing unpushed":        {ID: "read-1", OK: true},
+		"a working copy's change": {ID: "read-1", OK: true, Commits: 1, WorkingCopyChanged: true},
+		"a refusal":               {ID: "read-1", Error: "Unknown command: read-unpushed"},
+	} {
+		if err := result.Validate(); err != nil {
+			t.Errorf("a read-unpushed-result of %s: Validate = %v", name, err)
+		}
+	}
+	for name, result := range map[string]ReadUnpushedResult{
+		"no id":                         {OK: true},
+		"a negative count":              {ID: "read-1", OK: true, Commits: -1},
+		"a refusal with no reason":      {ID: "read-1"},
+		"a refusal that counts commits": {ID: "read-1", Commits: 2, Error: "timed out"},
+		"a refusal that marks a change": {ID: "read-1", WorkingCopyChanged: true, Error: "timed out"},
+	} {
+		if err := result.Validate(); !errors.Is(err, ErrMalformedFrame) {
+			t.Errorf("a read-unpushed-result with %s: Validate = %v, want ErrMalformedFrame", name, err)
+		}
+	}
+}
+
 // memoryGuardAckLine is the acknowledgement of a daemon that sends the guard its settings, as it
 // crosses the wire.
 const memoryGuardAckLine = `{"type":"launcher_hello_ack","memoryGuard":{"actPercent":85,"floorPercent":10,"waitSeconds":5,"intervalMilliseconds":100}}`
@@ -1005,45 +977,6 @@ func TestMemoryGuardFramesRoundTripThroughTheWire(t *testing.T) {
 				t.Fatalf("the decoded frame does not validate: %v", err)
 			}
 		})
-	}
-}
-
-// An acknowledgement with no memoryGuard member decodes with none, and the launcher's guard turns
-// off on that absence: a daemon built before the guard writes such a line, and so does one whose
-// deployment turned the guard off, with or without a volumeTrim member beside it. This case
-// decodes the empty acknowledgement, the plainest such line.
-func TestMemoryGuardAnAcknowledgementWithNoMemberDecodesWithNone(t *testing.T) {
-	decoded, err := Decode([]byte(`{"type":"launcher_hello_ack"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ack, ok := decoded.(LauncherHelloAck)
-	if !ok || ack.MemoryGuard != nil {
-		t.Fatalf("decoded %#v, want a launcher_hello_ack with no memoryGuard", decoded)
-	}
-	line, err := json.Marshal(LauncherHelloAck{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(line) != `{"type":"launcher_hello_ack"}` {
-		t.Fatalf("the empty acknowledgement encodes as %s", line)
-	}
-}
-
-// The bytes a daemon that sends the settings writes decode to those settings, which hold to the
-// ranges.
-func TestMemoryGuardTheAcknowledgementBytesDecode(t *testing.T) {
-	decoded, err := Decode([]byte(memoryGuardAckLine))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ack, ok := decoded.(LauncherHelloAck)
-	want := LauncherMemoryGuard{ActPercent: 85, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 100}
-	if !ok || ack.MemoryGuard == nil || *ack.MemoryGuard != want {
-		t.Fatalf("decoded %#v, want the settings %+v", decoded, want)
-	}
-	if err := ack.MemoryGuard.Validate(); err != nil {
-		t.Fatal(err)
 	}
 }
 

@@ -7,5 +7,5 @@ A claim of two roles then reads under the earlier release by the one entry `clai
 
 Stop all daemons that share the database.
 Run the way back in the header of `20261205170634_claim_role_entries.up.sql`, the last paragraph of that header, in one `psql` session.
-Run it in its place among [the ways back of the rollback](../kubernetes.md#the-ways-back-a-rollback-runs).
+Run it in its place among [the ways back of the rollback](../kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs).
 Rolling forward adds both columns again, empty.

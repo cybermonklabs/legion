@@ -5,6 +5,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
+var myRepliesNotOpenAsk = `
+	  and not exists (
+		select 1 from asks a` + AskedOfPersonJoins + `
+		where a.id = u.thread_id and ` + InboxOpenAsk + `
+		  and ` + AskedOfPersonExpression + ` = $1
+	  )`
+
 // MyRepliesOwner is the filter every Reply read shares: the caller's rows ($1, their canonical
 // login), narrowed to one issue ($2, empty for any) or one project document ($3, null for any),
 // less an open ask the Inbox already lists in Waiting on you, whose row there shows its reply
@@ -31,12 +38,7 @@ var MyRepliesOwner = `
 	from user_threads u
 	where u.login = $1
 	  and ($2::text = '' or u.issue_key = $2::text)
-	  and ($3::uuid is null or u.artifact_id = $3::uuid)
-	  and not exists (
-		select 1 from asks a` + AskedOfPersonJoins + `
-		where a.id = u.thread_id and ` + AskOpenOf("a") + ` and i.closed_at is null
-		  and ` + AskedOfPersonExpression + ` = $1
-	  )`
+	  and ($3::uuid is null or u.artifact_id = $3::uuid)` + myRepliesNotOpenAsk
 
 // MyRepliesUnread, MyRepliesInbox and MyRepliesDismissed are the three states of that filter,
 // spelled as three statements over the one base above rather than as one bound parameter. A

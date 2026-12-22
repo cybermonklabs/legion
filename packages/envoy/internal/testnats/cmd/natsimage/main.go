@@ -11,7 +11,10 @@
 // release's image (imageOf), with the NATS module's JetStream and debug and protocol trace, its
 // monitoring endpoint, its configuration at /etc/nats.conf when the start gives one, capped at one
 // CPU and 512 MiB, its server's log written to the start's Log file as it comes; a start answers
-// once the server has logged that it is ready.
+// once the server has logged that it is ready. A release whose binary
+// TESTNATS_SERVER_<release> names runs as a process of that binary instead (serverOf,
+// startProcess), with the same JetStream, trace, monitoring endpoint and configuration, on a
+// machine that has no Docker.
 //
 // It is a test fixture: nothing deployed runs it, and it lives under internal/testnats so nothing
 // outside this module imports it.
@@ -23,13 +26,13 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"sync"
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/testcontainers/testcontainers-go"
 	tcnats "github.com/testcontainers/testcontainers-go/modules/nats"
 	"github.com/testcontainers/testcontainers-go/wait"
 
+	"github.com/sjawhar/envoy/internal/containerhelper/containerlog"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testnats/cmd/natsimage/helper"
 )
@@ -63,9 +66,17 @@ const monitorPort = "8222/tcp"
 
 func main() { os.Exit(helper.Run(startRelease)) }
 
-// startRelease runs a container of args' release through the Testcontainers NATS module, as the
-// package comment says, and answers once the server has logged that it is ready.
+// startRelease runs args' release as the package comment says: as a process of the binary serverOf
+// names for it, or else as a container through the Testcontainers NATS module. It answers after
+// the process publishes its ports or the container reports readiness.
 func startRelease(ctx context.Context, args helper.StartArgs, log *os.File) (helper.StartReply, func() error, error) {
+	binary, err := serverOf(args.Release)
+	if err != nil {
+		return helper.StartReply{}, nil, err
+	}
+	if binary != "" {
+		return startProcess(ctx, binary, args, log)
+	}
 	image, ok := imageOf(args.Release)
 	if !ok {
 		return helper.StartReply{}, nil, fmt.Errorf("no image of nats-server %s is declared; the releases are 2.10.29 and 2.15.4", args.Release)
@@ -78,7 +89,7 @@ func startRelease(ctx context.Context, args helper.StartArgs, log *os.File) (hel
 			config.NanoCPUs = 1_000_000_000
 			config.Memory = 512 << 20
 		}),
-		testcontainers.WithLogConsumers(&logFile{file: log}),
+		testcontainers.WithLogConsumers(containerlog.To(log)),
 		// The line nats-server logs once its client and monitoring listeners are up, in v2.10 and
 		// v2.15 alike; the module's own wait is for the client port alone.
 		testcontainers.WithWaitStrategy(wait.ForLog("Server is ready")),
@@ -99,16 +110,4 @@ func startRelease(ctx context.Context, args helper.StartArgs, log *os.File) (hel
 		return helper.StartReply{}, nil, errors.Join(fmt.Errorf("start nats-server %s (%s): %w", args.Release, image, err), testcontainers.TerminateContainer(ctr))
 	}
 	return reply, func() error { return testcontainers.TerminateContainer(ctr) }, nil
-}
-
-// logFile writes each line the server logs to its file as it comes.
-type logFile struct {
-	mu   sync.Mutex
-	file *os.File
-}
-
-func (l *logFile) Accept(entry testcontainers.Log) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	_, _ = l.file.Write(entry.Content)
 }

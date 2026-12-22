@@ -16,6 +16,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 var controllerToken = claim.ControllerToken(testProject)
@@ -170,8 +172,8 @@ func TestTheControllersPodIsOneLauncherOnAVolumeOfItsOwn(t *testing.T) {
 func TestTheControllersAgentIsToldItIsTheControllerAndNothingOfATree(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
-	opts.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour}
-	opts.DispatchURL, opts.Dispatch = "https://dispatch.internal.example", DispatchCredential{Bearer: "dispatch-bearer"}
+	opts.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour, ExchangeAudience: testExchangeAudience}
+	opts.DispatchURL, opts.Dispatch = brokerDispatchFor(opts.AgentSecrets)
 	opts.ControllerSlackChannels = []string{"C00000000", "G00000001"}
 	r, err := configure(opts)
 	if err != nil {
@@ -203,7 +205,7 @@ func TestTheControllersAgentIsToldItIsTheControllerAndNothingOfATree(t *testing.
 	}
 	slices.Sort(told)
 	if want := []string{
-		"AGENT_SECRETS_KEY_DIR", "AGENT_SECRETS_URL", "BUN_INSTALL_CACHE_DIR", "DISPATCH_TOKEN_FILE", "DISPATCH_URL",
+		"AGENT_SECRETS_KEY_DIR", "AGENT_SECRETS_URL", "BUN_INSTALL_CACHE_DIR", "DISPATCH_URL",
 		"ENVOY_NATS_URL", "ENVOY_URL", "GH_CONFIG_DIR", "GH_HOST", "GH_TOKEN",
 		"GITHUB_TOKEN", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_KEY_1", "GIT_CONFIG_KEY_2", "GIT_CONFIG_KEY_3", "GIT_CONFIG_KEY_4",
 		"GIT_CONFIG_KEY_5", "GIT_CONFIG_KEY_6", "GIT_CONFIG_KEY_7", "GIT_CONFIG_KEY_8",
@@ -848,6 +850,84 @@ func TestTheOrphanSweepKeepsAKnownControllersSandboxAndDeletesAnUnknownOnes(t *t
 	}
 }
 
+func TestReconcileOrphansRetiresProjectRulesFromTheHeldControllerTemplate(t *testing.T) {
+	t.Parallel()
+	const configMap = "example-config"
+
+	r, err := configure(testOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := r.sandboxManifest(launchOf(t, r, controllerSpec(t)))
+	s.UID = "uid-sandbox-held-controller"
+	s.ResourceVersion = "1"
+	s.Generation = 2
+	s.CreationTimestamp = metav1.NewTime(rigNow)
+	s.Spec.OperatingMode = modeRunning
+	encode := func(s sandbox) *unstructured.Unstructured {
+		t.Helper()
+		u, err := encodeSandbox(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := unstructured.SetNestedField(u.Object, "Retain", "spec", "shutdownPolicy"); err != nil {
+			t.Fatal(err)
+		}
+		return u
+	}
+	want := encode(s)
+	spec := &s.Spec.PodTemplate.Spec
+	spec.Volumes = slices.Insert(spec.Volumes, 0, corev1.Volume{
+		Name: "project-rules",
+		VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+			LocalObjectReference: corev1.LocalObjectReference{Name: configMap},
+			Items:                []corev1.KeyToPath{{Key: "rules.md", Path: "rules.md"}},
+			DefaultMode:          new(int32(0o644)),
+		}},
+	})
+	launcher := &spec.Containers[0]
+	launcher.VolumeMounts = slices.Insert(launcher.VolumeMounts, 0, corev1.VolumeMount{
+		Name: "project-rules", MountPath: "/home/legion/.omp/profiles/legion/agent/RULES.md",
+		SubPath: "rules.md", ReadOnly: true,
+	})
+	held := encode(s)
+	pod := podObject(s.Name, "uid-pod-held-controller", string(s.UID), s.Labels, runningStatusOf(*spec))
+	pod.Spec = *spec.DeepCopy()
+	g := newRig(t, []k8sruntime.Object{held, pod}, withoutController(), withOptions(func(o *Options) {
+		o.RetireProjectRulesConfigMap = configMap
+		o.RetireProjectRulesApply = true
+	}))
+	if stored, err := g.r.storedObject(s.Name); err != nil || stored == nil || !reflect.DeepEqual(stored.Object, held.Object) {
+		t.Fatalf("the informer did not see the held controller template: %v", err)
+	}
+
+	g.clearActions()
+	if err := g.r.ReconcileOrphans(g.ctx, []runtime.Known{{Claim: controllerToken}}, 0); err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range g.writes() {
+		if w.verb != "patch" || w.resource != "sandboxes" || w.name != s.Name || w.subresource != "" {
+			t.Errorf("reconciliation sent %v; only the held Sandbox's template may be patched", w)
+		}
+	}
+	if got := g.pod(s.Name); !reflect.DeepEqual(got, pod) {
+		t.Error("reconciliation changed the existing Pod")
+	}
+	object, err := g.dyn.Tracker().Get(sandboxGVR, testNamespace, s.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := object.(*unstructured.Unstructured).DeepCopy()
+	if reflect.DeepEqual(got.Object, held.Object) {
+		t.Fatal("the stored controller template still has the project-rules volume and RULES.md mount")
+	}
+	got.SetGeneration(want.GetGeneration())
+	got.SetResourceVersion(want.GetResourceVersion())
+	if !reflect.DeepEqual(got.Object, want.Object) {
+		t.Errorf("the stored Sandbox differs from the template with only the retired projection removed:\n got %v\nwant %v", got.Object, want.Object)
+	}
+}
+
 // The daemon reads its claims before it sweeps, and a boot reconciliation it retries sweeps at a
 // grace of 0 while its keeper launches the controller, so a controller launched after that read is
 // missing from known, every write of its launch to the Sandbox done and the pod's launch turn given
@@ -913,7 +993,7 @@ func TestTheOrphanSweepReadsTheControllersClaimAgainUnderThePodsLaunchTurn(t *te
 	}
 	store.admit(controllerToken)
 	held()
-	if err := <-swept; err != nil {
+	if err := testwait.Receive(t, "the orphan sweep", swept); err != nil {
 		t.Fatal(err)
 	}
 	if s := g.sandbox(name); s == nil || s.UID != launched.UID {
@@ -958,7 +1038,7 @@ func TestReleasingTheControllerWaitsForItsPodsLaunchTurn(t *testing.T) {
 		t.Fatal("the controller's Sandbox was deleted while its pod's launch turn was held")
 	}
 	held()
-	if err := <-released; err != nil {
+	if err := testwait.Receive(t, "Release once the turn was given back", released); err != nil {
 		t.Fatalf("Release once the turn was given back: %v", err)
 	}
 	if s := g.sandbox(name); s != nil {

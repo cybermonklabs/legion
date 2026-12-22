@@ -1,0 +1,17 @@
+exit 0
+jobs	pull_request	6
+REVIEW	ci.yaml:daily-report>ci-job-daily-report.yaml:daily-report/Download every leg's evidence	continue-on-error: true	advisory: the daily report names a leg whose evidence is missing, so a failed download fails nothing
+REVIEW	ci.yaml:pr-title/Fetch HEAD's and main's history, without their files	continue-on-error: ${{ github.event_name == 'pull_request' }}	advisory: on a pull request a failed history fetch loses the quality report alone, which decides nothing
+REVIEW	ci.yaml:pr-title/Find the commit the quality report measures the change against	continue-on-error: true	advisory: a step of the quality report, which decides nothing: quality-report-post.yaml posts its check, which no ruleset requires
+REVIEW	ci.yaml:pr-title/setup-go	continue-on-error: true	advisory: a step of the quality report, which decides nothing: quality-report-post.yaml posts its check, which no ruleset requires
+REVIEW	ci.yaml:pr-title/Restore the quality report's native Go cache	continue-on-error: true	advisory: a step of the quality report, which decides nothing: quality-report-post.yaml posts its check, which no ruleset requires
+REVIEW	ci.yaml:pr-title/Setup Bun	continue-on-error: true	advisory: a step of the quality report, which decides nothing: quality-report-post.yaml posts its check, which no ruleset requires
+REVIEW	ci.yaml:pr-title/Install the dependencies the quality report's tools read	continue-on-error: true	advisory: a step of the quality report, which decides nothing: quality-report-post.yaml posts its check, which no ruleset requires
+REVIEW	ci.yaml:pr-title/Start the quality report on the base and the head	continue-on-error: true	advisory: a step of the quality report, which decides nothing: quality-report-post.yaml posts its check, which no ruleset requires
+REVIEW	ci.yaml:pr-title/Wait for the quality report and judge it	continue-on-error: true	advisory: a step of the quality report, which decides nothing: quality-report-post.yaml posts its check, which no ruleset requires
+REVIEW	ci.yaml:pr-title/Record the run, attempt and head the quality report is of	continue-on-error: true	advisory: a step of the quality report, which decides nothing: quality-report-post.yaml posts its check, which no ruleset requires
+REVIEW	ci.yaml:pr-title/Keep the quality report for its publisher	continue-on-error: true	advisory: a step of the quality report, which decides nothing: quality-report-post.yaml posts its check, which no ruleset requires
+REVIEW	ci.yaml:targets/Warn about added changelog fragments	continue-on-error: true	advisory: a warning about added changelog fragments, which decides nothing
+REVIEW	ci.yaml:test-arm64/Keep this leg's evidence	continue-on-error: true	advisory: the leg's evidence upload, whose one reader warns and fails nothing
+PASS	ci.yaml:test-browser/Judge this leg	continue-on-error: true	the later step Fail the leg on its verdict fails the job on its outcome
+REVIEW	ci.yaml:test-x86_64/Keep this leg's evidence	continue-on-error: true	advisory: the leg's evidence upload, whose one reader warns and fails nothing

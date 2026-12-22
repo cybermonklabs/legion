@@ -612,11 +612,7 @@ func transitionAsk(ctx context.Context, tx pgx.Tx, id string, planned delivery) 
 	}
 	switch planned.eventType {
 	case "ask.answered":
-		selected := []string{}
-		if len(ask.Options) > 0 {
-			selected = []string{ask.Options[0].Label}
-		}
-		if err := settle(asks.Answered(model.AskAnswer{User: seedAuthor.ID, Selected: selected, Text: &planned.words, At: planned.at})); err != nil {
+		if err := settle(asks.Answered(seedAskAnswer(ask.Options, planned.words, planned.at))); err != nil {
 			return nil, fmt.Errorf("answer ask %s: %w", id, err)
 		}
 		if err := indexAskParts(ctx, tx, ask, refs.AskPartsAt(ask)); err != nil {

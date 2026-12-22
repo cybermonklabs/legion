@@ -5,6 +5,7 @@ import {
   type ExpectsReply,
   type SchemaApi,
   type SchemaNode,
+  SHORT_TOPIC_NAMESPACES,
   SLACK_POST_TEXT_MAX,
   type ToolArgumentsShape,
   zodSchemaApi,
@@ -90,7 +91,8 @@ export const NOT_SENT_GUIDE =
   "be sent again later.";
 
 const TOPIC_GUIDE =
-  "Topic guide (all are under notifications.): agent.<session_id> (subscribe: own inbox); role.<role> " +
+  `Topic guide: envoy_subscribe and envoy_unsubscribe add notifications. before a literal namespace (${SHORT_TOPIC_NAMESPACES.join(", ")}) when it is omitted; the listener registers the full name. A wildcard first token is not accepted. ` +
+  "agent.<session_id> (subscribe: own inbox); notifications.role.<role> " +
   "(publish-to; holders claim via envoy_role_set). > matches one or more trailing tokens and does not " +
   "match the base subject. Envoy registers the concrete base when you subscribe to <subject>.>, so " +
   "the recommended default remains github.<owner>.<repo>.pr.<n>.>. <owner> and <repo> are one token " +
@@ -109,11 +111,21 @@ const TOPIC_GUIDE =
   "{context, state, created_at} with state success, failure or error and created_at the time GitHub created it, " +
   "left out when none is recorded; for each context keep the entry with the later created_at, and keep a context " +
   'that a settlement leaves out as it was; re-fires with superseded_settlement: "true" ' +
-  "when new runs appear, or a commit status is new or changes state, for the same commit). Other GitHub: issue.<n>, issue.<n>.comment, " +
+  "when new runs appear, or a commit status is new or changes state, for the same commit), pr.<n>.merge_state (the head conflicts with its base: " +
+  "one copy on your own inbox for each conflicting head, payload kind merge_state with repo, number, url, head_sha, base_ref, mergeable " +
+  "and confirmed_at). Other GitHub: issue.<n>, issue.<n>.comment, " +
   "issue.<n>.mention, mention, push.branch.<name>, push.tag.<name>, workflow.<file>.<action> (only " +
-  "runs without an associated PR); slack.<team>.<channel>.message|mention and " +
+  "runs without an associated PR), ci.<event>.<action> (a CI delivery's body whole, where the listener " +
+  "publishes CI copies; only a topic that names ci receives one: github.<owner>.<repo>.> does not, " +
+  "github.<owner>.<repo>.ci.> does); slack.<team>.<channel>.message|mention and " +
   "slack.<team>.<channel>.thread.<ts>.message|mention; ghostwispr.<session>.<kind>; " +
-  "whatsapp.<phone>.<jid>.<kind>; envoy.exceptions.<original-topic>.";
+  "whatsapp.<phone>.<jid>.<kind>; envoy.exceptions.<original-topic>. Dispatch: " +
+  "dispatch.issue.<PROJECT>.<KEY>.> (every event of one issue, each leaf its type: comments, asks, " +
+  "documents, claims, status); dispatch.record.<PROJECT>.<KEY>.> (a Legion run's plan.recorded and " +
+  "step.recorded, one per write of its plan or a step's run, with its result and returned_to; no " +
+  "event of the issue, and quiet, so an agent's plugin shows them only to a Legion controller: read " +
+  "a run's state at GET /api/v2/issues/<KEY>/steps); dispatch.document.<PROJECT>.<slug>.>; " +
+  "dispatch.project.<PROJECT>.>.";
 
 export type { SchemaApi, ToolArgumentsShape } from "@legion/contracts";
 
@@ -258,7 +270,7 @@ export const envoyToolSpecs = [
   {
     name: "envoy_unsubscribe",
     description:
-      "Unsubscribe this session from Envoy topics, or remove all current subscriptions if topics are omitted. A subscription another plugin holds for this session's role stays, and the result lists it as kept.",
+      "Unsubscribe this session from Envoy topics, or remove all current subscriptions if topics are omitted. The same short and notifications.-prefixed forms accepted by envoy_subscribe are accepted here. A subscription another plugin holds for this session's role stays, and the result lists it as kept.",
     arguments: (schema) => ({ topics: schema.array(schema.string()).optional() }),
     operation: EnvoyToolOperation.unsubscribe,
   },
@@ -314,7 +326,7 @@ export const envoyToolSpecs = [
   {
     name: "envoy_whoami",
     description:
-      "Returns this session's Envoy identity: session ID, machine ID, port, and directory. session_id is the address a reply reaches. Where a host runs a task subagent inside its parent's process, such a subagent registers no Envoy session of its own, so its session_id is the parent session that spawned it and the result says so.",
+      "Return this session's Envoy address, machine ID, and directory. Send direct messages to the value of session_id.",
     arguments: () => ({}),
     operation: EnvoyToolOperation.whoami,
   },
@@ -581,17 +593,24 @@ export function publishResultDetails(
 
 /**
  * The sessions an `envoy_sessions` call's `machine` argument names, which both hosts filter for
- * themselves: the listener's `/v1/sessions` takes no machine. A session answers for two machines:
- * `host`, where its process runs, and `machine_id`, the listener it registered through. A filter
- * naming either one is that machine's filter, so a hub's id (`envoy-hub`, `gke`) lists the
- * sessions registered through it. No filter — the argument absent or empty — lists them all.
+ * themselves: the listener's `/v1/sessions` takes no machine. A session answers for three
+ * machines: `host`, where its process runs, `machine_id`, the listener it registered through, and
+ * `machine_label`, the machine its launch named for people to find it under, where it named one.
+ * A filter naming any one of them is that machine's filter, so a hub's id (`envoy-hub`, `gke`)
+ * lists the sessions registered through it, and one owner's pod label lists that owner's pods. No
+ * filter — the argument absent or empty — lists them all.
  */
 export function sessionsOnMachine(
   sessions: readonly SessionInfo[],
   machine: string | undefined
 ): readonly SessionInfo[] {
   if (machine === undefined || machine === "") return sessions;
-  return sessions.filter((session) => session.host === machine || session.machine_id === machine);
+  return sessions.filter(
+    (session) =>
+      session.host === machine ||
+      session.machine_id === machine ||
+      session.machine_label === machine
+  );
 }
 
 // The specs are frozen module constants, so each operation's schema is built once and shared;

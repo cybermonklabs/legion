@@ -1,5 +1,6 @@
 /** @stack real the server stores fixture versions, counts their tasks, resolves box quotes and
  *  publishes Markdown writes; Chromium reads the real editor's paste, setMarkdown and version drawing */
+import { readFileSync } from "node:fs";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import {
   createAsk,
@@ -16,8 +17,12 @@ import {
   getIssueAtCut,
   getMessage,
 } from "./api";
-import { installedSchema } from "./block-schema";
-import { paste, pickVersion } from "./editor";
+import {
+  installedSchema,
+  setTaskPullRequestCreatableSince,
+  shippedTaskPullRequest,
+} from "./block-schema";
+import { connectedDot, documentEditor, paste, pickVersion } from "./editor";
 import { sql } from "./psql";
 import { resetDatabase } from "./reset";
 import { storeVersion } from "./task-drawing/seed";
@@ -37,12 +42,10 @@ import {
   type Entry,
   entries,
   expectFormReading,
-  liveOracles,
   type Node,
   near,
   nearNames,
   pasteComparable,
-  placedOracles,
   recordedPaste,
   text,
   trees,
@@ -154,10 +157,16 @@ function readingsRow(entry: Entry, pages: TaskFormPages): void {
           getArtifactVersionBlocks(id, seeded.version.number, trees)
         );
         record.reads.version_blocks = blocks;
+        // Every near fixture but those whose block HTML Go takes, as taskFormNearRefusesHTML
+        // (pmdoc/task_form_test.go) names them.
         const refusedBlocks =
           nearNames.has(entry.name) &&
-          stagedTypes.length === 0 &&
-          !["inline-escaped-box", "inline-two-spaces"].includes(entry.name);
+          ![
+            "inline-escaped-box",
+            "inline-two-spaces",
+            "task-form-typed-plan_role",
+            "plan-role-outside-task",
+          ].includes(entry.name);
         if ("refused" in blocks) {
           expect(refusedBlocks).toBe(true);
           expect(blocks.code).toBe("DOC_SCHEMA");
@@ -379,14 +388,6 @@ function readingsRow(entry: Entry, pages: TaskFormPages): void {
           record.reads.paste = { errors, tree: await editorTree(page) };
           if (stagedTypes.length > 0) {
             const refusal = `this editor cannot create typed block "${stagedTypes[0]}" yet`;
-            const oracle = placedOracles.get(entry.name);
-            const live = liveOracles.get(entry.name);
-            expect(oracle).toEqual({
-              name: entry.name,
-              refused: `Error: ${refusal}`,
-              unchanged: true,
-            });
-            expect(live?.live_err).toBe(`Error: ${refusal}`);
             await expect.poll(() => errors).toContain(refusal);
             expect(await editorTree(page)).toEqual(beforePaste);
           } else {
@@ -516,3 +517,77 @@ for (let group = 0; group < GROUPS; group++) {
     for (const [index, row] of rows.entries()) if (index % GROUPS === group) row(pages);
   });
 }
+
+// SLOW(>=2s): opens a live editor and waits for a persisted edit.
+test("a staged task pull request survives a prose edit and cannot be pasted into a new task", async ({
+  page,
+}) => {
+  const pullRequestAttribute = async () => {
+    const schema = await installedSchema();
+    return schema.types.find(({ name }) => name === "plan_task")?.attributes.pull_request;
+  };
+  const shipped = shippedTaskPullRequest();
+  await expect
+    .poll(pullRequestAttribute, {
+      message: "Dispatch serves the staged plan task pull request attribute",
+    })
+    .toMatchObject(shipped);
+
+  await createProject({ key: "FORM", name: "Task forms" });
+  const title = "Preserve the task's pull request";
+  const markdown = readFileSync(
+    new URL(
+      "../../envoy/internal/dispatch/pmdoc/testdata/plan-with-pull-request.md",
+      import.meta.url
+    ),
+    "utf8"
+  );
+  const issue = await (async () => {
+    await setTaskPullRequestCreatableSince(shipped.since);
+    try {
+      await expect
+        .poll(pullRequestAttribute)
+        .toMatchObject({ ...shipped, creatable_since: shipped.since });
+      return await createIssue({ project: "FORM", title, spec: markdown });
+    } finally {
+      await setTaskPullRequestCreatableSince(shipped.creatable_since);
+      await expect.poll(pullRequestAttribute).toMatchObject(shipped);
+    }
+  })();
+  const id = issue.primary_artifact_id;
+  await page.goto(`/issues/${issue.key}/spec`);
+  const editor = documentEditor(page);
+  await expect(editor).toBeEditable();
+  await expect(connectedDot(page)).toHaveText("connected");
+  await keepDocumentView(page, editor);
+  const readPullRequests = async () => {
+    const values: unknown[] = [];
+    walk(await editorTree(page), (node) => {
+      if (node.type === "plan_task") values.push(node.attrs?.pull_request);
+    });
+    return values;
+  };
+  await expect.poll(readPullRequests).toEqual(["acme/widgets#41"]);
+  await editor.getByText("Original prose.", { exact: true }).click();
+  await editor.press("End");
+  await page.keyboard.insertText(" Edited.");
+  await expect
+    .poll(async () => (await getArtifactText(id)).markdown)
+    .toContain("Original prose. Edited.");
+  expect((await getArtifactText(id)).markdown).toContain('pull_request="acme/widgets#41"');
+
+  const errors: string[] = [];
+  const onError = (error: Error) => errors.push(error.message);
+  page.on("pageerror", onError);
+  try {
+    await paste(page, { html: "", text: markdown.replace("#imported", "#pasted") });
+    await expect
+      .poll(() => errors)
+      .toContain(
+        'this editor cannot write "acme/widgets#41" into typed block "plan_task" attribute "pull_request" yet'
+      );
+    expect(await readPullRequests()).toEqual(["acme/widgets#41"]);
+  } finally {
+    page.off("pageerror", onError);
+  }
+});

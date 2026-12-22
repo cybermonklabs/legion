@@ -7,21 +7,32 @@
 # - each program the tool puts on PATH is what PATH answers for its name, and that is a runfile of
 #   this test: a program of that name first on the PATH the test was given (a host go, a planted
 #   one that exits 1) answers nothing;
-# - the program runs, and prints the release its row file (the repository's ci_tools_row.txt,
+# - the program runs, and if it has a row file, prints the release that file (the repository's ci_tools_row.txt,
 #   `<name> <version> <digest>`) names, exactly: a version that is a prefix of the printed one
 #   (3.20.2 of 3.20.20, or of 3.20.2-rc.1) does not match. Oh My Pi alone is compared by its
 #   release up to the first `-`, since the fork prints its upstream release (omp/18.18.6 for
 #   18.18.6-sami.<date>);
+# - for watchman, which prints a stamp of the commit it was built from (YYYYMMDD.HHMMSS.N) and not
+#   its release, whose date need not be the release's (v2026.11.30.00 was built from a commit of
+#   2026-11-29): the program is the bytes its row file's digest names, and it prints a stamp of
+#   that shape;
 # - a variable the tool sets names that same runfile (LEGION_TEST_OMP for omp);
 # - for pyyaml: PYTHONPATH names a runfile directory, and python3 imports yaml from it, at the
 #   release its row file names, whether or not the host holds a yaml of its own;
-# - for go: go is the release go.work's go line names, its modules come from the declared tree
-#   (GOPROXY=file://...), every module of the workspace and the nats-server releases
-#   forced-order.sh hooks download from that tree, and a module the tree lacks fails to
+# - for go: go is the release go.work's go line names, each file of the src/ of the SDK it resolves
+#   to, outside a testdata directory, is in the runfiles' copy of that SDK, its modules come from
+#   the declared tree (GOPROXY=file://...), every module of the workspace and the nats-server
+#   releases forced-order.sh hooks download from that tree, and a module the tree lacks fails to
 #   download, so no network source stands behind it; its caches are this test's own;
 # - for gofmt: gofmt is the declared runfile, lists a file it would change and leaves a formatted
 #   one unlisted;
+# - for Git: the declared executable clones a local repository through its upload-pack helper;
+# - for the C compiler: the declared compiler builds and runs a C program;
+# - for the strace recorder: the declared recorder captures an executable that it runs;
 # - for nats_servers: each TESTNATS_SERVER_<version> is a runfile that prints that version;
+# - for shfmt, which no PATH holds: LEGION_TEST_SHFMT is a runfile that prints its row's release
+#   and prints a script's syntax tree with `--to-json -ln bash`, as scripts/e2e/lib/source-scan.ts
+#   reads it;
 # - for quint: QUINT_HOME holds the evaluator its second row file pins, and a simulation on the
 #   Rust backend runs on it;
 # - for tmux: `tmux -V` names a release, and a server it starts holds a detached session whose pane
@@ -61,7 +72,7 @@ declared() {
 # whole version. Before it stands no digit or dot; after it, the end, a space, `,`, `)` or a `+` of
 # build metadata (helm's v3.20.2+g8fb76d6): so 3.20.2 matches neither 3.20.20 nor 3.20.2-rc.1.
 # With --commit (jj alone), after it stand a `-` and a commit hash of 40 hex digits, then the end
-# or a space: jj prints 0.46.0-sami.20261209-063922-<commit>.
+# or a space: jj prints the row's version, then `-` and the commit its release was built from.
 prints() {
   local after='($|[[:space:],)+])' wanted out pattern
   if [ "$1" = --commit ]; then
@@ -92,11 +103,25 @@ release=$version
 case $tool in
   actionlint) declared actionlint >/dev/null && prints "$release" actionlint -version ;;
   bazel) declared bazel >/dev/null && prints "$release" bazel --version ;;
+  cc)
+    case ${CC:-} in "$runfiles"/*) ;; *) fail "CC does not name a runfile: ${CC:-unset}" ;; esac
+    printf 'int main(void) { return 0; }\n' >"$TEST_TMPDIR/main.c"
+    "$CC" "$TEST_TMPDIR/main.c" -o "$TEST_TMPDIR/main"
+    "$TEST_TMPDIR/main"
+    ;;
   changie) declared changie >/dev/null && prints "$release" changie --version ;;
   crane) declared crane >/dev/null && prints "$release" crane version ;;
   docker_compose_2_12_2)
     case ${DOCKER_COMPOSE_2_12_2:-} in "$runfiles"/*) ;; *) fail "DOCKER_COMPOSE_2_12_2 is '${DOCKER_COMPOSE_2_12_2:-}', which is no runfile" ;; esac
     prints "$release" "$DOCKER_COMPOSE_2_12_2" version --short
+    ;;
+  git)
+    names LEGION_TEST_GIT git
+    git init -q --bare "$TEST_TMPDIR/remote"
+    # Disabling local clone optimization makes Git invoke its upload-pack helper.
+    git -c protocol.file.allow=always clone -q --no-local "$TEST_TMPDIR/remote" "$TEST_TMPDIR/clone"
+    [ "$(git -C "$TEST_TMPDIR/clone" rev-parse --is-inside-work-tree)" = true ] ||
+      fail "the declared Git did not create a working tree"
     ;;
   lean)
     declared lean >/dev/null && declared lake >/dev/null
@@ -110,6 +135,10 @@ case $tool in
   codex)
     names LEGION_TEST_CODEX codex
     prints "$release" codex --version
+    ;;
+  gh)
+    names LEGION_TEST_GH gh
+    prints "$release" gh --version
     ;;
   helm) declared helm >/dev/null && prints "v$release" helm version --short ;;
   jj) declared jj >/dev/null && prints --commit "$release" jj --version ;;
@@ -152,10 +181,26 @@ case $tool in
     case $out in *"Fetching Rust evaluator"*) fail "Quint tried to fetch an evaluator, QUINT_HOME holding rust-evaluator-v$evaluator, the one its row pins: $out" ;; esac
     echo "tools.test.sh $tool: quint run on the Rust backend with rust-evaluator-v$evaluator passed: $out"
     ;;
+  prepush_strace)
+    case ${LEGION_PREPUSH_STRACE:-} in
+      "$runfiles"/*) ;;
+      *) fail "LEGION_PREPUSH_STRACE does not name a runfile: ${LEGION_PREPUSH_STRACE:-unset}" ;;
+    esac
+    "$LEGION_PREPUSH_STRACE" -f -s 65535 -v -qq -e trace=execve -o "$TEST_TMPDIR/trace" /bin/true
+    grep -F 'execve("/bin/true"' "$TEST_TMPDIR/trace" ||
+      fail "the declared recorder did not capture /bin/true"
+    ;;
   shellcheck) declared shellcheck >/dev/null && prints "$release" shellcheck --version ;;
+  shfmt)
+    case ${LEGION_TEST_SHFMT:-} in "$runfiles"/*) ;; *) fail "LEGION_TEST_SHFMT is '${LEGION_TEST_SHFMT:-}', which is no runfile" ;; esac
+    prints "v$release" "$LEGION_TEST_SHFMT" --version
+    tree=$(echo 'echo control' | "$LEGION_TEST_SHFMT" --to-json -ln bash 2>&1) || fail "shfmt --to-json failed: $tree"
+    [[ $tree =~ \"Type\":[[:space:]]*\"File\" ]] || fail "shfmt --to-json printed '$tree', which is no File syntax tree"
+    echo "tools.test.sh $tool: shfmt --to-json prints a File syntax tree"
+    ;;
   squawk) declared squawk >/dev/null && prints "$release" squawk --version ;;
   tmux)
-    declared tmux >/dev/null
+    names LEGION_TEST_TMUX tmux
     out=$(tmux -V 2>&1) || fail "tmux -V failed: $out"
     [[ $out =~ ^tmux\ [0-9]+\.[0-9]+ ]] || fail "tmux -V printed '$out', which names no release"
     echo "tools.test.sh $tool: tmux -V printed: $out"
@@ -163,8 +208,8 @@ case $tool in
     # the sandbox's own /tmp.
     sockets=$(mktemp -d /tmp/tool-tmux.XXXXXX)
     trap 'tmux -S "$sockets/s" kill-server 2>/dev/null; rm -rf -- "$sockets"' EXIT
-    tmux -u -S "$sockets/s" -f /dev/null new-session -d -s control 'sleep 30' || fail "tmux could not start a detached session"
-    # The pane's shell execs the command, so for a moment the pane may still name the shell.
+    tmux -u -S "$sockets/s" -f /dev/null new-session -d -s control sleep 30 || fail "tmux could not start a detached session"
+    # tmux forks before the pane process has exec'd sleep.
     for _ in $(seq 50); do
       panes=$(tmux -S "$sockets/s" list-panes -a -F '#{session_name} #{pane_current_command}') || fail "tmux list-panes failed"
       [ "$panes" = "control sleep" ] && break
@@ -176,6 +221,16 @@ case $tool in
   uv)
     names LEGION_TEST_UV uv
     prints "$release" uv --version
+    ;;
+  watchman)
+    found=$(declared watchman) || exit 1
+    read -r _ _ pinned <"$runfiles/$2" || fail "cannot read the row file $2"
+    got=$(sha256sum "$found") || fail "cannot read $found"
+    got=${got%% *}
+    [ "$got" = "$pinned" ] || fail "$found has sha256 $got, and its row pins $pinned"
+    out=$(watchman --version 2>&1) || fail "watchman --version exited $?: $out"
+    [[ $out =~ ^[0-9]{8}\.[0-9]{6}\.[0-9]+$ ]] || fail "watchman --version printed '$out', which is no YYYYMMDD.HHMMSS.N stamp"
+    echo "tools.test.sh $tool: $found is the sha256 its row pins, $got, and watchman --version printed: $out"
     ;;
   nats_servers)
     for variable in TESTNATS_SERVER_2_10_29 TESTNATS_SERVER_2_15_4; do
@@ -218,9 +273,24 @@ case $tool in
     echo "tools.test.sh $tool: the tree holds the $(printf '%s\n' "$want" | wc -l) declared files as real files, and checkout.sh runs there"
     ;;
   go)
-    declared go >/dev/null
+    go_link=$(declared go) || exit 1
     pinned=$(sed -n 's/^go //p' go.work)
     prints "go$pinned" go version
+    # go reads the standard library from GOROOT, the SDK's own directory (with-tools.sh), and opens
+    # every .go file of a package it loads, its _test.go files among them.
+    sdk=$(realpath "$go_link")
+    sdk=${sdk%/*/*}
+    copy=${go_link%/*/*}
+    files=0 missing=0 first=
+    while IFS= read -r file; do
+      files=$((files + 1))
+      [ -e "$copy/$file" ] && continue
+      missing=$((missing + 1))
+      first=${first:-$sdk/$file}
+    done < <(cd "$sdk" && find src -type f -not -path '*/testdata/*' | LC_ALL=C sort)
+    [ "$files" -gt 0 ] || fail "the SDK $sdk holds no file under src/ outside testdata"
+    [ "$missing" -eq 0 ] || fail "$missing of the $files files of $sdk/src outside testdata are not in the runfiles' copy $copy, the first $first"
+    echo "tools.test.sh $tool: each of the $files files of $sdk/src outside testdata is in the runfiles' copy $copy"
     [ "$(go env GOPROXY)" = "file://${LEGION_GO_PROXY:-}" ] || fail "go env GOPROXY is $(go env GOPROXY), not the declared tree file://${LEGION_GO_PROXY:-}"
     case $LEGION_GO_PROXY in "$runfiles"/*) ;; *) fail "LEGION_GO_PROXY is $LEGION_GO_PROXY, which is no runfile" ;; esac
     for variable in GOMODCACHE GOCACHE GOPATH; do

@@ -60,7 +60,7 @@ var reads = map[string][]string{
 		"readInboxAsks's query", "listOpenAsks's query",
 		"handAskOn's query", "askWaitingOnPerson's query", "readMyAnswers's query",
 	},
-	RulePackage: {"AskReadColumns", "MyRepliesOwner"},
+	RulePackage: {"AskReadColumns", "myRepliesNotOpenAsk"},
 }
 
 // The SQL lexical rules RuleNeedle reads, as PostgreSQL's lexer has them (src/backend/parser/scan.l):

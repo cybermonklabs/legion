@@ -50,15 +50,16 @@ type restCall struct {
 
 type restAnswer struct {
 	bytes.Reader
-	body    []byte
-	status  int
-	header  http.Header
-	limited *RateLimitError
+	body     []byte
+	status   int
+	header   http.Header
+	limited  *RateLimitError
+	complete bool
 }
 
-// Bytes gives the rate counter the bounded body without copying or consuming it.
-func (a *restAnswer) Bytes() []byte { return a.body }
-func (*restAnswer) Close() error    { return nil }
+// QuotaBodySnapshot reports whether the buffered bytes ended at a real EOF.
+func (a *restAnswer) QuotaBodySnapshot() ([]byte, bool) { return a.body, a.complete }
+func (*restAnswer) Close() error                        { return nil }
 
 // ResponseReadError preserves GitHub's non-2xx status when its body could not be read.
 // The cause can be a ResponseTooLargeError or a read error such as io.ErrUnexpectedEOF.
@@ -95,7 +96,7 @@ func (c *Client) buildREST() error {
 	// request the client hands to the network; the request observer and the native receipts, which
 	// each record an answer when its headers arrive, before any body read; the limit classifier and
 	// the body bound (readRESTAnswer); the rate counter, which reads the bounded answer they leave
-	// (restAnswer.Bytes); then, in shared, the attempt record, the shared hold and the App's mark
+	// (restAnswer.QuotaBodySnapshot); then, in shared, the attempt record, the shared hold and the App's mark
 	// (githubrate.WithApp). Requests without a REST call (GraphQL and artifact storage) share the
 	// access line's count, the observer, the receipts and the counter, and read their own answers.
 	var network http.RoundTripper = requestObserverTransport{client: c, base: base, prefix: strings.TrimSuffix(origin.EscapedPath(), "/")}
@@ -110,7 +111,7 @@ func (c *Client) buildREST() error {
 		return response, err
 	})
 	if c.rate != nil {
-		counted = c.rate.CountingTransport(counted)
+		counted = c.rate.CountingTransport(origin.String(), counted)
 	}
 	shared := restTransport(func(req *http.Request) (*http.Response, error) {
 		call, _ := req.Context().Value(restCallKey{}).(*restCall)
@@ -232,7 +233,7 @@ func (c *Client) readRESTAnswer(req *http.Request, response *http.Response, call
 	}
 	data, err := io.ReadAll(response.Body)
 	_ = response.Body.Close()
-	answer := &restAnswer{body: data, status: status, header: response.Header}
+	answer := &restAnswer{body: data, status: status, header: response.Header, complete: err == nil}
 	answer.Reset(data)
 	response.Body = answer
 	if err != nil {
@@ -280,6 +281,17 @@ func (r *restBody) Read(p []byte) (int, error) {
 type restReadError struct{ error }
 
 func (e *restReadError) Unwrap() error { return e.error }
+
+type noAnswerError struct{ error }
+
+func (e *noAnswerError) Unwrap() error { return e.error }
+
+// NoAnswer reports whether a REST request failed before receiving a response or while reading
+// a successful response body. It does not report status errors, body size limits or decode errors.
+func NoAnswer(err error) bool {
+	var noAnswer *noAnswerError
+	return errors.As(err, &noAnswer)
+}
 
 func isMintPath(path string) bool {
 	id, ok := strings.CutPrefix(path, "/app/installations/")
@@ -421,6 +433,7 @@ func (call *restCall) result(response *http.Response, body []byte, err error) ([
 		var tooLarge *ResponseTooLargeError
 		var readErr *restReadError
 		var incomplete *ResponseReadError
+		var noAnswer bool
 		switch {
 		case errors.As(err, &incomplete):
 			err = fmt.Errorf("read %s %s response: %w", method, target, ShownErr(incomplete))
@@ -428,8 +441,14 @@ func (call *restCall) result(response *http.Response, body []byte, err error) ([
 			err = fmt.Errorf("%s %s: %w", method, target, tooLarge)
 		case errors.As(err, &readErr):
 			err = fmt.Errorf("read %s %s response: %w", method, target, ShownErr(readErr.error))
+			noAnswer = true
 		default:
+			_, transportError := err.(*url.Error)
+			noAnswer = response == nil && transportError
 			err = fmt.Errorf("%s %s: %w", method, target, ShownErr(err))
+		}
+		if noAnswer {
+			err = &noAnswerError{err}
 		}
 		noteFailure(call.caller, err)
 		return nil, 0, nil, err

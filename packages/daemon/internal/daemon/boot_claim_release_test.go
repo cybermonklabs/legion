@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -203,6 +204,9 @@ func newBootClaimRig(t *testing.T, fixtures []bootClaimFixture, answer func(int)
 				if err != nil {
 					return err
 				}
+				if err := testpg.TakeExclusive(ctx, tx); err != nil {
+					return err
+				}
 				_, err = records.OpenTreeLifecycle(ctx, tx, token, fixture.key, treelifecycle.AuthorityOperator)
 				return err
 			}
@@ -223,7 +227,7 @@ func newBootClaimRig(t *testing.T, fixtures []bootClaimFixture, answer func(int)
 	// asks whose claim the name is held for.
 	return &bootClaimRig{t: t, pool: pool, w: w, client: client, clock: clock,
 		runner: &outbox{pool: pool, dispatchProject: "CAPTURE", project: "CAPTURE", records: records, dispatch: client,
-			log: quietLogger(), now: clock.Now}}
+			log: quietLogger(), now: clock.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock.Now}}
 }
 
 // bootClaimConsumers opens this test's own durable consumers, which the reconcile reads the

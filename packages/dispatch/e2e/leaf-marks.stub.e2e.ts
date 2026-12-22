@@ -92,7 +92,7 @@ function readParagraphs(view: Locator): Promise<LeafRow[]> {
   );
 }
 
-test("no mark reaches an inline leaf in a past version of the spec, and a declaration is raw HTML @pr", async ({
+test("no mark reaches an inline leaf in a past version of the spec, and a declaration is raw HTML", async ({
   page,
   scene,
 }) => {

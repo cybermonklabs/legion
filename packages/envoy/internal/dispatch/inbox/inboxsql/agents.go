@@ -2,11 +2,10 @@ package inboxsql
 
 // The Agent half of every Inbox state, read one root at a time.
 //
-// An Agent row is one of the person's one-off messages to an agent session - a BTW, a broadcast's
-// copy, or a Send or Aside the session did not take as a turn of its live conversation - holding a
-// reply from that session. Those rows come from the messages themselves, since an Agent thread has
-// no row of its own, so every read here starts from the roots its state names and then asks each
-// root's own thread what the row shows:
+// An Agent row is one of the person's direct messages to an agent session holding a reply from
+// that session. Those rows come from the messages themselves, since an Agent thread has no row
+// of its own, so every read starts from the roots its state names and asks each root's thread
+// what the row shows:
 //
 //   - state=unread reads the roots holding a reply the person has not read;
 //   - state=inbox reads the roots they have not dismissed;
@@ -60,7 +59,7 @@ func agentSessionOf(target string) string {
 // unreadDirectRepliesCTE's own direct_marks: the canonical login keys the read mark and the raw
 // actor id the Clear, the asymmetry that file records. It is materialized and read once per
 // statement rather than per root - a person has a row here per session they have ever read or
-// cleared, a handful, where the roots are every one-off message they ever sent.
+// cleared, a handful, where the roots are every direct message they ever sent.
 const MyAgentMarks = `
 	with marks as materialized (
 		select coalesce(marked.session_id, cleared.session_id) as session_id,
@@ -90,20 +89,18 @@ func myAgentUnreadReplyTest(reply, mark string) string {
 			  )`
 }
 
-// MyAgentRootFilter is what makes a message one of the person's one-off messages to a session: an
-// issue-less message of theirs targeted at a session, which no session took as a turn of its live
-// conversation. row names the relation it reads the message from, since the Dismissed view reads
-// that message by its primary key (myAgentRootIsOneOff) and the Inbox's own states read it off
-// messages_direct_roots.
+// MyAgentRootFilter identifies a person's direct message to a session, excluding a command the
+// session took as a turn: its receipt is already shown in the live conversation. row names the
+// relation read by each Inbox state and its recipient snapshot.
 func MyAgentRootFilter(row string) string {
 	return row + `.issue_key is null and ` + row + `.in_reply_to is null
 		  and ` + row + `.target like 'session:%'
 		  and ` + row + `.author->>'kind' = 'user' and lower(` + row + `.author->>'id') = $1
 		  and ($3::text is null or ` + row + `.target = 'session:' || $3::text)
-		  and not exists (
+		  and not (left(` + row + `.body, 1) in ('/', '!') and exists (
 			select 1 from message_deliveries delivered
 			where delivered.message_id = ` + row + `.id and delivered.accepted_as = 'user_turn'
-		  )`
+		  ))`
 }
 
 // myAgentDismissedRootSet is the person's own dismissal marks, read once per statement as the set

@@ -40,6 +40,11 @@ func TestTheListOfOneIssuesDueRowsReusesAGenericPlanThatReadsByItsIssue(t *testi
 	now := time.Now().UTC()
 	issue := func(i int) string { return fmt.Sprintf("LEGION-%d", 1+i*37) }
 	inTx(t, st, func(tx pgx.Tx) {
+		// A clone plans generically from the first run (testdb.GenericPlans), and what this test
+		// reads is the choice Postgres makes itself, so its lists run under that choice, auto.
+		if _, err := tx.Exec(ctx, "set local plan_cache_mode = auto"); err != nil {
+			t.Fatalf("leave the choice of plan to Postgres: %v", err)
+		}
 		for i := range 10 {
 			if _, err := records.DueRows(ctx, tx, "LEGION", issue(i), nil, now); err != nil {
 				t.Fatalf("DueRows(%s): %v", issue(i), err)

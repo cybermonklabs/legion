@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // These tests hold the reply to one transaction's COMMIT, or cut its connection, on the way
@@ -35,9 +36,9 @@ import (
 // whether its reply came after its caller's cancel or the store could say only later that it
 // committed; a write whose commit never landed runs none of it, and its retry does.
 
-// faultMatch is the SQL every transaction that serializes with the facts sends (intake's
-// SerializeFacts): an admission reconcile's and a fact's.
-const faultMatch = "legion.apply_fact"
+// faultMatch is the SQL every transaction that serializes with the facts sends (its take of the
+// project barrier held exclusive): an admission reconcile's and a fact's.
+const faultMatch = "legion_take_exclusive"
 
 // noticesReleasedMessage is what a release of the notices waiting for a ready architect logs
 // once its transaction has committed (outbox.releaseWaiting).
@@ -68,7 +69,7 @@ func faultedPoolOf(t *testing.T, direct *store.Pool) (*store.Pool, *testdb.Commi
 func faultedStoreOf(t *testing.T, st *store.Store) (*store.Store, *testdb.CommitFault) {
 	t.Helper()
 	proxied, fault := testdb.CommitFaults(t, st.Pool().Config().ConnString())
-	opened, err := store.Open(context.Background(), proxied)
+	opened, err := testpg.OpenStore(context.Background(), proxied)
 	if err != nil {
 		t.Fatalf("open the store through the fault proxy: %v", err)
 	}
@@ -84,7 +85,7 @@ func openGuardedPool(t *testing.T, dsn string) *store.Pool {
 		t.Fatalf("open a pool: %v", err)
 	}
 	t.Cleanup(pool.Close)
-	return store.NewPool(pool)
+	return testpg.ForProject(pool).(*store.Pool)
 }
 
 // cancelWhileCommitting cancels a write that is still waiting for its commit's reply, and returns
@@ -263,12 +264,12 @@ func newNoticeRig(t *testing.T) *noticeRig {
 		{"LEGION-3", 1}, // the sub-architect's: LEGION-3 is under LEGION-2, whose sub-architect runs
 		{"LEGION-9", 1}, // another tree's root's
 	} {
-		enqueueOutbox(t, direct, records, mustOutboxRow(t, c.issue, record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Resends: c.resends}, later))
+		enqueueOutbox(t, direct, records, mustOutboxRow(t, c.issue, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Resends: c.resends}, later))
 	}
 	logged, log := watchedLog()
 	wakes := &laneWakes{}
 	runner := &outbox{log: log, pool: faulted, dispatchProject: "LEGION", supervisor: sup, project: "legion", now: func() time.Time { return now },
-		records: projectRecords{Store: record.NewStore(), project: "LEGION", wake: wakes.wake, log: log}}
+		records: projectRecords{Store: record.NewStore(), project: "LEGION", wake: wakes.wake, log: log}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 	return &noticeRig{direct: direct, fault: fault, logged: logged, wakes: wakes, runner: runner, now: now}
 }
 
@@ -367,7 +368,7 @@ func TestAHeldReleaseWhoseCommitOutcomeIsUnknownReleasesOnceTheStoreAnswers(t *t
 	t.Parallel()
 	direct, faulted, fault := faultedPools(t)
 	logged, log := watchedLog()
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
 	if err := store.Transact(context.Background(), direct, func(ctx context.Context, tx pgx.Tx) error {
 		for _, seed := range []struct{ key, rank string }{{"LEGION-HELD", "A"}, {"LEGION-NEXT", "B"}} {

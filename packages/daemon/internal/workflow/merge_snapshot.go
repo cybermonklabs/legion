@@ -101,9 +101,20 @@ func (e *Engine) mergeSnapshotRead(ctx context.Context, tx pgx.Tx, fact intake.M
 		return intake.Result{}, err
 	}
 	if base != nil {
-		e.warnOnCommit(ctx, "workflow: GitHub answers the pull request of an incomplete merge snapshot merged into another issue's branch; the snapshot stays as it stands",
-			"issue", issue.Key, "pullRequest", number, "reason", fmt.Sprintf("GitHub answers pull request #%d merged into %s, the branch of %s's pull request #%d",
-				number, fact.Merge.Base, base.Issue, base.Number))
+		var where string
+		switch {
+		case base.PullRequest != nil:
+			where = fmt.Sprintf("the branch of %s's pull request #%d", base.Issue, base.PullRequest.Number)
+		case claim.JoinedBranch(fact.Merge.Base) != fact.Merge.Base && base.Issue == issue.Key:
+			where = fmt.Sprintf("a join branch of %s itself, which holds no merge of it", issue.Key)
+		case claim.JoinedBranch(fact.Merge.Base) != fact.Merge.Base:
+			where = fmt.Sprintf("a join branch of %s", base.Issue)
+		default:
+			where = fmt.Sprintf("the branch of %s, which holds no recorded pull request", base.Issue)
+		}
+		e.warnOnCommit(ctx, "workflow: GitHub answers the pull request of an incomplete merge snapshot merged into a base that holds no merge of the issue; the snapshot stays as it stands",
+			"issue", issue.Key, "pullRequest", number, "reason", fmt.Sprintf("GitHub answers pull request #%d merged into %s, %s",
+				number, fact.Merge.Base, where))
 		return intake.Result{}, nil
 	}
 	merge, written, err := e.store.CompleteMergeSnapshot(ctx, tx, issue.Key, fact.Merge)

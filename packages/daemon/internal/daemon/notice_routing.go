@@ -38,8 +38,8 @@ const noticeOrigin = "daemon"
 
 // markedNotice is a controller notice as the outbox publishes it:
 // the notice, with `"origin": "daemon"`, its class (record.NoticeClass), and `key`, the outbox key
-// it was published under (record.OutboxKey), at the payload's top level. The class is `wake` or
-// `escalation`. Alerts go to the alert route, never the controller; without a topic, they are
+// it was published under (record.OutboxPublishKey), at the payload's top level. The class is
+// `wake` or `escalation`. Alerts go to the alert route, never the controller; without a topic, they are
 // logged as undelivered (controllerNotice). The controller's plugin shows the delivery to the
 // session as Envoy delivered it, mark included; the mark proves nothing, since a session can write
 // the same shape, and the daemon's read of a published notice (api's controllerNoticeRead) answers
@@ -55,9 +55,11 @@ type markedNotice struct {
 
 // errNoticeWaits is a notice held for its architect: the architect holds no role while its claim
 // can hold it again, or an earlier notice held for the same architect has not gone yet, and a later
-// one must not overtake it. The row is tried again on the outbox's backoff, logged once, or,
-// while the wake pacing holds its architect's launch, at that launch's turn or parkedWakeBound
-// on, whichever comes first (wakeForDelivery's turn, parkedWait).
+// one must not overtake it. The row is tried again on the outbox's backoff, or, while the wake
+// pacing holds its architect's launch, at that launch's turn or parkedWakeBound on, whichever
+// comes first (wakeForDelivery's parkedWait). Each attempt is logged as the row's wait
+// (outbox.settle): at Info on the first, at Debug after it, and at Warn from waitWarnAttempts on
+// unless its wait is routine (wait.OnlyRoutine), as the wait for a parked launch is.
 var errNoticeWaits = wait.New("the notice waits for its architect")
 
 // errNoticeUnroutable is a notice whose architect cannot be resolved from the record: its issue is
@@ -143,23 +145,11 @@ type treeSnapshot struct {
 
 // closeWaitHolds is whether a notice of kind is still true of issue (holds), and whether the
 // delivery judges a notice of kind on its issue at all (judged, readNoticeTree); where a judged
-// notice does not hold, the delivery finishes the row with nothing published (deliverNotice). Only
-// the two close-wait notices are judged, each queued on the issue it is about to tell the owning
-// architect of a wait in that issue's close (workflow's close_wait.go). close-wait-standing, which
-// the workflow queues from tellEachStanding, tells what the issue still waits for in verifying, so
-// it holds only while the issue is in verifying. close-wait-no-result tells that checks of the
-// issue have no result, which holds while the issue is in the workflow (record.InWorkflow), an
-// open next change included: the workflow queues it in verifying (closeNoResultAtRead,
-// tellAtOnce) and, where no role runs the checks after the merge, on an open next change too
-// (tellAtOnce, through judgeOpenChange). The delivery cannot tell those forms apart: not by the
-// project's production check setting, since a check opened under a role keeps that role after the
-// setting goes off, and not by record.OnNextChange, which stays true after a person parks the
-// issue during a next change (workflow's endTaskWithLeave writes phase done and keeps the change).
-// So that kind is judged by record.InWorkflow alone, and its verifying form is still published on
-// an open next change. close-waits is not judged: its set-back form is queued on the issue of the
-// architect whose done was set back (workflow's architectsDoneSetBack), so its row's issue says
-// nothing of whether it still holds. For a notice that is not judged, holds is false and nothing
-// reads it.
+// notice does not hold, the delivery finishes the row with nothing published (deliverNotice).
+// The daily close notice is only true in verifying. A missing-results notice from the end of a
+// production check can still be useful on a next change, including after a deployment turns
+// production checking off. The set-back form of close-waits is queued on the architect's issue,
+// so that issue's standing does not say whether the refusal still holds.
 func closeWaitHolds(kind record.NoticeKind, issue record.Issue) (holds, judged bool) {
 	switch kind {
 	case record.CloseWaitStandingNotice:
@@ -371,6 +361,14 @@ func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.
 // all ask this, so each finds a notice the same architect. project is the tree's claim project
 // token.
 func noticeArchitect(project string, tree map[string]record.Issue, issue record.Issue, notice record.Notice, runs func(claim.Token) bool) (claim.Token, error) {
+	if notice.Kind == record.CoreObligationOwnerNotice {
+		ownerProject, ok := notice.Claim.Project()
+		_, _, valid := notice.Claim.Cut()
+		if !ok || !valid || ownerProject != project {
+			return "", fmt.Errorf("obligation notice has no owner claim in project %s", project)
+		}
+		return notice.Claim, nil
+	}
 	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice {
 		return claim.NewToken(project, issue.Key, claim.RoleArchitect)
 	}
@@ -379,32 +377,57 @@ func noticeArchitect(project string, tree map[string]record.Issue, issue record.
 
 // holdsRole is whether held's claim keeps its role through the decision in flight: the record's
 // rule holds (supervise.HoldsRole: it has not ended, and it is not suspended unless the idle
-// release suspended it), and that decision is not stopping its process for good
-// (supervise.ClaimView's Stopping) — a suspension, a failure, a release. The owner walk reads it,
-// so no notice but a catch-up is routed to a sub-architect whose session is being stopped: such a
-// notice goes on up the tree while the stop runs. It goes on up after the stop too, unless the
-// stop is the idle release's, whose released claim holds its role again (supervise.HoldsRole). A
-// catch-up waits for the architect of its own issue (noticeArchitect).
+// release or the project release suspended it), and that decision is not stopping its process for
+// good (supervise.ClaimView's Stopping) — a suspension, a failure, a release. The owner walk reads
+// it, so no notice but a catch-up is routed to a sub-architect whose session is being stopped:
+// such a notice goes on up the tree while the stop runs. It goes on up after the stop too, unless
+// the stop is the idle release's or the project release's, whose claim holds its role again
+// (supervise.HoldsRole). A catch-up waits for the architect of its own issue (noticeArchitect).
+//
+// A notice for a claim the project release stopped waits in the database while the release holds
+// every delivery. After the daemon's next boot it is routed to that owner as to a released one,
+// and it waits for the start the boot queued rather than for a wake, which nothing makes for it
+// (wakeForDelivery's claimWake.bootStart).
 func holdsRole(held supervise.ClaimView) bool {
 	return supervise.HoldsRole(held.State, held.SuspendedBy) && !held.Stopping
 }
 
-// supervisedClaim is token's claim as this daemon supervises it, or the zero view, whose state is
-// "", when it does not supervise it. It is the machine's View, which never waits on a decision in
-// flight: the outbox runs one row at a time, and an architect's relaunch can hold its machine for
-// minutes while the runtime waits out its pods. It finds the machine without the supervisor's lock
-// (supervisor.supervisedMachine), so it never waits on a supervisor.Create either, which holds that
-// lock while its admission waits on the fact lock (intake.SerializeFacts). Two of its readers hold
-// the fact lock, and would wait on such a Create until PostgreSQL ended their transaction: the end
-// of a conflict notice (conflictRoleMessage) and the end of a merge-forward ask
-// (endMergeForwardAsk). Its other readers hold no fact lock, and would wait out the Create's store
-// write.
+// supervisedClaim returns the supervised machine's published view, or the zero view.
+// Callers that must distinguish an evicted claim use heldClaim.
 func (r *outbox) supervisedClaim(token claim.Token) supervise.ClaimView {
 	machine, ok := r.supervisor.supervisedMachine(token)
 	if !ok {
 		return supervise.ClaimView{}
 	}
 	return machine.View()
+}
+
+// heldClaim reads a supervised view, or the stored view when its machine was evicted.
+func (r *outbox) heldClaim(ctx context.Context, tx pgx.Tx, token claim.Token) (supervise.ClaimView, error) {
+	if r.supervisor == nil {
+		return supervise.ClaimView{}, nil
+	}
+	if machine, ok := r.supervisor.supervisedMachine(token); ok {
+		return machine.View(), nil
+	}
+	if r.supervisor.store == nil {
+		return supervise.ClaimView{}, nil
+	}
+	var c supervise.Claim
+	var found bool
+	var err error
+	if tx == nil {
+		c, found, err = r.supervisor.store.ClaimOfProject(ctx, r.project, token)
+	} else {
+		c, found, err = r.supervisor.store.ClaimOfProjectTx(ctx, tx, r.project, token)
+	}
+	if err != nil {
+		return supervise.ClaimView{}, fmt.Errorf("read held claim %s: %w", token, err)
+	}
+	if !found {
+		return supervise.ClaimView{}, nil
+	}
+	return supervise.ClaimView{Claim: c}, nil
 }
 
 // claimState is the state of token's claim, or "" when this daemon does not supervise it.

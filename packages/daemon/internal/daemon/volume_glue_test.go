@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The daemon's own glue between an issue pod's launcher and the issue's architect: a sweep the
@@ -39,7 +40,7 @@ func TestAVolumeReportThroughTheDaemonsGlueReachesTheArchitectEverySweep(t *test
 	t.Parallel()
 	ctx := context.Background()
 	raw := testpg.ClonePool(t, "legion_volume_glue_test")
-	st, err := store.Open(ctx, raw.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, raw.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store over the test pool: %v", err)
 	}
@@ -52,7 +53,7 @@ func TestAVolumeReportThroughTheDaemonsGlueReachesTheArchitectEverySweep(t *test
 	clock := func() time.Time { return now }
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(),
-		Pods: pods, Linger: time.Hour, Clock: clock}, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+		Pods: pods, Linger: time.Hour, Clock: clock}, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), workflowtest.Core)
 	tx, err := raw.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the seed: %v", err)
@@ -67,7 +68,7 @@ func TestAVolumeReportThroughTheDaemonsGlueReachesTheArchitectEverySweep(t *test
 	}
 
 	reports := &volumeTrimReports{}
-	reports.bind(store.NewPool(raw), []intake.Handler{engine})
+	reports.bind(testpg.ForProject(raw).(*store.Pool), []intake.Handler{engine})
 	sweep := shimwire.LauncherVolumeReport{Trimmer: "trim-1", Episode: 1, RaisedBy: shimwire.VolumeEpisodeFirst,
 		UsedBytes: 46_000_000_000, FreeBytes: 3_000_000_000, FreedBytes: 0,
 		StopReason: "no entry is eligible",

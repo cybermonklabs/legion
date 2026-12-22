@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The log lines of the second read's row (conflictConfirm) and of the workflow's answer to it that
@@ -233,7 +234,7 @@ func secondReadRunner(w *workflowRuntime) *outbox {
 		readPullRequest: w.readPullRequest, applyMergeability: w.applyMergeability, mergeStateWait: w.mergeStateWait,
 		followHead:             w.followHead,
 		readMergeabilityAnswer: w.readMergeabilityAnswer, applyMergeabilityAnswer: w.applyMergeabilityAnswer,
-		queueMergeStateFollow: w.queueMergeStateFollow, now: time.Now}
+		queueMergeStateFollow: w.queueMergeStateFollow, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 }
 
 // runSecondReads makes one attempt, with runner's clock at now, of each second read of CAPTURE-1
@@ -616,7 +617,7 @@ func TestAConflictSecondReadOfAReleasedFirstReadLeavesTheNewerFirstReadStanding(
 
 // recordCapture writes CAPTURE-1's pull request record as change leaves it, as no fact would: the
 // state a test reads a row against. It writes under the lock every fact the daemon applies takes
-// (intake.SerializeFacts), as each of the daemon's own writes of the record does. Without it, a
+// (the project barrier, treelock), as each of the daemon's own writes of the record does. Without it, a
 // fact the daemon applies meanwhile — a merge state read's, which reads the row and writes the
 // whole row back (record.PutPullRequest) — can read the row before this write commits and write it
 // back after, putting the change out of the record again; a moved head lost that way leaves the
@@ -627,7 +628,7 @@ func recordCapture(t *testing.T, pool *store.Pool, change func(*record.PullReque
 	ctx := context.Background()
 	records := record.NewStore()
 	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}
 		pr, err := records.PullRequestOnBranch(ctx, tx, "CAPTURE-1", claim.IssueBranch("CAPTURE-1"))

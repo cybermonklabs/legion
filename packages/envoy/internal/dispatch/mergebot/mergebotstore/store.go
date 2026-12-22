@@ -9,38 +9,103 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Store implements the bot's group/outcome, staging, tree-check and report dependencies.
+// Store implements the bot's group/outcome, staging, tree-check and report dependencies. broker
+// appends and publishes the merge_bot.group_recorded of each group it records (RecordGroup).
 type Store struct {
-	pool *store.Pool
+	pool   *store.Pool
+	broker *events.Broker
 }
 
 var _ mergebot.Store = (*Store)(nil)
 var _ mergebot.BotStore = (*Store)(nil)
 var _ mergebot.StagingStore = (*Store)(nil)
-var _ mergebot.PersonOrderStore = (*Store)(nil)
 
-// New returns the Store on pool.
-func New(pool *store.Pool) *Store { return &Store{pool: pool} }
+// New returns the Store on pool, appending its events through a broker of its own, which no reader
+// in the process subscribes to: the outbox still publishes each event it appends, from the log. A
+// server's store takes the server's broker (WithEvents), so its readers hear each event at once.
+func New(pool *store.Pool) *Store { return &Store{pool: pool, broker: events.NewBroker()} }
+
+// WithEvents is s appending and publishing its events through broker; a nil broker keeps s's own.
+func (s *Store) WithEvents(broker *events.Broker) *Store {
+	if broker == nil {
+		return s
+	}
+	return &Store{pool: s.pool, broker: broker}
+}
+
+// GroupRecordedEventType is the event RecordGroup appends with each group it records, in the
+// record's transaction, on each project that names the group's repository
+// (events.RepositoryProjects). It carries the group's pull requests by number alone, and no rank:
+// a rank names an issue, which a reader of one of those projects may not see. It is quiet
+// (events.Quiet).
+const GroupRecordedEventType = "merge_bot.group_recorded"
+
+// GroupRecordedPayload is a merge_bot.group_recorded's payload: the group's repository, id,
+// judgement, pass time and mode; each member by number with the member it is stacked on (0 for
+// none); and each pull request the group leaves out because it waits for a layer below it
+// (LeftOutWaitsForLayer), with that lower layer, Behind. Each group is the whole set at its pass,
+// so a pull request that waited in one group and waits in no later one stopped waiting at that
+// group. Groups are in the order of their judgements, then their pass times (LastGroup's order),
+// and never of their pass times alone: two replicas' clocks can disagree, and two groups of one
+// time are two groups.
+type GroupRecordedPayload struct {
+	Repo      string                `json:"repo"`
+	Group     uuid.UUID             `json:"group"`
+	Judgement int64                 `json:"judgement"`
+	PassAt    time.Time             `json:"pass_at"`
+	Mode      string                `json:"mode"`
+	Members   []GroupRecordedMember `json:"members"`
+	Waits     []GroupRecordedWait   `json:"waits"`
+}
+
+// GroupRecordedMember is one member of a recorded group: its number, and the member it is stacked
+// on, 0 for none.
+type GroupRecordedMember struct {
+	Number int `json:"number"`
+	Lower  int `json:"lower"`
+}
+
+// GroupRecordedWait is one pull request a recorded group leaves out behind the lower layer it waits
+// for.
+type GroupRecordedWait struct {
+	Number int `json:"number"`
+	Behind int `json:"behind"`
+}
+
+// groupRecordedPayloadOf is g as its merge_bot.group_recorded carries it.
+func groupRecordedPayloadOf(g mergebot.Group) GroupRecordedPayload {
+	payload := GroupRecordedPayload{Repo: g.Repo, Group: g.ID, Judgement: g.Judgement, PassAt: g.PassAt.UTC(), Mode: g.Mode,
+		Members: make([]GroupRecordedMember, len(g.Members)), Waits: []GroupRecordedWait{}}
+	for i, member := range g.Members {
+		payload.Members[i] = GroupRecordedMember{Number: member.Number, Lower: member.Lower}
+	}
+	for _, left := range g.LeftOut {
+		if left.Reason == mergebot.LeftOutWaitsForLayer {
+			payload.Waits = append(payload.Waits, GroupRecordedWait{Number: left.Number, Behind: left.Behind})
+		}
+	}
+	return payload
+}
 
 // memberRow is one mergebot.Member as merge_bot_groups.members keeps it.
 type memberRow struct {
-	Number       int     `json:"number"`
-	Head         string  `json:"head"`
-	Rank         rankRow `json:"rank"`
-	Lower        int     `json:"lower,omitempty"`
-	OrderLink    string  `json:"order_link,omitempty"`
-	OrderHolders []int   `json:"order_holders,omitempty"`
+	Number int     `json:"number"`
+	Head   string  `json:"head"`
+	Rank   rankRow `json:"rank"`
+	Lower  int     `json:"lower,omitempty"`
 }
 
 func memberRowsOf(members []mergebot.Member) []memberRow {
 	rows := make([]memberRow, len(members))
 	for i, m := range members {
-		rows[i] = memberRow{Number: m.Number, Head: m.Head, Rank: rankRowOf(m.Rank), Lower: m.Lower, OrderLink: m.OrderLink, OrderHolders: m.OrderHolders}
+		rows[i] = memberRow{Number: m.Number, Head: m.Head, Rank: rankRowOf(m.Rank), Lower: m.Lower}
 	}
 	return rows
 }
@@ -48,7 +113,7 @@ func memberRowsOf(members []mergebot.Member) []memberRow {
 func membersOf(rows []memberRow) []mergebot.Member {
 	members := make([]mergebot.Member, len(rows))
 	for i, m := range rows {
-		members[i] = mergebot.Member{Number: m.Number, Head: m.Head, Rank: m.Rank.rank(), Lower: m.Lower, OrderLink: m.OrderLink, OrderHolders: m.OrderHolders}
+		members[i] = mergebot.Member{Number: m.Number, Head: m.Head, Rank: m.Rank.rank(), Lower: m.Lower}
 	}
 	return members
 }
@@ -80,17 +145,16 @@ func (r rankRow) rank() mergewindow.DeliveryRank {
 	}
 }
 
-// leftOutRow is one mergebot.LeftOut as merge_bot_groups.left_out keeps it: its number, rank and
-// reason code, and the check, the lower pull request and the fact, each absent where its reason
-// names none.
+// leftOutRow is one mergebot.LeftOut as merge_bot_groups.left_out keeps it.
 type leftOutRow struct {
-	Number int     `json:"number"`
-	Head   string  `json:"head,omitempty"`
-	Rank   rankRow `json:"rank"`
-	Reason string  `json:"reason"`
-	Check  string  `json:"check,omitempty"`
-	Behind int     `json:"behind,omitempty"`
-	Fact   string  `json:"fact,omitempty"`
+	Number       int     `json:"number"`
+	Head         string  `json:"head,omitempty"`
+	Rank         rankRow `json:"rank"`
+	Reason       string  `json:"reason"`
+	Check        string  `json:"check,omitempty"`
+	Behind       int     `json:"behind,omitempty"`
+	Fact         string  `json:"fact,omitempty"`
+	OwnReadiness string  `json:"own_readiness,omitempty"`
 }
 
 // queueGroupRow is one mergebot.QueueGroup as merge_bot_queue_reads.groups keeps it, the shape the
@@ -118,7 +182,9 @@ func dayBounds(day time.Time) (start, end time.Time) {
 
 // RecordGroup serializes each repository's judgement marker and group decision.
 // A stale judgement records nothing; an unchanged group advances the marker
-// without inserting a row. Rechecks of the current judgement remain eligible.
+// without inserting a row. Rechecks of the current judgement remain eligible. A group it inserts
+// gets its merge_bot.group_recorded on each project that names the repository, in the same
+// transaction, published once it commits.
 func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error) {
 	if g.Judgement <= 0 {
 		return false, fmt.Errorf("record group of %s: judgement %d is not database-issued", g.Repo, g.Judgement)
@@ -168,7 +234,8 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 	members := memberRowsOf(g.Members)
 	leftOut := make([]leftOutRow, len(g.LeftOut))
 	for k, l := range g.LeftOut {
-		leftOut[k] = leftOutRow{Number: l.Number, Head: l.Head, Rank: rankRowOf(l.Rank), Reason: string(l.Reason), Check: l.Check, Behind: l.Behind, Fact: l.Fact}
+		leftOut[k] = leftOutRow{Number: l.Number, Head: l.Head, Rank: rankRowOf(l.Rank), Reason: string(l.Reason), Check: l.Check,
+			Behind: l.Behind, Fact: l.Fact, OwnReadiness: l.OwnReadiness}
 	}
 	tag, err := tx.Exec(ctx, `
 		insert into merge_bot_groups (repo, id, pass_at, base_sha, members, size, left_out, mode, judgement, waits)
@@ -178,8 +245,23 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 	if err != nil {
 		return false, err
 	}
+	var recorded []model.Event
+	if tag.RowsAffected() == 1 {
+		projects, err := events.RepositoryProjects(ctx, tx, g.Repo)
+		if err != nil {
+			return false, err
+		}
+		recorded, err = s.broker.AppendOnProjects(ctx, tx, projects, model.Event{Type: GroupRecordedEventType,
+			Actor: model.Actor{Kind: "system", ID: "merge-bot"}, Payload: groupRecordedPayloadOf(g)})
+		if err != nil {
+			return false, fmt.Errorf("record group of %s: %w", g.Repo, err)
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, err
+	}
+	for _, event := range recorded {
+		s.broker.Publish(event)
 	}
 	return tag.RowsAffected() == 1, nil
 }
@@ -201,13 +283,14 @@ func scanGroup(row pgx.CollectableRow) (mergebot.Group, error) {
 	g.Members = membersOf(members)
 	g.LeftOut = make([]mergebot.LeftOut, len(leftOut))
 	for k, l := range leftOut {
-		g.LeftOut[k] = mergebot.LeftOut{Number: l.Number, Head: l.Head, Rank: l.Rank.rank(), Reason: mergebot.LeftOutReason(l.Reason), Check: l.Check, Behind: l.Behind, Fact: l.Fact}
+		g.LeftOut[k] = mergebot.LeftOut{Number: l.Number, Head: l.Head, Rank: l.Rank.rank(), Reason: mergebot.LeftOutReason(l.Reason), Check: l.Check,
+			Behind: l.Behind, Fact: l.Fact, OwnReadiness: l.OwnReadiness}
 	}
 	return g, nil
 }
 
-// LastGroup answers the newest recorded judgement, then its latest recheck.
-// Pod-clock offsets cannot put an older judgement ahead of a newer one.
+// LastGroup answers the newest recorded judgement, then its latest recheck: a recheck keeps its
+// judgement and has a later pass_at, the database's clock when it was recorded.
 func (s *Store) LastGroup(ctx context.Context, repo string) (mergebot.Group, bool, error) {
 	rows, err := s.pool.Query(ctx, `select `+groupColumns+` from merge_bot_groups
 		where repo = $1 order by judgement desc, pass_at desc, id desc limit 1`, repo)

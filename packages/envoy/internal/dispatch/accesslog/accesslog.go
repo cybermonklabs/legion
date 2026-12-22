@@ -30,6 +30,8 @@
 // carries none.
 // The priorities production check (packages/dispatch/e2e/acceptance/priorities-production.sh)
 // reads user_agent, status, elapsed_ms and bytes as adjacent fields; nothing goes between them.
+// With Dispatch's test hooks enabled, a request's line also carries request_started_at: the UTC
+// wall-clock time at entry to the server's root handler, independent of the clock for elapsed_ms.
 //
 // A websocket's heartbeat resolves its caller again on a context [Detached] from the line,
 // so the line names the caller the socket was admitted as.
@@ -186,6 +188,22 @@ type recorder struct {
 	// readShape is the form a route that reads in more than one form read the request in
 	// (NoteReadShape).
 	readShape string
+	// observer times the request into RequestDurationMetric (WithObserver), nil when nothing does,
+	// and clock, start and method are what it reads beside route, set only beside it. streaming
+	// says whether the response streams (streams), set with status once its status and headers are
+	// fixed (startResponse). lastWrite is when the reply's last write ended, and observed that the
+	// request has been observed, at a streaming response's first byte. source is what ReadFrom
+	// hands the server's copy of a streaming response, so it observes at its source's first byte
+	// (sourceRead). All of them are the handler's goroutine's, as status is, and none is touched
+	// while observer is nil.
+	observer  *Observer
+	clock     clock.Clock
+	start     time.Time
+	method    string
+	streaming bool
+	lastWrite time.Time
+	observed  bool
+	source    sourceRead
 	// logger is where the request's line and its closed-by-client line go (HandlerOn), through
 	// log: nil is the default logger as it is when the line is written.
 	logger *slog.Logger
@@ -217,9 +235,10 @@ func (rec *recorder) log() *slog.Logger {
 // adds nothing to the line. That work is the listener fetch behind roster_wait_ms and its write of
 // the stored copy (api's readRouteRoster), the work a request hands to the background, which is a
 // broadcast's delivery, a question's answering run and the store of display trees (api's
-// detachedFrom, each on a context that masks the request's line), and a websocket's heartbeat
-// checks of its caller (api's whileCallerResolves). Each add is atomic: statements a request runs
-// side by side each add their own time, so db_ms can pass elapsed_ms.
+// detachedFrom, each on a context that masks the request's line), and a websocket's credential
+// checks of its caller, once a second (api's whileCallerResolves, api.Deps.CredentialCheck). Each
+// add is atomic: statements a request runs side by side each add their own time, so db_ms can
+// pass elapsed_ms.
 // The time is the real clock's, whatever clock elapsed_ms is read on (HandlerOn), and each sum
 // is kept in nanoseconds and cut to milliseconds once, when the line is written.
 type Timing struct {
@@ -265,6 +284,15 @@ func (t *Timing) AddRosterWait(waited time.Duration) {
 	}
 }
 
+type gitHubCallsKey struct{}
+
+// CountGitHubCalls counts the requests a background operation sends through GitHubTransport.
+// A shared fetch's requests belong to the operation that started it, not to its waiters.
+func CountGitHubCalls(ctx context.Context) (context.Context, *atomic.Int64) {
+	count := new(atomic.Int64)
+	return context.WithValue(ctx, gitHubCallsKey{}, count), count
+}
+
 // GitHubTransport is base, http.DefaultTransport where base is nil, adding each request it hands
 // to base to the github_calls of the request whose line the request's context carries (TimingOf),
 // whatever GitHub answers. Each of Dispatch's clients of GitHub sends through it (githubapp.New,
@@ -286,22 +314,42 @@ type gitHubTransport struct {
 
 func (t gitHubTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	ctx := request.Context()
-	if timing := TimingOf(ctx); timing != nil && githubrate.Counted(ctx) {
-		timing.githubCalls.Add(1)
+	var count *atomic.Int64
+	if timing := TimingOf(ctx); timing != nil {
+		count = &timing.githubCalls
+	} else {
+		count, _ = ctx.Value(gitHubCallsKey{}).(*atomic.Int64)
+	}
+	if count != nil && githubrate.Counted(ctx) {
+		count.Add(1)
 	}
 	return t.base.RoundTrip(request)
 }
 
 func (rec *recorder) WriteHeader(status int) {
-	if rec.status == 0 && (status >= http.StatusOK || status == http.StatusSwitchingProtocols) {
+	// An informational status other than 101 fixes nothing: the final one follows it.
+	first := rec.status == 0 && (status >= http.StatusOK || status == http.StatusSwitchingProtocols)
+	if first {
 		rec.startResponse(status)
 	}
 	rec.ResponseWriter.WriteHeader(status)
+	if first && rec.observer != nil {
+		// A 101 is the upgrade's whole answer, so it is the response's first byte; the header of
+		// any other stream is not, its first Write, ReadFrom or Flush is.
+		if status == http.StatusSwitchingProtocols {
+			rec.observeNow()
+		}
+		rec.sent()
+	}
 }
 
-// startResponse records the first final status just before the response headers go out.
+// startResponse records the first final status just before the response headers go out, and
+// whether the response streams under it and the headers written by now.
 func (rec *recorder) startResponse(status int) {
 	rec.status = status
+	if rec.observer != nil {
+		rec.streaming = streams(status, rec.Header())
+	}
 	if !rec.browserTiming || rec.closedByClient || rec.request.Err() != nil {
 		return
 	}
@@ -327,8 +375,10 @@ func (rec *recorder) Write(body []byte) (int, error) {
 	if rec.status == 0 {
 		rec.startResponse(http.StatusOK)
 	}
+	rec.sending()
 	written, err := rec.ResponseWriter.Write(body)
 	rec.written += int64(written)
+	rec.sent()
 	if err != nil {
 		rec.browserTimingID = ""
 	}
@@ -347,10 +397,20 @@ func (rec *recorder) ReadFrom(body io.Reader) (int64, error) {
 		written, err = io.Copy(writerOnly{rec}, body)
 	} else {
 		if rec.status == 0 {
-			rec.status = http.StatusOK
+			rec.startResponse(http.StatusOK)
 		}
-		written, err = from.ReadFrom(body)
+		source := body
+		if rec.observer != nil && rec.streaming && !rec.observed {
+			// A stream is observed at the first byte its source yields, before the copy sends it,
+			// not on entering the copy: a store's first answer is part of the stream's time, and a
+			// source that fails before it yields one leaves the request unobserved, to the line's
+			// own status.
+			rec.source = sourceRead{rec: rec, body: body}
+			source = &rec.source
+		}
+		written, err = from.ReadFrom(source)
 		rec.written += written
+		rec.sent()
 	}
 	if err != nil {
 		rec.browserTimingID = ""
@@ -366,12 +426,15 @@ func (rec *recorder) Flush() {
 		if rec.status == 0 {
 			rec.startResponse(http.StatusOK)
 		}
+		rec.sending()
 		flusher.Flush()
+		rec.sent()
 	}
 }
 
 // Hijack serves the websocket upgrade, which writes its own answer on the connection it takes.
-// The line records the upgrade as the 101 it is; the frames that follow are not its bytes.
+// The line records the upgrade as the 101 it is; the frames that follow are not its bytes, and
+// the request is timed to the upgrade (Observer).
 func (rec *recorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	hijacker, ok := rec.ResponseWriter.(http.Hijacker)
 	if !ok {
@@ -381,12 +444,66 @@ func (rec *recorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if err == nil && rec.status == 0 {
 		rec.status = http.StatusSwitchingProtocols
 	}
+	if err == nil && rec.observer != nil {
+		rec.streaming = true
+		rec.observeNow()
+	}
 	return conn, buffered, err
+}
+
+// sending is the start of a write of the response's bytes: a response that streams is observed at
+// its first.
+func (rec *recorder) sending() {
+	if rec.observer != nil && rec.streaming {
+		rec.observeNow()
+	}
+}
+
+// sent is the end of a write of the response's bytes, which a reply is timed to the last of.
+func (rec *recorder) sent() {
+	if rec.observer != nil && !rec.observed {
+		rec.lastWrite = rec.clock.Now()
+	}
+}
+
+// observeNow observes a response that streams, at its first byte, once.
+func (rec *recorder) observeNow() {
+	if rec.observed {
+		return
+	}
+	rec.observed = true
+	rec.observer.observe(rec.method, rec.route, rec.status, rec.clock.Now().Sub(rec.start))
+}
+
+// sourceRead reads a streaming response's body for the server's copy (ReadFrom) and observes the
+// response at the first byte the body yields. It is a field of the recorder, so handing it to the
+// copy allocates nothing.
+type sourceRead struct {
+	rec  *recorder
+	body io.Reader
+}
+
+func (s *sourceRead) Read(p []byte) (int, error) {
+	n, err := s.body.Read(p)
+	if n > 0 {
+		s.rec.observeNow()
+	}
+	return n, err
 }
 
 // Unwrap gives http.ResponseController the server's own writer, so a handler that moves its
 // connection's deadlines reaches it through this wrapper.
 func (rec *recorder) Unwrap() http.ResponseWriter { return rec.ResponseWriter }
+
+type requestStartKey struct{}
+
+// RecordRequestStart stamps each request at the server's root handler, where Dispatch installs
+// it only when test hooks are enabled. Handler and Refused read the same timestamp.
+func RecordRequestStart(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), requestStartKey{}, time.Now())))
+	})
+}
 
 // Handler serves one route and logs the request when it ends. route is the route's own pattern
 // (`/api/v1/issues/{key}`), mounted once, so the line groups a route's requests together whatever
@@ -446,8 +563,14 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 		browserTiming:  wantsBrowserTiming(r, route),
 		logger:         logger,
 	}
+	if observer := observerOf(r.Context()); observer != nil {
+		rec.observer, rec.clock, rec.start, rec.method = observer, clk, start, r.Method
+	}
 	completed := false
-	defer func() { rec.write(r, address(r), clk.Now().Sub(start), !completed) }()
+	defer func() {
+		returned := clk.Now()
+		rec.write(r, address(r), returned.Sub(start), returned, !completed)
+	}()
 	next.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), callerKey{}, rec)))
 	if rec.browserTiming && rec.status == 0 {
 		// net/http will write an implicit 200 for a handler that returned without an answer.
@@ -543,10 +666,10 @@ func MarkedClosedByClient(ctx context.Context) bool {
 }
 
 // Detached returns ctx with its request's recorder masked, so a caller resolved on it names no
-// one on the line. A connection that resolves its caller again on every heartbeat
-// (api.whileCallerResolves: the document socket and the live socket) does so on it: the line
-// names the caller the request was admitted as, and a heartbeat that resolves only the bearer's
-// credential would otherwise replace the session the request named.
+// one on the line. A connection that resolves its caller again on its credential check
+// (api.whileCallerResolves: the document socket and the live socket, every api.Deps.CredentialCheck)
+// does so on it: the line names the caller the request was admitted as, and a check that resolves
+// only the bearer's credential would otherwise replace the session the request named.
 func Detached(ctx context.Context) context.Context {
 	return context.WithValue(ctx, callerKey{}, (*recorder)(nil))
 }
@@ -1157,12 +1280,19 @@ const (
 	// and the panic still reaches net/http.
 	fieldAborted = "aborted"
 
+	// fieldRequestStartedAt is the real wall-clock start, only on requests stamped at the root.
+	fieldRequestStartedAt = "request_started_at"
+
 	// fieldMemberOf is on a member's line alone (Member): the route of the read of several whose
 	// member answered a server fault, which write never emits.
 	fieldMemberOf = "member_of"
 )
 
-func (rec *recorder) write(r *http.Request, address string, elapsed time.Duration, aborted bool) {
+// write logs the request's line, the handler having returned at returned, elapsed after it took
+// the request, and observes a reply not observed at its first byte (Observer): at the end of its
+// last write, or at returned for a handler that wrote nothing. A handler that panicked is
+// observed as a 5xx whatever status it wrote, since its client is left a cut connection.
+func (rec *recorder) write(r *http.Request, address string, elapsed time.Duration, returned time.Time, aborted bool) {
 	rec.mu.Lock()
 	kind, id, credential := rec.kind, rec.id, rec.credential
 	searchKey, searchShape, searchFallback, readShape := rec.searchKey, rec.searchShape, rec.searchFallback, rec.readShape
@@ -1188,6 +1318,13 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		if aborted {
 			status = http.StatusInternalServerError
 		}
+	}
+	if rec.observer != nil && !rec.observed {
+		end, observed := cmp.Or(rec.lastWrite, returned), status
+		if aborted {
+			observed = http.StatusInternalServerError
+		}
+		rec.observer.observe(rec.method, rec.route, observed, end.Sub(rec.start))
 	}
 	// Keep the fixed fields in the declaration order above, before every optional field;
 	// read_shape is the first optional field.
@@ -1254,9 +1391,8 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 			}
 		}
 	}
-	// The Inbox fields come after every other field, on a signed-in person's request that
-	// succeeded: a refused, failed, aborted or closed request (499) names none of what its
-	// handler noted.
+	// The Inbox fields appear only on a signed-in person's successful request. A refused,
+	// failed, aborted or closed request (499) names none of what its handler noted.
 	if kind == KindUser && status >= http.StatusOK && status < http.StatusMultipleChoices && !aborted {
 		if inboxDismissedSet {
 			attrs = append(attrs, fieldInboxDismissed, inboxDismissed)
@@ -1276,6 +1412,10 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	}
 	if aborted {
 		attrs = append(attrs, fieldAborted, true)
+	}
+	if wallStart, ok := r.Context().Value(requestStartKey{}).(time.Time); ok {
+		// Format explicitly: slog's text handler truncates time-valued attributes to milliseconds.
+		attrs = append(attrs, fieldRequestStartedAt, wallStart.UTC().Format(time.RFC3339Nano))
 	}
 	rec.log().Info(Message, attrs...)
 }

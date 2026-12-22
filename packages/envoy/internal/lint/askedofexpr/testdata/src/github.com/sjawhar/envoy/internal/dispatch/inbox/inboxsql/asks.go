@@ -14,5 +14,5 @@ const AskedOfPersonJoins = `
 // AskReadColumns names the constant.
 var AskReadColumns = "a.id, " + AskedOfPersonExpression + " as waiting_on_person" // allowed: a read that names the constant
 
-// MyRepliesOwner names the constant in a value.
-var MyRepliesOwner = " and " + AskedOfPersonExpression + " = $1" // allowed: a read that names the constant
+// myRepliesNotOpenAsk names the constant in a value.
+var myRepliesNotOpenAsk = " and " + AskedOfPersonExpression + " = $1" // allowed: a read that names the constant

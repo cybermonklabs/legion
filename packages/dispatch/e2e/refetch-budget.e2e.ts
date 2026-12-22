@@ -711,8 +711,7 @@ test("sidebar: an issue event while the sidebar's first reads are in flight disc
 
 // SLOW(>=2s): an event barrier - a real write the page has to show before the count starts - the
 // pin written from another tab, and two windows drained to half a second of quiet traffic.
-// @pr: A two-context race with a budget: a pin from another tab shows here within 2 s, on one pinned-list read.
-test("pin: a pin from another tab shows in this tab's sidebar within 2 s with one pinned-list read @pr", async ({
+test("pin: a pin from another tab shows in this tab's sidebar within 2 s with one pinned-list read", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });

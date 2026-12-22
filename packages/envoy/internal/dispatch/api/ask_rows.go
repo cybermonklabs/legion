@@ -154,17 +154,22 @@ func scanAskRow(row pgx.Row, extra ...any) (model.Ask, error) {
 	return ask, nil
 }
 
-// attachAskBacklinkCounts reads every listed ask's inbound graph-edge count in one query. The
-// count is nullable on model.Ask because mutation responses do not pay for it; list and detail
-// readers always set it, including zero. An ask's own clarification replies are inbound edges
-// too (`graph_edges`' `replies_to` arm), and the card renders that thread inline directly
-// below the count, so they are not what "referenced by" counts.
+// attachAskBacklinkCounts reads every listed ask's inbound graph-edge count in one statement
+// (refs.QueueAskBacklinkCounts). The count is nullable on model.Ask because mutation responses do
+// not pay for it; list and detail readers always set it, including zero. An ask's own
+// clarification replies are inbound edges too (`graph_edges`' `replies_to` arm), and the card
+// renders that thread inline directly below the count, so they are not what "referenced by"
+// counts.
 func attachAskBacklinkCounts(ctx context.Context, q queryer, who model.Actor, asks []*model.Ask) error {
 	if len(asks) == 0 {
 		return nil
 	}
-	counts, err := refs.BacklinkCounts(ctx, q, who, "ask", distinctAskIDs(asks), refs.AskBacklinkExclusions)
-	if err != nil {
+	counts := map[string]int{}
+	batch := &pgx.Batch{}
+	if err := refs.QueueAskBacklinkCounts(ctx, batch, who, distinctAskIDs(asks), counts); err != nil {
+		return err
+	}
+	if err := q.SendBatch(ctx, batch).Close(); err != nil {
 		return err
 	}
 	applyAskBacklinkCounts(asks, counts)
@@ -221,7 +226,7 @@ func queueAskDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []
 func queueAskCountsAndParts(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask, askIDs []string) (func(), error) {
 	counts := map[string]int{}
 	partIDs := make([]refs.AskIDs, len(asks))
-	err := refs.QueueBacklinkCounts(ctx, b, who, "ask", askIDs, refs.AskBacklinkExclusions, counts)
+	err := refs.QueueAskBacklinkCounts(ctx, b, who, askIDs, counts)
 	refs.QueueAskPartIDs(b, asks, partIDs)
 	return func() {
 		applyAskBacklinkCounts(asks, counts)

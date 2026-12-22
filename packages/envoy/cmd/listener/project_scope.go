@@ -56,6 +56,9 @@ package main
 //
 // A project is one of the token's when the token's list names it: the admission admits no token
 // listing none, so a list here is never empty.
+//
+// Every other listener holds a broker token to the private projects it names (private_projects.go)
+// through the same registration hold (edgeTopicHold) and the same refusal shapes.
 
 import (
 	"context"
@@ -436,12 +439,31 @@ func (s *edgeScope) namesHolderConfirmed(ctx context.Context, sessions *session.
 // claim's read of the holder's liveness or of the declared predecessor's registration
 // (holderSessionUnread, from POST /v1/roles/set). Each names that session in its text, a session
 // the scope may not show, so the scope answers it in the listener's own words, which name the
-// role and no holder, and logger gets the read's own error (hideHolder). Every other error names
-// no holder, and is answered as it is. A nil scope answers err as it is.
+// role and no holder, and logger gets the read's own error (hideUnresolvedHolder). Every other
+// error names no holder, and is answered as it is. A nil scope answers err as it is.
 func (s *edgeScope) unresolved(role string, err error, logger *logging.Logger) error {
 	if s == nil {
 		return err
 	}
+	return hideUnresolvedHolder(logger, "edge listener could not read a role holder's session; its answer names no holder", role, err)
+}
+
+// unresolvedHolder is err, the error of a read of role's holder that failed, as the request's
+// answer gives it: the edge's (edgeScope.unresolved), and on every other listener, for a broker
+// token the private rule may hide a session from (privateHold.mayHide), the same answer in the
+// listener's own words, since the read that failed is the one that would tell whether the token
+// may see that holder. Any other request is answered err as it is.
+func unresolvedHolder(scope *edgeScope, private *privateHold, role string, err error, logger *logging.Logger) error {
+	if scope == nil && private.mayHide() {
+		return hideUnresolvedHolder(logger, "listener could not read a role holder's session for a broker token the private rule holds; its answer names no holder", role, err)
+	}
+	return scope.unresolved(role, err, logger)
+}
+
+// hideUnresolvedHolder is err as unresolved answers it: a read of the holder's session that did
+// not answer, whose text names that session, in the listener's own words (hideHolder), logged under
+// line, and every other error as it is.
+func hideUnresolvedHolder(logger *logging.Logger, line, role string, err error) error {
 	var resolution *roles.ReadError
 	var claimRead *holderSessionUnread
 	holder := ""
@@ -453,8 +475,7 @@ func (s *edgeScope) unresolved(role string, err error, logger *logging.Logger) e
 	default:
 		return err
 	}
-	return hideHolder(logger, "edge listener could not read a role holder's session; its answer names no holder",
-		role, holder, "read the holder session of role "+role, err)
+	return hideHolder(logger, line, role, holder, "read the holder session of role "+role, err)
 }
 
 // hideHolder is err, whose text names holder, a holder of role an edge answer may not name, as
@@ -501,11 +522,13 @@ func roleNameOfProjects(role string, projects []string) (contracts.RoleClaimName
 	return claim, err == nil && slices.Contains(projects, claim.Project)
 }
 
-// edgeReleasedRoleWarning is the warning a registration's answer names a role by, one the edge
-// released from the session because it works for none of the token's projects
-// (edgeTopicHold.releaseRefusedRoles).
-func edgeReleasedRoleWarning(role string, projects []string) string {
-	return fmt.Sprintf("role %s was released and not renewed: a session at the edge holds only roles of %s", role, strings.Join(projects, ", "))
+// releasedRoleWarning is the warning a registration's answer names a role by, one the hold
+// released from the session because the session's token may not hold it (releaseRefusedRoles).
+func (h *edgeTopicHold) releasedRoleWarning(role string) string {
+	if h.private != nil {
+		return fmt.Sprintf("role %s was released and not renewed: it works for a private project the access token does not name", role)
+	}
+	return fmt.Sprintf("role %s was released and not renewed: a session at the edge holds only roles of %s", role, strings.Join(h.projects, ", "))
 }
 
 // edgeReleaseFailedPrefix opens the 503 of a registration the edge refused because the bus
@@ -531,11 +554,15 @@ func writeEdgeReleaseRefusal(ctx context.Context, w http.ResponseWriter, err err
 	writeJSONError(w, http.StatusServiceUnavailable, fmt.Sprintf("%s: %s", edgeReleaseFailedPrefix, err))
 }
 
-// holdsRole reports whether the hold's session may hold role, named by its claim's key: a role of
-// one of the token's projects (roleOfProjects), and every role for a nil hold, the registration
-// of a request no edge listener admitted. It is the one rule the release
+// holdsRole reports whether the hold's session may hold role, named by its claim's key: at the
+// edge a role of one of the token's projects (roleOfProjects), on any other listener a role of no
+// private project the token does not name (privateHold.holdsRole), and every role for a nil hold,
+// the registration of a request neither rule holds. It is the one rule the release
 // (releaseRefusedRoles) and the renewal (store.Registry.RenewRoleClaims) of a registration read.
 func (h *edgeTopicHold) holdsRole(role string) bool {
+	if h != nil && h.private != nil {
+		return h.private.holdsRole(role)
+	}
 	return h == nil || roleOfProjects(role, h.projects)
 }
 
@@ -543,24 +570,37 @@ func (h *edgeTopicHold) holdsRole(role string) bool {
 // (store.Registry.ReleaseRefusedRoleClaims, which weighs the role lanes of the session's stored row
 // as this listener's copy of it holds them and the roles the role claim copy names, and reads the
 // role bucket while that copy cannot be served), and answers the roles it released. Its error is
-// every release that failed. A nil hold releases nothing.
+// every release that failed. A nil hold releases nothing, and so does a hold off the edge while no
+// private project is one its token does not name, or while the list cannot be read, which then
+// costs the registration no read of the claims.
 func (h *edgeTopicHold) releaseRefusedRoles(ctx context.Context, registry *store.Registry) ([]string, error) {
 	if h == nil {
 		return nil, nil
 	}
-	released, err := registry.ReleaseRefusedRoleClaims(ctx, h.sessionID, h.holdsRole)
+	if h.private != nil {
+		if unnamed, err := h.private.unnamed(); err != nil || len(unnamed) == 0 {
+			return nil, nil
+		}
+	}
+	release, err := registry.ReleaseRefusedRoleClaims(ctx, h.sessionID, h.holdsRole)
+	released := release.Released
+	h.scanCause = release.ScanCause
+	line := "edge listener released a role claim of a project the session's token does not list"
+	if h.private != nil {
+		line = "listener released a role claim of a private project the session's token does not name"
+	}
 	for _, role := range released {
-		h.logger.Warn("edge listener released a role claim of a project the session's token does not list",
-			slog.String("session_id", h.sessionID), slog.String("role", role), slog.Any("projects", h.projects))
+		h.logger.Warn(line, slog.String("session_id", h.sessionID), slog.String("role", role), slog.Any("projects", h.projects))
 	}
 	return released, err
 }
 
-// unknownSession is the 404 a session the edge does not show gets: the answer of a session no
-// listener has heard of, naming no state and no last registration, so it tells the caller
-// nothing of a session of another project. It never carries handoff
-// (listenerwire.NoLiveSessionRefusal.Handoff): only an edge listener answers it, and the edge
-// hands nothing off.
+// unknownSession is the 404 a session the edge does not show gets, and a session the private rule
+// hides on every other listener (writeHiddenPrivateSession): the answer of a session no listener
+// has heard of, naming no state and no last registration, so it tells the caller nothing of a
+// session of another project. It never carries handoff (listenerwire.NoLiveSessionRefusal.Handoff),
+// which an id no Legion agent registry names does not carry either: the edge hands nothing off,
+// and nothing is handed off to a session the caller may not see.
 func unknownSession(sessionID string) listenerwire.NoLiveSessionRefusal {
 	return listenerwire.NoLiveSessionRefusal{
 		Error: contracts.NoLiveSession + " " + sessionID + "; this listener does not know when it last registered",
@@ -576,29 +616,47 @@ func unknownSession(sessionID string) listenerwire.NoLiveSessionRefusal {
 // is planned (refusal), and every topic of each plan after (holdPlan): a plan merges the row's
 // stored topics in, which another listener may have written under a token of other projects, or
 // this one under a token that listed more. A nil hold holds nothing: the registration of a
-// request no edge listener admitted.
+// request neither this rule nor the private rule holds.
+//
+// On a listener that is not an edge, the registration of a request made with a broker token gets a
+// hold of private alone (privateHold): it refuses only a topic of a private project its token does
+// not name, or a wildcard reaching one, judged the same way before anything is planned and in
+// every plan after, and takes every GitHub topic, since a GitHub event is a message of no project.
 type edgeTopicHold struct {
 	sessionID    string
 	projects     []string
 	repositories *edgeRepositories
+	private      *privateHold
 	logger       *logging.Logger
 	clock        clock.Clock
 	budgetEnds   time.Time
 	// answered is the repositories the registration's fresh read named, once read is set.
 	answered []string
 	read     bool
+	// checkCounters holds this listener's production-check series for an outage renewal.
+	checkCounters productionCheckCounters
+	// scanCause is the role claim copy's refusal that sent releaseRefusedRoles to a scan of the
+	// role bucket (store.RefusedRoleRelease.ScanCause), nil where it made none, which the
+	// registration route logs at the level of the path it took.
+	scanCause error
 }
 
-// newEdgeTopicHold is the hold of r's registration of sessionID, nil for a request no edge
-// listener admitted. logger names the cause of a read that gave no whole answer, which the
-// client's 503 does not (answerRepositoryOutage). The budget end is passed explicitly because
-// a fake clock's context reports the parent's deadline, not the registration budget's end.
-func newEdgeTopicHold(r *http.Request, repositories *edgeRepositories, sessionID string, logger *logging.Logger, clk clock.Clock, budgetEnds time.Time) *edgeTopicHold {
+// newEdgeTopicHold is the hold of r's registration of sessionID: the edge's for a request an edge
+// listener admitted, the private rule's for one a listener that is not an edge took with a broker
+// token (privateProjects.holdOf), and nil for any other. logger names the cause of a read that
+// gave no whole answer, which the client's 503 does not (answerRepositoryOutage). The budget end is
+// passed explicitly because a fake clock's context reports the parent's deadline, not the
+// registration budget's end.
+func newEdgeTopicHold(r *http.Request, repositories *edgeRepositories, private *privateProjects, sessionID string, logger *logging.Logger, clk clock.Clock, budgetEnds time.Time) *edgeTopicHold {
 	projects, held := heldProjects(r)
-	if !held {
+	if held {
+		return &edgeTopicHold{sessionID: sessionID, projects: projects, repositories: repositories, logger: logger, clock: clk, budgetEnds: budgetEnds}
+	}
+	hold := private.holdOf(r)
+	if hold == nil {
 		return nil
 	}
-	return &edgeTopicHold{sessionID: sessionID, projects: projects, repositories: repositories, logger: logger, clock: clk, budgetEnds: budgetEnds}
+	return &edgeTopicHold{sessionID: sessionID, projects: hold.named, private: hold, logger: logger, clock: clk, budgetEnds: budgetEnds}
 }
 
 // edgeTopicRule is the edge's rule for one topic of sessionID's under projects, so far as it
@@ -613,6 +671,11 @@ func newEdgeTopicHold(r *http.Request, repositories *edgeRepositories, sessionID
 // topic is (contracts.SubjectProject), a wildcard where the project would be naming none.
 func edgeTopicRule(sessionID string, projects []string, topic string) (reason, owner, name string) {
 	switch {
+	case bus.IsTaskSubagentAgentTopic(topic):
+		if ownTaskSubagentTopic(sessionID, projects, topic) {
+			return "", "", ""
+		}
+		return edgeTopicNotInProject, "", ""
 	case ownAgentSubject(sessionID, projects, topic):
 		return "", "", ""
 	case strings.HasPrefix(topic, contracts.GithubTopicPrefix):
@@ -639,8 +702,13 @@ func edgeTopicRule(sessionID string, projects []string, topic string) (reason, o
 // a refusal naming them carries: repository_not_in_project when each is a GitHub topic,
 // topic_not_in_project otherwise (edgeTopicRule). A GitHub topic of one repository is refused
 // repository_not_in_project when the answer does not name its repository (repositoryAmong). A read
-// that gave no whole answer is the error (errRepositoriesUnknown), and no topic is judged.
+// that gave no whole answer is the error (errRepositoriesUnknown), and no topic is judged. A hold
+// off the edge judges by the private rule alone (privateHold.refusedTopics), whose error is
+// errPrivateProjectsUnknown.
 func (h *edgeTopicHold) refused(ctx context.Context, topics []string) ([]string, string, error) {
+	if h.private != nil {
+		return h.private.refusedTopics(h.sessionID, topics)
+	}
 	type githubTopic struct{ topic, owner, name string }
 	reasons := make(map[string]string, len(topics))
 	var github []githubTopic
@@ -727,7 +795,7 @@ func (h *edgeTopicHold) refusal(ctx context.Context, topics []string) (*edgeRefu
 		return nil, err
 	}
 	refusal := refuseEdge(http.StatusForbidden, reason, fmt.Sprintf("%s not followed here: %s",
-		strings.Join(refused, ", "), edgeFollowedTopics(h.projects)), "topics")
+		strings.Join(refused, ", "), h.followed()), "topics")
 	refusal.body.Refused = refused
 	return refusal, nil
 }
@@ -754,21 +822,32 @@ func (h *edgeTopicHold) holdPlan(ctx context.Context, plan store.InterestPlan) (
 	return plan, refused, nil
 }
 
-// answerRepositoryOutage answers a registration the edge refused because its repository read,
-// err, gave no whole answer (refusal or holdPlan, errRepositoriesUnknown). Such a registration
-// renews no role claim, which is recorded as every registration that renewed nothing is
-// (store.Registry.RecordRenewalFailures), and renews the session's entry alone
-// (renewThroughOutage), so the session outlives the outage. The answer is the 503
-// repositories_unknown: it names no topic, since the edge cannot say which of the GitHub topics
-// to refuse, and its text is the listener's own, since the broker's answer, which err may quote,
-// goes to the log alone. Where the broker's 503 named a wait (serverwait.WaitIn), the answer
+// answerRepositoryOutage answers a registration the hold refused because a read it needs, err,
+// gave no whole answer: the edge's repository read (refusal or holdPlan, errRepositoriesUnknown),
+// or, off the edge, the private projects while the listener has no list it may act on
+// (errPrivateProjectsUnknown). Such a registration renews no role claim, which is recorded as every
+// registration that renewed nothing is (store.Registry.RecordRenewalFailures), and renews the
+// session's entry alone (renewThroughOutage), so the session outlives the outage. The edge's answer
+// is the 503 repositories_unknown: it names no topic, since the edge cannot say which of the GitHub
+// topics to refuse, and its text is the listener's own, since the broker's answer, which err may
+// quote, goes to the log alone. Where the broker's 503 named a wait (serverwait.WaitIn), the answer
 // carries it as Retry-After, rounded up to whole seconds, so the client registers again no sooner
-// than the broker asked; otherwise it carries none.
+// than the broker asked; otherwise it carries none. The private rule's answer is the 503
+// private_projects_unknown, with Retry-After: 1 (privateProjectsUnknownRefusal).
 func (h *edgeTopicHold) answerRepositoryOutage(ctx context.Context, w http.ResponseWriter, registry *store.Registry, sessions *session.SessionRegistry, machineID string, err error) {
-	h.logger.Warn("edge listener could not read the repositories of the session's projects; the registration is refused 503",
-		slog.String("session_id", h.sessionID), slog.Any("projects", h.projects), slog.String("error", err.Error()))
+	if h.private != nil {
+		h.logger.Warn("listener could not read which projects are private, and the registration follows a topic that needs it; the registration is refused 503",
+			slog.String("session_id", h.sessionID), slog.Any("projects", h.projects), slog.String("error", err.Error()))
+	} else {
+		h.logger.Warn("edge listener could not read the repositories of the session's projects; the registration is refused 503",
+			slog.String("session_id", h.sessionID), slog.Any("projects", h.projects), slog.String("error", err.Error()))
+	}
 	registry.RecordRenewalFailures(h.sessionID, err)
 	h.renewThroughOutage(ctx, sessions, machineID)
+	if h.private != nil {
+		privateProjectsUnknownRefusal().write(w)
+		return
+	}
 	refusal := refuseEdge(http.StatusServiceUnavailable, edgeRepositoriesUnknown,
 		fmt.Sprintf("the repositories of %s's issues could not be read, so no GitHub topic is followed now; register again shortly", strings.Join(h.projects, ", ")))
 	if wait, named := serverwait.WaitIn(err); named {
@@ -777,11 +856,18 @@ func (h *edgeTopicHold) answerRepositoryOutage(ctx context.Context, w http.Respo
 	refusal.write(w)
 }
 
-// renewThroughOutage renews the session entry of a registration the edge refused for want of a
-// repository answer (answerRepositoryOutage), so a session whose row follows a GitHub topic stays
-// registered, and keeps receiving its other messages, for as long as the broker cannot answer:
-// every heartbeat it sends meanwhile names that topic and is refused, and an entry no heartbeat
-// renews is gone at the session bucket's maximum age. Its GitHub frames are withheld meanwhile
+// holdOutage reports whether err, from a hold's refusal or holdPlan, is a read the hold needs that
+// gave no whole answer, which answerRepositoryOutage answers.
+func holdOutage(err error) bool {
+	return errors.Is(err, errRepositoriesUnknown) || errors.Is(err, errPrivateProjectsUnknown)
+}
+
+// renewThroughOutage renews the session entry of a registration the hold refused for want of a
+// read it needs (answerRepositoryOutage), so a session whose row follows a topic that needs it - a
+// GitHub topic at the edge, a topic of a project its token does not name off it - stays registered,
+// and keeps receiving its other messages, for as long as the read cannot answer: every heartbeat it
+// sends meanwhile names that topic and is refused, and an entry no heartbeat renews is gone at the
+// session bucket's maximum age. At the edge its GitHub frames are withheld meanwhile
 // (sessionRelays.edgeWithholds), and nothing else of the registration is stored. The entry is
 // written back as the session bucket holds it, stamped now, with its gap mark, at the revision
 // read (session.SessionRegistry.RenewWithin), and only while it is this listener's own
@@ -794,23 +880,26 @@ func (h *edgeTopicHold) renewThroughOutage(ctx context.Context, sessions *sessio
 	owns := func(entry session.SessionEntry) bool {
 		return entry.MachineID == machineID && slices.Equal(slices.Sorted(slices.Values(entry.Projects)), projects)
 	}
-	if err := sessions.RenewWithin(ctx, h.sessionID, owns); err != nil {
-		h.logger.Warn("edge listener could not renew the session's entry through the repository outage",
+	if err := sessions.RenewWithin(ctx, h.sessionID, owns, sentSeries(h.checkCounters.EdgeSessionWrites, "kind", "renewal")); err != nil {
+		h.logger.Warn("listener could not renew the session's entry through the outage of a read its registration needs",
 			slog.String("session_id", h.sessionID), slog.String("error", err.Error()))
 	}
 }
 
-// edgeFollowedTopics is the sentence that says what a session at the edge follows, which a
-// refused registration and a dropped stored topic name.
-func edgeFollowedTopics(projects []string) string {
-	list := strings.Join(projects, ", ")
-	return fmt.Sprintf("a session at the edge follows its own agent subject, the topics of %s, and the GitHub topics of one repository each that an issue of %s resolves to", list, list)
+// followed is the sentence that says what the hold's session follows, which a refused registration
+// and a dropped stored topic name.
+func (h *edgeTopicHold) followed() string {
+	if h.private != nil {
+		return "a session follows no topic of a private project its access token does not name, and no wildcard that reaches one"
+	}
+	list := strings.Join(h.projects, ", ")
+	return fmt.Sprintf("a session at the edge follows its own agent subject, exact subjects for its task subagents, the topics of %s, and the GitHub topics of one repository each that an issue of %s resolves to", list, list)
 }
 
-// edgeDroppedWarning is the warning a registration's answer names a stored topic by, one the hold
+// droppedWarning is the warning a registration's answer names a stored topic by, one the hold
 // dropped from the session's interests (holdPlan).
-func edgeDroppedWarning(topic string, projects []string) string {
-	return fmt.Sprintf("%s was removed from the session's interests: %s", topic, edgeFollowedTopics(projects))
+func (h *edgeTopicHold) droppedWarning(topic string) string {
+	return fmt.Sprintf("%s was removed from the session's interests: %s", topic, h.followed())
 }
 
 // edgeShownTopics is the topics among topics, those of sessionID's interest record, that a read
@@ -850,6 +939,15 @@ func ownAgentSubject(sessionID string, projects []string, topic string) bool {
 	}
 	project, target, found := strings.Cut(rest, ".")
 	return found && target == sessionID && (project == "*" || slices.Contains(projects, project))
+}
+
+func ownTaskSubagentTopic(sessionID string, projects []string, topic string) bool {
+	owner, ok := contracts.TaskSubagentTopicOwner(topic)
+	if !ok || owner != sessionID {
+		return false
+	}
+	project, _, concrete := strings.Cut(topic[len(contracts.AgentTopicPrefix):], ".")
+	return !concrete || (project != "*" && slices.Contains(projects, project))
 }
 
 // edgePublishRefusal is the edge's publish rule, or nil: a session at the edge publishes only a
@@ -1090,7 +1188,7 @@ func pruneEdgeInterests(ctx context.Context, d *listenerDeps, machineID string) 
 			continue
 		}
 		removeCtx, cancel := context.WithTimeout(ctx, listenerSendRequestBudget)
-		removed, err := d.registry.Remove(removeCtx, item.SessionID, leaving, store.RoleReleaseAuthority{})
+		removed, err := d.registry.Remove(removeCtx, item.SessionID, leaving, store.RoleReleaseAuthority{}, sentSeries(d.checkCounters.RecordWrites, "term", "edge_prune"))
 		if err != nil {
 			cancel()
 			unremoved[item.SessionID] = true
@@ -1100,7 +1198,7 @@ func pruneEdgeInterests(ctx context.Context, d *listenerDeps, machineID string) 
 			}
 			continue
 		}
-		recordFollowedTopics(removeCtx, d, item.SessionID, logger)
+		recordFollowedTopics(removeCtx, d, item.SessionID, sentSeries(d.checkCounters.RecordWrites, "term", "edge_prune"), logger)
 		cancel()
 		d.consumers.refollow(ctx, d, item.SessionID)
 		logger.Info("edge listener removed the interests of a repository that left the session's projects",

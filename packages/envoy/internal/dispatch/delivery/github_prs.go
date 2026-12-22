@@ -212,16 +212,17 @@ const commitPullPages = 10
 
 // fetchCommitPullPayloads is every pull request GitHub associates with one commit
 // (`GET /repos/{owner}/{repo}/commits/{sha}/pulls`), every page GitHub's Link names up to
-// commitPullPages, each page through pageRetry's bounded retry under a token of its own,
-// decoded as the same pullRequestPayload the single-pull-request read answers, so both of the head
-// row's GitHub readers build it from one type. Dispatch reads this when a result names a commit
-// that is the head of no pull request it has an event for, so a pull request opened while Dispatch
-// was not listening is known at once.
+// commitPullPages, each page through pageRetry's bounded retry under a token of its own and read
+// within githubapp.CommitPullRequestsResponseLimit, decoded as the same pullRequestPayload the
+// single-pull-request read answers, so both of the head row's GitHub readers build it from one
+// type. Dispatch reads this when a result names a commit that is the head of no pull request it has
+// an event for, so a pull request opened while Dispatch was not listening is known at once.
 //
 // A commit the repository does not have answers an empty list, as GitHub's own 422 for it
 // does. Every other answer is githubapp.CheckRepositoryResponse's, so a 403 or 404 is
 // githubapp.ErrRepositoryUnreadable, which the results read takes as unknown, never as a
-// commit it placed elsewhere.
+// commit it placed elsewhere. A page past the bound is a *githubapp.ResponseTooLargeError and
+// answers no pull request, so the results read takes it as a failed read too.
 func fetchCommitPullPayloads(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, sha string) ([]pullRequestPayload, error) {
 	var payloads []pullRequestPayload
 	err := client.ListCommitPullRequests(ctx, owner, repo, sha, commitPullPages, pageRetry(waits), func(body []byte) error {
@@ -392,6 +393,9 @@ func SearchMergedPullRequests(ctx context.Context, waits pageClock, client *gith
 // searches at once -- the same reasoning as reconcile.go's reconcilePartialConcurrency: enough to
 // meaningfully parallelize an App installed on several accounts without treating one reconcile
 // pass as free to hammer GitHub as hard as it can.
+// This bounds the search workers, not HTTP concurrency: the client's bulk GraphQL lane shares
+// four connections across installations. A page that cannot take its slot inside the client's
+// 20-second wait or the caller's earlier deadline returns a slot error without sending.
 const installationSearchConcurrency = 8
 
 // SearchMergedPullRequestsAcrossInstallation finds every pull request merged in [since, until)
@@ -647,10 +651,10 @@ func fetchSearchPage(ctx context.Context, waits pageClock, client *githubapp.Cli
 	}
 	body, status, header, err := queryGitHubPage(ctx, waits, client, token, searchPullRequestsQuery, variables)
 	if err != nil {
-		return searchPage{}, fmt.Errorf("page after %q (%s): %w", after, pageAttemptsNote(), err)
+		return searchPage{}, fmt.Errorf("page after %q: %w", after, err)
 	}
 	if err := githubapp.CheckResponse(status, header, body); err != nil {
-		return searchPage{}, fmt.Errorf("page after %q (%s): %w", after, pageAttemptsNote(), err)
+		return searchPage{}, fmt.Errorf("page after %q: %w", after, err)
 	}
 	var response searchPullRequestsResponse
 	if err := json.Unmarshal(body, &response); err != nil {

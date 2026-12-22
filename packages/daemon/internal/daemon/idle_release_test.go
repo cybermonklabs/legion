@@ -70,10 +70,8 @@ type releaseRuntime struct {
 	// while a read is in flight.
 	afterPodRead func()
 	// lacks, when set, names each role the issue's live pod was built without, with that pod's uid
-	// (runtime.IssuePodRoles), and lacksTaskBranch, when set, is the uid of the live pod that cannot
-	// adopt a task's own branch (runtime.IssuePodTaskBranches).
-	lacks           map[claim.Role]string
-	lacksTaskBranch string
+	// (runtime.IssuePodRoles).
+	lacks map[claim.Role]string
 }
 
 func (r *releaseRuntime) PodLacks(_ string, slot claim.Agent, role claim.Role) (string, runtime.PodLack) {
@@ -91,12 +89,6 @@ func (r *releaseRuntime) PodLacks(_ string, slot claim.Agent, role claim.Role) (
 		return "", lack
 	}
 	return pod, lack
-}
-
-func (r *releaseRuntime) PodLacksTaskBranch(string) (string, bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.lacksTaskBranch, r.lacksTaskBranch != ""
 }
 
 func (r *releaseRuntime) IssuePodImage(string) runtime.PodImage {
@@ -136,7 +128,8 @@ func (r *releaseRuntime) IssueSandbox(issue string) (string, bool) {
 	return r.sandboxName, true
 }
 
-func (r *releaseRuntime) SuspendIssue(ctx context.Context, _, _ string, authorize func(context.Context) (bool, error)) error {
+func (r *releaseRuntime) SuspendIssue(ctx context.Context, _, _ string, authorize func(context.Context) (bool, error),
+	_ ...func(context.Context, runtime.ActRead) error) error {
 	_, err := r.teardown(ctx, "SuspendIssue", authorize, nil)
 	return err
 }
@@ -321,11 +314,7 @@ func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idle
 	}
 	// The pod last did something half an hour ago, and its session reported five minutes later
 	// that it runs no background work with no reminder armed.
-	if _, err := pool.Exec(ctx, `update claims set updated_at = now() - interval '30 minutes',
-		activity_at = now() - interval '25 minutes', activity_background = false,
-		activity_kinds = '', activity_next_reminder_at = null where issue = $1`, issue.Key); err != nil {
-		t.Fatalf("backdate the pod: %v", err)
-	}
+	backdateIdlePod(t, pool, issue.Key)
 	// The idle rule releases nothing unless the Envoy listener has reported itself ready inside
 	// the freshness window (R7, workflowRuntime.listenerLive). A rig stands for a deployment
 	// whose listener is reporting.
@@ -340,7 +329,8 @@ func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idle
 	runner := &outbox{
 		pool: pool, records: records, project: "legion", dispatchProject: "LEGION", supervisor: sup, trees: st,
 		notices: &outboxPublisher{}, dispatch: &roleHoldersDispatch{}, log: quietLogger(),
-		now: func() time.Time { return time.Now().Add(time.Minute) },
+		now:           func() time.Time { return time.Now().Add(time.Minute) },
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return time.Now().Add(time.Minute) },
 	}
 	// The rig's issue records carry the Dispatch project key and its claims the claim token's
 	// spelling, as a deployment's do, and the two passes read the two: the candidate answer of
@@ -358,6 +348,18 @@ func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idle
 	w.idleRepositoryDrifted = s.podRepositoryDrifted
 	return &idleRig{pool: pool, st: st, issues: records, runner: runner, sup: sup, rt: rt, w: w,
 		issue: issue, token: token, machine: machine}
+}
+
+// backdateIdlePod has every claim of issue's pod last do something half an hour ago, and its
+// session report five minutes later that it runs no background work with no reminder armed: a pod
+// quiet for longer than the idle rig's idle period.
+func backdateIdlePod(t *testing.T, pool *store.Pool, issue string) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(), `update claims set updated_at = now() - interval '30 minutes',
+		activity_at = now() - interval '25 minutes', activity_background = false,
+		activity_kinds = '', activity_next_reminder_at = null where issue = $1`, issue); err != nil {
+		t.Fatalf("backdate the pod: %v", err)
+	}
 }
 
 // drain runs the issue's lifecycle lane until it has nothing left to do.

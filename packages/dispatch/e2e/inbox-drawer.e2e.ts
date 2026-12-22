@@ -446,9 +446,8 @@ for (const targetRows of [1, 2] as const) {
         withoutDrawerRows(seed.bands, [seed.signalId])
       );
       expect(after.focusedRow).toBe(seed.targetId);
-      // The held row is drawn as the Inbox now holds it, so its card gains a line above the
-      // focused control naming whom the question waits on. The drawer keeps that control where
-      // it was and takes up the line with its scroll offset alone; the window does not move.
+      // The card says the item left the Inbox above the focused control. The drawer keeps that
+      // control in place and takes up the card's growth with its own scroll, not the window's.
       expect(before.focusTop).not.toBeNull();
       expect(after.focusTop).not.toBeNull();
       const grewAboveFocus =
@@ -467,6 +466,7 @@ for (const targetRows of [1, 2] as const) {
         Math.abs(after.drawerTop - before.drawerTop - grewAboveFocus),
         "drawer scroll after the remote write, beyond what the held card grew above the focus"
       ).toBeLessThanOrEqual(1);
+      await expect(row.getByText("This item left your Inbox.", { exact: true })).toBeVisible();
       await surface.getByRole("button", { exact: true, name: "Close" }).focus();
       await expect(row).toHaveCount(0);
       const left = await drawerReading(page, seed.targetId);

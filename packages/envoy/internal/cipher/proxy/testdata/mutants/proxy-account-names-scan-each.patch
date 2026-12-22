@@ -1,0 +1,30 @@
+# proxy-account-names-scan-each: a name the chooser has already read is found by reading every name
+# held before it, so a body naming tens of thousands of accounts costs seconds of broker CPU, and
+# holding 400,000 names minutes.
+# must fail: TestAHeldNameIsFoundInOneLook
+# Applied with patch -p1 from a copy.
+
+diff --git a/packages/envoy/internal/cipher/proxy/github_account.go b/packages/envoy/internal/cipher/proxy/github_account.go
+index ae3add66b50..3ca58c1fedf 100644
+--- a/packages/envoy/internal/cipher/proxy/github_account.go
++++ b/packages/envoy/internal/cipher/proxy/github_account.go
+@@ -435,14 +435,12 @@ type githubNameKey struct {
+ 
+ // add holds name, unless a name of the same key is held already.
+ func (n *githubNames) add(name githubName) {
+-	key := githubNameKey{name.account, name.repository, name.repositoryID}
+-	if n.held[key] {
+-		return
+-	}
+-	if n.held == nil {
+-		n.held = map[githubNameKey]bool{}
++	// MUTANT: a name already held is found by reading every name held before it.
++	for _, held := range n.list {
++		if held.account == name.account && held.repository == name.repository && held.repositoryID == name.repositoryID {
++			return
++		}
+ 	}
+-	n.held[key] = true
+ 	n.list = append(n.list, name)
+ }
+ 
