@@ -63,9 +63,10 @@ import (
 //     nowhere: for statesHold the lane carries no status of H, Dispatch's record holds none, and k3
 //     at H stays as it was (repository-hook-ignored). The same status posted as the webhook of the
 //     listener's App (statesWindowAppID) is copied onto the lane (app-hook-copied), and Dispatch's
-//     record holds it (status-row). The head now holds a row, and a status is no check run: k3 at H
-//     is published no for no_result with the CI case absent (app-hook-recorded), and the routes read
-//     it absent, naming no run of acme-unit there (routes-read-absent).
+//     record holds it (status-row). A commit status proves no check: for statesHold after it, k3 at
+//     H stays unknown for read_failed and is never published again (status-proves-no-check), no
+//     process read H from GitHub (lane-only), and the routes read it unread, saying a commit status
+//     proves no check and naming the context (routes-read-status).
 //   - repaired-through-lane: #n opens at H with acme-unit's check run in progress delivered, and
 //     GitHub holds its terminal failure, its suite and its workflow run, which no delivery brings.
 //     The CI repair reads exactly the check run, its suite and its workflow run, each once
@@ -432,19 +433,29 @@ func (g *ciEventsRows) statusFromAppHook() {
 		time.Sleep(100 * time.Millisecond)
 	}
 	g.requireCopies(head, appPosted, "app-hook-copied", "status")
-	absent := g.requireState(issue, head, appPosted, "the App webhook's status", "app-hook-recorded", "no", "no_result", "absent")
 	want := []statesStatusRow{{context: status.context, state: status.state}}
-	if rows := g.statusRows(head); !slices.Equal(rows, want) {
-		g.fail("status-row", "Dispatch's record holds the statuses %+v of %.12s, want %+v: the status the App's webhook sent", rows, head, want)
+	for recorded := time.Now().Add(statesHold); !slices.Equal(g.statusRows(head), want); time.Sleep(100 * time.Millisecond) {
+		if time.Now().After(recorded) {
+			g.fail("status-row", "within %s Dispatch's record holds the statuses %+v of %.12s, want %+v: the status the App's webhook sent",
+				statesHold, g.statusRows(head), head, want)
+		}
 	}
 	g.note("read back: Dispatch's record holds the status %s of %s at %.12s", status.state, status.context, head)
-	g.requireNeverYes(issue, head, from, "app-hook-recorded")
-	g.requireLaneOnly(head, from, absent)
-	g.requireReads(g.reads(issue, "routes-read-absent"), head, "routes-read-absent", ciEventsWant{
-		state: "no_result", ciCase: "absent", detail: []string{fmt.Sprintf("No CI run named %s is on %s", statesCIJob, head)},
-		answer: "no", reason: "no_result",
+	// A commit status proves no check: k3 at H stays unknown for read_failed, as before the status,
+	// so the settler publishes nothing new for it.
+	time.Sleep(statesHold)
+	if events := g.bus.statesOf(issue.key, "k3", head, appPosted); len(events) > 0 {
+		g.fail("status-proves-no-check", "k3 at %.12s changed after the App webhook's status: %s", head, eventLines(events))
+	}
+	g.requireNeverYes(issue, head, from, "status-proves-no-check")
+	for _, read := range g.feedingReads(head, from) {
+		g.fail("lane-only", "%.12s was read from GitHub (%s), so the state does not show the deliveries alone: %s", head, read, requestLines(g.github.readsOf(head, from)))
+	}
+	g.requireReads(g.reads(issue, "routes-read-status"), head, "routes-read-status", ciEventsWant{
+		state: "unread", ciCase: "read_failed", detail: []string{"a commit status proves no check", fmt.Sprintf("%q", statesCIJob)},
+		answer: "unknown", reason: "read_failed",
 	})
-	g.daemonHoldsState(issue, absent)
+	g.daemonHoldsState(issue, first)
 	g.noSettlerRequests(from)
 }
 
