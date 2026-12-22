@@ -9,7 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A code exchange's answer decides by its status alone (oauthrefusal.Outage). A 5xx, a 408 or a 429,
@@ -79,6 +81,8 @@ func TestCodeFlowExchangeReadsABodyThatBreaksOffAsAnOutage(t *testing.T) {
 			}
 			c.cut(issuer)
 			client := *flow.http
+			// The stalled row's subject is net/http's own Client.Timeout ending the body read; its
+			// timer runs on the wall clock, which no clock of the test's reaches.
 			client.Timeout = 300 * time.Millisecond
 			flow.http = &client
 			_, err := flow.Exchange(context.Background(), flowRedirect, "a-code", "a-nonce")
@@ -93,21 +97,23 @@ func TestCodeFlowExchangeReadsABodyThatBreaksOffAsAnOutage(t *testing.T) {
 // callback mid-answer - is the caller gone, not the issuer down: the exchange fails with the
 // caller's context error, not ErrIssuerUnavailable, so the broker writes no issuer_unreachable and
 // logs no ERROR for it. x/oauth2 reports the body read that failed without wrapping its error, so
-// only the read failure the recorder keeps names the caller's context. The token request's own
-// timeout is far longer than the caller's here, so only the caller ends the read.
+// only the read failure the recorder keeps names the caller's context. The caller's context ends
+// after the issuer flushes a partial body and the client receives its headers. The token request's
+// own timeout is far longer, so only the caller ends the read.
 func TestCodeFlowExchangeReadsACallerWhoLeavesMidBodyAsGone(t *testing.T) {
 	for _, c := range []struct {
 		name  string
-		leave func() (context.Context, context.CancelFunc)
+		leave func() (ctx context.Context, end func(), cancel context.CancelFunc)
 		want  error
 	}{
-		{"its deadline passes", func() (context.Context, context.CancelFunc) {
-			return context.WithTimeout(context.Background(), 300*time.Millisecond)
+		{"its deadline passes", func() (context.Context, func(), context.CancelFunc) {
+			fake := clocktest.New(time.Now())
+			ctx, cancel := fake.WithTimeout(context.Background(), 300*time.Millisecond)
+			return ctx, func() { fake.Advance(300 * time.Millisecond) }, cancel
 		}, context.DeadlineExceeded},
-		{"it is cancelled", func() (context.Context, context.CancelFunc) {
+		{"it is cancelled", func() (context.Context, func(), context.CancelFunc) {
 			ctx, cancel := context.WithCancel(context.Background())
-			time.AfterFunc(300*time.Millisecond, cancel)
-			return ctx, cancel
+			return ctx, cancel, cancel
 		}, context.Canceled},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -115,13 +121,30 @@ func TestCodeFlowExchangeReadsACallerWhoLeavesMidBodyAsGone(t *testing.T) {
 			if err := flow.Discover(context.Background()); err != nil {
 				t.Fatalf("Discover: %v", err)
 			}
-			issuer.StallToken(http.StatusOK)
+			stalled := issuer.StallToken(http.StatusOK)
+			ctx, end, cancel := c.leave()
+			defer cancel()
+			headers := make(chan struct{}, 1)
 			client := *flow.http
 			client.Timeout = 30 * time.Second
+			base := client.Transport
+			client.Transport = bodyHoldRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+				response, err := base.RoundTrip(request)
+				if err == nil {
+					headers <- struct{}{}
+				}
+				return response, err
+			})
 			flow.http = &client
-			ctx, cancel := c.leave()
-			defer cancel()
-			_, err := flow.Exchange(ctx, flowRedirect, "a-code", "a-nonce")
+			left := make(chan error, 1)
+			go func() {
+				_, err := flow.Exchange(ctx, flowRedirect, "a-code", "a-nonce")
+				left <- err
+			}()
+			testwait.Receive(t, "the issuer to flush the token answer's partial body", stalled)
+			testwait.Receive(t, "the client to receive the token answer's headers", headers)
+			end()
+			err := testwait.Receive(t, "the caller to leave while its token answer's body is incomplete", left)
 			if !errors.Is(err, c.want) || errors.Is(err, ErrIssuerUnavailable) {
 				t.Fatalf("Exchange whose caller's context ends mid-body (%s): err = %v, want %v and not ErrIssuerUnavailable", c.name, err, c.want)
 			}
@@ -205,6 +228,8 @@ func TestCodeFlowExchangeReadsTheCallerGoneOnlyFromItsOwnContext(t *testing.T) {
 			if c.leave {
 				client.Transport = leaveAfterAnswer{base: client.Transport, leave: cancel}
 			} else {
+				// This row's subject is net/http's own Client.Timeout, which the issuer outlasts; its
+				// timer runs on the wall clock, which no clock of the test's reaches.
 				client.Timeout = 200 * time.Millisecond
 			}
 			flow.http = &client
