@@ -1001,6 +1001,53 @@ func TestARootReopenedInItsLingerKeepsItsChildren(t *testing.T) {
 	}
 }
 
+// A member a person stopped in backlog stays in its tree's record when the tree's linger ends, and
+// a closed tree offers it nothing. A person's todo of it after that close asks for its work (R14 of
+// dispatch://INFRA-3570/spec): it is handed over as a tree of its own, by the linger end's own
+// fenced hand-over, and its event admits it as a root at a new generation carrying its run, with
+// its own architect started once. The closed root stays closed: it is not reopened and nothing
+// writes it todo.
+func TestAPersonsTodoOfABackloggedMemberOfAClosedTreeAdmitsItAsATreeOfItsOwn(t *testing.T) {
+	t.Parallel()
+	pool, admission, engine := seedFinishingTree(t)
+	apply(t, pool, admission, "root-parked", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
+	apply(t, pool, admission, "root-closed", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.closed", Status: "done", Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
+	apply(t, pool, admission, "planning-backlog", intake.DispatchIssue{Key: planning, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "backlog", Title: planning, Parent: finishedRoot, Rank: "B"}, engine)
+	finishBacklogStop(t, pool, admission, engine, planning)
+	expireLinger(t, pool, admission, engine)
+	if got, want := handOvers(t, pool), []string{heldTesting, inRetro, awaiting, inAccepting, unstarted}; !slices.Equal(got, want) {
+		t.Fatalf("hand-overs once the linger ended = %v, want %v: the member in backlog stays in the tree", got, want)
+	}
+	// The admission pass reads the linger at its own clock; the fixture's clock stands still, so
+	// the deadline the close armed is moved behind it, as time passing it would.
+	inTx(t, pool, func(tx pgx.Tx) {
+		if _, err := tx.Exec(context.Background(), `update issues set linger_until = $2 where key = $1`, finishedRoot, fixedNow.Add(-time.Minute)); err != nil {
+			t.Fatalf("end the linger of %s: %v", finishedRoot, err)
+		}
+	})
+
+	apply(t, pool, admission, "planning-todo", intake.DispatchIssue{Key: planning, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated", Status: "todo", Title: planning, Parent: finishedRoot, Rank: "B", AncestorInBacklog: new(false)}, engine)
+	settleOwedPasses(t, pool, admission)
+	if got, want := handOvers(t, pool), []string{heldTesting, inRetro, awaiting, inAccepting, unstarted, planning}; !slices.Equal(got, want) {
+		t.Fatalf("hand-overs after a person's todo of %s = %v, want %v", planning, got, want)
+	}
+
+	apply(t, pool, admission, "planning-handed-over", intake.DispatchIssue{Key: planning, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "todo", Title: planning, Parent: finishedRoot, Rank: "B", HandedOver: true, DaemonActor: true}, engine)
+	got := issue(t, pool, planning)
+	if got.Tree != planning || got.Phase != phase.Planning || got.Generation != 2 || got.Status != "in_progress" || got.BacklogAt != nil || architectStarts(t, pool, planning) != 1 {
+		t.Fatalf("the member after its todo = %#v with %d architect starts, want its own planning root at generation 2, its backlog episode ended, its architect started once",
+			got, architectStarts(t, pool, planning))
+	}
+	if root := issue(t, pool, finishedRoot); root.Status != "done" || root.Phase != phase.Done || root.Generation != 1 {
+		t.Fatalf("the closed root = %#v, want it still done at generation 1", root)
+	}
+	for _, effect := range effects(t, pool) {
+		if write, ok := effect.payload.(record.StatusWrite); ok && effect.issue == finishedRoot && write.Status == "todo" {
+			t.Fatalf("a todo of the closed root was queued: %+v", write)
+		}
+	}
+}
+
 func seedFinishingTree(t *testing.T) (*pgxpool.Pool, *Admission, intake.Handler) {
 	t.Helper()
 	pool := migratedPool(t)

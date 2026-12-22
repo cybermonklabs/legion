@@ -67,10 +67,13 @@ func OutOfWorkflow(status string) bool {
 }
 
 // EndChildRule is how an architect ends a child, in the short form that the daemon's refusals
-// and notices carry (dispatch://INFRA-3178 R6). The daemon takes the owning architect's done,
-// icebox or triage on a child as it takes a person's move (workflow's sessionStatusWrite); its
-// backlog never reaches the daemon, since Dispatch refuses an architect's backlog (only a person or
-// the project's controller stops work through backlog).
+// and notices carry (dispatch://INFRA-3178 R6). The daemon takes the owning architect's done or
+// triage on a child as it takes a person's move (workflow's sessionStatusWrite). Its backlog and
+// icebox never reach the daemon: Dispatch takes a move of a child into either, and out of either,
+// only from a person or the project's controller, and it takes no status of an architect on a
+// child that has started (Dispatch's api/issue_status_rights.go, R35 and R36 of
+// dispatch://INFRA-3570/spec). So a restart of a started child is the controller's: its icebox,
+// then its todo, which runs the child again, and the architect asks for it with escalate.
 // So the move is the architect's own status write in Dispatch, and no
 // operation of the legion tool makes it. Each thing the rule says stops a loss
 // that the move alone does not stop. A fold names its carrier, and the issues that wait on the
@@ -81,7 +84,7 @@ func OutOfWorkflow(status string) bool {
 // turn gets the notice that its phase work stops (workflow's tellKeptTurns). An open pull request
 // leaves the merge queue and closes unless its work should land, because the daemon changes no
 // pull request.
-// Icebox is for a person's request or a restart, and finished work is done. A child
+// Backlog and icebox are a person's or the controller's stop, and finished work is done. A child
 // already done takes no status, because a move out of done ends its production check. And a read
 // back after each move finds a move that the daemon set back.
 //
@@ -110,8 +113,8 @@ const EndChildRule = "End a child with your own status write in Dispatch. " +
 	"Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). " +
 	"When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). " +
 	"Do this before done, or at once after a done that you wrote first. " +
-	"Write icebox only when a person asked for that move, or as the first step of a restart. " +
-	"A restart is icebox, then rerun_child. " +
+	"Backlog and icebox are a person's or the project's controller's stop: Dispatch refuses both from you, and only a person or the controller moves a child out of either. " +
+	"To restart a child that has started, ask the controller with escalate, naming the child and why it must run again: the controller moves the child to icebox, and its todo then runs the child again. " +
 	"Say why in a dispatch comment. " +
 	"Write no status on a child that is already done, because a move out of done ends an open production check. " +
 	"After each move, read the child back (dispatch read --issue <KEY>). " +

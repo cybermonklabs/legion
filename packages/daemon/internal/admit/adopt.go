@@ -260,3 +260,42 @@ func (a *operation) adoptQueuedRoots(ctx context.Context, tx pgx.Tx, respectHold
 		take = a.readPass
 	}
 }
+
+// handOverClosedTreesReturns hands over, as a tree of its own, each member of issues whose backlog
+// stop a person's move out of backlog ended (record.Issue.ReturnsFromBacklog) while its tree is
+// closed: its root is done with no linger left to run (record.Lingering, at admission's clock), the
+// rule of the engine's closedTreesMember. The linger's end left that member in its tree because
+// Dispatch stopped it then, and the closed tree offers it no slot (record.Waiting), so without this
+// the person's move would start nothing. The move asks for the work, which runs as ordinary
+// admission runs a root that never ran (R14 of dispatch://INFRA-3570/spec): the engine ends the
+// member's backlog episode and queues the linger end's own fenced hand-over
+// (workflow's HandOverFromClosedTree), and the closed root stays closed. The root is read from the
+// pass's own records, or from the done roots they leave out (record.LineFacts.Roots), so the pass
+// reads nothing per issue. A key held is left for its own release. It says whether it handed any.
+func (a *operation) handOverClosedTreesReturns(ctx context.Context, tx pgx.Tx, issues []record.Issue, facts record.LineFacts, held func(string) bool) (bool, error) {
+	roots := make(map[string]record.Issue)
+	for _, issue := range issues {
+		if claim.IsTreeRoot(issue.Key, issue.Tree) {
+			roots[issue.Key] = issue
+		}
+	}
+	now := a.now()
+	handed := false
+	for _, member := range issues {
+		if claim.IsTreeRoot(member.Key, member.Tree) || !member.ReturnsFromBacklog() || held(member.Key) {
+			continue
+		}
+		root, ok := roots[member.Tree]
+		if !ok {
+			root, ok = facts.Roots[member.Tree]
+		}
+		if !ok || root.Status != record.DoneStatus || !root.Lingers() || record.Lingering(root, now) {
+			continue
+		}
+		if err := a.engine.HandOverFromClosedTree(ctx, tx, root, member); err != nil {
+			return handed, fmt.Errorf("hand %s over from the closed tree of %s: %w", member.Key, root.Key, err)
+		}
+		handed = true
+	}
+	return handed, nil
+}

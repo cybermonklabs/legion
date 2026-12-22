@@ -2,6 +2,7 @@ package admit
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"reflect"
@@ -411,6 +412,45 @@ func confirmNeverMerged(t *testing.T, pool *pgxpool.Pool, keys ...string) {
 			}
 		}
 	})
+}
+
+// finishBacklogStop runs, for the newest backlog stop row of key, what the daemon's outbox does once
+// that stop has ended every writer of the issue (internal/daemon's stopForBacklog, which no test of
+// this package can run): in one transaction it writes the stop ended where Dispatch still shows a
+// status the issue can return from (issues.backlog_stopped), ends the episode where Dispatch shows
+// done, icebox or triage, gives the issue's admission slot back and finishes the row; it then applies
+// the stop's end as an owed pass, through engine and admission, as the outbox does.
+func finishBacklogStop(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler, key string) {
+	t.Helper()
+	ctx := context.Background()
+	row := record.OutboxRow{Issue: key, Kind: record.OutboxKindBacklogStop}
+	if err := pool.QueryRow(ctx, `select id, payload from outbox where issue = $1 and kind = $2 order by id desc limit 1`,
+		key, string(record.OutboxKindBacklogStop)).Scan(&row.ID, &row.Payload); err != nil {
+		t.Fatalf("read the backlog stop of %s: %v", key, err)
+	}
+	payload, err := record.DecodeOutboxPayload(row)
+	if err != nil {
+		t.Fatalf("decode the backlog stop of %s: %v", key, err)
+	}
+	stop := payload.(record.BacklogStop)
+	inTx(t, pool, func(tx pgx.Tx) {
+		tag, err := tx.Exec(ctx, `update issues set
+			backlog_stopped = dispatch_status not in ('done', 'icebox', 'triage'),
+			backlog_at = case when dispatch_status in ('done', 'icebox', 'triage') then null else backlog_at end
+			where key = $1 and generation = $2 and tree = $3 and backlog_at = $4`, key, int64(stop.Generation), stop.Tree, stop.At)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("end the backlog stop %+v of %s: %d rows, %v; want its episode to stand", stop, key, tag.RowsAffected(), err)
+		}
+		if err := record.NewStore().ReleaseSlot(ctx, tx, key); err != nil {
+			t.Fatalf("give back the slot of %s at its backlog stop: %v", key, err)
+		}
+		if _, err := tx.Exec(ctx, `delete from outbox where id = $1`, row.ID); err != nil {
+			t.Fatalf("finish the backlog stop row of %s: %v", key, err)
+		}
+	})
+	if _, err := applyRankedFact(t, ctx, pool, "outbox", fmt.Sprintf("backlog-ended:%d", row.ID), intake.OwedPass{}, engine, admission); err != nil {
+		t.Fatalf("apply the end of the backlog stop of %s: %v", key, err)
+	}
 }
 
 // seedSlotted records key as a running root of its own tree: its record, its admission slot and

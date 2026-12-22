@@ -3336,6 +3336,20 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if respectHolds {
 		heldKeys = func(key string) bool { return a.held(key) || a.catchingUpFor(key) }
 	}
+	// A member Dispatch stopped in backlog stays in its tree when the tree's linger ends, and a
+	// closed tree offers it nothing; a person's move of it out of backlog after that is handed over
+	// here as a tree of its own (handOverClosedTreesReturns). Where one was, the records are read
+	// again, as after each write below.
+	handed, err := a.handOverClosedTreesReturns(ctx, tx, issues, facts, heldKeys)
+	if err != nil {
+		return 0, nil, err
+	}
+	if handed {
+		if read, err = a.readPass(ctx, tx); err != nil {
+			return 0, nil, err
+		}
+		issues, slots, facts = read.issues, read.slots, read.facts
+	}
 	_, changed, err := a.engine.ReconcileAwaiting(ctx, tx, a.project, issues, heldKeys)
 	if err != nil {
 		return 0, nil, fmt.Errorf("reconcile the roots waiting on a person: %w", err)

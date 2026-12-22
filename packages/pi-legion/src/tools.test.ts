@@ -16,6 +16,7 @@ import {
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { fakeDispatchFetch } from "@legion/envoy-client/test/fake-dispatch";
+import { keyedLayer } from "@legion/envoy-client/test/keyed-layer";
 import {
   createLegionDaemonClient,
   LegionDaemonApiError,
@@ -538,10 +539,13 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
     "phaseBackward",
     { grantId: "grant-208", to: "testing", reason: "the proof is thin", issue: "LEGION-209" },
   ]);
+  // release_children writes through the pane's own Dispatch, never through the daemon: with this
+  // pane's stand-in Dispatch refusing every read, the call fails and nothing reaches the daemon.
+  const beforeRelease = calls.length;
   await expect(
     run(architect, { op: "release_children", issues: ["LEGION-209"] })
-  ).resolves.toMatchObject({ details: {} });
-  expect(calls.at(-1)).toEqual(["waveRelease", { grantId: "grant-208", issues: ["LEGION-209"] }]);
+  ).resolves.toMatchObject({ isError: true });
+  expect(calls).toHaveLength(beforeRelease);
   await expect(
     run(architect, { op: "retry_or_escalate", issue: "LEGION-208", decision: "retry" })
   ).resolves.toMatchObject({ details: {} });
@@ -1012,6 +1016,87 @@ const gateTool = (
 /** The bodies of every registration the daemon was sent, in order. */
 const registrations = (calls: ReadonlyArray<readonly [string, object | undefined]>) =>
   calls.filter(([route]) => route === "gateRegister").map(([, body]) => body);
+
+// The managing architect releases a child it filed in triage by its own todo in Dispatch, written
+// through the pane's Dispatch client, so Dispatch judges it under the architect's own session: the
+// daemon's credential may not move a child out of triage. The tool calls no daemon route (the
+// daemon records the child from the todo's Dispatch event). A parent named after its child is
+// written first, and a child already todo is left as it is. A child in backlog or icebox is a
+// person's or the controller's stop: a wave that names one writes nothing, and that child stays
+// put.
+test("release_children sets a triage child todo under the architect's own Dispatch session, and leaves a person's backlog child put", async () => {
+  const issues: Record<string, { status: string; parent: string | null; last_seq: number }> = {
+    "LEGION-209": { status: "triage", parent: "LEGION-208", last_seq: 3 },
+    "LEGION-210": { status: "triage", parent: "LEGION-209", last_seq: 7 },
+    "LEGION-211": { status: "todo", parent: "LEGION-208", last_seq: 2 },
+    "LEGION-212": { status: "backlog", parent: "LEGION-208", last_seq: 5 },
+    "LEGION-213": { status: "icebox", parent: "LEGION-208", last_seq: 4 },
+  };
+  const writes: Array<{ key: string; body: unknown; authorization: string | null }> = [];
+  const board = fakeDispatchFetch({
+    handler: (call) => {
+      const key = call.url.pathname.replace("/api/v1/issues/", "");
+      const issue = issues[key];
+      if (issue === undefined) {
+        return Response.json({ code: "NOT_FOUND", error: key }, { status: 404 });
+      }
+      if (call.method === "PATCH") {
+        writes.push({
+          key,
+          body: JSON.parse(call.body),
+          authorization: call.headers.get("authorization"),
+        });
+        issue.status = "todo";
+        issue.last_seq += 1;
+      }
+      return Response.json({ key, title: key, ...issue });
+    },
+  });
+  const dispatch = async () =>
+    new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential(DISPATCH_TOKEN),
+      keyedLayer(board.fetchImpl) as typeof fetch
+    );
+  const { calls, daemon } = recordingDaemon({});
+  const run = (named: readonly string[]) =>
+    gateTool(daemon, dispatch).execute(
+      "",
+      { op: "release_children", issues: named },
+      undefined,
+      undefined,
+      context()
+    );
+
+  await expect(run(["LEGION-210", "LEGION-209", "LEGION-211"])).resolves.toMatchObject({
+    details: { released: ["LEGION-209", "LEGION-210"], alreadyTodo: ["LEGION-211"] },
+  });
+  expect(writes).toEqual([
+    {
+      key: "LEGION-209",
+      body: expect.objectContaining({ status: "todo", expected_sequence: 3 }),
+      authorization: `Bearer ${DISPATCH_TOKEN}`,
+    },
+    {
+      key: "LEGION-210",
+      body: expect.objectContaining({ status: "todo", expected_sequence: 7 }),
+      authorization: `Bearer ${DISPATCH_TOKEN}`,
+    },
+  ]);
+  expect(calls).toEqual([]);
+
+  issues["LEGION-214"] = { status: "triage", parent: "LEGION-208", last_seq: 1 };
+  const refused = await run(["LEGION-214", "LEGION-212", "LEGION-213"]);
+  expect(refused.isError).toBe(true);
+  expect(JSON.stringify(refused.content)).toContain(
+    "release_children wrote nothing. LEGION-212 is in backlog, a person's or the project's controller's stop: leave it out. " +
+      "LEGION-213 is in icebox, a person's or the project's controller's stop: leave it out. Release the rest without it."
+  );
+  expect(writes).toHaveLength(2);
+  expect(issues["LEGION-212"]?.status).toBe("backlog");
+  expect(issues["LEGION-214"]?.status).toBe("triage");
+  expect(calls).toEqual([]);
+});
 
 test("register_gate takes the document reference the Dispatch tools take, and registers its id", async () => {
   const { calls, daemon } = recordingDaemon({});
@@ -3362,10 +3447,7 @@ test("the controller reads the state without a grant and sets an issue's status 
   const noSequence =
     "set_status requires sequence, the last_seq of your newest reading of the issue";
   const refusals = [
-    [
-      { op: "set_status", issue: "LEGION-208", status: "done", sequence: 10 },
-      "todo, icebox",
-    ],
+    [{ op: "set_status", issue: "LEGION-208", status: "done", sequence: 10 }, "todo, icebox"],
     [
       { op: "set_status", issue: "LEGION-208", status: "backlog", sequence: 10 },
       "dispatch issue-update --issue LEGION-208 --status backlog",
