@@ -482,7 +482,6 @@ type Report struct {
 	GitHubUnread bool
 	Rating       int64
 	Reason       string
-	MustRate     bool
 	// OwnClaim says Claim is the role's own claim of the issue (claim.NewToken), which the scope of a
 	// report that names no task reads.
 	OwnClaim bool

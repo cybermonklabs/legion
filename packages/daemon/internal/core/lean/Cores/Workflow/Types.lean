@@ -567,7 +567,6 @@ structure Report where
   gitHubUnread : Bool
   rating : Int64
   reason : String
-  mustRate : Bool
   ownClaim : Bool
   read : AttestationRead
   place : Int64

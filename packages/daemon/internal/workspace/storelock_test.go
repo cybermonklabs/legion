@@ -608,8 +608,8 @@ func (l *issueLock) Unlock() { l.shared.holder.Store(nil); l.shared.mu.Unlock() 
 // before its own checkout, so no checkout could ever start beside this one. A provision that
 // returns while a checkout is held is no overlap either, and ends the hold. Any other hold ends
 // when the other checkout starts, however long a loaded machine takes over the other provision's
-// commands; giveUpAt (testwait.Remaining, read when the runner is built) bounds only a jj that
-// never returns.
+// commands; giveUpAt (testwait.Remaining, read when the runner is built, before the test's wait
+// for the provisions begins) bounds only a jj that never returns.
 type overlapRunner struct {
 	*recordingRunner
 	lock *sharedStoreLock
@@ -652,7 +652,7 @@ func (r *overlapRunner) Run(ctx context.Context, command Command) (Result, error
 			return Result{}, fmt.Errorf("%s's provision returned while %s's checkout waited for another to start beside it", other, issue)
 		}
 	case <-giveUp.C:
-		return Result{}, fmt.Errorf("the checkouts never overlapped: no other issue's checkout started beside %s's before its testwait bound expired", issue)
+		return Result{}, fmt.Errorf("the checkouts never overlapped: no other issue's checkout started beside %s's before its hold ended at %s", issue, r.giveUpAt.Format(time.RFC3339Nano))
 	}
 	return r.recordingRunner.Run(ctx, command)
 }
@@ -684,8 +684,11 @@ func TestTwoIssuesProvisionedAtOnceOverlapOnlyInTheirCheckouts(t *testing.T) {
 		run.issueOf[working.Dir] = issue
 	}
 
+	// The provisions report to the test goroutine, which reads what they answered once both have
+	// returned, so neither touches t after a wait for them that gave up.
 	var wg sync.WaitGroup
 	results := make(map[string]Workspace)
+	failures := make(map[string]error)
 	var resultsMu sync.Mutex
 	for _, issue := range issues {
 		wg.Add(1)
@@ -696,16 +699,23 @@ func TestTwoIssuesProvisionedAtOnceOverlapOnlyInTheirCheckouts(t *testing.T) {
 			mine.Issue = issue
 			mine.StoreLock = &issueLock{shared: lock, issue: issue}
 			working, err := Provision(context.Background(), run, mine)
+			resultsMu.Lock()
+			defer resultsMu.Unlock()
 			if err != nil {
-				t.Errorf("Provision %s: %v", issue, err)
+				failures[issue] = err
 				return
 			}
-			resultsMu.Lock()
 			results[issue] = working
-			resultsMu.Unlock()
 		}(issue)
 	}
-	wg.Wait()
+	// 15 s past the end of the hold at giveUpAt, so a hold that saw no overlap fails the row with
+	// its own error first.
+	testwait.Returns(t, "the two concurrent Provisions to return", wg.Wait, testwait.Span(testwait.DefaultSpan+15*time.Second))
+	for _, issue := range issues {
+		if err := failures[issue]; err != nil {
+			t.Errorf("Provision %s: %v", issue, err)
+		}
+	}
 	if worst := run.worstStore.Load(); worst != 1 {
 		t.Errorf("%d of the clone's commands ran at once, want one at a time", worst)
 	}

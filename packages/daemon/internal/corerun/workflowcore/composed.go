@@ -74,6 +74,10 @@ func (c composedCore) LockComposition(ctx context.Context, tx pgx.Tx, subject st
 		return 0, fmt.Errorf("read the project obligation table: %w", err)
 	}
 	if !held {
+		// Recovering the point high-water mark reads spent events of all the project's issues.
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return 0, err
+		}
 		prefix := "point:" + project + ":"
 		if _, err := tx.Exec(ctx, `insert into core_obligation_tables (core, project, state)
 			select $1, $2, jsonb_build_object('Table', jsonb_build_object('LastEffect', coalesce(max(substr(key, length($3) + 1)::bigint), 0)))
@@ -325,7 +329,7 @@ func (c composedCore) carryTable(ctx context.Context, tx pgx.Tx, project, subjec
 		// no agent, the controller included, is told (record.ObligationAlert).
 		text := fmt.Sprintf("Obligation %s %s episode %d remains open at its alert point; no agent carries it, "+
 			"and it joins the project's outage item if it is still open at its outage point.", ref.Kind, ref.Subject, ref.Episode)
-		_, startError, found, err := c.startErrorOf(ctx, tx, project, ref)
+		startError, found, err := c.startErrorOf(ctx, tx, project, subject, ref)
 		if err != nil {
 			return fmt.Errorf("read the alert point's start error: %w", err)
 		}
@@ -338,7 +342,7 @@ func (c composedCore) carryTable(ctx context.Context, tx pgx.Tx, project, subjec
 		}
 		return c.Core.flow.Enqueue(ctx, tx, subject, alert)
 	case composed.OutageJoin:
-		issue, startError, found, err := c.startErrorOf(ctx, tx, project, ref)
+		startError, found, err := c.startErrorOf(ctx, tx, project, subject, ref)
 		if err != nil {
 			return fmt.Errorf("read the outage's exact start failure: %w", err)
 		}
@@ -347,10 +351,10 @@ func (c composedCore) carryTable(ctx context.Context, tx pgx.Tx, project, subjec
 			lastError = startError
 		}
 		if _, err := tx.Exec(ctx, `insert into core_outage_origins (core, project, item, issue)
-			values ($1,$2,$3,$4) on conflict (core, project, item) do nothing`, Name, project, effect.Item, issue); err != nil {
+			values ($1,$2,$3,$4) on conflict (core, project, item) do nothing`, Name, project, effect.Item, subject); err != nil {
 			return fmt.Errorf("record the outage's origin: %w", err)
 		}
-		return c.Core.flow.Enqueue(ctx, tx, issue, record.CoreOutage{Project: project, Action: "join", Item: effect.Item,
+		return c.Core.flow.Enqueue(ctx, tx, subject, record.CoreOutage{Project: project, Action: "join", Item: effect.Item,
 			Effect: int64(effect.ID), Obligation: ref, LastError: lastError})
 	case composed.OutageEnd:
 		var issue string
@@ -365,31 +369,23 @@ func (c composedCore) carryTable(ctx context.Context, tx pgx.Tx, project, subjec
 	return fmt.Errorf("unknown table effect %q while applying %s", effect.Kind, subject)
 }
 
-// startErrorOf is the issue the live obligation ref opened on, its live projection's (written in
-// the apply that opened it, and standing while a point of it applies), and the start error
-// recorded against its owed start at that generation (core_start_errors, which the engine writes
-// when it refuses or fails the step's start), found false where none is recorded or ref is no step
-// obligation.
-func (c composedCore) startErrorOf(ctx context.Context, tx pgx.Tx, project string, ref *record.ObligationRef) (string, string, bool, error) {
-	var issue string
+// startErrorOf reads the error for this issue's exact obligation and generation.
+// A non-step obligation has no recorded step start error.
+func (c composedCore) startErrorOf(ctx context.Context, tx pgx.Tx, project, issue string, ref *record.ObligationRef) (string, bool, error) {
 	var generation int64
-	if err := tx.QueryRow(ctx, `select issue, generation from core_live_obligations
-		where core = $1 and project = $2 and kind = $3 and subject = $4 and episode = $5`,
-		Name, project, ref.Kind, ref.Subject, ref.Episode).Scan(&issue, &generation); err != nil {
-		return "", "", false, fmt.Errorf("read the obligation's issue and generation: %w", err)
+	if err := tx.QueryRow(ctx, `select generation from core_live_obligations
+		where core = $1 and project = $2 and issue = $3 and kind = $4 and subject = $5 and episode = $6`,
+		Name, project, issue, ref.Kind, ref.Subject, ref.Episode).Scan(&generation); err != nil {
+		return "", false, fmt.Errorf("read the obligation's issue and generation: %w", err)
 	}
 	if ref.Kind != workflow.ObligationStep {
-		return issue, "", false, nil
+		return "", false, nil
 	}
 	reader, ok := c.Core.store.(startFailureReader)
 	if !ok {
-		return "", "", false, fmt.Errorf("store reader is unavailable")
+		return "", false, fmt.Errorf("store reader is unavailable")
 	}
-	text, found, err := reader.StartFailure(ctx, tx, project, issue, generation, ref.Episode)
-	if err != nil {
-		return "", "", false, err
-	}
-	return issue, text, found, nil
+	return reader.StartFailure(ctx, tx, project, issue, generation, ref.Episode)
 }
 
 // readProject is project's saved composed state (decodeProjectState). A project no apply has yet
@@ -445,6 +441,15 @@ func (c composedCore) PointEvent(ctx context.Context, tx pgx.Tx, p corerun.Point
 	ref := composed.ID{Kind: p.Kind, Subject: p.Subject, Episode: p.Episode}
 	if !slices.ContainsFunc(state.Table.Entries, func(entry composed.Entry) bool { return entry.ID == ref }) {
 		return composed.WorkflowEvent{}, false, nil
+	}
+	var owns bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from core_live_obligations
+		where core = $1 and project = $2 and issue = $3 and kind = $4 and subject = $5 and episode = $6)`,
+		Name, p.Project, p.Issue, ref.Kind, ref.Subject, ref.Episode).Scan(&owns); err != nil {
+		return composed.WorkflowEvent{}, false, fmt.Errorf("read the live obligation's owner: %w", err)
+	}
+	if !owns {
+		return composed.WorkflowEvent{}, false, fmt.Errorf("point issue %s does not own the live obligation %s %s episode %d", p.Issue, ref.Kind, ref.Subject, ref.Episode)
 	}
 	return composed.WorkflowTableEvent(composed.PointEvent(p.Due, ref, composed.Point(p.Point))), true, nil
 }
