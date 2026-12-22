@@ -2962,6 +2962,22 @@ The front door is built only where the tailnet group is set: `tailnetDnsName`, `
 With that group unset the component registers none of the front door's pods, Services, policies,
 accounts, Secrets or ConfigMap. The rest of this section is about a deployment that has one.
 
+`tailscaleImage` is the image of each front-door pod's `cert-seed`, `tailscale` and `advertiser`
+containers, and the `tailscale` container's tailscaled serves the front door. Pin
+`ghcr.io/cybermonklabs/legion/frontdoor-tailscale` at a digest that
+`.github/workflows/frontdoor-tailscale-image.yaml` pushed from `main`, not upstream's
+`tailscale/tailscale`. Upstream's Serve proxy keeps Go's transparent decompression on
+(`ipn/ipnlocal/serve.go`, `reverseProxy.getTransport`, in v1.104.7 to at least v1.107.0-pre).
+For a client that sends no `Accept-Encoding`, it asks the app for gzip, decodes the answer and
+keeps the gzip representation's `ETag` on the identity bytes. A conditional read of an answer
+with a strong `ETag`, such as `GET /api/v2/openapi`, then gets the wrong `304` or `200`. That
+image is upstream's image at the same version
+(`packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile`), with only tailscaled
+rebuilt with that decompression off, by upstream's own Go toolchain, whose version output the build
+holds to upstream's, and built for linux/amd64 only, where upstream's index carries other
+platforms too. Its build runs a test that reads each representation through the tailscaled it
+built. Rebuild it, and move this pin, at each Tailscale upgrade.
+
 The front door's `frontDoorReplicas` pods each run a tailnet node of their own, registered under
 the pod's name (`TS_HOSTNAME` from `metadata.name`), and all of them host one Tailscale Service,
 `svc:<hostname>`, so `https://<hostname>.<tailnetDnsName>`, and without `natsInCluster` the SOCKS5
@@ -4705,7 +4721,7 @@ tailnet needs the component's own network, since a mount target goes in each sub
 | `databaseMasterSecretProtection` | `key-and-policy` | For a made database: create a key and restrict the managed secret to the bootstrap execution role. `policy` keeps the existing key and adds the policy; `none` makes neither. Refused with `existingDatabaseServer`. See [Safe defaults](#safe-defaults). |
 | `databaseClientImage` | `postgres:16.11-alpine` by the digest the dump runs | The PostgreSQL client the bootstrap and restore run. It must be Alpine-based because the restore runs `apk add aws-cli`. A tag is taken too. See [Safe defaults](#safe-defaults). |
 | `listener` | one of the two | `{listenerArn, loadBalancerArnSuffix, loadBalancerDnsName, loadBalancerSecurityGroupId, rulePriority, hostname}`: an internal load balancer listener Dispatch answers on |
-| `tailnet` | one of the two | `{image, clientSecretArn, tags, hostname, dnsName}`: a Tailscale sidecar serving HTTPS at `dnsName` |
+| `tailnet` | one of the two | `{image, clientSecretArn, tags, hostname, dnsName}`: a Tailscale sidecar serving HTTPS at `dnsName`. Its Serve proxy is the one `gcp:Dispatch`'s front door runs, so upstream's `image` has the same fault: an answer to a client that sends no `Accept-Encoding` carries the gzip representation's `ETag` on the identity bytes ([The front door](#the-front-door)). |
 | `privateDns` | none | `{namespaceId, serviceLogicalName?}`: registers the listener's hostname in your Cloud Map namespace |
 | `agentTokenSecretArn`, `signingKeySecretArn` | random values in secrets it makes | secrets you hold |
 | `githubAppPemSecretArn` + `githubAppClientId` | the GitHub App off | both or neither |
@@ -5295,9 +5311,11 @@ flag and this section.
 
 `envoy-infra topology apply` makes the stores in `topology.Declared()` and compares
 existing stores with their declared settings.
-The table contains `ENVOY_CI_REVISIONS`, its pull durable `dispatch-ci-revisions`, the bucket
-`envoy_listener`, `ENVOY_MEASURE`, the bucket `legion_tasks`, and `ENVOY_CI_EVENTS` with
-ClickHouse's pull durable `clickhouse-ci`.
+The table contains `ENVOY_CI_REVISIONS` with `dispatch-ci-revisions`, the key-value buckets
+`envoy_listener` and `legion_tasks`, `ENVOY_MEASURE`, and `ENVOY_CI_EVENTS` with
+`clickhouse-ci`. It also contains `ENVOY_INTAKE_DELIVERIES` with `envoy-intake-github` and
+`envoy-intake-slack`, and the object store `envoy_intake_bodies`. Apply these intake rows before
+starting the [webhook intake receiver](../cmd/intake-receiver/README.md).
 The revisions stream uses interest retention, file storage, three replicas and discard new.
 It has no age limit: its byte limit is a capacity budget, not an expiry.
 Its durable must exist before publication starts, because interest retention keeps no revision
@@ -5336,14 +5354,15 @@ envoy-infra topology list --json
 `fileStore`, the bytes each hub member's JetStream file store needs for the byte limits of the
 stores that have one, with a tenth more for Raft logs and snapshots (`internal/topology.FileStore`;
 an unbounded bucket adds nothing), and `stores`, each with its `name`, `kind`, `owner`,
-`maxBytes`, `maxMsgs`, `maxAge`, `replicas` and `consumers`.
+`maxBytes`, `maxMsgs`, `maxAge`, `replicas` and `consumers`. The `kind` is `stream`, `bucket`
+(key-value) or `object`; the last two use their backing stream name, `KV_<bucket>` or `OBJ_<bucket>`.
 Without `--json` it is a usage error.
 
-The token identifies a service listed as `topology/-/*=<account>` in `BROKER_NATS_SERVICES`.
-The broker must know the `topology` kind before it can admit the Job.
-On a hub without an auth callout, replace `--token-file` with `--seed-file <path>` and give the
-seeded user a copy of `natsgrant.Topology()` as its permissions.
-Exactly one credential flag is required.
+For a token file, list its service identity as `topology/-/*=<account>` in `BROKER_NATS_SERVICES`.
+To apply from Google Cloud, use `--google-audience <audience>` instead and list the workload's
+service account as `topology/-/*=google:<service account email>`. Use the audience the broker
+verifies for NATS. On a hub without an auth callout, use `--seed-file <path>` and give the seeded
+user a copy of `natsgrant.Topology()` as its permissions. Choose exactly one credential flag.
 `apply` and `check` use the inbox prefix `_INBOX_envoy._topology` (`natsgrant.TopologyInbox`).
 
 `check` reads the configuration of each declared stream and of each declared durable as nats-server returns it, and compares every key of it.
@@ -7209,13 +7228,9 @@ both are asked for by the user `service`, and two entries of one account for tha
 refused at the broker's start, naming both. A broker older than this release refuses to start on
 either entry, as an entry of an unknown kind.
 
-`natsgrant.Topology()` is the grant of the topology service, the provisioning Job that makes and
-checks the stores of the public `topology` table (`envoy-infra topology apply` and `check`,
-below): `ENVOY_CI_REVISIONS` with its durable `dispatch-ci-revisions`, the bucket
-`envoy_listener`, `ENVOY_MEASURE`, the bucket `legion_tasks` and `ENVOY_CI_EVENTS` with its durable
-`clickhouse-ci`. Its lists are built from that
-table (`topology.Declared()`), so a store reaches the grant only through a row of the table. It
-publishes `$JS.API.INFO`; for each declared stream, a bucket's `KV_<bucket>` included,
+`natsgrant.Topology()` is the provisioning grant for the [public topology table](#envoy-infra-topology).
+The authoritative inventory is `envoy-infra topology list --json`. The grant publishes
+`$JS.API.INFO` and, for every declared stream (including `KV_<bucket>` and `OBJ_<bucket>`),
 `$JS.API.STREAM.INFO.<name>`, `$JS.API.STREAM.CREATE.<name>` and `$JS.API.STREAM.UPDATE.<name>`
 by the stream's exact name; and for each declared consumer,
 `$JS.API.CONSUMER.INFO.<stream>.<durable>`, `$JS.API.CONSUMER.CREATE.<stream>.<durable>` and
@@ -7227,11 +7242,11 @@ wildcard over a stream or a consumer and nothing of `ENVOY_NOTIFICATIONS`, and i
 no acknowledgement, no delete of a stream or a consumer, no stored-message get and no direct get.
 What its names do not hold back: a stream create or update carries a configuration of the caller's
 choosing, whose source or republish can read any stream of the account (`released`, above), and a
-consumer create carries one too, so while `dispatch-ci-revisions` or `clickhouse-ci` is absent a
-holder can create it as a push consumer that delivers each revision or CI-lane message to a subject
-of its choosing. NATS checks no
-request's body, so only the provisioning Job's service account holds the kind, and its token
-reaches no serving process; on a hub with no auth callout the same reach is a static user's
+consumer create carries one too, so while a declared durable is absent a holder can create it
+as a push consumer that delivers to a subject of its choosing. This applies to the intake
+route durables as well as to the CI durables. NATS does not restrict the configuration in the
+request body, so only the provisioning Job's service account holds the kind and its token reaches
+no serving process. On a hub without an auth callout the same reach is a static user's
 long-lived seed, whose permissions are a copy of `natsgrant.Topology()`. As every grant that holds
 a JetStream API request, it can have the server publish a JetStream answer on a reply subject of
 its choosing (`released`, above). The table holds every project's revisions, so the grant cannot
@@ -7710,4 +7725,4 @@ Its body-stream message-get and purge calls are stream-wide because NATS cannot 
 The receiver restricts their use to its own attempt objects.
 Its one subscription is `_INBOX_envoy._intake_receiver.>`.
 The grant has no stream creation/update, delivery read, notification or CI-store permission.
-This wrapper creates no deployment or topology; provision the stores separately from `internal/intake/stores.Declared` (or, for test and harness clusters, `go run ./internal/intake/stores/testdata/provision` from `packages/envoy`).
+This wrapper creates no deployment or topology. Provision the canonical `topology.Intake` stores with `envoy-infra topology apply`. For test and harness clusters, run `go run ./internal/intake/stores/testdata/provision` from `packages/envoy`.

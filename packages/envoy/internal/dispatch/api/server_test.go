@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -82,22 +84,50 @@ import (
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const apiTestParallelism = 8
 
-// TestMain sets the package's default -parallel (apiTestParallelism) and runs its tests through
-// the Dispatch harness's Main, which waits for their databases to drop and drops the templates the
-// binary made for itself (Open's, the server's, stays on the server), and inside it through
-// testnats.Main, which removes the NATS server the CI verification tests share; each merge-window
-// harness's origin is a copy of the one built for the binary (mergewindowtest.Run). The contract
-// rows' broker databases are each a test's own (brokerstoretest.URL), dropped in that test's
-// cleanup, so no broker harness wraps the run. Once the tests end it removes the counted test
-// binary that the walks of the list of terms share (removeCountedWalkBuild).
+// TestMain sets the package's default -parallel (apiTestParallelism), points the default logger at
+// a file (sendDefaultLoggerToFile) and runs its tests through the Dispatch harness's Main, which
+// waits for their databases to drop and drops the templates the binary made for itself (Open's,
+// the server's, stays on the server), and inside it through testnats.Main, which removes the NATS
+// server the CI verification tests share; each merge-window harness's origin is a copy of the one
+// built for the binary (mergewindowtest.Run). The contract rows' broker databases are each a
+// test's own (brokerstoretest.URL), dropped in that test's cleanup, so no broker harness wraps the
+// run. Once the tests end it removes the counted test binary that the walks of the list of terms
+// share (removeCountedWalkBuild).
 func TestMain(m *testing.M) {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
+	if err := sendDefaultLoggerToFile(); err != nil {
+		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
+		os.Exit(1)
+	}
 	code := storetest.Run(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) })
 	removeCountedWalkBuild()
 	os.Exit(code)
+}
+
+// sendDefaultLoggerToFile points the log package's output, which slog.Default() writes through, at
+// a file of the run's own, kept after the run and named on standard error before any test runs:
+// dispatch-api-default-logger-*.log in the directory where Bazel keeps a test's undeclared outputs
+// ($TEST_UNDECLARED_OUTPUTS_DIR), or in the system's temporary directory under a plain go test,
+// which os.CreateTemp's empty directory names, the placement testtmp asks of a directory TestMain
+// owns. It answers the error that kept it from making the file, and the default stays as it was.
+// Code the servers run that logs to the default itself, and a server built with no logger, would
+// otherwise write on the binary's standard error from any goroutine, and rules_go's test wrapper
+// copies standard output and standard error into one log in chunks of its own, so such a line
+// could land inside one of testing's lines, which test2json then reads as another test. A test
+// that sets its own default (logtest.SetDefault) replaces the file for its own span, and logtest
+// puts it back. The file stays open until the process exits, so a goroutine that logs while
+// TestMain tears down still writes to it.
+func sendDefaultLoggerToFile() error {
+	file, err := os.CreateTemp(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), "dispatch-api-default-logger-*.log")
+	if err != nil {
+		return fmt.Errorf("make the default logger's file: %w", err)
+	}
+	log.SetOutput(file)
+	fmt.Fprintf(os.Stderr, "dispatch api tests: the default logger writes to %s\n", file.Name())
+	return nil
 }
 
 // sharedAgentTokens is a DISPATCH_AGENT_TOKEN setting parsed as the server parses it at boot.
@@ -236,12 +266,12 @@ type testServerOptions struct {
 	// (connectBrowserPeer) can open a document's socket as alice, as a person's editor does; false
 	// is every test that edits no document through its socket.
 	documentSocket bool
-	// documentLogger is where the document service writes its lines (docs.Deps.Logger): nil is the
-	// default logger, and a test that reads the service's lines passes one of its own, so it runs
+	// documentLogger is where the document service writes its lines (docs.Deps.Logger): nil is
+	// testServerLogger's, and a test that reads the service's lines passes one of its own, so it runs
 	// beside the others.
 	documentLogger *slog.Logger
 	// logger is where the server writes its lines (Deps.Logger): its access-log lines, its mention
-	// sender's and those of the routes and loops that write through it. Nil is the default logger,
+	// sender's and those of the routes and loops that write through it. Nil is testServerLogger's,
 	// and a test that reads the server's lines passes one of its own (serverLog), so it runs beside
 	// the others.
 	logger *slog.Logger
@@ -444,7 +474,7 @@ type testServerOptions struct {
 	// questionMapHooks installs synchronization hooks inside readSourceQuestionMap for snapshot tests.
 	questionMapHooks *questionMapReadHooks
 	// graphExcerptLogs is where the reference graph's read logs its excerpts' task-form comments
-	// (server.graphExcerptLogs); nil is the default logger. A test that counts a read's events
+	// (server.graphExcerptLogs); nil is testServerLogger's. A test that counts a read's events
 	// passes a logger of its own, so it runs beside the others.
 	graphExcerptLogs *slog.Logger
 }
@@ -585,6 +615,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	if options.documentClock != nil && options.settle != 0 {
 		t.Fatalf("testServerOptions: settle (%v) and documentClock are both set: a document service on documentClock runs production's settle (docs.DefaultSettle), so leave settle zero", options.settle)
 	}
+	logs := testServerLogger(t)
 	settle := options.settle
 	if options.documentClock == nil && settle == 0 {
 		settle = 20 * time.Millisecond
@@ -616,7 +647,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	}
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
-		Origins: origins, Logger: options.documentLogger, DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
+		Origins: origins, Logger: cmp.Or(options.documentLogger, logs), DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
 	})
 	// The shutdown runs through the shared wait, on a context that ends where that wait gives up:
 	// Shutdown's drain budget runs on the service's clock, which a test that passed a fake
@@ -709,7 +740,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		ListenerRosterUncached:   options.listenerRosterUncached,
 		MergeWindowQueueCaps:     options.mergeWindowQueueCaps,
 		Clock:                    options.clock,
-		Logger:                   options.logger,
+		Logger:                   cmp.Or(options.logger, logs),
 		NativeRemoval:            options.nativeRemoval,
 		CIRecords:                options.ciRecords,
 
@@ -751,7 +782,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		served.questionBlocksCache = options.questionBlocksCache
 	}
 	served.questionMapHooks = options.questionMapHooks
-	served.graphExcerptLogs = options.graphExcerptLogs
+	served.graphExcerptLogs = cmp.Or(options.graphExcerptLogs, logs)
 	served.withRelatedBound(options.relatedBound)
 	// The quiet wait (awaitQuietDatabase) finds the server by its database's name and waits out its
 	// background work and its document service's; registerQuietServerUntil counts its read workers too.
@@ -762,6 +793,98 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	// so a test that did not wait for them would close its database under a worker still writing.
 	atEnd(func() { waitBackgroundOf(t, served) })
 	return mux, database, deps, served
+}
+
+// processDefaultLogger is the default logger as the test binary starts, before any test makes
+// another the default (logtest.SetDefault).
+var processDefaultLogger = slog.Default()
+
+// testServerLogger is the logger a test server writes its lines through where its test passes
+// none of its own (testServerOptions' logger, documentLogger and graphExcerptLogs): the text
+// handler cmd/dispatch installs, over t's own output (testing.TB.Output), where testing writes
+// each line as it writes its -v lines, one whole line at a time. The default logger would write
+// on the binary's standard error from whichever goroutine logs, and rules_go's test wrapper copies
+// the binary's standard output and standard error into one log in chunks of its own, so such a
+// line could land inside one of testing's lines, which test2json then reads as another test's
+// name. While a test has made another logger the default (captureLog, logtest.SetDefault), and
+// once t's cleanups have run, each line goes to the default instead (testServerHandler).
+func testServerLogger(t testing.TB) *slog.Logger {
+	handler := testServerHandler{
+		output: &testOutput{},
+		own:    slog.NewTextHandler(t.Output(), nil),
+		derive: func(handler slog.Handler) slog.Handler { return handler },
+	}
+	testcleanup.Add(t, handler.output.end)
+	return slog.New(handler)
+}
+
+// testOutput says whether a test's output still takes its server's lines. A goroutine of the
+// server can log after the test's cleanups have run, and testing keeps such a line in the ended
+// test's buffer, which it never prints, while other tests run, and panics at one once every test
+// has ended.
+type testOutput struct {
+	// mu is held across each write to the test's output, so that none starts once end returns.
+	mu    sync.Mutex
+	ended atomic.Bool
+}
+
+func (o *testOutput) end() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.ended.Store(true)
+}
+
+// testServerHandler writes each record to the test's output (own), except while the default
+// logger is another than the one the binary started with (processDefaultLogger), so that a test
+// that reads a server's lines from the default it set still reads them, and once the test has
+// ended, so that a late line is kept in the file TestMain points the default at
+// (sendDefaultLoggerToFile). Then the record goes to the default's handler, with the attributes and
+// groups the server added through With and WithGroup (derive).
+type testServerHandler struct {
+	output *testOutput
+	own    slog.Handler
+	derive func(slog.Handler) slog.Handler
+}
+
+// toDefault is the default's handler, derived as the server derived this one, while records go to
+// the default.
+func (h testServerHandler) toDefault() (slog.Handler, bool) {
+	if current := slog.Default(); current != processDefaultLogger || h.output.ended.Load() {
+		return h.derive(current.Handler()), true
+	}
+	return nil, false
+}
+
+func (h testServerHandler) Enabled(ctx context.Context, level slog.Level) bool {
+	if handler, ok := h.toDefault(); ok {
+		return handler.Enabled(ctx, level)
+	}
+	return h.own.Enabled(ctx, level)
+}
+
+func (h testServerHandler) Handle(ctx context.Context, record slog.Record) error {
+	h.output.mu.Lock()
+	defer h.output.mu.Unlock()
+	if handler, ok := h.toDefault(); ok {
+		return handler.Handle(ctx, record)
+	}
+	return h.own.Handle(ctx, record)
+}
+
+func (h testServerHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return testServerHandler{
+		output: h.output,
+		own:    h.own.WithAttrs(attrs),
+		derive: func(handler slog.Handler) slog.Handler { return h.derive(handler).WithAttrs(attrs) },
+	}
+}
+
+func (h testServerHandler) WithGroup(name string) slog.Handler {
+	return testServerHandler{
+		output: h.output,
+		own:    h.own.WithGroup(name),
+		derive: func(handler slog.Handler) slog.Handler { return h.derive(handler).WithGroup(name) },
+	}
 }
 
 // waitBackgroundOf waits out served's background work at a test's end. A handler may be held on a
