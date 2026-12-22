@@ -471,7 +471,6 @@ const PHONE_SELECTION_BUTTONS = [
   "Back to the Inbox list",
   "Previous item",
   "Next item",
-  "More",
   "Clear selection",
   "More selection actions",
 ];
@@ -498,7 +497,7 @@ async function expectPhoneSelectionLine(
     const { left, right, width } = node.getBoundingClientRect();
     return { left, right, width };
   });
-  const line = [...controls.slice(0, 4), words, ...controls.slice(4)];
+  const line = [...controls.slice(0, 3), words, ...controls.slice(3)];
   const boxes = line.map(({ name, left, width }) => ({ left, name, width }));
   await test.info().attach(`${where}: ${count}`, {
     body: JSON.stringify({ bar, boxes, count: words }),
@@ -518,7 +517,7 @@ async function expectPhoneSelectionLine(
   // These buttons touch. Chromium can round a fractional probe onto the next button, so
   // probe the first and last integer CSS pixels inside each box, and its center.
   const itemTargets = await selection.getByRole("button").evaluateAll((buttons) =>
-    buttons.slice(0, 4).map((button) => {
+    buttons.slice(0, 3).map((button) => {
       const { bottom, height, left, right, top, width } = button.getBoundingClientRect();
       const misses: string[] = [];
       for (const x of [Math.ceil(left), Math.floor((left + right) / 2), Math.ceil(right) - 1]) {
@@ -608,6 +607,13 @@ export async function expectPhoneInboxOneRow(
   }
   await expectPhoneSelectionLine(selection, "1 selected", where);
   const more = cardHead(page).locator("[data-ask-more]");
+  // More belongs to the shared card, even when the selection bar replaces the strip.
+  const moreTarget = await more.evaluate((button) => {
+    const square = getComputedStyle(button, "::after");
+    return { height: Number.parseFloat(square.height), width: Number.parseFloat(square.width) };
+  });
+  expect(moreTarget.width, `${where}: card More press width`).toBeGreaterThanOrEqual(44);
+  expect(moreTarget.height, `${where}: card More press height`).toBeGreaterThanOrEqual(44);
   const itemMenu = await openCardHeadMore(page);
   await expect(itemMenu.getByRole("menuitem", { exact: true, name: "Open page" })).toBeVisible();
   await more.click();
