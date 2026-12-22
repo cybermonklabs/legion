@@ -908,6 +908,37 @@ for (const variant of quoteRecoveryCases) {
         offsets
       );
       const focusBefore = await describeFocus(page);
+      if (variant.kind === "stable") {
+        await page.evaluate(() => {
+          const calls: unknown[] = [];
+          Object.assign(window, { quoteScrollTrace: calls });
+          const focus = HTMLElement.prototype.focus;
+          const into = Element.prototype.scrollIntoView;
+          const to = window.scrollTo;
+          const record = (name: string, target: Element | null, args: unknown[]) => {
+            calls.push({
+              name,
+              tag: target?.tagName,
+              args,
+              scroll: window.scrollY,
+              stack: new Error().stack,
+            });
+          };
+          HTMLElement.prototype.focus = function (options) {
+            record("focus", this, [options]);
+            return focus.call(this, options);
+          };
+          Element.prototype.scrollIntoView = function (options) {
+            record("into", this, [options]);
+            return into.call(this, options);
+          };
+          window.scrollTo = (...args: unknown[]) => {
+            record("to", null, args);
+            Reflect.apply(to, window, args);
+          };
+          window.addEventListener("scroll", () => record("event", document.activeElement, []));
+        });
+      }
       recovery.resolve();
 
       await expect(
@@ -924,6 +955,12 @@ for (const variant of quoteRecoveryCases) {
         "CONSUMER: every scroll offset settles after quote intake",
         offsets
       );
+      if (variant.kind === "stable" && JSON.stringify(after) !== JSON.stringify(before)) {
+        const calls = await page.evaluate(
+          () => (window as Window & { quoteScrollTrace?: unknown[] }).quoteScrollTrace
+        );
+        console.log(`QUOTE_SCROLL_DIAGNOSTIC ${JSON.stringify(calls)}`);
+      }
       await testInfo.attach("quote-recovery-observation", {
         body: JSON.stringify({
           after,
@@ -1376,7 +1413,12 @@ test("over a decided suggestion's thread, a document's own text and a decision b
   await expect(frame).toBeVisible();
   await selectWords(frame.locator("[data-proof-block-content]"), "flip audit");
   await expectNoQuoteReply(page);
-  await selectWords(frame.locator(`[data-ask-card="${block.askId}"] fieldset`), "Run it first");
+  // The opened card reuses the document block's question but owns its interactive options.
+  const option = inboxPane(page)
+    .locator(`[data-ask-card="${block.askId}"] label:has([data-ask-option])`)
+    .filter({ hasText: "Run it first" });
+  await expect(option).toHaveCount(1);
+  await selectWords(option, "Run it first");
   await expectNoQuoteReply(page);
 });
 
