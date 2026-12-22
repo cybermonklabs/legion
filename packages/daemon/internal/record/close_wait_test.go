@@ -215,7 +215,7 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 	// that each pass at its newest merge, and its production check of its generation recorded
 	// for that merge.
 	passing := func(answer CheckReadAnswer) CloseFacts {
-		return CloseFacts{Repo: cwRepo, Merge: cwMerge(), Entered: cwEntered, Read: read(answer), Generation: cwGeneration,
+		return CloseFacts{Repo: cwRepo, Merge: cwMerge(), Entered: cwEntered, EnteredGeneration: cwGeneration, Read: read(answer), Generation: cwGeneration,
 			Production: []ProductionCheck{*cwProduction(cwGeneration, cwMergeSHA, CheckRecorded)}, ProductionOn: true}
 	}
 	allPass := CheckReadAnswer{Results: cwResults(
@@ -427,6 +427,8 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 		{name: "row 19: a check reason of an open next change whose check now passes",
 			facts: with(passing(oneCheck(cwAfterMerge("c-after", cwPass))), func(f *CloseFacts) {
 				f.Generation, f.OpenChange, f.Production, f.ProductionOn = 3, true, nil, false
+				// The change's start stamped its entry, and the read is of the change's generation.
+				f.EnteredGeneration, f.Read.Generation = 3, 3
 				f.Defects = []Defect{{ID: 44, Issue: "ACME-1", Generation: cwGeneration, Kind: DefectKindCheck, Text: "c-after fails",
 					Check: "c-after", Result: "r-fail", ReportedAt: cwEntered, CarriedBy: 3}}
 			}),
@@ -491,6 +493,7 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 		{name: "row 32: an open next change and a check of an earlier generation closed defect",
 			facts: with(passing(allPass), func(f *CloseFacts) {
 				f.Generation, f.OpenChange, f.Production = 3, true, []ProductionCheck{*cwProduction(cwGeneration, cwMergeSHA, CheckDefect)}
+				f.EnteredGeneration, f.Read.Generation = 3, 3
 			}),
 			want: CloseWait{Production: ProductionAwaitingChange, OpenChange: true}},
 		{name: "row 33: a check of generation 0 recorded at the newest merge, on an issue of generation 2",
