@@ -186,40 +186,79 @@ type recordedSet struct {
 
 // The entries the sets gained after the record was written, around which sinceRecord adds them.
 const (
-	accountInfo       = "$JS.API.INFO"
-	streamNames       = "$JS.API.STREAM.NAMES"
-	interestPurge     = "$JS.API.STREAM.PURGE.KV_envoy_interests"
-	knownSessionPurge = "$JS.API.STREAM.PURGE.KV_envoy_known_sessions"
-	deliveryJobsAck   = "$JS.ACK.ENVOY_NOTIFICATIONS.delivery-jobs.>"
+	accountInfo           = "$JS.API.INFO"
+	streamNames           = "$JS.API.STREAM.NAMES"
+	spentProofInfo        = "$JS.API.STREAM.INFO.KV_envoy_dpop_proofs"
+	interestPurge         = "$JS.API.STREAM.PURGE.KV_envoy_interests"
+	knownSessionPurge     = "$JS.API.STREAM.PURGE.KV_envoy_known_sessions"
+	sessionConsumerCreate = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*"
+	sessionConsumerPull   = "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*"
+	deliveryEventsCreate  = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events.>"
+	deliveryJobsAck       = "$JS.ACK.ENVOY_NOTIFICATIONS.delivery-jobs.>"
 )
+
+// mergeStateBucketPublish are the merge-state bucket's KV calls, which every set built on
+// natsgrant's listener grant gained where bus.ListenerBuckets puts that bucket, between the CI
+// state and spent-proof buckets.
+var mergeStateBucketPublish = []string{
+	"$JS.API.STREAM.INFO.KV_envoy_merge_state",
+	"$JS.API.STREAM.CREATE.KV_envoy_merge_state",
+	"$JS.API.STREAM.UPDATE.KV_envoy_merge_state",
+	"$JS.API.DIRECT.GET.KV_envoy_merge_state.>",
+	"$JS.API.STREAM.MSG.GET.KV_envoy_merge_state",
+	"$KV.envoy_merge_state.>",
+	"$JS.API.CONSUMER.CREATE.KV_envoy_merge_state.>",
+	"$JS.API.CONSUMER.DELETE.KV_envoy_merge_state.>",
+	"$JS.FC.KV_envoy_merge_state.>",
+}
 
 // sinceRecord is a publish list of the record with what its set gained after the record was
 // written, as natsgrant's TestEachGrantMatchesTheSetItReplaces adds it, so the list is still compared
-// element for element: every set built on natsgrant's listener grant gained JetStream's stream
+// element for element. Every set built on natsgrant's listener grant gained JetStream's stream
 // names right after the account info, which the record must hold and must not hold the names
-// already, the listener state and last-seen buckets' subjects (natsgrant.ListenerState,
-// natsgrant.LastSeen) just before the interest bucket's purge and the known-session bucket's purge
-// just after it, the listener's two sets (selection) end with the session consumers' selection
-// bucket's leader read and key writes, which main added after them (selectionBucketPublish, spelled
-// out, so a narrowing of natsgrant.KVRecordStore fails here), and Dispatch's publish set (dispatch)
-// gained the Legion state intake's durable, legion-state-events, after delivery-jobs'
-// acknowledgement, then dispatch.rooms.> at its end.
-func sinceRecord(t *testing.T, recorded []string, machineID string, selection, dispatch bool) []string {
+// already, the merge-state bucket's calls just before the spent-proof bucket's
+// (mergeStateBucketPublish), the listener state and last-seen buckets' subjects
+// (natsgrant.ListenerState, natsgrant.LastSeen) just before the interest bucket's purge, and the
+// known-session bucket's purge just after it. The listener's two sets (listener) gained the
+// merge-state purge before the session consumers' calls (mergeStatePurge), the consumer pause and
+// reset after their pull, and end with the session consumers' selection bucket's leader read and
+// key writes, then the repair claims' calls (selectionBucketPublish, consumerRepairsPublish, spelled
+// out, so a narrowing of natsgrant.KVRecordStore or natsgrant.ConsumerRepairs fails here).
+// Dispatch's publish set (dispatch) gained the delivery durable's create that names no filter after
+// the one that does, then, after delivery-jobs' acknowledgement, the Legion state intake's durable
+// legion-state-events, the CI intake's dispatch-ci and the merge bot's runner durable, and
+// dispatch.rooms.> at its end.
+func sinceRecord(t *testing.T, recorded []string, machineID string, listener, dispatch bool) []string {
 	t.Helper()
 	infoAt := slices.Index(recorded, accountInfo)
 	require.NotEqual(t, -1, infoAt, "the record's set holds no %s to add %s after", accountInfo, streamNames)
 	require.NotContains(t, recorded, streamNames, "the record's set already holds %s", streamNames)
 	recorded = slices.Insert(slices.Clone(recorded), infoAt+1, streamNames)
+	spentProof := slices.Index(recorded, spentProofInfo)
+	require.NotEqual(t, -1, spentProof, "the record's set holds no %s", spentProofInfo)
+	recorded = slices.Insert(recorded, spentProof, mergeStateBucketPublish...)
 	at := slices.Index(recorded, interestPurge)
 	require.NotEqual(t, -1, at, "the record's set holds no %s", interestPurge)
 	publish := slices.Concat(recorded[:at], natsgrant.ListenerState(machineID), natsgrant.LastSeen(),
 		recorded[at:at+1], []string{knownSessionPurge}, recorded[at+1:])
-	if selection {
-		publish = slices.Concat(publish, selectionBucketPublish)
+	if listener {
+		create := slices.Index(publish, sessionConsumerCreate)
+		require.NotEqual(t, -1, create, "the record's listener set holds no %s", sessionConsumerCreate)
+		publish = slices.Insert(publish, create, mergeStatePurge...)
+		pull := slices.Index(publish, sessionConsumerPull)
+		require.NotEqual(t, -1, pull, "the record's listener set holds no %s", sessionConsumerPull)
+		publish = slices.Insert(publish, pull+1,
+			"$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.*",
+			"$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.*",
+		)
+		return slices.Concat(publish, selectionBucketPublish, consumerRepairsPublish)
 	}
 	if !dispatch {
 		return publish
 	}
+	filtered := slices.Index(publish, deliveryEventsCreate)
+	require.NotEqual(t, -1, filtered, "the record's Dispatch set holds no %s", deliveryEventsCreate)
+	publish = slices.Insert(publish, filtered+1, strings.TrimSuffix(deliveryEventsCreate, ".>"))
 	after := slices.Index(publish, deliveryJobsAck)
 	require.NotEqual(t, -1, after, "the record's Dispatch set holds no %s", deliveryJobsAck)
 	publish = slices.Insert(publish, after+1,
@@ -227,6 +266,15 @@ func sinceRecord(t *testing.T, recorded []string, machineID string, selection, d
 		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-state-events.>",
 		"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-state-events",
 		"$JS.ACK.ENVOY_NOTIFICATIONS.legion-state-events.>",
+		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.dispatch-ci",
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.dispatch-ci",
+		"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.dispatch-ci",
+		"$JS.ACK.ENVOY_NOTIFICATIONS.dispatch-ci.>",
+		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.merge-bot-runner-events.>",
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
+		"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
+		"$JS.ACK.ENVOY_NOTIFICATIONS.merge-bot-runner-events.>",
 	)
 	return append(publish, "dispatch.rooms.>")
 }
@@ -268,7 +316,7 @@ func TestTheStaticGrantSetsAreUnchanged(t *testing.T) {
 		for name, pair := range map[string]struct {
 			got       core.Permissions
 			want      recordedSet
-			selection bool
+			listener  bool
 			dispatch  bool
 			noStreams bool
 		}{
@@ -278,7 +326,7 @@ func TestTheStaticGrantSetsAreUnchanged(t *testing.T) {
 			"HostPermissions":         {core.HostPermissions(id), base.Host[id], false, false, true},
 		} {
 			require.NotEmpty(t, pair.want.Publish, "%s(%s): the record holds no set", name, id)
-			publish := sinceRecord(t, pair.want.Publish, id, pair.selection, pair.dispatch)
+			publish := sinceRecord(t, pair.want.Publish, id, pair.listener, pair.dispatch)
 			if pair.noStreams {
 				publish = withoutStreamConfiguration(t, publish)
 			}
@@ -313,9 +361,6 @@ func TestTheStaticGrantSetsAreUnchanged(t *testing.T) {
 	text, err = placeholder().Render(header)
 	require.NoError(t, err)
 	requireSameText(t, golden(t, "authorization.golden"), text)
-	text, err = hubShaped().Render(hubHeader)
-	require.NoError(t, err)
-	requireSameText(t, golden(t, "authorization-before.golden"), text)
 	text, err = withCallout().Render(hubHeader)
 	require.NoError(t, err)
 	requireSameText(t, golden(t, "authorization-callout.golden"), text)

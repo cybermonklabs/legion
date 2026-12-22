@@ -66,7 +66,8 @@ func reachedPrivateProjectsSubjects(grant natsgrant.Permissions) []string {
 }
 
 // Dispatch gets the bucket's key writes and reads, listeners get its reads, and the topology
-// service gets its stream configuration calls. Static serving grants reach none of them.
+// service and the held operator, which makes every row of the topology table, get its stream
+// configuration calls. Static serving grants reach none of them.
 func TestOnlyTheServiceGrantsDispatchAndTheListenersThePrivateProjectsBucket(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -118,7 +119,12 @@ func TestOnlyTheServiceGrantsDispatchAndTheListenersThePrivateProjectsBucket(t *
 			string(config.NATSWebhookListener): listenerReads,
 			string(config.NATSMeasure):         everyStreamsInfo,
 			string(config.NATSJSRead):          everyStreamsInfo,
-			string(config.NATSOperator) + "(" + string(natsgrant.OperatorPhaseHeld) + ")": {"$JS.API.CONSUMER.DELETE.KV_envoy_private_projects.watch"},
+			string(config.NATSOperator) + "(" + string(natsgrant.OperatorPhaseHeld) + ")": {
+				"$JS.API.STREAM.INFO.KV_envoy_private_projects",
+				"$JS.API.STREAM.CREATE.KV_envoy_private_projects",
+				"$JS.API.STREAM.UPDATE.KV_envoy_private_projects",
+				"$JS.API.CONSUMER.DELETE.KV_envoy_private_projects.watch",
+			},
 			string(config.NATSTopology): {
 				"$JS.API.STREAM.INFO.KV_envoy_private_projects",
 				"$JS.API.STREAM.CREATE.KV_envoy_private_projects",

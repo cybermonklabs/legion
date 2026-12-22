@@ -66,8 +66,9 @@ func TestThePrivateProjectsWriteHoldsReadsAndKeyWritesButNoStreamChanges(t *test
 	require.Empty(t, collisions(natsgrant.Permissions{Publish: write}, privateProjectsWrites[:2]), "Dispatch must not create or update the stream")
 }
 
-// Static serving grants do not reach the bucket. The topology service may configure its stream,
-// and broad inspection or operator grants reach the calls named below, but none reads a key.
+// Static serving grants do not reach the bucket. The topology service and the held operator, which
+// makes every row of the topology table, may configure its stream, and broad inspection or operator
+// grants reach the calls named below, but none reads a key.
 func TestNoStaticGrantReachesThePrivateProjectsBucket(t *testing.T) {
 	t.Parallel()
 	subjects := append(append([]string{}, privateProjectsReads...), privateProjectsWrites...)
@@ -81,9 +82,14 @@ func TestNoStaticGrantReachesThePrivateProjectsBucket(t *testing.T) {
 	}
 	everyStreamsInfo := []string{"$JS.API.STREAM.INFO.* collides with $JS.API.STREAM.INFO.KV_envoy_private_projects"}
 	require.Equal(t, map[string][]string{
-		"Measure()":      everyStreamsInfo,
-		"JSRead()":       everyStreamsInfo,
-		"Operator(held)": {"$JS.API.CONSUMER.DELETE.*.* collides with $JS.API.CONSUMER.DELETE.KV_envoy_private_projects.>"},
+		"Measure()": everyStreamsInfo,
+		"JSRead()":  everyStreamsInfo,
+		"Operator(held)": {
+			"$JS.API.STREAM.INFO.KV_envoy_private_projects collides with $JS.API.STREAM.INFO.KV_envoy_private_projects",
+			"$JS.API.STREAM.CREATE.KV_envoy_private_projects collides with $JS.API.STREAM.CREATE.KV_envoy_private_projects",
+			"$JS.API.STREAM.UPDATE.KV_envoy_private_projects collides with $JS.API.STREAM.UPDATE.KV_envoy_private_projects",
+			"$JS.API.CONSUMER.DELETE.*.* collides with $JS.API.CONSUMER.DELETE.KV_envoy_private_projects.>",
+		},
 		"Topology()": {
 			"$JS.API.STREAM.INFO.KV_envoy_private_projects collides with $JS.API.STREAM.INFO.KV_envoy_private_projects",
 			"$JS.API.STREAM.CREATE.KV_envoy_private_projects collides with $JS.API.STREAM.CREATE.KV_envoy_private_projects",

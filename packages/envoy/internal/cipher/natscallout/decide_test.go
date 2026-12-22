@@ -743,7 +743,8 @@ func (m heldServiceMatrix) run(t *testing.T) {
 }
 
 // The topology service, whose grant makes and updates the topology table's streams, keeps only its
-// reads and the table's durables (Dispatch's and ClickHouse's) while streams are operator-made.
+// reads and the table's durables (Dispatch's, ClickHouse's and the intake's two) while streams are
+// operator-made.
 func TestTheTopologyServiceLosesOnlyItsStreamCallsWhenStreamsAreOperatorMade(t *testing.T) {
 	t.Parallel()
 	const account = "system:serviceaccount:envoy:topology"
@@ -767,6 +768,14 @@ func TestTheTopologyServiceLosesOnlyItsStreamCallsWhenStreamsAreOperatorMade(t *
 				"$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci",
 				"$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci",
 				"$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci.>",
+				"$JS.API.STREAM.INFO.ENVOY_INTAKE_DELIVERIES",
+				"$JS.API.CONSUMER.INFO.ENVOY_INTAKE_DELIVERIES.envoy-intake-github",
+				"$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-github",
+				"$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-github.>",
+				"$JS.API.CONSUMER.INFO.ENVOY_INTAKE_DELIVERIES.envoy-intake-slack",
+				"$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-slack",
+				"$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-slack.>",
+				"$JS.API.STREAM.INFO.OBJ_envoy_intake_bodies",
 			},
 			Subscribe: []string{"_INBOX_envoy._topology.>"},
 		},
