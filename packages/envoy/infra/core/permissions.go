@@ -73,6 +73,12 @@ func DispatchDurables() []string {
 	return natsgrant.DispatchDurables()
 }
 
+// DispatchReservedDurables are every fixed durable Dispatch binds, which a hub reserves for one
+// Dispatch user: DispatchDurables and the two it never deletes (natsgrant.DispatchReservedDurables).
+func DispatchReservedDurables() []string {
+	return natsgrant.DispatchReservedDurables()
+}
+
 // DispatchPermissions is the grant of Dispatch's one NATS user, which envoy-dispatch and the
 // envoy-listener beside it share (natsgrant.Dispatch). It keeps Dispatch's lane, GitHub's lane and
 // the CI lane open, and denies the listener's resume lane alone.
