@@ -18,7 +18,7 @@
 # (e2e/chromium-network.ts), so an address another container adds to the machine fails none of its
 # pages' requests.
 #
-# Run from packages/dispatch, as the targets run it (bazel/sh/checkout.sh --in packages/dispatch).
+# Run Playwright from packages/dispatch in the private Bazel Bun workspace.
 set -euo pipefail
 
 case "${1:-}" in
@@ -29,12 +29,20 @@ previous) variable=DISPATCH_PREVIOUS_BUILD target=e2e_cross_build_previous ;;
   ;;
 esac
 build=$1
-prepare=../envoy/scripts/dispatch-build-prepare.sh
 
 dir=${!variable:-}
 if [[ -z "$dir" ]]; then
   : "${TEST_TMPDIR:?e2e/cross-build-run.sh prepares its build under TEST_TMPDIR, which Bazel sets, unless $variable names one}"
   dir=$TEST_TMPDIR/dispatch-$build
+  prepare=../envoy/scripts/dispatch-build-prepare.sh
+  if [[ -n "${TEST_SRCDIR:-}" ]]; then
+    # The historical builder needs the checkout's Git history. The test's
+    # current browser code and dependencies stay in the private Bun workspace.
+    prepare=$(readlink -e "$TEST_SRCDIR/_main/packages/envoy/scripts/dispatch-build-prepare.sh") || {
+      echo "cross-build-run: missing dispatch-build-prepare.sh runfile" >&2
+      exit 2
+    }
+  fi
   "$prepare" prepare "$build" "$dir"
 fi
 export DISPATCH_E2E_BINARY_B="$dir/envoy-dispatch"
