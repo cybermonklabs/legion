@@ -1630,9 +1630,9 @@ func (e *Engine) tellEachStanding(ctx context.Context, tx pgx.Tx, issues []recor
 }
 
 // architectStandingTerms is each term of stored that the daily notice names. While an agreed check
-// has no pass, a production check open, opening or closed not_run waits for that check's result
-// (the tester's looks report pending until it comes), so its term is left out; a defect stays,
-// since only a next change ends it. Every production term is named once the agreed checks pass.
+// has no pass the controller owns the wait (close_waits), so no production term is named; a
+// production fail is still named, as the reason its fail recorded (stored.Defects, productionFail).
+// Every production term is named once the agreed checks pass.
 func architectStandingTerms(stored record.StoredWait) []string {
 	since := func(at time.Time) string { return at.UTC().Format(time.RFC3339) }
 	var terms []string
@@ -1654,19 +1654,18 @@ func architectStandingTerms(stored record.StoredWait) []string {
 	for _, held := range stored.PullRequests {
 		terms = append(terms, fmt.Sprintf("Its pull request %s holds it (%s) since %s.", prName(held.Repo, held.Number), held.Hold, since(held.Since)))
 	}
-	for _, production := range stored.ProductionHolds() {
-		if production.Outcome != record.CheckDefect && len(stored.Checks) > 0 {
-			continue
+	if len(stored.Checks) == 0 {
+		for _, production := range stored.ProductionHolds() {
+			state := production.State
+			switch {
+			case production.Outcome != "":
+				state = "closed as " + string(production.Outcome)
+			case production.NextLookAt != nil:
+				state = "open, its next look at " + since(*production.NextLookAt)
+			}
+			terms = append(terms, fmt.Sprintf("Its production check of generation %d at merge commit %s is %s since %s.", production.Generation, production.MergeSHA, state, since(production.Since)),
+				"Its way out is a pass at its look, one more look after a late result or after a read in which each check passes, or the next change of a fail.")
 		}
-		state := production.State
-		switch {
-		case production.Outcome != "":
-			state = "closed as " + string(production.Outcome)
-		case production.NextLookAt != nil:
-			state = "open, its next look at " + since(*production.NextLookAt)
-		}
-		terms = append(terms, fmt.Sprintf("Its production check of generation %d at merge commit %s is %s since %s.", production.Generation, production.MergeSHA, state, since(production.Since)),
-			"Its way out is a pass at its look, one more look after a late result or after a read in which each check passes, or the next change of a fail.")
 	}
 	for _, defect := range stored.Defects {
 		terms = append(terms, fmt.Sprintf("Reason %d waits since %s: %s.", defect.ID, since(defect.Since), defect.Text))
