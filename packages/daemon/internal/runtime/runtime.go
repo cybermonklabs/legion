@@ -1514,14 +1514,12 @@ func (s SpawnSpec) RoleProfile() string {
 // and the key the operator wrote those overlays under (config.Variant.ConfigFilesField). An arm
 // that names no overlay adds nothing to PI_CONFIG_FILES, so a launch carrying only such arms names
 // the overlays a unit in no experiment gets; its prompt still ends with the copy of any
-// instructions those arms name (PromptParts.VariantInstructionsPaths). Only an arm that names
+// instructions those arms name (PromptParts.VariantInstructions). Only an arm that names
 // neither file is the control the others are measured against, and a launch carrying such arms
 // alone is the launch a unit in no experiment gets.
 //
-// The instructions an arm names are no field of this: no runtime reads them off an arm, and what
-// a launch's prompt ends with is the daemon's own copy of each of them
-// (PromptParts.VariantInstructionsPaths, which internal/experiment's Launch answers beside these
-// arms).
+// A launch's prompt names the daemon's own copy of each instructions file separately
+// (PromptParts.VariantInstructions), including when a kept pod lacks an arm's overlays.
 //
 // ConfigFilesField is what a refusal and a pod's drift name the arm's overlays by, so both name
 // the key an operator can find in the file rather than a path each reader works out for itself:
@@ -1655,17 +1653,22 @@ const (
 // for the launch, "" for a launch that reads none or whose repository holds none (internal/daemon's
 // specs.repositoryRole). PlanGuidancePath is the daemon's own copy of the deployment's plan
 // guidance (config.WritePlanGuidance) for an owner's launch, and "" for every other launch and for
-// every launch of a deployment that sets none. VariantInstructionsPaths are the daemon's own copies
-// of the variants' instructions files, one per variant that names one, in the order the project's
-// file declares the experiments (SpawnSpec.Variants); empty for every launch whose variants name
-// none and for every launch in no experiment, whose prompt ends at the deployment's own.
+// every launch of a deployment that sets none. VariantInstructions names the daemon's copies of
+// the arms' instructions files in experiment declaration order.
 type PromptParts struct {
 	RolePromptPaths            []string
 	RepositoryRole             string
 	Addressing                 string
 	PlanGuidancePath           string
 	DeploymentInstructionsPath string
-	VariantInstructionsPaths   []string
+	VariantInstructions        []VariantInstruction
+}
+
+type VariantInstruction struct {
+	Experiment string
+	Arm        string
+	Path       string
+	LiveTrial  bool
 }
 
 // ObservationKind is what a runtime can say about a process.
