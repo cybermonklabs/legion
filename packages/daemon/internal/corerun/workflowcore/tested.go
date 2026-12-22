@@ -47,16 +47,8 @@ func (c Core) tested(ctx context.Context, tx pgx.Tx, issue record.Issue, s workf
 		}
 	}
 	for _, t := range s.Tasks {
-		openPull := t.PullState == workflow.PullRequestOpen && t.PullHead != ""
-		if !openPull && !t.BranchHeadKnown {
-			continue
-		}
 		if head := workflow.CIHead(t); head != "" && (t.State == workflow.TaskRunning || t.State == workflow.TaskPassed) {
-			repo := issue.Repo
-			if openPull {
-				repo = repoOfTask(issue, t)
-			}
-			wants = append(wants, testedAt{task: t.ID, repo: repo, head: head})
+			wants = append(wants, testedAt{task: t.ID, repo: repoOfTask(issue, t), head: head})
 		}
 	}
 	renames := c.flow.RepositoryRenames()

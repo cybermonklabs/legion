@@ -47,6 +47,54 @@ func TestCIFailureStartsOriginalImplementerBesideReview(t *testing.T) {
 	}
 }
 
+func TestCIFailureUsesOnlyTheTasksOpenPullRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name, pullState  string
+		passedHeadOnMain bool
+		wantFix          bool
+	}{
+		{name: "a joined commit without a pull request"},
+		{name: "a closed pull request", pullState: PullRequestClosed},
+		{name: "an open pull request despite older work on main", pullState: PullRequestOpen, passedHeadOnMain: true, wantFix: true},
+		{name: "the task's own pull request merged", pullState: PullRequestMerged},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task := Task{ID: "a", State: TaskRunning, At: 2, JoinedHead: "h", PullState: tc.pullState, PassedHeadOnMain: tc.passedHeadOnMain,
+				Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true},
+					{Phase: Reviewing, Role: Reviewer, Claim: "r"}}}
+			if tc.pullState != "" {
+				task.PullHead = "h"
+			}
+			s := State{Issue: "LEG-7", Generation: 1, LeavesCI: true, Tasks: []Task{task},
+				Tested: []TestedStates{statesHeld("a", "h", true, []string{"ci"},
+					CheckState{Check: "ci", State: "no", CICase: "failure", Ended: true})}}
+			next, effects := Step(s, NewTesting(10, CauseState, TestingWait{}))
+			if (next.Tasks[0].CIFix != nil) != tc.wantFix {
+				t.Fatalf("CI repair = %+v, want start %t for task %+v; effects %+v", next.Tasks[0].CIFix, tc.wantFix, task, effects)
+			}
+		})
+	}
+}
+
+func TestCIFixBoundUsesOnlyTheTasksOwnMerge(t *testing.T) {
+	for _, pull := range []string{PullRequestOpen, PullRequestMerged} {
+		t.Run(pull, func(t *testing.T) {
+			s := State{Issue: "LEG-7", Generation: 1, Owner: "owner", LeavesCI: true,
+				Tasks: []Task{{ID: "a", State: TaskRunning, At: 2, PullState: pull, PullHead: "h", PassedHeadOnMain: true,
+					Line: []LineStep{{Phase: Implementing, Role: Implementer, Implements: true}, {Phase: Reviewing, Role: Reviewer}}}},
+				Tested: []TestedStates{statesHeld("a", "h", true, []string{"ci"},
+					CheckState{Check: "ci", State: "no", CICase: "not_completed"})}}
+			_, effects := Step(s, NewTesting(10, CauseWaitBound, TestingWait{Task: "a", Tested: "h", FixCheck: "ci", Generation: 1}))
+			got := slices.ContainsFunc(effects, func(e Effect) bool {
+				return e.Kind == EffectNotice && e.Notice.Kind == NoticeCIFailed && e.Notice.To == s.Owner
+			})
+			if want := pull == PullRequestOpen; got != want {
+				t.Fatalf("owner notified = %t, want %t for pull request %s; effects %+v", got, want, pull, effects)
+			}
+		})
+	}
+}
+
 func TestLastStepWaitsForDispatchToNameTheHeadsChecks(t *testing.T) {
 	start := State{Issue: "LEG-7", Generation: 1, LeavesCI: true, Tasks: []Task{{
 		ID: "a", State: TaskRunning, At: 1, PullHead: "head", PullState: PullRequestOpen,
@@ -122,37 +170,29 @@ func TestCIFixReportRefusesAForwardReturn(t *testing.T) {
 }
 
 func TestAHeadMoveDoesNotSpendTheCompletion(t *testing.T) {
-	for _, fix := range []bool{false, true} {
-		task := Task{ID: "a", State: TaskRunning, At: 1, BranchHead: "old", BranchHeadKnown: true,
-			Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: "impl", Implements: true}}}
-		r := Report{Key: "same-completion", Task: task.ID, Role: Implementer, Claim: "impl", Generation: 1,
-			Serving: 1, Commit: "pushed", Verdict: VerdictPass, Body: `{"head":"pushed"}`}
-		code := "HANDOFF_BRANCH_HEAD_CHANGED"
-		if fix {
-			task.State = TaskPassed
-			task.CIFix = &CIFix{Place: 1, Entry: 2, Claim: "impl", Head: "old", Checks: []string{"ci"}}
-			r.Entry = 2
-			code = "HANDOFF_CI_HEAD_CHANGED"
-		}
-		s := State{Issue: "LEG-7", Generation: 1, LeavesCI: true, Attests: true, Tasks: []Task{task}}
-		got, effects := Step(s, NewReport(10, r))
-		if !slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectRefuse && e.Refuse.Code == code }) {
-			t.Fatalf("%s: completion was not refused against the old head: %+v", code, effects)
-		}
-		if len(got.Applied) != 0 {
-			t.Errorf("%s: the stale head spent the completion key %q before its retry", code, r.Key)
-		}
-		got.Tasks[0].BranchHead = r.Commit
-		got, effects = Step(got, NewReport(20, r))
-		if len(got.Applied) != 1 || got.Applied[0].Key != r.Key ||
-			slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectRefuse }) {
-			t.Fatalf("%s: the same completion was not taken after the head was observed: %+v", code, effects)
-		}
+	task := Task{ID: "a", State: TaskPassed, At: 1, PullState: PullRequestOpen, PullHead: "old",
+		Line:  []LineStep{{Phase: Implementing, Role: Implementer, Claim: "impl", Implements: true}},
+		CIFix: &CIFix{Place: 1, Entry: 2, Claim: "impl", Head: "old", Checks: []string{"ci"}}}
+	r := Report{Key: "same-completion", Task: task.ID, Role: Implementer, Claim: "impl", Generation: 1,
+		Serving: 1, Entry: 2, Commit: "pushed", Verdict: VerdictPass, Body: `{"head":"pushed"}`}
+	s := State{Issue: "LEG-7", Generation: 1, LeavesCI: true, Attests: true, Tasks: []Task{task}}
+	got, effects := Step(s, NewReport(10, r))
+	if !slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectRefuse && e.Refuse.Code == "HANDOFF_CI_HEAD_CHANGED" }) {
+		t.Fatalf("completion was not refused against the old pull request head: %+v", effects)
+	}
+	if len(got.Applied) != 0 {
+		t.Errorf("the stale head spent the completion key %q before its retry", r.Key)
+	}
+	got.Tasks[0].PullHead = r.Commit
+	got, effects = Step(got, NewReport(20, r))
+	if len(got.Applied) != 1 || got.Applied[0].Key != r.Key ||
+		slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectRefuse }) {
+		t.Fatalf("the same completion was not taken after the pull request head was observed: %+v", effects)
 	}
 }
 
 func TestPassedSingleStepInputPublishesTheRepairHead(t *testing.T) {
-	input := Task{ID: "a", State: TaskPassed, At: 1, BranchHead: "fixed", PassedHead: "old", JoinedHead: "old",
+	input := Task{ID: "a", State: TaskPassed, At: 1, PullState: PullRequestOpen, PullHead: "fixed", PassedHead: "old", JoinedHead: "old",
 		Line:  []LineStep{{Phase: Implementing, Role: Implementer, Implements: true}},
 		CIFix: &CIFix{Place: 1, Entry: 2, Claim: "impl", Head: "old", Checks: []string{"ci"}}}
 	dependent := Task{ID: "b", Needs: []string{"a"}}
@@ -166,7 +206,7 @@ func TestPassedSingleStepInputPublishesTheRepairHead(t *testing.T) {
 }
 
 func TestCIFailureWithoutAnAttesterOnlyNotifiesTheOwner(t *testing.T) {
-	task := Task{ID: "accept", State: TaskPassed, At: 1, BranchHead: "head",
+	task := Task{ID: "accept", State: TaskPassed, At: 1, PullState: PullRequestOpen, PullHead: "head",
 		Line: []LineStep{{Phase: Accepting, Role: Architect}}}
 	s := State{Issue: "LEG-7", Generation: 1, Owner: "sami", LeavesCI: true, Tasks: []Task{task},
 		Tested: []TestedStates{statesHeld(task.ID, "head", true, []string{"ci"},
@@ -196,7 +236,7 @@ func TestPrimaryHandoffWaitsForOwnActiveCIRepairOfSameAgent(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := State{Issue: "LEG-7", Generation: 1, LeavesCI: true, RunningAgentsKnown: true,
-				Tasks: []Task{{ID: "a", At: 2, State: TaskRunning, Wait: WaitAgent, BranchHead: "head",
+				Tasks: []Task{{ID: "a", At: 2, State: TaskRunning, Wait: WaitAgent, PullState: PullRequestOpen, PullHead: "head",
 					Line: []LineStep{
 						{Phase: Implementing, Role: Implementer, Claim: "impl", Agent: "implementer", Implements: true},
 						{Phase: Reviewing, Role: Reviewer, Claim: "review", Agent: tc.reviewAgent},

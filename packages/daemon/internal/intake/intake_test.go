@@ -1642,35 +1642,6 @@ func TestDecodeAPushIsAPushOnAnIssuesBranchAndABasePushOnAnyOther(t *testing.T) 
 	}
 }
 
-func TestIssueBranchPushKeepsGitHubsTimeIncludingDeletion(t *testing.T) {
-	t.Parallel()
-	pushedAt := time.Now().UTC().Truncate(time.Second)
-	for _, tc := range []struct{ name, after string }{
-		{"update", strings.Repeat("a", 40)},
-		{"deletion", strings.Repeat("0", 40)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			captured := capturedGitHubEnvelope(t, "push.json")
-			stamp := `\"after\":\"` + tc.after + `\",\"pushed_at\":\"` + pushedAt.Format(time.RFC3339) + `\"`
-			data := bytes.Replace(captured, []byte(`\"after\":\"head-captured\"`), []byte(stamp), 1)
-			if bytes.Equal(captured, data) {
-				t.Fatal("the recorded GitHub envelope contains no push to change")
-			}
-			decoded, err := decodeMessage("notifications.github.sjawhar.legion.push.branch.x", "CAPTURE", capturedRepositories, nil, data, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			fact, ok := decoded.Fact.(Push)
-			if !ok || fact.After != tc.after {
-				t.Fatalf("decoded fact = %#v, want issue branch push at %s", decoded.Fact, tc.after)
-			}
-			if !fact.PushedAt.Equal(pushedAt) {
-				t.Fatalf("push time = %s, want %s", fact.PushedAt, pushedAt)
-			}
-		})
-	}
-}
-
 func TestConsumeDeduplicatesOneEventAcrossDeliveries(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

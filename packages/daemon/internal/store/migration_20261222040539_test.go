@@ -41,7 +41,7 @@ func TestTheCIFixesMigrationAndItsWayBack(t *testing.T) {
 
 	execAll(t, store,
 		`update plan_tasks set step_wait = 'ci', step_wait_since = now(),
-			ci_fix = '{"head":"abc","checks":["build"]}', ci_branch_head = 'abc', ci_branch_pushed_at = now(), start_commit = 'abc'
+			ci_fix = '{"head":"abc","checks":["build"]}', start_commit = 'abc'
 			where issue = 'LEGION-208' and task = 'repair'`,
 		`update outbox set payload = payload || '{"ciFix":{"repo":"acme/widgets","head":"abc","checks":["build"]}}'::jsonb
 			where issue = 'LEGION-208' and kind = 'supervise' and payload->>'planTask' = 'repair'`,

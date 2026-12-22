@@ -14,28 +14,14 @@ import (
 )
 
 func (e *Engine) taskCIStates(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) (coreworkflow.TestedStates, error) {
-	task, ok := s.plan.TaskOf(s.walk.Task)
-	if !ok {
+	if pr == nil || pr.State != record.PullRequestOpen || pr.HeadSHA == "" {
 		return coreworkflow.TestedStates{}, nil
 	}
-	branch, known, _, err := record.TaskCI(ctx, tx, task.ID)
+	held, err := e.store.HeadStates(ctx, tx, s.issue.Key, e.cfg.RepositoryRenames.CanonicalKey(pr.Repo), pr.HeadSHA)
 	if err != nil {
 		return coreworkflow.TestedStates{}, err
 	}
-	repo := s.issue.GitHubRepo
-	t := coreworkflow.Task{BranchHead: branch, BranchHeadKnown: known}
-	if pr != nil && pr.State == record.PullRequestOpen {
-		t.PullHead, t.PullState, repo = pr.HeadSHA, string(pr.State), pr.Repo
-	}
-	head := coreworkflow.CIHead(t)
-	if head == "" {
-		return coreworkflow.TestedStates{}, nil
-	}
-	held, err := e.store.HeadStates(ctx, tx, s.issue.Key, e.cfg.RepositoryRenames.CanonicalKey(repo), head)
-	if err != nil {
-		return coreworkflow.TestedStates{}, err
-	}
-	states := coreworkflow.TestedStates{Task: task.Task, Head: head, Repo: repo, SetKnown: held.Checks != nil, Checks: held.Checks}
+	states := coreworkflow.TestedStates{Task: s.walk.Task, Head: pr.HeadSHA, Repo: pr.Repo, SetKnown: held.Checks != nil, Checks: held.Checks}
 	for _, check := range held.Checks {
 		if state, ok := held.States[check]; ok {
 			states.States = append(states.States, coreworkflow.CheckState{Check: check, State: state.State, CICase: state.CICase,
@@ -53,7 +39,7 @@ func (e *Engine) stepCIBrief(ctx context.Context, tx pgx.Tx, s TaskScope, pr *re
 	if !ok {
 		return "", nil
 	}
-	_, _, rawFix, err := record.TaskCI(ctx, tx, s.taskID)
+	rawFix, err := record.TaskCIFix(ctx, tx, s.taskID)
 	if err != nil {
 		return "", err
 	}

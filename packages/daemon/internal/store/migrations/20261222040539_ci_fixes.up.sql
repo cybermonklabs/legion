@@ -12,14 +12,12 @@
 -- update plan_tasks set step_wait = '', step_wait_since = null where step_wait = 'ci';
 -- alter table plan_tasks drop constraint plan_tasks_step_wait_check,
 --     add constraint plan_tasks_step_wait_check check (step_wait in ('', 'join', 'agent', 'attestation', 'verifying'));
--- alter table plan_tasks drop column ci_fix, drop column ci_branch_head, drop column ci_branch_pushed_at, drop column start_commit;
+-- alter table plan_tasks drop column ci_fix, drop column start_commit;
 -- delete from schema_version where version = 20261222040539;
 -- commit;
 
 alter table plan_tasks
     add column ci_fix jsonb,
-    add column ci_branch_head text not null default '',
-    add column ci_branch_pushed_at timestamptz,
     add column start_commit text not null default '',
     drop constraint plan_tasks_step_wait_check,
     add constraint plan_tasks_step_wait_check check (step_wait in ('', 'join', 'agent', 'attestation', 'verifying', 'ci'));

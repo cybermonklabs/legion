@@ -273,10 +273,8 @@ type Task struct {
 	PullNumber int64
 	// PullReadAt is when GitHub last answered a read at the pull request's
 	// recorded head. A move of that head clears it.
-	PullReadAt      core.Time
-	BranchHead      string
-	BranchHeadKnown bool // a timed deletion also gives a known, empty head
-	CIFix           *CIFix
+	PullReadAt core.Time
+	CIFix      *CIFix
 	// Forward is the loader's answer, of the task's own pull request, to whether only merges of main
 	// lead from one head to another (record.PullRequest.ForwardRead): the answer to the read a pass
 	// of the task asked (EffectReadForward), From "" where none is.

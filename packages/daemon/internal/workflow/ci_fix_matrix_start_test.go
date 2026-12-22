@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -32,47 +31,26 @@ func TestVFixStartThroughDispatch(t *testing.T) {
 	r.assertReviewOpen()
 }
 
-func TestVFixUsesNewestBranchPushWithoutAPullRequest(t *testing.T) {
+func TestAPushWithoutAPullRequestDoesNotStartARepair(t *testing.T) {
 	r := newCIFixFixture(t, ciFixSteps())
 	r.toReview()
 	seedRecord(t, r.pool, func(tx pgx.Tx) error {
-		return r.engine.store.DeletePullRequest(t.Context(), tx, r.pr.Repo, r.pr.Number)
+		if err := r.engine.store.DeletePullRequest(t.Context(), tx, r.pr.Repo, r.pr.Number); err != nil {
+			return err
+		}
+		_, err := tx.Exec(t.Context(), `update plan_tasks set branch = '' where issue = $1 and generation = $2 and task = $3`,
+			r.issue.Key, r.issue.Generation, ciFixTask)
+		return err
 	})
 	if pulls := pullRequestsOf(t, r.pool, r.issue.Key); len(pulls) != 0 {
-		t.Fatalf("control requires no pull request; got %+v", pulls)
+		t.Fatalf("the control requires no pull request; got %+v", pulls)
 	}
-	branch := r.taskPush("initial branch head", "", ciFixHead, stepClock)
-	r.taskPush("newer delivery arrives first", ciFixNewHead, headThree, stepClock.Add(2*time.Second))
-	r.taskPush("older delivery arrives last", ciFixHead, ciFixNewHead, stepClock.Add(time.Second))
-	r.pr.HeadSHA = headThree
-	r.failCI(headThree, ciFixCheck)
-	fix := r.takeFix()
-	if !strings.Contains(fix.Task, branch) {
-		t.Fatalf("repair does not name the existing working copy %q: %s", branch, fix.Task)
-	}
+	mustTake(t, "push", applyFactsRaw(t, r.pool, r.engine)("unassigned-issue-branch", intake.Push{
+		Repo: r.pr.Repo, Branch: claim.IssueBranch(r.issue.Key), Before: ciFixHead, After: ciFixNewHead,
+	}))
+	r.failCI(ciFixNewHead, ciFixCheck)
+	r.noStarts("a check at a pushed commit outside a pull request")
 	r.assertReviewOpen()
-}
-
-func TestVFixDoesNotReviveADeletedBranch(t *testing.T) {
-	r := newCIFixFixture(t, ciFixSteps())
-	r.toReview()
-	seedRecord(t, r.pool, func(tx pgx.Tx) error {
-		return r.engine.store.DeletePullRequest(t.Context(), tx, r.pr.Repo, r.pr.Number)
-	})
-	r.taskPush("initial branch head", "", ciFixHead, stepClock)
-	r.taskPush("branch deletion", ciFixHead, strings.Repeat("0", len(ciFixHead)), stepClock.Add(time.Second))
-	r.taskPush("replayed push after deletion", "", ciFixHead, stepClock)
-	r.failCI(ciFixHead, ciFixCheck)
-	r.assertReviewOpen()
-}
-
-func (r *ciFixFixture) taskPush(key, before, after string, at time.Time) string {
-	r.t.Helper()
-	task := tasksOf(r.t, r.pool, r.engine, r.issue.Key)[ciFixTask]
-	branch := task.BranchOf(r.issue.Key)
-	fact := intake.Push{Repo: r.pr.Repo, Branch: branch, Before: before, After: after, PushedAt: at}
-	mustTake(r.t, key, applyFactsRaw(r.t, r.pool, r.engine)(key, fact))
-	return branch
 }
 
 type ciFixFixture struct {

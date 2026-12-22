@@ -180,6 +180,12 @@ func TestALegacyWaitForAnAgentIsHeldOverTheDeployAndStartsOnceItsAgentIsFree(t *
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("deploy: %v", err)
 	}
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := records.PutCheckSet(ctx, tx, key, "acme/widgets", "head-x", []string{}, 1)
+		return err
+	}); err != nil {
+		t.Fatalf("record the empty check set for x's pull request: %v", err)
+	}
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	if err := coreRuntime(t, pool, engine).booted(ctx, 42); err != nil {
 		t.Fatalf("boot: %v", err)

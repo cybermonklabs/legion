@@ -87,6 +87,24 @@ func TestVFixReviewReturnWaitsForFix(t *testing.T) {
 	}
 }
 
+func TestVFixReviewReturnRecordsItsPlaceAfterFixEnds(t *testing.T) {
+	r := newCIFixFixture(t, ciFixWithPlanner())
+	r.taken(r.take(claim.RolePlanner), "", "", "first-plan", nil)
+	r.toReview()
+	r.failCI(ciFixHead, ciFixCheck)
+	fix := r.takeFix()
+	r.endFix(fix, ciFixNewHead, "pass", "fixed-on-new-head")
+	r.noStarts("the review was still open after the fix")
+
+	r.reviewerReturns(phase.Planning, 1)
+	r.nextAt(claim.RolePlanner, 1, 2, ciFixNewHead)
+	r.assertReturns(1)
+	_, reviewEnd := runRecords(t, r.pool, 4, 1)
+	if reviewEnd == nil || reviewEnd.ReturnedTo == nil || *reviewEnd.ReturnedTo != 1 {
+		t.Fatalf("the review's return counted and started planning, but its end record = %+v; want returned to step 1", reviewEnd)
+	}
+}
+
 func TestVFixPlanningDefersFailureToImplementation(t *testing.T) {
 	r := newCIFixFixture(t, ciFixWithPlanner())
 	r.taken(r.take(claim.RolePlanner), "", "", "first-plan", nil)

@@ -2089,9 +2089,8 @@ type Push struct {
 	BaseRepo string
 	// Before is the head the push replaced, After the head it left. A
 	// branch deletion leaves the zero commit, not a head.
-	Before   string
-	After    string
-	PushedAt time.Time // GitHub's push time, or zero if the listener supplied none.
+	Before string
+	After  string
 	// Pusher is the push's pusher login (the listener's `pusher`, GitHub's pusher.name).
 	Pusher string
 	// Sender is the login of the account that pushed (the webhook's sender), which a synchronize's

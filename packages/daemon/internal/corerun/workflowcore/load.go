@@ -331,11 +331,10 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	if !l.planned {
 		return t, nil
 	}
-	head, known, repair, err := record.TaskCI(ctx, tx, l.task.ID)
+	repair, err := record.TaskCIFix(ctx, tx, l.task.ID)
 	if err != nil {
 		return workflow.Task{}, err
 	}
-	t.BranchHead, t.BranchHeadKnown = head, known
 	if len(repair) != 0 {
 		if err := json.Unmarshal(repair, &t.CIFix); err != nil {
 			return workflow.Task{}, fmt.Errorf("read the CI fix of task %s: %w", t.ID, err)

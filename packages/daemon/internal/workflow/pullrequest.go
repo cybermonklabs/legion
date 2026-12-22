@@ -676,39 +676,12 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 // (basePush), as it would be with no linked pull request on it, under the repository GitHub sent
 // it in (intake.Push.BaseRepository), which those pull requests are recorded under.
 func (e *Engine) push(ctx context.Context, tx pgx.Tx, fact intake.Push) (intake.Result, error) {
-	var ciIssue string
-	if !fact.PushedAt.IsZero() && commitid.Valid(fact.After) {
-		if key, ok := claim.BranchIssue(fact.Branch); ok {
-			issue, err := e.store.Issue(ctx, tx, key)
-			if err != nil {
-				return intake.Result{}, err
-			}
-			if issue != nil && e.cfg.RepositoryRenames.Same(issue.GitHubRepo, fact.Repo) {
-				head := fact.After
-				if commitid.Zero(head) {
-					head = ""
-				}
-				changed, err := record.RecordTaskCIPush(ctx, tx, *issue, fact.Branch, fact.Before, head, fact.PushedAt)
-				if err != nil {
-					return intake.Result{}, err
-				}
-				if changed {
-					ciIssue = key
-				}
-			}
-		}
-	}
 	if commitid.Zero(fact.After) {
 		return intake.Result{}, nil
 	}
 	prs, err := e.pullRequestsOnBranch(ctx, tx, fact.Repo, fact.Branch)
 	if err != nil {
 		return intake.Result{}, err
-	}
-	if ciIssue != "" && len(prs) == 0 {
-		if err := e.taskCIHeadMoved(ctx, tx, ciIssue, fact.Repo, fact.Branch, fact.After, fact.PushedAt); err != nil {
-			return intake.Result{}, err
-		}
 	}
 	if err := e.settleRoundsAfter(ctx, tx, func(ctx context.Context) error {
 		for at := range prs {

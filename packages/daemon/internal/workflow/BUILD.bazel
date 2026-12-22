@@ -106,7 +106,6 @@ go_library(
         "stranded.go",
         "superseding_approval.go",
         "table.go",
-        "task_ci_branch.go",
         "task_copy.go",
         "tasks.go",
         "uncounted_runs.go",

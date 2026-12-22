@@ -6896,26 +6896,41 @@ func TestStepAgreesWithLean(t *testing.T) {
 			}
 		}
 	})
-	t.Run("backward_request_defers_during_ci_repair", func(t *testing.T) {
-		start := s6Witness(4)
-		start.LeavesCI = true
-		start.Tasks[0].CIFix = &workflow.CIFix{Place: 2, Entry: 2, Claim: "i", Head: "h2"}
-		events := []workflow.Event{workflow.NewBackward(300, workflow.Backward{Task: "a", Role: workflow.Reviewer,
-			To: workflow.Planning, ReturnTo: 1, By: "v", Entry: 1, Reason: "The plan needs revision."})}
-		states, _ := goAnswers(start, events)
-		if got := states[0].Tasks[0]; got.At != 4 || got.Wait != workflow.WaitCI || got.CIFix == nil ||
-			!got.CIFix.Deferred || got.CIFix.ReturnTo != 1 {
-			t.Fatalf("the reviewer's return was not deferred to the planning step: %+v", got)
-		}
-		d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil)
-		if err != nil || d != nil {
-			t.Fatalf("disagreement=%v error=%v", d, err)
+	t.Run("backward_request_with_ci_repair", func(t *testing.T) {
+		for _, end := range []string{"", "h3"} {
+			start := s6Witness(4)
+			start.LeavesCI = true
+			task := &start.Tasks[0]
+			task.PullState, task.PullHead = workflow.PullRequestOpen, "h2"
+			if end != "" {
+				task.PullHead = end
+			}
+			task.CIFix = &workflow.CIFix{Place: 2, Entry: 2, Claim: "i", Head: "h2", EndHead: end}
+			events := []workflow.Event{workflow.NewBackward(300, workflow.Backward{Task: "a", Role: workflow.Reviewer,
+				To: workflow.Planning, ReturnTo: 1, By: "v", Entry: 1, Reason: "The plan needs revision."})}
+			states, effects := goAnswers(start, events)
+			got := states[0].Tasks[0]
+			if end == "" {
+				if got.At != 4 || got.Wait != workflow.WaitCI || got.CIFix == nil || !got.CIFix.Deferred || got.CIFix.ReturnTo != 1 {
+					t.Fatalf("the reviewer's return was not deferred to the planning step: %+v", got)
+				}
+			} else if got.At != 1 || got.CIFix != nil || got.Pass != task.Pass+1 ||
+				!slices.ContainsFunc(effects[0], func(e workflow.Effect) bool {
+					return e.Kind == workflow.EffectEndStep && e.Step.Role == workflow.Reviewer &&
+						e.Step.Result == workflow.ResultFailed && e.Step.ReturnedTo == 1
+				}) {
+				t.Fatalf("the finished fix did not let the review record its return to planning: task %+v, effects %+v", got, effects[0])
+			}
+			d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil)
+			if err != nil || d != nil {
+				t.Fatalf("end=%q: disagreement=%v error=%v", end, d, err)
+			}
 		}
 	})
 	t.Run("ci_repair_keeps_primary_review", func(t *testing.T) {
 		for _, ended := range []bool{false, true} {
 			start := workflow.State{Issue: genIssue, Generation: 3, LeavesCI: true,
-				Tasks: []workflow.Task{{ID: "a", State: workflow.TaskRunning, At: 2, BranchHead: "current",
+				Tasks: []workflow.Task{{ID: "a", State: workflow.TaskRunning, At: 2, PullState: workflow.PullRequestOpen, PullHead: "current",
 					Line: []workflow.LineStep{
 						{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: genClaim(workflow.Implementer), Implements: true},
 						{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer)},
@@ -6988,7 +7003,7 @@ func TestStepAgreesWithLean(t *testing.T) {
 	t.Run("ci_repair_report_precedes_passed_task_refusal", func(t *testing.T) {
 		claim := genClaim(workflow.Implementer)
 		start := workflow.State{Issue: genIssue, Generation: 3, LeavesCI: true,
-			Tasks: []workflow.Task{{ID: "a", State: workflow.TaskPassed, At: 1, BranchHead: "h",
+			Tasks: []workflow.Task{{ID: "a", State: workflow.TaskPassed, At: 1, PullState: workflow.PullRequestOpen, PullHead: "h",
 				Line:  []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: claim, Implements: true}},
 				CIFix: &workflow.CIFix{Place: 1, Entry: 2, Claim: claim, Head: "h"}}}}
 		for _, tc := range []struct {
@@ -7029,7 +7044,7 @@ func TestStepAgreesWithLean(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				start := workflow.State{Issue: genIssue, Generation: 3, LeavesCI: true, RunningAgentsKnown: true,
-					Tasks: []workflow.Task{{ID: "a", At: 2, State: workflow.TaskRunning, Wait: workflow.WaitAgent, BranchHead: "head",
+					Tasks: []workflow.Task{{ID: "a", At: 2, State: workflow.TaskRunning, Wait: workflow.WaitAgent, PullState: workflow.PullRequestOpen, PullHead: "head",
 						Line: []workflow.LineStep{
 							{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "impl", Agent: "implementer", Implements: true},
 							{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: "review", Agent: tc.agent},
@@ -7071,7 +7086,7 @@ func TestStepAgreesWithLean(t *testing.T) {
 				claim := genClaim(workflow.Implementer)
 				start := workflow.State{Issue: genIssue, Generation: 3, LeavesCI: tc.leavesCI,
 					PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Task: "a", Head: "h"},
-					Tasks: []workflow.Task{{ID: "a", At: 1, State: workflow.TaskRunning, BranchHead: "h",
+					Tasks: []workflow.Task{{ID: "a", At: 1, State: workflow.TaskRunning,
 						PullState: workflow.PullRequestOpen, PullHead: "h",
 						Line: []workflow.LineStep{{Role: workflow.Implementer, Claim: claim, Phase: workflow.Implementing, Implements: true}}}},
 					Runs: []workflow.Run{{Task: "a", Place: 1, Role: workflow.Implementer, Claim: claim, Entry: 1, Given: true}}}

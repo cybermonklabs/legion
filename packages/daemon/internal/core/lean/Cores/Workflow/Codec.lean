@@ -293,7 +293,7 @@ instance : Wire Task where
     Wire.put x.pullState <| Wire.put x.pullHead <| Wire.put x.pullMergeForward <| Wire.put x.pullMergedIntoIssueBase <|
     Wire.put x.agentHeldByChildren <| Wire.put x.retroHeldMovedBack <| Wire.put x.passedHeadOnMain <|
     Wire.put x.readCompared <| Wire.put x.readComparedKnown <| Wire.put x.pullRepo <| Wire.put x.pullNumber <|
-    Wire.put x.pullReadAt <| Wire.put x.branchHead <| Wire.put x.branchHeadKnown <| Wire.put x.ciFix <|
+    Wire.put x.pullReadAt <| Wire.put x.ciFix <|
     Wire.put x.forward <| Wire.put x.attestationTargets rest
   get bs := do
     let (id, bs) ← Wire.get (α := String) bs
@@ -323,15 +323,13 @@ instance : Wire Task where
     let (pullRepo, bs) ← Wire.get (α := String) bs
     let (pullNumber, bs) ← Wire.get (α := Int64) bs
     let (pullReadAt, bs) ← Wire.get (α := Core.Time) bs
-    let (branchHead, bs) ← Wire.get (α := String) bs
-    let (branchHeadKnown, bs) ← Wire.get (α := Bool) bs
     let (ciFix, bs) ← Wire.get (α := Option CIFix) bs
     let (forward, bs) ← Wire.get (α := Forward) bs
     let (attestationTargets, bs) ← Wire.get (α := Option (List String)) bs
     pure (⟨id, line, at_, state, pass, ownersRetro, retroHeldTold, needs, passedHead,
       joinedHead, joinedInputs, joinAttempt, wait, joinBlocked, joinUnqueued, pullState, pullHead, pullMergeForward,
       pullMergedIntoIssueBase, agentHeldByChildren, retroHeldMovedBack, passedHeadOnMain, readCompared,
-      readComparedKnown, pullRepo, pullNumber, pullReadAt, branchHead, branchHeadKnown, ciFix, forward,
+      readComparedKnown, pullRepo, pullNumber, pullReadAt, ciFix, forward,
       attestationTargets⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
@@ -1206,8 +1204,7 @@ instance : Mark Task where
     Mark.mark (p + 20) x.agentHeldByChildren, Mark.mark (p + 21) x.retroHeldMovedBack,
     Mark.mark (p + 22) x.passedHeadOnMain, Mark.mark (p + 23) x.readCompared, Mark.mark (p + 24) x.readComparedKnown,
     Mark.mark (p + 25) x.pullRepo, Mark.mark (p + 26) x.pullNumber, Mark.mark (p + 27) x.pullReadAt,
-    Mark.mark (p + 28) x.branchHead, Mark.mark (p + 29) x.branchHeadKnown, x.ciFix.map (Mark.mark (p + 30)),
-    Mark.mark (p + 31) x.forward, x.attestationTargets.map (Mark.mark (p + 32))⟩
+    x.ciFix.map (Mark.mark (p + 28)), Mark.mark (p + 29) x.forward, x.attestationTargets.map (Mark.mark (p + 30))⟩
 
 instance : Mark Run where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.place, Mark.mark (p + 3) x.role,

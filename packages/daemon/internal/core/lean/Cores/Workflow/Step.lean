@@ -535,18 +535,22 @@ def settleCI (st : Stepping) : Stepping := Id.run do
   let mut st := st
   for ti in [0:st.s.tasks.length] do
     let t := st.s.tasks.getD ti default
-    if (t.state == TaskRunning || t.state == TaskPassed) && !onMain t then
+    if (t.state == TaskRunning || t.state == TaskPassed) && !onMainByOwnPullRequest t then
       st := settleTaskCI resumeCIPass st ti t
   return st
 
 /-- `ci_fix.go:512-538`: join the completed repair with the primary step's deferred move. -/
-def afterCIFix (st : Stepping) (ti : Nat) : Stepping := Id.run do
+def afterCIFix (st : Stepping) (ti : Nat) (worked : StepRecord := default) : Stepping := Id.run do
   let t := st.s.tasks.getD ti default
-  let some f := t.ciFix | return st
-  if f.endHead == "" || (!f.deferred && t.wait != WaitCI && t.state != TaskPassed && !waitsAtMergeGate t) then
-    return st
-  let target := if (f.head != f.endHead || f.received) && isStepPlace t (f.place + 1) then
-    earlierCIPlace f.returnTo (f.place + 1) else f.returnTo
+  let f := t.ciFix.getD default
+  let ready := f.endHead != "" && (f.deferred || t.wait == WaitCI || t.state == TaskPassed || waitsAtMergeGate t)
+  let target := if !ready then 0 else
+    if (f.head != f.endHead || f.received) && isStepPlace t (f.place + 1) then
+      earlierCIPlace f.returnTo (f.place + 1) else f.returnTo
+  let st := if worked.entry > 0 then
+    let step := if worked.result == ResultFailed then { worked with returnedTo := target } else worked
+    (emit st { (default : Effect) with kind := EffectEndStep, step := step }).2 else st
+  if !ready then return st
   let mut t := { t with ciFix := none }
   if target != 0 then
     if target > f.place && f.head != f.endHead && f.report.verdict != VerdictFail then
@@ -579,9 +583,7 @@ def deferCITransition (st : Stepping) (ti : Nat) (target : Int64) (carried : Han
       next := { next with returnTo := earlierCIPlace next.returnTo target }
   st := { st with s.tasks := putTask st.s.tasks ti { t with ciFix := some next, wait := WaitCI } }
   st := forgetRunningAgent st t.id
-  if worked.entry > 0 then
-    st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
-  return some (afterCIFix st ti)
+  return some (afterCIFix st ti worked)
 
 /-- `step.go:332`: a non-attesting plan holds its final, unmerged pass until CI clears. -/
 def parksCIPass (s : State) (t : Task) : Bool :=
@@ -645,7 +647,7 @@ def checkUnchangedFix (st : Stepping) (t : Task) (f : CIFix) : Stepping := Id.ru
 def ciFixBound (st : Stepping) (w : TestingWait) : Stepping := Id.run do
   if !st.s.leavesCI || st.s.outOfWorkflow || st.s.lingers || st.s.generation != w.generation then return st
   let (t, ok) := taskOf st.s.tasks w.task
-  if !ok || (t.state != TaskRunning && t.state != TaskPassed) || onMain t || ciHead t != w.tested then return st
+  if !ok || (t.state != TaskRunning && t.state != TaskPassed) || onMainByOwnPullRequest t || w.tested == "" || ciHead t != w.tested then return st
   let ts := (testedStatesOf st.s.tested t.id w.tested).1
   if !ts.setKnown || !ts.checks.contains w.fixCheck then return st
   let state := (checkStateOf ts.states w.fixCheck).1
@@ -1238,7 +1240,7 @@ def ciMergeReturn (st : Stepping) (w : TestingWait) : Stepping := Id.run do
   let (ti, ok) := taskIndex st.s.tasks w.task
   if !ok || st.s.outOfWorkflow || st.s.lingers then return st
   let t := st.s.tasks.getD ti default
-  if t.state != TaskRunning || standing t != Merging || implements t || onMain t || ciHead t != w.tested then
+  if t.state != TaskRunning || standing t != Merging || implements t || w.tested == "" || ciHead t != w.tested then
     return st
   let (entry, found) := entryRun st.s.runs t.id t.«at» Merger
   let place := ciAttestingPlace t
@@ -1309,7 +1311,7 @@ def ciMergedDefects (st : Stepping) (t : Task) (r : Report) : Bool × Stepping :
   let mut all := true
   for id in r.failedTasks do
     let (input, ok) := taskOf st.s.tasks id
-    if !ok || !onMain input then
+    if !ok || !onMainByOwnPullRequest input then
       all := false
       continue
     let body := s!"Task {t.id} reported a CI failure of input {id}, which is already on main." ++
@@ -1368,13 +1370,6 @@ def testingEvent (s : State) («at» : Core.Time) (e : TestingEvent) : State × 
     { st with s.waitBounds := st.s.waitBounds.filter (· != e.wait) }
   else st
   (st.s, st.effects)
-
-def branchOnlyImplementation (s : State) (t : Task) : Bool :=
-  s.leavesCI && s.attests && t.id != "" && !merges t && s.pullRequest.state == "" && t.pullState == "" &&
-    (t.branchHeadKnown || t.branchHead != "")
-
-def branchCompletionChanged (s : State) (t : Task) (r : Report) : Bool :=
-  branchOnlyImplementation s t && (t.branchHead == "" || t.branchHead != r.commit)
 
 /-- Go's `report` (`step.go`). It tests no key Applied holds and no write of the route: the runner's contracts make
 both unreachable (LEGION, 2026-12-18 23:12Z, INFRA-6532 (a) and (b)), all cited at 0d2156a2.
@@ -1458,9 +1453,6 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   let current := reported == stands
   if !current && !leftItsPhase s t row entry r then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
-  if current && stands == Implementing && branchCompletionChanged s t r then
-    return refuse st 409 "HANDOFF_BRANCH_HEAD_CHANGED"
-      (s!"Task {t.id} no longer holds completion commit {r.commit}. Complete again at its current branch head.")
   if s.lingers then
     return refuseSpent st r "TREE_LINGERING" (lingeringWords s.tree r.role reported s.issue)
   if r.returnTo > 0 then
@@ -1870,7 +1862,7 @@ def backwardGuard (s : State) (b : Backward) (ti : Nat) (target : Int64) (two : 
         pr.repo != t.pullRepo || pr.head != t.pullHead then
       .refused { status := 409, code := "BACKWARD_REFUSED", words := backwardMergerPullWords t.id s.issue }
     else .applied ti target
-  else if backwardWaitsForFix t target && (!(backwardEntry s t b.role).2 || s.outOfWorkflow) then
+  else if backwardWaitsForFix t target && ((backwardEntry s t b.role).1.entry <= 0 || s.outOfWorkflow) then
     .refused { status := 409, code := "BACKWARD_REFUSED", words := backwardFixEntryWords t.id s.issue }
   else .applied ti target
 

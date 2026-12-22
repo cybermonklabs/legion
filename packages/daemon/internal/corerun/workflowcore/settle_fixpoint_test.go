@@ -40,49 +40,6 @@ func TestOneSettleMovesOnWhatItsOwnMoveMadeMovable(t *testing.T) {
 	}
 }
 
-func TestCarriedBranchCIReleasesTheIntegrationTask(t *testing.T) {
-	impl := []string{"implementer"}
-	r := seedReads(t, readComparedBeside, contractTask{id: "a", roles: impl}, contractTask{id: "b", needs: []string{"a"}, roles: impl})
-	pushedAt := epoch.Add(-time.Minute)
-	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		if err := standTask(ctx, tx, "a", contractStep(1), record.TaskPassed); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `update plan_tasks set ci_branch_head = 'h' || task, ci_branch_pushed_at = $2
-			where issue = $1 and generation = 7`, issueKey, pushedAt); err != nil {
-			return err
-		}
-		records := record.NewStore()
-		_, err := records.PutCheckSet(ctx, tx, issueKey, "sjawhar/legion", "hb", []string{}, 1)
-		return err
-	})
-	r.carryIntoNextGeneration()
-	r.apply("carried-branch-unread", workflow.NewSettle(0))
-	before := r.load(workflow.NewSettle(0))
-	if a, b := before.Tasks[0], before.Tasks[1]; a.PullHead != "" || a.State != workflow.TaskPassed || b.At != 1 {
-		t.Fatalf("without CI's result the carried branch-only input must stay passed and hold integration: %s; pull head %q", describeTasks(before), a.PullHead)
-	}
-	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		records := record.NewStore()
-		if _, err := records.PutCheckSet(ctx, tx, issueKey, "sjawhar/legion", "ha", []string{"unit"}, 2); err != nil {
-			return err
-		}
-		_, err := records.PutCheckState(ctx, tx, record.HeldCheckState{
-			Issue: issueKey, Repo: "sjawhar/legion", Head: "ha", Check: "unit", State: "yes", CICase: "success", Seq: 2,
-		})
-		return err
-	})
-	r.apply("carried-branch-passed", workflow.NewSettle(0))
-	after := r.load(workflow.NewSettle(0))
-	if a, b := after.Tasks[0], after.Tasks[1]; !a.BranchHeadKnown || a.BranchHead != "ha" || a.State != workflow.TaskDone || b.At <= 1 {
-		t.Fatalf("the passing CI state did not finish a and release integration: %s; branch head %q known %t", describeTasks(after), a.BranchHead, a.BranchHeadKnown)
-	}
-	if got := r.rows(`select task from plan_tasks where issue = $1 and generation = 8 and task = 'a'
-		and ci_branch_pushed_at = (select ci_branch_pushed_at from plan_tasks where issue = $1 and generation = 7 and task = 'a')`, issueKey); !slices.Equal(got, []string{"a"}) {
-		t.Fatalf("the carried head lost its GitHub ordering clock: %v", got)
-	}
-}
-
 // A digest-only read, as a daemon that reads only the digest writes it (its answer's inputs beside
 // the task's own head and the digest), stands for the inputs it found once a pass of the same settle
 // makes them current. b has no run at its place (a task a re-admission carried into the generation),

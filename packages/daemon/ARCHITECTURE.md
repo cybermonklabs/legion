@@ -129,9 +129,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   Under a project's `review_on_github: comment` none decides, since one App then writes and reviews and GitHub lets no author approve its own pull request.
 
 - A GitHub check-run settlement can wake a worker but cannot start a fix.
-  Dispatch publishes the state of each check by repository and commit, and the workflow core decides whether a completed job at the task's head starts a fix.
-  For a task without an open pull request, Dispatch and the daemon track GitHub's branch pushes, and recover a missing or stale head by confirming the current ref against GitHub's newest activity for that branch.
-  A completing implementer can still use a newly opened pull request while branch-head recovery backs off; the daemon checks for an open pull request before limiting branch reads to once per task every 30 seconds.
+  Dispatch publishes the state of each check by repository and commit. The workflow core decides whether a completed job at the head of the task's own open pull request starts a fix.
+  A missed pull-request update can be recovered by reading that pull request before recording the repair's completion. No pull request means there is no CI repair to start.
   The fix uses the task's existing working copy, and its brief names the failed check and the commit.
   If the issue released its admission slot after review, the fix takes a free slot or waits in the returning-work queue.
   The task waits for its continuous integration (CI) checks before it finishes, without requiring its tester to decide those checks.

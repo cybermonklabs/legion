@@ -301,8 +301,6 @@ structure Task where
   /-- When GitHub last answered a read of the task's own pull request at the head the record holds
   (`record.PullRequest.StateReadAt`): every move of that head clears it. -/
   pullReadAt : Core.Time := 0
-  branchHead : String := ""
-  branchHeadKnown : Bool := false
   ciFix : Option CIFix := none
   /-- The loader's answer, of the task's own pull request, to whether only merges of main lead from one head to another
   (`record.PullRequest.ForwardRead`): the answer to the read a pass of the task asked (`EffectReadForward`), `from` ""

@@ -198,8 +198,7 @@ func (g *codecGen) task() workflow.Task {
 		PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(), AgentHeldByChildren: g.flag(),
 		RetroHeldMovedBack: g.flag(), PassedHeadOnMain: g.flag(), ReadCompared: codecList(g, (*codecGen).input),
 		ReadComparedKnown: g.flag(), PullRepo: g.text(), PullNumber: g.num(),
-		PullReadAt: core.Time(g.num()), Forward: g.forward(), AttestationTargets: codecList(g, (*codecGen).text),
-		BranchHead: g.text(), BranchHeadKnown: g.flag()}
+		PullReadAt: core.Time(g.num()), Forward: g.forward(), AttestationTargets: codecList(g, (*codecGen).text)}
 	if g.flag() {
 		t.CIFix = &workflow.CIFix{Place: g.num(), Entry: g.num(), Claim: g.text(), Head: g.text(),
 			Checks: codecList(g, (*codecGen).text), EndHead: g.text(), Received: g.flag(), ReturnTo: g.num(),

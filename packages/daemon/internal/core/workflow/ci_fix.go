@@ -41,14 +41,12 @@ func (f *CIFix) runsAt(place, entry int64) bool {
 	return f != nil && f.Place == place && f.Entry > 0 && f.EndHead == "" && (entry == 0 || f.Entry == entry)
 }
 
+// CIHead is the commit Dispatch checks for the task's open pull request.
 func CIHead(t Task) string {
-	if t.PullState == PullRequestOpen && t.PullHead != "" {
+	if t.PullState == PullRequestOpen {
 		return t.PullHead
 	}
-	if t.BranchHeadKnown || t.BranchHead != "" {
-		return t.BranchHead
-	}
-	return cmp.Or(t.JoinedHead, t.PassedHead, t.PullHead)
+	return ""
 }
 
 func firstImplementation(t Task) int64 {
@@ -178,7 +176,7 @@ func (st *stepping) ciFixBound(w TestingWait) {
 		return
 	}
 	t, ok := taskOf(st.s.Tasks, w.Task)
-	if !ok || t.State != TaskRunning && t.State != TaskPassed || onMain(t) || CIHead(t) != w.Tested {
+	if !ok || t.State != TaskRunning && t.State != TaskPassed || onMainByOwnPullRequest(t) || w.Tested == "" || CIHead(t) != w.Tested {
 		return
 	}
 	ts, _ := testedStatesOf(st.s.Tested, t.ID, w.Tested)
@@ -197,7 +195,7 @@ func (st *stepping) settleCI() {
 	}
 	for ti := range st.s.Tasks {
 		t := st.s.Tasks[ti]
-		if t.State != TaskRunning && t.State != TaskPassed || onMain(t) {
+		if t.State != TaskRunning && t.State != TaskPassed || onMainByOwnPullRequest(t) {
 			continue
 		}
 		st.settleTaskCI(ti, t)
@@ -327,7 +325,7 @@ func (st *stepping) ciMergeReturn(w TestingWait) {
 		return
 	}
 	t := st.s.Tasks[ti]
-	if t.State != TaskRunning || standing(t) != Merging || implements(t) || onMain(t) || CIHead(t) != w.Tested {
+	if t.State != TaskRunning || standing(t) != Merging || implements(t) || w.Tested == "" || CIHead(t) != w.Tested {
 		return
 	}
 	entry, found := entryRun(st.s.Runs, t.ID, t.At, Merger)
@@ -347,7 +345,7 @@ func (st *stepping) ciMergeReturn(w TestingWait) {
 }
 
 func ciInputFailure(s State, t Task, r Report) bool {
-	if !s.LeavesCI || r.Verdict != VerdictFail || len(r.FailedTasks) == 0 || implements(t) || r.Commit != CIHead(t) {
+	if !s.LeavesCI || r.Verdict != VerdictFail || len(r.FailedTasks) == 0 || implements(t) || r.Commit == "" || r.Commit != CIHead(t) {
 		return false
 	}
 	prefix := ciMark(s, t, ToldCIAttester, r.Commit, "")
@@ -360,7 +358,7 @@ func (st *stepping) ciMergedDefects(t Task, r Report) bool {
 	all := true
 	for _, id := range r.FailedTasks {
 		input, ok := taskOf(st.s.Tasks, id)
-		if !ok || !onMain(input) {
+		if !ok || !onMainByOwnPullRequest(input) {
 			all = false
 			continue
 		}
@@ -372,7 +370,7 @@ func (st *stepping) ciMergedDefects(t Task, r Report) bool {
 	return all
 }
 
-// CIReviewHead keeps a review at its start while the fix owns the branch.
+// CIReviewHead keeps the review at its starting commit while the repair runs.
 func CIReviewHead(fixHead, endHead, current string) string {
 	if endHead != "" && endHead != current && fixHead != current {
 		return ""
@@ -548,7 +546,7 @@ func (st *stepping) reportCIFix(ti int, t Task, r Report) bool {
 	}
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.checkUnchangedFix(t, next)
-	st.afterCIFix(ti)
+	st.afterCIFix(ti, StepRecord{})
 	st.settleCI()
 	st.settleAttestations()
 	return true
@@ -586,22 +584,29 @@ func (st *stepping) deferCITransition(ti int, target int64, carried Handoff, wor
 	t.CIFix, t.Wait = &next, WaitCI
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.forgetRunningAgent(t.ID)
-	if worked.Entry > 0 {
-		st.emit(Effect{Kind: EffectEndStep, Step: worked})
-	}
-	st.afterCIFix(ti)
+	st.afterCIFix(ti, worked)
 	return true
 }
 
-func (st *stepping) afterCIFix(ti int) {
+func (st *stepping) afterCIFix(ti int, worked StepRecord) {
 	t := st.s.Tasks[ti]
 	f := t.CIFix
-	if f == nil || f.EndHead == "" || !f.Deferred && t.Wait != WaitCI && t.State != TaskPassed && !WaitsAtMergeGate(t) {
-		return
+	ready := f != nil && f.EndHead != "" && (f.Deferred || t.Wait == WaitCI || t.State == TaskPassed || WaitsAtMergeGate(t))
+	var target int64
+	if ready {
+		target = f.ReturnTo
+		if (f.Head != f.EndHead || f.Received) && isStepPlace(t, f.Place+1) {
+			target = earlierCIPlace(target, f.Place+1)
+		}
 	}
-	target := f.ReturnTo
-	if (f.Head != f.EndHead || f.Received) && isStepPlace(t, f.Place+1) {
-		target = earlierCIPlace(target, f.Place+1)
+	if worked.Entry > 0 {
+		if worked.Result == ResultFailed {
+			worked.ReturnedTo = target
+		}
+		st.emit(Effect{Kind: EffectEndStep, Step: worked})
+	}
+	if !ready {
+		return
 	}
 	t.CIFix = nil
 	if target != 0 {

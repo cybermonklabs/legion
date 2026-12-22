@@ -1823,9 +1823,8 @@ func decodeReview(repository ghrepo.Repository, links *linkIndex, raw map[string
 // A push to anything but a branch - a tag - is no fact, and neither is one that names no branch or
 // no commit it left.
 //
-// A timed deletion of an issue branch is a Push for the CI branch clock only.
-// Untimed deletions are not facts. Neither changes a pull request's head. A
-// push to a base with a zero after is still a BasePush: the commit it records (PullRequest.BaseMoved) is
+// A deletion of an issue branch names no head and is not a fact.
+// A push to a base with a zero after is still a BasePush: the commit it records (PullRequest.BaseMoved) is
 // only a mark that the merge state on record may be stale. It is compared for equality and cleared
 // by the next read, and nothing reads it as a commit. So is the deletion of a linked pull request's
 // head branch, which names no head either and may be another pull request's base.
@@ -1841,7 +1840,6 @@ func decodePush(repository ghrepo.Repository, links *linkIndex, raw map[string]j
 	}
 	named := repository.String()
 	before, _ := rawString(raw, "before")
-	pushedAt, _ := rawTimestamp(raw, "pushed_at")
 	if _, isIssueBranch := claim.BranchIssue(branch); !isIssueBranch {
 		linked := false
 		if !commitid.Zero(after) {
@@ -1851,12 +1849,12 @@ func decodePush(repository ghrepo.Repository, links *linkIndex, raw map[string]j
 			return BasePush{Repo: repository.String(), Branch: branch, Before: before, After: after}, nil
 		}
 	}
-	if commitid.Zero(after) && pushedAt.IsZero() {
+	if commitid.Zero(after) {
 		return nil, nil
 	}
 	pusher, _ := rawString(raw, "pusher")
 	sender, _ := rawString(raw, "sender")
-	push := Push{Repo: named, Branch: branch, Before: before, After: after, Pusher: pusher, Sender: sender, PushedAt: pushedAt}
+	push := Push{Repo: named, Branch: branch, Before: before, After: after, Pusher: pusher, Sender: sender}
 	if named != repository.String() {
 		push.BaseRepo = repository.String()
 	}

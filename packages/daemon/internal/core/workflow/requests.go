@@ -290,7 +290,7 @@ func backwardGuard(s State, b Backward, ti int, target int64, two []int64) backw
 	t := taskAtIndex(s.Tasks, ti)
 	stands := actStanding(t)
 	roles := backwardRoles(t, stands)
-	entry, ran := backwardEntry(s, t, b.Role)
+	entry, _ := backwardEntry(s, t, b.Role)
 	switch {
 	case b.To == "":
 		return backwardRefused(409, "BACKWARD_REFUSED", backwardNoToWords(b.Role, s.Issue))
@@ -327,7 +327,7 @@ func backwardGuard(s State, b Backward, ti int, target int64, two []int64) backw
 			pr.Repo != t.PullRepo || pr.Head != t.PullHead:
 			return backwardRefused(409, "BACKWARD_REFUSED", backwardMergerPullWords(t.ID, s.Issue))
 		}
-	} else if backwardWaitsForFix(t, target) && (!ran || s.OutOfWorkflow) {
+	} else if backwardWaitsForFix(t, target) && (entry.Entry <= 0 || s.OutOfWorkflow) {
 		return backwardRefused(409, "BACKWARD_REFUSED", backwardFixEntryWords(t.ID, s.Issue))
 	}
 	return backwardJudged{ti: ti, target: target}

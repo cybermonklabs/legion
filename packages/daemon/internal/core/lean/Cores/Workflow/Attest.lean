@@ -67,11 +67,9 @@ def ToldCIStep : String := "ci-step"
 def NoticeCIFailed : String := "ci-failed"
 def EffectCIMergedDefect : EffectKind := "ci-merged-defect"
 
-/-- `ci_fix.go:44-52`: prefer an open pull head, then the observed branch head, even if it was deleted. -/
+/-- `ci_fix.go`: Dispatch checks the head of the task's open pull request. -/
 def ciHead (t : Task) : String :=
-  if t.pullState == PullRequestOpen && t.pullHead != "" then t.pullHead
-  else if t.branchHeadKnown || t.branchHead != "" then t.branchHead
-  else ([t.joinedHead, t.passedHead, t.pullHead].find? (· != "")).getD ""
+  if t.pullState == PullRequestOpen then t.pullHead else ""
 
 /-- `ci_fix.go:73-84`: a known check set and its CI outcomes are needed to finish. -/
 def ciWaitsForChecks (ts : TestedStates) : Bool :=
@@ -109,7 +107,7 @@ def ciMark (s : State) (t : Task) (kind head check : String) : Told :=
 
 /-- `ci_fix.go:287-295`: an attester's fail naming inputs after the CI notice at this head. -/
 def ciInputFailure (s : State) (t : Task) (r : Report) : Bool :=
-  s.leavesCI && r.verdict == VerdictFail && !r.failedTasks.isEmpty && !implements t && r.commit == ciHead t &&
+  s.leavesCI && r.verdict == VerdictFail && !r.failedTasks.isEmpty && !implements t && r.commit != "" && r.commit == ciHead t &&
     let markPrefix := ciMark s t ToldCIAttester r.commit ""
     s.told.any fun mark => mark.kind == markPrefix.kind && markPrefix.key.toList.isPrefixOf mark.key.toList
 
