@@ -114,6 +114,11 @@ type PullRequestHead struct {
 	// attributionCheck is an event's attribution inputs, for the database-only recheck under
 	// the head row's publication lock. Other callers supply no check.
 	attributionCheck *headAttributionCheck
+	windowClaimKey   string
+	windowClaimRead  bool
+	// windowClaimInRepo is whether the read of the claim found the head branch in the pull
+	// request's own repository (headInOwnRepository), stored beside the claim.
+	windowClaimInRepo bool
 	// windowAttributionPending fences incomplete refreshes without changing checked_at's
 	// delivery reconcile semantics.
 	windowAttributionPending bool
@@ -124,6 +129,21 @@ type headAttributionCheck struct {
 	facts      attributionFacts
 	headRepo   string
 }
+
+const storeWindowClaim = `
+	with written as (
+		insert into merge_bot_pull_request_claims as claim (repo, number, head_sha, updated_at, body_issue_key, head_in_repo)
+		select h.repo, h.number, h.head_sha, h.event_at, $3, $4
+		from pull_request_heads h where h.repo = $1 and h.number = $2 and h.state = 'open'
+			and h.head_sha = $5 and h.event_at is not distinct from $6::timestamptz
+		on conflict (repo, number) do update set
+			(head_sha, updated_at, body_issue_key, head_in_repo) =
+			(excluded.head_sha, excluded.updated_at, excluded.body_issue_key, excluded.head_in_repo)
+		where (claim.head_sha, claim.updated_at, claim.body_issue_key, claim.head_in_repo) is distinct from
+			(excluded.head_sha, excluded.updated_at, excluded.body_issue_key, excluded.head_in_repo)
+		returning 1
+	)
+	select pg_notify($7, '') from written`
 
 // PullRequestHeadState is the state a row stores for a pull request from GitHub's own word for
 // it: state is GitHub's `state` of the pull request, open or closed, and merged whether it
@@ -518,6 +538,12 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	}
 	written := headWritten{repo: head.Repo}
 	if applied {
+		if head.windowClaimRead {
+			if _, err := tx.Exec(ctx, storeWindowClaim, head.Repo, head.Number, head.windowClaimKey,
+				head.windowClaimInRepo, head.HeadSHA, head.EventAt, mergewindow.MergeWindowChannel); err != nil {
+				return headWritten{}, markHeadNotStored(err)
+			}
+		}
 		recordMove := records && !sameText(left, head.IssueKey)
 		if recordMove {
 			if _, err := claimEffect(ctx, tx, effectAttribution); err != nil {
@@ -2903,10 +2929,16 @@ func (a *Attributor) readPullRequestHead(
 	}
 	facts := payloadFacts(repoFull, payload)
 	facts.CommitMessages = attributed.messages
+	head := headRow(repoFull, payload, attributed, checkedAt)
+	headRepo := headRepositoryOf(payload, repoFull)
+	if head.State == "open" && a.readsMergeBotClaims(repoFull) {
+		head.windowClaimKey, head.windowClaimRead = dispatchClaimKey(payload.Body), true
+		head.windowClaimInRepo = headInOwnRepository(repoFull, headRepo)
+	}
 	return headRead{
-		head:                 headRow(repoFull, payload, attributed, checkedAt),
+		head:                 head,
 		facts:                facts,
-		headRepo:             headRepositoryOf(payload, repoFull),
+		headRepo:             headRepo,
 		locked:               payload.Locked,
 		baseArchived:         payload.Base.Repo.Archived,
 		commitReadRefused:    attributed.commitReadRefused,
@@ -3219,6 +3251,13 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 		check = &headAttributionCheck{attributor: in.attributor, facts: facts, headRepo: headRepo}
 	}
 	before, reopened := envelopeHeadMove(payload)
+	// An envelope that names no head repository cannot say whether the claim is a fork's, so it
+	// leaves the claim unread for the window's read of the pull request.
+	var claim string
+	claimRead := state == "open" && payload["body_truncated"] != "true" && headRepo != "" && in.attributor.readsMergeBotClaims(repoFull)
+	if claimRead {
+		claim = dispatchClaimKey(facts.Body)
+	}
 	return attributed.messages, UpsertPullRequestHead(ctx, in.pool, in.events, PullRequestHead{
 		Repo: repoFull, Number: number, HeadSHA: payload["head_sha"], HeadRef: payload["head_ref"],
 		BaseRef: payload["base_ref"], State: state,
@@ -3227,6 +3266,7 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 		EventAt: envelopeTime(payload["updated_at"]), CheckedAt: checkedAt,
 		MergeCommitSHA: payload["merge_commit_sha"], MergedAt: envelopeTime(payload["merged_at"]),
 		FromEvent: true, Before: before, Reopened: reopened, attributionCheck: check,
+		windowClaimKey: claim, windowClaimRead: claimRead, windowClaimInRepo: headInOwnRepository(repoFull, headRepo),
 	})
 }
 
