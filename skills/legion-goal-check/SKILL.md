@@ -1,6 +1,6 @@
 ---
 name: legion-goal-check
-description: "Use when a goal-check notice arrives for your root: run the council on the plan Legion runs, change the plan once or not, and write goal-check.md."
+description: "Use when a goal-check notice arrives for your root: run the council, write goal-check.md, then change the plan if needed."
 ---
 
 # Goal check
@@ -8,7 +8,8 @@ description: "Use when a goal-check notice arrives for your root: run the counci
 Deliver the approved spec as fast as possible without compromising its goals.
 The council checks the plan Legion runs, not a draft of yours or a change you propose.
 
-**Done when:** the two council rounds are complete, Legion has at most one new plan version, and the outcome is recorded.
+**Done when:** both rounds are complete, Dispatch has saved a new `goal-check.md` version, and any plan change has a registration result.
+The check is not finished without that document version.
 
 ## Steps
 
@@ -70,36 +71,24 @@ The council checks the plan Legion runs, not a draft of yours or a change you pr
    Add only work that serves the approved spec, regardless of who proposes it.
    Send a person's request outside the approved spec to the person as a proposed spec change, not as plan work.
    Do not change the approved spec.
-   Before you save or register a change, repeat the approval and plan-selection reads in step 1.
-   Read the versions those calls return, not just the versions the council read.
-   Fit the change to the current records.
-   If the records no longer support the change, register nothing.
+   Repeat the approval and plan-selection reads in step 1.
+   Decide against the versions currently in force.
 
-5. **Register at most one plan version.**
-   If no finding warrants a change, register nothing.
-   Edit an existing plan in one `dispatch doc-edit` batch with the live plan's document token as `--precondition-json`.
-   Check that the saved text does not carry changes from an unregistered draft into the running plan.
-   If the edit reports a stale token, read the plan again before you decide whether to save.
-   If the issue has no plan document, create `plan.md` with `dispatch artifact`.
-   Set Dispatch's `--summary` to say what changed, the finding it serves and why.
-   Use `register_plan` in the `legion` tool with `issue`, `artifactId` and the exact `version` the write returned.
-   Use `read_record` on that issue to confirm the exact plan document and version in force.
-   If Legion refuses the version, record no change and give the reason.
-   If you cannot confirm the exact version, record that registration is unconfirmed and say why.
-
-6. **Read the current state.**
+5. **Read the current state.**
    Read the running plan and current records after the plan decision.
    List the next required results and each hold on the work.
    Give each hold one line with its evidence link, its start time from the record and who can act.
    If the start time is unknown, say so.
    Write `None` only if you confirmed that a list is empty.
 
-7. **Record the check.**
-   Write the whole document below to a file.
-   Name the spec and plan versions the council read, not the new plan version it prompted.
+6. **Write `goal-check.md` first.**
+   Save the whole document below.
+   Do not edit or register the plan until Dispatch confirms the new `goal-check.md` version.
+   Name the spec and plan versions the council read.
+   If the decision uses a newer spec, add `Decision spec version: <N>\` below `Spec version:`.
    Read `date -u` for `Checked at`.
    Keep `Outcome` at or below 800 characters.
-   Record the plan decision as in step 5: confirmed change, no change, or unconfirmed registration.
+   In `Outcome`, write `No change: <reason>` or name the planned change, its finding and why.
    Write the findings and remaining disagreements as ordinary Markdown, by perspective.
    Use `dispatch artifact --issue <ROOT> --name goal-check.md --content-file <FILE>` for a first write.
    The first creation can appear to people or sessions that follow the issue.
@@ -139,4 +128,18 @@ The council checks the plan Legion runs, not a draft of yours or a change you pr
 
    When Legion confirms the root runs its default task, write `Plan: default task\`.
    If the root's plan cannot be read, write `Plan: unavailable\` and explain why in `Outcome`.
-   Keep the two Markdown hard line breaks so Dispatch does not join the three header lines.
+   Keep the Markdown hard line breaks in the header so Dispatch does not join its lines.
+
+7. **Register at most one plan change.**
+   If `Outcome` says no change, stop without editing the plan.
+   Recheck the approved spec and running plan before saving.
+   Stop if the records no longer support the change you recorded.
+   Pass `--summary '<what changed>, <finding it serves>, <why>'` when you save the plan version.
+   Use one `dispatch doc-edit` batch with the live document token as `--precondition-json`.
+   If no plan document exists, use `dispatch artifact` to create `plan.md` with the same summary flag.
+   Do not carry unregistered draft changes into the plan.
+   If the token is stale, reread the plan before saving.
+   Do not register a version saved without that summary.
+   Pass `issue`, `artifactId` and the exact saved `version` to `register_plan` in the `legion` tool.
+   Confirm the document and version with `read_record`.
+   Report any refusal or uncertainty rather than claiming registration.
