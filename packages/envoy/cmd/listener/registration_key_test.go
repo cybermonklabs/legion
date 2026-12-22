@@ -219,6 +219,65 @@ func TestLiveRegistryKeyIsVisibleOnlyToDispatch(t *testing.T) {
 	}
 }
 
+func TestStoppedMoveOwnerIsVisibleOnlyToDispatch(t *testing.T) {
+	rig := newRegistrationKeyRig(t)
+	reader := openKnownSessionsOn(t, rig.deps.client.Conn, time.Now)
+	reader.StopWatch()
+	registerVerifiedPodWithKey(t, rig, rig.caller)
+	useDispatchPrincipal(rig.deps, rigDispatchPrincipal)
+	deps := *rig.deps
+	deps.known = reader
+	routes := http.NewServeMux()
+	registerV1Routes(routes, &deps, "test-machine", listenerRigLogger(t, "registry"))
+	dispatch, tokenFile := dispatchsListener(t, &deps, routes)
+	accountToken, err := os.ReadFile(tokenFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(accountToken)))
+		answer := httptest.NewRecorder()
+		dispatch.ServeHTTP(answer, req)
+		return answer
+	}
+	path := "/v1/registry/" + registrationKeySession
+	view := path + "?view=stopped-move-owner"
+	requireStatus(t, read(view), http.StatusNotFound, "do not use the stopped owner for a live session")
+
+	stop := httptest.NewRecorder()
+	rig.handler.ServeHTTP(stop, brokerTokenRequest(t, rig.caller, http.MethodDelete,
+		"/v1/sessions/"+registrationKeySession, "sandbox-attested-takeover-token", ""))
+	requireStatus(t, stop, http.StatusOK, "deregister the source pod")
+	if _, found := reader.Get(registrationKeySession); found {
+		t.Fatal("the stopped reader's cache must not hold the source registration")
+	}
+
+	answer := read(view)
+	requireStatus(t, answer, http.StatusOK, "Dispatch reads the authenticated stopped owner")
+	fields := registrationKeyFields(t, answer.Body.Bytes())
+	if string(fields["person"]) != `"ada@example.com"` || string(fields["session_id"]) != `"`+registrationKeySession+`"` {
+		t.Fatal("the owner view did not name the authenticated person and exact session id")
+	}
+	for _, key := range []string{"key_thumbprint", "proof_hash", "registration_principal"} {
+		if _, present := fields[key]; present {
+			t.Errorf("the stopped owner view returned %s", key)
+		}
+	}
+
+	other := httptest.NewRecorder()
+	rig.handler.ServeHTTP(other, brokerTokenRequest(t, rig.caller, http.MethodGet, view, "sandbox-attested-takeover-token", ""))
+	requireStatus(t, other, http.StatusForbidden, "even the source credential cannot read the stopped owner")
+	requireStatus(t, read("/v1/registry/unknown?view=stopped-move-owner"), http.StatusNotFound, "no recorded owner")
+	normal := read(path + "?include=unresponsive,stopped")
+	requireStatus(t, normal, http.StatusNotFound, "ordinary stopped read has no cached session")
+	for _, key := range []string{"person", "key_thumbprint", "proof_hash", "registration_principal"} {
+		if _, present := registrationKeyFields(t, normal.Body.Bytes())[key]; present {
+			t.Errorf("the ordinary stopped view returned %s", key)
+		}
+	}
+}
+
 func TestBrokerRegistrationRotatesProofAndStoresOnlyItsHash(t *testing.T) {
 	rig := newRegistrationKeyRig(t)
 	const token = "registration-proof-token"

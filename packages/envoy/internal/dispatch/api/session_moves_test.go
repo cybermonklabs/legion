@@ -178,21 +178,45 @@ func TestSessionMoveReservationRequiresCurrentRegistrationProof(t *testing.T) {
 	}
 }
 
-func TestFirstSessionMoveAssignmentUsesLiveRegistrationOwner(t *testing.T) {
+func TestFirstSessionMoveAssignmentUsesRegistrationOwner(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, state, principal, label, code string
+		name, state, principal, stoppedPerson, label, code string
+		stoppedNonPerson                                   bool
+		status                                             int
 	}{
-		{"matching owner", "live", "person:Sami@Theorem.Dev", "SAMI", ""},
-		{"different owner", "live", "person:sami@theorem.dev", "bob", "NOT_AUTHOR"},
-		{"released registration", "gone", "person:sami@theorem.dev", "sami", "NOT_AUTHOR"},
-		{"non-person registration", "live", "service:system:serviceaccount:agent-sessions:agent-session", "sami", "SESSION_MOVE_NON_PERSON"},
+		{"matching live owner", "live", "person:Sami@Theorem.Dev", "", "SAMI", "", false, 200},
+		{"different live owner", "live", "person:sami@theorem.dev", "", "bob", "NOT_AUTHOR", false, 403},
+		{"live owner not recorded", "live", "", "", "sami", "ENVOY_UNAVAILABLE", false, 503},
+		{"stopped matching owner", "", "", "sami@theorem.dev", "sami", "", false, 200},
+		{"stopped foreign owner", "", "", "sami@theorem.dev", "bob", "NOT_AUTHOR", false, 403},
+		{"released registration", "gone", "person:sami@theorem.dev", "", "sami", "ENVOY_UNAVAILABLE", false, 503},
+		{"absent registration", "", "", "", "sami", "ENVOY_UNAVAILABLE", false, 503},
+		{"non-person registration", "live", "service:system:serviceaccount:agent-sessions:agent-session", "", "sami", "SESSION_MOVE_NON_PERSON", false, 403},
+		{"stopped non-person registration", "", "", "", "sami", "SESSION_MOVE_NON_PERSON", true, 403},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const destination = "019a0000-1234-7000-8000-000000000003"
 			const former = "019a0000-1234-7000-8000-000000000004"
 			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != http.MethodGet || r.URL.Path != "/v1/registry/"+brokerTestSession {
+					http.NotFound(w, r)
+					return
+				}
+				if r.URL.Query().Get("view") == "stopped-move-owner" {
+					if tc.state == "live" {
+						t.Error("a live registration must not use the stopped owner's view")
+					}
+					if tc.stoppedPerson == "" && !tc.stoppedNonPerson {
+						http.NotFound(w, r)
+						return
+					}
+					WriteJSON(w, http.StatusOK, map[string]any{
+						"session_id": brokerTestSession, "person": tc.stoppedPerson, "non_person": tc.stoppedNonPerson,
+					})
+					return
+				}
+				if tc.state == "" {
 					http.NotFound(w, r)
 					return
 				}
@@ -209,7 +233,7 @@ func TestFirstSessionMoveAssignmentUsesLiveRegistrationOwner(t *testing.T) {
 				map[string]string{"session_id": brokerTestSession, "sandbox_uid": destination,
 					"person": tc.label, "generation": "2026-12-21T14:25:00.123456789Z"}, issuer.mintAs(t, sessionMoveWatch))
 			if tc.code != "" {
-				requireRefused(t, assign, http.StatusForbidden, tc.code)
+				requireRefused(t, assign, tc.status, tc.code)
 				var count int
 				if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from session_moves where session_id = $1`, brokerTestSession).Scan(&count); err != nil || count != 0 {
 					t.Fatalf("refused assignment left %d rows: %v", count, err)
@@ -233,6 +257,43 @@ func TestFirstSessionMoveAssignmentUsesLiveRegistrationOwner(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAnOlderPendingReservationCannotReplaceAnAssignment(t *testing.T) {
+	t.Parallel()
+	issuer := newServiceTokenIssuer(t)
+	rig := newBrokerTokenRigOn(t, testServerOptions{
+		oidc: issuer.verifier(t), sessionMoveConsumers: []ServiceSubject{{Subject: sessionMoveWatch}},
+	})
+	const reserved = "019a0000-1234-7000-8000-000000000003"
+	const assigned = "019a0000-1234-7000-8000-000000000004"
+	const person = "sami@theorem.dev"
+	seedExec(t, rig.database, "a pending reservation from before the new assignment", `
+		insert into session_moves (session_id, person, source_machine, sandbox_uid, expires_at, created_at)
+		values ($1, $2, 'box', $3, clock_timestamp() + interval '15 minutes', clock_timestamp() - interval '1 minute')`,
+		brokerTestSession, person, reserved)
+	watch := issuer.mintAs(t, sessionMoveWatch)
+	assign := agentRequest(t, rig.handler, http.MethodPost, "/api/v2/session-moves/assign",
+		map[string]string{"sandbox_uid": assigned, "session_id": brokerTestSession,
+			"person": person, "generation": time.Now().UTC().Format(time.RFC3339Nano)}, watch)
+	requireTaken(t, "install the newer assignment", assign, http.StatusOK)
+
+	consume := agentRequest(t, rig.handler, http.MethodPost, "/api/v2/session-moves/consume",
+		map[string]string{"sandbox_uid": reserved, "session_id": brokerTestSession, "person": person}, watch)
+	if consume.Code != http.StatusConflict {
+		t.Errorf("delayed consume: status %d, want 409", consume.Code)
+	} else {
+		requireRefused(t, consume, http.StatusConflict, "ALREADY_ACTIONED")
+	}
+	current, err := currentSessionMove(t.Context(), rig.database.Pool, brokerTestSession)
+	if err != nil || current.sandbox != assigned {
+		t.Errorf("current Sandbox = %q, want %q: %v", current.sandbox, assigned, err)
+	}
+	var consumed bool
+	if err := rig.database.Pool.QueryRow(t.Context(), `select consumed_at is not null from session_moves where sandbox_uid = $1`,
+		reserved).Scan(&consumed); err != nil || consumed {
+		t.Errorf("refused reservation consumed = %t: %v", consumed, err)
 	}
 }
 
@@ -284,7 +345,7 @@ func TestSessionMoveAssignmentRequiresListedWatchAndDoesNotReassignSandbox(t *te
 		t.Errorf("unlisted caller status=%d, want 401", got.Code)
 	}
 	requireRefused(t, assign(sessionMoveWatch, "019a0000-1234-7000-8000-000000000002", "sami", generation),
-		http.StatusForbidden, "NOT_AUTHOR")
+		http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE")
 	requireRefused(t, assign(sessionMoveWatch, sessionID, "bob", generation), http.StatusForbidden, "NOT_AUTHOR")
 	if got := assign(sessionMoveWatch, sessionID, "sami", "2026-12-21T14:25:00.123456790Z"); got.Code != http.StatusConflict {
 		t.Errorf("same Sandbox with a different generation: status=%d, want 409", got.Code)
@@ -343,7 +404,7 @@ func TestPersonPodMustBeAttestedToCurrentSessionMoveAssignment(t *testing.T) {
 		requireRefused(t, assign(wrongOwner, brokerTestSession, "bob", newer), http.StatusForbidden, "NOT_AUTHOR")
 	})
 	t.Run("assign no recorded owner", func(t *testing.T) {
-		requireRefused(t, assign(noOwner, "ses_no_recorded_owner", "alice", newer), http.StatusForbidden, "NOT_AUTHOR")
+		requireRefused(t, assign(noOwner, "ses_no_recorded_owner", "alice", newer), http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE")
 	})
 	var wrongRows int
 	if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from session_moves where sandbox_uid in ($1::uuid, $2::uuid)`,

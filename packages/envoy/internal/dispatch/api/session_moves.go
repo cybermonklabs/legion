@@ -276,11 +276,17 @@ func (s *server) consumeSessionMove(w http.ResponseWriter, r *http.Request) {
 		if err := lockSessionMoves(ctx, tx, session); err != nil {
 			return err
 		}
-		var wasConsumed bool
+		var wasConsumed, superseded bool
 		if err := tx.QueryRow(ctx, `
-            select person, consumed_at is not null from session_moves
-            where sandbox_uid = $1::uuid and session_id = $2 and (consumed_at is not null or expires_at > clock_timestamp())`,
-			sandbox, session).Scan(&consumed.Person, &wasConsumed); err != nil {
+            select move.person, move.consumed_at is not null,
+                case when move.consumed_at is null then exists (
+                    select 1 from session_moves newer
+                    where newer.session_id = move.session_id and newer.consumed_at >= move.created_at
+                ) else false end
+            from session_moves move
+            where move.sandbox_uid = $1::uuid and move.session_id = $2
+                and (move.consumed_at is not null or move.expires_at > clock_timestamp())`,
+			sandbox, session).Scan(&consumed.Person, &wasConsumed, &superseded); err != nil {
 			return err
 		}
 		if input.SessionID != session {
@@ -288,6 +294,11 @@ func (s *server) consumeSessionMove(w http.ResponseWriter, r *http.Request) {
 		}
 		if !sessionMoveOwnerMatches(input.Person, model.CanonicalLogin(consumed.Person)) {
 			return errSessionMoveOwnerConflict
+		}
+		// Consuming uses the database clock for the new generation. A delayed consume
+		// must not use that timestamp to overtake an assignment made after reservation.
+		if superseded {
+			return errStaleSessionMoveGeneration
 		}
 		consumed.SessionID = session
 		current, err := currentSessionMove(ctx, tx, session)
@@ -343,11 +354,11 @@ func (s *server) requireSessionMoveWatch(w http.ResponseWriter, r *http.Request)
 
 var (
 	sessionMoveGenerationPattern  = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|\+00:00)$`)
-	errStaleSessionMoveGeneration = errors.New("the assignment generation must be later than the session's current generation")
+	errStaleSessionMoveGeneration = errors.New("the current assignment supersedes this move")
 	errSessionMoveOwnerConflict   = errors.New("the move must match the session's recorded owner")
 	errSessionMoveSessionMismatch = errors.New("the expected session id does not match the reservation")
-	errSessionMoveNonPerson       = errors.New("the live registration names a service principal")
-	errSessionMoveRegistry        = errors.New("Dispatch cannot verify the session's Envoy registration")
+	errSessionMoveNonPerson       = errors.New("the authenticated registration names a service principal")
+	errSessionMoveRegistry        = errors.New("Dispatch cannot confirm the session's Envoy registration owner")
 )
 
 // Both inputs are canonical logins. A Sandbox's label is only a consistency check,
@@ -358,7 +369,7 @@ func sessionMoveOwnerMatches(label, owner string) bool {
 }
 
 // initialSessionMoveOwner runs under the session move lock. A pending reservation already
-// records an owner; only a session with no move rows needs its live registration read.
+// records an owner; only a session with no move rows needs its Envoy registration read.
 func (s *server) initialSessionMoveOwner(ctx context.Context, tx pgx.Tx, sessionID string) (string, error) {
 	var person string
 	err := tx.QueryRow(ctx, `select person from session_moves where session_id = $1 and consumed_at is null`,
@@ -367,21 +378,31 @@ func (s *server) initialSessionMoveOwner(ctx context.Context, tx pgx.Tx, session
 		return person, err
 	}
 	if s.deps.Envoy == nil {
-		return "", errSessionMoveOwnerConflict
+		return "", errSessionMoveRegistry
 	}
 	registration, err := s.deps.Envoy.Session(ctx, sessionID)
-	if err != nil && !errors.Is(err, dispatchenvoy.ErrNotFound) {
+	if errors.Is(err, dispatchenvoy.ErrNotFound) {
+		owner, err := s.deps.Envoy.StoppedMoveOwner(ctx, sessionID)
+		if err != nil {
+			return "", errSessionMoveRegistry
+		}
+		if owner.NonPerson {
+			return "", errSessionMoveNonPerson
+		}
+		if person := model.CanonicalLogin(owner.Person); person != "" {
+			return person, nil
+		}
 		return "", errSessionMoveRegistry
 	}
 	if err != nil || registration.SessionID != sessionID || registration.State != dispatchenvoy.StateLive {
-		return "", errSessionMoveOwnerConflict
+		return "", errSessionMoveRegistry
 	}
 	if strings.HasPrefix(registration.RegistrationPrincipal, "service:") {
 		return "", errSessionMoveNonPerson
 	}
 	person, ok := strings.CutPrefix(registration.RegistrationPrincipal, "person:")
-	if !ok {
-		return "", errSessionMoveOwnerConflict
+	if !ok || model.CanonicalLogin(person) == "" {
+		return "", errSessionMoveRegistry
 	}
 	return person, nil
 }

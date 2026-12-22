@@ -623,6 +623,17 @@ type StoppedSessionInfo struct {
 	Topics       []string `json:"topics"`
 }
 
+// StoppedMoveOwnerView asks for the stopped session's authenticated owner for its first move.
+const StoppedMoveOwnerView = "stopped-move-owner"
+
+// StoppedMoveOwner is visible only to Dispatch. NonPerson distinguishes a verified service
+// registration from a missing owner without revealing the service identity.
+type StoppedMoveOwner struct {
+	SessionID string `json:"session_id"`
+	Person    string `json:"person,omitempty"`
+	NonPerson bool   `json:"non_person,omitempty"`
+}
+
 // SessionRegistration is what GET /v1/registry/<session_id>?view=registration answers: what the
 // session bucket holds for that id, with nothing joined to it. It is a type of its own rather
 // than a SessionInfo because this view reads neither the session's interest record nor the role

@@ -15,7 +15,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"(the session watch) consumes one; while the setting lists any entry, an unlisted service-account token is " +
 			"401 UNAUTHORIZED here as on every route, and every other caller with a credential, any broker token among them, " +
 			"is 403 SESSION_MOVE_CONSUMER_REQUIRED before anything is read. An absent reservation or one that expired without " +
-			"being consumed is 404 SESSION_MOVE_NOT_FOUND. A mismatched session or owner is 403 NOT_AUTHOR. A superseded assignment is 409 ALREADY_ACTIONED.",
+			"being consumed is 404 SESSION_MOVE_NOT_FOUND. A mismatched session or owner is 403 NOT_AUTHOR. A reservation or assignment superseded by a later assignment is 409 ALREADY_ACTIONED.",
 		Handler: s.consumeSessionMove, Resource: "consume", Kind: kindCollection,
 		Body:  requestBody{Kind: bodyJSON, Type: sessionMoveConsumeInput{}},
 		Shape: routeShape{Status: http.StatusOK, Response: sessionMoveConsumed{}},

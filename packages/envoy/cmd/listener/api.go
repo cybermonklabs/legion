@@ -2325,11 +2325,7 @@ func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry
 	}
 }
 
-// sessionRegistrationView is the one value the view selector of GET /v1/registry/<session_id>
-// takes: the registration-only answer writeSessionRegistration writes. Any other value is
-// refused 400 naming the selector, as if_not_registered_after refuses a value it cannot read
-// (deleteSessionHandler), because a caller whose selector was silently dropped would be handed
-// the heavy answer it asked not to have and would read that answer's 503 as its own session's.
+// sessionRegistrationView answers the registration alone, without the full claims and interest reads.
 const sessionRegistrationView = "registration"
 
 // writeSessionRegistration answers GET /v1/registry/<session_id>?view=registration: the stored
@@ -2386,6 +2382,48 @@ func writeSessionRegistration(ctx context.Context, w http.ResponseWriter, r *htt
 			UpdatedAt:        entry.UpdatedAt,
 			ClientInstanceID: entry.ClientInstanceID,
 		})
+	}
+}
+
+// writeStoppedMoveOwner answers only Dispatch, from the known-session bucket leader. A
+// registration still in the session bucket (even a stalled one) is not a cleanly stopped source.
+func writeStoppedMoveOwner(ctx context.Context, w http.ResponseWriter, r *http.Request, d *listenerDeps, sessionID string) {
+	if d.dispatchPrincipal == "" || verifiedPrincipal(r) != d.dispatchPrincipal {
+		writeJSONError(w, http.StatusForbidden, "only Dispatch can read a stopped session's move owner")
+		return
+	}
+	known, found, err := d.known.Read(ctx, sessionID)
+	if err != nil {
+		writeBusUnavailable(w, err)
+		return
+	}
+	owner := listenerwire.StoppedMoveOwner{SessionID: sessionID}
+	kind, name, _ := strings.Cut(known.Principal, ":")
+	switch {
+	case !found || !known.PrincipalRecorded || name == "":
+		writeJSONError(w, http.StatusNotFound, "no authenticated stopped move owner is recorded")
+		return
+	case kind == "person":
+		owner.Person = name
+	case kind == "service":
+		owner.NonPerson = true
+	default:
+		writeJSONError(w, http.StatusNotFound, "no authenticated stopped move owner is recorded")
+		return
+	}
+	// Confirm absence after reading the owner, so a registration that appeared meanwhile
+	// cannot be mistaken for a stopped source. Treat an unanswered read as no evidence.
+	_, err = bucketSessionEntry(ctx, d.clk(), d.sessions, sessionID, sendRequestBound(roleHolderReadTimeout))
+	switch {
+	case errors.Is(err, bus.ErrRefused):
+		writeBusUnavailable(w, err)
+	case errors.Is(err, nats.ErrKeyNotFound):
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, owner)
+	case err != nil:
+		writeBusUnavailable(w, err)
+	default:
+		writeJSONError(w, http.StatusNotFound, "the session still has a registration")
 	}
 }
 
@@ -2466,10 +2504,15 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			defer cancel()
 			writeSessionRegistration(ctx, w, r, d, sessionID)
 			return
+		case listenerwire.StoppedMoveOwnerView:
+			ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
+			defer cancel()
+			writeStoppedMoveOwner(ctx, w, r, d, sessionID)
+			return
 		case "":
 			// No selector is the full answer this route has always given, built below.
 		default:
-			writeJSONError(w, http.StatusBadRequest, "view must be "+sessionRegistrationView, "view")
+			writeJSONError(w, http.StatusBadRequest, "view must be "+sessionRegistrationView+" or "+listenerwire.StoppedMoveOwnerView, "view")
 			return
 		}
 		accept := sessionIsLive
