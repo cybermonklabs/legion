@@ -291,6 +291,58 @@ func TestRequiredSetFromFile(t *testing.T) {
 	}
 }
 
+func TestRequiredSetMatchesOneJobWorkflow(t *testing.T) {
+	const workflow = "on:\n  pull_request:\n  push:\n    branches: [main, 'automation/merge-bot/**']\njobs:\n  ci:\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Build and test\n        run: bazel test //...\n"
+	for _, tc := range []struct {
+		name, text string
+		edit       func(*requiredSetRecord)
+		code       int
+		fault      string
+	}{
+		{"ci and the merge bot required", workflow, nil, 0, ""},
+		{"optional checks from their own Apps", workflow, func(r *requiredSetRecord) {
+			withCheck("private-names", 15368)(r)
+			withCheck("Dispatch verification", 5341305)(r)
+		}, 0, ""},
+		{"unreadable YAML does not imply a split workflow", "on: [\n", nil, 3, "UNKNOWN: .github/workflows/ci.yaml: not YAML"},
+		{"unreadable jobs do not imply a split workflow", "on: [push, pull_request]\njobs: []\n", func(r *requiredSetRecord) {
+			r.Ruleset.Rules[rulesetRule(r, "pull_request")].Parameters.RequiredApprovingReviewCount = new(0)
+			withCheck("Dispatch verification", 5341305)(r)
+		}, 3, "UNKNOWN: .github/workflows/ci.yaml: its jobs"},
+		{"merge bot from the wrong App", workflow, checkFrom("merge-bot", new(int64(15368))), 1, "merge-bot from App 15368"},
+		{"merge bot is not optional", workflow, withoutCheck("merge-bot"), 1, "lacks required check merge-bot"},
+		{"ci from the wrong App", workflow, checkFrom("ci", new(int64(5341240))), 1, "ci from App 5341240"},
+		{"stale check names", workflow, withCheck("ci-ok", 15368), 1, "extra required check ci-ok"},
+		{"no required ci", workflow, func(r *requiredSetRecord) {
+			withoutCheck("ci")(r)
+		}, 1, "lacks required check ci"},
+		{"ci not required on main", workflow, func(r *requiredSetRecord) {
+			(*r.MainRules)[0].Parameters.RequiredChecks = nil
+		}, 1, "main lacks required check ci"},
+		{"missing push", strings.Replace(workflow, "  push:\n    branches: [main, 'automation/merge-bot/**']\n", "", 1), nil, 1, "no push trigger"},
+		{"old queue trigger", strings.Replace(workflow, "  push:", "  merge_group:\n  push:", 1), nil, 1, "has a merge_group trigger"},
+		{"a second job is not the new layout", workflow + "  other: {runs-on: ubuntu-24.04}\n", nil, 1, "lacks required check ci-ok"},
+		{"renaming the only job is not the new layout", strings.Replace(workflow, "  ci:\n", "  ci:\n    name: other\n", 1), nil, 1, "lacks required check ci-ok"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := readFixture[requiredSetRecord](t, "required-set", "cutover-base")
+			withCI(tc.text)(&r)
+			for _, legacy := range []string{"ci-ok", "pr-title"} {
+				withoutCheck(legacy)(&r)
+			}
+			withCheck("ci", 15368)(&r)
+			if tc.edit != nil {
+				tc.edit(&r)
+			}
+			code, text := runRequiredSet(t, r, nil)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, text)
+			if tc.code == 3 && strings.Contains(text, "FAIL:") {
+				t.Errorf("unreadable workflow produced a ruleset failure: %s", text)
+			}
+		})
+	}
+}
+
 func TestRequiredSetKeepsCodeOwnerReview(t *testing.T) {
 	t.Parallel()
 	const setting = "require_code_owner_review"
