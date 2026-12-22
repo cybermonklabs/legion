@@ -269,8 +269,8 @@ private def decideStoppedMerge (f : StoppedMergeEvidence) : Action :=
   if !f.isChild || !f.heldForStoppedTask || outOfWorkflow f.boardStatus ||
       !f.hasCurrentOwnMerge || !(f.otherTasks.all StoppedOtherTask.settled) then .keepStanding
   else if !f.hasMergingPlace then .invalidMergeWalk
-  else if f.pullRequestHolds then .waitForPullRequestLinks
   else if !f.linksRead then .waitForBootLinks
+  else if f.pullRequestHolds then .waitForPullRequestLinks
   else if !f.rowEntersVerifying then .keepStanding
   else .enterVerifying
 
