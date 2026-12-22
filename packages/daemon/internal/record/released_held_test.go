@@ -32,7 +32,7 @@ func TestAnIssueReleasedForAWaitTakesNoHeldRow(t *testing.T) {
 		Gates: map[string]TreeGate{"LEGION-10": {Rows: map[DesignStep]DesignGate{DesignStepSpec: {
 			Issue: "LEGION-10", Step: DesignStepSpec, LatestVersion: 1, ApprovedVersion: &approved,
 			ApprovedMark: EventMark{Seq: 7, At: released.Add(-time.Hour)}, EverOpened: true}}}},
-		Waits: map[string][]string{"LEGION-12": {"LEGION-300"}, "LEGION-13": {"LEGION-301"}},
+		Waits: map[string]StartedWait{"LEGION-12": {Issues: []string{"LEGION-300"}}, "LEGION-13": {Issues: []string{"LEGION-301"}}},
 	}
 	slots := []Slot{{Issue: "LEGION-10", Index: 0, AdmittedAt: released.Add(-2 * time.Hour)}}
 

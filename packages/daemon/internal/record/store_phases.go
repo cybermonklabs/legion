@@ -8,12 +8,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 // phaseColumns is the columns of a phases row as scanPhase reads them, in its order.
-const phaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, conflict_rounds, backward_moves, cap_told, verdict, summary, last_handoff, decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, reviewed_head, step_task, step_place, reviewed_heads`
+const phaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, handoff_report, handoff_session, backward_moves, verdict, summary, decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, reviewed_head, step_task, step_place, reviewed_heads`
 
 // rowRunEntry is the highest entry the runs of the step of the phases row alias names raised:
 // the runs its role works (runRoleSQL, Run.Role) at its task and place, the retro of the
@@ -68,12 +67,12 @@ func (s *Postgres) Phases(ctx context.Context, tx pgx.Tx, issue string) ([]Phase
 // with the step the row runs, its task and its place, which with the role's runs pick a role's row
 // now among its rows (RoleRowNowRun), and the row's own entry, which the architect's row holds and a
 // worker's row holds where a release before this one raised it.
-const listedPhaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, backward_moves, decision, entry, step_task, step_place`
+const listedPhaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, backward_moves, decision, entry, step_task, step_place`
 
 // AllPhases is the phases rows of project's issues, by issue, in one statement. Each issue's rows
 // are the rows Phases answers for that issue, in the same order (by role, task and place), with
 // the columns the state route reads (listedPhaseColumns): the issue, the role, the claim, the
-// handoff commit, the pass, the handoff record and its version, the rounds, the counts of the
+// handoff commit, the pass, the handoff record and its version, the counts of the
 // moves back, the review decision, the entry and the step the row runs, its task and its place.
 // Every other field of a row is zero. An issue with no row has no
 // entry, which reads as the empty list Phases answers for it. The state route reads it in place of
@@ -139,15 +138,15 @@ func (s *Postgres) ArchitectEntries(ctx context.Context, tx pgx.Tx, issues []str
 	return entries, nil
 }
 
-const putWorkerPhaseSQL = `insert into phases (issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, conflict_rounds, backward_moves, cap_told, verdict, summary, last_handoff,
+const putWorkerPhaseSQL = `insert into phases (issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, handoff_report, handoff_session, backward_moves, verdict, summary,
 		decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, entry_moved_back, entry_from, reviewed_head, step_task, step_place, reviewed_heads)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, false, null, $21, $22, $23, $24)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, false, null, $19, $20, $21, $22)
 		on conflict (issue, role, step_task, step_place) do update set claim = excluded.claim,
 		handoff_commit = excluded.handoff_commit, pass = excluded.pass,
 		handoff_record = excluded.handoff_record, handoff_version = excluded.handoff_version,
-		rounds = excluded.rounds, conflict_rounds = excluded.conflict_rounds, backward_moves = excluded.backward_moves,
-		cap_told = excluded.cap_told, verdict = excluded.verdict,
-		summary = excluded.summary, last_handoff = excluded.last_handoff, decision = excluded.decision,
+		handoff_report = excluded.handoff_report, handoff_session = excluded.handoff_session,
+		backward_moves = excluded.backward_moves, verdict = excluded.verdict,
+		summary = excluded.summary, decision = excluded.decision,
 		completed_at = excluded.completed_at, reviewed_head = excluded.reviewed_head, reviewed_heads = excluded.reviewed_heads`
 
 const putArchitectPhaseSQL = putWorkerPhaseSQL + `, entry = excluded.entry, entry_task = excluded.entry_task, entry_awaiting = excluded.entry_awaiting,
@@ -245,8 +244,8 @@ func (s *Postgres) PutPhase(ctx context.Context, tx pgx.Tx, phase PhaseRow) erro
 		statement = putArchitectPhaseSQL
 	}
 	tag, err := tx.Exec(ctx, statement,
-		phase.Issue, string(phase.Role), string(phase.Claim), phase.HandoffCommit, phase.Pass, phase.HandoffRecord, phase.HandoffVersion, phase.Rounds, phase.ConflictRounds,
-		backwardMoves, phase.CapTold, phase.Verdict, phase.Summary, phase.LastHandoff, decision, phase.CompletedAt,
+		phase.Issue, string(phase.Role), string(phase.Claim), phase.HandoffCommit, phase.Pass, phase.HandoffRecord, phase.HandoffVersion, phase.HandoffReport, phase.HandoffSession,
+		backwardMoves, phase.Verdict, phase.Summary, decision, phase.CompletedAt,
 		entry, entryTask, awaiting, raisedAt, phase.ReviewedHead, phase.StepTask, phase.StepPlace, reviews,
 	)
 	if err != nil {
@@ -276,8 +275,8 @@ func scanPhase(row scanner) (PhaseRow, error) {
 	var role, token string
 	var decision, backwardMoves, awaiting, reviews []byte
 	var raisedAt *time.Time
-	if err := row.Scan(&phase.Issue, &role, &token, &phase.HandoffCommit, &phase.Pass, &phase.HandoffRecord, &phase.HandoffVersion, &phase.Rounds, &phase.ConflictRounds,
-		&backwardMoves, &phase.CapTold, &phase.Verdict, &phase.Summary, &phase.LastHandoff, &decision, &phase.CompletedAt,
+	if err := row.Scan(&phase.Issue, &role, &token, &phase.HandoffCommit, &phase.Pass, &phase.HandoffRecord, &phase.HandoffVersion, &phase.HandoffReport, &phase.HandoffSession,
+		&backwardMoves, &phase.Verdict, &phase.Summary, &decision, &phase.CompletedAt,
 		&phase.Entry, &phase.EntryTask, &awaiting, &raisedAt, &phase.ReviewedHead, &phase.StepTask, &phase.StepPlace, &reviews); err != nil {
 		return PhaseRow{}, err
 	}
@@ -316,7 +315,7 @@ func scanListedPhase(row scanner) (PhaseRow, error) {
 	var phase PhaseRow
 	var role, token string
 	var decision, backwardMoves []byte
-	if err := row.Scan(&phase.Issue, &role, &token, &phase.HandoffCommit, &phase.Pass, &phase.HandoffRecord, &phase.HandoffVersion, &phase.Rounds,
+	if err := row.Scan(&phase.Issue, &role, &token, &phase.HandoffCommit, &phase.Pass, &phase.HandoffRecord, &phase.HandoffVersion,
 		&backwardMoves, &decision, &phase.Entry, &phase.StepTask, &phase.StepPlace); err != nil {
 		return PhaseRow{}, err
 	}

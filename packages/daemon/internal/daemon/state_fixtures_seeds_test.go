@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // seedStage3 is a project at Stage 3: one root in review whose Dispatch status write has failed
@@ -311,7 +312,7 @@ func seedTaskState(s *seeding) composition {
 		// its work into b, c, d and e, which a needs, each started on a branch of its own.
 		alone := []record.PlanTask{{Issue: key, Generation: generation, Task: "a", PlanVersion: version.Version,
 			BlockText: tasks[0].BlockText, Merges: true, Place: stepOne, State: record.TaskRunning,
-			Counts: record.ReturnCounts{Pass: 3, Rounds: 2}}}
+			Counts: record.ReturnCounts{Pass: 3}}}
 		if err := recordtest.PutPlan(ctx, tx, s.records, version, alone, steps[:1]); err != nil {
 			return err
 		}
@@ -379,7 +380,7 @@ func seedTaskState(s *seeding) composition {
 		if err != nil {
 			return err
 		}
-		return workflow.New(s.records, workflow.Config{Project: cfg.Project}, quietLogger()).WriteIssue(ctx, tx, *recorded)
+		return workflow.New(s.records, workflow.Config{Project: cfg.Project}, quietLogger(), workflowtest.Core).WriteIssue(ctx, tx, *recorded)
 	})
 	s.in("the only task of "+single, func(ctx context.Context, tx pgx.Tx) error {
 		version := record.PlanVersion{Issue: single, Generation: generation, Source: record.PlanSourceDefault, GivenAt: now}

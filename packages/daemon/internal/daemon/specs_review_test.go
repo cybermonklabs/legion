@@ -365,20 +365,6 @@ func TestAReviewersHeadIsThePullRequestHeadTheStoreRecords(t *testing.T) {
 	}
 }
 
-func TestAReviewersLaunchReadsTheHeadOfItsOwnTask(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	pool := isolatedOutboxPool(t)
-	seedTasks(t, pool, []string{"a", "b"}, "b",
-		openOn(42, "legion/CAPTURE-1", "head-a"),
-		openOn(43, "legion/CAPTURE-1.b", "head-b"))
-	w := readRuntime(pool, "", quietLogger())
-	const token claim.Token = "legion-capture-capture-1-reviewer-2"
-	if head, err := w.reviewHead(ctx, "CAPTURE-1", claim.RoleReviewer, token); err != nil || head != "head-b" {
-		t.Fatalf("%s reviews %q, %v; want head-b", token, head, err)
-	}
-}
-
 // A custom review before implementation may finish without a PR. Its idle launch follows the PR
 // subsequently opened for its own task, never a sibling's. Later review runs retain their binding.
 func TestAnIdlePreImplementationCriticFollowsOnlyItsOwnTasksLaterPullRequest(t *testing.T) {

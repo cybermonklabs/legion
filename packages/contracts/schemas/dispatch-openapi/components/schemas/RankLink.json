@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "blocked_by": {
+      "type": "string"
+    },
+    "issue": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "issue",
+    "blocked_by"
+  ],
+  "type": "object"
+}

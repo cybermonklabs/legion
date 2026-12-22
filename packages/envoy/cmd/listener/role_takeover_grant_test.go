@@ -52,7 +52,7 @@ authorization {
 
 // answeredBy is a consumerGrantAnswer that answers with holds, for a test that builds a
 // configuration (listenerDeliveryHandlerConfig.consumerGrant).
-func answeredBy(holds func(context.Context) bool) *consumerGrantAnswer {
+func answeredBy(holds func(context.Context) (bool, error)) *consumerGrantAnswer {
 	a := &consumerGrantAnswer{}
 	a.set(holds)
 	return a
@@ -191,16 +191,16 @@ func TestTheTakeoverGrantIsAskedOncePerEpisode(t *testing.T) {
 
 	dispatch := delivery(dispatchURL)
 	for range 3 {
-		if dispatch.holdsConsumerGrant(ctx) {
-			t.Fatal("the dispatch user's delivery answered that it holds the session consumers' calls")
+		if holds, err := dispatch.holdsConsumerGrant(ctx); err != nil || holds {
+			t.Fatalf("the dispatch user's delivery answered %t, %v; want no grant", holds, err)
 		}
 	}
 	if refused := refusedProbes(server); refused != 1 {
 		t.Fatalf("three asks inside one episode were refused %d times by the server, want once:\n%s", refused, server.Log())
 	}
 	clock.advance(noGrantBackoff)
-	if dispatch.holdsConsumerGrant(ctx) {
-		t.Fatal("the dispatch user's delivery answered yes after its episode")
+	if holds, err := dispatch.holdsConsumerGrant(ctx); err != nil || holds {
+		t.Fatalf("the dispatch user's delivery after its episode answered %t, %v; want no grant", holds, err)
 	}
 	if refused := refusedProbes(server); refused != 2 {
 		t.Fatalf("the ask after the episode was refused %d times in all, want twice: it asks the server again", refused)
@@ -209,8 +209,8 @@ func TestTheTakeoverGrantIsAskedOncePerEpisode(t *testing.T) {
 	listener := delivery(listenerURL)
 	wire := watchTakeoverWire(t, listenerURL)
 	for range 3 {
-		if !listener.holdsConsumerGrant(ctx) {
-			t.Fatal("the listener user's delivery answered that it does not hold the session consumers' calls")
+		if holds, err := listener.holdsConsumerGrant(ctx); err != nil || !holds {
+			t.Fatalf("the listener user's delivery answered %t, %v; want the grant", holds, err)
 		}
 	}
 	// The reads go out on the delivery's own connection, so the mark does too.
@@ -268,8 +268,8 @@ func TestNoCallCleanupPreservesTheConsumerGrantAnswer(t *testing.T) {
 		if reads := wire.countDelivery(m); reads.consumers != 0 || reads.consumerLists != 0 {
 			t.Fatalf("no-call cleanup sent %d info reads and %d lists", reads.consumers, reads.consumerLists)
 		}
-		if m.holdsConsumerGrant(testwait.Context(t)) {
-			t.Fatal("no-call cleanup made a refused user answer that it holds the grant")
+		if holds, err := m.holdsConsumerGrant(testwait.Context(t)); err != nil || holds {
+			t.Fatalf("no-call cleanup's grant answer = %t, %v; want no grant", holds, err)
 		}
 		if refused := refusedProbes(server); refused != 1 {
 			t.Fatalf("the ordinary grant check made %d refused LIST requests, want one:\n%s", refused, server.Log())
@@ -280,8 +280,8 @@ func TestNoCallCleanupPreservesTheConsumerGrantAnswer(t *testing.T) {
 		rig, now := grantCacheRig(t, listenerURL, listenerURL)
 		m := rig.deps.consumers
 		wire := watchTakeoverWire(t, listenerURL)
-		if !m.holdsConsumerGrant(testwait.Context(t)) || !m.consumerGrantHeld() {
-			t.Fatal("the real answered probe did not establish the grant")
+		if holds, err := m.holdsConsumerGrant(testwait.Context(t)); err != nil || !holds || !m.consumerGrantHeld() {
+			t.Fatalf("the real answered probe did not establish the grant: %t, %v", holds, err)
 		}
 		if reads := wire.countDelivery(m); reads.consumerLists != 1 {
 			t.Fatalf("the initial probe sent %d lists, want one", reads.consumerLists)
@@ -292,15 +292,15 @@ func TestNoCallCleanupPreservesTheConsumerGrantAnswer(t *testing.T) {
 		if got := readGrantCache(m); got != before {
 			t.Fatalf("no-call cleanup refreshed an earlier reply: before %+v, after %+v", before, got)
 		}
-		if !m.holdsConsumerGrant(testwait.Context(t)) {
-			t.Fatal("the original positive answer expired early")
+		if holds, err := m.holdsConsumerGrant(testwait.Context(t)); err != nil || !holds {
+			t.Fatalf("the original positive answer expired early: %t, %v", holds, err)
 		}
 		if reads := wire.countDelivery(m); reads.consumers != 0 || reads.consumerLists != 0 {
 			t.Fatalf("cleanup or a cached check sent %d info reads and %d lists", reads.consumers, reads.consumerLists)
 		}
 		now.advance(time.Minute)
-		if !m.holdsConsumerGrant(testwait.Context(t)) {
-			t.Fatal("the permitted user's probe failed at the original expiry")
+		if holds, err := m.holdsConsumerGrant(testwait.Context(t)); err != nil || !holds {
+			t.Fatalf("the permitted user's probe at the original expiry = %t, %v", holds, err)
 		}
 		if reads := wire.countDelivery(m); reads.consumerLists != 1 {
 			t.Fatalf("the original expiry sent %d lists, want one; no-call cleanup must not extend it", reads.consumerLists)
@@ -310,8 +310,8 @@ func TestNoCallCleanupPreservesTheConsumerGrantAnswer(t *testing.T) {
 		server, listenerURL, dispatchURL := grantHub(t)
 		rig, now := grantCacheRig(t, listenerURL, dispatchURL)
 		m := rig.deps.consumers
-		if m.holdsConsumerGrant(testwait.Context(t)) || !m.grantRefused() {
-			t.Fatal("the real refused probe did not establish a refusal episode")
+		if holds, err := m.holdsConsumerGrant(testwait.Context(t)); err != nil || holds || !m.grantRefused() {
+			t.Fatalf("the real refused probe did not establish a refusal episode: %t, %v", holds, err)
 		}
 		before := readGrantCache(m)
 		if before.noGrantUntil.IsZero() || !before.noGrantLogged || !before.grantedAt.IsZero() {
@@ -323,8 +323,8 @@ func TestNoCallCleanupPreservesTheConsumerGrantAnswer(t *testing.T) {
 		if got := readGrantCache(m); got != before {
 			t.Fatalf("no-call cleanup changed the refusal: before %+v, after %+v", before, got)
 		}
-		if m.holdsConsumerGrant(testwait.Context(t)) {
-			t.Fatal("the ordinary grant check forgot the active refusal")
+		if holds, err := m.holdsConsumerGrant(testwait.Context(t)); err != nil || holds {
+			t.Fatalf("the ordinary grant check forgot the active refusal: %t, %v", holds, err)
 		}
 		if extra := server.Log()[logged:]; strings.Contains(extra, "$JS.API.CONSUMER.") {
 			t.Fatalf("cleanup or the cached grant check sent a new refused consumer request:\n%s", extra)
@@ -342,8 +342,8 @@ func TestNoCallCleanupPreservesTheConsumerGrantAnswer(t *testing.T) {
 		if got := readGrantCache(m); got != before {
 			t.Fatalf("no-call cleanup at the original backoff boundary changed the refusal: before %+v, after %+v", before, got)
 		}
-		if m.holdsConsumerGrant(testwait.Context(t)) {
-			t.Fatal("the refused user answered yes at the original backoff boundary")
+		if holds, err := m.holdsConsumerGrant(testwait.Context(t)); err != nil || holds {
+			t.Fatalf("the refused user's answer at the original backoff boundary = %t, %v", holds, err)
 		}
 		if refused := refusedProbes(server); refused != 2 {
 			t.Fatalf("at the original backoff boundary, the server refused %d lists, want two", refused)
@@ -433,15 +433,15 @@ func TestAnsweredConsumerOperationsKeepTheGrantAnswer(t *testing.T) {
 				t.Fatalf("answered %s sent %d info reads and %d lists, want a real info reply and no grant probe", operation, reads.consumers, reads.consumerLists)
 			}
 			now.advance(noGrantBackoff - time.Nanosecond)
-			if !m.holdsConsumerGrant(testwait.Context(t)) {
-				t.Fatalf("the answered %s did not retain its positive answer before expiry", operation)
+			if holds, err := m.holdsConsumerGrant(testwait.Context(t)); err != nil || !holds {
+				t.Fatalf("the answered %s did not retain its positive answer before expiry: %t, %v", operation, holds, err)
 			}
 			if reads := wire.countDelivery(m); reads.consumerLists != 0 {
 				t.Fatalf("the cached answer after %s sent %d extra lists, want none", operation, reads.consumerLists)
 			}
 			now.advance(time.Nanosecond)
-			if !m.holdsConsumerGrant(testwait.Context(t)) {
-				t.Fatal("the permitted grant probe failed at the refreshed expiry")
+			if holds, err := m.holdsConsumerGrant(testwait.Context(t)); err != nil || !holds {
+				t.Fatalf("the permitted grant probe at the refreshed expiry = %t, %v", holds, err)
 			}
 			if reads := wire.countDelivery(m); reads.consumerLists != 1 {
 				t.Fatalf("the refreshed expiry sent %d lists, want one", reads.consumerLists)

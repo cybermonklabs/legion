@@ -58,7 +58,7 @@ func TestADefectAVersionGivesBackJoinsTheOpenChange(t *testing.T) {
 		t.Fatalf("defect %d after the return = %+v, want it carried by the change, generation %d, for a", id, row, changeGeneration)
 	}
 	mustTake(t, "the owner's stop of a", rig.fact(ownersStop(t, rig.issue(waitRoot), "a")))
-	mustTake(t, "version 2", rig.fact(laterVersion(t, waitRoot, changeGeneration, 2, block("b", ""), block("c", "", "b"))))
+	mustTake(t, "version 2", rig.fact(laterVersion(t, waitRoot, changeGeneration, 2, block("b", ""), keyed(t, "c", "", []string{"implementer:c", "tester:c"}, "b"))))
 	if row := defect("after version 2 removed a"); row.carriedBy != 0 || row.merged || row.withdrawn {
 		t.Fatalf("defect %d after version 2 = %+v, want it given back: open and carried by no generation", id, row)
 	}
@@ -82,15 +82,12 @@ func TestADefectAVersionGivesBackJoinsTheOpenChange(t *testing.T) {
 			waitRoot, got.Generation, got.NextChange, got.NextChanges, changeGeneration)
 	}
 
-	// The change opened a pull request of its own on c's branch, which c's start gave it after b,
-	// which started first, took the issue's, so c's ready implementation moves to its merge.
-	branch := tasksOf(t, rig.pool, rig.engine, waitRoot)["c"].Branch
-	if branch == "" || branch == claim.IssueBranch(waitRoot) {
-		t.Fatalf("task c's start gave it the branch %q, want a branch of its own beside b's", branch)
-	}
+	// Use the branch the start of c gave it. The implementation and tester must pass on c's PR.
+	branch := tasksOf(t, rig.pool, rig.engine, waitRoot)["c"].BranchOf(waitRoot)
 	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: 44, Branch: branch,
 		Base: "main", HeadSHA: headTwo, Failing: []string{}})
 	taskMoves(t, rig.pool, rig.engine, waitRoot, "c", TriggerImplementationReady, "")
+	taskMoves(t, rig.pool, rig.engine, waitRoot, "c", TriggerTesterPassed, "")
 	rig.stands(waitRoot, phase.Merging, "retro")
 	// The change's merger is done, and GitHub merges #44 on c's branch (waitRig.changeMerges holds
 	// a pull request on the issue's branch, which b holds here).

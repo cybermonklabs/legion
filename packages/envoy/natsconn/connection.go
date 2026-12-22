@@ -56,14 +56,17 @@ const (
 // "connection reset by peer"), EOF, a TLS alert's own words ("remote error: tls: certificate
 // required"), the words a lookup, a time out and a TLS failure are named by, the reply a SOCKS5
 // proxy answered (socksClass), and the NATS client's own words where they are fixed: the text of
-// an error it defines (natsErrors), and a server's refusal it relays (relayed). The NATS client's
-// TLS error keeps its words before the class of what failed under it. nats.go's refusal of a root
-// certificate file it could not parse, which names the file, is ConnectionRootCertificate. Any
-// other error of the NATS client's own, written "nats: " and words it formatted, is
-// ConnectionProtocolError: its parser and its CONNECT handshake quote the bytes the server sent
-// (`nats: Parse Error [%d]: '%s'`, `nats: processMsgArgs Parse Error: '%s'`, `nats: expected
-// 'PONG', got '%s'`), and those bytes are whatever reached the socket. Any other error is
-// ConnectionUnprinted, and nil is "unknown".
+// an error it defines (natsErrors), and a server's refusal it relays (relayed). Its refusal of a
+// send while it reconnects (nats.ErrReconnectBufExceeded, which it answers every send then when
+// the reconnect buffer is off), bare or under any words, prints as its words for that state,
+// nats.ErrConnectionReconnecting's: the refusal's own text, "outbound buffer limit exceeded",
+// reads as a client that sent too much. The NATS client's TLS error keeps its words before the
+// class of what failed under it. nats.go's refusal of a root certificate file it could not parse,
+// which names the file, is ConnectionRootCertificate. Any other error of the NATS client's own,
+// written "nats: " and words it formatted, is ConnectionProtocolError: its parser and its CONNECT
+// handshake quote the bytes the server sent (`nats: Parse Error [%d]: '%s'`, `nats: processMsgArgs
+// Parse Error: '%s'`, `nats: expected 'PONG', got '%s'`), and those bytes are whatever reached the
+// socket. Any other error is ConnectionUnprinted, and nil is "unknown".
 func ConnectionClass(err error) string {
 	if err == nil {
 		return "unknown"
@@ -80,6 +83,9 @@ func ConnectionClass(err error) string {
 	}
 	if relayed(err) {
 		return err.Error()
+	}
+	if errors.Is(err, nats.ErrReconnectBufExceeded) {
+		return nats.ErrConnectionReconnecting.Error()
 	}
 	for _, known := range natsErrors {
 		if errors.Is(err, known) {
@@ -155,7 +161,12 @@ func relayed(err error) bool {
 // compares the host and the port alone, and a URL that names no port by its host, since the client
 // adds a default port to one; a blank entry, which the client drops, is no server; and a server
 // urls does not hold is one the cluster advertised, which the client adds to the servers it dials.
+// A blank connected, which the client returns whenever the connection is not connected (it has
+// dropped, drains, or is closed), names no server, so the position is unknown.
 func ServerPosition(urls []string, connected string) string {
+	if strings.TrimSpace(connected) == "" {
+		return "unknown: the client no longer reports it"
+	}
 	if reached, err := url.Parse(connected); err == nil && reached.Host != "" {
 		for index, raw := range urls {
 			if sameServer(strings.TrimSpace(raw), reached) {

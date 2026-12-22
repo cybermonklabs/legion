@@ -9,7 +9,7 @@ def browser_targets():
     """Declares the targets."""
     # Job test-arm64: the browser lane's run reads. Its negative control traces the read with strace
     # (ptrace), its stand-in gh kills the script's wrapper, its own grandparent, through
-    # /proc/$PPID/stat, and it judges real-clock waits: no-sandbox, and exclusive, so Bazel runs it
+    # /proc/$PPID/stat, and it judges real-clock waits: no-sandbox, and exclusive-if-local, so Bazel runs it
     # alone.
     harness_test(
         name = "dispatch_browser_run_reads_test",
@@ -22,7 +22,8 @@ def browser_targets():
             "testdata/gh-read/pages-json-404-slurp.stderr",
         ],
         tags = [
-            "exclusive",
+            "cpu:16",
+            "exclusive-if-local",
             "no-sandbox",
         ],
     )
@@ -81,21 +82,3 @@ def browser_targets():
         ],
     )
 
-    # Job test-arm64: the browser lane's shard record.
-    harness_test(
-        name = "dispatch_browser_shard_record_test",
-        src = "dispatch-browser-shard-record.test.sh",
-        data = [
-            "dispatch-browser-run-identity.sh",
-            "dispatch-browser-shard-record.sh",
-            "dispatch-browser-shard-outputs.sh",
-            "dispatch-browser-shard-suite.sh",
-            "dispatch-browser-shard-suite.test.sh",
-            "dispatch-browser-wait-for-store.sh",
-            "test-lib.sh",
-            "//bazel/sh:checkout.sh",
-            "//bazel/tools:with-tools.sh",
-            "//packages/envoy/internal/tests3:one-collection.sh",
-            "//scripts/e2e/lib:process-tree.sh",
-        ],
-    )

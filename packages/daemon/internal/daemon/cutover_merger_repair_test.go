@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // cutoverRelease is the release the deployments ran when the cutover began, whose record the test
@@ -359,7 +360,7 @@ func cutoverBootsTwice(t *testing.T) {
 
 	// G's merger ends its task without a merge: GitHub has not merged the pull request yet. Its
 	// completion records a READY head on its phase row again, which the repair had cleared.
-	applyFact(t, rig.pool, "api", "handoff:"+rig.g.key+":cutover", intake.HandoffComplete{Issue: rig.g.key, Role: claim.RoleMerger,
+	applyCompletion(t, rig.pool, "handoff:"+rig.g.key+":cutover", intake.HandoffComplete{Issue: rig.g.key, Role: claim.RoleMerger,
 		Claim: rig.g.merger, Generation: 1, Commit: rig.g.head, Summary: "The pull request waits in the merge queue."}, startedAgainEngine(rig.cfg))
 	rig.releaseAgain(t, rig.g)
 	rig.matchesTheSelection(t, rig.g)
@@ -588,7 +589,7 @@ func newCutoverRig(t *testing.T) *cutoverRig {
 		t.Fatal(err)
 	}
 	rig := &cutoverRig{cfg: cfg, project: project, pool: st.Pool(), records: record.NewStore(), built: &built{},
-		engine: workflow.New(record.NewStore(), engineConfig(cfg, "", nil), quietLogger()),
+		engine: workflow.New(record.NewStore(), engineConfig(cfg, "", nil), quietLogger(), workflowtest.Core),
 		board:  newLiveDispatch(t, cfg.Project), agents: map[claim.Token][]*cutoverAgent{}, upgraded: map[string]cutoverMergerRow{}}
 	rig.board.lists = true
 	rig.cfg.DispatchURL = rig.board.url

@@ -155,6 +155,9 @@ func TestTheBootReconciliationWarnsOfEachPodRunningAnotherServiceAccount(t *test
 	if err := r2.ReconcileOrphans(g.ctx, known, 0); err != nil {
 		t.Fatal(err)
 	}
+	if err := cacheSweeper(t, r2).SweepRepositoryCaches(g.ctx); err != nil {
+		t.Fatal(err)
+	}
 	for _, loc := range []runtime.Locator{issue, controller} {
 		want := "sandbox runtime: " + loc.Sandbox.Name + " runs as ServiceAccount " + defaultServiceAccount +
 			", the configured ServiceAccount is " + otherAccount + "; its agents hold that identity until the pod is replaced" +
@@ -190,7 +193,7 @@ func TestALaunchHoldsTheControllersPodToTheControllersOwnServiceAccount(t *testi
 		"a pod on the namespace's default while the key names one": {nil, true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			g := newRig(t, nil, withWaitsToTheDeadline())
+			g := newRig(t, nil, withWaitsToTheirSpan())
 			spec := controllerSpec(t)
 			loc := g.spawn(spec)
 			if tc.stored != nil {
@@ -232,7 +235,7 @@ func TestTheBootReconciliationHoldsTheControllersPodToTheControllersOwnServiceAc
 		"the controller's pod on its own account":     {controllerAccount, false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			g := newRig(t, nil, withWaitsToTheDeadline())
+			g := newRig(t, nil, withWaitsToTheirSpan())
 			issue, controller := g.spawn(workerSpec(t)), g.spawn(controllerSpec(t))
 			g.update(g.pod(issue.Sandbox.Name), onAccount(otherAccount))
 			g.update(g.pod(controller.Sandbox.Name), onAccount(tc.runs))
@@ -296,7 +299,7 @@ func TestTheBootReconciliationWarnsOfEachPodRunningAnotherLeakCheckManifest(t *t
 // warning.
 func TestTheBootReconciliationWarnsOfTheLeakCheckOfAPodWhoseLabelsNameNoKind(t *testing.T) {
 	t.Parallel()
-	g := newRig(t, nil, withWaitsToTheDeadline())
+	g := newRig(t, nil, withWaitsToTheirSpan())
 	loc := g.spawn(workerSpec(t))
 	// The Sandbox keeps its pod and its record, and loses the label that names its kind.
 	s := g.sandbox(loc.Sandbox.Name)

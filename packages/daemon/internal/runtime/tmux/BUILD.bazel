@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
+# gazelle:build_tags e2e
+
 go_library(
     name = "tmux",
     srcs = [
@@ -52,7 +54,6 @@ go_test(
         "claude_agent_test.go",
         "claude_test.go",
         "controller_test.go",
-        "deployment_block_test.go",
         "environment_inventory_test.go",
         "environment_test.go",
         "experiments_test.go",
@@ -95,7 +96,6 @@ go_test(
         "spawn_review_test.go",
         "spawn_test.go",
         "spendattrs_test.go",
-        "start_at_branch_test.go",
         "tmux_real_test.go",
         "tmuxpath_test.go",
         "verify_test.go",
@@ -104,17 +104,21 @@ go_test(
     data = glob(["testdata/**"]) + [
         ":omp_standin",  # keep
         "//packages/daemon/cmd/legion:files_testdata_gh_help_all",  # keep
-        "//packages/daemon/cmd/legion:legion_test_nocurl",  # keep
+        "//packages/daemon/cmd/legion:legion_test_nonetwork",  # keep
     ],
     deadline = 900,  # keep
     embed = [":tmux"],
     # The real-tmux tests run the stand-ins Bazel builds (standins); only a go test run outside
     # Bazel builds them, with the host go in the checkout (testcheckout).
     env = {
-        "LEGION_TEST_STANDIN_LEGION": "$(rlocationpath //packages/daemon/cmd/legion:legion_test_nocurl)",
+        "LEGION_TEST_STANDIN_LEGION": "$(rlocationpath //packages/daemon/cmd/legion:legion_test_nonetwork)",
         "LEGION_TEST_STANDIN_OMP": "$(rlocationpath :omp_standin)",
     },  # keep
     env_inherit = ["LEGION_TEST_OMP"],  # keep
+    # Its two session-database rows (sessionstore_test.go) open a database (testdb.DSNFile) on a
+    # Postgres server of the target's own (services), which gives them LEGION_TEST_PG_DSN, and fail
+    # without it: under Bazel (testdb.RequireUnderBazel) and on GitHub Actions (testdb.ServerDSN).
+    services = ["postgres"],  # keep
     tags = ["x86_64"],  # keep
     deps = [
         "//packages/daemon/internal/api",
@@ -130,6 +134,7 @@ go_test(
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/leakguard/leakguardtest",
+        "//packages/daemon/internal/modelfake",
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/paneuser/paneusertest",
@@ -147,6 +152,7 @@ go_test(
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/hosttool",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
     ],

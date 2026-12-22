@@ -270,10 +270,19 @@ func TestStartTaskWritesTheBranchTheMoveAndTheJoinWait(t *testing.T) {
 		if _, err := records.StartTask(ctx, tx, id("c"), first, planGivenAt); err == nil || !strings.Contains(err.Error(), "need a") {
 			t.Fatalf("the start of task c before its need a finished = %v, want it refused naming the need", err)
 		}
+		if got := taskOf(t, tx, planIssue, 1, "c"); got.Branch != "" || got.State != TaskWaiting {
+			t.Fatalf("the refused start of c left %+v, want waiting with no branch", got)
+		}
 		if _, err := records.StartTask(ctx, tx, id("a"), first, planGivenAt); err == nil || !strings.Contains(err.Error(), "(State)") {
 			t.Fatalf("the start of the running task a = %v, want it refused naming its state", err)
 		}
 		must(t, records.MoveTask(ctx, tx, id("a"), TaskPlace{Kind: PlaceStep, Position: 2}, TaskDone))
+		if _, err := records.StartTask(ctx, tx, id("c"), TaskPlace{Kind: PlaceStep, Position: 3}, planGivenAt); err == nil {
+			t.Fatal("start of c at a step it does not have was accepted")
+		}
+		if got := taskOf(t, tx, planIssue, 1, "c"); got.Branch != "" || got.State != TaskWaiting {
+			t.Fatalf("the refused move of c left %+v, want waiting with no branch", got)
+		}
 		attempt, err := records.StartTask(ctx, tx, id("c"), first, planGivenAt)
 		must(t, err)
 		if got := taskOf(t, tx, planIssue, 1, "c"); attempt != 1 || got.Branch != "legion/"+planIssue+".c" || got.StepWait != StepWaitJoin {
@@ -295,7 +304,7 @@ func TestPutPlanStartsEachTaskAsTheDaemonDoes(t *testing.T) {
 	records := NewStore()
 	inTx(t, migratedStore(t), func(tx pgx.Tx) {
 		v, tasks, steps := startPlan(1)
-		tasks[0].State, tasks[0].Place, tasks[0].Counts = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 2}, ReturnCounts{Pass: 2, Rounds: 1}
+		tasks[0].State, tasks[0].Place, tasks[0].Counts = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 2}, ReturnCounts{Pass: 2}
 		tasks[1].State, tasks[1].Place, tasks[1].HoldReason = TaskHeld, TaskPlace{Kind: PlaceStep, Position: 1}, HoldEscalated
 		tasks[2].State, tasks[2].StoppedReason = TaskStopped, "the owner stopped it"
 		must(t, recordtest.PutPlan(ctx, tx, records, v, tasks, steps))
@@ -398,6 +407,8 @@ func TestPutPlanWritesHeadsAndPassedTasksOnlyAsTheRunsModeDoes(t *testing.T) {
 		}, "(State)"},
 		{"a passed task that merges", true, func(tasks []PlanTask) {
 			tasks[2].Needs = []string{"a", "b"}
+			tasks[0].State, tasks[0].Place, tasks[0].PassedHead = TaskPassed, TaskPlace{Kind: PlaceStep, Position: 2}, "head-a"
+			tasks[1].State, tasks[1].Place, tasks[1].PassedHead = TaskPassed, TaskPlace{Kind: PlaceStep, Position: 2}, "head-b"
 			tasks[2].State, tasks[2].Place, tasks[2].PassedHead = TaskPassed, TaskPlace{Kind: PlaceStep, Position: 2}, "head-c"
 		}, "(State)"},
 		{"a task past its join's end with no head the join left", true, func(tasks []PlanTask) {
@@ -420,6 +431,162 @@ func TestPutPlanWritesHeadsAndPassedTasksOnlyAsTheRunsModeDoes(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPutTasksRefusesAPassedHeadWhileTheFirstJoinWaits(t *testing.T) {
+	ctx := context.Background()
+	records := NewStore()
+	inTx(t, migratedStore(t), func(tx pgx.Tx) {
+		must(t, records.MarkRunStarted(ctx, tx, planIssue, 1, planIssue, planGivenAt, true))
+		v, tasks, steps := startPlan(1)
+		first := TaskPlace{Kind: PlaceStep, Position: 1}
+		tasks[0].State, tasks[0].Place = TaskRunning, first
+		tasks[1].State, tasks[1].Place, tasks[1].StepWait = TaskRunning, first, StepWaitJoin
+		tasks[1].WaitedStart = WaitedStart{StepWaitFrom: phase.Admitted, StartFirst: true}
+		must(t, recordtest.PutPlan(ctx, tx, records, v, tasks, steps))
+
+		want := []PlanTask{{Issue: planIssue, Generation: 1, Task: "b", State: TaskRunning, Place: first,
+			StepWait: StepWaitJoin, PassedHead: "too-early"}}
+		if err := recordtest.PutTasks(ctx, tx, records, planGivenAt, want); err == nil || !strings.Contains(err.Error(), "(PassedHead)") {
+			t.Fatalf("PutTasks of a pass during b's first join wait = %v, want a refusal naming PassedHead", err)
+		}
+		got := taskOf(t, tx, planIssue, 1, "b")
+		if got.State != TaskRunning || got.Place != first || got.StepWait != StepWaitJoin || got.JoinAttempt != 1 ||
+			got.WaitedStart.StepWaitFrom != phase.Admitted || !got.WaitedStart.StartFirst ||
+			got.StepWaitSince == nil || !got.StepWaitSince.Equal(planGivenAt) || got.PassedHead != "" || got.JoinedHead != "" {
+			t.Fatalf("task b stands as %+v, want its original first join wait and no heads", got)
+		}
+	})
+}
+
+func TestPutTasksRequiresTheLastImplementationPassBeforeRecordingANewHead(t *testing.T) {
+	ctx := context.Background()
+	records := NewStore()
+	inTx(t, migratedStore(t), func(tx pgx.Tx) {
+		must(t, records.MarkRunStarted(ctx, tx, planIssue, 1, planIssue, planGivenAt, true))
+		v, tasks, steps := startPlan(1)
+		steps[1].Role, steps[1].Type = "coder", "implementation"
+		steps = append(steps, PlanStep{Issue: planIssue, Generation: 1, Task: "a", Position: 3, Role: "reviewer", Type: "review"})
+		must(t, recordtest.PutPlan(ctx, tx, records, v, tasks, steps))
+
+		first := TaskPlace{Kind: PlaceStep, Position: 1}
+		early := []PlanTask{{Issue: planIssue, Generation: 1, Task: "a", State: TaskRunning, Place: first, PassedHead: "implemented-a"}}
+		if err := recordtest.PutTasks(ctx, tx, records, planGivenAt, early); err == nil || !strings.Contains(err.Error(), "(PassedHead)") {
+			t.Fatalf("PutTasks of a new head at a's first implementation step = %v, want a refusal naming PassedHead", err)
+		}
+		if got := taskOf(t, tx, planIssue, 1, "a"); got.State != TaskWaiting || got.Place != (TaskPlace{}) || got.Branch != "" ||
+			got.JoinAttempt != 0 || got.PassedHead != "" || got.JoinedHead != "" {
+			t.Fatalf("task a after the refused pass stands as %+v, want it still waiting at no act with no branch or heads", got)
+		}
+
+		review := []PlanTask{{Issue: planIssue, Generation: 1, Task: "a", State: TaskRunning,
+			Place: TaskPlace{Kind: PlaceStep, Position: 3}, PassedHead: "implemented-a"}}
+		must(t, recordtest.PutTasks(ctx, tx, records, planGivenAt, review))
+		if got := taskOf(t, tx, planIssue, 1, "a"); got.PassedHead != "implemented-a" {
+			t.Fatalf("task a at review has passed head %q, want implemented-a", got.PassedHead)
+		}
+		must(t, recordtest.PutTasks(ctx, tx, records, planGivenAt, early))
+		if got := taskOf(t, tx, planIssue, 1, "a"); got.State != TaskRunning || got.Place != first ||
+			got.PassedHead != "implemented-a" || got.JoinedHead != "implemented-a" {
+			t.Fatalf("task a on reentry stands as %+v, want it running at step 1 with both heads still at implemented-a", got)
+		}
+	})
+}
+
+func TestPutTasksKeepsTheImplementationHeadAfterTheFinalStepPasses(t *testing.T) {
+	ctx := context.Background()
+	records := NewStore()
+	for _, staged := range []bool{false, true} {
+		name := "fresh"
+		if staged {
+			name = "already at review"
+		}
+		t.Run(name, func(t *testing.T) {
+			inTx(t, migratedStore(t), func(tx pgx.Tx) {
+				must(t, records.MarkRunStarted(ctx, tx, planIssue, 1, planIssue, planGivenAt, true))
+				v, tasks, steps := startPlan(1)
+				last := TaskPlace{Kind: PlaceStep, Position: 2}
+				tasks[1].Needs, tasks[2].Needs = []string{"a"}, []string{"b"}
+				tasks[0].State, tasks[0].Place, tasks[0].PassedHead = TaskPassed, last, "head-a"
+				tasks[1].State, tasks[1].Place, tasks[1].PassedHead, tasks[1].JoinedHead = TaskPassed, last, "implemented-b", "reviewed-b"
+				if staged {
+					tasks[1].State, tasks[1].JoinedHead = TaskRunning, ""
+				}
+				must(t, recordtest.PutPlan(ctx, tx, records, v, tasks, steps))
+				if staged {
+					if got := taskOf(t, tx, planIssue, 1, "b"); got.State != TaskRunning || got.Place != last ||
+						got.PassedHead != "implemented-b" || got.JoinedHead != "implemented-b" {
+						t.Fatalf("task b before review stands as %+v, want it running with both heads at implemented-b", got)
+					}
+					passed := []PlanTask{{Issue: planIssue, Generation: 1, Task: "b", State: TaskPassed, Place: last,
+						PassedHead: "implemented-b", JoinedHead: "reviewed-b"}}
+					must(t, recordtest.PutTasks(ctx, tx, records, planGivenAt, passed))
+				}
+				got := taskOf(t, tx, planIssue, 1, "b")
+				if got.State != TaskPassed || got.Place != last || got.PassedHead != "implemented-b" || got.JoinedHead != "reviewed-b" ||
+					!reflect.DeepEqual(got.JoinedInputs, map[string]string{"a": "head-a"}) {
+					t.Fatalf("task b stands as %+v, want it passed with implementation at implemented-b, review at reviewed-b, and input a at head-a", got)
+				}
+			})
+		})
+	}
+}
+
+func TestPutTasksRefusesALaterJoinedHeadBeforeTheFinalStep(t *testing.T) {
+	ctx := context.Background()
+	records := NewStore()
+	inTx(t, migratedStore(t), func(tx pgx.Tx) {
+		must(t, records.MarkRunStarted(ctx, tx, planIssue, 1, planIssue, planGivenAt, true))
+		v, tasks, steps := startPlan(1)
+		tasks[2].Needs = []string{"a", "b"}
+		must(t, recordtest.PutPlan(ctx, tx, records, v, tasks, steps))
+
+		for _, joined := range []string{"reviewed-a", "implemented-a", ""} {
+			early := []PlanTask{{Issue: planIssue, Generation: 1, Task: "a", State: TaskPassed,
+				Place: TaskPlace{Kind: PlaceStep, Position: 1}, PassedHead: "implemented-a", JoinedHead: joined}}
+			if err := recordtest.PutTasks(ctx, tx, records, planGivenAt, early); err == nil || !strings.Contains(err.Error(), "(Place)") {
+				t.Fatalf("PutTasks of a completed task at step 1 with joined head %q = %v, want it refused naming Place", joined, err)
+			}
+			if got := taskOf(t, tx, planIssue, 1, "a"); got.State != TaskWaiting || got.Branch != "" || got.PassedHead != "" || got.JoinedHead != "" {
+				t.Fatalf("task a after the refused pass stands as %+v, want it still waiting without a branch or heads", got)
+			}
+		}
+
+		completed := []PlanTask{{Issue: planIssue, Generation: 1, Task: "a", State: TaskPassed,
+			Place: TaskPlace{Kind: PlaceStep, Position: 2}, PassedHead: "implemented-a", JoinedHead: "reviewed-a"}}
+		must(t, recordtest.PutTasks(ctx, tx, records, planGivenAt, completed))
+		first := TaskPlace{Kind: PlaceStep, Position: 1}
+		reentry := []PlanTask{{Issue: planIssue, Generation: 1, Task: "a", State: TaskRunning, Place: first,
+			PassedHead: "implemented-a", JoinedHead: "reviewed-a"}}
+		must(t, recordtest.PutTasks(ctx, tx, records, planGivenAt, reentry))
+		if got := taskOf(t, tx, planIssue, 1, "a"); got.State != TaskRunning || got.Place != first ||
+			got.PassedHead != "implemented-a" || got.JoinedHead != "reviewed-a" {
+			t.Fatalf("task a on reentry stands as %+v, want it running at step 1 with its two distinct heads", got)
+		}
+	})
+}
+
+func TestPutPlanCanRepresentAFinallyAttestedNonMergingTask(t *testing.T) {
+	ctx := context.Background()
+	records := NewStore()
+	inTx(t, migratedStore(t), func(tx pgx.Tx) {
+		must(t, records.MarkRunStarted(ctx, tx, planIssue, 1, planIssue, planGivenAt, true))
+		v, tasks, steps := startPlan(1)
+		tasks[2].Needs = []string{"a", "b"}
+		last := TaskPlace{Kind: PlaceStep, Position: 2}
+		tasks[1].State, tasks[1].Place, tasks[1].PassedHead = TaskDone, last, "head-b"
+		must(t, recordtest.PutPlan(ctx, tx, records, v, tasks, steps))
+
+		got := taskOf(t, tx, planIssue, 1, "b")
+		if got.State != TaskDone || got.Place != last || got.PassedHead != "head-b" || got.JoinedHead != "head-b" {
+			t.Fatalf("task b stands as %+v, want it done at its final step with both heads at head-b", got)
+		}
+		evidence, err := records.Attestations(ctx, tx, planIssue, 1)
+		must(t, err)
+		if len(evidence) != 0 {
+			t.Fatalf("seeding the completed task created attestation evidence: %+v", evidence)
+		}
+	})
 }
 
 // recordtest.PutTasks takes tasks of a plan the store holds already where they stand: task a,
@@ -500,6 +667,15 @@ func TestPutTasksEndsAJoinWithTheInputsItRead(t *testing.T) {
 		if got := taskOf(t, tx, planIssue, 1, "c"); got.StepWait != StepWaitNone || got.JoinedHead != "joined-c" || !reflect.DeepEqual(got.JoinedInputs, want) {
 			t.Fatalf("task c stands as %+v, want its join ended at joined-c with the inputs %v", got, want)
 		}
+		past[0].JoinedInputs = map[string]string{}
+		if err := recordtest.PutTasks(ctx, tx, records, planGivenAt, past); err == nil || !strings.Contains(err.Error(), "(JoinedInputs)") {
+			t.Fatalf("PutTasks of an already joined task with explicit empty inputs = %v, want it refused naming JoinedInputs", err)
+		}
+		past[0].JoinedInputs = nil
+		must(t, recordtest.PutTasks(ctx, tx, records, planGivenAt, past))
+		if got := taskOf(t, tx, planIssue, 1, "c"); !reflect.DeepEqual(got.JoinedInputs, map[string]string{"a": "head-a", "b": "head-b"}) {
+			t.Fatalf("task c's inputs after an unspecified input map = %v, want a at head-a and b at head-b", got.JoinedInputs)
+		}
 	})
 	inTx(t, migratedStore(t), func(tx pgx.Tx) {
 		tasks, steps, v := seed(tx)
@@ -514,8 +690,9 @@ func TestPutTasksEndsAJoinWithTheInputsItRead(t *testing.T) {
 		tasks[2].State, tasks[2].Place, tasks[2].JoinedHead = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 1}, "joined-c"
 		tasks[2].JoinConflicts, tasks[2].JoinedInputs = []string{"b"}, map[string]string{"a": "head-a"}
 		must(t, recordtest.PutPlan(ctx, tx, records, v, tasks, steps))
-		if got := taskOf(t, tx, planIssue, 1, "c"); !reflect.DeepEqual(got.JoinedInputs, tasks[2].JoinedInputs) {
-			t.Fatalf("task c's conflicted join holds %v, want %v", got.JoinedInputs, tasks[2].JoinedInputs)
+		want := map[string]string{"a": "head-a"}
+		if got := taskOf(t, tx, planIssue, 1, "c"); !reflect.DeepEqual(got.JoinedInputs, want) {
+			t.Fatalf("task c's conflicted join holds %v, want %v", got.JoinedInputs, want)
 		}
 	})
 	inTx(t, migratedStore(t), func(tx pgx.Tx) {
@@ -529,11 +706,41 @@ func TestPutTasksEndsAJoinWithTheInputsItRead(t *testing.T) {
 	inTx(t, migratedStore(t), func(tx pgx.Tx) {
 		tasks, steps, v := seed(tx)
 		tasks[2].State, tasks[2].Place, tasks[2].JoinedHead = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 1}, "joined-c"
+		tasks[2].JoinConflicts, tasks[2].JoinedInputs = []string{"b"}, map[string]string{"unknown": ""}
+		if err := recordtest.PutPlan(ctx, tx, records, v, tasks, steps); err == nil || !strings.Contains(err.Error(), "(JoinedInputs)") {
+			t.Fatalf("PutPlan of c's conflicted join naming an unknown input with an empty head = %v, want it refused naming JoinedInputs", err)
+		}
+	})
+	inTx(t, migratedStore(t), func(tx pgx.Tx) {
+		tasks, steps, v := seed(tx)
+		tasks[2].State, tasks[2].Place, tasks[2].JoinedHead = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 1}, "joined-c"
 		tasks[2].JoinedInputs = map[string]string{"a": "head-a"}
 		if err := recordtest.PutPlan(ctx, tx, records, v, tasks, steps); err == nil || !strings.Contains(err.Error(), "(JoinedInputs)") {
 			t.Fatalf("PutPlan of c's join that merged everything with b left out = %v, want it refused naming JoinedInputs", err)
 		}
 	})
+	for _, unmerged := range []bool{false, true} {
+		inTx(t, migratedStore(t), func(tx pgx.Tx) {
+			tasks, steps, v := seed(tx)
+			task := &tasks[2]
+			task.State, task.Place, task.JoinedHead = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 1}, "joined-c"
+			task.JoinUnmerged, task.JoinedInputs = unmerged, map[string]string{}
+			err := recordtest.PutPlan(ctx, tx, records, v, tasks, steps)
+			if !unmerged {
+				if err == nil || !strings.Contains(err.Error(), "(JoinedInputs)") {
+					t.Fatalf("successful join that claims no inputs: %v; want a refusal naming JoinedInputs", err)
+				}
+				return
+			}
+			must(t, err)
+			if got := taskOf(t, tx, planIssue, 1, "c"); !got.JoinUnmerged || len(got.JoinedInputs) != 0 {
+				t.Fatalf("unmerged join stored %+v; want an unmerged result with no inputs", got)
+			}
+			past := []PlanTask{{Issue: planIssue, Generation: 1, Task: "c", State: TaskRunning,
+				Place: TaskPlace{Kind: PlaceStep, Position: 1}, JoinedInputs: map[string]string{}}}
+			must(t, recordtest.PutTasks(ctx, tx, records, planGivenAt, past))
+		})
+	}
 	inTx(t, migratedStore(t), func(tx pgx.Tx) {
 		tasks, steps, v := seed(tx)
 		tasks[2].State, tasks[2].Place, tasks[2].StepWait = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 1}, StepWaitJoin

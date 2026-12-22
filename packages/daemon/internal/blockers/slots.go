@@ -25,7 +25,7 @@ import (
 // left. A rule whose link wait keeps the slot (record.SlotRule.LinkWaitGivesBack false) makes
 // every holder that waits on a link a holder of this kind.
 func KeptWaits(rows map[string]Row, issue record.Issue, facts record.LineFacts) []string {
-	given := waitsOf(rows, issue, facts)
+	given := waitsOf(rows, issue, facts).Issues
 	var kept []string
 	keep := func(key string) {
 		if !slices.Contains(given, key) && !slices.Contains(kept, key) {
@@ -129,15 +129,16 @@ func SlotsReading(in SlotsInputs) (record.SlotsReading, map[string]record.SlotHo
 }
 
 // SlotWaiters is the keys of the members of line that wait for a slot alone, in key order: a
-// member that holds no slot and stands in no row of blocked (`admission.blocked`, Blocked), read
-// over the same judgement of the line (JudgeLine). Blocked names each member a wait holds back
-// (LineWaitsOn), and `admission.held` names no member of the line (record.HeldList), so no other
-// row can take a member out. It is the one statement of that rule: the delivery rank ask sends
-// these keys as `waiting` (admit's rankAskOf), and a current decision read for other keys than
-// these is due a fresh read for the slots reading (record.RankDecision.CoversWaiting,
-// record.LineFacts.RankRefresh, JudgeLine). SlotsReading uses these keys for
-// reading (a) (`waitOnlyForSlot`), which counts the returned members among them. Dispatch
-// names the first of these keys in the decision's line, and the slots reading counts the
+// member that holds no slot, whose worker's declared wait has not given its slot back
+// (record.LineEntry.WaitingOn), and that stands in no row of blocked (`admission.blocked`,
+// Blocked), read over the same judgement of the line (JudgeLine). Blocked names each member a wait
+// on an issue holds back (LineWaitsOn), and `admission.held` names no member of the line
+// (record.HeldList), so no other row can take a member out. It is the one statement of that
+// rule: the delivery rank ask sends these keys as `waiting` (admit's rankAskOf), and a current
+// decision read for other keys than these is due a fresh read for the slots reading
+// (record.RankDecision.CoversWaiting, record.LineFacts.RankRefresh, JudgeLine). SlotsReading uses
+// these keys for reading (a) (`waitOnlyForSlot`), which counts the returned members among them.
+// Dispatch names the first of these keys in the decision's line, and the slots reading counts the
 // holders below it (record.BelowFirstWaiting).
 func SlotWaiters(line []record.LineEntry, blocked []record.BlockedIssue) []string {
 	stands := make(map[string]struct{}, len(blocked))
@@ -146,7 +147,7 @@ func SlotWaiters(line []record.LineEntry, blocked []record.BlockedIssue) []strin
 	}
 	var waiting []string
 	for _, entry := range line {
-		if _, named := stands[entry.Issue.Key]; named || entry.Holds {
+		if _, named := stands[entry.Issue.Key]; named || entry.Holds || entry.WaitingOn != "" {
 			continue
 		}
 		waiting = append(waiting, entry.Issue.Key)

@@ -26,14 +26,16 @@ var givenFields = []string{"ID", "Issue", "Generation", "Task", "PlanVersion", "
 //     for the join), and that join ends (record.Store.EndJoin, with the conflicts and the unmerged
 //     branch the task names and, in a run that takes task attestations, the joined head and inputs
 //     it names, which such a run's join end always writes), unless the task's step waits for its
-//     join (record.StepWaitJoin); it then moves to its place, a pass of its steps is written where
-//     it names a passed head (record.Store.PassStep, which also writes its joined head), its counts
-//     are written (PutReturnCounts), and it is held, stopped or moved to passed, done or left where
-//     it stands;
+//     join (record.StepWaitJoin); it writes the heads of its passes (record.Store.PassStep),
+//     moves to its place, writes its counts (PutReturnCounts), and is held, stopped or left
+//     where it stands;
 //   - a task at no act that is stopped, done or left is stopped or moved there.
 //
 // A task is passed only where the move to done leaves it so (record.DoneState), and it names heads
 // only in a run that takes task attestations, which alone writes them.
+// An attested non-merging task that started and is given as done stands after final attestation:
+// the fixture writes passed before done, but does not create or check attestation evidence.
+// Tests of that decision must submit the evidence and let the workflow finish the task.
 //
 // The start refuses a task whose need has not finished its own steps, as the daemon's start does, so
 // tasks puts each need before the task that needs it. Each field of where a task stands that tasks
@@ -84,13 +86,32 @@ func putTask(ctx context.Context, tx pgx.Tx, records record.Store, at time.Time,
 		return got, err
 	}
 	merging, _ := stored.MergingTask()
+	doneState := record.DoneState(stored.TaskAttestations, want.Task == merging)
+	steps := stored.Steps[want.Task]
+	newPass := want.PassedHead != "" && want.PassedHead != got.PassedHead
+	laterPass := want.StepWait != record.StepWaitJoin && passedALaterStep(want, steps)
 	switch {
-	case want.State == record.TaskPassed && record.DoneState(stored.TaskAttestations, want.Task == merging) != record.TaskPassed:
+	case want.State == record.TaskPassed && doneState != record.TaskPassed:
 		return got, fmt.Errorf("the daemon's move to done leaves the task done, not passed, outside a run that takes task attestations or for the task that merges (State)")
+	case stored.TaskAttestations && want.State.StepsPassed() && want.Place.Kind == record.PlaceStep &&
+		(len(steps) == 0 || want.Place.Position != steps[len(steps)-1].Position):
+		return got, fmt.Errorf("a task that passed its steps stands at its final step or a later place (Place)")
 	case !stored.TaskAttestations && want.PassedHead != "":
 		return got, fmt.Errorf("a run that takes no task attestations writes no passed head (PassedHead)")
 	case !stored.TaskAttestations && want.JoinedHead != "":
 		return got, fmt.Errorf("a run that takes no task attestations writes no joined head (JoinedHead)")
+	case newPass && want.StepWait == record.StepWaitJoin:
+		return got, fmt.Errorf("a step waiting for its join cannot yet pass (PassedHead)")
+	case newPass && !pastItsPass(want, steps):
+		return got, fmt.Errorf("the task has not reached the pass that records its head (PassedHead)")
+	case newPass && want.JoinedHead != "" && want.JoinedHead != want.PassedHead && !laterPass:
+		return got, fmt.Errorf("a later pass can change the joined head only after the task's final step (JoinedHead)")
+	}
+	joinHead := want.JoinedHead
+	if joinHead == "" || laterPass && newPass {
+		// The fixture names the final head. Use the implementation head when it also has
+		// to construct the earlier join, before that final pass happened.
+		joinHead = want.PassedHead
 	}
 	switch {
 	case want.Place.Started():
@@ -109,13 +130,13 @@ func putTask(ctx context.Context, tx pgx.Tx, records record.Store, at time.Time,
 			case attempt > 0 && want.StepWait == record.StepWaitJoin:
 				err = records.KeepWaitedStart(ctx, tx, want.Issue, want.Generation, want.Task, want.WaitedStart)
 			case attempt > 0:
-				err = endJoin(ctx, tx, records, want)
+				err = endJoin(ctx, tx, records, want, joinHead)
 			}
 			if err != nil {
 				return got, err
 			}
 		} else if got.State == record.TaskRunning && got.StepWait == record.StepWaitJoin && want.StepWait != record.StepWaitJoin {
-			if err := endJoin(ctx, tx, records, want); err != nil {
+			if err := endJoin(ctx, tx, records, want, joinHead); err != nil {
 				return got, err
 			}
 		}
@@ -126,18 +147,25 @@ func putTask(ctx context.Context, tx pgx.Tx, records record.Store, at time.Time,
 		if got, err = storedTask(ctx, tx, records, want); err != nil {
 			return got, err
 		}
-		if got.Place != want.Place || got.State != moved {
-			if err := records.MoveTask(ctx, tx, id, want.Place, moved); err != nil {
-				return got, err
-			}
-		}
-		if want.PassedHead != "" {
+		if want.PassedHead != "" && want.PassedHead != got.PassedHead {
 			if err := records.PassStep(ctx, tx, want.Issue, want.Generation, want.Task, want.PassedHead, true); err != nil {
 				return got, err
 			}
+			got.PassedHead, got.JoinedHead = want.PassedHead, want.PassedHead
 		}
-		if c := want.Counts; c.Pass != 0 || c.Rounds != 0 || c.ConflictRounds != 0 || len(c.BackwardMoves) != 0 || c.CapTold != 0 {
-			if err := records.PutReturnCounts(ctx, tx, want.Issue, want.Generation, want.Task, c); err != nil {
+		if want.JoinedHead != "" && want.JoinedHead != got.JoinedHead && got.PassedHead != "" && laterPass {
+			if err := records.PassStep(ctx, tx, want.Issue, want.Generation, want.Task, want.JoinedHead, false); err != nil {
+				return got, err
+			}
+		}
+		if moved == record.TaskDone && doneState == record.TaskPassed && !got.State.StepsPassed() {
+			if err := records.MoveTask(ctx, tx, id, want.Place, record.TaskPassed); err != nil {
+				return got, err
+			}
+			got.Place, got.State = want.Place, record.TaskPassed
+		}
+		if got.Place != want.Place || got.State != moved {
+			if err := records.MoveTask(ctx, tx, id, want.Place, moved); err != nil {
 				return got, err
 			}
 		}
@@ -162,10 +190,15 @@ func putTask(ctx context.Context, tx pgx.Tx, records record.Store, at time.Time,
 	if err != nil {
 		return got, err
 	}
+	if c := want.Counts; c.Pass != 0 || len(c.BackwardMoves) != 0 {
+		if err := records.PutReturnCounts(ctx, tx, want.Issue, want.Generation, want.Task, c); err != nil {
+			return got, err
+		}
+	}
 	if got, err = storedTask(ctx, tx, records, want); err != nil {
 		return got, err
 	}
-	if stored.TaskAttestations && got.PassedHead == "" && pastItsPass(got, stored.Steps[want.Task]) {
+	if stored.TaskAttestations && got.PassedHead == "" && pastItsPass(got, steps) {
 		return got, fmt.Errorf("a run that takes task attestations writes the head of the pass of the task's last implementation step on the way past it (record.Store.PassStep), which names no passed head here (PassedHead)")
 	}
 	if field := unlike(got, want); field != "" {
@@ -186,15 +219,28 @@ func pastItsPass(task record.PlanTask, steps []record.PlanStep) bool {
 	return implements && task.Place.Kind == record.PlaceStep && task.Place.Position > last.Position
 }
 
+// passedALaterStep says whether the task has passed its final step after an earlier implementation
+// step passed. That final pass can change the joined head without advancing the passed head.
+func passedALaterStep(task record.PlanTask, steps []record.PlanStep) bool {
+	if task.Place.Kind == record.PlaceStep {
+		if !task.State.StepsPassed() || len(steps) == 0 || task.Place.Position != steps[len(steps)-1].Position {
+			return false
+		}
+	} else if !task.Place.Started() {
+		return false
+	}
+	last, implements := record.StepOfPlace(steps, record.TaskPlace{Kind: record.PlaceRetro})
+	return implements && last.Position < steps[len(steps)-1].Position
+}
+
 // endJoin ends the join of the task want names as the daemon's join end does (record.Store.EndJoin):
 // with the conflicts and the unmerged branch want names and, in a run that takes task attestations,
-// the head the join left, which want names (JoinedHead, else the head of its pass, PassedHead), and
-// the passed heads of its needs the join read (record.StoredPlan.JoinInputs), which want may name
+// with head and the passed heads of the needs it read (record.StoredPlan.JoinInputs). Want may name
 // only as they are, or, where GitHub refused a merge or a branch did not merge, as the ones the
 // join's head contains (the outbox's join drops each input the head does not hold). Such a run's
 // join ends only once each need has passed, as the daemon's join end waits for (workflow's
 // taskJoined, which joins again where a need has not).
-func endJoin(ctx context.Context, tx pgx.Tx, records record.Store, want record.PlanTask) error {
+func endJoin(ctx context.Context, tx pgx.Tx, records record.Store, want record.PlanTask, head string) error {
 	stored, err := records.Plan(ctx, tx, want.Issue, want.Generation)
 	if err != nil {
 		return err
@@ -206,17 +252,14 @@ func endJoin(ctx context.Context, tx pgx.Tx, records record.Store, want record.P
 		switch {
 		case !ready:
 			return fmt.Errorf("the daemon's join ends only once each need of the task has passed, with its passed head (JoinedInputs)")
-		case want.JoinedHead == "" && want.PassedHead == "":
+		case head == "":
 			return fmt.Errorf("the end of a join in a run that takes task attestations writes the head the join left (JoinedHead)")
-		case len(want.JoinedInputs) != 0 && !maps.Equal(want.JoinedInputs, inputs) && !(partial && within(want.JoinedInputs, inputs)):
+		case want.JoinedInputs != nil && !maps.Equal(want.JoinedInputs, inputs) && !(partial && within(want.JoinedInputs, inputs)):
 			return fmt.Errorf("the daemon's join end reads its needs' passed heads %v, not %v (JoinedInputs)", inputs, want.JoinedInputs)
 		}
-		end.Head, end.Inputs = want.JoinedHead, inputs
-		if partial && len(want.JoinedInputs) != 0 {
+		end.Head, end.Inputs = head, inputs
+		if partial && want.JoinedInputs != nil {
 			end.Inputs = want.JoinedInputs
-		}
-		if end.Head == "" {
-			end.Head = want.PassedHead
 		}
 	}
 	return records.EndJoin(ctx, tx, want.Issue, want.Generation, want.Task, end)
@@ -225,7 +268,7 @@ func endJoin(ctx context.Context, tx pgx.Tx, records record.Store, want record.P
 // within says whether each input of part stands in whole with the same head.
 func within(part, whole map[string]string) bool {
 	for id, head := range part {
-		if whole[id] != head {
+		if known, ok := whole[id]; !ok || known != head {
 			return false
 		}
 	}
@@ -247,7 +290,7 @@ func storedTask(ctx context.Context, tx pgx.Tx, records record.Store, want recor
 
 // unlike names the first field of where a task stands in which got is not where want has it, and
 // "" where none is: its state and its place always, waiting at no act where want names none, and
-// each other field want sets, an empty list or map read as unset.
+// each other field want sets. An empty list or map is unset except for an explicit JoinedInputs map.
 func unlike(got, want record.PlanTask) string {
 	if want.State == "" {
 		want.State = record.TaskWaiting
@@ -256,6 +299,12 @@ func unlike(got, want record.PlanTask) string {
 	for i := range w.NumField() {
 		name := w.Type().Field(i).Name
 		if slices.Contains(givenFields, name) {
+			continue
+		}
+		if name == "JoinedInputs" {
+			if want.JoinedInputs != nil && !maps.Equal(got.JoinedInputs, want.JoinedInputs) {
+				return name
+			}
 			continue
 		}
 		wf, gf := w.Field(i), g.Field(i)

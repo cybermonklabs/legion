@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -51,12 +52,14 @@ const (
 )
 
 // holdOptions are what a row changes of the rig: the session it registers, the copy's subject
-// when it is not the copy's topic (a role forward's copy), the slots the set starts with, a
-// handler put in front of the listener's that sees each delivery first, and the consumer-grant
-// answer the handler reads in place of the harness's (readsSessionConsumers).
+// when it is not the copy's topic (a role forward's copy), the headers the copy is stored with (a
+// forward's owed receipt), the slots the set starts with, a handler put in front of the listener's
+// that sees each delivery first, and the consumer-grant answer the handler reads in place of the
+// harness's (readsSessionConsumers).
 type holdOptions struct {
 	session holdSession
 	item    *contracts.Envelope
+	header  natsgo.Header
 	preload int
 	front   func(msg *natsgo.Msg, handler natsgo.MsgHandler)
 	grant   *consumerGrantAnswer
@@ -112,7 +115,7 @@ func startHold(t *testing.T, target string, opts holdOptions) *holdRig {
 	if opts.item != nil {
 		item = *opts.item
 	}
-	rig.unplaceableDeliveryRun = startStoredDeliveryThrough(t, harness, handler, target, subject, item)
+	rig.unplaceableDeliveryRun = startStoredDeliveryThrough(t, harness, handler, target, subject, item, opts.header)
 	return rig
 }
 
@@ -263,7 +266,7 @@ func startDispatchGrantHold(t *testing.T, target string, live bool) *holdRig {
 	rig := &holdRig{target: target, consumers: consumers, name: start.Name, wakes: agentWakeProbe(t, harness),
 		acks: watchAcks(t, listenerURL), held: held, server: server}
 	rig.unplaceableDeliveryRun = startStoredDeliveryThrough(t, harness, jetStreamDeliveryHandler(cfg), target, subject,
-		listenerTestEnvelope(subject, "dispatch-grant-"+target))
+		listenerTestEnvelope(subject, "dispatch-grant-"+target), nil)
 	return rig
 }
 
@@ -500,7 +503,7 @@ func TestACopyLeftToItsSessionsConsumerIsHeldUntilTheConsumerTakesIt(t *testing.
 
 	// The grant gate leaves a copy only on a known refusal (readsSessionConsumers). A grant read
 	// that did not answer - a NATS outage on the session-consumer connection - answers no with no
-	// refusal episode (sessionDelivery.holdsConsumerGrant: "A read that did not answer is no";
+	// refusal episode (sessionDelivery.holdsConsumerGrant returns the read's own error and
 	// grantRefused stays false), and the copy is then held and decided as on any granted listener:
 	// a gate keyed on that no would acknowledge it at its first delivery and lose its wake. A known
 	// refusal leaves the copy, acknowledged at its first delivery, as l1 row m shows with the
@@ -508,7 +511,7 @@ func TestACopyLeftToItsSessionsConsumerIsHeldUntilTheConsumerTakesIt(t *testing.
 	t.Run("the grant gate", func(t *testing.T) {
 		t.Parallel()
 		answer := func(refused bool) *consumerGrantAnswer {
-			grant := answeredBy(func(context.Context) bool { return false })
+			grant := answeredBy(func(context.Context) (bool, error) { return false, errors.New("the grant read did not answer") })
 			grant.setRefused(func() bool { return refused })
 			return grant
 		}
@@ -536,7 +539,7 @@ func TestACopyLeftToItsSessionsConsumerIsHeldUntilTheConsumerTakesIt(t *testing.
 		t.Run("a refusal that begins during the hold reports the held copy's wake", func(t *testing.T) {
 			t.Parallel()
 			var refused atomic.Bool
-			grant := answeredBy(func(context.Context) bool { return !refused.Load() })
+			grant := answeredBy(func(context.Context) (bool, error) { return !refused.Load(), nil })
 			grant.setRefused(refused.Load)
 			rig := startHold(t, "ses_hold_grant_refused_mid_hold_"+id.New(), holdOptions{grant: grant})
 			first := rig.requireHeld(t, 1)
@@ -585,7 +588,7 @@ func TestACopyLeftToItsSessionsConsumerIsHeldUntilTheConsumerTakesIt(t *testing.
 		cfg.deferredUnplaceable = held
 		rig := &holdRig{target: target, consumers: consumers, name: start.Name, wakes: agentWakeProbe(t, harness), acks: watchAcks(t, uri), held: held}
 		rig.unplaceableDeliveryRun = startStoredDeliveryThrough(t, harness, jetStreamDeliveryHandler(cfg), target, subject,
-			listenerTestEnvelope(subject, "hold-refused-report-"+target))
+			listenerTestEnvelope(subject, "hold-refused-report-"+target), nil)
 		first := rig.requireHeld(t, 1)
 		rig.acks.redeliverNow(t, first)
 		second := rig.acks.answer(t, rig.consumer, rig.seq, 2)

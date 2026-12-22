@@ -1,0 +1,5 @@
+kind: Fixed
+body: Workflow tests seed plan tasks through the daemon's own start, join, and pass writes, so fixtures cannot silently invent a task branch or join ancestry.
+time: 2026-12-22T09:08:38Z
+custom:
+    Issue: INFRA-3570

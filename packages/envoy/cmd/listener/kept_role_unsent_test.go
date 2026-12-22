@@ -2,12 +2,15 @@
 // main connection is down: the call sends nothing and answers the loss at once (bus.WithLockHeld),
 // the handover lets the guard go while it waits for the connection, and once the connection is
 // back it sends again a cursor write the walk left unsent, takes the guard again and makes every
-// other call again.
+// other call again. A report of the walk's that publishes waits for the connection off the guard.
 
 package main
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"io"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -20,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -377,6 +381,235 @@ func TestADeadLetterTheBusRefusedUnsentGivesItsClaimUp(t *testing.T) {
 	}
 }
 
+// A walk's forward of a kept copy is made under the handover's context, marked as made under the
+// role's guard (bus.WithLockHeld), so a forward made while the listener's main connection is down
+// sends nothing and answers the loss at once (bus.Client.StartRequestStoredWithin), as every other
+// call of the walk does. The walk gives its claim of the copy up, naming no forward of it the
+// stream may hold, and the handover lets the guard go while it waits for the connection, sends that
+// release again once the connection is back, and forwards the copy after the pause a failed walk
+// earns (roleKeepDrainRetryPause).
+//
+// The forward goes through the listener's main client (startRoleForward), its window on the rig's
+// fake clock, which nothing moves until the row passes the pause. A stand-in holds the walk once it
+// has written its claim of the copy and before it makes the forward; the hold then cuts the
+// connection and refuses every reconnect, and the stand-in makes the forward. The row takes the
+// guard while the connection is down, lets the connection back, and reads the cursor and the
+// holder's agent subject while the handover waits in its pause.
+//
+// The control is startRoleForward that makes the forward under a context of its own, or
+// bus.Client's startStoredForward that waits for the connection whatever its context's mark
+// (ensureConnWithContext): the forward waits for the connection with the guard held, on a window
+// the rig's clock never ends, and the row fails at its take of the guard.
+func TestAKeptForwardMadeWhileTheConnectionIsDownLetsTheGuardGo(t *testing.T) {
+	t.Parallel()
+	paused := newPausedForward(t)
+	rig := newUnsentWriteRig(t, "forward-guard-down", func(client *bus.Client, clk *clocktest.Fake) roleForwardStart {
+		return forwardOncePaused(paused, startRoleForward(client, clk))
+	})
+	ended := startDrain(testwait.Context(t), rig.cfg, rig.role, time.Now)
+	testwait.Receive(t, "the walk's forward of the copy, its claim of the copy written", paused.made)
+	cutMainConnection(t, rig.hold, rig.client)
+	paused.letGo()
+	requireGuardLetGoWhileDown(t, rig.cfg.roleKeepDrains, rig.client, rig.role, ended)
+	rig.hold.Restore()
+
+	awaitHandoverPause(t, rig.clk, roleKeepDrainRetryPause)
+	if cursor := rig.cursor(t); cursor.Claiming != 0 || cursor.ForwardUnconfirmed != 0 || cursor.Kept >= rig.kept.sequence {
+		t.Fatalf("role %s's cursor once the connection was back is %+v, want the claim of the copy at %d given up with no forward of it unconfirmed: the forward sent nothing",
+			rig.role, cursor, rig.kept.sequence)
+	}
+	if _, err := rig.client.LastStoredMessage(testwait.Context(t), contracts.LegacyAgentSubject(rig.holder)); !errors.Is(err, natsgo.ErrMsgNotFound) {
+		t.Fatalf("the holder's agent subject once the connection was back holds a forward or answered %v; want nothing stored: the forward made while the connection was down sent nothing", err)
+	}
+	rig.clk.Advance(roleKeepDrainRetryPause)
+	if err := testwait.Receive(t, "the handover to end once it forwarded the copy again", ended); err != nil {
+		t.Fatalf("the handover that forwarded the copy again reported %v, want nothing:\n%s", err, rig.harness.logs.String())
+	}
+	if forwarded := rig.forwardsMade(); forwarded != 2 {
+		t.Fatalf("the walks made %d forwards, want the one made while the connection was down and the one after the pause", forwarded)
+	}
+	if cursor := rig.cursor(t); cursor != (bus.KeptRoleCursor{Kept: rig.kept.sequence}) {
+		t.Fatalf("role %s's cursor after the handover is %+v, want it kept at the copy at %d with nothing claimed", rig.role, cursor, rig.kept.sequence)
+	}
+}
+
+// A walk whose forward of a kept copy meets the listener's main connection down, with that
+// connection down for good, ends with the loss at once (bus.ErrRequestLostWithConnection): the
+// forward, made under the walk's marked context (bus.WithLockHeld), sends nothing, and the release
+// of the walk's claim of the copy after it is refused unsent too (unsentCursorWrite), naming no
+// forward of the copy unconfirmed. The stand-in holds the walk between its claim of the copy and
+// its forward until the hold has cut the connection and refuses every reconnect; the row never
+// lets the connection back, and waits lockLetGoBound for the walk to return.
+//
+// The control is a forward made under a context of its own or admitted by a wait for the
+// connection (startRoleForward, bus.Client's startStoredForward): the walk waits for the
+// connection on the forward's window, on the rig's fake clock that nothing moves, and the row fails
+// at its wait for the walk.
+func TestAKeptForwardWhoseConnectionStaysDownEndsTheWalkWithTheLoss(t *testing.T) {
+	t.Parallel()
+	paused := newPausedForward(t)
+	rig := newUnsentWriteRig(t, "forward-down-for-good", func(client *bus.Client, clk *clocktest.Fake) roleForwardStart {
+		return forwardOncePaused(paused, startRoleForward(client, clk))
+	})
+	ctx := testwait.Context(t)
+	lane := keptLane{role: rig.role}
+	head, err := readKeptLaneHead(ctx, rig.client, lane)
+	if err != nil {
+		t.Fatalf("read role %s's kept lane: %v", rig.role, err)
+	}
+	type walked struct {
+		result roleKeepDrainResult
+		err    error
+	}
+	ended := make(chan walked, 1)
+	go func() {
+		result, err := walkKeptRole(bus.WithLockHeld(ctx), rig.cfg, lane, rig.holder, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}, head, time.Now, reportsInline)
+		ended <- walked{result, err}
+	}()
+	testwait.Receive(t, "the walk's forward of the copy, its claim of the copy written", paused.made)
+	cutMainConnection(t, rig.hold, rig.client)
+	paused.letGo()
+
+	bound, cancel := context.WithTimeout(ctx, lockLetGoBound)
+	defer cancel()
+	var got walked
+	select {
+	case got = <-ended:
+	case <-bound.Done():
+		t.Fatalf("the walk had not returned %s after its forward met the main connection down: it waits for the connection under the role's guard", lockLetGoBound)
+	}
+	var unsent *unsentCursorWrite
+	if !errors.Is(got.err, bus.ErrRequestLostWithConnection) || !bus.RequestUnsent(walkFailure(got.err)) || !errors.As(got.err, &unsent) {
+		t.Fatalf("the walk ended with %v, want the forward's loss, unsent, and its release refused unsent", got.err)
+	}
+	if unsent.cursor != (bus.KeptRoleCursor{Kept: head.cursor.Kept}) || got.result.end != roleKeepDrainFailed || got.result.unconfirmed {
+		t.Fatalf("the walk ended as %+v with its release writing %+v; want a failed walk whose release gives the claim up at %d naming no forward unconfirmed",
+			got.result, unsent.cursor, head.cursor.Kept)
+	}
+	if forwarded := rig.forwardsMade(); forwarded != 1 {
+		t.Fatalf("the walk made %d forwards, want the one that met the connection down", forwarded)
+	}
+	if rig.client.Connected() {
+		t.Fatal("the main connection read up while the hold still refused every reconnect, so the row cannot tell a walk that ended at the loss from one that waited")
+	}
+}
+
+// A walk ends a kept copy whose delivery mode the role's live holder does not take with one cursor
+// write (roleKeepLaneCursor.end), and its report then answers the copy's sender with the
+// delivery_failed exception every forward path gives that refusal (refusedRoleForwardOutcome). The
+// report publishes that exception, which waits for the listener's main connection within the
+// publish's own bound, so the walk runs it off the role's guard (keptRoleGuard.owe), and the
+// handover lets the guard go before it waits for that report. Once the connection is back the
+// exception goes out and the handover ends.
+//
+// The listener's log holds the report at its line, which it writes before it publishes
+// (applyDeliveryOutcome), until the hold has cut the main connection and refuses every reconnect:
+// the copy's cursor write has landed and its exception's publish meets the connection down. The
+// row takes the guard while the connection is down, lets the connection back, and reads the
+// exception from a connection of its own.
+//
+// The control is the walk that runs the copy's report under the guard: the publish waits for the
+// connection with the guard held, within a bound on the client's clock the fixture holds, and the
+// row fails at its take of the guard.
+func TestARefusedKeptCopysExceptionWaitsForTheConnectionOffTheGuard(t *testing.T) {
+	t.Parallel()
+	const (
+		role   = "refusal-guard-down"
+		holder = "ses_refusal_guard_down"
+	)
+	hold := testnats.StartReplyHold(t, testnats.URL(t))
+	client := setupPublishTestClientOn(t, hold.URL())
+	harness, _ := heldSessionHarness(t, client)
+	cfg := harness.config
+	cfg.forwardRole = inlineForward(func(string, contracts.Envelope, string, time.Duration) error {
+		t.Error("the walk forwarded a copy whose delivery mode the holder does not take")
+		return nil
+	})
+	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-1")
+	item.Payload = `{"delivery":{"mode":"steer"}}`
+	kept, err := keepRoleMessage(cfg, role, item, bus.Keep{})
+	if err != nil {
+		t.Fatalf("keep the copy; the listener log says why:\n%s", harness.logs.String())
+	}
+	claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: []string{"btw"}})
+	watcher := testnats.Connect(t, testnats.URL(t))
+	exceptions, err := watcher.SubscribeSync(bus.ExceptionTopicPrefix + item.Topic)
+	if err != nil {
+		t.Fatalf("subscribe to role %s's exceptions: %v", role, err)
+	}
+	if err := watcher.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the exception subscription: %v", err)
+	}
+	logged := newPausedLine(t, harness.logs, keptRoleRefusalLines.modeUnadvertised)
+	cfg.logger = logging.NewWithWriter("test", logged)
+
+	ended := startDrain(testwait.Context(t), cfg, role, time.Now)
+	testwait.Receive(t, "the refused copy's report to write its line, its cursor write landed", logged.reached)
+	cutMainConnection(t, hold, client)
+	logged.letGo()
+	requireGuardLetGoWhileDown(t, cfg.roleKeepDrains, client, role, ended)
+	hold.Restore()
+
+	if err := testwait.Receive(t, "the handover to end once the copy's exception went out", ended); err != nil {
+		t.Fatalf("the handover reported %v, want nothing:\n%s", err, harness.logs.String())
+	}
+	assertDeliveryException(t, exceptions, item, "delivery_failed")
+	logs := harness.logs.String()
+	if failed := linesIn(logs, exceptionPublishFailedLine, nil); len(failed) != 0 {
+		t.Fatalf("the copy's exception was logged as failed: %v\n%s", failed, logs)
+	}
+	stored, err := client.ReadKeptRoleCursor(testwait.Context(t), role)
+	if err != nil {
+		t.Fatalf("read role %s's drain cursor: %v", role, err)
+	}
+	if stored.Cursor.Kept != kept.sequence || stored.Cursor.Claiming != 0 || stored.Cursor.EndID == "" {
+		t.Fatalf("role %s's cursor after the handover is %+v, want it kept at the refused copy at %d by the walk's end write, with nothing claimed", role, stored.Cursor, kept.sequence)
+	}
+}
+
+// forwardOncePaused is start whose first forward paused holds before it is made (pausedForward),
+// so a row acts between a walk's claim of a copy and its forward.
+func forwardOncePaused(paused *pausedForward, start roleForwardStart) roleForwardStart {
+	var attempts atomic.Int32
+	return func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+		if err := paused.forward(int(attempts.Add(1))); err != nil {
+			return nil, err
+		}
+		return start(ctx, subject, item, msgID, timeout, keep)
+	}
+}
+
+// pausedLine is a listener log that passes every write to logs and holds the first write that
+// carries line until the row lets it go (letGo), saying so on reached: a delivery outcome writes
+// its line before it publishes its exception (applyDeliveryOutcome), so the row acts between the
+// two.
+type pausedLine struct {
+	logs    io.Writer
+	line    []byte
+	reached chan struct{}
+	proceed chan struct{}
+	held    sync.Once
+	release sync.Once
+}
+
+func newPausedLine(t *testing.T, logs io.Writer, line string) *pausedLine {
+	p := &pausedLine{logs: logs, line: []byte(line), reached: make(chan struct{}), proceed: make(chan struct{})}
+	t.Cleanup(p.letGo)
+	return p
+}
+
+func (p *pausedLine) Write(b []byte) (int, error) {
+	if bytes.Contains(b, p.line) {
+		p.held.Do(func() {
+			close(p.reached)
+			<-p.proceed
+		})
+	}
+	return p.logs.Write(b)
+}
+
+func (p *pausedLine) letGo() { p.release.Do(func() { close(p.proceed) }) }
+
 // unsentWriteRig is a listener whose main client - the one its kept-lane reads, its cursor writes
 // and its holder resolution go through - reaches the hub through a hold (testnats.ReplyHold), with
 // one copy kept on role's default lane, from a sender of its own, and holder holding role. Its
@@ -401,20 +634,22 @@ func newUnsentWriteRig(t *testing.T, role string, forward func(*bus.Client, *clo
 	client := setupPublishTestClientOn(t, hold.URL())
 	harness, _ := heldSessionHarness(t, client)
 	rig := &unsentWriteRig{hold: hold, client: client, harness: harness, clk: clocktest.New(time.Now()), role: role, holder: "ses_" + role}
+	rig.cfg = harness.config
+	rig.cfg.clock = rig.clk
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-1")
 	item.SourceSession = "ses_" + role + "_sender"
-	kept, err := keepRoleMessage(harness.config, role, item, bus.Keep{})
+	// Kept on the rig's clock, which bounds the keep's publish (roleKeepPublishWindow) on a fake
+	// nothing moves, so a loaded machine does not end the rig's setup.
+	kept, err := keepRoleMessage(rig.cfg, role, item, bus.Keep{})
 	if err != nil {
 		t.Fatalf("keep the copy; the listener log says why:\n%s", harness.logs.String())
 	}
 	rig.kept = kept
 	claimRoleWith(t, harness, rig.holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
-	rig.cfg = harness.config
-	rig.cfg.clock = rig.clk
 	start := forward(client, rig.clk)
-	rig.cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+	rig.cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
 		rig.forwards.Add(1)
-		return start(subject, item, msgID, timeout, keep)
+		return start(ctx, subject, item, msgID, timeout, keep)
 	}
 	return rig
 }

@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"cloud.google.com/go/iam/apiv1/iampb"
 	"cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
@@ -83,6 +84,10 @@ type FakeSecretManager struct {
 	// ran under (Intercept). methods is the method each call named, in the same order.
 	Authorizations []string
 	Methods        []string
+	// Deadlines is, in the same order, the time each call had left of its deadline when it reached
+	// the fake (its context's Deadline, which the caller's deadline sets over gRPC), and 0 for a
+	// call that carried none.
+	Deadlines []time.Duration
 	// RefuseAccess, when not OK, is the code every AccessSecretVersion answers: PERMISSION_DENIED
 	// as IAM answers a sign-in without secretmanager.versions.access, or any other failure;
 	// accesses counts the AccessSecretVersion calls, answered or refused.
@@ -111,6 +116,11 @@ func (f *FakeSecretManager) Intercept(ctx context.Context, req any, info *grpc.U
 	f.Mu.Lock()
 	f.Authorizations = append(f.Authorizations, authorization)
 	f.Methods = append(f.Methods, method)
+	var left time.Duration
+	if deadline, ok := ctx.Deadline(); ok {
+		left = time.Until(deadline)
+	}
+	f.Deadlines = append(f.Deadlines, left)
 	refused := f.Refuse != "" && authorization == f.Refuse
 	code, after, before, text := f.RefuseMethods[method], f.AnswerAfter[method], f.BeforeCall, f.RefuseText
 	f.Mu.Unlock()

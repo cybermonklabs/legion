@@ -21,12 +21,7 @@ var StepRoleSQL = stepRoleSQL
 // The scaffold and the fixtures this package's tests share, for the tests of the external test
 // package (record_test), which seed through recordtest.SeedAt and take the one body of each of
 // these rather than a copy (record_test's external_test.go names each under its own name again):
-// the scaffold of scaffold_test.go, putRoot (root_ask_test.go), architectToken
-// (owning_architect_test.go), claimRow and claimHeldBy (outbox_waiting_test.go),
-// taskOf (plan_branch_test.go), runFixtureTx (worker_claim_test.go), runStart, start, runTask and
-// end (step_starts_test.go), storedReaderRun (news_holders_test.go), keyedPullRequest
-// (pull_request_key_test.go), renameFixture (rename_test.go), and the fixtures of
-// shared_fixtures_test.go.
+// the scaffold of scaffold_test.go and the fixture declarations below.
 var (
 	EmptyStore          = emptyStore
 	MigratedStore       = migratedStore
@@ -43,9 +38,9 @@ var (
 	OutboxKeys          = outboxKeys
 	RowsText            = rowsText
 	PutRoot             = putRoot
-	ArchitectToken      = architectToken
 	ClaimRow            = claimRow
 	ClaimHeldBy         = claimHeldBy
+	CycleAncestor       = cycleAncestor
 	TaskOf              = taskOf
 	RunFixtureTx        = runFixtureTx
 	RunStartOf          = runStart

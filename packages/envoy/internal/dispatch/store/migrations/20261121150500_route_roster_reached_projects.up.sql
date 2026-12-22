@@ -29,8 +29,9 @@
 -- writes public's projection and pairs
 -- (access.TestTheListenerTriggerWritesPublicsTablesWhateverTheWritersSearchPath).
 --
--- This replaces the trigger's function. It neither rewrites nor refuses any existing row, and the
--- census answers 0. An image rollback runs no down migration, so the database keeps this function
+-- replaces: 20261121150500_route_roster_reached_projects.up.sql sha256:901ce94301e952685b7f6a20d65bce8293e32b1d8692cbbe3ac39850802a7565
+-- This replaces the trigger's function. It neither rewrites nor refuses any existing row.
+-- An image rollback runs no down migration, so the database keeps this function
 -- under the release before, and every roster write that release makes still records its reached
 -- pairs: that release reads no pair, so they change nothing it answers, and they are there again
 -- for the release that reads them.

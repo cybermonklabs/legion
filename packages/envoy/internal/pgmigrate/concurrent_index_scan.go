@@ -12,10 +12,6 @@ const (
 	concurrentDropHead  = dropShape + " [RESTRICT]"
 )
 
-// errUniqueIndex is the refusal of a unique build, by scanConcurrentIndex and concurrentIndex alike,
-// so the two readers refuse it in one text.
-var errUniqueIndex = errors.New("non-transactional migration must create a non-unique index")
-
 // scanConcurrentIndex is concurrentIndex's reading of a marked migration, made with this package's
 // scanner (scanSQL, the transcription of Postgres's scan.l) rather than libpg_query, whose
 // WebAssembly module costs about 1.7 s of CPU and 220 MiB of heap to compile at its first parse
@@ -26,8 +22,10 @@ var errUniqueIndex = errors.New("non-transactional migration must create a non-u
 // and any token after that semicolon is a second statement, refused. Keywords match in any case
 // of A-Z, as Postgres matches a keyword (ScanKeywordLookup).
 //
-// A build must begin CREATE INDEX CONCURRENTLY IF NOT EXISTS <name> ON [ONLY] <table>. In
-// Postgres's grammar that head begins only a non-unique, idempotent, concurrent index build.
+// A build must begin CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS <name> ON [ONLY] <table>.
+// In Postgres's grammar that head begins only an idempotent, concurrent index build, unique where
+// it says UNIQUE; the reading says so in Build.Unique, which the runner's leftover check and its
+// report of a duplicate key read (dropOwnLeftover, uniqueBuildError).
 // The table is the grammar's relation_expr: a qualified name, alone, followed by *, after ONLY,
 // or inside parentheses after ONLY. Nothing after the table is read: Postgres parses the whole
 // statement when it runs it and refuses there what its grammar refuses, before anything is built.
@@ -98,9 +96,7 @@ func scanConcurrentIndex(sql string) (concurrentStatement, error) {
 		return admitted, r.refusal("CREATE or DROP")
 	}
 	r.head = concurrentBuildHead
-	if r.keyword("unique") {
-		return admitted, errUniqueIndex
-	}
+	unique := r.keyword("unique")
 	if err := r.keywords("index", "concurrently", "if", "not", "exists"); err != nil {
 		return admitted, err
 	}
@@ -136,6 +132,7 @@ func scanConcurrentIndex(sql string) (concurrentStatement, error) {
 	index := &admitted.Build
 	index.Idxname = name
 	index.Concurrent = true
+	index.Unique = unique
 	index.IfNotExists = true
 	index.Relation.Relname = parts[len(parts)-1]
 	if len(parts) == 2 {

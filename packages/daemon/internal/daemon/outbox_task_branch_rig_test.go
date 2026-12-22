@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // taskBranchIssue is the issue whose plan each test of a task's branch stores.
@@ -55,6 +57,13 @@ func plannedRows(version int, tasks []plannedTask) ([]record.PlanTask, []record.
 	issue := taskBranchIssue
 	var rows []record.PlanTask
 	var steps []record.PlanStep
+	shape := make([]stepplan.Task, len(tasks))
+	for i, task := range tasks {
+		shape[i] = stepplan.Task{ID: task.id, Needs: task.needs}
+	}
+	if sinks := stepplan.Sinks(shape); len(sinks) > 1 {
+		tasks = append(slices.Clone(tasks), plannedTask{id: "z", needs: sinks})
+	}
 	for _, task := range tasks {
 		role, kind := "implementer", task.stepType
 		if kind == "" {
@@ -113,8 +122,8 @@ func newTaskBranchRigOfRun(t *testing.T, attestations bool, tasks ...plannedTask
 			githubtest.Unexpected(t, w, r)
 		}
 	}})
-	rig.runner = &outbox{log: quietLogger(), pool: rig.pool, dispatchProject: "LEGION", records: rig.records, tokens: roleTokens{}, project: "legion", githubAPI: api}
-	rig.runner.handlers = []intake.Handler{workflow.New(rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger())}
+	rig.runner = &outbox{log: quietLogger(), pool: rig.pool, dispatchProject: "LEGION", records: rig.records, tokens: roleTokens{}, project: "legion", githubAPI: api, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	rig.runner.handlers = []intake.Handler{workflow.New(rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)}
 	issue := taskBranchIssue
 	v := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenAt: time.Now()}
 	rows, steps := plannedRows(1, tasks)

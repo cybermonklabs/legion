@@ -280,6 +280,38 @@ class AnalyzeTest(unittest.TestCase):
         return [{"kind": kind, "rank": 1, "took_ms": 120, **fields}
                 for kind, count in ((1, 278), (3, 435)) for _ in range(count)]
 
+    def test_percentile_uses_nearest_rank_for_decimal_fractions(self):
+        from analyze import percentile
+
+        cases = [
+            (list(range(1, 21)), .95, 19),
+            ([1, 2], .50, 1),
+            ([10, 20, 30], .50, 20),
+            ([42], .95, 42),
+            (list(range(1, 101)), .07, 7),
+            ([10, 20], 0, 10),
+            ([10, 20], 1, 20),
+            ([10, 20], -.1, 10),
+            ([10, 20], 1.1, 20),
+        ]
+        for values, fraction, expected in cases:
+            with self.subTest(values=values, fraction=fraction):
+                self.assertEqual(percentile(values, fraction), expected)
+
+    def test_serial_latency_uses_nearest_rank_for_even_samples(self):
+        for values, p50, p95 in (([100, 101], 100, 101), (list(range(1, 21)), 10, 19)):
+            with self.subTest(values=values):
+                serial = [{"kind": 1, "rank": 1, "took_ms": value} for value in values]
+                result = self.analyze(self.passing_floors(), serial)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertRegex(result.stdout,
+                                 rf"took_ms\s+every case\s+n={len(values)}\s+p50=\s*{p50}\.0 ms"
+                                 rf"\s+p95=\s*{p95}\.0 ms\s+p99=\s*{values[-1]}\.0 ms")
+                for name, expected in (("p50", p50), ("p95", p95)):
+                    self.assertRegex(result.stdout,
+                                     rf"keyword path\s+took_ms {name}\s+{expected}\.0 ms"
+                                     rf" \(n={len(values)}\)")
+
     def test_keyword_serial_over_budget_fails_including_legacy_rows_without_mode(self):
         for fields in ({}, {"mode": "keywords_only"}):
             with self.subTest(fields=fields):

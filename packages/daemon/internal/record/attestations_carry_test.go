@@ -2,7 +2,9 @@ package record_test
 
 import (
 	"context"
+	"encoding/json"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -65,6 +67,21 @@ func TestAttestationsSurvivePhaseClearsAndCarriedRuns(t *testing.T) {
 		must(t, err)
 		if len(got) != 0 {
 			t.Fatalf("fresh run inherited evidence: %+v", got)
+		}
+		rows, err := tx.Query(ctx, `select payload from outbox where kind = $1 and issue = $2 order by id`,
+			string(OutboxKindAttestationRecord), planIssue)
+		must(t, err)
+		var generations []uint64
+		for rows.Next() {
+			var payload []byte
+			must(t, rows.Scan(&payload))
+			var queued AttestationRecord
+			must(t, json.Unmarshal(payload, &queued))
+			generations = append(generations, queued.Generation)
+		}
+		must(t, rows.Err())
+		if !slices.Equal(generations, []uint64{gen, gen + 1}) {
+			t.Fatalf("attestation outbox rows are for generations %v; want write and carried copy %v", generations, []uint64{gen, gen + 1})
 		}
 		stale := a
 		stale.Attempt, stale.Entry, stale.Verdict = 2, 99, "fail"

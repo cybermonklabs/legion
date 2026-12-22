@@ -345,10 +345,11 @@ func TestTheIssuesPhaseIsComputedFromItsStepRuns(t *testing.T) {
 // wait on open children, whose start the wait holds (record.Issue.WaitHolds), counts as no task:
 // running alone it stands the issue in awaiting_children, and beside b at its checker's step the
 // issue stands where b stands. A task at its retro or its merge ranks after b's step, as the
-// function ranks it: there a needs b, so b was done before a started, and b has returned to its
-// checker's step since. A hold of no phase the record knows, which the table holds to a task at no act
-// (plan_tasks_hold_origin_unknown_check), stands the issue held from no phase, at no step. The
-// fault it catches is a gate that ranks the tasks otherwise than issuePhaseOfTasks, that breaks a
+// function ranks it. Where a needs b, b was done before a started and has since returned to its
+// checker's step. Otherwise z, waiting on a and b, is the plan's only task no other task needs.
+// A hold of no phase the record knows stands the issue held from no phase, at no step. The
+// table permits that hold only at no act. The fault it catches is a gate that ranks the tasks
+// otherwise than issuePhaseOfTasks, breaks a
 // tie of rank in another order than the plan's read, that reads a held or stopped task while another
 // task runs, a hold for the children as a hold from step, or the owner of the wait on open children
 // as a task that stands where its row puts it (each its own case's control: the case reads checker
@@ -456,7 +457,12 @@ func TestTheStepRoleAnIssueReadsStandsWhereItsTasksPutIt(t *testing.T) {
 			if tc.bReturns {
 				b.state = record.TaskDone
 			}
-			seedTasks(t, pool, root.Key, root.Generation, a, b)
+			planned := []planTask{b, a}
+			if len(tc.needs) == 0 {
+				planned = []planTask{a, b, {id: "z", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-z"},
+					needs: []string{ids[0], ids[1]}, state: record.TaskWaiting}}
+			}
+			seedTasks(t, pool, root.Key, root.Generation, planned...)
 			if tc.bReturns {
 				seedRecord(t, pool, func(tx pgx.Tx) error {
 					records := record.NewStore()

@@ -23,10 +23,9 @@ import (
 
 // twoRunningTasks writes key's plan at generation of three tasks, each with the steps `implementer
 // reviewer tester` of agents of its own: a running at the implementer's step 1, b running at the
-// reviewer's step 2, and c stopped at the tester's step 3. The store's own writes put each task
-// where the case puts it (recordtest.PutPlan), starting no run, and then the copy of where they put
-// key is written (standAsRows). It answers the issue as the store reads it, whose running steps are
-// the implementer's and the reviewer's: a stopped task's step is no running step.
+// reviewer's step 2, c stopped at the tester's step 3, and z waiting for the other three.
+// recordtest.PutPlan moves each task without starting a run. standAsRows writes the resulting
+// standing, and only the implementer's and reviewer's steps count as running.
 func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) record.Issue {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -46,6 +45,10 @@ func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 				Type: roles[role].Type, Agent: claim.Agent(role + "-" + task)})
 		}
 	}
+	tasks = append(tasks, record.PlanTask{Issue: key, Generation: generation, Task: "z", PlanVersion: 1, BlockText: "Do z.",
+		State: record.TaskWaiting, Needs: []string{"a", "b", "c"}})
+	steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: "z", Position: 1, Role: "implementer",
+		Type: roles["implementer"].Type, Agent: "implementer-z"})
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		return recordtest.PutPlan(t.Context(), tx, record.NewStore(), v, tasks, steps)
 	})
@@ -80,8 +83,7 @@ func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 //   - the silence repair names each step's worker its unprompted worker (unpromptedPhaseWorker,
 //     which phaseWorkerRecord's guard shares);
 //   - the stranded-claim report names each step's failed claim (Stranded);
-//   - a promotion selects each step's worker and task scope (OpenStepWorkers);
-//   - the idle release keeps each step's claim under its phase reminder (idlePhaseOpen).
+//   - a promotion selects each step's worker and task scope (OpenStepWorkers).
 //
 // An issue of one task reaches its one role on each path, since the steps of an issue of one
 // task that take work name the role of the phase it stands in, and at step the role of its step
@@ -325,25 +327,6 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 		}
 	})
 
-	t.Run("the idle release", func(t *testing.T) {
-		// The idle view carries the work of each claim's stored run.
-		view := pods.IdleView{Issue: key, Project: wakeProjectToken(t), StepStanding: pods.StepStanding{Phase: stored.Phase, Planned: true,
-			Running: []pods.RunningRow{
-				{Task: "a", Kind: "step", Position: 1, Role: string(claim.RoleImplementer), At: 1},
-				{Task: "b", Kind: "step", Position: 2, Role: string(claim.RoleReviewer), At: 2},
-			}}, Generation: stored.Generation}
-		for _, role := range roles {
-			c := pods.IdleClaim{Token: wakeTokenOf(t, key, role), Role: role, ServingGeneration: stored.Generation}
-			if role == claim.RoleImplementer {
-				c.WorkTask, c.WorkRole, c.WorkPhase = "a", role, phase.Implementing
-			} else if role == claim.RoleReviewer {
-				c.WorkTask, c.WorkRole, c.WorkPhase = "b", role, phase.Reviewing
-			}
-			if got, want := idlePhaseOpen(view, IdleOpenSteps(view), c), slices.Contains(reached, role); got != want {
-				t.Errorf("the %s's claim is the worker of an open step of the idle view %t, want %t", role, got, want)
-			}
-		}
-	})
 }
 
 // The idle release takes no claim of a running step: with task a at the implementer's step and

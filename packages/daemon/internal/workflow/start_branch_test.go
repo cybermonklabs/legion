@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -125,21 +124,36 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 			if kind == "first start" || kind == "task joined" {
 				steps, agents = []string{"reviewer"}, []claim.Agent{"reviewer"}
 			}
-			b := planTask{id: "b", steps: steps, agents: agents, state: record.TaskRunning, place: stepPlace(position)}
-			switch kind {
-			case "first start":
-				b.state, b.place = record.TaskWaiting, record.TaskPlace{}
-			case "task joined":
-				b.joins = true
+			tasks := []planTask{
+				{id: "a", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, state: record.TaskRunning, place: stepPlace(1)},
+				{id: "b", steps: steps, agents: agents, state: record.TaskRunning, place: stepPlace(position), joins: kind == "task joined"},
 			}
-			seedTasks(t, pool, key, 1, planTask{id: "a", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, state: record.TaskRunning, place: stepPlace(1)}, b)
+			if kind == "first start" {
+				tasks[1].state, tasks[1].place = record.TaskWaiting, record.TaskPlace{}
+			}
+			if kind == "hand-on" {
+				// h's step holds the reviewer while b's start is handed to the workflow core, which
+				// holds b on its one wait for that agent (coreWait).
+				tasks = append(tasks, planTask{id: "h", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer"}, state: record.TaskRunning,
+					place: stepPlace(1)})
+			}
+			// z, needing every other task and never started, is the plan's one task that no task
+			// needs, as intake requires (record.HoldPlanSinks).
+			var sinks []string
+			for _, task := range tasks {
+				sinks = append(sinks, task.id)
+			}
+			tasks = append(tasks, planTask{id: "z", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-z"}, needs: sinks,
+				state: record.TaskWaiting})
+			seedTasks(t, pool, key, 1, tasks...)
 			records := record.NewStore()
 			if kind == "hand-on" {
+				// b waits for the reviewer on the core's wait, and h's step leaves the reviewer with no
+				// fact of the issue to settle it.
+				coreWait(t, pool, engine, key, "b", stepPlace(position), role)
 				seedRecord(t, pool, func(tx pgx.Tx) error {
-					since := stepClock.Add(-time.Hour)
-					return records.SetStepWait(t.Context(), tx, key, 1, "b", record.StepWaitAgent, &since)
+					return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, key, 1, "h"), stepPlace(1), record.TaskDone)
 				})
-				standAsRows(t, pool, key)
 			}
 			if kind == "claim ready" || kind == "relaunch" {
 				seedRunAt(t, pool, key, 1, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: position},

@@ -13,6 +13,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
+func init() {
+	record.SeedFixtureAt = recordtest.SeedAt
+	record.SeedFixtureEntry = recordtest.SeedEntry
+}
+
 // This package seeds through recordtest, which imports record, so it cannot be part of record.
 // The scaffold and fixtures use the one body exported by record's export_test.go.
 var (
@@ -31,7 +36,6 @@ var (
 	outboxKeys          = record.OutboxKeys
 	rowsText            = record.RowsText
 	putRoot             = record.PutRoot
-	architectToken      = record.ArchitectToken
 	claimRow            = record.ClaimRow
 	claimHeldBy         = record.ClaimHeldBy
 	taskOf              = record.TaskOf

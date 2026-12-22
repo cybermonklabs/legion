@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // SeedAt seeds issue standing at at in tx, through records (recordtest.SeedAt: a store scoped to a
@@ -61,7 +62,7 @@ func WriteIssue(ctx context.Context, tx pgx.Tx, records record.Store, issue reco
 // engineOf is the workflow of issue's project over records, logging nowhere: the one writer of an
 // issue a seed writes through.
 func engineOf(records record.Store, issue record.Issue) *workflow.Engine {
-	return workflow.New(records, workflow.Config{Project: issue.Project}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	return workflow.New(records, workflow.Config{Project: issue.Project}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 }
 
 // readBack is the issue keyed key as records reads it in tx.

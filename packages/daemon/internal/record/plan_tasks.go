@@ -25,9 +25,9 @@ func (s *Postgres) StartTask(ctx context.Context, tx pgx.Tx, task TaskID, place 
 	if task.zero() {
 		return 0, fmt.Errorf("%s: %w", describe, errNoTask)
 	}
-	branch, err := s.AssignTaskBranch(ctx, tx, task)
+	branches, err := lockTaskBranches(ctx, tx, task)
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("%s: lock its plan's tasks: %w", describe, err)
 	}
 	stored, err := s.Plan(ctx, tx, task.issue, task.generation)
 	if err != nil {
@@ -44,6 +44,10 @@ func (s *Postgres) StartTask(ctx context.Context, tx pgx.Tx, task TaskID, place 
 		return 0, fmt.Errorf("%s: its need %s has not finished its own steps (Needs)", describe, need)
 	}
 	if err := s.move(ctx, tx, task, place, TaskRunning); err != nil {
+		return 0, err
+	}
+	branch, err := assignTaskBranch(ctx, tx, task, branches, describe)
+	if err != nil {
 		return 0, err
 	}
 	row.Branch = branch
@@ -84,26 +88,24 @@ func (s *Postgres) EndJoin(ctx context.Context, tx pgx.Tx, issue string, generat
 	return s.SetStepWait(ctx, tx, issue, generation, task, StepWaitNone, nil)
 }
 
-// PassStep writes the heads a step's pass records in a run that takes task attestations, the one
-// write of that pass (the workflow's transition): the task's passed head where implemented says the
-// step is its implementing one, or the task implements at no step, and its joined head, head, with
-// the inputs its join read. The join's end (EndJoin) and two writes of an attestation, the read of
-// the task's own head and a completion that keeps its attestations, write the joined head too.
-func (s *Postgres) PassStep(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string, implemented bool) error {
-	stored, err := s.Plan(ctx, tx, issue, generation)
-	if err != nil {
-		return err
+// PassStep records the joined head of a passing step without changing the inputs its join read.
+// recordPass also advances the passed head: the last implementation step's pass, or the final
+// pass of a task that does not implement.
+func (s *Postgres) PassStep(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string, recordPass bool) error {
+	if recordPass && head == "" {
+		return fmt.Errorf("record the passed head of task %s of %s: no commit", task, issue)
 	}
-	row, ok := stored.TaskOf(task)
-	if !ok {
+	tag, err := tx.Exec(ctx, `update plan_tasks set joined_head = $4,
+		passed_head = case when $5 then $4 else passed_head end
+		where issue = $1 and generation = $2 and task = $3`, issue, int64(generation), task, head, recordPass)
+	if err != nil {
+		return fmt.Errorf("record the pass of task %s of %s at generation %d: %w", task, issue, generation, err)
+	}
+	if tag.RowsAffected() != 1 {
 		return fmt.Errorf("record the pass of task %s of %s at generation %d: the plan holds no such task", task, issue, generation)
 	}
-	if implemented || !stored.Implements(task) {
-		if err := s.SetPassedHead(ctx, tx, issue, generation, task, head); err != nil {
-			return err
-		}
-	}
-	return s.SetJoinedHeads(ctx, tx, issue, generation, task, head, row.JoinedInputs)
+	noteRecordWrite(ctx)
+	return nil
 }
 
 // DoneState is the state a task's move to done leaves it in, the one rule of that move: passed in a
@@ -155,22 +157,31 @@ func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID)
 	if task.zero() {
 		return "", fmt.Errorf("%s: %w", describe, errNoTask)
 	}
+	tasks, err := lockTaskBranches(ctx, tx, task)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", describe, err)
+	}
+	return assignTaskBranch(ctx, tx, task, tasks, describe)
+}
+
+type taskBranchRow struct {
+	task, branch string
+	state        TaskState
+}
+
+func lockTaskBranches(ctx context.Context, tx pgx.Tx, task TaskID) ([]taskBranchRow, error) {
 	rows, err := tx.Query(ctx, `select task, branch, state from plan_tasks where issue = $1 and generation = $2
 		order by task for update`, task.issue, int64(task.generation))
 	if err != nil {
-		return "", fmt.Errorf("%s: %w", describe, err)
+		return nil, err
 	}
-	type taskRow struct {
-		task, branch string
-		state        TaskState
-	}
-	tasks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (taskRow, error) {
-		var r taskRow
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (taskBranchRow, error) {
+		var r taskBranchRow
 		return r, row.Scan(&r.task, &r.branch, &r.state)
 	})
-	if err != nil {
-		return "", fmt.Errorf("%s: %w", describe, err)
-	}
+}
+
+func assignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID, tasks []taskBranchRow, describe string) (string, error) {
 	given := map[string]bool{}
 	held := false
 	for _, r := range tasks {
@@ -365,19 +376,28 @@ func (s *Postgres) WaitForJoin(ctx context.Context, tx pgx.Tx, issue string, gen
 // generation waits for, since at: StepWaitAgent with the moment its wait began, and StepWaitNone
 // with a nil at, which ends a wait, the wait for a join (WaitForJoin) among them. A step that waits
 // is one whose start was not delivered, which only a running task's place holds, and a later wait
-// takes its own moment. A wait with no moment, no wait with one, a wait of no kind (the wait for a
-// join is WaitForJoin's, which counts its attempt), a task that is not running and a task the plan
+// takes its own moment. A passed task waits only for the verifying of another task
+// (StepWaitVerifying), and StepWaitNone ends that wait too; a running task waits for that verifying
+// in place of its attestation. A held task that waited for a verifying gets its attestation wait
+// back from the settle that finds none verifying (the core's releaseVerifying), which its hold keeps
+// for its release (HoldTask, ReleaseTask), and is written no other wait. A wait with no moment, no
+// wait with one, a wait of no kind (the wait for a join is WaitForJoin's, which counts its attempt),
+// another wait of a passed or a held task, a wait of a task of another state and a task the plan
 // does not hold are refused, naming it.
 func (s *Postgres) SetStepWait(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, wait StepWait, at *time.Time) error {
 	describe := fmt.Sprintf("write what the step of task %s of %s at generation %d waits for, %q", task, issue, generation, wait)
 	switch {
-	case wait != StepWaitNone && wait != StepWaitAgent && wait != StepWaitAttestation:
+	case wait != StepWaitNone && wait != StepWaitAgent && wait != StepWaitAttestation && wait != StepWaitVerifying:
 		return fmt.Errorf("%s: a step waits for no such thing", describe)
 	case (wait == StepWaitNone) != (at == nil):
 		return fmt.Errorf("%s: a wait names the moment it began, and no wait names one", describe)
 	}
-	tag, err := tx.Exec(ctx, `update plan_tasks set step_wait = $4, step_wait_since = $5
-		where issue = $1 and generation = $2 and task = $3 and state = 'running'`, issue, int64(generation), task, string(wait), at)
+	tag, err := tx.Exec(ctx, `update plan_tasks set step_wait = $4, step_wait_since = $5,
+		agent_wait_effect = case when $6 then 0 else agent_wait_effect end
+		where issue = $1 and generation = $2 and task = $3
+		and (state = 'running' or state = 'passed' and $4 in ('', $7)
+			or state = 'held' and step_wait = $7 and $4 = $8)`,
+		issue, int64(generation), task, string(wait), at, wait == StepWaitNone, string(StepWaitVerifying), string(StepWaitAttestation))
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
@@ -399,11 +419,11 @@ func (s *Postgres) SetStepWait(ctx context.Context, tx pgx.Tx, issue string, gen
 func (s *Postgres) KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, start WaitedStart) error {
 	describe := fmt.Sprintf("keep the start of the step of task %s of %s at generation %d for after its wait", task, issue, generation)
 	tag, err := tx.Exec(ctx, `update plan_tasks set step_wait_from = $4, start_report = $5, start_reason = $6, start_task = $7, start_moved_back = $8,
-		start_readmission = $9, start_pull_known = $10, start_pull_repo = $11, start_pull_number = $12, start_first = $13
+		start_readmission = $9, start_pull_known = $10, start_pull_repo = $11, start_pull_number = $12, start_first = $13, agent_wait_effect = $18
 		where issue = $1 and generation = $2 and task = $3 and state = $14 and step_wait in ($15, $16, $17)`,
 		issue, int64(generation), task, string(start.StepWaitFrom), start.StartReport, start.StartReason, start.StartTask, start.StartMovedBack,
 		readmissionColumn(start.Readmission), start.StartPull.Known, start.StartPull.Repo, start.StartPull.Number, start.StartFirst,
-		string(TaskRunning), string(StepWaitJoin), string(StepWaitAgent), string(StepWaitAttestation))
+		string(TaskRunning), string(StepWaitJoin), string(StepWaitAgent), string(StepWaitAttestation), start.AgentWaitEffect)
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}

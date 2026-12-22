@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
@@ -286,6 +285,19 @@ func (s *Postgres) OldestRoleMessage(ctx context.Context, tx pgx.Tx, issue, role
 	return row, true, nil
 }
 
+// ForwardMergeReadQueued says whether the outbox still holds the forward_merge_read row of issue
+// whose observation is id, whatever its lease or its next_at: that read has not finished. The
+// outbox deletes a row once it finishes, so a read the fence dropped, whose row finished with no
+// answer, is not queued.
+func (s *Postgres) ForwardMergeReadQueued(ctx context.Context, tx pgx.Tx, issue, id string) (bool, error) {
+	var queued bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = $2
+		and payload->>'id' = $3)`, issue, string(OutboxKindForwardMergeRead), id).Scan(&queued); err != nil {
+		return false, fmt.Errorf("read whether the forward-merge read %s of %s is queued: %w", id, issue, err)
+	}
+	return queued, nil
+}
+
 // StepStopQueued says whether the outbox still holds a supervise row of issue whose op is
 // step_stop (workflow's stopTask), queued before the row before — due, running or backing off — so
 // the process of the step a stopped task ran may not be stopped yet. A row of the lifecycle lane
@@ -405,24 +417,22 @@ func (s *Postgres) HeldRows(ctx context.Context, tx pgx.Tx, project, issue strin
 }
 
 // StartsWaitingForPodSince is, for each issue of project, the starts whose row waits because the
-// issue's pod was built without the slot its claim runs in or the role of its step, or, for a start
-// on a task's own branch, by a daemon whose shim cannot adopt that branch
-// (pods.StartWaitsForPodSQL), one for each role, claim and task branch and in the order of its
-// oldest row, each with the claim and slot it acts on (claim.ResolveSlot), its task branch
-// ("" for the issue's own), and when its wait began: the oldest awaits_pod_since of its rows
-// that wait. RetryOutbox writes that column, by the daemon's clock, at the first try of a row that
-// ends in the wait and keeps it at each later one, so it is the moment the wait began; a row's
-// created_at is not, since a start may begin to wait long after its row was queued. It is the
-// daemon's one read of the starts that wait: the served state names each by its claim
-// (internal/projection), and the walk and a launch ask the pod for its slot, and whether it can
-// adopt the branch (internal/daemon's startsWaitingForPod). A name no role need have
-// (`implementer-2`) is the slot of a start a second agent of a role brings up.
+// issue's pod was built without the slot its claim runs in or the role of its step
+// (pods.StartWaitsForPodSQL), one for each role and claim and in the order of its oldest row, each
+// with the claim and slot it acts on (claim.ResolveSlot) and when its wait began: the oldest
+// awaits_pod_since of its rows that wait. RetryOutbox writes that column, by the daemon's clock, at
+// the first try of a row that ends in the wait and keeps it at each later one, so it is the moment
+// the wait began; a row's created_at is not, since a start may begin to wait long after its row was
+// queued. It is the daemon's one read of the starts that wait: the served state names each by its
+// claim (internal/projection), and the walk and a launch ask the pod for its slot
+// (internal/daemon's startsWaitingForPod). A name no role need have (`implementer-2`) is the slot
+// of a start a second agent of a role brings up.
 func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, project string) (map[string][]WaitingStart, error) {
 	token, err := claim.ProjectToken(project)
 	if err != nil {
 		return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 	}
-	rows, err := tx.Query(ctx, `select issue, payload->>'role', coalesce(payload->>'claim', ''), coalesce(payload->>'branch', ''), awaits_pod_since from outbox
+	rows, err := tx.Query(ctx, `select issue, payload->>'role', coalesce(payload->>'claim', ''), awaits_pod_since from outbox
 		where project = $1 and `+pods.StartWaitsForPodSQL("outbox")+` order by id`, project)
 	if err != nil {
 		return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
@@ -432,18 +442,18 @@ func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, proj
 	for rows.Next() {
 		var issue, claimed string
 		var start WaitingStart
-		if err := rows.Scan(&issue, &start.Role, &claimed, &start.Branch, &start.Since); err != nil {
+		if err := rows.Scan(&issue, &start.Role, &claimed, &start.Since); err != nil {
 			return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 		}
 		if start.Token, start.Slot, err = claim.ResolveSlot(token, issue, start.Role, claim.Token(claimed)); err != nil {
 			return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 		}
-		// The rows come ordered by id; the starts that resolve to one (role, claim, branch) — an
-		// unnamed start and one naming the role's own token among them — are merged here, at the
-		// oldest row's place and the earliest wait, so this loop is the one statement of the
-		// grouping, order and earliest Since.
+		// The rows come ordered by id; the starts that resolve to one (role, claim) — an unnamed
+		// start and one naming the role's own token among them — are merged here, at the oldest
+		// row's place and the earliest wait, so this loop is the one statement of the grouping,
+		// order and earliest Since.
 		if at := slices.IndexFunc(waiting[issue], func(w WaitingStart) bool {
-			return w.Role == start.Role && w.Token == start.Token && w.Branch == start.Branch
+			return w.Role == start.Role && w.Token == start.Token
 		}); at >= 0 {
 			if start.Since.Before(waiting[issue][at].Since) {
 				waiting[issue][at].Since = start.Since
