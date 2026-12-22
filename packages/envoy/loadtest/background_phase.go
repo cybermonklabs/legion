@@ -1,12 +1,13 @@
 package main
 
 // The pre-window phase's own steps in loadgen background: step 0's setup waits, the drain of the
-// work the copy or the setup left owed in each loop step 1 drains (-phase before -url) and the
+// work the copy or the setup left owed in each loop the phase feeds (-phase before -url) and the
 // embedding queue's coming down to its stated pending target (-embed-pending), before B is read,
 // and step 1's drain of each loop the phase feeds (-phase drain): every loop of backgroundLoops
 // whose class the phase drains, each by its drain, the server's own path, within its bound and
-// the step within phaseDrainBound, read back until it owes nothing. A loop still owing work at its
-// bound, or at the step's, stops the phase, naming it.
+// the step within phaseDrainBound, read back until it owes nothing, and after them each loop
+// whose drain is last (phaseDrain.last). A loop still owing work at its bound, or at the step's,
+// stops the phase, naming it.
 
 import (
 	"context"
@@ -54,12 +55,17 @@ const phaseDocumentRead = "/api/v1/artifacts/{id}/text"
 // mark drains only the rows at or below the mark it reads at step 1's start (marked counts them,
 // $1 the mark; since counts the rows past it), for a loop that work outside the phase keeps
 // writing to. A drain with drained counts, in place of the loop's count, only the owed work its
-// path can drain, less the documents $1 names, those its reads set apart; and apart counts the
-// owed documents it sets apart at its start, as deleted and as having no artifacts row, whose
-// reads queue no compaction. begin, where set, is the most step 0's setup wait, which drains what
-// the copy left, lets the loop go before its count first falls, for a drainer the server holds
-// back until the work is due: beginPeriod names the server's constant for that hold, which begin
-// covers as bound covers period. Step 1 keeps bound, since what it drains is owed after that wait.
+// path can drain, less, where it reads documents, the documents $1 names, those its reads set
+// apart; and apart counts the owed documents it sets apart at its start, as deleted and as having
+// no artifacts row, whose reads queue no compaction. begin, where set, is the most step 0's setup
+// wait, which drains what the copy left, lets the loop go before its count first falls, for a
+// drainer the server holds back until the work is due: beginPeriod names the server's constant for
+// that hold, which begin covers as bound covers period. Step 1 keeps bound, since what it drains
+// is owed after that wait. last is the drain of a re-mark loop that the other drains feed and
+// step 2's stop of the worker does not hold, as its why says: step 1 drains it once every other
+// drain has ended, within its bound of its own start, until its count reads 0 and then 0 again a
+// poll later, so R is read with it drained. Step 0's setup wait does not drain it, since B is its
+// standing backlog.
 type phaseDrain struct {
 	how            string
 	bound          time.Duration
@@ -67,6 +73,7 @@ type phaseDrain struct {
 	begin          time.Duration
 	beginPeriod    string
 	readDocuments  bool
+	last           bool
 	mark           string
 	marked, since  string
 	drained, apart string
@@ -129,7 +136,7 @@ type setApartRead struct {
 }
 
 // backgroundSetup is step 0's setup wait: the api pods that took its document reads, and each
-// loop step 1 drains that owed work at the wait's start.
+// loop the phase feeds that owed work at the wait's start.
 type backgroundSetup struct {
 	APIPods int              `json:"api_pods"`
 	Drained []backgroundDebt `json:"drained"`
@@ -317,6 +324,17 @@ func drainedLoops(defs []backgroundLoopDef, step string) ([]phaseLoop, error) {
 	return loops, nil
 }
 
+// lastLoops are the loops of defs whose drain is last (phaseDrain.last), each with its drain.
+func lastLoops(defs []backgroundLoopDef) []phaseLoop {
+	var loops []phaseLoop
+	for _, def := range defs {
+		if def.drain != nil && def.drain.last {
+			loops = append(loops, phaseLoop{def: def, drain: *def.drain})
+		}
+	}
+	return loops
+}
+
 // startMark reads l's mark at a drain's start, or answers nil where its drain has none.
 func (l phaseLoop) startMark(ctx context.Context, conn *pgx.Conn) (*int64, error) {
 	if l.drain.mark == "" {
@@ -330,16 +348,18 @@ func (l phaseLoop) startMark(ctx context.Context, conn *pgx.Conn) (*int64, error
 }
 
 // owed counts l's owed work: its rows at or below mark where mark is set, else the work its drain
-// counts where the drain has its own count, less the documents of apart, else the loop's count, in
-// the copy's database or on its NATS.
+// counts where the drain has its own count, less, for a drain that reads documents, the documents
+// of apart, else the loop's count, in the copy's database or on its NATS.
 func (l phaseLoop) owed(ctx context.Context, conn *pgx.Conn, js nats.JetStreamContext, mark *int64, apart []string) (int64, error) {
 	var n int64
 	var err error
 	switch {
 	case mark != nil:
 		err = conn.QueryRow(ctx, l.drain.marked, *mark).Scan(&n)
-	case l.drain.drained != "":
+	case l.drain.drained != "" && l.drain.readDocuments:
 		err = conn.QueryRow(ctx, l.drain.drained, apart).Scan(&n)
+	case l.drain.drained != "":
+		err = conn.QueryRow(ctx, l.drain.drained).Scan(&n)
 	case l.def.count != "":
 		n, _, err = countBackgroundParts(ctx, conn, l.def)
 	case js == nil:
@@ -381,9 +401,10 @@ func (l phaseLoop) owedReads(ctx context.Context, conn *pgx.Conn, seen projectsS
 }
 
 // drainPhaseLoops is step 1, within total of its start: each loop of defs the phase drains, by its
-// drain (phaseDrain), its count read back each poll until it is 0 or its bound has passed. It
-// answers each loop's drain and an error naming every loop that still owed work at its bound or at
-// total.
+// drain (phaseDrain), its count read back each poll until it is 0 or its bound has passed; then,
+// once each of those has ended, each loop of defs whose drain is last, one after another
+// (drainLast). It answers each loop's drain, in that order, and an error naming every loop that
+// still owed work at its bound or at total, or that total left no time to drain.
 func drainPhaseLoops(ctx context.Context, conn *pgx.Conn, js nats.JetStreamContext, defs []backgroundLoopDef, total, poll time.Duration, read documentReader, seen projectsSeen, sleep func(context.Context, time.Duration) bool) ([]backgroundDrained, error) {
 	type waiting struct {
 		phaseLoop
@@ -457,7 +478,8 @@ polling:
 			break
 		}
 	}
-	out := make([]backgroundDrained, 0, len(loops))
+	after := lastLoops(defs)
+	out := make([]backgroundDrained, 0, len(loops)+len(after))
 	var left []string
 	for _, w := range loops {
 		if w.result.Mark != nil && ctx.Err() == nil {
@@ -473,6 +495,23 @@ polling:
 				refusedReads(w.result.ReadFailed, w.result.Refused), unreadDocuments(w.result.Unread)))
 		}
 	}
+	for _, l := range after {
+		if ctx.Err() != nil {
+			left = append(left, fmt.Sprintf("%s (not drained: step 1's bound passed before the drains it follows ended; %s)", l.def.name, l.drain.how))
+			continue
+		}
+		d, readBack, err := drainLast(ctx, conn, js, l, poll, sleep)
+		if err != nil {
+			return nil, past(err)
+		}
+		out = append(out, d)
+		switch {
+		case d.Left > 0:
+			left = append(left, fmt.Sprintf("%s (%d %s left after %s; %s)", l.def.name, d.Left, l.def.unit, l.drain.bound, l.drain.how))
+		case !readBack:
+			left = append(left, fmt.Sprintf("%s (0 %s at its last read, which step 1's bound left no time to read back; %s)", l.def.name, l.def.unit, l.drain.how))
+		}
+	}
 	switch {
 	case len(left) == 0:
 		return out, nil
@@ -480,6 +519,40 @@ polling:
 		return out, fmt.Errorf("step 1 passed its bound of %s with work owed, so the phase stops: %s", total, strings.Join(left, "; "))
 	}
 	return out, fmt.Errorf("step 1 left work owed by its bound, so the phase stops: %s", strings.Join(left, "; "))
+}
+
+// drainLast is step 1's drain of l, whose drain is last, within its bound of its own start: its
+// count read each poll until it reads 0 and then 0 again a poll later, a 0 being read back even
+// past the bound. readBack says it did; a count still above 0 at the bound, or ctx's end before
+// the second 0, leaves it false.
+func drainLast(ctx context.Context, conn *pgx.Conn, js nats.JetStreamContext, l phaseLoop, poll time.Duration, sleep func(context.Context, time.Duration) bool) (backgroundDrained, bool, error) {
+	d := backgroundDrained{Loop: l.def.name, How: l.drain.how, BoundSeconds: l.drain.bound.Seconds()}
+	start := time.Now()
+	n, err := l.owed(ctx, conn, js, nil, nil)
+	if err != nil {
+		return d, false, err
+	}
+	d.OwedAtStart, d.Left = n, n
+	zeros := 0
+	if d.Left == 0 {
+		zeros = 1
+	}
+	for zeros < 2 && (zeros == 1 || time.Since(start) <= l.drain.bound) && sleep(ctx, poll) {
+		n, err = l.owed(ctx, conn, js, nil, nil)
+		switch {
+		case ctx.Err() != nil:
+			return d, false, nil
+		case err != nil:
+			return d, false, err
+		}
+		d.Left, d.WaitedSeconds = n, time.Since(start).Seconds()
+		if n > 0 {
+			zeros = 0
+		} else {
+			zeros++
+		}
+	}
+	return d, zeros == 2, nil
 }
 
 // owedDocument is one live document the compaction sweep owes, with its project, "" for a
@@ -529,7 +602,7 @@ const setupDebtMinute = time.Minute
 const setupDebtMargin = 2
 
 // drainSetupDebts is step 0's setup wait, which takes out of step 1's timed bounds the work the
-// copy or the setup left: every loop of defs step 1 drains that owes work at the wait's start,
+// copy or the setup left: every loop of defs the phase feeds that owes work at the wait's start,
 // below the mark it reads then for a drain with one, the compaction sweep's live documents each
 // read once through Dispatch as step 1 reads them, then every such loop's count read back each poll
 // until it is 0, less the documents those reads set apart. A loop begins draining after a delay of
@@ -805,13 +878,17 @@ func apartClause(deleted, noRow *int64, byReads int) string {
 	return fmt.Sprintf("; set apart for the hourly sweep: %d deleted, %d with no document row, %d by a read (410, or 404 hidden from the reader)", *deleted, *noRow, byReads)
 }
 
-// phaseLoops are the names of the loops step 1 drains, in backgroundLoops' order.
+// phaseLoops are the names of the loops step 1 drains, in the order it drains them: the loops the
+// phase feeds in backgroundLoops' order, then those whose drain is last.
 func phaseLoops() []string {
 	var names []string
 	for _, def := range backgroundLoops {
 		if def.class.drained() {
 			names = append(names, def.name)
 		}
+	}
+	for _, l := range lastLoops(backgroundLoops) {
+		names = append(names, l.def.name)
 	}
 	return slices.Clip(names)
 }

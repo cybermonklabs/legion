@@ -433,6 +433,101 @@ func TestBackgroundSummarizesTheCheckStatesMarksAtARefusedRaise(t *testing.T) {
 	}
 }
 
+// TestTheCheckStatesRaiseMarksEachIssueATriggerCanMark: the check states settler's raise marks,
+// in issue key order up to its limit, each issue that no mark names and that a trigger of
+// check_states_owed can mark: one holding a set of checks the settler published, one whose
+// Verification document holds a check block, by its role or by the slug a document of no role
+// holds it under, one a pull request head is attributed to, one whose link names a pull request
+// and the check's issue of a check result. An issue that no trigger reaches is not marked: its
+// document of no role holds a check block, its link names no pull request and a result names it
+// as the issue it was recorded on, not as its check's. An issue already marked is not marked again.
+func TestTheCheckStatesRaiseMarksEachIssueATriggerCanMark(t *testing.T) {
+	c := openBackgroundCopy(t)
+	ctx := context.Background()
+	c.exec(t, `insert into people (email, member_kind) values ('alice', 'full') on conflict do nothing`)
+	c.exec(t, `insert into projects (key, name, next_number, default_assignee) values ('BGW', 'Background fixture', 9, 'alice')`)
+	rk := ""
+	for n := 1; n <= 8; n++ {
+		key := "BGW-" + strconv.Itoa(n)
+		rk = rank.Between(rk, "")
+		c.exec(t, `insert into issues (key, project_key, number, title, status, created_by, rank)
+			values ($1, 'BGW', $2, $1, 'triage', '{"kind":"user","id":"alice"}'::jsonb, $3)`, key, n, rk)
+	}
+	sha := strings.Repeat("a", 40)
+	// checkBlock gives issue a document at slug, of role (nil for none), holding a check block,
+	// and answers its id.
+	checkBlock := func(issue, slug string, role any) string {
+		t.Helper()
+		var id string
+		if err := c.database.Pool.QueryRow(ctx, `insert into artifacts (issue_key, project_key, slug, name, kind, role, created_by)
+			values ($1, 'BGW', $2, $2, 'doc', $3, '{"kind":"user","id":"alice"}'::jsonb) returning id::text`, issue, slug, role).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		c.exec(t, `insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
+			values ($1, 'block-1', 'node-1', 'check', 'digest', 'the check', 1, now())`, id)
+		return id
+	}
+	c.exec(t, `insert into check_state_sets (issue_key, repo, head_sha, event_seq) values ('BGW-1', 'acme/app', $1, 1), ('BGW-8', 'acme/app', $1, 1)`, sha)
+	checkBlock("BGW-2", "verification-md", "verification")
+	checkBlock("BGW-3", "verification-md", nil)
+	c.exec(t, `insert into pull_request_heads (repo, number, head_sha, state, issue_key) values ('acme/app', 41, $1, 'closed', 'BGW-4'), ('acme/app', 42, $1, 'open', null)`, sha)
+	c.exec(t, `insert into issue_external_links (issue_key, url, kind) values ('BGW-5', 'https://github.com/other/lib/pull/7', 'link'),
+		('BGW-7', 'https://github.com/acme/app/issues/9', 'link')`)
+	notes := checkBlock("BGW-7", "notes-md", nil)
+	c.exec(t, `insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, commit_sha, verdict, actor)
+		values ('BGW-7', 'BGW-6', $1, 'block-1', 1, 'digest', 'tester', $2, 'fail', '{"kind":"user","id":"alice"}'::jsonb)`, notes, sha)
+	c.exec(t, `delete from check_states_owed`)
+	c.exec(t, `select check_states_owe('BGW-8')`)
+
+	conn := openBackgroundConn(t, c)
+	var last int64
+	// raise runs the raise of extra in a transaction of its own and answers how many issues it
+	// says it marked and the issues of the marks it made, by issue key.
+	raise := func(extra int64) (int64, []string) {
+		t.Helper()
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raised, _, err := raiseCheckStates(ctx, tx, extra)
+		if err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatalf("the raise of %d: %v", extra, err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := c.database.Pool.Query(ctx, `select issue_key from check_states_owed where id > $1 order by issue_key`, last)
+		if err != nil {
+			t.Fatal(err)
+		}
+		marked, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.database.Pool.QueryRow(ctx, `select coalesce(max(id), 0) from check_states_owed`).Scan(&last); err != nil {
+			t.Fatal(err)
+		}
+		return raised, marked
+	}
+	if err := c.database.Pool.QueryRow(ctx, `select max(id) from check_states_owed`).Scan(&last); err != nil {
+		t.Fatal(err)
+	}
+	if raised, marked := raise(3); raised != 3 || !slices.Equal(marked, []string{"BGW-1", "BGW-2", "BGW-3"}) {
+		t.Errorf("the raise of 3 marked %v and says %d, want the first 3 issues a trigger can mark that no mark names, by key: BGW-1, BGW-2 and BGW-3", marked, raised)
+	}
+	if raised, marked := raise(10); raised != 3 || !slices.Equal(marked, []string{"BGW-4", "BGW-5", "BGW-6"}) {
+		t.Errorf("the raise of 10 marked %v and says %d, want the 3 left a trigger can mark: BGW-4, BGW-5 and BGW-6, and neither BGW-7, which no trigger reaches, nor BGW-8, marked before", marked, raised)
+	}
+	var unreached, before int64
+	if err := c.database.Pool.QueryRow(ctx, `select count(*) filter (where issue_key = 'BGW-7'), count(*) filter (where issue_key = 'BGW-8') from check_states_owed`).Scan(&unreached, &before); err != nil {
+		t.Fatal(err)
+	}
+	if unreached != 0 || before != 1 {
+		t.Errorf("after the raises BGW-7 holds %d marks and BGW-8 %d, want 0 for the issue no trigger reaches and the 1 made before the raises", unreached, before)
+	}
+}
+
 // TestBackgroundHoldsTheSweepUnmeasuredWhileItsCursorIsNull: on a copy whose suggestion sweep has
 // run no pass, its cursor null, the sweep owes one first pass over every pending suggestion, not
 // the events: loadgen background writes it unmeasured, not as the copy's 5 events, and a raise

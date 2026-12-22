@@ -44,9 +44,18 @@ var backgroundLoops = []backgroundLoopDef{
 		class: classReMark, raise: raiseReferenceExcerpts,
 	},
 	{
-		name: "check states settler", unit: "issues", tables: []string{"check_states_owed", "check_state_sets"},
-		count: `select count(distinct issue_key) from check_states_owed`,
-		class: classReMark, raise: raiseCheckStates, summarize: summarizeCheckStatesOwed,
+		name: "check states settler", unit: "issues",
+		tables: []string{"check_states_owed", "check_states", "check_state_sets", "check_results", "artifacts", "document_blocks", "pull_request_heads", "issue_external_links"},
+		count:  `select count(distinct issue_key) from check_states_owed`,
+		class:  classReMark, raise: raiseCheckStates, summarize: summarizeCheckStatesOwed,
+		why: "step 2's stop of the worker cannot hold it: every Dispatch process runs the settler (api.Background.RunCheckStates), " +
+			"the api and rooms pods as the worker, and step 1's other drains feed it, as an index write of a Verification document's check block marks its issue",
+		drain: &phaseDrain{last: true, bound: 3 * time.Minute,
+			how: "every process's settler, woken by each mark (api.CheckStatesOwedChannel), settles the issues with a mark due now, 20 a pass, " +
+				"a pass at least a second after the last and a failed pass again 30 s on (api's checkStatesProduction); step 1 drains it after every other drain, " +
+				"whose writes mark issues, until no issue holds a mark due now (due_at <= now()) and reads that back a poll later, so step 2 reads R with it drained; " +
+				"a mark due later, a CI record's read again after a failed read or at its expiry, is no work a pass takes before it falls due, so the drain counts none",
+			drained: `select count(distinct issue_key) from check_states_owed where due_at <= now()`},
 	},
 	{
 		name: "suggestion outcome sweep", unit: "events", tables: []string{"events", "suggestion_outcome_cursor"},

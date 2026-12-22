@@ -148,9 +148,11 @@ func (c backgroundClass) drained() bool { return c == classPhase || c == classUn
 // backgroundLoopDef is one counted loop: its name, the unit of its owed work, where its count
 // reads (tables of the database and count, durable consumers of bus.Stream, or keys of a bucket),
 // its class and why: for a phase loop what drains and feeds it, for one whose ratio is not gated
-// and one out of R20 the reason. A re-mark loop's raise marks its done work owed again, and a loop
-// the pre-window phase drains has its drain, by the server's own path. lowerOnly says why the
-// judge holds only the lower side of the loop's start to M times its base, where it does.
+// and one out of R20 the reason, and for a re-mark loop whose drain is last why step 2's stop of
+// the worker does not hold it. A re-mark loop's raise marks its done work owed again, and a loop
+// the pre-window phase drains has its drain, by the server's own path, as has a re-mark loop step
+// 1 drains last (phaseDrain.last). lowerOnly says why the judge holds only the lower side of the
+// loop's start to M times its base, where it does.
 // uncounted names each part of its owed work the count leaves out, with why: a part the phase
 // neither drains nor feeds would break the multiple. unmeasuredWhen answers true in a state whose
 // owed work count does not measure, and unmeasuredWhy says why. A raise the copy holds too little
@@ -214,12 +216,13 @@ func runBackground(args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), `"pods":[{"pod","deployment","gone_at","seconds_after_last_write"}]}}. A multi-input loop records each part separately.`)
 		_, _ = fmt.Fprintln(fs.Output(), "Its owed count is their sum, in input debts, not distinct recomputations. With -phase start,")
 		_, _ = fmt.Fprintln(fs.Output(), "-before, -held and -phase-record it first raises each re-mark loop by M × max(B, R) − R, by marking done work owed")
-		_, _ = fmt.Fprintln(fs.Output(), "again, and stops naming a loop whose done work is too little, first logging what that loop's count counted where")
+		_, _ = fmt.Fprintln(fs.Output(), "again (the check states settler's: each issue no mark names that a trigger of check_states_owed can mark, by issue")
+		_, _ = fmt.Fprintln(fs.Output(), "key), and stops naming a loop whose done work is too little, first logging what that loop's count counted where")
 		_, _ = fmt.Fprintln(fs.Output(), "it has a summary (the check states settler's: its marks due now and later by failures, samples, and the heads of")
 		_, _ = fmt.Fprintln(fs.Output(), "the issues with failures with their keys in the copy's CI-record bucket), and records the phase's T and pod stops (prewindow),")
 		_, _ = fmt.Fprintln(fs.Output(), "which a base made of the file carries. It raises no other loop: how says what raises it, or why it is out of R20.")
 		_, _ = fmt.Fprintln(fs.Output(), "-phase before -multiple M refuses an M above -copy's multiple before it reads anything. -phase before -url first")
-		_, _ = fmt.Fprintln(fs.Output(), "drains the work the copy or the setup left owed in each loop -phase drain drains, reading each live document")
+		_, _ = fmt.Fprintln(fs.Output(), "drains the work the copy or the setup left owed in each loop the pre-window phase feeds, reading each live document")
 		_, _ = fmt.Fprintln(fs.Output(), "the compaction sweep owes through Dispatch, each loop beginning to drain within its -phase drain bound, or its")
 		_, _ = fmt.Fprintf(fs.Output(), "begin bound where the server holds work back until it is due (%s), then\n", setupBegins())
 		_, _ = fmt.Fprintln(fs.Output(), "within twice the time the rate of its first minute of draining gives its work, or that bound where it is longer,")
@@ -228,7 +231,10 @@ func runBackground(args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), `"set_apart":[{"id","answer","project"}],"mark","drain_start_seconds","after_minute","rate_per_second","bound_seconds",`)
 		_, _ = fmt.Fprintln(fs.Output(), `"waited_seconds","left"}]}; -phase before -embed-pending then waits for the embedding queue to come down to its`)
 		_, _ = fmt.Fprintln(fs.Output(), "target. -phase drain drains each loop the pre-window phase feeds, each by the server's own path within its bound,")
-		_, _ = fmt.Fprintf(fs.Output(), "its document reads among it, and the whole step within %s, and writes {\"phase\",\"multiple\",\"at\",\"drained\":[{\"loop\",\n", phaseDrainBound)
+		_, _ = fmt.Fprintln(fs.Output(), "its document reads among it, and once they have ended each loop whose drain is last, which those drains feed and")
+		_, _ = fmt.Fprintln(fs.Output(), "step 2's stop of the worker cannot hold (the check states settler, whose count there is its issues with a mark")
+		_, _ = fmt.Fprintln(fs.Output(), "due now, since no pass takes a mark due later before it falls due), until its count reads 0 and 0 again a poll")
+		_, _ = fmt.Fprintf(fs.Output(), "later, within its bound of its own start; the whole step within %s, and writes {\"phase\",\"multiple\",\"at\",\"drained\":[{\"loop\",\n", phaseDrainBound)
 		_, _ = fmt.Fprintln(fs.Output(), `"how","bound_seconds","waited_seconds","owed_at_start","left","read","read_failed","unread","refused","owed_deleted",`)
 		_, _ = fmt.Fprintln(fs.Output(), `"owed_no_row","set_apart_count","set_apart","mark","written_during"}]}; a loop that work outside the phase keeps writing`)
 		_, _ = fmt.Fprintln(fs.Output(), "to drains the rows at or below the mark it read at the start.")

@@ -35,7 +35,7 @@ func backgroundHows(ctx context.Context, conn *pgx.Conn, phase string, multiple 
 		case phase == backgroundPhaseBefore:
 			hows[i] = "counted before the pre-window phase moved anything (its step 0)"
 		case phase == backgroundPhaseHeld:
-			hows[i] = "counted with the worker stopped, before the phase's writes (its step 2)"
+			hows[i] = "counted with the worker stopped, before the phase's writes (its step 2)" + def.drainedLast()
 		case phase == backgroundPhaseEnd:
 			hows[i] = "counted at the window's end"
 		case def.class == classOut:
@@ -61,7 +61,7 @@ func backgroundHows(ctx context.Context, conn *pgx.Conn, phase string, multiple 
 			if err != nil {
 				return nil, fmt.Errorf("%w; no loop was raised", err)
 			}
-			hows[i] = how
+			hows[i] = how + def.drainedLast()
 		}
 	}
 	if tx != nil {
@@ -71,6 +71,17 @@ func backgroundHows(ctx context.Context, conn *pgx.Conn, phase string, multiple 
 		tx = nil
 	}
 	return hows, nil
+}
+
+// drainedLast says, of a re-mark loop whose drain is last, that R, its count at step 2, was read
+// after step 1's drain of it read its own count at 0 twice, and why the hold does not stop it; ""
+// for any other loop. The drain's count can be narrower than the loop's (phaseDrain.drained), so
+// R can be above 0.
+func (def backgroundLoopDef) drainedLast() string {
+	if def.drain == nil || !def.drain.last {
+		return ""
+	}
+	return "; R was read after step 1's drain of it, after every other loop's, read the work that drain counts at 0 and at 0 again a poll later, since " + def.why
 }
 
 // raiseBackgroundLoop raises def by multiple × max(B, R) − R, B and R its counts in before and
@@ -266,24 +277,45 @@ func raiseReferenceExcerpts(ctx context.Context, tx pgx.Tx, extra int64) (int64,
 	return raised, fmt.Sprintf("cleared the excerpt version of %d stored mentions, which the reconciliation cuts again", raised), nil
 }
 
-// raiseCheckStates marks up to extra issues that hold check states, and are owed no settle, owed
-// one, through the server's own check_states_owe, which wakes the settler. The marks are made in a
-// materialized CTE, so each call is made once whatever the count reads of it.
+// raiseCheckStates marks up to extra issues owed a settle, by issue key, through the server's own
+// check_states_owe, which wakes the settler: each issue no mark names that a trigger of
+// check_states_owed can mark (migration 20261206090012's functions), as the loop's count counts
+// every issue a trigger marked, whether or not its settle publishes a state. Those are the issues
+// holding check states; a check result's check's issue, which a retraction's trigger marks; an
+// issue whose Verification document, by the check block trigger's own test, holds a check block;
+// the issue of each pull_request_heads row; and an issue whose link names a pull request, which
+// the link's trigger marks and which holds every link holder the head's trigger reaches. The tree,
+// project and former head triggers mark only issues holding an open attributed head or a link
+// naming a pull request, which those already hold. The marks are made in a materialized CTE, so
+// each call is made once whatever the count reads of it.
 func raiseCheckStates(ctx context.Context, tx pgx.Tx, extra int64) (int64, string, error) {
 	var raised int64
 	if err := tx.QueryRow(ctx, `
 		with owed as materialized (
 			select i.issue_key, check_states_owe(i.issue_key) from (
-				select distinct s.issue_key from check_state_sets s
-				where not exists (select 1 from check_states_owed o where o.issue_key = s.issue_key)
-				order by s.issue_key
+				select reach.issue_key from (
+					select issue_key from check_states
+					union select issue_key from check_state_sets
+					union select check_issue_key from check_results
+					union select a.issue_key from artifacts a
+						where (a.role = 'verification' or (a.role is null and a.issue_key is not null and a.slug = 'verification-md'))
+						  and exists (select 1 from document_blocks b where b.artifact_id = a.id and b.type = 'check')
+					union select issue_key from pull_request_heads
+					union select issue_key from issue_external_links
+						where url ~ '^https://github\.com/([A-Za-z0-9][A-Za-z0-9_-]{0,38})/([A-Za-z0-9._-]+)/pull/([1-9][0-9]{0,8})$'
+				) reach
+				where reach.issue_key is not null
+				  and not exists (select 1 from check_states_owed o where o.issue_key = reach.issue_key)
+				order by reach.issue_key
 				limit $1
 			) i
 		)
 		select count(*) from owed`, extra).Scan(&raised); err != nil {
 		return 0, "", err
 	}
-	return raised, fmt.Sprintf("marked %d issues that hold check states owed a settle again", raised), nil
+	return raised, fmt.Sprintf("marked %d issues owed a settle again, each one no mark named that a trigger of check_states_owed can mark: "+
+		"one holding check states or a check result's check, one whose Verification document holds a check block, one a pull request head is attributed to, "+
+		"or one whose link names a pull request", raised), nil
 }
 
 // summaryIssues is how many issues a summary of the check states settler's owed marks names.

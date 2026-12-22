@@ -28,6 +28,9 @@ body: |-
   counted: the issues due now and later by failures, samples, and the heads of the issues with
   failures with their keys in the copy's CI-record bucket; and a failed count of the pre-window
   phase first prints the settler's failures from every Dispatch pod's log since the phase began.
+  The pre-window phase drains the check states settler last in step 1, until no mark of it is due,
+  since every Dispatch pod settles and the other drains feed it, and reads its R after that; its
+  raise marks every issue a trigger can mark, not only the issues that hold check states.
 time: 2026-12-22T03:40:00Z
 custom:
     Issue: pr6800

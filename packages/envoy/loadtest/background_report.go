@@ -333,7 +333,7 @@ func renderSetupMarkdown(b *strings.Builder, s *backgroundSetup) {
 		fmt.Fprint(b, "Step 0 ran no setup wait on the work the copy left owed.\n")
 		return
 	case len(s.Drained) == 0:
-		fmt.Fprint(b, "Step 0's setup wait found no loop step 1 drains owing work.\n")
+		fmt.Fprint(b, "Step 0's setup wait found no loop the pre-window phase feeds owing work.\n")
 		return
 	}
 	fmt.Fprintf(b, "Step 0's setup wait drained the work the copy or the setup left owed, on %d api pods:\n\n", s.APIPods)

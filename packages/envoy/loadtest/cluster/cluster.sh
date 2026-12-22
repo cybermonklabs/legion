@@ -412,7 +412,7 @@
 #       the runner's /work/copy/copy.json before anything of the replay is made, since the phase
 #       writes each of its items to M replicas; a larger M is refused, naming both. It
 #       runs the pre-window phase before the window, each step stopping the run on a failure, naming
-#       it: step 0 drains the work the copy left owed in each loop step 1 drains, one read of each
+#       it: step 0 drains the work the copy left owed in each loop the phase feeds, one read of each
 #       live document the compaction sweep owes through Dispatch (one deleted or with no document
 #       row is counted apart, and so is one whose read answers 410, or 404 in a project the agent
 #       token does not see, as step 1 counts them, each left to the server's hourly sweep), each
@@ -426,7 +426,9 @@
 #       hand since the base file holds the queue at step 5 and not at step 2; and reads each loop's count B
 #       (loadgen background -phase before); step 1 drains each loop the phase feeds by the server's
 #       own path, each within its bound, 15 minutes in all, the coverage counts' rows at or below
-#       the largest id at its start and the compaction sweep's live documents (-phase drain); step 2
+#       the largest id at its start and the compaction sweep's live documents (-phase drain), then,
+#       after every other drain, the check states settler until no issue holds a mark of it due now,
+#       read at 0 twice, since every Dispatch pod settles and the other drains feed it; step 2
 #       holds the Legion daemons' stand-in's publishing (POST /loadgen/publishing?mode=hold),
 #       scales dispatch-worker to 0 and reads R
 #       (-phase held); step 3 replays the mix's writes for T at --mix-hour, each sent M times at its

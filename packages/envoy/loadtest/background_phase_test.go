@@ -171,29 +171,40 @@ func serverDuration(ref string) (time.Duration, error) {
 	return time.Duration(nanos), nil
 }
 
-// Each loop the phase feeds has a drain, and no other loop has one; each drain says what drains
-// it, waits no longer than step 1's bound, and, where the server paces the loop that drains it,
-// longer than that period, read from the server's source.
+// Each loop the phase feeds has a drain, a re-mark loop that says why step 1 drains it after the
+// others may have one, and no other loop has one; each drain says what drains it, waits no longer
+// than step 1's bound, and, where the server paces the loop that drains it, longer than that
+// period, read from the server's source; and the drains after the others, which wait one after
+// another once the longest of the others has ended, wait within step 1's bound with it.
 func TestEveryLoopThePhaseFeedsHasADrainWithinStepOnesBound(t *testing.T) {
 	if len(phaseLoops()) == 0 {
 		t.Fatal("backgroundLoops names no loop the pre-window phase feeds")
 	}
 	paced := 0
+	var others, after time.Duration
 	for _, def := range backgroundLoops {
 		drain := def.drain
 		switch {
 		case def.class.drained() && drain == nil:
 			t.Errorf("the pre-window phase feeds %s, and step 1 has no drain of it", def.name)
 			continue
-		case !def.class.drained() && drain != nil:
-			t.Errorf("step 1 drains %s, which is no loop the pre-window phase feeds", def.name)
-			continue
 		case drain == nil:
+			continue
+		case drain.last && (def.class != classReMark || strings.TrimSpace(def.why) == ""):
+			t.Errorf("step 1 drains %s after the others, which is no re-mark loop saying why", def.name)
+			continue
+		case !drain.last && !def.class.drained():
+			t.Errorf("step 1 drains %s, which is no loop the pre-window phase feeds", def.name)
 			continue
 		case strings.TrimSpace(drain.how) == "":
 			t.Errorf("step 1's drain of %s says nothing of what drains it", def.name)
 		case drain.bound <= 0 || drain.bound > phaseDrainBound:
 			t.Errorf("step 1's drain of %s waits %s, outside (0, %s]", def.name, drain.bound, phaseDrainBound)
+		}
+		if drain.last {
+			after += drain.bound
+		} else {
+			others = max(others, drain.bound)
 		}
 		if drain.begin != 0 || drain.beginPeriod != "" {
 			// The server holds the work back until it is due, up to beginPeriod, and checks it first a
@@ -225,6 +236,9 @@ func TestEveryLoopThePhaseFeedsHasADrainWithinStepOnesBound(t *testing.T) {
 	}
 	if paced == 0 {
 		t.Error("no drain names the server's period of the loop that drains it")
+	}
+	if others+after > phaseDrainBound {
+		t.Errorf("step 1 waits up to %s for its drains and then %s for the ones after them, past its bound of %s", others, after, phaseDrainBound)
 	}
 }
 
@@ -594,7 +608,82 @@ func TestStepOneDrainsTheCoverageRowsAtOrBelowItsStartMark(t *testing.T) {
 	t.Error("step 1 recorded no drain of the search coverage counts")
 }
 
-// Step 0's setup wait drains each loop step 1 drains that owes work at its start: it reads each
+// Step 1 drains the check states settler after every other drain, since their writes mark issues
+// owed and step 2's stop of the worker does not hold it: here the outbox's drain marks an issue at
+// each event published, which the settler's drain then counts at its start. It waits until no
+// issue holds a mark due now and reads that back a poll later, so a mark that lands just after
+// its count first reads 0 is drained too, and it counts no mark due later. One whose issues with
+// a mark due now stay above 0 past its bound stops step 1, naming it and how many it left.
+func TestStepOneDrainsTheCheckStatesSettlerLastToNoMarkDueNow(t *testing.T) {
+	const settler = "check states settler"
+	c := openBackgroundCopy(t)
+	ctx := context.Background()
+	conn := openBackgroundConn(t, c)
+	defs := withBound([]backgroundLoopDef{loopDef(t, settler), loopDef(t, "outbox publisher")}, settler, 5*time.Second)
+	read := func(context.Context, string) (int, error) { return http.StatusOK, nil }
+	c.exec(t, `delete from check_states_owed`)
+	c.exec(t, `insert into check_states_owed (issue_key, due_at, failures) values ('BGW-9', now() + interval '1 hour', 1)`)
+	c.exec(t, `insert into events (seq, type, actor, payload, notify)
+		select g, 'loadtest.fixture', '{}'::jsonb, '{}'::jsonb, false from generate_series(1, 2) g`)
+	count := func(sql string) int64 {
+		t.Helper()
+		var n int64
+		if err := c.database.Pool.QueryRow(ctx, sql).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	const dueNow = `select count(distinct issue_key) from check_states_owed where due_at <= now()`
+	// The server, at each poll: while the outbox owes, it publishes one event, and the write marks
+	// an issue owed; then it settles one issue with a mark due now; and the first poll that finds
+	// none due now lands one more mark, a write that was still in flight.
+	marked, late := 0, false
+	serve := func(context.Context, time.Duration) bool {
+		switch {
+		case count(`select count(*) from events where published_at is null`) > 0:
+			marked++
+			c.exec(t, `update events set published_at = now() where id = (select min(id) from events where published_at is null)`)
+			c.exec(t, `select check_states_owe($1)`, "BGW-"+strconv.Itoa(marked))
+		case count(dueNow) > 0:
+			c.exec(t, `delete from check_states_owed where issue_key = (select min(issue_key) from check_states_owed where due_at <= now()) and due_at <= now()`)
+		case !late:
+			late = true
+			c.exec(t, `select check_states_owe('BGW-8')`)
+		}
+		return true
+	}
+	drained, err := drainPhaseLoops(ctx, conn, c.js, defs, time.Minute, 10*time.Millisecond, read, seesAllBut(new(atomic.Int64)), serve)
+	if err != nil {
+		t.Fatalf("step 1 whose settler drains its marks due now answered %v", err)
+	}
+	if len(drained) != 2 || drained[1].Loop != settler {
+		t.Fatalf("step 1 recorded %+v, want the outbox's drain and then the settler's", drained)
+	}
+	if d := drained[1]; d.OwedAtStart != 2 || d.Left != 0 {
+		t.Errorf("step 1's drain of the settler is %+v, want 2 issues owed at its start, the 2 the outbox's drain marked, and 0 left", d)
+	}
+	// The poll the drain's read back waited for, had it not waited.
+	serve(ctx, 0)
+	if n := count(dueNow); n != 0 || !late {
+		t.Errorf("a poll after the settler's drain ended, %d issues hold a mark due now (the late mark landed: %t), want 0: the drain reads its 0 back", n, late)
+	}
+	if n := count(`select count(*) from check_states_owed where due_at > now()`); n != 1 {
+		t.Errorf("%d marks due later are left, want the 1 the drain does not wait for", n)
+	}
+
+	c.exec(t, `delete from check_states_owed where due_at <= now()`)
+	c.exec(t, `select check_states_owe('BGW-1'), check_states_owe('BGW-2')`)
+	idle := func(ctx context.Context, d time.Duration) bool { return sleepUntil(ctx, time.Now().Add(d)) }
+	drained, err = drainPhaseLoops(ctx, conn, c.js, withBound(defs, settler, 300*time.Millisecond), time.Minute, 10*time.Millisecond, read, seesAllBut(new(atomic.Int64)), idle)
+	if err == nil || !strings.Contains(err.Error(), settler+" (2 issues left after 300ms") {
+		t.Errorf("step 1 whose settler settles none of its 2 issues with a mark due now answered %v, want a stop naming the settler and its 2 issues left", err)
+	}
+	if len(drained) != 2 || drained[1].Loop != settler || drained[1].Left != 2 {
+		t.Errorf("step 1 recorded %+v, want the settler's drain last, with 2 issues left", drained)
+	}
+}
+
+// Step 0's setup wait drains each loop the phase feeds that owes work at its start: it reads each
 // live document the compaction sweep owes once, waits for each loop to begin draining within its
 // step 1 bound, reads its rate from the minute after, and waits for it to reach 0 within its delay
 // and twice the time that rate gives its work, or its step 1 bound where that is longer; a loop
