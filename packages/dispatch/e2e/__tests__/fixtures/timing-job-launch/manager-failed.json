@@ -1,0 +1,32 @@
+{
+  "apiVersion": "batch/v1",
+  "kind": "Job",
+  "metadata": {
+    "name": "legion-rt-fixture",
+    "namespace": "builds-linux",
+    "labels": {
+      "legion-remote-test/run": "20261216T050000Z-0123456789ab-0001"
+    }
+  },
+  "spec": {
+    "suspend": false
+  },
+  "status": {
+    "startTime": "2026-12-16T05:02:10Z",
+    "failed": 1,
+    "conditions": [
+      {
+        "type": "FailureTarget",
+        "status": "True",
+        "reason": "DeadlineExceeded",
+        "lastTransitionTime": "2026-12-16T05:32:10Z"
+      },
+      {
+        "type": "Failed",
+        "status": "True",
+        "reason": "DeadlineExceeded",
+        "lastTransitionTime": "2026-12-16T05:32:10Z"
+      }
+    ]
+  }
+}
