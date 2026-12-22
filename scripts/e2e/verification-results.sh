@@ -222,7 +222,7 @@ note "work directory $work"
 mkdir -p "$work/bin" "$work/web-dist" "$work/logs"
 if [ -z "$dispatch_bin" ]; then
   dispatch_bin=$work/bin/envoy-dispatch
-  go -C "$root/packages/envoy" build -o "$dispatch_bin" ./cmd/dispatch || fail "./cmd/dispatch did not build"
+  go -C "$root/packages/envoy" build -tags testhooks -o "$dispatch_bin" ./cmd/dispatch || fail "./cmd/dispatch did not build"
   note "built envoy-dispatch from $root/packages/envoy"
 else
   note "envoy-dispatch is DISPATCH_BIN=$dispatch_bin"

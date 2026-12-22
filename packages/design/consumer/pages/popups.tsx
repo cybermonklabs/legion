@@ -37,6 +37,7 @@ import {
   TabList,
   TabPanel,
   Tabs,
+  Tooltip,
 } from "@legion/design/ui";
 import { useEffect, useRef, useState } from "react";
 
@@ -107,6 +108,9 @@ function Preferences() {
         <p className="text-sm">
           When project labels change, refresh the results to see new labels.
         </p>
+        <Tooltip label="Refresh shows the latest project labels">
+          <Button>Label help</Button>
+        </Tooltip>
         <DialogClose>Close preferences</DialogClose>
       </DialogPopup>
     </Dialog>
@@ -158,6 +162,9 @@ export function Page() {
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <Button>Page target</Button>
+        <Tooltip label="Preferences apply to this project">
+          <Button>Project help</Button>
+        </Tooltip>
         <output aria-label="Page shortcuts" data-testid="page-shortcuts">
           {pageKeys}
         </output>
