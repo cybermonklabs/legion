@@ -527,7 +527,7 @@ func TestTheAncestryReadReadsTheHeadOfThePassPastAMergeOfMain(t *testing.T) {
 						Answer: &dispatch.ForwardMergeAnswer{Read: true, Base: r.github.Head(t, "main"), From: head, To: moved,
 							BaseMergesOnly: new(tc.move == "merge"), ConflictMerges: []string{}}}
 				}
-				return r.records.PutPullRequest(ctx, tx, pr)
+				return r.records.PutPullRequest(ctx, tx, pr, record.PullRequestWritePut)
 			}); err != nil {
 				t.Fatal(err)
 			}
