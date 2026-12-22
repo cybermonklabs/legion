@@ -94,7 +94,9 @@ func TestAStreamRestoreDoesNotCarryOldPrefixLag(t *testing.T) {
 	d := consumers.durables[wakeDurable]
 	message := publishWakes(t, js, 1)[0]
 	now := spec.Clock.Now()
-	d.progress.unfinished.deliver(message, now.Add(-time.Minute))
+	oldStream := d.progress.unfinished.streamCreated()
+	d.progress.unfinished.deliver(oldStream, message, now.Add(-time.Minute))
+	d.progress.unfinished.apply()
 	if lag := consumers.PrefixLag(ctx, now)[d.name]; lag != 60 {
 		t.Fatalf("prefix lag before the restore = %v, want 60", lag)
 	}
@@ -105,7 +107,7 @@ func TestAStreamRestoreDoesNotCarryOldPrefixLag(t *testing.T) {
 		t.Fatal(err)
 	}
 	if lag := consumers.PrefixLag(ctx, now)[d.name]; lag != 60 {
-		t.Fatalf("prefix lag for a replacement on the same stream = %v, want 60", lag)
+		t.Errorf("prefix lag for a replacement on the same stream = %v, want 60", lag)
 	}
 	config := stream.CachedInfo().Config
 	if err := js.DeleteStream(ctx, config.Name); err != nil {
@@ -117,7 +119,12 @@ func TestAStreamRestoreDoesNotCarryOldPrefixLag(t *testing.T) {
 	if err := consumers.remakeConsumer(ctx, d); err != nil {
 		t.Fatal(err)
 	}
+	// A callback from the first stream can still return while the replacement is opening.
+	d.progress.unfinished.deliver(oldStream, message, now.Add(-time.Minute))
 	if lag := consumers.PrefixLag(ctx, now)[d.name]; lag != 0 {
 		t.Fatalf("prefix lag of the empty replacement stream = %v, want 0", lag)
+	}
+	if applied := consumers.TakeApplied()[d.name]; applied != 1 {
+		t.Fatalf("applied facts across the remakes = %d, want 1", applied)
 	}
 }

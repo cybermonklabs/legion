@@ -18,15 +18,35 @@ import (
 // forgotten once the ack floor passes it (PrefixLag).
 type unfinished struct {
 	mu        sync.Mutex
+	stream    time.Time
 	delivered map[uint64]time.Time
 	applied   int
 }
 
-// deliver records the delivery of the message at stream sequence seq at at, keeping the moment of
-// its first delivery.
-func (u *unfinished) deliver(seq uint64, at time.Time) {
+// openStream drops sequence numbers from the previous stream, not committed fact counts.
+func (u *unfinished) openStream(stream time.Time) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	if !u.stream.Equal(stream) {
+		u.stream = stream
+		u.delivered = nil
+	}
+}
+
+func (u *unfinished) streamCreated() time.Time {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.stream
+}
+
+// deliver records the delivery of the message at stream sequence seq at at, keeping the moment of
+// its first delivery.
+func (u *unfinished) deliver(stream time.Time, seq uint64, at time.Time) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if !u.stream.Equal(stream) {
+		return
+	}
 	if u.delivered == nil {
 		u.delivered = make(map[uint64]time.Time)
 	}
@@ -36,10 +56,12 @@ func (u *unfinished) deliver(seq uint64, at time.Time) {
 }
 
 // finish forgets the message at stream sequence seq.
-func (u *unfinished) finish(seq uint64) {
+func (u *unfinished) finish(stream time.Time, seq uint64) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	delete(u.delivered, seq)
+	if u.stream.Equal(stream) {
+		delete(u.delivered, seq)
+	}
 }
 
 // apply counts one message whose fact transaction committed with a new processed_events mark that
@@ -61,9 +83,12 @@ func (u *unfinished) takeApplied() int {
 
 // oldest forgets every message at or below floor, a sequence the consumer's ack floor has passed,
 // and answers the age at now of the oldest message left, 0 where none is left.
-func (u *unfinished) oldest(floor uint64, now time.Time) time.Duration {
+func (u *unfinished) oldest(stream time.Time, floor uint64, now time.Time) time.Duration {
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	if !u.stream.Equal(stream) {
+		floor = 0
+	}
 	var age time.Duration
 	for seq, at := range u.delivered {
 		if seq <= floor {
@@ -83,26 +108,27 @@ func (u *unfinished) oldest(floor uint64, now time.Time) time.Duration {
 func (c *Consumers) PrefixLag(ctx context.Context, now time.Time) map[string]float64 {
 	lags := make(map[string]float64, 3)
 	for _, d := range c.durables {
+		c.mu.Lock()
+		stream := d.progress.unfinished.streamCreated()
+		opened := d.consumer.CachedInfo()
+		c.mu.Unlock()
 		var floor uint64
 		read, cancel := context.WithTimeout(ctx, consumerLagBound)
-		if info, err := c.prefixConsumerInfo(read, d); err == nil {
+		if info, err := c.prefixConsumerInfo(read, d.name, opened.Name); err == nil && info.Created.Equal(opened.Created) {
 			floor = info.AckFloor.Stream
 		}
 		cancel()
-		lags[d.name] = d.progress.unfinished.oldest(floor, now).Seconds()
+		lags[d.name] = d.progress.unfinished.oldest(stream, floor, now).Seconds()
 	}
 	return lags
 }
 
-func (c *Consumers) prefixConsumerInfo(ctx context.Context, d *durable) (*jetstream.ConsumerInfo, error) {
+func (c *Consumers) prefixConsumerInfo(ctx context.Context, logical, physical string) (*jetstream.ConsumerInfo, error) {
 	if names, fresh := c.names.(*durableNames); fresh {
 		// A gauge reads the open physical consumer; it does not need to settle a selection.
-		c.mu.Lock()
-		physical := d.consumer.CachedInfo().Name
-		c.mu.Unlock()
 		return (durableServer{d: names}).Info(ctx, physical)
 	}
-	return c.consumerInfo(ctx, d.name)
+	return c.consumerInfo(ctx, logical)
 }
 
 // TakeApplied is, for each durable consumer by its name, the number of its messages whose fact

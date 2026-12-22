@@ -64,6 +64,7 @@ func (c *Consumers) openConsumer(ctx context.Context, d *durable, config jetstre
 		return nil, err
 	}
 	c.created = fresh.CachedInfo().Created
+	d.progress.unfinished.openStream(c.created)
 	// JetStream already took the configuration. Live filter setters must use it even if
 	// recording the new epoch or filter generation fails and must be retried.
 	return consumer, c.bindEpoch(ctx, d, fresh, consumer.CachedInfo())

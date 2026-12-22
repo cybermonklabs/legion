@@ -487,11 +487,12 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	}()
 	now := spec.Clock.Now()
 	for _, d := range consumers.durables {
+		d.progress = &consumerProgress{opened: now}
 		consumer, err := consumers.openConsumer(ctx, d, consumers.configFor(d.kind))
 		if err != nil {
 			return nil, fmt.Errorf("open the %s durable consumer: %w", d.name, err)
 		}
-		d.consumer, d.progress = consumer, &consumerProgress{opened: now}
+		d.consumer = consumer
 	}
 	deletePreviousConsumers(ctx, stream, spec)
 	opened = true
@@ -1112,7 +1113,8 @@ func (c *Consumers) consumeConsumer(ctx context.Context, d *durable, handlers []
 				continue
 			}
 		}
-		consumer, generation, created := d.consumer, d.gate.generation, c.created
+		consumer, generation := d.consumer, d.gate.generation
+		created := d.progress.unfinished.streamCreated()
 		failures := make(chan error, 1)
 		consuming, err := consumer.Consume(func(message jetstream.Msg) {
 			metadata, err := message.Metadata()
@@ -1121,14 +1123,14 @@ func (c *Consumers) consumeConsumer(ctx context.Context, d *durable, handlers []
 			}
 			lag.observe(message, metadata)
 			if metadata != nil {
-				d.progress.unfinished.deliver(metadata.Sequence.Stream, c.spec.Clock.Now())
+				d.progress.unfinished.deliver(created, metadata.Sequence.Stream, c.spec.Clock.Now())
 			}
 			run := consumerRun{spec: c.spec, repositories: c.repositories(), links: c.links, pool: c.pool, maxAge: c.maxAge, created: created, names: names,
 				remade: c.remade, refused: refused, applied: applied, noteApplied: d.progress.unfinished.apply}
 			if consumeMessage(ctx, message, metadata, run, handlers) {
 				d.progress.handle(c.spec.Clock.Now())
 				if metadata != nil {
-					d.progress.unfinished.finish(metadata.Sequence.Stream)
+					d.progress.unfinished.finish(created, metadata.Sequence.Stream)
 				}
 			}
 		}, jetstream.PullMaxMessages(consumerFetchBatch), jetstream.PullHeartbeat(c.spec.ReceiveHeartbeat),
