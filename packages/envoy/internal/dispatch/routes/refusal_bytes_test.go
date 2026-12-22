@@ -431,6 +431,23 @@ func routerGitHubRefusalRows(t *testing.T, rows routerRefusalRows) {
 	rows.record(t, "github-path-refused-query", "GITHUB_PATH_REFUSED", 404, request(handler, http.MethodGet, pull+"?per_page=1", person), false, nil)
 	rows.record(t, "github-token-unavailable", "GITHUB_TOKEN_UNAVAILABLE", 503, request(handler, http.MethodGet, pull, person), false, nil)
 
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(t.Context(), `insert into people (email, member_kind) values ('outside@example.com', 'restricted')`); err != nil {
+		t.Fatalf("seed a restricted member: %v", err)
+	}
+	// Each statement goes with its text, so the fault meets the member-kind read however often a
+	// connection ran it before.
+	fault := commitfaulttest.New()
+	members, _ := newTestRouterWith(t, func(options *AppContextOptions) {
+		options.Store = storetest.Reopened(t, database, func(config *pgxpool.Config) {
+			config.ConnConfig.DialFunc = fault.Wrap(config.ConnConfig.DialFunc)
+			config.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeDescribeExec
+		})
+	})
+	rows.record(t, "github-restricted-member", "RESTRICTED_MEMBER", 403, request(members, http.MethodGet, pull, "outside@example.com"), false, nil)
+	fault.Arm(commitfaulttest.Unsent, "select member_kind from people")
+	rows.record(t, "github-member-kind-unread", "INTERNAL", 500, request(members, http.MethodGet, pull, person), false, nil)
+
 	github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /repos/a/b/installation":

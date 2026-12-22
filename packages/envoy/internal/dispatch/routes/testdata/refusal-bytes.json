@@ -419,6 +419,12 @@
     "headers": {},
     "body": "{\"code\":\"GITHUB_LINK_UNCONFIGURED\",\"error\":\"GitHub account linking is not configured on this server (DISPATCH_APP_CLIENT_ID, DISPATCH_GITHUB_LINK_CLIENT_SECRET, DISPATCH_GITHUB_WEB_ORIGIN, DISPATCH_GITHUB_LINK_CALLBACK_URL)\"}\n"
   },
+  "github-member-kind-unread": {
+    "status": 500,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"INTERNAL\",\"error\":\"the GitHub proxy could not read what kind of member its caller is\"}\n"
+  },
   "github-method-not-allowed": {
     "status": 405,
     "content_type": "application/json",
@@ -466,6 +472,12 @@
       ]
     },
     "body": "{\"code\":\"GITHUB_RATE_LIMITED\",\"error\":\"GitHub rate-limited the App; retry after 45s\"}\n"
+  },
+  "github-restricted-member": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"RESTRICTED_MEMBER\",\"error\":\"the GitHub proxy is served to no restricted member\"}\n"
   },
   "github-token-unavailable": {
     "status": 503,
