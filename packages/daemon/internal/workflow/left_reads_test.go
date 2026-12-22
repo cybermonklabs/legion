@@ -128,6 +128,9 @@ var leaveDecisions = map[record.OutboxKind]leaveDecision{
 	// The write reads the issue's own Sandbox and its current class, or finishes if it is gone
 	// (runtime/sandbox/gateway_class.go:612-645,706-745).
 	record.OutboxKindGatewayClass: keptByLeave,
+	// A take-in's Dispatch write settles its row whatever became of the issue meanwhile: Dispatch
+	// takes it or refuses it, and either answer settles the reservation (TakeInSettled).
+	record.OutboxKindTakeIn: keptByLeave,
 	// Each of the rest is still owed after the leave, or ends at its own run on a fence or a bound.
 	record.OutboxKindSupervise:             keptByLeave,
 	record.OutboxKindIssueSuspend:          keptByLeave,
@@ -249,6 +252,7 @@ func waitingPayloads(t *testing.T, now time.Time) map[record.OutboxKind]record.O
 		record.RetroBound{Generation: waitGeneration},
 		record.WaitDue{ID: "wait-208"},
 		record.OrdinaryStatusWrite("testing", "retro", ""),
+		record.TakeInWrite{Operation: "take-in-208", Architect: implementer},
 		record.MessagePost{Body: "A message on the issue."},
 		record.Notice{Kind: "phase-finished", Role: claim.RoleArchitect, Summary: "The merge is done."},
 		record.ControllerNotice{Kind: "worker-died", Role: claim.RoleArchitect, Reason: "the architect's claim failed"},

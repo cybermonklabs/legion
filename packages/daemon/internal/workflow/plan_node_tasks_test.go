@@ -65,10 +65,10 @@ func TestThePlanNodeHoldsEachTask(t *testing.T) {
 		}
 
 		mustTake(t, "version 2", applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
-			block("a", ""), block("b", "", "a"), block("c", "", "b"))))
+			block("a", ""), block("b", "", "a"), keyed(t, "c", "", []string{"implementer:c", "tester:c"}, "b"))))
 
 		second := seededNode(root.Key, root.Generation, 2, nodeTask("a", []string{"implementer:a"}), nodeTask("b", []string{"implementer:b"}, "a"),
-			nodeTask("c", []string{"implementer:c"}, "b"))
+			nodeTask("c", []string{"implementer:c", "tester:c"}, "b"))
 		if got := planWrites(t, pool, root.Key); !reflect.DeepEqual(got, []record.PlanRecord{first, second}) {
 			t.Fatalf("the plan nodes of %s after version 2 = %+v, want the first and then %+v, whole", root.Key, got, second)
 		}
@@ -159,13 +159,16 @@ func recreateTask(t *testing.T, c recreation) {
 	t.Helper()
 	pool, engine := migratedPool(t), returnEngine()
 	root := stepRoot(t, pool, phase.Implementing)
+	// Task e reviews a and d, so every version attests both whether c stands or not: a version that
+	// leaves a task's work unattested is refused (plan.UnattestedSince).
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "d", steps: []string{"implementer:d"}, agents: []claim.Agent{"impl-d"}, needs: []string{"a", "c"}, state: record.TaskWaiting})
-	a, tester, d := block("a", ""), block("c", "", "a"), block("d", "", "a", "c")
-	tester.Steps = []plan.Step{{Role: "tester"}}
-	a.BlockID, tester.BlockID, d.BlockID = root.Key+"/plan-md#a@1", root.Key+"/plan-md#c@1", root.Key+"/plan-md#d@1"
+		planTask{id: "d", steps: []string{"implementer:d"}, agents: []claim.Agent{"impl-d"}, needs: []string{"a", "c"}, state: record.TaskWaiting},
+		planTask{id: "e", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer"}, needs: []string{"a", "d"}, state: record.TaskWaiting})
+	a, tester, d, e := block("a", ""), block("c", "", "a"), block("d", "", "a", "c"), block("e", "", "a", "d")
+	tester.Steps, e.Steps = []plan.Step{{Role: "tester"}}, []plan.Step{{Role: "reviewer"}}
+	a.BlockID, tester.BlockID, d.BlockID, e.BlockID = root.Key+"/plan-md#a@1", root.Key+"/plan-md#c@1", root.Key+"/plan-md#d@1", root.Key+"/plan-md#e@1"
 	records := record.NewStore()
 	evidence := record.Attestation{Issue: root.Key, Generation: root.Generation, Task: "a", Attester: "c", Position: 1,
 		Entry: 1, SourceHead: "source", ReadHead: "joined", Verdict: "pass"}
@@ -229,7 +232,7 @@ func recreateTask(t *testing.T, c recreation) {
 	if c.state != record.TaskDone {
 		tester.Text = "The same task with changed instructions."
 	}
-	mustTake(t, "the text edit", give(2, a, tester, d))
+	mustTake(t, "the text edit", give(2, a, tester, d, e))
 	task := held("after the text edit")
 	mayRemove := task.CanRemoveFromPlan()
 	if want := c.refusalCode == ""; mayRemove != want {
@@ -237,7 +240,7 @@ func recreateTask(t *testing.T, c recreation) {
 	}
 	if c.removedFirst {
 		d.Needs = []string{"a"}
-		removal := give(3, a, d)
+		removal := give(3, a, d, e)
 		if mayRemove {
 			mustTake(t, "the removal", removal)
 			if _, ok := tasksOf(t, pool, engine, root.Key)["c"]; ok {
@@ -250,7 +253,7 @@ func recreateTask(t *testing.T, c recreation) {
 	}
 	restored := tester
 	restored.BlockID = root.Key + "/plan-md#c@4"
-	mustTake(t, "the version that adds c's block back", give(4, a, restored, d))
+	mustTake(t, "the version that adds c's block back", give(4, a, restored, d, e))
 	if !mayRemove {
 		if task := held("after the restore"); task.State != c.state {
 			t.Fatalf("the restore moved task c to %s, want it %s", task.State, c.state)
@@ -258,7 +261,7 @@ func recreateTask(t *testing.T, c recreation) {
 		if c.stoppedAfter {
 			stopTasks(t, pool, root.Key, root.Generation, "c")
 			a.Text = "The attested task, changed once more."
-			mustTake(t, "a later version that changes only task a", give(5, a, restored, d))
+			mustTake(t, "a later version that changes only task a", give(5, a, restored, d, e))
 			if task := held("after the stop and a later version"); task.State != record.TaskStopped {
 				t.Fatalf("the later version moved task c to %s, want it stopped", task.State)
 			}

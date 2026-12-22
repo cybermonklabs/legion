@@ -74,6 +74,7 @@ func createTakeInDescendant(r *tasksRig, parent, status string) string {
 }
 
 func TestTakeInMovesAMemberRecordedAfterReservation(t *testing.T) {
+	t.Parallel()
 	arrived, release := make(chan struct{}), make(chan struct{})
 	var seen, unblocked sync.Once
 	unblock := func() { unblocked.Do(func() { close(release) }) }
@@ -126,6 +127,7 @@ func rewriteTakeInAnswer(response *http.Response, status int, body []byte) {
 }
 
 func TestTakeInSettlesWhenTheRepositoryCannotBeRecorded(t *testing.T) {
+	t.Parallel()
 	r := newTakeInRig(t, 1, func(board *scratchDispatch) string {
 		return takeInProxy(t, board, func(proxy *httputil.ReverseProxy) http.Handler {
 			forward := proxy.Director
@@ -209,6 +211,7 @@ func TestTakeInSettlesWhenTheRepositoryCannotBeRecorded(t *testing.T) {
 }
 
 func TestTakeInSkipsAMissingReservedChild(t *testing.T) {
+	t.Parallel()
 	var missing atomic.Pointer[string]
 	var reads atomic.Int32
 	var committed atomic.Bool
@@ -243,6 +246,7 @@ func TestTakeInSkipsAMissingReservedChild(t *testing.T) {
 }
 
 func TestTakenInTriageIssueAwaitsItsPlanAfterTodo(t *testing.T) {
+	t.Parallel()
 	r := newTakeInRig(t, 1, nil)
 	r.openGate(phase.Planning)
 	child := newTakeInChild(r)
@@ -289,6 +293,7 @@ func awaitTakeInObservation(r *tasksRig, key string, seq int64) {
 }
 
 func TestTakeInAcceptsAQueuedRootWithARecordedMember(t *testing.T) {
+	t.Parallel()
 	r := newTakeInRig(t, 1, nil, func(r *tasksRig) { r.cfg.AdmissionCap = 1 })
 	r.openGate(phase.Planning)
 	awaitTakeInSlot(r, r.key)
@@ -309,6 +314,7 @@ func TestTakeInAcceptsAQueuedRootWithARecordedMember(t *testing.T) {
 }
 
 func TestTakeInRetriesAnUnechoedRefusal(t *testing.T) {
+	t.Parallel()
 	var attempts atomic.Int32
 	r := newTakeInRig(t, 1, func(board *scratchDispatch) string {
 		return takeInProxy(t, board, func(proxy *httputil.ReverseProxy) http.Handler {
@@ -332,6 +338,7 @@ func TestTakeInRetriesAnUnechoedRefusal(t *testing.T) {
 }
 
 func TestTakeInReadsItsParentAfterKeyCommitted(t *testing.T) {
+	t.Parallel()
 	var writes, reads atomic.Int32
 	var committed atomic.Bool
 	r := newTakeInRig(t, 1, func(board *scratchDispatch) string {
@@ -362,6 +369,7 @@ func TestTakeInReadsItsParentAfterKeyCommitted(t *testing.T) {
 }
 
 func TestTakeInRefusesAnUnknownNamedTask(t *testing.T) {
+	t.Parallel()
 	r := newTakeInRig(t, 1, nil)
 	child := newTakeInChild(r)
 	owner := r.worker(claim.RoleArchitect)
@@ -378,6 +386,7 @@ func TestTakeInRefusesAnUnknownNamedTask(t *testing.T) {
 }
 
 func TestRefusedTakeInNotifiesTheTakingArchitect(t *testing.T) {
+	t.Parallel()
 	const reason = "the issue has another owner now"
 	r := newTakeInRig(t, 1, func(board *scratchDispatch) string {
 		return takeInProxy(t, board, func(proxy *httputil.ReverseProxy) http.Handler {
@@ -405,6 +414,7 @@ func TestRefusedTakeInNotifiesTheTakingArchitect(t *testing.T) {
 }
 
 func TestStopTaskDoesNotChangeATakenInIssueAwaitingItsPlan(t *testing.T) {
+	t.Parallel()
 	r := newTakeInRig(t, 1, nil)
 	root, child := r.key, newTakeInChild(r)
 	r.openGate(phase.Planning)

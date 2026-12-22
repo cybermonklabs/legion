@@ -105,6 +105,11 @@ var contractComparisonRows = []contractComparisonRow{
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(takeoverContract)"),
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(subsetContract)"),
 	}},
+	// The task-stop-result entry's row of shapeAnswer (contract_20261222003251_task-stop-result.go),
+	// which takes stop_task's `message` off the answer of a caller below the entry.
+	{row: "Stop_task's message", compares: []comparisonSite{
+		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(taskStopResultContract)"),
+	}},
 	{row: "A caller's recorded contract", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "recordedContractAtOrBelow", "n >= DaemonAPIVersion()"),
 		comparedIn("internal/api/shaping.go", "restoreContract", "n < ServingFloor"),
@@ -144,6 +149,9 @@ var contractComparisonRows = []contractComparisonRow{
 	{row: "A claim's start answered as before", compares: []comparisonSite{
 		comparedIn("internal/api/freshsession.go", "server.answersAsBefore", "at.restore < entryNumber(claimStartContract)"),
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(claimStartContract)"),
+	}},
+	{row: "A stopped claim's identity", compares: []comparisonSite{
+		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(claimIdentitiesContract)"),
 	}},
 	{row: "A plan rating is required", compares: []comparisonSite{
 		comparedIn("internal/api/handoff.go", "server.answerCompletion", "c.PluginContract >= PlanRatingContract"),

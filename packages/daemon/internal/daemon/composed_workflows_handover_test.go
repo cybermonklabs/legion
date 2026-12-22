@@ -526,7 +526,8 @@ func (r *composedHandoverRig) expectManager(key, tree, parent, op string, gen ui
 	if len(receipts) != 1 || r.count(`select count(*) from issue_managers where issue = $1`, key) != overlay ||
 		r.count(`select count(*) from issue_managers where issue = $1 and tree = $2 and operation = $3`, key, tree, op) != overlay ||
 		r.count(`select count(*) from take_ins where issue = $1`, key) != 1 ||
-		r.count(`select count(*) from take_ins where issue = $1 and tree = $2 and operation = $3 and kind = 'takeover' and state = 'taken' and generation = $4`, key, tree, op, gen) != 1 ||
+		r.count(`select count(*) from take_ins
+			where issue = $1 and tree = $2 and operation = $3 and kind = 'takeover' and state = 'taken' and (moved->>issue)::bigint = $4`, key, tree, op, gen) != 1 ||
 		r.dispatchCount(`select count(*) from issue_managers where issue_key = $1 and tree = $2 and authority_parent = $2 and revision = 1 and operation = $3`, key, tree, op) != 1 {
 		r.t.Fatalf("%s does not have one settled managing owner %s at the original generation %d", key, tree, gen)
 	}

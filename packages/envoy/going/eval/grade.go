@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // grade.go grades a try of a task by the end state of the store it ran on: what the store holds
@@ -92,13 +93,15 @@ type StoredMessage struct {
 }
 
 // StoredDocument is one document or file: its owner (an issue's key, or a project's key with no
-// issue), its slug, its name, whether it is an issue's spec, its latest version's number and
-// text, and the blocks its index holds, by id.
+// issue), its slug, its name, whether it is an issue's spec, its latest version's number, text and
+// declared schema version (0 for a file, or a version that declares none), and the blocks its
+// index holds, by id.
 type StoredDocument struct {
 	ID, Issue, Project, Slug, Name string
 	Primary                        bool
 	Version                        int
 	Text                           string
+	SchemaVersion                  int
 	Blocks                         map[string]StoredBlock
 }
 
@@ -150,14 +153,18 @@ func ReadStore(ctx context.Context, q Querier) (*Store, error) {
 }
 
 // readDocuments reads every document and file with its latest version, and the blocks its index
-// holds, which place a suggestion on the block it was made on (placeSuggestion).
+// holds, which place a suggestion on the block it was made on (placeSuggestion). A document
+// version's text and the schema version it declares are read through the accessor
+// (versions.TextOf, versions.SchemaVersionOf); a file version has no text form, so its text is its
+// bytes.
 func (s *Store) readDocuments(ctx context.Context, q Querier) error {
 	rows, err := q.Query(ctx, `
 		select a.id::text, coalesce(a.issue_key, ''), coalesce(a.project_key, ''), a.slug, a.name, a.is_primary,
-		  coalesce(v.number, 0), coalesce(v.markdown, convert_from(v.content, 'UTF8'), '')
+		  coalesce(v.number, 0), coalesce(v.version_text, convert_from(v.content, 'UTF8'), ''), coalesce(v.schema_version, 0)
 		from artifacts a
 		left join lateral (
-		  select number, markdown, content from artifact_versions where artifact_id = a.id order by number desc limit 1
+		  select av.number, `+versions.TextOf("av")+` as version_text, `+versions.SchemaVersionOf("av")+` as schema_version, av.content
+		  from artifact_versions av where av.artifact_id = a.id order by av.number desc limit 1
 		) v on true
 	`)
 	if err != nil {
@@ -165,7 +172,7 @@ func (s *Store) readDocuments(ctx context.Context, q Querier) error {
 	}
 	documents, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (StoredDocument, error) {
 		var d StoredDocument
-		err := row.Scan(&d.ID, &d.Issue, &d.Project, &d.Slug, &d.Name, &d.Primary, &d.Version, &d.Text)
+		err := row.Scan(&d.ID, &d.Issue, &d.Project, &d.Slug, &d.Name, &d.Primary, &d.Version, &d.Text, &d.SchemaVersion)
 		return d, err
 	})
 	if err != nil {
@@ -749,7 +756,10 @@ func seededRow(seed *Seed, after *Store, want Want, assignment map[string]string
 				return fmt.Sprintf("the text of %s does not hold %q or holds %q", want.Item, want.Holds, want.Lacks)
 			}
 		case FieldSuggestion:
-			text, open := withSuggestions(after, d, fresh)
+			text, open, err := withSuggestions(after, d, fresh)
+			if err != nil {
+				return fmt.Sprintf("the suggestions in %s cannot be placed: %v", want.Item, err)
+			}
 			if open == 0 || !textHolds(text, want.Holds, want.Lacks, want.InOrder) {
 				return fmt.Sprintf("no open suggestion in %s makes it hold %q", want.Item, want.Holds)
 			}
@@ -859,21 +869,27 @@ func valueRow(issue StoredIssue, want Want, what string, assignment map[string]s
 // first: no replacement moves the place of another. Of suggestions whose places overlap, the one
 // whose place starts first is applied and the others are skipped, as a suggestion whose quote an
 // earlier one had rewritten was skipped before; of two that start together, the longer, then the
-// one whose replacement sorts first. The comments' ids order nothing: they are random.
-func withSuggestions(store *Store, d StoredDocument, fresh map[string]bool) (string, int) {
+// one whose replacement sorts first. The comments' ids order nothing: they are random. Its error
+// is the refusal of d's version where a suggestion's block is placed by parsing a version that
+// declares a schema version this build does not read (blockPlaces).
+func withSuggestions(store *Store, d StoredDocument, fresh map[string]bool) (string, int, error) {
 	type place struct {
 		textSpan
 		with string
 	}
 	var places []place
-	read := documentReading{text: d.Text}
+	read := documentReading{text: d.Text, schemaVersion: d.SchemaVersion}
 	open := 0
 	for _, c := range sortedValues(store.Comments) {
 		if c.Artifact != d.ID || c.Suggestion == nil || c.Suggestion.Accepted != nil || c.Resolved || !fresh[c.ID] {
 			continue
 		}
 		open++
-		if at, found := read.placeSuggestion(d, c); found {
+		at, found, err := read.placeSuggestion(d, c)
+		if err != nil {
+			return "", open, err
+		}
+		if found {
 			places = append(places, place{textSpan: at, with: c.Suggestion.ReplaceWith})
 		}
 	}
@@ -891,7 +907,7 @@ func withSuggestions(store *Store, d StoredDocument, fresh map[string]bool) (str
 		at = p.to
 	}
 	text.WriteString(d.Text[at:])
-	return text.String(), open
+	return text.String(), open, nil
 }
 
 // textSpan is the bytes from to to of a document's text.
@@ -899,14 +915,16 @@ type textSpan struct{ from, to int }
 
 // documentReading is what placing suggestions reads of one document's text, each part read
 // once and only when a suggestion needs it: its plain form (plainSpans), and its blocks' places
-// (blockPlaces).
+// (blockPlaces), which read the schema version the version declares first.
 type documentReading struct {
-	text      string
-	flat      string
-	spans     []plainSpan
-	flattened bool
-	blocks    []pmdoc.BlockOffset
-	parsed    bool
+	text          string
+	schemaVersion int
+	flat          string
+	spans         []plainSpan
+	flattened     bool
+	blocks        []pmdoc.BlockOffset
+	refused       error
+	parsed        bool
 }
 
 // placeSuggestion is where suggestion c stands in d's text. The bar's Apply replaces the text
@@ -918,28 +936,37 @@ type documentReading struct {
 // the whole text. Within either, the quote stands at its first place that starts and ends on word
 // bounds, else at its first place at all (placeQuote). Placed by its first place alone, that
 // heading's quote stood inside the title "Back-links in issue specs", where a suggestion on the
-// title stood too.
-func (r *documentReading) placeSuggestion(d StoredDocument, c StoredComment) (textSpan, bool) {
+// title stood too. Its error is blockSpans'.
+func (r *documentReading) placeSuggestion(d StoredDocument, c StoredComment) (textSpan, bool, error) {
 	if c.Quote == "" {
-		return textSpan{}, false
+		return textSpan{}, false, nil
 	}
 	if block, held := d.Blocks[c.Block]; held && c.Block != "" {
-		for _, within := range r.blockSpans(block) {
+		spans, err := r.blockSpans(block)
+		if err != nil {
+			return textSpan{}, false, err
+		}
+		for _, within := range spans {
 			if at, found := r.placeQuote(within, c.Quote); found {
-				return at, true
+				return at, true, nil
 			}
 		}
 	}
-	return r.placeQuote(textSpan{0, len(r.text)}, c.Quote)
+	at, found := r.placeQuote(textSpan{0, len(r.text)}, c.Quote)
+	return at, found, nil
 }
 
 // blockSpans is the place of each block of the text of block's type and text, in the text's
 // order: none where the text is not the render of its own parse, so no place of its blocks is
 // known (blockPlaces). The index names a block by its id, type and the sha256 of its text
-// (refs.BlockTextSum), and the stored markdown carries no block ids.
-func (r *documentReading) blockSpans(block StoredBlock) []textSpan {
+// (refs.BlockTextSum), and the stored markdown carries no block ids. Its error is blockPlaces'.
+func (r *documentReading) blockSpans(block StoredBlock) ([]textSpan, error) {
 	if !r.parsed {
-		r.blocks, r.parsed = blockPlaces(r.text), true
+		r.blocks, r.refused = blockPlaces(r.text, r.schemaVersion)
+		r.parsed = true
+	}
+	if r.refused != nil {
+		return nil, r.refused
 	}
 	var spans []textSpan
 	for _, offset := range r.blocks {
@@ -947,22 +974,28 @@ func (r *documentReading) blockSpans(block StoredBlock) []textSpan {
 			spans = append(spans, textSpan{offset.From, offset.To})
 		}
 	}
-	return spans
+	return spans, nil
 }
 
 // blockPlaces is each block of text with its place, as the server's render records them, or
 // none where text is not the render of its own parse: the places the index read its blocks'
-// text at are those of the render (refs.IndexBlocks).
-func blockPlaces(text string) []pmdoc.BlockOffset {
+// text at are those of the render (refs.IndexBlocks). text is a stored version's, so the version
+// is first admitted by the schema version it declares (pmdoc.AdmitDeclared), as every parse of a
+// stored version is: a version that declares one this build does not read is refused, unparsed,
+// with an error that names it.
+func blockPlaces(text string, schemaVersion int) ([]pmdoc.BlockOffset, error) {
+	if err := pmdoc.AdmitDeclared(schemaVersion); err != nil {
+		return nil, fmt.Errorf("eval: read the blocks of the document's newest version: %w", err)
+	}
 	tree, err := pmdoc.Parse(text)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	rendered, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
 	if err != nil || rendered != text {
-		return nil
+		return nil, nil
 	}
-	return offsets
+	return offsets, nil
 }
 
 // placeQuote is the place of quote within the span within of the text: its first place there,
