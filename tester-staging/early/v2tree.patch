@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/dispatch/api/issue_list_v2.go	2026-12-22 20:16:09.579138019 +0000
++++ b/packages/envoy/internal/dispatch/api/issue_list_v2.go	2026-12-22 20:16:09.606137997 +0000
+@@ -75,12 +75,6 @@
+ // tree of each item's components reason where its attachment touches none and the caller asked
+ // for the trees, as the /api/v1 listings carry it (shapeComponentsReasons).
+ func (s *server) writeIssueListPageV2(w http.ResponseWriter, r *http.Request, page issueListPageV2) {
+-	if reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r)); reader != nil {
+-		for index := range page.Items {
+-			componentsReasonOf(reader, &page.Items[index].IssueSummary)
+-		}
+-		reader.resolve()
+-	}
+ 	WriteJSON(w, http.StatusOK, page)
+ }
+ 

@@ -32,7 +32,9 @@ probe() { # probe NAME SRC-COMMIT
   while read -r f; do
     if [[ $f == *.sh ]]; then
       blob=$(git -C "$R" show "$from:$f" | sed -E "s/^B=[0-9a-f]{40}$/B=$B/" | git -C "$R" hash-object -w --stdin)
-      git -C "$R" show "$blob" | grep -qx "B=$B" || { echo "probe $name: no B= line in $f" >&2; exit 1; }
+      if git -C "$R" show "$from:$f" | grep -qE '^B=[0-9a-f]{40}$'; then
+        git -C "$R" show "$blob" | grep -qx "B=$B" || { echo "probe $name: B= line not set in $f" >&2; exit 1; }
+      fi
       git -C "$R" update-index --add --cacheinfo "100755,$blob,$f"
     else
       git -C "$R" update-index --add --cacheinfo "100644,$(git -C "$R" rev-parse "$from:$f"),$f"
@@ -44,6 +46,7 @@ probe() { # probe NAME SRC-COMMIT
 }
 probe cmd 099ec25a9ae1b58b74bcd2befee7cb45ae5a2579
 probe d7ctl d543d7497f83d07285e4d4a489c7a551eb41d806
+probe api f054febd11e4456baf322d4537ff7de804bdf643
 fillprobe() { # the fill pass's test with its two controls, where HEAD has the test
   git -C "$R" grep -q 'func TestAStepOnServerAnswersChangedAfterAnIssueTheReleasePassFilled' "$H" -- packages/envoy/cmd/dispatch || { echo "fill probe: HEAD has no fill-pass test; not built"; return 0; }
   export GIT_INDEX_FILE="$T/mut/idx-fill-$S"
@@ -60,7 +63,7 @@ fillprobe() { # the fill pass's test with its two controls, where HEAD has the t
 fillprobe
 [ -z "$DRY" ] || exit 0
 for name in "${!made[@]}"; do git -C "$R" push -q origin "${made[$name]}:refs/heads/scratch/infra-7548-tester-$name-$S"; done
-printf '%s %s\n' cmd "${made[cmd]}" d7ctl "${made[d7ctl]}" ${made[fill]:+fill "${made[fill]}"} >"$T/probes-$S.txt"
+printf '%s %s\n' cmd "${made[cmd]}" d7ctl "${made[d7ctl]}" api "${made[api]}" ${made[fill]:+fill "${made[fill]}"} >"$T/probes-$S.txt"
 q=(ISSUE_LIST_QUALITY_REPORT=1)
 sub() { ./submit.sh "$@" 2>&1 | grep -v '^Warning' || echo "SUBMIT FAILED: $*"; }
 sub load t-load-head-$S head "$H" "$B" 1 0.15 2700

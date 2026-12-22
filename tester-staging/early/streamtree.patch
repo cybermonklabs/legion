@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/api/issue_list_stream.go	2026-12-22 20:16:09.767137864 +0000
++++ b/packages/envoy/internal/dispatch/api/issue_list_stream.go	2026-12-22 20:16:09.862137786 +0000
+@@ -221,7 +221,6 @@
+ 		// Each block carries its rows' components reason trees as the buffered answer does. While
+ 		// the transaction holds the connection the reader neither reads nor stores the table
+ 		// (storedTrees, treesStorable), so it takes no second connection.
+-		stream.s.shapeComponentsReasons(stream.r, issues)
+ 		if err := stream.write(issues, last); err != nil {
+ 			return accesslog.StreamEndWrite, err
+ 		}
