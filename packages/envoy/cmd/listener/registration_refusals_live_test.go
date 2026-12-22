@@ -82,7 +82,7 @@ func TestEachRegistrationRefusalCountsItsCause(t *testing.T) {
 		{name: "the listener's handler chain", chain: true, causes: []registrationRefusal{
 			refusedTokensOpening, refusedConsumerError, refusedRegistryUnavailable, refusedStoreUnavailable,
 			refusedInterestPlanConflict, refusedAnswerUnrecorded, refusedAnswerStoreError, refusedConsumerLimit,
-			refusedEdgeBusUnavailable,
+			refusedEdgeBusUnavailable, refusedPrivateProjectsUnknown, refusedRegistrationRepairFailed,
 		}, run: chainRefusals},
 	}
 	rowOf := map[registrationRefusal]string{}
@@ -981,6 +981,92 @@ func chainRefusals(t *testing.T, _ string, rows *refusalRows) {
 		})
 		return oneRefusal(refusedEdgeBusUnavailable)
 	})
+	rows.row(t, refusedPrivateProjectsUnknown, func(t *testing.T) map[registrationRefusal]int {
+		// A listener that is not an edge whose copy of the private projects holds no list: no read
+		// of the bucket has answered since its start.
+		t.Run("a listener that has read no list of private projects", func(t *testing.T) {
+			private := newPrivateRigWith(t, privateRigOptions{unread: true})
+			private.deps.registrationRefusals = refusals
+			const sessionID = "ses_refused_private_unread"
+			recorder := private.subscribe(t, private.namedToken(sessionID, "INFRA"), sessionID, privTopic)
+			requireRecorded(t, "a registration of a project's topic its token does not name while the listener holds no list of private projects", recorder, http.StatusServiceUnavailable, `"reason":"`+privateProjectsUnknown+`"`)
+		})
+		return oneRefusal(refusedPrivateProjectsUnknown)
+	})
+	rows.row(t, refusedRegistrationRepairFailed, func(t *testing.T) map[registrationRefusal]int {
+		// A listener that is not an edge refuses a registration for a private project's topic, and
+		// the update of the session consumer's filter that its repair of the stored interests makes
+		// is denied, as a grant without the session consumers' calls answers it.
+		t.Run("a listener whose repair of a refused registration's filter is denied", func(t *testing.T) {
+			private := newPrivateRig(t)
+			private.deps.registrationRefusals = refusals
+			const sessionID = "ses_refused_repair_denied"
+			token := private.namedToken(sessionID, "INFRA")
+			requireStatus(t, private.subscribe(t, token, sessionID, "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"), http.StatusOK, "the registration of PRIV's topic while PRIV is public")
+			private.makePrivate(t, "PRIV")
+			private.deps.consumers.consumers.SetUpdateFault(func(string) error {
+				return fmt.Errorf("%w: %w", bus.ErrConsumerNotGranted, fmt.Errorf("%w: nats: Permissions Violation for Publish to %q", bus.ErrPublishDenied, "$JS.API.CONSUMER.CREATE."+bus.Stream))
+			})
+			recorder := private.subscribe(t, token, sessionID, "notifications.dispatch.issue.PRIV.PRIV-2.comment.created")
+			requireRecorded(t, "a registration refused for PRIV's topic whose filter repair is denied", recorder, http.StatusServiceUnavailable, `"reason":"`+registrationRepairFailed+`"`)
+		})
+		return oneRefusal(refusedRegistrationRepairFailed)
+	})
+}
+
+// A listener that is not an edge refuses a broker token's registration for a topic of a private
+// project the token does not name, and its release of the session's claim of that project's role
+// fails (dropRefusedStored): the refusal counts under the release's cause, as at the edge -
+// edge_bus_unavailable where the role bucket's read does not answer, edge_release_failed where it
+// answers with a claim record no read decodes. TestEachRegistrationRefusalCountsItsCause makes
+// both causes on the edge's path alone, so these rows hold the private path's count. Control: the
+// release's refusal written uncounted in dropRefusedStored fails both rows.
+func TestAPrivateRoleReleaseThatFailsCountsItsCause(t *testing.T) {
+	t.Parallel()
+	met := metrics.New()
+	refusals := newRegistrationRefusals(met)
+	rows := &refusalRows{}
+	rows.on(t, chainMetrics(met))
+	const asked = "notifications.dispatch.issue.PRIV.PRIV-2.comment.created"
+	rows.row(t, refusedEdgeBusUnavailable, func(t *testing.T) map[registrationRefusal]int {
+		// Each row's rig is a subtest's: the rigs of one test share a server account, so PRIV made
+		// private on one would be private on the next.
+		t.Run("a role bucket whose read does not answer", func(t *testing.T) {
+			const sessionID = "ses_private_release_unanswered"
+			rig, token := privateRoleHolder(t, refusals, sessionID)
+			setRegistryRoleKV(t, rig.deps.registry, bucketThatFails{KeyValue: registryRoleKV(t, rig.deps.registry), err: errors.New("nats: timeout")})
+			recorder := rig.subscribe(t, token, sessionID, asked)
+			requireRecorded(t, "a registration refused for PRIV's topic whose release of PRIV's role the bus does not answer", recorder, http.StatusServiceUnavailable, busUnansweredPrefix)
+		})
+		return oneRefusal(refusedEdgeBusUnavailable)
+	})
+	rows.row(t, refusedEdgeReleaseFailed, func(t *testing.T) map[registrationRefusal]int {
+		t.Run("a claim record no read decodes", func(t *testing.T) {
+			const sessionID = "ses_private_release_unreadable"
+			rig, token := privateRoleHolder(t, refusals, sessionID)
+			// JSON that is not a claim is a record no read can decode (store.ErrMalformedRoleClaim).
+			if _, err := registryRoleKV(t, rig.deps.registry).Put(privRole, []byte(`{"holder_session_id":7}`)); err != nil {
+				t.Fatalf("store an unreadable claim of %s: %v", privRole, err)
+			}
+			recorder := rig.subscribe(t, token, sessionID, asked)
+			requireRecorded(t, "a registration refused for PRIV's topic whose release meets PRIV's unreadable role claim", recorder, http.StatusServiceUnavailable, edgeReleaseFailedPrefix)
+		})
+		return oneRefusal(refusedEdgeReleaseFailed)
+	})
+}
+
+// privateRoleHolder is a private rig whose registration refusals count in refusals, on which
+// sessionID, under a token naming INFRA alone, followed a PRIV issue topic and claimed PRIV's
+// role while PRIV was public, and PRIV has turned private since. It answers the rig and the token.
+func privateRoleHolder(t *testing.T, refusals *registrationRefusals, sessionID string) (*privateRig, string) {
+	t.Helper()
+	rig := newPrivateRig(t)
+	rig.deps.registrationRefusals = refusals
+	token := rig.namedToken(sessionID, "INFRA")
+	requireStatus(t, rig.subscribe(t, token, sessionID, "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"), http.StatusOK, "the registration while PRIV is public")
+	requireStatus(t, rig.claimAs(t, token, sessionID, privRole), http.StatusOK, "the claim of PRIV's role while PRIV is public")
+	rig.makePrivate(t, "PRIV")
+	return rig, token
 }
 
 // relayedSession is a listener process relaying one registered session to its stand-in.

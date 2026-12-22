@@ -53,7 +53,7 @@ func (m *sessionDelivery) bindingHeld() bool {
 // that answers in place of a write that landed, and tells no gap from the point, sets the entry's
 // told point back to the one this write replaced where the entry still records the point
 // (registrationGap.recordedOver, toldToRestore).
-func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, body listenerwire.SubscribeRequest, requested, projects []string, principal string, admission session.Admission, hold *edgeTopicHold, notice *registrationGap) (registeredSession, *deliveryRefusal, error) {
+func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, body listenerwire.SubscribeRequest, requested, projects []string, brokerToken bool, principal string, admission session.Admission, hold *edgeTopicHold, notice *registrationGap) (registeredSession, *deliveryRefusal, error) {
 	m := d.consumers
 	if m == nil {
 		return registeredSession{}, nil, nil
@@ -66,8 +66,13 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 	}
 	defer unlock()
 	kept, generation := m.registrations.get(body.SessionID)
-	if kept == nil || !m.bindingHeld() || !admission.Holds() || !kept.sameRequest(body) || kept.resumesAnotherStream(body) ||
-		kept.machineID != machineID || kept.principal != principal || !slices.Equal(kept.projects, projects) || m.grantRefused() {
+	// The admission must hold the record as the one this registration would write: its principal,
+	// recorded, with the token's projects recorded under it as the record's scope
+	// (session.Admission.Holds), since this path writes no record. The token's projects and broker
+	// mark are the credential the entry records, so either differing from the kept registration's
+	// is a change.
+	if kept == nil || !m.bindingHeld() || !admission.Holds(projects) || !kept.sameRequest(body) || kept.resumesAnotherStream(body) ||
+		kept.machineID != machineID || kept.principal != principal || !slices.Equal(kept.projects, projects) || kept.brokerToken != brokerToken || m.grantRefused() {
 		return registeredSession{}, nil, nil
 	}
 	entry, state := d.sessions.Lookup(body.SessionID)
@@ -120,7 +125,7 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 	// unknown keys and the told point read from the cache above, with no merge in the write and no
 	// read of the bucket. The heartbeat is an admitted registration, so it writes a new admission
 	// token as the full path does.
-	entry = sessionEntryFromSubscribe(body, machineID, registered.delivery, projects, retained)
+	entry = sessionEntryFromSubscribe(body, machineID, registered.delivery, projects, brokerToken, retained)
 	entry.AdmissionToken = id.New()
 	written, registeredAt, lost, err := d.sessions.PutAt(ctx, body.SessionID, entry, registered.entryRevision,
 		sentSeries(d.checkCounters.Registrations, "path", "unchanged"))
@@ -196,7 +201,7 @@ func (m *sessionDelivery) heldUncaptured(sessionID string, requested []string, p
 	return uncaptured
 }
 
-func (d *listenerDeps) keepRegistration(body listenerwire.SubscribeRequest, projects []string, principal, machineID string, generation uint64, registered registeredSession, uncaptured map[string]struct{}) {
+func (d *listenerDeps) keepRegistration(body listenerwire.SubscribeRequest, projects []string, brokerToken bool, principal, machineID string, generation uint64, registered registeredSession, uncaptured map[string]struct{}) {
 	if !d.consumers.bindingHeld() {
 		return
 	}
@@ -231,7 +236,7 @@ func (d *listenerDeps) keepRegistration(body listenerwire.SubscribeRequest, proj
 		})
 	}
 	d.consumers.registrations.finish(body.SessionID, generation, &keptRegistration{
-		body: body, principal: principal, projects: projects, machineID: machineID,
+		body: body, principal: principal, projects: projects, brokerToken: brokerToken, machineID: machineID,
 		registered: registered, uncaptured: uncaptured,
 	})
 }

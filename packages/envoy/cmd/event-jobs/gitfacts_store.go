@@ -27,8 +27,8 @@ func newClickhouseGitStore(ctx context.Context, endpoint string, login telemetry
 }
 
 // unknownTable is ClickHouse's exception code for a table or view the server does not have, and
-// unknownFunction its code for a parameterized view the server does not have, which a query calls
-// as a table function.
+// unknownFunction its code for a parameterized view it does not have: a call such as
+// events.git_pull_roots(...) names an unknown table function there.
 const (
 	unknownTable    = 60
 	unknownFunction = 46
@@ -163,12 +163,12 @@ WHERE repo = `+quote(repository)+jsonRows)
 }
 
 // pullRoots reads the parameterized view events.git_pull_roots for project's issues. A store
-// whose view or tree walk is not there yet answers unknownFunction or unknownTable, and the run
-// writes no pair rows.
+// whose view is not there yet answers unknownFunction, and one whose tree walk is not there yet
+// unknownTable; the run then writes no pair rows.
 func (s *clickhouseGitStore) pullRoots(ctx context.Context, project, at string) ([]pullRoot, bool, error) {
 	rows, err := rowsOf[pullRoot](ctx, s.client, `SELECT repository, number, root
 FROM events.git_pull_roots(issues = `+quote(project+"-%")+`, at = `+quote(at)+`)`+jsonRows)
-	if telemetry.IsCode(err, unknownFunction) || telemetry.IsCode(err, unknownTable) {
+	if telemetry.IsCode(err, unknownTable) || telemetry.IsCode(err, unknownFunction) {
 		return nil, false, nil
 	}
 	return rows, err == nil, err

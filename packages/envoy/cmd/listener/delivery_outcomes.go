@@ -67,8 +67,10 @@ var deliveryOutcomeValues = []string{outcomeSent, outcomeReceived, outcomeDone, 
 const refusalTooLarge = "too_large"
 
 // deliveryRefusalReasons is the fixed list of envoy_session_delivery_refusals_total's reason label:
-// a frame too large to relay, and each verdict the edge withholds a frame for (edgeFrameVerdict).
-var deliveryRefusalReasons = []string{refusalTooLarge, withheldNotInProject, withheldProjectNotHeld, withheldAmbiguousKey, withheldPrototypeKey, withheldDispatchProjectUnread, withheldAnswerUnknown}
+// a frame too large to relay, each verdict the edge withholds a frame for (edgeFrameVerdict), and
+// the private-project rule's own reasons on a listener that is not an edge (privateWithholds),
+// which withholds a frame no read can place under the edge's reason for it.
+var deliveryRefusalReasons = []string{refusalTooLarge, withheldNotInProject, withheldProjectNotHeld, withheldAmbiguousKey, withheldPrototypeKey, withheldDispatchProjectUnread, withheldAnswerUnknown, withheldPrivateProject, withheldFrameUnread}
 
 // The reasons envoy_session_delivery_expiries_total counts an expiry by, its line's reasons.
 const (
@@ -120,7 +122,7 @@ func newDeliveryOutcomes(met *metrics.Registry) *deliveryOutcomes {
 			"Outcomes of the deliveries the listener's session relays made, each counted once by the relay that owns the frame: sent (each copy of a frame), received (the relay's first receipt of a message above its stream's boundary, the delivered count), done (its first completion), nak (a session's nak), redelivered (a repeated stored identity, a server delivery count above 1, or a sequence at or below the largest prior-delivered position read by the relay's starts on that stream; except the copy after a session nak), refused, expired, dead_letter, gap, other",
 			metrics.Label{Name: "outcome", Values: deliveryOutcomeValues}),
 		refusals: met.NewFixedCounter(deliveryRefusalsMetric,
-			"Messages a session relay refused, once each, by the reason of the first refusal: too_large, or the edge's verdict (not_in_project, project_not_held, ambiguous_key, prototype_key, dispatch_project_unread, answer_unknown), other",
+			"Messages a session relay refused, once each, by the reason of the first refusal: too_large, the edge's verdict (not_in_project, project_not_held, ambiguous_key, prototype_key, dispatch_project_unread, answer_unknown), or the private-project rule's off the edge (private_project_not_named, frame_unread, or the edge's reason for a frame no read can place), other",
 			metrics.Label{Name: "reason", Values: deliveryRefusalReasons}),
 		expiries: met.NewFixedCounter(deliveryExpiriesMetric,
 			"Owed messages the delivery path dropped, by reason: kept_hour (a kept role copy past its keep window), stream_removed (a framed copy the stream removed before its completion), session_gone (the messages a deleted session consumer still owed), other",

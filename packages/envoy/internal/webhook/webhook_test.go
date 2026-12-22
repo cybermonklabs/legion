@@ -47,6 +47,16 @@ func (m *mockPublisher) MaxPayload(context.Context) (int64, bool) {
 	return 0, false
 }
 
+func (m *mockPublisher) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, _ time.Duration, published func(string, bool, bool)) (uint64, error) {
+	if err := m.PublishEachWithin(ctx, item, published); err != nil {
+		return 0, err
+	}
+	if contracts.IsGitHubCIReceiptSubject(item.Topic) {
+		return 2, nil
+	}
+	return 1, nil
+}
+
 // mockRecorder records CIRecorder calls for test assertions. heldRecords is what RecordHeld
 // answers for a delivery that names no pull request, each record a store held of its commit with
 // what it decided, and heldErr its error, which a store answers beside the records it wrote before

@@ -2704,6 +2704,10 @@ func TestEveryDeliveryOutcomeIsCountedAtItsSource(t *testing.T) {
 		"refusal/" + withheldDispatchProjectUnread: {"the edge relay's verdict on a Dispatch frame of no project (acknowledgeWithheld)",
 			edgeRefusalRow(withheldDispatchProjectUnread)},
 		"refusal/" + withheldAnswerUnknown: {"the edge relay's verdict on a GitHub frame with no fresh answer (acknowledgeWithheld)", edgeRefusalRow(withheldAnswerUnknown)},
+		"refusal/" + withheldPrivateProject: {"the private-project rule's verdict on a frame of a private project the token does not name (acknowledgeWithheld)",
+			privateRefusalRow(withheldPrivateProject)},
+		"refusal/" + withheldFrameUnread: {"the private-project rule's verdict on an agent-subject frame no read can place (acknowledgeWithheld)",
+			privateRefusalRow(withheldFrameUnread)},
 		"refusal/socket": {"the socket bridge's marked answer (relaySocket.withhold, onReply)", func(t *testing.T) {
 			rig, frames := socketRefusal(t)
 			testwait.Receive(t, "the socket's refused frame", frames)
@@ -2888,6 +2892,34 @@ func edgeRefusalRow(reason string) func(t *testing.T) {
 		requireFrames(t, frames, marker)
 		awaitCounts(t, met, outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries(reason): 1})
 		awaitCounts(t, met, outcomeCounts{outcomeSeries(outcomeSent): 1})
+	}
+}
+
+// privateRefusalRow stores, on the agent subject of a session a token naming only INFRA registered
+// on a listener that is not an edge, a frame the private-project rule withholds for reason while
+// PRIV is private: the relay acknowledges it and counts its refusal under reason.
+func privateRefusalRow(reason string) func(t *testing.T) {
+	return func(t *testing.T) {
+		rig := newPrivateRig(t)
+		const sessionID = "ses_outcome_private"
+		standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+		requireStatus(t, rig.subscribe(t, rig.namedToken(sessionID, "INFRA"), sessionID, infraEvent), http.StatusOK, "the registration of "+sessionID)
+		rig.makePrivate(t, "PRIV")
+		own := contracts.LegacyAgentSubject(sessionID)
+		data := []byte(`"for the session"`)
+		if reason == withheldPrivateProject {
+			data = routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "PRIV's comment")), own, "")
+		}
+		if verdict := (&sessionRelays{sessions: rig.deps.sessions, private: rig.private}).privateWithholds(sessionID, bus.SessionMessage{Subject: own, Data: data}); verdict.action != frameDrop || verdict.reason != reason {
+			t.Fatalf("UNKNOWN: the row's frame is judged {action %d, reason %q}, want a drop under %s", verdict.action, verdict.reason, reason)
+		}
+		if _, err := rig.harness.client.JS().Publish(own, data); err != nil {
+			t.Fatalf("store the withheld frame: %v", err)
+		}
+		marker, _ := rig.storeEvent(t, infraEvent)
+		standIn.noneBefore(t, marker)
+		awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries(reason): 1})
+		awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): 1})
 	}
 }
 

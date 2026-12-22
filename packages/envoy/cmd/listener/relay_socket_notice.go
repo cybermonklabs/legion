@@ -42,8 +42,11 @@ const withheldNoticeNotCanonical = "notice_not_canonical"
 
 // noticeHold is the verdict on a frame that claims to be a too-large notice and cannot be shown to
 // be one, for reason: held, answered nak and never counted in the socket's own series (withhold).
-// The relay counts the message's refusal under too_large, at the notice's publish (sendFrame) or,
-// where this nak reaches it first, at the nak (onReply).
+// Where the frame is a notice the relay sent, the relay counts the message's refusal under
+// too_large, at the notice's publish (sendFrame) or, where this nak reaches it first, at the nak
+// (onReply). A whole frame that only claims to be a notice is answered under the frame's own
+// token, so the relay counts its hold, where it is the message's first refusal, under the hold's
+// reason, which the refusals series counts as other.
 func noticeHold(reason string) frameVerdict {
 	return frameVerdict{action: frameHold, reason: reason}
 }
