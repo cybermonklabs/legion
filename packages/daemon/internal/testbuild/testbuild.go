@@ -34,8 +34,8 @@ const RootEnv = "LEGION_E2E_REPO_ROOT"
 // tests build the command.
 const PrebuiltEnv = "LEGION_E2E_PREBUILT_ENVOY"
 
-// dispatchCommand is the Dispatch server's command, and dispatchTestTag the tag this package builds
-// it with (buildEnvoy) and requires of a prebuilt one (prebuiltBinary).
+// dispatchCommand is the Dispatch server's command, which a test starts only as the test build:
+// `go build -tags dispatchTestTag`, the build that holds the test hooks.
 const (
 	dispatchCommand = "./cmd/dispatch"
 	dispatchTestTag = "testhooks"
@@ -139,8 +139,7 @@ func buildEnvoy(command string) (string, error) {
 	started := time.Now()
 	args := []string{"build", "-C", module, "-o", binary}
 	if command == dispatchCommand {
-		// The same tag dispatch_test_plain is built with (_SERVER_TAG in
-		// packages/envoy/cmd/dispatch/BUILD.bazel).
+		// The Dispatch this builds for a test is the testhooks build.
 		args = append(args, "-tags", dispatchTestTag)
 	}
 	build := exec.Command("go", append(args, command)...)

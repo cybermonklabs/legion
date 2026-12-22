@@ -668,9 +668,8 @@ psql_env LEGION_TEST_PG_DSN -X -q -t -c 'select 1' >/dev/null 2>&1 || refuse "th
 
 check=build
 declare -A built
-# Dispatch is the test server, built with -tags testhooks as dispatch_test_plain and the stamped
-# dispatch_test_* targets are (_SERVER_TAG in packages/envoy/cmd/dispatch/BUILD.bazel); the broker
-# and the issuer are built untagged, as Bazel builds them.
+# Dispatch is the test server, built with -tags testhooks; the
+# broker and the issuer are built untagged, as Bazel builds them.
 for name in cipherd dispatch dev-oidc-issuer; do
   tags=()
   [ "$name" = dispatch ] && tags=(-tags testhooks)
