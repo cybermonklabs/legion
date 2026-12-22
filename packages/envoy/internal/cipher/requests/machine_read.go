@@ -673,8 +673,10 @@ func grantLocations(granted []requestedSecret) []string {
 // what it was minted from (mintedFrom), with the refusals every release answers: a name the store
 // no longer holds (ErrSecretNotInStore), a profile's scope the minter refused, which is logged as
 // a refused scope and handed back as it is, and any other failure named with the secret.
-func (m *Machine) readValue(ctx context.Context, grantID, enrollmentID string, g requestedSecret, served policy.Secret, airlock bool) (secrets.Minted, mintedFrom, error) {
-	minted, from, err := m.release(ctx, g, served, airlock)
+// airlock says the airlock holds the name back, and person is the person the session acts for
+// (releasePerson).
+func (m *Machine) readValue(ctx context.Context, grantID, enrollmentID string, g requestedSecret, served policy.Secret, airlock bool, person string) (secrets.Minted, mintedFrom, error) {
+	minted, from, err := m.release(ctx, g, served, airlock, person)
 	if errors.Is(err, secretstore.ErrNotFound) {
 		return secrets.Minted{}, mintedFrom{}, fmt.Errorf("%w: %s", ErrSecretNotInStore, g.name)
 	}
@@ -931,8 +933,9 @@ func judgedAdminSecret(name string) error {
 // (scopeTokens.serve), counted by ScopeTokenReleases: the release's own checks have all run by
 // now, and only its mint is shared. Its mintedFrom says whether other releases hold its token
 // (mintedFrom.scope), and such a token is never given back. Every other release mints a value of
-// its own.
-func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.Secret, airlock bool) (secrets.Minted, mintedFrom, error) {
+// its own. person is the person the session acts for (releasePerson), which only the userdata
+// minter reads.
+func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.Secret, airlock bool, person string) (secrets.Minted, mintedFrom, error) {
 	secretType, source, minted, err := m.readSource(g, served)
 	if err != nil {
 		return secrets.Minted{}, mintedFrom{}, err
@@ -969,7 +972,7 @@ func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.
 	}
 	spend := m.trimmedValue(value, g.name)
 	from := mintedFromOf(secretType, spend, scope)
-	request := mintRequest(g.name, secretType, served, spend, scope)
+	request := mintRequest(g.name, secretType, served, spend, scope, person)
 	var token secrets.Minted
 	outcome := ""
 	if key, keyed := scopeKeyOf(secretType, mintSource(g.name, served), spend, scope); airlock && keyed {
@@ -1133,12 +1136,13 @@ func profilePermissions(set *policy.Set, name string) map[string]string {
 // (BROKER_SERVICE_ACCOUNT_SECRETS, BROKER_AZURE_LOGIN_SECRET) and which release's Azure gate
 // compares too, the type tag its minters count their attempts under, the stored value as the
 // line-ending rule spends it, the scope in effect of the GitHub profile the name is served as
-// (gitHubScope), and, from the policy snapshot the release was checked against, the tier, the
-// owner and the Google OAuth scopes (the profile's google block, else its source's scopes tag).
-// Create's check builds its request here too and sets Check on it (checkMint), which is the whole
-// worth of the check: it asks GitHub about the same profile, with the same scope, as the release
-// it stands for.
-func mintRequest(name, secretType string, served policy.Secret, value string, scope *secrets.GitHubScope) secrets.MintRequest {
+// (gitHubScope), the person the session acts for (releasePerson; "" for Create's check, which
+// mints for no session), and, from the policy snapshot the release was checked against, the
+// tier, the owner and the Google OAuth scopes (the profile's google block, else its source's
+// scopes tag). Create's check builds its request here too and sets Check on it (checkMint), which
+// is the whole worth of the check: it asks GitHub about the same profile, with the same scope, as
+// the release it stands for.
+func mintRequest(name, secretType string, served policy.Secret, value string, scope *secrets.GitHubScope, person string) secrets.MintRequest {
 	return secrets.MintRequest{
 		Name:         name,
 		Source:       mintSource(name, served),
@@ -1148,7 +1152,15 @@ func mintRequest(name, secretType string, served policy.Secret, value string, sc
 		Owner:        served.Owner,
 		GoogleScopes: served.ScopeURLs(),
 		GitHub:       scope,
+		Person:       person,
 	}
+}
+
+// releasePerson is the person a release of a grant enr holds is minted for: the person enr acts
+// for now (operatorOf), as record.CanonicalLogin writes a login, and "" for a session that acts
+// for no person, which the policy decides for in the same words (requester).
+func (m *Machine) releasePerson(enr enrollmentRow) string {
+	return record.CanonicalLogin(deref(m.operatorOf(enr)))
 }
 
 // mintSource is the policy name of the stored secret a release of name, served as served, reads
