@@ -65,7 +65,7 @@ func TestADefectAVersionGivesBackJoinsTheOpenChange(t *testing.T) {
 		t.Fatalf("defect %d after the return = %+v, want it carried by the change, generation %d, for a", id, row, changeGeneration)
 	}
 	mustTake(t, "the owner's stop of a", rig.fact(ownersStop(t, rig.issue(waitRoot), "a")))
-	mustTake(t, "version 2", rig.fact(laterVersion(t, waitRoot, changeGeneration, 2, block("b", ""), block("c", "", "b"))))
+	mustTake(t, "version 2", rig.fact(laterVersion(t, waitRoot, changeGeneration, 2, block("b", ""), keyed(t, "c", "", []string{"implementer:c", "tester:c"}, "b"))))
 	if row := defect("after version 2 removed a"); row.carriedBy != 0 || row.merged || row.withdrawn {
 		t.Fatalf("defect %d after version 2 = %+v, want it given back: open and carried by no generation", id, row)
 	}
@@ -89,10 +89,12 @@ func TestADefectAVersionGivesBackJoinsTheOpenChange(t *testing.T) {
 			waitRoot, got.Generation, got.NextChange, got.NextChanges, changeGeneration)
 	}
 
-	// The change opened a pull request of its own, so c's ready implementation moves to its merge.
+	// The change opened a pull request of its own, so c's ready implementation moves to its
+	// tester's step, and the tester's pass moves c to its merge.
 	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: 44, Branch: claim.IssueBranch(waitRoot),
 		Base: "main", HeadSHA: headTwo, Failing: []string{}})
 	taskMoves(t, rig.pool, rig.engine, waitRoot, "c", TriggerImplementationReady, "")
+	taskMoves(t, rig.pool, rig.engine, waitRoot, "c", TriggerTesterPassed, "")
 	rig.stands(waitRoot, phase.Merging, "retro")
 	rig.changeMerges(waitRoot, 44, waitLaterMerge, headTwo)
 	rig.stands(waitRoot, phase.Verifying, "testing")
