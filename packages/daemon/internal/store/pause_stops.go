@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -125,10 +126,10 @@ func (s *Store) EndPauseStop(ctx context.Context, pause int64, token claim.Token
 // of its pod takes it first (FinishPodReplacement), so two such finishes of one issue run one after
 // another, and the later reads what the earlier wrote. The lock is released when tx ends.
 //
-// It is keyed on the issue as record.Postgres.ClaimRow keys an issue's lifecycle lane, but in
-// the two-key form, pg_advisory_xact_lock(int, int): Postgres keeps the two-key space apart from
-// the one-key space, where every other advisory lock of the daemon lives, so this lock can never
-// be mistaken for one of those, whatever the hashes give.
+// It takes pg.KeyPauseIssue (platform/pg, the one place a lock's SQL is written): keyed on
+// the issue as record.Postgres.ClaimRow keys an issue's lifecycle lane, but in the two-key form,
+// pg_advisory_xact_lock(int, int), where Postgres keeps the two-key space apart from the one-key
+// space, so this lock can never be mistaken for another of the daemon's, whatever the hashes give.
 //
 // A key that is no issue key is refused before the lock, as the store's own refusal of a pause
 // stop's records (supervise.RulePauseStop).
@@ -136,7 +137,7 @@ func LockIssueForPause(ctx context.Context, tx pgx.Tx, issue string) error {
 	if !claim.IsIssueKey(issue) {
 		return refusedRow(supervise.RulePauseStop, "lock %q for its pause stop: not an issue key", issue)
 	}
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('legion.pause.issue'), hashtext($1::text))`, issue); err != nil {
+	if err := pg.TakeLock(ctx, tx, pg.KeyPauseIssue, issue); err != nil {
 		return fmt.Errorf("lock %s for its pause stop: %w", issue, err)
 	}
 	return nil
