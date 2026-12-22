@@ -420,7 +420,594 @@ MODULES = {
         "Cores.Daemon.WorkflowRun",
         "Cores.Workflow.PullRequestMergeWitness",
     ],
+    "Cores.ProgressLine.Probe.Workflow.AgentWaitRules": [
+        "Cores.ProgressLine.StubMirror",
+        "Cores.Workflow.Step",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.AttestHeadScope": [
+        "Cores.ProgressLine.Workflow.LackingRules",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.AttestRules": [
+        "Cores.ProgressLine.Workflow.RoundRules",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.AwaitAgentRepeat": [
+        "Cores.ProgressLine.Workflow.Proofs",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.C5": [
+        "Cores.ProgressLine.Workflow.AgentWaitRules",
+        "Cores.ProgressLine.Workflow.C5Frames",
+        "Cores.ProgressLine.Workflow.C5Reach",
+        "Cores.ProgressLine.Workflow.PullRequestMergeWitness",
+        "Cores.ProgressLine.Workflow.Rows.InputsOf",
+        "Cores.ProgressLine.Workflow.SettleWaits",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.C5Answers": [
+        "Cores.ProgressLine.Workflow.AwaitAgentRepeat",
+        "Cores.ProgressLine.Workflow.C5",
+        "Cores.ProgressLine.Workflow.ProofsAttest",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.C5Frames": [
+        "Cores.ProgressLine.Workflow.ProofsBase",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.C5Queue": [
+        "Cores.ProgressLine.StubMirror",
+        "Cores.Workflow.Stepping",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.C5Reach": [
+        "Cores.ProgressLine.Workflow.C5Frames",
+        "Cores.ProgressLine.Workflow.ProofsReturn",
+        "Cores.ProgressLine.Workflow.ProofsSettle",
+        "Cores.ProgressLine.Workflow.Rows.Return",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.C5Settle": [
+        "Cores.ProgressLine.Workflow.C5",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.C5Starts": [
+        "Cores.ProgressLine.Workflow.C5Answers",
+        "Cores.ProgressLine.Workflow.C5Queue",
+        "Cores.ProgressLine.Workflow.C5Settle",
+        "Cores.ProgressLine.Workflow.CoverSpec",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.CaseRules": [
+        "Cores.ProgressLine.StubMirror",
+        "Cores.Workflow.Step",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.CoverSpec": [
+        "Cores.ProgressLine.StubMirror",
+        "Cores.Workflow.Step",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.DoneOnly": [
+        "Cores.ProgressLine.Workflow.C5Starts",
+        "Cores.ProgressLine.Workflow.SettleAttest",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.DoneOnlyStep": [
+        "Cores.ProgressLine.Workflow.DoneOnlyWalk",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.DoneOnlyWalk": [
+        "Cores.ProgressLine.Workflow.DoneOnly",
+        "Cores.ProgressLine.Workflow.SettleRepeat",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.EntryZeroRuns": [
+        "Cores.ProgressLine.Workflow.CaseRules",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.EvidenceSorted": [
+        "Cores.ProgressLine.Workflow.CoverSpec",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.EvidenceSortedStep": [
+        "Cores.ProgressLine.Workflow.DoneOnlyStep",
+        "Cores.ProgressLine.Workflow.EvidenceSorted",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.Fact": [
+        "Cores.ProgressLine.Workflow.PullHeadRules",
+        "Cores.ProgressLine.Workflow.ReviewHandler",
+        "Cores.ProgressLine.Workflow.VersionRules",
+        "Cores.Workflow.Step",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.Faults.HeadsUnrecorded": [
+        "Cores.ProgressLine.Workflow.Faults.LateReportJoinWait",
+        "Cores.ProgressLine.Workflow.Proofs",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.Faults.LateReportJoinWait": [
+        "Cores.ProgressLine.Workflow.JoinWaitingRules",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.FirstJoinRules": [
+        "Cores.ProgressLine.Workflow.SettleAttest",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.GateRules": [
+        "Cores.ProgressLine.StubMirror",
+        "Cores.Workflow.Step",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.HeadsWalk": [
+        "Cores.ProgressLine.Workflow.DoneOnlyWalk",
+        "Cores.ProgressLine.Workflow.RerunDone",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.JoinWaitingRules": [
+        "Cores.ProgressLine.Workflow.Proofs",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.LackingOnce": [
+        "Cores.ProgressLine.Workflow.DoneOnlyWalk",
+        "Cores.ProgressLine.Workflow.LackingRules",
+        "Cores.ProgressLine.Workflow.RejoinMono",
+        "Cores.ProgressLine.Workflow.SettleKeeps",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.LackingRules": [
+        "Cores.ProgressLine.Workflow.OwnHeadRead",
+        "Cores.ProgressLine.Workflow.Rows.Inputs",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.MainGateRules": [
+        "Cores.ProgressLine.Workflow.MergedGate",
+        "Cores.ProgressLine.Workflow.StaleEvidenceRules",
+        "Cores.ProgressLine.Workflow.Witnesses.Main9982",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.MergedGate": [
+        "Cores.ProgressLine.Workflow.LackingRules",
+        "Cores.ProgressLine.Workflow.Rows.EnterExact",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.MergedNeverBack": [
+        "Cores.ProgressLine.Workflow.AttestRules",
+        "Cores.ProgressLine.Workflow.ProofsBase",
+        "Cores.ProgressLine.Workflow.Rows.Inputs",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.MergedNeverBackReport": [
+        "Cores.ProgressLine.Workflow.MergedNeverBack",
+        "Cores.ProgressLine.Workflow.MergedNeverBackWalk",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.MergedNeverBackStep": [
+        "Cores.ProgressLine.Workflow.AwaitAgentRepeat",
+        "Cores.ProgressLine.Workflow.MergedNeverBackReport",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.MergedNeverBackWalk": [
+        "Cores.ProgressLine.Workflow.C5",
+        "Cores.ProgressLine.Workflow.GateRules",
+        "Cores.ProgressLine.Workflow.ProofsAttest",
+        "Cores.ProgressLine.Workflow.RerunDone",
+        "Cores.ProgressLine.Workflow.Rows.Inputs",
+        "Cores.ProgressLine.Workflow.SettleAttest",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.OutOfWorkflowFrame": [
+        "Cores.ProgressLine.Workflow.Fact",
+        "Cores.ProgressLine.Workflow.StartRunFrame",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.OwnHeadRead": [
+        "Cores.ProgressLine.Workflow.SettleAttest",
+        "Cores.ProgressLine.Workflow.Witnesses.OwnHeadRead",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.Progress": [
+        "Cores.ProgressLine.Workflow.Fact",
+        "Cores.ProgressLine.Workflow.Rows.Inputs",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressAttestPass": [
+        "Cores.ProgressLine.Workflow.ProgressEntryAttest",
+        "Cores.ProgressLine.Workflow.ProgressEntryMoves",
+        "Cores.ProgressLine.Workflow.ProofsSettle",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressAvailable": [
+        "Cores.ProgressLine.Workflow.ProgressEvents",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressClose": [
+        "Cores.ProgressLine.Workflow.C5Frames",
+        "Cores.ProgressLine.Workflow.Progress",
+        "Cores.ProgressLine.Workflow.Rows.InputsOf",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressCloseAvail": [
+        "Cores.ProgressLine.Workflow.C5",
+        "Cores.ProgressLine.Workflow.EntryZeroRuns",
+        "Cores.ProgressLine.Workflow.ProgressClose",
+        "Cores.ProgressLine.Workflow.ProofsReturn",
+        "Cores.ProgressLine.Workflow.ProofsSettle",
+        "Cores.ProgressLine.Workflow.SettleAttest",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressCloseLacking": [
+        "Cores.ProgressLine.Workflow.C5",
+        "Cores.ProgressLine.Workflow.GateRules",
+        "Cores.ProgressLine.Workflow.ProgressAttestPass",
+        "Cores.ProgressLine.Workflow.ProgressClose",
+        "Cores.ProgressLine.Workflow.ProgressSettle",
+        "Cores.ProgressLine.Workflow.ProofsReturn",
+        "Cores.ProgressLine.Workflow.ProofsSettle",
+        "Cores.ProgressLine.Workflow.Rows.EnterExact",
+        "Cores.ProgressLine.Workflow.SettleFixpoint",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressCloseRead": [
+        "Cores.ProgressLine.Workflow.ProgressCloseLacking",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressCloseSettle": [
+        "Cores.ProgressLine.Workflow.AttestHeadScope",
+        "Cores.ProgressLine.Workflow.ProgressCloseRead",
+        "Cores.ProgressLine.Workflow.ProgressKept",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressCloseWhole": [
+        "Cores.ProgressLine.Workflow.AwaitAgentRepeat",
+        "Cores.ProgressLine.Workflow.ProgressCloseAvail",
+        "Cores.ProgressLine.Workflow.ProgressCloseSettle",
+        "Cores.ProgressLine.Workflow.ProgressEventsWhole",
+        "Cores.ProgressLine.Workflow.ProgressHeldBlocked",
+        "Cores.ProgressLine.Workflow.ProgressWhole",
+        "Cores.ProgressLine.Workflow.ProgressWrites",
+        "Cores.ProgressLine.Workflow.StartRunFrame",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressEntry": [
+        "Cores.ProgressLine.Workflow.C5Frames",
+        "Cores.ProgressLine.Workflow.C5Queue",
+        "Cores.ProgressLine.Workflow.Progress",
+        "Cores.ProgressLine.Workflow.Proofs",
+        "Cores.ProgressLine.Workflow.ProofsSettle",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressEntryAttest": [
+        "Cores.ProgressLine.Workflow.ProgressEntry",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressEntryMoves": [
+        "Cores.ProgressLine.Workflow.ProgressEntryAttest",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressEvents": [
+        "Cores.ProgressLine.Workflow.C5",
+        "Cores.ProgressLine.Workflow.ProgressSettle",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressEventsWhole": [
+        "Cores.ProgressLine.Workflow.ProgressAttestPass",
+        "Cores.ProgressLine.Workflow.ProgressAvailable",
+        "Cores.ProgressLine.Workflow.ProgressEntryMoves",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressFact": [
+        "Cores.ProgressLine.Workflow.ProgressCloseWhole",
+        "Cores.ProgressLine.Workflow.ProgressStated",
+        "Cores.ProgressLine.Workflow.ProgressWhole",
+        "Cores.ProgressLine.Workflow.ProgressWrites",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressFinal": [
+        "Cores.ProgressLine.Workflow.ProgressEventsWhole",
+        "Cores.ProgressLine.Workflow.ProgressFact",
+        "Cores.ProgressLine.Workflow.ProgressReport",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressHeads": [
+        "Cores.ProgressLine.Workflow.C5Queue",
+        "Cores.ProgressLine.Workflow.DoneOnlyStep",
+        "Cores.ProgressLine.Workflow.Faults.HeadsUnrecorded",
+        "Cores.ProgressLine.Workflow.OutOfWorkflowFrame",
+        "Cores.ProgressLine.Workflow.ProgressClose",
+        "Cores.ProgressLine.Workflow.ProofsSettle",
+        "Cores.ProgressLine.Workflow.Rows.InputsOf",
+        "Cores.ProgressLine.Workflow.Rows.LastImpl",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressHeldBlocked": [
+        "Cores.ProgressLine.Workflow.ProgressRelease2",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressJoinedHead": [
+        "Cores.ProgressLine.Workflow.FirstJoinRules",
+        "Cores.ProgressLine.Workflow.ProgressHeads",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressJoinedHeadEvents": [
+        "Cores.ProgressLine.Workflow.ProgressJoinedHeadWalk",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressJoinedHeadWalk": [
+        "Cores.ProgressLine.Workflow.OutOfWorkflowFrame",
+        "Cores.ProgressLine.Workflow.OwnHeadRead",
+        "Cores.ProgressLine.Workflow.ProgressJoinedHead",
+        "Cores.ProgressLine.Workflow.ProgressPassedNoMerge",
+        "Cores.ProgressLine.Workflow.ProgressReportFrame",
+        "Cores.ProgressLine.Workflow.ProgressSelfCoveredStep5",
+        "Cores.ProgressLine.Workflow.StaleEvidenceOnce",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressJoinedHeadWrites": [
+        "Cores.ProgressLine.Workflow.EntryZeroRuns",
+        "Cores.ProgressLine.Workflow.MergedNeverBackStep",
+        "Cores.ProgressLine.Workflow.ProgressJoinedHeadEvents",
+        "Cores.ProgressLine.Workflow.ProgressSelfCoveredStep11",
+        "Cores.ProgressLine.Workflow.ProgressWrites",
+        "Cores.ProgressLine.Workflow.RetroStart",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressKept": [
+        "Cores.ProgressLine.Workflow.ProgressPassHead",
+        "Cores.ProgressLine.Workflow.ProgressPassedNoMerge",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressKeptAll": [
+        "Cores.ProgressLine.Workflow.ProgressHeads",
+        "Cores.ProgressLine.Workflow.ProgressJoinedHeadWrites",
+        "Cores.ProgressLine.Workflow.ProgressKept",
+        "Cores.ProgressLine.Workflow.ProgressPullKeptFact",
+        "Cores.ProgressLine.Workflow.ProgressSelfCoveredStep9",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressPassHead": [
+        "Cores.ProgressLine.Workflow.AwaitAgentRepeat",
+        "Cores.ProgressLine.Workflow.CoverSpec",
+        "Cores.ProgressLine.Workflow.Progress",
+        "Cores.ProgressLine.Workflow.SettleRules",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressPassedNoMerge": [
+        "Cores.ProgressLine.Workflow.DoneOnlyStep",
+        "Cores.ProgressLine.Workflow.Progress",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressPullKept": [
+        "Cores.ProgressLine.Workflow.ProgressClose",
+        "Cores.ProgressLine.Workflow.ProgressHeads",
+        "Cores.ProgressLine.Workflow.ProgressPassedNoMerge",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressPullKeptEngine": [
+        "Cores.ProgressLine.Workflow.ProgressPullKeptStep",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressPullKeptFact": [
+        "Cores.ProgressLine.Workflow.ProgressPullKeptWrite",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressPullKeptReport": [
+        "Cores.ProgressLine.Workflow.CaseRules",
+        "Cores.ProgressLine.Workflow.ProgressPullKeptWalk",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressPullKeptStep": [
+        "Cores.ProgressLine.Workflow.ProgressPullKeptReport",
+        "Cores.ProgressLine.Workflow.StartRunFrame",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressPullKeptWalk": [
+        "Cores.ProgressLine.Workflow.ProgressHeads",
+        "Cores.ProgressLine.Workflow.ProgressPullKept",
+        "Cores.ProgressLine.Workflow.Rows.EnterExact",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressPullKeptWrite": [
+        "Cores.ProgressLine.Workflow.ProgressPullKeptEngine",
+        "Cores.ProgressLine.Workflow.ProgressWrites",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressRelease2": [
+        "Cores.ProgressLine.Workflow.AgentWaitRules",
+        "Cores.ProgressLine.Workflow.C5Frames",
+        "Cores.ProgressLine.Workflow.Progress",
+        "Cores.ProgressLine.Workflow.ProgressCloseAvail",
+        "Cores.ProgressLine.Workflow.Proofs",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressReport": [
+        "Cores.ProgressLine.Workflow.C5",
+        "Cores.ProgressLine.Workflow.ProgressAttestPass",
+        "Cores.ProgressLine.Workflow.ProgressReportFrame",
+        "Cores.ProgressLine.Workflow.ProgressReportRound",
+        "Cores.ProgressLine.Workflow.ProgressReportTaken",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressReportFrame": [
+        "Cores.ProgressLine.Workflow.C5Reach",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressReportRound": [
+        "Cores.ProgressLine.Workflow.ProgressEntryMoves",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressReportStill": [
+        "Cores.ProgressLine.Workflow.C5Reach",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressReportTaken": [
+        "Cores.ProgressLine.Workflow.ProgressReportStill",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressSelfCoveredStep": [
+        "Cores.ProgressLine.Workflow.AgentWaitRules",
+        "Cores.ProgressLine.Workflow.AwaitAgentRepeat",
+        "Cores.ProgressLine.Workflow.C5Frames",
+        "Cores.ProgressLine.Workflow.C5Queue",
+        "Cores.ProgressLine.Workflow.DoneOnlyWalk",
+        "Cores.ProgressLine.Workflow.LackingOnce",
+        "Cores.ProgressLine.Workflow.MainGateRules",
+        "Cores.ProgressLine.Workflow.Progress",
+        "Cores.ProgressLine.Workflow.ProgressCloseAvail",
+        "Cores.ProgressLine.Workflow.Proofs",
+        "Cores.ProgressLine.Workflow.ReportRuleSettle",
+        "Cores.ProgressLine.Workflow.ReviewHandler",
+        "Cores.ProgressLine.Workflow.SettleRules",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressSelfCoveredStep11": [
+        "Cores.ProgressLine.Workflow.Progress",
+        "Cores.ProgressLine.Workflow.ProgressSelfCoveredStep8",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressSelfCoveredStep2": [
+        "Cores.ProgressLine.Workflow.ProgressSelfCoveredStep",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressSelfCoveredStep3": [
+        "Cores.ProgressLine.Workflow.ProgressSelfCoveredStep2",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressSelfCoveredStep4": [
+        "Cores.ProgressLine.Workflow.ProgressSelfCoveredStep3",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressSelfCoveredStep5": [
+        "Cores.ProgressLine.Workflow.ProgressSelfCoveredStep4",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressSelfCoveredStep6": [
+        "Cores.ProgressLine.Workflow.ProgressReportFrame",
+        "Cores.ProgressLine.Workflow.ProgressSelfCoveredStep5",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressSelfCoveredStep7": [
+        "Cores.ProgressLine.Workflow.ProgressSelfCoveredStep6",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressSelfCoveredStep8": [
+        "Cores.ProgressLine.Workflow.Progress",
+        "Cores.ProgressLine.Workflow.ProgressSelfCoveredStep7",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressSelfCoveredStep9": [
+        "Cores.ProgressLine.Workflow.ProgressClose",
+        "Cores.ProgressLine.Workflow.ProgressSelfCoveredStep11",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressSettle": [
+        "Cores.ProgressLine.Workflow.ProgressEntryMoves",
+        "Cores.ProgressLine.Workflow.ProofsReturn",
+        "Cores.ProgressLine.Workflow.Rows.LastImpl",
+        "Cores.ProgressLine.Workflow.SettleKeeps",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressStated": [
+        "Cores.ProgressLine.Workflow.Progress",
+        "Cores.ProgressLine.Workflow.ProgressClose",
+        "Cores.ProgressLine.Workflow.ProgressKeptAll",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressWhole": [
+        "Cores.ProgressLine.Workflow.Progress",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressWrites": [
+        "Cores.ProgressLine.Workflow.ProgressKept",
+        "Cores.ProgressLine.Workflow.ProgressReportRound",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.Proofs": [
+        "Cores.ProgressLine.Workflow.AgentWaitRules",
+        "Cores.ProgressLine.Workflow.C5",
+        "Cores.ProgressLine.Workflow.CaseRules",
+        "Cores.ProgressLine.Workflow.GateRules",
+        "Cores.ProgressLine.Workflow.ProofsBase",
+        "Cores.ProgressLine.Workflow.ProofsReturn",
+        "Cores.ProgressLine.Workflow.ProofsSettle",
+        "Cores.ProgressLine.Workflow.RoundRules",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProofsAttest": [
+        "Cores.ProgressLine.Workflow.ProofsBase",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProofsBase": [
+        "Cores.ProgressLine.Workflow.AttestRules",
+        "Cores.Workflow.Step",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProofsReturn": [
+        "Cores.ProgressLine.Workflow.ProofsAttest",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProofsSettle": [
+        "Cores.ProgressLine.Workflow.ProofsAttest",
+        "Cores.ProgressLine.Workflow.ProofsBase",
+        "Cores.ProgressLine.Workflow.SettleRepeat",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.PullHeadRules": [
+        "Cores.ProgressLine.Workflow.SettleAttest",
+        "Cores.ProgressLine.Workflow.SettlePasses",
+        "Cores.ProgressLine.Workflow.UnreadRules",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.PullRequestMergeWitness": [
+        "Cores.ProgressLine.StubMirror",
+        "Cores.Workflow.Step",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.RejoinMono": [
+        "Cores.ProgressLine.Workflow.SettleAttest",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ReportRuleSettle": [
+        "Cores.ProgressLine.Workflow.Proofs",
+        "Cores.ProgressLine.Workflow.SettleFixpoint",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.RerunDone": [
+        "Cores.ProgressLine.Workflow.SettleKeeps",
+        "Cores.ProgressLine.Workflow.SettleStill",
+        "Cores.ProgressLine.Workflow.SettleWaits",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.RetroStart": [
+        "Cores.ProgressLine.Workflow.C5Frames",
+        "Cores.ProgressLine.Workflow.Progress",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ReviewHandler": [
+        "Cores.ProgressLine.Workflow.GateRules",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.RoundRules": [
+        "Cores.ProgressLine.StubMirror",
+        "Cores.Workflow.Review",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.Rows.Effects": [
+        "Cores.ProgressLine.Workflow.Rows.Frame",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.Rows.EnterExact": [
+        "Cores.ProgressLine.Workflow.Rows.Inputs",
+        "Cores.ProgressLine.Workflow.Rows.OpenSpec",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.Rows.EnterFields": [
+        "Cores.ProgressLine.Workflow.Rows.Frame",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.Rows.Frame": [
+        "Cores.ProgressLine.StubMirror",
+        "Cores.Workflow.Step",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.Rows.Inputs": [
+        "Cores.ProgressLine.Workflow.Rows.EnterFields",
+        "Cores.ProgressLine.Workflow.Rows.LastImpl",
+        "Cores.ProgressLine.Workflow.Rows.StartsExact",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.Rows.InputsOf": [
+        "Cores.ProgressLine.Workflow.Rows.Inputs",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.Rows.LastImpl": [
+        "Cores.ProgressLine.Workflow.Rows.Return",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.Rows.OpenSpec": [
+        "Cores.ProgressLine.Workflow.Rows.StartsExact",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.Rows.Return": [
+        "Cores.ProgressLine.Workflow.Rows.Frame",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.Rows.StartsExact": [
+        "Cores.ProgressLine.Workflow.Rows.Effects",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.SettleAttest": [
+        "Cores.ProgressLine.Workflow.CoverSpec",
+        "Cores.ProgressLine.Workflow.GateRules",
+        "Cores.ProgressLine.Workflow.Proofs",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.SettleFixpoint": [
+        "Cores.ProgressLine.Workflow.RerunDone",
+        "Cores.ProgressLine.Workflow.SettleKeeps",
+        "Cores.ProgressLine.Workflow.SettleStill",
+        "Cores.ProgressLine.Workflow.SettleWaits",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.SettleKeeps": [
+        "Cores.ProgressLine.Workflow.SettleRules",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.SettlePasses": [
+        "Cores.ProgressLine.Workflow.SettleAttest",
+        "Cores.ProgressLine.Workflow.SettleFixpoint",
+        "Cores.ProgressLine.Workflow.SettleKeeps",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.SettleRepeat": [
+        "Cores.ProgressLine.StubMirror",
+        "Cores.Workflow.Step",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.SettleRules": [
+        "Cores.ProgressLine.Workflow.AgentWaitRules",
+        "Cores.ProgressLine.Workflow.ProofsSettle",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.SettleStill": [
+        "Cores.ProgressLine.Workflow.RejoinMono",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.SettleWaits": [
+        "Cores.ProgressLine.Workflow.ProofsSettle",
+        "Cores.ProgressLine.Workflow.Rows.EnterFields",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.StaleEvidenceOnce": [
+        "Cores.ProgressLine.Workflow.EvidenceSortedStep",
+        "Cores.ProgressLine.Workflow.HeadsWalk",
+        "Cores.ProgressLine.Workflow.StaleEvidenceRules",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.StaleEvidenceRules": [
+        "Cores.ProgressLine.Workflow.SettleAttest",
+        "Cores.ProgressLine.Workflow.SettleFixpoint",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.StartHandedOff": [
+        "Cores.ProgressLine.Workflow.AwaitAgentRepeat",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.StartOneDecider": [
+        "Cores.ProgressLine.Workflow.StartHandedOff",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.StartRunFrame": [
+        "Cores.ProgressLine.Workflow.C5Settle",
+        "Cores.ProgressLine.Workflow.SettleRules",
+        "Cores.ProgressLine.Workflow.StartOneDecider",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.UnreadRules": [
+        "Cores.ProgressLine.Workflow.LackingRules",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.VersionRules": [
+        "Cores.ProgressLine.Workflow.RejoinMono",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.Witnesses.HeadsUnrecordedStall": [
+        "Cores.ProgressLine.Workflow.ProgressKeptAll",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.Witnesses.Main9982": [
+        "Cores.ProgressLine.Workflow.Witnesses.MergedGate",
+        "Cores.ProgressLine.Workflow.Witnesses.UnreadReturn",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.Witnesses.MergedGate": [
+        "Cores.ProgressLine.Workflow.Witnesses.OwnHeadRead",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.Witnesses.OwnHeadRead": [
+        "Cores.ProgressLine.StubMirror",
+        "Cores.Workflow.Step",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.Witnesses.UnreadReturn": [
+        "Cores.ProgressLine.Workflow.Witnesses.OwnHeadRead",
+    ],
+    "Cores.ProgressLine.StubMirror": [
+        "Cores.Workflow.Step",
+    ],
     "Cores.ProgressLine.Workflow.AgentWaitRules": [
+        "Cores.ProgressLine.StubMirror",
         "Cores.Workflow.Step",
     ],
     "Cores.ProgressLine.Workflow.AttestHeadScope": [
@@ -449,6 +1036,7 @@ MODULES = {
         "Cores.ProgressLine.Workflow.ProofsBase",
     ],
     "Cores.ProgressLine.Workflow.C5Queue": [
+        "Cores.ProgressLine.StubMirror",
         "Cores.Workflow.Stepping",
     ],
     "Cores.ProgressLine.Workflow.C5Reach": [
@@ -467,9 +1055,11 @@ MODULES = {
         "Cores.ProgressLine.Workflow.CoverSpec",
     ],
     "Cores.ProgressLine.Workflow.CaseRules": [
+        "Cores.ProgressLine.StubMirror",
         "Cores.Workflow.Step",
     ],
     "Cores.ProgressLine.Workflow.CoverSpec": [
+        "Cores.ProgressLine.StubMirror",
         "Cores.Workflow.Step",
     ],
     "Cores.ProgressLine.Workflow.DoneOnly": [
@@ -510,6 +1100,7 @@ MODULES = {
         "Cores.ProgressLine.Workflow.SettleAttest",
     ],
     "Cores.ProgressLine.Workflow.GateRules": [
+        "Cores.ProgressLine.StubMirror",
         "Cores.Workflow.Step",
     ],
     "Cores.ProgressLine.Workflow.HeadsWalk": [
@@ -861,6 +1452,7 @@ MODULES = {
         "Cores.ProgressLine.Workflow.UnreadRules",
     ],
     "Cores.ProgressLine.Workflow.PullRequestMergeWitness": [
+        "Cores.ProgressLine.StubMirror",
         "Cores.Workflow.Step",
     ],
     "Cores.ProgressLine.Workflow.RejoinMono": [
@@ -883,6 +1475,7 @@ MODULES = {
         "Cores.ProgressLine.Workflow.GateRules",
     ],
     "Cores.ProgressLine.Workflow.RoundRules": [
+        "Cores.ProgressLine.StubMirror",
         "Cores.Workflow.Review",
     ],
     "Cores.ProgressLine.Workflow.Rows.Effects": [
@@ -896,6 +1489,7 @@ MODULES = {
         "Cores.ProgressLine.Workflow.Rows.Frame",
     ],
     "Cores.ProgressLine.Workflow.Rows.Frame": [
+        "Cores.ProgressLine.StubMirror",
         "Cores.Workflow.Step",
     ],
     "Cores.ProgressLine.Workflow.Rows.Inputs": [
@@ -938,6 +1532,7 @@ MODULES = {
         "Cores.ProgressLine.Workflow.SettleKeeps",
     ],
     "Cores.ProgressLine.Workflow.SettleRepeat": [
+        "Cores.ProgressLine.StubMirror",
         "Cores.Workflow.Step",
     ],
     "Cores.ProgressLine.Workflow.SettleRules": [
@@ -988,6 +1583,7 @@ MODULES = {
         "Cores.ProgressLine.Workflow.Witnesses.OwnHeadRead",
     ],
     "Cores.ProgressLine.Workflow.Witnesses.OwnHeadRead": [
+        "Cores.ProgressLine.StubMirror",
         "Cores.Workflow.Step",
     ],
     "Cores.ProgressLine.Workflow.Witnesses.UnreadReturn": [
