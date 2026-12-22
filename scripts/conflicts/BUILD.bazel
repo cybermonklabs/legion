@@ -1,5 +1,27 @@
-load("//bazel/bun:defs.bzl", "bun_script_test")
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+
+# The conflict history fixtures read only these local modules and two saved runs.
+bun_test(
+    name = "bun_test",
+    size = "small",
+    srcs = glob(["__tests__/*.test.ts"]),
+    bun_args = ["scripts/conflicts/__tests__"],
+    data = [
+        "__fixtures__/after.json",
+        "__fixtures__/window.json",
+        "analyse.ts",
+        "git.ts",
+        "github.ts",
+        "measure.ts",
+        "render.ts",
+        "summary.ts",
+        "types.ts",
+    ],
+    directory = "",
+    install = False,
+    script = None,
+)
 
 # Job test-arm64: the conflict measurement script's lint (`bunx biome check --error-on-warnings
 # --diagnostic-level=warn --max-diagnostics=none scripts/conflicts` from the root), with the root
