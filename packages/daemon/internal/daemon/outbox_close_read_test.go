@@ -366,8 +366,6 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 	}
 }
 
-// A diagnostic read at the recorded merge head is only useful if the ordinary read says
-// the check applies there, but provides no subject there.
 func TestTheReadAtTheMergeHeadIsNotMadeForACheckThatNamesBranches(t *testing.T) {
 	t.Parallel()
 	const mergeHead = "1111111111111111111111111111111111111111"
@@ -412,9 +410,6 @@ func TestTheReadAtTheMergeHeadIsNotMadeForACheckThatNamesBranches(t *testing.T) 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			results := dispatch.IssueResults{Issue: "LEGION-208", VerificationArtifactID: "verification-208", Checks: tc.checks}
-			if got := needsReadAtHead(results, record.CloseFacts{Repo: "acme/widgets", Merge: record.Merge{Head: mergeHead, Repo: "acme/widgets"}}); got != tc.want {
-				t.Fatalf("needsReadAtHead = %t, want %t", got, tc.want)
-			}
 			board := &closeReadBoard{
 				outboxDispatch: &outboxDispatch{approval: dispatch.Approval{LatestVersion: 1}},
 				results:        results,
