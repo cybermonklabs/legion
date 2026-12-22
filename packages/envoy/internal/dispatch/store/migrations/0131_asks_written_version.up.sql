@@ -13,7 +13,9 @@
 -- a block ask (its block's document), an issue-owned question and an ask on a document with no
 -- version yet keep null. An approval.version that is not a version number is left to
 -- asks_approval_kind_check, which refuses the row after the trigger runs, so the trigger records
--- nothing for it rather than failing the cast first. 0134 fills the asks stored before this one.
+-- nothing for it rather than failing the cast first. A version number past the integer range
+-- that asks_approval_kind_check still admits keeps a null written_version too. 0134 fills the
+-- asks stored before this one.
 --
 -- The column is nullable with no default, a catalog change that rewrites and scans no row, so the
 -- transaction holds asks' ACCESS EXCLUSIVE lock for milliseconds. Its own migration, so the
@@ -22,6 +24,7 @@
 --
 -- It refuses and rewrites no row.
 -- replaces: 0131_asks_written_version.up.sql sha256:ae520138a43afd2a4dc58da92a03314ff03817edb9bcd81eec628bb417eb279a
+-- replaces: 0131_asks_written_version.up.sql sha256:5af0abc42df6e3f172a8b29f7044281b0ce9f6e930c57928dd79ecb9dceae647
 alter table asks add column written_version integer;
 
 create function asks_written_version() returns trigger language plpgsql as $$

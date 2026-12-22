@@ -42,11 +42,12 @@
 -- cores, the three builds took 1.1 s on 1,000,000 rows and 7.2 s on 5,000,000.
 -- The migration refuses and rewrites no row and locks events.
 -- replaces: 20261101143203_outbox_claim.up.sql sha256:b5f56bb4223e4f326c00e9e8979a3183f22aa846ef7394ec2b70f3863cbd9550
+-- replaces: 20261101143203_outbox_claim.up.sql sha256:485dca3ce0c7a895ab1d0e324bb7fb6e6498364b1ef93cbcf291c300b0be6bde
 --
 -- From the release that shipped `20261101143203_outbox_claim`, an unpublished event holds back its
--- owner's later events from each destination it has not reached. The rows that changed at deploy
--- were the unpublished events that were not pending subscription commands; to count them by attempt
--- before the deploy, run:
+-- owner's later events from each destination it has not reached. The events whose handling
+-- changed at deploy were the unpublished events that were not pending subscription commands; to
+-- count them by attempt before the deploy, run:
 --
 --     select attempt_count, count(*) from events
 --     where published_at is null and (payload ->> 'pending') is distinct from 'true'

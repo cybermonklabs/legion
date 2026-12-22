@@ -1,4 +1,5 @@
 -- replaces: 20261101162254_decision_records.up.sql sha256:6c33bdd10e9fdd277a1f1f2a6dbe2422739dc16ad6b6a78a33f5dae67b428f51
+-- replaces: 20261101162254_decision_records.up.sql sha256:0bfd94caf6bbc620c56b485aeced229054909ca2d51c49431c8fb123cc27fe13
 --
 -- Decision records on the block graph: the two tables the Decisions view writes.
 --
@@ -20,8 +21,11 @@
 -- lowercase email every identity names a person by (model.CanonicalLogin).
 --
 -- Two new tables: the release before this one neither reads nor writes either, nothing existing
--- is read, locked or rewritten, and no stored row can violate them, which is what a rolling
--- update requires of a migration (`internal/dispatch/store/README.md`).
+-- is read or rewritten, and no stored row can violate them, which is what a rolling update
+-- requires of a migration (`internal/dispatch/store/README.md`). Each foreign key takes SHARE ROW
+-- EXCLUSIVE on artifacts, which holds off writes to artifacts until the migration commits, as
+-- document_edit_notices' does (0129). The runner's first lock on artifacts
+-- (pgmigrate.FirstLockTables) conflicts with its vacuum and not with its reads or writes.
 create table decision_keeps (
   artifact_id uuid not null references artifacts(id) on delete cascade,
   block_id text not null,          -- the decision's heading block

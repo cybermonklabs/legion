@@ -4,7 +4,8 @@
 -- deliveries - the mentions Dispatch delivered to it - created since an hour before its window,
 -- and comment_deliveries has no index on session_id, so without this every read would scan the
 -- table. Keyed by time within the session, the read takes only its window's range;
--- message_deliveries_session_created (0147) does the same for the session's message deliveries.
+-- message_deliveries_session_taken (20261114081435) does the same for the session's message
+-- deliveries, as 0147's message_deliveries_session_created did until 20261114081436 dropped it.
 -- A delivery whose session is not resolved yet has none and is no session's, so it is left out. A
 -- plain `create index`: this unmarked migration runs inside one transaction, where
 -- `concurrently` cannot run. The build holds `SHARE` on comment_deliveries, which blocks
@@ -21,5 +22,6 @@
 --
 -- Neither index build in `0145`–`0146` refuses or rewrites a row.
 -- replaces: 0146_comment_deliveries_session.up.sql sha256:62c6ea462204931b060dc0e0a6a71250b2f6c7c95d0b1f2af6c13619bcc3a0b8
+-- replaces: 0146_comment_deliveries_session.up.sql sha256:7febf9a8b6d98b48c5e38d7d6df617d7481a60f81c7ac4a0dfc6355ec68c4f69
 create index comment_deliveries_session on comment_deliveries (session_id, created_at desc)
   where session_id is not null;
