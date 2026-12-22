@@ -53,16 +53,21 @@ package main
 //   - (v) N, the recorded re-run 136210303757: every run of both attempts and no job, short by the
 //     count of runs placed in attempt 2, so need 3 lists it once.
 //   - (vi) suite W, attempt 1, count 2: R3 and w2 completed once; whole.
-//   - (vii) a trusted success of ci/marked, then the lane's marker in place of a newer failure: the
-//     record reads the context as incomplete until the repair's one GraphQL read of it,
-//     Commit.status.context(name:) at H1's full SHA, lands, never the commit's status list or its
-//     combined status. The fake answers as GraphQL does: a failure by a Bot whose login has no [bot]
-//     suffix, with its databaseId, which the record keeps with [bot] added, that id and createdAt.
-//     Then three times a newer trusted success and a marker after it: the fake answers the second
-//     read 502 and the third with context null, after each of which the record holds the context as
-//     an incomplete read, and the fourth with a success of no creator. The fake holds each answer
-//     (markedFlow says how long), and a held answer comes back inside the repair pass's bound, the
-//     delivery reconcile's 5-second interval.
+//   - (vii) a success of ci/marked, then the lane's marker in place of a newer failure: the record
+//     reads the context as incomplete, by its marker's gap alone, until the repair's one GraphQL read
+//     of it, Commit.status.context(name:) at H1's full SHA, lands, never the commit's status list or
+//     its combined status; the record then keeps the failure with its createdAt. Then three times a
+//     newer success and a marker after it: the fake answers the second read 502 and the third with
+//     context null, after each of which the record holds the context as an incomplete read, and the
+//     fourth with a success, which the record keeps. The fake holds each answer (markedFlow says how
+//     long), and a held answer comes back inside the repair pass's bound, the delivery reconcile's
+//     5-second interval. The record keeps no creator of a status (INFRA-7179 spec v28,
+//     dispatch://INFRA-7179/comment/c2325802-f354-4d9f-964b-63b6a02d2a9d), so no step reads one.
+//
+// Once the first boot's intake holds a stored position, the step records the lane's activation as
+// the cutover does (`envoy-dispatch ci-lane activate`), and every GitHub time of the run falls more
+// than 5 minutes after the activation's stored time, so the activation rule marks no fact and each
+// incomplete read is its own context's gap, which the run logs by its reason.
 //
 // It waits for each loop's first-pass line in each boot (bootReadsLoops), and for the record to hold
 // R1 completed, R2 resolved, S whole, N whole and ci/marked's last answer, each wait bounded by
@@ -70,13 +75,17 @@ package main
 // reconcile pass, which comes every delivery.WindowReconcileInterval and has no test setting.
 //
 // The backfill's step runs on a database, a hub and a fake of its own, against the production build
-// with its CI intake on and no GitHub-loop setting but its App, over B1 to B7
-// (bootReadsBackfillHeads), against a limit of 15,000, an allowance of 600. It records a lane gap and
-// runs `envoy-dispatch ci-backfill --statuses-only --steady-hour cybermonklabs=5400` as the gap's
-// alert tells an operator to, then records a second gap at B7, an open head whose record was whole,
-// and runs the backfill in full. An answer's row takes the read's boundary pair and the answer's id
-// (cievents' laneFacts.observe), so each row a run writes is checked to carry the id of one of that
-// run's own lane messages and that message's boundary and epoch.
+// with its CI intake on and no GitHub-loop setting but its App, over B1 to B13
+// (bootReadsBackfillHeads), against a limit of 15,000, an allowance of 600, in the order
+// bootReadsBackfillStep gives: heads pushed before the intake's first position, between it and the
+// lane's activation, and after the activation. It records a lane gap and runs `envoy-dispatch
+// ci-backfill --statuses-only --steady-hour cybermonklabs=5400` as the gap's alert tells an operator
+// to, then records a second gap at B7, an open head whose record was whole, and runs the backfill in
+// full; then a second activation, as a roll forward after a listener rollback, and a third, full
+// run. Each run starts more than 10 minutes after the latest activation's stored time. An answer's
+// row takes the read's boundary pair and the answer's id (cievents' laneFacts.observe), so each row
+// a run writes is checked to carry the id of one of that run's own lane messages and that message's
+// boundary and epoch.
 //
 // The negative controls are copies of the head run through this test, each failing by name: the CI
 // reconcile restored (its reads of H1 and H2); a repair that lists H1's check runs or reads every
@@ -86,12 +95,17 @@ package main
 // a record that keeps the older status until the answer lands, or restores it on a failed or empty
 // answer; a count over every attempt, by distinct names or by the newest run of each name (S reads
 // whole); a count of every held run of a re-run suite with no jobs (N reads whole); a record that
-// keeps the earlier creator when the answer's creator is null, changes the creator's login or drops
-// its created_at; one that decides ci/gapped or M's context from the older success after the gap or
-// writes no gap row; and a backfill that writes the record without the lane, reads only heads with no
-// row, skips B3 in its --statuses-only run, ends an incomplete read only on a newer status, reads B4,
-// B5 or B6 in either run, skips B7 in its full run, ends an incomplete read at a head it does not
-// read, or takes a status from the combined status.
+// drops a status's created_at; one that decides ci/gapped or M's context from the older success
+// after the gap or writes no gap row; and a backfill that writes the record without the lane, reads
+// only heads with no row, skips B3 in its --statuses-only run, ends an incomplete read only on a
+// newer status, reads B4, B5 or B6 in its first two runs, skips B7 in its full run, ends an
+// incomplete read at a head it does not read, takes a status from the combined status, counts B8
+// whole for a delivery the intake applied after the activation, decides by the open heads at the
+// intake's first position or at the activation (B10, B11), counts a fact 5 minutes or less after
+// the activation as made after it (B12), marks nothing at the second activation (the third run
+// skips B4), ends B8's status-list read once it has seen the contexts its record holds, counts B9
+// whole after a read cut at 10 pages or reads an eleventh page, or measures the activation rule
+// from the first activation after the second (B6's third context).
 //
 // From packages/envoy, with DISPATCH_TEST_DATABASE_URL naming a Postgres server:
 //
@@ -133,6 +147,15 @@ import (
 // bootReadsWait bounds each wait of the run for a line of the server or a fact of its record: each
 // comes within seconds of its cause on a loaded machine, so one that has not come is a failure.
 const bootReadsWait = 90 * time.Second
+
+// bootReadsBaseAhead is how far after the run's start its GitHub times begin: past the lane's
+// activation, which the step records once the first boot binds, by more than the activation rule's
+// 5 minutes (cievents.GapBeforeActivation), so the rule marks no fact of the run.
+const bootReadsBaseAhead = 20 * time.Minute
+
+// bootReadsActivationReasons are the gap reasons the activation rule gives; the main step's record
+// holds none of them.
+var bootReadsActivationReasons = []string{cievents.GapBeforeActivation, cievents.GapHeadBeforeActivation, cievents.GapLaneNotActive, cievents.GapLaneSuspended}
 
 // The lines the CI intake and the window write, and the counter of gaps.
 const bootReadsGapLine = "dispatch ci intake: messages left the stream before Dispatch read them"
@@ -206,11 +229,18 @@ func TestTheServerAtBootReadsNoCIOfTwoHeadsNoEventReached(t *testing.T) {
 }
 
 // bootReadsMainStep runs the main step with the settings files files; approvalCheck says they set
-// the merge window's approval check.
+// the merge window's approval check. Once the first boot's intake holds a stored position, the
+// step records the lane's activation, as the cutover does, and requires every GitHub time of the
+// run, counted from base, to fall more than 5 minutes after the activation's stored time, so the
+// activation rule marks nothing and each incomplete read is its context's own gap.
 func bootReadsMainStep(t *testing.T, approvalCheck bool, files []string) {
 	s := newBootReadsServer(t, files)
 	first := s.start("the first boot")
 	s.bound = bootReadsAwaitBound(t, s.lane.js, s.database.Pool)
+	s.activatedAt = bootReadsLaneControl(t, s.binary, s.database.Pool, s.databaseURL, s.natsURL, contracts.LaneActivate, 1, "boot-reads-main")
+	if !s.base.After(s.activatedAt.Add(5 * time.Minute)) {
+		t.Fatalf("the run's GitHub times count from %s, not more than 5 minutes after the activation stored at %s", s.base, s.activatedAt)
+	}
 	s.awaitLoops(first, true)
 	s.gap(first)
 	s.awaitLoops(s.process, false)
@@ -241,8 +271,11 @@ type bootReadsServer struct {
 	env map[string]string
 	// process is the server that serves now.
 	process *dispatchProcess
-	// base is the GitHub time the run's objects count from.
+	// base is the GitHub time the run's objects count from: bootReadsBaseAhead after the run began,
+	// so after the activation the step records once the first boot binds.
 	base time.Time
+	// activatedAt is the stored time of the lane's activation the step records.
+	activatedAt time.Time
 	// short, partial and unplaced are S, P and N.
 	short, partial, unplaced bootReadsRerun
 	// restartSeq is the sequence of the message the purge removed last: every repair message of
@@ -266,7 +299,7 @@ type bootReadsServer struct {
 func newBootReadsServer(t *testing.T, files []string) *bootReadsServer {
 	t.Helper()
 	database := storetest.Open(t)
-	s := &bootReadsServer{t: t, database: database, databaseURL: databaseURLOf(t, database), base: time.Now().UTC().Add(-time.Hour).Truncate(time.Second)}
+	s := &bootReadsServer{t: t, database: database, databaseURL: databaseURLOf(t, database), base: time.Now().UTC().Add(bootReadsBaseAhead).Truncate(time.Second)}
 	cluster := testnats.LargeFileStoreLimit.StartCluster(t, 3)
 	s.natsURL = cluster.Servers[0].URL()
 	conn := testnats.Connect(t, s.natsURL)
@@ -532,13 +565,12 @@ func (s *bootReadsServer) markedFlow() {
 	bot := map[string]any{"__typename": "Bot", "login": "legion-verify", "databaseId": 41898282}
 
 	s.lane.awaitApplied(s.lane.status(status(9101, "success", 0)))
-	s.awaitMarked("the trusted success", cievidence.Status{ID: 9101, State: "success", CreatedAt: base, CreatorLogin: "legion-ci[bot]", CreatorID: 4242})
+	s.awaitMarked("the success", cievidence.Status{ID: 9101, State: "success", CreatedAt: base})
 	s.lane.awaitApplied(s.lane.marker(status(9102, "failure", 1)))
 	s.github.awaitStatusRead(1)
 	s.requireIncomplete("from the first marker until the fake answers its read")
 	s.github.answerStatus(http.StatusOK, bootReadsStatusContextAnswer("failure", base.Add(time.Minute), bot))
-	s.awaitMarked("the first answer, a failure by a Bot whose login GraphQL gives without [bot]", cievidence.Status{State: "failure",
-		CreatedAt: base.Add(time.Minute), CreatorLogin: "legion-verify[bot]", CreatorID: 41898282})
+	s.awaitMarked("the first answer, a failure", cievidence.Status{State: "failure", CreatedAt: base.Add(time.Minute)})
 
 	s.lane.awaitApplied(newer(1))
 	s.github.awaitStatusRead(2)
@@ -560,7 +592,7 @@ func (s *bootReadsServer) markedFlow() {
 	s.github.awaitStatusRead(4)
 	s.requireIncomplete("from the fourth marker until the fake answers its read")
 	s.github.answerStatus(http.StatusOK, bootReadsStatusContextAnswer("success", base.Add(7*time.Minute), nil))
-	s.awaitMarked("ci/marked's last answer, a success of no creator", cievidence.Status{State: "success", CreatedAt: base.Add(7 * time.Minute)})
+	s.awaitMarked("ci/marked's last answer, a success", cievidence.Status{State: "success", CreatedAt: base.Add(7 * time.Minute)})
 }
 
 // marked is what the record holds of ci/marked: its served status, whether it serves one, and
@@ -578,23 +610,34 @@ func (s *bootReadsServer) marked() (status cievidence.Status, held, incomplete b
 
 // requireIncomplete fails the run unless the record holds ci/marked as an incomplete read now, with
 // no decided status in its place: an older one kept or restored would be read once the gap went.
+// Each gap that touches ci/marked must be its marker's (cievents.GapBodyOmitted), never the
+// activation rule's.
 func (s *bootReadsServer) requireIncomplete(when string) {
 	s.t.Helper()
 	if status, held, incomplete := s.marked(); !incomplete || held && status.State != "" {
 		s.t.Fatalf("%s the record holds ci/marked as %+v (held %t, incomplete %t), want an incomplete read with no decided status",
 			when, status, held, incomplete)
 	}
-	s.t.Logf("%s the record holds ci/marked as an incomplete read", when)
+	var reasons []string
+	for _, gap := range s.head(bootReadsH1).Missing {
+		if gap.Name == bootReadsMarked || gap.Name == "" {
+			reasons = append(reasons, gap.Reason)
+		}
+	}
+	if slices.ContainsFunc(reasons, func(reason string) bool { return reason != cievents.GapBodyOmitted }) {
+		s.t.Fatalf("%s the gaps that touch ci/marked have the reasons %v, want its marker's alone (%s)", when, reasons, cievents.GapBodyOmitted)
+	}
+	s.t.Logf("%s the record holds ci/marked as an incomplete read, by the reasons %v", when, reasons)
 }
 
-// awaitMarked waits for the record to hold want as ci/marked's status, not an incomplete read. A
-// want of ID 0 leaves the id unchecked: GraphQL's answer names no status id.
+// awaitMarked waits for the record to hold want as ci/marked's status, by its id, state and
+// createdAt, not an incomplete read. A want of ID 0 leaves the id unchecked: GraphQL's answer names
+// no status id.
 func (s *bootReadsServer) awaitMarked(what string, want cievidence.Status) {
 	s.t.Helper()
 	bootReadsAwait(s.t, what, func() (string, bool) {
 		status, held, incomplete := s.marked()
-		holds := held && !incomplete && (want.ID == 0 || status.ID == want.ID) && status.State == want.State &&
-			status.CreatedAt.Equal(want.CreatedAt) && status.CreatorLogin == want.CreatorLogin && status.CreatorID == want.CreatorID
+		holds := held && !incomplete && (want.ID == 0 || status.ID == want.ID) && status.State == want.State && status.CreatedAt.Equal(want.CreatedAt)
 		return fmt.Sprintf("ci/marked %+v, held %t, incomplete %t; want %+v", status, held, incomplete, want), holds
 	})
 	s.t.Logf("%s: the record holds ci/marked as %+v", what, want)
@@ -854,6 +897,19 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 				return gap.Name == held.context && gap.Reason == cievents.GapStatusBeforeLaneGap
 			}) {
 				t.Errorf("%s's gaps are %+v, want %s read as incomplete after the lane gap", held.head, head.Missing, held.context)
+			}
+		}
+	})
+
+	t.Run("the activation rule marks nothing: every gap of H1, H2 and M is its own, each logged with its reason", func(t *testing.T) {
+		t.Logf("the lane's activation is stored at %s; the run's GitHub times count from %s", s.activatedAt.UTC().Format(time.RFC3339Nano), s.base.Format(time.RFC3339))
+		for _, sha := range []string{bootReadsH1, bootReadsH2, bootReadsMergeGroupHead} {
+			head := s.head(sha)
+			for _, gap := range head.Missing {
+				t.Logf("%s: gap %q of suite %d, reason %s", sha, gap.Name, gap.SuiteID, gap.Reason)
+				if slices.Contains(bootReadsActivationReasons, gap.Reason) {
+					t.Errorf("%s holds the activation rule's gap %+v", sha, gap)
+				}
 			}
 		}
 	})

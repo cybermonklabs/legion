@@ -10,9 +10,12 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -33,11 +36,24 @@ import (
 // cybermonklabs=5400 leaves the backfill an allowance of 600.
 const bootReadsBackfillLimit = 15000
 
+// bootReadsBackfillOtherApp is the App of B13's one check suite, which is not GitHub Actions.
+const bootReadsBackfillOtherApp = 9101
+
+// bootReadsBackfillTimes are the backfill step's GitHub times, set as the step goes: before is an
+// hour before the step, ahead of its intake's first position; preActivation falls after the intake
+// stored its first position and more than a second before the lane's first activation; activation
+// is that activation's stored time; window falls between 5 minutes 30 seconds and 5 minutes 40
+// seconds after it, so window and the 20 seconds after it lie between 5:30 and 6:00; early falls
+// between 4 and 5 minutes after it.
+type bootReadsBackfillTimes struct {
+	before, preActivation, activation, window, early time.Time
+}
+
 // bootReadsBackfillHead is one head of the backfill step and what GitHub holds of it.
 type bootReadsBackfillHead struct {
-	// name is what the step calls it, B1 to B7.
+	// name is what the step calls it, B1 to B13.
 	name string
-	// sha is its commit.
+	// sha is its commit (bootReadsBackfillSHA).
 	sha string
 	// number is its pull request's, 0 for B6, the merge-group head no pull request names.
 	number int
@@ -45,95 +61,196 @@ type bootReadsBackfillHead struct {
 	merged bool
 	// runs, suites and workflowRuns are its CI as GitHub holds it.
 	runs, suites, workflowRuns []map[string]any
-	// statuses are its status list as GitHub holds it, newest first.
-	statuses []map[string]any
+	// statusPages are its status list as GitHub holds it, newest first, one entry for each page
+	// GitHub answers; a page past the last answers no status.
+	statusPages [][]map[string]any
 	// record publishes what the record holds of it before the first run.
 	record func(lane *bootReadsLane)
 }
 
-// bootReadsBackfillHeads are B1 to B7, each with one GitHub Actions suite counted from base, B2's of
-// two runs and B6's run for the merge_group event:
+// bootReadsBackfillSHA is the commit of the backfill step's head i, B<i+1>.
+func bootReadsBackfillSHA(i int) string {
+	return strings.Repeat(fmt.Sprintf("%02x", 0xc1+i), 20)
+}
+
+// bootReadsBackfillApp is the App of B13's suite.
+func bootReadsBackfillApp() map[string]any {
+	return map[string]any{"id": bootReadsBackfillOtherApp, "slug": "external-ci", "name": "External CI"}
+}
+
+// bootReadsFillStatuses are n pending statuses of context, ids from id on, made a second apart
+// going back from before createdAt: the older statuses a long status list holds.
+func bootReadsFillStatuses(id int64, context string, createdAt time.Time, n int) []map[string]any {
+	out := make([]map[string]any, n)
+	for i := range out {
+		out[i] = bootReadsListedStatus(id+int64(i), context, "pending", createdAt.Add(-time.Duration(i+1)*time.Second), nil)
+	}
+	return out
+}
+
+// bootReadsBackfillHeads are B1 to B13 at the step's times at, each GitHub Actions suite of one
+// workflow run, with a status list of backfillPerPage statuses to a full page:
 //
-//   - B1, open: no row; GitHub's status list holds no status.
-//   - B2, open: one run of its completed suite missing; GitHub's list holds a status, with a creator,
-//     of a context the record lacks.
-//   - B3, open: whole but for ci/b3, which reads as an incomplete read after the step's first lane
-//     gap; GitHub's list's newest status of ci/b3 is the record's, by the same creator.
-//   - B4, open: whole, with no status.
+//   - B1, open, pushed after the activation: no row; GitHub's status list holds no status.
+//   - B2, open, pushed after the activation: one run of its completed suite missing; GitHub's list
+//     holds a status of a context the record lacks.
+//   - B3, open, pushed after the activation: whole but for ci/b3, which reads as an incomplete read
+//     after the step's first lane gap; GitHub's list's newest status of ci/b3 is the record's.
+//   - B4, open, pushed after the activation: whole, with no status.
 //   - B5, merged 31 days before: no row.
-//   - B6, the merge-group head: whole but for ci/b6, incomplete after the first gap; GitHub's list
-//     holds a newer status of it, which no run may read.
-//   - B7, open: no row until the first run has ended; the step then publishes its whole record and
-//     ci/b7, and its second gap makes ci/b7 an incomplete read; GitHub's list holds the newer status.
-func bootReadsBackfillHeads(base time.Time) []bootReadsBackfillHead {
-	ci := func(head string, number int, n int64, names ...string) ([]map[string]any, []map[string]any, []map[string]any) {
+//   - B6, the merge-group head: ci/b6 an incomplete read after the first gap, GitHub's list holding
+//     a newer status of it, which no run may read; ci/b6-early, whose only stored status GitHub made
+//     before the activation and the intake applied after it; ci/b6-late, made in window, which the
+//     step applies after its second lane gap and before its second activation.
+//   - B7, open, pushed after the activation: no row until the first run has ended; the step then
+//     publishes its whole record and ci/b7, and its second gap makes ci/b7 an incomplete read;
+//     GitHub's list holds the newer status.
+//   - B8, open at the activation: the record holds an older success of ci/b8, made before the
+//     activation, from a delivery the intake applied after it; GitHub's list holds ci/b8's newer
+//     failure, made before the activation, on its first, full page and a failure of ci/b8-more, which
+//     the record lacks, on its second.
+//   - B9, as B8, with a status list of 11 full pages.
+//   - B10, open, pushed after the intake's first position and before the activation: the record holds
+//     an older success of ci/b10 the intake applied after the activation; GitHub's list's newest is a
+//     newer failure, both made before the activation.
+//   - B11, as B10 but pushed before the first position, whose pull request first reaches Dispatch
+//     after the activation.
+//   - B12, open, pushed after the activation, whole on GitHub and in the record, every fact made
+//     early, between 4 and 5 minutes after the activation.
+//   - B13, open, pushed before the activation: one completed suite of another App, made before the
+//     activation, and its one check run, which the App started in window, whole on GitHub and in
+//     the record.
+func bootReadsBackfillHeads(at bootReadsBackfillTimes) []bootReadsBackfillHead {
+	ci := func(head string, number int, n int64, from time.Time, names ...string) (runs, suites, workflowRuns []map[string]any) {
 		suite, workflowRun := n*1000+101, n*1000+201
-		var runs []map[string]any
 		for i, name := range names {
-			runs = append(runs, bootReadsRunObject(head, n*1000+1+int64(i), suite, workflowRun, name, base, base.Add(5*time.Minute), "success"))
+			runs = append(runs, bootReadsRunObject(head, n*1000+1+int64(i), suite, workflowRun, name, from, from.Add(10*time.Second), "success"))
 		}
-		suites := []map[string]any{bootReadsSuiteObject(head, number, suite, len(names), "success", base, base.Add(6*time.Minute))}
-		workflowRuns := []map[string]any{bootReadsWorkflowRunObject(head, workflowRun, suite, 1, "success", base, base.Add(6*time.Minute))}
+		suites = []map[string]any{bootReadsSuiteObject(head, number, suite, len(names), "success", from, from.Add(15*time.Second))}
+		workflowRuns = []map[string]any{bootReadsWorkflowRunObject(head, workflowRun, suite, 1, "success", from, from.Add(15*time.Second))}
 		return runs, suites, workflowRuns
 	}
-	creator := bootReadsCreator("legion-ci[bot]", 4242)
-	heads := make([]bootReadsBackfillHead, 7)
-	for i := range heads {
-		n := int64(81 + i)
-		head := bootReadsBackfillHead{name: fmt.Sprintf("B%d", i+1), sha: strings.Repeat(fmt.Sprintf("c%d", i+1), 20), number: 201 + i, merged: i == 4}
-		names := []string{"build"}
-		if i == 1 {
-			names = append(names, "lint")
-		}
-		head.runs, head.suites, head.workflowRuns = ci(head.sha, head.number, n, names...)
-		if i == 5 {
-			run, suite, workflowRun := bootReadsMergeGroup(head.sha, n, base)
-			head.number, head.runs, head.suites, head.workflowRuns = 0, []map[string]any{run}, []map[string]any{suite}, []map[string]any{workflowRun}
-		}
-		head.record = func(*bootReadsLane) {}
-		heads[i] = head
-	}
-	whole := func(head bootReadsBackfillHead, runs []map[string]any, statuses ...map[string]any) func(lane *bootReadsLane) {
+	whole := func(runs []map[string]any, suite, workflowRun map[string]any, statuses ...map[string]any) func(*bootReadsLane) {
 		return func(lane *bootReadsLane) {
-			lane.publishWhole(runs, head.suites[0], head.workflowRuns[0])
+			lane.publishWhole(runs, suite, workflowRun)
 			for _, status := range statuses {
 				lane.status(status)
 			}
 		}
 	}
-	b2, b3, b4, b6 := heads[1], heads[2], heads[3], heads[5]
-	heads[1].record = whole(b2, b2.runs[:1])
-	heads[1].statuses = []map[string]any{bootReadsListedStatus(82501, "ci/b2", "success", base, creator)}
-	heads[2].record = whole(b3, b3.runs, bootReadsStatusBody(b3.sha, "ci/b3", "success", 83501, base, bootReadsTrustedSender()))
-	heads[2].statuses = []map[string]any{bootReadsListedStatus(83501, "ci/b3", "success", base, creator)}
-	heads[3].record = whole(b4, b4.runs)
-	heads[5].record = whole(b6, b6.runs, bootReadsStatusBody(b6.sha, "ci/b6", "success", 86501, base, bootReadsTrustedSender()))
-	heads[5].statuses = []map[string]any{bootReadsListedStatus(86502, "ci/b6", "failure", base.Add(2*time.Minute), creator),
-		bootReadsListedStatus(86501, "ci/b6", "success", base, creator)}
-	heads[6].statuses = []map[string]any{bootReadsListedStatus(87502, "ci/b7", "failure", base.Add(2*time.Minute), creator),
-		bootReadsListedStatus(87501, "ci/b7", "success", base, creator)}
+	statusAlone := func(status map[string]any) func(*bootReadsLane) {
+		return func(lane *bootReadsLane) { lane.status(status) }
+	}
+	listed := func(id int64, context, state string, createdAt time.Time) map[string]any {
+		return bootReadsListedStatus(id, context, state, createdAt, nil)
+	}
+	trusted := bootReadsTrustedSender()
+	heads := make([]bootReadsBackfillHead, 13)
+	for i := range heads {
+		heads[i] = bootReadsBackfillHead{name: fmt.Sprintf("B%d", i+1), sha: bootReadsBackfillSHA(i), number: 201 + i, merged: i == 4,
+			record: func(*bootReadsLane) {}}
+	}
+	for _, i := range []int{0, 1, 2, 3, 6} {
+		names := []string{"build"}
+		if i == 1 {
+			names = append(names, "lint")
+		}
+		heads[i].runs, heads[i].suites, heads[i].workflowRuns = ci(heads[i].sha, heads[i].number, int64(81+i), at.window, names...)
+	}
+	heads[4].runs, heads[4].suites, heads[4].workflowRuns = ci(heads[4].sha, heads[4].number, 85, at.before, "build")
+
+	b2, b3, b4 := &heads[1], &heads[2], &heads[3]
+	b2.record = whole(b2.runs[:1], b2.suites[0], b2.workflowRuns[0])
+	b2.statusPages = [][]map[string]any{{listed(82501, "ci/b2", "success", at.window)}}
+	b3.record = whole(b3.runs, b3.suites[0], b3.workflowRuns[0], bootReadsStatusBody(b3.sha, "ci/b3", "success", 83501, at.window, trusted))
+	b3.statusPages = [][]map[string]any{{listed(83501, "ci/b3", "success", at.window)}}
+	b4.record = whole(b4.runs, b4.suites[0], b4.workflowRuns[0])
+
+	b6 := &heads[5]
+	run, suite, workflowRun := bootReadsMergeGroup(b6.sha, 86, at.window)
+	b6.number, b6.runs, b6.suites, b6.workflowRuns = 0, []map[string]any{run}, []map[string]any{suite}, []map[string]any{workflowRun}
+	b6.record = whole(b6.runs, suite, workflowRun, bootReadsStatusBody(b6.sha, "ci/b6", "success", 86501, at.window, trusted))
+	b6.statusPages = [][]map[string]any{{listed(86502, "ci/b6", "failure", at.window.Add(20*time.Second)), listed(86501, "ci/b6", "success", at.window)}}
+
+	heads[6].statusPages = [][]map[string]any{{listed(87502, "ci/b7", "failure", at.window.Add(20*time.Second)), listed(87501, "ci/b7", "success", at.window)}}
+
+	b8, b9 := &heads[7], &heads[8]
+	b8.record = statusAlone(bootReadsStatusBody(b8.sha, "ci/b8", "success", 88501, at.before, trusted))
+	b8.statusPages = [][]map[string]any{
+		append([]map[string]any{listed(88502, "ci/b8", "failure", at.before.Add(time.Minute)), listed(88501, "ci/b8", "success", at.before)},
+			bootReadsFillStatuses(88600, "ci/b8", at.before, backfillPerPage-2)...),
+		{listed(88503, "ci/b8-more", "failure", at.before.Add(30*time.Second))},
+	}
+	b9.record = statusAlone(bootReadsStatusBody(b9.sha, "ci/b9", "success", 89501, at.before, trusted))
+	b9.statusPages = [][]map[string]any{
+		append([]map[string]any{listed(89502, "ci/b9", "failure", at.before.Add(time.Minute)), listed(89501, "ci/b9", "success", at.before)},
+			bootReadsFillStatuses(89600, "ci/b9", at.before, backfillPerPage-2)...),
+		append([]map[string]any{listed(89503, "ci/b9-more", "failure", at.before.Add(30*time.Second))},
+			bootReadsFillStatuses(89700, "ci/b9-more", at.before, backfillPerPage-1)...),
+	}
+	for page := 3; page <= 11; page++ {
+		b9.statusPages = append(b9.statusPages, bootReadsFillStatuses(int64(900000+page*1000), "ci/b9", at.before.Add(-time.Duration(page)*time.Hour), backfillPerPage))
+	}
+
+	b10, b11 := &heads[9], &heads[10]
+	b10.record = statusAlone(bootReadsStatusBody(b10.sha, "ci/b10", "success", 90501, at.preActivation, trusted))
+	b10.statusPages = [][]map[string]any{{listed(90502, "ci/b10", "failure", at.preActivation.Add(time.Second)), listed(90501, "ci/b10", "success", at.preActivation)}}
+	b11.record = statusAlone(bootReadsStatusBody(b11.sha, "ci/b11", "success", 91501, at.before, trusted))
+	b11.statusPages = [][]map[string]any{{listed(91502, "ci/b11", "failure", at.before.Add(time.Minute)), listed(91501, "ci/b11", "success", at.before)}}
+
+	b12 := &heads[11]
+	b12.runs, b12.suites, b12.workflowRuns = ci(b12.sha, b12.number, 92, at.early, "build")
+	b12.record = whole(b12.runs, b12.suites[0], b12.workflowRuns[0])
+
+	b13 := &heads[12]
+	external := bootReadsRunObject(b13.sha, 93001, 93101, 0, "external", at.window, at.window.Add(10*time.Second), "success")
+	external["app"] = bootReadsBackfillApp()
+	externalSuite := bootReadsSuiteObject(b13.sha, b13.number, 93101, 1, "success", at.preActivation, at.window.Add(15*time.Second))
+	externalSuite["app"] = bootReadsBackfillApp()
+	b13.runs, b13.suites = []map[string]any{external}, []map[string]any{externalSuite}
+	b13.record = func(lane *bootReadsLane) {
+		lane.checkRun("completed", external)
+		lane.checkSuite(externalSuite)
+	}
 	return heads
 }
 
 // bootReadsBackfillGitHub is the backfill step's GitHub: the App's installation and token, the rate
 // reading's and the redelivery sweep's reads, GET /rate_limit, and each head's CI and status list,
-// with the rate headers on every answer. It keeps each request with its User-Agent.
+// with the rate headers on every answer. It keeps each request with its User-Agent. The step sets
+// its heads once the lane's activation fixes their times (set).
 type bootReadsBackfillGitHub struct {
 	// t is the step's test.
 	t *testing.T
 	// counter is the fake's server.
 	counter *githubtest.Counter
+	// mu guards heads.
+	mu sync.Mutex
 	// heads are what GitHub holds of each head, by commit.
 	heads map[string]bootReadsBackfillHead
 }
 
-func newBootReadsBackfillGitHub(t *testing.T, heads []bootReadsBackfillHead) *bootReadsBackfillGitHub {
+func newBootReadsBackfillGitHub(t *testing.T) *bootReadsBackfillGitHub {
 	g := &bootReadsBackfillGitHub{t: t, heads: map[string]bootReadsBackfillHead{}}
+	g.counter = githubtest.NewCounter(t, githubtest.Spec{Handle: g.serve})
+	return g
+}
+
+// set makes heads what GitHub holds.
+func (g *bootReadsBackfillGitHub) set(heads []bootReadsBackfillHead) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	for _, head := range heads {
 		g.heads[head.sha] = head
 	}
-	g.counter = githubtest.NewCounter(t, githubtest.Spec{Handle: g.serve})
-	return g
+}
+
+// held is what GitHub holds of sha.
+func (g *bootReadsBackfillGitHub) held(sha string) (bootReadsBackfillHead, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	head, found := g.heads[sha]
+	return head, found
 }
 
 func (g *bootReadsBackfillGitHub) serve(w http.ResponseWriter, r *http.Request) {
@@ -155,14 +272,18 @@ func (g *bootReadsBackfillGitHub) serve(w http.ResponseWriter, r *http.Request) 
 	}
 }
 
-// head answers a read of a head's check runs, suites, workflow runs or status list: page 1 holds
-// them all, and each later page none.
+// head answers a read of a head's check runs, suites, workflow runs or status list: page 1 of a
+// list of CI holds it all and each later page none; page n of a status list is the head's nth
+// status page, and a page past the last holds none.
 func (g *bootReadsBackfillGitHub) head(w http.ResponseWriter, r *http.Request) {
 	repo, rest, ok := bootReadsSplitRepoPath(r.URL.Path)
 	query := r.URL.Query()
-	first := query.Get("page") == "" || query.Get("page") == "1"
+	page := 1
+	if named := query.Get("page"); named != "" {
+		page, _ = strconv.Atoi(named)
+	}
 	list := func(member string, objects []map[string]any) {
-		if objects == nil || !first {
+		if objects == nil || page != 1 {
 			objects = []map[string]any{}
 		}
 		bootReadsWrite(w, http.StatusOK, map[string]any{"total_count": len(objects), member: objects})
@@ -172,11 +293,12 @@ func (g *bootReadsBackfillGitHub) head(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if rest == "/actions/runs" {
-		list("workflow_runs", g.heads[query.Get("head_sha")].workflowRuns)
+		head, _ := g.held(query.Get("head_sha"))
+		list("workflow_runs", head.workflowRuns)
 		return
 	}
 	sha, kind, found := strings.Cut(strings.TrimPrefix(rest, "/commits/"), "/")
-	head, held := g.heads[sha]
+	head, held := g.held(sha)
 	switch {
 	case !strings.HasPrefix(rest, "/commits/") || !found || !held:
 		bootReadsNotFound(w)
@@ -184,8 +306,8 @@ func (g *bootReadsBackfillGitHub) head(w http.ResponseWriter, r *http.Request) {
 		list("check_runs", head.runs)
 	case kind == "check-suites":
 		list("check_suites", head.suites)
-	case kind == "statuses" && first && head.statuses != nil:
-		bootReadsWrite(w, http.StatusOK, head.statuses)
+	case kind == "statuses" && page >= 1 && page <= len(head.statusPages):
+		bootReadsWrite(w, http.StatusOK, head.statusPages[page-1])
 	case kind == "statuses":
 		bootReadsWrite(w, http.StatusOK, []any{})
 	default:
@@ -228,10 +350,16 @@ func bootReadsRows(t *testing.T, pool *store.Pool, sha string) map[string]bootRe
 	return out
 }
 
-// bootReadsBackfillStep runs the backfill's step: B1 to B7 on a database, a hub and a fake of their
+// bootReadsBackfillStep runs the backfill's step: B1 to B13 on a database, a hub and a fake of their
 // own, the production build serving with its CI intake on, and `envoy-dispatch ci-backfill` run as
-// an operator runs it: first with --statuses-only, as the gap's alert says, then, after a second
-// lane gap at B7, in full.
+// an operator runs it. Before the intake stores its first position, B5's pull request has merged and
+// B6, B8, B9 and B11 are pushed; B10 and B13 are pushed after that position and before the lane's
+// activation, which the step records as the cutover does; B1 to B4, B7 and B12 are pushed after
+// the activation, and B11's pull request first reaches Dispatch after it. The step runs the
+// backfill first with --statuses-only, as the gap's alert tells an operator to, then, after a
+// second lane gap at B7, in full; then it records a second activation, as a roll forward after a
+// listener rollback (a suspension, then an activation), and runs the backfill in full a third time.
+// Each run starts more than ciBackfillWait after the latest activation's stored time.
 func bootReadsBackfillStep(t *testing.T) {
 	database := storetest.Open(t)
 	databaseURL := databaseURLOf(t, database)
@@ -243,24 +371,23 @@ func bootReadsBackfillStep(t *testing.T) {
 		t.Fatalf("open JetStream: %v", err)
 	}
 	lane := &bootReadsLane{t: t, js: js}
-	base := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
-	heads := bootReadsBackfillHeads(base)
-	b1, b2, b3, b4, b5, b6, b7 := heads[0], heads[1], heads[2], heads[3], heads[4], heads[5], heads[6]
-	github := newBootReadsBackfillGitHub(t, heads)
-	for _, head := range heads {
-		if head.number == 0 {
-			continue
-		}
+	at := bootReadsBackfillTimes{before: time.Now().UTC().Add(-time.Hour).Truncate(time.Second)}
+	github := newBootReadsBackfillGitHub(t)
+	seed := func(i int) {
+		t.Helper()
 		state, mergedAt := "open", any(nil)
-		if head.merged {
+		if i == 4 {
 			state, mergedAt = "merged", time.Now().Add(-31*24*time.Hour)
 		}
 		if _, err := database.Pool.Exec(testwait.Context(t), `insert into pull_request_heads (repo, number, head_sha, state, event_at, merged_at,
 			checked_at, attribution_rule) values ($1, $2, $3, $4, coalesce($5, now()), $5, now(), $6)`,
-			bootReadsRepo, head.number, head.sha, state, mergedAt, delivery.AttributionRuleVersion); err != nil {
-			t.Fatalf("seed %s's pull request: %v", head.name, err)
+			bootReadsRepo, 201+i, bootReadsBackfillSHA(i), state, mergedAt, delivery.AttributionRuleVersion); err != nil {
+			t.Fatalf("seed B%d's pull request: %v", i+1, err)
 		}
 	}
+	seed(4)
+	seed(7)
+	seed(8)
 	_, pemText := githubtest.Key(t)
 	app := map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.boot-reads-backfill", "DISPATCH_APP_PEM_B64": pemText, "DISPATCH_GITHUB_API_BASE": github.counter.URL()}
 	binary := cmdtest.Build(t, "envoy-dispatch")
@@ -268,6 +395,22 @@ func bootReadsBackfillStep(t *testing.T) {
 	logOutputOnFailure(t, "envoy-dispatch, the production build of the backfill step", process)
 	process.waitHealthy(t)
 	bootReadsAwaitBound(t, js, database.Pool)
+	at.preActivation = time.Now().UTC().Truncate(time.Second).Add(2 * time.Second)
+	seed(9)
+	seed(12)
+	testwait.Pause(time.Until(at.preActivation.Add(2 * time.Second)))
+	at.activation = bootReadsLaneControl(t, binary, database.Pool, databaseURL, natsURL, contracts.LaneActivate, 1, "boot-reads-backfill-1")
+	if !at.activation.After(at.preActivation.Add(time.Second)) {
+		t.Fatalf("the activation is stored at %s, not after B10's and B13's facts of %s", at.activation, at.preActivation)
+	}
+	at.window = at.activation.Add(5*time.Minute + 31*time.Second).Truncate(time.Second).Add(time.Second)
+	at.early = at.activation.Add(4*time.Minute + 30*time.Second).Truncate(time.Second)
+	heads := bootReadsBackfillHeads(at)
+	github.set(heads)
+	b := func(n int) bootReadsBackfillHead { return heads[n-1] }
+	for _, i := range []int{0, 1, 2, 3, 6, 11, 10} {
+		seed(i)
+	}
 
 	lastSeq := func() uint64 {
 		info, err := js.StreamInfo(bus.Stream)
@@ -294,10 +437,14 @@ func bootReadsBackfillStep(t *testing.T) {
 		}
 		return read
 	}
-	incomplete := func(head bootReadsBackfillHead, context string) bool {
-		return slices.ContainsFunc(record(head).Missing, func(gap cievents.Gap) bool {
-			return gap.Name == context && gap.Reason == cievents.GapStatusBeforeLaneGap
-		})
+	incompleteBy := func(head bootReadsBackfillHead, context, reason string) bool {
+		return slices.ContainsFunc(record(head).Missing, func(gap cievents.Gap) bool { return gap.Name == context && gap.Reason == reason })
+	}
+	logGaps := func(when string, heads ...bootReadsBackfillHead) {
+		for _, head := range heads {
+			read := record(head)
+			t.Logf("%s, %s: known %t, whole %t, gaps %+v", when, head.name, read.Known, read.Whole(), read.Missing)
+		}
 	}
 	statusOf := func(head bootReadsBackfillHead, context string) cievidence.Status {
 		for _, served := range record(head).Statuses {
@@ -313,6 +460,33 @@ func bootReadsBackfillStep(t *testing.T) {
 			rows[head.name] = bootReadsRows(t, database.Pool, head.sha)
 		}
 		return rows
+	}
+	readsOf := func(requests []githubtest.Request) map[string][]string {
+		read := map[string][]string{}
+		for _, r := range requests {
+			for _, head := range heads {
+				if slices.Contains(bootReadsValues(r), head.sha) {
+					read[head.name] = append(read[head.name], bootReadsTarget(r))
+				}
+			}
+		}
+		return read
+	}
+	statusPagesRead := func(requests []githubtest.Request, head bootReadsBackfillHead) []int {
+		var pages []int
+		for _, r := range requests {
+			if r.Path != bootReadsRepoPath+"/commits/"+head.sha+"/statuses" {
+				continue
+			}
+			query, _ := url.ParseQuery(r.Query)
+			page := 1
+			if named := query.Get("page"); named != "" {
+				page, _ = strconv.Atoi(named)
+			}
+			pages = append(pages, page)
+		}
+		slices.Sort(pages)
+		return slices.Compact(pages)
 	}
 	run := func(args ...string) (string, []githubtest.Request, uint64) {
 		t.Helper()
@@ -335,125 +509,198 @@ func bootReadsBackfillStep(t *testing.T) {
 		lane.awaitApplied(lastSeq())
 		return string(output), github.counter.Requests()[seen:], from
 	}
+	waitPast := func(activation time.Time) {
+		start := activation.Add(ciBackfillWait + 15*time.Second)
+		t.Logf("waiting until %s, more than %s after the latest activation's stored time %s, to start the next run", start.Format(time.RFC3339), ciBackfillWait, activation.Format(time.RFC3339Nano))
+		testwait.Pause(time.Until(start))
+	}
+	open := func(names ...string) map[string]bool {
+		allowed := map[string]bool{}
+		for _, name := range names {
+			allowed[name] = true
+		}
+		return allowed
+	}
 
 	for _, head := range heads {
 		head.record(lane)
 	}
 	lane.awaitApplied(lane.last)
 	gap("first")
+	lane.awaitApplied(lane.status(bootReadsStatusBody(b(6).sha, "ci/b6-early", "success", 86511, at.before, bootReadsTrustedSender())))
+	logGaps("before either run", heads...)
 	switch {
-	case record(b1).Known || record(b5).Known || record(b7).Known:
-		t.Fatalf("B1, B5 or B7 holds a row before the first run: %+v, %+v, %+v", record(b1), record(b5), record(b7))
-	case !slices.ContainsFunc(record(b2).Missing, func(gap cievents.Gap) bool { return gap.SuiteID == 82101 && gap.Reason == cievents.GapSuiteShort }):
-		t.Fatalf("B2's gaps before the first run are %+v, want its suite short", record(b2).Missing)
-	case len(record(b3).Missing) != 1 || !incomplete(b3, "ci/b3"):
-		t.Fatalf("B3's gaps before the first run are %+v, want ci/b3 read as incomplete after the lane gap alone", record(b3).Missing)
-	case !record(b4).Known || !record(b4).Whole():
-		t.Fatalf("B4 before the first run is known %t with gaps %+v, want whole", record(b4).Known, record(b4).Missing)
-	case len(record(b6).Missing) != 1 || !incomplete(b6, "ci/b6"):
-		t.Fatalf("B6's gaps before the first run are %+v, want ci/b6 read as incomplete after the lane gap alone", record(b6).Missing)
+	case record(b(1)).Known || record(b(5)).Known || record(b(7)).Known:
+		t.Fatalf("B1, B5 or B7 holds a row before the first run: %+v, %+v, %+v", record(b(1)), record(b(5)), record(b(7)))
+	case !slices.ContainsFunc(record(b(2)).Missing, func(gap cievents.Gap) bool { return gap.SuiteID == 82101 && gap.Reason == cievents.GapSuiteShort }):
+		t.Fatalf("B2's gaps before the first run are %+v, want its suite short", record(b(2)).Missing)
+	case len(record(b(3)).Missing) != 1 || !incompleteBy(b(3), "ci/b3", cievents.GapStatusBeforeLaneGap):
+		t.Fatalf("B3's gaps before the first run are %+v, want ci/b3 read as incomplete after the lane gap alone", record(b(3)).Missing)
+	case !record(b(4)).Known || !record(b(4)).Whole():
+		t.Fatalf("B4 before the first run is known %t with gaps %+v, want whole", record(b(4)).Known, record(b(4)).Missing)
+	case !incompleteBy(b(6), "ci/b6", cievents.GapStatusBeforeLaneGap):
+		t.Fatalf("B6's gaps before the first run are %+v, want ci/b6 read as incomplete after the lane gap", record(b(6)).Missing)
+	case !incompleteBy(b(6), "ci/b6-early", cievents.GapBeforeActivation):
+		t.Fatalf("B6's gaps before the first run are %+v, want ci/b6-early read as incomplete by the rule for a status made before the activation (%s)",
+			record(b(6)).Missing, cievents.GapBeforeActivation)
+	}
+	for _, n := range []int{8, 9, 10, 11, 12, 13} {
+		if record(b(n)).Whole() {
+			t.Fatalf("%s reads whole before either run, want not whole: %+v", b(n).name, record(b(n)))
+		}
 	}
 
+	waitPast(at.activation)
 	beforeStatuses := snapshot()
 	statusesOutput, statusesRequests, statusesFrom := run("--statuses-only")
-	t.Run("--statuses-only reads B2's and B3's status lists and nothing else", func(t *testing.T) {
-		read := map[string][]string{}
+	statusesRead := readsOf(statusesRequests)
+	t.Run("--statuses-only reads no check run, suite or workflow run, B2's and B3's status lists, and no status list of B4, B5 or B6", func(t *testing.T) {
+		t.Logf("--statuses-only read %v", statusesRead)
 		for _, r := range statusesRequests {
-			if bootReadsCredentialRead(r) || r.Path == "/rate_limit" {
-				continue
-			}
 			if r.Kind == githubtest.CheckRuns || r.Kind == githubtest.CheckSuites || r.Kind == githubtest.WorkflowRuns {
 				t.Errorf("--statuses-only took %s (%s)", bootReadsTarget(r), r.Kind)
 			}
-			for _, head := range heads {
-				if slices.Contains(bootReadsValues(r), head.sha) {
-					read[head.name] = append(read[head.name], bootReadsTarget(r))
-				}
-			}
 		}
-		t.Logf("--statuses-only read %v", read)
-		for _, head := range []bootReadsBackfillHead{b2, b3} {
-			if !slices.ContainsFunc(read[head.name], func(target string) bool {
-				return strings.HasPrefix(target, "GET "+bootReadsRepoPath+"/commits/"+head.sha+"/statuses")
-			}) {
+		for _, head := range []bootReadsBackfillHead{b(2), b(3)} {
+			if len(statusPagesRead(statusesRequests, head)) == 0 {
 				t.Errorf("--statuses-only read no status list of %s", head.name)
 			}
 		}
-		for _, head := range []bootReadsBackfillHead{b1, b4, b5, b6, b7} {
-			if len(read[head.name]) > 0 {
-				t.Errorf("--statuses-only read %s: %v", head.name, read[head.name])
+		for _, head := range []bootReadsBackfillHead{b(4), b(5), b(6)} {
+			if len(statusesRead[head.name]) > 0 {
+				t.Errorf("--statuses-only read %s: %v", head.name, statusesRead[head.name])
 			}
 		}
 	})
-	t.Run("after --statuses-only B2's listed status has a row and B3's context reads as the status the record held, with the list's creator", func(t *testing.T) {
-		if status := statusOf(b2, "ci/b2"); status.ID != 82501 || status.CreatorLogin != "legion-ci[bot]" || status.CreatorID != 4242 {
-			t.Errorf("B2 holds ci/b2 as %+v, want the listed success 82501 of legion-ci[bot] (4242)", status)
+	t.Run("after --statuses-only B2's listed status has a row and B3's context reads as the status the record held", func(t *testing.T) {
+		if status := statusOf(b(2), "ci/b2"); status.ID != 82501 || status.State != "success" || !status.CreatedAt.Equal(at.window) {
+			t.Errorf("B2 holds ci/b2 as %+v, want the listed success 82501 made at %s", status, at.window)
 		}
-		status := statusOf(b3, "ci/b3")
-		if incomplete(b3, "ci/b3") || status.ID != 83501 || status.State != "success" || !status.CreatedAt.Equal(base) ||
-			status.CreatorLogin != "legion-ci[bot]" || status.CreatorID != 4242 {
-			t.Errorf("B3 holds ci/b3 as %+v with gaps %+v, want the success 83501 of legion-ci[bot] (4242) and no incomplete read", status, record(b3).Missing)
+		status := statusOf(b(3), "ci/b3")
+		if incompleteBy(b(3), "ci/b3", cievents.GapStatusBeforeLaneGap) || status.ID != 83501 || status.State != "success" || !status.CreatedAt.Equal(at.window) {
+			t.Errorf("B3 holds ci/b3 as %+v with gaps %+v, want the success 83501 and no incomplete read", status, record(b(3)).Missing)
+		}
+	})
+	t.Run("after --statuses-only B8 to B13 still read as not whole", func(t *testing.T) {
+		for _, n := range []int{8, 9, 10, 11, 12, 13} {
+			if read := record(b(n)); read.Whole() {
+				t.Errorf("%s reads whole after --statuses-only, want not whole (the run read %v)", b(n).name, statusesRead[b(n).name])
+			}
 		}
 	})
 	bootReadsBackfillRows(t, "--statuses-only", lane, database.Pool, heads, statusesFrom, beforeStatuses,
-		map[string][]string{"B2": {"status ci/b2"}}, map[string]bool{"B2": true, "B3": true})
-	bootReadsBackfillLine(t, "--statuses-only", statusesOutput, statusesRequests, 2)
+		map[string][]string{"B2": {"status ci/b2"}}, open("B1", "B2", "B3", "B7", "B8", "B9", "B10", "B11", "B12", "B13"))
+	bootReadsBackfillLine(t, "--statuses-only", statusesOutput, statusesRequests, len(statusesRead), -1)
 
+	b7 := b(7)
 	lane.publishWhole(b7.runs, b7.suites[0], b7.workflowRuns[0])
-	lane.awaitApplied(lane.status(bootReadsStatusBody(b7.sha, "ci/b7", "success", 87501, base, bootReadsTrustedSender())))
+	lane.awaitApplied(lane.status(bootReadsStatusBody(b7.sha, "ci/b7", "success", 87501, at.window, bootReadsTrustedSender())))
 	if !record(b7).Whole() {
 		t.Fatalf("B7 before the second gap has gaps %+v, want whole", record(b7).Missing)
 	}
 	gap("second")
-	if !incomplete(b7, "ci/b7") || !incomplete(b3, "ci/b3") {
-		t.Fatalf("after the second gap B7's gaps are %+v and B3's %+v, want ci/b7 and ci/b3 incomplete reads", record(b7).Missing, record(b3).Missing)
+	if !incompleteBy(b7, "ci/b7", cievents.GapStatusBeforeLaneGap) || !incompleteBy(b(3), "ci/b3", cievents.GapStatusBeforeLaneGap) {
+		t.Fatalf("after the second gap B7's gaps are %+v and B3's %+v, want ci/b7 and ci/b3 incomplete reads", record(b7).Missing, record(b(3)).Missing)
 	}
+	lane.awaitApplied(lane.status(bootReadsStatusBody(b(6).sha, "ci/b6-late", "success", 86521, at.window, bootReadsTrustedSender())))
 
 	beforeFull := snapshot()
 	fullOutput, fullRequests, fullFrom := run()
-	t.Run("the full run reads B1, B2, B3 and B7 and nothing of B4, B5 or B6", func(t *testing.T) {
-		read := map[string][]string{}
-		for _, r := range fullRequests {
-			for _, head := range heads {
-				if slices.Contains(bootReadsValues(r), head.sha) {
-					read[head.name] = append(read[head.name], bootReadsTarget(r))
-				}
+	fullRead := readsOf(fullRequests)
+	t.Run("the full run reads B1, B2, B3 and B7 to B13 and nothing of B4, B5 or B6", func(t *testing.T) {
+		for _, n := range []int{1, 2, 3, 7, 8, 9, 10, 11, 12, 13} {
+			t.Logf("%s (%s): %s", b(n).name, b(n).sha, strings.Join(fullRead[b(n).name], "; "))
+			if len(fullRead[b(n).name]) == 0 {
+				t.Errorf("the full run read nothing of %s", b(n).name)
 			}
 		}
-		for _, head := range []bootReadsBackfillHead{b1, b2, b3, b7} {
-			t.Logf("%s (%s): %s", head.name, head.sha, strings.Join(read[head.name], "; "))
-			if len(read[head.name]) == 0 {
-				t.Errorf("the full run read nothing of %s", head.name)
+		for _, n := range []int{4, 5, 6} {
+			if len(fullRead[b(n).name]) > 0 {
+				t.Errorf("the full run read %s: %v", b(n).name, fullRead[b(n).name])
 			}
 		}
-		for _, head := range []bootReadsBackfillHead{b4, b5, b6} {
-			if len(read[head.name]) > 0 {
-				t.Errorf("the full run read %s: %v", head.name, read[head.name])
-			}
+	})
+	t.Run("the full run reads B8's status list to its end and B9's first ten pages, never its eleventh", func(t *testing.T) {
+		if pages := statusPagesRead(fullRequests, b(8)); !slices.Equal(pages, []int{1, 2}) {
+			t.Errorf("the full run read B8's status pages %v, want 1 and 2, its end", pages)
+		}
+		if pages := statusPagesRead(fullRequests, b(9)); !slices.Equal(pages, []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}) {
+			t.Errorf("the full run read B9's status pages %v, want 1 to 10 and not 11", pages)
 		}
 	})
 	t.Run("after the full run B7's context reads as the newer status GitHub's list holds", func(t *testing.T) {
 		status := statusOf(b7, "ci/b7")
-		if incomplete(b7, "ci/b7") || status.ID != 87502 || status.State != "failure" || !status.CreatedAt.Equal(base.Add(2*time.Minute)) ||
-			status.CreatorLogin != "legion-ci[bot]" || status.CreatorID != 4242 {
-			t.Errorf("B7 holds ci/b7 as %+v with gaps %+v, want the failure 87502 of legion-ci[bot] (4242) and no incomplete read", status, record(b7).Missing)
+		if incompleteBy(b7, "ci/b7", cievents.GapStatusBeforeLaneGap) || status.ID != 87502 || status.State != "failure" || !status.CreatedAt.Equal(at.window.Add(20*time.Second)) {
+			t.Errorf("B7 holds ci/b7 as %+v with gaps %+v, want the failure 87502 and no incomplete read", status, record(b7).Missing)
+		}
+	})
+	t.Run("after the full run B8, B10, B11, B12 and B13 read whole, each listed context as the list's newest, and B9 still not whole", func(t *testing.T) {
+		logGaps("after the full run", b(8), b(9), b(10), b(11), b(12), b(13))
+		for _, n := range []int{8, 10, 11, 12, 13} {
+			if read := record(b(n)); !read.Known || !read.Whole() {
+				t.Errorf("%s after the full run is known %t with gaps %+v, want whole", b(n).name, read.Known, read.Missing)
+			}
+		}
+		for _, want := range []struct {
+			head    bootReadsBackfillHead
+			context string
+			id      int64
+		}{{b(8), "ci/b8", 88502}, {b(8), "ci/b8-more", 88503}, {b(10), "ci/b10", 90502}, {b(11), "ci/b11", 91502}} {
+			if status := statusOf(want.head, want.context); status.ID != want.id || status.State != "failure" {
+				t.Errorf("%s holds %s as %+v, want the listed failure %d", want.head.name, want.context, status, want.id)
+			}
+		}
+		if record(b(9)).Whole() {
+			t.Errorf("B9 reads whole after a status-list read cut at 10 pages: %+v", record(b(9)))
 		}
 	})
 	bootReadsBackfillRows(t, "the full run", lane, database.Pool, heads, fullFrom, beforeFull,
-		map[string][]string{"B1": {"check_run 81001", "check_suite 81101", "workflow_run 81201/1"}, "B2": {"check_run 82002"}, "B7": {"status ci/b7"}},
-		map[string]bool{"B1": true, "B2": true, "B3": true, "B7": true})
-	bootReadsBackfillLine(t, "the full run", fullOutput, fullRequests, 4)
+		map[string][]string{"B1": {"check_run 81001", "check_suite 81101", "workflow_run 81201/1"}, "B2": {"check_run 82002"}, "B7": {"status ci/b7"},
+			"B8": {"status ci/b8", "status ci/b8-more"}, "B10": {"status ci/b10"}, "B11": {"status ci/b11"}},
+		open("B1", "B2", "B3", "B7", "B8", "B9", "B10", "B11", "B12", "B13"))
+	bootReadsBackfillLine(t, "the full run", fullOutput, fullRequests, 10, 1)
 
-	t.Run("after both runs B6's context still reads as an incomplete read, and neither run read B4, B5 or B6", func(t *testing.T) {
-		if !incomplete(b6, "ci/b6") {
-			t.Errorf("B6's gaps after both runs are %+v, want ci/b6 an incomplete read", record(b6).Missing)
+	t.Run("after both runs B6's first two contexts still read as incomplete reads, and neither run read B4, B5 or B6", func(t *testing.T) {
+		if !incompleteBy(b(6), "ci/b6", cievents.GapStatusBeforeLaneGap) || !slices.ContainsFunc(record(b(6)).Missing, func(gap cievents.Gap) bool { return gap.Name == "ci/b6-early" }) {
+			t.Errorf("B6's gaps after both runs are %+v, want ci/b6 and ci/b6-early incomplete reads", record(b(6)).Missing)
 		}
 		for _, r := range append(slices.Clone(statusesRequests), fullRequests...) {
-			if values := bootReadsValues(r); slices.Contains(values, b4.sha) || slices.Contains(values, b5.sha) || slices.Contains(values, b6.sha) {
+			if values := bootReadsValues(r); slices.Contains(values, b(4).sha) || slices.Contains(values, b(5).sha) || slices.Contains(values, b(6).sha) {
 				t.Errorf("the fake took %s from %s", bootReadsTarget(r), r.UserAgent)
 			}
 		}
 	})
+
+	bootReadsLaneControl(t, binary, database.Pool, databaseURL, natsURL, contracts.LaneSuspend, 2, "boot-reads-backfill-rollback")
+	second := bootReadsLaneControl(t, binary, database.Pool, databaseURL, natsURL, contracts.LaneActivate, 3, "boot-reads-backfill-roll-forward")
+	t.Run("after the second activation B6's third context reads as an incomplete read by the rule for a status made before the latest activation", func(t *testing.T) {
+		logGaps("after the second activation", b(6))
+		if !incompleteBy(b(6), "ci/b6-late", cievents.GapBeforeActivation) {
+			t.Errorf("B6's gaps after the second activation are %+v, want ci/b6-late read as incomplete by %s", record(b(6)).Missing, cievents.GapBeforeActivation)
+		}
+	})
+
+	waitPast(second)
+	beforeThird := snapshot()
+	thirdOutput, thirdRequests, thirdFrom := run()
+	thirdRead := readsOf(thirdRequests)
+	t.Run("the third run reads each open pull request's current head again, B4 among them, and neither B5 nor B6", func(t *testing.T) {
+		for _, n := range []int{1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13} {
+			t.Logf("%s (%s): %s", b(n).name, b(n).sha, strings.Join(thirdRead[b(n).name], "; "))
+			if len(thirdRead[b(n).name]) == 0 {
+				t.Errorf("the third run read nothing of %s", b(n).name)
+			}
+		}
+		for _, n := range []int{5, 6} {
+			if len(thirdRead[b(n).name]) > 0 {
+				t.Errorf("the third run read %s: %v", b(n).name, thirdRead[b(n).name])
+			}
+		}
+	})
+	bootReadsBackfillRows(t, "the third run", lane, database.Pool, heads, thirdFrom, beforeThird, nil,
+		open("B1", "B2", "B3", "B4", "B7", "B8", "B9", "B10", "B11", "B12", "B13"))
+	bootReadsBackfillLine(t, "the third run", thirdOutput, thirdRequests, 11, -1)
+
 	t.Run("the fake takes no check-run, suite, workflow-run or status request without the backfill's User-Agent", func(t *testing.T) {
 		for _, r := range github.counter.Requests() {
 			if (bootReadsCIKind(r.Kind) || r.Kind == githubtest.WorkflowRuns) && r.UserAgent != ciBackfillUserAgent {
@@ -504,9 +751,10 @@ func bootReadsBackfillRows(t *testing.T, label string, lane *bootReadsLane, pool
 }
 
 // bootReadsBackfillLine checks one backfill run's last line, label: it counts the calls the fake
-// took from the backfill's User-Agent in requests, read heads read, none whole before read, and the
-// allowance of --steady-hour cybermonklabs=5400.
-func bootReadsBackfillLine(t *testing.T, label, output string, requests []githubtest.Request, read int) {
+// took from the backfill's User-Agent in requests, read heads read, none whole before read, the
+// allowance of --steady-hour cybermonklabs=5400 and, where capped is not -1, capped heads whose
+// status list stopped at 10 pages.
+func bootReadsBackfillLine(t *testing.T, label, output string, requests []githubtest.Request, read, capped int) {
 	t.Helper()
 	t.Run(label+"'s last line counts its calls, its heads and its allowance", func(t *testing.T) {
 		last := lastLine(t, output)
@@ -517,8 +765,8 @@ func bootReadsBackfillLine(t *testing.T, label, output string, requests []github
 			}
 		}
 		allowance := fmt.Sprintf("%s: reading 5400, limit %d, allowance 600", bootReadsOwner, bootReadsBackfillLimit)
-		if last.calls != calls || last.read != read || last.wholeBefore != 0 || !strings.Contains(last.installations, allowance) {
-			t.Errorf("%s's last line reads %+v, want %d calls, %d heads read, 0 whole before read and %q", label, last, calls, read, allowance)
+		if last.calls != calls || last.read != read || last.wholeBefore != 0 || !strings.Contains(last.installations, allowance) || capped != -1 && last.capped != capped {
+			t.Errorf("%s's last line reads %+v, want %d calls, %d heads read, 0 whole before read, %d capped (-1: unchecked) and %q", label, last, calls, read, capped, allowance)
 		}
 	})
 }

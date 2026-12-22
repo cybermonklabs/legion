@@ -13,6 +13,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -401,6 +404,46 @@ func bootReadsAwaitBound(t *testing.T, js nats.JetStreamContext, pool *store.Poo
 		return fmt.Sprintf("%d positions stored", positions), positions > 0
 	})
 	return bound
+}
+
+// bootReadsLaneControl records the CI lane control op (contracts.LaneActivate or LaneSuspend) of
+// generation, with the fresh id id, as the cutover and a rollback do: it runs binary's
+// `ci-lane <op>`, an activation with an operator's evidence record of one receiver whose one
+// replica copies every CI delivery, against databaseURL and natsURL, and returns the control's
+// stored time, which the CI intake took from the database's clock when it applied the control,
+// read through pool.
+func bootReadsLaneControl(t *testing.T, binary string, pool *store.Pool, databaseURL, natsURL, op string, generation int64, id string) time.Time {
+	t.Helper()
+	home := t.TempDir()
+	args := []string{"ci-lane", op, "--generation", strconv.FormatInt(generation, 10), "--id", id}
+	if op == contracts.LaneActivate {
+		evidence, err := json.Marshal(contracts.LaneEvidence{ObservedAt: time.Now().UTC(), Receivers: []contracts.LaneReceiver{{
+			Name: "listener", Platform: "k8s", Endpoints: []string{"listener-0"}, Replicas: []contracts.LaneReplica{{ID: "listener-0", Copies: true}},
+		}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := filepath.Join(home, "evidence.json")
+		if err := os.WriteFile(file, evidence, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		args = append(args, "--evidence", file)
+	}
+	cmd := exec.CommandContext(testwait.Context(t), binary, args...)
+	cmd.Dir = home
+	cmd.Env = []string{"HOME=" + home, "XDG_CONFIG_HOME=" + home, "DATABASE_URL=" + databaseURL, "NATS_URLS=" + natsURL}
+	output, err := cmd.CombinedOutput()
+	t.Logf("envoy-dispatch %s: %v\n%s", strings.Join(args, " "), err, output)
+	if err != nil {
+		t.Fatalf("envoy-dispatch %s: %v", strings.Join(args, " "), err)
+	}
+	var recorded time.Time
+	if err := pool.QueryRow(testwait.Context(t), `select recorded_at from ci_lane_controls where generation = $1 and id = $2 and op = $3`,
+		generation, id, op).Scan(&recorded); err != nil {
+		t.Fatalf("read the lane's %s of generation %d (%s): %v", op, generation, id, err)
+	}
+	t.Logf("the lane's %s of generation %d is stored at %s", op, generation, recorded.UTC().Format(time.RFC3339Nano))
+	return recorded
 }
 
 // bootReadsWorker is a conflict worker that answers every question clean.
