@@ -182,6 +182,7 @@ var legionCommands = [][]string{
 	{"review-read"}, {"review-read", "file"}, {"review-read", "diff"}, {"review-read", "ls"},
 	{"merge-history-report"}, {"reopened-report"},
 	{"tree-waits"},
+	{"working-copy"},
 }
 
 // legionHidden lists commands for programs rather than people. The test checks that their
