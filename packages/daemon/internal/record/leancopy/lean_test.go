@@ -23,7 +23,11 @@ var (
 		"Close.Doors.Cases.unnamed_done_allows_any_person",
 		"Close.Doors.Cases.named_wait_does_not_restrict_other_statuses", "Close.Doors.Cases.held_change_keeps_request_wait")
 	architectsParkFault = leanlink.NewTheorems(leanProject, "Cores.Close.Faults.ArchitectsPark",
-		"Close.Faults.ArchitectsPark.refutes", "Close.Faults.ArchitectsPark.control")
+		"Close.Faults.ArchitectsPark.refutes", "Close.Faults.ArchitectsPark.control",
+		"Close.Faults.ArchitectsPark.stopped_merge_enters_verifying",
+		"Close.Faults.ArchitectsPark.stopped_merge_waits_and_rechecks",
+		"Close.Faults.ArchitectsPark.stopped_merge_needs_own_merge_and_row",
+		"Close.Faults.ArchitectsPark.parks_and_architect_done_do_not_take_stopped_merge")
 	outsideSessionPersonFault = leanlink.NewTheorems(leanProject, "Cores.Close.Faults.OutsideSessionPerson",
 		"Close.Faults.OutsideSessionPerson.refutes", "Close.Faults.OutsideSessionPerson.control",
 		"Close.Faults.OutsideSessionPerson.unstamped_owner_refutes",
@@ -86,6 +90,18 @@ func TestLean_architects_park_refutes(t *testing.T) {
 }
 func TestLean_architects_park_control(t *testing.T) {
 	architectsParkFault.Check(t, "Close.Faults.ArchitectsPark.control")
+}
+func TestLean_stopped_merge_enters_verifying(t *testing.T) {
+	architectsParkFault.Check(t, "Close.Faults.ArchitectsPark.stopped_merge_enters_verifying")
+}
+func TestLean_stopped_merge_waits_and_rechecks(t *testing.T) {
+	architectsParkFault.Check(t, "Close.Faults.ArchitectsPark.stopped_merge_waits_and_rechecks")
+}
+func TestLean_stopped_merge_needs_own_merge_and_row(t *testing.T) {
+	architectsParkFault.Check(t, "Close.Faults.ArchitectsPark.stopped_merge_needs_own_merge_and_row")
+}
+func TestLean_parks_and_architect_done_do_not_take_stopped_merge(t *testing.T) {
+	architectsParkFault.Check(t, "Close.Faults.ArchitectsPark.parks_and_architect_done_do_not_take_stopped_merge")
 }
 func TestLean_outside_session_person_refutes(t *testing.T) {
 	outsideSessionPersonFault.Check(t, "Close.Faults.OutsideSessionPerson.refutes")
