@@ -86,7 +86,7 @@ func (s *server) storeTestReport(ctx context.Context, project string, identity t
 			answer.ReportID = replayedID
 			return nil
 		}
-		numbers, subjects, merged, err := testReportConsumers(ctx, tx, identity)
+		pulls, subjects, merged, err := testReportConsumers(ctx, tx, identity)
 		if err != nil {
 			return err
 		}
@@ -141,8 +141,9 @@ func (s *server) storeTestReport(ctx context.Context, project string, identity t
 		if !inserted {
 			return nil
 		}
-		if _, err := tx.Exec(ctx, `select check_states_owe_pull_request($1, target.number)
-			from unnest($2::integer[]) as target(number)`, report.Repository, numbers); err != nil {
+		if _, err := tx.Exec(ctx, `select check_states_owe_pull_request(target.repo, target.number)
+			from (select distinct repo, number from unnest($1::text[], $2::integer[]) as p(repo, number)) target`,
+			pulls.repos, pulls.numbers); err != nil {
 			return err
 		}
 		after, err := readTestReportEvidence(ctx, tx, subjects, checks, heads)
@@ -181,35 +182,52 @@ func (s *server) storeTestReport(ctx context.Context, project string, identity t
 	return answer, err
 }
 
-func testReportConsumers(ctx context.Context, q queryer, identity testReportIdentity) ([]int, []testReportSubject, []string, error) {
+type testReportPullRows struct {
+	repos   []string
+	numbers []int
+}
+
+func (rows *testReportPullRows) add(repo string, number int) {
+	rows.repos = append(rows.repos, repo)
+	rows.numbers = append(rows.numbers, number)
+}
+
+func testReportConsumers(ctx context.Context, q queryer, identity testReportIdentity) (testReportPullRows, []testReportSubject, []string, error) {
 	rows, err := q.Query(ctx, `
-		select distinct h.number, h.head_sha, coalesce(holder.issue, '')
+		select distinct h.repo, coalesce(nullif(h.read_via, ''), h.repo), h.number, h.head_sha, coalesce(holder.issue, '')
 		from pull_request_heads h
-		left join lateral check_states_head_holders(check_states_repo_spellings($1), h.number, true) as holder(issue) on true
-		where lower(h.repo) = any(check_states_repo_spellings($1)) and h.state = 'open'
-		and (h.head_sha = $2 or h.number = any($3::integer[]) or exists (
+		left join lateral check_states_head_holders(check_states_repo_spellings(h.repo), h.number, true) as holder(issue) on true
+		where h.state = 'open'
+		and (lower(h.repo) = any(check_states_repo_spellings($1)) or lower(h.read_via) = any(check_states_repo_spellings($1)))
+		and (h.head_sha = $2 or (lower(h.repo) = any(check_states_repo_spellings($1)) and h.number = any($3::integer[])) or exists (
 			select 1 from pull_request_former_heads f
 			where lower(f.repo) = lower(h.repo) and f.number = h.number and f.head_sha = $2))
-		order by 1, 2, 3`, identity.Repository, identity.Commit, identity.Members)
+		order by 1, 2, 3, 4, 5`, identity.Repository, identity.Commit, identity.Members)
 	if err != nil {
-		return nil, nil, nil, err
+		return testReportPullRows{}, nil, nil, err
 	}
 	defer rows.Close()
-	numbers := slices.Clone(identity.Members)
+	var pulls testReportPullRows
+	for _, member := range identity.Members {
+		pulls.add(identity.Repository, member)
+	}
 	var subjects []testReportSubject
 	for rows.Next() {
 		var row testReportSubject
-		if err := rows.Scan(&row.head.Number, &row.head.HeadSHA, &row.issue); err != nil {
-			return nil, nil, nil, err
+		var repo string
+		if err := rows.Scan(&repo, &row.head.Repo, &row.head.Number, &row.head.HeadSHA, &row.issue); err != nil {
+			return testReportPullRows{}, nil, nil, err
 		}
-		row.head.Repo = identity.Repository
-		numbers = append(numbers, row.head.Number)
+		if !strings.EqualFold(repo, row.head.Repo) {
+			row.head.PullRepo = repo
+		}
+		pulls.add(repo, row.head.Number)
 		if row.issue != "" {
 			subjects = append(subjects, row)
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, nil, nil, err
+		return testReportPullRows{}, nil, nil, err
 	}
 	var merged []string
 	if identity.RunKind == "main" {
@@ -218,15 +236,14 @@ func testReportConsumers(ctx context.Context, q queryer, identity testReportIden
 			where lower(h.repo) = any(check_states_repo_spellings($1)) and h.state = 'merged' and h.merge_commit_sha = $2
 			order by holder.issue`, identity.Repository, identity.Commit)
 		if err != nil {
-			return nil, nil, nil, err
+			return testReportPullRows{}, nil, nil, err
 		}
 		merged, err = pgx.CollectRows(rows, pgx.RowTo[string])
 		if err != nil {
-			return nil, nil, nil, err
+			return testReportPullRows{}, nil, nil, err
 		}
 	}
-	slices.Sort(numbers)
-	return slices.Compact(numbers), subjects, merged, nil
+	return pulls, subjects, merged, nil
 }
 
 func testReportChecks(ctx context.Context, q queryer, issue, project string) (testReportCheckSet, error) {

@@ -16,6 +16,30 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/testreport"
 )
 
+func TestAParentPullRequestReadsOnlyItsOwnFormerReportHeads(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, headRuleVerification)
+	const parent = "acme-upstream/widgets"
+	writeHead(t, rig.database, parent, 70, eachHeadH1, "open", rig.issue)
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", "")
+	rig.exec(t, `update pull_request_heads set read_via = $1 where repo = $2 and number = 70`, ciJobRepository, parent)
+	rig.exec(t, `insert into pull_request_former_heads (repo, number, head_sha, event_at)
+		values ($1, 70, $2, now()), ($3, 70, $4, now())`, parent, testReportCommit, ciJobRepository, testReportOtherCommit)
+	for i, sha := range []string{testReportCommit, testReportOtherCommit} {
+		readerTestReport(t, rig.database, sha, "legion/work", int64(i+1),
+			readerReportBinding{rig.issue, "k1", "//:one", "pass", 1})
+	}
+	candidates, err := loadTestReportHeads(t.Context(), rig.database.Pool, []delivery.AttributedHead{{
+		Repo: ciJobRepository, PullRepo: parent, Number: 70, HeadSHA: eachHeadH1, Open: true,
+	}}, rig.issue, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(candidates) != 1 || !candidates[0].former || candidates[0].commit != testReportCommit || candidates[0].repo != ciJobRepository {
+		t.Fatalf("former report heads = %+v; want only the parent's former head %s from repository %s", candidates, testReportCommit, ciJobRepository)
+	}
+}
+
 type readerReportBinding struct {
 	issue, block, test, outcome string
 	revision                    int
