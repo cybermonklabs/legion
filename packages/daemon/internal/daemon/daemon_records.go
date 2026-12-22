@@ -60,7 +60,8 @@ import (
 // id under a lease this daemon holds of a row its own scope gave it (ClaimRow, RenewOutboxLease,
 // FinishOutbox, FinishLeasedOutbox, RetryOutbox), and need no rule here.
 //
-// SettleFirstPlan refuses to claim a settlement for an issue this daemon cannot read.
+// SettleFirstPlan refuses, with an error, to claim a settlement for an issue this daemon cannot
+// read: one not recorded, or one of another project (claim.ErrKeyOfAnotherProject).
 //
 // It is also where the outbox learns of its rows: every write that makes a row due — Enqueue,
 // NameUndeliveredHookPrompt where it opens a message, and ExpediteOutbox — wakes the row's lane
@@ -238,8 +239,15 @@ func (s projectRecords) FirstPlanSettled(ctx context.Context, tx pgx.Tx, key str
 }
 
 func (s projectRecords) SettleFirstPlan(ctx context.Context, tx pgx.Tx, key string, generation uint64) (bool, error) {
-	if issue, err := s.Issue(ctx, tx, key); err != nil || issue == nil {
+	issue, err := s.Store.Issue(ctx, tx, key)
+	if err != nil {
 		return false, err
+	}
+	if issue == nil {
+		return false, fmt.Errorf("settle first plan for %s: issue is not recorded", key)
+	}
+	if !s.owns(*issue) {
+		return false, fmt.Errorf("settle first plan for %s: %w", key, claim.ErrKeyOfAnotherProject)
 	}
 	return s.Store.SettleFirstPlan(ctx, tx, key, generation)
 }

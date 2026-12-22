@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // ownersVersion is register_plan's fact for key at generation 1: version of pathsArtifact, its one
@@ -227,10 +228,12 @@ func TestStopAndReleaseKeepsTheFirstPlanSettled(t *testing.T) {
 		name     string
 		legacy   bool
 		giveLate bool
+		upgrade  bool
 	}{
 		{name: "a design report and promotion"},
 		{name: "promotion with an upgrade receipt", legacy: true},
 		{name: "a generation zero plan after settlement", giveLate: true},
+		{name: "upgrade after the released stop", upgrade: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -271,12 +274,32 @@ func TestStopAndReleaseKeepsTheFirstPlanSettled(t *testing.T) {
 			if got := issue(t, pool, pathsRoot); got.Status != "in_progress" || got.DispatchStatus != "in_progress" {
 				t.Fatalf("before the stop: record status %q, Dispatch status %q; want both in_progress", got.Status, got.DispatchStatus)
 			}
-			applyOwnersCall(t, pool, admission, "stop", intake.TaskStopped{Issue: pathsRoot, Generation: 2, Task: "a", By: architectClaim(t, pathsRoot)})
+			if tc.upgrade {
+				seedReleasedFirstPlanStop(t, pool, issue(t, pool, pathsRoot))
+			} else {
+				applyOwnersCall(t, pool, admission, "stop", intake.TaskStopped{Issue: pathsRoot, Generation: 2, Task: "a", By: architectClaim(t, pathsRoot)})
+			}
 			if got := issue(t, pool, pathsRoot); got.Phase != phase.Held || got.Hold == nil || got.Hold.From != phase.Admitted {
 				t.Fatalf("after stop = %s with hold %+v, want held from admitted", got.Phase, got.Hold)
 			}
 			if got := mnwCount(t, pool, pathsRoot, "notice", "plan-not-taken"); got != 1 {
 				t.Fatalf("plan-not-taken notices after the stop = %d, want one", got)
+			}
+			if tc.upgrade {
+				st, err := testpg.OpenStore(t.Context(), pool.Config().ConnString())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer st.Close()
+				if applied, err := st.Migrate(t.Context()); err != nil || applied != 1 {
+					t.Fatalf("upgrade after the stop applied %d migrations (%v), want one", applied, err)
+				}
+				inTx(t, pool, func(tx pgx.Tx) {
+					settled, err := record.NewStore().FirstPlanSettled(t.Context(), tx, pathsRoot, 2)
+					if err != nil || !settled {
+						t.Errorf("the stopped generation was backfilled = %t (%v), want true", settled, err)
+					}
+				})
 			}
 			moveTodo("release", 4)
 			if got := issue(t, pool, pathsRoot); got.Generation != 2 || got.Phase != phase.Admitted || got.Hold != nil {
@@ -319,4 +342,53 @@ func TestStopAndReleaseKeepsTheFirstPlanSettled(t *testing.T) {
 			}
 		})
 	}
+}
+
+func seedReleasedFirstPlanStop(t *testing.T, pool *pgxpool.Pool, current record.Issue) {
+	t.Helper()
+	ctx := t.Context()
+	if _, err := pool.Exec(ctx, headerWayBack(t, 20261222132027), pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatalf("restore the schema before first plan settlement markers: %v", err)
+	}
+	inTx(t, pool, func(tx pgx.Tx) {
+		records := record.NewStore()
+		if err := records.CarryPlan(ctx, tx, current.Key, 1, current.Generation, false); err != nil {
+			t.Fatal(err)
+		}
+		stored, err := records.Plan(ctx, tx, current.Key, current.Generation)
+		if err != nil || stored == nil || len(stored.Tasks) != 1 {
+			t.Fatalf("the released stop's selected plan = %+v (%v), want one task", stored, err)
+		}
+		why := fmt.Sprintf("task a of %s was stopped by its owner", current.Key)
+		if err := records.StopTask(ctx, tx, stored.Tasks[0].ID, why); err != nil {
+			t.Fatal(err)
+		}
+		if err := records.PutStanding(ctx, tx, current, record.PhaseCopy{Phase: phase.Held,
+			Hold: &record.Hold{From: phase.Admitted, Reason: record.HoldTaskStopped}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := records.MarkIssueMoved(ctx, tx, current.Key, fixedNow); err != nil {
+			t.Fatal(err)
+		}
+		if err := records.MarkHoldBegan(ctx, tx, current.Key, fixedNow); err != nil {
+			t.Fatal(err)
+		}
+		owner := architectClaim(t, current.Key)
+		removed := intake.TaskWorkRemoved("a", []string{"the branch " + claim.IssueBranch(current.Key), "pull request #43"})
+		for _, notice := range []record.Notice{
+			{Kind: "plan-not-taken", Role: claim.RoleArchitect, Reason: "Legion did not pass over the earlier owner's plan. " + removed.Reason},
+			{Kind: "task-stopped", Role: claim.RoleArchitect, Phase: phase.Admitted, StoppedBy: owner, Reason: why + ", the architect " + string(owner)},
+		} {
+			row, err := record.NewOutboxRow(current.Key, notice, fixedNow)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := records.Enqueue(ctx, tx, row); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := records.MarkProcessed(ctx, tx, "api", "api:tasks/stop:LEGACYSTOP"); err != nil {
+			t.Fatal(err)
+		}
+	})
 }

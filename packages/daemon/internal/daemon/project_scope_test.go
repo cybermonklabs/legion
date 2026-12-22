@@ -318,6 +318,35 @@ func TestTheProjectsRecordsReadNoRecordOfAnotherProjectsIssue(t *testing.T) {
 	})
 }
 
+func TestTheProjectsRecordsRefuseFirstPlanSettlementOfAnotherProjectsIssue(t *testing.T) {
+	t.Parallel()
+	ctx, pool := t.Context(), isolatedOutboxPool(t)
+	raw := record.NewStore()
+	scoped := ProjectRecords("LEGION")
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		for _, project := range []string{"LEGION", "OTHERPROJECT"} {
+			key := project + "-1"
+			issue := record.Issue{Key: key, Tree: key, Project: project, Title: key, Generation: 1,
+				Status: "in_progress", Rank: key, Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main"}
+			if _, err := seedIssueAt(ctx, tx, raw, issue, phase.Admitted); err != nil {
+				return err
+			}
+		}
+		if newly, err := scoped.SettleFirstPlan(ctx, tx, "OTHERPROJECT-1", 1); newly || !errors.Is(err, claim.ErrKeyOfAnotherProject) {
+			t.Errorf("settle another project's first plan = %t (%v), want false and %v", newly, err, claim.ErrKeyOfAnotherProject)
+		}
+		if settled, err := raw.FirstPlanSettled(ctx, tx, "OTHERPROJECT-1", 1); settled || err != nil {
+			t.Errorf("foreign settlement in the store = %t (%v), want false", settled, err)
+		}
+		if newly, err := scoped.SettleFirstPlan(ctx, tx, "LEGION-1", 1); !newly || err != nil {
+			t.Errorf("settle this project's first plan = %t (%v), want true", newly, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // The project's records (projectRecords) write no outbox row keyed by another project's issue,
 // whichever of their writes of a row by key it is (claim.KeyOfProject): such a row is run only by
 // the daemon whose project its key names, against that daemon's own claims, so writing it is

@@ -8,6 +8,57 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
+const firstPlanSettlementsVersion = 20261222132027
+
+func TestFirstPlanSettlementUpgradeDistinguishesSelectionFromRegistration(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	migrateThrough(t, st, firstPlanSettlementsVersion-1)
+	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+		('LEGION-821', 'LEGION-821', 'LEGION', 'Registered only', 'admitted', 2, 'in_progress', 'A', 1),
+		('LEGION-822', 'LEGION-822', 'LEGION', 'Selected a default plan', 'admitted', 2, 'in_progress', 'B', 1),
+		('LEGION-823', 'LEGION-823', 'LEGION', 'Started an owner plan', 'implementing', 2, 'in_progress', 'C', 1),
+		('LEGION-824', 'LEGION-824', 'LEGION', 'Reported design in the previous generation', 'admitted', 3, 'in_progress', 'D', 1),
+		('LEGION-825', 'LEGION-825', 'LEGION', 'Closed after a child ran', 'done', 2, 'done', 'E', 1),
+		('LEGION-826', 'LEGION-826', 'LEGION', 'Reserved a task branch', 'admitted', 2, 'in_progress', 'F', 1),
+		('LEGION-827', 'LEGION-827', 'LEGION', 'Kept the owner plan despite the default draw', 'admitted', 2, 'in_progress', 'G', 1)`,
+		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at) values
+		('LEGION-821', 0, 1, 'owner', 'doc-821', 'legion-legion-legion-821-architect', '2026-12-21'),
+		('LEGION-821', 2, 1, 'owner', 'doc-821', 'legion-legion-legion-821-architect', '2026-12-22'),
+		('LEGION-822', 2, 0, 'default', '', '', '2026-12-22'),
+		('LEGION-823', 2, 1, 'owner', 'doc-823', 'legion-legion-legion-823-architect', '2026-12-22'),
+		('LEGION-824', 2, 1, 'owner', 'doc-824', 'legion-legion-legion-824-architect', '2026-12-22'),
+		('LEGION-825', 2, 0, 'default', '', '', '2026-12-22'),
+		('LEGION-826', 2, 1, 'owner', 'doc-826', 'legion-legion-legion-826-architect', '2026-12-22'),
+		('LEGION-827', 2, 1, 'owner', 'doc-827', 'legion-legion-legion-827-architect', '2026-12-22')`,
+		`insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position) values
+		('LEGION-821', 0, 'a', 1, 'Build it.', 'waiting', '', 0),
+		('LEGION-821', 2, 'a', 1, 'Build it.', 'waiting', '', 0),
+		('LEGION-822', 2, 'default', 0, 'The project''s default steps.', 'waiting', '', 0),
+		('LEGION-823', 2, 'a', 1, 'Build it.', 'running', 'step', 1),
+		('LEGION-824', 2, 'a', 1, 'Build it.', 'waiting', '', 0),
+		('LEGION-825', 2, 'default', 0, 'The project''s default steps.', 'waiting', '', 0),
+		('LEGION-826', 2, 'a', 1, 'Build it.', 'waiting', '', 0),
+		('LEGION-827', 2, 'a', 1, 'Build it.', 'waiting', '', 0)`,
+		`insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, role, entry, branch)
+		values ('LEGION-823', 2, 'a', 'step', 1, 1, 'legion-legion-legion-823-implementer', now(), 'open', 'implementer', 1, 'legion/LEGION-823')`,
+		`insert into run_retros (issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent)
+		values ('LEGION-825', 2, 'LEGION-825', '2026-12-21', '2026-12-22', '2026-12-22', '2026-12-23', 'legion-legion-legion-825-retro')`,
+		`update plan_tasks set branch = 'legion/LEGION-826' where issue = 'LEGION-826'`,
+		`insert into experiment_owner_plan_selections (issue_key, generation) values ('LEGION-827', 2)`,
+		`update issues set work_start = '{"at":"2026-12-22T01:00:00Z","generation":2}' where key = 'LEGION-821'`,
+		`update issues set work_start = '{"at":"2026-12-22T01:00:00Z","generation":2,"claim":"legion-legion-legion-824-architect","session":"ses_architect","summary":"Build it.","report":"{\"summary\":\"Build it.\"}"}'
+		where key = 'LEGION-824'`)
+	if applied, err := st.Migrate(t.Context()); err != nil || applied != 1 {
+		t.Fatalf("the upgrade applied %d migrations (%v), want one", applied, err)
+	}
+	got := rowsAsText(t, st, `select issue || '/' || generation from first_plan_settlements order by issue, generation`)
+	want := []string{"LEGION-822/2", "LEGION-823/2", "LEGION-824/2", "LEGION-826/2", "LEGION-827/2"}
+	if !slices.Equal(got, want) {
+		t.Errorf("backfilled settlements = %q, want %q", got, want)
+	}
+}
+
 func TestWorkStartUpgradeKeepsStartedIssues(t *testing.T) {
 	t.Parallel()
 	const migration = 20261221215755
