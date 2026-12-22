@@ -118,6 +118,7 @@ for step in "${steps[@]}"; do
   [[ $step != *$'\n'* && $step != *$'\r'* && $step == *:*:* && ${step//[^:]/} == '::' ]] || refuse "invalid step: $step"
   IFS=: read -r dir pkgs tests <<< "$step"
   [[ $dir =~ ^[A-Za-z0-9_./-]+$ && $dir != /* && /$dir/ != *'/../'* && -n $pkgs && -n $tests ]] || refuse "invalid step: $step"
+  dir=$(realpath -ms --relative-to="$root" -- "$root/$dir")
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" cat-file -e ":$dir/go.mod" 2>/dev/null || refuse "no go.mod at $dir in the tested tree"
   [[ $pkgs != ,* && $pkgs != *, && $pkgs != *,,* && $tests != ,* && $tests != *, && $tests != *,,* ]] || refuse "empty package or test in $step"
   IFS=, read -r -a package_list <<< "$pkgs"
@@ -515,6 +516,23 @@ while IFS=$'\t' read -r number name count; do
   subtest_skips["$number:$name"]=$count
 done < <(jq -r '.skipped_subtests[]? | [.step, .test, .count] | @tsv' "$out/run.json")
 if jq -e 'any(.step_exit_codes[]; . != 0)' "$out/run.json" >/dev/null; then result=1; fi
+declare -A checked_envoy_steps=()
+checks=$(jq -er --slurpfile steps <(printf '%s' "$step_json") '
+  . as $run |
+  [$steps[0] | to_entries[] | select(.value.dir == "packages/envoy" and $run.step_exit_codes[.key] == 0) |
+    [$run.database_skip_check_exit_codes[.key], (.key + 1)] |
+    if (.[0] == 0 or .[0] == 1) then @tsv else error("no database skip verdict for Envoy step \(.[1])") end] |
+  join("\n")' "$out/run.json") || exit 3
+while IFS=$'\t' read -r check_code number; do
+  [ -n "$number" ] || continue
+  if [ "$check_code" = 0 ]; then
+    checked_envoy_steps["$number"]=1
+  else
+    echo "step $number: Envoy database skip check failed" >&2
+    cat "$out/step-$number.stderr.log" >&2
+    result=1
+  fi
+done <<<"$checks"
 while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
   [ -n "$number" ] && [ -n "$name" ] && [ -n "$packages" ] || exit 3
   case "$job_verdict" in PASS|FAIL|SKIP|MISSING) ;; *) exit 3 ;; esac
@@ -522,7 +540,7 @@ while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
   printf 'RESULT %s %s packages=%s skipped_subtests=%s\n' "$name" "${job_verdict,,}" "$packages" "${subtest_skips[$subtest_key]:-0}"
   case "$job_verdict" in
     PASS) ;;
-    SKIP) [[ " ${skipped[*]} " == *" $name "* ]] || skipped+=("$name") ;;
+    SKIP) [[ ${checked_envoy_steps[$number]:-} || " ${skipped[*]} " == *" $name "* ]] || skipped+=("$name") ;;
     *) result=1 ;;
   esac
 done < "$work/verdict.tsv"

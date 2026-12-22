@@ -2224,9 +2224,9 @@ esac
   expect(readFileSync(deleted, "utf8")).toBe("deleted\n");
 });
 
-function artifactJob() {
+function artifactJob(files: Record<string, string> = {}) {
   const dir = scratch();
-  const repo = checkout(dir);
+  const repo = checkout(dir, files);
   const bin = join(dir, "bin");
   const fixture = join(dir, "remote");
   mkdirSync(bin);
@@ -2273,14 +2273,19 @@ esac
     { mode: 0o755 }
   );
   const settings = validSettings(dir);
-  const step = (out: string, env: Record<string, string> = {}, tests = "TestArtifact") =>
+  const step = (
+    out: string,
+    env: Record<string, string> = {},
+    tests = "TestArtifact",
+    selection = "packages/daemon:./internal/intake"
+  ) =>
     client(
       repo,
       [
         "--ref",
         "HEAD",
         "--step",
-        `packages/daemon:./internal/intake:${tests}`,
+        `${selection}:${tests}`,
         "--session",
         "abc",
         "--session-title",
@@ -2295,7 +2300,7 @@ esac
         ...env,
       }
     );
-  return { dir, bin, fixture, step };
+  return { dir, bin, fixture, repo, step };
 }
 
 test("the client downloads the step's artifacts to its output directory", () => {
@@ -2458,6 +2463,110 @@ test("the client fails a step whose exit code is nonzero though its test passed"
   expect(broken.exitCode).toBe(1);
   expect(broken.stdout.toString()).toContain("VERDICT fail");
 });
+
+test.each([
+  ["unallowed subtest", false, 1, false],
+  ["allowed test", true, 0, false],
+  ["allowed test in a whole package", true, 0, true],
+] as const)(
+  "the client judges an Envoy %s using CI's database skip rule",
+  (_, allowed, code, whole) => {
+    const packageDir = "./internal/dispatch/api";
+    const Package = "github.com/sjawhar/envoy/internal/dispatch/api";
+    const checker = "packages/envoy/scripts/database-skips.sh";
+    const { dir, fixture, repo, step } = artifactJob({
+      "packages/envoy/go.mod": "module github.com/sjawhar/envoy\n\ngo 1.24\n",
+      [checker]: readFileSync(join(root, checker), "utf8"),
+    });
+    const skipped = allowed ? "TestPrioritiesReadTimeOnTheClock" : "TestArtifact/database";
+    const goLog = join(dir, "go.log");
+    const tests = allowed ? ["TestArtifact", skipped] : ["TestArtifact"];
+    const events = [
+      { Action: "start" },
+      { Action: "run", Test: "TestArtifact" },
+      { Action: "run", Test: skipped },
+      { Action: "skip", Test: skipped },
+      { Action: "pass", Test: "TestArtifact" },
+      { Action: "pass" },
+    ];
+    const listing = join(dir, "list.log");
+    const inventory = [
+      { Action: "start" },
+      ...tests.map((name) => ({ Action: "output", Output: `${name}\n` })),
+      { Action: "pass" },
+    ];
+    for (const [file, records] of [
+      [goLog, events],
+      [listing, inventory],
+    ] as const) {
+      writeFileSync(
+        file,
+        `${records.map((event) => JSON.stringify({ Package, ...event })).join("\n")}\n`
+      );
+    }
+    const runnerBin = join(dir, "runner-bin");
+    mkdirSync(runnerBin);
+    fakePostgres(runnerBin);
+    writeFileSync(
+      join(runnerBin, "go"),
+      `#!/bin/bash
+case " $* " in
+  *" mod edit "*) echo '{"Module":{"Path":"github.com/sjawhar/envoy"}}';;
+  *" -list "*) cat "$GO_LIST";;
+  *) cat "$GO_LOG";;
+esac
+`,
+      { mode: 0o755 }
+    );
+    writeFileSync(join(runnerBin, "gcloud"), '#!/bin/bash\nshift 2; cp "$1" "$2"\n', {
+      mode: 0o755,
+    });
+    const config = join(dir, "runner-config.json");
+    writeFileSync(
+      config,
+      JSON.stringify({
+        ...postgresConfig,
+        nats: false,
+        timeout: "1m",
+        steps: [
+          {
+            dir: "packages/envoy",
+            packages: [packageDir],
+            ...(whole ? { whole_package: true, pg_stat_tests: [], tests: [] } : { tests }),
+          },
+        ],
+      })
+    );
+    const ran = Bun.spawnSync(
+      ["bash", runner, config, join(dir, "job-out"), fixture, join(dir, "job-work")],
+      {
+        cwd: repo,
+        env: {
+          ...process.env,
+          GO_LOG: goLog,
+          GO_LIST: listing,
+          PATH: `${runnerBin}:${process.env.PATH}`,
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      }
+    );
+    expect(ran.exitCode, ran.stderr.toString()).toBe(0);
+    const selection = `packages/envoy:${packageDir}`;
+    const result = step(join(dir, "out"), {}, whole ? "*" : tests.join(","), selection);
+    const stdout = result.stdout.toString();
+    expect({ code: result.exitCode, stdout }).toMatchObject({ code });
+    expect(stdout).toContain(allowed ? "VERDICT pass\n" : "VERDICT fail\n");
+    if (allowed) {
+      expect(stdout).toContain(`RESULT ${skipped} skip`);
+    } else {
+      expect(stdout).toContain(
+        `RESULT TestArtifact pass packages=${packageDir} skipped_subtests=1`
+      );
+      expect(result.stderr.toString()).toContain(`SKIP ${Package} ${skipped}`);
+    }
+  }
+);
 
 test("the client refuses a remote artifact archive over 1 GiB without downloading it", () => {
   const { dir, step } = artifactJob();

@@ -549,6 +549,7 @@ filegroup(
 filegroup(
     name = "reads_scripts_e2e_lib",
     srcs = [
+        "database-skips.sh",
         "lib/exec-env.sh",
         "lib/nats-host.sh",
         "lib/pg-url.sh",

@@ -137,9 +137,14 @@ When Envoy cannot report the title, the Job uses `Daemon Go test Job`.
 The output directory holds the Job manifest, `config.json` (the configuration the Job reads), `run.json`, `step-<n>.log`, `step-<n>.stderr.log`, `verdict.tsv`, and `artifacts/`.
 The same run data, except the manifest, is copied to the bucket.
 The client prints `RESULT <name> pass|fail|skip|missing packages=<packages> skipped_subtests=<count>` for each name and a final `VERDICT pass|fail|skip`.
-The count does not change the verdict; `run.json` records the nonzero counts by step and test.
-The verdict is fail when a named test failed or is missing, or a step's Go exit was nonzero.
-Otherwise it is skip when a named test skipped, and the line names each one: `VERDICT skip tests=<comma-separated names>`.
+`run.json` records nonzero subtest skip counts by step and test.
+For an Envoy step whose Go commands exit zero, the Job runs the tested tree's `database-skips.sh` on its JSON log.
+The checker uses the same `EXPECTED_SKIPS` allowance as Bazel, by Go package and the step's selection.
+For split whole-package steps, the selections from the two database servers together are the inventory of that build.
+The Job records the check's exit in `run.json` as `database_skip_check_exit_codes` (`null` for steps not checked) and puts the checker output in the step's stderr log.
+An unexpected Envoy test or subtest skip fails the verdict; a skip the checker accepts still prints `RESULT ... skip` but does not fail or skip the overall verdict.
+The verdict also fails when a named test failed or is missing, or a step's Go exit was nonzero.
+Otherwise it is skip when a named test skipped outside the Envoy check, and the line names each one: `VERDICT skip tests=<comma-separated names>`.
 The runner reads the top-level test events from `go test -json`.
 For a named step, the runner reports the worst result among packages that emitted an event: fail, then skip, then pass.
 A name that emitted no result is missing.
