@@ -73,9 +73,10 @@ var routeLayerTable = []routeLayer{
 	// TestAnEarlyAnswerToAClientWaitingToContinueAsksForNoBody pins: without either, the client is
 	// told to continue and the answer waits on its body.
 	//
-	// It judges nothing a step can be asked: it reads off the connection what an earlier answer
-	// left of the body, and the body's bound is decodeV2Body's.
-	{applies: routeWrites, wrap: (*server).drainBeforeAnswer, judge: (*server).judgesNothing},
+	// Its judge refuses a step whose body runs past the route's bound before any layer inside is
+	// judged, since the drain answers such a call the bound's 413 in place of whatever a layer
+	// inside answers (judgeBodyDrain).
+	{applies: routeWrites, wrap: (*server).drainBeforeAnswer, judge: (*server).judgeBodyDrain},
 	// One place for the whole table: every answer says its body depends on Dispatch-Trees
 	// (varyOnDisplayTrees), so no cache between a browser and Dispatch hands a reader with trees an
 	// answer written for a reader without them. It is outside the scope gate and the limited-token
@@ -286,6 +287,17 @@ func (*server) varyOnAsksLayer(_ apiRoute, next http.HandlerFunc) http.HandlerFu
 
 // judgesNothing is the judge of a layer whose refusals no step can meet; its row says why.
 func (*server) judgesNothing(context.Context, queryer, ruleCaller, *ruleStep, []byte) (layerJudgement, error) {
+	return layerJudgement{}, nil
+}
+
+// judgeBodyDrain is drainBeforeAnswer's judge: a body past the route's bound (bodyBoundOf) is
+// refused with the bound's refusal, which judgeStep answers at-call INPUT_REFUSED. The one answer
+// the drain does not replace, a 401, no step's call gets: the check refuses a caller that does not
+// resolve before it plans a step (postCapabilityCheck).
+func (s *server) judgeBodyDrain(_ context.Context, _ queryer, _ ruleCaller, step *ruleStep, body []byte) (layerJudgement, error) {
+	if limit, tooLarge := s.bodyBoundOf(step.route); int64(len(body)) > limit {
+		return layerJudgement{inputRefusal: tooLarge}, nil
+	}
 	return layerJudgement{}, nil
 }
 

@@ -1,8 +1,10 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"regexp"
 	"slices"
@@ -74,6 +76,55 @@ func TestAReadOnlyTokenIsDeniedEachWriteStep(t *testing.T) {
 		t.Errorf("a reader's title update answered %+v, want its step denied READ_ONLY_TOKEN", answer)
 	}
 	requirePairedWithCall(t, "a reader's title update", step, rig.makeCall(t, reader, "dispatch_issue_update", callArguments(targets, policy), nil))
+}
+
+// TestABodyPastItsRoutesBoundIsJudgedAsItsCall: a step whose body runs past its route's bound is
+// at-call INPUT_REFUSED with the code and the message its call is refused with, the bound's 413,
+// whether no layer refuses its caller (a person's broker token), the limited-token gate does (a
+// read-only token) or the project check does (a token naming its own project, about an issue of
+// another): the drain answers such a call the bound's refusal in place of whatever a layer inside
+// it answers (drainBeforeAnswer).
+//
+// The title is "<" over and over. The check's request carries it as the client wrote it, so that
+// request stays within the check's own bound; the step's planned body and its call carry it as
+// json.Marshal writes it, each "<" as the six bytes \u003c, past the route's.
+func TestABodyPastItsRoutesBoundIsJudgedAsItsCall(t *testing.T) {
+	t.Parallel()
+	rig := newCapabilityRig(t, testServerOptions{})
+	title := strings.Repeat("<", int(maxJSONRequestBytes)/len(`\u003c`)+1)
+	want := matrixWant{verdict: "at-call", reason: "INPUT_REFUSED", code: "REQUEST_TOO_LARGE", status: http.StatusRequestEntityTooLarge}
+	for _, row := range []struct{ class, issue string }{
+		{"person-broker", capabilityTitled},
+		{"read-only-broker", capabilityTitled},
+		{"project-scoped", capabilityPrivateIssue},
+	} {
+		t.Run(row.class, func(t *testing.T) {
+			class := rig.class(t, row.class)
+			targets, policy := titleUpdate(row.issue, title)
+			var unescaped bytes.Buffer
+			encoder := json.NewEncoder(&unescaped)
+			encoder.SetEscapeHTML(false)
+			if err := encoder.Encode(capabilityRequest(class, "dispatch_issue_update", targets, policy)); err != nil {
+				t.Fatalf("encode the check: %v", err)
+			}
+			request := class.request(t, http.MethodPost, capabilityChecksPath, nil)
+			request.Body, request.ContentLength = io.NopCloser(&unescaped), int64(unescaped.Len())
+			request.Header.Set("Content-Type", "application/json")
+			response := rig.check.serve(request)
+			if response.Code != http.StatusOK {
+				t.Fatalf("the check answered %d %s, want 200", response.Code, response.Body)
+			}
+			what := row.class + "'s title past the bound on " + row.issue
+			step := oneStep(t, what, decodeBody[capabilityAnswerForTest](t, response))
+			call := rig.makeCall(t, class, "dispatch_issue_update", callArguments(targets, policy), nil)
+			var refusal refusalAnswer
+			_ = json.Unmarshal([]byte(call.body), &refusal)
+			if step.Verdict != want.verdict || step.Reason != want.reason || step.Code != want.code || step.Message != refusal.Error {
+				t.Errorf("%s: the step is %+v, want %s in its call's words; its call answered %d %s", what, step, want, call.status, call.body)
+			}
+			requireStepAsCall(t, what, step, call, want)
+		})
+	}
 }
 
 func TestAClientsOwnStepListChangesNoVerdict(t *testing.T) {

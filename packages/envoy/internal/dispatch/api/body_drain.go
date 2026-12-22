@@ -88,8 +88,8 @@ func uploadTooLarge(storage string) *apiError {
 // (errUploadTooLarge), as this server words it (uploadTooLarge), and err itself otherwise.
 // writeHandlerError passes every error through it, so the handlers, the keyed layer (refuseKeyed)
 // and the /api/v2 decoder give the server's words. The drain writes its 413 from inside the
-// answer's writer, with no handler error in reach, so drainBeforeAnswer words the route's limit
-// itself, with uploadTooLarge. A new writer that answers a route's BodyLimit.TooLarge without
+// answer's writer, with no handler error in reach, so bodyBoundOf words the route's limit itself,
+// with uploadTooLarge. A new writer that answers a route's BodyLimit.TooLarge without
 // writeHandlerError must word it the same way: errUploadTooLarge still holds the old words.
 func (s *server) uploadRefusal(err error) error {
 	if errors.Is(err, errUploadTooLarge) {
@@ -123,12 +123,10 @@ var versionHeaders = [...]string{"Deprecation", "Link", "Sunset"}
 // continue before sending it (Expect: 100-continue) and was never told: it sends nothing, and the
 // first read would tell it to send all of it. The drain refuses from inside the answer's writer,
 // where no request is in reach, so the mount builds it with the version its route serves
-// (writeVersionedError) and the route's own body bound (apiRoute.BodyLimit).
+// (writeVersionedError) and the route's own body bound (bodyBoundOf).
 func (s *server) drainBeforeAnswer(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	version, limit, tooLarge := route.Version, route.BodyLimit.Bytes, route.BodyLimit.TooLarge
-	if tooLarge == errUploadTooLarge {
-		tooLarge = uploadTooLarge(s.deps.LargeFileStorage)
-	}
+	version := route.Version
+	limit, tooLarge := s.bodyBoundOf(&route)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Body == nil || r.Body == http.NoBody {
 			handler(w, r)
@@ -146,6 +144,18 @@ func (s *server) drainBeforeAnswer(route apiRoute, handler http.HandlerFunc) htt
 			server:         s,
 		}, r)
 	}
+}
+
+// bodyBoundOf is the bound drainBeforeAnswer holds route's body to and the refusal it answers a
+// body past it with: the route's own (apiRoute.BodyLimit), in this server's words
+// (uploadTooLarge). The capability check's judge of the drain reads the same pair
+// (judgeBodyDrain), so a step is refused where its call is.
+func (s *server) bodyBoundOf(route *apiRoute) (limit int64, tooLarge *apiError) {
+	tooLarge = route.BodyLimit.TooLarge
+	if tooLarge == errUploadTooLarge {
+		tooLarge = uploadTooLarge(s.deps.LargeFileStorage)
+	}
+	return route.BodyLimit.Bytes, tooLarge
 }
 
 // drainedBody is a request's body that counts what was read of it and whether it ended.
