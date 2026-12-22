@@ -192,7 +192,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "controller_p0", Default: "`false`: Dispatch refuses the controller a write that makes work P0, as it refuses every other role", RequiredBy: "no",
-			Description: "Whether the project's controller may make work of its own project P0 in Dispatch with its own credential, with no person's token: the daemon publishes the registered controller's session to Dispatch, which then takes a P0 write from a broker credential that proves that session; off, each publication clears the session. It takes effect only under `dispatch_token_broker: true`, and the loader warns where it is on without it.",
+			Description: "Whether the project's controller may make work in its own project P0 with its own broker credential. It requires `dispatch_token_broker: true`. Turning it off does not revoke the controller's status authority.",
 			Read:        reads(readBool, func(f *fileConfig, v *bool) { f.ControllerP0 = v }),
 		},
 		{
@@ -464,7 +464,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "controller_session_max_age_hours", Default: "`72`", RequiredBy: "no",
-			Description: "Under `controller: daemon`, how many hours old, read from its session id, the project controller's session may grow before a launch the daemon makes of it starts a fresh session instead of resuming it: every launch of the controller that no operator's request raised, a death's, a launch failure's, a pod update's or displacement's, a stale-plugin refresh's, a turn ended past its bound, the keeper's retry or resume, and the boot relaunch of an unfinished launch among them. The daemon stops no live controller for its age. A task an operator delivers to a suspended controller, or the operator's retry of a controller held for failed launches, keeps the session. The fresh session is told which session it replaces and why. Decimals allowed; `0` turns the rule off.",
+			Description: "Under `controller: daemon`, how many hours old, read from its session id, the project controller's session may grow before a launch the daemon makes of it starts a fresh session instead of resuming it: every launch of the controller that no operator's request raised, a death's, a launch failure's, a pod update's or displacement's, a stale-plugin refresh's, a turn ended past its bound, the keeper's retry or resume, and the boot relaunch of an unfinished launch among them. The daemon stops no live controller for its age. A task an operator delivers to a queued controller, whose session ended, or the operator's retry of a controller held for failed launches, keeps the session. The fresh session is told which session it replaces and why. Decimals allowed; `0` turns the rule off.",
 			Read:        reads(readHoursOrOff, func(f *fileConfig, v *time.Duration) { f.ControllerSessionMaxAge = v }),
 		},
 		{

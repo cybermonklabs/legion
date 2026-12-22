@@ -278,10 +278,9 @@ func recordedContractAtOrBelow(n int) int {
 // (entryNumber(repositoryRoleContract)). They follow strip too, and placedByPod places the caller
 // of a registration that carries any of these keys by its pod.
 //
-// The agent actions' row takes off `phaseNotRestarted`, the one key the claim start entry
-// (contract_20261127094305_claim-start.go) added to the controller's agent actions' answer, below
-// that entry's number (entryNumber(claimStartContract)). It follows strip, and placedByPod places
-// the caller of an answer that carries the key by its pod.
+// The agent actions' row takes off `phaseNotRestarted` below the claim start entry and `claim`
+// below the claim-identities entry. It follows strip, and placedByPod places a caller of an
+// answer that carries either key by its pod.
 //
 // The owed answer's row takes off `wait`, the one key the step-run waits entry
 // (contract_20261209015059_step-run-waits.go) added to the owed answer, below that entry's number
@@ -397,6 +396,9 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 		}
 		if strip < entryNumber(claimStartContract) {
 			action.PhaseNotRestarted = ""
+		}
+		if strip < entryNumber(claimIdentitiesContract) {
+			action.Claim = ""
 		}
 		// The claim-words entry's row: a value, so it follows restore (fieldArrivals.heldBack says
 		// why). A caller below the entry reads the state with an enumeration of the stored states.
@@ -1901,16 +1903,17 @@ func lowestPluginContract(claims []supervise.Claim) *int {
 }
 
 // withEachClaimView is the issue with change applied to every claim view it carries: the
-// architect's and each worker's, and whether change altered any of them. A view is compared with
+// architect's, each worker's and each of the issue's claims (Claims, the claim-identities entry's
+// map), and whether change altered any of them. A view is compared with
 // what change made of it by the compiler's own `!=`: every field of ClaimView is a string, a
 // number, a bool or a pointer, so the type is comparable, and a build that puts a slice or a map
 // on it fails here.
 //
 // Nothing is copied for a view that change leaves as it was. The architect's view is copied only
-// when change alters it, and the worker map only at the first worker whose view change alters,
-// so an issue that carries none of the keys a band takes off is returned as the source answered
-// it, and the state the source answered is left as it was either way. The map returned is the
-// source's own where no worker's view moved, so a caller must not write into it.
+// when change alters it, and the worker map and the claim map each only at the first view of it
+// that change alters, so an issue that carries none of the keys a band takes off is returned as
+// the source answered it, and the state the source answered is left as it was either way. A map
+// returned is the source's own where none of its views moved, so a caller must not write into it.
 func withEachClaimView(issue Issue, change func(ClaimView) ClaimView) (Issue, bool) {
 	moved := false
 	if issue.Architect != nil {
@@ -1932,6 +1935,21 @@ func withEachClaimView(issue Issue, change func(ClaimView) ClaimView) (Issue, bo
 	}
 	if workers != nil {
 		issue.Workers, moved = workers, true
+	}
+	var claims map[claim.Token]IssueClaimView
+	for token, entry := range issue.Claims {
+		changed := change(entry.Claim)
+		if changed == entry.Claim {
+			continue
+		}
+		if claims == nil {
+			claims = maps.Clone(issue.Claims)
+		}
+		entry.Claim = changed
+		claims[token] = entry
+	}
+	if claims != nil {
+		issue.Claims, moved = claims, true
 	}
 	return issue, moved
 }
@@ -2765,10 +2783,10 @@ func (s *server) writeAnswer(w http.ResponseWriter, r *http.Request, id AnswerID
 // by the claims of its pod: true for the release records, for a refusal whose body is a
 // PauseFailure or a PlanRefusal, for a registration, a role's or the controller's, that carries
 // `replaces`, for the controller's registration that carries `watchedWorkflows` or
-// `repositorySkills`, and for an agent action's answer that carries `phaseNotRestarted`, and false
-// for every other answer. Those answers' shapes moved at pauseContract, at OwnerPlanContract, at
-// the replaces entry, at the claim start entry, at the watched-workflows entry and at the
-// repository-role entry, and their writers answer from no snapshot of their own, so writeAnswer
+// `repositorySkills`, and for an agent action's answer that carries `phaseNotRestarted` or
+// `claim`, and false for every other answer. Those answers' shapes moved at pauseContract, at
+// OwnerPlanContract, at the replaces, claim start, claim-identities, watched-workflows and
+// repository-role entries, and their writers answer from no snapshot of their own, so writeAnswer
 // reads the claims for them (placingClaims). A registration
 // that carries no such key is the same body at every contract, so it reads none. Every other
 // answer writeAnswer writes is the identity at every contract, and so is a plain refusal (a
@@ -2795,7 +2813,7 @@ func placedByPod(id AnswerID, body any) bool {
 		return isRegistration && (registration.Replaces != "" || len(registration.WatchedWorkflows) > 0 || len(registration.RepositorySkills) > 0)
 	case AnswerAgentAction:
 		action, isAction := body.(AgentActionResponse)
-		return isAction && action.PhaseNotRestarted != ""
+		return isAction && (action.PhaseNotRestarted != "" || action.Claim != "")
 	default:
 		return false
 	}

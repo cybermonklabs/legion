@@ -349,6 +349,77 @@ func TestAnOrphanRootKeepsTheSandboxItsOldTreeLeft(t *testing.T) {
 	})
 }
 
+func TestRetryWaitsForThePreviousTreesSandboxWithoutCharging(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-209"
+	const reviewer = claim.Token("legion-legion-legion-209-reviewer")
+	const probe = time.Minute
+	name := SandboxName(reviewer)
+	labels := map[string]string{labelProject: testProject, labelTree: labelValue(testTree), labelIssue: labelValue(issue)}
+	g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, "uid-sandbox-old-tree", modeRunning, labels)})
+	g.store.mu.Lock()
+	g.store.running[issue] = runningClaim{tree: testTree, claim: "legion-legion-legion-209-implementer:working"}
+	g.store.homes[issue] = issue
+	g.store.mu.Unlock()
+	g.eventually("the previous tree's pod", func() bool { return g.pod(name) != nil })
+	oldPod := g.pod(name).UID
+	g.launcher(reviewer)
+	spec := testSpec(t, reviewer, claim.RoleReviewer, issue)
+	spec.Tree = issue
+	c := supervise.Claim{Token: reviewer, Project: testProject, Issue: issue, Tree: issue,
+		Role: claim.RoleReviewer, State: supervise.StateQueued, Generation: 1}
+	machine, clock := sandboxRelaunchMachine(t, g, spec, c, probe)
+	err := machine.Handle(g.ctx, supervise.RequestAskedRetry{Claim: reviewer, By: supervise.AskedByOperator})
+	wantWaiting := func() {
+		t.Helper()
+		after := machine.Claim()
+		if err != nil || after.State != supervise.StateLaunching || after.Budgets.LaunchFailures != 0 ||
+			after.Locator != nil || !strings.Contains(after.LastStartFailure, "still runs roles") {
+			t.Fatalf("retry = %v; state = %s, launch failures = %d, locator = %v, last start failure = %q; want an uncharged wait for the old role",
+				err, after.State, after.Budgets.LaunchFailures, after.Locator, after.LastStartFailure)
+		}
+		if s := g.sandbox(name); s == nil || s.Labels[labelTree] != labelValue(testTree) || s.mode() != modeRunning ||
+			g.pod(name) == nil || g.pod(name).UID != oldPod {
+			t.Fatalf("the wait changed the previous tree's Sandbox or pod: sandbox = %+v, pod = %+v", s, g.pod(name))
+		}
+		if clock.fire == nil || clock.delay != probe {
+			t.Fatalf("relaunch was not scheduled at the probe interval: delay = %s", clock.delay)
+		}
+	}
+	wantWaiting()
+	clock.fire()
+	wantWaiting()
+
+	g.store.mu.Lock()
+	delete(g.store.running, issue)
+	g.store.mu.Unlock()
+	clock.fire()
+	after := machine.Claim()
+	if s := g.sandbox(name); s == nil || s.Labels[labelTree] != labelValue(issue) ||
+		after.Locator == nil || after.Locator.Sandbox == nil || after.Locator.Sandbox.PodUID == string(oldPod) ||
+		after.Budgets.LaunchFailures != 0 {
+		t.Fatalf("retry after the old role ended: sandbox = %+v, locator = %v, launch failures = %d",
+			s, after.Locator, after.Budgets.LaunchFailures)
+	}
+}
+
+func sandboxRelaunchMachine(t *testing.T, g *rig, spec runtime.SpawnSpec, c supervise.Claim, probe time.Duration) (*supervise.Machine, *sandboxRelaunchClock) {
+	t.Helper()
+	clock := &sandboxRelaunchClock{}
+	machine, err := supervise.NewMachine(g.ctx, supervise.Deps{
+		Runtime: g.r, Conns: g.conns, Store: &supervisedSandboxStore{claim: c}, Specs: &sandboxMachineSpecs{spec: spec},
+		Clock: clock, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 1, PromptRetires: 1},
+		Timeouts: supervise.Timeouts{Boot: time.Hour, RegistrationIntervals: 1, RPC: time.Hour,
+			Probe: probe, Stop: time.Hour, LaunchBackoff: time.Millisecond},
+		PluginContract: 24, RefreshGate: supervise.NewRefreshGate(0),
+	}, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return machine, clock
+}
+
 // An issue Sandbox the release before the pod-owned disk created still owns the `issue` volume
 // claim template, and spec.volumeClaimTemplates is immutable in the CRD, so the issue's next
 // launch is the migration: it suspends the Sandbox, waits its pod out, deletes it in the
@@ -2326,6 +2397,23 @@ func (sandboxMachineClock) Sleep(ctx context.Context, _ time.Duration) error { r
 type sandboxMachineCancel struct{}
 
 func (sandboxMachineCancel) Stop() bool { return true }
+
+type sandboxRelaunchClock struct {
+	sandboxMachineClock
+	delay time.Duration
+	fire  func()
+}
+
+func (c *sandboxRelaunchClock) AfterFuncKind(kind supervise.TimerKind, delay time.Duration, f func()) supervise.Cancel {
+	if kind == supervise.TimerRelaunch {
+		c.delay, c.fire = delay, f
+	}
+	return sandboxMachineCancel{}
+}
+
+func (*sandboxRelaunchClock) AtKind(supervise.TimerKind, time.Time, func()) supervise.Cancel {
+	return sandboxMachineCancel{}
+}
 
 type supervisedSandboxStore struct {
 	claim supervise.Claim

@@ -1476,6 +1476,9 @@ func servedShape(want map[string]any, contract int) {
 		if contract < entryNumber(claimWordsContract) {
 			servedStoredClaimStates(key, issue)
 		}
+		if contract < entryNumber(claimIdentitiesContract) {
+			delete(issue, "claims")
+		}
 		if belowNoRoundCount {
 			workers, _ := issue["workers"].(map[string]any)
 			for _, worker := range workers {
@@ -1533,7 +1536,8 @@ func servedShape(want map[string]any, contract int) {
 	}
 }
 
-// servedStoredClaimStates puts on each claim view of issue, the decoded issue at key of a state
+// servedStoredClaimStates puts on each claim view of issue, the architect's, each worker's and each
+// of its claims map's by the claim's role, the decoded issue at key of a state
 // composed from a fixture (composedFixture), what a caller below the claim-words entry is served of
 // it (withStoredClaimStates, withoutInTurn): the state its claim is stored in
 // (fixtureStoredStates) in place of its word, and no `inTurn`. composedFixture fails on a claim
@@ -1551,6 +1555,14 @@ func servedStoredClaimStates(key string, issue map[string]any) {
 	workers, _ := issue["workers"].(map[string]any)
 	for role, worker := range workers {
 		if view, held := worker.(map[string]any)["claim"].(map[string]any); held {
+			put(key+" "+role, view)
+		}
+	}
+	claims, _ := issue["claims"].(map[string]any)
+	for _, entry := range claims {
+		entry, _ := entry.(map[string]any)
+		role, _ := entry["role"].(string)
+		if view, held := entry["claim"].(map[string]any); held {
 			put(key+" "+role, view)
 		}
 	}

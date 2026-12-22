@@ -143,16 +143,18 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 		}
 	}
 
-	// A's turn ends, and its process stops although its session reported background work. The boot
-	// found A's planning task confirmed with no result recorded, so its confirmation is in doubt, and
-	// the pause's stop waits for the task's own result rather than stopping A at its turn's end, as
-	// D's stop waits for its prompt's result below.
+	// A's turn ends, and its process stops although its session reported background work. The
+	// pause's stop of A answered that A was in a turn, so its row asks again pauseStopWait later
+	// (outbox.pauseStop); that ask, the first after the turn's end, ends A's session. The boot found
+	// A's planning task confirmed with no result recorded, so its confirmation is in doubt, and A
+	// waits idle for the task's own result.
 	r.handle(A, supervise.StreamTurnEnd{Claim: A})
 	if a := r.claim(A); a.State != supervise.StateIdle || a.Pending == nil || a.Pending.ID != planning.ID {
 		t.Fatalf("A after its turn's end = %s holding %+v, want idle holding %s until its result comes",
 			a.State, a.Pending, planning.ID)
 	}
 	r.handle(A, supervise.StreamPromptResult{Claim: A, DeliveryID: planning.ID, AgentInvoked: true})
+	r.askStopAgain(X, claim.RolePlanner)
 	r.awaitState(A, supervise.StateQueued, "A stops when its turn ends")
 	if got := r.rt.suspendedOf(A); got != 1 {
 		t.Fatalf("A's process was stopped %d times, want once at its turn's end", got)
@@ -160,14 +162,16 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	if background := r.count(`select count(*) from claims where token = $1 and activity_background`, string(A)); background != 1 {
 		t.Fatalf("A's claim records no background work, want the report its session made")
 	}
-	// D's turn ends in the provider's refusal of its prompt. D stops, and its stop, the daemon's end,
-	// retires the phase task the provider refused (supervise's endRetires, settled in the end's own
-	// decision): the next launch is handed the task its own start brings.
+	// D's turn ends in the provider's refusal of its prompt. D stops at its stop row's next ask, and
+	// its stop, the daemon's end, retires the phase task the provider refused (supervise's
+	// endRetires, settled in the end's own decision): the next launch is handed the task its own
+	// start brings.
 	r.handle(D, supervise.StreamTurnEnd{Claim: D})
 	// The prompt's request id carries its delivery's id (the worker stream's promptDelivery), which
 	// is what the stream hands the machine.
 	dDelivery, _, _ := strings.Cut(dPrompt.ID, ".")
 	r.handle(D, supervise.StreamPromptResult{Claim: D, DeliveryID: dDelivery, AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529})
+	r.askStopAgain(W, claim.RoleImplementer)
 	// The end's write of the queued claim publishes it before the same decision retires the task
 	// (supervise's putClaim, then settle), so the wait is for both: a read of the state alone can
 	// land between the two.
@@ -618,15 +622,17 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 		}
 	}
 
-	// G, in its turn across the restart, stops when that turn ends. The restarted daemon found G's
-	// task confirmed with no result recorded, so its confirmation is in doubt, and the pause's stop
-	// waits for the task's own result rather than stopping G at its turn's end.
+	// G, in its turn across the restart, stops when that turn ends: the boot asked G's stop again,
+	// G answered that it was in a turn, and the row's next ask, the first after the turn's end,
+	// ends G's session. The restarted daemon found G's task confirmed with no result recorded, so
+	// its confirmation is in doubt, and G waits idle for the task's own result.
 	r.handle(G, supervise.StreamTurnEnd{Claim: G})
 	if c := r.claim(G); c.State != supervise.StateIdle || c.Pending == nil || c.Pending.ID != "outbox:201" {
 		t.Fatalf("G after its turn's end = %s holding %+v, want idle holding outbox:201 until its result comes",
 			c.State, c.Pending)
 	}
 	r.handle(G, supervise.StreamPromptResult{Claim: G, DeliveryID: "outbox:201", AgentInvoked: true})
+	r.askStopAgain(issues[0], claim.RoleImplementer)
 	r.awaitState(G, supervise.StateQueued, "G stops when its turn ends after the restart")
 
 	// After the resume, H, S, T and R each launch once through the pacing.

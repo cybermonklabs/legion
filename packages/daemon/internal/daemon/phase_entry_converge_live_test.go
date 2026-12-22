@@ -150,8 +150,9 @@ type phaseEntryConvergeLive struct {
 // a start waiting for its paced launch, a backward move queuing the implementing entry, a
 // held-task completion refused before obsolete work retires unsent and entry 2 is worked,
 // recovery after a lost start row, and the state's two entry numbers.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestAPhaseEntryConvergesOnARunningDaemonLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newPhaseEntryConvergeLive(t)
 	r.step("run1-the-testers-start-waits-for-the-launch-the-pace-holds", r.theStartWaitsForTheLaunch)
@@ -467,7 +468,7 @@ func (r *phaseEntryConvergeLive) theBackwardMoveQueuesTheImplementingEntry() {
 	r.test = r.servedClaimant(claim.RoleTester, "ses_tester", true)
 	testwait.Eventually(t, "the tester's agent answered its entry-1 task busy", func() bool {
 		c := r.d.claim(tester)
-		return c.State == string(supervise.StateWorking) && c.Pending != nil && c.Pending.ID == r.queued && c.Pending.DeliveredAt == nil
+		return c.InTurn && c.Pending != nil && c.Pending.ID == r.queued && c.Pending.DeliveredAt == nil
 	})
 	if sent := r.test.drainPrompts(); len(sent) != 0 {
 		t.Fatalf("the tester took %s, want its agent's busy answer: it is in a turn of its own", sent[0].DeliveryID)

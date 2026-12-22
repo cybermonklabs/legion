@@ -151,8 +151,9 @@ func daemonGrantRefusals(logs *lockedBuffer, hub *testnatscallout.Hub, project s
 // other "Publish Violation" or "Subscription Violation" in the hub's, and no read of the stream's
 // store that went unanswered. A call the grant lacks fails the test naming the refused subject,
 // from both logs.
+//
+//nolint:paralleltest // its Lag and position readings hold only while each NATS read beats consumerOldestBound, 1 s, a wall-clock bound the load of tests beside it can cross.
 func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
-	// Not parallel: its Lag and position readings hold only while each NATS read beats consumerOldestBound, 1 s, a wall-clock bound the load of tests beside it can cross.
 	grant := natsgrant.Daemon()
 	for _, entry := range []struct {
 		direction string

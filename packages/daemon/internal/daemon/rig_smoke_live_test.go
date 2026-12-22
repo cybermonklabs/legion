@@ -53,8 +53,9 @@ const rigSmokeTask = "Reply with the one word READY and nothing else. Call no to
 // each part's NATS user, the claim ready through the real shim, a role message, the scratch
 // Dispatch, a daemon restart, the front's block, the controller, and the run's teardown reader with
 // a killed process group.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestTheRigBootsAndItsPartsWorkTogetherLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 	r := startRig(t, rigOptions{script: "scripts/e2e/live-rig-smoke.sh", model: rigModelEither, dispatch: true})
 	key := r.cfg.Project + "-1"
 	token := r.token(key, claim.RoleImplementer)

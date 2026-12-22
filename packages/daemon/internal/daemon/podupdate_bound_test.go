@@ -80,7 +80,7 @@ func wantNoRefusedNotice(t *testing.T, rig *podUpdateRig) {
 	}
 }
 
-// wantField holds one field of a decoded log line to the roles of want, in order.
+// wantField holds one claim-list field to the claims of want, in order.
 func wantField(t *testing.T, line map[string]any, field string, want ...claim.Role) {
 	t.Helper()
 	got, _ := line[field].([]any)
@@ -89,8 +89,12 @@ func wantField(t *testing.T, line map[string]any, field string, want ...claim.Ro
 		names[i] = fmt.Sprint(v)
 	}
 	wantNames := make([]string, len(want))
+	issue, _ := line["issue"].(string)
+	if issue == "" {
+		issue = podUpdateIssue
+	}
 	for i, role := range want {
-		wantNames[i] = string(role)
+		wantNames[i] = string(role) + " " + string(mustClaimToken(t, issue, role))
 	}
 	if strings.Join(names, ",") != strings.Join(wantNames, ",") {
 		t.Errorf("the line's %s = %v, want %v: %+v", field, line[field], wantNames, line)
@@ -828,7 +832,7 @@ func TestPodUpdateWalkWaitsWhileAnAnsweredRolesMachineDecides(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("the walk logged its wait %d times, want once: the walk must read the deciding tester as not having answered", len(lines))
 	}
-	if waiting := fmt.Sprint(lines[0]["waiting"]); waiting != fmt.Sprintf("[%s]", claim.RoleTester) {
+	if waiting := fmt.Sprint(lines[0]["waiting"]); waiting != fmt.Sprintf("[%s]", holdName(t, claim.RoleTester)) {
 		t.Fatalf("the walk's wait names %s, want the tester alone, whose machine was deciding", waiting)
 	}
 	rig.awaitReplacement(1, "once the tester's machine has decided")
@@ -855,7 +859,7 @@ func TestPodUpdateLastWordRefusesWhileAnAnsweredRolesMachineDecides(t *testing.T
 	if refused, made := len(rig.rt.CallsOf("ReplacePodNotDue")), len(rig.replacements()); refused != 1 || made != 0 {
 		t.Fatalf("the last word refused %d and the runtime replaced %d, want 1 and 0: the deciding tester has not answered for a deletion", refused, made)
 	}
-	rig.wantRefusedUnderTurn(backgroundNotDueLine, fmt.Sprintf("%s has not answered it, or its machine was deciding something", claim.RoleTester))
+	rig.wantRefusedUnderTurn(backgroundNotDueLine, fmt.Sprintf("%s has not answered it, or its machine was deciding something", holdName(t, claim.RoleTester)))
 	rig.awaitReplacement(1, "once the tester's machine has decided")
 }
 
@@ -918,9 +922,10 @@ func TestPodUpdateReplacementReadsAgainOverAnAnsweredRoleWhoseMachineDecides(t *
 		t.Fatalf("the runtime refused %d replacements and replaced the pod of %s %d times, want neither: its read again must not ask the runtime while its architect's machine decides", refused, second, made)
 	}
 	lines := loggedLines(t, logs.String(), podUpdateRereadWaitsLine)
-	if len(lines) != 1 || lines[0]["issue"] != second || fmt.Sprint(lines[0]["waiting"]) != fmt.Sprintf("[%s]", claim.RoleArchitect) {
+	if len(lines) != 1 || lines[0]["issue"] != second {
 		t.Fatalf("the read-again lines are %+v, want one of %s naming its architect alone, whose machine was deciding", lines, second)
 	}
+	wantField(t, lines[0], "waiting", claim.RoleArchitect)
 	rig.sweepUntilReplaced(second)
 }
 
