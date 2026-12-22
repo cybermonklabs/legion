@@ -19,6 +19,7 @@ go_library(
         "base_push.go",
         "catch_up.go",
         "check.go",
+        "check_claim.go",
         "check_states.go",
         "check_wait.go",
         "children_first_notice.go",

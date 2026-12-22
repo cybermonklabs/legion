@@ -1,0 +1,13 @@
+-- Keep the claim assigned to each production check. On replay, timeout or restart a check uses
+-- that claim instead of a tester the plan has since assigned to another task. Existing checks
+-- keep using their recorded task and generation to find their worker.
+--
+-- Way back, with the daemon stopped: let open production checks finish before rolling back.
+-- The earlier release uses the task and generation to find the worker and cannot resume a
+-- look assigned to a separate checker. Remove the column and the migration record:
+--
+-- begin;
+-- alter table if exists production_checks drop column if exists worker;
+-- delete from schema_version where version = 20261222053618;
+-- commit;
+alter table production_checks add column worker text not null default '';
