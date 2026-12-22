@@ -446,6 +446,7 @@ A deployment that holds no private project and no restricted member answers ever
 - `sightPath`: the path names one row, an issue, a project, a document, an ask, a comment, a message or a check result, or, for the upload into an agent's conversation, the session, held to the rule that reads that conversation's files.
   For a caller that does not see every row, a row it does not see and a row nobody holds get one answer from the gate, before the project check, the body's decoder, the idempotency key or the route read anything: a 404 with the code the route answers for a missing row of that kind, or, on a write by a credential that names one project, the project check's `403 PROJECT_SCOPE`.
   So the upload's `400 INVALID_SESSION_ID` for a malformed session id reaches only a caller that sees every row.
+  An ask its path names by its id, and the issue a comment's create names, are judged instead by the hidden-target check in front of the gate, the one check of that row: it hands a request for a row its caller does not see on, marked, so the route answers it exactly as it answers a missing row, the decoder's refusal included, and the gate reads no second check of it.
   A check result is also held to the project of the issue its check belongs to.
   A route that admits a bearer alone answers a browser its own refusal, whatever row its path names.
 

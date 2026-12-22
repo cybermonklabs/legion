@@ -1444,7 +1444,9 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// row, a write to a row it does not see and a write to a row nobody holds get the gate's
 		// one answer before the project check reads either, since that check answers a row of
 		// another project and a missing row differently. The session, login and sign-in checks
-		// outside answer first, as they do for a missing row (sight.go).
+		// outside answer first, as they do for a missing row (sight.go). A row the hidden-target
+		// check outside holds is that check's alone (withinSeenTarget): the gate carries its viewer,
+		// and both writes get the route's own answer of a missing row.
 		handler = s.holdToSight(route, handler)
 		handler = s.withinSessionScope(route, handler)
 		// Outermost of the three, so a machine's credential that names a service and no person,
