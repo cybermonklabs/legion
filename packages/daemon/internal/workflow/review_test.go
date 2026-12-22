@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -1208,7 +1209,102 @@ func TestADismissalReplayCannotReassignAnOldApproval(t *testing.T) {
 	}
 }
 
+func TestADismissedReviewKeepsSubmissionOrder(t *testing.T) {
+	for _, tc := range []struct {
+		order string
+		want  int64
+	}{
+		{"D1 R3 R1", 300}, {"R3 D1 R1", 300},
+		{"D1 R0 R1", 0}, {"R0 R1 D1", 0},
+		{"N DN W", 100}, {"W N DN", 100}, {"DN N W", 100},
+		{"R1 D2 R2", 0}, {"D2 R1 R2", 0}, {"R1 R2 D2", 0}, {"R2 R1 D2", 0},
+		{"DC C", 0},
+	} {
+		t.Run(tc.order, func(t *testing.T) {
+			apply, base, pool := dismissalFixture(t, false, false)
+			facts := map[string]intake.PullRequestReview{}
+			for _, row := range []struct {
+				name   string
+				id     int64
+				minute time.Duration
+			}{{"R0", 50, -1}, {"R1", 100, 0}, {"R2", 200, 1}, {"R3", 300, 1}, {"N", 200, 1}, {"W", 100, 0}, {"C", 100, 0}} {
+				f := base
+				f.ID, f.SubmittedAt = row.id, base.SubmittedAt.Add(row.minute*time.Minute)
+				if row.name == "N" {
+					f.Author = "reader"
+				}
+				if row.name == "C" {
+					f.State = "changes_requested"
+				}
+				facts[row.name] = f
+				f.State = "dismissed"
+				facts["D"+strings.TrimPrefix(row.name, "R")] = f
+			}
+			for _, step := range strings.Fields(tc.order) {
+				apply(facts[step])
+			}
+			d := reviewerDecision(t, pool)
+			if tc.want == 0 && d != nil || tc.want != 0 && (d == nil || d.ReviewID != tc.want || d.State != "approved") {
+				t.Fatalf("decision = %+v; want approval ID %d (zero means none)", d, tc.want)
+			}
+			if p := issuePhase(t, pool); p != phase.Reviewing {
+				t.Fatalf("phase = %s; want reviewing", p)
+			}
+		})
+	}
+}
+
+func TestADismissedReviewAppReviewDoesNotDecideInCommentMode(t *testing.T) {
+	apply, approval, pool := dismissalFixture(t, false, true)
+	app := approval
+	app.Author, app.ID, app.State = testReviewApp, approval.ID+1, "dismissed"
+	apply(app)
+	app.State = "approved"
+	apply(app)
+	if pr := storedPullRequest(t, pool, approval.Repo, approval.Number); pr == nil || pr.ReviewSeen.ID != 0 || len(pr.DismissedReviewIDs) != 0 {
+		t.Fatalf("after the App review, pull request = %+v; want no review mark or dismissal", pr)
+	}
+	if d := reviewerDecision(t, pool); d != nil && d.State != "" {
+		t.Fatalf("the App supplied a decision in comment mode: %+v", d)
+	}
+	apply(approval)
+	if d := reviewerDecision(t, pool); d == nil || d.ReviewID != approval.ID {
+		t.Fatalf("the App fenced a writer's approval: %+v", d)
+	}
+}
+
+func TestADismissalClearsTheApprovalCopiedToALinkedPullRequest(t *testing.T) {
+	apply, approval, pool := dismissalFixture(t, false, false)
+	linked := record.PullRequest{Issue: "LEGION-208", Repo: approval.Repo, Number: 43,
+		Branch: "linked", HeadSHA: headOne, State: record.PullRequestOpen, Linked: true}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().ReplacePullRequestLinks(t.Context(), tx, linked.Issue, []record.PullRequestLink{{Repo: linked.Repo, Number: linked.Number}})
+	})
+	seedPR(t, pool, linked)
+	apply(approval)
+	pr := storedPullRequest(t, pool, linked.Repo, linked.Number)
+	if pr == nil || pr.ReviewDecision == nil || pr.ReviewDecision.ReviewID != approval.ID {
+		t.Fatalf("linked pull request = %+v; want a copy of review %d", pr, approval.ID)
+	}
+	approval.State = "dismissed"
+	apply(approval)
+	if pr := storedPullRequest(t, pool, linked.Repo, linked.Number); pr == nil || pr.ReviewDecision != nil {
+		t.Fatalf("linked pull request after dismissal = %+v; want no decision", pr)
+	}
+}
+
 func dismissalRound(t *testing.T, legacyApproval bool) (func(intake.PullRequestReview), func() string, intake.PullRequestReview) {
+	t.Helper()
+	apply, approval, pool := dismissalFixture(t, legacyApproval, false)
+	return apply, func() string {
+		if d := reviewerDecision(t, pool); d != nil {
+			return d.State
+		}
+		return ""
+	}, approval
+}
+
+func dismissalFixture(t *testing.T, legacyApproval, commentMode bool) (func(intake.PullRequestReview), intake.PullRequestReview, *pgxpool.Pool) {
 	t.Helper()
 	pool := migratedPool(t)
 	issue := reviewRoot()
@@ -1223,9 +1319,12 @@ func dismissalRound(t *testing.T, legacyApproval bool) (func(intake.PullRequestR
 	}
 	seedPR(t, pool, pr)
 	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine.cfg.CommentReviews = commentMode
 	publish := streamPublisherWith(t, pool, engine, intake.ConsumerSpec{
 		Project: issue.Project, Repositories: []ghrepo.Repository{ghrepo.MustParse(issue.Repo)},
-		ReviewPermission: func(context.Context, intake.PullRequestReview) (bool, error) { return true, nil },
+		ReviewPermission: func(_ context.Context, f intake.PullRequestReview) (bool, error) {
+			return f.Author == "maintainer", nil
+		},
 	})
 	// Reconstructed from GitHub's review GET (same ID and submitted_at) and its review_dismissed
 	// timeline event (previous state approved, dismissed at 2026-12-07T01:43:35Z). Both webhook
@@ -1246,12 +1345,7 @@ func dismissalRound(t *testing.T, legacyApproval bool) (func(intake.PullRequestR
 			"head_sha": review.HeadSHA, "author": review.Author,
 		})
 	}
-	return apply, func() string {
-		if d := reviewerDecision(t, pool); d != nil {
-			return d.State
-		}
-		return ""
-	}, approval
+	return apply, approval, pool
 }
 
 // The reviewer can complete before its review arrives and before the issue is held from reviewing:

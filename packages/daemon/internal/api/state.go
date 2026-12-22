@@ -1934,9 +1934,9 @@ type HandoffRecordView struct {
 // the decision on the reviewer's row; for a pull request the issue links that is not its own, the
 // decision it holds itself (record.PullRequest.ReviewDecision, dispatch://INFRA-5910 D6); and none
 // for another pull request on its task's branch that the issue does not link, which no round
-// reviews. It shows from the review that decided it until the next round opens or a new
-// generation clears it, so a request for changes stays through implementing and testing, and an
-// approval through retro and every phase after it; absent until a review in a round decides.
+// reviews. It stays until GitHub dismisses that review, the next round opens, or a new generation
+// clears it. A request for changes can stay through implementing and testing, and an approval
+// through retro and later phases. It is absent until a review in a round decides.
 // State is whether the pull request is open, merged, or closed unmerged, always one of the three:
 // a merged issue waits in verifying for the checks of its goal and for the issues beneath it, a
 // root for the rest of its tree (workflow's closeMerged), so an operator reads the merge here
