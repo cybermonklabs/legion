@@ -73,10 +73,11 @@ func issueSequence(t *testing.T, database *store.Store, issue string) (int64, ti
 
 // The daemon's write of an attestation appends exactly one attestation.recorded record: a row no
 // issue owns, at seq 0, its actor the daemon's session and its payload the issue, the key and the
-// fact. It moves neither the issue's last_seq nor its updated_at, and the issue's events list holds
-// no attestation.recorded. The same write again, which sets nothing, appends none, and so does a
-// write of a lower attempt; a later attempt's different fact appends one more, carrying that
-// attempt's verdict, and a write with no report carries report null.
+// fact, held (pending, model.HeldRecordEventTypes) from the outbox of a build that does not know
+// the kind. It moves neither the issue's last_seq nor its updated_at, and the issue's events list
+// holds no attestation.recorded. The same write again, which sets nothing, appends none, and so
+// does a write of a lower attempt; a later attempt's different fact appends one more, carrying
+// that attempt's verdict, and a write with no report carries report null.
 func TestAnAttestationWriteAppendsOneEventEachTimeItSetsTheFact(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -99,7 +100,7 @@ func TestAnAttestationWriteAppendsOneEventEachTimeItSetsTheFact(t *testing.T) {
 	want := map[string]any{
 		"issue": issue, "generation": float64(1), "task": "a", "attester": "c", "place": float64(1), "step": step,
 		"entry": float64(1), "attempt": float64(1), "source_head": hexOf("a"), "read_head": hexOf("c"),
-		"verdict": "pass", "report": body["report"],
+		"verdict": "pass", "report": body["report"], "pending": true,
 	}
 	if got := records[0]; got.IssueKey != nil || got.Seq != 0 || got.Actor.Kind != "session" || got.Actor.ID != "legion-daemon:LEG" ||
 		!sameJSON(got.Payload, want) {

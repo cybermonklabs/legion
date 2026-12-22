@@ -114,6 +114,13 @@ type routing struct {
 // A Legion record row (a type of $3, model.RecordEventTypes) has no owner column, so it is read
 // as every ownerless row is; its last two columns are the key and project of the issue its
 // payload names (recordIssue), null for every other row and for a record whose issue is gone.
+//
+// A held record (a type of $5, model.HeldRecordEventTypes) is a record row whose payload says
+// pending, so that the outbox of a build before this one, which does not know its kind and would
+// settle it unsent, never reads it: every earlier build reads only through the three indexes
+// above, which hold no pending row. This build reads it through events_outbox_held (migration
+// 20261222111500_events_outbox_held) when it is due, never tried or backed off and fallen due,
+// lowest id first, and sends it as every other record.
 const readBatchSQL = `
 	with fresh as (
 		select id, coalesce(issue_key, artifact_id::text, project_key) as owner, next_attempt_at
@@ -134,10 +141,22 @@ const readBatchSQL = `
 		  and next_attempt_at <= now()
 		order by next_attempt_at, id
 		limit $1
+	), held as (
+		select id, null::text as owner, next_attempt_at
+		from events
+		where published_at is null and (payload ->> 'pending') = 'true'
+		  and issue_key is null and artifact_id is null and project_key is null
+		  and type = any($5::text[])
+		  and ($4 || id::text) <> all($2::text[])
+		  and (next_attempt_at is null or next_attempt_at <= now())
+		order by id
+		limit $1
 	), due as (
 		select id, owner, next_attempt_at from fresh
 		union all
 		select id, owner, next_attempt_at from retried
+		union all
+		select id, owner, next_attempt_at from held
 	), owners as (
 		select owner, min(id) as first, array_agg(id order by id) as candidates
 		from due
@@ -207,7 +226,8 @@ func readBatch(ctx context.Context, deps Deps) (pending []pendingEvent, stopped,
 func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pendingEvent, stopped bool, err error) {
 	deps.lanes.lock()
 	defer deps.lanes.unlock()
-	rows, err := deps.Store.Pool.Query(ctx, readBatchSQL, batchSize, inFlight, model.RecordEventTypes, recordLanePrefix)
+	rows, err := deps.Store.Pool.Query(ctx, readBatchSQL, batchSize, inFlight, model.RecordEventTypes, recordLanePrefix,
+		model.HeldRecordEventTypes)
 	if err != nil {
 		return nil, false, fmt.Errorf("read the outbox's batch: %w", err)
 	}

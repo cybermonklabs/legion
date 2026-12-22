@@ -4584,6 +4584,16 @@ const (
 // recognises a record reads this list, so a kind is published exactly when it is announced.
 var RecordEventTypes = []string{StepRecordedEventType, PlanRecordedEventType, AttestationRecordedEventType}
 
+// HeldRecordEventTypes is the record kinds a build before this one does not know and whose outbox
+// would take one and settle it with no destination, so it would never reach the bus: the build
+// that adds attestation.recorded (INFRA-979 row 75) to a fleet whose earlier build publishes only
+// step.recorded and plan.recorded. This build writes such a record held, with "pending": true in
+// its stored payload, which every earlier build's outbox skips (its reads of unpublished events
+// take no pending row), and its own outbox reads held records through events_outbox_held and
+// publishes each once, with pending left out of the event it sends. So a record written while
+// both builds serve, or before a rollback, waits for a build that knows its kind.
+var HeldRecordEventTypes = []string{AttestationRecordedEventType}
+
 // RecordEventFields is the fields this build adds to events that existed before it, each
 // `<event type>:<field>`, which a server.started announcement carries as emits_fields and stores
 // in its row: `result.recorded:request_id`, what asked for a check attempt (INFRA-979 row 75),
@@ -4651,7 +4661,9 @@ type AttestationRecord struct {
 // attestation's issue, its key (Generation, Task, Attester, Place) and the fact the write set, each
 // as AttestationRecord holds it. Issue names the issue the record is about, which no issue owns
 // (RecordEventTypes); the event's actor and time are the attestation's writer and the moment of
-// the write.
+// the write. Pending is true as the attestation route writes it, a held record
+// (HeldRecordEventTypes) that no earlier build's outbox reads; the outbox leaves it out of the
+// event it publishes, so the bus and the event store never carry it.
 type AttestationRecordedEventPayload struct {
 	Issue      string  `json:"issue"`
 	Generation int64   `json:"generation"`
@@ -4665,6 +4677,7 @@ type AttestationRecordedEventPayload struct {
 	ReadHead   string  `json:"read_head"`
 	Verdict    string  `json:"verdict"`
 	Report     *string `json:"report"`
+	Pending    bool    `json:"pending,omitempty"`
 }
 
 // IssueAttestations is every attestation of one issue (GET /issues/{key}/attestations, which

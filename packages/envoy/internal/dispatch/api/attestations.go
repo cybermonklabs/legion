@@ -141,13 +141,14 @@ func (s *server) putIssueAttestation(w http.ResponseWriter, r *http.Request) {
 
 // attestationRecorded is the payload of the attestation.recorded a write appends: the issue the
 // record is about, the attestation's key and the fact it holds after the write, report null for
-// none, as the route's answer gives them.
+// none, as the route's answer gives them, written held (model.HeldRecordEventTypes): Pending keeps
+// it from the outbox of a build that does not know the kind, which would settle it unsent.
 func attestationRecorded(attestation workflowstore.Attestation) model.AttestationRecordedEventPayload {
 	record := attestation.Record()
 	return model.AttestationRecordedEventPayload{
 		Issue: record.Issue, Generation: record.Generation, Task: record.Task, Attester: record.Attester, Place: record.Place,
 		Step: record.Step, Entry: record.Entry, Attempt: record.Attempt, SourceHead: record.SourceHead,
-		ReadHead: record.ReadHead, Verdict: record.Verdict, Report: record.Report,
+		ReadHead: record.ReadHead, Verdict: record.Verdict, Report: record.Report, Pending: true,
 	}
 }
 

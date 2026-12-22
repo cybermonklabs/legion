@@ -1970,6 +1970,8 @@ func ownerSubjects(event model.Event, item contracts.Envelope) []string {
 // A Legion record row (record, from readBatchSQL; nil for every other row) goes out on the record
 // family alone (contracts.DispatchRecordSubject), and the event it carries states the issue the
 // record is about as issue_key and project, which its row leaves null because no issue owns it.
+// A held record (model.HeldRecordEventTypes) carries its payload without pending, the mark that
+// kept it from an earlier build's outbox (releasedPayload).
 //
 // Every destination the event reaches carries the event id and the dedupe key dispatch-<event
 // id>, so a host handed one event on several subjects shows it once - except the copy of a new
@@ -1980,6 +1982,9 @@ func envelope(event model.Event, slug string, record *recordIssue) (contracts.En
 	carried := event
 	if record != nil {
 		carried.IssueKey, carried.Project = &record.key, record.project
+		if slices.Contains(model.HeldRecordEventTypes, event.Type) {
+			carried.Payload = releasedPayload(event.Payload)
+		}
 	}
 	payload, err := json.Marshal(struct {
 		model.Event
@@ -2052,6 +2057,27 @@ func envelope(event model.Event, slug string, record *recordIssue) (contracts.En
 	// workaround: every listener of a deployment at or after #2903, after which these two types
 	// carry contracts.ExpectsReplyNone again and say "nothing wanted back" out loud.
 	return item, nil
+}
+
+// releasedPayload is a held record's payload as the bus carries it: without pending, the mark the
+// stored row keeps for the outbox of a build before this one. A payload read from a row is a map,
+// copied rather than changed; the record's own type, as the route appends it, drops the mark by
+// its omitempty.
+func releasedPayload(payload any) any {
+	switch held := payload.(type) {
+	case map[string]any:
+		released := make(map[string]any, len(held))
+		for name, value := range held {
+			if name != "pending" {
+				released[name] = value
+			}
+		}
+		return released
+	case model.AttestationRecordedEventPayload:
+		held.Pending = false
+		return held
+	}
+	return payload
 }
 
 // deliveryRankCutoverSummary names the one rule in the human-readable summary of each envelope
