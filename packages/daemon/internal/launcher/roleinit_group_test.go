@@ -479,10 +479,12 @@ func runRoleGroupStage(t *testing.T, plan roleGroupPlan) error {
 		}
 		fmt.Println("group hanging=yes")
 	}
-	<-ended
+	testwait.Receive(t, "role-init's report of the shim's status", ended)
 	_ = process.status.Close()
-	if err := process.cmd.Wait(); err != nil {
-		fmt.Printf("group role-init=%v\n", err)
+	var waited error
+	testwait.Returns(t, "role-init's exit after its status", func() { waited = process.cmd.Wait() })
+	if waited != nil {
+		fmt.Printf("group role-init=%v\n", waited)
 	}
 	if status := parseStatus(raw); status == nil {
 		fmt.Println("group status=none")

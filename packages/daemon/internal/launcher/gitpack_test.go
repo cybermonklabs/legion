@@ -579,9 +579,9 @@ func TestRefPack(t *testing.T) {
 			bound.end()
 			cancel()
 			if done == nil {
-				done = <-served
+				done = testwait.Receive(t, "serve's return after its first pass", served)
 			}
-			<-done
+			testwait.Receive(t, "the sweep's ticker to return", done)
 		})
 		awaitFile(t, ready)
 		bound.end()
@@ -1201,7 +1201,7 @@ func TestRefPackThatCouldNotStartCountsAsFailed(t *testing.T) {
 		s.interval, s.firstBound, s.git = time.Hour, 0, git
 		ctx, cancel := context.WithCancel(context.Background())
 		done := s.serve(ctx)
-		t.Cleanup(func() { cancel(); <-done })
+		t.Cleanup(func() { cancel(); testwait.Receive(t, "the sweep's ticker to return", done) })
 		requireNoStart(t, started, log)
 		requireLine(t, log, fmt.Sprintf("launcher: the pack of the refs under refs/jj of the clone %q did not start: %q", s.ws.Clone, "the first pass's bound of 0s ended before it"))
 		s.mu.Lock()
