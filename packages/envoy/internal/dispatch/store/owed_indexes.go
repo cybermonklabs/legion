@@ -18,7 +18,7 @@ import (
 )
 
 // An owed index is the index of a marked build of the store's set that the release path did not
-// leave valid: the step recorded it as owed by its table's size or by the budget, its build failed
+// leave built: the step recorded it as owed by its table's size or by the budget, its build failed
 // or was cancelled since, or a hand drop took it. The background job builds each, one at a time, on
 // one session of its own (BuildOwedIndexes), and every process reports an index owed too long, from
 // its own owed set (OwedIndexes) and from the declarations of every build (DeclaredIndexes).
@@ -61,9 +61,10 @@ const (
 )
 
 // OwedIndex is an index the store's set owes: an OwableIndex whose version schema_migrations
-// records, whose table stands, and of whose name the catalog reads no index on that table that is
-// valid, ready and live (pg_index.indrelid), so a valid index of the name on another table hides
-// no owed build.
+// records, whose table stands, and of whose name the catalog reads no index on that table
+// (pg_index.indrelid) as built (pgmigrate.BuiltIndexSQL), the test by which the job's build skips
+// it: so a valid index of the name on another table hides no owed build, and neither does a valid
+// index of a unique build's name that is not unique, each of which the job's build refuses.
 type OwedIndex struct {
 	OwableIndex
 	OwedSince time.Time     // the version's applied_at
@@ -71,8 +72,8 @@ type OwedIndex struct {
 	Building  bool          // pg_stat_progress_create_index lists a build of it on its table (relid) in the current database
 }
 
-// DeclaredIndex is a row of index_build_declarations whose index the catalog does not read valid on
-// the row's own table.
+// DeclaredIndex is a row of index_build_declarations of whose index the catalog reads no index on
+// the row's own table as built, by the row's unique_build (pgmigrate.BuiltIndexSQL).
 type DeclaredIndex struct {
 	Version              int
 	Schema, Table, Index string
@@ -177,27 +178,28 @@ func partialIndexBuildInProgress(ctx context.Context, q pgmigrate.Querier) (bool
 	return building, nil
 }
 
-// owedIndexOnTable joins, to each row w of an owed or a declared index (its schema, table_name and
-// index_name), t, its table's pg_class row, which leaves out a row whose table is gone, and x, the
-// index of its name on that table (pg_index.indrelid): whether that index is valid, ready and live,
-// and whether pg_stat_progress_create_index lists a build of it in the current database. It keeps
-// only the rows of which no such index is valid.
-const owedIndexOnTable = `join pg_namespace n on n.nspname = w.schema
+// owedIndexOnTable joins, to each row w of an owed or a declared index (its schema, table_name,
+// index_name and unique_build), t, its table's pg_class row, which leaves out a row whose table is
+// gone, and x, the index of its name on that table (pg_index.indrelid): whether the build reads
+// that index as built (pgmigrate.BuiltIndexSQL, unique where unique_build), and whether
+// pg_stat_progress_create_index lists a build of it in the current database. It keeps only the
+// rows of which no such index is built.
+var owedIndexOnTable = `join pg_namespace n on n.nspname = w.schema
 	join pg_class t on t.relnamespace = n.oid and t.relname = w.table_name
-	left join lateral (select ` + searchIndexReadable + ` as readable,
+	left join lateral (select ` + pgmigrate.BuiltIndexSQL("i", "w.unique_build") + ` as built,
 			exists (select from pg_stat_progress_create_index p
 				where p.datid = (select oid from pg_database where datname = current_database())
 				  and p.relid = t.oid and p.index_relid = i.indexrelid) as building
 		from pg_index i join pg_class c on c.oid = i.indexrelid
 		where i.indrelid = t.oid and c.relname = w.index_name) x on true
-	where not coalesce(x.readable, false)`
+	where not coalesce(x.built, false)`
 
-// owedIndexesSQL reads the owable indexes $1 to $4 (version, schema, table, index) whose version is
-// recorded, in their order, with the version's applied_at, the age in microseconds on the
-// database's clock, and whether a build of each is in progress (owedIndexOnTable).
-const owedIndexesSQL = `select w.place, m.applied_at, (extract(epoch from now() - m.applied_at) * 1000000)::bigint,
+// owedIndexesSQL reads the owable indexes $1 to $5 (version, schema, table, index, unique) whose
+// version is recorded, in their order, with the version's applied_at, the age in microseconds on
+// the database's clock, and whether a build of each is in progress (owedIndexOnTable).
+var owedIndexesSQL = `select w.place, m.applied_at, (extract(epoch from now() - m.applied_at) * 1000000)::bigint,
 		coalesce(x.building, false)
-	from unnest($1::bigint[], $2::text[], $3::text[], $4::text[]) with ordinality as w (version, schema, table_name, index_name, place)
+	from unnest($1::bigint[], $2::text[], $3::text[], $4::text[], $5::boolean[]) with ordinality as w (version, schema, table_name, index_name, unique_build, place)
 	join ` + versionTable + ` m on m.version = w.version
 	` + owedIndexOnTable + `
 	order by w.place`
@@ -209,12 +211,12 @@ func (s *Store) OwedIndexes(ctx context.Context) ([]OwedIndex, error) {
 	if err != nil || len(owable) == 0 {
 		return nil, err
 	}
-	versions := make([]int64, len(owable))
+	versions, uniques := make([]int64, len(owable)), make([]bool, len(owable))
 	schemas, tables, names := make([]string, len(owable)), make([]string, len(owable)), make([]string, len(owable))
 	for i, index := range owable {
-		versions[i], schemas[i], tables[i], names[i] = int64(index.Version), index.Schema, index.Table, index.Index
+		versions[i], schemas[i], tables[i], names[i], uniques[i] = int64(index.Version), index.Schema, index.Table, index.Index, index.Unique
 	}
-	rows, err := s.Pool.Query(ctx, owedIndexesSQL, versions, schemas, tables, names)
+	rows, err := s.Pool.Query(ctx, owedIndexesSQL, versions, schemas, tables, names, uniques)
 	if err != nil {
 		return nil, fmt.Errorf("read the owed indexes: %w", err)
 	}
@@ -239,21 +241,22 @@ const deleteGoneDeclarationsSQL = `delete from index_build_declarations d
 			where n.nspname = d.schema and c.relname = d.table_name)
 		or d.schema || '.' || d.index_name = any($1::text[])`
 
-// declaredIndexesSQL reads each row of index_build_declarations of whose index no valid index
-// stands on the row's table (owedIndexOnTable), with its age in microseconds on the database's
-// clock.
-const declaredIndexesSQL = `select w.version, w.schema, w.table_name, w.index_name, w.owed_since,
+// declaredIndexesSQL reads each row of index_build_declarations of whose index no index stands
+// built on the row's table, by the row's unique_build (owedIndexOnTable), with its age in
+// microseconds on the database's clock.
+var declaredIndexesSQL = `select w.version, w.schema, w.table_name, w.index_name, w.owed_since,
 		(extract(epoch from now() - w.owed_since) * 1000000)::bigint, coalesce(x.building, false)
 	from index_build_declarations w
 	` + owedIndexOnTable + `
 	order by w.version, w.schema, w.index_name`
 
 // DeclaredIndexes first deletes each declaration whose table is gone or which this build's
-// NoLongerOwedIndexes lists, in one statement, then returns the rows whose index the catalog does
-// not read valid on the declaration's own table (pg_index.indrelid), less the names this build's set
-// drops later or retires. A row never goes because its index is valid, so a hand drop makes it read
-// again; and the reads answer an index only a later build declared, which this build's job does not
-// build (store/README.md, "Background index builds").
+// NoLongerOwedIndexes lists, in one statement, then returns the rows of whose index the catalog
+// reads no index on the declaration's own table (pg_index.indrelid) as built, by the row's
+// unique_build (pgmigrate.BuiltIndexSQL), less the names this build's set drops later or retires.
+// A row never goes because its index is built, so a hand drop makes it read again; and the reads
+// answer an index only a later build declared, which this build's job does not build
+// (store/README.md, "Background index builds").
 func (s *Store) DeclaredIndexes(ctx context.Context) ([]DeclaredIndex, error) {
 	if _, err := s.Pool.Exec(ctx, deleteGoneDeclarationsSQL, s.noLongerOwedIndexes()); err != nil {
 		return nil, fmt.Errorf("delete the declarations whose table is gone or whose index is no longer owed: %w", err)
@@ -340,8 +343,10 @@ type owedOutcome struct {
 // whose scan the job's last wait would wait on; whether another session builds an index of its
 // table; and the index of its name on its table. Any of the first three defers the index; an index
 // leftAlone names, one whose build failed for good in this process, is deferred only by a build of
-// its table, since its drop waits for no run key and no other table's partial build. A valid index
-// is skipped.
+// its table, since its drop waits for no run key and no other table's partial build. An index the
+// build reads as built (pgmigrate.BuiltIndexSQL) is skipped; a valid one it does not, one that is
+// not unique under a unique build's name, is built, and pgmigrate refuses it
+// (*pgmigrate.IndexNameTakenError), a failure no retry fixes.
 //
 // An INVALID index of its name on its table is dropped first (dropOwedLeftover), so pgmigrate's own
 // drop of a leftover finds none; a drop refused or timed out defers the index, which is not built
@@ -431,7 +436,7 @@ func (s *Store) buildOwedIndex(ctx context.Context, round owedRound, index OwedI
 		if err != nil {
 			return owedOutcome{}, owedIndexError(ctx, name, err)
 		}
-		if !state.tableStands || state.index == searchIndexValid {
+		if !state.tableStands || state.built {
 			return owedOutcome{}, nil
 		}
 		if why := state.deferral(index, alone); why != nil {
@@ -600,9 +605,10 @@ func (s *Store) dropOwedLeftover(ctx context.Context, round owedRound, index Owe
 // advisory key $1 (MigrationRunLockKey) and whether one holds $2 (SearchIndexLockKey), in any mode;
 // each partial or expression index build of another session (partialIndexBuildsSQL); each index
 // build in progress by another session of the table $3 names, or of a table this login cannot read
-// (relid null), with its backend and phase; whether that table stands; and whether the index $4 of
-// that table, where one stands (pg_index.indrelid), is valid, ready and live.
-const owedIndexStateSQL = `select
+// (relid null), with its backend and phase; whether that table stands; whether the index $4 of
+// that table, where one stands (pg_index.indrelid), is valid, ready and live; and whether the build
+// reads it as built, unique where $5 (pgmigrate.BuiltIndexSQL).
+var owedIndexStateSQL = `select
 	exists (select from pg_locks l where l.locktype = 'advisory' and l.granted and l.objsubid = 1
 		and l.database = (select oid from pg_database where datname = current_database())
 		and l.classid = ($1::bigint >> 32)::oid and l.objid = ($1::bigint & 4294967295)::oid),
@@ -616,7 +622,9 @@ const owedIndexStateSQL = `select
 		  and p.pid <> pg_backend_pid() and (p.relid is null or p.relid = to_regclass($3))), '{}'),
 	to_regclass($3) is not null,
 	(select ` + searchIndexReadable + ` from pg_index i join pg_class c on c.oid = i.indexrelid
-		where i.indrelid = to_regclass($3) and c.relname = $4)`
+		where i.indrelid = to_regclass($3) and c.relname = $4),
+	coalesce((select ` + pgmigrate.BuiltIndexSQL("i", "$5::boolean") + ` from pg_index i join pg_class c on c.oid = i.indexrelid
+		where i.indrelid = to_regclass($3) and c.relname = $4), false)`
 
 // owedIndexState is what owedIndexStateSQL reads of an owed index.
 type owedIndexState struct {
@@ -626,6 +634,7 @@ type owedIndexState struct {
 	partialBuilds, tableBuilds []string
 	tableStands                bool
 	index                      searchIndexCondition
+	built                      bool
 }
 
 // readOwedIndexState reads index's state on conn (owedIndexStateSQL).
@@ -633,8 +642,8 @@ func readOwedIndexState(ctx context.Context, conn *pgx.Conn, index OwedIndex) (o
 	var state owedIndexState
 	var readable *bool
 	if err := conn.QueryRow(ctx, owedIndexStateSQL, pgx.QueryExecModeExec, MigrationRunLockKey, SearchIndexLockKey,
-		pgx.Identifier{index.Schema, index.Table}.Sanitize(), index.Index).
-		Scan(&state.runKey, &state.searchKey, &state.partialBuilds, &state.tableBuilds, &state.tableStands, &readable); err != nil {
+		pgx.Identifier{index.Schema, index.Table}.Sanitize(), index.Index, index.Unique).
+		Scan(&state.runKey, &state.searchKey, &state.partialBuilds, &state.tableBuilds, &state.tableStands, &readable, &state.built); err != nil {
 		return owedIndexState{}, fmt.Errorf("read the state of the owed index %s: %w", index.qualified(), err)
 	}
 	switch {

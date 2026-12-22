@@ -448,14 +448,24 @@ func (e *IndexNameTakenError) Error() string {
 	return "migration " + e.Migration + ": " + e.Reason
 }
 
+// BuiltIndexSQL is the catalog's test that the index whose pg_index row the SQL alias index names
+// is the index a build of its name on its table already made, which the build's IF NOT EXISTS
+// skips: valid, ready and live, and unique where unique, a SQL boolean expression, is true. The
+// runner refuses a valid index of the build's name on its table that fails it, one that is not
+// unique under a unique build's name (*IndexNameTakenError), so a caller that reads an index as
+// built by this test reads it as the runner's build does.
+func BuiltIndexSQL(index, unique string) string {
+	return "(" + index + ".indisvalid and " + index + ".indisready and " + index + ".indislive and (" + index + ".indisunique or not (" + unique + ")))"
+}
+
 // dropOwnLeftover reads the one relation of the index's name in the target table's schema and
 // decides from the catalog alone. An INVALID index of that name on the target table is the
-// runner's own leftover: it drops it, so the build that follows makes it again. A valid index of
-// that name on that table is the index this migration builds, already built, and the build's
-// IF NOT EXISTS skips over it; but where the migration builds a unique index and that one is not
-// unique, it is refused, since the skip would leave no unique index of that name. Any other
-// relation of that name is one the runner did not build, and it is refused. An index of another
-// name is neither dropped nor refused.
+// runner's own leftover: it drops it, so the build that follows makes it again. An index of that
+// name on that table that BuiltIndexSQL reads as built is the index this migration builds, and the
+// build's IF NOT EXISTS skips over it; a valid one it does not read as built, one that is not
+// unique for a unique build, is refused, since the skip would leave no unique index of that name.
+// Any other relation of that name is one the runner did not build, and it is refused. An index of
+// another name is neither dropped nor refused.
 // The caller must have bounded the session's lock_timeout already, at l's IndexBuildTimeout: the
 // drop takes locks too, and execWatched reports its timeout with that bound.
 func (l Locking) dropOwnLeftover(ctx context.Context, conn *pgx.Conn, migration Migration, index indexStatement, signIn func(context.Context, *pgx.ConnConfig) error) error {
@@ -466,16 +476,16 @@ func (l Locking) dropOwnLeftover(ctx context.Context, conn *pgx.Conn, migration 
 	target := table.Sanitize()
 	// At most one relation of the index's name exists in the target table's schema, since
 	// Postgres keeps relation names distinct within a schema. A relation that is no index has
-	// no pg_index row, so coalesce reads its indisvalid, its table and its indisunique as false.
+	// no pg_index row, so coalesce reads its indisvalid, its table and its being built as false.
 	var schema, relkind string
-	var valid, onTarget, unique bool
+	var valid, onTarget, built bool
 	err := conn.QueryRow(ctx, `select n.nspname, c.relkind, coalesce(i.indisvalid, false),
-			coalesce(i.indrelid = to_regclass($1), false), coalesce(i.indisunique, false)
+			coalesce(i.indrelid = to_regclass($1), false), coalesce(`+BuiltIndexSQL("i", "$3::boolean")+`, false)
 		from pg_class c join pg_namespace n on n.oid = c.relnamespace
 		left join pg_index i on i.indexrelid = c.oid
 		where c.relname = $2 and c.relnamespace =
-			(select relnamespace from pg_class where oid = to_regclass($1))`, target, index.Idxname).
-		Scan(&schema, &relkind, &valid, &onTarget, &unique)
+			(select relnamespace from pg_class where oid = to_regclass($1))`, target, index.Idxname, index.Unique).
+		Scan(&schema, &relkind, &valid, &onTarget, &built)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// Nothing of that name: the build has everything to do.
 		return nil
@@ -497,11 +507,11 @@ func (l Locking) dropOwnLeftover(ctx context.Context, conn *pgx.Conn, migration 
 			validity = "a VALID"
 		}
 		return &IndexNameTakenError{Migration: migration.Name, Index: index.Idxname, Reason: fmt.Sprintf("index %s is %s index on another table, so it is not this migration's to drop; the build's IF NOT EXISTS would skip over it and the index would never be built on %s. Rename it, or run DROP INDEX CONCURRENTLY %s outside a transaction if it is unwanted, then retry the migration", qualified, validity, target, qualified)}
-	case valid && index.Unique && !unique:
-		return &IndexNameTakenError{Migration: migration.Name, Index: index.Idxname, Reason: fmt.Sprintf("index %s on %s is a VALID index that is not UNIQUE; the build's IF NOT EXISTS would skip over it and the unique index would never be built. Rename it, or run DROP INDEX CONCURRENTLY %s outside a transaction if it is unwanted, then retry the migration", qualified, target, qualified)}
-	case valid:
+	case built:
 		// The index this migration builds, already built: the build skips it.
 		return nil
+	case valid:
+		return &IndexNameTakenError{Migration: migration.Name, Index: index.Idxname, Reason: fmt.Sprintf("index %s on %s is a VALID index that is not UNIQUE; the build's IF NOT EXISTS would skip over it and the unique index would never be built. Rename it, or run DROP INDEX CONCURRENTLY %s outside a transaction if it is unwanted, then retry the migration", qualified, target, qualified)}
 	}
 	slog.Warn("pgmigrate: dropping an INVALID index of this migration's own name, then building it again",
 		"migration", migration.Name, "index", qualified, "table", target)

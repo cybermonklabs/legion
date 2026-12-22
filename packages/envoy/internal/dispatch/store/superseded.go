@@ -27,7 +27,9 @@ type SupersededObject interface{ isSupersededObject() }
 // SupersededTable is a table: its definition and its rows.
 type SupersededTable struct{ Schema, Name string }
 
-// SupersededColumn is a column of a table: its line of the table's definition and its values.
+// SupersededColumn is a column of a table: its line of the table's definition, its default where
+// pg_dump writes it apart (a default that calls nextval of a sequence the column owns), and its
+// values.
 type SupersededColumn struct{ Schema, Table, Name string }
 
 // SupersededIndex is an index: its definition.
@@ -36,10 +38,15 @@ type SupersededIndex struct{ Schema, Name string }
 // SupersededConstraint is a constraint of a table: its definition.
 type SupersededConstraint struct{ Schema, Table, Name string }
 
+// SupersededSequence is a sequence: its definition and the column that owns it, such as the
+// sequence a serial or an identity column makes.
+type SupersededSequence struct{ Schema, Name string }
+
 func (SupersededTable) isSupersededObject()      {}
 func (SupersededColumn) isSupersededObject()     {}
 func (SupersededIndex) isSupersededObject()      {}
 func (SupersededConstraint) isSupersededObject() {}
+func (SupersededSequence) isSupersededObject()   {}
 
 // SupersededMigration is a migration of the embedded set that the runner records without running
 // it, and the objects that may differ because it did not run.

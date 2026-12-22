@@ -132,11 +132,12 @@ func tableBytes(ctx context.Context, q pgmigrate.Querier, table string) (int64, 
 }
 
 // OwableIndex is a marked build of a migration set whose index that set owes wherever its version
-// is recorded and the catalog reads no valid index of its name on its table: no later migration of
-// the set drops the index, and the release neither retires it (RetiredIndexes) nor lists it as no
-// longer owed (NoLongerOwedIndexes). An index lives in its table's schema, and Schema is public
-// where the migration names none, as the catalog spells it, so Schema + "." + Index is the form in
-// which RetiredIndexes and NoLongerOwedIndexes name an index.
+// is recorded and the catalog reads no index of its name on its table as built
+// (pgmigrate.BuiltIndexSQL): no later migration of the set drops the index, and the release neither
+// retires it (RetiredIndexes) nor lists it as no longer owed (NoLongerOwedIndexes). An index lives
+// in its table's schema, and Schema is public where the migration names none, as the catalog
+// spells it, so Schema + "." + Index is the form in which RetiredIndexes and NoLongerOwedIndexes
+// name an index.
 type OwableIndex struct {
 	Migration            string
 	Version              int
@@ -262,19 +263,23 @@ func readIndexes(sql string) indexReading {
 }
 
 // indexBuildDeclarations creates the table in which the step declares each marked build it records,
-// built or owed: its version, its index's schema, table and name, and owed_since, the moment from
-// which the index is owed. The step writes owed_since in the version's own transaction, so it is
-// that version's applied_at, and keeps it apart from that row, which a down file or a hand delete
-// can remove while a build's overdue check must still read the declaration's age. A row records
-// what a build declared and no state of the build: the catalog decides at each read whether the
-// index is valid, so a hand build, a restore or a clone cannot leave the table wrong. Its shape is
-// a contract between the two builds of a roll, as schema_migrations' is (prepareVersionTable): each
-// statement names its columns, and a column added later is nullable or has a default.
+// built or owed: its version, its index's schema, table and name, whether the build is unique, and
+// owed_since, the moment from which the index is owed. The step writes owed_since in the version's
+// own transaction, so it is that version's applied_at, and keeps it apart from that row, which a
+// down file or a hand delete can remove while a build's overdue check must still read the
+// declaration's age. A row records what a build declared and no state of the build: the catalog
+// decides at each read whether the index is built, so a hand build, a restore or a clone cannot
+// leave the table wrong; unique_build lets a build whose set lacks the declaring migration read a
+// valid index that is not unique as not built, as the declaring build's runner refuses it. Its
+// shape is a contract between the two builds of a roll, as schema_migrations' is
+// (prepareVersionTable): each statement names its columns, and a column added later is nullable or
+// has a default.
 const indexBuildDeclarations = `create table if not exists index_build_declarations (
 	version bigint not null,
 	schema text not null,
 	table_name text not null,
 	index_name text not null,
+	unique_build boolean not null default false,
 	owed_since timestamptz not null,
 	primary key (schema, index_name)
 )`
@@ -282,8 +287,8 @@ const indexBuildDeclarations = `create table if not exists index_build_declarati
 // declareIndexBuild inserts a marked build's row of index_build_declarations, owed since now(), the
 // start of the transaction that records its version; a row another run, of this build or another,
 // declared stands as it is.
-const declareIndexBuild = `insert into index_build_declarations (version, schema, table_name, index_name, owed_since)
-	values ($1::bigint, $2, $3, $4, now()) on conflict do nothing`
+const declareIndexBuild = `insert into index_build_declarations (version, schema, table_name, index_name, unique_build, owed_since)
+	values ($1::bigint, $2, $3, $4, $5, now()) on conflict do nothing`
 
 // windowIndexBuilds are the marked builds of the embeddings window's two indexes, and
 // windowIndexDrops the transactional migrations that drop those indexes with no if exists, which
@@ -657,7 +662,7 @@ func recordMarkedBuild(ctx context.Context, conn *pgx.Conn, migration pgmigrate.
 		if err := pgmigrate.Record(ctx, tx, versionTable, migration); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, declareIndexBuild, pgx.QueryExecModeExec, migration.Version, index.Schema, index.Table, index.Index); err != nil {
+		if _, err := tx.Exec(ctx, declareIndexBuild, pgx.QueryExecModeExec, migration.Version, index.Schema, index.Table, index.Index, index.Unique); err != nil {
 			return fmt.Errorf("declare the index build of migration %s: %w", migration.Name, err)
 		}
 		return nil

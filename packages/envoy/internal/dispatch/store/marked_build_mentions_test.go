@@ -289,13 +289,63 @@ func TestAReleaseListsAnIndexBeforeALaterOneRetiresIt(t *testing.T) {
 	}
 }
 
+// The release's list of indexes no longer owed reads one name a line: NoLongerOwedIndexesIn leaves
+// out blank lines and comments, and NoLongerOwedIndexes reads the embedded file so. Each name of
+// that file, whichever it lists, is one index's schema.name, unquoted, with no space around it, of
+// a marked build of the embedded set. A list of the test's own is refused at a name of no marked
+// build, a name without its schema, a quoted name and a name with space around it, and at no
+// comment and no marked build's name.
 func TestTheNoLongerOwedListReadsOneNameALine(t *testing.T) {
 	t.Parallel()
 	text := "# indexes this release no longer reads\n\npublic.graph_tuples_current_in\npublic.ib_t_a\n"
 	if got, want := NoLongerOwedIndexesIn(text), []string{"public.graph_tuples_current_in", "public.ib_t_a"}; !slices.Equal(got, want) {
 		t.Errorf("NoLongerOwedIndexesIn(%q) = %q, want %q", text, got, want)
 	}
-	if got := NoLongerOwedIndexes(); len(got) != 0 || !slices.Equal(got, NoLongerOwedIndexesIn(noLongerOwedIndexesText)) {
-		t.Errorf("NoLongerOwedIndexes() = %q, want the embedded file's names, none", got)
+	if got, want := NoLongerOwedIndexes(), NoLongerOwedIndexesIn(noLongerOwedIndexesText); !slices.Equal(got, want) {
+		t.Errorf("NoLongerOwedIndexes() = %q, want the embedded file's names %q", got, want)
+	}
+	set, err := embeddedMigrations()
+	if err != nil {
+		t.Fatalf("load the embedded migrations: %v", err)
+	}
+	marked := map[string]bool{}
+	for _, migration := range set {
+		if index, ok := indexBuildOf(migration); ok {
+			marked[index.qualified()] = true
+		}
+	}
+	// refusals is one line for each line of list that is neither blank nor a comment and either is
+	// not one index's name as the list spells it or names no marked build's index of the set.
+	refusals := func(list string) []string {
+		var refused []string
+		n := 0
+		for line := range strings.Lines(list) {
+			n++
+			line = strings.TrimSuffix(line, "\n")
+			if name := strings.TrimSpace(line); name == "" || strings.HasPrefix(name, "#") {
+				continue
+			}
+			schema, index, ok := strings.Cut(line, ".")
+			switch {
+			case !ok || schema == "" || index == "" || strings.Contains(index, ".") || strings.ContainsAny(line, " \t\r\""):
+				refused = append(refused, fmt.Sprintf("line %d: %q is not one index's schema.name, unquoted, with no space around it", n, line))
+			case !marked[line]:
+				refused = append(refused, fmt.Sprintf("line %d: %s names no marked build's index of the set", n, line))
+			}
+		}
+		return refused
+	}
+	for _, refusal := range refusals(noLongerOwedIndexesText) {
+		t.Errorf("no_longer_owed_indexes.txt %s", refusal)
+	}
+	own := "# a comment\n" + graphEdgeIndex + "\npublic.ib_no_such_index\ngraph_tuples_current_in\npublic.\"graph_tuples_current_in\"\n " + graphEdgeIndex + "\n"
+	got := refusals(own)
+	for _, want := range []string{"line 3: public.ib_no_such_index names no marked build's index", "line 4: \"graph_tuples_current_in\" is not", "line 5: \"public.\\\"graph_tuples_current_in\\\"\" is not", "line 6: \" " + graphEdgeIndex + "\" is not"} {
+		if !slices.ContainsFunc(got, func(refusal string) bool { return strings.HasPrefix(refusal, want) }) {
+			t.Errorf("the refusals of a list of the test's own %q lack %q", got, want)
+		}
+	}
+	if len(got) != 4 {
+		t.Errorf("a list of the test's own has %d refusals, want 4, none at its comment or at %s:\n%s", len(got), graphEdgeIndex, strings.Join(got, "\n"))
 	}
 }

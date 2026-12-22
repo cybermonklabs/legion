@@ -448,8 +448,10 @@ func applyOrderDifference(t *testing.T, ctx context.Context, deployed, fresh *St
 // sections name each object (a "--" line, then "-- Name: <name>; Type: <type>; Schema: <schema>;
 // …", up to the next header, an object's or the dump's closing "-- PostgreSQL database dump
 // complete"): a SupersededTable's section (Type TABLE), a SupersededColumn's line of its table's
-// section, a SupersededIndex's section (Type INDEX) and a SupersededConstraint's (Name "<table>
-// <constraint>", Type CONSTRAINT or FK CONSTRAINT).
+// section and its default's section (Name "<table> <column>", Type DEFAULT), a SupersededIndex's
+// section (Type INDEX), a SupersededConstraint's (Name "<table> <constraint>", Type CONSTRAINT or
+// FK CONSTRAINT) and a SupersededSequence's (Type SEQUENCE, which holds an identity column's
+// sequence, and SEQUENCE OWNED BY).
 func leaveOutOfDump(dump string, leftOut []SupersededObject) string {
 	if len(leftOut) == 0 {
 		return dump
@@ -477,9 +479,12 @@ func leaveOutOfDump(dump string, leftOut []SupersededObject) string {
 			case SupersededConstraint:
 				dropped = dropped || (kind == "CONSTRAINT" || kind == "FK CONSTRAINT") && schema == o.Schema && name == o.Table+" "+o.Name
 			case SupersededColumn:
+				dropped = dropped || kind == "DEFAULT" && schema == o.Schema && name == o.Table+" "+o.Name
 				if kind == "TABLE" && schema == o.Schema && name == o.Table {
 					columns = append(columns, o.Name)
 				}
+			case SupersededSequence:
+				dropped = dropped || (kind == "SEQUENCE" || kind == "SEQUENCE OWNED BY") && schema == o.Schema && name == o.Name
 			}
 		}
 		if dropped {

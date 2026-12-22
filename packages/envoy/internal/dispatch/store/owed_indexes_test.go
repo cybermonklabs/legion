@@ -602,6 +602,64 @@ func TestAValidIndexOfTheNameOnAnotherTableHidesNoOwedBuild(t *testing.T) {
 	}
 }
 
+// A valid index of a unique build's name that is not unique hides no owed build: the unique u_k of
+// u is recorded owed, and an operator builds u_k on u by hand with no uniqueness. OwedIndexes holds
+// public.u_k, and DeclaredIndexes reads its declaration, in this store and in a second one whose set
+// lacks u_k's migration, since a build skips only the index pgmigrate.BuiltIndexSQL reads as built.
+// The job's build meets pgmigrate's refusal of that index (*pgmigrate.IndexNameTakenError), which
+// comes back as an *IndexBuildFailure with the zero SQLState, for the failed line; a later call
+// whose leftAlone names u_k builds nothing, and the hand-built u_k stands as it was. Once a unique
+// u_k replaces it, neither read holds it. The control is a read of validity alone, which hides the
+// build.
+func TestANonUniqueIndexOfAUniqueBuildsNameHidesNoOwedBuild(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	files := map[string]string{
+		"0001_u.up.sql":   "create table u (k integer); insert into u select generate_series(1, 10)",
+		"0002_u_k.up.sql": "-- pgmigrate:non-transactional\ncreate unique index concurrently if not exists u_k on u (k);",
+	}
+	store, databaseURL := owedStore(t, files)
+	if _, err := store.Pool.Exec(ctx, "create index u_k on u (k)"); err != nil {
+		t.Fatal(err)
+	}
+	hand, valid, _ := indexValidity(t, store, "u_k")
+	if !valid {
+		t.Fatal("the hand-built u_k is not valid")
+	}
+	if got := owedNames(t, store); !slices.Equal(got, []string{"public.u_k"}) {
+		t.Errorf("OwedIndexes answered %v, want [public.u_k]", got)
+	}
+	if got := declaredNames(t, store); !slices.Equal(got, []string{"public.u_k"}) {
+		t.Errorf("DeclaredIndexes answered %v, want [public.u_k]", got)
+	}
+	second := openSecondStore(t, databaseURL, map[string]string{"0001_u.up.sql": files["0001_u.up.sql"]})
+	if got := declaredNames(t, second); !slices.Equal(got, []string{"public.u_k"}) {
+		t.Errorf("a store whose set lacks u_k's migration reads the declarations %v, want [public.u_k]", got)
+	}
+	_, err := store.BuildOwedIndexes(ctx, nil, nil)
+	failure := requireFailure(t, err, "public.u_k", "public.u")
+	var taken *pgmigrate.IndexNameTakenError
+	if !errors.As(err, &taken) || failure.SQLState != (SQLState{}) || !strings.Contains(err.Error(), "not UNIQUE") {
+		t.Errorf("the failure is %v with SQLState %+v; want pgmigrate's *IndexNameTakenError of an index that is not unique, and the zero SQLState", err, failure.SQLState)
+	}
+	t.Logf("the failure: %v", err)
+	if built, err := store.BuildOwedIndexes(ctx, func(index string) bool { return index == "public.u_k" }, nil); err != nil || len(built) != 0 {
+		t.Errorf("the call that leaves u_k alone answered %q, %v; want nothing built", built, err)
+	}
+	if oid, valid, found := indexValidity(t, store, "u_k"); !found || !valid || oid != hand {
+		t.Errorf("u_k is oid %d, valid %t, found %t after the calls; want the hand-built index %d as it was", oid, valid, found, hand)
+	}
+	if _, err := store.Pool.Exec(ctx, "drop index u_k; create unique index u_k on u (k)"); err != nil {
+		t.Fatal(err)
+	}
+	if got := owedNames(t, store); len(got) != 0 {
+		t.Errorf("with a unique u_k OwedIndexes answered %v, want none", got)
+	}
+	if got := declaredNames(t, second); len(got) != 0 {
+		t.Errorf("with a unique u_k the second store reads the declarations %v, want none", got)
+	}
+}
+
 // An owed index's age is read on the database's clock: with its version's applied_at and its
 // declaration's owed_since set 7 hours before the database's now(), OwedIndexes and DeclaredIndexes
 // each answer an age of at least 7 hours and less than 8. The control is an age read off the
