@@ -209,12 +209,31 @@ type Judged struct {
 	At                 token.Pos
 }
 
-// JudgeFault is a declareCapabilityJudge call, or an option of one, its reader cannot read, and
-// where, in the words the capability rule census reports it with.
+// JudgeFault is what ReadJudges cannot read of a declareCapabilityJudge call, or a second
+// declaration of a route: what failed (Kind), the route the call names where the reader read one,
+// and where.
 type JudgeFault struct {
-	At      token.Pos
-	Message string
+	At    token.Pos
+	Kind  JudgeFaultKind
+	Route string
 }
+
+// JudgeFaultKind is what failed in a JudgeFault.
+type JudgeFaultKind int
+
+const (
+	// JudgeArguments is a call with fewer arguments than a route and a judge.
+	JudgeArguments JudgeFaultKind = iota + 1
+	// JudgeRoute is a route that is no string the reader can read.
+	JudgeRoute
+	// JudgeFunc is a judge that names no function or method in place.
+	JudgeFunc
+	// JudgeSecond is a second declaration of Route.
+	JudgeSecond
+	// JudgeOption is an option of Route that is neither judgeReadsTargets nor
+	// readsBodyTargets((*server).<read>).
+	JudgeOption
+)
 
 // ReadJudges reads each declareCapabilityJudge("<METHOD> /api/v2<pattern>", (*server).<judge>,
 // <option>…) call of files, package api's non-test files, in source order, with each call or
@@ -238,24 +257,24 @@ func ReadJudges(pass *analysis.Pass, files []*ast.File) ([]Judged, []JudgeFault)
 			if !ok || funcValue(pass, call.Fun) != declare {
 				return true
 			}
-			fault := func(message string) {
-				faults = append(faults, JudgeFault{At: call.Pos(), Message: message})
+			fault := func(kind JudgeFaultKind, route string) {
+				faults = append(faults, JudgeFault{At: call.Pos(), Kind: kind, Route: route})
 			}
 			if len(call.Args) < 2 {
-				fault("declareCapabilityJudge takes a route and a judge, then the route's options")
+				fault(JudgeArguments, "")
 				return true
 			}
 			route, readable := astread.StringValue(pass, call.Args[0])
 			judge := funcValue(pass, call.Args[1])
 			switch {
 			case !readable:
-				fault("declareCapabilityJudge names a route the census cannot read: write it as a string")
+				fault(JudgeRoute, "")
 				return true
 			case judge == nil:
-				fault("declareCapabilityJudge names for " + route + " a judge the census cannot read: name it as (*server).<judge>")
+				fault(JudgeFunc, route)
 				return true
 			case declared[route]:
-				fault("declareCapabilityJudge names a second judge for " + route)
+				fault(JudgeSecond, route)
 				return true
 			}
 			declared[route] = true
@@ -269,7 +288,7 @@ func ReadJudges(pass *analysis.Pass, files []*ast.File) ([]Judged, []JudgeFault)
 					read = funcValue(pass, given.Args[0])
 				}
 				if read == nil {
-					fault("declareCapabilityJudge gives " + route + " an option the census cannot read: write judgeReadsTargets, or readsBodyTargets((*server).<read>)")
+					fault(JudgeOption, route)
 					continue
 				}
 				each.BodyTargets = read

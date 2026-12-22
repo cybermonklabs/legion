@@ -711,6 +711,13 @@ var corpusRows = []corpusRow{
 	{kind: "literal", form: "admitted", check: ckAdmitted},
 	{kind: "literal", form: "third-refusal", check: ckStop},
 	{kind: "literal", form: "moved-out", check: ckStop},
+	// A literal's stop pins the literal's code: two literals of equal counts that swapped places, a
+	// site stop and a same-read stop that pin none, and a walk stop, which has no pin of it.
+	{kind: "literal", form: "swapped", check: ckStop},
+	{kind: "literal", form: "unpinned", check: ckStop},
+	{kind: "literal", form: "walk-stop", check: ckStop},
+	{kind: "literal", form: "same-read-pinned", check: ckAdmitted},
+	{kind: "literal", form: "same-read-unpinned", check: ckStop},
 	// route: a route stop, and a rule after an at-call that the judge names or does not.
 	{kind: "route", form: "admitted", check: ckAdmitted},
 	{kind: "route", form: "admitted-atcall", check: ckAdmitted},

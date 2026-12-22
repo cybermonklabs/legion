@@ -326,7 +326,7 @@ func carriedLive(pkg *Package) []bool {
 
 // declare adds a node for every function and method with a body and every function literal of
 // the non-test files, a literal after the declaration that holds it, and numbers the literals
-// (Function.Ordinal).
+// (LiteralOrdinals).
 func (b *builder) declare() {
 	for _, file := range b.sources {
 		for _, declared := range file.Decls {
@@ -348,26 +348,43 @@ func (b *builder) declare() {
 			}
 		}
 	}
-	b.numberLiterals()
-}
-
-// numberLiterals gives each literal its Function.Ordinal, counting them in the order addLiterals
-// adds them, the source's, an outer literal before those inside it.
-func (b *builder) numberLiterals() {
-	inFunction := map[*node]int{}
-	inFile := map[*token.File]int{}
+	ordinals := LiteralOrdinals(b.sources)
 	for _, n := range b.nodes {
-		switch {
-		case n.lit == nil:
-		case n.declaring != nil:
-			inFunction[n.declaring]++
-			n.ordinal = inFunction[n.declaring]
-		default:
-			file := b.pass.Fset.File(n.at)
-			inFile[file]++
-			n.ordinal = inFile[file]
+		if n.lit != nil {
+			n.ordinal = ordinals[n.lit]
 		}
 	}
+}
+
+// LiteralOrdinals is each function literal of files with its Function.Ordinal, the one numbering
+// of literals the summary and the capability census share: its place among the literals of the
+// declared function whose body holds it, at any depth, or, for a literal of a package-level
+// declaration, among those of its file; counted from 1 in the source's order, an outer literal
+// before those inside it.
+func LiteralOrdinals(files []*ast.File) map[*ast.FuncLit]int {
+	ordinals := map[*ast.FuncLit]int{}
+	for _, file := range files {
+		inFile := 0
+		for _, declared := range file.Decls {
+			inFunction := 0
+			count := &inFile
+			root := ast.Node(declared)
+			if decl, ok := declared.(*ast.FuncDecl); ok {
+				if decl.Body == nil {
+					continue
+				}
+				count, root = &inFunction, decl.Body
+			}
+			ast.Inspect(root, func(visited ast.Node) bool {
+				if lit, ok := visited.(*ast.FuncLit); ok {
+					*count++
+					ordinals[lit] = *count
+				}
+				return true
+			})
+		}
+	}
+	return ordinals
 }
 
 // declareInit adds the package's initialization as one more node, after the bodies Declared

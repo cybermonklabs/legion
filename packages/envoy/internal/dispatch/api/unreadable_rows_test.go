@@ -1,10 +1,10 @@
 // unreadable_rows_test.go holds every write route that shares a worker with a /api/v2 route, on
 // both versions, to one rule: a caller who may not read a row's project learns nothing of the row.
 // The same request, sent for an id no row holds and for a row of a private project its caller may
-// not read, each named by its whole id, answers the same status, code and body. The rig, the
-// callers and the seeding helpers are private_project_writes_test.go's,
-// private_project_document_credentials_test.go's, capability_check_test.go's and
-// project_scope_test.go's.
+// not read, each named by its whole id, answers the same status, code and body. The rows it writes
+// to are unreadable_rows_seeds_test.go's. The rig, the callers and the seeding helpers are
+// private_project_writes_test.go's, private_project_document_credentials_test.go's,
+// capability_check_test.go's and project_scope_test.go's.
 package api
 
 import (
@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -123,647 +122,28 @@ func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *tes
 	seedMember(t, rig.database, rig.deps, unlistedPerson, "full", "")
 	seedMember(t, rig.database, rig.deps, unreadableRowRestricted, string(model.MemberRestricted), "")
 
-	// Each project's place: its issue that holds the comments, the messages, the questions and the
-	// check results, whose spec gives each suggestion a word of its own to replace, and an issue of
-	// the public project under it that records against its check, for the private project a
-	// retraction's second project.
-	place := func(project string) unreadableRowPlace {
-		threads := rig.issue(t, project, "Rows a caller who may not read them writes to in "+project,
-			map[string]any{"spec": "# Spec\n\nAlpha bravo charlie delta echo foxtrot golf hotel.\n"})
-		uploadDocument(t, rig.handler, "/api/v1/issues/"+threads, "verification.md", twoChecks)
-		child := rig.issue(t, brokerTestProject, "Records on the check of "+threads, map[string]any{"parent": threads})
-		return unreadableRowPlace{project: project, threads: threads, child: child}
-	}
-	private, public := place(privateTestProject), place(brokerTestProject)
-
-	comment := func(body string) func(*testing.T, unreadableRowPlace) (string, string) {
-		return func(t *testing.T, place unreadableRowPlace) (string, string) {
-			return seededID(t, rig.brokerTokenRig, "comment", "/api/v1/issues/"+place.threads+"/comments", map[string]any{"body": body}), ""
-		}
-	}
-	suggestion := func(word string) func(*testing.T, unreadableRowPlace) (string, string) {
-		return func(t *testing.T, place unreadableRowPlace) (string, string) {
-			return seededID(t, rig.brokerTokenRig, "suggestion", "/api/v1/issues/"+place.threads+"/comments", map[string]any{
-				"body": "Say " + strings.ToUpper(word) + " instead.", "anchor": map[string]any{"artifact": "spec", "quote": word},
-				"suggestion": map[string]string{"replace_with": strings.ToUpper(word)},
-			}), ""
-		}
-	}
-	resolvedComment := func(body string) func(*testing.T, unreadableRowPlace) (string, string) {
-		return func(t *testing.T, place unreadableRowPlace) (string, string) {
-			id, _ := comment(body)(t, place)
-			requireTaken(t, "resolve the comment "+id, rig.asPerson(t, http.MethodPost, "/api/v1/comments/"+id+"/resolve", map[string]any{}), http.StatusOK)
-			return id, ""
-		}
-	}
-	commentBody := func(body string) func(*testing.T, unreadableRowPlace) (string, string) {
-		return func(t *testing.T, place unreadableRowPlace) (string, string) {
-			id, _ := comment(body)(t, place)
-			_, etag := commentBodyRead(t, rig.handler, id)
-			return id, etag
-		}
-	}
-	message := func(body string) func(*testing.T, unreadableRowPlace) (string, string) {
-		return func(t *testing.T, place unreadableRowPlace) (string, string) {
-			return seededID(t, rig.brokerTokenRig, "message", "/api/v1/issues/"+place.threads+"/messages", map[string]any{"body": body}), ""
-		}
-	}
-	// result records a result against threads' check k1: on threads itself, or on child, the
-	// public issue under it.
-	result := func(onChild bool) func(*testing.T, unreadableRowPlace) (string, string) {
-		return func(t *testing.T, place unreadableRowPlace) (string, string) {
-			issue := place.threads
-			if onChild {
-				issue = place.child
-			}
-			recorded := recordResultAsSession(t, rig.handler, issue, brokerTestSession, resultBody("k1", "pass", headCommit, nil))
-			if recorded.CheckIssueKey != place.threads {
-				t.Fatalf("the result %s recorded on %s is on the check of %s, want the check of %s", recorded.ID, issue, recorded.CheckIssueKey, place.threads)
-			}
-			return recorded.ID, ""
-		}
-	}
-	question := func(words string) func(*testing.T, unreadableRowPlace) (string, string) {
-		return func(t *testing.T, place unreadableRowPlace) (string, string) {
-			return seededID(t, rig.brokerTokenRig, "question", "/api/v1/issues/"+place.threads+"/asks", map[string]any{
-				"question": words, "options": []map[string]string{{"label": "Yes"}, {"label": "No"}},
-			}), ""
-		}
-	}
-	// An approval request is one to a document, so each opens on a spec of its own.
-	approvalRequest := func(title string) func(*testing.T, unreadableRowPlace) (string, string) {
-		return func(t *testing.T, place unreadableRowPlace) (string, string) {
-			issue := createdIssue(t, "file "+title, rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
-				"project": place.project, "title": title + " in " + place.project, "spec": "# Spec\n\nA passage to approve.\n", "force": true,
-			}))
-			return openApprovalAsk(t, rig.handler, issue.PrimaryArtifactID), ""
-		}
-	}
-
-	const (
-		edited  = "Edited by a caller who may not read it."
-		reason  = "Settled in the thread."
-		retract = "The run was against the wrong commit."
-		decline = "Not mine to answer."
-	)
-	writes := []unreadableRowWrite{
-		// editCommentAs (comment_actions.go): PATCH /api/v1/comments/{id}, PATCH /api/v2/comments/{id}
-		// and PUT /api/v2/comments/{id}/body.
-		{route: "PATCH /api/v1/comments/{id}", method: http.MethodPatch, path: "/api/v1/comments/{id}",
-			body: map[string]any{"body": edited}, refusedBody: map[string]any{"body": 7},
-			missing: apicode.NotFound, seed: comment("A remark the v1 edit names.")},
-		{route: "PATCH /api/v2/comments/{id}", method: http.MethodPatch, path: "/api/v2/comments/{id}",
-			body: map[string]any{"body": edited}, refusedBody: map[string]any{"body": 7},
-			missing: apicode.CommentNotFound, seed: comment("A remark the v2 edit names.")},
-		{route: "PUT /api/v2/comments/{id}/body", method: http.MethodPut, path: "/api/v2/comments/{id}/body",
-			body: map[string]any{"body": edited}, refusedBody: map[string]any{"body": 7},
-			missing: apicode.CommentNotFound, seed: commentBody("A remark the body's replacement names.")},
-		// deleteCommentAs (comment_delete.go).
-		{route: "DELETE /api/v1/comments/{id}", method: http.MethodDelete, path: "/api/v1/comments/{id}",
-			refusedBody: map[string]any{"actor": 7}, missing: apicode.NotFound, seed: comment("A remark the v1 delete names.")},
-		{route: "DELETE /api/v2/comments/{id}", method: http.MethodDelete, path: "/api/v2/comments/{id}",
-			refusedBody: map[string]any{"actor": 7}, missing: apicode.CommentNotFound, seed: comment("A remark the v2 delete names.")},
-		// commentActionAs (comment_actions.go): the resolve, the accept and the reject, and PUT
-		// /api/v2/comments/{id}/state resolved, accepted and rejected. The delegation admits the
-		// resolve and its successor, whose other states it refuses in the body (delegationBodyRefusal).
-		{route: "POST /api/v1/comments/{id}/resolve", method: http.MethodPost, path: "/api/v1/comments/{id}/resolve",
-			body: map[string]any{}, refusedBody: map[string]any{"actor": 7}, namesSession: true, delegation: true,
-			missing: apicode.NotFound, seed: comment("A remark the v1 resolve names.")},
-		{route: "PUT /api/v2/comments/{id}/state resolved", method: http.MethodPut, path: "/api/v2/comments/{id}/state",
-			body: map[string]any{"state": "resolved"}, refusedBody: map[string]any{"state": "resolved", "actor": 7}, namesSession: true, delegation: true,
-			missing: apicode.CommentNotFound, seed: comment("A remark the v2 resolve names.")},
-		{route: "POST /api/v1/comments/{id}/accept", method: http.MethodPost, path: "/api/v1/comments/{id}/accept",
-			body: map[string]any{}, refusedBody: map[string]any{"actor": 7},
-			missing: apicode.NotFound, seed: suggestion("bravo")},
-		{route: "PUT /api/v2/comments/{id}/state accepted", method: http.MethodPut, path: "/api/v2/comments/{id}/state",
-			body: map[string]any{"state": "accepted"}, refusedBody: map[string]any{"state": "accepted", "actor": 7}, delegation: true,
-			missing: apicode.CommentNotFound, seed: suggestion("delta")},
-		{route: "POST /api/v1/comments/{id}/reject", method: http.MethodPost, path: "/api/v1/comments/{id}/reject",
-			body: map[string]any{}, refusedBody: map[string]any{"actor": 7},
-			missing: apicode.NotFound, seed: suggestion("foxtrot")},
-		{route: "PUT /api/v2/comments/{id}/state rejected", method: http.MethodPut, path: "/api/v2/comments/{id}/state",
-			body: map[string]any{"state": "rejected"}, refusedBody: map[string]any{"state": "rejected", "actor": 7}, delegation: true,
-			missing: apicode.CommentNotFound, seed: suggestion("hotel")},
-		// reopenCommentAs (comment_actions.go): the reopen, and PUT /api/v2/comments/{id}/state open.
-		{route: "POST /api/v1/comments/{id}/reopen", method: http.MethodPost, path: "/api/v1/comments/{id}/reopen",
-			body: map[string]any{}, refusedBody: map[string]any{"actor": 7},
-			missing: apicode.NotFound, seed: resolvedComment("A remark the v1 reopen names.")},
-		{route: "PUT /api/v2/comments/{id}/state open", method: http.MethodPut, path: "/api/v2/comments/{id}/state",
-			body: map[string]any{"state": "open"}, refusedBody: map[string]any{"state": "open", "actor": 7}, delegation: true,
-			missing: apicode.CommentNotFound, seed: resolvedComment("A remark the v2 reopen names.")},
-		// editMessageAs and deleteMessageAs (message_corrections.go).
-		{route: "PATCH /api/v1/messages/{id}", method: http.MethodPatch, path: "/api/v1/messages/{id}",
-			body: map[string]any{"body": edited}, refusedBody: map[string]any{"body": 7},
-			missing: apicode.NotFound, seed: message("A note the v1 edit names.")},
-		{route: "PATCH /api/v2/messages/{id}", method: http.MethodPatch, path: "/api/v2/messages/{id}",
-			body: map[string]any{"body": edited}, refusedBody: map[string]any{"body": 7},
-			missing: apicode.MessageNotFound, seed: message("A note the v2 edit names.")},
-		{route: "DELETE /api/v1/messages/{id}", method: http.MethodDelete, path: "/api/v1/messages/{id}",
-			refusedBody: map[string]any{"actor": 7}, missing: apicode.NotFound, seed: message("A note the v1 delete names.")},
-		{route: "DELETE /api/v2/messages/{id}", method: http.MethodDelete, path: "/api/v2/messages/{id}",
-			refusedBody: map[string]any{"actor": 7}, missing: apicode.MessageNotFound, seed: message("A note the v2 delete names.")},
-		// retractCheckResultAs (results_retract.go), for a result recorded on threads and for one
-		// recorded on the public child against threads' check: in the private project's place, a
-		// result whose check is of a project other than its own.
-		{route: "POST /api/v1/results/{id}/retract", method: http.MethodPost, path: "/api/v1/results/{id}/retract",
-			body: map[string]any{"reason": retract}, refusedBody: map[string]any{"reason": 7}, namesSession: true,
-			missing: apicode.ResultNotFound, seed: result(false)},
-		{route: "POST /api/v1/results/{id}/retract, recorded on the public child against its parent's check", method: http.MethodPost, path: "/api/v1/results/{id}/retract",
-			body: map[string]any{"reason": retract}, refusedBody: map[string]any{"reason": 7}, namesSession: true,
-			missing: apicode.ResultNotFound, seed: result(true)},
-		{route: "PUT /api/v2/results/{id}/state retracted", method: http.MethodPut, path: "/api/v2/results/{id}/state",
-			body: map[string]any{"state": "retracted", "reason": retract}, refusedBody: map[string]any{"state": "retracted", "reason": 7}, namesSession: true,
-			missing: apicode.ResultNotFound, seed: result(false)},
-		{route: "PUT /api/v2/results/{id}/state retracted, recorded on the public child against its parent's check", method: http.MethodPut, path: "/api/v2/results/{id}/state",
-			body: map[string]any{"state": "retracted", "reason": retract}, refusedBody: map[string]any{"state": "retracted", "reason": 7}, namesSession: true,
-			missing: apicode.ResultNotFound, seed: result(true)},
-		// rewordAsk (asks.go): PATCH /api/v1/asks/{id} and PATCH /api/v2/asks/{id}'s reword.
-		{route: "PATCH /api/v1/asks/{id}", method: http.MethodPatch, path: "/api/v1/asks/{id}",
-			body: map[string]any{"question": "Which way, reworded through /api/v1?"}, refusedBody: map[string]any{"question": 7}, namesSession: true,
-			missing: apicode.NotFound, seed: question("Which way does the v1 reword take?")},
-		{route: "PATCH /api/v2/asks/{id} question", method: http.MethodPatch, path: "/api/v2/asks/{id}",
-			body: map[string]any{"question": "Which way, reworded through /api/v2?"}, refusedBody: map[string]any{"question": 7}, namesSession: true,
-			missing: apicode.AskNotFound, seed: question("Which way does the v2 reword take?")},
-		// handAskOn (ask_asked_of.go): PUT /api/v1/asks/{id}/asked-of and PATCH /api/v2/asks/{id}'s
-		// hand-on, to the owner, who has signed in, as allowedLogin requires before the ask is read.
-		{route: "PUT /api/v1/asks/{id}/asked-of", method: http.MethodPut, path: "/api/v1/asks/{id}/asked-of",
-			body: map[string]any{"asked_of": brokerTestPerson}, refusedBody: map[string]any{"asked_of": 7}, personScope: true, podDecision: true,
-			missing: apicode.NotFound, seed: question("Which way does the v1 hand-on take?")},
-		{route: "PATCH /api/v2/asks/{id} asked_of", method: http.MethodPatch, path: "/api/v2/asks/{id}",
-			body: map[string]any{"asked_of": brokerTestPerson}, refusedBody: map[string]any{"asked_of": 7}, bodyPersonScope: true,
-			missing: apicode.AskNotFound, seed: question("Which way does the v2 hand-on take?")},
-		// recordAnswer (ask_transitions.go): the answer, and PUT /api/v2/asks/{id}/state answered.
-		{route: "POST /api/v1/asks/{id}/answer", method: http.MethodPost, path: "/api/v1/asks/{id}/answer",
-			body:        map[string]any{"selected": []string{"Yes"}, "expected_edited_at": nil},
-			refusedBody: map[string]any{"selected": "Yes", "expected_edited_at": nil}, personScope: true, approveOnly: true, podDecision: true,
-			missing: apicode.NotFound, seed: question("Which way does the v1 answer take?")},
-		{route: "PUT /api/v2/asks/{id}/state answered", method: http.MethodPut, path: "/api/v2/asks/{id}/state",
-			body:        map[string]any{"state": "answered", "selected": []string{"Yes"}, "expected_edited_at": nil},
-			refusedBody: map[string]any{"state": "answered", "selected": "Yes", "expected_edited_at": nil}, approveOnly: true, bodyPersonScope: true,
-			missing: apicode.AskNotFound, seed: question("Which way does the v2 answer take?")},
-		// recordResolution (ask_transitions.go): the resolve, and PUT /api/v2/asks/{id}/state
-		// resolved and retracted, of an approval request, which only its asking session or a
-		// credential holding the person scope closes.
-		{route: "POST /api/v1/asks/{id}/resolve", method: http.MethodPost, path: "/api/v1/asks/{id}/resolve",
-			body: map[string]any{"kind": "resolved", "reason": reason}, refusedBody: map[string]any{"kind": "resolved", "reason": 7}, namesSession: true,
-			missing: apicode.NotFound, seed: approvalRequest("The v1 resolve's approval request")},
-		{route: "PUT /api/v2/asks/{id}/state resolved", method: http.MethodPut, path: "/api/v2/asks/{id}/state",
-			body: map[string]any{"state": "resolved", "reason": reason}, refusedBody: map[string]any{"state": "resolved", "reason": 7}, namesSession: true,
-			missing: apicode.AskNotFound, seed: approvalRequest("The v2 resolve's approval request")},
-		{route: "PUT /api/v2/asks/{id}/state retracted", method: http.MethodPut, path: "/api/v2/asks/{id}/state",
-			body: map[string]any{"state": "retracted", "reason": reason}, refusedBody: map[string]any{"state": "retracted", "reason": 7}, namesSession: true,
-			missing: apicode.AskNotFound, seed: approvalRequest("The v2 retraction's approval request")},
-		// recordDecline (ask_transitions.go): the decline, and PUT /api/v2/asks/{id}/state declined,
-		// of a question, since an approval request is no question to decline.
-		{route: "POST /api/v1/asks/{id}/decline", method: http.MethodPost, path: "/api/v1/asks/{id}/decline",
-			body: map[string]any{"note": decline}, refusedBody: map[string]any{"note": 7}, personScope: true, podDecision: true,
-			missing: apicode.NotFound, seed: question("Which way does the v1 decline take?")},
-		{route: "PUT /api/v2/asks/{id}/state declined", method: http.MethodPut, path: "/api/v2/asks/{id}/state",
-			body: map[string]any{"state": "declined", "reason": decline}, refusedBody: map[string]any{"state": "declined", "reason": 7}, bodyPersonScope: true,
-			missing: apicode.AskNotFound, seed: question("Which way does the v2 decline take?")},
-	}
-	// seededRow is a row's id and the If-Match a request of it carries.
-	type seededRow struct{ id, ifMatch string }
-	// rows is each write's row in the private project's place and in the public project's, and a
-	// row of a private place of its own for the pod's token that lists the private project, whose
-	// writes are taken and so change the row they write.
-	podPlace := place(privateTestProject)
-	rows := make([]struct{ private, public, pod seededRow }, len(writes))
-	for index, write := range writes {
-		rows[index].private.id, rows[index].private.ifMatch = write.seed(t, private)
-		rows[index].public.id, rows[index].public.ifMatch = write.seed(t, public)
-		rows[index].pod.id, rows[index].pod.ifMatch = write.seed(t, podPlace)
-	}
-
-	// as is the write of route above, its row seeded by seed and named for it in the route.
-	byRoute := make(map[string]unreadableRowWrite, len(writes))
-	for _, write := range writes {
-		byRoute[write.route] = write
-	}
-	as := func(route, row string, seed func(*testing.T, unreadableRowPlace) (string, string)) unreadableRowWrite {
-		write, found := byRoute[route]
-		if !found {
-			t.Fatalf("no write of %s", route)
-		}
-		write.route, write.seed = route+", "+row, seed
-		return write
-	}
-
-	// The private project's rows already in a state a reader of them is refused a write for: an ask
-	// resolved or answered already by its owner, and so no longer open, and a result its recording
-	// session retracted already.
-	resolvedAsk := func(words string) func(*testing.T, unreadableRowPlace) (string, string) {
-		return func(t *testing.T, place unreadableRowPlace) (string, string) {
-			id, _ := question(words)(t, place)
-			requireTaken(t, "resolve the ask "+id, rig.asPerson(t, http.MethodPost, "/api/v1/asks/"+id+"/resolve",
-				map[string]any{"kind": "resolved", "reason": reason}), http.StatusOK)
-			return id, ""
-		}
-	}
-	answeredAsk := func(words string) func(*testing.T, unreadableRowPlace) (string, string) {
-		return func(t *testing.T, place unreadableRowPlace) (string, string) {
-			id, _ := question(words)(t, place)
-			requireTaken(t, "answer the ask "+id, rig.asPerson(t, http.MethodPost, "/api/v1/asks/"+id+"/answer",
-				map[string]any{"selected": []string{"Yes"}, "expected_edited_at": nil}), http.StatusOK)
-			return id, ""
-		}
-	}
-	retractedResult := func(t *testing.T, place unreadableRowPlace) (string, string) {
-		id, _ := result(false)(t, place)
-		requireTaken(t, "retract the result "+id, retractAsSession(t, rig.handler, id, brokerTestSession, retract), http.StatusCreated)
-		return id, ""
-	}
-	var storedWrites []unreadableRowWrite
-	for _, route := range []string{
-		"POST /api/v1/asks/{id}/answer", "POST /api/v1/asks/{id}/resolve", "POST /api/v1/asks/{id}/decline",
-		"PUT /api/v2/asks/{id}/state answered", "PUT /api/v2/asks/{id}/state resolved", "PUT /api/v2/asks/{id}/state retracted",
-		"PUT /api/v2/asks/{id}/state declined",
-	} {
-		storedWrites = append(storedWrites,
-			as(route, "of an ask resolved already", resolvedAsk("Which way, settled before "+route+"?")),
-			as(route, "of an ask answered already", answeredAsk("Which way, answered before "+route+"?")))
-	}
-	for _, route := range []string{"PATCH /api/v1/asks/{id}", "PATCH /api/v2/asks/{id} question", "PUT /api/v1/asks/{id}/asked-of", "PATCH /api/v2/asks/{id} asked_of"} {
-		storedWrites = append(storedWrites, as(route, "of an ask no longer open", resolvedAsk("Which way, closed before "+route+"?")))
-	}
-	for _, route := range []string{"POST /api/v1/results/{id}/retract", "PUT /api/v2/results/{id}/state retracted"} {
-		storedWrites = append(storedWrites, as(route, "of a result retracted already", retractedResult))
-	}
-	storedRows := make([]seededRow, len(storedWrites))
-	for index, write := range storedWrites {
-		storedRows[index].id, storedRows[index].ifMatch = write.seed(t, private)
-	}
-
-	// A result recorded on an issue of the private project against the check of the public
-	// project's threads: the check's project, which decides who reads a result, is the public one.
-	// Each caller who reads it retracts a row of its own, on each version.
-	reverseChild := rig.issue(t, privateTestProject, "Records on the check of "+public.threads, map[string]any{"parent": public.threads})
-	reverseResult := func(t *testing.T, _ unreadableRowPlace) (string, string) {
-		recorded := recordResultAsSession(t, rig.handler, reverseChild, brokerTestSession, resultBody("k1", "pass", headCommit, nil))
-		if recorded.CheckIssueKey != public.threads {
-			t.Fatalf("the result %s recorded on %s is on the check of %s, want the check of %s", recorded.ID, reverseChild, recorded.CheckIssueKey, public.threads)
-		}
-		return recorded.ID, ""
-	}
-	const reverse = "recorded on a private issue against a public issue's check"
-	reverseWrites := []unreadableRowWrite{
-		as("POST /api/v1/results/{id}/retract", reverse, reverseResult),
-		as("PUT /api/v2/results/{id}/state retracted", reverse, reverseResult),
-	}
-	// reverseRows is each reverse write's row for the browser's request and for the personal
-	// token's.
-	reverseRows := make([][2]seededRow, len(reverseWrites))
-	for index, write := range reverseWrites {
-		for at := range reverseRows[index] {
-			reverseRows[index][at].id, reverseRows[index][at].ifMatch = write.seed(t, private)
-		}
-	}
-
-	// The private project's approval requests, which its owner's approve-only token answers, and
-	// which that token may not resolve on either version.
-	approved := func(write unreadableRowWrite) unreadableRowWrite {
-		write.body = maps.Clone(write.body)
-		write.body["selected"] = []string{docs.ApprovalOptionApprove}
-		return write
-	}
-	approveWrites := []unreadableRowWrite{
-		approved(as("POST /api/v1/asks/{id}/answer", "of an approval request, approved", approvalRequest("The v1 approve-only answer's approval request"))),
-		approved(as("PUT /api/v2/asks/{id}/state answered", "of an approval request, approved", approvalRequest("The v2 approve-only answer's approval request"))),
-		as("POST /api/v1/asks/{id}/resolve", "of an approval request", approvalRequest("The v1 approve-only resolve's approval request")),
-		as("PUT /api/v2/asks/{id}/state resolved", "of an approval request", approvalRequest("The v2 approve-only resolve's approval request")),
-	}
-	approveRows := make([]seededRow, len(approveWrites))
-	for index, write := range approveWrites {
-		approveRows[index].id, approveRows[index].ifMatch = write.seed(t, private)
-	}
-
-	// The private project's rows with a request a reader of the row would be refused for its body or
-	// its state, which the read of the row comes before: a blank reason or body, a thread opened when
-	// it is open already, and a resolve of a suggestion accepted already.
-	blank := func(write unreadableRowWrite, member string) unreadableRowWrite {
-		write.body = maps.Clone(write.body)
-		write.body[member] = "   "
-		return write
-	}
-	acceptedSuggestion := func(word string) func(*testing.T, unreadableRowPlace) (string, string) {
-		return func(t *testing.T, place unreadableRowPlace) (string, string) {
-			id, _ := suggestion(word)(t, place)
-			requireTaken(t, "accept the suggestion "+id, rig.asPerson(t, http.MethodPost, "/api/v1/comments/"+id+"/accept", map[string]any{}), http.StatusOK)
-			return id, ""
-		}
-	}
-	orderWrites := []unreadableRowWrite{
-		blank(as("PUT /api/v2/results/{id}/state retracted", "with a blank reason", result(false)), "reason"),
-		blank(as("PATCH /api/v1/comments/{id}", "with a blank body", comment("A remark the v1 blank edit names.")), "body"),
-		blank(as("PATCH /api/v2/comments/{id}", "with a blank body", comment("A remark the v2 blank edit names.")), "body"),
-		blank(as("PATCH /api/v1/messages/{id}", "with a blank body", message("A note the v1 blank edit names.")), "body"),
-		blank(as("PATCH /api/v2/messages/{id}", "with a blank body", message("A note the v2 blank edit names.")), "body"),
-		as("PUT /api/v2/comments/{id}/state open", "of a thread open already", comment("A remark open already.")),
-		as("PUT /api/v2/comments/{id}/state resolved", "of a suggestion accepted already", acceptedSuggestion("charlie")),
-	}
-	orderRows := make([]seededRow, len(orderWrites))
-	for index, write := range orderWrites {
-		orderRows[index].id, orderRows[index].ifMatch = write.seed(t, private)
-	}
-	// The private project's questions answered already, which an approve-only token answers no
-	// approval request of and a personal token without the approve scope answers too.
-	answeredWrites := []unreadableRowWrite{
-		as("POST /api/v1/asks/{id}/answer", "of a question answered already", answeredAsk("Which way, answered before the v1 answers of no reader?")),
-		as("PUT /api/v2/asks/{id}/state answered", "of a question answered already", answeredAsk("Which way, answered before the v2 answers of no reader?")),
-	}
-	answeredRows := make([]seededRow, len(answeredWrites))
-	for index, write := range answeredWrites {
-		answeredRows[index].id, answeredRows[index].ifMatch = write.seed(t, private)
-	}
-
-	// The keyed writes the unlisted person makes at a browser while the private project is still
-	// public, each taken and kept under its key: an edit of a comment it wrote, a resolve and a
-	// reopen, on both versions.
-	unlistedComment := func(body string) func(*testing.T, unreadableRowPlace) (string, string) {
-		return func(t *testing.T, place unreadableRowPlace) (string, string) {
-			created := rig.serve(withPerson(brokerRequest(t, http.MethodPost, "/api/v1/issues/"+place.threads+"/comments", map[string]any{"body": body}, "", ""), unlistedPerson))
-			requireTaken(t, "the unlisted person's comment", created, http.StatusCreated)
-			return decodeBody[model.Comment](t, created).ID, ""
-		}
-	}
-	const repeated = "repeated under its key once its caller no longer reads it"
-	keyedWrites := []unreadableRowWrite{
-		as("PATCH /api/v1/comments/{id}", repeated, unlistedComment("A remark the unlisted person edits under a key through /api/v1.")),
-		as("PATCH /api/v2/comments/{id}", repeated, unlistedComment("A remark the unlisted person edits under a key through /api/v2.")),
-		as("POST /api/v1/comments/{id}/resolve", repeated, comment("A remark resolved under a key through /api/v1.")),
-		as("PUT /api/v2/comments/{id}/state resolved", repeated, comment("A remark resolved under a key through /api/v2.")),
-		as("POST /api/v1/comments/{id}/reopen", repeated, resolvedComment("A remark reopened under a key through /api/v1.")),
-		as("PUT /api/v2/comments/{id}/state open", repeated, resolvedComment("A remark reopened under a key through /api/v2.")),
-	}
-	keyedRows := make([]seededRow, len(keyedWrites))
-	keys := make([]string, len(keyedWrites))
-	for index, write := range keyedWrites {
-		keyedRows[index].id, keyedRows[index].ifMatch = write.seed(t, private)
-		keys[index] = uuid.NewString()
-		first := withPerson(brokerRequest(t, write.method, strings.Replace(write.path, "{id}", keyedRows[index].id, 1), write.body, "", ""), unlistedPerson)
-		first.Header.Set(contracts.IdempotencyKeyHeader, keys[index])
-		requireTaken(t, write.route+": the first request, while its caller reads the project", rig.serve(first), http.StatusOK)
-	}
-	// The private project's approval requests, which its owner's approve-only token answers under
-	// an Idempotency-Key.
-	keyedApproveWrites := []unreadableRowWrite{
-		approved(as("POST /api/v1/asks/{id}/answer", "of an approval request, approved under a key", approvalRequest("The v1 keyed approve-only answer's approval request"))),
-		approved(as("PUT /api/v2/asks/{id}/state answered", "of an approval request, approved under a key", approvalRequest("The v2 keyed approve-only answer's approval request"))),
-	}
-	keyedApproveRows := make([]seededRow, len(keyedApproveWrites))
-	for index, write := range keyedApproveWrites {
-		keyedApproveRows[index].id, keyedApproveRows[index].ifMatch = write.seed(t, private)
-	}
-	// Results of the public project, which the deployment's shared agent token reads, retracted
-	// through it for a session that neither recorded them nor holds their issue's claim.
-	const otherSession = "of a readable result, by a session that neither recorded it nor holds its claim"
-	sharedWrites := []unreadableRowWrite{
-		as("POST /api/v1/results/{id}/retract", otherSession, result(false)),
-		as("PUT /api/v2/results/{id}/state retracted", otherSession, result(false)),
-	}
-	sharedRows := make([]seededRow, len(sharedWrites))
-	for index, write := range sharedWrites {
-		sharedRows[index].id, sharedRows[index].ifMatch = write.seed(t, public)
-	}
-	// Results the shared agent token may not read, since it lists no project: one recorded on a
-	// public issue against the private project's check, and one of the private project retracted
-	// already, each retracted for the same session.
-	const (
-		onPublicIssue     = "recorded on a public issue against the private project's check, by a session that neither recorded it nor holds its claim"
-		retractedOfHidden = "of the private project, retracted already, by a session that neither recorded it nor holds its claim"
-	)
-	var sharedHiddenWrites []unreadableRowWrite
-	for _, route := range []string{"POST /api/v1/results/{id}/retract", "PUT /api/v2/results/{id}/state retracted"} {
-		sharedHiddenWrites = append(sharedHiddenWrites, as(route, onPublicIssue, result(true)), as(route, retractedOfHidden, retractedResult))
-	}
-	sharedHiddenRows := make([]seededRow, len(sharedHiddenWrites))
-	for index, write := range sharedHiddenWrites {
-		sharedHiddenRows[index].id, sharedHiddenRows[index].ifMatch = write.seed(t, private)
-	}
-
-	// Rows of no project: a direct message the owner sends matrixRecipient, whose node names its two
-	// parties, the owner and that session (graphstore.ThreadParties); a direct message as an older
-	// build wrote one, with no node and so with no parties; and a comment and an ask, each the
-	// owner's, on a file of an agent's conversation, whose one party is that conversation's session.
-	// No route writes a comment or an ask on such a file (ARTIFACT_AGENT_OWNED), so each is written
-	// as an older build left it, the ask with its opening event.
-	directMessage := func(t *testing.T, _ unreadableRowPlace) (string, string) {
-		sent := rig.asPerson(t, http.MethodPost, "/api/v1/agents/"+matrixRecipient+"/messages", map[string]any{"body": "A direct message to the session.", "delivery": "btw"})
-		requireTaken(t, "the owner's direct message", sent, http.StatusCreated)
-		return decodeBody[struct {
-			ID string `json:"id"`
-		}](t, sent).ID, ""
-	}
-	ownerAuthor := `{"kind":"user","id":"` + brokerTestPerson + `"}`
-	partylessMessage := func(t *testing.T, _ unreadableRowPlace) (string, string) {
-		id := uuid.NewString()
-		seedExec(t, rig.database, "a direct message with no node", `insert into messages (id, issue_key, author, body, target) values ($1::uuid, $2, $3::jsonb, $4, $5)`,
-			id, nil, ownerAuthor, "A direct message an older build wrote.", "session:"+matrixRecipient)
-		return id, ""
-	}
-	// fileOf stores a file of the conversation of session, as artifact_no_project_test.go does, and
-	// answers its id.
-	fileOf := func(session string) string {
-		var file string
-		if err := rig.database.Pool.QueryRow(t.Context(), `
-			insert into artifacts (session_id, slug, name, kind, created_by)
-			values ($1, 'notes-png', 'notes.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))
-			returning id::text
-		`, session).Scan(&file); err != nil {
-			t.Fatalf("store a file of %s's conversation: %v", session, err)
-		}
-		seedExec(t, rig.database, "the file's version", `insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
-			values ($1, 1, '\x89504e47'::bytea, 'image/png', 4, repeat('0', 64), jsonb_build_array(jsonb_build_object('kind', 'session', 'id', $2::text)))`, file, session)
-		return file
-	}
-	// writeFileComment and writeFileAsk write the owner's comment and ask of id on file, the ask with
-	// its opening event; commentOn and askOn seed each under an id of its own.
-	writeFileComment := func(t *testing.T, file, id string) {
-		seedExec(t, rig.database, "a comment on a conversation's file", `insert into comments (id, artifact_id, author, body) values ($1::uuid, $2::uuid, $3::jsonb, $4)`,
-			id, file, ownerAuthor, "A remark on the conversation's file.")
-	}
-	writeFileAsk := func(t *testing.T, file, id string) {
-		seedExec(t, rig.database, "an ask on a conversation's file", `insert into asks (id, artifact_id, author, question, options) values ($1::uuid, $2::uuid, $3::jsonb, $4, $5::jsonb)`,
-			id, file, ownerAuthor, "Which way, on the conversation's file?", `[{"label":"Yes"},{"label":"No"}]`)
-		seedExec(t, rig.database, "the ask's opening event", `insert into events (artifact_id, seq, type, actor, payload, notify)
-			values ($1::uuid, (select coalesce(max(seq), 0) + 1 from events where artifact_id = $1::uuid), 'ask.opened', $2::jsonb, jsonb_build_object('id', $3::text), false)`,
-			file, ownerAuthor, id)
-	}
-	commentOn := func(file string) func(*testing.T, unreadableRowPlace) (string, string) {
-		return func(t *testing.T, _ unreadableRowPlace) (string, string) {
-			id := uuid.NewString()
-			writeFileComment(t, file, id)
-			return id, ""
-		}
-	}
-	commentBodyOn := func(file string) func(*testing.T, unreadableRowPlace) (string, string) {
-		return func(t *testing.T, place unreadableRowPlace) (string, string) {
-			id, _ := commentOn(file)(t, place)
-			_, etag := commentBodyRead(t, rig.handler, id)
-			return id, etag
-		}
-	}
-	askOn := func(file string) func(*testing.T, unreadableRowPlace) (string, string) {
-		return func(t *testing.T, _ unreadableRowPlace) (string, string) {
-			id := uuid.NewString()
-			writeFileAsk(t, file, id)
-			return id, ""
-		}
-	}
-	const conversation = "session-c0de00000000f11e"
-	file := fileOf(conversation)
-	fileComment, fileCommentBody, fileAsk := commentOn(file), commentBodyOn(file), askOn(file)
-	const (
-		betweenParties = "of a direct message between the owner and a session"
-		noParties      = "of a direct message with no parties"
-		onFile         = "on an agent's conversation file"
-	)
-	var noProjectWrites []unreadableRowWrite
-	for _, route := range []string{"PATCH /api/v1/messages/{id}", "DELETE /api/v1/messages/{id}", "PATCH /api/v2/messages/{id}", "DELETE /api/v2/messages/{id}"} {
-		noProjectWrites = append(noProjectWrites, as(route, betweenParties, directMessage), as(route, noParties, partylessMessage))
-	}
-	for _, route := range []string{
-		"PATCH /api/v1/comments/{id}", "DELETE /api/v1/comments/{id}", "POST /api/v1/comments/{id}/resolve", "POST /api/v1/comments/{id}/accept",
-		"POST /api/v1/comments/{id}/reject", "POST /api/v1/comments/{id}/reopen", "PATCH /api/v2/comments/{id}", "DELETE /api/v2/comments/{id}",
-		"PUT /api/v2/comments/{id}/state resolved", "PUT /api/v2/comments/{id}/state accepted", "PUT /api/v2/comments/{id}/state rejected",
-		"PUT /api/v2/comments/{id}/state open",
-	} {
-		noProjectWrites = append(noProjectWrites, as(route, "of a comment "+onFile, fileComment))
-	}
-	noProjectWrites = append(noProjectWrites, as("PUT /api/v2/comments/{id}/body", "of a comment "+onFile, fileCommentBody))
-	for _, route := range []string{
-		"PATCH /api/v1/asks/{id}", "POST /api/v1/asks/{id}/answer", "POST /api/v1/asks/{id}/resolve", "POST /api/v1/asks/{id}/decline",
-		"PUT /api/v1/asks/{id}/asked-of", "PATCH /api/v2/asks/{id} question", "PATCH /api/v2/asks/{id} asked_of",
-		"PUT /api/v2/asks/{id}/state answered", "PUT /api/v2/asks/{id}/state resolved", "PUT /api/v2/asks/{id}/state retracted",
-		"PUT /api/v2/asks/{id}/state declined",
-	} {
-		noProjectWrites = append(noProjectWrites, as(route, "of an ask "+onFile, fileAsk))
-	}
-	noProjectRows := make([]seededRow, len(noProjectWrites))
-	for index, write := range noProjectWrites {
-		noProjectRows[index].id, noProjectRows[index].ifMatch = write.seed(t, private)
-	}
-	// One row of each kind with parties for the control, a caller the conversation rule admits.
-	controlWrites := []unreadableRowWrite{
-		as("PATCH /api/v1/messages/{id}", betweenParties+", by the session", directMessage),
-		as("PATCH /api/v1/comments/{id}", "of a comment "+onFile+", by the conversation's session", fileComment),
-		as("PATCH /api/v1/asks/{id}", "of an ask "+onFile+", by the conversation's session", fileAsk),
-	}
-	controlRows := make([]seededRow, len(controlWrites))
-	for index, write := range controlWrites {
-		controlRows[index].id, controlRows[index].ifMatch = write.seed(t, private)
-	}
-
-	// Rows of no project whose sessions access's own test of the rule seeds
-	// (access_test.go, TestTheClausesOverTheSeededCallers): a filled deployment, a session that
-	// wrote in the public project alone and that the unlisted person proved, who sees no private
-	// project (ses_pub there), and a session that wrote there alone and that the owner proved, who
-	// sees the private project (ses_pub_carol there). Every open viewer reads the first's
-	// conversations; the second's reach only the viewers that see the private project too, so the
-	// unlisted person, its party here, is refused it.
-	const sesPub, sesPubOwner = "ses_pub_unlisted", "ses_pub_owner"
-	seedExec(t, rig.database, "the filled session pairs", `insert into session_projects_filled default values on conflict do nothing`)
-	seedExec(t, rig.database, "the sessions' pairs", `insert into session_projects (session_id, project_key) values ($1, $3), ($2, $3)`,
-		sesPub, sesPubOwner, brokerTestProject)
-	seedExec(t, rig.database, "the sessions' ties", `insert into session_owners (session_id, login) values ($1, $3), ($2, $4)`,
-		sesPub, sesPubOwner, unlistedPerson, brokerTestPerson)
-	seedMember(t, rig.database, rig.deps, listedPerson, "full", "")
-	// writePartiedMessage writes the direct message of id by author to the last of parties, whose
-	// node names parties, as access's test states a conversation's parties; partiedMessage seeds one
-	// under an id of its own.
-	writePartiedMessage := func(t *testing.T, id, author string, parties ...string) {
-		actor := `{"kind":"user","id":"` + author + `"}`
-		seedExec(t, rig.database, "a direct message", `insert into messages (id, issue_key, author, body, target) values ($1::uuid, $2, $3::jsonb, $4, $5)`,
-			id, nil, actor, "A direct message between a person and a session.", parties[len(parties)-1])
-		seedExec(t, rig.database, "the direct message's node", `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, parties)
-			values ('message', $1, 'message', 'project', 'live', now(), $2::jsonb, 0, $3::text[])`, id, actor, parties)
-	}
-	partiedMessage := func(author string, parties ...string) func(*testing.T, unreadableRowPlace) (string, string) {
-		return func(t *testing.T, _ unreadableRowPlace) (string, string) {
-			id := uuid.NewString()
-			writePartiedMessage(t, id, author, parties...)
-			return id, ""
-		}
-	}
-	// The admitted non-party: rows whose parties are the restricted member and sesPub ("PartyClause
-	// bob and ses_pub"), and a comment and an ask on a file of sesPub's conversation, which carol, a
-	// third person, reads as an open viewer.
-	const ofAdmitted = "whose conversation every open viewer reads"
-	admittedMessage := partiedMessage(unreadableRowRestricted, "person:"+unreadableRowRestricted, "session:"+sesPub)
-	admittedFile := fileOf(sesPub)
-	var admittedWrites []unreadableRowWrite
-	for _, route := range []string{"PATCH /api/v1/messages/{id}", "DELETE /api/v1/messages/{id}", "PATCH /api/v2/messages/{id}", "DELETE /api/v2/messages/{id}"} {
-		admittedWrites = append(admittedWrites, as(route, "of a direct message "+ofAdmitted, admittedMessage))
-	}
-	for _, route := range []string{
-		"PATCH /api/v1/comments/{id}", "DELETE /api/v1/comments/{id}", "POST /api/v1/comments/{id}/resolve", "POST /api/v1/comments/{id}/accept",
-		"POST /api/v1/comments/{id}/reject", "POST /api/v1/comments/{id}/reopen", "PATCH /api/v2/comments/{id}", "DELETE /api/v2/comments/{id}",
-		"PUT /api/v2/comments/{id}/state resolved", "PUT /api/v2/comments/{id}/state accepted", "PUT /api/v2/comments/{id}/state rejected",
-		"PUT /api/v2/comments/{id}/state open",
-	} {
-		admittedWrites = append(admittedWrites, as(route, "of a comment on a file "+ofAdmitted, commentOn(admittedFile)))
-	}
-	admittedWrites = append(admittedWrites, as("PUT /api/v2/comments/{id}/body", "of a comment on a file "+ofAdmitted, commentBodyOn(admittedFile)))
-	for _, route := range []string{
-		"PATCH /api/v1/asks/{id}", "POST /api/v1/asks/{id}/answer", "POST /api/v1/asks/{id}/resolve", "POST /api/v1/asks/{id}/decline",
-		"PUT /api/v1/asks/{id}/asked-of", "PATCH /api/v2/asks/{id} question", "PATCH /api/v2/asks/{id} asked_of",
-		"PUT /api/v2/asks/{id}/state answered", "PUT /api/v2/asks/{id}/state resolved", "PUT /api/v2/asks/{id}/state retracted",
-		"PUT /api/v2/asks/{id}/state declined",
-	} {
-		admittedWrites = append(admittedWrites, as(route, "of an ask on a file "+ofAdmitted, askOn(admittedFile)))
-	}
-	admittedRows := make([]seededRow, len(admittedWrites))
-	for index, write := range admittedWrites {
-		admittedRows[index].id, admittedRows[index].ifMatch = write.seed(t, private)
-	}
-	// The refused party: direct messages by the unlisted person to sesPubOwner, whose parties are
-	// those two ("PartyClause alice and ses_pub_carol"), and one more for the owner's control.
-	const ofRefusedParty = "of a direct message whose person party may not read its session"
-	refusedPartyMessage := partiedMessage(unlistedPerson, "person:"+unlistedPerson, "session:"+sesPubOwner)
-	var refusedPartyWrites []unreadableRowWrite
-	for _, route := range []string{"PATCH /api/v1/messages/{id}", "DELETE /api/v1/messages/{id}", "PATCH /api/v2/messages/{id}", "DELETE /api/v2/messages/{id}"} {
-		refusedPartyWrites = append(refusedPartyWrites, as(route, ofRefusedParty, refusedPartyMessage))
-	}
-	refusedPartyRows := make([]seededRow, len(refusedPartyWrites))
-	for index, write := range refusedPartyWrites {
-		refusedPartyRows[index].id, refusedPartyRows[index].ifMatch = write.seed(t, private)
-	}
-	refusedPartyControl := as("PATCH /api/v1/messages/{id}", ofRefusedParty+", by the owner, who sees the private project", refusedPartyMessage)
-	var refusedPartyControlRow seededRow
-	refusedPartyControlRow.id, refusedPartyControlRow.ifMatch = refusedPartyControl.seed(t, private)
-
-	// Short ids. For each kind, a row the unlisted person reads, written by its route in the public
-	// project, and a row of no project that the conversation rule does not admit the unlisted person
-	// to, written as an older build left it under a chosen id (chosenID) that starts with the
-	// readable row's first eight characters: the shortest short id the prefix layer resolves
-	// (mentions.IsIDPrefix), which so names both rows by construction. The hidden message is the
-	// owner's to the conversation's session, whose node names the two; the hidden comment and ask
-	// are on the conversation's file. The readable message and comment are the owner's, so the
-	// unlisted person's edit of either is refused for its author, and the readable ask is resolved,
-	// so its reword is refused for its state: neither request changes the row it names.
-	type shortIDRows struct{ readable, hidden string }
-	shortRows := func(seed func(*testing.T, unreadableRowPlace) (string, string), hide func(t *testing.T, id string)) shortIDRows {
-		readable, _ := seed(t, public)
-		rows := shortIDRows{readable: readable, hidden: chosenID(readable[:8], 1)}
-		hide(t, rows.hidden)
-		return rows
-	}
-	shortMessage := shortRows(message("A note a short id names."), func(t *testing.T, id string) {
-		writePartiedMessage(t, id, brokerTestPerson, "person:"+brokerTestPerson, "session:"+conversation)
-	})
-	shortComment := shortRows(comment("A remark a short id names."), func(t *testing.T, id string) { writeFileComment(t, file, id) })
-	shortAsk := shortRows(resolvedAsk("Which way, named by a short id?"), func(t *testing.T, id string) { writeFileAsk(t, file, id) })
-	shortWrites := []struct {
-		write unreadableRowWrite
-		rows  shortIDRows
-	}{
-		{as("PATCH /api/v1/messages/{id}", "named by a short id", nil), shortMessage},
-		{as("PATCH /api/v2/messages/{id}", "named by a short id", nil), shortMessage},
-		{as("PATCH /api/v1/comments/{id}", "named by a short id", nil), shortComment},
-		{as("PATCH /api/v2/comments/{id}", "named by a short id", nil), shortComment},
-		{as("PATCH /api/v1/asks/{id}", "named by a short id", nil), shortAsk},
-		{as("PATCH /api/v2/asks/{id} question", "named by a short id", nil), shortAsk},
-	}
+	// Each write's rows, and each group of writes beside the table's with its rows, seeded while
+	// the private project is still public (unreadable_rows_seeds_test.go).
+	seeds := &unreadableRowSeeds{t: t, rig: rig}
+	private, public := seeds.place(privateTestProject), seeds.place(brokerTestProject)
+	writes := seeds.routeWrites()
+	rows := seeds.rows(writes, private, public)
+	storedWrites, storedRows := seeds.stored(private)
+	reverseWrites, reverseRows := seeds.reverse(private, public)
+	approveWrites, approveRows := seeds.approve(private)
+	orderWrites, orderRows := seeds.order(private)
+	answeredWrites, answeredRows := seeds.answered(private)
+	keyedWrites, keyedRows, keys := seeds.keyed(private)
+	keyedApproveWrites, keyedApproveRows := seeds.keyedApprove(private)
+	sharedWrites, sharedRows := seeds.shared(public)
+	sharedHiddenWrites, sharedHiddenRows := seeds.sharedHidden(private)
+	file := seeds.fileOf(unreadableRowConversation)
+	noProjectWrites, noProjectRows := seeds.noProject(private, file)
+	controlWrites, controlRows := seeds.control(private, file)
+	seeds.sessions()
+	admittedWrites, admittedRows := seeds.admitted(private)
+	refusedPartyWrites, refusedPartyRows, refusedPartyControl, refusedPartyControlRow := seeds.refusedParty(private)
+	shortWrites := seeds.short(public, file)
 	rig.makePrivate(t)
 
 	personal := mintPersonalToken(t, rig.handler, unlistedPerson, "the unlisted person's token", nil).Token
@@ -864,107 +244,9 @@ func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *tes
 		rig.broker.Says(token, answer)
 		return unreadableRowCaller{name: token, request: presenting(token)}
 	}
-	controlCallers := []unreadableRowCaller{sessionToken(matrixRecipient), sessionToken(conversation), sessionToken(conversation)}
+	controlCallers := []unreadableRowCaller{sessionToken(matrixRecipient), sessionToken(unreadableRowConversation), sessionToken(unreadableRowConversation)}
 
-	// sendWith is caller's request of write with body, nil for none, to the row id, carrying header.
-	sendWith := func(t *testing.T, caller unreadableRowCaller, write unreadableRowWrite, body map[string]any, id string, header http.Header) *httptest.ResponseRecorder {
-		t.Helper()
-		// An untyped nil, so a write that takes no body sends none rather than JSON null. A
-		// credential of no person names its session in actor on every write, so it sends a body
-		// that names it alone where the write takes none.
-		var sent any
-		if body == nil && caller.scopeless {
-			body = map[string]any{}
-		}
-		if body != nil {
-			named := maps.Clone(body)
-			if write.namesSession && caller.namesSession || caller.scopeless {
-				named["actor"] = map[string]any{"kind": "session", "id": unreadableRowSession}
-			}
-			sent = named
-		}
-		request := caller.request(t, write.method, strings.Replace(write.path, "{id}", id, 1), sent)
-		for name, values := range header {
-			request.Header[name] = values
-		}
-		return rig.serve(request)
-	}
-	// send is sendWith carrying the If-Match ifMatch names, where it names one.
-	send := func(t *testing.T, caller unreadableRowCaller, write unreadableRowWrite, body map[string]any, id, ifMatch string) *httptest.ResponseRecorder {
-		t.Helper()
-		header := http.Header{}
-		if ifMatch != "" {
-			header.Set("If-Match", ifMatch)
-		}
-		return sendWith(t, caller, write, body, id, header)
-	}
-	// notMissing fails t where reader's request of write to row is answered as reader's request of
-	// an id no row holds is, in status and code.
-	notMissing := func(t *testing.T, reader unreadableRowCaller, write unreadableRowWrite, row seededRow) {
-		t.Helper()
-		read := send(t, reader, write, write.body, row.id, row.ifMatch)
-		if status, code, _ := write.missingAnswer(reader); read.Code == status {
-			if got, _ := unreadableRowRefusal(read); got == code {
-				t.Errorf("%s, who reads the row %s: %d %s, the answer for an id no row holds",
-					reader.name, row.id, read.Code, strings.TrimSpace(read.Body.String()))
-			}
-		}
-	}
-	// takenAnswer fails t unless got, reader's valid request of write to row, answers status, the
-	// write taken, rather than the answer for an id no row holds.
-	takenAnswer := func(t *testing.T, reader unreadableRowCaller, write unreadableRowWrite, row seededRow, got *httptest.ResponseRecorder, status int) {
-		t.Helper()
-		missingStatus, missingCode, _ := write.missingAnswer(reader)
-		if code, _ := unreadableRowRefusal(got); got.Code == missingStatus && code == missingCode {
-			t.Errorf("%s, who reads the row %s: %d %s, the answer for an id no row holds", reader.name, row.id, got.Code, strings.TrimSpace(got.Body.String()))
-		} else if got.Code != status {
-			t.Errorf("%s, who reads the row %s: %d %s, want %d, the write taken", reader.name, row.id, got.Code, strings.TrimSpace(got.Body.String()), status)
-		}
-	}
-	taken := func(t *testing.T, reader unreadableRowCaller, write unreadableRowWrite, row seededRow, status int) {
-		t.Helper()
-		takenAnswer(t, reader, write, row, send(t, reader, write, write.body, row.id, row.ifMatch), status)
-	}
-
-	missing := uuid.NewString()
-	// answers fails t unless hidden, caller's request of write to row, answers what absent, the same
-	// request of the id no row holds, answers, once the missing id is read as the row's in absent's
-	// body, and, where code is not "", unless absent answers status and code, and message where it
-	// is not "". It answers hidden.
-	answers := func(t *testing.T, caller unreadableRowCaller, write unreadableRowWrite, what string, row seededRow, absent, hidden *httptest.ResponseRecorder,
-		status int, code, message string) *httptest.ResponseRecorder {
-		t.Helper()
-		if got, said := unreadableRowRefusal(absent); code != "" && (absent.Code != status || got != code || (message != "" && said != message)) {
-			t.Errorf("%s, %s, for an id no row holds: %d %s, want %d %s %q",
-				caller.name, what, absent.Code, strings.TrimSpace(absent.Body.String()), status, code, message)
-		}
-		if want := strings.ReplaceAll(absent.Body.String(), missing, row.id); hidden.Code != absent.Code || hidden.Body.String() != want {
-			t.Errorf("%s, %s: the row %s the caller may not read answers %d %s, and an id no row holds %d %s, want one answer",
-				caller.name, what, row.id, hidden.Code, strings.TrimSpace(hidden.Body.String()), absent.Code, strings.TrimSpace(absent.Body.String()))
-		}
-		return hidden
-	}
-	// pair sends caller's request of write with body to the id no row holds and to row, and fails t
-	// unless the first answers missingAnswer and the second the same. It answers the second.
-	pair := func(t *testing.T, caller unreadableRowCaller, write unreadableRowWrite, what string, body map[string]any, row seededRow) *httptest.ResponseRecorder {
-		t.Helper()
-		status, code, message := write.missingAnswer(caller)
-		return answers(t, caller, write, what, row, send(t, caller, write, body, missing, row.ifMatch), send(t, caller, write, body, row.id, row.ifMatch),
-			status, code, message)
-	}
-	// orderPair is pair holding the two answers to one another alone: the id no row holds answers
-	// the route's own refusal of the body or its not-found, whichever the route reads first.
-	orderPair := func(t *testing.T, caller unreadableRowCaller, write unreadableRowWrite, row seededRow) {
-		t.Helper()
-		answers(t, caller, write, "a request refused its body or its state", row,
-			send(t, caller, write, write.body, missing, row.ifMatch), send(t, caller, write, write.body, row.id, row.ifMatch), 0, "", "")
-	}
-	// keyed is header carrying key as the request's Idempotency-Key.
-	keyed := func(key string) http.Header {
-		header := http.Header{}
-		header.Set(contracts.IdempotencyKeyHeader, key)
-		return header
-	}
+	sender := &unreadableRowSender{rig: rig, missing: uuid.NewString()}
 
 	for index, write := range writes {
 		t.Run(write.route, func(t *testing.T) {
@@ -977,12 +259,12 @@ func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *tes
 				if caller.public {
 					row = rows[index].public
 				}
-				pair(t, caller, write, "a valid request", write.body, row)
+				sender.pair(t, caller, write, "a valid request", write.body, row)
 				if caller.names != "" {
-					pair(t, caller, write, "the body "+string(refused)+", which the body's decoder refuses", write.refusedBody, row)
+					sender.pair(t, caller, write, "the body "+string(refused)+", which the body's decoder refuses", write.refusedBody, row)
 				}
 			}
-			notMissing(t, owner, write, rows[index].private)
+			sender.notMissing(t, owner, write, rows[index].private)
 			// The full member's token holds no person scope, so on a route that requires it the
 			// route's own scope gate answers that token for every row alike (missingAnswer), and the
 			// owner at a browser reads the public project's row there instead.
@@ -990,11 +272,11 @@ func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *tes
 			if write.personScope {
 				reader = owner
 			}
-			notMissing(t, reader, write, rows[index].public)
+			sender.notMissing(t, reader, write, rows[index].public)
 			// The pod's token that lists the private project reads its row (access.Resolve), on every
 			// route but the three that refuse a pod's token its person's decision whatever the row.
 			if !write.podDecision {
-				notMissing(t, listingPodCaller, write, rows[index].pod)
+				sender.notMissing(t, listingPodCaller, write, rows[index].pod)
 			}
 		})
 	}
@@ -1008,7 +290,7 @@ func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *tes
 		}
 		t.Run(write.route, func(t *testing.T) {
 			for _, caller := range []unreadableRowCaller{sharedAgent, serviceAgent} {
-				pair(t, caller, write, "a valid request", write.body, rows[index].private)
+				sender.pair(t, caller, write, "a valid request", write.body, rows[index].private)
 			}
 		})
 	}
@@ -1024,8 +306,8 @@ func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *tes
 			if err != nil {
 				t.Fatalf("encode the refused body: %v", err)
 			}
-			pair(t, fullMember, write, "a valid request", write.body, rows[index].private)
-			pair(t, fullMember, write, "the body "+string(refused)+", which the body's decoder refuses", write.refusedBody, rows[index].private)
+			sender.pair(t, fullMember, write, "a valid request", write.body, rows[index].private)
+			sender.pair(t, fullMember, write, "the body "+string(refused)+", which the body's decoder refuses", write.refusedBody, rows[index].private)
 		})
 	}
 	// A short id names, among the rows of its kind, only those the caller's read admits
@@ -1042,8 +324,8 @@ func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *tes
 			absent := absentPrefix + hiddenOnly[len(absentPrefix):]
 			for _, caller := range []unreadableRowCaller{browser, personalToken} {
 				status, code, _ := write.missingAnswer(caller)
-				short := send(t, caller, write, write.body, both, "")
-				whole := send(t, caller, write, write.body, rows.readable, "")
+				short := sender.send(t, caller, write, write.body, both, "")
+				whole := sender.send(t, caller, write, write.body, rows.readable, "")
 				if short.Code != whole.Code || short.Body.String() != whole.Body.String() {
 					t.Errorf("%s, by the short id %s that the readable row %s and the hidden row %s share: %d %s, and by the readable row's whole id %d %s, want one answer",
 						caller.name, both, rows.readable, rows.hidden, short.Code, strings.TrimSpace(short.Body.String()), whole.Code, strings.TrimSpace(whole.Body.String()))
@@ -1052,8 +334,8 @@ func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *tes
 					t.Errorf("%s, by the short id %s that the readable row %s carries: %d %s, the answer for an id no row holds",
 						caller.name, both, rows.readable, short.Code, strings.TrimSpace(short.Body.String()))
 				}
-				hidden := send(t, caller, write, write.body, hiddenOnly, "")
-				none := send(t, caller, write, write.body, absent, "")
+				hidden := sender.send(t, caller, write, write.body, hiddenOnly, "")
+				none := sender.send(t, caller, write, write.body, absent, "")
 				if got, _ := unreadableRowRefusal(none); none.Code != status || got != code {
 					t.Errorf("%s, by the short id %s that no row carries: %d %s, want %d %s",
 						caller.name, absent, none.Code, strings.TrimSpace(none.Body.String()), status, code)
@@ -1076,7 +358,7 @@ func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *tes
 	for index, write := range storedWrites {
 		t.Run(write.route, func(t *testing.T) {
 			for _, caller := range []unreadableRowCaller{browser, personalToken} {
-				pair(t, caller, write, "a valid request", write.body, storedRows[index])
+				sender.pair(t, caller, write, "a valid request", write.body, storedRows[index])
 			}
 		})
 	}
@@ -1086,7 +368,7 @@ func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *tes
 	for index, write := range orderWrites {
 		t.Run(write.route, func(t *testing.T) {
 			for _, caller := range []unreadableRowCaller{browser, personalToken} {
-				orderPair(t, caller, write, orderRows[index])
+				sender.orderPair(t, caller, write, orderRows[index])
 			}
 		})
 	}
@@ -1099,7 +381,7 @@ func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *tes
 				{name: unlistedApproveToken, approveOnly: true, request: presenting(unlistedApproveToken)},
 				{name: "the unlisted person's personal token without approve", namesSession: true, request: bearer(personOnly)},
 			} {
-				pair(t, caller, write, "a request of no Idempotency-Key", write.body, answeredRows[index])
+				sender.pair(t, caller, write, "a request of no Idempotency-Key", write.body, answeredRows[index])
 			}
 		})
 	}
@@ -1109,9 +391,9 @@ func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *tes
 	for index, write := range keyedWrites {
 		t.Run(write.route, func(t *testing.T) {
 			status, code, message := write.missingAnswer(browser)
-			answers(t, browser, write, "the request repeated under its key", keyedRows[index],
-				sendWith(t, browser, write, write.body, missing, keyed(uuid.NewString())),
-				sendWith(t, browser, write, write.body, keyedRows[index].id, keyed(keys[index])), status, code, message)
+			sender.answers(t, browser, write, "the request repeated under its key", keyedRows[index],
+				sender.sendWith(t, browser, write, write.body, sender.missing, unreadableRowKeyed(uuid.NewString())),
+				sender.sendWith(t, browser, write, write.body, keyedRows[index].id, unreadableRowKeyed(keys[index])), status, code, message)
 		})
 	}
 
@@ -1126,7 +408,7 @@ func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *tes
 				status = http.StatusCreated
 			}
 			for at, caller := range []unreadableRowCaller{browser, personalToken} {
-				taken(t, caller, write, reverseRows[index][at], status)
+				sender.taken(t, caller, write, reverseRows[index][at], status)
 			}
 		})
 	}
@@ -1136,7 +418,7 @@ func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *tes
 	for index, write := range sharedWrites {
 		t.Run(write.route, func(t *testing.T) {
 			row := sharedRows[index]
-			refused := send(t, sharedAgent, write, write.body, row.id, row.ifMatch)
+			refused := sender.send(t, sharedAgent, write, write.body, row.id, row.ifMatch)
 			want := write.codeName(apicode.RetractionForbidden)
 			if code, _ := unreadableRowRefusal(refused); refused.Code != http.StatusForbidden || code != want {
 				t.Errorf("%s, of the result %s it reads: %d %s, want 403 %s", sharedAgent.name, row.id, refused.Code, strings.TrimSpace(refused.Body.String()), want)
@@ -1147,7 +429,7 @@ func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *tes
 	// that does not exist, 404 RESULT_NOT_FOUND, the same status, code and body.
 	for index, write := range sharedHiddenWrites {
 		t.Run(write.route, func(t *testing.T) {
-			pair(t, sharedAgent, write, "a valid request", write.body, sharedHiddenRows[index])
+			sender.pair(t, sharedAgent, write, "a valid request", write.body, sharedHiddenRows[index])
 		})
 	}
 
@@ -1158,22 +440,22 @@ func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *tes
 	for index, write := range approveWrites {
 		t.Run(write.route+", by "+approveToken, func(t *testing.T) {
 			if !write.approveOnly {
-				pair(t, approveOnly, write, "a valid request", write.body, approveRows[index])
+				sender.pair(t, approveOnly, write, "a valid request", write.body, approveRows[index])
 				return
 			}
 			status, code, _ := write.missingAnswer(approveOnly)
-			if absent := send(t, approveOnly, write, write.body, missing, ""); absent.Code != status {
+			if absent := sender.send(t, approveOnly, write, write.body, sender.missing, ""); absent.Code != status {
 				t.Errorf("%s, for an id no row holds: %d %s, want %d %s", approveToken, absent.Code, strings.TrimSpace(absent.Body.String()), status, code)
 			} else if got, _ := unreadableRowRefusal(absent); got != code {
 				t.Errorf("%s, for an id no row holds: %d %s, want %d %s", approveToken, absent.Code, strings.TrimSpace(absent.Body.String()), status, code)
 			}
-			taken(t, approveOnly, write, approveRows[index], http.StatusOK)
+			sender.taken(t, approveOnly, write, approveRows[index], http.StatusOK)
 		})
 	}
 	for index, write := range keyedApproveWrites {
 		t.Run(write.route+", by "+approveToken, func(t *testing.T) {
 			row := keyedApproveRows[index]
-			takenAnswer(t, approveOnly, write, row, sendWith(t, approveOnly, write, write.body, row.id, keyed(uuid.NewString())), http.StatusOK)
+			sender.takenAnswer(t, approveOnly, write, row, sender.sendWith(t, approveOnly, write, write.body, row.id, unreadableRowKeyed(uuid.NewString())), http.StatusOK)
 		})
 	}
 
@@ -1188,7 +470,7 @@ func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *tes
 	for index, write := range noProjectWrites {
 		t.Run(write.route, func(t *testing.T) {
 			for _, caller := range []unreadableRowCaller{browser, personalToken, owner} {
-				hidden := pair(t, caller, write, "a valid request", write.body, noProjectRows[index])
+				hidden := sender.pair(t, caller, write, "a valid request", write.body, noProjectRows[index])
 				if strings.Contains(hidden.Body.String(), brokerTestPerson) {
 					t.Errorf("%s: the row %s's answer names its author %s: %s", caller.name, noProjectRows[index].id, brokerTestPerson, strings.TrimSpace(hidden.Body.String()))
 				}
@@ -1197,7 +479,7 @@ func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *tes
 	}
 	for index, write := range controlWrites {
 		t.Run(write.route, func(t *testing.T) {
-			notMissing(t, controlCallers[index], write, controlRows[index])
+			sender.notMissing(t, controlCallers[index], write, controlRows[index])
 		})
 	}
 	// The rule is not a party's membership. A row whose session wrote in the public project alone
@@ -1206,7 +488,7 @@ func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *tes
 	// both session rules admit (access.SessionClause, access.SessionContentClause).
 	for index, write := range admittedWrites {
 		t.Run(write.route, func(t *testing.T) {
-			notMissing(t, thirdPerson, write, admittedRows[index])
+			sender.notMissing(t, thirdPerson, write, admittedRows[index])
 		})
 	}
 	// And a party, the author too, is hidden a row whose session party the session content rule
@@ -1215,8 +497,8 @@ func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *tes
 	for index, write := range refusedPartyWrites {
 		t.Run(write.route, func(t *testing.T) {
 			for _, caller := range []unreadableRowCaller{browser, personalToken} {
-				hidden := pair(t, caller, write, "a valid request", write.body, refusedPartyRows[index])
-				for _, party := range []string{unlistedPerson, sesPubOwner} {
+				hidden := sender.pair(t, caller, write, "a valid request", write.body, refusedPartyRows[index])
+				for _, party := range []string{unlistedPerson, unreadableRowSesPubOwner} {
 					if strings.Contains(hidden.Body.String(), party) {
 						t.Errorf("%s: the row %s's answer names its party %s: %s", caller.name, refusedPartyRows[index].id, party, strings.TrimSpace(hidden.Body.String()))
 					}
@@ -1225,6 +507,119 @@ func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *tes
 		})
 	}
 	t.Run(refusedPartyControl.route, func(t *testing.T) {
-		notMissing(t, owner, refusedPartyControl, refusedPartyControlRow)
+		sender.notMissing(t, owner, refusedPartyControl, refusedPartyControlRow)
 	})
+}
+
+// unreadableRowSender sends the test's requests on rig and holds their answers to one another;
+// missing is the id no row holds.
+type unreadableRowSender struct {
+	rig     *privateProjectRig
+	missing string
+}
+
+// sendWith is caller's request of write with body, nil for none, to the row id, carrying header.
+func (s *unreadableRowSender) sendWith(t *testing.T, caller unreadableRowCaller, write unreadableRowWrite, body map[string]any, id string, header http.Header) *httptest.ResponseRecorder {
+	t.Helper()
+	// An untyped nil, so a write that takes no body sends none rather than JSON null. A
+	// credential of no person names its session in actor on every write, so it sends a body
+	// that names it alone where the write takes none.
+	var sent any
+	if body == nil && caller.scopeless {
+		body = map[string]any{}
+	}
+	if body != nil {
+		named := maps.Clone(body)
+		if write.namesSession && caller.namesSession || caller.scopeless {
+			named["actor"] = map[string]any{"kind": "session", "id": unreadableRowSession}
+		}
+		sent = named
+	}
+	request := caller.request(t, write.method, strings.Replace(write.path, "{id}", id, 1), sent)
+	for name, values := range header {
+		request.Header[name] = values
+	}
+	return s.rig.serve(request)
+}
+
+// send is sendWith carrying the If-Match ifMatch names, where it names one.
+func (s *unreadableRowSender) send(t *testing.T, caller unreadableRowCaller, write unreadableRowWrite, body map[string]any, id, ifMatch string) *httptest.ResponseRecorder {
+	t.Helper()
+	header := http.Header{}
+	if ifMatch != "" {
+		header.Set("If-Match", ifMatch)
+	}
+	return s.sendWith(t, caller, write, body, id, header)
+}
+
+// notMissing fails t where reader's request of write to row is answered as reader's request of an
+// id no row holds is, in status and code.
+func (s *unreadableRowSender) notMissing(t *testing.T, reader unreadableRowCaller, write unreadableRowWrite, row unreadableRowSeeded) {
+	t.Helper()
+	read := s.send(t, reader, write, write.body, row.id, row.ifMatch)
+	if status, code, _ := write.missingAnswer(reader); read.Code == status {
+		if got, _ := unreadableRowRefusal(read); got == code {
+			t.Errorf("%s, who reads the row %s: %d %s, the answer for an id no row holds",
+				reader.name, row.id, read.Code, strings.TrimSpace(read.Body.String()))
+		}
+	}
+}
+
+// takenAnswer fails t unless got, reader's valid request of write to row, answers status, the write
+// taken, rather than the answer for an id no row holds.
+func (s *unreadableRowSender) takenAnswer(t *testing.T, reader unreadableRowCaller, write unreadableRowWrite, row unreadableRowSeeded, got *httptest.ResponseRecorder, status int) {
+	t.Helper()
+	missingStatus, missingCode, _ := write.missingAnswer(reader)
+	if code, _ := unreadableRowRefusal(got); got.Code == missingStatus && code == missingCode {
+		t.Errorf("%s, who reads the row %s: %d %s, the answer for an id no row holds", reader.name, row.id, got.Code, strings.TrimSpace(got.Body.String()))
+	} else if got.Code != status {
+		t.Errorf("%s, who reads the row %s: %d %s, want %d, the write taken", reader.name, row.id, got.Code, strings.TrimSpace(got.Body.String()), status)
+	}
+}
+
+func (s *unreadableRowSender) taken(t *testing.T, reader unreadableRowCaller, write unreadableRowWrite, row unreadableRowSeeded, status int) {
+	t.Helper()
+	s.takenAnswer(t, reader, write, row, s.send(t, reader, write, write.body, row.id, row.ifMatch), status)
+}
+
+// answers fails t unless hidden, caller's request of write to row, answers what absent, the same
+// request of the id no row holds, answers, once the missing id is read as the row's in absent's
+// body, and, where code is not "", unless absent answers status and code, and message where it is
+// not "". It answers hidden.
+func (s *unreadableRowSender) answers(t *testing.T, caller unreadableRowCaller, write unreadableRowWrite, what string, row unreadableRowSeeded, absent, hidden *httptest.ResponseRecorder,
+	status int, code, message string) *httptest.ResponseRecorder {
+	t.Helper()
+	if got, said := unreadableRowRefusal(absent); code != "" && (absent.Code != status || got != code || (message != "" && said != message)) {
+		t.Errorf("%s, %s, for an id no row holds: %d %s, want %d %s %q",
+			caller.name, what, absent.Code, strings.TrimSpace(absent.Body.String()), status, code, message)
+	}
+	if want := strings.ReplaceAll(absent.Body.String(), s.missing, row.id); hidden.Code != absent.Code || hidden.Body.String() != want {
+		t.Errorf("%s, %s: the row %s the caller may not read answers %d %s, and an id no row holds %d %s, want one answer",
+			caller.name, what, row.id, hidden.Code, strings.TrimSpace(hidden.Body.String()), absent.Code, strings.TrimSpace(absent.Body.String()))
+	}
+	return hidden
+}
+
+// pair sends caller's request of write with body to the id no row holds and to row, and fails t
+// unless the first answers missingAnswer and the second the same. It answers the second.
+func (s *unreadableRowSender) pair(t *testing.T, caller unreadableRowCaller, write unreadableRowWrite, what string, body map[string]any, row unreadableRowSeeded) *httptest.ResponseRecorder {
+	t.Helper()
+	status, code, message := write.missingAnswer(caller)
+	return s.answers(t, caller, write, what, row, s.send(t, caller, write, body, s.missing, row.ifMatch), s.send(t, caller, write, body, row.id, row.ifMatch),
+		status, code, message)
+}
+
+// orderPair is pair holding the two answers to one another alone: the id no row holds answers the
+// route's own refusal of the body or its not-found, whichever the route reads first.
+func (s *unreadableRowSender) orderPair(t *testing.T, caller unreadableRowCaller, write unreadableRowWrite, row unreadableRowSeeded) {
+	t.Helper()
+	s.answers(t, caller, write, "a request refused its body or its state", row,
+		s.send(t, caller, write, write.body, s.missing, row.ifMatch), s.send(t, caller, write, write.body, row.id, row.ifMatch), 0, "", "")
+}
+
+// unreadableRowKeyed is a header carrying key as the request's Idempotency-Key.
+func unreadableRowKeyed(key string) http.Header {
+	header := http.Header{}
+	header.Set(contracts.IdempotencyKeyHeader, key)
+	return header
 }

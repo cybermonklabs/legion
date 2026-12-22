@@ -244,8 +244,9 @@ func (c *checker) apiNode(name string) *node {
 
 // stops resolves census over the program: the error and fixed writers' walk stops, the table's
 // walk and site stops, with the writers whose holdings Census.Held pins; and the faults of a form
-// the program no longer holds, and of a site stop that counts none, or other than the refusals of
-// its code its function or literal makes.
+// the program no longer holds, of a site stop that counts none, or other than the refusals of its
+// code its function or literal makes, and of a stop keyed by a literal whose code it does not pin
+// (literalStops).
 func (c *checker) stops(table Census) (stops, []finding) {
 	var faults []finding
 	for _, name := range append(append(slices.Sorted(maps.Keys(table.StatusAnswerers)), fixedWriters...), program.AccessPredicates...) {
@@ -283,6 +284,7 @@ func (c *checker) stops(table Census) (stops, []finding) {
 	faults = append(faults, c.staleBuilt(table.Built)...)
 	faults = append(faults, c.staleSameRead(table.SameRead)...)
 	faults = append(faults, c.staleSiteCode(table.Sites)...)
+	faults = append(faults, c.literalStops(table)...)
 	faults = append(faults, c.staleFacts(table)...)
 	return stops{walk: walk, site: site, route: table.Routes, writers: writers, dropped: dropped}, faults
 }
@@ -632,9 +634,26 @@ func (c *checker) judges() (map[string]judge, []finding) {
 	}
 	faults := make([]finding, 0, len(unread))
 	for _, each := range unread {
-		faults = append(faults, finding{at: each.At, check: checkInput, subject: judgeDeclarationName, message: each.Message})
+		faults = append(faults, finding{at: each.At, check: checkInput, subject: judgeDeclarationName, message: judgeFaultMessage(each)})
 	}
 	return judges, faults
+}
+
+// judgeFaultMessage is how the census reports what routes.ReadJudges cannot read of a
+// declareCapabilityJudge call.
+func judgeFaultMessage(fault routes.JudgeFault) string {
+	switch fault.Kind {
+	case routes.JudgeArguments:
+		return "declareCapabilityJudge takes a route and a judge, then the route's options"
+	case routes.JudgeRoute:
+		return "declareCapabilityJudge names a route the census cannot read: write it as a string"
+	case routes.JudgeFunc:
+		return "declareCapabilityJudge names for " + fault.Route + " a judge the census cannot read: name it as (*server).<judge>"
+	case routes.JudgeSecond:
+		return "declareCapabilityJudge names a second judge for " + fault.Route
+	default:
+		return "declareCapabilityJudge gives " + fault.Route + " an option the census cannot read: write judgeReadsTargets, or readsBodyTargets((*server).<read>)"
+	}
 }
 
 // bodyReads is each read of a step's body-named targets that a declareCapabilityJudge call gives

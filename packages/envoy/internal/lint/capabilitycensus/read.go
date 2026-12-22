@@ -476,10 +476,9 @@ func (r *reader) add(n *node) {
 // of the program, a function of api one node with its summary.
 func (r *reader) declare(files []*ast.File) {
 	bySite := map[report.Site]*node{}
+	ordinals := program.LiteralOrdinals(files)
 	for _, file := range files {
-		packageLevel := 0
 		literals := func(root ast.Node, declaring *node) {
-			ordinal := 0
 			ast.Inspect(root, func(visited ast.Node) bool {
 				lit, ok := visited.(*ast.FuncLit)
 				if !ok {
@@ -487,13 +486,11 @@ func (r *reader) declare(files []*ast.File) {
 				}
 				site, _ := report.SiteOf(r.pass, lit.Pos())
 				n := &node{api: true, lit: lit, body: lit.Body, at: lit.Pos(), declaring: declaring}
+				where := packageWhere(r.pass.Pkg.Name(), site.Path)
 				if declaring != nil {
-					ordinal++
-					n.name = literalName(ordinal, declaring.name)
-				} else {
-					packageLevel++
-					n.name = literalName(packageLevel, packageWhere(r.pass.Pkg.Name(), site.Path))
+					where = declaring.name
 				}
+				n.name = literalName(ordinals[lit], where)
 				if signature, ok := r.pass.TypesInfo.TypeOf(lit).(*types.Signature); ok {
 					n.params, n.paramTypes = parameters(signature)
 				}
@@ -545,11 +542,11 @@ func (r *reader) declare(files []*ast.File) {
 const literalPrefix = "the function literal #"
 
 // literalName is the census's name of a function literal, which each entry and pin of the census
-// names it by: its place among the literals of where (program.Function.Ordinal), the function that
-// declares it, or the file of a package-level declaration (packageWhere), as "the function literal
-// #2 in api.server.writeComment". It holds no line, so an edit above the literal leaves each entry
-// that names it standing, while a literal added or removed before it in where moves it to another
-// place, as a rename would.
+// names it by: its place among the literals of where (program.LiteralOrdinals, which numbers the
+// summaries' literals too), the function that declares it, or the file of a package-level
+// declaration (packageWhere), as "the function literal #2 in api.server.writeComment". It holds no
+// line, so an edit above the literal leaves each entry that names it standing, while a literal
+// added or removed before it in where moves it to another place, as a rename would.
 func literalName(ordinal int, where string) string {
 	return literalPrefix + strconv.Itoa(ordinal) + " in " + where
 }

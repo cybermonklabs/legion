@@ -12,8 +12,9 @@ import (
 )
 
 // holdings is what each stop holds, by its stop ("walk <name>", "route <route> <name>", "returns
-// <name>", "notfound <name>", "writer <name>", "atcall <name>", or "unread <kind>" for the origin
-// pins) and item, with each item's count (Census.Held).
+// <name>", "notfound <name>", "writer <name>", "atcall <name>", "value <name>" for an entry of
+// Census.ValueMethods, "unread <kind>" for the origin pins, or "readfirst <route>" for a read-first
+// line) and item, with each item's count (Census.Held).
 type holdings map[string]map[string]int
 
 // text is h as Census.Held writes it: one line per item, sorted.
