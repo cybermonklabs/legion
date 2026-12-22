@@ -1821,12 +1821,16 @@ func r4PreparedStoredEntryError(stored string, failures []r4PreparedStepFailure,
 //     (delivery/reconcile.go, delivery/reconcile_backfill.go).
 //
 // The repository token's view (delivery/github_runs.go listViewedWorkflowRuns at H) is
-// githubapp.PreparedError too, but the failures RepositoryToken returns, an installation lookup's
-// and a mint's (githubapp/client.go installationID and Client.token), are text that holds no
-// answer, which PreparedError leaves as it is (githubapp/diagnostic_view.go PreparedError), so a
-// line that carries one keeps B's bytes.
+// githubapp.PreparedError too. Of the failures RepositoryToken returns, an installation lookup's
+// (githubapp/client.go installationID) holds GitHub's answer, a *githubapp.StatusError, which
+// PreparedError prepares, so the line of a workflow's page whose token that lookup failed carries
+// a view too: "list <kind> workflow runs: <scope> in [<a>, <b>]: " and then B's and H's "mint
+// installation token for workflow runs (page <n>): GET <base>/repos/<repo>/installation: ". A
+// mint's (Client.token) is text that holds no answer, which PreparedError leaves as it is
+// (githubapp/diagnostic_view.go PreparedError), so a line that carries one keeps B's bytes.
 var r4PreparedContributionError = regexp.MustCompile(`^(` +
-	`list (deploy|pr_checks) workflow runs: .* in \[[^\]]*\]: (page \d+ \(after \d+ attempts\)|list workflow runs \(page \d+\)): |` +
+	`list (deploy|pr_checks) workflow runs: .* in \[[^\]]*\]: ` +
+	`(page \d+ \(after \d+ attempts\)|list workflow runs \(page \d+\)|mint installation token for workflow runs \(page \d+\): GET \S+/repos/\S+/installation): |` +
 	`(run \d+: )?list jobs: (GitHub refused the read of the workflow run: )?list jobs of \S+ run \d+ \(page \d+(, after \d+ attempts)?\): |` +
 	`1 of \d+ (deploy|pr_checks) runs (failed|attempted before a rate limit stopped the rest): run \d+: ` +
 	`list jobs: (GitHub refused the read of the workflow run: )?list jobs of \S+ run \d+ \(page \d+(, after \d+ attempts)?\): )`)
@@ -2524,11 +2528,15 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 	runsFailure := func(page string) string {
 		return "list deploy workflow runs: " + runsScope + " in [" + bound(leftSample.Add(-28*24*time.Hour)) + ", " + bound(leftSample) + "]: " + page
 	}
-	// tokenFailure is a listing's failure to mint its repository token, whose text holds no answer
-	// for the view to prepare: an installation lookup's or a mint's (githubapp/client.go:709 and
-	// :1227 at W, installationID and Client.token at B and H).
+	// tokenFailure is a listing's failure to mint its repository token at the mint, whose text holds
+	// no answer for the view to prepare (githubapp/client.go:1227 at W, Client.token at B and H).
 	tokenFailure := func(failure string) string {
 		return runsFailure("mint installation token for workflow runs (page 1): POST http://github-stand-in/app/installations/1/access_tokens: status 500: " + failure)
+	}
+	// lookupFailure is the same listing's failure at the installation lookup, whose refusal at B and
+	// H is GitHub's answer (githubapp/client.go installationID), which the view prepares.
+	lookupFailure := func(failure string) string {
+		return runsFailure("mint installation token for workflow runs (page 1): GET http://github-stand-in/repos/acme/r4widgets/installation: status 422: " + failure)
 	}
 	t.Run("contribution-views-of-every-reconciliation-line-convert", func(t *testing.T) {
 		for _, form := range []struct {
@@ -2543,6 +2551,7 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 			// W words a workflow's page as its fetchWorkflowRunsPage does, and production mode, which
 			// runs no B, compares H with W.
 			{"w-workflow-page-on-its-step-line", stepLine(runsFailure("page 1 (after 3 attempts): status 422: R4A\rB")), stepLine(runsFailure("page 1 (after 3 attempts): status 422: R4A\nB"))},
+			{"installation-lookup-failure-on-its-step-line", stepLine(lookupFailure("R4A\rB")), stepLine(lookupFailure("R4A\nB"))},
 		} {
 			t.Run(form.name, func(t *testing.T) {
 				if result := compareLines(form.left, form.right); !result.Equal {

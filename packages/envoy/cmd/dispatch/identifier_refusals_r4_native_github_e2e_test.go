@@ -3781,18 +3781,20 @@ func r4NativeCaseGitHubUnlistedMergeBot(t *testing.T, h *identifierRefusalsHarne
 		probes := map[string]int64{"supplied_failures": routeSupplied}
 		wrapping := strings.HasPrefix(message, "read the .github/workflows/ci.yaml merge_group runs of "+repo+": ") &&
 			strings.Contains(message, ".github/workflows/ci.yaml merge_group runs for "+repo+" in [")
+		// The installation lookup's refusal and the workflow page's each reach the route as a
+		// *githubapp.StatusError, which it names by the body's message member, not the body (api's
+		// gitHubErrorText).
+		var refusal struct {
+			Message string `json:"message"`
+		}
+		if err := json.Unmarshal([]byte(body), &refusal); err != nil {
+			t.Fatalf("decode the supplied %s refusal: %v", stage, err)
+		}
 		switch stage {
 		case "installation-lookup":
-			underlying := "GET " + eph.Stack.Probes.GitHubURL + installPath + ": status 422: " + body
+			underlying := "GET " + eph.Stack.Probes.GitHubURL + installPath + ": status 422: " + refusal.Message
 			wrapping = wrapping && strings.HasSuffix(message, "mint installation token for workflow runs (page 1): "+underlying)
 		case "workflow-page-response":
-			// The route names a JSON refusal by its message member, not its body (api's gitHubErrorText).
-			var refusal struct {
-				Message string `json:"message"`
-			}
-			if err := json.Unmarshal([]byte(body), &refusal); err != nil {
-				t.Fatalf("decode the supplied workflow page refusal: %v", err)
-			}
 			wrapping = wrapping && strings.Contains(message, "list workflow runs (page 1): ") && strings.HasSuffix(message, ": status 422: "+refusal.Message)
 			var bearer string
 			for _, call := range gh.exchanges() {
