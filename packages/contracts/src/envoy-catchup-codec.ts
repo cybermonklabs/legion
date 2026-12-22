@@ -630,7 +630,10 @@ export interface CatchupResolutionEvidence {
   readonly records: readonly CatchupResolutionRecord[];
   readonly records_read: boolean;
   readonly first_seq: number;
-  readonly first_seq_again: number;
+  readonly first_record_time: string | null;
+  readonly clock: string;
+  readonly skew_ms: number;
+  readonly source_first_revision: number;
   readonly again: CatchupResolutionAgain;
 }
 

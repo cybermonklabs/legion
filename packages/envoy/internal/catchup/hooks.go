@@ -91,6 +91,18 @@ type hooks struct {
 	// proves that a mailbox read's filter holds nothing to read, so a test supplies a stale or
 	// incomplete subject index independently of the message-get answers.
 	evidenceStatus func(context.Context, string, bus.StreamStatus) (bus.StreamStatus, error)
+	// evidenceFirstRecord replaces the server-stored time of the record that an evidence read's
+	// message get of ENVOY_NOTIFICATIONS's first sequence seq found, nil for none, so a test supplies
+	// a record older or younger than 72 hours less S, which only days of waiting make.
+	evidenceFirstRecord func(ctx context.Context, seq uint64, at *time.Time) (*time.Time, error)
+	// evidenceSourceFirst replaces the source revision of the first current-epoch record of the
+	// bucket's source that an evidence read found, 0 for none, so a test reads what each read found
+	// or answers another.
+	evidenceSourceFirst func(ctx context.Context, revision uint64) (uint64, error)
+	// evidenceRecordReads is told of each read of a head subject's records that an evidence read
+	// makes (headRecords.next), with the subject and the sequence it reads from, so a test counts
+	// what a classification reads.
+	evidenceRecordReads func(ctx context.Context, subject string, from uint64)
 	// passTimer makes each timer of the collection's run, the hour mark of a pass and the wait
 	// before the next one, in place of time.NewTimer: it answers the channel the timer fires on,
 	// and ctx ends once run no longer waits for it. A test fires each timer when it chooses, so

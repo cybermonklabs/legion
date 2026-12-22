@@ -2157,7 +2157,7 @@ export const CATCHUP_SHAPES = {
   },
   CatchupResolutionEvidence: {
     kind: "record_part",
-    doc: "The evidence ResolveRegistration takes: the head key, the selected history, the retained records of the head subject, the stream's first sequence before and after the scan, and the reads again.",
+    doc: "The evidence ResolveRegistration takes: the head key, the selected history, the retained records of the head subject, the stream's first sequence and the stored time of the record there, the source's first current record, the service's clock and S, and the reads again.",
     fields: [
       {
         name: "head",
@@ -2219,10 +2219,29 @@ export const CATCHUP_SHAPES = {
         doc: "ENVOY_NOTIFICATIONS's first sequence, read at its leader before the scan.",
       },
       {
-        name: "first_seq_again",
-        go: "FirstSeqAgain",
+        name: "first_record_time",
+        go: "FirstRecordTime",
+        type: { of: "time" },
+        nullable: true,
+        doc: "The server-stored time of the record that a message get of first_seq at ENVOY_NOTIFICATIONS's leader found, null for none, which Go holds as nil.",
+      },
+      {
+        name: "clock",
+        go: "Clock",
+        type: { of: "time" },
+        doc: "The service's clock, read after the head subject's scan ends.",
+      },
+      {
+        name: "skew_ms",
+        go: "SkewMs",
         type: seq(),
-        doc: "ENVOY_NOTIFICATIONS's first sequence, read at its leader after the scan.",
+        doc: "S, the bound on the skew between the service's clock and each NATS server's, in milliseconds.",
+      },
+      {
+        name: "source_first_revision",
+        go: "SourceFirstRevision",
+        type: seq(),
+        doc: "The source revision of the first record of a current epoch of the bucket's source in ENVOY_NOTIFICATIONS at or after first_seq, on a head subject or the sync subject; 0 for none.",
       },
       {
         name: "again",
@@ -2245,8 +2264,8 @@ export const CATCHUP_SHAPES = {
       {
         name: "row",
         go: "Row",
-        type: { of: "count", min: 0, max: 7 },
-        doc: "The resolver's row that decided: 0 for an input that gives unavailable before the rows, else 1 to 7.",
+        type: { of: "count", min: 0, max: 6 },
+        doc: "The resolver's row that decided: 0 for an input that gives unavailable before the rows, else 1 to 6.",
       },
       {
         name: "pair",

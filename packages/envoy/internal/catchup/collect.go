@@ -477,7 +477,11 @@ func (p *collectionPass) proveOne(ctx context.Context, a *collection) error {
 		if err != nil {
 			return err
 		}
-		read := s.resolutionEvidence(ctx, conn, h, subject, "", func(ev contextstate.Evidence, records contextstate.Records) {
+		var reg *listenerwire.CatchupHeadRegistration
+		if h.registered() {
+			reg = &h.value.Registration
+		}
+		read := s.resolutionEvidence(ctx, conn, h, reg, subject, "", func(ev contextstate.Evidence, records contextstate.Records) {
 			if h.registered() {
 				Classify(ClassInput{Creation: h.creation, Evidence: ev, Records: records})
 			}

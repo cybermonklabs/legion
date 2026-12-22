@@ -359,12 +359,11 @@ func (s *Service) awaitLanded(ctx context.Context, landed func(context.Context) 
 
 // confirm writes the confirmation of h's unconfirmed registration, for a reader that did not
 // classify: at h's own landing where h is the registration's own record (contextstate.OwnRecord)
-// and that landing names a position, under the identity that first stored that sequence, with that
-// pair as its witness; else at the pair the resolver gives the registration (resolve), its witness too
-// unless the expiry fallback gave it. A landing that names no position proves nothing about the
-// registration's own record, so the fallback's position comes only from the resolver's sixth row,
-// and a registration the resolver gives no pair is not confirmed. A head that carries lost or is a
-// retirement is errNoRegistrationInForce, with nothing read or written.
+// and that landing names a position, under the identity that first stored that sequence; else at
+// the pair the resolver gives the registration (resolve), from its first four rows. A landing that
+// names no position proves nothing about the registration's own record, and a registration the
+// resolver gives no pair is not confirmed. A head that carries lost or is a retirement is
+// errNoRegistrationInForce, with nothing read or written.
 func (s *Service) confirm(ctx context.Context, conn *bus.Client, h head, landed landing) (head, error) {
 	if !h.registered() {
 		return head{}, errNoRegistrationInForce
@@ -377,7 +376,7 @@ func (s *Service) confirm(ctx context.Context, conn *bus.Client, h head, landed 
 		if resolution.Outcome != listenerwire.CatchupResolutionPair {
 			return head{}, fmt.Errorf("the registration %s of %s.%s resolves %s, with no pair to confirm: %s", h.value.Registration.ID, h.sid, h.cid, resolution.Outcome, resolution.Cause)
 		}
-		return s.confirmAt(ctx, conn, h, *resolution.Pair, !resolution.Fallback())
+		return s.confirmAt(ctx, conn, h, *resolution.Pair)
 	}
 	status, err := conn.StreamStatus(ctx, bus.Stream, "")
 	if err != nil {
@@ -391,23 +390,20 @@ func (s *Service) confirm(ctx context.Context, conn *bus.Client, h head, landed 
 	if err != nil {
 		return head{}, fmt.Errorf("the registration_stream of %s's identity: %w", bus.Stream, err)
 	}
-	return s.confirmAt(ctx, conn, h, native.ContextRetirementPair{Seq: landed.seq, Stream: stream}, true)
+	return s.confirmAt(ctx, conn, h, native.ContextRetirementPair{Seq: landed.seq, Stream: stream})
 }
 
 // confirmAt writes the confirmation of h's unconfirmed registration at pair, conditional on h's
-// revision, a settling write: pair is its birth pair, and its witness too where witness, a pair of
-// the registration's own record; the expiry fallback's confirmation writes none. A write that came
-// first is errHeadMoved, and the reader reads the head again. A head that carries lost or is a
-// retirement is errNoRegistrationInForce, with no write.
-func (s *Service) confirmAt(ctx context.Context, conn *bus.Client, h head, pair native.ContextRetirementPair, witness bool) (head, error) {
+// revision, a settling write: pair is its birth pair and its witness. A write that came first is
+// errHeadMoved, and the reader reads the head again. A head that carries lost or is a retirement is
+// errNoRegistrationInForce, with no write.
+func (s *Service) confirmAt(ctx context.Context, conn *bus.Client, h head, pair native.ContextRetirementPair) (head, error) {
 	if !h.registered() {
 		return head{}, errNoRegistrationInForce
 	}
 	value := h.kept()
 	value.Registration.ContextRetirementPair = &pair
-	if witness {
-		value.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: value.Registration.Identity, ContextRetirementPair: pair}
-	}
+	value.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: value.Registration.Identity, ContextRetirementPair: pair}
 	revision, err := s.writeHead(ctx, conn, h, value, softlimit.Settling, nil, 0)
 	if err != nil {
 		return head{}, err

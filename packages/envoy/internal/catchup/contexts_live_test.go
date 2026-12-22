@@ -1681,19 +1681,21 @@ func publishesOn(t *testing.T, r *rig, subject string) func() int {
 	}
 }
 
-// A session's own retirement over a registration that resolves unknown, or only by the resolver's
-// expiry fallback, is refused unknown: a retirement answers retired only over a registration that
-// the resolver's first four rows resolve to a pair. Its step 2 writes no confirmation and nothing
-// but the landing wait's sync, so the fallback's registration stays unconfirmed.
+// A session's own retirement over a registration that resolves unknown is refused unknown: a
+// retirement answers retired only over a registration that the resolver's first four rows resolve
+// to a pair. One such registration has neither a witness nor a birth pair and its own record left
+// before any confirmation, while the bucket's source holds a later sync. Its step 2 writes no
+// confirmation and nothing but the landing wait's sync, so the registration stays unconfirmed.
 func TestASessionsOwnRetirementOverAnUnresolvedRegistrationIsRefusedUnknown(t *testing.T) {
 	for _, row := range []struct {
 		name  string
 		build func(t *testing.T, r *rig, c *contextClient)
 	}{
 		{"a registration that resolves unknown", func(t *testing.T, r *rig, c *contextClient) { unknownRegistration(t, r, c) }},
-		{"a registration that only the expiry fallback resolves", func(t *testing.T, r *rig, c *contextClient) {
+		{"a registration whose own record left before any confirmation", func(t *testing.T, r *rig, c *contextClient) {
 			_, revision, _ := unconfirmedRegistration(t, r, c)
 			(resolutionState{c: c, expireThrough: r.writer.Landed(c.sid, c.ctx, revision)}).expireRecords(t, r)
+			landSync(t, r)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

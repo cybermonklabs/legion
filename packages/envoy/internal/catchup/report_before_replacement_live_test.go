@@ -173,8 +173,8 @@ func TestOnlyAnAcknowledgedRegistrationReplacesARecoveryStateInCases25aTo25e(t *
 func TestOnlyAnAcknowledgedRegistrationReplacesARecoveryStateInCases24hAnd25h(t *testing.T) {
 	replacesARecoveryState(t, []replacementRow{
 		{"(24h) an equal registration over (24d) with the records above 33 expired", equalRegistrationOver("24h unknown expired above 33")},
-		{"(24h) an equal registration over an excluded expiry-fallback birth pair", equalRegistrationOver("24h unknown excluded fallback")},
-		{"(24h) an equal registration over an unreached expiry-fallback birth pair", equalRegistrationOver("24h unknown unreached fallback")},
+		{"(24h) an equal registration over an excluded confirmation", equalRegistrationOver("24h unknown excluded confirmation")},
+		{"(24h) an equal registration over an unreached confirmation", equalRegistrationOver("24h unknown unreached confirmation")},
 		{"(24h) an equal registration over a restore from an archive of an earlier identity", equalRegistrationOver("24h unknown archive of an earlier identity")},
 		{"(25h) a missing head of a new context", func(t *testing.T, r *rig) {
 			r.start("a", 0, replicaConfig{})

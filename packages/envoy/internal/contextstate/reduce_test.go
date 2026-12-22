@@ -129,7 +129,7 @@ func TestARegistrationWhoseOwnRecordARestoreDroppedTakesEffectAtItsWitnessRecord
 	records := []listenerwire.CatchupResolutionRecord{{Seq: 30, Revision: 10, Head: &a}, {Seq: 40, Revision: 25, Head: &b}}
 	ev := evidence(b)
 	ev.HeadRevision, ev.Again.HeadRevision = 25, 25
-	ev.FirstSeq, ev.FirstSeqAgain, ev.Records = 30, 30, records
+	ev.FirstSeq, ev.Records = 30, records
 	if got := contextstate.ResolveRegistration(b.Registration, b.Registration.Identity, ev); got.Row != 4 || got.Pair == nil || got.Pair.Seq != 40 {
 		t.Fatalf("B resolved to %+v (%s), want the fourth row's pair at 40", got.CatchupResolutionResult, got.Cause)
 	}

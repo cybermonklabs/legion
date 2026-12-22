@@ -64,6 +64,15 @@ type Hooks struct {
 	// record, with the subject and the revision the wait is for.
 	LandingReading func(ctx context.Context, subject string, revision uint64)
 	EvidenceStatus func(context.Context, string, bus.StreamStatus) (bus.StreamStatus, error)
+	// EvidenceFirstRecord replaces the stored time of the record that an evidence read's message get
+	// of ENVOY_NOTIFICATIONS's first sequence seq found, nil for none.
+	EvidenceFirstRecord func(ctx context.Context, seq uint64, at *time.Time) (*time.Time, error)
+	// EvidenceSourceFirst replaces the source revision of the first current-epoch record of the
+	// bucket's source that an evidence read found, 0 for none.
+	EvidenceSourceFirst func(ctx context.Context, revision uint64) (uint64, error)
+	// EvidenceRecordReads is told of each read of a head subject's records that an evidence read
+	// makes, with the subject and the sequence it reads from.
+	EvidenceRecordReads func(ctx context.Context, subject string, from uint64)
 	// PassTimer makes each timer of the collection's run, the hour mark of a pass and the wait
 	// before the next one: it answers the channel the timer fires on, and ctx ends once run no
 	// longer waits for it.
@@ -118,6 +127,9 @@ func SetHooks(cfg *Config, h Hooks) {
 		admissionReading:    h.AdmissionReading,
 		landingReading:      h.LandingReading,
 		evidenceStatus:      h.EvidenceStatus,
+		evidenceFirstRecord: h.EvidenceFirstRecord,
+		evidenceSourceFirst: h.EvidenceSourceFirst,
+		evidenceRecordReads: h.EvidenceRecordReads,
 		passTimer:           h.PassTimer,
 		retentionTTL:        h.RetentionTTL,
 		visibilityFreshness: h.VisibilityFreshness,

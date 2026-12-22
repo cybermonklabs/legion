@@ -351,14 +351,16 @@ function nativePiece(name: string, shape: CatchupShape): CatchupNativePiece {
 
 const shapes = CATCHUP_SHAPES as Record<string, CatchupShape>;
 
-function goType(type: CatchupFieldType, optional: boolean): string {
+// An optional time is Go's zero time where absent (omitzero), so only a nullable one is a pointer:
+// the time rule refuses the zero time, which then names no value.
+function goType(type: CatchupFieldType, optional: boolean, nullable = false): string {
   switch (type.of) {
     case "count":
       return optional ? "*uint64" : "uint64";
     case "bool":
       return optional ? "*bool" : "bool";
     case "time":
-      return "time.Time";
+      return nullable ? "*time.Time" : "time.Time";
     case "enum": {
       const list = LISTS[type.list];
       return "native" in list ? list.native : list.type;
@@ -399,7 +401,7 @@ function renderStruct(name: string, shape: CatchupShape): string {
     .flatMap((field) => {
       if (field.piece === undefined) {
         return [
-          `${comment(field.doc, "\t")}\n\t${field.go} ${goType(field.type, (field.optional === true && field.zeroWhenAbsent !== true) || field.nullable === true)} \`json:"${jsonTag(field)}"\``,
+          `${comment(field.doc, "\t")}\n\t${field.go} ${goType(field.type, (field.optional === true && field.zeroWhenAbsent !== true) || field.nullable === true, field.nullable === true)} \`json:"${jsonTag(field)}"\``,
         ];
       }
       if (embedded.has(field.piece)) return [];

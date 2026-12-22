@@ -1,3 +1,4 @@
+import { CLOCK_SKEW_BOUND_MS } from "./dispatch-api-constants";
 import type {
   CatchupContextHead,
   CatchupResolutionAgain,
@@ -31,6 +32,14 @@ function notificationPair(seq: number, identity: string): EnvoyContextRetirement
 const KEPT = notificationPair(30, NOTIFICATIONS_BEFORE);
 const DROPPED = notificationPair(35, NOTIFICATIONS_BEFORE);
 const ARCHIVED = notificationPair(35, NOTIFICATIONS_ARCHIVE);
+
+// The service's clock in every vector, and stored times of the record at the first sequence, which
+// the fourth row reads: an hour before the clock, and one second either side of 72 hours less S
+// (CLOCK_SKEW_BOUND_MS) before it.
+const CLOCK = "2026-12-22T12:00:00Z";
+const FIRST_RECORD = "2026-12-22T11:00:00Z";
+const WITHIN_THE_BOUND = "2026-12-19T12:05:01Z";
+const PAST_THE_BOUND = "2026-12-19T12:04:59Z";
 
 /** One case of the resolver: the descriptor's identity revision, null while the head key still
  *  holds the registration's commit; its birth pair and witness, absent until a reader writes
@@ -105,7 +114,10 @@ function resolutionVector(
       records: c.records?.(head) ?? [],
       records_read: true,
       first_seq: 50,
-      first_seq_again: 50,
+      first_record_time: FIRST_RECORD,
+      clock: CLOCK,
+      skew_ms: CLOCK_SKEW_BOUND_MS,
+      source_first_revision: 0,
       ...c.evidence,
       again: {
         head_revision: headRevision,
@@ -120,12 +132,12 @@ function resolutionVector(
 
 const UNAVAILABLE_BEFORE_ROWS: CatchupResolutionResult = { outcome: "unavailable", row: 0 };
 const UNKNOWN: CatchupResolutionResult = { outcome: "unknown", row: 5 };
-const UNAVAILABLE: CatchupResolutionResult = { outcome: "unavailable", row: 7 };
+const UNAVAILABLE: CatchupResolutionResult = { outcome: "unavailable", row: 6 };
 
 /**
  * The shared vectors of `ResolveRegistration`, test-written from its rows: each input that gives
- * `unavailable` before the rows and that a valid encoding holds, each of rows 1 to 7, and each of
- * the fifth row's three ways. The resolver reads only the records that the rows it reaches need,
+ * `unavailable` before the rows and that a valid encoding holds, each of rows 1 to 6, and each of
+ * the fifth row's four ways. The resolver reads only the records that the rows it reaches need,
  * so a corrupt or unread record gives `unavailable` only where a scan reaches it; a corrupt record
  * just past the end of each scan pins where that scan ends. In every vector one recorded restore
  * kept ENVOY_NOTIFICATIONS's sequences through 33, so a pair at 30 under the identity before it is
@@ -214,7 +226,7 @@ export const CATCHUP_RESOLUTION_VECTORS: readonly CatchupResolutionVector[] = [
     {
       revision: null,
       records: (head) => [{ seq: 30, revision: 12, head, corrupt: false }],
-      evidence: { first_seq: 30, first_seq_again: 30 },
+      evidence: { first_seq: 30 },
     }
   ),
   resolutionVector(
@@ -234,11 +246,11 @@ export const CATCHUP_RESOLUTION_VECTORS: readonly CatchupResolutionVector[] = [
     {
       revision: null,
       records: (head) => [{ seq: 40, revision: 12, head, corrupt: false }],
-      evidence: { first_seq: 34, first_seq_again: 34 },
+      evidence: { first_seq: 34 },
     }
   ),
   resolutionVector(
-    "row 3: an excluded fallback does not hide a retained own record above B",
+    "row 3: an excluded birth pair does not hide a retained own record above B",
     { outcome: "pair", row: 3, pair: notificationPair(40, NOTIFICATIONS_NOW) },
     {
       birth: DROPPED,
@@ -259,7 +271,7 @@ export const CATCHUP_RESOLUTION_VECTORS: readonly CatchupResolutionVector[] = [
           },
         },
       ],
-      evidence: { first_seq: 35, first_seq_again: 35 },
+      evidence: { first_seq: 35 },
     }
   ),
   resolutionVector(
@@ -269,7 +281,7 @@ export const CATCHUP_RESOLUTION_VECTORS: readonly CatchupResolutionVector[] = [
       birth: DROPPED,
       witness: DROPPED,
       records: (head) => [{ seq: 40, revision: 14, head, corrupt: false }],
-      evidence: { first_seq: 34, first_seq_again: 34 },
+      evidence: { first_seq: 34 },
     }
   ),
   resolutionVector(
@@ -279,7 +291,7 @@ export const CATCHUP_RESOLUTION_VECTORS: readonly CatchupResolutionVector[] = [
       birth: DROPPED,
       witness: ARCHIVED,
       records: (head) => [{ seq: 40, revision: 14, head, corrupt: false }],
-      evidence: { first_seq: 34, first_seq_again: 34 },
+      evidence: { first_seq: 34 },
     }
   ),
   resolutionVector(
@@ -292,23 +304,37 @@ export const CATCHUP_RESOLUTION_VECTORS: readonly CatchupResolutionVector[] = [
         { seq: 40, revision: 14, head, corrupt: false },
         { seq: 41, revision: 15, head: null, corrupt: true },
       ],
-      evidence: { first_seq: 34, first_seq_again: 34 },
+      evidence: { first_seq: 34 },
+    }
+  ),
+  resolutionVector(
+    "row 4: a record at the first sequence stored 72 hours less S less a second before the clock",
+    { outcome: "pair", row: 4, pair: notificationPair(40, NOTIFICATIONS_NOW) },
+    {
+      birth: DROPPED,
+      witness: DROPPED,
+      records: (head) => [{ seq: 40, revision: 14, head, corrupt: false }],
+      evidence: { first_seq: 34, first_record_time: WITHIN_THE_BOUND },
     }
   ),
   resolutionVector("row 5 way 1: the first sequence is past B + 1", UNKNOWN, {
     birth: DROPPED,
     witness: DROPPED,
-    evidence: { first_seq: 35, first_seq_again: 35 },
+    evidence: { first_seq: 35 },
   }),
-  resolutionVector("row 5 way 1: the first sequence passed B + 1 during the scan", UNKNOWN, {
-    birth: DROPPED,
-    witness: DROPPED,
-    records: (head) => [{ seq: 40, revision: 14, head, corrupt: false }],
-    evidence: { first_seq: 34, first_seq_again: 35 },
-  }),
+  resolutionVector(
+    "row 5 way 1: the first sequence is past B + 1 over a carrying record",
+    UNKNOWN,
+    {
+      birth: DROPPED,
+      witness: DROPPED,
+      records: (head) => [{ seq: 40, revision: 14, head, corrupt: false }],
+      evidence: { first_seq: 35 },
+    }
+  ),
   resolutionVector("row 5 way 2: an excluded birth pair, no witness and no own record", UNKNOWN, {
     birth: DROPPED,
-    evidence: { first_seq: 34, first_seq_again: 34 },
+    evidence: { first_seq: 34 },
   }),
   resolutionVector(
     "row 5 way 2: a later record ends row 3's scan, before a corrupt record",
@@ -319,7 +345,7 @@ export const CATCHUP_RESOLUTION_VECTORS: readonly CatchupResolutionVector[] = [
         { seq: 40, revision: 14, head, corrupt: false },
         { seq: 41, revision: 15, head: null, corrupt: true },
       ],
-      evidence: { first_seq: 34, first_seq_again: 34 },
+      evidence: { first_seq: 34 },
     }
   ),
   resolutionVector("row 5 way 2: an unreached birth pair, no witness and no own record", UNKNOWN, {
@@ -330,27 +356,49 @@ export const CATCHUP_RESOLUTION_VECTORS: readonly CatchupResolutionVector[] = [
     witness: ARCHIVED,
   }),
   resolutionVector(
-    "row 6: the expiry fallback, at the first sequence read after the scan",
-    { outcome: "pair", row: 6, pair: notificationPair(52, NOTIFICATIONS_NOW) },
-    { revision: null, evidence: { first_seq: 50, first_seq_again: 52 } }
+    "row 5 way 4: the source's first current record is above the registration's own revision",
+    UNKNOWN,
+    { revision: null, evidence: { source_first_revision: 13 } }
   ),
-  resolutionVector("row 7: an excluded witness with no record above B yet", UNAVAILABLE, {
+  resolutionVector(
+    "row 6: a record at the first sequence stored 72 hours less S plus a second before the clock",
+    UNAVAILABLE,
+    {
+      birth: DROPPED,
+      witness: DROPPED,
+      records: (head) => [{ seq: 40, revision: 14, head, corrupt: false }],
+      evidence: { first_seq: 34, first_record_time: PAST_THE_BOUND },
+    }
+  ),
+  resolutionVector("row 6: no record at the first sequence", UNAVAILABLE, {
     birth: DROPPED,
     witness: DROPPED,
-    evidence: { landed: false, first_seq: 34, first_seq_again: 34 },
+    records: (head) => [{ seq: 40, revision: 14, head, corrupt: false }],
+    evidence: { first_seq: 34, first_record_time: null },
   }),
-  resolutionVector("row 7: the expiry fallback before the head's value landed", UNAVAILABLE, {
-    revision: null,
-    evidence: { landed: false },
+  resolutionVector("row 6: an excluded witness with no record above B yet", UNAVAILABLE, {
+    birth: DROPPED,
+    witness: DROPPED,
+    evidence: { landed: false, first_seq: 34 },
   }),
-  resolutionVector("row 7: the head key's revision read again differs", UNAVAILABLE, {
+  resolutionVector(
+    "row 6: neither a witness nor a birth pair, and a source with no current record",
+    UNAVAILABLE,
+    { revision: null }
+  ),
+  resolutionVector(
+    "row 6: neither a witness nor a birth pair, and the source's first current record at the registration's own revision",
+    UNAVAILABLE,
+    { revision: null, evidence: { source_first_revision: 12 } }
+  ),
+  resolutionVector("row 6: the head key's revision read again differs", UNAVAILABLE, {
     revision: null,
     again: { head_revision: 13 },
   }),
-  resolutionVector("row 7: ENVOY_NOTIFICATIONS's identity read again differs", UNAVAILABLE, {
+  resolutionVector("row 6: ENVOY_NOTIFICATIONS's identity read again differs", UNAVAILABLE, {
     birth: DROPPED,
     witness: DROPPED,
-    evidence: { first_seq: 35, first_seq_again: 35 },
+    evidence: { first_seq: 35 },
     again: { notifications: "notifications-later" },
   }),
 ];
@@ -451,9 +499,9 @@ export const CATCHUP_RESOLUTION_REFUSALS: readonly {
     },
   },
   {
-    name: "a row past 7",
+    name: "a row past 6",
     change: (vector) => {
-      vector.want = { outcome: "unavailable", row: 8 };
+      vector.want = { outcome: "unavailable", row: 7 };
     },
   },
   {

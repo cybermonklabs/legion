@@ -74,10 +74,10 @@ func (s *Service) operationWait() time.Duration {
 // inForce is the registration in force of context cid of session sid for the merged view and the
 // stored read, classified on conn, the replica's pinned connection, with no landing wait: neither
 // reader waits, so a head whose landing its reads alone cannot prove answers unavailable with the
-// retry. A pair the resolver gave from its third or fourth row, or the expiry fallback's, is
-// written first on conn (settle), and the read acts on the class it wrote; a write that another
-// came before reads the head again. A context with no registration in force is refused as its class
-// says: retired naming the retirement record's sequence, or unknown.
+// retry. A pair the resolver gave from its third or fourth row is written first on conn (settle),
+// and the read acts on the class it wrote; a write that another came before reads the head again.
+// A context with no registration in force is refused as its class says: retired naming the
+// retirement record's sequence, or unknown.
 func (s *Service) inForce(ctx context.Context, conn *bus.Client, sid, cid string) (classification, error) {
 	for {
 		c, err := s.classify(ctx, conn, sid, cid, "")
@@ -229,16 +229,15 @@ func (s *Service) withheld(c classification, change string) error {
 }
 
 // settle writes the record c's registered class asks before its reader acts on it: an unconfirmed
-// registration's confirmation at the resolved pair, which is its witness too where its own record
-// resolved it, and none where the expiry fallback did; else the witness record of the resolved
-// pair. A write another came before, or whose answer did not come, is errHeadMoved: the reader
-// classifies again, and finds the write where it landed.
+// registration's confirmation at the resolved pair, which is its witness too; else the witness
+// record of the resolved pair. A write another came before, or whose answer did not come, is
+// errHeadMoved: the reader classifies again, and finds the write where it landed.
 func (s *Service) settle(ctx context.Context, conn *bus.Client, c classification) error {
 	var err error
 	if c.head.confirmed() {
 		_, err = s.writeWitness(ctx, conn, c.head, c.class.Pair)
 	} else {
-		_, err = s.confirmAt(ctx, conn, c.head, c.class.Pair, c.class.Resolution.WritesWitness())
+		_, err = s.confirmAt(ctx, conn, c.head, c.class.Pair)
 	}
 	if errors.Is(err, bus.ErrUnacknowledged) {
 		return errHeadMoved
@@ -1040,8 +1039,7 @@ type step2 struct {
 // that read (classifyHead): a change found committed answers from that change (committedChange); a
 // registered class writes the confirmation or witness record it asks before the change writes, and
 // commits on the head it classified; unknown is refused unknown with no position and writes nothing
-// but the landing wait's sync, and so is a retirement over a registration that only the expiry
-// fallback resolves; unavailable answers unavailable with its retry.
+// but the landing wait's sync; unavailable answers unavailable with its retry.
 func (s *Service) changeStep2(ctx context.Context, conn *bus.Client, sid, cid, change string, retirement bool) (step2, error) {
 	at := s.now()
 	h, err := s.readHead(ctx, conn, sid, cid)
@@ -1066,10 +1064,10 @@ func (s *Service) changeStep2(ctx context.Context, conn *bus.Client, sid, cid, c
 	if commit, found, err := s.committedChange(ctx, conn, c.head, c.landed, change, resolved); err != nil || found {
 		return step2{commit: commit, answered: true}, err
 	}
-	if retirement && (c.class.Kind == ClassUnknown || c.class.Kind == ClassRegistered && c.class.Resolution.Fallback()) {
+	if retirement && c.class.Kind == ClassUnknown {
 		// A retirement answers retired only over a registration resolved to a pair by the
-		// resolver's first four rows, so a session's own retirement over one that resolves unknown,
-		// or only by the expiry fallback, is refused unknown and confirms nothing.
+		// resolver's first four rows, so a session's own retirement over one that resolves unknown
+		// is refused unknown and confirms nothing.
 		return step2{answered: true}, refusedWith(listenerwire.CatchupRefusalUnknown)
 	}
 	switch c.class.Kind {
@@ -1303,11 +1301,11 @@ func (s *Service) unregistered(ctx context.Context, conn *bus.Client, h head, ch
 // and one conditional write of its commit, beside the waits for the landing of the head it read and
 // of its own record; it touches no subject the context follows and makes no consumer. Its step 2 is
 // changeStep2's, so it confirms an unconfirmed registration that its own record resolves before it
-// commits, and is refused unknown over one that resolves unknown or only by the expiry fallback.
-// Over a registered head that carries lost it commits a retirement that keeps lost and confirms and
-// witnesses nothing, and its answer names the pair the resolver gives the registration the commit
-// repeats. The commit is a settling write from the reserve. Each turn of its loop is an attempt on
-// the pinned connection standing at the turn's start.
+// commits, and is refused unknown over one that resolves unknown. Over a registered head that
+// carries lost it commits a retirement that keeps lost and confirms and witnesses nothing, and its
+// answer names the pair the resolver gives the registration the commit repeats. The commit is a
+// settling write from the reserve. Each turn of its loop is an attempt on the pinned connection
+// standing at the turn's start.
 func (s *Service) retire(ctx context.Context, sid, cid, change string) (native.ContextCommitAnswer, error) {
 	for {
 		conn, err := s.pinned()

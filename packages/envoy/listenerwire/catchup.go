@@ -748,7 +748,7 @@ func decodeCatchupValue(what string, field catchupField, raw json.RawMessage, ou
 		if !ok {
 			return catchupFail(what, "not a canonical RFC 3339 time in UTC")
 		}
-		out.Set(reflect.ValueOf(t))
+		setOptional(out, reflect.ValueOf(t))
 	case catchupObject:
 		value := reflect.New(out.Type())
 		if out.Kind() == reflect.Pointer {

@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/contextstate"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -24,7 +25,10 @@ func classificationInput(t testing.TB) catchup.ClassInput {
 		Registration: listenerwire.CatchupHeadRegistration{ID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Identity: identity, ContextRetirementPair: &native.ContextRetirementPair{Seq: 20, Stream: s}, Accepted: []string{}, Watermark: listenerwire.CatchupHeadWatermark{MailboxStreamID: "mailboxes", ContextWatermark: native.ContextWatermark{Seq: 8, At: time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)}}}, Follows: []string{},
 		Change: listenerwire.CatchupHeadChange{ID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Identity: identity, Kind: listenerwire.CatchupChangeRegistration, Topics: []listenerwire.CatchupHeadTouch{}}, Parts: 1}
 	h.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: identity, ContextRetirementPair: native.ContextRetirementPair{Seq: 20, Stream: s}}
-	return catchup.ClassInput{Evidence: contextstate.Evidence{Head: h, HeadRevision: 12, Generation: "generation", Landed: true, History: listenerwire.CatchupResolutionHistory{Identity: "notifications"}, HistoryRead: true, RecordsRead: true, FirstSeq: 1, FirstSeqAgain: 1, Again: listenerwire.CatchupResolutionAgain{HeadRevision: 12, Generation: "generation", Notifications: "notifications"}}}
+	stored := time.Date(2026, 12, 22, 11, 0, 0, 0, time.UTC)
+	return catchup.ClassInput{Evidence: contextstate.Evidence{Head: h, HeadRevision: 12, Generation: "generation", Landed: true, History: listenerwire.CatchupResolutionHistory{Identity: "notifications"}, HistoryRead: true, RecordsRead: true, FirstSeq: 1,
+		FirstRecordTime: &stored, Clock: stored.Add(time.Hour), SkewMs: uint64(contracts.ClockSkewBound.Milliseconds()),
+		Again: listenerwire.CatchupResolutionAgain{HeadRevision: 12, Generation: "generation", Notifications: "notifications"}}}
 }
 
 func retireClass(in *catchup.ClassInput, retained bool) {
@@ -52,7 +56,7 @@ func TestClassifyDecidesEachRow(t *testing.T) {
 		in.Evidence.Head.Registration.Witness = nil
 		in.Evidence.Head.Registration.ContextRetirementPair = &native.ContextRetirementPair{Seq: in.Evidence.Head.Registration.Seq, Stream: resolutionStream(t, "archive")}
 	}
-	fallback := func(in *catchup.ClassInput) {
+	unconfirmed := func(in *catchup.ClassInput) {
 		in.Evidence.Head.Registration.Witness = nil
 		in.Evidence.Head.Registration.ContextRetirementPair = nil
 	}
@@ -96,7 +100,11 @@ func TestClassifyDecidesEachRow(t *testing.T) {
 		}, catchup.ClassUnknown, 3, false, 0, 0},
 		{"row 4: registered head, resolver unknown", unknown, catchup.ClassUnknown, 4, false, 5, 0},
 		{"row 4: retirement, resolver unknown (25g)", func(in *catchup.ClassInput) { retireClass(in, true); unknown(in) }, catchup.ClassUnknown, 4, false, 5, 0},
-		{"row 5: retirement resolved only by the fallback", func(in *catchup.ClassInput) { retireClass(in, false); fallback(in) }, catchup.ClassUnknown, 5, false, 6, 0},
+		{"row 4: retirement over a registration that resolves unknown by the fourth way", func(in *catchup.ClassInput) {
+			retireClass(in, false)
+			unconfirmed(in)
+			in.Evidence.SourceFirstRevision = 13
+		}, catchup.ClassUnknown, 4, false, 5, 0},
 		{"row 6: retirement whose own record left (25g)", func(in *catchup.ClassInput) { retireClass(in, false) }, catchup.ClassUnknown, 6, false, 1, 0},
 		{"row 7: retirement, row-1 pair", func(in *catchup.ClassInput) { retireClass(in, true) }, catchup.ClassRetired, 7, false, 1, 30},
 		{"row 7: retirement, row-4 pair", func(in *catchup.ClassInput) {
@@ -110,9 +118,13 @@ func TestClassifyDecidesEachRow(t *testing.T) {
 			in.Evidence.Head.Change.Kind = listenerwire.CatchupChangeFollow
 			in.Evidence.Head.Change.Identity.Revision = new(uint64(11))
 		}, catchup.ClassRegistered, 8, true, 4, 25},
-		{"row 8: registration resolved by the fallback", fallback, catchup.ClassRegistered, 8, true, 6, 1},
+		{"row 4: registration with neither a witness nor a birth pair whose own record left", func(in *catchup.ClassInput) {
+			unconfirmed(in)
+			in.Evidence.SourceFirstRevision = 13
+		}, catchup.ClassUnknown, 4, false, 5, 0},
+		{"row 1: registration with neither a witness nor a birth pair, and a source with no current record", unconfirmed, catchup.ClassUnavailable, 1, false, 6, 0},
 		{"row 8: registration own record", func(in *catchup.ClassInput) {
-			fallback(in)
+			unconfirmed(in)
 			h := *in.Evidence.Head
 			h.Registration.Identity.Revision, h.Change.Identity.Revision = nil, nil
 			in.Evidence.Records = []listenerwire.CatchupResolutionRecord{{Seq: 20, Revision: 10, Head: &h}}

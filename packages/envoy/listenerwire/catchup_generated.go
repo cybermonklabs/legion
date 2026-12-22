@@ -1729,9 +1729,10 @@ type CatchupResolutionAgain struct {
 }
 
 // CatchupResolutionEvidence is the evidence ResolveRegistration takes: the head key, the selected
-// history, the retained records of the head subject, the stream's first sequence before and after
-// the scan, and the reads again. Compatibility: that of the record, context value or budget record
-// that holds it, which refuses a field it does not know.
+// history, the retained records of the head subject, the stream's first sequence and the stored
+// time of the record there, the source's first current record, the service's clock and S, and the
+// reads again. Compatibility: that of the record, context value or budget record that holds it,
+// which refuses a field it does not know.
 type CatchupResolutionEvidence struct {
 	// The head key's value, null for no value or a creation record, which Go holds as nil.
 	Head *CatchupContextHead `json:"head"`
@@ -1751,8 +1752,16 @@ type CatchupResolutionEvidence struct {
 	RecordsRead bool `json:"records_read"`
 	// ENVOY_NOTIFICATIONS's first sequence, read at its leader before the scan.
 	FirstSeq uint64 `json:"first_seq"`
-	// ENVOY_NOTIFICATIONS's first sequence, read at its leader after the scan.
-	FirstSeqAgain uint64 `json:"first_seq_again"`
+	// The server-stored time of the record that a message get of first_seq at ENVOY_NOTIFICATIONS's
+	// leader found, null for none, which Go holds as nil.
+	FirstRecordTime *time.Time `json:"first_record_time"`
+	// The service's clock, read after the head subject's scan ends.
+	Clock time.Time `json:"clock"`
+	// S, the bound on the skew between the service's clock and each NATS server's, in milliseconds.
+	SkewMs uint64 `json:"skew_ms"`
+	// The source revision of the first record of a current epoch of the bucket's source in
+	// ENVOY_NOTIFICATIONS at or after first_seq, on a head subject or the sync subject; 0 for none.
+	SourceFirstRevision uint64 `json:"source_first_revision"`
 	// The reads again after the evidence reads.
 	Again CatchupResolutionAgain `json:"again"`
 }
@@ -1764,7 +1773,7 @@ type CatchupResolutionResult struct {
 	// A pair, unknown or unavailable.
 	Outcome CatchupResolutionOutcome `json:"outcome"`
 	// The resolver's row that decided: 0 for an input that gives unavailable before the rows, else 1
-	// to 7.
+	// to 6.
 	Row uint64 `json:"row"`
 	// For outcome pair, and only for it: the registration's resolved pair, the position of a landed
 	// record as the commit answer names it.
@@ -2288,12 +2297,15 @@ var catchupShapes = map[string]catchupShape{
 		{json: "records", goName: "Records", kind: catchupList, item: &catchupField{kind: catchupObject, shape: "CatchupResolutionRecord"}, minItems: 0},
 		{json: "records_read", goName: "RecordsRead", kind: catchupBool},
 		{json: "first_seq", goName: "FirstSeq", kind: catchupCount, min: 0, max: 9007199254740991},
-		{json: "first_seq_again", goName: "FirstSeqAgain", kind: catchupCount, min: 0, max: 9007199254740991},
+		{json: "first_record_time", goName: "FirstRecordTime", kind: catchupTime, nullable: true},
+		{json: "clock", goName: "Clock", kind: catchupTime},
+		{json: "skew_ms", goName: "SkewMs", kind: catchupCount, min: 0, max: 9007199254740991},
+		{json: "source_first_revision", goName: "SourceFirstRevision", kind: catchupCount, min: 0, max: 9007199254740991},
 		{json: "again", goName: "Again", kind: catchupObject, shape: "CatchupResolutionAgain"},
 	}},
 	"CatchupResolutionResult": {kind: catchupRecordPart, fields: []catchupField{
 		{json: "outcome", goName: "Outcome", kind: catchupEnum, list: "resolution_outcome"},
-		{json: "row", goName: "Row", kind: catchupCount, min: 0, max: 7},
+		{json: "row", goName: "Row", kind: catchupCount, min: 0, max: 6},
 		{json: "pair", goName: "Pair", kind: catchupPair, landed: true, optional: true},
 	}},
 	"CatchupResolutionVector": {kind: catchupRecordPart, fields: []catchupField{
