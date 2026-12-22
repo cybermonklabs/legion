@@ -1,29 +1,6 @@
 {
   "answers": [
     {
-      "answer": "agent-action",
-      "addValues": {
-        "suspendedBy": [
-          "project_release"
-        ],
-        "suspensionHeldBy": [
-          "project_release"
-        ]
-      }
-    },
-    {
-      "answer": "refusal",
-      "addKeyPaths": [
-        "heldPods",
-        "heldPods.*",
-        "heldPods.*.claims",
-        "heldPods.*.claims.*",
-        "heldPods.*.heldAt",
-        "heldPods.*.issue",
-        "heldPods.*.pause"
-      ]
-    },
-    {
       "answer": "state",
       "addKeyPaths": [
         "projectRelease",
@@ -68,22 +45,14 @@
           "boot"
         ],
         "projectRelease.result.claims.*.ended": [
-          "controller",
-          "daemon",
-          "exit",
           "failed",
           "idle",
-          "launch_uncertain",
           "launching",
-          "operator",
           "project_release",
           "queued",
           "ready",
           "registered",
-          "released",
-          "retired",
           "shim_connected",
-          "unknown",
           "unrecorded",
           "working"
         ],
@@ -109,20 +78,6 @@
   "routes": [],
   "answerRows": [],
   "enumeratedRows": [
-    {
-      "answer": "agent-action",
-      "keyPath": "suspendedBy",
-      "values": [
-        "project_release"
-      ]
-    },
-    {
-      "answer": "agent-action",
-      "keyPath": "suspensionHeldBy",
-      "values": [
-        "project_release"
-      ]
-    },
     {
       "answer": "state",
       "keyPath": "projectRelease.endedBy",
@@ -158,22 +113,14 @@
       "answer": "state",
       "keyPath": "projectRelease.result.claims.*.ended",
       "values": [
-        "controller",
-        "daemon",
-        "exit",
         "failed",
         "idle",
-        "launch_uncertain",
         "launching",
-        "operator",
         "project_release",
         "queued",
         "ready",
         "registered",
-        "released",
-        "retired",
         "shim_connected",
-        "unknown",
         "unrecorded",
         "working"
       ]
