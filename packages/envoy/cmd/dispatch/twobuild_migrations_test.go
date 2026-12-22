@@ -262,7 +262,7 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 		database := storetest.OpenBuilt(t, soloMigrationTemplate(t, current))
 		lane = databaseURLOf(t, database)
 		database.Pool.Close()
-		if err := clearCopiedLanePublisher(ctx, lane, current.stamp); err != nil {
+		if err := clearCopiedLaneSteps(ctx, lane, current.stamp); err != nil {
 			t.Fatalf("prepare the copied database for the edited rollout: %v", err)
 		}
 	}

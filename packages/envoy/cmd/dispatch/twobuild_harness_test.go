@@ -227,7 +227,13 @@ type twoBuilds struct {
 // current, so a template made by another candidate is never cloned for it.
 func laneDatabaseAfter(t *testing.T, build previousBuild, current twoBuildExecutable) *store.Store { //nolint:unused // used by the twobuild rows
 	t.Helper()
-	return laneDatabase(t, "two builds after "+build.dir+", migrated by "+current.path, build.executable(), current)
+	earlier := build.executable()
+	key := "two builds after " + build.dir + ", migrated by " + current.path
+	if build.variable != previousBuildVariable {
+		// The other pinned releases have no solo reference comparison.
+		return laneDatabase(t, key, earlier, current)
+	}
+	return laneDatabaseFromSolo(t, key, earlier, current)
 }
 
 // laneDatabase is the database a row's two builds share: a clone of a template made once per key
@@ -268,6 +274,48 @@ func soloMigrationTemplate(t *testing.T, binary twoBuildExecutable) storetest.Bu
 			return nil
 		},
 	}
+}
+
+// laneDatabaseFromSolo seeds a copy of the earlier executable's cold template before
+// the later build migrates it. No seeded writes reach the solo template.
+func laneDatabaseFromSolo(t *testing.T, key string, earlier, later twoBuildExecutable) *store.Store {
+	t.Helper()
+	solo := soloMigrationTemplate(t, earlier)
+	return storetest.OpenBuilt(t, storetest.Built{
+		Key: key, From: &solo,
+		Build: func(ctx context.Context, url string) error {
+			if err := clearCopiedLaneSteps(ctx, url, earlier.stamp); err != nil {
+				return err
+			}
+			migrateLaneDatabase(t, url, earlier, later)
+			return nil
+		},
+	})
+}
+
+// clearCopiedLaneSteps checks that a copy of a solo template holds the source's order witness,
+// the cold boot of commit alone, and drops it: runLaneSteps records the copy's own steps in a
+// schema it creates, and an inherited boot would otherwise stand as the copy's first step.
+func clearCopiedLaneSteps(ctx context.Context, url, commit string) error {
+	config, err := store.ConnConfig(url)
+	if err != nil {
+		return err
+	}
+	conn, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		return err
+	}
+	defer conn.Close(ctx)
+	var steps []string
+	if err := conn.QueryRow(ctx, `select coalesce(array_agg(seq || ' ' || build_commit || ' ' || step order by seq), '{}')
+		from twobuild_harness.lane_steps`).Scan(&steps); err != nil {
+		return fmt.Errorf("read the cold migration template's order witness: %w", err)
+	}
+	if want := "1 " + commit + " boot"; len(steps) != 1 || steps[0] != want {
+		return fmt.Errorf("the cold migration template's order witness is %q; want %q alone", steps, want)
+	}
+	_, err = conn.Exec(ctx, `drop schema twobuild_harness cascade`)
+	return err
 }
 
 // lanePageEntry is the entry chunk of the dashboard used by the candidate step and serving boot.
