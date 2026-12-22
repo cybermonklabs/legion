@@ -1666,34 +1666,6 @@ Artifact Registry image prints `UNKNOWN`. The VM hub, the images' clients and th
 are read by `lib/daemon-release-gate-read-vm-hub.sh`, `lib/daemon-release-gate-read-image-clients.sh`
 and `lib/daemon-release-gate-read-developer-box.sh`, which the gate sources.
 
-`daemon-release-gate.test.sh` proves every verdict behind a fake `gh`, a fake `docker` that
-answers a single image and an index the way the real one does and runs an image's files, and a
-fake `npm`. Its fakes, fixture builders and assertion helpers are in
-`lib/daemon-release-gate-harness.sh`, and its scenarios of the daemon leg, the listener pins, the
-VM hub, the images' clients, the developer box, its versions, a project's fields and the reads
-that come back short in `lib/daemon-release-gate-cases-<group>.sh`, one file a group. Each run of
-the test runs one group, in a process of its own (`lib/daemon-release-gate-group.sh`), and prints
-its output as it runs, then the group's line with the seconds it took. From `packages/envoy`:
-
-```bash
-bash scripts/daemon-release-gate.test.sh <group>     # one group alone
-bash scripts/daemon-release-gate.test.sh --groups    # the group names, one a line, longest first
-bash scripts/daemon-release-gate.test.sh --real-npm  # npm's node and CLI paths, one per line
-failed=0; for g in $(bash scripts/daemon-release-gate.test.sh --groups); do bash scripts/daemon-release-gate.test.sh "$g" || failed=1; done; [ "$failed" = 0 ]
-```
-
-The groups are `versions`, `listeners`, `developer-box-surfaces`, `developer-box-records`,
-`developer-box`, `short-reads`, `short-reads-clients`, `vm-hub-archive`, `image-clients`,
-`image-clients-pins`, `vm-hub`, `daemons` and `project-fields`. With no argument or an unknown
-argument, the test exits 2 before setup. Listing or running groups also exits 2 if the list and
-the case files under `lib/` name different groups.
-CI runs it as `daemon_release_gate_test` in the `test-x86_64` legs, whose harness runs each group
-that `--groups` prints over two shards and sets no `DAEMON_RELEASE_GATE_TEST_REAL_NPM`.
-When the variable is unset, a group finds the paths itself before its first `--clients` run.
-A group with no `--clients` run does not use npm. Two controls run in CI. A copy of the gate whose
-VM leg reads an absent `listenerImage` as no hub, and one that reads pi-envoy alone in an image,
-must each open on the fixture that exists to catch it.
-
 ## legacy-subjects-gate.sh
 
 Says whether any reader or writer of the bus still uses the old form of a name the project rename
@@ -2071,10 +2043,9 @@ with `--broker` read of that Deployment in its namespace, and what `daemon-relea
 `legacy-subjects-gate.test.sh` proves every verdict behind a fake `kubectl`, a fake `curl`, a fake
 `gh` and a fake `daemon-release-gate.sh`, with each Job's log written in its own format, runs the
 Job's own script under `sh` behind a fake `nats`, and holds the old-form rule row by row. Each run
-of the test runs one group of its cases, `readings`, `facts`, `publishers` or `rules`, with the same
-command shape as `daemon-release-gate.test.sh` (`<group>`, `--groups`, exit 2 for none or an unknown
-one, and for any run while a `group_<name>` function of the file is one the list does not name),
-and the loop that runs every group, each alone, is
+of the test runs one group of its cases: `readings`, `facts`, `publishers` or `rules`. Use
+`--groups` to list them. The test exits 2 for a missing or unknown group, or if a `group_<name>`
+function is not in the list. To run every group in its own process:
 `failed=0; for g in $(bash scripts/legacy-subjects-gate.test.sh --groups); do bash scripts/legacy-subjects-gate.test.sh "$g" || failed=1; done; [ "$failed" = 0 ]`.
 CI runs it as `//packages/envoy/scripts:legacy_subjects_gate_test` in a `test-x86_64` leg of
 `.github/workflows/ci.yaml`, where harness.sh runs each group that `--groups` prints, over two
@@ -2345,7 +2316,6 @@ another and none shares a directory with another. The prepared builds come from
 ```bash
 packages/envoy/scripts/dispatch-build-prepare.sh resolve <build>
 packages/envoy/scripts/dispatch-build-prepare.sh prepare <build> <dir>
-packages/envoy/scripts/dispatch-build-prepare.sh builder <build>
 ```
 
 `<build>` is `previous` (the commit `TWO_BUILDS_PREVIOUS` names, else the newest `legion-envoy-v*`
@@ -2356,9 +2326,8 @@ prepares them. `resolve` prints the full sha with `build-dispatch-build.sh --res
 `prepare` writes the build into an absent or empty `<dir>`: where `DISPATCH_BUILD_CACHE` names
 restored cache entries (a colon-separated list), it copies the entry whose `COMMIT` is the resolved
 commit and lets `build-dispatch-build.sh` check the copy, building instead where the copy is
-incomplete; with no such entry it builds. `builder` is the step of
-`//packages/envoy/scripts:dispatch_previous_build` and `:dispatch_first_rollout_build`. All three
-run from the checkout, never a runfiles copy. A CI leg fetches the history before its tests
+incomplete; with no such entry it builds. Run both commands from the checkout, not a runfiles
+copy. A CI leg fetches the history before its tests
 (`.github/scripts/fetch-main-history.sh`) and pins `origin/main` to `LEGION_BASE_SHA`.
 Each command locks the repository's common directory and reads one snapshot of origin's release-tag
 refs with `git ls-remote --refs`. With `LEGION_BASE_SHA` set, it uses that commit as the release

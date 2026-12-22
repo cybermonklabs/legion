@@ -262,7 +262,7 @@ t -C toplink -xf nested.tar --one-top-level=envoy || fail "tar -xf nested.tar --
   fail "envoy/d/b is no hard link of envoy/d/a with d/a's bytes, or the d/a beside envoy/ was linked: $(cd toplink && find . -type f -exec stat -c '%n inode %i links %h' {} + | sort | tr '\n' ' ')"
 pass "the members land under envoy/, and a nested hard link's target does too (the d/a beside envoy/ stays unlinked)"
 
-# --sort=name: packages/envoy/scripts/lib/daemon-release-gate-harness.sh (`tar -czf - --sort=name`).
+# --sort=name: archive member order.
 option '--sort'
 mkdir sorted
 for name in zulu alpha mike delta charlie; do printf '%s\n' "$name" > "sorted/$name"; done
@@ -272,8 +272,7 @@ sort sorted.list | cmp -s - sorted.list || fail "the members list as $(tr '\n' '
 [ "$(grep -c . sorted.list)" = 6 ] || fail "sorted.tar holds $(grep -c . sorted.list) names, not 6"
 pass "the members list in name order"
 
-# --transform 's,^\.,top,S' (that harness) and --transform=s|^|package/|
-# (packages/proof-editor/scripts/build-upstream-tarball.ts).
+# --transform: prefix archive member names (`packages/proof-editor/scripts/build-upstream-tarball.ts`).
 option '--transform'
 t -czf - --sort=name -C src --transform 's,^\.,top,S' . > transformed.tgz || fail "tar --transform 's,^\\.,top,S' exited $?"
 t -tzf transformed.tgz > transformed.list || fail "tar -tzf transformed.tgz exited $?"

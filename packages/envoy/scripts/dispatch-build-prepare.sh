@@ -5,7 +5,6 @@
 #
 #   packages/envoy/scripts/dispatch-build-prepare.sh resolve <build>
 #   packages/envoy/scripts/dispatch-build-prepare.sh prepare <build> <dir>
-#   packages/envoy/scripts/dispatch-build-prepare.sh builder <build>
 #
 # <build> names which build, and where its commit comes from:
 #   previous       the previous release: the commit TWO_BUILDS_PREVIOUS names where it is set (a
@@ -30,16 +29,10 @@
 # instead. A cache entry's key carries the hash of build-dispatch-build.sh, so a leg restores no
 # entry an older script built. With no entry of the commit it builds.
 #
-# builder is the step of //packages/envoy/scripts:dispatch_previous_build and
-# :dispatch_first_rollout_build. Where the build's output variable is set (DISPATCH_PREVIOUS_BUILD,
-# DISPATCH_FIRST_ROLLOUT_BUILD), it builds the commit of PREVIOUS_COMMIT or FIRST_ROLLOUT_COMMIT
-# into that directory. Where it is unset, it prepares the build into $TEST_TMPDIR/dispatch-<build>,
-# as prepare does.
-#
 # Run it from the checkout, never a runfiles copy: build-dispatch-build.sh reads git history from
 # the repository its own path is in. A two-build target runs the checkout's copy (bazel/sh/checkout.sh
 # for a step, packages/envoy/scripts/dispatch-build-test.sh for a Go scenario). Once their
-# arguments are checked, resolve, prepare and builder read origin's release tags, and origin's main
+# arguments are checked, resolve and prepare read origin's release tags, and origin's main
 # unless LEGION_BASE_SHA names the release base, and fetch what the checkout lacks
 # (release_history); an origin they cannot read is refused, even when the checkout lacks nothing.
 set -euo pipefail
@@ -49,7 +42,7 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 usage() {
-  printf 'usage: %s resolve <build> | prepare <build> <dir> | builder <build>\n  <build>: previous or first-rollout\n' "$0" >&2
+  printf 'usage: %s resolve <build> | prepare <build> <dir>\n  <build>: previous or first-rollout\n' "$0" >&2
   exit 2
 }
 
@@ -325,21 +318,6 @@ prepare() {
   "$build_script" --commit "$sha" --out "$dir"
 }
 
-builder() {
-  local commit_variable out_variable
-  case "$1" in
-  previous) commit_variable=PREVIOUS_COMMIT out_variable=DISPATCH_PREVIOUS_BUILD ;;
-  first-rollout) commit_variable=FIRST_ROLLOUT_COMMIT out_variable=DISPATCH_FIRST_ROLLOUT_BUILD ;;
-  *) usage ;;
-  esac
-  if [[ -n "${!out_variable:-}" ]]; then
-    [[ -n "${!commit_variable:-}" ]] || fail "$out_variable is set and $commit_variable is not: name the commit to build into it."
-    exec "$build_script" --commit "${!commit_variable}" --out "${!out_variable}"
-  fi
-  : "${TEST_TMPDIR:?builder runs as a Bazel test, which sets TEST_TMPDIR, unless $out_variable names the directory}"
-  prepare "$1" "$TEST_TMPDIR/dispatch-$1"
-}
-
 (($# > 0)) || usage
 command=$1
 shift
@@ -355,12 +333,6 @@ prepare)
   known_build "$1"
   release_history
   prepare "$1" "$2"
-  ;;
-builder)
-  (($# == 1)) || usage
-  case "$1" in previous | first-rollout) ;; *) usage ;; esac
-  release_history
-  builder "$1"
   ;;
 *) usage ;;
 esac
