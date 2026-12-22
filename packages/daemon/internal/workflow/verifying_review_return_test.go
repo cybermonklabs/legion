@@ -95,17 +95,15 @@ func TestARejectedReviewWhileATaskVerifiesReturnsNoInput(t *testing.T) {
 // The second route to an unheld reviewer while m verifies is the rows a build with #11141 and
 // without #11316 left: it took the owner's stop of r, passed, while m verified, and a person's todo
 // then restarted r at its first step (releaseHeldRoot, startAtFirstStep) with the issue's own state
-// still verifying, which no build before #11141 kept. This build refuses that stop 409
-// MERGED_WORK_VERIFIES (TestAStopWhileATaskVerifiesIsRefused; refusedStopTakenAsBefore asserts it
-// here) and keeps such a stop on a todo (TestATodoOnARootStoppedWhileATaskVerifiesStartsNothing), so
-// the stop and the todo are taken as that build took them (stopAsTheReleaseBefore,
-// todoAsTheReleaseBefore). The restart was the person's, so r runs its review again and returns
+// still verifying, which no build before #11141 kept. The architect's stop still commits. The
+// current daemon holds the restart, so todoAsTheReleaseBefore reproduces the earlier restart.
+// The restart was the person's, so r runs its review again and returns
 // nothing by itself; but its request for changes at r's head must still return no input while m
 // verifies: a stays passed, waiting for the verifying, and the issue stands in verifying.
 func TestARestartedReviewerWhileATaskVerifiesReturnsNoInput(t *testing.T) {
 	t.Parallel()
 	rig, _ := walkedReviewerBesideA(t, true)
-	refusedStopTakenAsBefore(t, rig, "r")
+	mustTake(t, "the architect's stop of r", rig.fact(ownersStop(t, rig.issue(waitRoot), "r")))
 	if issue := rig.issue(waitRoot); issue.Phase != phase.Held || issue.OwnState != record.IssueVerifying {
 		t.Fatalf("after the stop of r the issue stands in %s with own state %q, want held with own state verifying: m's merge still verifies",
 			issue.Phase, issue.OwnState)
@@ -150,13 +148,9 @@ func TestARestartedReviewerWhileATaskVerifiesReturnsNoInput(t *testing.T) {
 
 // A person's todo restarts a but cannot start r before a passes again. Keeping r at no act
 // must not end the verifying, whether r stopped before or after its first step, and neither must
-// a's pass again, the move of a task that does not merge. While m verifies, the stops and the
-// restart are the rows a build with #11141 and without #11316 left, the one build that restarted
-// stopped tasks while keeping the issue's own state verifying: this build refuses the owner's stop
-// 409 MERGED_WORK_VERIFIES while a task verifies (TestAStopWhileATaskVerifiesIsRefused;
-// refusedStopTakenAsBefore asserts it for each stop here) and keeps a stop on a todo
-// (TestATodoOnARootStoppedWhileATaskVerifiesStartsNothing), so the verifying cases take the stops
-// and the todo as that build took them (stopAsTheReleaseBefore, todoAsTheReleaseBefore). a's pass
+// a's pass again, the move of a task that does not merge. The architect's stops still commit.
+// Where m verifies, todoAsTheReleaseBefore reproduces the earlier restart despite the current
+// daemon's restart hold (TestATodoOnARootStoppedWhileATaskVerifiesStartsNothing). a's pass
 // then starts no r while m verifies, since no task starts while a task of the issue verifies
 // (startReady, TestNoTaskStartsWhileATaskVerifies): r keeps waiting at no act with no start of it
 // queued. In the control nothing verifies, the owner's stops and the todo are taken, and a's pass
@@ -179,10 +173,6 @@ func TestARestartWaitingForItsNeedDoesNotEndVerifying(t *testing.T) {
 			apply := applyFactsRaw(t, rig.pool, rig.engine)
 			stop := func(task string) {
 				t.Helper()
-				if verifies {
-					refusedStopTakenAsBefore(t, rig, task)
-					return
-				}
 				mustTake(t, "the owner's stop of "+task, apply("stop-"+task, ownersStop(t, rig.issue(waitRoot), task)))
 			}
 			stop("a")
@@ -341,10 +331,8 @@ func releaseIntoNextChange(t *testing.T, rig *waitRig, gen uint64, task string) 
 }
 
 // Approval ends the restarted review, not the verification of m's merge. Only the check's
-// pass and the next read can close the merged issue. While m verifies, r's stop and restart are
-// the rows a build with #11141 and without #11316 left, since this build refuses the owner's stop
-// 409 MERGED_WORK_VERIFIES (TestAStopWhileATaskVerifiesIsRefused) and keeps a stop on a todo
-// (restartAttester, refusedStopTakenAsBefore).
+// pass and the next read can close the merged issue. The architect's stop still commits.
+// restartAttester reproduces the earlier restart while m verifies.
 func TestAnApprovedRestartedReviewerDoesNotCloseTheVerifying(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -394,23 +382,16 @@ func TestAnApprovedRestartedReviewerDoesNotCloseTheVerifying(t *testing.T) {
 }
 
 // restartAttester stands r stopped and restarted at its first step by a person's todo, and takes
-// the answer to its new join. Where m verifies, those are the rows a build with #11141 and without
-// #11316 left, the one build that restarted a stopped task while keeping the issue's own state
-// verifying: this build refuses the owner's stop 409 MERGED_WORK_VERIFIES while a task verifies
-// (TestAStopWhileATaskVerifiesIsRefused; refusedStopTakenAsBefore asserts it here) and keeps a stop
-// on a todo (TestATodoOnARootStoppedWhileATaskVerifiesStartsNothing), so the stop and the todo are
-// taken as that build took them (stopAsTheReleaseBefore, todoAsTheReleaseBefore). Where m's pull
-// request is still open, the owner's stops and the todo are taken.
+// the answer to its new join. The architect's stop still commits while m verifies. The todo
+// reproduces the earlier restart in that case; otherwise it takes the current restart path.
 func restartAttester(t *testing.T, rig *waitRig, merged bool) {
 	t.Helper()
 	apply := applyFactsRaw(t, rig.pool, rig.engine)
-	if merged {
-		refusedStopTakenAsBefore(t, rig, "r")
-	} else {
+	if !merged {
 		// The open merging task would otherwise keep the root out of held.
 		mustTake(t, "the owner's stop of m", apply("stop-m", ownersStop(t, rig.issue(waitRoot), "m")))
-		mustTake(t, "the owner's stop of r", apply("stop-r", ownersStop(t, rig.issue(waitRoot), "r")))
 	}
+	mustTake(t, "the owner's stop of r", apply("stop-r", ownersStop(t, rig.issue(waitRoot), "r")))
 	stopped := rig.issue(waitRoot)
 	if stopped.Phase != phase.Held {
 		t.Fatalf("before the todo the issue stands in %s, want held", stopped.Phase)
@@ -425,29 +406,9 @@ func restartAttester(t *testing.T, rig *waitRig, merged bool) {
 	joinEnds(t, rig.pool, rig.engine, waitRoot, "r")
 }
 
-// refusedStopTakenAsBefore takes the owner's stop of task of the rig's root while m verifies. This
-// build refuses it through the owner's door 409 MERGED_WORK_VERIFIES and leaves task where it
-// stood (stopWhileVerifyingRefusal, TestAStopWhileATaskVerifiesIsRefused); the stop then stands as
-// a build with #11141 and without #11316 took it (stopAsTheReleaseBefore), as the rows that build
-// left for this one.
-func refusedStopTakenAsBefore(t *testing.T, rig *waitRig, task string) {
-	t.Helper()
-	before := tasksOf(t, rig.pool, rig.engine, waitRoot)[task]
-	result := applyFactsRaw(t, rig.pool, rig.engine)("refused-stop-"+task, ownersStop(t, rig.issue(waitRoot), task))
-	want := intake.TaskWhileWorkVerifies(waitRoot, task)
-	if result.Refusal == nil || result.Refusal.Status != want.Status || result.Refusal.Code != want.Code || result.Refusal.Message != want.Message {
-		t.Fatalf("the owner's stop of %s while m verifies = %+v (refusal %+v), want refused %d %s: %s", task, result, result.Refusal,
-			want.Status, want.Code, want.Message)
-	}
-	if after := tasksOf(t, rig.pool, rig.engine, waitRoot)[task]; after.State != before.State || after.Place != before.Place {
-		t.Fatalf("the refused stop moved %s from %s at %+v to %s at %+v, want it where it stood", task, before.State, before.Place, after.State, after.Place)
-	}
-	stopAsTheReleaseBefore(t, rig, task)
-}
-
 // todoAsTheReleaseBefore applies todo, a person's todo on the rig's root held for tasks stopped
-// while m verifies (refusedStopTakenAsBefore), as a build with #11141 and without #11316 took it:
-// the whole fact, with the workflow core read as having no task that verifies (noTaskVerifies).
+// while m verifies, as a build with #11141 and without #11316 took it: the whole fact, with
+// the workflow core read as having no task that verifies (noTaskVerifies).
 // Each read of CoreEvents.TaskVerifies is #11316's, and the one in releaseHeldRoot is that
 // function's one change by it: it keeps the stop on the todo. That build, which read none,
 // restarted each stopped task there in task id order, at its first step where its work ran
@@ -471,10 +432,7 @@ func (noTaskVerifies) TaskVerifies(context.Context, pgx.Tx, string) (bool, error
 
 // The tester's pass enters the restarted attester's second step without ending m's verifying.
 // A request for changes at that step must still hold the passed input instead of returning it.
-// While m verifies, r's stop and restart are the rows a build with #11141 and without #11316 left,
-// since this build refuses the owner's stop 409 MERGED_WORK_VERIFIES
-// (TestAStopWhileATaskVerifiesIsRefused) and keeps a stop on a todo (restartAttester,
-// refusedStopTakenAsBefore).
+// restartAttester reproduces the earlier restart while m verifies.
 func TestARejectionAfterARestartedAttesterAdvancesStillHoldsItsInput(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
