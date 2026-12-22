@@ -231,7 +231,8 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 		{Issue: "LEGION-110", BlockedBy: []string{"LEGION-900", "LEGION-901"}},
 		{Issue: "LEGION-201", BlockedBy: []string{"LEGION-900"}},
 		{Issue: "LEGION-300", BlockedBy: []string{"LEGION-301", "LEGION-302", "LEGION-303"}},
-		{Issue: "LEGION-301", BlockedBy: []string{"LEGION-300"}},
+		// LEGION-301's own blocked_by link names LEGION-300, which waits for it: a cycle, named as one.
+		{Issue: "LEGION-301", BlockedBy: []string{"LEGION-300"}, Cycle: "LEGION-300"},
 		{Issue: "LEGION-600", BlockedBy: []string{"LEGION-601"}},
 		{Issue: "LEGION-601", BlockedBy: []string{"LEGION-900", "LEGION-602", "LEGION-603"}},
 	}

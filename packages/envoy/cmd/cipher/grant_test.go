@@ -289,10 +289,8 @@ func TestGrantRevokeTriesNoOtherRouteAfterNotYours(t *testing.T) {
 	}
 }
 
-// notYoursStderr is the whole of what `grant revoke` prints when the broker refuses it NOT_YOURS:
-// the broker ends only a grant of the enrollment that signs, so the line names that and no wider
-// "another session".
+// notYoursStderr is the message for a grant this session cannot revoke.
 func notYoursStderr(grantID string) string {
-	return "agent-secrets grant revoke: grant " + grantID + " was given to another broker identity (enrollment) than the one this process signs as; " +
-		"its holder ends it, or its operator from their own shell (agent-secrets grant revoke " + grantID + "), or its approver on Dispatch's Live grants page\n"
+	return "agent-secrets grant revoke: grant " + grantID + " does not belong to this session; " +
+		"revoke it from the session that requested it, as its operator from their own shell (agent-secrets grant revoke " + grantID + "), or as its approver on Dispatch's Live grants page\n"
 }

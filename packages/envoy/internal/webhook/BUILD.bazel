@@ -3,9 +3,11 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "webhook",
     srcs = [
+        "ci_copy.go",
         "ci_lane.go",
         "config.go",
         "github.go",
+        "github_body.go",
         "github_failures.go",
         "slack.go",
         "webhook.go",
@@ -32,10 +34,14 @@ go_test(
     srcs = [
         "auth_budget_test.go",
         "budget_test.go",
+        "ci_copy_marker_ids_test.go",
+        "ci_copy_test.go",
         "ci_lane_lines_test.go",
         "ci_lane_test.go",
         "config_test.go",
+        "github_body_test.go",
         "github_delivery_key_test.go",
+        "github_held_test.go",
         "github_identity_bounds_test.go",
         "github_log_lines_test.go",
         "github_merge_state_test.go",

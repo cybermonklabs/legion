@@ -29,11 +29,52 @@ const KeptKeepForHeader = "Envoy-Keep-For"
 // when a takeover gives the stored copy a different key.
 const KeptKeepKeyHeader = "Envoy-Keep-Key"
 
-// Keep is the requested keep time and the send's original dedupe key. Its zero value
-// selects the default keep window and writes neither keep header.
+// Keep is the requested keep time and the send's original dedupe key; whether the send's sender
+// asked for receipts (Receipts); and, on a frame the listener forwards to a role's holder, the
+// receipt that frame owes the sender (Receipt). Its zero value selects the default keep window,
+// asks for no receipt and writes no header.
 type Keep struct {
 	For time.Duration
 	Key string
+	// Since is when the message was first kept or stored for a holder, on a copy a takeover made
+	// of a frame and on each frame the listener forwards from a kept lane (KeptSinceHeader): the
+	// copy's keep window counts from it, not from the copy's own store time, so a message that
+	// moves from holder to holder ends within one window of its publish. The zero time is the
+	// copy's own store time.
+	Since time.Time
+	// Receipts says the send's sender asked to be told when a session takes its message: the
+	// listener sets it only for a publish a Legion daemon's own broker token made under its own
+	// session (cmd/listener's daemonCaller), which the daemon's notice core reads. It travels on
+	// the kept copy, on each frame forwarded to a holder and on a takeover's copy of such a frame
+	// (KeptReceiptsHeader), so every later forward of the message owes a receipt too.
+	Receipts bool
+	// Receipt is the receipt a forwarded frame owes, which the session relay that sends the frame
+	// to the holder's session sends once that session answers the frame done (cmd/listener's
+	// settleOwedReceipt), on the sender's report subject (LegionReportSubject); zero for every
+	// other message.
+	Receipt KeptReceipt
+}
+
+// KeptSinceHeader carries Keep.Since in Unix milliseconds; KeptReceiptsHeader marks a stored
+// message whose sender asked for receipts (Keep.Receipts); and KeptReceiptIDHeader,
+// KeptReceiptKeyHeader and KeptReceiptRoleHeader carry the receipt a frame forwarded to a role's
+// holder owes (KeptReceipt). Each travels without changing the envelope.
+const (
+	KeptSinceHeader       = "Envoy-Keep-Since"
+	KeptReceiptsHeader    = "Envoy-Keep-Receipts"
+	KeptReceiptIDHeader   = "Envoy-Receipt-Id"
+	KeptReceiptKeyHeader  = "Envoy-Receipt-Key"
+	KeptReceiptRoleHeader = "Envoy-Receipt-Role"
+)
+
+// KeptReceipt is the receipt a frame forwarded to a role's holder owes the message's sender once
+// the holder's session answered the frame done to the relay that sent it, a kept lane's forward
+// and the publish route's own forward alike: ID, the receipt's dedupe key and message id, which
+// names the message and the holder, so the stream holds one receipt for them however many relays
+// send it; Key, the dedupe key the sender gave the message; and Role, the role it was sent to.
+// The zero KeptReceipt is no receipt.
+type KeptReceipt struct {
+	ID, Key, Role string
 }
 
 // KeepFor pairs a positive keep time with the send's original dedupe key. It returns the default
@@ -45,25 +86,53 @@ func KeepFor(keepFor time.Duration, key string) Keep {
 	return Keep{For: keepFor, Key: key}
 }
 
-// KeepOf reads the keep time and original dedupe key from a stored message's headers.
-// With no usable keep time, it returns the default keep and ignores the key.
+// KeepOf reads the keep time and original dedupe key from a stored message's headers, when the
+// message was first kept, whether its sender asked for receipts, and the receipt the message owes
+// where the headers name one with all three of its fields. With no usable keep time, it returns
+// the default keep and ignores the key.
 func KeepOf(header nats.Header) Keep {
-	keepFor, ok := ParseKeepFor(header.Get(KeptKeepForHeader))
-	if !ok {
-		return Keep{}
+	keep := Keep{Receipts: header.Get(KeptReceiptsHeader) == "true"}
+	if millis, err := strconv.ParseInt(header.Get(KeptSinceHeader), 10, 64); err == nil && millis > 0 {
+		keep.Since = time.UnixMilli(millis)
 	}
-	return Keep{For: keepFor, Key: header.Get(KeptKeepKeyHeader)}
+	if receipt := (KeptReceipt{ID: header.Get(KeptReceiptIDHeader), Key: header.Get(KeptReceiptKeyHeader),
+		Role: header.Get(KeptReceiptRoleHeader)}); receipt.ID != "" && receipt.Key != "" && receipt.Role != "" {
+		keep.Receipt = receipt
+	}
+	if keepFor, ok := ParseKeepFor(header.Get(KeptKeepForHeader)); ok {
+		keep.For, keep.Key = keepFor, header.Get(KeptKeepKeyHeader)
+	}
+	return keep
 }
 
-// header encodes the keep time and the send's original key, or no headers for a default keep.
+// header encodes the keep time and the send's original key, when the message was first kept, the
+// sender's ask for receipts and the receipt the message owes, or no headers for a default keep
+// that names none of them.
 func (k Keep) header() nats.Header {
-	if k.For <= 0 {
-		return nil
+	var header nats.Header
+	if k.For > 0 {
+		header = nats.Header{
+			KeptKeepForHeader: {k.For.String()},
+			KeptKeepKeyHeader: {k.Key},
+		}
 	}
-	return nats.Header{
-		KeptKeepForHeader: {k.For.String()},
-		KeptKeepKeyHeader: {k.Key},
+	if k.Receipts || k.Receipt.ID != "" || !k.Since.IsZero() {
+		if header == nil {
+			header = make(nats.Header, 5)
+		}
+		if !k.Since.IsZero() {
+			header.Set(KeptSinceHeader, strconv.FormatInt(k.Since.UnixMilli(), 10))
+		}
+		if k.Receipts {
+			header.Set(KeptReceiptsHeader, "true")
+		}
+		if k.Receipt.ID != "" {
+			header.Set(KeptReceiptIDHeader, k.Receipt.ID)
+			header.Set(KeptReceiptKeyHeader, k.Receipt.Key)
+			header.Set(KeptReceiptRoleHeader, k.Receipt.Role)
+		}
 	}
+	return header
 }
 
 // ParseKeepFor reads a Go duration in whole minutes from one minute through KeptRoleWindowMax,
@@ -315,9 +384,11 @@ func KeptCopyAttempt(msgID, dedupeKey, role string) int {
 // event's delivery to the role by; for a delivery's copy, the post it delivers (DispatchPostEventID), whose attempts that
 // copy carried Dispatch settles undelivered - the Attempt it was kept for (KeptCopyAttempt), its
 // DedupeKey, the stream Sequence it was stored at on the kept lane, which is where Dispatch reads
-// the copy back, the Unix-millisecond times the stream stored it (KeptAt) and the walk dropped it
-// (DroppedAt), and ForwardUnconfirmed, whether a walk claimed the copy to forward it and no walk
-// confirmed that forward, so the copy may have reached the session that held the role then.
+// the copy back, the Unix-millisecond times its message was first kept (KeptAt: the copy's store
+// time, or for a takeover's copy the time the frame it copied was first kept, Keep.Since) and the
+// walk dropped it (DroppedAt), and ForwardUnconfirmed, whether a walk claimed the copy to forward
+// it and no walk confirmed that forward, so the copy may have reached the session that held the
+// role then.
 //
 // It lives here, as KeptRoleCursor does, because the listener writes it and Dispatch's outbox
 // reads it: a body each spelled out for itself would decode a drifted tag as zero.
@@ -364,6 +435,7 @@ func (c *Client) PublishKeptCopyExpiry(ctx context.Context, notice KeptCopyExpir
 	if err != nil {
 		return fmt.Errorf("encode the expiry notice of role %s's copy %d: %w", notice.Role, notice.Sequence, err)
 	}
-	_, err = c.publishStoredRaw(ctx, KeptExpiredSubject(notice.Role), data, KeptExpiryMsgID(notice.Role, notice.Sequence), nil)
+	msgID := KeptExpiryMsgID(notice.Role, notice.Sequence)
+	_, err = c.publishStoredRaw(ctx, KeptExpiredSubject(notice.Role), data, msgIDHeader(msgID))
 	return err
 }

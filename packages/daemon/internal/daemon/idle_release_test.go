@@ -70,10 +70,8 @@ type releaseRuntime struct {
 	// while a read is in flight.
 	afterPodRead func()
 	// lacks, when set, names each role the issue's live pod was built without, with that pod's uid
-	// (runtime.IssuePodRoles), and lacksTaskBranch, when set, is the uid of the live pod that cannot
-	// adopt a task's own branch (runtime.IssuePodTaskBranches).
-	lacks           map[claim.Role]string
-	lacksTaskBranch string
+	// (runtime.IssuePodRoles).
+	lacks map[claim.Role]string
 }
 
 func (r *releaseRuntime) PodLacks(_ string, slot claim.Agent, role claim.Role) (string, runtime.PodLack) {
@@ -91,12 +89,6 @@ func (r *releaseRuntime) PodLacks(_ string, slot claim.Agent, role claim.Role) (
 		return "", lack
 	}
 	return pod, lack
-}
-
-func (r *releaseRuntime) PodLacksTaskBranch(string) (string, bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.lacksTaskBranch, r.lacksTaskBranch != ""
 }
 
 func (r *releaseRuntime) IssuePodImage(string) runtime.PodImage {
@@ -136,7 +128,8 @@ func (r *releaseRuntime) IssueSandbox(issue string) (string, bool) {
 	return r.sandboxName, true
 }
 
-func (r *releaseRuntime) SuspendIssue(ctx context.Context, _, _ string, authorize func(context.Context) (bool, error)) error {
+func (r *releaseRuntime) SuspendIssue(ctx context.Context, _, _ string, authorize func(context.Context) (bool, error),
+	_ ...func(context.Context, runtime.ActRead) error) error {
 	_, err := r.teardown(ctx, "SuspendIssue", authorize, nil)
 	return err
 }

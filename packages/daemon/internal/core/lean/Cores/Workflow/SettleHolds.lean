@@ -83,8 +83,8 @@ theorem moveOn_wait (x : Stepping) (j : Nat) (c : Handoff) (e : Notice) (w : Ste
     decide
 
 /-- A rejoin of a task that implements leaves the stepping as it was. -/
-theorem rejoin_implements (x : Stepping) (n : Nat) (hi : implements (x.s.tasks.getD n default) = true) :
-    rejoinAttester x n = x := by
+theorem rejoin_implements (x : Stepping) (n : Nat) (hi : implements (x.s.tasks.getD n default) = true)
+    (c : Bool := false) : rejoinAttester x n c = x := by
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
   generalize x.s.tasks.getD n default = T at hi ⊢
@@ -138,15 +138,15 @@ theorem settlePass_holds (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) {
     have hti : taskIndex x.s.tasks ((finishAttested st).s.tasks.getD n default).id = (n, true) := by
       rw [← getD_id (hxI.1.2.2.1.trans hids.symm) n]
       exact taskIndex_nodup hxN hxl
-    have hrej : ∀ k, ((rejoinAttester x n).s.tasks.getD k default).wait = WaitVerifying →
-        (st.s.tasks.getD k default).wait = WaitVerifying ∨ aTaskVerifies (rejoinAttester x n).s.tasks = true := by
-      intro k hk
-      have hF := (rejoin_frame x n).1
+    have hrej : ∀ c k, ((rejoinAttester x n c).s.tasks.getD k default).wait = WaitVerifying →
+        (st.s.tasks.getD k default).wait = WaitVerifying ∨ aTaskVerifies (rejoinAttester x n c).s.tasks = true := by
+      intro c k hk
+      have hF := (rejoin_frame x n c).1
       cases hv : aTaskVerifies x.s.tasks
       · by_cases hkn : k = n
         · rw [hkn] at hk ⊢
-          have hsame : rejoinAttester x n = x → (st.s.tasks.getD n default).wait = WaitVerifying ∨
-              aTaskVerifies (rejoinAttester x n).s.tasks = true := fun he => by
+          have hsame : rejoinAttester x n c = x → (st.s.tasks.getD n default).wait = WaitVerifying ∨
+              aTaskVerifies (rejoinAttester x n c).s.tasks = true := fun he => by
             rw [he] at hk
             rcases hxQ n hk with h | h
             · exact Or.inl h
@@ -154,10 +154,10 @@ theorem settlePass_holds (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) {
           cases hok : (stepAt (x.s.tasks.getD n default) (firstAttesting (x.s.tasks.getD n default))).2
           · exact hsame (rejoin_noop x n hok)
           cases hi : implements (x.s.tasks.getD n default)
-          · obtain ⟨h1, -⟩ := rejoin_exact x n hxl hi hok hv
+          · obtain ⟨h1, -⟩ := rejoin_exact x n hxl hi hok hv c
             rw [h1] at hk
             exact absurd hk (by show WaitJoin ≠ WaitVerifying; decide)
-          · exact hsame (rejoin_implements x n hi)
+          · exact hsame (rejoin_implements x n hi c)
         · rcases hxQ k (waits_frame hF hkn hk) with h | h
           · exact Or.inl h
           · rw [hv] at h; exact absurd h (by decide)
@@ -169,14 +169,14 @@ theorem settlePass_holds (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) {
           unfold holdable
           rw [hnv, h1, h2]
           simp
-        rcases rejoin_of_verifying x n hv with e | e
+        rcases rejoin_of_verifying x n hv c with e | e
         · rw [e]; exact hnv
         · rw [e, waitVerifying_of_not_holdable x n (Or.inl hnh)]; exact hnv
     try dsimp only
     rw [hti]
     try dsimp only
     split
-    · exact ⟨_, rfl, rejoin_step hxI (fun _ _ _ _ => hW.2 n), hrej⟩
+    · exact ⟨_, rfl, rejoin_step hxI (fun _ _ _ _ => hW.2 n), hrej _⟩
     split
     · exact ⟨_, rfl, hxI.skip, hxQ⟩
     rename_i hB
@@ -205,7 +205,7 @@ theorem settlePass_holds (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) {
     all_goals refine ⟨_, rfl, ?_⟩
     all_goals first
       | with_reducible exact ⟨hxI.skip, hxQ⟩
-      | with_reducible exact ⟨rejoin_step hxI (fun _ _ _ _ => hS n), hrej⟩
+      | with_reducible exact ⟨rejoin_step hxI (fun _ _ _ _ => hS n), hrej _⟩
       | with_reducible exact ⟨move_step hxI hS hxl hxN hr hwt _ _ _ (endingOf_task _ _ _ _ _), hmove _ _ _⟩
 
 /-- A task verifies after a part of the settle where one did before it, where the part keeps the tasks' ids and leaves

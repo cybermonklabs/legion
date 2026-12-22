@@ -1,1 +1,3 @@
-201	step.recorded	TT	TT-1	legion-daemon:TT	tester	2026-12-16 06:21:39.228
+1	plan.recorded	TT	TT-1	legion-daemon:TT	3b2a1c0d-4e5f-4a6b-8c7d-8e9f0a1b2c3d				2026-12-16 06:21:39.214
+2	step.recorded	TT	TT-1	legion-daemon:TT	7a1c0d2e-3b4f-4a5b-8c6d-7e8f9a0b1c2d	tester	3		2026-12-16 06:21:39.228
+3	step.recorded	TT	TT-1	legion-daemon:TT	7a1c0d2e-3b4f-4a5b-8c6d-7e8f9a0b1c2d	tester	3	failed	2026-12-16 06:21:39.233

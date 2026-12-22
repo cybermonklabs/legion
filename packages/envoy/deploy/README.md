@@ -107,9 +107,10 @@ Add `DISPATCH_SERVED_ORIGINS`, `DISPATCH_FORMER_ORIGINS` and `DISPATCH_TRUSTED_P
 - `compose/dispatch.compose.yml` — the production Dispatch server against an external database
   (`DATABASE_URL`).
 - `compose/dispatch.acceptance.compose.yml` — isolated Postgres and Dispatch services for a
-  deployed-image acceptance run, building the image itself; it is separate so production Compose
-  commands need no acceptance-only harness variables, and the acceptance recipe none of
-  production's.
+  deployed-image acceptance run, building the image itself from the `dispatchd-test` stage of
+  `docker/Dockerfile` (the server with `-tags testhooks`, under the local name
+  `legion-dispatchd-test`); it is separate so production Compose commands need no
+  acceptance-only harness variables, and the acceptance recipe none of production's.
 - `scripts/up-listener.sh` — starts the listener with `docker compose`.
 - `scripts/up-dispatch.sh` — starts Dispatch with `docker compose`.
 - `scripts/sync-host.sh` — rsyncs `deploy/` to a remote host.
@@ -144,11 +145,11 @@ Supply `ENVOY_GITHUB_WEBHOOK_SECRET` and `ENVOY_SLACK_SIGNING_SECRET`, or their 
 Use one NATS credential: `NATS_NKEY_SEED` (or `NATS_NKEY_SEED_FILE`), `NATS_SERVICE_TOKEN_FILE`, or `NATS_SERVICE_GOOGLE_AUDIENCE`.
 The auth callout entry is `intake-receiver/-/*=<service account>`, answered with `natsgrant.IntakeReceiver()`.
 No GitHub App credential, CI store credential or other program's setting belongs in this container; startup refuses them by name.
-`ENVOY_INTAKE_LISTEN` defaults to `:8080`, `ENVOY_INTAKE_METRICS_LISTEN` to `:9090`, and `ENVOY_INTAKE_BODY_BUDGET` to `67108864` bytes.
+`ENVOY_INTAKE_LISTEN` defaults to the Cloud Run `PORT`, or `:8080` when `PORT` is absent. `ENVOY_INTAKE_METRICS_LISTEN` defaults to `:9090`, and `ENVOY_INTAKE_BODY_BUDGET` to `67108864` bytes.
 Listen ports must be 1 to 65535; the memory budget must be a positive decimal integer.
 
 Provision `ENVOY_INTAKE_DELIVERIES`, `envoy_intake_bodies` and the `envoy-intake-github` and `envoy-intake-slack` durables before starting it.
-Production topology provisioning creates them from `internal/intake/stores.Declared(3)`; for proof and load-harness clusters, run the provisioning driver from `packages/envoy` with a separate provisioning credential:
+Production uses `envoy-infra topology apply`, which reads the canonical intake rows in `topology.Intake`. For proof and load-harness clusters, run the provisioning driver from `packages/envoy` with a separate provisioning credential:
 `go run ./internal/intake/stores/testdata/provision -url nats://127.0.0.1:4222 -creds provision.seed -copies 3`.
 Startup reads and checks their configuration, logs differences at ERROR and counts them, and refuses missing stores or durables.
 It never creates or updates topology.
@@ -159,47 +160,46 @@ Signed Slack bodies that are malformed JSON or not top-level objects return 400 
 All other signed Slack objects except `url_verification` are stored, including `app_rate_limited`.
 Only an exact-case nonempty string `event_id` supplies an ID.
 Otherwise `SenderID` stays empty and the receipt token is `body` plus the first 28 lowercase-hex characters of sha256 of the complete raw body.
-Supplied IDs keep their existing 32-byte hex tokens and serialized receipts.
-Both token forms remain 32 bytes, with unchanged storage limits.
+Verified GitHub `status` requests from an integration with a valid App ID store that ID. Their `stat` token scopes the receipt to both its delivery ID and App ID.
+Other supplied IDs keep their existing 32-byte hex tokens and serialized receipts. All three token forms are 32 bytes, and storage limits are unchanged.
 Refusal logs use the body token in `sender_id` for missing-ID objects and signed invalid JSON, never the raw body.
-Before the receiver rollout starts or any receiver emits body-token receipts, every processor instance eligible to consume intake receipts must support this identity grammar and be ready.
+Before any receiver can emit body-token or App-scoped status receipts, every processor eligible to consume them must be ready and support both forms.
 Remove incompatible processor instances from the eligible consumers first; starting both rollouts together or comparing image source age does not establish compatibility.
+Before enabling traffic that can produce App-scoped status receipts, verify that no old receiver can serve new requests or finish in-flight requests, and that no old-format GitHub status receipt is pending, in flight, or held.
 
-Scrape `/metrics` and probe `/healthz` and `/readyz` on the metrics port.
+Configure Cloud Run's startup probe to use HTTP/1.1 `GET /readyz` on the public port. Liveness (`GET /healthz`) stays up while the receiver waits for its first NATS connection.
+Scrape `/metrics` only on the separate observation port, which also serves both probes.
 The receiver logs JSON lines `intake refused`, `intake stored`, `intake receiver started`, `intake receiver stopped`, and a heartbeat every five seconds.
 Its README gives each log field and the delivery, refusal, answer-time and store-difference metrics.
-On the first stop signal readiness becomes 503, public serving continues for five seconds, then HTTP and NATS drain within a total thirteen seconds.
-Give the process at least eighteen seconds of termination grace.
+On the first stop signal readiness becomes 503 and HTTP shutdown begins without a delay. HTTP and NATS drain within a total of eight seconds.
 The Slack app manifest is `packages/envoy/internal/intake/receiver/legion-app-manifest.yaml`; its steps point Slack at the listener, because a delivery the receiver stores reaches no session until the intake processor runs.
 
 ## Auto-deployer
 
-`scripts/autodeploy.sh` polls `main`, selects the newest published Dispatch
-image among its last 30 commits, creates a `pg_dump`, then pulls and starts
-only the `dispatch` service. It retains the ten newest pre-deploy dumps. Its
+`scripts/autodeploy.sh` reads the manifest digest and the `org.opencontainers.image.revision`
+annotation from the same image index behind `latest`. It leaves the service unchanged if the
+digest is missing or invalid, or the revision does not match one of the last 30 commits on `main`.
+`release-envoy-listener.yaml` moves `latest` only for commits whose tree a passing CI run tested.
+The deployer creates a `pg_dump`, then pulls and starts `dispatch` by that digest, not by resolving
+the commit tag. It retains the ten newest pre-deploy dumps. Its
 defaults target the devbox; set `REPO`, `COMPOSE_PROJECT`, or `BACKUPS` to run
 against another checkout, Compose project, or dump directory.
+It skips a deployment when fetching fails or origin's `main` bookmark is missing or conflicted.
 
-It needs, on the host it runs on, a running Docker daemon, Docker with the Compose plugin (`docker
-compose version` must succeed), and `python3`, as does `scripts/up-dispatch.sh`. The tests need the
-same daemon and an anonymous pull from `ghcr.io/cybermonklabs/legion/ci`, where they take Compose
-2.12.2 from the repository's digest-pinned copy. `deploy/scripts/autodeploy_test.sh` runs one group
-of its cases per run, `autodeploy_test.sh <group>`, and `--groups` lists the groups; each group runs
-from a fresh fixture, as CI runs each in a process of its own (bazel/sh/harness.sh). Every group runs, from
-`packages/envoy`, with `bash -c 'gs=$(bash deploy/scripts/autodeploy_test.sh --groups) || exit 1; for g in $gs; do bash deploy/scripts/autodeploy_test.sh "$g" || exit 1; done'`,
-which runs the loop under bash whatever shell reads it, and exits 1 at the first group that fails
-or when `--groups` fails.
-`autodeploy_test.sh` runs its Compose reads on the Compose plugin straight, with `DOCKER_HOST` on a
-socket nothing listens on, while the scripts themselves call `docker compose`. It takes the first
-`docker-compose` in the docker CLI's default plugin directories (its config directory's
-`cli-plugins`, then the four system directories), which must answer the version `docker compose`
-answers, or the fixture fails by name. Both scripts read `compose/.env` only through
-Compose's own resolution, and only through `docker compose config --format json`, so a setting
-counts as Compose gives it to the container, quotes, `${...}` and an `export` prefix included; they
-run on Compose 2.12.2, the oldest release their tests run (`autodeploy_test.sh` and
-`up-dispatch_test.sh` take that release's binary by digest out of this repository's copy of the
-`docker:20.10.20-cli` image, a row of `.github/ci-images.yaml`), and later ones, where
-`config --environment`, which they do not use, needs 2.28. A configuration Compose refuses is
+Both the deployer and `scripts/up-dispatch.sh` need a running Docker daemon, the Compose plugin
+(`docker compose version` must succeed), and `python3`. The deployer also needs `docker buildx`
+to read `latest`'s digest and revision with `imagetools inspect`.
+
+The tests need no Docker daemon. Bazel supplies standalone Compose 2.12.2 and 2.40.3. Both
+resolve the real Compose file; the harnesses record rather than execute container operations.
+
+```sh
+bazel test //packages/envoy/deploy/scripts:autodeploy_test //packages/envoy/deploy/scripts:up_dispatch_test
+```
+
+Both scripts read `compose/.env` through `docker compose config --format json`. Compose resolves
+quotes, `${...}` and an `export` prefix before either script reads a value. The scripts do not
+use `config --environment`, which is unavailable in Compose 2.12.2. A configuration Compose refuses is
 refused with no text of Compose's, which can quote a setting's value: the log names a required
 variable missing a value, or else gives Compose's exit status and the `docker compose config`
 command that shows its message. A failed read of the deployed tag is refused by name, never taken
@@ -207,10 +207,13 @@ for an env file that names no tag. Every line the deployer logs, those refusals 
 its standard output. Its Compose reads give up after 60 s, by name; `scripts/up-dispatch.sh` is run
 by a person at a terminal, nothing unattended calls it, and its Compose calls have no time limit.
 
-`compose/.env` owns `ENVOY_IMAGE_TAG` for the deployer: it writes the tag it deployed there and reads
-the deployed tag back from it, so an `ENVOY_IMAGE_TAG` in the deployer's own environment (the
-`export` of the "Image" steps above, say) is ignored by design. It writes `compose/.env` (the tag, and
-its schema record `ENVOY_IMAGE_SCHEMA`) through a staging file beside it, `compose/.env.stage.XXXXXX`
+`compose/.env` owns `ENVOY_IMAGE_TAG` for the deployer. It saves a healthy deployment as
+`<revision>@sha256:<digest>` in that setting. Later Compose starts use the same image even if the
+commit tag or `latest` moves, unless `ENVOY_IMAGE_TAG` from the shell overrides the file. If the
+file names just the promoted revision, the deployer leaves it in place: that tag stays mutable
+until the next successful auto-deploy saves a pin. The deployer itself ignores an inherited
+`ENVOY_IMAGE_TAG`. It writes that setting and its schema record
+`ENVOY_IMAGE_SCHEMA` through a staging file beside the env file, `compose/.env.stage.XXXXXX`
 (mode 0600), renamed over it; the deployer removes that file when it exits, and a deployer killed
 by SIGKILL, which it cannot see, leaves it, under a name git ignores. The deployer sweeps such files
 only when it starts, and only those more than a minute old, so a start sooner than that leaves one
@@ -246,18 +249,18 @@ NATS outage fails the check for the previous image too, so its rollback then
 reports that it did not become healthy. After health succeeds, the deployer
 reads `DISPATCH_SERVER_URL` from `compose/.env` and checks that `/auth/start`
 emits exactly `$DISPATCH_SERVER_URL/auth/callback`. It persists the new
-`ENVOY_IMAGE_TAG` only after both checks. A pull that fails changes nothing; the previous image
-keeps serving. A deploy that fails after the new image started restores the
-previous tag and restarts only `dispatch`, unless the failed image changed the
-set of migrations the database has applied. Before each deploy the deployer
-reads every version in `schema_migrations` and records, as
-`ENVOY_IMAGE_SCHEMA=<tag>:<max>-<count>-<digest>` in `compose/.env`, the set the
-deployed tag runs against: the highest version applied, how many are applied,
-and the SHA-256 of the versions, ascending, one per line. It is the set and not
+`ENVOY_IMAGE_TAG` only after both checks. A pull that fails keeps the previous image serving.
+A deploy that fails after the new image starts restores the previous reference and restarts
+only `dispatch`, unless the failed image changed the set of migrations the database has applied.
+Before each deploy the deployer reads every version in `schema_migrations` and records, as
+`ENVOY_IMAGE_SCHEMA=<ENVOY_IMAGE_TAG>:<max>-<count>-<digest>` in `compose/.env`, the set the
+deployed image runs against: the highest version applied, how many are applied,
+and the SHA-256 of the versions, ascending, one per line. The last colon separates the image
+selector from the schema record, so a selector that includes `@sha256:…` works too. It is the set and not
 `max(version)` alone because a migration whose version is below one already
 applied, a numbered migration merged after a timestamped one deployed, leaves
-the max where it was. The deployer keeps that record until the tag changes, so a
-retry of a failed image compares against the set the previous tag runs against,
+the max where it was. The deployer keeps that record until the image reference changes, so a
+retry of a failed image compares against the set the previous image ran against,
 not the one the failed attempt left. When a deploy fails, it first stops the
 failed image and confirms that no `dispatch` container still runs. Then it reads
 the versions again, waiting on the advisory lock Dispatch's migration runner
@@ -407,10 +410,11 @@ After a newer replica writes a marked run, that holder can wait up to `verifyCla
 | `ENVOY_GITHUB_MENTION_TRIGGER` | no | Defaults to `@legion`. |
 | `ENVOY_REVIEWER_APP_ID` | no | Former name of `ENVOY_VERDICT_APP_ID`. The listener reads it only when the current name is unset or blank. A malformed legacy value matches no App and produces a warning. |
 | `ENVOY_VERDICT_APP_ID` | with GitHub webhooks | Required unless the former name is set. The listener accepts `tester` and `architect` runs only from this App, excludes its check suites, and excludes `legion-verdict` runs from every App. The value must be a positive whole number with no leading zero. Set Dispatch's `DISPATCH_VERDICT_APP_ID` to the same id. Regardless of this setting, the listener and Dispatch record suites only from GitHub Actions (App 15368) or suites with no App id. The listener uses the suite's `app.id` from the signed body, not the delivery headers. Check runs from other Apps still enter the record. |
-| `ENVOY_MERGE_WINDOW_APP_ID` | no | Read when GitHub webhooks are enabled. Give it Dispatch's `DISPATCH_APP_ID`, the GitHub App that posts the merge window's runs. Only the listener may first mark a run. Its name must be `merge-window`, and this App must have posted it. A run of that name from another App is ordinary. While a head's claim waits on its verify answer, a marked run takes no claim away and starts no request (`internal/cistore`, `applyCheckRun`). On a settled head it re-arms the record. If that snapshot was verified, the listener settles again without a request. A settlement published with verify off establishes no verified snapshot. Every write of the same `CheckRunID` keeps the stored mark, including an absent mark. A window run first found by Dispatch after a lost webhook is ordinary and can re-arm once. An otherwise unchanged observation of that run from a later webhook preserves the absent mark and does not re-arm the record merely to restore it. Changes to its timestamp, status, conclusion or URL still re-arm the record as ordinary observations. An earlier-release writer drops a mark, after which the same run remains ordinary. This costs at most one more verify round per run that loses its mark. Unset or blank, the listener marks no run. Any other value must be a positive whole number with no leading zero, or startup refuses it. Follow "CI listener rollout" above. |
+| `ENVOY_MERGE_WINDOW_APP_ID` | no | Read when GitHub webhooks are enabled. Give it Dispatch's `DISPATCH_APP_ID`, the GitHub App that posts the merge window's runs. Only the listener may first mark a run. Its name must be `merge-window`, and this App must have posted it. A run of that name from another App is ordinary. While a head's claim waits on its verify answer, a marked run takes no claim away and starts no request (`internal/cistore`, `applyCheckRun`). On a settled head it re-arms the record. If that snapshot was verified, the listener settles again without a request. A settlement published with verify off establishes no verified snapshot. Every write of the same `CheckRunID` keeps the stored mark, including an absent mark. A window run first found by Dispatch after a lost webhook is ordinary and can re-arm once. An otherwise unchanged observation of that run from a later webhook preserves the absent mark and does not re-arm the record merely to restore it. Changes to its timestamp, status, conclusion or URL still re-arm the record as ordinary observations. An earlier-release writer drops a mark, after which the same run remains ordinary. This costs at most one more verify round per run that loses its mark. With `ENVOY_GITHUB_CI_COPIES=on`, it is also the one App whose webhook may deliver a `status` the listener publishes a copy of on GitHub's lane (`notifications.github.<owner>.<repo>.ci.status.<state>`): a status from any other webhook is answered 200 and published nowhere. Unset or blank, the listener marks no run and publishes no status's copy. Any other value must be a positive whole number with no leading zero, or startup refuses it. Follow "CI listener rollout" above. |
 | `ENVOY_MERGE_BOT_APP_ID` | no | Read when GitHub webhooks are enabled. Give it the id of the GitHub App that posts the merge bot's `merge-bot` runs (App 5341240 for cybermonklabs/legion). Only the listener may first mark a run as the merge bot's own: its name must be `merge-bot`, and this App must have posted it; a run of that name from another App is ordinary. The record keeps the mark as `merge_bot`, and the listener logs `merge bot run marked` with the head and the run id. The run passes only after the head's group passed, so a marked run is left out of the snapshot and re-arms nothing: it takes no claim away, starts no request, and settles no settled head again (`internal/cistore`, `applyCheckRun`). Every write of the same `CheckRunID` keeps the stored mark, including an absent mark. Unset or blank, the listener marks no run. Any other value must be a positive whole number with no leading zero, or startup refuses it. A listener or Dispatch replica of an earlier release drops `merge_bot` at its next write, after which the run counts as ordinary and re-arms a settled head, which is published again naming the run. So set it in an apply of its own, after every listener and Dispatch replica runs this release, and unset it before rolling Dispatch or the listener below this release. |
-| `ENVOY_CI_VERIFY` | no | `on` or `off`, default `off`. Read when GitHub webhooks are enabled. With `on`, the listener waits for Dispatch's GitHub read before publishing (`internal/cistore/verify.go`). A verified snapshot can settle again without a request after a marked merge-window run re-arms it. Use `on` only with a Dispatch server that holds the GitHub App key and serves the CI bucket. Deploy Dispatch first, as "CI listener rollout" above requires. With an older Dispatch that drops claim IDs, this listener settles no head with verify on. The listener writes one request per verify claim ID and generation. It keeps that claim until Dispatch answers, a record change invalidates it, or its last observation reaches the bucket's 7-day TTL. At that TTL it waits for a new observation. An identified claim survives a listener stall or restart with its ID, generation and request unchanged. Refresh and takeover preserve that ID. An absent or dropped ID requires reclaim, which moves Generation before a fresh claim writes a fresh request. A listener-marked merge-window run leaves a waiting claim and its episode unchanged. On a settled head it starts another settlement. An unanswered request logs `checks verify request unanswered` at WARN every 2 minutes, and `checks verify still unanswered` at ERROR after each 10 minutes in a row with neither an answer nor a hold. A request Dispatch holds because GitHub still runs a check suite of the head logs `checks verify request held` at INFO in place of the WARN, and no ERROR. When Dispatch deletes the request unanswered, the listener logs `checks verify gave up` once at ERROR. It asks again after 5 minutes, doubling after each give-up to at most 30 minutes, or at once on a new observation. The listener drops `status` webhooks. With `off`, only a recovery read can record commit statuses. Use `on` wherever the settlement must include required commit statuses. Any other value refuses startup naming the variable. The start-up log says which value it uses. |
+| `ENVOY_CI_VERIFY` | no | `on` or `off`, default `off`. Read when GitHub webhooks are enabled. With `on`, the listener waits for Dispatch's GitHub read before publishing (`internal/cistore/verify.go`). A verified snapshot can settle again without a request after a marked merge-window run re-arms it. Use `on` only with a Dispatch server that holds the GitHub App key and serves the CI bucket. Deploy Dispatch first, as "CI listener rollout" above requires. With an older Dispatch that drops claim IDs, this listener settles no head with verify on. The listener writes one request per verify claim ID and generation. It keeps that claim until Dispatch answers, a record change invalidates it, or its last observation reaches the bucket's 7-day TTL. At that TTL it waits for a new observation. An identified claim survives a listener stall or restart with its ID, generation and request unchanged. Refresh and takeover preserve that ID. An absent or dropped ID requires reclaim, which moves Generation before a fresh claim writes a fresh request. A listener-marked merge-window run leaves a waiting claim and its episode unchanged. On a settled head it starts another settlement. An unanswered request logs `checks verify request unanswered` at WARN every 2 minutes, and `checks verify still unanswered` at ERROR after each 10 minutes in a row with neither an answer nor a hold. A request Dispatch holds because GitHub still runs a check suite of the head logs `checks verify request held` at INFO in place of the WARN, and no ERROR. When Dispatch deletes the request unanswered, the listener logs `checks verify gave up` once at ERROR. It asks again after 5 minutes, doubling after each give-up to at most 30 minutes, or at once on a new observation. The listener records no `status` webhook in its CI record; with `ENVOY_GITHUB_CI_COPIES=on`, it only publishes a status's copy on GitHub's lane (`ENVOY_MERGE_WINDOW_APP_ID`). With `off`, only a recovery read can record commit statuses. Use `on` wherever the settlement must include required commit statuses. Any other value refuses startup naming the variable. The start-up log says which value it uses. |
 | `ENVOY_CI_LANE` | no | `on` or unset. Read when GitHub webhooks are enabled. With `on`, the listener stores each `workflow_job` delivery, of every action, on the CI lane, `notifications.ci.<owner>.<repo>.workflow_job`, and each `workflow_run` delivery, of every action and whether or not it names a pull request, on `notifications.ci.<owner>.<repo>.workflow_run`, after the run's GitHub-lane envelopes, in `ENVOY_CI_EVENTS`, and creates that stream and ClickHouse's durable `clickhouse-ci` at its start, exactly as their topology row declares them, when the hub lacks them; it never updates a held stream or durable, and logs each way one differs from its row. Of the listener users, only the webhook listener's (`WebhookListenerHostPermissions`, the auth service's `webhook-listener` kind) holds the lane, and only it holds the stream's info and create and the durable's, so under any other user the start ends naming the refused call; a read or create that draws no answer, or the answer "temporarily unavailable" or "no suitable peers", as while the stream has no leader or a hub server restarts, is tried again until the start's 36 s hang guard passes. The row has three replicas, so set it only on a hub of three or more servers. An envelope past the hub's maximum payload is stored as a marker whose payload holds `body_omitted`; a reader skips it or reads that job or run from GitHub. Any other value refuses startup. |
+| `ENVOY_GITHUB_CI_COPIES` | no | `on` or unset, default unset. With `on`, publish each CI delivery on `notifications.github.<owner>.<repo>.ci.<event>.<action>` alongside its existing envelopes. Enable it only after every consumer whose filter covers those subjects has a running reader. Any other value refuses startup. |
 | `ENVOY_GITHUB_REPOSITORY_RENAMES` | no | Comma-separated `<former owner>/<name>=<current owner>/<name>` pairs, read when GitHub webhooks are enabled: each GitHub envelope of a pair's current repository is published a second time under its former name, the copy differing only in its topic, so a session that subscribed before the rename keeps hearing about the repository. One-way. Spell the former name as GitHub spelled it, capitals included: a NATS subject is compared with case, so another spelling addresses every copy to a subject nothing subscribes to, and the start-up line names each pair's copy subject prefix. A value it cannot read refuses startup naming the variable (`internal/ghrename`). Keep it in step with the daemon's `repository_renames` in `legion.yaml`. |
 | `ENVOY_SLACK_SIGNING_SECRET` | conditional | Required when Slack webhooks are enabled. |
 | `ENVOY_WEBHOOK_BODY_BUDGET` | no | The bytes of webhook body the listener holds at once across every webhook route, a positive whole number; defaults to `67108864` (64 MiB). A body is charged as its bytes arrive and held until its handler returns; a delivery that finds no room within its route's wait (Slack 1 s, GitHub 5 s) is answered `503` with `Retry-After: 1`. The start logs the value (`listener webhook body budget: ...`), and any other value refuses startup naming the variable. |
@@ -605,6 +609,21 @@ Compose passes `DISPATCH_SIGNIN_*`, `DISPATCH_IDENTITY_HEADER_TRUSTED`, `DISPATC
 See the configuration reference for what Dispatch does with these settings.
 
 The Dispatch signing material is a named volume; the database is external.
+
+### Dispatch's grant for its delivery durable comes first
+
+Dispatch from consumer generation 3 on, the first `legion-envoy` release after v40.32.3 that holds
+the CI copies on GitHub's lane, creates its delivery durable `delivery-events` with several filter
+subjects, on `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events`. Grant Dispatch that
+subject before Dispatch runs that release, to get the narrowed filter: move the hub's
+`envoy-infra` pin (the static `dispatch` user) and the NATS auth service's image to a release that
+holds the grant, and apply both, before Dispatch's image moves. Under an older grant, the create
+is refused: Dispatch logs one WARN per refused try, naming the refused subject, and the NATS
+client's error handler logs one ERROR line naming the denied subject too. Dispatch then creates
+`delivery-events` with generation 2's config (one filter, `notifications.github.>`) at the start
+it read, so it misses no event, and tries generation 3's config again every 15 minutes and at
+each start. Until then the durable also takes the CI copies, which Dispatch acknowledges unread. A
+Dispatch rollback below that release keeps the generation-3 durable, so keep the grant.
 
 ## Dispatch's identity at the Envoy listener
 

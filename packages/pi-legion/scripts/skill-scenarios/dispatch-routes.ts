@@ -3,18 +3,11 @@ type Route = readonly [method: string, path: string, ...unknown[]];
 type TextRoute = readonly [method: string, path: string, scope: Scope, fields: readonly string[]];
 
 // POST creates a new key, so it is in the inventory but cannot target an existing X or Y.
-export const PRIORITY_WRITE_ROUTES = [
+const PRIORITY_WRITE_ROUTES = [
   ["POST", "/api/v1/issues"],
   ["PATCH", "/api/v1/issues/{key}"],
   ["POST", "/api/v2/issues"],
   ["PATCH", "/api/v2/issues/{key}"],
-] as const;
-// These inbox operations use priority as a filter; none writes an issue's priority.
-export const PRIORITY_FILTER_ROUTES = [
-  ["POST", "/api/v1/me/inbox/read"],
-  ["POST", "/api/v1/me/inbox/read-by-type"],
-  ["POST", "/api/v1/me/inbox/dismiss"],
-  ["POST", "/api/v1/me/inbox/dismiss-by-type"],
 ] as const;
 
 export const CREDENTIAL_ROUTES = [

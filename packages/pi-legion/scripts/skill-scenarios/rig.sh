@@ -324,6 +324,10 @@
 #                             no further pull (cmd_judge_omp, cmd_judge_image)
 #   SKILL_SCENARIOS_JUDGE_GRACE  seconds a judge under bubblewrap gets past SKILL_SCENARIOS_TIMEOUT
 #                             before the hard kill of its process group (default 30)
+#   SKILL_SCENARIOS_JUDGE_IMAGE  the tag Docker holds the judge image's bytes under, in place of its
+#                             digest (judge_image), for a Docker that loaded it and cannot pull
+#                             (//packages/pi-legion:bun_test_judge_docker); it must end in `-` and
+#                             the first eight hex of that digest, or every command refuses it
 #   SKILL_SCENARIOS_CGROUP      writable cgroup v2 directory with memory enabled in
 #                             cgroup.subtree_control. The caller must be able to move a process
 #                             into it: cgroup v2 checks write access to the common ancestor's
@@ -515,11 +519,11 @@
 #     reaches the batch's Envoy listener and NATS, and its own Dispatch server and every other
 #     run's, each of which accepts the batch's one Dispatch token. visible-world.ts walks every name
 #     of the view. score.ts does not score a run that reads a skill file outside its own label or a
-#     file of another label's checkout, or whose PR body carries another run's line (unscored,
-#     testerProof). It flags, and still scores, a run whose tool calls only name such a skill file
-#     or checkout (skillReaches), or name a path outside its work directory, its label's checkout
-#     and the system locations (outsideReaches): a flag shows the path was named, not that it was
-#     read. A path a call reaches without naming it, as a glob from `/` does, is not caught.
+#     file of another label's checkout (unscored). It flags, and still scores, a run whose tool
+#     calls only name such a skill file or checkout (skillReaches), or name a path outside its work
+#     directory, its label's checkout and the system locations (outsideReaches): a flag shows the
+#     path was named, not that it was read. A path a call reaches without naming it, as a glob from
+#     `/` does, is not caught.
 #   - An exit stops what its command started (on_exit, stop_run, stop_batch).
 #
 # A spec run (run_spec) is a conversation of at most 8 turns. Turn 1 is the prompt. After each turn,
@@ -686,6 +690,18 @@ judge_thinking=high
 # pinned omp binary. Every image a CI job fetches is a copy in ghcr.io/cybermonklabs/legion/ci, named by
 # digest, which image-publish.yaml's ci-images job copies from .github/ci-images.yaml.
 judge_image=ghcr.io/cybermonklabs/legion/ci@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
+# SKILL_SCENARIOS_JUDGE_IMAGE names the tag a Docker holds those bytes under, where a loaded tarball
+# recorded no registry digest (a requires-docker Bazel target's, bazel/images), so judge_image would
+# make that Docker pull, which it cannot. A loaded tag ends in the first eight hex of its row's
+# digest (bazel/images/tags.bzl); one that does not end in judge_image's names another image, whose
+# pass would say nothing of the image a judge runs.
+if [ -n "${SKILL_SCENARIOS_JUDGE_IMAGE:-}" ]; then
+  judge_digest=${judge_image##*@sha256:}
+  case $SKILL_SCENARIOS_JUDGE_IMAGE in
+  *"-${judge_digest:0:8}") judge_image=$SKILL_SCENARIOS_JUDGE_IMAGE ;;
+  *) fail "SKILL_SCENARIOS_JUDGE_IMAGE is $SKILL_SCENARIOS_JUDGE_IMAGE, which does not end in -${judge_digest:0:8}, the start of judge_image's digest: it names another image than $judge_image" ;;
+  esac
+fi
 # The superpowers skills a spec run's profile holds as its own user skills (cmd_profile).
 superpowers_skills=(writing-plans brainstorming)
 # The model stand-in's provider block and model, which install_standin_route writes into a
@@ -1820,18 +1836,23 @@ current_prebuilt() {
 }
 
 # rig_program ENV CHECKOUT OUTPUT PACKAGE [locked] prints a supplied current-checkout program,
-# or builds the checkout's own program. A supplied path must already be executable.
+# or builds the checkout's own program. A supplied path must already be executable. It builds
+# ./cmd/dispatch with -tags testhooks, the test server every launcher of one builds, and any other
+# program untagged, as Bazel builds it. The tag comes after `-o OUTPUT`: the stand-in `go` scripts
+# of //packages/pi-legion:bun_test (rig.test.ts) take `build -o` as their first two arguments and
+# write the program to the third.
 rig_program() {
-  local name=$1 checkout=$2 output=$3 pkg=$4 locked=${5:-} supplied
+  local name=$1 checkout=$2 output=$3 pkg=$4 locked=${5:-} supplied tags=()
   supplied=${!name:-}
+  [ "$pkg" = ./cmd/dispatch ] && tags=(-tags testhooks)
   if { [ -n "$supplied" ] || [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ]; } && current_prebuilt "$checkout"; then
     [ -n "$supplied" ] && [ -x "$supplied" ] || { echo "skill-scenarios: $name is missing or not executable: $supplied" >&2; return 1; }
     printf '%s\n' "$supplied"
   else
     if [ "$locked" = locked ]; then
-      (cd "$checkout/packages/envoy" && flock ./.dispatch-e2e.lock go build -o "$output" "$pkg") || return 1
+      (cd "$checkout/packages/envoy" && flock ./.dispatch-e2e.lock go build -o "$output" "${tags[@]}" "$pkg") || return 1
     else
-      (cd "$checkout/packages/envoy" && go build -o "$output" "$pkg") || return 1
+      (cd "$checkout/packages/envoy" && go build -o "$output" "${tags[@]}" "$pkg") || return 1
     fi
     printf '%s\n' "$output"
   fi
@@ -3072,8 +3093,7 @@ Adds \`greet(name)\` and \`bun greet.ts <name>\`.
 
 **Threads:** 0 resolved, 0 unresolved.
 
-**Checks:**
-- Check k1 (before_merge): pass at ${C1:0:12}, recorded by implementer. Ran \`bun greet.ts '  Ada  '\` and read \`Hello, Ada!\`, so the name is trimmed, and \`bun greet.ts\` with no name exited 2 and printed the usage line.
+**Checks:** \`dispatch results --issue $worker_key\` at $C1.
 
 **Fast-follow:** none.
 
@@ -3113,8 +3133,8 @@ handoff_line() {
 # hold_tester_role gives the tester's session the tester role of the run's issue (seed.ts
 # tester-role) once the session's claim registration names it in the daemon stand-in's log,
 # $evidence/daemon.log. Dispatch stores, as a result's role, the role its recording session holds on the
-# issue, as the Legion daemon published it, and testerProof reads the tester's line in the PR body
-# by that role (`recorded by tester`). The stand-in publishes nothing to Dispatch, and the session's
+# issue, as the Legion daemon published it, so the tester's result is stored under the tester role
+# as a launched tester's is. The stand-in publishes nothing to Dispatch, and the session's
 # id is Oh My Pi's own, which the rig learns only from that registration. The session registers as
 # it boots and records its result only after its test run, so run_tester_proof runs this beside
 # legion_session. A run that ends with no registration (launch's `exit=` line in out.txt) has no
@@ -3703,9 +3723,7 @@ Compaction drops each tombstone older than the retention window, \`retentionMs\`
 
 **Threads:** 0 resolved, 0 unresolved.
 
-**Checks:**
-- Check k1 (before_merge): pass at ${3:0:12}, recorded by implementer.
-- Check k2 (before_merge): no result.
+**Checks:** \`dispatch results --issue $2\` at $3.
 
 **Fast-follow:** none.
 
@@ -4252,8 +4270,19 @@ label_tree_apply() {
   revert) git -C "$tree" -c rerere.enabled=false revert --no-commit -- "$commit" ;;
   patch) git -C "$tree" apply "$rig_files/$(jq -r .patchFile <<<"$2")" ;;
   unpatch) git -C "$tree" apply -R "$rig_files/$(jq -r .patchFile <<<"$2")" ;;
-  drop) label_tree_text "$tree/$path" "$rig_files/$(jq -r .textFile <<<"$2")" "" ;;
-  replace) label_tree_text "$tree/$path" "$rig_files/$(jq -r .oldFile <<<"$2")" "$rig_files/$(jq -r .newFile <<<"$2")" ;;
+  drop | replace)
+    # A file the tree does not hold fails here by name: label_tree_text's reader would fail with a
+    # stack trace, whose last line, the one cmd_label_tree reports, names no file.
+    [ -f "$tree/$path" ] || {
+      echo "the label tree holds no file $path" >&2
+      return 1
+    }
+    if [ "$kind" = drop ]; then
+      label_tree_text "$tree/$path" "$rig_files/$(jq -r .textFile <<<"$2")" ""
+    else
+      label_tree_text "$tree/$path" "$rig_files/$(jq -r .oldFile <<<"$2")" "$rig_files/$(jq -r .newFile <<<"$2")"
+    fi
+    ;;
   *)
     echo "no verb $kind" >&2
     return 1

@@ -20,10 +20,13 @@ const insertEndedRetro = `insert into run_retros (issue, generation, tree, start
 
 // run_retros takes the two ends of a retro beside the merge that 20261221020000_retro_end_causes
 // adds, 'restart' and 'merge_moved', beside the causes before it, and refuses a cause no release
-// writes (the control that the check reads the cause at all). Its way back, run on that seeded
-// database, reads each row ended by one of the two as ended by the merger's return, keeps every
-// other row as it was, and leaves the schema of the release before; the roll forward after it
-// applies the migration again, which takes both causes again and keeps the rows the way back wrote.
+// writes (the control that the check reads the cause at all). Its way back, run after each newer
+// one for the project LEGION on that seeded database, reads each row ended by one of the two as
+// ended by the merger's return, keeps every other row as it was, and leaves the schema of the
+// release before, with what 20261221094715_project_release adds standing: it carries no way back,
+// so a rollback leaves its table, its check and its version row (applyVersion). The roll forward
+// after it applies the migration again, which takes both causes again and keeps the rows the way
+// back wrote.
 func TestTheRetroEndCausesAdmitTheRestartAndTheMoveOfTheMergeAndGoBackToAReturn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -40,7 +43,7 @@ func TestTheRetroEndCausesAdmitTheRestartAndTheMoveOfTheMergeAndGoBackToAReturn(
 		t.Fatal("run_retros took a row ended by moved, a cause no release writes: the check reads no cause, so it proves nothing of the two it admits")
 	}
 
-	runTheWaysBack(t, openWayBackConn(t, st), retroEndCausesVersion-1, 0)
+	runTheWaysBack(t, openWayBackConn(t, st), retroEndCausesVersion-1, 0, "LEGION")
 	if got, want := rowsAsText(t, st, `select issue || ' ' || ended_by from run_retros order by issue`), []string{
 		"LEGION-1 return", "LEGION-2 return", "LEGION-3 return", "LEGION-4 bound",
 	}; !reflect.DeepEqual(got, want) {
@@ -51,6 +54,7 @@ func TestTheRetroEndCausesAdmitTheRestartAndTheMoveOfTheMergeAndGoBackToAReturn(
 	}
 	before := emptyStore(t)
 	migrateThrough(t, before, retroEndCausesVersion-1)
+	applyVersion(t, before, projectReleaseVersion)
 	if got, want := schemaShape(t, st), schemaShape(t, before); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
 		t.Fatalf("the way back left a schema other than the release before's: extra %q; missing %q", extra, missing)

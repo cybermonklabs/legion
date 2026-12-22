@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/omprpc"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // blockingGH is a gh tool each call of which runs until its context ends, as a gh call does that
@@ -60,6 +61,7 @@ func recordOf(t *testing.T, question string, call GHCall) store.AnswerToolCall {
 // a clock, so a loaded host that is slow to end the process does not fail it, and an abort whose
 // answer the engine does not take does. After Close the engine starts no answer.
 func TestAnswerEndedAtOnce(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		end    func(r *rig, cancel context.CancelFunc)
@@ -91,12 +93,12 @@ func TestAnswerEndedAtOnce(t *testing.T) {
 				}
 				replies <- reply
 			}()
-			<-held
+			testwait.Receive(t, "the stand-in to hold the model call", held)
 			tc.end(r, cancel)
 			if running := processesResuming(t, r.session); tc.waits && len(running) > 0 {
 				t.Errorf("%s returned with Oh My Pi processes still resuming the session: %v", tc.name, running)
 			}
-			reply := <-replies
+			reply := testwait.Receive(t, "the ended answer's reply", replies)
 			if why, unanswered := abortUnanswered(t, logs); unanswered {
 				t.Errorf("the engine closed Oh My Pi once its abort went unanswered (%s); want the answer ended by Oh My Pi's answer to the abort", why)
 			}
@@ -218,9 +220,9 @@ func TestAnswerAgainFinishesTheInterruptedTurn(t *testing.T) {
 			first.GH = gh
 			replies := make(chan Reply, 1)
 			go func() { replies <- r.answer(first) }()
-			<-gh.started
+			testwait.Receive(t, "the first answer's gh call to start", gh.started)
 			r.engine.End(r.session)
-			if reply := <-replies; reply.Fault != Ended {
+			if reply := testwait.Receive(t, "the ended first answer's reply", replies); reply.Fault != Ended {
 				t.Fatalf("the first answer = %+v; want it ended", reply)
 			}
 			record := recordOf(t, first.Question.ID, gh.call)
@@ -283,9 +285,9 @@ func TestAnswerAgainListsEveryRecordOfTheQuestion(t *testing.T) {
 	first := r.request()
 	replies := make(chan Reply, 1)
 	go func() { replies <- r.answer(first) }()
-	<-held
+	testwait.Receive(t, "the stand-in to hold the model call", held)
 	r.engine.End(r.session)
-	if reply := <-replies; reply.Fault != Ended {
+	if reply := testwait.Receive(t, "the ended first answer's reply", replies); reply.Fault != Ended {
 		t.Fatalf("the first answer = %+v; want it ended", reply)
 	}
 	made := r.gh.made()

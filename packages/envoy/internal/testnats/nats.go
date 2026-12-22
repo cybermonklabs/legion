@@ -114,18 +114,19 @@ func init() {
 // TestMain: os.Exit(testnats.Main(m)). A TestMain that composes with another fixture's Main calls
 // MainRun instead.
 func Main(m *testing.M) int {
-	return MainRun(m.Run)
+	return MainRun(func() int { return testwait.Run(m) })
 }
 
 // MainRun runs the package's tests through run, then shuts the shared server down and removes its
 // store if a test started it, and returns the exit code. A package whose tests use URL calls it
-// from TestMain, directly or composed with another fixture's Main:
-// os.Exit(storetest.Run(func() int { return testnats.MainRun(m.Run) })).
+// from TestMain, directly or composed with another fixture's Main, with a run that runs the tests
+// through testwait.Run:
+// os.Exit(storetest.Run(func() int { return testnats.MainRun(func() int { return testwait.Run(m) }) })).
 func MainRun(run func() int) int {
 	mainRuns = true
 	code := run()
 	if sharedCleanup != nil {
-		sharedCleanup.run()
+		sharedCleanup.runAfterTests()
 		if sharedCleanup.failed && code == 0 {
 			code = 1
 		}
@@ -144,7 +145,7 @@ func MainRun(run func() int) int {
 func URL(t testing.TB) string {
 	t.Helper()
 	if !mainRuns {
-		t.Fatal("testnats: the package's TestMain must return testnats.Main(m) or testnats.MainRun(m.Run), which shuts the shared NATS server down")
+		t.Fatal("testnats: the package's TestMain must return testnats.Main(m), or testnats.MainRun(run) with a run that calls testwait.Run(m), which shuts the shared NATS server down")
 	}
 	return sharedServer(t).url(t)
 }
@@ -190,22 +191,50 @@ type sharedTB struct {
 	testing.TB
 	cleanups []func()
 	failed   bool
+	// afterTests is set once the cleanups run after the last test (runAfterTests), when m.Run has
+	// turned testing's alarm off: then their waits end at the test binary's deadline (Deadline).
+	afterTests bool
+	// report is where Errorf writes: stderr when nil, or what a row of this package reads.
+	report io.Writer
 }
 
 func (s *sharedTB) Cleanup(clean func()) { s.cleanups = append(s.cleanups, clean) }
 
 func (s *sharedTB) Errorf(format string, args ...any) {
 	s.failed = true
-	fmt.Fprintf(os.Stderr, format+"\n", args...)
+	report := s.report
+	if report == nil {
+		report = os.Stderr
+	}
+	fmt.Fprintf(report, format+"\n", args...)
 }
 
 // Deadline is the deadline of the test sharedTB stands in for, when it has one, so the shared
-// server's start waits as long as that test may run (awaitReady).
+// server's start waits as long as that test may run (awaitReady). After the last test
+// (runAfterTests) every wait there gives up at the test binary's deadline itself rather than
+// testwait's margin before it (testwait.DeadlineGivingUpAt): the margin is room for go test's
+// alarm, which m.Run has turned off by then. That deadline is the earlier of the test's, where it
+// has one (a benchmark has none), and the one a TestMain counts (testwait.MainDeadline): when go
+// test's alarm rings, or, for a Bazel target given a deadline, the end of bazel/sh/deadline.sh's
+// budget where that comes first, which ends the script's lead before the TERM it sends (5 s, or
+// less for a deadline under 6 s, whose budget it floors at 1 s; the exported end is rounded down).
+// So a shutdown that has not ended by then is reported, naming the server, before that TERM.
 func (s *sharedTB) Deadline() (time.Time, bool) {
+	var deadline time.Time
+	bounded := false
 	if timed, ok := s.TB.(interface{ Deadline() (time.Time, bool) }); ok {
-		return timed.Deadline()
+		deadline, bounded = timed.Deadline()
 	}
-	return time.Time{}, false
+	if !s.afterTests {
+		return deadline, bounded
+	}
+	if counted, ok := testwait.MainDeadline(); ok && (!bounded || counted.Before(deadline)) {
+		deadline, bounded = counted, true
+	}
+	if !bounded {
+		return time.Time{}, false
+	}
+	return testwait.DeadlineGivingUpAt(deadline), true
 }
 
 // run runs the cleanups the shared server registered, the most recent first, as testing does.
@@ -213,6 +242,15 @@ func (s *sharedTB) run() {
 	for i := len(s.cleanups) - 1; i >= 0; i-- {
 		s.cleanups[i]()
 	}
+}
+
+// runAfterTests runs the cleanups as run does, once the last test has ended (MainRun, and
+// StartUnbound's stop, which a TestMain runs after m.Run). Their waits then end at the test
+// binary's deadline rather than a margin before it (Deadline), so a shutdown that ends between
+// the two, as one may where the last test ended near that deadline, fails nothing.
+func (s *sharedTB) runAfterTests() {
+	s.afterTests = true
+	s.run()
 }
 
 // accountServer is a NATS server that hands each test a JetStream account no earlier test used.
@@ -482,23 +520,28 @@ func (s *Server) Connz() (*natsserver.Connz, error) {
 
 // Stop shuts the server down, as stopping a server an operator restarts does, and keeps its store
 // and its URL for the Start that follows. Stopping a stopped server does nothing. A shutdown that
-// has not ended within shutdownWait fails t (stop says how).
+// has not ended when every wait for a fact gives up fails t (stop says how).
 func (s *Server) Stop(t testing.TB) {
 	t.Helper()
 	s.stop(t)
 }
 
-// shutdownWait is how long stop waits for the server's shutdown to end before it fails the test:
-// testwait.CleanupShare, the share of the margin before go test's alarm that a cleanup may wait for
-// what it has just ended, since the cleanup start registers stops each server so.
-const shutdownWait = testwait.CleanupShare
-
-// stop shuts the running server down and waits for the shutdown to end, for at most shutdownWait.
+// stop shuts the running server down and waits for the shutdown to end, up to the moment every
+// wait for a fact gives up: the test binary's deadline less testwait's margin (testwait.GiveUpAt),
+// or the deadline itself after the last test, when testing's alarm no longer runs
+// (sharedTB.runAfterTests). Where no wait has an end, under -timeout 0 with no bazel/sh/deadline.sh
+// budget (LEGION_DEADLINE_END), whether tests still run or not, it waits for as long as the
+// shutdown takes.
 // nats-server's Shutdown waits for every goroutine of the server's own, each client's read loop
-// among them, with no bound, so one that never returns would hold the test to go test's alarm.
-// Past shutdownWait stop fails t with Errorf, naming the server and its store, with every
-// goroutine's stack, and returns while the shutdown goes on. It calls no method of t that ends the
-// test, so a caller may run it on a goroutine of its own.
+// among them, with no bound: on a loaded machine a shutdown that ends takes as long as the machine
+// gives it, and one that never returns would hold the test to go test's alarm. At that moment
+// stop fails t with Errorf, naming the server and its store and how long it waited, with every
+// goroutine's stack, and returns while the shutdown goes on; the margin left is for the test's
+// report and its other cleanups. A shutdown that ended beside the timer counts as ended. It calls
+// no method of t that ends the test, so a caller may run it on a goroutine of its own. Such a
+// caller waits for its return before the test ends, in a cleanup if a failure can end the test
+// first: its report can come as late as the give-up, and testing panics at a failure reported to a
+// test that has ended.
 func (s *Server) stop(t testing.TB) {
 	t.Helper()
 	srv := s.detach()
@@ -511,23 +554,34 @@ func (s *Server) stop(t testing.TB) {
 		srv.Shutdown()
 		srv.WaitForShutdown()
 	}()
-	timer := time.NewTimer(shutdownWait)
-	defer timer.Stop()
+	began := time.Now()
+	var expired <-chan time.Time
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		timer := time.NewTimer(time.Until(end))
+		defer timer.Stop()
+		expired = timer.C
+	}
 	select {
 	case <-down:
-	case <-timer.C:
-		name := s.url
-		if s.name != "" {
-			name = s.name + " at " + s.url
-		}
-		for size := 1 << 20; ; size *= 2 {
-			stacks := make([]byte, size)
-			n := runtime.Stack(stacks, true)
-			if n < len(stacks) {
-				t.Errorf("the NATS server %s (store %s) had not shut down %s after its stop began; every goroutine:\n%s",
-					name, s.store, shutdownWait, stacks[:n])
-				return
-			}
+		return
+	case <-expired:
+	}
+	select {
+	case <-down:
+		return
+	default:
+	}
+	name := s.url
+	if s.name != "" {
+		name = s.name + " at " + s.url
+	}
+	for size := 1 << 20; ; size *= 2 {
+		stacks := make([]byte, size)
+		n := runtime.Stack(stacks, true)
+		if n < len(stacks) {
+			t.Errorf("the NATS server %s (store %s) had not shut down %s after its stop began, when every wait for a fact gives up; every goroutine:\n%s",
+				name, s.store, time.Since(began).Round(time.Millisecond), stacks[:n])
+			return
 		}
 	}
 }
@@ -548,13 +602,16 @@ func (s *Server) detach() *natsserver.Server {
 // accepting clients, hands off the JetStream leaderships it holds, and closes its clients over its
 // lame-duck window (rigLameDuck), so they move to the other servers they know rather than all at
 // once. It returns once the server has shut down, keeping its store and URL for a later Start as
-// Stop does, and has no bound of its own, where Stop has shutdownWait. A stopped server does
-// nothing. It takes no t, so a caller may run it on a goroutine of its own while the test's
-// goroutine waits for the clients to move, and wait for its end there (testwait.Receive on a
-// channel it closes after). It returns only once the lame duck itself has returned, which shuts
-// JetStream down, writing every stream's state to the store, before it shuts the server down, so
-// the cleanup start registers never removes that store under it. It returns nil: the error result
-// is main's, from when a lame duck had a bound of its own.
+// Stop does, and has no bound of its own, where Stop's wait ends when every wait for a fact gives
+// up. A stopped server does nothing. It takes no t, so a caller may run it on a goroutine of its
+// own while the test's goroutine waits for the clients to move, and wait for its end there
+// (testwait.Receive on a channel it closes after). It returns only once the lame duck itself has
+// returned, which shuts JetStream down, writing every stream's state to the store, before it shuts
+// the server down. It takes the server off s first, so the cleanup start registers, which stops
+// the server s holds and then removes its store, finds none and removes the store under a lame
+// duck still running then: a caller on a goroutine of its own whose test a failure can end first
+// waits for LameDuck's return in a cleanup it registers after start, which runs before start's.
+// It returns nil: the error result is main's, from when a lame duck had a bound of its own.
 // A2's callers still use this error result; A2 deletes it with its last caller.
 func (s *Server) LameDuck() error {
 	srv := s.detach()
@@ -1460,9 +1517,10 @@ func Start(t testing.TB) (*Server, string) {
 // StartUnbound runs a NATS server with JetStream as Start does, whose life is not t's: t's end
 // leaves it running, and stop, which its caller runs once, from its TestMain after the last test,
 // shuts it down, closes its relay and removes its directory, as Start's cleanup does at a test's
-// end. stop writes what it could not do to stderr and answers an error saying so. It is for a pool
-// that hands one server to one test after another. A start that fails fails t, as Start's does,
-// and leaves nothing behind.
+// end. Since no alarm runs then, stop waits for the server's shutdown up to the test binary's
+// deadline itself (runAfterTests). stop writes what it could not do to stderr and answers an
+// error saying so. It is for a pool that hands one server to one test after another. A start that
+// fails fails t, as Start's does, and leaves nothing behind.
 func StartUnbound(t testing.TB) (server *Server, stop func() error) {
 	t.Helper()
 	held := &sharedTB{TB: t}
@@ -1476,7 +1534,7 @@ func StartUnbound(t testing.TB) (server *Server, stop func() error) {
 	server = start(held, "", []string{"-js"})
 	started = true
 	return server, func() error {
-		held.run()
+		held.runAfterTests()
 		if held.failed {
 			return fmt.Errorf("the NATS server at %s did not shut down cleanly: its reasons are above", server.URL())
 		}
@@ -1821,21 +1879,22 @@ func timedOut(err error) bool {
 	return errors.As(err, &timeout) && timeout.Timeout()
 }
 
-// endDial is the dial of each connect a wait on a server's own fact makes (Connect, awaitAuth,
-// awaitSeed, AwaitConnectSeed, and the test files' connectWithoutJetStream and socketDialer): a
-// dial with nats.go's default timeout, as nats.go's own dialer makes it (nats.go v1.55.0
+// endDial is the dial of each connect a wait on a server's own fact makes (connectAs, which
+// Connect and Cluster.AwaitReady call, awaitAuth, AwaitConnectSeed, and awaitSeed in callout.go):
+// a dial with nats.go's default timeout, as nats.go's own dialer makes it (nats.go v1.55.0
 // nats.go:2017-2020), whose connection carries end, the wait's end (testDeadline), as its
-// deadline. nats.go runs a wss:// URL's TLS handshake on the dialled connection (createConn,
-// wsInitHandshake and makeTLSConn: nats.go:2549-2550, ws.go:598-603, nats.go:2600-2601) before it
-// sets its connect's own deadline (processConnectInit, nats.go:2944), so with no deadline from the
-// dial a server that accepts and sends nothing would hold the connect, and the wait asking it, past
-// end, to go test's timeout panic; with it the handshake ends at end, and the wait fails naming the
-// connect. A dial begun later than nats.go's default timeout before end, the one more ask a wait
-// makes once end has passed among them, carries that timeout from the dial instead, so that ask is
-// still answered. The deadline bounds the connect alone: processConnectInit sets its own over it
-// before its first read or write of a nats:// URL, and clears both before the connect returns
-// (nats.go:2944-2945), and with NoReconnect, which each such connect sets, no later dial is made.
-// Under -timeout 0, where a wait has no end, the connection carries no deadline.
+// deadline. nats.go runs a wss:// URL's TLS handshake on the
+// dialled connection (createConn, wsInitHandshake and makeTLSConn: nats.go:2549-2550,
+// ws.go:598-603, nats.go:2600-2601) before it sets its connect's own deadline (processConnectInit,
+// nats.go:2944), so with no deadline from the dial a server that accepts and sends nothing would
+// hold the connect, and the wait asking it, past end, to go test's timeout panic; with it the
+// handshake ends at end, and the wait fails naming the connect. A dial begun later than nats.go's
+// default timeout before end, the one more ask a wait makes once end has passed among them, carries
+// that timeout from the dial instead, so that ask is still answered. The deadline bounds the
+// connect alone: processConnectInit sets its own over it before its first read or write of a
+// nats:// URL, and clears both before the connect returns (nats.go:2944-2945), and with
+// NoReconnect, which each such connect sets, no later dial is made. Under -timeout 0, where a wait
+// has no end, the connection carries no deadline.
 //
 // The dial and its deadline read the wall clock, as testDeadline does. The connection keeps the
 // deadline its dial gave it, and the read deadline it carries now (deadlineConn), for a row to
@@ -2031,8 +2090,7 @@ func Context(t testing.TB) context.Context {
 }
 
 // waitForJetStream retries a real JetStream operation until the end of a wait on a server's own
-// fact (until, testDeadline), rather than trusting a successful core-NATS connect. Kept separate
-// so its transient boundary has a direct unit test.
+// fact (until, testDeadline), rather than trusting a successful core-NATS connect.
 func waitForJetStream(t testing.TB, check func() error) {
 	t.Helper()
 	until(t, boundOf(t), "JetStream to answer an operation", func() (error, bool) {

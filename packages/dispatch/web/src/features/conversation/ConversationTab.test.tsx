@@ -67,6 +67,7 @@ import type {
 } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
+import * as askCard from "../inbox/AskCard";
 import { CONTROL_LABELS } from "../issue-page/page-words";
 import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
@@ -79,6 +80,7 @@ import { writesOf } from "../writes/write-store";
 import { ConversationTab } from "./ConversationTab";
 import { conversationCommentsQuery } from "./conversation-comments";
 import { answeredWithErrorGuidance, safeRetryGuidance } from "./delivery";
+import * as nearCards from "./near-cards";
 import * as tabValues from "./tab-values";
 import { threadReplySendKey } from "./usePhoneThread";
 
@@ -376,6 +378,111 @@ test("the read mark watches the newest conversation alone, and only while the ta
   }
 });
 
+test.each([
+  ["keeps focus on a plain link", true],
+  ["keeps 14 selected characters on a plain link", false],
+] as const)(
+  "a held Conversation card %s and keeps code scroll when near",
+  async (_label, focus) => {
+    const viewport = installIntersectionObserver();
+    const stub = stubLists({
+      messages: [
+        thread(
+          message("held-link", {
+            body: "[External link text](https://example.test/viewport-focus)\n\n```\nA code block\n```",
+            created_at: "2026-09-09T00:00:00Z",
+          })
+        ),
+        ...Array.from({ length: 21 }, (_, index) =>
+          thread(message(`new-${index}`, { created_at: "2026-09-09T00:05:00Z" }))
+        ),
+      ],
+    });
+    const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+    try {
+      const link = await screen.findByRole("link", { name: "External link text" });
+      const card = viewport.observed().find((element) => element.contains(link));
+      const pre = card?.querySelector("pre");
+      const text = link.firstChild;
+      const selection = document.getSelection();
+      if (!card || !pre || !text || !selection)
+        throw new Error("missing held content or selection");
+      if (focus) {
+        link.focus();
+        expect(link).toHaveFocus();
+      }
+      selection.setBaseAndExtent(text, 0, text, 14);
+      const selected = selection.toString();
+      expect(selected).toHaveLength(14);
+      pre.scrollLeft = 35;
+      await act(async () => viewport.show(card));
+      expect(link.isConnected).toBe(true);
+      if (focus) expect(link).toHaveFocus();
+      expect(selection.anchorNode === text).toBe(true);
+      expect(selection.toString()).toBe(selected);
+      expect(card.querySelector("pre") === pre).toBe(true);
+      expect(pre.scrollLeft).toBe(35);
+    } finally {
+      view.unmount();
+      stub.restore();
+      viewport.restore();
+    }
+  }
+);
+
+test("a held Conversation card waits until near to read its GitHub snippet and pull request", async () => {
+  const viewport = installIntersectionObserver();
+  const blob = "https://github.com/acme/conversation/blob/main/file.ts#L1-L3";
+  const pull = "https://github.com/acme/conversation/pull/42";
+  const snippetRead = spyOn(api, "getGitHubSnippet").mockResolvedValue({
+    metadata: { deadline: Date.now() + 60_000, repositoryId: "31" },
+    snippet: {
+      commit: "0123456789abcdef0123456789abcdef01234567",
+      lines: ["const fromConversation = true;"],
+      path: "file.ts",
+    },
+  });
+  const pullRead = spyOn(api, "githubRest").mockResolvedValue(
+    Response.json({ title: "Conversation pull request" })
+  );
+  const stub = stubLists({
+    messages: [
+      thread(message("snippet", { body: blob, created_at: "2026-09-09T00:00:00Z" })),
+      thread(message("pull", { body: pull, created_at: "2026-09-09T00:00:01Z" })),
+      ...Array.from({ length: 21 }, (_, index) =>
+        thread(message(`new-${index}`, { created_at: "2026-09-09T00:05:00Z" }))
+      ),
+    ],
+  });
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  try {
+    const [snippet, pullCard] = await waitFor(() => {
+      const snippet = view.container.querySelector('[data-turn="message:snippet"]');
+      const pullCard = view.container.querySelector('[data-turn="message:pull"]');
+      if (snippet === null || pullCard === null) throw new Error("Conversation cards are missing");
+      expect(snippet.querySelector("a")).not.toBeNull();
+      expect(pullCard.querySelector("a")).not.toBeNull();
+      expect(viewport.observed()).toContain(snippet);
+      expect(viewport.observed()).toContain(pullCard);
+      return [snippet, pullCard] as const;
+    });
+    expect(snippetRead).not.toHaveBeenCalled();
+    expect(pullRead).not.toHaveBeenCalled();
+    await act(async () => {
+      viewport.show(snippet);
+      viewport.show(pullCard);
+    });
+    expect(await screen.findByText("const fromConversation = true;")).toBeTruthy();
+    expect(await screen.findByText("Conversation pull request")).toBeTruthy();
+  } finally {
+    view.unmount();
+    stub.restore();
+    viewport.restore();
+    snippetRead.mockRestore();
+    pullRead.mockRestore();
+  }
+});
+
 test("Conversation holds Reply while its composer sends", async () => {
   const user = userEvent.setup();
   const sent = Promise.withResolvers<Comment>();
@@ -628,7 +735,8 @@ test("agent authors render the registry title and fall back to a short id", asyn
   }
 });
 
-// Each issue a status change's option moves or unlinks, and each issue R25's fix changes, gets a
+// Each issue a status change's option moves or unlinks, and each closed issue that a reopen moves
+// to in progress, gets a
 // comment written as Dispatch's system actor: no person and no session. Its thread names it as
 // `AgentName` names every actor that is not a session, by its id, and reads no registry for it.
 test("a comment from Dispatch's system actor shows its author", async () => {
@@ -1461,6 +1569,40 @@ test("landing on a reply under an ask marks that ask's card and the reply's own 
   }
 });
 
+test("refreshing the conversation's asks redraws only the card whose row changed", async () => {
+  const unchanged = askRow({ id: "ask-unchanged", question: "Keep this question?" });
+  const changed = askRow({ id: "ask-changed", question: "Original question?" });
+  const stub = stubLists({ asks: [unchanged, changed] });
+  const draw = spyOn(askCard, "AskCard");
+  const held = spyOn(nearCards, "HeldUntilNear");
+  const queryClient = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+  const queryKey = ["asks", "CORE-1", "thread"];
+
+  try {
+    await screen.findByText("Keep this question?");
+    await screen.findByText("Original question?");
+    const originalStamp = queryClient.getQueryState(queryKey)?.dataUpdatedAt;
+    expect(originalStamp).toBeGreaterThan(0);
+    draw.mockClear();
+    held.mockClear();
+
+    stub.lists.asks = [structuredClone(unchanged), { ...changed, question: "Revised question?" }];
+    setSystemTime(new Date(now + 100));
+    await act(() => queryClient.invalidateQueries({ queryKey, exact: true }));
+
+    await screen.findByText("Revised question?");
+    expect(queryClient.getQueryState(queryKey)?.dataUpdatedAt).toBeGreaterThan(originalStamp ?? 0);
+    expect(draw.mock.calls.map(([props]) => props.ask.id)).not.toContain("ask-unchanged");
+    expect(held.mock.calls.map(([props]) => props.id)).not.toContain("ask:ask-unchanged");
+  } finally {
+    view.unmount();
+    draw.mockRestore();
+    held.mockRestore();
+    stub.restore();
+  }
+});
+
 // A thread the reader has open is in their hand: resolving its comment leaves the card, its open
 // thread and the reply they are writing where they are, whatever the filter would do with it,
 // until they close the thread.
@@ -1534,6 +1676,42 @@ test("a refused Resolve keeps the thread and its reply, and the one that lands c
   } finally {
     view.unmount();
     resolveComment.mockRestore();
+    stub.restore();
+  }
+});
+
+test("changing an ask does not redraw a comment whose Resolve failure is unchanged", async () => {
+  const user = userEvent.setup();
+  const ask = askRow({ question: "Original question?" });
+  const stub = stubLists({
+    asks: [ask],
+    comments: [comment("root-comment", { body: "Root comment" })],
+  });
+  const resolve = spyOn(api, "resolveComment").mockRejectedValue(
+    new ApiError(409, { error: "Could not resolve the comment." })
+  );
+  const held = spyOn(nearCards, "HeldUntilNear");
+  const queryClient = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+  try {
+    await screen.findByText("Original question?");
+    await user.click(await screen.findByRole("button", { name: "Expand thread" }));
+    await user.click(await screen.findByRole("button", { name: "Resolve" }));
+    await screen.findByText("Could not resolve the comment.");
+    held.mockClear();
+
+    stub.lists.asks = [{ ...ask, question: "Revised question?" }];
+    await act(() =>
+      queryClient.invalidateQueries({ queryKey: ["asks", "CORE-1", "thread"], exact: true })
+    );
+
+    await screen.findByText("Revised question?");
+    expect(screen.getByText("Could not resolve the comment.")).toBeInTheDocument();
+    expect(held.mock.calls.map(([props]) => props.id)).not.toContain("comment:root-comment");
+  } finally {
+    view.unmount();
+    held.mockRestore();
+    resolve.mockRestore();
     stub.restore();
   }
 });

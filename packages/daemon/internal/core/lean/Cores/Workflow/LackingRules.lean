@@ -80,13 +80,13 @@ theorem joinedCurrent_of {tasks : List Task} {t : Task} (hr : (joinInputs tasks 
       · simp [h])]
   rfl
 
-theorem containsAttestationHeads_of {s : State} {t : Task}
+theorem heldAttestationHeads_of {s : State} {t : Task}
     (h : ∀ a ∈ s.evidence, a.task ∈ implementationInputs s.tasks t → a.verdict = VerdictPass →
       reads s.tasks a.attester t.id = false → (taskOf s.tasks a.task).2 = true →
       (taskOf s.tasks a.task).1.passedHead = a.sourceHead →
       t.joinedHead = a.readHead ∨ headOf t.joinedInputs (attestationKey a) = a.readHead) :
-    containsAttestationHeads s t = true := by
-  unfold containsAttestationHeads
+    heldAttestationHeads s t = true := by
+  unfold heldAttestationHeads
   simp only [Id.run_bind]
   rw [forIn_good s.evidence (fun a (_ : Option Bool × Unit) =>
         if (!(implementationInputs s.tasks t).contains a.task || a.verdict != VerdictPass ||
@@ -121,13 +121,25 @@ theorem containsAttestationHeads_of {s : State} {t : Task}
         · simp [h3])]
   rfl
 
+theorem containsAttestationHeads_of {s : State} {t : Task}
+    (h : ∀ a ∈ s.evidence, a.task ∈ implementationInputs s.tasks t → a.verdict = VerdictPass →
+      reads s.tasks a.attester t.id = false → (taskOf s.tasks a.task).2 = true →
+      (taskOf s.tasks a.task).1.passedHead = a.sourceHead →
+      t.joinedHead = a.readHead ∨ headOf t.joinedInputs (attestationKey a) = a.readHead) :
+    containsAttestationHeads s t = true := by
+  unfold containsAttestationHeads
+  rw [heldAttestationHeads_of h, Bool.or_true]
+
 /-- A task whose own head's read found every input its attesters need lacks none. -/
 theorem readFound_not_lacking {s : State} {T : Task} (h : ReadFound s T) : readLacksInput s T = false := by
   obtain ⟨-, -, h3, h4, h5⟩ := h
-  have hj := joinedCurrent_of h3 h4
-  have hc := containsAttestationHeads_of h5
-  unfold readLacksInput
-  simp [hj, hc]
+  cases hi : implements T
+  · unfold readLacksInput
+    simp [hi]
+  · have hj := joinedCurrent_of h3 h4
+    have hc := containsAttestationHeads_of (h5 (by simp [hi]))
+    unfold readLacksInput
+    simp [hj, hc]
 
 /-! ## What the finish keeps -/
 
@@ -175,7 +187,7 @@ theorem finishAttested_not_lacking (st : Stepping) (j : Nat)
   have hR := finishAttested_reads_own_head st j hd hp
   obtain ⟨he, hv, hf⟩ := finishAttested_keeps_read st
   obtain ⟨f1, f2, f3, f4⟩ := hf j
-  have hR' := ReadFound.congr hv he f1 f2 f3 f4 hR
+  have hR' := ReadFound.congr hv he f1 f2 f3 f4 (view_eq (getD_view hv j)).2.2.1 hR
   rw [readFound_not_lacking hR'] at hl
   exact absurd hl (by decide)
 
@@ -289,10 +301,12 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
   dsimp only
   cases hv : aTaskVerifies st.s.tasks
   case true =>
-    obtain ⟨L, hL, hids, hall⟩ := returnLacking_verifying st hc.1 hv
+    obtain ⟨L, hL, -, hids, hall, hframe⟩ := returnLacking_verifying st hc.1 hv
     rw [hL]
     refine ⟨by simpa using congrArg List.length hids, fun j hj => ⟨fun _ h => absurd h (by decide),
-      fun _ h => absurd h (by decide), fun hr hu => (hall j hj).2.2 hr hu⟩, fun i => Nat.le_of_eq rfl⟩
+      fun _ h => absurd h (by decide), fun hr hu => (hall j hj).2.2 hr hu⟩, fun i => ?_⟩
+    simp only [Rows.starts, Rows.count, hframe.1, List.countP_append]
+    omega
   have hnd := hc.1
   let X := fun j => st.s.tasks.getD j default
   let P : Nat → Stepping → Prop := fun n x =>
@@ -407,13 +421,19 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
       have hguard : (returnsLacking st.s (st.s.tasks.getD n default) &&
           lastImplementation (lackingTask x (st.s.tasks.getD n default)) != 0) = false := by
         rw [hr', Bool.false_and]
-      by_cases hu : rejoinsUnread st.s (X n) = true
-      · -- the pass rejoins the task at `n` (LEGION's decision of 2026-12-17 08:05Z)
+      by_cases hq : (rejoinsUnread st.s (X n) && !(X n).line.isEmpty) = true
+      · -- the pass rejoins the task at `n` when its current line is nonempty
+        have hu : rejoinsUnread st.s (X n) = true := by
+          simp only [Bool.and_eq_true] at hq
+          exact hq.1
         have hi : implements (X n) = false := not_implements_of_rejoinsUnread hu
-        have hu' : rejoinsUnread st.s (st.s.tasks.getD n default) = true := hu
+        have hq' : (rejoinsUnread st.s (st.s.tasks.getD n default) &&
+            !(lackingTask x (st.s.tasks.getD n default)).line.isEmpty) = true := by
+          rw [hlt]
+          exact hq
         have hstepEq : lackingStep st.s (st.s.tasks.getD n default) x = rejoinAttester x n := by
           unfold lackingStep
-          simp only [hguard, hu', Bool.false_eq_true, ↓reduceIte]
+          simp only [hguard, hq', Bool.false_eq_true, ↓reduceIte]
           rw [hkk]
         rw [hstepEq]
         have hvx : aTaskVerifies x.s.tasks = false := by
@@ -467,20 +487,50 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
             exact absurd ⟨Nat.lt_succ_self _, Or.inr hu⟩ hnot
           · rw [hothers j hjn']
             exact (hall j hj).2.2 fun ⟨h1, h2⟩ => hnot ⟨by omega, h2⟩
-      · -- the pass leaves the task at `n`
-        have hu' : rejoinsUnread st.s (st.s.tasks.getD n default) = false := Bool.eq_false_iff.mpr hu
-        have hstepEq : lackingStep st.s (st.s.tasks.getD n default) x = x := by
+      · -- With no rejoinable line, the pass may ask a forward read; it writes no task and removes no start.
+        have hq' : (rejoinsUnread st.s (st.s.tasks.getD n default) &&
+            !(lackingTask x (st.s.tasks.getD n default)).line.isEmpty) = false := by
+          rw [hlt]
+          exact Bool.eq_false_iff.mpr hq
+        have hstepEq : ∃ y, lackingStep st.s (st.s.tasks.getD n default) x = y ∧ y.s.tasks = x.s.tasks ∧
+            (∀ i, Rows.starts i x ≤ Rows.starts i y) := by
           unfold lackingStep
-          simp only [hguard, hu', Bool.false_eq_true, ↓reduceIte]
-        rw [hstepEq]
-        refine ⟨hcx, hids, fun j hj => ⟨fun hjn hrj => ?_, fun hjn huj => ?_, fun hnot => ?_⟩, hst⟩
-        · by_cases hjn' : j = n
+          simp only [hguard, hq', Bool.false_eq_true, ↓reduceIte]
+          split
+          · refine ⟨_, rfl, readForward_tasks _ _ _, fun i => ?_⟩
+            rcases readForward_eq x (st.s.tasks.getD n default) (forwardWaits st.s (st.s.tasks.getD n default)).1 with
+              e | ⟨f, e, -⟩ <;> rw [e]
+            · exact Nat.le_refl _
+            · simp only [Rows.starts, Rows.count, emit, List.countP_append]
+              omega
+          · exact ⟨x, rfl, rfl, fun _ => Nat.le_refl _⟩
+        obtain ⟨y, hy, hyt, hys⟩ := hstepEq
+        rw [hy]
+        have hgy : ∀ j, y.s.tasks.getD j default = x.s.tasks.getD j default := fun j => by rw [hyt]
+        have hcy := contract_congr (b := y.s) hcx (by rw [hyt]) fun j _ => by rw [hgy]; exact ⟨rfl, rfl⟩
+        refine ⟨hcy.1, hcy.2.trans hids, fun j hj => ⟨fun hjn hrj => ?_, fun hjn huj => ?_, fun hnot => ?_⟩,
+          fun i => Nat.le_trans (hst i) (hys i)⟩
+        · rw [hgy]
+          by_cases hjn' : j = n
           · subst hjn'; exact absurd hrj hr
-          · exact (hall j hj).1 (by omega) hrj
-        · by_cases hjn' : j = n
-          · subst hjn'; exact absurd huj hu
+          · obtain ⟨h1, h2, h3⟩ := (hall j hj).1 (by omega) hrj
+            exact ⟨h1, Nat.lt_of_lt_of_le h2 (hys _), h3⟩
+        · rw [hgy]
+          by_cases hjn' : j = n
+          · subst hjn'
+            have hl : (X j).line = [] := by
+              cases hline : (X j).line with
+              | nil => simp [hline]
+              | cons a as =>
+                exfalso
+                apply hq
+                simp [huj, hline]
+            have hok : (stepAt (X j) (firstAttesting (X j))).2 = false := stepAt_nil hl
+            rw [hxn]
+            exact ⟨fun h => by rw [hok] at h; contradiction, fun _ => rfl⟩
           · exact (hall j hj).2.1 (by omega) huj
-        · by_cases hjn' : j = n
+        · rw [hgy]
+          by_cases hjn' : j = n
           · subst hjn'; exact hxn
           · exact (hall j hj).2.2 fun ⟨h1, h2⟩ => hnot ⟨by omega, h2⟩
 
@@ -511,7 +561,7 @@ def HeldRecorded (pass : Stepping → Stepping) : Prop :=
 /-- The copy's settle holds each task its return cases name while a task verifies, the task's wait recorded. -/
 theorem returnLacking_holds : HeldRecorded returnLacking := by
   intro st hc hv j hj hr
-  obtain ⟨L, hL, -, hall⟩ := returnLacking_verifying st hc.1 hv
+  obtain ⟨L, hL, -, -, hall, -⟩ := returnLacking_verifying st hc.1 hv
   rw [hL]
   have h0 : lastImplementation (st.s.tasks.getD j default) ≠ 0 :=
     (lastImplementation_spec _ (hc.2.2 _ (getD_mem hj))).2 (implements_of_returnsLacking hr)
@@ -528,6 +578,7 @@ def RejoinRecordsHold (rj : Stepping → Nat → Stepping) : Prop :=
 /-- The copy's rejoin holds such a task while a task verifies, its wait recorded. -/
 theorem rejoinAttester_records : RejoinRecordsHold rejoinAttester := by
   intro x n hn hv hi hok
+  show (rejoinAttester x n).s.tasks.getD n default = _
   rw [rejoin_verifying x n hi hok hv]
   exact waitVerifying_getD_self x n hn
 

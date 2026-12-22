@@ -671,6 +671,25 @@ function lineGeometry(): { readAtHeights: string[]; restore: () => void } {
   };
 }
 
+test("the first key in an empty inline reply fits without resetting its height", async () => {
+  const user = userEvent.setup();
+  const geometry = lineGeometry();
+  const host = renderField(dispatchWritingBox("margin-thread-reply", "comment"), true);
+  try {
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    await user.click(field);
+    geometry.readAtHeights.length = 0;
+
+    await user.keyboard("a");
+
+    expect(field.value).toBe("a");
+    expect(geometry.readAtHeights).toEqual(["26px"]);
+  } finally {
+    host.restore();
+    geometry.restore();
+  }
+});
+
 // Text only added can take more lines but never fewer. A replacement can take fewer though it
 // makes the text longer - here line breaks under a selection, replaced by more characters - so it
 // fits the box from `auto`, and the box shrinks.

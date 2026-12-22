@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // A provider error's take-back whose write the store does not take, where the store goes on taking
@@ -196,7 +197,7 @@ func TestABusyRefusalsTakeBackTheStoreRefusedSurvivesARestart(t *testing.T) {
 	h.store.fail("PutDelivery", errBoom)
 	gated.FailPrompt(busyRefusal())
 	gated.release <- struct{}{}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	wantTakeBackPending(h, task)
 	// No connection takes the send the turn's end makes, so the task waits for the next one.
 	h.conns.Remove(h.token)
@@ -220,14 +221,14 @@ func TestABusyRefusalsTakeBackTheStoreRefusedSurvivesARestart(t *testing.T) {
 	}
 }
 
-// A refused adoption finds the task unconfirmed. When its delivery write fails owed, the
-// operator's suspension can still write the claim alone and leave the task pending. There is no
+// A refused prompt finds the task unconfirmed. When its delivery write fails owed, the operator's
+// suspension can still write the claim alone and leave the task pending. There is no
 // confirmation in the store to take back. The negative control sets the carry anyway: the
 // suspension's write then carries the delivery and fails, leaving the stored claim ready.
 func TestARefusalsTakeBackOfAnUnconfirmedTaskCarriesNothing(t *testing.T) {
 	t.Parallel()
-	h := adoptingHarness(t)
-	h.rt.FailAdoptWorkingCopy(adoptRefusal(staleLockRefusal))
+	h := readyHarness(t)
+	h.conn.FailPrompt(promptRefusal(agentRefusal))
 	const task = "the task"
 	h.must(RequestDeliver{Claim: h.token, Task: task, Phase: phase.Implementing})
 	wantTakeBackPending(h, task)

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ghtool"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
@@ -320,7 +322,9 @@ type rig struct {
 	tick atomic.Int64
 }
 
-func TestMain(m *testing.M) { os.Exit(testpg.Main("legion_answerloop_test", m.Run)) }
+func TestMain(m *testing.M) {
+	os.Exit(testpg.Main("legion_answerloop_test", func() int { return testwait.Run(m) }))
+}
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
@@ -398,7 +402,7 @@ func newRig(t *testing.T) *rig {
 		Answers: config.Answers{Bounds: config.AnswerBounds{
 			Answer: 180 * time.Second, ModelCalls: 8, OutputTokens: 4000, GHCall: 30 * time.Second, GHOutputChars: 60000, GHCalls: 20, Concurrent: 4, DailyUSD: 50,
 		}},
-		Store: st, Dispatch: dispatch.New(r.dispatch.URL, dispatch.BearerTransport("dispatch-token", nil)), Envoy: notify.New(r.listener.URL, "envoy-token"),
+		Store: st, Dispatch: dispatch.New(r.dispatch.URL, dispatchtest.Contract, dispatch.BearerTransport("dispatch-token", nil)), Envoy: notify.New(r.listener.URL, "envoy-token"),
 		Gate: r.gate, Tools: toolsFunc(func(ghtool.Agent) Tool { return r.tool }),
 		Issues: issuesFunc(func(issue string) IssueFacts {
 			return IssueFacts{Recorded: true, DispatchStatus: "done", Phase: "done", Repository: ghrepo.MustParse("acme/widgets"),
@@ -486,9 +490,16 @@ func (r *rig) receive(h intake.Handoff) {
 // drain works every question the loop can work now, each conversation's in order.
 func (r *rig) drain() {
 	for range 3 {
-		r.loop.schedule(r.ctx)
-		r.loop.workers.Wait()
+		r.scheduleOnce()
 	}
+}
+
+// scheduleOnce runs one schedule of the loop and waits, within testwait's span, for the workers
+// it started to end.
+func (r *rig) scheduleOnce() {
+	r.t.Helper()
+	r.loop.schedule(r.ctx)
+	testwait.Returns(r.t, "the loop's workers of one schedule to end", r.loop.workers.Wait)
 }
 
 // questions is every question the store holds, by id.

@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  `merge-bot-check staging` reads a test leg's `bazel-bep-*` archive of any size up to 2 GiB. It
+  read each GitHub response into memory under a 64 MiB cap, so a real staging run, whose
+  `bazel-bep-test-arm64-1` archive was 158,258,774 bytes (run 50909085889), read UNKNOWN. Each
+  artifact archive, the record and failed-targets archives that `goal` and `untouched` read among
+  them, now downloads to a temporary file that is unlinked as soon as it is created, and the
+  checker reads from it only the entry it needs. An archive over 2 GiB is UNKNOWN: the refusal
+  names the size GitHub declares, or says the download passed 2 GiB. A download that stops early
+  names its cause. The 64 MiB cap still bounds JSON responses and each zip entry read.
+time: 2026-12-21T23:52:16Z
+custom:
+  Issue: pr11776

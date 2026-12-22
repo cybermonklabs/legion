@@ -303,8 +303,8 @@ export function issueResultsBody() {
   };
 }
 
-/** `POST /api/v1/issues/{key}/results`: the stored result and the pull-request body line Dispatch
- *  writes for it (`checkResultLine`), so every writer writes one grammar. */
+/** `POST /api/v1/issues/{key}/results`: the stored result and the result line Dispatch writes for
+ *  it (`checkResultLine`), so every writer writes one grammar. */
 export function checkResultRecordedBody() {
   return {
     result: checkResultBody(),
