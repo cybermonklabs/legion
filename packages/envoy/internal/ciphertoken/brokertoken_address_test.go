@@ -1,8 +1,9 @@
 // brokertoken_address_test.go drives the source address's introspection bucket
 // (DefaultAddressLimit) of the broker-token check: that it bounds a flood of tokens the broker
 // never issued before the broker, that its refusal is its own outcome, that a burst on one cold
-// token takes one request of it, and that only the broker's answer that a token is live gives the
-// request back, stamped with the verifier's own clock (R11, Verifier.known).
+// token takes one request of it, that only the broker's answer that a token is live gives the
+// request back, stamped with the verifier's own clock (R11, Verifier.known), and that a caller that
+// spends nothing is never answered the refusal of a flight it joined.
 package ciphertoken_test
 
 import (
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestAFloodOfDistinctUnknownTokensFromOneAddressIsBoundedBeforeTheBroker: the address bucket is
@@ -145,7 +147,7 @@ func TestRequestsArrivingAtOnceWithOneTokenCostOneIntrospection(t *testing.T) {
 
 // The three tests below hold R11 of INFRA-4425, the give-back rule Verifier.known states. Each
 // runs on newRig's default bucket (DefaultAddressLimit) and its held clock, which none of them
-// advances, so the bucket refills nothing and every answer falls inside one AffirmativeCacheTTL.
+// advances, so the bucket refills nothing and every answer falls inside its own validity.
 // Every request comes from one source address, presents a token no request before it presented,
 // and is sent only once the one before it has its answer.
 
@@ -312,5 +314,72 @@ func TestTheGiveBackIsStampedWithTheVerifiersClock(t *testing.T) {
 	notLive(limit.Burst, ciphertoken.ErrRateLimited)
 	if rig.broker.Count() != int64(limit.Burst+1) {
 		t.Fatalf("%d requests cost %d introspections, want %d: every one but the refused last", request, rig.broker.Count(), limit.Burst+1)
+	}
+}
+
+// TestLiveKeptUntilJoinedToARateLimitedFlightGetsTheBrokersAnswer: a caller that spends nothing
+// and joins the flight a spending caller opened from an address whose bucket is empty is not
+// answered that flight's ErrRateLimited, which says nothing of the token: it asks the broker
+// itself, spending nothing, and gets the live answer, while the spending caller is refused. The
+// bucket holds one request, which a token the broker does not know spends. The spending caller is
+// held inside the flight it opened, before the bucket is read, by the source address the flight
+// reads (Options.Address), until the LiveKeptUntil caller waits on that flight (flightContext).
+// The token's one introspection is then the LiveKeptUntil caller's own.
+func TestLiveKeptUntilJoinedToARateLimitedFlightGetsTheBrokersAnswer(t *testing.T) {
+	const token = "a-token-a-refused-request-and-a-socket-check-share"
+	atAddress, letGo := make(chan struct{}, 1), make(chan struct{})
+	rig := newRig(t, func(o *ciphertoken.Options) {
+		o.AddressLimit = ratelimit.Limit{Every: time.Hour, Burst: 1}
+		o.Address = func(r *http.Request) string {
+			if presented, _ := ciphertoken.Presented(r); presented == token {
+				select {
+				case atAddress <- struct{}{}:
+				default:
+				}
+				<-letGo
+			}
+			return sourceAddress(r)
+		}
+	})
+	release := sync.OnceFunc(func() { close(letGo) })
+	t.Cleanup(release)
+	caller := newSigner(t)
+	if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, "a-token-that-spends-the-bucket")); !errors.Is(err, ciphertoken.ErrNotActive) {
+		t.Fatalf("the request that spends the bucket answered %v, want ErrNotActive", err)
+	}
+	answer := liveToken(caller.jkt, time.Hour)
+	rig.broker.Says(token, answer)
+	asked := rig.broker.Count()
+
+	verified := make(chan error, 1)
+	go func() {
+		_, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
+		verified <- err
+	}()
+	testwait.Receive(t, "the spending request to open the token's flight and reach the bucket", atAddress)
+	type kept struct {
+		caller ciphertoken.Caller
+		until  time.Time
+		err    error
+	}
+	joined := newFlightContext(t)
+	checked := make(chan kept, 1)
+	go func() {
+		live, until, err := rig.verifier.LiveKeptUntil(joined, caller.at(resourcePath, token))
+		checked <- kept{live, until, err}
+	}()
+	testwait.Receive(t, "the LiveKeptUntil caller to join the spending request's flight", joined.joined)
+	release()
+
+	if err := testwait.Receive(t, "the spending request to be answered", verified); !errors.Is(err, ciphertoken.ErrRateLimited) {
+		t.Fatalf("the spending request from the emptied address answered %v, want ErrRateLimited", err)
+	}
+	got := testwait.Receive(t, "the LiveKeptUntil caller to be answered", checked)
+	if want := rig.clock.now().Add(time.Duration(*answer.ValidFor) * time.Second); got.err != nil || got.caller.Session != "ses_a1b2c3" || !got.until.Equal(want) {
+		t.Fatalf("LiveKeptUntil joined to the rate-limited flight = %+v, %v, %v; want the broker's live answer, kept until %v",
+			got.caller, got.until, got.err, want)
+	}
+	if introspections := rig.broker.Count() - asked; introspections != 1 {
+		t.Fatalf("the spending request and the LiveKeptUntil caller cost %d introspections, want 1: the LiveKeptUntil caller's own", introspections)
 	}
 }

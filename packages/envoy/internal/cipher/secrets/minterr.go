@@ -32,6 +32,10 @@ import (
 // nothing where there are none.
 // Owner is the secret's owner tag as the policy serves it, a profile's its source's: the account
 // the google-login minter holds each token of a login that declares its scopes to.
+// Person is the person the releasing session acts for, as record.CanonicalLogin answers the
+// session's operator, and "" for a session that acts for no person: a service's pod, a machine's
+// own session, and a person's pod BROKER_POD_OPERATORS no longer maps. Only the userdata minter
+// reads it, and it refuses a request without one.
 type MintRequest struct {
 	Name         string
 	Source       string
@@ -41,6 +45,7 @@ type MintRequest struct {
 	Owner        string
 	GoogleScopes []string
 	GitHub       *GitHubScope
+	Person       string
 
 	// Check asks the minter whether it could serve this request, without serving it; only the
 	// github-app minter reads it. A check mints exactly what a release would mint, by the same
@@ -60,6 +65,12 @@ type MintRequest struct {
 	// leaves its token live until it lapses. So a caller learns the verdict before it spends
 	// anything on the release itself.
 	Check bool
+
+	// Listed is the installations listing this release's GitHubApp.Metadata read from GitHub
+	// (Metadata.Listed), which the github-app minter mints from in place of listing the App's
+	// installations again, so a release whose check must mint lists them once; nil, and a listing
+	// of another App, has it list them for itself. Every other minter ignores it.
+	Listed *InstallationListing
 }
 
 // named is how a minter's refusal names the secret a release is for: its name, and, for a profile
@@ -99,12 +110,16 @@ type GitHubScope struct {
 // "<permission>" for a permission the installation holds none of, and "<permission>:<level>" for
 // one it holds at a lower level, which was asked for in place of the higher one. An account whose
 // cut left nothing out is not in it, and it is nil when the cut left nothing out on any account,
-// and for every other type.
+// and for every other type. Installations is each GitHub App installation a github-app or
+// github-installations token of installations was minted or served for, in account order: for a
+// value-token profile its one installation, beside the bare token of it. It is nil for every other
+// type and for an App's own JSON Web Token, which no installation holds.
 type Minted struct {
-	Value    string
-	Expires  time.Time
-	Accounts []string
-	LeftOut  map[string][]string
+	Value         string
+	Expires       time.Time
+	Accounts      []string
+	LeftOut       map[string][]string
+	Installations []Installation
 	// Scopes is, by account (lower-cased, as Accounts writes it), the installation each account's
 	// token is of (TokenScope), for a github-app, github-app-kms or github-installations release;
 	// nil for every other type and for an App's own JSON Web Token, which is of no installation.
@@ -121,7 +136,9 @@ var (
 	// ErrMintRefused: the minter refuses the release (the configured Azure login secret below
 	// human tier; another Azure login secret whose stored name is no Kubernetes ServiceAccount
 	// name, or while the broker names no cluster issuer or reaches no cluster; a github-app
-	// release that carries no profile's scope), or GitHub, Google or the cluster's Kubernetes API
+	// release that carries no profile's scope; a userdata release for a session that acts for no
+	// person, or for a person whose address is not of the stored domain or holds a character a
+	// prefix cannot name — each before any call), or GitHub, Google or the cluster's Kubernetes API
 	// refused (a 4xx that is no 408 and no rate limit, other than GitHub's 422 to a profile's
 	// token, and the cluster's 404 to the GET of a ServiceAccount the minter then makes and 409 to
 	// its create: a Google login that needs a new sign-in, an App with no installation on an

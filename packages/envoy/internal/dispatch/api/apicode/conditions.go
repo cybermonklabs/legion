@@ -259,6 +259,9 @@ var (
 	HandoffInputInvalid = Condition{"handoff input invalid"}
 	// AgentTokenNameBlank is a personal token's name given blank.
 	AgentTokenNameBlank = Condition{"agent token name blank"}
+	// AgentTokenExpiryOutOfBounds is a personal token's expires_at given at or before the
+	// database's now, or more than 366 days after it.
+	AgentTokenExpiryOutOfBounds = Condition{"agent token expiry out of bounds"}
 	// TokenScopesInvalid is a personal token's scopes left out of a change of them, or naming a
 	// scope the deployment does not know or the caller does not hold.
 	TokenScopesInvalid = Condition{"token scopes invalid"}
@@ -716,6 +719,7 @@ var (
 	BrokerCodeMismatch             = Condition{"CODE_MISMATCH relayed from the secrets broker"}
 	BrokerCodeRequired             = Condition{"CODE_REQUIRED relayed from the secrets broker"}
 	BrokerCredentialIDInput        = Condition{"CREDENTIAL_ID_INPUT relayed from the secrets broker"}
+	BrokerDatabaseUnavailable      = Condition{"DATABASE_UNAVAILABLE relayed from the secrets broker"}
 	BrokerDecideOnBrokerPage       = Condition{"DECIDE_ON_BROKER_PAGE relayed from the secrets broker"}
 	BrokerDispatchSigninOff        = Condition{"DISPATCH_SIGNIN_OFF relayed from the secrets broker"}
 	BrokerGrantIDInput             = Condition{"GRANT_ID_INPUT relayed from the secrets broker"}

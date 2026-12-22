@@ -100,8 +100,8 @@ func TestARoleKeysProofsAreNotInterchangeable(t *testing.T) {
 
 	perRequest := &proof.Verifier{
 		Skew: time.Minute,
-		Lookup: func(_ context.Context, id string) (string, bool, error) {
-			return thumbprint, id == roleEnrollment, nil
+		Lookup: func(_ context.Context, id string) (proof.Enrollment, bool, error) {
+			return proof.Enrollment{Thumbprint: thumbprint}, id == roleEnrollment, nil
 		},
 		LookupLauncher: func(context.Context, string) (string, bool, error) { return "", false, nil },
 		Replay:         func(context.Context, string, time.Time) (bool, error) { return true, nil },

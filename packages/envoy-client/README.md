@@ -352,10 +352,10 @@ its listener calls present too where they present a broker token rather than a b
 (`brokerTokenFor`). It goes on the CONNECT as its token, with a proof of its key over the nonce the
 server sent that one connection as its signature
 (`DpopKey.connectionProof`), which is what the auth service of a hub that runs one admits as that
-session alone. `brokerNatsCredential(env, session)` holds it: `ready()` takes a live token before a
-dial in one of three modes, each one wait on the token client's retry loop. By default it fails
-fast: a failure the loop trades again on fails it at once, naming that failure, and a pod session
-not registered yet is waited out for 20 s (`TRADE_DEADLINE_MS`, nats.js's own dial timeout).
+session alone. `sessionNatsCredential(env, session)` selects the exchange client or the token-file client.
+The exchange client's `ready()` waits for a live token from the retry loop before a dial.
+By default a failure that the loop will retry fails `ready()` at once and names the cause.
+The exchange client waits up to 20 s (`TRADE_DEADLINE_MS`, nats.js's own dial timeout) if the pod session has not registered yet.
 `ready({ waitForReady: true })`, an Oh My Pi session's start, waits for ready for at most those
 20 s, through every failure the loop trades again on, and then fails naming the last one: in a
 pass of 30 s, the floor of the pass's deadline (`ENVOY_PASS_DEADLINE_MS`; by default it is the
@@ -1324,12 +1324,12 @@ can follow an earlier commit of the write. Each is unsettled the same way, with 
 `key`, when
 its transport fails after it went out, its answer's body breaks off after the status came, the
 call's deadline ends it in flight or Dispatch answers its own 5xx (`#send`, which reads such a
-write's whole body inside the request), but for its `503 BROKER_UNAVAILABLE`, which it answers
-before any handler runs (`tokenNotChecked`), and its `503 CHECK_STATES_UNSETTLED`, a test
-handoff's definite refusal that recorded nothing and that the keyed layer stores as a key's answer
-(`isStoredKeyAnswer`), which is thrown as the `DispatchServiceError` it is. The unsettled write's
-message says to check whether it took effect before retrying it, with no words of a key. A body
-lost so names the request and the status
+write's whole body inside the request), but for its `503 BROKER_UNAVAILABLE` and
+`503 PROOF_STORE_UNAVAILABLE`, which it answers before any handler runs (`tokenNotChecked`), and
+its `503 CHECK_STATES_UNSETTLED`, a test handoff's definite refusal that recorded nothing and that
+the keyed layer stores as a key's answer (`isStoredKeyAnswer`), which is thrown as the
+`DispatchServiceError` it is. The unsettled write's message says to check whether it took effect
+before retrying it, with no words of a key. A body lost so names the request and the status
 ("lost the body of its <status> answer (<the failure's class>)"), as a keyed write's does. A
 gateway's 5xx to it stays a `DispatchGatewayError`, whose advice already says the write may or may
 not have reached Dispatch, and its caller's cancellation in flight and a transport failure that
@@ -1674,10 +1674,10 @@ the broker's words, unless an attempt of a keyed write may have landed: then tha
 on its pacing, and with no ask left it is `DispatchWriteUnsettledError`. `dispatch api`'s request,
 its GET or its write, goes through one `#send`: one resend after `401 BROKER_TOKEN_NOT_ACTIVE`, and
 never on a pacing. Its GET is never `DispatchWriteUnsettledError`. Its write is one, of one attempt
-and no key, where Dispatch answers it with its own 5xx, but for its `503 BROKER_UNAVAILABLE` and
-its `503 CHECK_STATES_UNSETTLED`, a test handoff's definite refusal that recorded nothing, which
-the command prints as the refusal it is, or
-where it got no answer after it went out or its answer's body broke off after the status came,
+and no key, where Dispatch answers it with its own 5xx, but for its `503 BROKER_UNAVAILABLE`, its
+`503 PROOF_STORE_UNAVAILABLE` and its `503 CHECK_STATES_UNSETTLED`, a test handoff's definite
+refusal that recorded nothing, which the command prints as the refusal it is, or where it got no
+answer after it went out or its answer's body broke off after the status came,
 but for the caller's own stop in flight and a transport failure that reached no server, which are
 thrown as they are (`#send`, above). Dispatch's answer of no route does not repeat it, and the
 command prints a refusal, the broker's refusal of the trade among them, as it came.
@@ -1743,7 +1743,25 @@ digits, and a cut at the zero time (`0001-01-01T00:00:00Z`, under any offset), w
 refuses since it would read as no cut, turn Dispatch off with an error that names the setting. No
 such error quotes the value.
 
-The two settings narrow the Dispatch trade alone (`brokerCredential`'s `read`). The Dispatch
+When `AGENT_SECRETS_MACHINE_IDENTITY=token-file`, the session runtime, not the client, obtains the tokens.
+Set `AGENT_SECRETS_SESSION` to the session name, `AGENT_SECRETS_KEY_DIR` to the directory holding its `key.pem`, and `CIPHER_TOKEN_FILE` to the default token file.
+Each file contains one JSON object with `access_token`, `token_type` set to `DPoP`, `expires_at` as an RFC 3339 timestamp, and `session` matching `AGENT_SECRETS_SESSION`.
+The runtime replaces each file by rename.
+The default file must not be named `read.json` or `read-as-of-<cut>.json`; those basenames are reserved for restricted credentials.
+
+`DISPATCH_TOKEN_BROKER_READ=1` selects `read.json` beside the default file.
+Setting `DISPATCH_TOKEN_BROKER_AS_OF` as well selects `read-as-of-<cut>.json`, using the cut as written.
+Configure the runtime to issue each restricted token the role uses.
+In token-file mode, Envoy and Dispatch do not use a configured bearer.
+The separate Dispatch broker token and key files cannot be set beside this mode.
+When a selected file is missing, expired, or for another session, the client sends no HTTP request.
+It neither uses the default token nor tries an exchange.
+Set `NATS_AUTH=broker` to use the file token for NATS.
+Code that supports both identities calls `sessionNatsCredential`; `brokerNatsCredential` only accepts exchange identities.
+An unreadable or invalid credential aborts that dial before `CONNECT`.
+An admitted connection keeps redialling and presents a fresh file when it can read one.
+
+Outside token-file mode, the two settings narrow the Dispatch trade alone (`brokerCredential`'s `read`). The Dispatch
 credential gets a broker client of its own, keyed by the session, the broker variables and the two
 settings. The Envoy listener and NATS keep the session's shared client, which asks for no scope,
 since both refuse a read-only token and a session's inbound messages must keep working. A
@@ -2151,11 +2169,12 @@ command's deadline; and once more after Dispatch answers that the token it prese
 `Idempotency-Key`. A write may or may
 not have taken effect when it failed in transport after it went out, its answer's body broke off
 after the status came, the command's deadline ended it in flight or it got Dispatch's own 5xx
-other than its `503 BROKER_UNAVAILABLE` and its `503 CHECK_STATES_UNSETTLED`: it
-exits 1 with the message of a `DispatchWriteUnsettledError` of one attempt and no key (`#send`),
-which says so and to check whether it took effect before retrying it. A test handoff it sends that
-Dispatch answers `503 CHECK_STATES_UNSETTLED` met Dispatch's definite refusal, which recorded
-nothing: it exits 1 printing the refusal, with none of those words. On a 2xx answer it exits 0
+other than its `503 BROKER_UNAVAILABLE`, its `503 PROOF_STORE_UNAVAILABLE` and its
+`503 CHECK_STATES_UNSETTLED`: it exits 1 with the message of a `DispatchWriteUnsettledError` of one
+attempt and no key (`#send`), which says so and to check whether it took effect before retrying
+it. A test handoff it sends that Dispatch answers `503 CHECK_STATES_UNSETTLED` met Dispatch's
+definite refusal, which recorded nothing: it exits 1 printing the refusal, with none of those
+words. On a 2xx answer it exits 0
 and prints Dispatch's JSON, indented as every command prints it;
 any other 2xx body as it came, byte for byte, with nothing added and nothing else on standard
 output: a bodiless 204 as nothing, a body typed JSON that is empty or does not parse, and stored
@@ -2301,9 +2320,17 @@ one call that is no session's, run under `agent-secrets result-grant`, which giv
 placeholder of its run and no Dispatch credential; a session reads those results, and the results
 Dispatch's own read of a CI-results run writes, with `dispatch results --project`, and an issue's
 checks with `dispatch results --issue`: [`docs/ci-results.md`](docs/ci-results.md) says how each
-works.
+works (including its 14 s reserve at the end of the 60 s call bound and its retry on
+`503 PROOF_STORE_UNAVAILABLE`).
 A session's `dispatch result` prints the id of the result it recorded as `Result <id>`, the form
 `dispatch results` prints, which `dispatch result --retract` takes.
+
+For a `dispatch` run that authenticates with a bearer (`dispatchFetch` in `dispatch-cli.ts`),
+`readingTokenExpiry` (`dispatch-http.ts`) inspects `Dispatch-Token-Expires` (`TOKEN_EXPIRES_HEADER`)
+on every answer: when the token's expiry is still in the future and within 7 days, the command
+prints one warning line on stderr — `dispatch: warning: this personal token expires at <RFC 3339
+time>; ask its owner for a new token (Dispatch, Settings, Agent tokens) before then.` — however
+many requests the run makes.
 
 `dispatch-session-state.ts` keeps one directory per session under `DISPATCH_STATE_DIR` (default
 `<XDG_STATE_HOME or ~/.local/state>/dispatch/sessions/<id>`): `state.json` carries what a

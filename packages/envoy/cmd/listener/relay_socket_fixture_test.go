@@ -26,6 +26,7 @@ import (
 	"github.com/gorilla/websocket"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -48,10 +49,10 @@ const (
 )
 
 // relaySocketClock is the rig's reading of now for the verifier's cache and for the socket's own
-// test of whether a token's expiry has passed, so a row moves past the five seconds a live answer
-// is reused for (ciphertoken.AffirmativeCacheTTL) without sleeping through them. A proof's own
-// window is the library's, on the real clock, which is why this clock starts at the real one and
-// only moves forward.
+// test of whether a token's expiry has passed, so a row moves past the eight seconds a live answer
+// is kept for at most (oauthwire.MaxValidFor, counted on this clock from its introspection's send)
+// without sleeping through them. A proof's own window is the library's, on the real clock, which
+// is why this clock starts at the real one and only moves forward.
 type relaySocketClock struct {
 	mu     sync.Mutex
 	offset time.Duration
@@ -118,6 +119,9 @@ type relaySocketRigConfig struct {
 	// held, when set, is the gate every connection the replica's server accepts writes through
 	// (heldWrites), which a row holds to hold a socket's writer inside a write.
 	held *heldWrites
+	// connectOptions are options on the socket replica's own NATS connection, such as the max
+	// payload a notice row holds it to (bus.WithMaxPayloadCap); none by default.
+	connectOptions []bus.ConnectOption
 }
 
 func withSocketNATSLatency(rtt time.Duration) relaySocketRigOption {
@@ -206,7 +210,7 @@ func newRelaySocketRig(t *testing.T, options ...relaySocketRigOption) *relaySock
 // the session's socket is offered.
 func newRelaySocketReplica(t *testing.T, url string, config relaySocketRigConfig) *relaySocketRig {
 	t.Helper()
-	client, err := bus.Connect([]string{url})
+	client, err := bus.Connect([]string{url}, config.connectOptions...)
 	if err != nil {
 		t.Fatalf("connect the socket's replica: %v", err)
 	}
@@ -278,7 +282,8 @@ func newRelaySocketReplica(t *testing.T, url string, config relaySocketRigConfig
 }
 
 // relaySocketAnswer is the broker's answer about a token traded for session acting for the rig's
-// person, listing projects and expiring after life: what an outside agent's access token is.
+// person, listing projects, expiring after life and holding for the broker's whole eight seconds
+// (ciphertoken.Introspection.ValidFor): what an outside agent's access token is.
 func relaySocketAnswer(session, jkt string, life time.Duration, projects ...string) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
 		Active:       true,
@@ -287,6 +292,7 @@ func relaySocketAnswer(session, jkt string, life time.Duration, projects ...stri
 		ProjectScope: ciphertoken.ProjectScopePerson,
 		Projects:     projects,
 		ExpiresAt:    time.Now().Add(life).Unix(),
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -346,10 +352,11 @@ func (rig *relaySocketRig) openWith(t *testing.T, session, token string) *relayS
 }
 
 // revoke has the broker hold token live no longer, as a revoke does, and moves the rig's clock past
-// the time its last live answer is reused for (ciphertoken.AffirmativeCacheTTL).
+// the longest its last live answer is kept for (oauthwire.MaxValidFor from its introspection's
+// send).
 func (rig *relaySocketRig) revoke(token string) {
 	rig.broker.Says(token, ciphertoken.Introspection{})
-	rig.clock.advance(ciphertoken.AffirmativeCacheTTL + time.Second)
+	rig.clock.advance(oauthwire.MaxValidFor + time.Second)
 }
 
 // describeUpgrade is an upgrade's refusal as a failure names it: its status and its body.
@@ -643,7 +650,7 @@ func publishRelayFrame(t *testing.T, url, session string, header natsgo.Header) 
 		header = natsgo.Header{}
 	}
 	subject := "notifications.dispatch.issue." + relaySocketProject + "." + relaySocketProject + "-1.comment.created"
-	header.Set(relayHeaderSubject, subject)
+	header.Set(bus.RelayHeaderSubject, subject)
 	msg := &natsgo.Msg{
 		Subject: bus.DeliverSubject(session),
 		Reply:   relayFrameReceipt(session),
@@ -910,7 +917,7 @@ func flood(t *testing.T, url, session string, n int) {
 	t.Helper()
 	publisher := testnats.Connect(t, url)
 	data := bytes.Repeat([]byte("x"), 512<<10)
-	header := natsgo.Header{relayHeaderSubject: {"notifications.dispatch.issue." + relaySocketProject + "." + relaySocketProject + "-1.comment.created"}}
+	header := natsgo.Header{bus.RelayHeaderSubject: {"notifications.dispatch.issue." + relaySocketProject + "." + relaySocketProject + "-1.comment.created"}}
 	for i := range n {
 		if err := publisher.PublishMsg(&natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: relayFrameReceipt(session), Header: header, Data: data}); err != nil {
 			t.Fatalf("publish frame %d: %v", i, err)

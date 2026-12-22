@@ -10,7 +10,8 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/projects/{key}/asks/waiting-count", Auth: authAny,
-		Read: readNoHistory,
+		Sight: sightPath,
+		Read:  readNoHistory,
 		Description: "The number of open asks of one project waiting on the caller (the person scope), by the rule " +
 			"of /me/asks/waiting-count over the asks GET /api/v1/inbox?project={key} lists: an ask whose issue, or " +
 			"whose project document, is the project's, whose turn is a person's, that the caller has not snoozed past " +

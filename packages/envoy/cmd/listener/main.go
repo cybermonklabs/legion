@@ -1210,7 +1210,8 @@ func webhookRoutes(cfg *webhook.WebhookConfig, refused, ciLane *metrics.Counter,
 		routes = append(routes, webhookRoute{"/webhook/github", func(publisher webhook.Publisher, lane webhook.CILane, ciStore *cistore.Store, mergeState webhook.MergeStateObserver) http.Handler {
 			return webhook.GitHubHandler(github.Secret, github.MentionTrigger, github.VerdictAppID, publisher, ciStore, bodies,
 				webhook.WithCILane(lane, ciLane), webhook.WithCICopies(github.CICopies), webhook.WithStatusApp(github.MergeWindowAppID),
-				webhook.WithMergeState(mergeState))
+				webhook.WithMergeState(mergeState),
+				webhook.WithBodies(github.Bodies))
 		}})
 	}
 	if slack := cfg.Slack; slack != nil {
@@ -1638,6 +1639,9 @@ func main() {
 		log.Fatal(err)
 	}
 	brokerTokenAuth := newBrokerTokens(brokerConfig)
+	if brokerTokenAuth != nil {
+		brokerTokenAuth.logger = logger.Slog()
+	}
 	trustedProxies, err := parseTrustedProxyRanges(os.Getenv(trustedProxyRangesEnvVar))
 	if err != nil {
 		log.Fatal(err)
@@ -1779,6 +1783,7 @@ func main() {
 		ciLegacyHeld = met.NewGauge("envoy_ci_legacy_records_held", "CI records a head-gated listener left unsettled that the summary loop's last pass held back")
 	}
 	registerListGauges(met, &v1Deps)
+	brokerTokenAuth.registerGauges(met)
 	// The copied buckets this listener last found missing (missing_buckets.go), which /healthz
 	// names and this gauge counts: no listener creates one, so it stays above 0 until
 	// `envoy-infra buckets create` makes the bucket.
@@ -1984,6 +1989,11 @@ func main() {
 		}
 		line, attributes := ciCopiesLine(webhookCfg.GitHub)
 		logger.Info(line, attributes...)
+		if webhookCfg.GitHub.Bodies {
+			logger.Info(webhook.BodiesEnvVar + "=on: each non-CI envelope on GitHub's lane carries GitHub's body (github_body), or its marker (github_body_omitted) for a body too large")
+		} else {
+			logger.Info(webhook.BodiesEnvVar + " unset: no envelope on GitHub's lane carries GitHub's body")
+		}
 	} else {
 		logger.Info("CI store not opened: no GitHub webhook route, so this listener records and settles no checks")
 	}

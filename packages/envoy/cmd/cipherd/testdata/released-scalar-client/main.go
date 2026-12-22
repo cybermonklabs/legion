@@ -1,7 +1,9 @@
 // This test-only probe is copied into an archived release's Envoy module before it is built.
 // Every authentication check, including HTTP introspection, uses that release's Verifier, and so
-// does the lapse judgment it reports: the release's own Verifier.Lapsed of each caller it verified.
-// Credentials arrive only through standard input. Output contains no credential or proof.
+// does the lapse judgment it reports: the release's own Verifier.Lapsed of each caller it verified,
+// where that Verifier has the method, and false for a Verifier without it (lapsed), such as this
+// checkout's strict holder, which keeps no answer past its deadline. Credentials arrive only
+// through standard input. Output contains no credential or proof.
 package main
 
 import (
@@ -33,7 +35,9 @@ type input struct {
 
 // result is one token's outcome, the caller the release's Verifier read, and whether that Verifier
 // judges the caller lapsed: not held, with a not-held deadline that is not after the Verifier's
-// clock. Lapsed is false for a token that did not verify.
+// clock. Lapsed is the release's own Verifier.Lapsed judgment where its Verifier has one, and false
+// for a Verifier without it, which keeps no answer past its deadline (lapsed). It is false for a
+// token that did not verify.
 type result struct {
 	Outcome string             `json:"outcome"`
 	Caller  ciphertoken.Caller `json:"caller"`
@@ -106,7 +110,7 @@ func run() error {
 	server := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		caller, err := verifier.Verify(r.Context(), r)
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(result{Outcome: outcome(err), Caller: caller, Lapsed: err == nil && verifier.Lapsed(caller)})
+		_ = json.NewEncoder(w).Encode(result{Outcome: outcome(err), Caller: caller, Lapsed: err == nil && lapsed(verifier, caller)})
 	})}
 	defer server.Close()
 	go func() { _ = server.Serve(listener) }()
@@ -135,6 +139,15 @@ func run() error {
 		out.Results = append(out.Results, result)
 	}
 	return json.NewEncoder(os.Stdout).Encode(out)
+}
+
+// lapsed is the release's own Verifier.Lapsed judgment of caller where verifier has that method,
+// and false where it has none: a Verifier of a build without it, this checkout's strict holder
+// among them, keeps no answer past its deadline, so no caller it verified has lapsed. It is read
+// through an interface so the one file builds on every module it is copied into.
+func lapsed(verifier any, caller ciphertoken.Caller) bool {
+	judge, ok := verifier.(interface{ Lapsed(ciphertoken.Caller) bool })
+	return ok && judge.Lapsed(caller)
 }
 
 func outcome(err error) string {

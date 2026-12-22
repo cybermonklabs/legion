@@ -35,11 +35,11 @@ import (
 // The one secret these rows grant: HELD_TOKEN, shared and agent-tier, so a session is granted it
 // at once, behind heldKind by its own proxy tag.
 const (
-	heldName     = "HELD_TOKEN"
-	heldValue    = "the-real-held-token"
-	heldKind     = "held"
-	heldAudience = "broker"
-	heldSession  = "sami@example.com"
+	heldName      = "HELD_TOKEN"
+	heldRealValue = "the-real-held-token"
+	heldKind      = "held"
+	heldAudience  = "broker"
+	heldSession   = "sami@example.com"
 )
 
 // heldFile is the broker's profiles file: heldKind on the bound host, whose stored values travel
@@ -77,7 +77,7 @@ type heldBroker struct {
 func newHeldBroker(t *testing.T) *heldBroker {
 	t.Helper()
 	st := storetest.Open(t)
-	local := memory.New(policytest.Proxied(policytest.Secret(heldName, policy.OwnerShared, policy.TierAgent, heldValue), heldKind))
+	local := memory.New(policytest.Proxied(policytest.Secret(heldName, policy.OwnerShared, policy.TierAgent, heldRealValue), heldKind))
 	b := &heldBroker{st: st, local: local}
 	b.grants = &countedGrants{Machine: b.machine(t, policytest.BoundProfiled(t, local, st, heldFile))}
 	b.rig = newRig(t, Options{Grants: b.grants})
@@ -112,7 +112,7 @@ func (b *heldBroker) grant(t *testing.T) (grantID, password, held string) {
 	if err != nil {
 		t.Fatalf("sign the request object: %v", err)
 	}
-	request, err := b.grants.Create(t.Context(), b.enrollmentID, signed, "")
+	request, err := b.grants.Create(t.Context(), fixturePrincipal(t, b.grants.Machine, b.enrollmentID), signed, "")
 	if err != nil || request.GrantID == nil {
 		t.Fatalf("Create(%s) = %+v, %v; want a grant at once", heldName, request, err)
 	}
@@ -223,9 +223,9 @@ func TestAirlockBasicCredentialDoesNotWrap(t *testing.T) {
 	}
 }
 
-// heldCall is what one call of the bound host through the proxy came back with: its status, the
+// heldAnswer is what one call of the bound host through the proxy came back with: its status, the
 // proxy's code where the proxy answered it, its body, and the requests it reached the service with.
-type heldCall struct {
+type heldAnswer struct {
 	status     int
 	code, body string
 	seen       []seenRequest
@@ -233,17 +233,17 @@ type heldCall struct {
 
 // call is one GET of the bound host on client, carrying held in Authorization as the session's
 // command carries it.
-func (b *heldBroker) call(client *http.Client, held string) heldCall {
+func (b *heldBroker) call(client *http.Client, held string) heldAnswer {
 	b.t.Helper()
 	seen := len(b.requests())
 	answer, body := b.get(client, "https://"+boundHost+"/v1/things", "Authorization", "Bearer "+held)
-	return heldCall{status: answer.StatusCode, code: answer.Header.Get(codeHeader), body: body, seen: b.requests()[seen:]}
+	return heldAnswer{status: answer.StatusCode, code: answer.Header.Get(codeHeader), body: body, seen: b.requests()[seen:]}
 }
 
 // served fails t unless c reached the service once, with HELD_TOKEN's value swapped in.
-func (c heldCall) served(t *testing.T, what string) {
+func (c heldAnswer) served(t *testing.T, what string) {
 	t.Helper()
-	if c.status != http.StatusOK || len(c.seen) != 1 || c.seen[0].Header.Get("Authorization") != "Bearer "+heldValue {
+	if c.status != http.StatusOK || len(c.seen) != 1 || c.seen[0].Header.Get("Authorization") != "Bearer "+heldRealValue {
 		t.Fatalf("%s answered %d %s %q and reached the service %d times; want it carried once with HELD_TOKEN's value", what, c.status, c.code, c.body, len(c.seen))
 	}
 }
@@ -323,7 +323,7 @@ func TestACachedValueIsNotANewRelease(t *testing.T) {
 	if got := b.grantUsed(t, grantID); got != used+1 {
 		t.Fatalf("the cached calls wrote %d grant.used rows; want none", got-used-1)
 	}
-	if err := b.grants.RevokeGrant(t.Context(), grantID, b.enrollmentID); err != nil {
+	if err := b.grants.RevokeGrant(t.Context(), grantID, b.enrollmentID, nil); err != nil {
 		t.Fatalf("revoke the grant: %v", err)
 	}
 	if after := b.call(client, held); after.status != http.StatusProxyAuthRequired || after.code != codeGrantNotLive || len(after.seen) != 0 {
@@ -369,7 +369,7 @@ func TestAStaleReleaseAtTheProxyAnswers503PolicyStale(t *testing.T) {
 	policytest.Roll(t, b.grants.Policy, b.local, b.st, heldFile)
 	used := b.grantUsed(t, grantID)
 	stale := b.call(b.client(password), held)
-	if stale.status != http.StatusServiceUnavailable || stale.code != codePolicyStale || len(stale.seen) != 0 || strings.Contains(stale.body, heldValue) {
+	if stale.status != http.StatusServiceUnavailable || stale.code != codePolicyStale || len(stale.seen) != 0 || strings.Contains(stale.body, heldRealValue) {
 		t.Fatalf("the proxy's release on a broker behind the committed generation answered %d %s %q and reached the service %d times; want 503 %s and nothing carried", stale.status, stale.code, stale.body, len(stale.seen), codePolicyStale)
 	}
 	if got := b.grants.releases.Load(); got != 1 {

@@ -108,13 +108,15 @@ func listenerBrokerTokensOver(t *testing.T, brokerURL string, replay rfc9449.DPo
 }
 
 // sessionAnswer is the broker's answer about a token issued to a session acting for a person:
-// what an agent's own access token is.
+// what an agent's own access token is, holding for the broker's whole eight seconds
+// (ciphertoken.Introspection.ValidFor), as every answer meant to admit here states.
 func sessionAnswer(session, person, jkt string) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
 		Active:       true,
 		Session:      session,
 		Person:       person,
 		ProjectScope: ciphertoken.ProjectScopePerson,
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -129,6 +131,7 @@ func serviceAnswer(session, service, jkt string) ciphertoken.Introspection {
 		Session:      session,
 		Service:      service,
 		ProjectScope: ciphertoken.ProjectScopePerson,
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -146,6 +149,7 @@ func readOnlyAnswer(session, service, jkt string) ciphertoken.Introspection {
 		Service:      service,
 		ProjectScope: ciphertoken.ProjectScopeNone,
 		Scope:        ciphertoken.ScopeRead,
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -170,6 +174,7 @@ func resultsAnswer(session, jkt string) ciphertoken.Introspection {
 			Ref: "refs/heads/topic", SHA: "0123456789abcdef0123456789abcdef01234567", EventName: "push",
 			RunID: "7", RunAttempt: "1", RunnerEnvironment: "github-hosted", CheckRunID: "97",
 		},
+		ValidFor:   new(int64(8)),
 		ClientID:   ciphertoken.ExchangeClientID,
 		Thumbprint: jkt,
 	}
@@ -190,6 +195,7 @@ func jobAnswer(session, scope, jkt string, projects ...string) ciphertoken.Intro
 		Service:      jobService,
 		ProjectScope: scope,
 		Projects:     projects,
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -279,7 +285,7 @@ func TestAPIAuthBrokerToken(t *testing.T) {
 	broker.Says(strangerToken, sessionAnswer("ses_person", "ada@example.com", caller.JKT()))
 	// A machine login's own access token: live, bound to this key, and no session's credential.
 	broker.Says(machineToken, ciphertoken.Introspection{
-		Active: true, ClientID: "agent-secrets-helper", Thumbprint: caller.JKT(),
+		Active: true, ValidFor: new(int64(8)), ClientID: "agent-secrets-helper", Thumbprint: caller.JKT(),
 	})
 
 	cases := []struct {
@@ -571,8 +577,9 @@ func TestAPIAuthAnswersTheBrokersRetryAfterWhenItCouldNotCheckAToken(t *testing.
 // A spent-proof store that did not answer is not a refusal of the caller's token either: the
 // listener could not run its own half of the check, so nothing was decided about the token. It
 // is the same 503 with the same Retry-After the broker's silence gets, and for the same reason
-// Dispatch answers that failure 503 BROKER_UNAVAILABLE: a client does not retry a 401, so a
-// NATS fault of a few seconds answered as one would fail every send a live token makes.
+// Dispatch answers the same failure of its own proof store 503 PROOF_STORE_UNAVAILABLE: a client
+// does not retry a 401, so a NATS fault of a few seconds answered as one would fail every send a
+// live token makes.
 func TestAPIAuthAnswers503WhenTheSpentProofStoreCannotAnswer(t *testing.T) {
 	t.Parallel()
 	broker := ciphertokentest.NewStubBroker(t)

@@ -27,12 +27,12 @@ func withProvider(t *testing.T, svc *Service, deviceLifetime time.Duration) {
 	t.Helper()
 	st := oauthstore.New(svc.Store.Pool)
 	st.Reused = svc.Enroll.RevokeReusedCredential
-	secret, err := st.Secret(context.Background())
+	_, err := st.Secret(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	svc.OAuth, err = oauth.New(oauth.Config{
-		Secret: secret, DeviceLifetime: deviceLifetime, AccessLifetime: 15 * time.Minute, RefreshLifetime: time.Hour,
+		DeviceLifetime: deviceLifetime, AccessLifetime: 15 * time.Minute, RefreshLifetime: time.Hour,
 		VerificationURL: testAudience, ProofSkew: time.Minute,
 	}, st)
 	if err != nil {
@@ -80,24 +80,6 @@ func TestADeviceLoginsRecordIsLoginsWithItsUserCode(t *testing.T) {
 	view, err := svc.LookupByCode(ctx, code)
 	if err != nil || view.Approver != testApprover || view.Host != "example-host-devbox" || view.State != "pending" {
 		t.Fatalf("LookupByCode(%s) = %+v, %v; want a pending login for example-host-devbox", code, view, err)
-	}
-}
-
-func TestLoginDeviceRunsInTheProvidersTransaction(t *testing.T) {
-	svc := newFixture(t)
-	if err := svc.LoginDevice(context.Background(), url.Values{}, "ABCD-EFGH"); err == nil {
-		t.Fatal("LoginDevice outside a transaction = nil, want an error")
-	}
-}
-
-// TestALoginWithNoDeviceCodeIsDecidedAsBefore pins that a record with no device code (one an
-// earlier broker's POST /v1/launcher-credentials opened, still pending at the deploy) is decided
-// as it was with a provider wired.
-func TestALoginWithNoDeviceCodeIsDecidedAsBefore(t *testing.T) {
-	svc := newFixture(t)
-	withProvider(t, svc, 10*time.Minute)
-	if _, credentialID := approvedCredential(t, svc); credentialID == "" {
-		t.Fatal("approval minted no credential")
 	}
 }
 

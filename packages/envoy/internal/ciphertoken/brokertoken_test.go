@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"mime/multipart"
 	"net/http"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -154,7 +156,9 @@ func accountTokenFile(t *testing.T, token string) string {
 }
 
 // liveToken is the broker's answer for a token it issued to jkt for acting as a session,
-// expiring in life. Its client is the exchange every such token comes from, which the check
+// expiring in life and holding for the broker's whole eight seconds (Introspection.ValidFor),
+// which every answer meant to admit states: an answer that names no validity is a row of its own
+// (deadline_test.go). Its client is the exchange every such token comes from, which the check
 // holds an answer to: a token issued to any other client is no session's credential.
 func liveToken(jkt string, life time.Duration) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
@@ -165,6 +169,7 @@ func liveToken(jkt string, life time.Duration) ciphertoken.Introspection {
 		Projects:     []string{"INFRA"},
 		Scope:        "dispatch.write",
 		ExpiresAt:    time.Now().Add(life).Unix(),
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -179,6 +184,7 @@ func machineLoginToken(jkt string, life time.Duration) ciphertoken.Introspection
 		Active:     true,
 		Scope:      "machine",
 		ExpiresAt:  time.Now().Add(life).Unix(),
+		ValidFor:   new(int64(8)),
 		ClientID:   "agent-secrets-helper",
 		Thumbprint: jkt,
 	}
@@ -209,6 +215,7 @@ func jobToken(jkt string, life time.Duration, scope string, projects ...string) 
 		ProjectScope: scope,
 		Projects:     projects,
 		ExpiresAt:    time.Now().Add(life).Unix(),
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -226,6 +233,7 @@ func readOnlyToken(jkt string, life time.Duration) ciphertoken.Introspection {
 		ProjectScope: ciphertoken.ProjectScopeNone,
 		Scope:        ciphertoken.ScopeRead,
 		ExpiresAt:    time.Now().Add(life).Unix(),
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -451,7 +459,8 @@ func TestLiveUntilRefusesANamedAnswerItCannotRead(t *testing.T) {
 // one project under `project` and named no `projects`. This reader no longer reads that field, so
 // such an answer would otherwise pass as a named token naming no project — the shared
 // public-session account's shape, which Dispatch holds to no project. It is refused instead, as a
-// token this reader cannot read, whatever else it says; the same answer without `project` is the
+// token this reader cannot read, whatever else it says, before its missing validity is read; the
+// same answer without `project`, in the current shape that says how long it holds, is the
 // public-session caller it says it is.
 func TestAnAnswerOfABrokerBeforeTheListIsRefused(t *testing.T) {
 	rig := newRig(t)
@@ -467,7 +476,7 @@ func TestAnAnswerOfABrokerBeforeTheListIsRefused(t *testing.T) {
 		t.Fatalf("LiveUntil of an older broker's named answer = %+v, %v; want no caller and ErrNotASession", decided, err)
 	}
 	const control = "the-same-answer-without-project"
-	rig.broker.SaysRaw(control, strings.Replace(legacy, `"project":"INFRA",`, "", 1))
+	rig.broker.SaysRaw(control, strings.Replace(legacy, `"project":"INFRA",`, `"valid_for":8,`, 1))
 	if decided, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, control)); err != nil || decided.ProjectScope != ciphertoken.ProjectScopeNamed || decided.Person != "sjawhar" {
 		t.Fatalf("Verify of the same answer without project = %+v, %v; want the named public-session caller", decided, err)
 	}
@@ -629,7 +638,7 @@ func TestATokenNamingAServiceAndNoPersonIsASessionsCredential(t *testing.T) {
 // the project scope named or person are refused by both verifiers. The negative control is a
 // named token carrying a scope that is not read, which both accept unmarked, so each refusal
 // above is the word read's or the shape's and never the scope member's being set at all. Each row
-// goes through Verify and through LiveUntil, so an open connection's heartbeat is held to the same
+// goes through Verify and through LiveUntil, so an open connection's check is held to the same
 // rule as the request that opened it. SessionCaller, the NATS auth service's reading of an answer,
 // serves no read-only token: it answers each row as the verifier without the switch does.
 func TestAReadOnlyTokenIsAcceptedOnlyByAVerifierThatServesOne(t *testing.T) {
@@ -1008,15 +1017,16 @@ func TestAPersonScopedTokenNamesNoProject(t *testing.T) {
 }
 
 // TestOneTokenCostsOneIntrospectionInsideTheCachesLife: the cache is what keeps this check off
-// the broker's account-class bucket, so many requests bearing one live token cost one
-// introspection, and the answer is dropped at the token's own expiry rather than held for the
-// whole window.
+// the broker's introspection bucket, so many requests bearing one live token cost one
+// introspection, and the answer is dropped at its deadline, its introspection's send plus the
+// validity it names, rather than held for the token's whole life: a token live for an hour whose
+// answer holds for two seconds costs a second introspection two seconds on, and not before.
 func TestOneTokenCostsOneIntrospectionInsideTheCachesLife(t *testing.T) {
 	rig := newRig(t)
 	caller := newSigner(t)
 	const token = "a-token-presented-again-and-again"
-	// Two seconds, inside AffirmativeCacheTTL, so the answer's own expiry is what ends it.
-	rig.broker.Says(token, liveToken(caller.jkt, 2*time.Second))
+	answer := answerFor(caller.jkt, 2)
+	rig.broker.Says(token, answer)
 
 	for request := range 8 {
 		if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil {
@@ -1027,12 +1037,16 @@ func TestOneTokenCostsOneIntrospectionInsideTheCachesLife(t *testing.T) {
 		t.Fatalf("8 requests cost %d introspections, want 1", rig.broker.Count())
 	}
 
-	rig.clock.advance(3 * time.Second)
+	rig.clock.advance(2*time.Second - time.Nanosecond)
+	if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil || rig.broker.Count() != 1 {
+		t.Fatalf("the request a nanosecond before the answer's deadline = %v after %d introspections, want the kept answer and 1", err, rig.broker.Count())
+	}
+	rig.clock.advance(time.Nanosecond)
 	if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil {
-		t.Fatalf("the request past the answer's expiry: %v", err)
+		t.Fatalf("the request at the answer's deadline: %v", err)
 	}
 	if rig.broker.Count() != 2 {
-		t.Fatalf("the request past the answer's expiry cost %d introspections in all, want 2", rig.broker.Count())
+		t.Fatalf("the request at the answer's deadline cost %d introspections in all, want 2", rig.broker.Count())
 	}
 }
 
@@ -1184,6 +1198,102 @@ func TestABrokerThatCannotBeReachedIsTheUnreachableOutcome(t *testing.T) {
 	}
 }
 
+// flightContext is a caller's context whose first Done marks that caller waiting on the flight
+// it joined or opened: on the way there a LiveUntil or LiveKeptUntil caller's context is asked
+// Err alone (Verifier.known), so a test can act once the caller shares the flight in progress.
+type flightContext struct {
+	context.Context
+	joined chan struct{}
+	once   sync.Once
+}
+
+func newFlightContext(t *testing.T) *flightContext {
+	return &flightContext{Context: t.Context(), joined: make(chan struct{})}
+}
+
+func (c *flightContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.joined) })
+	return c.Context.Done()
+}
+
+// brokerPanic is what panickingBroker panics with.
+const brokerPanic = "the broker stand-in panicked"
+
+// panicLogged is the message of the record the verifier writes when it recovers a panic in an
+// introspection.
+const panicLogged = "ciphertoken: a broker token's introspection panicked"
+
+// panickingBroker is a transport that marks each introspection that reaches it on entered, holds
+// it until release closes and then panics with brokerPanic.
+type panickingBroker struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b panickingBroker) RoundTrip(*http.Request) (*http.Response, error) {
+	select {
+	case b.entered <- struct{}{}:
+	default:
+	}
+	<-b.release
+	panic(brokerPanic)
+}
+
+// TestAnIntrospectionThatPanicsIsTheUnreachableOutcomeOfEveryCallerSharingIt: a panic in the one
+// introspection callers share is an error for each of them, ErrBrokerUnreachable carrying the
+// panic and its stack, and the process goes on. singleflight panics again a panic in a flight that
+// has waiters on a goroutine of its own, which no caller's recovery reaches, so without the
+// verifier's own recovery this test binary stops. A request's Verify opens the flight, which the
+// broker stand-in holds (panickingBroker), and a LiveKeptUntil caller joins it (flightContext)
+// before the stand-in panics. The verifier's log then holds one error record of the panic, with
+// its value and its stack, however many callers shared the flight.
+func TestAnIntrospectionThatPanicsIsTheUnreachableOutcomeOfEveryCallerSharingIt(t *testing.T) {
+	broker := panickingBroker{entered: make(chan struct{}, 1), release: make(chan struct{})}
+	logged := &logtest.Buffer{}
+	rig := newRig(t, func(o *ciphertoken.Options) {
+		o.HTTP = &http.Client{Transport: broker}
+		o.Logger = slog.New(slog.NewJSONHandler(logged, nil))
+	})
+	release := sync.OnceFunc(func() { close(broker.release) })
+	t.Cleanup(release)
+	caller := newSigner(t)
+	const token = "a-token-whose-introspection-panics"
+
+	verified := make(chan error, 1)
+	go func() {
+		_, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
+		verified <- err
+	}()
+	testwait.Receive(t, "the request's introspection to reach the broker stand-in", broker.entered)
+	joined := newFlightContext(t)
+	checked := make(chan error, 1)
+	go func() {
+		_, _, err := rig.verifier.LiveKeptUntil(joined, caller.at(resourcePath, token))
+		checked <- err
+	}()
+	testwait.Receive(t, "the LiveKeptUntil caller to join the request's introspection", joined.joined)
+	release()
+
+	for _, waiter := range []struct {
+		name     string
+		answered chan error
+	}{{"Verify", verified}, {"LiveKeptUntil", checked}} {
+		err := testwait.Receive(t, waiter.name+" to be answered once the introspection panicked", waiter.answered)
+		if !errors.Is(err, ciphertoken.ErrBrokerUnreachable) || !strings.Contains(err.Error(), brokerPanic) ||
+			!strings.Contains(err.Error(), "panickingBroker.RoundTrip") {
+			t.Fatalf("%s answered %v, want ErrBrokerUnreachable carrying the panic %q and its stack", waiter.name, err, brokerPanic)
+		}
+	}
+	// The flight writes the record before it answers, so both answers above follow it.
+	lines := logtest.JSONLines(t, logged.String())
+	if len(lines) != 1 || lines[0]["level"] != "ERROR" || lines[0]["msg"] != panicLogged || lines[0]["panic"] != brokerPanic {
+		t.Fatalf("the verifier logged:\n%s\nwant one ERROR record %q carrying the panic %q", logged.String(), panicLogged, brokerPanic)
+	}
+	if stack, _ := lines[0]["stack"].(string); !strings.Contains(stack, "panickingBroker.RoundTrip") {
+		t.Fatalf("the panic's record carries the stack %q, want one naming panickingBroker.RoundTrip", stack)
+	}
+}
+
 // heldBroker makes rig's broker answer token live for caller once the returned release is called,
 // and not before: a broker that has taken the introspection and not yet answered it.
 func heldBroker(rig *rig, caller *signer, token string) (release func()) {
@@ -1198,35 +1308,49 @@ func heldBroker(rig *rig, caller *signer, token string) (release func()) {
 }
 
 // TestAnUnarmedIntrospectionEndsAtFiveSecondsBeforeALateBrokerAnswers: with no WaitArm, one
-// introspection gets five seconds. A broker that has taken it and holds its answer is the
-// unreachable outcome, never a refusal, reached no sooner than the bound. The broker answers at
-// the test's give-up (testwait.Context), so a verifier with no bound fails here on the caller it
-// was answered, not at the binary's deadline.
+// introspection gets five seconds, whatever client the verifier sends it with: the default one,
+// whose Timeout is that bound, and one that sets no Timeout of its own. A broker that has taken
+// it and holds its answer is the unreachable outcome, never a refusal, reached no sooner than the
+// bound. The broker answers at the test's give-up (testwait.Context), so a verifier with no bound
+// fails here on the caller it was answered, not at the binary's deadline.
 func TestAnUnarmedIntrospectionEndsAtFiveSecondsBeforeALateBrokerAnswers(t *testing.T) {
 	t.Parallel()
-	rig := newRig(t)
-	caller := newSigner(t)
-	const token = "a-token-the-broker-holds-its-answer-on"
-	release := heldBroker(rig, caller, token)
-	t.Cleanup(release)
-	context.AfterFunc(testwait.Context(t), release)
+	for _, row := range []struct {
+		name   string
+		client *http.Client
+	}{
+		{"the default client", nil},
+		{"a client with no Timeout of its own", &http.Client{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRig(t, func(o *ciphertoken.Options) { o.HTTP = row.client })
+			caller := newSigner(t)
+			const token = "a-token-the-broker-holds-its-answer-on"
+			release := heldBroker(rig, caller, token)
+			t.Cleanup(release)
+			context.AfterFunc(testwait.Context(t), release)
 
-	began := time.Now()
-	_, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
-	took := time.Since(began)
-	release()
-	if !errors.Is(err, ciphertoken.ErrBrokerUnreachable) || errors.Is(err, ciphertoken.ErrNotActive) {
-		t.Fatalf("a broker holding its answer answered %v, want ErrBrokerUnreachable and no refusal", err)
-	}
-	if took < 5*time.Second {
-		t.Fatalf("the introspection ended after %v, before its five-second bound", took)
+			began := time.Now()
+			_, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
+			took := time.Since(began)
+			release()
+			if !errors.Is(err, ciphertoken.ErrBrokerUnreachable) || errors.Is(err, ciphertoken.ErrNotActive) {
+				t.Fatalf("a broker holding its answer answered %v, want ErrBrokerUnreachable and no refusal", err)
+			}
+			if took < 5*time.Second {
+				t.Fatalf("the introspection ended after %v, before its five-second bound", took)
+			}
+		})
 	}
 }
 
 // TestAWaitArmBoundsTheIntrospectionInTheTimeoutsPlace: a verifier given a WaitArm hands it the
 // introspection's context and the five-second bound, waits as the arm says with no Timeout of
 // its own client beside it, and releases the arm once the introspection returns, answered or
-// not. An earlier deadline of the caller's context, which the arm keeps, still ends it.
+// not. The introspection runs on a context that no caller's deadline ends (Verifier.known), so a
+// caller whose own deadline passes stops waiting at it while the arm alone bounds the
+// introspection, for its opener and for every request joined to it after the opener left.
 func TestAWaitArmBoundsTheIntrospectionInTheTimeoutsPlace(t *testing.T) {
 	t.Parallel()
 	type arming struct {
@@ -1269,7 +1393,7 @@ func TestAWaitArmBoundsTheIntrospectionInTheTimeoutsPlace(t *testing.T) {
 			t.Fatalf("the arm was given the bounds %v and released %d times, want the five-second bound once, released once", arm.bounds, arm.released)
 		}
 	})
-	t.Run("the caller's own deadline still ends it", func(t *testing.T) {
+	t.Run("the caller's own deadline ends its wait, and the arm is released once the broker answers", func(t *testing.T) {
 		t.Parallel()
 		arm := &arming{}
 		rig := newRig(t, armed(arm))
@@ -1285,10 +1409,43 @@ func TestAWaitArmBoundsTheIntrospectionInTheTimeoutsPlace(t *testing.T) {
 		if !errors.Is(err, ciphertoken.ErrBrokerUnreachable) || errors.Is(err, ciphertoken.ErrNotActive) {
 			t.Fatalf("a caller's deadline passing while the broker held its answer answered %v, want ErrBrokerUnreachable and no refusal", err)
 		}
-		arm.mu.Lock()
-		defer arm.mu.Unlock()
-		if arm.released != 1 {
-			t.Fatalf("the arm was released %d times after the introspection failed, want once", arm.released)
+		testwait.Until(t, "the arm to be released once, when the introspection returns", func() (int, bool) {
+			arm.mu.Lock()
+			defer arm.mu.Unlock()
+			return arm.released, arm.released == 1
+		})
+	})
+	t.Run("a request joined to the flight its opener left gets the answer past five seconds", func(t *testing.T) {
+		t.Parallel()
+		arm := &arming{}
+		rig := newRig(t, armed(arm))
+		caller := newSigner(t)
+		const token = "a-token-the-broker-answers-past-its-openers-deadline"
+		release := heldBroker(rig, caller, token)
+		t.Cleanup(release)
+		began := time.Now()
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer cancel()
+
+		opened := make(chan error, 1)
+		go func() {
+			_, err := rig.verifier.Verify(ctx, caller.at(resourcePath, token))
+			opened <- err
+		}()
+		if err := testwait.Receive(t, "the opener to give up at its deadline", opened); !errors.Is(err, ciphertoken.ErrBrokerUnreachable) {
+			t.Fatalf("the opener whose deadline passed while the broker held its answer answered %v, want ErrBrokerUnreachable", err)
+		}
+		joined := newFlightContext(t)
+		checked := make(chan error, 1)
+		go func() {
+			_, _, err := rig.verifier.LiveKeptUntil(joined, caller.at(resourcePath, token))
+			checked <- err
+		}()
+		testwait.Receive(t, "the LiveKeptUntil caller to join the introspection its opener left", joined.joined)
+		time.AfterFunc(6*time.Second-time.Since(began), release)
+
+		if err := testwait.Receive(t, "the joined caller's answer", checked); err != nil {
+			t.Fatalf("a request joined to an armed introspection that the broker answered six seconds on answered %v, want the caller", err)
 		}
 	})
 }
@@ -1527,12 +1684,13 @@ func TestLiveUntilAnswersWhenTheTokenStopsBeingLive(t *testing.T) {
 }
 
 // TestLiveUntilSpendsNoAddressBucket: LiveUntil is the recheck of a connection whose opening
-// request Verify already admitted with its proof (Dispatch's document and live sockets, the
-// listener's relay socket), so it introspects with the source address's bucket spent, where Verify
-// is refused ErrRateLimited: a stranger who empties the bucket of an address, which every client
-// behind one load balancer shares, cannot close the sockets opened from it. The bucket is spent by
-// a token the broker does not know, since a live answer gives its request back to the bucket.
-// Control: Verify, with the same bucket spent, is refused ErrRateLimited and reaches no broker.
+// request Verify already admitted with its proof (the listener's relay socket; Dispatch's sockets
+// ask LiveKeptUntil, which reads the answer the same way), so it introspects with the source
+// address's bucket spent, where Verify is refused ErrRateLimited: a stranger who empties the
+// bucket of an address, which every client behind one load balancer shares, cannot close the
+// sockets opened from it. The bucket is spent by a token the broker does not know, since a live
+// answer gives its request back to the bucket. Control: Verify, with the same bucket spent, is
+// refused ErrRateLimited and reaches no broker.
 func TestLiveUntilSpendsNoAddressBucket(t *testing.T) {
 	rig := newRig(t, func(o *ciphertoken.Options) {
 		o.AddressLimit = ratelimit.Limit{Every: time.Minute, Burst: 1}
@@ -1554,6 +1712,65 @@ func TestLiveUntilSpendsNoAddressBucket(t *testing.T) {
 	}
 	if rig.broker.Count() != 2 {
 		t.Fatalf("Verify with the address's bucket spent reached the broker: %d introspections in all, want 2", rig.broker.Count())
+	}
+}
+
+// TestKeptUntilAndLiveKeptUntilExposeTheRememberedEnd verifies that KeptUntil and LiveKeptUntil
+// report the instant the verifier's remembered answer stops holding (the send of its
+// introspection plus the validity the broker stated), return the zero time once it has passed,
+// and spend nothing of the source address's rate bucket.
+func TestKeptUntilAndLiveKeptUntilExposeTheRememberedEnd(t *testing.T) {
+	rig := newRig(t, func(o *ciphertoken.Options) {
+		o.AddressLimit = ratelimit.Limit{Every: time.Minute, Burst: 1}
+	})
+	caller := newSigner(t)
+	const (
+		longToken  = "a-token-whose-answer-holds-eight-seconds"
+		shortToken = "a-token-whose-answer-holds-three-seconds"
+	)
+	start := rig.clock.now()
+	longAnswer := liveToken(caller.jkt, time.Hour)
+	rig.broker.Says(longToken, longAnswer)
+	shortAnswer := liveToken(caller.jkt, time.Hour)
+	shortAnswer.ValidFor = new(int64(3))
+	rig.broker.Says(shortToken, shortAnswer)
+
+	longReq := caller.at(resourcePath, longToken)
+	if got := rig.verifier.KeptUntil(longReq); !got.IsZero() {
+		t.Fatalf("KeptUntil before any lookup = %v, want zero", got)
+	}
+	if _, err := rig.verifier.Verify(t.Context(), longReq); err != nil {
+		t.Fatalf("Verify long token: %v", err)
+	}
+	// Read the kept end a second after the introspection's send: an instant counted from the
+	// reading, or from the answer's arrival, lands a second late.
+	moved := time.Second
+	rig.clock.advance(moved)
+	longValidity := time.Duration(*longAnswer.ValidFor) * time.Second
+	wantLong := start.Add(longValidity)
+	if got := rig.verifier.KeptUntil(longReq); !got.Equal(wantLong) {
+		t.Fatalf("KeptUntil after Verify = %v, want %v", got, wantLong)
+	}
+	if _, got, err := rig.verifier.LiveKeptUntil(t.Context(), longReq); err != nil || !got.Equal(wantLong) {
+		t.Fatalf("LiveKeptUntil on cached long token = %v, %v; want %v", got, err, wantLong)
+	}
+
+	// Spend the address bucket with an unknown token; LiveKeptUntil still introspects shortToken.
+	if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, "unknown-spends-bucket")); !errors.Is(err, ciphertoken.ErrNotActive) {
+		t.Fatalf("Verify unknown token = %v, want ErrNotActive", err)
+	}
+	shortReq := caller.at(resourcePath, shortToken)
+	wantShort := start.Add(moved + time.Duration(*shortAnswer.ValidFor)*time.Second)
+	if _, got, err := rig.verifier.LiveKeptUntil(t.Context(), shortReq); err != nil || !got.Equal(wantShort) {
+		t.Fatalf("LiveKeptUntil on a token whose answer holds three seconds = %v, %v; want %v", got, err, wantShort)
+	}
+	if got := rig.verifier.KeptUntil(shortReq); !got.Equal(wantShort) {
+		t.Fatalf("KeptUntil on a token whose answer holds three seconds = %v, want %v", got, wantShort)
+	}
+
+	rig.clock.advance(longValidity - moved)
+	if got := rig.verifier.KeptUntil(longReq); !got.IsZero() {
+		t.Fatalf("KeptUntil at the answer's deadline = %v, want zero", got)
 	}
 }
 
