@@ -14,7 +14,7 @@ import (
 // record Dispatch took. The commit is the one the store keeps (storetext.Text), since the core
 // compares it with kept receipts and rows.
 func ReportOf(key string, fact intake.HandoffComplete) workflow.Report {
-	r := workflow.Report{Key: key, Claim: string(fact.Claim), Role: string(fact.Role), Task: fact.Task,
+	r := workflow.Report{Key: key, Claim: string(fact.Claim), Role: string(fact.Role), Task: fact.Task, Place: int64(fact.Place),
 		Generation: int64(fact.Generation), Serving: int64(fact.Serving), ClaimHolds: fact.ClaimHolds, Entry: fact.Entry,
 		Commit: storetext.Text(fact.Commit), Verdict: fact.Verdict, Summary: fact.Summary, ReturnTo: int64(fact.ReturnTo),
 		FailedTasks: fact.FailedTasks, Body: fact.Report, Record: fact.HandoffRecord, Version: int64(fact.HandoffVersion),

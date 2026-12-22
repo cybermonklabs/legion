@@ -57,10 +57,14 @@ const (
 // that bound that it has none, whichever read asked. A dial that succeeded keeps its connection
 // once that bound ends, as net.Dialer's Timeout does.
 var client = &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-	ctx, cancel := context.WithTimeout(ctx, ProbeTimeout)
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 	return dial(ctx, network, address)
 }}}
+
+// probeTimeout and tokenTimeout are the bounds the reads here hold: ProbeTimeout and
+// TokenTimeout, unless agent-secrets' test-only build has stretched them (StretchBoundsForTest).
+var probeTimeout, tokenTimeout = ProbeTimeout, TokenTimeout
 
 // dial is the dialer client's transport calls under ProbeTimeout: a net.Dialer's. Only a test of
 // this package replaces it, with a dial that waits for its context to end, so the bound's end is
@@ -83,7 +87,7 @@ func tokenURL(audience string) string {
 // names the server as server() does and never the token.
 func Token(ctx context.Context, audience string) (string, error) {
 	callURL, at := tokenURL(audience), server()
-	ctx, cancel := context.WithTimeout(ctx, TokenTimeout)
+	ctx, cancel := context.WithTimeout(ctx, tokenTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, callURL, nil)
 	if err != nil {
@@ -170,7 +174,7 @@ func Probe(ctx context.Context) (string, error) { return ProbeOn(ctx, clock.Real
 // clock's ends it once the time has passed.
 func ProbeOn(ctx context.Context, clk clock.Clock) (string, error) {
 	callURL, at := metadataURL(emailPath), server()
-	probeCtx, cancel := clk.WithTimeout(ctx, ProbeTimeout)
+	probeCtx, cancel := clk.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, callURL, nil)
 	if err != nil {
@@ -182,7 +186,7 @@ func ProbeOn(ctx context.Context, clk clock.Clock) (string, error) {
 		if ctx.Err() != nil {
 			return "", fmt.Errorf("ask %s: %w", at, ctx.Err())
 		}
-		return "", fmt.Errorf("%w: nothing answered as %s within %s: %w", ErrNoMetadataServer, at, ProbeTimeout, redact.Class(err))
+		return "", fmt.Errorf("%w: nothing answered as %s within %s: %w", ErrNoMetadataServer, at, probeTimeout, redact.Class(err))
 	}
 	defer resp.Body.Close()
 	if resp.Header.Get("Metadata-Flavor") != "Google" {
@@ -226,7 +230,7 @@ type metadataTokenSource struct{ clk clock.Clock }
 
 func (s metadataTokenSource) Token() (*oauth2.Token, error) {
 	callURL, at := metadataURL(tokenPath), server()
-	ctx, cancel := s.clk.WithTimeout(context.Background(), TokenTimeout)
+	ctx, cancel := s.clk.WithTimeout(context.Background(), tokenTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, callURL, nil)
 	if err != nil {
