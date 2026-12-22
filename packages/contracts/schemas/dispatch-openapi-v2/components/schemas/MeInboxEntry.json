@@ -1,0 +1,39 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "ask": {
+      "$ref": "#/components/schemas/MeInboxAsk"
+    },
+    "at": {
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "ask",
+        "thread"
+      ],
+      "type": "string"
+    },
+    "priority_rank": {
+      "$ref": "#/components/schemas/MeInboxPriorityRank"
+    },
+    "thread": {
+      "$ref": "#/components/schemas/MyReplyRow"
+    },
+    "type": {
+      "enum": [
+        "question",
+        "decision",
+        "approval",
+        "thread"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "type",
+    "at"
+  ],
+  "type": "object"
+}
