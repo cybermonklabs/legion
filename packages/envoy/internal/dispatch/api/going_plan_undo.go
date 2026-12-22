@@ -100,7 +100,16 @@ func storedGoingReversalVisible(ctx context.Context, reader *planBackend, run st
 	if err != nil {
 		return false, err
 	}
-	return goingReversalTargetsVisible(visible, keys), nil
+	if !goingReversalTargetsVisible(visible, keys) {
+		return false, nil
+	}
+	for _, l := range landings {
+		visible, err := goingReversalArtifactVisible(ctx, reader, l.Effect)
+		if err != nil || !visible {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // appendGoingReversalTargets uses the landed fields, not the proposed plan or
@@ -113,6 +122,10 @@ func appendGoingReversalTargets(keys []string, l goingplan.Landing, receipt *goi
 	}
 	switch effect.Kind {
 	case "create", "claim", "field": // These are the issue effects the write routes record.
+	case "suggestion":
+		if effect.Artifact == "" || effect.Comment == "" || len(effect.Fields) != 1 || effect.Fields[0] != "suggestion" {
+			return nil, false
+		}
 	default:
 		return nil, false
 	}
@@ -196,7 +209,11 @@ func (s *server) undoGoingEffects(ctx context.Context, id string, person model.A
 		return out, err
 	}
 	var keys []string
-	var ends []int
+	type reversalTargets struct {
+		end    int
+		effect *goingplan.Effect
+	}
+	var targets []reversalTargets
 	for i := len(landings) - 1; i >= 0; i-- {
 		l := landings[i]
 		if l.Effect == nil {
@@ -210,7 +227,7 @@ func (s *server) undoGoingEffects(ctx context.Context, id string, person model.A
 			next, ok := appendGoingReversalTargets(keys, l, &line)
 			if ok {
 				keys = next
-				ends = append(ends, len(keys))
+				targets = append(targets, reversalTargets{end: len(keys), effect: l.Effect})
 				out.Lines = append(out.Lines, line)
 			}
 		}
@@ -219,7 +236,7 @@ func (s *server) undoGoingEffects(ctx context.Context, id string, person model.A
 		return out, err
 	}
 	if len(keys) != 0 {
-		// A later row may have blocked while access to an earlier issue or link changed.
+		// A later row may have blocked while access to an earlier issue, link or document changed.
 		reader, err := s.goingPlanReader(ctx, pool, person)
 		if err != nil {
 			return out, err
@@ -231,9 +248,15 @@ func (s *server) undoGoingEffects(ctx context.Context, id string, person model.A
 		lines := out.Lines[:0]
 		start := 0
 		for i, line := range out.Lines {
-			end := ends[i]
+			end := targets[i].end
 			if goingReversalTargetsVisible(visible, keys[start:end]) {
-				lines = append(lines, line)
+				stillVisible, err := goingReversalArtifactVisible(ctx, reader, targets[i].effect)
+				if err != nil {
+					return out, err
+				}
+				if stillVisible {
+					lines = append(lines, line)
+				}
 			}
 			start = end
 		}
@@ -396,11 +419,32 @@ func (s *server) keepUnchangedGoingUndo(ctx context.Context, mutation *goingRout
 }
 
 func goingEffectVisible(ctx context.Context, reader *planBackend, effect *goingplan.Effect) error {
-	_, err := reader.issue(ctx, effect.Item)
-	if err == nil && effect.Kind == "suggestion" {
-		_, _, err = reader.document(ctx, effect.Item, effect.Artifact)
+	if effect.Kind == "suggestion" {
+		if effect.Artifact == "" {
+			return planTargetRefusal()
+		}
+		_, artifact, err := reader.document(ctx, effect.Item, effect.Artifact)
+		if err == nil && artifact.ID != effect.Artifact {
+			return planTargetRefusal()
+		}
+		return err
 	}
+	_, err := reader.issue(ctx, effect.Item)
 	return err
+}
+
+// The receipt already checked issue and link visibility in bulk. A suggestion
+// also names a particular live document, not just its containing issue.
+func goingReversalArtifactVisible(ctx context.Context, reader *planBackend, effect *goingplan.Effect) (bool, error) {
+	if effect.Kind != "suggestion" {
+		return true, nil
+	}
+	err := goingEffectVisible(ctx, reader, effect)
+	var hidden goingplan.Refusal
+	if errors.As(err, &hidden) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func (s *server) prepareGoingUndo(ctx context.Context, reader *planBackend, run string, effect *goingplan.Effect, line *goingplan.UndoLine, targets *[]string) (goingplan.Call, *goingRouteMutation, error) {

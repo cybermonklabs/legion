@@ -3,10 +3,12 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -280,11 +282,13 @@ func TestCommandDocumentUndoRejectsOnlyItsOpenSuggestion(t *testing.T) {
 	f.requireDocument(t, "after approved suggestion, before Undo", before)
 	f.requireSuggestions(t, 2, 2)
 	id := f.requireOpenRevision(t)
-	if posted := f.readSuggestion(t, id); posted.Author.ID != "alice" || posted.Author.Act == nil || posted.Author.Act.Run != plan.Run {
-		t.Fatalf("suggestion did not record its person and command run: %+v", posted.Author)
+	if posted := f.readSuggestion(t, id); posted.Author.ID != commandWitnessAlice ||
+		posted.Author.Act == nil || posted.Author.Act.Agent != model.ActAgentCommandBar || posted.Author.Act.Run != plan.Run {
+		t.Fatalf("suggestion did not record person %q and command run %q: author=%q act=%+v",
+			commandWitnessAlice, plan.Run, posted.Author.ID, posted.Author.Act)
 	}
 	editPath := strings.ReplaceAll(goingtools.Document, "{id}", f.artifact) + "/edits"
-	changed := dispatchRequest(t, f.alice, http.MethodPost, editPath, map[string]any{
+	changed := dispatchRequest(t, f.bob, http.MethodPost, editPath, map[string]any{
 		"ops": []map[string]string{{"op": "replace", "find": "Harbour access.", "with": "Harbour access notice."}},
 	}, "")
 	requireCommandStatus(t, "write a later version through the ordinary edit route", changed, http.StatusOK)
@@ -299,11 +303,53 @@ func TestCommandDocumentUndoRejectsOnlyItsOpenSuggestion(t *testing.T) {
 	f.requireSuggestions(t, 2, 1)
 	if rejected := f.readSuggestion(t, id); rejected.Suggestion == nil || rejected.Suggestion.Accepted == nil ||
 		*rejected.Suggestion.Accepted || !rejected.Resolved || rejected.ResolvedBy == nil ||
-		rejected.ResolvedBy.ID != "alice" || rejected.ResolvedBy.Act == nil || rejected.ResolvedBy.Act.Run != plan.Run {
+		rejected.ResolvedBy.ID != commandWitnessAlice || rejected.ResolvedBy.Act == nil ||
+		rejected.ResolvedBy.Act.Agent != model.ActAgentCommandBar || rejected.ResolvedBy.Act.Run != plan.Run {
 		t.Fatalf("Undo did not reject the run's open suggestion: %+v", rejected)
 	}
 	if other := f.readSuggestion(t, unrelated); other.Suggestion == nil || other.Suggestion.Accepted != nil || other.Resolved {
 		t.Fatalf("Undo changed a suggestion not made by the run: %+v", other)
+	}
+}
+
+func TestKeyedReversalChecksTheArtifactOfItsHeldSuggestion(t *testing.T) {
+	t.Parallel()
+	f := newCommandDocument(t)
+	plan := f.approveDocument(t, commandDocumentWords, f.suggestChange(t), 0)
+	path := commandBarRuns + "/" + plan.Run + "/reversal"
+	send := func(key string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPut, path, nil)
+		req.Header.Set(contracts.IdempotencyKeyHeader, key)
+		res := httptest.NewRecorder()
+		f.alice.ServeHTTP(res, req)
+		return res
+	}
+	const key = "reverse-visible-suggestion"
+	first := send(key)
+	requireCommandStatus(t, "Undo with the document still live", first, http.StatusOK)
+	undo := decodeBody[goingplan.Undo](t, first)
+	if undo.Run != plan.Run || len(undo.Lines) != 1 || undo.Lines[0].Row != 0 ||
+		len(undo.Lines[0].Fields) != 1 || undo.Lines[0].Fields[0].Field != "suggestion" || !undo.Lines[0].Fields[0].OK {
+		t.Fatalf("Undo did not return a successful suggestion reversal: %s", first.Body)
+	}
+	visibleReplay := send(key)
+	requireCommandStatus(t, "replay while the document is live", visibleReplay, http.StatusOK)
+	if !replayed(visibleReplay) || visibleReplay.Body.String() != first.Body.String() {
+		t.Fatalf("same-key Undo did not replay the visible receipt: %s", visibleReplay.Body)
+	}
+
+	retireTestDocument(t, f.db, f.artifact)
+	requireCommandStatus(t, "the containing issue is still visible",
+		dispatchRequest(t, f.alice, http.MethodGet, "/api/v2/issues/"+f.issue, nil, ""), http.StatusOK)
+	hiddenReplay := send(key)
+	requireCommandStatus(t, "do not replay a receipt for a retired document", hiddenReplay, http.StatusNotFound)
+	if replayed(hiddenReplay) {
+		t.Fatalf("the refusal was marked as a successful replay: %s", hiddenReplay.Body)
+	}
+	fresh := send("reverse-retired-suggestion")
+	requireCommandStatus(t, "omit a retired document from a fresh Undo receipt", fresh, http.StatusOK)
+	if undo := decodeBody[goingplan.Undo](t, fresh); undo.Run != plan.Run || len(undo.Lines) != 0 {
+		t.Fatalf("fresh Undo returned an effect for the retired document: %s", fresh.Body)
 	}
 }
 
