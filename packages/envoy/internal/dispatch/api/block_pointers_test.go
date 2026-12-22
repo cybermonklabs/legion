@@ -299,8 +299,8 @@ func testAWriteRefusesABlockPointerOutsideItsIssueOrDocument(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it installs the following release's block schema while writing the plans.
 func TestTaskNeedDocumentWritePreservesChildAndParentRefs(t *testing.T) {
-	// Not parallel: it installs the following release's block schema while writing the plans.
 	handler, database := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	createReferenceAPIProject(t, handler, "HIDE")
