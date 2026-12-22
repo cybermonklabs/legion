@@ -34,10 +34,6 @@ where
     | [] => [x]
     | y :: ys => if compare x y == .gt then y :: insert x ys else x :: y :: ys
 
-def claimOf (s : State) (t : Task) (place : Int64) : String :=
-  let (step, _) := stepAt t place
-  if step.phase == Retro && t.ownersRetro then s.ownArchitect else step.claim
-
 def openChildHolds (p : Phase) : Bool :=
   p == Planning || p == Implementing || p == Testing || p == Reviewing || p == StepPhase || p == Accepting
 
@@ -45,16 +41,11 @@ def childrenReturnPlace (t : Task) : Int64 := Id.run do
   let p := (stepAt t t.«at»).1.phase
   if !(p == Testing || p == Reviewing || p == StepPhase || p == Accepting) then
     return t.«at»
-  let mut implementing : Int64 := -1
-  let mut i : Int64 := 0
-  for step in t.line.take (stepCount t).toNatClampNeg do
-    if step.phase == Implementing then
-      implementing := i
-      break
-    i := i + 1
-  if implementing < 0 || t.«at» - 1 <= implementing then
+  if (stepAt t t.«at»).1.implements then
     return t.«at»
-  return implementing + 2
+  match implementationBefore t true t.line 1 with
+  | none => return t.«at»
+  | some implemented => return implemented + 1
 
 /-! ## The words -/
 

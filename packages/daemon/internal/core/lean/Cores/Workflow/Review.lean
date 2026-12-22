@@ -464,8 +464,9 @@ def tellReviewerOnce (st : Stepping) (t : Task) (row : Row) (other : Nat) (kind 
 
 - `t`'s own pull request merged to main: no step changes `t` except to close it, and its own pull request alone decides
   that its work is on main, so no rejection returns it, a linked pull request's included.
-- A task that implements is failed by the rejection, and returns.
-- A task that implements nothing fails its inputs, never itself: the inputs its evidence of this entry and join
+- A task that implements returns its work.
+- An existing pull request keeps a fail at the current head and moves on with the report.
+- An integration task fails its inputs, never itself: the inputs its evidence of this entry and join
   attempt failed at the decision's head, or the one input it attests. Where every one is on main the failure is main's
   (`onMainFailure`), and no fail is written.
 
@@ -473,7 +474,17 @@ It writes only evidence; what a rejection that returns nothing tells the reviewe
 def rejectedAttestation (st : Stepping) (t : Task) (row : Row) : Bool × Stepping := Id.run do
   if onMain t then
     return (false, st)
-  if implements t then
+  if ownsWork t then
+    let head := row.decision.head
+    if t.pullRequestWork && row.decision.state == DecisionChangesRequested &&
+        head != "" && head == row.commit && head == t.passedHead && !(attestedInputs st.s t t.«at»).isEmpty then
+      let (entry, _) := entryRun st.s.runs t.id t.«at» row.role
+      let failed : Attestation :=
+        { task := t.id, attester := t.id, position := t.«at», entry := entry.entry, attempt := t.joinAttempt,
+          sourceHead := head, readHead := head, verdict := VerdictFail, report := row.record }
+      let (prior, _) := evidenceOf st.s.evidence t.id t.id t.«at»
+      if prior != failed then
+        return (true, { st with s.evidence := putAttestation st.s.evidence failed })
     return (true, st)
   let inputs := attestedInputs st.s t t.«at»
   if inputs.length == 0 then
@@ -510,7 +521,7 @@ rejection where `t`'s own row holds no decision tells that it names no task; any
 def rejectionTell (s : State) (t : Task) (row : Row) (other : Nat) : Option (String × List String) := Id.run do
   if onMain t then
     return some (ToldFailureOnMain, [t.id])
-  if implements t then
+  if ownsWork t then
     return none
   let inputs := attestedInputs s t t.«at»
   if inputs.length == 0 then

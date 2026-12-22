@@ -230,7 +230,7 @@ instance : Wire Task where
     Wire.put x.pullState <| Wire.put x.pullHead <| Wire.put x.pullMergeForward <| Wire.put x.pullMergedIntoIssueBase <|
     Wire.put x.agentHeldByChildren <| Wire.put x.retroHeldMovedBack <| Wire.put x.passedHeadOnMain <|
     Wire.put x.readCompared <| Wire.put x.readComparedKnown <| Wire.put x.pullRepo <| Wire.put x.pullNumber <|
-    Wire.put x.forward <| Wire.put x.pullRequestWork rest
+    Wire.put x.forward <| Wire.put x.pullRequestWork <| Wire.put x.forwardHistory rest
   get bs := do
     let (id, bs) ← Wire.get (α := String) bs
     let (line, bs) ← Wire.get (α := List LineStep) bs
@@ -260,10 +260,11 @@ instance : Wire Task where
     let (pullNumber, bs) ← Wire.get (α := Int64) bs
     let (forward, bs) ← Wire.get (α := Forward) bs
     let (pullRequestWork, bs) ← Wire.get (α := Bool) bs
+    let (forwardHistory, bs) ← Wire.get (α := List Forward) bs
     pure (⟨id, line, at_, state, pass, ownersRetro, retroHeldTold, needs, passedHead,
       joinedHead, joinedInputs, joinAttempt, wait, joinBlocked, joinUnqueued, pullState, pullHead, pullMergeForward,
       pullMergedIntoIssueBase, agentHeldByChildren, retroHeldMovedBack, passedHeadOnMain, readCompared,
-      readComparedKnown, pullRepo, pullNumber, forward, pullRequestWork⟩, bs)
+      readComparedKnown, pullRepo, pullNumber, forward, pullRequestWork, forwardHistory⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire Run where
@@ -1037,7 +1038,7 @@ instance : Mark Task where
     Mark.mark (p + 20) x.agentHeldByChildren, Mark.mark (p + 21) x.retroHeldMovedBack,
     Mark.mark (p + 22) x.passedHeadOnMain, Mark.mark (p + 23) x.readCompared, Mark.mark (p + 24) x.readComparedKnown,
     Mark.mark (p + 25) x.pullRepo, Mark.mark (p + 26) x.pullNumber, Mark.mark (p + 27) x.forward,
-    Mark.mark (p + 28) x.pullRequestWork⟩
+    Mark.mark (p + 28) x.pullRequestWork, Mark.mark (p + 29) x.forwardHistory⟩
 
 instance : Mark Run where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.place, Mark.mark (p + 3) x.role,

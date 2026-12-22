@@ -271,6 +271,8 @@ structure Task where
   where none is. -/
   forward : Forward := default
   pullRequestWork : Bool := false
+  /-- Earlier decided source pairs at this pull request's current head and base. -/
+  forwardHistory : List Forward := []
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where

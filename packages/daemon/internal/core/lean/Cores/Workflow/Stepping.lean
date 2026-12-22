@@ -162,6 +162,10 @@ def isStepPlace (t : Task) (place : Int64) : Bool :=
   let (step, ok) := stepAt t place
   ok && step.phase != Retro && step.phase != Merging
 
+def claimOf (s : State) (t : Task) (place : Int64) : String :=
+  let (step, _) := stepAt t place
+  if step.phase == Retro && t.ownersRetro then s.ownArchitect else step.claim
+
 def standing (t : Task) : Phase :=
   if t.state == TaskRunning || t.state == TaskPassed then
     let (step, ok) := stepAt t t.«at»
