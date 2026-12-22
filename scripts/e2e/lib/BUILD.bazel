@@ -285,7 +285,10 @@ filegroup(
 )
 
 exports_files(
-    ["go-tests-passed.sh", "print-log.sh"],
+    [
+        "go-tests-passed.sh",
+        "print-log.sh",
+    ],
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
