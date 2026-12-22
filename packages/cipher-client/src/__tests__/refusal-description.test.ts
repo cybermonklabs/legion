@@ -35,10 +35,12 @@ test.each([
     });
     const refusal = await refusalOf(() => client.token());
     expect(refusal).toBeInstanceOf(BrokerRefusedError);
-    expect(refusal?.message).toBe(
-      "the secrets broker refused the projected service-account token: HTTP 400 invalid_grant"
-    );
-    expect((refusal as BrokerRefusedError).podSessionUnregistered).toBe(false);
+    expect(refusal).toMatchObject({
+      status: 400,
+      code: "invalid_grant",
+      said: "",
+      podSessionUnregistered: false,
+    });
   } finally {
     broker.stop();
   }

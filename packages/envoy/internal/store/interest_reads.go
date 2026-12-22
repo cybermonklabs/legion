@@ -113,6 +113,12 @@ func (r *Registry) RefreshAtLeader(ctx context.Context, sessionID string) (Inter
 	return interest, revision, err
 }
 
+// ReadInterestFromLeader reads the current writer's row for an authorization decision.
+func (r *Registry) ReadInterestFromLeader(ctx context.Context, sessionID string) (Interest, error) {
+	item, _, err := r.getWithRevision(ctx, sessionID, readLeader)
+	return item, err
+}
+
 // interestRead is where readRow and getLatest read a session's row from.
 type interestRead uint8
 

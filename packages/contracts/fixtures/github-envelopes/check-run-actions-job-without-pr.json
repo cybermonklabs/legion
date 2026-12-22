@@ -9,6 +9,8 @@
     "kind": "job",
     "name": "deploy / production",
     "repo": "example-org/example-repo",
+    "repository_id": "1296269",
+    "repository_node_id": "MDEwOlJlcG9zaXRvcnkxMjk2MjY5",
     "run_id": "3002",
     "started_at": "2026-09-07T03:20:00Z",
     "status": "completed",
