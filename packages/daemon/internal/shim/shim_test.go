@@ -118,7 +118,7 @@ func TestAProcessStartedAsTheFakeOMPStartsNoCopy(t *testing.T) {
 func TestACopyStartedAsTheFakeOMPRunsAsTheFake(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	cmd := exec.Command(fakeOMPCopy(t), "-h")
+	cmd := exec.CommandContext(testwait.Context(t), fakeOMPCopy(t), "-h")
 	cmd.Env = append(os.Environ(), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+filepath.Join(dir, "marker"), "FAKE_OMP_LOG="+filepath.Join(dir, "log"))
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -1732,7 +1732,7 @@ func TestThePinnedJJCarriesTheChunkedPackPatch(t *testing.T) {
 	list := func(limit string) (stdout, stderr string, err error) {
 		t.Helper()
 		var out, errOut strings.Builder
-		command := exec.Command(jj, "--ignore-working-copy", "file", "list", "-r", "@-")
+		command := exec.CommandContext(testwait.Context(t), jj, "--ignore-working-copy", "file", "list", "-r", "@-")
 		command.Dir = repository
 		command.Env = append(fixtureenv.Isolated(home), "JJ_PACK_MAPPED_LIMIT="+limit)
 		command.Stdout, command.Stderr = &out, &errOut
