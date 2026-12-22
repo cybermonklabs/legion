@@ -619,9 +619,7 @@ func writeRepositorySkills(dir string, files []api.RepositorySkillFile) error {
 // design-gate steps the deployment gates and, where there are any, the controller's repository
 // role file (`repositoryRole`) and its repository's skills
 // (`repositorySkills`), each absent for none. A failed request
-// names the daemon URL and never tries another address; a refusal quotes the daemon's `error`,
-// except a daemon from before contract 12, which refuses the contract field itself as unknown, so
-// the refusal names the side to upgrade instead.
+// names the daemon URL and never tries another address; a refusal quotes the daemon's `error`.
 //
 // An answer that names no step list at all (`designGateSteps` absent or null) is a daemon from
 // before contract 55, and one that names a step this release does not know is a daemon beyond
@@ -635,11 +633,6 @@ func fetchControllerSecret(ctx context.Context, daemonURL, operatorToken string,
 		return api.ControllerSecretResponse{}, fmt.Errorf("could not reach the Legion daemon at %s: %v; is the port-forward running? (never falls back to another address)", redact.URL(daemonURL), err)
 	}
 	if status/100 != 2 {
-		var refused legionclaim.Refusal
-		if status == http.StatusBadRequest && json.Unmarshal(body, &refused) == nil &&
-			strings.Contains(refused.Message, `unknown field "pluginContract"`) {
-			return api.ControllerSecretResponse{}, fmt.Errorf("%s%s: the daemon speaks a daemon API contract older than 12, and this legion speaks %d; upgrade the daemon to this legion's release, or start the controller with the legion built with that daemon", daemonURL, route, contract)
-		}
 		return api.ControllerSecretResponse{}, fmt.Errorf("%s%s: %s%s", daemonURL, route, refusal(status, body), operatorTokenHint(status))
 	}
 	var answer api.ControllerSecretResponse

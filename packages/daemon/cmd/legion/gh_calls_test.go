@@ -37,7 +37,7 @@ const testGhShimPIDEnv = "LEGION_TEST_SHIM_PID"
 
 // ghShimScript is a stand-in for a role's `legion worker-shim`, run as `sh worker-shim <args>` in
 // its own directory so that its argv[1] is `worker-shim`, as the shim's is: it names itself to the
-// command (testGhShimPIDEnv) unless LEGION_TEST_SHIM_UNNAMED is set, and runs `legion gh <args>`
+// command (testGhShimPIDEnv) and runs `legion gh <args>`
 // with that command's standard output and standard error in files of the test's (both in the
 // output's file, as `2>&1` puts them, under LEGION_TEST_SHIM_MERGE), and keeps its own standard
 // error, the container's log, a pipe the test reads. The command runs in a subshell that execs it,
@@ -45,7 +45,7 @@ const testGhShimPIDEnv = "LEGION_TEST_SHIM_PID"
 // shim's own standard error would then be the file; the shell waits for the subshell, so the shim
 // stays the command's parent.
 const ghShimScript = `cd "$LEGION_TEST_SHIM_DIR" || exit 125
-[ -n "$LEGION_TEST_SHIM_UNNAMED" ] || { ` + testGhShimPIDEnv + `=$$; export ` + testGhShimPIDEnv + `; }
+` + testGhShimPIDEnv + `=$$; export ` + testGhShimPIDEnv + `
 if [ "$LEGION_TEST_SHIM_CREDENTIAL" = 1 ]; then
   set -- git-credential "$@"
 elif [ "$LEGION_TEST_SHIM_PRE_PUSH" = 1 ]; then
@@ -146,6 +146,18 @@ func ghShim(t *testing.T, dir, callerErr string, env map[string]string, stdin st
 			run.stderr = readRecord(t, callerErr)
 		}
 		return run
+	}
+}
+
+// The legion binary takes a `worker-shim` as the role's, and writes a `legion gh` call's line on
+// its standard error, only where the shim's environment names a role (ghRoleShim).
+func TestGhRoleShimTakesOnlyTheShimAboveARole(t *testing.T) {
+	t.Parallel()
+	if !ghRoleShim(map[string]string{"LEGION_ROLE": "tester"}, 2) {
+		t.Error("ghRoleShim refused the shim above a role's process")
+	}
+	if ghRoleShim(map[string]string{}, 2) {
+		t.Error("ghRoleShim took a shim above a process that names no role")
 	}
 }
 
