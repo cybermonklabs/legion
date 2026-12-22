@@ -128,12 +128,12 @@ type Engine interface {
 	// wait kept on the task's row whole (record.PlanTask.WaitedStart), naming owed: the start of an
 	// owe_task the core made from its agent wait (workflow.Owe.FromAgentWait).
 	StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, owed record.ObligationRef,
-		obligationGeneration uint64) error
+		obligationGeneration uint64) (bool, error)
 	// StartHandedStep starts role's step of task, the start the engine handed the core (Events.Start)
 	// in the fact this apply settles, whole as the engine made it, with the marks of owed, the
 	// owe_task the core made of it at once because its agent was free (workflow.Owe.FromAgentWait).
 	StartHandedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, owed record.ObligationRef,
-		obligationGeneration uint64) error
+		obligationGeneration uint64) (bool, error)
 	// ReleaseHeldStep makes the rest of the release of task, held before its retro for its children,
 	// that the core decided and Save wrote running again: the phase's status, the issue, the slot it
 	// may owe, its movement and the start of its retro, or of its merge beside it, naming owed with
