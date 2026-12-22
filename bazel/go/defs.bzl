@@ -83,13 +83,16 @@ and that reader reads either).
   public test runs the inner, setup and cleanup included, under //bazel/sh:deadline.sh, is tagged
   deadline:<seconds>, and takes the shortest timeout category that covers it. The inner gets no
   -test.timeout from the wrapper: rules_go sets the inner's Go timeout from TEST_TIMEOUT, which
-  deadline.sh sets to the deadline (wrapper.sh, which runs a tagged or checked inner, to the whole
-  seconds left of it less one), so t.Deadline(), and each wait a test budgets from it, has what is
-  left of the deadline. Go's alarm, which starts inside (*M).Run, so later by what a TestMain does
-  before it, and deadline.sh's TERM come within about a second of each other. The TERM reaches
-  every process of the run: the inner ignores it (rules_go does when TEST_TIMEOUT is set) while
-  the processes the test started stop, and an inner still running prints Go's goroutine dump at
-  its alarm. KILL ends the run 30 s after the TERM.
+  deadline.sh sets to its budget, the deadline less 5 s (wrapper.sh, which runs a tagged or checked
+  inner, to the whole seconds left of that budget less one), so t.Deadline(), and each wait a test
+  budgets from it, has what is left of the budget. Go's alarm starts inside (*M).Run, so later by
+  what a TestMain does before it; every TestMain runs its tests through testwait.Run
+  (packages/envoy/testwait/run.go), which first shortens the alarm to the budget's end
+  (LEGION_DEADLINE_END), and a check holds every TestMain of the repository to that. So the alarm,
+  which prints every goroutine's stack, comes about 5 s before deadline.sh's TERM, and a wait of
+  testwait gives up 30 s before the alarm. The TERM reaches every process of the run: the inner
+  ignores it (rules_go does when TEST_TIMEOUT is set) while the processes the test started stop,
+  and a service runner kills its inner on it. KILL ends the run 30 s after the TERM.
 - tagged (go_test) or go_tagged_test's tag: the inner is compiled with gotags = [tag], and the
   public test runs only the tag's tests: //tools/bazelci/cmd/tagged-tests names them from the
   package's test files when the test runs, so nothing writes them into a BUILD file.
