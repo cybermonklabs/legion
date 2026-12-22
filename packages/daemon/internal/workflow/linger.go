@@ -727,7 +727,7 @@ func (e *Engine) mergesOfRunWithOwn(ctx context.Context, tx pgx.Tx, issue record
 			}
 			readPlan = true
 		}
-		return runNamesPullRequest(named, e.cfg.RepositoryRenames, pr.Repo, pr.Number), nil
+		return runNamesPullRequest(named, e.cfg.RepositoryRenames.Same, pr.Repo, pr.Number), nil
 	}
 	for at := range set {
 		pr := &set[at]

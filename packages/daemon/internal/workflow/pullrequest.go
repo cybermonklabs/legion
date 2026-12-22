@@ -2757,9 +2757,7 @@ func MergingAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, r
 		if err != nil {
 			return MergeAt{}, err
 		}
-		if planned && !slices.ContainsFunc(named, func(run record.RunPullRequest) bool {
-			return run.Number == pr.Number && same(run.Repo, pr.Repo)
-		}) {
+		if planned && !runNamesPullRequest(named, same, pr.Repo, pr.Number) {
 			at.Left = fmt.Sprintf("the issue links pull request %s, which no run of its owner's plan names", prName(pr.Repo, pr.Number))
 			return at, nil
 		}

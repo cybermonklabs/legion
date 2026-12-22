@@ -699,9 +699,12 @@ func (h heldLink) named() string {
 	return fmt.Sprintf("%s (linked on the issue; %s)", prName(h.link.Repo, h.link.Number), holds)
 }
 
-func runNamesPullRequest(named []record.RunPullRequest, renames ghrepo.Renames, repo string, number int) bool {
+// runNamesPullRequest says whether named, the pull requests the runs of an owner's plan name
+// (record.Store.PlanRunPullRequests), holds pull request number of repo, same saying whether two
+// names are one repository.
+func runNamesPullRequest(named []record.RunPullRequest, same func(a, b string) bool, repo string, number int) bool {
 	return slices.ContainsFunc(named, func(pr record.RunPullRequest) bool {
-		return pr.Number == number && renames.Same(pr.Repo, repo)
+		return pr.Number == number && same(pr.Repo, repo)
 	})
 }
 
@@ -720,7 +723,7 @@ func setHolds(ctx context.Context, store record.Store, renames ghrepo.Renames, t
 	}
 	var holds []heldLink
 	for _, link := range links {
-		if planned && !runNamesPullRequest(named, renames, link.Repo, link.Number) {
+		if planned && !runNamesPullRequest(named, renames.Same, link.Repo, link.Number) {
 			continue
 		}
 		switch {
