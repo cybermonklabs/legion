@@ -2,7 +2,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "g
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 
-# The row whose bound is on time, which runs alone (exclusive) so nothing else loads its machine.
+# The row whose bound is on time, which runs alone (exclusive-if-local) so nothing else loads its machine.
 # keep
 ALONE = ["TestSamplerHeapReadDelaysNoSample"]
 
@@ -130,6 +130,7 @@ go_library(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/internal/oauthrefusal",
         "//packages/envoy/listenerwire",
@@ -317,7 +318,10 @@ go_test_part(
         "-test.parallel=1",
     ],
     deadline = 600,
-    tags = ["exclusive"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
 )
 
 # LOOPSEED_DB, by hand only: tagged manual, so no CI selection names it. Run it with
@@ -357,6 +361,7 @@ filegroup(
         "stack.sh",
         "//scripts/e2e/lib:reads_envoy_loadtest",
     ],
+    visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
 )
 
 # Job test-x86_64: one run at a time for run-step.sh and run-series.sh and native Postgres root
@@ -429,4 +434,12 @@ harness_test(
     data = ["vm/sample.sh"],
     deadline = 900,
     tags = ["x86_64"],
+)
+
+# cluster.sh, which stored_order_export_delta_test.go of //packages/envoy/internal/dispatch/store
+# sources.
+# keep
+exports_files(
+    ["cluster/cluster.sh"],
+    visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
 )

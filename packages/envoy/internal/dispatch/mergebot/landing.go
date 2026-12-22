@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-var errLandingWaits = errors.New("the landing waits for the next step")
-
 // landSurfaces is the landing's records, reads and writes, or an error where the bot was built
 // without one of them.
 func (b *Bot) landSurfaces() (LandStore, LandReads, LandWrites, error) {
@@ -317,9 +315,6 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 	}
 	for _, m := range rest {
 		if err := l.b.landingMemberReady(ctx, l.s, seen, m); err != nil {
-			if errors.Is(err, errLandingWaits) {
-				return false, "", nil
-			}
 			return false, "", l.failFor(ctx, m, err.Error())
 		}
 	}

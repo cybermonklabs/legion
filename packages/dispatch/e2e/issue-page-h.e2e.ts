@@ -10,10 +10,7 @@ import {
 } from "../web/src/features/issue-page/details-names";
 import { DETAILS_ROW_REQUEST_EVENT } from "../web/src/features/issue-page/details-rows";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
-import {
-  MARGIN_SECTION_ORDER,
-  PROPERTY_LABELS,
-} from "../web/src/features/issue-page/page-structure";
+import { MARGIN_SECTION_ORDER } from "../web/src/features/issue-page/page-structure";
 import {
   ANSWER_LINES,
   CONTROL_LABELS,
@@ -21,6 +18,7 @@ import {
   PROGRESS_NOUNS,
   ROLE_STATE_WORDS,
 } from "../web/src/features/issue-page/page-words";
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import {
   priorityTriggerName,
@@ -94,7 +92,7 @@ import { routeSocketRoundTrips, spendPageClock } from "./round-trips";
 import { safariPress } from "./safari-press";
 import { settledValue } from "./settled";
 import { expect, type Locator, type Page, type Request, test } from "./test";
-import { expectLoadSettled, watchApiRequests } from "./traffic";
+import { expectQueriesSettled, watchApiRequests } from "./traffic";
 import { assertWhole } from "./unclipped";
 import { asUser } from "./users";
 
@@ -223,6 +221,26 @@ async function drawnFonts(
   page: Page,
   selectors: readonly string[],
   describe: (this: Element) => Omit<GlyphFonts, "fonts"> | null = describeGlyph
+): Promise<GlyphFonts[]> {
+  try {
+    return await sampleDrawnFonts(page, selectors, describe);
+  } catch (error) {
+    if (
+      !(error instanceof Error) ||
+      !error.message.includes("Protocol error (DOM.resolveNode): No node with given id found")
+    ) {
+      throw error;
+    }
+  }
+  // Chromium discarded a node between listing and resolving it. Read the whole sample
+  // from the new tree, rather than mixing two snapshots or leaving out the detached glyph.
+  return sampleDrawnFonts(page, selectors, describe);
+}
+
+async function sampleDrawnFonts(
+  page: Page,
+  selectors: readonly string[],
+  describe: (this: Element) => Omit<GlyphFonts, "fonts"> | null
 ): Promise<GlyphFonts[]> {
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
   const cdp = await page.context().newCDPSession(page);
@@ -1990,6 +2008,9 @@ test("a blocked-by save that lands after a live update took away the control the
   test.setTimeout(120_000);
   await phase(browser, seedDetailsIssue, async (page, seeded) => {
     const { one, parent, three, two } = seeded.keys;
+    // Install the hold before the page loads. A PATCH sent past a late route can save
+    // successfully without giving the test a chance to move focus before the save lands.
+    const issue = await holdIssue(page, one, true);
     await gotoIssue(page, `/issues/${one}/conversation`);
     await openDetails(page);
     const row = detailsRow(page, PROPERTY_LABELS.blocked_by);
@@ -2000,10 +2021,9 @@ test("a blocked-by save that lands after a live update took away the control the
     await expect(box).toHaveValue(three);
     await page.keyboard.press("End");
     await page.keyboard.type(` ${two}`);
-    const issue = await holdIssue(page, one, true);
     // The box's Enter sends the list, and the focus stays in the box as the save goes out.
     await page.keyboard.press("Enter");
-    await issue.writeOut;
+    await expect.poll(issue.writes, { message: "the route did not hold the save" }).toBe(1);
 
     // While the save is out the reader moves to the parent's link, and the parent is cleared.
     await liveUpdateTakesTheParentLink(page, one, parent);
@@ -2011,7 +2031,6 @@ test("a blocked-by save that lands after a live update took away the control the
     const before = await offsets();
 
     issue.releaseWrite();
-    await issue.landed;
     // The save's answer is drawn as it lands: the editor closes, and ONE waits on TWO too.
     await expect(box, "the save landed and its editor is still open").toHaveCount(0);
     await expect(row.getByRole("link", { exact: true, name: two })).toBeVisible();
@@ -2807,7 +2826,7 @@ test("a marked card that reaches Details after the reader's first act leaves Det
         })
       );
     }
-    await expectLoadSettled(traffic);
+    await expectQueriesSettled(page, traffic, () => expect(placed).toBeFocused());
     await nextFrames(page);
     await expect(placed, "the late card took the reader's focus").toBeFocused();
     await expect(marginShell(page), "the late card reopened Details").toBeHidden();
