@@ -17,7 +17,7 @@ const (
 		"If the step takes no `report`, omit it. The tool uses the task workspace's `@-` for the commit. " +
 		"Then call `legion` with `op: handoff_complete`. " +
 		"This lets the daemon check ancestry for the current entry, attempt and submitted head."
-	rejoinReason = "Fetch the task branch and read the corrected joined inputs. Keep your own commits; do not reset the branch."
+	rejoinReason        = "Fetch the task branch and read the corrected joined inputs. Keep your own commits; do not reset the branch."
 	movedHeadJoinReason = "Your pull request's head moved after the task passed, so this step runs again at the new head once its " +
 		"inputs pass. Fetch the task branch, keep your own commits, and hand off again."
 )
