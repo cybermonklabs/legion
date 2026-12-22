@@ -1,12 +1,15 @@
 package telemetry_test
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The versions, prompts, releases and blockers fixture, in project TL, published through each
@@ -256,10 +259,13 @@ func TestThePromptsCountDeliveriesNotSends(t *testing.T) {
 // TL-7's worker sessions against a hand count: ses_i7, launched fresh and resumed under its own id,
 // loaded its fresh launch's legion-v60.0.0 and was released twice; ses_i7b and ses_i7c, one and two
 // resumes links from it, loaded legion-v60.0.0 too, though launched under legion-v61.0.0; ses_x7's
-// chain reaches no fresh launch and reads empty (the control of the rule). The release windows have
-// no row for legion-v62.0.0, under which no session launched fresh. The controls: a walk of one
-// step loses ses_i7c's release, and the windows by each session's own launch release give a row
-// for legion-v62.0.0.
+// chain reaches no fresh launch and reads empty (the control of the rule). The release windows of
+// 2026-12-13 have no row for legion-v62.0.0, under which no session launched fresh, and the window
+// from 12:00 to 17:00 has none for legion-v60.0.0, whose only fresh launch (11:50) falls before it,
+// though ses_i7b, resumed in it at 16:00, loaded it. The controls: a walk of one step loses
+// ses_i7c's release; the windows by each session's own launch release give a row for
+// legion-v62.0.0; and the windows that keep a release with no fresh launch in the window give
+// legion-v60.0.0 a row from 12:00 to 17:00.
 func TestTheReleaseAResumedSessionLoaded(t *testing.T) {
 	store := versionsBlockersStore(t)
 
@@ -285,27 +291,44 @@ func TestTheReleaseAResumedSessionLoaded(t *testing.T) {
 	restore()
 
 	const windowsQuery = "SELECT release, formatDateTime(first_launch_at, '%H:%i'), formatDateTime(last_launch_at, '%H:%i'), fresh_launches, sessions, sessions_by_role " +
-		"FROM events.release_windows WHERE project = 'TL' ORDER BY release"
+		"FROM events.release_windows(issues = 'TL-%', since = '2026-12-13 00:00:00', until = '2026-12-14 00:00:00') ORDER BY release"
 	const wantWindows = "legion-v60.0.0\t11:50\t11:50\t1\t3\t{'implementer':3}\nlegion-v61.0.0\t12:10\t16:30\t2\t3\t{'reviewer':1,'tester':2}"
 	if got := timelineRows(t, store, windowsQuery); got != wantWindows {
-		t.Errorf("events.release_windows of TL:\n got %q\nwant %q", got, wantWindows)
+		t.Errorf("events.release_windows of TL on 2026-12-13:\n got %q\nwant %q", got, wantWindows)
 	}
-	restore = changedViewOf(t, store, versionsBlockersMigration, "release_windows", "loaded_release", "launch_release")
+	const afternoonQuery = "SELECT release, formatDateTime(first_launch_at, '%H:%i'), formatDateTime(last_launch_at, '%H:%i'), fresh_launches, sessions, sessions_by_role " +
+		"FROM events.release_windows(issues = 'TL-%', since = '2026-12-13 12:00:00', until = '2026-12-13 17:00:00') ORDER BY release"
+	const wantAfternoon = "legion-v61.0.0\t12:10\t16:30\t2\t2\t{'reviewer':1,'tester':1}"
+	if got := timelineRows(t, store, afternoonQuery); got != wantAfternoon {
+		t.Errorf("events.release_windows of TL from 12:00 to 17:00: got %q, want %q", got, wantAfternoon)
+	}
+	if _, err := store.Client(telemetrytest.DispatchReader).Query(t.Context(), "SELECT count() FROM events.release_windows(issues = 'TL', since = '2026-12-13 00:00:00', until = '2026-12-14 00:00:00')"); err == nil {
+		t.Errorf("events.release_windows takes the pattern 'TL', which names no issue key, want a refusal")
+	}
+	restore = changedViewOf(t, store, versionsBlockersMigration, "release_windows", "loaded_release", "launch_release", "\nHAVING fresh_launches > 0", "")
 	if got := timelineRows(t, store, windowsQuery); !strings.Contains(got, "legion-v62.0.0") {
 		t.Errorf("control: events.release_windows by each session's launch release gives no row of legion-v62.0.0: %q", got)
+	}
+	restore()
+	restore = changedViewOf(t, store, versionsBlockersMigration, "release_windows", "\nHAVING fresh_launches > 0", "")
+	if got := timelineRows(t, store, afternoonQuery); !strings.Contains(got, "legion-v60.0.0") {
+		t.Errorf("control: events.release_windows that keeps a release with no fresh launch in the window gives no row of legion-v60.0.0 from 12:00 to 17:00: %q", got)
 	}
 	restore()
 }
 
 // The hours TL-10 and TL-11 waited on TL-9, against a hand sum: TL-10's 3 + 2 hours, TL-11's 4 + 0.5,
-// 9.5 in all; TL-11's 4 + 1 hours on TL-12, which the store holds no event of, and TL-14's open wait
-// on it, clipped to the window. The controls: a rule that ignores the blocker's done, or the
-// waiter's, gives TL-9 another sum.
+// 9.5 in all; TL-11's 4 + 1 hours on TL-12, which the store holds no event of, TL-14's open wait on
+// it, clipped to the window, and TL-15's hour on PV-1. The controls: a rule that ignores the
+// blocker's done, or the waiter's, gives TL-9 another sum. Every read is bounded by the sort key:
+// 1,000 old issue events of another project, each naming a blocker, add fewer than 1,000 rows to what
+// the summary reads, where the view made again to find the blockers in every project's events reads
+// at least 1,000 more (the control).
 func TestTheHoursIssuesWaitedOnABlocker(t *testing.T) {
 	store := versionsBlockersStore(t)
 
 	const waitsQuery = "SELECT issue_key, blocker_key, blocker_known, formatDateTime(from_at, '%H:%i'), formatDateTime(to_at, '%H:%i'), hours, open " +
-		"FROM events.issue_blocker_waits WHERE project = 'TL' AND issue_key IN ('TL-10', 'TL-11') ORDER BY issue_key, blocker_key, from_at"
+		"FROM events.issue_blocker_waits(issues = 'TL-%') WHERE issue_key IN ('TL-10', 'TL-11') ORDER BY issue_key, blocker_key, from_at"
 	wantWaits := strings.Join([]string{
 		"TL-10\tTL-9\t1\t09:00\t12:00\t3\t0",
 		"TL-10\tTL-9\t1\t13:00\t15:00\t2\t0",
@@ -317,23 +340,29 @@ func TestTheHoursIssuesWaitedOnABlocker(t *testing.T) {
 	if got := timelineRows(t, store, waitsQuery); got != wantWaits {
 		t.Errorf("events.issue_blocker_waits of TL-10 and TL-11:\n got %s\nwant %s", got, wantWaits)
 	}
+	if got, want := timelineRows(t, store, "SELECT blocker_key, sum(hours) FROM events.issue_blocker_waits(issues = 'TL-10') GROUP BY blocker_key"), "TL-9\t5"; got != want {
+		t.Errorf("events.issue_blocker_waits of the one issue TL-10: got %q, want %q", got, want)
+	}
 	const blockerQuery = "SELECT blocker_key, waiters, waiter_hours, waiting_now " +
-		"FROM events.issue_blocker_waits_summary(issues = 'TL-9', since = '2026-12-14 00:00:00', until = '2026-12-15 00:00:00')"
+		"FROM events.issue_blocker_waits_summary(issues = 'TL-%', since = '2026-12-14 00:00:00', until = '2026-12-15 00:00:00') WHERE blocker_key = 'TL-9'"
 	const wantBlocker = "TL-9\t2\t9.5\t0"
 	if got := timelineRows(t, store, blockerQuery); got != wantBlocker {
 		t.Errorf("events.issue_blocker_waits_summary of TL-9: got %q, want %q (3 + 2 + 4 + 0.5 hours)", got, wantBlocker)
 	}
 	const projectQuery = "SELECT blocker_key, waiters, waiter_hours, waiting_now " +
 		"FROM events.issue_blocker_waits_summary(issues = 'TL-%', since = '2026-12-14 00:00:00', until = '2026-12-15 00:00:00') ORDER BY blocker_key"
-	if got, want := timelineRows(t, store, projectQuery), "TL-12\t2\t20\t1\nTL-9\t2\t9.5\t0"; got != want {
-		t.Errorf("events.issue_blocker_waits_summary of TL's blockers: got %q, want %q (TL-12: TL-11's 5 hours and TL-14's 15 to the window's end)", got, want)
+	if got, want := timelineRows(t, store, projectQuery), "PV-1\t1\t1\t0\nTL-12\t2\t20\t1\nTL-9\t2\t9.5\t0"; got != want {
+		t.Errorf("events.issue_blocker_waits_summary of TL's waiters: got %q, want %q (TL-12: TL-11's 5 hours and TL-14's 15 to the window's end)", got, want)
 	}
-	const windowQuery = "SELECT blocker_key, waiters, waiter_hours FROM events.issue_blocker_waits_summary(issues = 'TL-9', since = '2026-12-14 11:00:00', until = '2026-12-14 13:30:00')"
+	const windowQuery = "SELECT blocker_key, waiters, waiter_hours " +
+		"FROM events.issue_blocker_waits_summary(issues = 'TL-%', since = '2026-12-14 11:00:00', until = '2026-12-14 13:30:00') WHERE blocker_key = 'TL-9'"
 	if got, want := timelineRows(t, store, windowQuery), "TL-9\t2\t4"; got != want {
 		t.Errorf("events.issue_blocker_waits_summary of TL-9 from 11:00 to 13:30: got %q, want %q (TL-10's 1 + 0.5 hours, TL-11's 2.5)", got, want)
 	}
-	if _, err := store.Client(telemetrytest.DispatchReader).Query(t.Context(), "SELECT count() FROM events.issue_blocker_waits_summary(issues = 'TL', since = '2026-12-14 00:00:00', until = '2026-12-15 00:00:00')"); err == nil {
-		t.Errorf("events.issue_blocker_waits_summary takes the pattern 'TL', which names no issue key, want a refusal")
+	for _, view := range []string{"issue_blocker_waits(issues = 'TL')", "issue_blocker_waits_summary(issues = 'TL', since = '2026-12-14 00:00:00', until = '2026-12-15 00:00:00')"} {
+		if _, err := store.Client(telemetrytest.DispatchReader).Query(t.Context(), "SELECT count() FROM events."+view); err == nil {
+			t.Errorf("events.%s takes the pattern 'TL', which names no issue key, want a refusal", view)
+		}
 	}
 	for _, control := range []struct {
 		what, from, to string
@@ -347,11 +376,53 @@ func TestTheHoursIssuesWaitedOnABlocker(t *testing.T) {
 		}
 		restore()
 	}
+
+	// read answers the rows one read of TL's blocker summary read, from system.query_log, which can
+	// take the read's row a moment after its answer: each try flushes the logs and reads again.
+	admin := store.Client(telemetrytest.Admin)
+	read := func() int {
+		t.Helper()
+		comment := "blocker-summary-" + uuid.NewString()
+		store.Query(t, telemetrytest.Admin, projectQuery+" SETTINGS log_comment = '"+comment+"', use_query_condition_cache = 0")
+		return testwait.Until(t, "the query log's row of the blocker summary's read "+comment, func() (int, bool) {
+			if err := admin.Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
+				t.Fatal(err)
+			}
+			rows := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT read_rows FROM system.query_log WHERE type = 'QueryFinish' AND log_comment = '"+comment+"'"))
+			if len(rows) == 0 {
+				return 0, false
+			}
+			read, err := strconv.Atoi(rows[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			return read, true
+		})
+	}
+	before := read()
+	const unrelated = "INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at) " +
+		"SELECT 30000000 + number, 'issue.created', 'ZZOLD', concat('ZZOLD-', toString(number)), 'user', 'ann@example.com', " +
+		"toDateTime64('2025-01-01 00:00:00', 3, 'UTC'), '{\"status\":\"todo\",\"labels\":[],\"blocked_by\":[\"ZZOLD-1\"]}', now64(3) FROM numbers(1000)"
+	if err := admin.Exec(t.Context(), unrelated); err != nil {
+		t.Fatalf("%s: %v", unrelated, err)
+	}
+	after := read()
+	t.Logf("TL's blocker summary read %d rows, and %d once 1,000 events of another project are stored", before, after)
+	if after-before >= 1000 {
+		t.Errorf("TL's blocker summary read %d rows more once 1,000 events of another project are stored, want fewer than 1,000", after-before)
+	}
+	restore := changedViewOf(t, store, versionsBlockersMigration, "issue_blocker_waits",
+		"WHERE project = splitByChar('-', {issues:String})[1] AND issue_key LIKE {issues:String} AND whole)", "WHERE whole)")
+	if unbounded := read(); unbounded-after < 1000 {
+		t.Errorf("control: the blocker summary that finds the blockers in every project's events read %d rows, %d more than the bounded one, want at least 1,000 more", unbounded, unbounded-after)
+	}
+	restore()
 }
 
 // legion_reader reads none of TL's versions, prompts, releases or waits until TL is marked public,
 // and then each _public view gives what its view gives, but for TL-15's wait on PV-1, an issue of a
-// project not marked public. Control: legion_dispatch_reader reads each view before.
+// project not marked public, and PV-1's row of the blockers' summary. Control: legion_dispatch_reader
+// reads each view before.
 func TestLegionReaderReadsTheVersionsPromptsAndWaitsOfAPublicProjectAlone(t *testing.T) {
 	store := versionsBlockersStore(t)
 
@@ -361,21 +432,21 @@ func TestLegionReaderReadsTheVersionsPromptsAndWaitsOfAPublicProjectAlone(t *tes
 		"(SELECT count() FROM events.prompts{suffix} WHERE project = 'TL'), " +
 		"(SELECT count() FROM events.prompts_by_session{suffix} WHERE project = 'TL'), " +
 		"(SELECT count() FROM events.session_releases{suffix} WHERE project = 'TL'), " +
-		"(SELECT count() FROM events.release_windows{suffix} WHERE project = 'TL'), " +
-		"(SELECT count() FROM events.issue_blocker_waits{suffix} WHERE project = 'TL'), " +
+		"(SELECT count() FROM events.release_windows{suffix}(issues = 'TL-%', since = '2026-12-13 00:00:00', until = '2026-12-14 00:00:00')), " +
+		"(SELECT count() FROM events.issue_blocker_waits{suffix}(issues = 'TL-%')), " +
 		"(SELECT count() FROM events.issue_blocker_waits_summary{suffix}(issues = 'TL-%', since = '2026-12-14 00:00:00', until = '2026-12-15 00:00:00'))"
 	public, own := strings.ReplaceAll(counts, "{suffix}", "_public"), strings.ReplaceAll(counts, "{suffix}", "")
 	// TL-7's 5 versions, TL-8's 2 and the first spec versions of TL-9, TL-10, TL-11, TL-14 and
 	// TL-15, 12; 7 issues; 2 prompts; 1 session; 7 sessions; 2 releases; 8 waits, TL-15's on PV-1
-	// among them; 2 blockers.
-	const wantOwn = "12\t7\t2\t1\t7\t2\t8\t2"
+	// among them; 3 blockers, PV-1 among them.
+	const wantOwn = "12\t7\t2\t1\t7\t2\t8\t3"
 	if got := store.Query(t, telemetrytest.DispatchReader, own); got != wantOwn {
 		t.Errorf("control: legion_dispatch_reader reads %q of TL's views, want %q", got, wantOwn)
 	}
 	if got := store.Query(t, telemetrytest.Reader, public); got != "0\t0\t0\t0\t0\t0\t0\t0" {
 		t.Errorf("legion_reader reads %q of TL's public views before TL is marked public, want none", got)
 	}
-	for _, view := range []string{"document_versions", "prompts", "session_releases", "issue_blocker_waits"} {
+	for _, view := range []string{"document_versions", "prompts", "session_releases", "issue_blocker_waits(issues = 'TL-%')"} {
 		if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), "SELECT count() FROM events."+view); !telemetry.IsCode(err, accessDenied) {
 			t.Errorf("legion_reader reading events.%s = %v, want ACCESS_DENIED", view, err)
 		}
@@ -385,6 +456,6 @@ func TestLegionReaderReadsTheVersionsPromptsAndWaitsOfAPublicProjectAlone(t *tes
 	f.dispatch("", "project.access_changed", "2026-12-15T00:00:00Z", person, map[string]any{"visibility": "public"})
 	f.send(store)
 	if got, want := store.Query(t, telemetrytest.Reader, public), "12\t7\t2\t1\t7\t2\t7\t2"; got != want {
-		t.Errorf("legion_reader reads %q of TL's public views once TL is marked public, want %q: all but TL-15's wait on PV-1", got, want)
+		t.Errorf("legion_reader reads %q of TL's public views once TL is marked public, want %q: all but TL-15's wait on PV-1 and PV-1's summary", got, want)
 	}
 }

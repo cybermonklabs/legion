@@ -5,10 +5,12 @@
 -- launches; and each stretch an issue waited on an issue in its blocked_by set. REFERENCE.md says
 -- what each view answers and what each column holds.
 --
--- The per-issue views are plain views, as the timeline's are: a reader names the issues in its WHERE,
--- by project and issue key, and ClickHouse moves that filter into each table the view reads, by its
--- sort key, because each view groups by project and issue_key and joins only per-blocker values.
--- The blockers' summary over a window is a parameterized view over them.
+-- The per-issue views of versions, prompts and sessions are plain views, as the timeline's are: a
+-- reader names the issues in its WHERE, by project and issue key, and ClickHouse moves that filter
+-- into each table the view reads, by its sort key, because each view groups by project and issue_key.
+-- The blockers' waits, which read a second issue's life for each blocker, and the window views (each
+-- release's window, the blockers' summary) are parameterized views over an issues pattern, so every
+-- read of theirs, the blockers' among them, is bounded by the sort key.
 --
 -- Each view runs as its definer and reads every project's rows: legion_dispatch_reader reads it.
 -- Its twin <view>_public keeps only the rows of projects marked public (events.public_projects), and
@@ -239,12 +241,21 @@ FROM (
 )
 ARRAY JOIN sessions AS s, loaded_releases AS loaded_release, loaded_froms AS loaded_from, loaded_ats AS loaded_at;
 
--- Each daemon release's window of a project (INFRA-979 t-rollout-measures): the first and the last
--- fresh launch of a worker that loaded it, and the sessions that loaded it, fresh and resumed, in all
--- and by role (events.session_releases). A release that launched no session fresh has no row: a
--- session resumed under it loaded its fresh launch's release.
+-- Each daemon release of one project's workers in a window (INFRA-979 t-rollout-measures), from
+-- events.session_releases: a session counts when its first launch falls in the window, since
+-- included; of those, the first and the last fresh launch under the release, the fresh launches, and
+-- the sessions that loaded it, fresh and resumed, in all and by role. A release with no fresh launch
+-- in the window has no row: a session resumed under a release loaded its fresh launch's release, and
+-- a release whose fresh launches fall before the window is not launched in it. issues is a LIKE
+-- pattern over issue keys whose project is its prefix before the first '-' ('ACME-%'; a pattern with
+-- no '-' is refused, by a scalar subquery, which ClickHouse runs before the read, so the refusal
+-- holds where no row is read), and it reaches events.legion_worker_events by its sort key.
 CREATE OR REPLACE VIEW events.release_windows
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+WITH
+    {since:DateTime64(3, 'UTC')} AS since,
+    {until:DateTime64(3, 'UTC')} AS until,
+    (SELECT throwIf(position({issues:String}, '-') = 0, 'issues is a LIKE pattern of issue keys, such as ACME-%')) AS refused
 SELECT project, loaded_release AS release,
     minIf(assumeNotNull(loaded_at), loaded_from = session) AS first_launch_at,
     maxIf(assumeNotNull(loaded_at), loaded_from = session) AS last_launch_at,
@@ -252,20 +263,27 @@ SELECT project, loaded_release AS release,
     count() AS sessions,
     sumMap(map(role, toUInt64(1))) AS sessions_by_role
 FROM events.session_releases
-WHERE loaded_release != ''
-GROUP BY project, loaded_release;
+WHERE project = splitByChar('-', {issues:String})[1] AND issue_key LIKE {issues:String} AND refused = 0
+    AND loaded_release != '' AND launched_at >= since AND launched_at < until
+GROUP BY project, loaded_release
+HAVING fresh_launches > 0;
 
--- Each stretch an issue waited on another issue (LINUX-2194 R26, blockers' waiter-hours): from
--- events.issue_lives, the issue (the waiter) waits on a blocker while the blocker is in its
--- blocked_by set, the waiter is not done and the blocker is not done. A blocker the store holds no
--- issue event of is never done (blocker_known 0), and a moment counts once for each blocker in the
--- set. Each blocker's moves to done come from its own life, read for the issues some blocked_by set
--- names (a per-blocker value the LEFT JOIN adds), so a reader's filter on the waiter's project and
--- issue_key reaches the waiter's table. A stretch that runs now runs to the read (open 1, to_at NULL).
--- The tuples hold, by position: a span (from, to); a stretch (from, to, open).
+-- Each stretch an issue of one project waited on another issue (LINUX-2194 R26, blockers'
+-- waiter-hours): from events.issue_lives, the issue (the waiter) waits on a blocker while the blocker
+-- is in its blocked_by set, the waiter is not done and the blocker is not done. A blocker the store
+-- holds no issue event of is never done (blocker_known 0), and a moment counts once for each blocker
+-- in the set. issues is a LIKE pattern over the waiters' keys whose project is its prefix before the
+-- first '-' ('ACME-%', or one issue's key; a pattern with no '-' is refused, as
+-- events.release_windows refuses it). Every read is bounded by the sort key of events.issue_facts:
+-- the waiters' lives by the pattern, the blockers the waiters' blocked_by sets name by the pattern
+-- too, and the blockers' own lives (each one's moves to done, a per-blocker value the LEFT JOIN adds)
+-- by those blockers' keys, of any project. A stretch that runs now runs to the read (open 1, to_at
+-- NULL). The tuples hold, by position: a span (from, to); a stretch (from, to, open).
 CREATE OR REPLACE VIEW events.issue_blocker_waits
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-WITH now64(3, 'UTC') AS as_of
+WITH
+    now64(3, 'UTC') AS as_of,
+    (SELECT throwIf(position({issues:String}, '-') = 0, 'issues is a LIKE pattern of issue keys, such as ACME-%')) AS refused
 SELECT project, issue_key, splitByChar('-', blocker_key)[1] AS blocker_project, blocker_key, blocker_known,
     s.1 AS from_at, if(s.3, NULL, toNullable(s.2)) AS to_at,
     dateDiff('millisecond', s.1, s.2) / 3600000 AS hours, toUInt8(s.3) AS open
@@ -293,6 +311,7 @@ FROM (
                     arrayFilter(k -> status_to[k] = 'done', arrayEnumerate(status_at))) AS waiter_done
             FROM events.issue_lives
             ARRAY JOIN arrayDistinct(arrayFlatten(blocked_by)) AS blocker_key
+            WHERE project = splitByChar('-', {issues:String})[1] AND issue_key LIKE {issues:String} AND refused = 0
         ) AS w
         LEFT JOIN (
             SELECT issue_key AS blocker_key, toUInt8(1) AS known,
@@ -303,44 +322,36 @@ FROM (
                 SELECT splitByChar('-', blocker)[1], blocker
                 FROM events.issue_facts
                 ARRAY JOIN blocked_by AS blocker
-                WHERE whole AND notEmpty(blocked_by))
+                WHERE project = splitByChar('-', {issues:String})[1] AND issue_key LIKE {issues:String} AND whole)
         ) AS b ON b.blocker_key = w.blocker_key
     )
 )
 ARRAY JOIN stretches AS s;
 
--- The hours other issues waited on each blocker of one project in a window (LINUX-2194 R26): for each
--- blocker whose key matches issues, the waiters (the issues with a stretch of
--- events.issue_blocker_waits on it inside the window), their hours inside the window, each stretch
--- clipped to it and an open one run to the read, and the waiters still waiting now. issues is a LIKE
--- pattern over the blockers' keys whose project is its prefix before the first '-' ('ACME-%'; a
--- pattern with no '-' is refused, by a scalar subquery, which ClickHouse runs before the read, so the
--- refusal holds where no row is read), and since and until bound the window, since included. The
--- waiters are read by key: the issues whose blocked_by ever named a matching blocker.
+-- The hours one project's issues waited on each blocker in a window (LINUX-2194 R26, the blockers'
+-- waiter-hour totals): for each blocker, of any project, the waiters (the issues matching issues with
+-- a stretch of events.issue_blocker_waits on it inside the window), their hours inside the window,
+-- each stretch clipped to it and an open one run to the read, and the waiters still waiting now.
+-- issues is the waiters' pattern, as events.issue_blocker_waits takes it, and since and until bound
+-- the window, since included.
 CREATE OR REPLACE VIEW events.issue_blocker_waits_summary
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH
     {since:DateTime64(3, 'UTC')} AS since,
     {until:DateTime64(3, 'UTC')} AS until,
-    now64(3, 'UTC') AS as_of,
-    (SELECT throwIf(position({issues:String}, '-') = 0, 'issues is a LIKE pattern of issue keys, such as ACME-%')) AS refused
+    now64(3, 'UTC') AS as_of
 SELECT blocker_project, blocker_key,
     uniqExact(project, issue_key) AS waiters,
     sum(dateDiff('millisecond', greatest(from_at, since), least(ifNull(to_at, as_of), until))) / 3600000 AS waiter_hours,
     uniqExactIf(project, issue_key, open = 1) AS waiting_now
-FROM events.issue_blocker_waits
-WHERE (project, issue_key) IN (
-        SELECT project, issue_key FROM events.issue_facts
-        WHERE whole AND arrayExists(b -> b LIKE {issues:String}, blocked_by))
-    AND blocker_project = splitByChar('-', {issues:String})[1] AND blocker_key LIKE {issues:String}
-    AND refused = 0
-    AND from_at < until AND ifNull(to_at, as_of) > since
+FROM events.issue_blocker_waits(issues = {issues:String})
+WHERE from_at < until AND ifNull(to_at, as_of) > since
 GROUP BY blocker_project, blocker_key;
 
 -- The views legion_reader reads: each view above, keeping the rows of projects marked public
 -- (events.public_projects); a blocker's wait and summary, only where both the waiter's and the
--- blocker's projects are public. A reader's filter on project and issue_key reaches through each to
--- the view under it.
+-- blocker's projects are public. A reader's filter on project and issue_key, and a window view's
+-- arguments, reach through each to the view under it.
 CREATE OR REPLACE VIEW events.document_versions_public
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT * FROM events.document_versions
@@ -368,12 +379,12 @@ WHERE project IN (SELECT project_key FROM events.public_projects);
 
 CREATE OR REPLACE VIEW events.release_windows_public
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-SELECT * FROM events.release_windows
+SELECT * FROM events.release_windows(issues = {issues:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')})
 WHERE project IN (SELECT project_key FROM events.public_projects);
 
 CREATE OR REPLACE VIEW events.issue_blocker_waits_public
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-SELECT * FROM events.issue_blocker_waits
+SELECT * FROM events.issue_blocker_waits(issues = {issues:String})
 WHERE project IN (SELECT project_key FROM events.public_projects)
     AND blocker_project IN (SELECT project_key FROM events.public_projects);
 
@@ -383,19 +394,13 @@ DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH
     {since:DateTime64(3, 'UTC')} AS since,
     {until:DateTime64(3, 'UTC')} AS until,
-    now64(3, 'UTC') AS as_of,
-    (SELECT throwIf(position({issues:String}, '-') = 0, 'issues is a LIKE pattern of issue keys, such as ACME-%')) AS refused
+    now64(3, 'UTC') AS as_of
 SELECT blocker_project, blocker_key,
     uniqExact(project, issue_key) AS waiters,
     sum(dateDiff('millisecond', greatest(from_at, since), least(ifNull(to_at, as_of), until))) / 3600000 AS waiter_hours,
     uniqExactIf(project, issue_key, open = 1) AS waiting_now
-FROM events.issue_blocker_waits_public
-WHERE (project, issue_key) IN (
-        SELECT project, issue_key FROM events.issue_facts
-        WHERE whole AND arrayExists(b -> b LIKE {issues:String}, blocked_by))
-    AND blocker_project = splitByChar('-', {issues:String})[1] AND blocker_key LIKE {issues:String}
-    AND refused = 0
-    AND from_at < until AND ifNull(to_at, as_of) > since
+FROM events.issue_blocker_waits_public(issues = {issues:String})
+WHERE from_at < until AND ifNull(to_at, as_of) > since
 GROUP BY blocker_project, blocker_key;
 
 -- legion_dispatch_reader reads every view of this file, legion_reader the public views alone
