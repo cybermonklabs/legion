@@ -1733,15 +1733,13 @@ func parseSessionHandovers(setting, value string) ([]oauthstore.SessionHandover,
 }
 
 // parseServiceAccountSecrets reads setting's whitespace-separated <SECRET NAME>=<account email>
-// entries, the deployment's binding of each google-service-account agent secret to the one Google
-// service account the broker may mint a token for it, and answers them keyed by secret name:
-// policy.Configuration.ServiceAccounts, which the minters (secrets.GoogleServiceAccount.Accounts,
-// secrets.AnthropicFederation.Accounts) and the policy loader all read. Its grammar is its own
-// and not parseServiceAccounts' <service>=<ServiceAccount subject>: the name is an agent secret's,
-// held to policy.NameToSlug exactly as BROKER_AZURE_LOGIN_SECRET is in LoadPolicyInputs, and the
-// value is a Google account address, held to secrets.ValidServiceAccountEmail, the rule the minter
-// itself applies, so a binding can never name an address the minter would refuse and so turn every
-// mint of that secret into ErrMintNotBound at release time, where only the deployment could fix it.
+// entries, the deployment's binding of each google-service-account, anthropic-federation and
+// userdata secret to the one Google service account the broker may mint for it, keyed by secret
+// name. The policy loader and those minters read the same policy.Configuration.ServiceAccounts.
+// Its grammar is its own and not parseServiceAccounts' <service>=<ServiceAccount subject>: the
+// name is an agent secret's, held to policy.NameToSlug exactly as BROKER_AZURE_LOGIN_SECRET is in
+// LoadPolicyInputs, and the value is a Google account address held to secrets.ValidServiceAccountEmail,
+// so a binding cannot name an address the minter would refuse with ErrMintNotBound at release.
 //
 // It refuses, naming setting and the whole entry text as the other parsers' refusals do: an
 // entry not of that form; a name that is no agent-secret name, quoting policy.NameToSlug's own

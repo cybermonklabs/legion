@@ -2,11 +2,15 @@ package githubrate
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 type nativeTransport func(*http.Request) (*http.Response, error)
@@ -32,7 +36,8 @@ func TestNativeReceiptAnswerPanicReleasesStreamLock(t *testing.T) {
 	for _, kind := range []string{"answer", "unanswered"} {
 		t.Run(kind, func(t *testing.T) {
 			identity := ProcessIdentity{Program: "dispatch", Process: "host-a", Instance: "instance-a", Revision: "revision-a"}
-			handler := nativePanickingHandler{Handler: slog.NewJSONHandler(io.Discard, nil), kind: kind}
+			var out logtest.Buffer
+			handler := nativePanickingHandler{Handler: slog.NewJSONHandler(&out, nil), kind: kind}
 			stream := NewReceiptStream(identity, slog.New(handler), time.Now)
 			counter := NewCounter()
 			counter.SetReceiptStream(stream)
@@ -54,10 +59,21 @@ func TestNativeReceiptAnswerPanicReleasesStreamLock(t *testing.T) {
 				}()
 				_, _ = transport.RoundTrip(request)
 			}()
-			if !stream.mu.TryLock() {
-				t.Fatal("receipt handler panic left the stream locked")
+			checkpoint := make(chan struct{})
+			go func() {
+				stream.Checkpoint()
+				close(checkpoint)
+			}()
+			select {
+			case <-checkpoint:
+			case <-time.After(5 * time.Second):
+				t.Fatal("receipt handler panic blocked the next checkpoint")
 			}
-			stream.mu.Unlock()
+			lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+			var last Receipt
+			if err := json.Unmarshal([]byte(lines[len(lines)-1]), &last); err != nil || last.Kind != "checkpoint" {
+				t.Fatalf("last receipt = %s (%v), want a checkpoint", lines[len(lines)-1], err)
+			}
 		})
 	}
 }

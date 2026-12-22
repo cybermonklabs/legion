@@ -105,6 +105,7 @@ CONTAINER_PARTS = {
         "TestAGithubDeliveryInsertReadsOnlyItsPullRequestsCredits",
         "TestALiveDispatchEventOutranksItsHistoryCopy",
         "TestAVisibilityChangeOnlyInHistoryGuardsTheReaders",
+        "TestLegionReaderReadsNoCICopyOfAPrivateRepository",
         "TestTheHistoryCheckFindsACrossKeyPairUntilTheRepair",
     ],
     "telemetry_containers_9_test": [
@@ -161,6 +162,7 @@ go_test(
         "design_gate_golden_test.go",
         "dispatch_record_golden_test.go",
         "export_test.go",
+        "github_deliveries_public_test.go",
         "github_rate_example_test.go",
         "github_rate_test.go",
         "github_use_instant_test.go",
