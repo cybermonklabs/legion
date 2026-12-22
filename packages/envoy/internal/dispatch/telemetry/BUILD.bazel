@@ -5,7 +5,6 @@ go_library(
     name = "telemetry",
     srcs = [
         "client.go",
-        "grants.go",
         "migrate.go",
         "reader.go",
         "run.go",
@@ -144,7 +143,6 @@ go_test(
         "github_rate_test.go",
         "github_use_instant_test.go",
         "github_use_test.go",
-        "grants_test.go",
         "prerequisite_edges_test.go",
         "project_deploys_test.go",
         "store_schema_test.go",
