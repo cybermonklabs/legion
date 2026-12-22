@@ -8248,6 +8248,11 @@
       "test": "TestLean_OwnPullChange_late_own_merge_opens_each_check"
     },
     {
+      "name": "Workflow.OwnPullChange.merged_clears_conflict",
+      "module": "Cores.Workflow.OwnPullChange",
+      "test": "TestLean_OwnPullChange_merged_clears_conflict"
+    },
+    {
       "name": "Workflow.Faults.LateCloseCleared.case_holds",
       "module": "Cores.Workflow.Faults.LateCloseCleared",
       "test": "TestLean_Faults_LateCloseCleared_case_holds"

@@ -2762,7 +2762,8 @@ var ownPullChange = leanlink.NewTheorems("../../lean", "Cores.Workflow.OwnPullCh
 	"Workflow.OwnPullChange.merge_rule",
 	"Workflow.OwnPullChange.take_names",
 	"Workflow.OwnPullChange.own_merge_counted",
-	"Workflow.OwnPullChange.late_own_merge_opens_each_check")
+	"Workflow.OwnPullChange.late_own_merge_opens_each_check",
+	"Workflow.OwnPullChange.merged_clears_conflict")
 
 func TestLean_OwnPullChange_earlier_never_own_at_merge(t *testing.T) {
 	ownPullChange.Check(t, "Workflow.OwnPullChange.earlier_never_own_at_merge")
@@ -2802,6 +2803,10 @@ func TestLean_OwnPullChange_own_merge_counted(t *testing.T) {
 
 func TestLean_OwnPullChange_late_own_merge_opens_each_check(t *testing.T) {
 	ownPullChange.Check(t, "Workflow.OwnPullChange.late_own_merge_opens_each_check")
+}
+
+func TestLean_OwnPullChange_merged_clears_conflict(t *testing.T) {
+	ownPullChange.Check(t, "Workflow.OwnPullChange.merged_clears_conflict")
 }
 
 var faultsLateOwnMergeDropped = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.LateOwnMergeDropped",

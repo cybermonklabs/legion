@@ -236,10 +236,12 @@ def closeTimely (s : State) (c : Change) : State × List Effect :=
   else (closedState s c, closeTells (closedState s c) c)
 
 /-- The state after a merge of the run: the row merged at the head the merge names, its pushes dropped where it names
-one, into another issue's branch or not (`pullrequest.go:1002-1021`). -/
+one, into another issue's branch or not, and no conflict of its head with its base kept, neither the confirmed one nor
+a first read (`pullrequest.go`, `merged` and `markMerged`: a merged pull request merges nothing more). -/
 def mergedState (s : State) (c : Change) : State :=
   let pr := if c.head != "" then { withHead s.pullRequest c.head with pushes := [] } else s.pullRequest
-  { s with pullRequest := { pr with state := PullRequestMerged, mergedIntoIssueBase := c.intoBase } }
+  { s with pullRequest :=
+      { pr with state := PullRequestMerged, mergedIntoIssueBase := c.intoBase, conflictingHead := "", conflictRead := "" } }
 
 /-- A merge of the run: the row merged; where it is the own pull request of a task standing at its merge, merged into
 the issue's base, the engine takes the task's merge (`:1137-1140`). -/
@@ -345,7 +347,7 @@ theorem closedState_keeps (s : State) (c : Change) :
       (closedState s c).pullRequest.state = PullRequestClosed ∧ (closedState s c).tasks = s.tasks :=
   ⟨(withHead_keeps _ _).1, (withHead_keeps _ _).2.1, (withHead_keeps _ _).2.2, rfl, rfl⟩
 
-/-- A merge of the run keeps the row's repository, number and task, merges it, and writes nothing else. -/
+/-- A merge of the run keeps the row's repository, number and task and the tasks, and merges the row. -/
 theorem mergedState_keeps (s : State) (c : Change) :
     (mergedState s c).pullRequest.repo = s.pullRequest.repo ∧
       (mergedState s c).pullRequest.number = s.pullRequest.number ∧
@@ -356,6 +358,12 @@ theorem mergedState_keeps (s : State) (c : Change) :
   split
   · exact ⟨(withHead_keeps _ _).1, (withHead_keeps _ _).2.1, (withHead_keeps _ _).2.2, rfl, rfl⟩
   · exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- **A merge leaves no conflict on the row**: neither the confirmed conflicting head nor a first read, as `GitHubWrite`
+asks of the write that makes the own pull request merged. -/
+theorem merged_clears_conflict (s : State) (c : Change) :
+    (mergedState s c).pullRequest.conflictingHead = "" ∧ (mergedState s c).pullRequest.conflictRead = "" :=
+  ⟨rfl, rfl⟩
 
 /-- The task of the merged row is the task of the row. -/
 theorem pullTask_merged (s : State) (c : Change) : pullTask (mergedState s c) = pullTask s := by
@@ -527,5 +535,7 @@ theorem late_own_merge_opens_each_check (own linked : MergeRow) (ho : own.merged
 #guard_msgs in #print axioms own_merge_counted
 /-- info: 'Workflow.OwnPullChange.late_own_merge_opens_each_check' depends on axioms: [propext] -/
 #guard_msgs in #print axioms late_own_merge_opens_each_check
+/-- info: 'Workflow.OwnPullChange.merged_clears_conflict' does not depend on any axioms -/
+#guard_msgs in #print axioms merged_clears_conflict
 
 end Workflow.OwnPullChange
