@@ -445,7 +445,7 @@ GROUPS = [
         "TestRepositoryCorrectionWritesGitHubsAnswerAtTheCorrection",
         "TestRepositoryCorrectionWritesNothingWhenDispatchNamesTheRecordedRepository",
         "TestResolvedPlugins",
-        "TestRootRunAnswersTheRunTheTreesRootStandsIn",
+        "TestRootRunHearsReadsTheTreesRootOnce",
         "TestRunLaunchesAgainALaunchThePreviousDaemonDidNotFinish",
         "TestRunLeavesAClaimAtTheDaemonsContractAloneAtBoot",
         "TestRunLogsThePrivateNameRulesLineAtBoot",
