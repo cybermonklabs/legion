@@ -3,6 +3,7 @@
 package testnats
 
 import (
+	"fmt"
 	"net"
 	"strings"
 	"sync"
@@ -25,6 +26,33 @@ func (a heldAuthentication) Check(natsserver.ClientAuthentication) bool {
 	a.entered <- struct{}{}
 	<-a.release
 	return false
+}
+
+// errorRecorder is t with each Errorf recorded rather than failing t.
+type errorRecorder struct {
+	testing.TB
+
+	mu     sync.Mutex
+	errors []string
+}
+
+func (r *errorRecorder) Errorf(format string, args ...any) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.errors = append(r.errors, fmt.Sprintf(format, args...))
+}
+
+func (r *errorRecorder) Deadline() (time.Time, bool) {
+	if timed, ok := r.TB.(interface{ Deadline() (time.Time, bool) }); ok {
+		return timed.Deadline()
+	}
+	return time.Time{}, false
+}
+
+func (r *errorRecorder) recorded() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.errors...)
 }
 
 // A Stop whose server has not shut down within shutdownWait fails the test naming the server and
