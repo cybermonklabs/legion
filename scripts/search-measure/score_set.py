@@ -446,9 +446,6 @@ def _production(args):
         set_path.write_bytes(data)
         later = {}
         for mode in MODES:
-            if later:
-                # The runner paces within a mode; keep that bound across modes too.
-                time.sleep(args.pace)
             label = f"production-{mode}"
             name = _answers_name(label)
             path = scratch / name
