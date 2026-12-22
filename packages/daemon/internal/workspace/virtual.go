@@ -306,20 +306,10 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 				return "", err
 			}
 		}
-		rows, err := readBookmark(ctx, run, workspace, workspace.Bookmark)
-		if err != nil {
-			return "", err
-		}
-		if !rows.local.present && !rows.local.conflict && !rows.origin.present && !rows.origin.conflict {
-			if _, err := RunCheckedIn(ctx, run, workspace, []string{"jj", "bookmark", "set", jjString(workspace.Bookmark), "-r", "@"}); err != nil {
-				return "", err
-			}
-		}
 	} else {
 		// `jj workspace add` was interrupted after it wrote the workspace's .jj but before the
-		// shared clone registered it: a jj that finds a .jj there stops a fresh add, and finishing
-		// the registration would set the bookmark in a workspace the clone does not track, so the
-		// partial .jj is removed before the add starts from nothing. A workspace the clone still
+		// shared clone registered it: a jj that finds a .jj there stops a fresh add, so the partial
+		// .jj is removed before the add starts from nothing. A workspace the clone still
 		// registers whose directory is gone is re-added through addWorkspace's own forget.
 		if present {
 			if err := rolefile.RemoveTree(filepath.Join(workspace.Dir, ".jj")); err != nil {

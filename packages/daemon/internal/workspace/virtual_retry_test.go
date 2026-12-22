@@ -214,3 +214,64 @@ func TestAVirtualRetryStartsNoBranchDeletedBeforeRegistration(t *testing.T) {
 		})
 	}
 }
+
+// A clone left before its first workspace registration holds fetched issue commits but no role's
+// work. If origin deletes that branch before retry, start at the default branch and do not count
+// the fetched commits as unpublished work. Locally made side heads must still hold the release.
+func TestProvisionRetryAfterOriginDeletesAnUnregisteredBranch(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name             string
+		localWork, prune bool
+	}{
+		{name: "only fetched history"},
+		{name: "with a locally made side head", localWork: true},
+		{name: "with no retained provenance", localWork: true, prune: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			run := newLocalRunner(t)
+			req := provisionRequest(t)
+			req.Source = ForIssuePod(staticToken(testInstallationToken), t.TempDir(), "", "", newTestClock(), 0, nil, req.Log)
+			deleted := pushRemoteBranch(t, run.remote, Bookmark(req.Issue), "deleted.txt")
+			stop := failAt{Runner: run, reason: "interrupted before the first registration", matches: func(c Command) bool {
+				return len(c.Argv) > 2 && c.Argv[0] == "jj" && c.Argv[1] == "workspace" && c.Argv[2] == "add"
+			}}
+			if _, err := Provision(t.Context(), stop, req); err == nil || !strings.Contains(err.Error(), stop.reason) {
+				t.Fatalf("the first provision = %v, want registration interrupted", err)
+			}
+			location, err := Location(req.StateDir, req.Repo, req.Issue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var own string
+			if row.localWork {
+				runSetup(t, location.Clone, "jj", "new", "main@origin", "-m", "local note")
+				own = commitOf(t, location.Clone, "@")
+				runSetup(t, location.Clone, "jj", "new", "main@origin")
+				if row.prune {
+					runSetup(t, location.Clone, "jj", "op", "abandon", "..@-")
+				}
+			}
+			runSetup(t, run.remote, "git", "update-ref", "-d", "refs/heads/"+location.Bookmark)
+			working, err := Provision(t.Context(), run, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if parent, base := commitOf(t, working.Dir, "@-"), commitOf(t, working.Clone, "main@origin"); parent != base {
+				t.Errorf("retry parent = %s, want default branch %s", parent, base)
+			}
+			rows, err := readBookmark(t.Context(), run, working, working.Bookmark)
+			if err != nil || rows.local.present || rows.local.conflict || rows.origin.present || rows.origin.conflict {
+				t.Errorf("retry bookmark = %+v, %v; want the deleted branch absent", rows, err)
+			}
+			_, _, work, err := ReadWork(readsIn(working.Dir), "jj", working.Dir, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if slices.Contains(work, deleted) != row.prune || (own != "" && !slices.Contains(work, own)) || (own == "" && len(work) != 0) {
+				t.Errorf("retry work = %v, want deleted commit %s counted only without provenance (%t), preserving local side head %q", work, deleted, row.prune, own)
+			}
+		})
+	}
+}

@@ -89,10 +89,13 @@ func commitIDs(ids []string) string {
 // reached at the operation that made it, such as a fetch or import that brought it into the clone.
 // Every other candidate counts as work, including one made by a snapshot, a commit or `jj new`.
 // jj's evolution log names the operation that made each commit (`jj evolog`), and at_operation
-// reads origin's refs as they stood at it. A candidate the log names no operation for counts: jj
-// renders an entry whose operation it does not hold as an error in the operation's place, never as
-// an id. command builds one jj command with the caller's options; every command here is
-// --ignore-working-copy, after the read's one snapshot.
+// reads origin's refs as they stood at it. jj's initial Git import records no synthetic
+// predecessors, so its commits have no evolution operation. For those candidates, origin's refs
+// at that import can still prove they were fetched. Only an import directly after the initial
+// workspace's creation, whose parent is the root operation, supplies that proof: a later import
+// could include a role's own commits. Without proof the candidate counts as work, including when
+// operation history has been pruned. command builds one jj command with the caller's options;
+// every command here is --ignore-working-copy, after the read's one snapshot.
 func ownSideHeads(run func(args ...string) (string, error), command func(args ...string) []string, dir string, mergedHeads []string) ([]string, error) {
 	listed, err := run(command("log", "-R", dir, "--ignore-working-copy", "-r", lessMerged(sideHeadCandidates, mergedHeads), "--no-graph", "-T", `commit_id ++ "\n"`)...)
 	if err != nil {
@@ -124,12 +127,28 @@ func ownSideHeads(run func(args ...string) (string, error), command func(args ..
 			madeBy[id] = op
 		}
 	}
+	var initialImport string
+	if slices.ContainsFunc(candidates, func(id string) bool { return madeBy[id] == "" }) {
+		imports, err := run(command("op", "log", "-R", dir, "--ignore-working-copy", "--no-graph", "-T", `if(description == "import git refs" && stringify(parents.map(|p| p.description()).join(",")) == "add workspace 'default'" && stringify(parents.map(|p| p.parents().map(|g| g.root()).join(",")).join(",")) == "true", id ++ "\n")`)...)
+		if err != nil {
+			return nil, fmt.Errorf("read the initial Git import: %w", err)
+		}
+		for _, id := range OutputLines(imports) {
+			if !operationID.MatchString(id) {
+				return nil, fmt.Errorf("jj answered %q for a Git import, not an operation id", id)
+			}
+			initialImport = id
+		}
+	}
 	var ops []string
 	byOp := map[string][]string{}
 	for _, id := range candidates {
 		op := madeBy[id]
 		if op == "" {
-			continue
+			op = initialImport
+			if op == "" {
+				continue
+			}
 		}
 		if _, seen := byOp[op]; !seen {
 			ops = append(ops, op)
@@ -251,8 +270,9 @@ func leftBehindRevset(mergedHead string) string {
 // a role made of the head itself with `jj edit`: that commit holds the merged pull request's
 // change, not one of this workspace's, so the read answers it unchanged. With no head that command
 // does not run. Then the read lists the side heads the clone made, which jj's evolution log and
-// origin's refs at each one's making tell from a commit a fetch left visible, in at most three
-// commands, two of them only where a side head is visible (ownSideHeads). The next command lists
+// origin's refs at each one's making tell from a commit a fetch left visible (ownSideHeads).
+// Where jj's initial import omitted evolution records, the read also finds that import's
+// operation to check its origin refs. The next command lists
 // the work. It answers the working copy's commit, whether that commit holds a change, and every
 // work commit (workRevsetWith, lessMerged), newest first. The
 // snapshot is what the read writes, as every jj command that reads the working copy does: jj

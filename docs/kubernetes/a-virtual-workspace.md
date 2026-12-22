@@ -111,6 +111,11 @@ A clone an earlier virtual provision left with a shallow boundary, one that stop
 Before it makes the checkout, it readies the virtual path: a directory an earlier attempt of the same pod left there, one that is no mount and holds nothing or the issue's own workspace of the clone, is taken away; one that is still vwsd's mount, or cannot be read, is refused before any checkout is made, so the next attempt, once vwsd answers, goes virtual; anything else at the path is refused and left as it is.
 The roles then work in the checkout through the link.
 A retry on a clone an earlier attempt left takes the refs a first provision takes: the default branches' local heads and `origin/HEAD` are set again, and the issue's family of branches is fetched and pruned before jj imports a ref or the workspace is registered.
+If no local issue bookmark or origin branch exists, a fresh workspace starts at the default branch without creating an issue bookmark; retrying an already registered workspace creates none either.
+A registered workspace whose creation record was interrupted keeps its working copy and receives the missing record.
+A partial `.jj` directory with no registration in the shared clone is removed before registering the workspace again.
+A branch deleted before the first registration does not become the retry's start or unpublished work: commits proven to have come from origin in the clone's initial Git import remain recoverable in the clone, but the ordinary workspace read leaves them out.
+Locally created side heads still count as unpublished work; the all-head read of a paused disk still counts deleted fetched history.
 
 The workspace guards refuse every symbolic link in the workspace layout (`workspace.GuardJJ`).
 So the launcher's read of unpushed work and its git lock sweep follow exactly that one link: a virtual workspace that is a link to the checkout of the same repository and issue on the issue volume is guarded and swept as that checkout (`fallbackCheckout`, `internal/launcher/virtual.go`).

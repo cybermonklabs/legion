@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -265,15 +266,33 @@ func TestVirtualRetryAfterRegistrationFailure(t *testing.T) {
 	}
 }
 
-func TestVirtualRetryAfterBookmarkFailure(t *testing.T) {
+// A stop after registration but before its creation record leaves a usable working copy. The
+// retry records its creation without replacing it or creating a from-default issue bookmark.
+func TestVirtualRetryAfterCreationRecordFailure(t *testing.T) {
 	t.Parallel()
 	r := newVirtualRig(t)
 	request := r.request
 	request.Source = r.source()
-	runner := &failVirtualBookmarkOnce{Runner: r.run, dir: r.virtualDir()}
+	runner := &failVirtualCreatedOnce{Runner: r.run}
 	_, err := ProvisionVirtual(testwait.Context(t), runner, request, vwsclient.New(r.vwsd.Run))
-	if err == nil || !strings.Contains(err.Error(), "bookmark interrupted") {
-		t.Fatalf("first provision = %v, want bookmark failure", err)
+	record := filepath.Join(r.virtualDir(), ".jj", createdFile)
+	if err == nil || !strings.Contains(err.Error(), record+" is a fifo") {
+		t.Fatalf("first provision = %v, want the interrupted creation record refused", err)
+	}
+	clone, err := Location(request.StateDir, request.Repo, request.Issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registered, err := workspaceRegistered(t.Context(), r.run, clone.Clone, filepath.Base(r.virtualDir()))
+	if err != nil || !registered {
+		t.Fatalf("the interrupted provision registered no workspace: %t, %v", registered, err)
+	}
+	before := commitOf(t, r.virtualDir(), "@")
+	if err := os.Remove(record); err != nil {
+		t.Fatal(err)
+	}
+	if _, recorded, err := Created(r.virtualDir()); err != nil || recorded {
+		t.Fatalf("the interrupted provision has a creation record: %t, %v", recorded, err)
 	}
 	mount := r.onlyMount()
 	r.mu.Lock()
@@ -283,23 +302,27 @@ func TestVirtualRetryAfterBookmarkFailure(t *testing.T) {
 		Mounts: []*vwsv1.MountStatus{{WorkspacePath: mount.WorkspacePath, CommitId: mount.CommitId}},
 	}}})
 	r.mu.Unlock()
-	working, err := ProvisionVirtual(testwait.Context(t), runner, request, vwsclient.New(r.vwsd.Run))
-	if err != nil {
-		t.Fatal(err)
-	}
-	rows, err := readBookmark(testwait.Context(t), r.run, working, working.Bookmark)
-	if err != nil || !rows.local.present {
-		t.Fatalf("retry bookmark = %+v, %v; want a local issue bookmark", rows, err)
+	for attempt := 2; attempt <= 3; attempt++ {
+		working, err := ProvisionVirtual(testwait.Context(t), runner, request, vwsclient.New(r.vwsd.Run))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if after := commitOf(t, working.Dir, "@"); after != before {
+			t.Errorf("retry %d replaced working copy %s with %s", attempt, before, after)
+		}
+		if _, recorded, err := Created(working.Dir); err != nil || !recorded {
+			t.Errorf("retry %d has no creation record: %t, %v", attempt, recorded, err)
+		}
+		rows, err := readBookmark(testwait.Context(t), r.run, working, working.Bookmark)
+		if err != nil || rows.local.present || rows.local.conflict || rows.origin.present || rows.origin.conflict {
+			t.Errorf("retry %d bookmark = %+v, %v; want no issue bookmark without an origin branch", attempt, rows, err)
+		}
 	}
 }
 
-// A `jj workspace add` of the virtual working copy that is interrupted after it wrote the
-// workspace's .jj but before the shared clone registered the workspace leaves a partial .jj. A
-// finishing retry would set a bookmark in a workspace the clone does not track and fail; the next
-// provision instead removes that partial .jj and adds the workspace from nothing, registering it
-// again and setting its bookmark. The leftover is made with `jj workspace forget`, which leaves
-// the workspace's .jj while the clone no longer tracks it. The control is the un-recovered path,
-// which this provision took on the previous code and failed at the bookmark.
+// An interrupted virtual add can leave .jj on disk without a registration in the clone. Retry
+// replaces that partial metadata and registers a fresh working copy from the default branch,
+// without creating an issue bookmark. Forgetting the workspace reproduces the partial metadata.
 func TestVirtualRecoversAPartialWorkspaceAdd(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -309,9 +332,8 @@ func TestVirtualRecoversAPartialWorkspaceAdd(t *testing.T) {
 	name := filepath.Base(first.Dir)
 
 	// The interrupted-add leftover: the workspace's .jj on disk with no entry in the shared clone,
-	// no creation record, and no bookmark the add had not yet set.
+	// and no creation record.
 	runSetup(t, first.Clone, "jj", "workspace", "forget", name, "--ignore-working-copy", "-R", first.Clone)
-	runSetup(t, first.Clone, "jj", "bookmark", "delete", exactName(first.Bookmark), "--ignore-working-copy", "-R", first.Clone)
 	entries, err := os.ReadDir(first.Dir)
 	if err != nil {
 		t.Fatal(err)
@@ -330,6 +352,13 @@ func TestVirtualRecoversAPartialWorkspaceAdd(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(first.Dir, ".jj")); err != nil {
 		t.Fatalf("the interrupted add left no .jj to recover from: %v", err)
 	}
+	if registered, err := workspaceRegistered(ctx, r.run, first.Clone, name); err != nil || registered {
+		t.Fatalf("the interrupted add is still registered: %t, %v", registered, err)
+	}
+	partial := filepath.Join(first.Dir, ".jj", "partial-add")
+	if err := os.WriteFile(partial, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	// vwsd keeps F mounted, so the retry reads the mounted commit and reaches workspace registration.
 	r.mu.Lock()
@@ -344,14 +373,24 @@ func TestVirtualRecoversAPartialWorkspaceAdd(t *testing.T) {
 	if second.Dir != first.Dir {
 		t.Fatalf("recovery returned %q, want %q", second.Dir, first.Dir)
 	}
+	if _, err := os.Lstat(partial); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the recovered workspace kept partial metadata: %v", err)
+	}
 	registered, err := workspaceRegistered(ctx, r.run, second.Clone, name)
 	if err != nil || !registered {
 		t.Fatalf("after recovery the clone registers %q = %v, %v; want it registered", name, registered, err)
 	}
 	rows, err := readBookmark(ctx, r.run, second, second.Bookmark)
-	if err != nil || !rows.local.present {
-		t.Fatalf("recovery bookmark = %+v, %v; want a local issue bookmark", rows, err)
+	if err != nil || rows.local.present || rows.local.conflict || rows.origin.present || rows.origin.conflict {
+		t.Fatalf("recovery bookmark = %+v, %v; want no issue bookmark without an origin branch", rows, err)
 	}
+	if parent, base := commitOf(t, second.Dir, "@-"), commitOf(t, second.Clone, "main@origin"); parent != base {
+		t.Errorf("recovery parent = %s, want default branch %s", parent, base)
+	}
+	if _, recorded, err := Created(second.Dir); err != nil || !recorded {
+		t.Errorf("recovery has no creation record: %t, %v", recorded, err)
+	}
+
 }
 
 // history is a git clone of the remote that stands in for GitHub, in which a test makes the commits
@@ -446,18 +485,22 @@ func (r *failVirtualAddOnce) Run(ctx context.Context, command Command) (Result, 
 	return r.Runner.Run(ctx, command)
 }
 
-type failVirtualBookmarkOnce struct {
+// failVirtualCreatedOnce stops the creation record after a real successful registration, as a
+// process interrupted between the add and RecordCreated would leave it.
+type failVirtualCreatedOnce struct {
 	Runner
-	dir    string
 	failed bool
 }
 
-func (r *failVirtualBookmarkOnce) Run(ctx context.Context, command Command) (Result, error) {
-	if !r.failed && command.Dir == r.dir && len(command.Argv) >= 3 && command.Argv[0] == "jj" && command.Argv[1] == "bookmark" && command.Argv[2] == "set" {
+func (r *failVirtualCreatedOnce) Run(ctx context.Context, command Command) (Result, error) {
+	result, err := r.Runner.Run(ctx, command)
+	if add, ok := parseVwsAdd(command.Argv); ok && !r.failed && err == nil && result.ExitCode == 0 {
 		r.failed = true
-		return Result{ExitCode: 1, Stderr: "bookmark interrupted"}, nil
+		if err := syscall.Mkfifo(filepath.Join(add.dest, ".jj", createdFile), 0o600); err != nil {
+			return Result{}, err
+		}
 	}
-	return r.Runner.Run(ctx, command)
+	return result, err
 }
 
 // vwsAdd is one `jj workspace add` as provisioning ran it.
