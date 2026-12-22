@@ -98,10 +98,10 @@ func (s *server) repairParentStatuses(ctx context.Context) error {
 	}
 	readStarted := time.Now()
 	repairs, err := readParentStatusRepairs(ctx, pool, s.deps.ParentStatusRule)
-	if err != nil {
-		return err
-	}
 	readMS := time.Since(readStarted).Milliseconds()
+	if err != nil {
+		return fmt.Errorf("parent status repair read failed, read_ms=%d: %w", readMS, err)
+	}
 	reopened, failed := 0, 0
 	for _, repair := range repairs {
 		written, err := s.writeIssue(ctx, repair.call(ctx))

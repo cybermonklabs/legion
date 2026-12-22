@@ -218,6 +218,7 @@ What the two processes share, and what each keeps to itself:
   The processes take no lease for the repair: the same issue owner locks as for an HTTP reopen prevent two processes reopening an issue twice.
   The repair logs its `reopened` and `failed` counts, and `read_ms`, the whole milliseconds its read of the candidates took before any reopen.
   A failed read or reopen prevents the new process from serving.
+  A startup error from a failed candidate read also includes `read_ms`.
   Fix the failure and restart.
   To restore serving with the rule disabled for the affected project, remove its key from the setting and restart.
   If the open descendant should be closed or no longer belongs under the parent, close it or change its parent before retrying the repair.

@@ -12,6 +12,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -501,6 +502,29 @@ func TestAStartRefusesAProjectNoneHas(t *testing.T) {
 		t.Errorf("a start listing ACME and the missing NOPE answered %v, want an error that names the setting and NOPE alone", err)
 	}
 	assertUnchanged(t, "a start refused for a missing project", before, databaseFingerprint(t, rig.database))
+}
+
+func TestTheBootRepairReadErrorIncludesItsDuration(t *testing.T) {
+	t.Parallel()
+	rig := newRuleRig(t, false)
+	deps := rig.deps
+	rule, err := NewParentStatusRule(t.Context(), rig.database.Pool, []string{ruleProject})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps.ParentStatusRule = rule
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	err = RunParentStatusRepairAtBoot(ctx, deps)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("the failed candidate read returned %v, want the original cancellation", err)
+	}
+	_, suffix, found := strings.Cut(err.Error(), "read_ms=")
+	milliseconds, _, _ := strings.Cut(suffix, ":")
+	if _, parseErr := strconv.ParseUint(milliseconds, 10, 64); !found || parseErr != nil {
+		t.Fatalf("the failed candidate read returned %v, want read_ms with a nonnegative integer duration", err)
+	}
 }
 
 // A failed reopen must not stop the pass from repairing unrelated issues or let the server serve
