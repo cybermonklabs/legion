@@ -6493,8 +6493,8 @@ func (r *outbox) podDeleted(ctx context.Context, issue, why string) error {
 //     hold;
 //   - a cancel for store.ReleaseCauseOvertaken, where the pod was given work after the mark,
 //     records workflow.IdleHoldOvertaken, the hold the changed answer records too;
-//   - a cancel for store.ReleaseCauseUnauthorized, where the run the release was taken against
-//     moved on, the issue left the workflow, its tree lingers or its cleanup is reserved, records
+//   - a cancel for store.ReleaseCauseUnauthorized, where the issue started verifying, its run
+//     moved on, it left the workflow, its tree lingers or its cleanup is reserved, records
 //     workflow.IdleHoldUnauthorized;
 //   - store.ReleaseActs for a mark that is committed or recorded acts, since an earlier attempt was
 //     authorized to take that pod, and the teardown finishes the release as above.

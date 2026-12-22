@@ -11,6 +11,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/settings/delivery", Auth: authAny,
+		Sight:       sightOpenOnly,
 		Description: "Set the delivery timeline's configuration after proving the GitHub App can read the deploy repository; 409 DELIVERY_SETTINGS_ACCESS a credential or repository problem.",
 		Handler:     s.putDeliverySettings,
 		Refusals:    slices.Concat(handlerJSONBodyRefusals, []apicode.Refusal{sourceInputRefusal, deliverySettingsInvalidRefusal, deliveryRepositoryUnreadableRefusal}),

@@ -1,0 +1,2 @@
+v1 v2 RESTRICTED_MEMBER 403, v1 RESTRICTED_MEMBER 403	403	application/json	{}	{"code":"RESTRICTED_MEMBER","error":"m"}
+v2 v2 RESTRICTED_MEMBER 403, v1 RESTRICTED_MEMBER 403	403	application/json	{}	{"code":"RESTRICTED_MEMBER","error":"m"}
