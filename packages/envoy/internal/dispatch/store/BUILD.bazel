@@ -1,6 +1,5 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-load(":test_groups.bzl", "GROUPS")  # keep
 
 # The measurements on a Postgres server of their own, which no CI configuration gives: the
 # carries_version migration's refusal above 1 GiB on the server that
@@ -337,10 +336,9 @@ go_test(
         "writebatch_test.go",
         "writing_check_events_reader_migration_test.go",
     ],
-    # The race legs' second group: every test no group names (test_groups.bzl) but MEASUREMENTS.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + MEASUREMENTS),
+        anchored(MEASUREMENTS),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/envoy/deploy/scripts:autodeploy.sh",  # keep
@@ -356,6 +354,7 @@ go_test(
     env = {"DISPATCH_MIGRATION_BASE_STATE": "$(rlocationpath @dispatch_migrations_base//:base)"},
     race = "on",  # keep
     services = ["postgres"],
+    shards = 6,  # keep
     # The apply-order and down-file tests dump each schema with the postgresql tool's pg_dump, of
     # the test server's major version.
     tools = ["postgresql"],  # keep
@@ -428,21 +427,6 @@ go_test(
     ],
 )
 
-# The race legs' first group of the package's tests (test_groups.bzl); store_test runs the rest but
-# MEASUREMENTS.
-# keep
-go_test_part(
-    name = "store_group1_test",
-    of = "store_test",
-    args = [
-        "-test.run",
-        anchored(GROUPS[0]),
-    ],
-    deadline = 1800,
-    race = "on",
-    services = ["postgres"],
-)
-
 # MEASUREMENTS, by hand only: tagged manual and ci-excluded, so no CI selection names it.
 # keep
 go_test_part(
@@ -472,6 +456,7 @@ filegroup(
     srcs = glob(["migrations/*"]),
     visibility = [
         "//packages/dispatch:__pkg__",
+        "//packages/envoy:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/cmd/dispatch-migrate:__pkg__",
         "//packages/envoy/cmd/dispatch-seed:__pkg__",

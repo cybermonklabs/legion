@@ -8,7 +8,7 @@ The Job starts PostgreSQL 18 and, unless `--no-nats` is set, a NATS server with 
 The PostgreSQL server has the extensions installed by `legion-testpg`.
 The test role is a superuser.
 As on CI's servers, `template1` holds no `vector`: the runner drops the copy `legion-testpg` makes there as the cluster's superuser, so a migration that creates `vector` runs as the test role, which then owns it, as Dispatch's vector migration tests require.
-The server allows at most 1,055 connections and 10 prepared transactions.
+The server allows at most 1,255 connections and 10 prepared transactions.
 The Job checks these values and records them in `run.json`.
 The server starts with every setting of CI's Postgres services (`.github/scripts/postgres-service-settings.sh --command`), `pg_textsearch.compress_segments=off` among them.
 It preloads `pg_stat_statements` and `pg_textsearch`, as CI's `bazel/postgres:server_pg_stat` does, so the tests that CI runs on that server, such as the Dispatch priorities read's bounds, run on the Job's one server.
