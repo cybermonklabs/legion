@@ -1,0 +1,7 @@
+[
+  {
+    "Start": 230573,
+    "End": 230576,
+    "Text": "func() *nats.Msg { copy := *msg; copy.Header = make(nats.Header, len(msg.Header)); for key, value := range msg.Header { if key != nats.ExpectedStreamHdr { copy.Header[key] = value } }; return \u0026copy }()"
+  }
+]
