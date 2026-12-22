@@ -17,9 +17,10 @@ import {
 import { homedir } from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { linkOmpNatives } from "@legion/pi-shared/test/omp-natives";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { skipWithout } from "@legion/test-fixtures/host-tools";
+import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { fileLimit, spawnWithin, type Wait } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
@@ -85,6 +86,8 @@ function systemMountSources() {
   }
   return sources;
 }
+
+const realJq = hostTool("jq");
 
 // The file's work directory, the operator's home its probes must not reach, and the environment
 // and cwd its children run with (rig-test-fixtures.ts says why each is as it is).
@@ -2228,10 +2231,10 @@ describe("launch_request", () => {
   // machine reads it: launch_request once handed it to jq as `--arg nats`. A stand-in jq first on
   // PATH records every argument and runs the real one.
   test("the batch's NATS URL reaches the launch request through jq's environment, never an argument", () => {
+    if (realJq === null) throw new Error("launch_request needs jq");
     const R = freshDir("launch-request");
     const bin = freshDir("launch-request-bin");
     const argvLog = path.join(R, "argv.log");
-    const realJq = Bun.which("jq", { PATH: callerPath });
     writeFileSync(
       path.join(bin, "jq"),
       `#!/bin/sh\nprintf '%s\n' "$@" >>${JSON.stringify(argvLog)}\nexec ${JSON.stringify(realJq)} "$@"\n`,
@@ -2894,12 +2897,14 @@ export default function routeProbe(pi) {
     const out = path.join(dir, "route-rows.json");
     writeFileSync(probe, routeProbe);
     rmSync(out, { force: true });
+    const home = path.join(profile, "home");
+    await linkOmpNatives(bin, home);
     const listing = Bun.spawn(
       [bin, "models", provider, "--json", "--kind", "all", "--no-extensions", "-e", probe],
       {
         cwd: dir,
         env: {
-          HOME: path.join(profile, "home"),
+          HOME: home,
           OMP_PROFILE: "skills-test",
           PATH: "/usr/local/bin:/usr/bin:/bin",
           PI_NOTIFICATIONS: "off",
@@ -4024,9 +4029,13 @@ controller_session "$3" "$R/fixed"
 
   test.skipIf(skipProfileOmp)(
     "T47: reads the bin directories of a real controller profile before and after disabling Envoy",
-    () => {
+    async () => {
       if (profileOmp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
       const rigWork = controllerProfileWork();
+      // make_omp_home links each label's .omp/natives to the operator home's, unless
+      // $XDG_CACHE_HOME/omp exists (hence env's XDG_CACHE_HOME: undefined), so links there to the
+      // binary's one cached copy leave Oh My Pi nothing to extract under the memory root.
+      await linkOmpNatives(profileOmp, operatorHome);
       // rig.sh holds SKILL_SCENARIOS_OMP to bin/omp of the release archive whose sha256 is the
       // worker image's ARG OMP_SHA256; under bazel test it reads that from the declared omp's
       // release row (LEGION_TEST_OMP_ROW, which env passes on) rather than fetching the archive
@@ -4050,14 +4059,21 @@ controller_session "$3" "$R/fixed"
         XDG_DATA_HOME: undefined,
         XDG_STATE_HOME: undefined,
         XDG_CONFIG_HOME: undefined,
+        XDG_CACHE_HOME: undefined,
         SKILL_SCENARIOS_WORK: rigWork,
         SKILL_SCENARIOS_OMP: profileOmp,
         SKILL_SCENARIOS_MODEL: "standin",
         SKILL_SCENARIOS_SUPERPOWERS: undefined,
       };
+      // rig.sh names install.log only by path, and the row's afterEach removes rigWork.
+      const installLog = path.join(rigWork, "maps/profiles", label, "install.log");
       const profileStep = (wait: Wait, argv: string[], cwd: string) => {
-        const { exitCode } = spawnWithin(wait, argv, { cwd, env });
-        if (exitCode !== 0) throw new Error(`${wait.part} failed (exit ${exitCode})`);
+        const { exitCode, stdout, stderr } = spawnWithin(wait, argv, { cwd, env });
+        if (exitCode === 0) return;
+        const log = existsSync(installLog) ? readFileSync(installLog, "utf8") : "(none)";
+        throw new Error(
+          `${wait.part} failed (exit ${exitCode})\nstdout:\n${stdout}\nstderr:\n${stderr}\ninstall.log:\n${log}`
+        );
       };
       profileStep(
         { ...RIG_STEP, part: "rig.sh profile" },
@@ -4212,6 +4228,7 @@ notice() {
   { ! jq -e '.notice.held' "$plan" >/dev/null || : >"$run/hold"; } &&
   jq -cn --arg at "$(now)" '{at: $at, path: "/legion/v1/claims/ready", status: 204}' >>"$evidence/daemon.log" &&
   if jq -e .notice "$plan" >/dev/null; then notice; fi) &
+turn_before_prompt_reply=$(jq -r '.turnBeforePromptReply // false' "$plan")
 while IFS= read -r line; do
   id=$(jq -r .id <<<"$line")
   case $(jq -r .type <<<"$line") in
@@ -4219,8 +4236,13 @@ while IFS= read -r line; do
     if [ -e "$run/fake-omp.streaming" ]; then
       jq -cn --arg id "$id" '{type: "response", id: $id, command: "prompt", success: false}'
     else
-      jq -cn --arg id "$id" '{type: "response", id: $id, command: "prompt", success: true}'
-      turn &
+      if [ "$turn_before_prompt_reply" = true ]; then
+        turn
+        jq -cn --arg id "$id" '{type: "response", id: $id, command: "prompt", success: true}'
+      else
+        jq -cn --arg id "$id" '{type: "response", id: $id, command: "prompt", success: true}'
+        turn &
+      fi
     fi
     ;;
   get_state)
@@ -4241,6 +4263,8 @@ interface FakeOmpPlan {
    * the claim has armed (`next`, its nextReminderAt), where it has one. */
   reports?: { running: boolean; next?: string }[];
   turnSeconds?: number;
+  /** A diagnosis test can require the activity report to be recorded before prompt returns. */
+  turnBeforePromptReply?: boolean;
   /** How many reminders of Legion's the session's transcript holds. */
   reminders?: number;
   /** A turn a notice starts once the claim is ready: the tenth of a second it makes the case's
@@ -4598,7 +4622,7 @@ describe("launch_rpc", () => {
     ] as const) {
       const ran = rpcRun(
         name,
-        { reports: [{ running: false, next }], reminders: 2 },
+        { reports: [{ running: false, next }], reminders: 2, turnBeforePromptReply: true },
         ["The question.\n"],
         {},
         { bound: 2, sessions }

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -73,7 +74,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 		}
 		if held {
 			at, until := wait.UntilAt(err)
-			if !until || !at.Equal(r.clock.Now().Add(deliveryWakeInRelease)) || !routineWait(err) {
+			if !until || !at.Equal(r.clock.Now().Add(deliveryWakeInRelease)) || !wait.OnlyRoutine(err) {
 				r.t.Fatalf("row %d returned %v, want a routine wait for the marked start or launch", row.ID, err)
 			}
 		}
@@ -257,7 +258,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 			awaitSent(t, m)
 			takeHeldTask(t.Context(), t, m, token)
 			endTurn(t.Context(), t, m, token)
-			m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
 			if held := m.Claim(); held.State != supervise.StateIdle || held.Pending != nil {
 				t.Fatalf("the marked start's turn did not finish: %+v", held)
 			}
@@ -349,7 +350,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 
 			err = r.runner.execute(t.Context(), wake)
 			at, until := wait.UntilAt(err)
-			if !errors.Is(err, wait.ErrWaiting) || !routineWait(err) || !until ||
+			if !errors.Is(err, wait.ErrWaiting) || !wait.OnlyRoutine(err) || !until ||
 				!at.Equal(r.clock.Now().Add(deliveryWakeInRelease)) ||
 				!strings.Contains(err.Error(), "waits for the marked merger start to finish its launch") {
 				t.Fatalf("the wake of the %s launch returned %v, want a routine wait for the marked launch", wantState, err)
@@ -424,7 +425,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 			awaitSent(t, m)
 			takeHeldTask(t.Context(), t, m, token)
 			endTurn(t.Context(), t, m, token)
-			m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
 			if held := m.Claim(); held.State != supervise.StateIdle || held.Pending != nil {
 				t.Fatalf("the restored marked start's turn did not finish: %+v", held)
 			}

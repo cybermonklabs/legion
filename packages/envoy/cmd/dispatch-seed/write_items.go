@@ -514,7 +514,11 @@ func (r *seedRun) drawLongerBody(body string) string {
 }
 
 func (r *seedRun) drawComment(comment commentPlan) (body, beforeEdit string, anchor *string) {
-	body = r.drawItemBody(comment.Blocks, comment.MentionTo, comment.MentionNth)
+	if comment.MentionsPerson != "" {
+		body = r.plan.itemBody(r.random, comment.Blocks, personMention(comment.MentionsPerson), itemBodyBytes)
+	} else {
+		body = r.drawItemBody(comment.Blocks, comment.MentionTo, comment.MentionNth)
+	}
 	if comment.Anchored {
 		anchor = r.drawAnchor(comment.Document, comment.TableRow)
 	}

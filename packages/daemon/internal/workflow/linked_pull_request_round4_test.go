@@ -120,7 +120,7 @@ func TestTheCheckOfALinkedMergeStartsItsFirstLookWhenTheIssueEndsWithoutItsOwnMe
 	}
 	var runs []string
 	for _, start := range lookStarts(t, pool, child.Key) {
-		if record.WhyLookDoesNotHold(&done, check, supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}, start.LookID) == "" {
+		if record.LookHolds(&done, check, start.Role, supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}, start.LookID) {
 			runs = append(runs, fmt.Sprintf("look %d", start.CheckLook))
 		}
 	}

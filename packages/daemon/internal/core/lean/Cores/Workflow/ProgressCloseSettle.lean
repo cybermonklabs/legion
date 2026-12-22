@@ -1,5 +1,6 @@
 import Cores.Workflow.ProgressCloseRead
 import Cores.Workflow.ProgressPassHead
+import Cores.Workflow.AttestHeadScope
 
 /-!
 # What the close leaves of the attesting tasks (INFRA-6532)
@@ -33,8 +34,9 @@ The proof reads each open attesting task `t`:
   `reach_back`).
 * passed: the last pass did not return or rejoin it, so the read of its own head stands for the inputs it needs now
   (`readStands`, or its read is due on `S`), its pull request did not move after the pass (else `PullMovedAfterPass`),
-  and, where it implements, the read lacks no input. Then each finish condition holds on `Z`, or is a stall
-  (`TesterMissingAttestationHead`, `MergeMissingAttestationHead`), and the settle's next pass would make it done.
+  and, where it implements, the read lacks no input. Then each finish condition holds on `Z`, or is the stall
+  `MergeMissingAttestationHead`: a task that neither implements nor merges passes the attestation-head fence
+  (`AttestHeadScope.fence_scope`). So the settle's next pass would make it done.
 * waiting at a step that does not merge: its work does not stand (`WorkNotStanding`), it waits for an input that has
   not passed, its review's approval is not at its pull request's head (`ApprovalNotAtHead`), or the settle's next pass
   would rejoin it or move it on.
@@ -376,7 +378,7 @@ theorem attesterCovered_false {s : State} {t : Task} (h : attesterCovered s t = 
 /-- An input of an attesting place is an input of the task's attestation. -/
 theorem attestedInputs_sub {s : State} {t : Task} {p : Int64} {id : String} (h : id ∈ attestedInputs s t p) :
     id ∈ attesterInputs s t := by
-  unfold attestedInputs at h
+  simp only [attestedInputs_eq] at h
   unfold attesterInputs
   by_cases ha : s.attests = true
   · by_cases hok : (stepAt t p).2 = true ∧ (stepAt t p).1.attests = true
@@ -594,7 +596,7 @@ theorem lastImplementation_view {x y : Task} (h : SameView x y) : lastImplementa
 
 theorem attestedInputs_view (s : State) {x y : Task} (h : SameView x y) (p : Int64) :
     attestedInputs s y p = attestedInputs s x p := by
-  unfold attestedInputs
+  simp only [attestedInputs_eq]
   rw [stepAt_view h, implements_of_view h, lastImplementation_view h, h.1, implementationInputs_view _ h]
 
 theorem attesterInputs_view (s : State) {x y : Task} (h : SameView x y) :
@@ -604,7 +606,7 @@ theorem attesterInputs_view (s : State) {x y : Task} (h : SameView x y) :
 
 theorem attestedInputs_agree {a b : State} (h : ViewsAgree a.tasks b.tasks) (ha : b.attests = a.attests) (t : Task)
     (p : Int64) : attestedInputs b t p = attestedInputs a t p := by
-  unfold attestedInputs; rw [ha, implementationInputs_agree h t]
+  simp only [attestedInputs_eq]; rw [ha, implementationInputs_agree h t]
 
 theorem attesterInputs_agree {a b : State} (h : ViewsAgree a.tasks b.tasks) (u : Task) :
     attesterInputs b u = attesterInputs a u := by
@@ -1260,7 +1262,8 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
       · exfalso
         cases himp : implements t
         · cases hm : merges t
-          · exact hX.testerMissingAttestationHead ⟨t, ht, hOA, hp, himp, hm, hc⟩
+          · rw [AttestHeadScope.fence_scope himp hm] at hc
+            exact absurd hc (by decide)
           · exact hX.mergeMissingAttestationHead ⟨t, ht, hOA, himp, hm, hc⟩
         · have hrl : returnsLacking A t = true := by
             unfold returnsLacking; simp [hattA, hlA, hOn, hp, hLack himp hrs (Or.inr hc)]

@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 # gazelle:build_tags odatrace
 
@@ -12,19 +12,5 @@ go_library(
         "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_server_v2//server",
-    ],
-)
-
-go_test(
-    name = "forcedorder_test",
-    srcs = ["forcedorder_rig_waits_test.go"],
-    # forced-order.sh's run of this package compiles its tests (go_srcs of
-    # //packages/envoy/scripts:forced_order_linked_go_srcs).
-    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
-    deps = [
-        ":forcedorder",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testwait",
-        "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

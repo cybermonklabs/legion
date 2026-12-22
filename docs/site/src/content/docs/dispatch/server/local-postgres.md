@@ -23,8 +23,10 @@ A migration creates each of the three extensions.
 A server that does not load it in `shared_preload_libraries` fails that migration, and the boot says so (`explainMigrateError`).
 On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
 The script refuses a `dispatch-pg` on any other image or PostgreSQL major.
+It also refuses a running or stopped container with less than 1 GiB of shared memory at `/dev/shm`, which Docker sizes when it creates the container.
 It refuses a stopped `dispatch-pg` on the pinned image that was created without `-c pg_textsearch.compress_segments=off`, and does not start it, since the server takes that setting from the arguments the container was created with.
 It refuses a running `dispatch-pg` on the pinned image, or one it has just started, whose server reports `max_prepared_transactions` below 10, whose server does not preload both `pg_stat_statements` and `pg_textsearch` (above), such as one created before the script passed the preload argument, or whose server reports `pg_textsearch.compress_segments` as anything but `off`.
-Each refusal prints the move-aside commands that dump that container's databases and restore them into a new container on the pinned image, created with both libraries preloaded, compression off and 10 prepared transactions allowed, and the script never stops, renames, removes or recreates the old container.
+Each refusal prints the commands to dump the databases and restore them into a new container on the pinned image, with 1 GiB at `/dev/shm`, both libraries preloaded, compression off, and 10 prepared transactions allowed.
+The script never stops, renames, removes or recreates the old container itself.
 The database retains the migrated schema; each Postgres-backed Go test runs on a database of its own, cloned on the same server from a migrated template ([`storetest`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/storetest/storetest.go)).
 

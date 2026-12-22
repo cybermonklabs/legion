@@ -33,7 +33,7 @@ Keep these quantities distinct:
 
 - Legacy `core_own` and `graphql_own` count accepted answered calls in the established reset window.
   They exclude 304 responses and `/rate_limit`, and can reject conflicting reset headers.
-  Their wire format and meaning do not change.
+  A daemon reading omits `core_own` when its core tuple describes a different reset window from the own-call ledger.
 
 - `http_attempts` counts sent HTTP attempts, including redirects and attempts without an answer.
   A request held before sending creates no attempt.

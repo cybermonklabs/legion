@@ -333,7 +333,7 @@ func declinedRelease(t *testing.T) (*store.Pool, func(context.Context) error) {
 		backstop: r.pauses.backstop, now: time.Now, log: quietLogger()}
 	check := record.IssueWorkspaceCheck{Tree: pauseIssue, Role: claim.RoleImplementer}
 	return r.pool, func(ctx context.Context) error {
-		return runner.declineRelease(ctx, pauseIssue, check, time.Now(), idleRigUnpushed, nil)
+		return runner.declineRelease(ctx, pauseIssue, 0, check, true, runner.checkRead(pauseIssue, check, time.Now(), idleRigUnpushed, nil))
 	}
 }
 
@@ -499,6 +499,12 @@ var writerRows = []writerRow{
 	onBarrierRig("store: ReopenNoReaderNoticeTx in its caller's transaction", nil, func(ctx context.Context, rig *barrierRig) error {
 		return inRunnerStandIn(ctx, rig, func(ctx context.Context, tx pgx.Tx) error {
 			_, err := store.ReopenNoReaderNoticeTx(ctx, tx, 1)
+			return err
+		})
+	}),
+	onBarrierRig("store: NoteConfirmedIssueReleaseTx in its caller's transaction", nil, func(ctx context.Context, rig *barrierRig) error {
+		return inRunnerStandIn(ctx, rig, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := store.NoteConfirmedIssueReleaseTx(ctx, tx, testpg.Project, "TEST-1", 1, store.PauseStopFence{Pod: "pod-1"})
 			return err
 		})
 	}),

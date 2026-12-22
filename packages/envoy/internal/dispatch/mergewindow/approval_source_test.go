@@ -3,6 +3,8 @@ package mergewindow
 import (
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/checknames"
 )
 
 // R6, the approval source by repository: until the repository's rules require the deployment's
@@ -18,8 +20,8 @@ func TestReadinessApprovalSource(t *testing.T) {
 	t.Parallel()
 	const head, older = "abcdef0123456789", "fedcba9876543210"
 	approval := ApprovalCheck{Name: "dispatch-approval", AppID: 7}
-	beforeCutover := []string{"ci-ok", CheckRunName}
-	afterCutover := []string{"ci-ok", CheckRunName, approval.Name}
+	beforeCutover := []string{"ci-ok", checknames.MergeWindowCheck}
+	afterCutover := []string{"ci-ok", checknames.MergeWindowCheck, approval.Name}
 	reviewedAt, completedAt := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC), time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
 	// reviewed is a standing approving review of commit.
 	reviewed := func(commit string) []Approval {

@@ -6,7 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -448,9 +450,29 @@ func leadOn(t *testing.T, conn *nats.Conn, stream jetstream.Stream, name, server
 //
 //nolint:paralleltest // it installs the server's forced-order hook (testnatsinprocess.Hook, through collide), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds consumer state writes at that hook's hold points (Hooks.Hold).
 func TestForcedOrderAMissingCurrentIsMadeAgainOutOfReachOfItsPredecessorsLateWrite(t *testing.T) {
-	for _, where := range topologies {
+	// In Bazel each shard runs one topology/order pair. The fixed-name control and
+	// its treatment stay together. Direct go test runs the entire matrix.
+	row := -1
+	if total := os.Getenv("TEST_TOTAL_SHARDS"); total != "" && total != "1" {
+		count := len(topologies) * len(collisionOrders)
+		if total != strconv.Itoa(count) {
+			t.Fatalf("forced-order matrix has %d rows, but Bazel configured %s shards", count, total)
+		}
+		var err error
+		row, err = strconv.Atoi(os.Getenv("TEST_SHARD_INDEX"))
+		if err != nil || row < 0 || row >= count {
+			t.Fatalf("invalid forced-order matrix shard %q for %d rows", os.Getenv("TEST_SHARD_INDEX"), count)
+		}
+	}
+	for i, where := range topologies {
+		if row >= 0 && row/len(collisionOrders) != i {
+			continue
+		}
 		t.Run(where.name, func(t *testing.T) {
-			for _, order := range collisionOrders {
+			for j, order := range collisionOrders {
+				if row >= 0 && row%len(collisionOrders) != j {
+					continue
+				}
 				t.Run(order.name, func(t *testing.T) {
 					t.Run("control: the fixed name made again", func(t *testing.T) {
 						got := collide(t, where, order, func(jetstream.JetStream) ConsumerSpec { return consumerSpec(&lockedBuffer{}) }, false)
@@ -520,7 +542,7 @@ func TestForcedOrderACreateNobodyAnsweredIsRetiredAndNeverSelected(t *testing.T)
 	}()
 	parked := held.Reached(t)
 	cancel()
-	if err := <-stopped; err == nil {
+	if err := testwait.Receive(t, "the paused boot to stop", stopped); err == nil {
 		t.Fatal("the boot whose create was held opened, want it stopped with no answer")
 	} else {
 		t.Logf("the paused boot stopped: %v", err)

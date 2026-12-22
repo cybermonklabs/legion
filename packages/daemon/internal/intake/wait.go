@@ -23,7 +23,8 @@ type WaitDeclared struct {
 
 func (f WaitDeclared) namedIssue() (string, bool) { return f.Run.Issue(), true }
 
-// WaitNews names the declaration that received news. A replacement declaration is unaffected.
+// WaitNews names the declaration of its claim that received news, by the whole wait id, which may
+// contain a slash. A replacement declaration is unaffected.
 type WaitNews struct {
 	Issue   string
 	Claim   claim.Token
