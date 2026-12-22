@@ -62,7 +62,7 @@ func staleStatusCases(t *testing.T) {
 		t.Parallel()
 		pool := isolatedOutboxPool(t)
 		records := record.NewStore()
-		lingeringTree(t, pool, records, "LEGION-208", "LEGION-209", false)
+		lingerEndedTree(t, pool, records, "LEGION-208", "LEGION-209", false)
 		row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-209", record.HandOverStatusWrite("todo", "in_progress", "LEGION-208", 1), time.Now()))
 		client := &outboxDispatch{issue: dispatch.Issue{Key: "LEGION-209", Status: "backlog"}}
 		runner := lockProbeOutbox(pool, records)
@@ -78,7 +78,7 @@ func staleStatusCases(t *testing.T) {
 		t.Parallel()
 		pool := isolatedOutboxPool(t)
 		records := record.NewStore()
-		lingeringTree(t, pool, records, "LEGION-300", "LEGION-301", true)
+		lingerEndedTree(t, pool, records, "LEGION-300", "LEGION-301", true)
 		row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-301", record.HandOverStatusWrite("todo", "in_progress", "LEGION-300", 1), time.Now()))
 		client := &outboxDispatch{issue: dispatch.Issue{Key: "LEGION-301", Status: "in_progress"}}
 		runner := lockProbeOutbox(pool, records)

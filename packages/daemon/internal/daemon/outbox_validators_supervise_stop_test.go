@@ -32,7 +32,7 @@ func superviseStopRig(t *testing.T) (*outbox, *store.Pool, *supervisor) {
 func superviseStopClaim(t *testing.T, sup *supervisor, c supervise.Claim) *supervise.Machine {
 	t.Helper()
 	c.Token, c.Project, c.Issue = mustClaimToken(t, "LEGION-208", c.Role), "legion", "LEGION-208"
-	machine, _, err := sup.Create(context.Background(), c, "")
+	machine, _, err := createPinnedForTest(t, sup, context.Background(), c, "")
 	if err != nil {
 		t.Fatalf("create the %s's claim in %s: %v", c.Role, c.Tree, err)
 	}
@@ -131,7 +131,7 @@ func staleSuperviseStopCases(t *testing.T) {
 		row := leasedOutboxRow(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.SuperviseRequest{Op: "retire_look", Tree: tree,
 			Role: claim.RoleTester, CheckLook: 1, CheckOpenedAt: time.Now().Add(-time.Hour)}, time.Now()))
 		s.run(t, runner, pool, row, "this daemon supervises no claim of the check's role")
-		oneLine(t, &s, "outbox look retirement finished without acting: this daemon supervises no claim of the check's role")
+		oneLine(t, &s, "outbox look retirement finished without acting: the store holds no claim of the check's role")
 	})
 
 	t.Run("a task's retirement with no machine", func(t *testing.T) {

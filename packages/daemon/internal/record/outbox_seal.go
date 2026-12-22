@@ -54,3 +54,4 @@ func (PullRequestBranchRead) outboxPayload()    {}
 func (AgentMessage) outboxPayload()             {}
 func (CoreOutage) outboxPayload()               {}
 func (CorePoint) outboxPayload()                {}
+func (GatewayClass) outboxPayload()             {}

@@ -37,7 +37,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -57,7 +56,7 @@ import (
 //
 // The rows cover every call site of the GitHub client that a path of the server reaches, as
 //
-//	git grep -n -E '\b(client|github|GitHub)\.(AppIdentity|ArtifactZip|Branch|BranchRuleChecks|CheckRun|CheckRunAnnotationMessages|CheckRunsAt|CheckSource|ClosePullRequest|CommitCheckRuns|CommitCheckSuites|CommitOnBranch|CommitStatuses|CommitTree|CompleteCheckRun|CreateCheckRun|CreateIssueComment|DefaultBranch|DeliveryPage|DeliveryPermissions|Dir|DirFiles|File|FileAtRefs|ForceCancel|GitCommit|GraphQL|HasCommit|Installation|Installed|ListCommitPullRequests|ListInstallationRepositoriesByID|ListInstallations|ListIssueCommentsSince|ListPullRequestFiles|ListRepositoryArtifacts|ListWorkflowRunArtifacts|ListWorkflowRunAttemptJobs|ListWorkflowRunJobs|ListWorkflowRuns|ListWorkflowRunsAtHead|MergePullRequestAsync|MergeRequestStatus|NewestIssueCloseEventSince|PullRequestCommitMessages|Read|ReadConditionalWithin|ReadInstallations|ReadListPages|ReadPastHold|ReadToken|ReadWithin|Redeliver|Ref|RepositoryAuthority|RepositoryAuthorityREST|RepositoryChecksToken|RepositoryContentsToken|RepositoryInstallation|RepositoryPullRequestsToken|RepositoryToken|RepositoryTokenWithStatuses|ScanCommitCheckRuns|SquashMergePullRequest|Token|UpdateCheckRunOutput|WriteToken)\b' -- 'packages/envoy/internal/dispatch/*.go' 'packages/envoy/cmd/dispatch/*.go' ':!*_test.go' ':!packages/envoy/internal/dispatch/githubapp/*'
+//	git grep -n -E '\b(client|github|GitHub)\.(AppIdentity|ArtifactZip|Branch|BranchRuleChecks|CheckRun|CheckRunAnnotationMessages|CheckRunsAt|CheckSource|ClosePullRequest|CommitCheckRuns|CommitCheckSuites|CommitOnBranch|CommitStatuses|CommitTree|CompleteCheckRun|CreateCheckRun|CreateIssueComment|DeliveryPage|DeliveryPermissions|Dir|DirFiles|File|FileAtRefs|ForceCancel|GitCommit|GraphQL|HasCommit|Installation|Installed|ListCommitPullRequests|ListInstallationRepositoriesByID|ListInstallations|ListIssueCommentsSince|ListPullRequestFiles|ListRepositoryArtifacts|ListWorkflowRunArtifacts|ListWorkflowRunAttemptJobs|ListWorkflowRunJobs|ListWorkflowRuns|ListWorkflowRunsAtHead|MergePullRequestAsync|MergeRequestStatus|NewestIssueCloseEventSince|PullRequestCommitMessages|Read|ReadConditionalWithin|ReadInstallations|ReadListPages|ReadPastHold|ReadToken|ReadWithin|Redeliver|Ref|Repository|RepositoryAuthority|RepositoryAuthorityREST|RepositoryChecksToken|RepositoryContentsToken|RepositoryInstallation|RepositoryPullRequestsToken|RepositoryToken|RepositoryTokenWithStatuses|ScanCommitCheckRuns|SquashMergePullRequest|Token|UpdateCheckRunOutput|WriteToken)\b' -- 'packages/envoy/internal/dispatch/*.go' 'packages/envoy/cmd/dispatch/*.go' ':!*_test.go' ':!packages/envoy/internal/dispatch/githubapp/*'
 //
 // finds them, and a path of the server reaches every call site it finds but one: the token mint
 // of delivery.SearchMergedPullRequests (github_prs.go), which only tests call.
@@ -88,9 +87,8 @@ import (
 //     a pass writes (pull_request_heads.go); and mergewindow/evaluator.go and evaluator_state.go,
 //     from the evaluator's pass (mergewindow.Run and Evaluator.Pass), whose first call, the check
 //     token's mint, stands for its contents token's mint, its renewal of the check token
-//     (Evaluator.renew, through mintCheckToken), its read of a held repository's installation
-//     (RepositoryInstallation), its App identity read, its check-run reads and its check-run
-//     writes, all on the context of the pass.
+//     (Evaluator.renew, through mintCheckToken), its App identity read, its check-run reads and
+//     its check-run writes, all on the context of the pass.
 //   - webhook_intake: delivery/intake.go, github_prs.go, github_runs.go and github_pages.go, from
 //     the GitHub intake and the job intake; and delivery/ci_results.go, from the GitHub intake's
 //     read of a completed CI-results run (readCIResultsRun), whose row reads a push run as far as
@@ -282,10 +280,8 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	// c2's branch, so c1, a check of the whole issue, is not yet due there, and that read lists no
 	// check run. c2's pass at botResultCommit, a commit no stored head names, has that read ask
 	// GitHub for the commit's pull requests in acme/results, the issue's own repository
-	// (serverRateGitHub.serve answers none). This build reads a check's branches but creates them
-	// only from the next version of its manifest (pmdoc's creatable_since), so the document is
-	// written while the package creates that version's elements, as DISPATCH_TEST_CREATE_STAGED
-	// makes a process create them.
+	// (serverRateGitHub.serve answers none). This build, at block schema 19, creates a check's
+	// branches, so the document is written as any other.
 	botHead, botResultCommit := fmt.Sprintf("%040d", 4), fmt.Sprintf("%040d", 14)
 	var botIssue struct{ Key string }
 	if err := json.Unmarshal(call(t, http.MethodPost, "/api/v1/issues",
@@ -297,9 +293,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	restoreCreate := pmdoc.CreateStagedForTest()
 	created := call(t, http.MethodPost, "/api/v1/issues/"+botIssue.Key+"/artifacts", string(botVerification), http.StatusCreated)
-	restoreCreate()
 	var botDocument struct {
 		Artifact struct {
 			ID string `json:"id"`
@@ -435,7 +429,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			t.Fatalf("record the window pass of %s: %v", repo, err)
 		}
 		pr := mergewindow.PullRequest{Number: 4, Head: botHead, FactsHead: botHead, ChecksHead: botHead, HeadRef: "legion/bot-work", BaseRef: "main",
-			Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: botHead, Proof: mergewindow.Readiness{Ready: true}}},
+			Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: botHead}},
 			SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"}, Mergeable: mergewindow.MergeableYes,
 			Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: botIssue.Key}}
 		stepped.OnEvaluation(t.Context(), repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: strings.Repeat("c", 40),

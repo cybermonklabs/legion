@@ -201,7 +201,7 @@ func staleMessagesCases(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			for role, round := range tc.rounds {
-				if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role), Project: "legion",
+				if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role), Project: "legion",
 					Tree: "LEGION-208", Issue: "LEGION-208", Role: role, State: supervise.StateQueued, UpdateRound: round}, ""); err != nil {
 					t.Fatalf("create the %s's claim: %v", role, err)
 				}

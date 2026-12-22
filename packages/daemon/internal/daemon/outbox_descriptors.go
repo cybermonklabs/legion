@@ -129,7 +129,7 @@ func (r *outbox) descriptors() []outboxkit.Entry {
 		// record.LaneDocuments
 		// settleNews's re-checks stay in its executor: they run under the fact lock, atomic with the settle.
 		validated(r, r.validateDesignChanges, r.designChanges, none),
-		// Its re-read of the issue after it completes a merge snapshot stays in its executor: it follows that act (completeSnapshotFromGitHub applies a fact).
+		// The checks after completing a merge snapshot or committing a failed read stay in the executor: each reads what that fact left.
 		validated(r, r.validateCloseRead, r.closeRead, none),
 		validated(r, r.validateMergeRead, r.mergeRead, githubRetry),
 		validated(r, r.validateForwardMergeRead, r.forwardMergeRead, none),
@@ -155,10 +155,13 @@ func (r *outbox) descriptors() []outboxkit.Entry {
 			return r.stateEvents(ctx, row, p)
 		}, stateEventRetry),
 		// record.LaneCorePoint
-		// No validator: its stale checks must run under the runner's lock in the point's own apply (packages/daemon/internal/corerun/apply.go, Runner.DeliverPoint; corerun/workflowcore/composed.go, composedCore.PointEvent, whose check that the table still holds the obligation TestAPointOfAnEndedObligationIsNotDelivered holds).
+		// No validator: its stale checks must run under the runner's lock in the point's own apply (packages/daemon/internal/corerun/apply.go, Runner.DeliverPoint; corerun/workflowcore/composed.go, composedCore.PointEvent; TestAPointOfAnEndedObligationIsNotDelivered holds its table check).
 		effect(r, func(ctx context.Context, row record.OutboxRow, p record.CorePoint) error {
 			return r.corePoint(ctx, row.Issue, p)
 		}, none),
+		// record.LaneGatewayClass
+		// The runtime checks the Sandbox UID and fence in the write itself; the executor settles the row and its follow-up together.
+		effect(r, r.gatewayClass, none),
 	}
 }
 

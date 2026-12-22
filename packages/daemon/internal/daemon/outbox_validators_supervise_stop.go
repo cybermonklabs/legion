@@ -78,9 +78,14 @@ func (r *outbox) validateTreeClose(ctx context.Context, row record.OutboxRow, pa
 		return read, outboxkit.Verdict{}, fmt.Errorf("reserve cleanup of workflow tree %s: %w", payload.Tree, err)
 	}
 	if reserved {
-		read.act = func(ctx context.Context) error { return r.reservedTreeClose(ctx, row, payload, read.token, lifecycle) }
+		read.act = func(ctx context.Context) error { return r.reservedTreeClose(ctx, row, payload, read, lifecycle) }
 		return read, outboxkit.Verdict{}, nil
 	}
+	return r.validateUnreservedTreeClose(ctx, row, payload, read)
+}
+
+func (r *outbox) validateUnreservedTreeClose(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, read superviseValidation) (superviseValidation, outboxkit.Verdict, error) {
+	read.act = nil
 	stale, _, err := r.superviseFences(ctx, row, payload, read.issue, read.token)
 	if err != nil {
 		return read, outboxkit.Verdict{}, err
@@ -88,25 +93,24 @@ func (r *outbox) validateTreeClose(ctx context.Context, row record.OutboxRow, pa
 	if stale != "" {
 		return r.dropSupervise(ctx, row, payload, stale)
 	}
-	machine, found := r.supervisor.Machine(read.token)
-	if !found {
-		return r.dropSupervise(ctx, row, payload, "this daemon supervises no claim of its role")
-	}
-	// The close belongs to the linger it expired, the root generation it names
-	// (workflow.StopActs). Once re-admission ends that linger, a close still backing off (a
-	// release the runtime refused) would retire the claim the tree's new run relaunched, and the
-	// task it holds with it, even in a later linger of the tree; it finishes without acting.
-	root, err := r.root(ctx, read.issue)
-	if err != nil {
-		return read, outboxkit.Verdict{}, err
-	}
-	if !workflow.StopActs(row.ID, payload, machine.View().LastStartRow, root) {
-		r.log.Info("outbox tree close of a linger that has ended; finished without acting", "row", row.ID, "issue", read.issue.Key,
-			"tree", read.issue.Tree, "role", payload.Role, "linger", payload.Linger)
-		return r.dropSupervise(ctx, row, payload, "the linger it closes has ended")
-	}
-	read.stop = &claimStop{machine: machine, found: true}
-	return read, outboxkit.Verdict{}, nil
+	return r.withSuperviseClaim(ctx, read, func(read superviseValidation, machine *supervise.Machine, found bool) (superviseValidation, outboxkit.Verdict, error) {
+		if !found {
+			return r.dropSupervise(ctx, row, payload, "this daemon supervises no claim of its role")
+		}
+		// The close belongs to the linger it expired (workflow.StopActs). Once re-admission ends
+		// that linger, a close still backing off could retire the claim of the tree's new run.
+		root, err := r.root(ctx, read.issue)
+		if err != nil {
+			return read, outboxkit.Verdict{}, err
+		}
+		if !workflow.StopActs(row.ID, payload, machine.View().LastStartRow, root) {
+			r.log.Info("outbox tree close of a linger that has ended; finished without acting", "row", row.ID, "issue", read.issue.Key,
+				"tree", read.issue.Tree, "role", payload.Role, "linger", payload.Linger)
+			return r.dropSupervise(ctx, row, payload, "the linger it closes has ended")
+		}
+		read.stop = &claimStop{machine: machine, found: true}
+		return read, outboxkit.Verdict{}, nil
+	})
 }
 
 // validateLeftTreeStop holds a suspend or a tree close that names a tree its issue has left to the
@@ -141,29 +145,30 @@ func (r *outbox) validateLeftTreeStop(ctx context.Context, row record.OutboxRow,
 	return read, outboxkit.Verdict{}, nil
 }
 
-// validateRetireLook holds a look's retirement to a claim this daemon supervises
-// (retireLookTask): a claim it does not supervise holds no task to retire, and the row finishes.
+// validateRetireLook drops a retirement only if the store has no claim; an evicted machine is
+// rebuilt and pinned so its executor can retire the look's pending task.
 func (r *outbox) validateRetireLook(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, read superviseValidation) (superviseValidation, outboxkit.Verdict, error) {
-	machine, found := r.supervisor.Machine(read.token)
-	if !found {
-		r.log.Info("outbox look retirement finished without acting: this daemon supervises no claim of the check's role", "row", row.ID,
-			"issue", read.issue.Key, "role", payload.Role, "look", payload.CheckLook)
-		return r.dropSupervise(ctx, row, payload, "this daemon supervises no claim of the check's role")
-	}
-	read.act = func(ctx context.Context) error { return r.retireLookTask(ctx, row, payload, read.issue, machine) }
-	return read, outboxkit.Verdict{}, nil
+	return r.withSuperviseClaim(ctx, read, func(read superviseValidation, machine *supervise.Machine, found bool) (superviseValidation, outboxkit.Verdict, error) {
+		if !found {
+			r.log.Info("outbox look retirement finished without acting: the store holds no claim of the check's role", "row", row.ID,
+				"issue", read.issue.Key, "role", payload.Role, "look", payload.CheckLook)
+			return r.dropSupervise(ctx, row, payload, "this daemon supervises no claim of the check's role")
+		}
+		read.act = func(ctx context.Context) error { return r.retireLookTask(ctx, row, payload, read.issue, machine) }
+		return read, outboxkit.Verdict{}, nil
+	})
 }
 
-// validateRetireTask holds a task's retirement, after its generation fence (superviseFences), to a
-// claim this daemon supervises (retireStoppedTask): a claim it does not supervise holds no task to
-// retire, and the row finishes.
+// validateRetireTask drops a retirement, after its generation fence, only if the store has no
+// claim. Like a look's retirement, it can retire a task after a machine has been evicted.
 func (r *outbox) validateRetireTask(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, read superviseValidation) (superviseValidation, outboxkit.Verdict, error) {
-	machine, found := r.supervisor.Machine(read.token)
-	if !found {
-		return r.dropSupervise(ctx, row, payload, "this daemon supervises no claim of its role")
-	}
-	read.act = func(ctx context.Context) error { return r.retireStoppedTask(ctx, row, payload, read.issue, machine) }
-	return read, outboxkit.Verdict{}, nil
+	return r.withSuperviseClaim(ctx, read, func(read superviseValidation, machine *supervise.Machine, found bool) (superviseValidation, outboxkit.Verdict, error) {
+		if !found {
+			return r.dropSupervise(ctx, row, payload, "this daemon supervises no claim of its role")
+		}
+		read.act = func(ctx context.Context) error { return r.retireStoppedTask(ctx, row, payload, read.issue, machine) }
+		return read, outboxkit.Verdict{}, nil
+	})
 }
 
 // validateRelease holds one role stop of an idle pod's release to the release's own mark and
@@ -180,24 +185,22 @@ func (r *outbox) validateRelease(ctx context.Context, row record.OutboxRow, payl
 	if err != nil {
 		return read, outboxkit.Verdict{}, err
 	}
-	stop := claimStop{release: decision}
+	stop := read.stop
+	stop.release = decision
 	switch decision.Act {
 	case store.ReleaseOver:
 		r.log.Info("outbox release finished without acting: the pod's release is over",
 			"row", row.ID, "issue", read.issue.Key, "role", payload.Role)
 		return r.dropSupervise(ctx, row, payload, "the pod's release is over")
 	case store.ReleaseCancel:
-		read.stop = &stop
 		return read, outboxkit.Verdict{}, nil
 	}
-	stop.machine, stop.found = r.supervisor.Machine(read.token)
 	if !stop.found {
 		return r.dropWithoutMachine(ctx, row, payload, read.token)
 	}
 	if _, stoppable := claimToStop(stop.machine); !stoppable {
 		return r.dropSupervise(ctx, row, payload, "its claim has failed or retired: there is nothing to release")
 	}
-	read.stop = &stop
 	return read, outboxkit.Verdict{}, nil
 }
 

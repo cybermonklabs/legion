@@ -14,12 +14,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A start the workflow core owed (record.SuperviseRequest.OwedEffect) that a validator drops as
-// stale tells the core the outbox is done with it (owedRowDropped), once, at each of the seven
-// drops main's executor made that call at: an earlier generation, a step that no longer stands, an
-// entry its role has left (superviseFences), an issue out of the workflow, a stopped task's role,
+// A start the workflow core owed (record.SuperviseRequest.OwedEffect) tells the core the outbox is
+// done with it (owedRowDropped) once at each drop. The seven validator drops are an earlier
+// generation, a step that no longer stands, an entry its role has left (superviseFences), an issue
+// out of the workflow, a stopped task's role,
 // a lingering tree (workflowStartStale) and a stale wait-time (staleStart). Where the core refuses
 // the call, the row is not dropped: the run fails with that refusal, no executor runs, no drop is
 // logged and the row stays queued for its retry, as main's executor returned the error.
@@ -135,6 +136,62 @@ func TestAStaleStartTheCoreOwedTellsTheCoreOnceAndRetriesItsRefusal(t *testing.T
 			var left int
 			if err := pool.QueryRow(ctx, "select count(*) from outbox where id = $1", row.ID).Scan(&left); err != nil || left != 1 {
 				t.Fatalf("outbox row %d left %d times (read error %v), want it queued for its retry", row.ID, left, err)
+			}
+		})
+	}
+	// The remaining call is after the executor creates a claim. End the issue when the store
+	// admits the claim so the check that follows retires it without launching it.
+	for _, refused := range []bool{false, true} {
+		name := "an issue that leaves while the executor creates its claim"
+		var want error
+		if refused {
+			name += ", the core refusing"
+			want = errors.New("the core is down")
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			issue := startIssue(phase.Implementing, "in_progress")
+			runner, pool, sup := startRunner(t, issue)
+			claims := sup.deps.Store.(*outboxClaimStore)
+			claims.afterPut(func(c supervise.Claim) {
+				if c.State == supervise.StateQueued {
+					left := issue
+					left.Status = "done"
+					putOutboxIssue(t, pool, runner.records, left)
+					claims.afterPut(nil)
+				}
+			})
+			var told int
+			runner.coreNow = time.Now
+			runner.owedDelivered = func(_ context.Context, key string, id core.EffectID, _ time.Time) error {
+				told++
+				if key != issue.Key || id != owed {
+					t.Errorf("the core was told of effect %d of %s, want effect %d of %s", id, key, owed, issue.Key)
+				}
+				return want
+			}
+			var s staleRun
+			s.watch(runner)
+			row := leasedOutboxRow(t, pool, runner.records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{
+				Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer, Generation: issue.Generation, Task: "Implement it", OwedEffect: owed,
+			}, time.Now()))
+			ctx := t.Context()
+			err := runner.execute(ctx, row)
+			runner.settle(ctx, row, err)
+			if !errors.Is(err, want) {
+				t.Fatalf("the run = %v, want the core's answer %v", err, want)
+			}
+			if told != 1 {
+				t.Fatalf("the core was told %d times of the start dropped after claim creation, want once", told)
+			}
+			token := mustClaimToken(t, issue.Key, claim.RoleImplementer)
+			held, found, err := claims.ReadClaim(ctx, token)
+			if err != nil || !found || held.State != supervise.StateRetired {
+				t.Fatalf("claim after the attempt: found=%t state=%s err=%v, want retired", found, held.State, err)
+			}
+			var queued bool
+			if err := pool.QueryRow(ctx, "select exists (select 1 from outbox where id = $1)", row.ID).Scan(&queued); err != nil || queued != refused {
+				t.Fatalf("row still queued = %v (read error %v), want %v", queued, err, refused)
 			}
 		})
 	}

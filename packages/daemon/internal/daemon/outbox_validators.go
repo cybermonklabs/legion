@@ -11,6 +11,7 @@ import (
 	outboxkit "github.com/sjawhar/legion/daemon/internal/outbox"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -179,7 +180,11 @@ func (r *outbox) validateNotice(ctx context.Context, row record.OutboxRow, paylo
 	}
 	var withheld bool
 	if payload.CatchUp != nil {
-		held := r.supervisedClaim(architect).Claim
+		view, err := r.heldClaim(ctx, nil, architect)
+		if err != nil {
+			return read, outboxkit.Verdict{}, err
+		}
+		held := view.Claim
 		if catchUpSuperseded(*payload.CatchUp, held, &issue) {
 			// A row that published before told what it named and settles after this run
 			// (settleTold); one that never published hands the decisions it names to a fresh
@@ -321,6 +326,8 @@ type superviseValidation struct {
 	// of the issue's own tree read of the claim the row acts on (claimStop), read once for the fence
 	// and for the act.
 	stop *claimStop
+	// release keeps an evictable claim machine pinned from the validation read through its act.
+	release func()
 	// act is the executor's whole work for a row whose validator decided it: a pause's stop
 	// (validatePauseStop), a close that reserved its tree's cleanup (validateTreeClose), a stop of a
 	// tree the issue left (validateLeftTreeStop), and a look's or a task's retirement
@@ -385,12 +392,34 @@ func (r *outbox) validateSupervise(ctx context.Context, row record.OutboxRow, pa
 	if payload.Op != "suspend" && payload.Op != "step_stop" && payload.Op != "issue_close" && payload.Op != "release" {
 		return read, outboxkit.Verdict{}, nil
 	}
-	if payload.Op == "release" {
-		return r.validateRelease(ctx, row, payload, read)
+	return r.withSuperviseClaim(ctx, read, func(read superviseValidation, machine *supervise.Machine, found bool) (superviseValidation, outboxkit.Verdict, error) {
+		read.stop = &claimStop{machine: machine, found: found}
+		if payload.Op == "release" {
+			return r.validateRelease(ctx, row, payload, read)
+		}
+		return r.validateClaimStop(ctx, row, payload, read)
+	})
+}
+
+// withSuperviseClaim transfers a pinned machine to the executor only if the row will act.
+func (r *outbox) withSuperviseClaim(ctx context.Context, read superviseValidation, validate func(superviseValidation, *supervise.Machine, bool) (superviseValidation, outboxkit.Verdict, error)) (superviseValidation, outboxkit.Verdict, error) {
+	machine, release, found, err := r.supervisor.MachineOf(ctx, read.token)
+	if err != nil {
+		return read, outboxkit.Verdict{}, fmt.Errorf("read claim %s: %w", read.token, err)
 	}
-	stop := claimStop{}
-	stop.machine, stop.found = r.supervisor.Machine(token)
-	read.stop = &stop
+	next, verdict, err := validate(read, machine, found)
+	if err != nil || verdict.Drop != "" {
+		if release != nil {
+			release()
+		}
+	} else {
+		next.release = release
+	}
+	return next, verdict, err
+}
+
+func (r *outbox) validateClaimStop(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, read superviseValidation) (superviseValidation, outboxkit.Verdict, error) {
+	issue, token, stop := read.issue, read.token, read.stop
 	if !stop.found {
 		return r.dropWithoutMachine(ctx, row, payload, token)
 	}

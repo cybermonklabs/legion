@@ -57,8 +57,8 @@ func TestWindowSnapshotConsumesSelectedLayer(t *testing.T) {
 		local.Rank.Priority == nil || *local.Rank.Priority != 1 || local.Rank.BoardRank != "B" {
 		t.Fatalf("selected layer's issue basis = %+v", local.Rank)
 	}
-	if len(local.Approvals) != 1 || local.Approvals[0].ReviewID != 2 || local.Approvals[0].Proof != (mergewindow.Readiness{}) {
-		t.Fatalf("selected layer's raw approval = %+v, want stored review ID 2 and no derived proof", local.Approvals)
+	if len(local.Approvals) != 1 || local.Approvals[0].ReviewID != 2 {
+		t.Fatalf("selected layer's raw approval = %+v, want stored review ID 2", local.Approvals)
 	}
 	h.Approve(2, localHead)
 	fresh, err := delivery.NewAttributor().LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, h.Clock.Now())
@@ -107,14 +107,6 @@ func TestWindowSnapshotCarriesPriorityAndRanksByTheBoardAlone(t *testing.T) {
 	if got := mergewindow.CompareRank(ranks[2], ranks[1]); got != mergewindow.Above {
 		t.Fatalf("CompareRank(#2, #1) = %v; want the P3 issue higher on the board above the P0 one", got)
 	}
-	// The loader keeps raw approvals. These head approvals need no carry; supply their proofs
-	// before exercising the pure verdict engine, as the evaluator does before judging a snapshot.
-	for i := range snapshot.PullRequests {
-		for j := range snapshot.PullRequests[i].Approvals {
-			approval := &snapshot.PullRequests[i].Approvals[j]
-			approval.Proof = mergewindow.Readiness{Ready: approval.Commit == snapshot.PullRequests[i].Head}
-		}
-	}
 	answers := mergewindow.Answers{}
 	for _, q := range mergewindow.Needed(snapshot) {
 		answers[mergewindow.ConflictKey{Base: snapshot.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] = conflicts.Answer{
@@ -130,6 +122,46 @@ func TestWindowSnapshotCarriesPriorityAndRanksByTheBoardAlone(t *testing.T) {
 	}
 	if !maps.Equal(got, want) {
 		t.Fatalf("verdicts = %v; want %v", got, want)
+	}
+}
+
+func TestWindowOnlyReadyPullRequestsHoldConflictingWork(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, status string
+		push         bool
+		want, title  string
+	}{
+		{name: "active and approved at the head", status: "todo", want: "failure", title: "Held by #2"},
+		{name: "backlog and approved only before the push", status: "backlog", push: true, want: "success"},
+		{name: "backlog even with approval at the head", status: "backlog", want: "success"},
+		{name: "active but approved only before the push", status: "todo", push: true, want: "success"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := mergewindowtest.NewHarness(t, storetest.Open(t))
+			h.Issue("ACME-1", "ACME", 1, "0050")
+			h.Issue("ACME-2", "ACME", 1, "0010")
+			h.Exec(`update issues set status = $1 where key = 'ACME-2'`, row.status)
+			base := h.Origin.SHA("main")
+			low := h.Commit(base, "lower-ranked edit", map[string]string{"s.txt": "low\n"})
+			high := h.Commit(base, "higher-ranked edit", map[string]string{"s.txt": "high\n"})
+			h.Open(1, "ACME-1", low, "low", "main")
+			h.Open(2, "ACME-2", high, "high", "main")
+			h.Approve(1, low)
+			h.Approve(2, high)
+			if row.push {
+				high = h.Commit(high, "unreviewed edit", map[string]string{"s.txt": "changed high\n"})
+				h.Push(2, high)
+			}
+			h.Settle(1, low)
+			h.Settle(2, high)
+			h.Pass()
+			got, ok := h.GitHub.LatestCheckRun(low)
+			if !ok || got.Conclusion != row.want || row.title != "" && got.Title != row.title {
+				t.Fatalf("lower-ranked head's merge-window check = %q %q (posted: %t), want %q %q", got.Conclusion, got.Title, ok, row.want, row.title)
+			}
+		})
 	}
 }
 
@@ -258,13 +290,6 @@ func TestTheSnapshotHoldsAPullRequestWithAPendingQueueMove(t *testing.T) {
 	}
 	if pr := snapshot.PullRequests[at]; pr.Queued || len(pr.Approvals) != 0 || !slices.Contains(pr.Unread, mergewindow.UnreadQueue) {
 		t.Fatalf("#2 = %+v; want Queued false, no approvals and Unread containing %q", pr, mergewindow.UnreadQueue)
-	}
-	// The loader keeps raw facts only. Supply these head approvals' proofs before exercising the
-	// pure verdict engine.
-	for i := range snapshot.PullRequests {
-		for j := range snapshot.PullRequests[i].Approvals {
-			snapshot.PullRequests[i].Approvals[j].Proof = mergewindow.Readiness{Ready: true}
-		}
 	}
 	needed := mergewindow.Needed(snapshot)
 	conflicting := conflicts.Question{Head: head1, Protected: head2}

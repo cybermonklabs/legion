@@ -62,17 +62,18 @@ func (r *outbox) validateStart(ctx context.Context, row record.OutboxRow, payloa
 		}
 		run = fenced
 	}
-	start := &startValidation{}
-	start.machine, start.found = r.supervisor.Machine(token)
-	read.start = start
-	why, err := r.staleStart(ctx, row, payload, issue, token, run, start)
-	if err != nil {
-		return read, outboxkit.Verdict{}, err
-	}
-	if why != "" {
-		return r.dropSupervise(ctx, row, payload, why)
-	}
-	return read, outboxkit.Verdict{}, nil
+	return r.withSuperviseClaim(ctx, read, func(read superviseValidation, machine *supervise.Machine, found bool) (superviseValidation, outboxkit.Verdict, error) {
+		start := &startValidation{machine: machine, found: found}
+		read.start = start
+		why, err := r.staleStart(ctx, row, payload, issue, token, run, start)
+		if err != nil {
+			return read, outboxkit.Verdict{}, err
+		}
+		if why != "" {
+			return r.dropSupervise(ctx, row, payload, why)
+		}
+		return read, outboxkit.Verdict{}, nil
+	})
 }
 
 // staleStart is why start's row finishes before it acts, "" for a start every fence lets through,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -86,9 +87,9 @@ type updateAskRead struct {
 
 // validateUpdateAsk drops an update ask whose claim no longer records its round: the round ended,
 // another round replaced it, or this daemon no longer supervises the claim. The claim is read
-// through the machine's view (supervisedClaim), and the machine is handed to the executor, whose
-// publish reads the claim again under the machine's lock.
-func (r *outbox) validateUpdateAsk(_ context.Context, row record.OutboxRow, payload record.UpdateAsk) (updateAskRead, outboxkit.Verdict, error) {
+// through heldClaim, and the machine is handed to the executor, whose publish reads the claim
+// again under the machine's lock.
+func (r *outbox) validateUpdateAsk(ctx context.Context, row record.OutboxRow, payload record.UpdateAsk) (updateAskRead, outboxkit.Verdict, error) {
 	if r.notices == nil {
 		return updateAskRead{}, outboxkit.Verdict{}, errors.New("update ask executor has no Envoy publisher")
 	}
@@ -100,7 +101,11 @@ func (r *outbox) validateUpdateAsk(_ context.Context, row record.OutboxRow, payl
 		return updateAskRead{}, outboxkit.Verdict{}, fmt.Errorf("the %s of %s: %w", payload.Role, row.Issue, err)
 	}
 	machine, found := r.supervisor.Machine(token)
-	if current := r.supervisedClaim(token).UpdateRound; !found || current != payload.Round {
+	view, err := r.heldClaim(ctx, nil, token)
+	if err != nil {
+		return updateAskRead{}, outboxkit.Verdict{}, err
+	}
+	if current := view.UpdateRound; !found || current != payload.Round {
 		r.updateAskLeftRound(row, payload, token, current)
 		return updateAskRead{}, outboxkit.Verdict{Drop: "the claim no longer records its round"}, nil
 	}
@@ -297,25 +302,35 @@ func (r *outbox) validateDesignChanges(ctx context.Context, row record.OutboxRow
 	return designChangesRead{root: *root, owed: owed}, outboxkit.Verdict{}, nil
 }
 
-// validateCloseRead logs a close read's start, and drops the row where the record holds no such
-// issue at its first read, with the Warn line of that end; it hands the executor the issue that
-// read holds. A Dispatch client it lacks and a record it could not read end the row's attempt as
-// before, each with its end line.
-func (r *outbox) validateCloseRead(ctx context.Context, row record.OutboxRow, _ record.CloseRead) (record.Issue, outboxkit.Verdict, error) {
+// closeReadStart carries the issue and when the attempt began, before its first read.
+type closeReadStart struct {
+	issue record.Issue
+	began time.Time
+}
+
+// validateCloseRead drops a close read of an unknown issue or one whose checks nothing will use.
+func (r *outbox) validateCloseRead(ctx context.Context, row record.OutboxRow, _ record.CloseRead) (closeReadStart, outboxkit.Verdict, error) {
 	log := r.log.With("row", row.ID, "issue", row.Issue)
+	began := r.now()
 	log.Info("outbox close read starts", "attempt", row.Attempts+1)
 	if r.dispatch == nil {
 		err := errors.New("close read executor has no Dispatch client")
 		log.Info(closeReadEnded, "outcome", "no_client", "error", err)
-		return record.Issue{}, outboxkit.Verdict{}, err
+		return closeReadStart{}, outboxkit.Verdict{}, err
 	}
-	issue, err := r.recordedIssue(ctx, row.Issue)
+	issue, used, err := r.checksReadUsed(ctx, row.Issue)
 	if err != nil {
-		return record.Issue{}, outboxkit.Verdict{}, closeReadRecordFailed(log, row, err)
+		return closeReadStart{}, outboxkit.Verdict{}, closeReadRecordFailed(log, row, err)
 	}
 	if issue == nil {
+		r.closeReads.ended(row.ID)
 		closeReadNoRecord(log)
-		return record.Issue{}, outboxkit.Verdict{Drop: "the record holds no such issue"}, nil
+		return closeReadStart{}, outboxkit.Verdict{Drop: "the record holds no such issue"}, nil
 	}
-	return *issue, outboxkit.Verdict{}, nil
+	if !used {
+		r.closeReads.ended(row.ID)
+		log.Info(closeReadEnded, "outcome", "unused", "phase", issue.Phase, "status", issue.Status, "change", issue.NextChange, "open_checks", 0)
+		return closeReadStart{}, outboxkit.Verdict{Drop: "nothing reads its issue's checks now"}, nil
+	}
+	return closeReadStart{issue: *issue, began: began}, outboxkit.Verdict{}, nil
 }

@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"math"
 	"net/http/httptest"
 	"slices"
 	"strings"
@@ -63,6 +64,37 @@ func TestANilGaugeTakesASetAndStoresNothing(t *testing.T) {
 	}
 }
 
+// A float gauge writes each value its function computes at the scrape as the text format writes a
+// float: a fraction as it is, a value that is not a number as NaN, never as a zero, and the
+// infinities as +Inf and -Inf. An int64 gauge beside it keeps its integer sample.
+func TestAFloatGaugeWritesNaNAsNaN(t *testing.T) {
+	var value atomic.Uint64
+	r := New()
+	r.NewFloatGaugeFunc("envoy_test_age_seconds", "Seconds the test's observation is old", func() float64 {
+		return math.Float64frombits(value.Load())
+	})
+	r.NewGaugeFunc("envoy_test_revision", "The revision the test holds", func() int64 { return 7 })
+	for _, row := range []struct {
+		value  float64
+		sample string
+	}{
+		{math.NaN(), "NaN"},
+		{0, "0"},
+		{599.5, "599.5"},
+		{600, "600"},
+		{math.Inf(1), "+Inf"},
+		{math.Inf(-1), "-Inf"},
+	} {
+		value.Store(math.Float64bits(row.value))
+		body := scrape(t, r)
+		for _, line := range []string{"# TYPE envoy_test_age_seconds gauge\n", "\nenvoy_test_age_seconds " + row.sample + "\n", "\nenvoy_test_revision 7\n"} {
+			if !strings.Contains(body, line) {
+				t.Fatalf("scrape of %v lacks %q:\n%s", row.value, line, body)
+			}
+		}
+	}
+}
+
 // A gauge set writes, at each scrape, one sample for each series its function answers then, in
 // the order of their label text whatever order the function answered them in, and nothing for a
 // series it has stopped answering: a series leaves the scrape with no call to delete it. An empty
@@ -98,6 +130,32 @@ func TestAGaugeSetWritesTheSeriesItsFunctionAnswersAtEachScrape(t *testing.T) {
 		if body := scrape(t, r); body != step.want {
 			t.Fatalf("%s: the scrape reads %q; want %q", step.name, body, step.want)
 		}
+	}
+}
+
+// A gauge group's samples come from one call of its function on each scrape, so a scrape never
+// pairs one gauge's sample from one state with another's from the next, as separate gauge
+// functions read one after another can. A family the call answers no sample for still names
+// itself, as an optional gauge does.
+func TestAGaugeGroupWritesEveryFamilyFromOneCallAtEachScrape(t *testing.T) {
+	var calls atomic.Int64
+	r := New()
+	r.NewGaugeGroupFunc([]GaugeFamily{
+		{Name: "envoy_test_count", Help: "Rows the test counts"},
+		{Name: "envoy_test_stamp", Help: "Call the test stamps"},
+		{Name: "envoy_test_empty", Help: "Rows the test never answers"},
+	}, func() [][]GaugeSample {
+		call := calls.Add(1)
+		return [][]GaugeSample{{{Value: call}}, {{Labels: [][2]string{{"call", "this"}}, Value: call}}, nil}
+	})
+	want := "# HELP envoy_test_count Rows the test counts\n# TYPE envoy_test_count gauge\nenvoy_test_count 1\n" +
+		"# HELP envoy_test_stamp Call the test stamps\n# TYPE envoy_test_stamp gauge\nenvoy_test_stamp{call=\"this\"} 1\n" +
+		"# HELP envoy_test_empty Rows the test never answers\n# TYPE envoy_test_empty gauge\n"
+	if body := scrape(t, r); body != want || calls.Load() != 1 {
+		t.Fatalf("one scrape made %d calls and reads %q; want one call and %q", calls.Load(), body, want)
+	}
+	if text := string(r.Text("envoy_test_stamp")); text != "# HELP envoy_test_stamp Call the test stamps\n# TYPE envoy_test_stamp gauge\nenvoy_test_stamp{call=\"this\"} 2\n" || calls.Load() != 2 {
+		t.Fatalf("a read of one family made %d calls in all and reads %q", calls.Load(), text)
 	}
 }
 

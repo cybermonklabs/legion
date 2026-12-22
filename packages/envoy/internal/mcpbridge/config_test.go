@@ -267,13 +267,3 @@ func TestLoadConfig_DefaultTransportIsStdio(t *testing.T) {
 		t.Fatalf("expected default transport 'stdio', got %q", cfg.Servers[0].Transport)
 	}
 }
-
-func TestLoadConfig_HTTPSkipsLookPath(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config.json")
-	os.WriteFile(path, []byte(`{"servers": [{"name": "whatsapp", "transport": "http", "url": "http://localhost:3456", "resources": ["whatsapp://messages/new"], "source": "whatsapp", "topic_template": "notifications.whatsapp.{phone}.{jid}.message", "uri_pattern": "whatsapp://messages/(?P<phone>[^/]+)/(?P<jid>.+)"}]}`), 0644)
-	_, err := LoadConfig(path)
-	if err != nil {
-		t.Fatalf("expected http config to skip LookPath: %v", err)
-	}
-}

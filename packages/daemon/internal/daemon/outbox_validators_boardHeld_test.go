@@ -133,7 +133,7 @@ func staleBoardHeldCases(t *testing.T) {
 		publisher := &holderPublisher{}
 		runner, sup, pool := hookRunner(t, publisher)
 		token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-		if _, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+		if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
 			Role: claim.RoleImplementer, State: supervise.StateRetired}, ""); err != nil {
 			t.Fatalf("create the retired implementer: %v", err)
 		}
@@ -182,7 +182,7 @@ func staleBoardHeldCases(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the merger's claim: %v", err)
 		}
-		if _, _, err := sup.Create(ctx, supervise.Claim{Token: merger, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+		if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: merger, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
 			Role: claim.RoleMerger, State: supervise.StateRetired}, ""); err != nil {
 			t.Fatalf("create the retired merger: %v", err)
 		}
@@ -223,7 +223,7 @@ func staleBoardHeldCases(t *testing.T) {
 		publisher := &holderPublisher{}
 		runner, sup, pool, _ := mergeForwardRunner(t, publisher, &record.MergeForward{Head: "sha-1", Base: "main", Phase: phase.Testing,
 			Why: record.ConflictCheckNotGreen, AskedAt: time.Now()})
-		if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleImplementer),
+		if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleImplementer),
 			Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer, State: supervise.StateRetired}, ""); err != nil {
 			t.Fatalf("create the retired implementer: %v", err)
 		}

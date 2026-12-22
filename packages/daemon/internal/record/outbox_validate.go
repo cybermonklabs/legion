@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -67,8 +68,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("a task's branch row requires the task it makes the branch of")
 		}
 		for branch, head := range value.Heads {
-			if branch == "" || !IsCommitID(head) {
-				return fmt.Errorf("a task's branch row keeps each need's branch with the full commit id it stood at, not %q at %q", branch, head)
+			if branch == "" || !commitid.Valid(head) {
+				return fmt.Errorf("a task's branch row keeps each need's branch, and the join branch, with the full commit id it stood at, not %q at %q", branch, head)
 			}
 		}
 	case WaitDue:
@@ -675,6 +676,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case PlanRecord:
 		if _, err := uuid.Parse(value.ID); err != nil {
 			return fmt.Errorf("a plan record names no uuid as its id; it names %q", value.ID)
+		}
+	case GatewayClass:
+		if err := value.Validate(); err != nil {
+			return err
 		}
 	case PullRequestLinkRead:
 		if value.Repo == "" || value.Number < 1 {

@@ -261,7 +261,7 @@ func staleSuperviseStartCases(t *testing.T) {
 		// the operator's resume, and the wake's task, which says the exit stopped the session, is no
 		// longer true of the claim.
 		token := mustClaimToken(t, issue.Key, claim.RoleArchitect)
-		machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+		machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 			Role: claim.RoleArchitect, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByOperator,
 			Session: "ses_architect", SessionFile: "/sessions/architect.jsonl"}, "")
 		if err != nil {

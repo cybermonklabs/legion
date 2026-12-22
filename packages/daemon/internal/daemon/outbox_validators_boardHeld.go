@@ -67,7 +67,10 @@ func (r *outbox) validateCloseWait(ctx context.Context, row record.OutboxRow, pa
 // read of its tree, and architect the claim it goes to. The drop that follows settles what a
 // catch-up told (settleTold).
 func (r *outbox) architectStoppedWithTree(ctx context.Context, row record.OutboxRow, payload record.Notice, tree treeSnapshot, architect claim.Token) (bool, error) {
-	held := r.supervisedClaim(architect)
+	held, err := r.heldClaim(ctx, nil, architect)
+	if err != nil {
+		return false, err
+	}
 	if !stoppedWithTree(tree.root.Lingers(), held) {
 		return false, nil
 	}
@@ -135,8 +138,10 @@ func (r *outbox) validateRoleMessage(ctx context.Context, row record.OutboxRow, 
 		return read, outboxkit.Verdict{}, routineWaiting{err: wait.Errorf("%s's role message for %s waits for an older role message to the role, which is still in the outbox",
 			row.Issue, payload.Role)}
 	}
-	held := r.supervisedClaim(claim.Token(payload.Role))
-	var err error
+	held, err := r.heldClaim(ctx, nil, claim.Token(payload.Role))
+	if err != nil {
+		return read, outboxkit.Verdict{}, err
+	}
 	if read.stopped, err = r.heldMessageOwed(ctx, row, held); err != nil {
 		return read, outboxkit.Verdict{}, err
 	}
@@ -179,7 +184,10 @@ func (r *outbox) validateConflictNotice(ctx context.Context, row record.OutboxRo
 		return heldMessageRead{}, outboxkit.Verdict{}, errors.New("conflict notice executor has no claim supervisor")
 	}
 	token := claim.Token(payload.Role)
-	role := r.recipientRole(token)
+	role, err := r.recipientRole(ctx, token)
+	if err != nil {
+		return heldMessageRead{}, outboxkit.Verdict{}, err
+	}
 	notice := *payload.Conflict
 	var issue *record.Issue
 	var pr *record.PullRequest
@@ -203,7 +211,7 @@ func (r *outbox) validateConflictNotice(ctx context.Context, row record.OutboxRo
 	if err != nil {
 		return heldMessageRead{}, outboxkit.Verdict{}, fmt.Errorf("the conflict notice for %s: read whether its %s reviews a recorded head: %w", row.Issue, role, err)
 	}
-	return r.heldClaim(ctx, row, heldMessage{issue: *issue, phase: issue.Phase, token: token, role: role,
+	return r.validateHeldMessage(ctx, row, heldMessage{issue: *issue, phase: issue.Phase, token: token, role: role,
 		what: "the conflict notice for " + row.Issue, message: record.ConflictNotice(pr), attributes: attributes,
 		claimEnded: "outbox conflict notice finished undelivered: the role's claim has failed or retired",
 		delivered:  "outbox conflict notice delivered", reviews: reviews,
@@ -216,7 +224,11 @@ func (r *outbox) validateConflictNotice(ctx context.Context, row record.OutboxRo
 					return err
 				}
 				var current uint64
-				if held := r.supervisedClaim(token); !supervise.FailedOrRetired(held.State) {
+				held, err := r.heldClaim(ctx, tx, token)
+				if err != nil {
+					return err
+				}
+				if !supervise.FailedOrRetired(held.State) {
 					current = held.Generation
 				}
 				return workflow.ConflictNoticeEnded(ctx, r.records, tx, row.Issue, notice, token, delivered, told, current, r.now().UTC())
@@ -251,7 +263,7 @@ func (r *outbox) validateMergeQueueRemoval(ctx context.Context, row record.Outbo
 		r.log.Info("outbox merge-queue removal finished undelivered: the issue left merging at that head", append(attributes, "why", left)...)
 		return heldMessageRead{}, outboxkit.Verdict{Drop: "the issue left merging at that head"}, nil
 	}
-	return r.heldClaim(ctx, row, heldMessage{issue: issue, phase: issue.Phase, token: token, role: claim.RoleMerger,
+	return r.validateHeldMessage(ctx, row, heldMessage{issue: issue, phase: issue.Phase, token: token, role: claim.RoleMerger,
 		what: "the merge-queue removal of " + row.Issue, message: payload.Message(row.Issue, pr.Repo), attributes: attributes,
 		claimEnded: "outbox merge-queue removal finished undelivered: the merger's claim has failed or retired",
 		delivered:  "outbox merge-queue removal delivered to the merger"})
@@ -314,7 +326,7 @@ func (r *outbox) validateMergeForwardMessage(ctx context.Context, row record.Out
 	if err != nil {
 		return heldMessageRead{}, outboxkit.Verdict{}, fmt.Errorf("the merge-forward %s of %s: read whether its %s reviews a recorded head: %w", payload.Step, row.Issue, payload.Role, err)
 	}
-	return r.heldClaim(ctx, row, heldMessage{issue: *issue, phase: payload.Phase, token: token, role: payload.Role,
+	return r.validateHeldMessage(ctx, row, heldMessage{issue: *issue, phase: payload.Phase, token: token, role: payload.Role,
 		what: fmt.Sprintf("the merge-forward %s of %s", payload.Step, row.Issue), message: payload.MessageOf(row.Issue, *pr, reviews),
 		attributes: attributes,
 		claimEnded: "outbox merge-forward message finished undelivered: the role's claim has failed or retired",
@@ -330,12 +342,15 @@ type heldMessageRead struct {
 	claim   supervise.ClaimView
 }
 
-// heldClaim reads the claim of m's role, the read the delivery acts on (deliverHeld), and finishes
+// validateHeldMessage reads the claim of m's role, the read the delivery acts on (deliverHeld), and finishes
 // the row undelivered, logging m.claimEnded, once that claim has failed or retired: the test's hook
 // and m's end, where m has one (endUndelivered), then the line, then the end of the row's review
 // hold (releaseReviewHold).
-func (r *outbox) heldClaim(ctx context.Context, row record.OutboxRow, m heldMessage) (heldMessageRead, outboxkit.Verdict, error) {
-	held := r.supervisedClaim(m.token)
+func (r *outbox) validateHeldMessage(ctx context.Context, row record.OutboxRow, m heldMessage) (heldMessageRead, outboxkit.Verdict, error) {
+	held, err := r.heldClaim(ctx, nil, m.token)
+	if err != nil {
+		return heldMessageRead{}, outboxkit.Verdict{}, err
+	}
 	if supervise.FailedOrRetired(held.State) {
 		if err := r.endUndelivered(ctx, row, m.end); err != nil {
 			return heldMessageRead{}, outboxkit.Verdict{}, err

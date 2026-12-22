@@ -17,8 +17,17 @@ go_analysis_test(
     name = "indexwriters_test",
     srcs = ["indexwriters_test.go"],
     data = glob(["testdata/**"]) + [
-        # A census test stats each module file or package directory the analyzer's data names.
-        "//packages/envoy:go_tree",  # keep
+        # The census test stats each module file or package directory the analyzer's data names:
+        # the go_files of each package that holds one (internal/lint/internal/linttest).
+        "//packages/envoy/cmd/dispatch-seed:go_files",  # keep
+        "//packages/envoy/internal/dispatch/api:go_files",  # keep
+        "//packages/envoy/internal/dispatch/asks:go_files",  # keep
+        "//packages/envoy/internal/dispatch/docs:go_files",  # keep
+        "//packages/envoy/internal/dispatch/graphcensus:go_files",  # keep
+        "//packages/envoy/internal/dispatch/graphstore/graphseedtest:go_files",  # keep
+        "//packages/envoy/internal/dispatch/graphstore:go_files",  # keep
+        "//packages/envoy/internal/dispatch/outbox:go_files",  # keep
+        "//packages/envoy/internal/dispatch/refs:go_files",  # keep
     ],
     deps = [
         ":indexwriters",

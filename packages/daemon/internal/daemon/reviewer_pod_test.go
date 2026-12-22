@@ -236,7 +236,7 @@ func TestHeldLandedMessagesWaitForCustomReviewCommitsCapability(t *testing.T) {
 			live := liveClaim(1, token, sup.deps.PluginContract)
 			live.Token, live.Project, live.Tree, live.Issue, live.Role = token, "legion", "LEGION-208", "LEGION-208", role
 			live.State, live.ReviewLaunchHead, live.ReviewLaunchGeneration = supervise.StateIdle, "sha-2", live.Generation
-			if _, _, err := sup.Create(t.Context(), live, ""); err != nil {
+			if _, _, err := createPinnedForTest(t, sup, t.Context(), live, ""); err != nil {
 				t.Fatal(err)
 			}
 			landed := record.MergeForwardMessage{Role: role, Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
@@ -277,7 +277,7 @@ func TestAHeldRowEndsItsOwnHoldWhenItEndsUndelivered(t *testing.T) {
 	retired := liveClaim(1, token, sup.deps.PluginContract)
 	retired.Token, retired.Project, retired.Tree, retired.Issue, retired.Role = token, "legion", "LEGION-208", "LEGION-208", "critic"
 	retired.State = supervise.StateRetired
-	if _, _, err := sup.Create(t.Context(), retired, ""); err != nil {
+	if _, _, err := createPinnedForTest(t, sup, t.Context(), retired, ""); err != nil {
 		t.Fatal(err)
 	}
 	landed := record.MergeForwardMessage{Role: "critic", Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
@@ -294,7 +294,7 @@ func TestAHeldRowEndsItsOwnHoldWhenItEndsUndelivered(t *testing.T) {
 	held := heldMessage{issue: record.Issue{Key: retired.Issue, Tree: retired.Tree, Repo: "acme/widgets", Phase: phase.Step},
 		token: token, role: "critic", what: "the held landed message", message: "go on at sha-2",
 		attributes: []any{"row", row.ID}, claimEnded: "ended", delivered: "delivered", reviews: true}
-	if _, verdict, err := runner.heldClaim(t.Context(), row, held); err != nil || verdict.Drop == "" {
+	if _, verdict, err := runner.validateHeldMessage(t.Context(), row, held); err != nil || verdict.Drop == "" {
 		t.Fatalf("the row of a retired claim = %v with verdict %+v, want it ended undelivered", err, verdict)
 	}
 	pods.mu.Lock()
@@ -403,7 +403,7 @@ func TestAConflictNoticeToANumberedAgentOfAReviewRoleWaitsForItsPodAndItsRecorde
 	live := liveClaim(1, numbered, sup.deps.PluginContract)
 	live.Token, live.Project, live.Tree, live.Issue, live.Role, live.State = numbered, "legion", key, key, "critic", supervise.StateIdle
 	live.ReviewLaunchHead, live.ReviewLaunchGeneration = "sha-1", live.Generation
-	machine, _, err := sup.Create(ctx, live, "")
+	machine, _, err := createPinnedForTest(t, sup, ctx, live, "")
 	if err != nil {
 		t.Fatalf("create critic-2's claim: %v", err)
 	}
