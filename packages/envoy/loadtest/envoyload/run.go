@@ -373,7 +373,8 @@ type EffectiveRun struct {
 	Phases            []EffectivePhase
 	Settle            time.Duration
 	// Duration is what the run's deadline holds before its reserve: for executor load the build
-	// allowance, each phase and the settle bound; for another executor its max_duration.
+	// allowance, each phase and the settle bound, and on a native run each step's read of the
+	// stored kinds; for another executor its max_duration.
 	Duration time.Duration
 	// NATSMemory is each NATS container's memory request and limit in bytes.
 	NATSMemory int64

@@ -1,12 +1,14 @@
 package envoyload
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"math"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -46,6 +48,11 @@ var fullStoreCheckpoints = "$KV." + topology.FanoutStateBucket + "." + strings.T
 
 // fanoutBatchSetting is fan-out's setting of how many deliveries one pull asks for, Batch.
 const fanoutBatchSetting = "ENVOY_FANOUT_BATCH"
+
+// fanoutWindowCounts is the message of fanoutproto's log line of each window's counts, which
+// gives each partition's largest count above its committed checkpoint inside the window, from its
+// window_start to the line's time.
+const fanoutWindowCounts = "fan-out prototype window counts"
 
 // fanoutBatch is the Batch the run's replicas run with: the fanoutproto build's setting
 // ENVOY_FANOUT_BATCH, which the driver passes to the program with the build's other settings, where
@@ -169,6 +176,39 @@ func fullStoreSettleUntil(drain FullStoreDrain, ended time.Time, bound time.Dura
 	return drain.EndedAt
 }
 
+// fullStoreWindowMaxima is each partition's largest count of decided sources above its committed
+// checkpoint inside the full-store phase from from to to, by its number, and the router's own
+// count as router: the largest any replica's log reported for it on a "fan-out prototype window
+// counts" line whose window lies inside the phase, from its window_start at or after from to the
+// line's time at or before to. nil where no line's window lies inside the phase.
+func fullStoreWindowMaxima(from, to time.Time, logs ...[]byte) map[string]int {
+	router := strconv.FormatUint(uint64(store.RouterSlot), 10)
+	var largest map[string]int
+	for _, log := range logs {
+		for line := range bytes.SplitSeq(log, []byte("\n")) {
+			var window struct {
+				Time   time.Time      `json:"time"`
+				Msg    string         `json:"msg"`
+				Start  time.Time      `json:"window_start"`
+				Counts map[string]int `json:"window_max_above_checkpoint"`
+			}
+			if json.Unmarshal(line, &window) != nil || window.Msg != fanoutWindowCounts || window.Start.Before(from) || window.Time.After(to) {
+				continue
+			}
+			if largest == nil {
+				largest = map[string]int{}
+			}
+			for slot, n := range window.Counts {
+				if slot == router {
+					slot = "router"
+				}
+				largest[slot] = max(largest[slot], n)
+			}
+		}
+	}
+	return largest
+}
+
 // FullStoreRecord is a fill_mailboxes event's own fields (results-v1.schema.json,
 // fill_mailboxes_event), beside its parameters hold and drain_bound. Batch is the Batch the burst
 // filled windows of (fanoutBatch). Before and After are both of fan-out's streams read before the
@@ -183,10 +223,12 @@ func fullStoreSettleUntil(drain FullStoreDrain, ended time.Time, bound time.Dura
 // within drain_bound after the raise, and SourcesAbove how many sources at or below LastSource the
 // lowest of them had not passed then. Commits is each partition's and the router's most checkpoint
 // commits in one second from the raise to the drain's end, by its key's token, and M the one the
-// drain is read by: the router's on the read-once arm, else the most of the partitions'. Deletes
-// are the sequences of ENVOY_MAILBOXES the replicas' traced requests deleted during the phase, Gone
-// each stream's sequences gone during it (fullStoreGuard), and Guard "passed" or the guard's
-// refusal, nil before it ran.
+// drain is read by: the router's on the read-once arm, else the most of the partitions'. WindowMax
+// is each partition's largest count of decided sources above its committed checkpoint inside the
+// phase, and the router's own as router, from the replicas' window counts (fullStoreWindowMaxima),
+// nil where no window lay inside the phase. Deletes are the sequences of ENVOY_MAILBOXES the
+// replicas' traced requests deleted during the phase, Gone each stream's sequences gone during it
+// (fullStoreGuard), and Guard "passed" or the guard's refusal, nil before it ran.
 type FullStoreRecord struct {
 	Batch         int                   `json:"batch"`
 	Before        []FullStoreStreamRead `json:"streams_before"`
@@ -204,6 +246,7 @@ type FullStoreRecord struct {
 	SourcesAbove  uint64                `json:"sources_above_checkpoints"`
 	Commits       map[string]int        `json:"checkpoint_commits_per_s"`
 	M             *int                  `json:"m"`
+	WindowMax     map[string]int        `json:"window_max_above_checkpoint"`
 	After         []FullStoreStreamRead `json:"streams_after"`
 	Deletes       []uint64              `json:"traced_deletes"`
 	Gone          []FullStoreGone       `json:"gone"`
@@ -681,11 +724,19 @@ func (w *loadWorkload) takeFill(ctx context.Context) (*nativeFill, error) {
 	}
 }
 
-// finishFill runs fill's guard after the step's settle, against the sequences of ENVOY_MAILBOXES
-// the replicas' traced requests deleted since the event began: once the guard has read the streams,
-// it takes every request the replicas' proxies hold, those still awaiting their answers too, into
-// the trace, and closes the event's window.
-func (w *loadWorkload) finishFill(ctx context.Context, fill *nativeFill) error {
+// finishFill keeps, after the step's settle, the replicas' largest window counts of the phase
+// begun at from (fullStoreWindowMaxima), and runs fill's guard against the sequences of
+// ENVOY_MAILBOXES the replicas' traced requests deleted since the event began: once the guard has
+// read the streams, it takes every request the replicas' proxies hold, those still awaiting their
+// answers too, into the trace, and closes the event's window.
+func (w *loadWorkload) finishFill(ctx context.Context, fill *nativeFill, from time.Time) error {
+	var logs [][]byte
+	for _, id := range w.startedReplicas() {
+		if data, err := os.ReadFile(w.replicaLog(id)); err == nil {
+			logs = append(logs, data)
+		}
+	}
+	fill.store.record.WindowMax = fullStoreWindowMaxima(from, time.Now(), logs...)
 	return fill.store.guard(ctx, func(ctx context.Context) (map[uint64]bool, error) {
 		traced := map[uint64]bool{}
 		if fill.window == nil {

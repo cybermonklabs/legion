@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // The events and planted faults a native run has makers for (README "The native driver"): each
@@ -140,9 +141,11 @@ func (c *runCheck) nativeRun(rf *RunFile, eff *EffectiveRun) {
 	c.join(err)
 	eff.Settle = settle
 	eff.Phases = c.phases(rf, programIndex{listeners: map[string]*RunProgram{}, programs: map[string]bool{programFanout: true}})
+	// Each step reads the stored kinds once its measures are collected (readStoredKinds), within
+	// storedKindsReadBound, which the run's duration holds beside its phases.
 	eff.Duration = DefaultLoadBuildAllowance + settle
 	for _, p := range eff.Phases {
-		eff.Duration += p.Length
+		eff.Duration += p.Length + time.Duration(len(p.Profiles))*storedKindsReadBound
 	}
 	if c.measured == nil {
 		eff.Native = native

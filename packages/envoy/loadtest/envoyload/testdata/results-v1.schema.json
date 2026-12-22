@@ -1554,6 +1554,10 @@
             }
           ]
         },
+        "stored_kinds": {
+          "$comment": "A native step's read of fan-out's stores, the load's receipt and presence writes and fan-out's own subjects on ENVOY_NOTIFICATIONS at its end, after its measures (stored_kinds); null on a run on the listener. Optional, so a record without it stays valid.",
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/stored_kinds" }]
+        },
         "events": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "fault": { "type": ["string", "null"] },
         "registration_transcripts": {
@@ -1587,6 +1591,67 @@
       "if": { "required": ["error"] },
       "then": { "properties": { "bytes": { "type": "null" }, "messages": { "type": "null" }, "max_bytes": { "type": "null" } } },
       "else": { "properties": { "bytes": { "type": "integer" }, "messages": { "type": "integer" }, "max_bytes": { "type": "integer" } } }
+    },
+    "stored_kinds": {
+      "$comment": "A native step's stored kinds (README \"The stored kinds\"): full_store_from, when the run's full-store phase began, null before it, a message stored at or after it being inside the phase; each store's read, its filter, null for a read of the whole stream, the last sequence it held when the read started, the messages read at or below it, the read's start and end, its messages of no kind inside and outside the phase with up to 20 of their subjects, and its error where it failed; and each kind of the closed list, by store, form and, for a row of several kinds, kind, with its count and stored bytes inside and outside the phase, a kind no message took among them.",
+      "type": "object",
+      "required": ["full_store_from", "stores", "kinds"],
+      "additionalProperties": false,
+      "properties": {
+        "full_store_from": { "$ref": "#/$defs/nullable_time" },
+        "stores": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["stream", "filter", "last_seq", "read", "started_at", "ended_at", "no_kind", "no_kind_subjects"],
+            "additionalProperties": false,
+            "properties": {
+              "stream": { "type": "string", "minLength": 1 },
+              "filter": { "oneOf": [{ "type": "null" }, { "type": "array", "items": { "type": "string", "minLength": 1 } }] },
+              "last_seq": { "$ref": "#/$defs/count" },
+              "read": { "$ref": "#/$defs/count" },
+              "started_at": { "$ref": "#/$defs/time" },
+              "ended_at": { "$ref": "#/$defs/time" },
+              "no_kind": { "$ref": "#/$defs/stored_split" },
+              "no_kind_subjects": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+              "error": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "kinds": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["store", "form", "inside", "outside"],
+            "additionalProperties": false,
+            "properties": {
+              "store": { "type": "string", "minLength": 1 },
+              "form": { "type": "string", "minLength": 1 },
+              "kind": { "type": "string", "minLength": 1 },
+              "inside": { "$ref": "#/$defs/kind_tally" },
+              "outside": { "$ref": "#/$defs/kind_tally" }
+            }
+          }
+        }
+      }
+    },
+    "stored_split": {
+      "type": "object",
+      "required": ["inside", "outside"],
+      "additionalProperties": false,
+      "properties": {
+        "inside": { "$ref": "#/$defs/kind_tally" },
+        "outside": { "$ref": "#/$defs/kind_tally" }
+      }
+    },
+    "kind_tally": {
+      "type": "object",
+      "required": ["count", "bytes"],
+      "additionalProperties": false,
+      "properties": {
+        "count": { "$ref": "#/$defs/count" },
+        "bytes": { "$ref": "#/$defs/count" }
+      }
     },
     "offered_label": {
       "type": "object",
@@ -2516,6 +2581,10 @@
         "sources_above_checkpoints": { "$ref": "#/$defs/count" },
         "checkpoint_commits_per_s": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/counts_by_name" }] },
         "m": { "$ref": "#/$defs/nullable_count" },
+        "window_max_above_checkpoint": {
+          "$comment": "Each partition's largest count of decided sources above its committed checkpoint inside the phase, by its number, and the router's own as router: the largest any replica's \"fan-out prototype window counts\" line reported over a window from its window_start at or after the phase's start to the line's time at or before its settle's end; null where no window lay inside the phase. The window clause reads it, never the whole run's maxima. Optional, so a record without it stays valid.",
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/counts_by_name" }]
+        },
         "streams_after": { "oneOf": [{ "type": "null" }, { "type": "array", "items": { "$ref": "#/$defs/fill_stream_read" } }] },
         "traced_deletes": { "oneOf": [{ "type": "null" }, { "type": "array", "items": { "$ref": "#/$defs/count" } }] },
         "gone": {

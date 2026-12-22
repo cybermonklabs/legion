@@ -177,3 +177,37 @@ func TestTheFullStoreBurstReadsBatchFromTheRunsFanoutSettings(t *testing.T) {
 		}
 	}
 }
+
+// Each partition's largest count above its committed checkpoint inside the full-store phase is
+// the largest that a replica's "fan-out prototype window counts" line reported for it over a
+// window that lies inside the phase: begun at or after its start and ended, at the line's time, at
+// or before its end. A larger count of a window before the phase, as a takeover's catch-up leaves,
+// one of a window that began before the phase and ended inside it, and one after it are not the
+// phase's; the router's own count, under its slot's key, is the router's. Where no line's window
+// lies inside the phase the phase has no reading.
+func TestTheFullStoreWindowCountIsTheLargestOfTheWindowsInsideThePhase(t *testing.T) {
+	t.Parallel()
+	from := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	to := from.Add(time.Minute)
+	line := func(start, end time.Time, counts string) string {
+		return `{"time":"` + end.Format(time.RFC3339Nano) + `","level":"INFO","msg":"fan-out prototype window counts","window_start":"` +
+			start.Format(time.RFC3339Nano) + `","window_max_above_checkpoint":` + counts + "}\n"
+	}
+	at := func(d time.Duration) time.Time { return from.Add(d) }
+	first := line(at(-2*time.Second), at(-time.Second), `{"0":256,"1":256}`) +
+		line(at(-500*time.Millisecond), at(500*time.Millisecond), `{"0":200}`) +
+		line(at(time.Second), at(2*time.Second), `{"0":7,"1":3}`) +
+		`{"time":"` + at(3*time.Second).Format(time.RFC3339Nano) + `","msg":"fan-out prototype counts","max_above_checkpoint":{"0":256}}` + "\n" +
+		"a line that is no JSON\n" +
+		line(at(2*time.Second), at(3*time.Second), `{"0":9}`) +
+		line(at(59*time.Second), at(61*time.Second), `{"0":100}`)
+	second := line(at(10*time.Second), at(11*time.Second), `{"1":4,"4294967295":12}`) +
+		line(at(time.Minute), at(time.Minute+time.Second), `{"1":99}`)
+	got := fullStoreWindowMaxima(from, to, []byte(first), []byte(second))
+	if want := map[string]int{"0": 9, "1": 4, "router": 12}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the phase's largest counts are %v, want %v", got, want)
+	}
+	if got := fullStoreWindowMaxima(at(30*time.Second), at(40*time.Second), []byte(first), []byte(second)); got != nil {
+		t.Errorf("a phase no window lies inside reads %v, want no reading", got)
+	}
+}

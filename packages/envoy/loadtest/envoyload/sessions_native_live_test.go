@@ -246,8 +246,8 @@ func nativeDriverDelivers(t *testing.T, setup NativeSetup) {
 
 // startFanoutProto starts fanoutproto on rig's cluster at urls, its servers' or proxies of them,
 // with settings, each NAME=value, added to the ones the driver sets as a run's fanoutproto build
-// adds its own.
-func startFanoutProto(t *testing.T, rig *fanouttest.Rig, setup NativeSetup, urls []string, settings ...string) {
+// adds its own, and answers the process, whose output holds its log lines.
+func startFanoutProto(t *testing.T, rig *fanouttest.Rig, setup NativeSetup, urls []string, settings ...string) *cmdtest.Process {
 	t.Helper()
 	standIn, err := NewBrokerStandIn(BrokerStandInConfig{
 		BearerToken:    "fanout",
@@ -287,6 +287,7 @@ func startFanoutProto(t *testing.T, rig *fanouttest.Rig, setup NativeSetup, urls
 			t.Logf("fanoutproto output:\n%s", process.Output.String())
 		}
 	})
+	return process
 }
 
 // On a three-server cluster, another writer updates a context's head between the harness's

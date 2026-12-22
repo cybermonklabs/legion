@@ -280,6 +280,15 @@ func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 					t.Errorf("phase %s runs with fan-out's decision trace %t, want %t", got.Name, got.DecisionTrace, want.trace)
 				}
 			}
+			// Each step's read of the stored kinds is part of the run, so its bound is in the
+			// run's duration beside the build allowance, the settle bound and each phase.
+			want := DefaultLoadBuildAllowance + eff.Settle + time.Duration(len(c.phases))*storedKindsReadBound
+			for _, p := range eff.Phases {
+				want += p.Length
+			}
+			if eff.Duration != want {
+				t.Errorf("the run's duration is %s, want %s: its build allowance, settle bound, phases and each step's read of the stored kinds", eff.Duration, want)
+			}
 		})
 	}
 	for name, content := range nativeRunFiles() {

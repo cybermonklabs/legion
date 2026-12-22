@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // The full-store phase on a three-server cluster running fanoutproto, on each arm, with hold and
@@ -33,21 +36,37 @@ import (
 // lowers its byte limit to its stored bytes, so a copy is refused; through the hold its first
 // sequence and its deleted sequences stay as before the edit, and its metadata and allow_atomic
 // survive both edits; the burst gives each partition its windows of sources above the checkpoint
-// that gates its copies; then the limit is back, the backlog drains with every checkpoint past the
-// last source, and the guard finds no sequence gone that fanoutproto's traced requests did not
-// delete. The guard row deletes two copies from ENVOY_MAILBOXES as a replica's delete takes one: the
-// guard excuses the one a traced request deleted and refuses the other, naming it. With
-// fanoutproto's connections withheld past a drain_bound shorter than the drain, the drain ends
+// that gates its copies, and on the scanning arm each partition's largest count above its
+// checkpoint inside the phase, from fanoutproto's window counts, reaches Batch; then the limit is
+// back, the backlog drains with every checkpoint past the last source, and the guard finds no
+// sequence gone that fanoutproto's traced requests did not delete. The stored-kinds row, with the
+// stores held still by withholding fanoutproto's connections and one planted key of no kind,
+// counts that key as no kind, the burst's copies inside the phase, and holds the kind bytes of
+// ENVOY_MAILBOXES, KV_envoy_fanout_liveness and ENVOY_CONTROL each equal to that store's
+// STREAM.INFO bytes. The guard row deletes two copies from ENVOY_MAILBOXES as a replica's delete
+// takes one: the guard excuses the one a traced request deleted and refuses the other, naming it.
+// With fanoutproto's connections withheld past a drain_bound shorter than the drain, the drain ends
 // unfinished with sources above the checkpoints, and each delivery of the burst with no frame is
 // owed, none lost. Where the drain ends early, a frame of a source stored just after it, delayed on
-// its session's connection, arrives before the phase's settle ends, with nothing lost.
+// its session's connection, arrives before the phase's settle ends, with nothing lost. With
+// fanoutproto's mailbox fence refreshed every two seconds, a refresh due in the hold stores nothing
+// on the full stream, and after the raise the retried refresh lands and deletes the version it
+// replaced inside the phase, a delete the record traces and the guard excuses.
 func TestTheFullStoreEventRefusesThenDrainsWithoutRemovingACopy(t *testing.T) {
 	for _, layout := range []string{NativeLayoutScan, NativeLayoutRouter} {
-		t.Run(layout, func(t *testing.T) { fullStoreRows(t, NativeSetup{Layout: layout, Partitions: 2}) })
+		t.Run(layout, func(t *testing.T) { fullStoreRows(t, NativeSetup{Layout: layout, Partitions: 2}, 0) })
+	}
+	for _, layout := range []string{NativeLayoutScan, NativeLayoutRouter} {
+		t.Run(layout+" fence refresh", func(t *testing.T) { fullStoreRows(t, NativeSetup{Layout: layout, Partitions: 2}, 2*time.Second) })
 	}
 }
 
-func fullStoreRows(t *testing.T, setup NativeSetup) {
+// fanoutFenceRefreshSetting is fanoutproto's benchmark-only interval of its fence refresh.
+const fanoutFenceRefreshSetting = "ENVOY_FANOUT_FENCE_REFRESH_EVERY"
+
+// fullStoreRows runs the full-store rows on a cluster of setup's arm; with refresh above 0,
+// fanoutproto refreshes its fences every refresh and the refresh row alone runs.
+func fullStoreRows(t *testing.T, setup NativeSetup, refresh time.Duration) {
 	ctx := testwait.Context(t)
 	const topic, batch = "notifications.team.full-store", 4
 	var sids []string
@@ -94,7 +113,11 @@ func fullStoreRows(t *testing.T, setup NativeSetup) {
 		t.Cleanup(func() { _ = recorder.Close() })
 		recorders, gates, urls = append(recorders, recorder), append(gates, gate), append(urls, "nats://"+recorder.Addr())
 	}
-	startFanoutProto(t, rig, setup, urls, fanoutBatchSetting+"="+strconv.Itoa(batch))
+	settings := []string{fanoutBatchSetting + "=" + strconv.Itoa(batch)}
+	if refresh > 0 {
+		settings = append(settings, fanoutFenceRefreshSetting+"="+refresh.String())
+	}
+	proto := startFanoutProto(t, rig, setup, urls, settings...)
 	sessionProxy := testnats.StartProxy(t, rig.URLs()[2])
 	ledger := newNativeLedger(map[string][]string{})
 	ops, err := NewNATSNativeOps(NATSNativeOpsConfig{
@@ -187,8 +210,54 @@ func fullStoreRows(t *testing.T, setup NativeSetup) {
 		t.Fatalf("the setup's %s keeps %s, no stream identity in its metadata", native.MailboxStream, kept(provisioned))
 	}
 
+	if refresh > 0 {
+		t.Run("a mailbox-fence refresh due in the hold lands after the raise and deletes the version it replaced", func(t *testing.T) {
+			client := &bus.Client{Conn: operators.Conn(native.MailboxStream)}
+			fences := func() uint64 {
+				var last uint64
+				for p := range setup.Partitions {
+					msg, err := client.LastBySubject(ctx, native.MailboxStream, native.MailboxFencePrefix+strconv.FormatUint(uint64(p), 10))
+					if err != nil {
+						t.Fatalf("read partition %d's mailbox fence: %v", p, err)
+					}
+					last = max(last, msg.Sequence)
+				}
+				return last
+			}
+			refreshing := newStore(2*refresh+time.Second, time.Minute)
+			if err := refreshing.fill(ctx); err != nil {
+				t.Fatalf("the fill: %v", err)
+			}
+			lowered, held := fences(), uint64(0)
+			drain, err := refreshing.drain(ctx, func(ctx context.Context, d time.Duration) error {
+				err := workloadSleep(ctx, d)
+				if held == 0 {
+					held = fences()
+				}
+				return err
+			})
+			if err != nil || !drain.Finished {
+				t.Fatalf("the drain is %+v (%v), want it finished", drain, err)
+			}
+			if held != lowered {
+				t.Errorf("the mailbox fences' last version moved from %d to %d through the hold, want each refresh due in it refused for room", lowered, held)
+			}
+			testwait.Eventually(t, "the retried refresh to land after the raise", func() bool { return fences() > lowered })
+			if err := refreshing.guard(ctx, traced); err != nil || refreshing.record.Guard == nil || *refreshing.record.Guard != "passed" {
+				t.Fatalf("the guard answers %v, gone %+v, want no sequence gone but those traced deletes took", err, refreshing.record.Gone)
+			}
+			before := refreshing.record.Before[0]
+			replaced := slices.ContainsFunc(refreshing.record.Gone[0].Excused, func(seq uint64) bool { return seq >= before.FirstSeq && seq <= before.LastSeq })
+			if len(refreshing.record.Deletes) == 0 || !replaced {
+				t.Errorf("the phase traced deletes %v and excused %v, want the delete of a fence version stored before the lowering edit, at or below %d", refreshing.record.Deletes, refreshing.record.Gone[0].Excused, before.LastSeq)
+			}
+		})
+		return
+	}
 	full := newStore(3*time.Second, time.Minute)
+	var phaseFrom time.Time
 	t.Run("the event refuses copies, then raises the limit and drains", func(t *testing.T) {
+		phaseFrom = time.Now().UTC()
 		if err := full.fill(ctx); err != nil {
 			t.Fatalf("the fill: %v", err)
 		}
@@ -229,8 +298,86 @@ func fullStoreRows(t *testing.T, setup NativeSetup) {
 		if full.record.M == nil || *full.record.M == 0 {
 			t.Errorf("the drain's checkpoint commits are %v, want M above 0", full.record.Commits)
 		}
+		if setup.Layout == NativeLayoutScan {
+			window := fullStoreWindowMaxima(phaseFrom, time.Now(), []byte(proto.Output.String()))
+			for p := range setup.Partitions {
+				if n := window[strconv.FormatUint(uint64(p), 10)]; n != batch {
+					t.Errorf("partition %d's largest count above its checkpoint inside the phase is %d (%v), want Batch, %d", p, n, window, batch)
+				}
+			}
+		}
 		if err := full.guard(ctx, traced); err != nil || full.record.Guard == nil || *full.record.Guard != "passed" {
 			t.Errorf("the guard answers %v, gone %+v, want no sequence gone but those traced deletes took", err, full.record.Gone)
+		}
+	})
+	t.Run("the stored kinds count a planted key of no kind and hold each whole store's bytes", func(t *testing.T) {
+		const stray = "$KV." + topology.FanoutStateBucket + ".stray"
+		if _, err := operators.JetStream("KV_"+topology.FanoutStateBucket).Publish(ctx, stray, []byte("no form")); err != nil {
+			t.Fatalf("plant %s: %v", stray, err)
+		}
+		// Withholding fanoutproto's connections holds its stores still while they are read.
+		for _, gate := range gates {
+			gate.Freeze()
+		}
+		defer func() {
+			for _, gate := range gates {
+				gate.Restore()
+			}
+		}()
+		whole := []string{native.MailboxStream, "KV_" + topology.FanoutLivenessBucket, topology.ControlStream}
+		info := func() map[string]uint64 {
+			bytes := map[string]uint64{}
+			for _, stream := range whole {
+				var answer struct {
+					State struct {
+						Bytes   uint64 `json:"bytes"`
+						LastSeq uint64 `json:"last_seq"`
+					} `json:"state"`
+				}
+				if err := nativeAPI(ctx, operators.Conn(stream), "$JS.API.STREAM.INFO."+stream, nil, &answer); err != nil {
+					t.Fatalf("read %s: %v", stream, err)
+				}
+				bytes[stream], bytes[stream+" last"] = answer.State.Bytes, answer.State.LastSeq
+			}
+			return bytes
+		}
+		burst := map[uint64]bool{}
+		for seq := range full.burst {
+			burst[seq] = true
+		}
+		var read StoredKinds
+		var held map[string]uint64
+		testwait.Eventually(t, "a read of the stores between two equal STREAM.INFO reads", func() bool {
+			held = info()
+			read = readStoredKinds(ctx, operators.Conn, &phaseFrom, burst)
+			return reflect.DeepEqual(held, info())
+		})
+		for _, s := range read.Stores {
+			if s.Error != nil {
+				t.Errorf("the read of %s failed: %s", s.Stream, *s.Error)
+			}
+			noKind, want := s.NoKind.Inside.Count+s.NoKind.Outside.Count, uint64(0)
+			if s.Stream == "KV_"+topology.FanoutStateBucket {
+				want = 1
+			}
+			if noKind != want || want == 1 && !slices.Equal(s.NoKindSubjects, []string{stray}) {
+				t.Errorf("%s holds %d messages of no kind on %v, want %d", s.Stream, noKind, s.NoKindSubjects, want)
+			}
+			if !slices.Contains(whole, s.Stream) {
+				continue
+			}
+			summed := s.NoKind.Inside.Bytes + s.NoKind.Outside.Bytes
+			for _, k := range read.Kinds {
+				if k.Store == s.Stream {
+					summed += k.Inside.Bytes + k.Outside.Bytes
+				}
+			}
+			if summed != held[s.Stream] {
+				t.Errorf("%s's kinds hold %d bytes, want its STREAM.INFO bytes %d", s.Stream, summed, held[s.Stream])
+			}
+		}
+		if i := slices.IndexFunc(read.Kinds, func(k StoredKind) bool { return k.Store == native.MailboxStream && k.Kind == kindBurstCopy }); i < 0 || read.Kinds[i].Inside.Count == 0 {
+			t.Errorf("the read counts no burst copy inside the phase: %s", workloadRaw(read.Kinds))
 		}
 	})
 	t.Run("the guard refuses a sequence no traced request deleted", func(t *testing.T) {

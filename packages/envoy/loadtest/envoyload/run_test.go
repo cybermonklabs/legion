@@ -1054,6 +1054,11 @@ func TestR3SummaryNamesMissingAndNullValues(t *testing.T) {
 	}{
 		{R3Phase{}, []string{"$defs", "phase"}, false},
 		{FanoutStreamRead{}, []string{"$defs", "fanout_stream_read"}, true},
+		{StoredKinds{}, []string{"$defs", "stored_kinds"}, true},
+		{StoredKindStore{}, []string{"$defs", "stored_kinds", "properties", "stores", "items"}, true},
+		{StoredKind{}, []string{"$defs", "stored_kinds", "properties", "kinds", "items"}, true},
+		{StoredSplit{}, []string{"$defs", "stored_split"}, true},
+		{KindTally{}, []string{"$defs", "kind_tally"}, true},
 		{OfferedMeasures{}, []string{"$defs", "offered"}, true},
 		{StorageToReceiptSummary{}, []string{"$defs", "counts"}, true},
 		{LatencySummary{}, []string{"$defs", "latency_summary"}, true},

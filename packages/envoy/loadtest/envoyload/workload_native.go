@@ -131,6 +131,10 @@ type nativeWorkload struct {
 	// traceSwitches each phase's switch so far.
 	traceOn       bool
 	traceSwitches []decisionTraceSwitch
+	// fullStoreFrom is the start of the run's full-store phase, nil before it, and burst the
+	// sequences of its burst's sources, which each later step's stored kinds read (readKinds).
+	fullStoreFrom *time.Time
+	burst         map[uint64]bool
 }
 
 // nativeGauge is one 10-second sample of a native step's contexts.

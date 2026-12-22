@@ -5152,6 +5152,10 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		if !settled.IsZero() {
 			settledAt = &settled
 		}
+		var storedKinds *StoredKinds
+		if w.native != nil {
+			storedKinds = w.native.readKinds(context.WithoutCancel(ctx), fill, started)
+		}
 		phaseRecord := map[string]any{
 			"name": phase.Name, "profile": map[string]any{"version": profile.Version, "provisional": profile.Provisional,
 				"scale": profile.Scale, "steps": profileSteps, "axes": profileAxes, "seed": schedule.Seed},
@@ -5162,7 +5166,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			"settled_at": settledAt, "comparison_cut_at": comparisonCut,
 			"answers": answers, "request_answers": answerParts, "step": index, "kv_writes_per_s": kvRates,
 			"stream_bytes_read": bytesRead, "stream_bytes_per_delivered": StreamBytesPerDeliveredMessage(bytesRead, counts.Delivered), "fanout_streams": fanoutStreamReads,
-			"events": eventNames, "fault": faultName, "session_stops": stops,
+			"stored_kinds": storedKinds, "events": eventNames, "fault": faultName, "session_stops": stops,
 			"registration_transcripts": registrations, "recipient_transcripts": frames,
 		}
 		if w.labels != nil {
@@ -5421,7 +5425,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	}
 	settled = time.Now().UTC()
 	if fill != nil && fillErr == nil {
-		fillErr = w.finishFill(ctx, fill)
+		fillErr = w.finishFill(ctx, fill, started)
 	}
 	// The last step's settle as the run's observers read it (DriverView.Settle).
 	var settle DriverSettle
