@@ -103,7 +103,7 @@ theorem case_closed :
     Own ownHeld (pullOf { ownAt "h9" with state := PullRequestClosed } true).pullRequest ∧
     step ownHeld (pullOf { ownAt "h9" with state := PullRequestClosed } true) =
       refused ownHeld 300 (pullOf { ownAt "h9" with state := PullRequestClosed } true).pullRequest 0
-        (ownHeld.tasks.getD 0 default) (implementerRow ownHeld (ownHeld.tasks.getD 0 default)) ∧
+        (ownHeld.tasks.getD 0 default) (stepRow ownHeld (ownHeld.tasks.getD 0 default)) ∧
     (step ownHeld (pullOf { ownAt "h9" with state := PullRequestClosed } true)).2.map (·.kind) =
       [EffectOweTask, EffectOpen, EffectEndStep] := by
   decide +kernel

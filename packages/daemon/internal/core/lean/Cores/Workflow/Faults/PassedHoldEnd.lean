@@ -56,7 +56,7 @@ def event : Event := NewPullRequest 5 { task := "a", pullRequest := passedCase.p
 /-- f38f8114's answer there: the hold ended as the close's refusal. -/
 def refusedOut : State × List Effect :=
   PullRequestRules.refused passedCase 5 event.pullRequest 0 (passedCase.tasks.getD 0 default)
-    (PullRequestRules.implementerRow passedCase (passedCase.tasks.getD 0 default))
+    (stepRow passedCase (passedCase.tasks.getD 0 default))
 
 def endsPassed (s : State) (e : Event) : State × List Effect :=
   if s = passedCase ∧ e = event then refusedOut else step s e
@@ -65,20 +65,20 @@ theorem endsPassed_at : endsPassed passedCase event = refusedOut := by
   simp only [endsPassed, and_self, ↓reduceIte]
 
 /-- The facts the refutations read: the event is own at `passedCase` and names task `a`, at index 0, whose steps
-passed, so it is not judged held (`PullRequestRules.Judged` leaves out a passed task), and whose work is not on main;
-the tree does not linger; the pull request is closed, and settled against `a1`, the implementer's row's commit, which
-is where f38f8114 ended the hold; and f38f8114's answer leaves `a` passed with its implementer's start owed, which is
-neither the rule's answer there nor Guarantee 1's shape. -/
+passed, so it is not judged held by its step's row, the implementer's (`PullRequestRules.Judged` leaves out a passed
+task), and whose work is not on main; the tree does not linger; the pull request is closed, and settled against `a1`,
+the row's commit, which is where f38f8114 ended the hold; and f38f8114's answer leaves `a` passed with its
+implementer's start owed, which is neither the rule's answer there nor Guarantee 1's shape. -/
 theorem facts :
     PullRequestRules.Own passedCase event.pullRequest ∧ PullRequestRules.namedTask passedCase event.pullRequest = some 0 ∧
       stepsPassed (passedCase.tasks.getD 0 default) = true ∧ onMain (passedCase.tasks.getD 0 default) = false ∧
       ¬ PullRequestRules.Judged (passedCase.tasks.getD 0 default)
-        (PullRequestRules.implementerRow passedCase (passedCase.tasks.getD 0 default)) ∧
+        (stepRow passedCase (passedCase.tasks.getD 0 default)) ∧
       passedCase.lingers = false ∧
       (event.pullRequest.pullRequest.state = PullRequestMerged ∨
         event.pullRequest.pullRequest.state = PullRequestClosed) ∧
       PullRequestRules.SettledAt event.pullRequest.pullRequest
-        (PullRequestRules.implementerRow passedCase (passedCase.tasks.getD 0 default)).commit ∧
+        (stepRow passedCase (passedCase.tasks.getD 0 default)).commit ∧
       (refusedOut.1.tasks.getD 0 default).state = TaskPassed ∧
       refusedOut.1.owed.any (fun o => o.task == "a" && o.role == Implementer) = true ∧
       refusedOut ≠ (PullRequestRules.recorded passedCase event.pullRequest, []) := by

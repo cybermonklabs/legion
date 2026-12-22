@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -1322,10 +1323,26 @@ const (
 	ClaimContended = "CLAIM_CONTENDED"
 )
 
-// AcceptanceUndoSuperseded reports that Dispatch kept a person's later close of an ancestor.
-func AcceptanceUndoSuperseded(err error) bool {
-	var refusal *Error
-	return errors.As(err, &refusal) && refusal.Status == http.StatusConflict && refusal.Code == "ACCEPTANCE_UNDO_SUPERSEDED"
+// StatusKept is a status write that Dispatch took and answered with the issue as it stands, at
+// another status than the write asked for and at the sequence the write was fenced on: it wrote
+// nothing and appended no event. Dispatch
+// answers so the daemon's undo of its own acceptance close once a person has closed an ancestor
+// after that close, whose close stays. The write never lands (Unlanded), so no event of it comes,
+// and the issue Dispatch shows is no write of the daemon's own.
+type StatusKept struct {
+	// Asked is the status the write asked for, and Issue the issue as Dispatch answered it.
+	Asked string
+	Issue Issue
+}
+
+func (k *StatusKept) Error() string {
+	return fmt.Sprintf("Dispatch kept %s %s at sequence %d and wrote no %s", k.Issue.Key, k.Issue.Status, k.Issue.LastSeq, k.Asked)
+}
+
+// Kept reports whether err is a *StatusKept.
+func Kept(err error) bool {
+	var kept *StatusKept
+	return errors.As(err, &kept)
 }
 
 // IssueNotFound is Dispatch's own spelling of the 404 its issue routes answer for an issue it

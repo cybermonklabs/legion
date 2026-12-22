@@ -312,22 +312,21 @@ var closeDoorSites = map[string]string{
 	"putScopeAt: OwnState = record.IssueVerifying":              "n: the last non-merging task finished after another task merged",
 	`transitionReporting: leave("done")`:                        "n: the shared task writer found no merge or open change",
 	"takeMerge: moveTask(row.To, record.TaskDone)":              "n: taken merge enters verifying in a lingering tree",
+	"takeHeldTaskMerge: MoveTask(record.TaskDone)":              "n: a held issue's task merged alone; the issue stays held, its close untaken",
 
 	"moveTask: MoveTask(state)":                                 "stored task move from the engine",
 	"putStanding: PutStanding":                                  "persist the phase selected by the engine",
-	"PutTaskStanding: putScope":                                 "route the core's task completion through the same writer as arrive",
+	"PutTaskStanding: putScopeWithFinish":                       "route the core's task completion through the same writer as arrive",
 	"workflowcore.Save: PutTaskStanding":                        "derive the issue standing after the core's task move",
 	"workflowcore.Save: WriteIssue":                             "clear an owed merger completion without completing a task",
 	"workflowcore.saveTasks: MoveTask(record.TaskRunning)":      "a task held for its children does not finish",
 	"workflowcore.saveTasks: MoveTask(recordState(task.State))": "persist the core's task move before Save derives the issue standing",
-	"workflowcore.writeMove: MoveTask(recordState(m.state))":    "persist a deferred core move before deriving the issue standing",
-	"workflowcore.writeMove: PutTaskStanding":                   "derive the issue standing after the deferred move",
 
 	// (b) A leave: a status out of the workflow written in Dispatch (dispatchIssue), by a person
 	// (D16 door 6), the operator's set_status among them, or by the owning architect on a child whose
 	// close does not wait (owningArchitectsMove); and close_root.
 	"dispatchIssue: leave(fact.Status)":                  "b: after the writer and wait checks",
-	"leave: endTaskWithLeave":                            "b: end a child's task",
+	"leaveSteps: endTaskWithLeave":                       "b: end a child's task",
 	"beginLinger: endTaskWithLeave":                      "b: end the root's task",
 	"leaveUnderOperator: endTaskWithLeave":               "b: leave a root of the operator's tree",
 	"endTaskWithLeave: endTasks(phase.Done, status)":     "b: end the tasks on leave",
@@ -513,7 +512,7 @@ func doneSite(node ast.Node, coreWriter bool) string {
 			return fmt.Sprintf("MoveTask(%s)", arg(n, 4))
 		case "PutTaskStanding", "PutStanding":
 			return sel.Sel.Name
-		case "putScope", "putScopeAt", "putStanding", "WriteIssue":
+		case "putScope", "putScopeAt", "putScopeWithFinish", "putStanding", "WriteIssue":
 			if coreWriter {
 				return sel.Sel.Name
 			}
@@ -669,20 +668,34 @@ func lastNonMergingTaskLeavesTheNextChangeWithItsJudge(t *testing.T, attests boo
 	rig.read(waitRoot, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
 	rig.started(waitRoot, changeGeneration, 1)
 	testPlace := stepPlace(2)
+	var needs []string
+	var inputs map[string]string
 	if attests {
 		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 			return record.NewStore().MarkRunStarted(t.Context(), tx, waitRoot, changeGeneration, waitRoot, rig.now, true)
 		})
 		assertAttestationRun(t, rig.pool, waitRoot, changeGeneration)
+		needs = []string{"input"}
+		inputs = map[string]string{"input": "head-input"}
 	}
-	seedTasks(t, rig.pool, waitRoot, changeGeneration,
-		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"},
+	tasks := []planTask{
+		{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"},
 			needs: []string{"b"}, state: record.TaskDone, place: stepPlace(1)},
-		planTask{id: "b", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"},
-			state: record.TaskRunning, place: testPlace})
+		{id: "b", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"},
+			needs: needs, state: record.TaskRunning, place: testPlace},
+	}
+	if attests {
+		tasks = append(tasks, planTask{id: "input", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"},
+			state: record.TaskDone, place: stepPlace(1)})
+	}
+	seedTasks(t, rig.pool, waitRoot, changeGeneration, tasks...)
 	if attests {
 		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-			return record.NewStore().SetPassedHead(t.Context(), tx, waitRoot, changeGeneration, "b", waitRootMerge)
+			ctx, records := t.Context(), record.NewStore()
+			if err := records.SetPassedHead(ctx, tx, waitRoot, changeGeneration, "b", waitRootMerge); err != nil {
+				return err
+			}
+			return records.SetJoinedHeads(ctx, tx, waitRoot, changeGeneration, "b", waitRootMerge, inputs)
 		})
 	}
 	tester := wakeTokenOf(t, waitRoot, claim.RoleTester)
@@ -715,6 +728,18 @@ func lastNonMergingTaskLeavesTheNextChangeWithItsJudge(t *testing.T, attests boo
 	notices := noticesOfKind(t, rig.pool, waitRoot, "next-change")
 	if len(notices) != 2 || notices[1].Role != claim.RoleArchitect || !strings.Contains(notices[1].Reason, "finished without opening a pull request") {
 		t.Errorf("next-change notices = %+v; want one finished-work notice to the architect after the notice opening the change", notices)
+	}
+	if attests {
+		f := &attestationFixture{t: t, pool: rig.pool, engine: rig.engine, issue: rig.issue(waitRoot)}
+		read, queued := f.queuedRead("b")
+		if !queued {
+			t.Fatal("no ancestry read was queued for b's passed head")
+		}
+		f.answerRead(read, waitRootMerge, inputs, map[string]string{"input": "head-input", record.HeadReadKey("b"): waitRootMerge})
+		assertTask(t, tasksOf(t, rig.pool, rig.engine, waitRoot), "b", record.TaskDone, testPlace)
+		if got := noticesOfKind(t, rig.pool, waitRoot, "next-change"); len(got) != 2 {
+			t.Errorf("after b's ancestry read and attestation settle, got %d next-change notices, want 2 (opening the change and finishing its work)", len(got))
+		}
 	}
 	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
 	if got := rig.issue(waitRoot); got.Phase != phase.Testing || got.NextChange != changeGeneration {

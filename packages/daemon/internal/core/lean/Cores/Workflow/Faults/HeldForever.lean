@@ -53,15 +53,13 @@ not linger; the pull request is merged or closed, and settled against `h2`; the 
 leaves `a` no next move. -/
 def Facts (e : Event) : Prop :=
   PullRequestRules.Own (heldAt e) e.pullRequest ∧ PullRequestRules.namedTask (heldAt e) e.pullRequest = some 0 ∧
-    PullRequestRules.Judged ((heldAt e).tasks.getD 0 default)
-      (PullRequestRules.implementerRow (heldAt e) ((heldAt e).tasks.getD 0 default)) ∧
+    PullRequestRules.Judged ((heldAt e).tasks.getD 0 default) (stepRow (heldAt e) ((heldAt e).tasks.getD 0 default)) ∧
     (heldAt e).lingers = false ∧
     (e.pullRequest.pullRequest.state = PullRequestMerged ∨ e.pullRequest.pullRequest.state = PullRequestClosed) ∧
-    PullRequestRules.SettledAt e.pullRequest.pullRequest
-      (PullRequestRules.implementerRow (heldAt e) ((heldAt e).tasks.getD 0 default)).commit ∧
+    PullRequestRules.SettledAt e.pullRequest.pullRequest (stepRow (heldAt e) ((heldAt e).tasks.getD 0 default)).commit ∧
     ¬ PullRequestRules.WorkOnMain ((heldAt e).tasks.getD 0 default) e.pullRequest ∧
     foreverOut e ≠ PullRequestRules.refused (heldAt e) 300 e.pullRequest 0 ((heldAt e).tasks.getD 0 default)
-      (PullRequestRules.implementerRow (heldAt e) ((heldAt e).tasks.getD 0 default)) ∧
+      (stepRow (heldAt e) ((heldAt e).tasks.getD 0 default)) ∧
     ¬ HasNextMove (foreverOut e).1 ((heldAt e).tasks.getD 0 default).id ((heldAt e).tasks.getD 0 default).«at»
 
 instance (e : Event) : Decidable (Facts e) := by unfold Facts; infer_instance
@@ -85,7 +83,7 @@ theorem refutes_rule_of {e : Event} (he : e = NewPullRequest 300 e.pullRequest) 
   obtain ⟨ho, hn, hJ, hl, hm, hS, hW, hne, -⟩ := hf
   have hs : step (heldAt e) (NewPullRequest 300 e.pullRequest) =
       PullRequestRules.refused (heldAt e) 300 e.pullRequest 0 ((heldAt e).tasks.getD 0 default)
-        (PullRequestRules.implementerRow (heldAt e) ((heldAt e).tasks.getD 0 default)) := by
+        (stepRow (heldAt e) ((heldAt e).tasks.getD 0 default)) := by
     rw [hold_ends_rule (heldAt e) 300 e.pullRequest 0 ho hn hJ hl hm, RoundRules.ite_t hS, RoundRules.ite_f hW]
   have h1 := h (heldAt e) e hk
   rw [← pull_request_event_rule (heldAt e) e hk, forever_at, he] at h1
