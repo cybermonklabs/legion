@@ -232,8 +232,13 @@ func TestAReplayAppliesTheStoredMessageOnceThroughTheLiveHandling(t *testing.T) 
 	if calls := applied.Load(); calls != 1 {
 		t.Errorf("the handler applied the fact %d times, want once", calls)
 	}
-	if all, these := processedFacts(t, raw, given.EventSource, given.EventID); all != 1 || these != 1 {
-		t.Errorf("processed_events holds %d facts, %d of them %s/%s, want that one fact once", all, these, given.EventSource, given.EventID)
+	if all, these := processedFacts(t, raw, given.EventSource, given.EventID); all != 2 || these != 1 {
+		t.Errorf("processed_events holds %d receipts, %d of them %s/%s; want one fact and one give-up notice receipt", all, these, given.EventSource, given.EventID)
+	}
+	var receipt bool
+	if err := raw.QueryRow(ctx, `select exists(select 1 from processed_events
+		where source = 'intake-given-up-notice' and event_id = $1)`, fmt.Sprintf("%s:%d", spec.Project, given.ID)).Scan(&receipt); err != nil || !receipt {
+		t.Errorf("the give-up notice receipt for %s record %d = %t, %v; want one", spec.Project, given.ID, receipt, err)
 	}
 	if calls := prepared.Load() - preparedBefore; calls != 1 {
 		t.Errorf("the replay prepared the issue %d times, want once, as a live delivery prepares it", calls)

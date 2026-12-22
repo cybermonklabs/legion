@@ -28,6 +28,8 @@ func TestConsumerLagCountsWhatWaitsAndCallsAConsumerStalledWhenNoneIsHandledFor6
 	t.Parallel()
 	ctx := testwait.Context(t)
 	pool := migratedPool(t)
+	seedFailureRecipientIssue(t, pool)
+	recordPullRequest(t, pool, failureRecipientIssue, 2)
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
 	clock := clocktest.New(time.Now())
