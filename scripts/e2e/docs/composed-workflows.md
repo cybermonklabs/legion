@@ -78,7 +78,7 @@ The pinned capture overlays one `_test.go` harness on the producer's archive.
 It changes no production source or generated code.
 It accepts only the two forms that producer can write, never owner/part or multi-task states.
 The reader case adds only `packages/daemon/internal/dispatch/composed_previous_reader_test.go` to the previous archive, after building its Dispatch.
-This overlay compiles that release's `PlanDocument` as a test binary.
+The `.go.in` source compiles only there: that release's `PlanDocument` client predates the checkout's `dispatchtest.Contract` constructor.
 The removal controls apply one patch to a disposable copy of the committed head.
 They require the named value or creatability assertion to fail.
 A build failure is not a successful control.

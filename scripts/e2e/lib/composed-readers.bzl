@@ -62,5 +62,5 @@ def composed_readers():
     _readers(
         name = "composed_previous",
         release = ":composed_previous_source",
-        overlay = "//packages/daemon/internal/dispatch:composed_previous_reader_test.go",
+        overlay = "//packages/daemon/internal/dispatch:composed_previous_reader_test.go.in",
     )
