@@ -25,6 +25,9 @@ A change the reader makes to the list's own filters, section, agent or view remo
 These rules do not depend on whether another row shares the group.
 While a reading view hides the list, a pointer left over the old list row does not keep that row or view open.
 
+Expanded earlier replies in the Inbox show their text before they need to read reference previews.
+As replies come into view, their reference reads share requests; resolving a link does not replace unchanged tables.
+
 The desktop shell has a sidebar, issue content, and review margin. Issue content has Spec,
 Conversation, Children, Artifacts, and Activity tabs; the Conversation lists one card per
 conversation and the Activity tab holds the issue's whole event history. The Spec document

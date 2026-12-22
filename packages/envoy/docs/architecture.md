@@ -27,10 +27,6 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   - machine-scoped consumer
   - routing and dedupe
   - hot wake vs cold resume
-- `rolegeneration`
-  - a role's holder generation in one Cloud Storage object outside NATS
-  - compare-and-set on the object's Cloud Storage generation
-  - imports neither NATS nor Pulumi; `envoy-infra roles generation` is its command
 - `cmd/github`
   - webhook verification
   - event normalization
@@ -664,7 +660,7 @@ is a `413`, and any other is a `400 invalid json`.
 | Routes | Limit | Largest real request |
 | --- | --- | --- |
 | Every `/v1` route that reads a body (`apiBodyLimit`, `cmd/listener/body_limit.go`) | 4 MiB (4,194,304 bytes) | A send or a publish whose message and payload each come near the NATS max payload, the server's default of 1 MiB, which no deployment changes: about 2 MB. The envelope must fit that payload, and it carries the payload and only a one-line summary of the message. The largest registration the live listener held on 2026-11-16 named 802 topics in about 35 KB |
-| `/webhook/github` (`githubMaxBody`) | 25 MiB (26,214,400 bytes) | GitHub's documented cap, 25 MB. No envelope carries the body whole, so a body past the NATS max payload is served |
+| `/webhook/github` (`githubMaxBody`) | 25 MiB (26,214,400 bytes) | GitHub's documented cap, 25 MB. A body past the NATS max payload is still served: an envelope carries a body whole only with `ENVOY_GITHUB_BODIES=on` (`github_body`) or as a CI delivery's copy (`ENVOY_GITHUB_CI_COPIES=on`), and each goes as a marker in place of a body that does not fit, answered 2xx: `github_body_omitted`, which names the delivery's object, for an envelope within `contracts.GithubBodyHeadroom` (8 KiB) of the max payload or one the server refuses as too large, and the CI copy's marker (`contracts.GithubCICopyMarker`) for a copy the server refuses |
 | `/webhook/slack` (`slackMaxBody`) | 1 MiB (1,048,576 bytes) | Slack documents no cap on an event. It cuts a message's text at 40,000 characters, and the text and the blocks that repeat it come to 480,000 bytes at six bytes a character |
 
 A `/v1` route answers `413 {"error":"body too large: the limit is 4194304 bytes (4 MiB)"}`, and

@@ -319,7 +319,7 @@ func miscTourSteps() []tourStep {
 				`)
 				caller := newBrokerCaller(t)
 				token := "a-tour-token-for-a-service-" + uuid.NewString()
-				tour.brokerTokens.Says(token, personlessAccountToken(caller.jkt))
+				tour.brokerSays(token, personlessAccountToken(caller.jkt))
 				return tourRequest{Query: url.Values{"limit": {"5"}}, As: tourCaller{Token: token, Broker: caller}}
 			},
 		},

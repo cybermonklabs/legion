@@ -871,7 +871,7 @@ func retried(t *testing.T, w *workflowRuntime) {
 	}()
 	defer func() {
 		cancel()
-		<-done
+		testwait.Receive(t, "the refresher to stop", done)
 	}()
 	testwait.Eventually(t, "the retry after the boot owing no read", func() bool { return !w.owesListedWrites() })
 	mu.Lock()
