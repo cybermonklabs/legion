@@ -135,6 +135,27 @@ func removeCountedWalkBuild() {
 	}
 }
 
+func TestCountedWalkRunfile(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	const relative = "_main/counted.test"
+	path := filepath.Join(root, relative)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got, failed := countedWalkRunfile(root, relative); got != path || failed != "" {
+		t.Fatalf("countedWalkRunfile: got %q, %q; want %q and no error", got, failed, path)
+	}
+	for _, invalid := range []string{"", "_main/missing.test", "_main"} {
+		if got, failed := countedWalkRunfile(root, invalid); got != "" || failed == "" {
+			t.Errorf("countedWalkRunfile(%q): got %q, %q; want no binary and an error", invalid, got, failed)
+		}
+	}
+}
+
 // countedWalkOutput runs name with args, and env added to the test's own, under ctx, in the test's
 // working directory: under go test the package's directory, where `go test -c .` builds the counted
 // binary, and under Bazel the directory the test's own walks run in. It returns what the run wrote

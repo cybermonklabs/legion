@@ -71,8 +71,8 @@ func (b AdmissionBlock) MarshalJSON() ([]byte, error) {
 // carrying the run the state events were turned on with, PublishState): a block equal to the stored
 // one writes nothing and queues nothing. The two are compared as jsonb, so no key order or spacing
 // can make two equal blocks differ. It answers whether it queued the event, and once it has, it
-// calls the call PublishState was handed (statePublication.queued), as the issue and slot writes
-// do once they queue a change (queueStateChange).
+// calls the call PublishState was handed (statePublication.queued), as the writes PublishState
+// lists do once they queue a change (queueStateChange).
 //
 // The caller holds the switch: it reads StatePublished first, since the block it hands in costs a
 // judgement of its own (admit's queueAdmissionBlock), so a call while the state events are off is

@@ -180,7 +180,8 @@ For packing, a test outside a known impacted set costs one cache check; an exter
 So a leg's expected work is never less than the CPU-seconds or the memory-seconds its tests reserve over what the runner has: a `cpu:4` test costs its whole estimate, a `cpu:2` test half of it, an untagged test a quarter.
 With no memory budget in `.bazelrc`, Bazel's own depends on the machine, and memory counts nothing.
 If a CI execution input changes a runtime Bazel-option or identity writer, the selector prices every selected test as reached: that change can alter cache keys beyond bazel-diff's answer.
-Comment-only changes to execution scripts do not trigger this pricing; a change to a runtime identity producer is treated conservatively.
+Any change to a runtime identity producer triggers this pricing, comments included: every file under `tools/bazelci/cmd/runtime-inputs/`, `tools/bazelci/runtimeinputs/` and `tools/bazelci/inputidentity/` but a `_test.go` file (the Go sources, `runner_tools.txt` and the `BUILD.bazel` files), and `.github/scripts/dispatch-browser-runtime-inputs.sh`.
+A change to any other CI execution input triggers it only through a changed line that holds a runtime-option or identity-writer marker, such as `test:ci --`, `--test_env`, `runtime-inputs` or `$rc`; the selector skips a blank changed line and one that starts, after its indentation, with `#`, `//` or `/*`.
 Where reach is unknown, execution rates measured for slow tests and browser shards are proxies for cacheable tests; the event is a proxy for the size of the change.
 A fresh or daily-pair run counts every test as uncached.
 The selector places a test whose uncached estimate exceeds its time budget first on a leg alone where possible.
