@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 const (
@@ -115,16 +116,16 @@ func TestAVersionWithCarriageReturnsReadsItsBlocksAsItsLineFeedCopy(t *testing.T
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			what := "VersionRenderingBlocks of the " + test.name + " version"
-			markdown, blocks, err := VersionRenderingBlocks(test.stored)
+			markdown, blocks, err := VersionRenderingBlocks(versions.Stored{Text: test.stored})
 			if err != nil {
 				t.Fatalf("%s %q: %v, want the blocks of the version with line feeds alone", what, test.stored, err)
 			}
-			wantMarkdown, wantBlocks, err := VersionRenderingBlocks(test.lineFed)
+			wantMarkdown, wantBlocks, err := VersionRenderingBlocks(versions.Stored{Text: test.lineFed})
 			if err != nil {
 				t.Fatalf("%s, line feeds alone, %q: %v", what, test.lineFed, err)
 			}
 			requireLineFedBlocks(t, what, markdown, blocks, wantMarkdown, wantBlocks)
-			againMarkdown, againBlocks, err := VersionRenderingBlocks(test.stored)
+			againMarkdown, againBlocks, err := VersionRenderingBlocks(versions.Stored{Text: test.stored})
 			if err != nil {
 				t.Fatalf("%s, read again: %v", what, err)
 			}
@@ -149,7 +150,7 @@ func TestTheBlockIDsAVersionMintsAreNamedFromItsStoredBytes(t *testing.T) {
 	}
 	idsOf := func(what, stored string) []string {
 		t.Helper()
-		_, blocks, err := VersionRenderingBlocks(stored)
+		_, blocks, err := VersionRenderingBlocks(versions.Stored{Text: stored})
 		if err != nil {
 			t.Fatalf("VersionRenderingBlocks of the %s version %q: %v", what, stored, err)
 		}
@@ -207,11 +208,11 @@ func TestAVersionWithCarriageReturnsReadsItsTextAsItsLineFeedCopy(t *testing.T) 
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := service.VersionAskedText(ctx, artifactID, test.stored, test.withBlocks, test.kept)
+			got, err := service.VersionAskedText(ctx, artifactID, versions.Stored{Text: test.stored}, test.withBlocks, test.kept)
 			if err != nil {
 				t.Fatalf("%s: VersionAskedText(%q): %v, want the text of the version with line feeds alone", test.name, test.stored, err)
 			}
-			want, err := service.VersionAskedText(ctx, artifactID, test.lineFed, test.withBlocks, test.kept)
+			want, err := service.VersionAskedText(ctx, artifactID, versions.Stored{Text: test.lineFed}, test.withBlocks, test.kept)
 			if err != nil {
 				t.Fatalf("%s: VersionAskedText(%q), line feeds alone: %v", test.name, test.lineFed, err)
 			}
