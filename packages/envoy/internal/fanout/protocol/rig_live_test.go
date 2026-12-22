@@ -484,6 +484,39 @@ func (l *authorityLog) change(seq uint64, storedAt time.Time, owner, repo string
 	return src
 }
 
+// changeShared stores at seq the record of the one key that owner's repositories, the keys of sets,
+// share, since their names give one subject's tokens: each repository's set is the one project
+// sets names for it.
+func (l *authorityLog) changeShared(seq uint64, storedAt time.Time, owner string, sets map[string]string) protocol.Source {
+	l.t.Helper()
+	var subject string
+	rec := listenerwire.CatchupRepositoryAuthorityRecord{Repositories: []listenerwire.CatchupAuthorityRepository{}}
+	for _, repo := range slices.Sorted(maps.Keys(sets)) {
+		own, err := native.RepositoryAuthoritySubject(owner, repo)
+		if err != nil {
+			l.t.Fatalf("native.RepositoryAuthoritySubject: %v", err)
+		}
+		if subject != "" && own != subject {
+			l.t.Fatalf("%s/%s's key is %s, not the %s the others share", owner, repo, own, subject)
+		}
+		subject = own
+		rec.Repositories = append(rec.Repositories, listenerwire.CatchupAuthorityRepository{
+			Owner: strings.ToLower(owner), Repo: strings.ToLower(repo), Projects: []string{sets[repo]},
+		})
+	}
+	rec.PredecessorSeq = l.tips[subject]
+	data, err := listenerwire.EncodeCatchup(rec)
+	if err != nil {
+		l.t.Fatalf("EncodeCatchup(an authority record): %v", err)
+	}
+	src := source(seq, subject, storedAt)
+	src.Data = data
+	l.tips[subject] = seq
+	l.entries[strings.TrimPrefix(subject, native.AuthorityRecordPrefix)] = seq
+	l.sources = append(l.sources, src)
+	return src
+}
+
 // pass stores at seq the index of each key's newest record with a set, and at seq+1 the pass
 // record naming it, of read projects as succeeded and failed ones as failed. It answers both, the
 // index first.
