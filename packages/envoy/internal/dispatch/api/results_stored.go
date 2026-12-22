@@ -24,7 +24,7 @@ func (c *comparisonReader) learnStored(ctx context.Context, checks []displaymode
 	if c.at != noCommitNamed {
 		return
 	}
-	c.learnPartBranches(checks)
+	c.learnDocs(checks)
 	if c.gateHeads != nil {
 		return
 	}

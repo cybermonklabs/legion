@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"reflect"
 	"sync"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -389,5 +391,30 @@ func TestCancelledBranchApplicationDiscardsACompletedFetch(t *testing.T) {
 	}
 	if got := parityRows(t, database); len(got) != 0 {
 		t.Errorf("the cancelled application stored %v", got)
+	}
+}
+
+func TestResultsBranchReadDoesNotFallThroughToGitHub(t *testing.T) {
+	t.Parallel()
+	var compares atomic.Int32
+	_, _, served := resultsGitHubServed(t, map[string]bool{parityRepo: true}, nil, "main",
+		func(string, string) (int, string) {
+			compares.Add(1)
+			return http.StatusOK, "behind"
+		}, nil)
+	log := slog.New(slog.DiscardHandler)
+
+	ctx := githubrate.WithCaller(t.Context(), "results")
+	reader := newComparisonReader(ctx, served, noCommitNamed, log)
+	if got := reader.onBranch(ctx, parityRepo, "main", headCommit); got != delivery.BranchUnknown || compares.Load() != 0 {
+		t.Fatalf("results read with no stored branch proof = %v, compares = %d; want unknown and zero", got, compares.Load())
+	}
+
+	// Exercise the real shared fallback after the results read. This comparison
+	// must reach the same fake, so a zero on the results path cannot be caused
+	// by a fake that does not answer the route in question.
+	other := newComparisonReader(t.Context(), served, noCommitNamed, log)
+	if got := other.onBranch(t.Context(), parityRepo, "main", headCommit); got != delivery.BranchCarries || compares.Load() != 1 {
+		t.Fatalf("live comparison control = %v, compares = %d; want carries and one", got, compares.Load())
 	}
 }
