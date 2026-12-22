@@ -636,18 +636,10 @@ func proveObsoleteHoldsPlan(t *testing.T, r *stepRecordsRig, f obsoleteHoldsFixt
 		worker.take()
 		if f.Form == "grandfathered-plan" {
 			r.workerForObsoleteHoldsClaim(f.Architect)
-			priorLog := len(r.logs.String())
-			status, _ := owner.registerPlan(f.Document, 1)
-			var warnings int
-			for _, line := range strings.Split(r.logs.String()[priorLog:], "\n") {
-				if strings.Contains(line, `"event":"plan_would_refuse"`) && strings.Contains(line, `"issue":"`+f.Issue+`"`) &&
-					strings.Contains(line, `"version":1`) && strings.Contains(line, `"tasks":["a"]`) &&
-					strings.Contains(line, "task a has no step that attests") {
-					warnings++
-				}
-			}
-			if status != http.StatusOK || warnings != 1 {
-				t.Fatalf("v87 giving the same grandfathered plan again got HTTP %d and %d warnings for task a, want 200 and one warning", status, warnings)
+			// R14 of spec version 160: no plan needs an attester to register, so Legion takes the
+			// version in force given again.
+			if status, body := owner.registerPlan(f.Document, 1); status != http.StatusOK {
+				t.Fatalf("v87 giving the same grandfathered plan again got HTTP %d: %s, want 200", status, body)
 			}
 		}
 		if f.Form == "later-unattested" {
