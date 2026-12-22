@@ -209,25 +209,38 @@ stored claim of the task's own open run at that place where the record holds one
 def startBusy (s : State) (t : Task) (step : LineStep) (claim : String) : Bool :=
   agentBusyUnder s t step claim (startIdentity s t step claim)
 
-/-- Go's `takesMergeAtMove`: the move of `t` into its merge takes the merge already made: `t`'s own pull request merged
-to main (`onMainByOwnPullRequest`, so the merge taken is `t`'s own, which `take_merge` names) and no link holds the
-issue's close. LEGION's decision of 2026-12-18 01:51Z (INFRA-3570, on INFRA-6532's 7a(2) finding, planted in
-`Faults/MergeTakenOffMain.lean`): the move into a merge decides from the moving task's own pull request, never from the
-pull request the loader gives the state, which is the pull request of the task the event names (`load.go`'s
-`subjectOf`) and not of a task another task's event moves (the settle's `moveOn`, `settleAttestations`). -/
-def takesMergeAtMove (s : State) (t : Task) : Bool :=
-  onMainByOwnPullRequest t && !s.closeHeld
+/-- The run's known selection, or the task's branch-ranked row if no selection was read. -/
+def selectedPull (t : Task) : MergeEntryPull :=
+  if t.departingPull.known then t.departingPull else
+    { known := false, key := ⟨t.pullRepo, t.pullNumber⟩, state := t.pullState,
+      mergedIntoIssueBase := t.pullMergedIntoIssueBase }
 
-def takeMerge (st : Stepping) (t : Task) (step : LineStep) (claim : String) (ended : Notice) : Stepping := Id.run do
+def PullRequestKey.named (k : PullRequestKey) : Bool := k.repo != "" && k.number > 0
+
+def MergeEntryPull.mergedToMain (p : MergeEntryPull) : Bool :=
+  p.key.named && p.state == PullRequestMerged && !p.mergedIntoIssueBase
+
+def lastToFinish (tasks : List Task) (task : String) : Bool :=
+  !(tasks.any fun u => u.id != task && !stepsPassed u)
+
+/-- A close hold blocks only the take that would begin verification. -/
+def takesMergeAtMove (s : State) (t : Task) : Bool :=
+  (selectedPull t).mergedToMain && (!s.closeHeld || !lastToFinish s.tasks t.id)
+
+def takeSelectedMerge (st : Stepping) (t : Task) (step : LineStep) (record : StepRecord) (ended : Notice) :
+    Stepping := Id.run do
   let (entry, ran) := entryRun st.s.runs t.id t.«at» step.role
   let (ti, _) := taskIndex st.s.tasks t.id
+  let merge := (selectedPull t).key
+  let state := if lastToFinish st.s.tasks t.id then TaskVerifying else TaskDone
   let mut st := { st with s.mergerOwed := ran && entry.given,
-                          s.tasks := putTask st.s.tasks ti { t with state := TaskVerifying } }
+    s.tasks := putTask st.s.tasks ti { t with state, takenMerge := merge } }
   st := tellEnded st ended
-  return (emit st { (default : Effect) with
-    kind := EffectTakeMerge
-    step := { (default : StepRecord) with task := t.id, place := t.«at», role := step.role, claim }
-    merge := { repo := t.pullRepo, number := t.pullNumber } }).2
+  return (emit st { (default : Effect) with kind := EffectTakeMerge, step := record, merge }).2
+
+def takeMerge (st : Stepping) (t : Task) (step : LineStep) (claim : String) (ended : Notice) : Stepping :=
+  takeSelectedMerge st t step
+    { (default : StepRecord) with task := t.id, place := t.«at», role := step.role, claim } ended
 
 /-- Go's `enterReady`. `fresh` is the Fresh of the held start a release owes (`agentAvailable`, `awaitAgent`): a start
 held fresh is owed fresh; every move's own entry passes false. -/
@@ -244,9 +257,10 @@ def enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mo
     if stands && !row.decision.person && row.decision.state != "" then
       st := { st with s.rows := putRow st.s.rows { row with decision := default } }
   st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
+  let merge := if step.phase == Merging then selectedPull t else default
   if step.phase == Merging && takesMergeAtMove st.s t then
     return takeMerge st t step claim ended
-  if step.phase == Merging && t.pullState == PullRequestMerged && t.pullMergedIntoIssueBase then
+  if step.phase == Merging && merge.state == PullRequestMerged && merge.mergedIntoIssueBase then
     return tellEnded st ended
   let entry := max (highestEntry st.s.runs step.role) (roleEntry st.s.entries step.role) + 1
   st := { st with s.runs := putRun st.s.runs { (default : Run) with task := t.id, place := t.«at», role := step.role,
@@ -255,13 +269,11 @@ def enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mo
     st := { st with s.linked := withoutLinkedDecisions st.s.linked }
   st := owe st EffectOweTask { (default : Owe) with
     claim, role := step.role, task := t.id, place := t.«at», phase := step.phase, entry, movedBack, report := carried,
-    reason, failed, fromAgentWait := fromAgent, fresh }
+    reason, failed, fromAgentWait := fromAgent, fresh } merge.key
   st := rememberRunningAgent st t step claim
   st := tellEnded st ended
-  if step.phase == Merging && onMainByOwnPullRequest t then
-    st := (emit st { (default : Effect) with
-      kind := EffectTellCloseHolds
-      merge := { repo := t.pullRepo, number := t.pullNumber } }).2
+  if step.phase == Merging && merge.mergedToMain then
+    st := (emit st { (default : Effect) with kind := EffectTellCloseHolds, merge := merge.key }).2
   return st
 
 /-- A sign-off is of one visit (INFRA-6532 S4, the visit guard): the entry of `t` into its owner's acceptance clears
@@ -905,6 +917,92 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
   else if p.tells && pr.state == PullRequestOpen then
     st := tellPullRequestAtAnotherHead st t row.commit pr
   return (st.s, st.effects)
+
+def mergePlaceOf (t : Task) : LineStep × Bool :=
+  let (step, ok) := stepAt t t.«at»
+  (step, ok && step.phase == Merging && (t.state == TaskRunning || t.state == TaskHeld))
+
+/-- The newest matching open run, by generation then entry. -/
+def openRunAt (s : State) (task : String) (place : Int64) (role : String) : Option OpenRun :=
+  s.openRuns.foldl (fun found r =>
+    if r.task == task && r.place == place && r.role == role &&
+        (match found with
+         | none => true
+         | some old => r.generation > old.generation ||
+             (r.generation == old.generation && r.entry > old.entry))
+    then some r else found) none
+
+def takeStanding (st : Stepping) (ti : Nat) (step : LineStep) : Stepping :=
+  let t := st.s.tasks.getD ti default
+  let record : StepRecord := { (default : StepRecord) with
+    task := t.id, place := t.«at», role := step.role, claim := claimOf st.s t t.«at» }
+  let record := match openRunAt st.s t.id t.«at» step.role with
+    | some r => { record with claim := r.claim, entry := r.entry, generation := r.generation }
+    | none => record
+  let st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.RunEnd
+  takeSelectedMerge st (st.s.tasks.getD ti default) step record default
+
+def standAtMerge (st : Stepping) (ti : Nat) (step : LineStep) : Stepping :=
+  let t := st.s.tasks.getD ti default
+  let merge := selectedPull t
+  if takesMergeAtMove st.s t then takeStanding st ti step
+  else if st.s.closeHeld && merge.mergedToMain then
+    (emit st { (default : Effect) with kind := EffectTellCloseHolds, merge := merge.key }).2
+  else st
+
+def earlyOwnMerge (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
+  let (ti, found) := taskIndex s.tasks p.task
+  let pr := p.pullRequest
+  if !found || pr.repo == "" || pr.number <= 0 || pr.state != PullRequestMerged || !s.ownsPullRequest pr then
+    return (s, [])
+  if pr.mergedIntoIssueBase then
+    return if p.cause == "merge" then pullRequestEvent s «at» p else (s, [])
+  let t := s.tasks.getD ti default
+  let (s', effects) := if p.cause == "merge_batch" then (s, []) else pullRequestEvent s «at» p
+  if p.cause == "merge_batch_round" then
+    return (s', effects)
+  let why := s!"pull request {pr.repo}#{pr.number} of {s.issue} merged while its task {goQuote t.id} was in {t.mergeNoticePhase}, not merging"
+  let st := (emit { s := s', effects, «at» } { (default : Effect) with kind := EffectNotice,
+    notice := { (default : Notice) with to := s.owner, kind := NoticePullRequestMerged, task := t.id,
+      role := Architect, why } }).2
+  return (st.s, st.effects)
+
+def mergeObserved (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
+  let (ti, found) := taskIndex s.tasks p.task
+  if found && p.cause != "merge_batch_round" then
+    let t := s.tasks.getD ti default
+    let (step, standsAt) := mergePlaceOf t
+    if standsAt then
+      if (selectedPull t).key == ⟨p.pullRequest.repo, p.pullRequest.number⟩ then
+        let st := standAtMerge { s, effects := [], «at» } ti step
+        return (st.s, st.effects)
+      return (s, [])
+  return earlyOwnMerge s «at» p
+
+def mergeRecheck (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
+  let (ti, found) := taskIndex s.tasks p.task
+  let (step, standsAt) := mergePlaceOf (s.tasks.getD ti default)
+  if found && standsAt then
+    let st := standAtMerge { s, effects := [], «at» } ti step
+    return (st.s, st.effects)
+  return (s, [])
+
+def mergeEntry (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
+  let (ti, found) := taskIndex s.tasks p.task
+  let t := s.tasks.getD ti default
+  let (step, standsAt) := mergePlaceOf t
+  if found && standsAt then
+    let pr := p.pullRequest
+    let t := { t with departingPull := ⟨true, ⟨pr.repo, pr.number⟩, pr.state, pr.mergedIntoIssueBase⟩ }
+    let st := standAtMerge { s := { s with tasks := putTask s.tasks ti t }, effects := [], «at» } ti step
+    return (st.s, st.effects)
+  return (s, [])
+
+def pullRequestStep (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect :=
+  if p.cause == "merge" || p.cause == "merge_batch" || p.cause == "merge_batch_round" then mergeObserved s «at» p
+  else if p.cause == "merge_recheck" then mergeRecheck s «at» p
+  else if p.cause == "merge_entry" then mergeEntry s «at» p
+  else pullRequestEvent s «at» p
 
 /-- The task `id` runs at `place` and waits for nothing: the one case where a report behind its role's entry sends
 that entry again (LEGION, 2026-12-16 16:31Z, on INFRA-6532's finding that the re-owe reached a task waiting for its
@@ -1781,7 +1879,7 @@ def releaseHeldRetro (st : Stepping) : Stepping := Id.run do
     if holds then
       st := holdRetro st ti t hold default
       continue
-    let t := { t with state := TaskRunning, retroHeldMovedBack := false }
+    let t := { t with state := TaskRunning, retroHeldMovedBack := false, departingPull := default }
     st := { st with s.tasks := putTask st.s.tasks ti t }
     st := { st with s.movedAt := st.«at» }
     st := enter st t false (lastReport st.s t) "" default
@@ -1966,7 +2064,7 @@ def step (s : State) (e : Event) : State × List Effect :=
   else if e.kind == EventDelivered then
     let st := closeOwed { s, effects := [], «at» := 0 } (fun o => o.effect == e.effect) Core.Delivered
     (st.s, st.effects)
-  else if e.kind == EventPullRequest then pullRequestEvent s e.«at» e.pullRequest
+  else if e.kind == EventPullRequest then pullRequestStep s e.«at» e.pullRequest
   else if e.kind == EventAgentAvailable then agentAvailable s e.«at» e.agentGeneration none
   else if e.kind == EventAwaitAgent then awaitAgent s e.«at» e.agentStart
   else if e.kind == EventSettle then settle s e.«at»

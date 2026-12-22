@@ -213,6 +213,24 @@ instance : Wire LineStep where
     pure (⟨phase, role, claim, implements, attests, type, owner, agent, claimAgent, key⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
+instance : Wire PullRequestKey where
+  put x rest := Wire.put x.repo <| Wire.put x.number rest
+  get bs := do
+    let (repo, bs) ← Wire.get (α := String) bs
+    let (number, bs) ← Wire.get (α := Int64) bs
+    pure (⟨repo, number⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Wire MergeEntryPull where
+  put x rest := Wire.put x.known <| Wire.put x.key <| Wire.put x.state <| Wire.put x.mergedIntoIssueBase rest
+  get bs := do
+    let (known, bs) ← Wire.get (α := Bool) bs
+    let (key, bs) ← Wire.get (α := PullRequestKey) bs
+    let (state, bs) ← Wire.get (α := String) bs
+    let (mergedIntoIssueBase, bs) ← Wire.get (α := Bool) bs
+    pure (⟨known, key, state, mergedIntoIssueBase⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
 instance : Wire Task where
   put x rest := Wire.put x.id <| Wire.put x.line <| Wire.put x.at <| Wire.put x.state <|
     Wire.put x.pass <| Wire.put x.ownersRetro <| Wire.put x.retroHeldTold <|
@@ -221,7 +239,7 @@ instance : Wire Task where
     Wire.put x.pullState <| Wire.put x.pullHead <| Wire.put x.pullMergeForward <| Wire.put x.pullMergedIntoIssueBase <|
     Wire.put x.agentHeldByChildren <| Wire.put x.retroHeldMovedBack <| Wire.put x.passedHeadOnMain <|
     Wire.put x.readCompared <| Wire.put x.readComparedKnown <| Wire.put x.pullRepo <| Wire.put x.pullNumber <|
-    Wire.put x.endedUnmerged rest
+    Wire.put x.endedUnmerged <| Wire.put x.departingPull <| Wire.put x.takenMerge <| Wire.put x.mergeNoticePhase rest
   get bs := do
     let (id, bs) ← Wire.get (α := String) bs
     let (line, bs) ← Wire.get (α := List LineStep) bs
@@ -250,10 +268,13 @@ instance : Wire Task where
     let (pullRepo, bs) ← Wire.get (α := String) bs
     let (pullNumber, bs) ← Wire.get (α := Int64) bs
     let (endedUnmerged, bs) ← Wire.get (α := Bool) bs
+    let (departingPull, bs) ← Wire.get (α := MergeEntryPull) bs
+    let (takenMerge, bs) ← Wire.get (α := PullRequestKey) bs
+    let (mergeNoticePhase, bs) ← Wire.get (α := Phase) bs
     pure (⟨id, line, at_, state, pass, ownersRetro, retroHeldTold, needs, passedHead,
       joinedHead, joinedInputs, joinAttempt, wait, joinBlocked, joinUnqueued, pullState, pullHead, pullMergeForward,
       pullMergedIntoIssueBase, agentHeldByChildren, retroHeldMovedBack, passedHeadOnMain, endedUnmerged, readCompared,
-      readComparedKnown, pullRepo, pullNumber⟩, bs)
+      readComparedKnown, pullRepo, pullNumber, departingPull, takenMerge, mergeNoticePhase⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire Run where
@@ -601,12 +622,13 @@ instance : Wire WorkPoint where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire PullRequestEvent where
-  put x rest := Wire.put x.task <| Wire.put x.pullRequest <| Wire.put x.tells rest
+  put x rest := Wire.put x.task <| Wire.put x.pullRequest <| Wire.put x.tells <| Wire.put x.cause rest
   get bs := do
     let (task, bs) ← Wire.get (α := String) bs
     let (pullRequest, bs) ← Wire.get (α := PullRequest) bs
     let (tells, bs) ← Wire.get (α := Bool) bs
-    pure (⟨task, pullRequest, tells⟩, bs)
+    let (cause, bs) ← Wire.get (α := String) bs
+    pure (⟨task, pullRequest, tells, cause⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire Backward where
@@ -687,14 +709,6 @@ instance : Wire StepRecord where
     let (reason, bs) ← Wire.get (α := String) bs
     let (generation, bs) ← Wire.get (α := Int64) bs
     pure (⟨task, place, role, claim, entry, result, returnedTo, record, commit, rating, reason, generation⟩, bs)
-  get_put x rest := by simp [bind, Option.bind]
-
-instance : Wire PullRequestKey where
-  put x rest := Wire.put x.repo <| Wire.put x.number rest
-  get bs := do
-    let (repo, bs) ← Wire.get (α := String) bs
-    let (number, bs) ← Wire.get (α := Int64) bs
-    pure (⟨repo, number⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 
@@ -1001,6 +1015,13 @@ instance : Mark LineStep where
     Mark.mark (p + 4) x.implements, Mark.mark (p + 5) x.attests, Mark.mark (p + 6) x.type,
     Mark.mark (p + 7) x.owner, Mark.mark (p + 8) x.agent, Mark.mark (p + 9) x.claimAgent, Mark.mark (p + 10) x.key⟩
 
+instance : Mark PullRequestKey where
+  mark p x := ⟨Mark.mark (p + 1) x.repo, Mark.mark (p + 2) x.number⟩
+
+instance : Mark MergeEntryPull where
+  mark p x := ⟨Mark.mark (p + 1) x.known, Mark.mark (p + 2) x.key,
+    Mark.mark (p + 3) x.state, Mark.mark (p + 4) x.mergedIntoIssueBase⟩
+
 instance : Mark Task where
   mark p x := ⟨Mark.mark (p + 1) x.id, Mark.mark (p + 2) x.line, Mark.mark (p + 3) x.at,
     Mark.mark (p + 4) x.state, Mark.mark (p + 5) x.pass,
@@ -1011,7 +1032,8 @@ instance : Mark Task where
     Mark.mark (p + 17) x.pullHead, Mark.mark (p + 18) x.pullMergeForward, Mark.mark (p + 19) x.pullMergedIntoIssueBase,
     Mark.mark (p + 20) x.agentHeldByChildren, Mark.mark (p + 21) x.retroHeldMovedBack,
     Mark.mark (p + 22) x.passedHeadOnMain, Mark.mark (p + 27) x.endedUnmerged, Mark.mark (p + 23) x.readCompared,
-    Mark.mark (p + 24) x.readComparedKnown, Mark.mark (p + 25) x.pullRepo, Mark.mark (p + 26) x.pullNumber⟩
+    Mark.mark (p + 24) x.readComparedKnown, Mark.mark (p + 25) x.pullRepo, Mark.mark (p + 26) x.pullNumber,
+    Mark.mark (p + 28) x.departingPull, Mark.mark (p + 29) x.takenMerge, Mark.mark (p + 30) x.mergeNoticePhase⟩
 
 instance : Mark Run where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.place, Mark.mark (p + 3) x.role,
@@ -1120,7 +1142,8 @@ instance : Mark WorkPoint where
   mark p x := ⟨Mark.mark (p + 1) x.kind, Mark.mark (p + 2) x.subject, Mark.mark (p + 3) x.episode⟩
 
 instance : Mark PullRequestEvent where
-  mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.pullRequest, Mark.mark (p + 3) x.tells⟩
+  mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.pullRequest, Mark.mark (p + 3) x.tells,
+    Mark.mark (p + 4) x.cause⟩
 
 instance : Mark Backward where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.role, Mark.mark (p + 3) x.to,
@@ -1146,9 +1169,6 @@ instance : Mark StepRecord where
     Mark.mark (p + 4) x.claim, Mark.mark (p + 5) x.entry, Mark.mark (p + 6) x.result,
     Mark.mark (p + 7) x.returnedTo, Mark.mark (p + 8) x.record, Mark.mark (p + 9) x.commit,
     Mark.mark (p + 10) x.rating, Mark.mark (p + 11) x.reason, Mark.mark (p + 12) x.generation⟩
-
-instance : Mark PullRequestKey where
-  mark p x := ⟨Mark.mark (p + 1) x.repo, Mark.mark (p + 2) x.number⟩
 
 
 instance : Mark Tell where

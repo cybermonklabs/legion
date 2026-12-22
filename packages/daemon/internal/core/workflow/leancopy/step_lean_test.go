@@ -6683,6 +6683,121 @@ func FuzzStepAgreesWithLean(f *testing.F) {
 	})
 }
 
+func TestS5MergeTakeAgreesWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	key := workflow.PullRequestKey{Repo: "o/r", Number: 7}
+	merged := workflow.PullRequest{Repo: key.Repo, Number: key.Number, Task: "a", State: workflow.PullRequestMerged, Head: "h2"}
+	open := workflow.PullRequest{Repo: key.Repo, Number: 8, Task: "a", State: workflow.PullRequestOpen, Head: "open-head"}
+	event := func(cause string, pr workflow.PullRequest) workflow.Event {
+		return workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "a", PullRequest: pr, Cause: cause})
+	}
+	atMerge := func(place int64) workflow.State {
+		s := caseAt(place, false)
+		s.PullRequest = merged
+		a := &s.Tasks[0]
+		a.PullRepo, a.PullNumber, a.PullState, a.PullHead = open.Repo, open.Number, open.State, open.Head
+		a.DepartingPull = workflow.MergeEntryPull{Known: true, Key: key, State: merged.State}
+		return s
+	}
+	standing := atMerge(6)
+	standing.OpenRuns = []workflow.OpenRun{
+		{Task: "a", Place: 6, Role: workflow.Merger, Claim: "older-generation", Entry: 99, Generation: 2},
+		{Task: "a", Place: 6, Role: workflow.Merger, Claim: "older-entry", Entry: 4, Generation: 3},
+		{Task: "a", Place: 6, Role: workflow.Merger, Claim: "merge-run", Entry: 5, Generation: 3},
+	}
+	standing.Owed = []workflow.Owed{{Task: "a", Place: 6, Role: workflow.Merger, Claim: "merge-run", Entry: 5, Effect: 1}}
+	standing.LastEffect, standing.CloseHeld = 1, true
+	standing.Tasks = append(standing.Tasks, workflow.Task{ID: "b", At: 1, State: workflow.TaskRunning,
+		Line: []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester}}})
+	atRetro := atMerge(5)
+	retro := caseReport("s5-retro", workflow.Implementer, 1, "", "review finished", "")
+	retro.Rating, retro.Reason, retro.MustRate = 4, "fit", true
+	held := atMerge(2)
+	held.Implementer = genClaim(workflow.Implementer)
+	held.Rows = append(held.Rows, workflow.Row{Task: "a", Place: 2, Role: workflow.Implementer,
+		Claim: held.Implementer, Commit: "h2", Record: "implementation", Version: 1, Completed: 150})
+	held.Tasks[0].MergeNoticePhase = workflow.Implementing
+	done := atMerge(6)
+	done.Tasks[0].State, done.Tasks[0].MergeNoticePhase, done.OutOfWorkflow = workflow.TaskDone, workflow.Done, true
+	previous := atMerge(5)
+	previous.Tasks[0].TakenMerge = key
+	previous.Tasks[0].DepartingPull = workflow.MergeEntryPull{
+		Known: true, Key: workflow.PullRequestKey{Repo: open.Repo, Number: open.Number}, State: open.State,
+	}
+	stacked := atMerge(6)
+	stacked.Tasks[0].DepartingPull.MergedIntoIssueBase = true
+	handed := atMerge(6)
+	handed.Tasks[0].DepartingPull = workflow.MergeEntryPull{}
+	for _, c := range []struct {
+		name   string
+		start  workflow.State
+		events []workflow.Event
+		want   workflow.EffectKind
+		plant  goCore
+	}{
+		{"only_the_standing_task_takes", standing, []workflow.Event{event(workflow.CauseMerge, merged),
+			event(workflow.CauseMergeRecheck, merged)}, workflow.EffectTakeMerge, nil},
+		{"the_take_keeps_nonranked_evidence", atRetro, []workflow.Event{workflow.NewReport(300, retro)}, workflow.EffectTakeMerge, nil},
+		{"a_prior_take_does_not_authorize_a_second", previous, []workflow.Event{workflow.NewReport(300, retro),
+			event(workflow.CauseMergeRecheck, open)}, workflow.EffectOweTask, func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+			s.Tasks = slices.Clone(s.Tasks)
+			selection := s.Tasks[0].DepartingPull
+			s.Tasks[0].DepartingPull = workflow.MergeEntryPull{Known: true, Key: s.Tasks[0].TakenMerge, State: workflow.PullRequestMerged}
+			next, effects := workflow.Step(s, e)
+			next.Tasks[0].DepartingPull = selection
+			return next, effects
+		}},
+		{"a_batch_tells_before_applying_the_gate", held, []workflow.Event{event(workflow.CauseMergeBatch, merged),
+			event(workflow.CauseMergeBatchRound, merged)}, workflow.EffectNotice, nil},
+		{"a_first_merge_at_done_tells_without_moving", done, []workflow.Event{event(workflow.CauseMerge, merged)},
+			workflow.EffectNotice, func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+				next, effects := workflow.Step(s, e)
+				return next, slices.DeleteFunc(effects, func(f workflow.Effect) bool {
+					return f.Kind == workflow.EffectNotice && f.Notice.Kind == workflow.NoticePullRequestMerged
+				})
+			}},
+		{"a_merge_into_the_issue_base_is_not_taken", stacked, []workflow.Event{event(workflow.CauseMergeRecheck, merged)}, "",
+			func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+				s.Tasks = slices.Clone(s.Tasks)
+				s.Tasks[0].DepartingPull.MergedIntoIssueBase = false
+				next, effects := workflow.Step(s, e)
+				next.Tasks[0].DepartingPull.MergedIntoIssueBase = true
+				return next, effects
+			}},
+		{"a_handed_entry_reads_its_row", handed, []workflow.Event{event(workflow.CauseMergeEntry, merged)}, workflow.EffectTakeMerge, nil},
+		{"a_handed_absence_stays_absent", handed, []workflow.Event{event(workflow.CauseMergeEntry, workflow.PullRequest{})}, "", nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			seen := false
+			first := true
+			d, err := compareWithLean(leancopy.Copy, goWorkflow, c.start, c.events,
+				func(_ workflow.State, _ workflow.Event, _ workflow.State, effects []workflow.Effect) {
+					if !first {
+						return
+					}
+					first = false
+					if c.want == "" {
+						seen = len(effects) == 0
+					} else {
+						seen = slices.ContainsFunc(effects, func(f workflow.Effect) bool { return f.Kind == c.want })
+					}
+				})
+			if err != nil || d != nil || !seen {
+				t.Fatalf("control did not agree and exercise the intended effect %q: difference=%v error=%v exercised=%t", c.want, d, err, seen)
+			}
+			if c.plant != nil {
+				d, err := compareWithLean(leancopy.Copy, c.plant, c.start, c.events, nil)
+				if err != nil || d == nil || d.event != 0 {
+					t.Fatalf("plant did not produce a compared difference in the first event: difference=%v error=%v", d, err)
+				}
+				t.Logf("comparison rejected plant: %v", d)
+			}
+		})
+	}
+}
+
 // faultRun is the planted faults' events: a refusal that moves nothing, the implementer's pass that
 // moves task a on to testing, the delivery of the tester's task, and the tester's fail that returns
 // the work to the implementer, moved back.
