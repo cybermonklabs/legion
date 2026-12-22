@@ -2,65 +2,19 @@
 # release-tree-check: decides whether a main commit's tree was tested by a passing CI run,
 # so that a release is cut only from a tree some CI run passed.
 #
-# The last squash of a tested merge group can have the staging run's tree; the earlier
-# squashes need not. CI evidence must match the tree, not merely contain the commit's changes.
+# Staging and dispatch runs are matched by tree, not commit, because a tested group lands on main
+# as new squash commits, and only the last of them can have the tree its run tested.
 #
-# A tree counts as tested when any of:
-#   A. the commit is the exact head of a successful merge-group CI run with a passing
-#      ci-ok in that run's own check suite;
-#   B. a CI run created on or after the UTC date three days ago, whose head's tree equals this
-#      commit's tree, concluded success and has a passing ci-ok (or ci-ok (dispatch)) check run
-#      in its own check suite: a merge-bot staging push (automation/merge-bot/**), a train
-#      dispatch (force-march/**) or a bypass dispatch on main tested a tree this commit names.
-#      A dispatch counts only on main or on a branch under force-march/, each compared exactly,
-#      and only when the inputs its event-fields artifact holds name no job and no
-#      two-builds-previous; a dispatch whose inputs cannot be read does not count. Under
-#      force-march/ it counts only when ci-route.sh routes it as the train for the account that
-#      started each attempt.
+# A dispatch's inputs are read from its event-fields artifact because no field the runs API serves
+# records its route, and a dispatch that named a job or two-builds-previous ran part of CI while
+# its ci-ok could still pass.
 #
-# Why rule B reads a dispatch's inputs: no field of the run that the runs API serves records its
-# route, and a dispatch that names a job or two-builds-previous tests one class of tests or the
-# release comparison alone. A passing ci-ok does not show that it named neither: ci-route.sh
-# reads the actor of the attempt that runs targets, ci-ok's `if:` the actor of the attempt that
-# runs ci-ok, and a re-run of some jobs runs ci-ok again without targets. A train actor's dispatch
-# of force-march/x that names a job is refused; another actor's re-run of it takes the named route
-# and skips ci-ok; the train actor's re-run of the named job then runs ci-ok over the named route's
-# jobs, and it passes. The inputs are the same in every attempt. ci.yaml's targets job keeps them
-# in the run's event-fields artifact for 90 days, written after its route step and its history
-# fetch passed, so a run refused there has none; main-bypass-check.sh's rule B reads them there
-# too.
+# Under force-march/ the account of every attempt is read because each test job's `if:` and
+# ci-ok's read the account that started their attempt, so another account's re-run can skip a
+# failed leg that a later train attempt's ci-ok passes over; no job's `if:` reads it on main.
 #
-# Why it reads the account of every attempt under force-march/: there each test job's `if:` and
-# ci-ok's read the account that started their attempt, and ci-ok-judge.sh passes a skipped test
-# job. A train account's attempt 1 fails a test-arm64 leg; another account's re-run of the failed
-# jobs skips test-arm64 and ci-ok; the train account's re-run of one test-x86_64 leg runs ci-ok
-# again, which passes over the skipped test-arm64. When ci-route.sh routes the dispatch, with both
-# inputs empty, as the train for every attempt's account (actions/runs/<id>/attempts/<n>), each
-# test job's `if:` holds in every attempt wherever targets passed, and ci-ok fails a failed
-# targets, so a passing ci-ok judged every test job of the train. An attempt whose account cannot
-# be read counts the run out. A dispatch of main is not read so: there no job's `if:` reads the
-# account, and main-bypass-check.yaml dispatches main as github-actions[bot], which is no train
-# account. The branch is compared exactly, as ci-route.sh compares it: ci.yaml's conditions
-# ignore case and read a train actor's dispatch of Force-March/x as the train too.
-#
-# A bypass push to main whose tree no CI run has tested releases once the CI run that
-# main-bypass-check.yaml dispatches on main's tip passes: a release run whose check reads after
-# that (the push's own run, if it was still waiting, or `gh workflow run release.yaml --ref main`
-# while main's tip has that tree) releases it. Otherwise the next merge-bot group's last commit
-# carries the bypass commit's changes.
-#
-# Inputs (env):
-#   COMMIT_SHA              optional: check CI evidence for a specific commit (test harness).
-#   GITHUB_REPOSITORY       the repository.
-#   COMMIT_TREE             optional: the tree the commit names; computed from git when absent.
-#   RELEASE_TREE_CHECK_GH   optional: path to a gh to use instead of gh_wait_reset gh, for
-#                           tests that put a stub gh first on PATH.
-#
-# Output: tested=true or tested=false, and release_sha only for a tested receiving source
-# (GITHUB_SHA) that main's fetched history contains. With no COMMIT_SHA it writes no output line
-# and exits 0 off main, and when main's history does not hold GITHUB_SHA (a notice on stderr).
-# Exit 0 on a decision; non-zero only on a bad input, a failed fetch of main or a failed read
-# of runs or check runs.
+# The branch is compared exactly because ci.yaml's conditions ignore case and would read
+# Force-March/x as the train.
 #
 # Its tests are in release-tree-check.test.sh, which sets RELEASE_TREE_CHECK_GH to a stub.
 # With no explicit commit, run from a trusted repository checkout whose origin is GitHub:
@@ -110,8 +64,7 @@ COMMIT_TREE=${COMMIT_TREE:-$(git rev-parse --verify "$COMMIT_SHA^{tree}")}
 
 echo "tree of $COMMIT_SHA is $COMMIT_TREE" >&2
 
-# The workflow-scoped endpoint identifies CI. Bind its merge-group runs to the exact head
-# SHA, and its recent staging and dispatch runs to the tested tree.
+# The workflow-scoped endpoint identifies CI.
 since=$(date -u -d '3 days ago' +%F)
 tested=false
 fields_dir=$(mktemp -d)
