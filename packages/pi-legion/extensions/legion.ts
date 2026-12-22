@@ -72,8 +72,6 @@ import * as host from "@oh-my-pi/pi-coding-agent";
 import { logger } from "@oh-my-pi/pi-utils";
 import pkg from "../package.json";
 import {
-  hasPreparedTrialPolicy,
-  hasTrialJournalEntry,
   type LaunchTrialPrompt,
   readLaunchTrialPrompt,
   systemPromptArmsVariable,
@@ -864,6 +862,26 @@ export default function legionExtension(pi: PiApi): void {
     trialHost = { sessionID, lineage };
   };
 
+  // Appends each of `records` the session's branch does not journal yet, every one read before
+  // any is appended.
+  const journalTrialRecords = async (
+    context: SessionContext,
+    records: readonly unknown[]
+  ): Promise<void> => {
+    const reading = readHistory(
+      context.sessionManager,
+      () =>
+        records.map((record) =>
+          readReducer(context.sessionManager, reducers.trialJournal, { record })
+        ),
+      "pi-legion trial journal"
+    );
+    const journaled = reading instanceof Promise ? await reading : reading;
+    for (const [index, record] of records.entries()) {
+      if (!journaled[index]) pi.appendEntry("experiments", record);
+    }
+  };
+
   pi.on("session_start", async (_event, context) => {
     // A `task`-spawned subagent session loads a fresh instance of this whole module: bail out
     // before classification, or the inherited LEGION_* environment would look like a fresh
@@ -1023,7 +1041,7 @@ export default function legionExtension(pi: PiApi): void {
     const ordinary = () =>
       base &&
       (priorPreparedChildSession === sessionID ||
-        hasPreparedTrialPolicy(context.sessionManager.getBranch?.() ?? []))
+        readReducer(context.sessionManager, reducers.trialJournal, { prepared: true }))
         ? { systemPrompt: base, replaceSystemPromptPrefix: true }
         : undefined;
     if (context.agent?.kind !== "sub") {
@@ -1032,10 +1050,7 @@ export default function legionExtension(pi: PiApi): void {
       if (trialRootID !== sessionID || !claimSession.capability(sessionID)) {
         return { systemPrompt: base, replaceSystemPromptPrefix: true };
       }
-      const entries = context.sessionManager.getBranch?.() ?? [];
-      for (const record of rootTrial.arms) {
-        if (!hasTrialJournalEntry(entries, record)) pi.appendEntry("experiments", record);
-      }
+      await journalTrialRecords(context, rootTrial.arms);
       const passages = rootTrial.arms.map(({ live }) => live.intendedText).filter(Boolean);
       return { systemPrompt: [...base, ...passages, marker], replaceSystemPromptPrefix: true };
     }
@@ -1402,10 +1417,7 @@ export default function legionExtension(pi: PiApi): void {
     const sessionID = context.sessionManager.getSessionId();
     turnOutcomes.requestSent(sessionID);
     if (pendingChildTrial?.sessionID === sessionID) {
-      const entries = context.sessionManager.getBranch?.() ?? [];
-      for (const record of pendingChildTrial.records) {
-        if (!hasTrialJournalEntry(entries, record)) pi.appendEntry("experiments", record);
-      }
+      await journalTrialRecords(context, pendingChildTrial.records);
     }
     return undefined;
   });

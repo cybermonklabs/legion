@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   droppedKeysFormat,
   isDroppedKeys,
@@ -11,6 +12,7 @@ import {
   phaseStallEntryFrom,
 } from "@legion/pi-shared/phase-stall";
 import type { HistoryFence, SessionReducer } from "@legion/pi-shared/pi-types";
+import { hasPreparedTrialPolicy } from "./arm-prompt-exposure";
 import { controllerRecordsReducer, REREAD_ENTRY } from "./controller-open-records";
 import { STALL_RESTART_MESSAGE } from "./stall-abort";
 import { STALL_WATCH_ENTRY } from "./stall-evidence";
@@ -132,10 +134,109 @@ export function workspaceNoticesReducer(
   };
 }
 
+/** The record keys the window of `trialJournalReducer` keeps, and the bits of its filter of the
+ *  keys that window displaced: 1 KiB beside 16 keys of 64 characters. A branch journals each
+ *  record once, one for each arm of its session's trial, so the window holds every key of a session
+ *  whose trial has 16 arms or fewer. */
+const KEPT_TRIAL_RECORDS = 16;
+const TRIAL_RECORD_BITS = 1 << 13;
+
+type TrialJournalState = {
+  prepared: boolean;
+  keys: string[];
+  dropped: string;
+  /** Every key the window displaced, in a state folded from `init()` alone: `bound` leaves it out,
+   *  so a read past a record's bound answers from the full fold. */
+  displaced?: string[];
+};
+
+/** Whether the branch journals a policy `hasPreparedTrialPolicy` counts, or a record whose data
+ *  `Bun.deepEquals` the one given. */
+export type TrialJournalQuery = { readonly prepared: true } | { readonly record: unknown };
+
+/** `value` with an object's keys in order, so records `Bun.deepEquals` matches write one text. */
+function sortedKeys(_key: string, value: unknown): unknown {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? Object.fromEntries(
+        Object.entries(value).sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+      )
+    : value;
+}
+
+/** A trial record's key: the SHA-256 of its JSON with every object's keys sorted, so records that
+ *  differ only in key order or in undefined fields share it, and a state holds 64 characters for a
+ *  record of any length. */
+export function trialRecordKey(record: unknown): string {
+  return createHash("sha256")
+    .update(JSON.stringify(record, sortedKeys) ?? "undefined")
+    .digest("hex");
+}
+
+/** The branch's `experiments` entries, which the trial hooks read on every root prompt and every
+ *  provider request of a Task child. Intent deduplicates only on the active branch, which may
+ *  retain the prepared policy, so an entry on an abandoned branch does not count. `step` keeps the
+ *  keys of the 16 records journaled last, a record journaled again moving its key to the end, and
+ *  puts each key it displaces in a filter for good, so a record built on the previous record holds
+ *  the state a record built from every entry holds. A query of a record whose key is not kept and
+ *  that the filter may hold throws the fence: the filter also holds keys it was never given, and an
+ *  answer of "journaled" would leave the record unwritten. */
+export function trialJournalReducer(
+  fence: HistoryFence
+): SessionReducer<TrialJournalState, boolean, TrialJournalQuery> {
+  return {
+    id: "pi-legion.trial-journal",
+    version: 1,
+    scope: "path",
+    retains: `whether the branch journals a prepared trial policy, the keys (each the SHA-256 of the record's JSON with sorted object keys) of the ${KEPT_TRIAL_RECORDS} trial records on the branch journaled last, and ${droppedKeysFormat(TRIAL_RECORD_BITS)} of every key that window displaced`,
+    init: () => ({ prepared: false, keys: [], dropped: "", displaced: [] }),
+    step(state, entry) {
+      if (entry.type !== "custom" || entry.customType !== "experiments") return;
+      if (hasPreparedTrialPolicy([entry])) state.prepared = true;
+      const key = trialRecordKey(entry.data);
+      const at = state.keys.indexOf(key);
+      if (at !== -1) state.keys.splice(at, 1);
+      state.keys.push(key);
+      if (state.keys.length <= KEPT_TRIAL_RECORDS) return;
+      const displaced = state.keys.splice(0, state.keys.length - KEPT_TRIAL_RECORDS);
+      state.dropped = withDropped(state.dropped, displaced, TRIAL_RECORD_BITS);
+      state.displaced?.push(...displaced);
+    },
+    bound: (state) => ({ prepared: state.prepared, keys: [...state.keys], dropped: state.dropped }),
+    read(state, _now, query) {
+      if (!("record" in query)) return state.prepared;
+      const key = trialRecordKey(query.record);
+      if (state.keys.includes(key)) return true;
+      if (state.displaced !== undefined) return state.displaced.includes(key);
+      if (mayHaveDropped(state.dropped, key)) {
+        throw fence(
+          `read pi-legion.trial-journal (whether trial record ${key} is among the keys the newest ${KEPT_TRIAL_RECORDS} displaced)`
+        );
+      }
+      return false;
+    },
+    validate: (state): state is TrialJournalState =>
+      typeof state === "object" &&
+      state !== null &&
+      "prepared" in state &&
+      typeof state.prepared === "boolean" &&
+      "keys" in state &&
+      Array.isArray(state.keys) &&
+      state.keys.every((key: unknown) => typeof key === "string" && /^[0-9a-f]{64}$/.test(key)) &&
+      "dropped" in state &&
+      isDroppedKeys(state.dropped, TRIAL_RECORD_BITS) &&
+      (!("displaced" in state) ||
+        (Array.isArray(state.displaced) &&
+          state.displaced.every(
+            (key: unknown) => typeof key === "string" && /^[0-9a-f]{64}$/.test(key)
+          ))),
+  };
+}
+
 export function legionSessionReducers(fence: HistoryFence) {
   return {
     stall: PHASE_STALL,
     notices: workspaceNoticesReducer(fence),
     controllerRecords: controllerRecordsReducer(fence),
+    trialJournal: trialJournalReducer(fence),
   };
 }

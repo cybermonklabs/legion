@@ -16,7 +16,7 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
 - `preload/`: the Bun preload a microVM pod's worker shim names by path, so the agent's process is not dumpable before its own code runs and no command it runs can act as it through ptrace.
   The shim cannot set this itself, since an exec makes a process dumpable again.
 
-- The session reducers (`src/session-reducers.ts`): the entry's readers of a session's history, for the phase stall, the workspace notice and the controller's records, declared to the host.
+- The session reducers (`src/session-reducers.ts`): the entry's readers of a session's history, for the phase stall, the workspace notice, the controller's records and the live instruction trial's `experiments` journal, declared to the host.
   The controller's reducer keeps bounded message identities, anchored re-read text and the closed-record cursor; the context hook reads it on its own session manager without walking the raw branch.
 
 ## Invariants

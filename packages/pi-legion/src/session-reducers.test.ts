@@ -1,21 +1,40 @@
-import { expect, test } from "bun:test";
+import { expect, mock, test } from "bun:test";
 import { branchPosition, messageKey } from "@legion/pi-shared/context-request";
 import { mayHaveDropped } from "@legion/pi-shared/dropped-keys";
 import { PHASE_STALL_ENTRY, restorePhaseStallEntry } from "@legion/pi-shared/phase-stall";
-import type { HostEntry } from "@legion/pi-shared/pi-types";
-import { foldReducer } from "@legion/pi-shared/session-reducers";
+import type { HostEntry, SessionReducer } from "@legion/pi-shared/pi-types";
+import { foldReducer, readReducer } from "@legion/pi-shared/session-reducers";
+import {
+  hostAgentRegistryMock,
+  TestSessionHistoryNotLoadedError,
+} from "@legion/pi-shared/test/host-registry";
 import {
   fullAnswer,
   generatedHistory,
   resumedAcross,
   storedState,
 } from "@legion/pi-shared/test/session-reducers";
+import { hasPreparedTrialPolicy } from "./arm-prompt-exposure";
 import { controllerRecordsReducer, REREAD_ENTRY, REREAD_MARKER } from "./controller-open-records";
-import { PHASE_STALL, workspaceNoticesReducer } from "./session-reducers";
+import {
+  PHASE_STALL,
+  type TrialJournalQuery,
+  trialJournalReducer,
+  trialRecordKey,
+  workspaceNoticesReducer,
+} from "./session-reducers";
 import {
   branchHoldsWorkspaceRecreatedNotice,
   WORKSPACE_RECREATED_MESSAGE,
 } from "./workspace-recreated";
+
+// `@legion/pi-shared/session-history` reads the fence's class from the Oh My Pi host, which only
+// the binary resolves; its import below must come after the mock.
+mock.module("@oh-my-pi/pi-coding-agent", () => ({
+  copyToClipboard: async () => undefined,
+  ...hostAgentRegistryMock,
+}));
+const { historyFence, readHistory } = await import("@legion/pi-shared/session-history");
 
 const START = Date.parse("2026-12-01T00:00:00.000Z");
 
@@ -674,4 +693,272 @@ test("a copied message keeps its timestamp, so a controller request holding the 
     before: false,
     records: [{ after: "user@5000", text: `${REREAD_MARKER}: 5000` }],
   });
+});
+
+class TrialFence extends Error {}
+const trialJournal = trialJournalReducer((operation) => new TrialFence(operation));
+
+/** An `experiments` entry journaling `data`. */
+const journal = (data: unknown) => ({ type: "custom", customType: "experiments", data });
+
+/** Arm `arm` of a root's launch trial, the record `hasPreparedTrialPolicy` counts. */
+const preparedRecord = (arm: number, text = `Read arm ${arm}.`) => ({
+  v: 1,
+  live: {
+    experiment: "trial",
+    issueKey: "REPO-43",
+    arm: `arm-${arm}`,
+    intendedText: text,
+    surface: "system_prompt",
+  },
+});
+
+/** A Task child's record whose ancestry was not verified: no prepared policy. */
+const childRecord = (index: number) => ({
+  v: 1,
+  live: { issueKey: null, ancestry: "unverified", rootSessionId: `ses_root_${index}` },
+});
+
+/** Whether `branch` journals `record`, as the trial hooks decided before the reducer did. */
+const branchJournals = (branch: readonly HostEntry[], record: unknown) =>
+  branch.some(
+    (entry) =>
+      entry.type === "custom" &&
+      entry.customType === "experiments" &&
+      Bun.deepEquals(entry.data, record)
+  );
+
+/** `value` with each object's keys in reverse order and, where `unset`, a field held undefined:
+ *  data `Bun.deepEquals` matches with `value`. */
+function reordered(value: unknown, unset: boolean): unknown {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
+  return Object.fromEntries([
+    ...(unset ? [["unset", undefined]] : []),
+    ...Object.entries(value)
+      .reverse()
+      .map(([key, item]) => [key, reordered(item, unset)]),
+  ]);
+}
+
+/** The answer for `query` of a session resumed from `stored`: its state folded over `branch` from
+ *  its cut on. */
+function resumedTrial(
+  branch: readonly HostEntry[],
+  stored: { readonly cut: string; readonly state: unknown },
+  query: TrialJournalQuery
+): boolean {
+  const state = JSON.parse(JSON.stringify(stored.state));
+  if (!trialJournal.validate(state)) throw new Error("the trial journal refused a record");
+  for (const entry of branch.slice(branch.findIndex((entry) => entry.id === stored.cut))) {
+    trialJournal.step(state, entry, { onPath: true });
+  }
+  return trialJournal.read(state, START, query);
+}
+
+test("generated trial-journal answers equal the full read across repeated cuts and abandoned branches", () => {
+  const prepared = Array.from({ length: 4 }, (_, arm) => preparedRecord(arm));
+  // Fewer than 16 distinct records, so the window displaces none.
+  const unprepared = [
+    ...Array.from({ length: 6 }, (_, index) => childRecord(index)),
+    { v: 1, live: { ...preparedRecord(0).live, intendedArm: "arm-1" } },
+    { v: 2, live: preparedRecord(1).live },
+    null,
+    "malformed",
+  ];
+  const answers = { record: new Set<boolean>(), prepared: new Set<boolean>() };
+  for (let seed = 1; seed <= 32; seed++) {
+    const { entries, branch, cuts, now } = generatedHistory(
+      seed,
+      600,
+      START,
+      60_000,
+      (index, random) => {
+        switch (random(8)) {
+          case 0:
+          case 1:
+          case 2:
+            return journal(reordered(unprepared[random(unprepared.length)], random(2) === 0));
+          case 3:
+            // Half the sessions prepare no policy, and the rest prepare few.
+            return seed % 2 === 0 && random(20) === 0
+              ? journal(reordered(prepared[random(prepared.length)], random(2) === 0))
+              : { type: "custom", customType: "experiments" };
+          case 4:
+            return { type: "custom", customType: "other", data: prepared[random(prepared.length)] };
+          case 5:
+            return {
+              type: "custom_message",
+              customType: "experiments",
+              content: `trial ${index}`,
+              details: prepared[random(prepared.length)],
+            };
+          default:
+            return { type: "message", message: { role: "assistant", content: `reply ${index}` } };
+        }
+      }
+    );
+    expect(branch.length).toBeLessThan(entries.length);
+    const expected = hasPreparedTrialPolicy(branch);
+    answers.prepared.add(expected);
+    expect(resumedAcross(trialJournal, entries, branch, { prepared: true }, cuts, now)).toBe(
+      expected
+    );
+    expect(fullAnswer(trialJournal, entries, branch, now, { prepared: true })).toBe(expected);
+    for (const record of [...prepared, ...unprepared, preparedRecord(99), childRecord(99)]) {
+      const journaled = branchJournals(branch, record);
+      answers.record.add(journaled);
+      expect(resumedAcross(trialJournal, entries, branch, { record }, cuts, now)).toBe(journaled);
+      expect(fullAnswer(trialJournal, entries, branch, now, { record })).toBe(journaled);
+    }
+  }
+  expect([...answers.prepared].sort()).toEqual([false, true]);
+  expect([...answers.record].sort()).toEqual([false, true]);
+});
+
+test("a trial record the window displaced fences its query past a record, and one journaled again returns to the window", () => {
+  const entries = noticeBranch([
+    ...Array.from({ length: 40 }, (_, index) => journal(childRecord(index))),
+    { type: "custom", customType: "cut" },
+    journal(reordered(childRecord(3), true)),
+    journal(childRecord(100)),
+    { type: "custom", customType: "second-cut" },
+  ]);
+  for (const record of [childRecord(30), childRecord(3), childRecord(100), childRecord(999)]) {
+    expect(resumedAcross(trialJournal, entries, entries, { record }, ["w40"], START)).toBe(
+      branchJournals(entries, record)
+    );
+  }
+  expect(() =>
+    resumedAcross(trialJournal, entries, entries, { record: childRecord(10) }, ["w40"], START)
+  ).toThrow(TrialFence);
+  expect(fullAnswer(trialJournal, entries, entries, START, { record: childRecord(10) })).toBe(true);
+
+  const onPath = new Set(entries.map((entry) => entry.id));
+  const first = storedState(trialJournal, entries, onPath, "w40", START);
+  const second = storedState(trialJournal, entries, onPath, "w43", START, first);
+  expect(JSON.stringify(second.state)).toBe(
+    JSON.stringify(storedState(trialJournal, entries, onPath, "w43", START).state)
+  );
+  const state = second.state;
+  if (!trialJournal.validate(state)) throw new Error("the trial journal refused a record");
+  expect(state.keys.slice(-2)).toEqual([
+    trialRecordKey(childRecord(3)),
+    trialRecordKey(childRecord(100)),
+  ]);
+  expect(mayHaveDropped(state.dropped, trialRecordKey(childRecord(3)))).toBe(true);
+  expect(trialJournal.exact).toBeUndefined();
+});
+
+test("trial-journal records built each on the one before equal those built from every entry, and each record query answers as the full read or fences", () => {
+  let answered = 0;
+  let fenced = 0;
+  for (let seed = 1; seed <= 8; seed++) {
+    const { entries, branch, now } = generatedHistory(seed, 900, START, 60_000, (index, random) => {
+      if (random(3) !== 0) {
+        return { type: "message", message: { role: "assistant", content: `reply ${index}` } };
+      }
+      // A third of the records repeat an earlier entry's record: one the window keeps, one it
+      // displaced, or one an abandoned branch holds.
+      return journal(childRecord(random(3) === 0 ? Math.max(0, index - 1 - random(240)) : index));
+    });
+    const onPath = new Set(branch.map((entry) => entry.id));
+    let stored: { readonly cut: string; readonly state: unknown } | undefined;
+    for (const cut of branch.filter((_, place) => place > 0 && place % 25 === 0)) {
+      const builtAt = Date.parse(String(cut.timestamp));
+      stored = storedState(trialJournal, entries, onPath, String(cut.id), builtAt, stored);
+      const whole = storedState(trialJournal, entries, onPath, String(cut.id), builtAt);
+      expect(JSON.stringify(stored.state)).toBe(JSON.stringify(whole.state));
+    }
+    if (stored === undefined) throw new Error("a record needs a cut");
+    const full = foldReducer(trialJournal, entries, branch);
+    const records = [childRecord(-1), ...entries.flatMap(({ data }) => (data ? [data] : []))];
+    for (const record of records) {
+      const expected = branchJournals(branch, record);
+      expect(trialJournal.read(full, now, { record })).toBe(expected);
+      let answer: boolean;
+      try {
+        answer = resumedTrial(branch, stored, { record });
+      } catch (error) {
+        if (!(error instanceof TrialFence)) throw error;
+        fenced += 1;
+        continue;
+      }
+      answered += 1;
+      expect(answer).toBe(expected);
+    }
+  }
+  expect(answered).toBeGreaterThan(0);
+  expect(fenced).toBeGreaterThan(0);
+});
+
+test("a record the saturated filter holds but the journal never did fences past the record, and reads absent once readHistory loads the older entries", async () => {
+  const entries = noticeBranch([
+    ...Array.from({ length: 1_000 }, (_, index) => journal(childRecord(index))),
+    { type: "custom", customType: "cut" },
+  ]);
+  const cut = String(entries.at(-1)?.id);
+  const reducer = trialJournalReducer(historyFence);
+  const { state } = storedState(reducer, entries, new Set(entries.map(({ id }) => id)), cut, START);
+  if (!reducer.validate(state)) throw new Error("the trial journal refused a record");
+  expect(state.keys).toHaveLength(16);
+  // The filter holds the 984 keys the window displaced, and about one key in fifty it was never
+  // given.
+  let probe: unknown;
+  for (let index = 0; probe === undefined && index < 10_000; index++) {
+    const candidate = childRecord(1_000_000 + index);
+    if (mayHaveDropped(state.dropped, trialRecordKey(candidate))) probe = candidate;
+  }
+  if (probe === undefined) throw new Error("the filter holds no key it was never given");
+  expect(branchJournals(entries, probe)).toBe(false);
+  expect(fullAnswer(reducer, entries, entries, START, { record: probe })).toBe(false);
+
+  let loaded = false;
+  let loads = 0;
+  const behindCut = () => {
+    if (!loaded) throw new TestSessionHistoryNotLoadedError("read the entries before the cut");
+    return entries;
+  };
+  const manager = {
+    getBranch: behindCut,
+    getEntries: behindCut,
+    isHistoryLoaded: () => loaded,
+    loadHistory: async () => {
+      loads += 1;
+      loaded = true;
+    },
+    readReducer: <State, Answer, Query>(
+      read: SessionReducer<State, Answer, Query>,
+      query: Query
+    ): Answer =>
+      loaded
+        ? fullAnswer(read, entries, entries, START, query)
+        : resumedAcross(read, entries, entries, query, [cut], START),
+  };
+  expect(() => readReducer(manager, reducer, { record: probe })).toThrow(
+    TestSessionHistoryNotLoadedError
+  );
+  expect(readReducer(manager, reducer, { prepared: true })).toBe(false);
+  const reading = readHistory(
+    manager,
+    () => readReducer(manager, reducer, { record: probe }),
+    "pi-legion trial journal"
+  );
+  expect(reading).toBeInstanceOf(Promise);
+  expect(await reading).toBe(false);
+  expect(loads).toBe(1);
+});
+
+test("the encoded trial-journal state stays under a fixed bound as a session grows tenfold", () => {
+  for (const count of [100, 1_000]) {
+    const entries = noticeBranch(
+      Array.from({ length: count }, (_, index) =>
+        journal(preparedRecord(index, `${index}:${"x".repeat(2_000)}`))
+      )
+    );
+    const onPath = new Set(entries.map((entry) => entry.id));
+    const last = String(entries.at(-1)?.id);
+    const { state } = storedState(trialJournal, entries, onPath, last, START);
+    // Sixteen 64-character keys, the 1 KiB filter in base64, and the flag.
+    expect(Buffer.byteLength(JSON.stringify(state))).toBeLessThan(3 * 1024);
+  }
 });

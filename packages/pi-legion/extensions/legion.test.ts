@@ -57,6 +57,7 @@ import {
 import type {
   AsyncJobSnapshot,
   CommandContext,
+  HostEntry,
   HostModel,
   PiApi,
   RegisteredTool,
@@ -80,7 +81,11 @@ import {
   cleanupRegistrations,
   processResource,
 } from "@legion/pi-shared/test/exit-cleanups";
-import { hostAgentRegistryMock, testAgentRoster } from "@legion/pi-shared/test/host-registry";
+import {
+  hostAgentRegistryMock,
+  TestSessionHistoryNotLoadedError,
+  testAgentRoster,
+} from "@legion/pi-shared/test/host-registry";
 import { deliveryFor } from "@legion/pi-shared/test/omp-harness";
 import { clearUpdateAnswered, hasUpdateAnswered } from "@legion/pi-shared/update-answered";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
@@ -1564,6 +1569,254 @@ describe("live arm launch", () => {
       }
     }
   );
+
+  /** An `experiments` entry journaling `data`, as a resumed session's history holds it. */
+  const journaled = (data: unknown): AppendedEntry => ({
+    type: "custom",
+    customType: "experiments",
+    data,
+  });
+  /** The intent the authenticated root journals for the manifest `writeArmManifest` writes. */
+  const rootIntent = {
+    v: 1,
+    live: {
+      experiment: "trial",
+      issueKey: "REPO-43",
+      arm: "new",
+      intendedText: passage,
+      surface: "system_prompt",
+    },
+  };
+
+  /**
+   * `manager` as Oh My Pi resumes a session from its newest compaction, whose cut follows
+   * `history`: a raw read of the branch or the entries throws the host's fence until the older
+   * entries load, and a reducer read folds the state the compaction's record stores (the fold of
+   * `history`, bounded and through JSON) over what the session appended since (`appended`), or
+   * folds every entry once they load. `loads` counts the loads.
+   */
+  function resumedFromCut(
+    manager: SessionContext["sessionManager"],
+    history: readonly HostEntry[],
+    appended: () => readonly HostEntry[]
+  ): { readonly sessionManager: SessionContext["sessionManager"]; readonly loads: () => number } {
+    let loads = 0;
+    const whole = () => [...history, ...appended()];
+    const behindCut = () => {
+      if (loads === 0) {
+        throw new TestSessionHistoryNotLoadedError("read the entries before the cut");
+      }
+      return whole();
+    };
+    return {
+      loads: () => loads,
+      sessionManager: {
+        ...manager,
+        getBranch: behindCut,
+        getEntries: behindCut,
+        isHistoryLoaded: () => loads > 0,
+        loadHistory: async () => {
+          loads += 1;
+        },
+        readReducer: (reducer, query) => {
+          if (loads > 0) {
+            return reducer.read(foldReducer(reducer, whole(), whole()), Date.now(), query);
+          }
+          const folded = foldReducer(reducer, history, history);
+          const state: unknown = JSON.parse(
+            JSON.stringify(reducer.bound?.(folded, Date.now()) ?? folded)
+          );
+          if (!reducer.validate(state)) throw new Error(`${reducer.id} refused its record`);
+          for (const entry of appended()) reducer.step(state, entry, { onPath: true });
+          return reducer.read(state, Date.now(), query);
+        },
+      },
+    };
+  }
+
+  test.each(["main", "sub"] as const)(
+    "a %s session resumed from its newest compaction finds a trial policy prepared before the cut, as a full read does",
+    async (kind) => {
+      const fixture = await createPi({ bindEnvoy: false });
+      legionExtension(fixture.pi);
+      const beforeAgentStart = hook(fixture.handlers, "before_agent_start");
+      const base = ["Ordinary system policy."];
+      const unverified = journaled({ v: 1, live: { issueKey: null, ancestry: "unverified" } });
+      for (const [history, expected] of [
+        [
+          [journaled(rootIntent), unverified],
+          { systemPrompt: base, replaceSystemPromptPrefix: true },
+        ],
+        [[unverified], undefined],
+      ] as const) {
+        const reopened = sessionContext(`ses_compacted_${kind}`);
+        const full: SessionContext = {
+          ...reopened,
+          agent: { kind },
+          sessionManager: { ...reopened.sessionManager, getBranch: () => [...history] },
+        };
+        const partial: SessionContext = {
+          ...reopened,
+          agent: { kind },
+          sessionManager: resumedFromCut(reopened.sessionManager, history, () => fixture.entries)
+            .sessionManager,
+        };
+        await expect(beforeAgentStart(preparation(base), full)).resolves.toEqual(expected);
+        await expect(beforeAgentStart(preparation(base), partial)).resolves.toEqual(expected);
+      }
+      expect(experimentEntries(fixture)).toEqual([]);
+    }
+  );
+
+  test("an authenticated root resumed from its newest compaction journals its intent as a full read does, loading the older entries for an intent the window displaced", async () => {
+    const pane = await claimPane({
+      role: "implementer",
+      issue: "REPO-43",
+      sessionId: "ses_trial_compacted",
+    });
+    const file = promptPath(pane);
+    await writeArmManifest(pane, file);
+    process.env.LEGION_SYSTEM_PROMPT_ARMS_FILE = `${file}.arms.json`;
+    await pane.start();
+    const beforeAgentStart = hook(pane.handlers, "before_agent_start");
+    const prepared = {
+      systemPrompt: [prompt, passage, activeClaim],
+      replaceSystemPromptPrefix: true,
+    };
+    // Sixteen records journaled after the intent displace it from the window a record keeps.
+    const children = Array.from({ length: 16 }, (_, index) =>
+      journaled({
+        v: 1,
+        live: { issueKey: null, ancestry: "unverified", rootSessionId: `ses_child_${index}` },
+      })
+    );
+    const reorderedIntent = {
+      live: {
+        surface: "system_prompt",
+        intendedText: passage,
+        arm: "new",
+        issueKey: "REPO-43",
+        experiment: "trial",
+      },
+      v: 1,
+    };
+    for (const { history, appends, loads } of [
+      { history: [journaled(reorderedIntent)], appends: 0, loads: 0 },
+      { history: [journaled(rootIntent), ...children], appends: 0, loads: 1 },
+      { history: children, appends: 1, loads: 0 },
+    ]) {
+      for (const read of ["full", "partial"] as const) {
+        const mark = pane.entries.length;
+        const appended = () => pane.entries.slice(mark);
+        const resumed = resumedFromCut(pane.context.sessionManager, history, appended);
+        const context: SessionContext = {
+          ...pane.context,
+          sessionManager:
+            read === "full"
+              ? {
+                  ...pane.context.sessionManager,
+                  getBranch: () => [...history, ...appended()],
+                }
+              : resumed.sessionManager,
+        };
+        await expect(beforeAgentStart(preparation(), context)).resolves.toEqual(prepared);
+        // The next prompt finds the intent the first one journaled after the cut.
+        await expect(beforeAgentStart(preparation(), context)).resolves.toEqual(prepared);
+        expect(appended()).toEqual(Array.from({ length: appends }, () => journaled(rootIntent)));
+        if (read === "partial") expect(resumed.loads()).toBe(loads);
+      }
+    }
+  });
+
+  test("a Task child resumed from its newest compaction journals its trial record as a full read does", async () => {
+    const roster = testAgentRoster();
+    const registry = { list: () => roster };
+    const globalRegistry = spyOn(hostAgentRegistryMock.AgentRegistry, "global").mockReturnValue(
+      registry
+    );
+    onTestFinished(() => {
+      globalRegistry.mockRestore();
+    });
+    const rootSessionId = "ses_compacted_trial_worker";
+    const worker = await claimPane({
+      role: "implementer",
+      issue: "REPO-43",
+      sessionId: rootSessionId,
+    });
+    const child = await createPi({ bindEnvoy: false });
+    legionExtension(child.pi);
+    const childContext: SessionContext = {
+      ...sessionContext("ses_compacted_trial_child", path.join(worker.stateDir, "child.jsonl")),
+      agent: { kind: "sub", id: "task-child" },
+      taskDepth: 1,
+    };
+    roster.push(
+      {
+        id: "worker",
+        kind: "main",
+        session: worker.context,
+        sessionFile: worker.context.sessionManager.getSessionFile() ?? null,
+      },
+      {
+        id: "task-child",
+        kind: "sub",
+        parentId: "worker",
+        session: childContext,
+        sessionFile: childContext.sessionManager.getSessionFile() ?? null,
+      }
+    );
+    const file = promptPath(worker);
+    await writeArmManifest(worker, file);
+    process.env.LEGION_SYSTEM_PROMPT_ARMS_FILE = `${file}.arms.json`;
+    await worker.start();
+    await hook(child.handlers, "session_start")({}, childContext);
+
+    const record = { v: 1, live: { ...rootIntent.live, rootSessionId, ancestry: "verified" } };
+    const childPrompt = ["Task child instructions."];
+    const prepared = {
+      systemPrompt: [...childPrompt, passage, activeClaim],
+      replaceSystemPromptPrefix: true,
+    };
+    for (const { history, appends } of [
+      {
+        history: [
+          journaled({ live: { ancestry: "verified", rootSessionId, ...rootIntent.live }, v: 1 }),
+        ],
+        appends: 0,
+      },
+      // The root's own intent is another record than the child's.
+      { history: [journaled(rootIntent)], appends: 1 },
+    ]) {
+      for (const read of ["full", "partial"] as const) {
+        const mark = child.entries.length;
+        const appended = () => child.entries.slice(mark);
+        const context: SessionContext = {
+          ...childContext,
+          sessionManager:
+            read === "full"
+              ? { ...childContext.sessionManager, getBranch: () => [...history, ...appended()] }
+              : resumedFromCut(childContext.sessionManager, history, appended).sessionManager,
+        };
+        await expect(
+          hook(child.handlers, "before_agent_start")(
+            { prompt: "Read the repository.", systemPrompt: childPrompt },
+            context
+          )
+        ).resolves.toEqual(prepared);
+        const providerRequest = hook(child.handlers, "before_provider_request");
+        await expect(
+          providerRequest(
+            { payload: { instructions: prepared.systemPrompt.join("\n\n") } },
+            context
+          )
+        ).resolves.toBeUndefined();
+        // A second request of the turn finds the record the first one journaled after the cut.
+        await expect(providerRequest({}, context)).resolves.toBeUndefined();
+        expect(appended()).toEqual(Array.from({ length: appends }, () => journaled(record)));
+      }
+    }
+    expect(experimentEntries(worker)).toEqual([]);
+  });
 });
 
 const isRoleSetPath = (path: string): boolean =>
