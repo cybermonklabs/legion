@@ -1,0 +1,137 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+)
+
+func TestTheStateReadsRetiredClaimsOfOpenAndLingeringTreesOnly(t *testing.T) {
+	t.Parallel()
+	r := newObservedRig(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	r.src.now = func() time.Time { return now }
+	_, err := r.claims.Pool().Exec(ctx, `
+insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, linger_until) values
+ ('LEGION-99001', 'LEGION-99001', 'LEGION', 'open', 'implementing', 0, 'in_progress', '99001', 0, null),
+ ('LEGION-99002', 'LEGION-99002', 'LEGION', 'lingering', 'done', 0, 'done', '99002', 0, $1),
+ ('LEGION-99003', 'LEGION-99003', 'LEGION', 'ended', 'done', 0, 'done', '99003', 0, $2),
+ ('LEGION-99004', 'LEGION-99004', 'LEGION', 'boundary', 'done', 0, 'done', '99004', 0, $3)`, now.Add(time.Hour), now.Add(-time.Second), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = r.claims.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state, failure, failure_cause, launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
+ ('shown-open', 'legion', 'LEGION-99001', 'LEGION-99001', 'tester', 0, '', '', 'retired', 'the recorded failure', 'died', 0, 0, 0, 0),
+ ('shown-lingering', 'legion', 'LEGION-99002', 'LEGION-99002', 'tester', 0, '', '', 'retired', '', '', 0, 0, 0, 0),
+ ('shown-ended', 'legion', 'LEGION-99003', 'LEGION-99003', 'tester', 0, '', '', 'retired', '', '', 0, 0, 0, 0),
+ ('shown-boundary', 'legion', 'LEGION-99004', 'LEGION-99004', 'tester', 0, '', '', 'retired', '', '', 0, 0, 0, 0)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, read := range map[string]func(context.Context, pgx.Tx) (api.State, []supervise.Claim, error){"state": r.src.State, "observed": r.src.ObservedState} {
+		t.Run(name, func(t *testing.T) {
+			var claims []supervise.Claim
+			var view api.State
+			err := store.TransactWith(ctx, r.claims.Pool(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				view, claims, err = read(ctx, tx)
+				return err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := make(map[claim.Token]supervise.Claim, len(claims))
+			for _, c := range claims {
+				got[c.Token] = c
+			}
+			for _, token := range []claim.Token{"shown-open", "shown-lingering"} {
+				if _, ok := got[token]; !ok {
+					t.Errorf("missing %s", token)
+				}
+			}
+			if got["shown-open"].Failure != "the recorded failure" {
+				t.Errorf("open tree's failure = %q", got["shown-open"].Failure)
+			}
+			for _, token := range []claim.Token{"shown-ended", "shown-boundary"} {
+				if _, ok := got[token]; ok {
+					t.Errorf("included %s after its linger ended", token)
+				}
+			}
+			for _, issue := range []string{"LEGION-99001", "LEGION-99002"} {
+				worker, ok := view.Issues[issue].Workers[claim.RoleTester]
+				if !ok || worker.Claim.State != "retired" {
+					t.Errorf("%s view omits its retired tester: %+v", issue, worker)
+				}
+			}
+			open := view.Issues["LEGION-99001"].Workers[claim.RoleTester].Claim.Failure
+			if open == nil || open.Detail != "the recorded failure" {
+				t.Errorf("open tree's projected failure = %+v", open)
+			}
+			for _, issue := range []string{"LEGION-99003", "LEGION-99004"} {
+				if _, ok := view.Issues[issue].Workers[claim.RoleTester]; ok {
+					t.Errorf("%s view includes its ended retired tester", issue)
+				}
+			}
+		})
+	}
+	sup := newSupervisor(ctx, r.claims, "legion", "LEGION", t.TempDir(), quietLogger())
+	t.Cleanup(sup.stop)
+	handler := api.NewServer("127.0.0.1", 0, api.Options{
+		Project: "legion", DispatchProject: "LEGION", Supervisor: sup, OperatorToken: "test-operator", Log: quietLogger(),
+	}).Handler
+	readList := func(query string) api.OperatorClaims {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/legion/v1/operator/claims"+query, nil)
+		req.Header.Set("Authorization", "Bearer test-operator")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("list %q: status %d: %s", query, rec.Code, rec.Body)
+		}
+		var out api.OperatorClaims
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	var paged []claim.Token
+	for query := "?limit=1"; ; {
+		page := readList(query)
+		for _, c := range page.Claims {
+			paged = append(paged, c.Token)
+		}
+		if page.Next == "" {
+			break
+		}
+		query = "?limit=1&after=" + page.Next
+	}
+	whole := readList("")
+	var all []claim.Token
+	for _, c := range whole.Claims {
+		all = append(all, c.Token)
+	}
+	if !slices.Equal(all, paged) {
+		t.Errorf("paged list differs from unfiltered list: %v != %v", paged, all)
+	}
+	for _, token := range []claim.Token{"shown-open", "shown-lingering"} {
+		if !slices.Contains(all, token) {
+			t.Errorf("operator list omitted %s", token)
+		}
+	}
+	for _, token := range []claim.Token{"shown-ended", "shown-boundary"} {
+		if slices.Contains(all, token) {
+			t.Errorf("operator list included %s", token)
+		}
+	}
+}

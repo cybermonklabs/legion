@@ -13,7 +13,7 @@ import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-mor
 import { issueProject } from "../web/src/lib/issue-key";
 import { baseUrl, e2eAgentToken, getIssue } from "./api";
 import { gotoIssue, issuePage, marginShell, openDetails } from "./issue-page";
-import { focusRow, nodeRow, unfoldEveryBranch } from "./issue-page-g";
+import { expectOpeningLanded, focusRow, nodeRow, unfoldEveryBranch } from "./issue-page-g";
 import { focusedNodeId, openEveryDeeperBranch } from "./issue-page-i";
 import { settledState } from "./settled";
 
@@ -277,10 +277,14 @@ export function focusedNodeFacts(page: Page): Locator {
  * Opens the issue's conversation (`/issues/<key>/conversation`, which draws the outline), puts
  * the focus on node `id`'s row as a reader's press does, and opens Details at its facts. An
  * item's own address (`/asks/<id>`, `/comments/<id>`) does not put the focus on its node yet, so
- * a row reaches the node through the outline instead (`focusedRowFacts`).
+ * a row reaches the node through the outline instead (`focusedRowFacts`). It waits for the page's
+ * opening to land first (`expectOpeningLanded`): `focusedRowFacts` leaves the focus for the page
+ * as it opens folded branches (`focusThePage`), and an opening that lands after that takes the
+ * focus back.
  */
 export async function rowFacts(page: Page, issueKey: string, id: string): Promise<Locator> {
   await gotoIssue(page, `/issues/${issueKey}/conversation`);
+  await expectOpeningLanded(page);
   return focusedRowFacts(page, id);
 }
 
@@ -561,14 +565,10 @@ export async function expectHandoffLanded(
 export interface StepsReads {
   /** Whether read `index` has its answer. */
   answered(index: number): boolean;
-  /** When read `index` was answered, by the row's clock, or undefined while it is out. */
-  answeredAt(index: number): number | undefined;
   /** Whether no read is out and none has been sent or answered for the last `ms`. */
   quietFor(ms: number): boolean;
   /** How many reads the page has sent. */
   sent(): number;
-  /** When read `index` was sent, by the row's clock. */
-  sentAt(index: number): number | undefined;
 }
 
 /** Watches the page's reads of issue `key`'s steps (`GET /api/v1/issues/<key>/steps`) from the
@@ -576,14 +576,10 @@ export interface StepsReads {
  *  as answered, as one with a status does: either way it is no longer out. */
 export function watchStepsReads(page: Page, key: string): StepsReads {
   const path = `/api/v1/issues/${key}/steps`;
-  const reads: {
-    answeredAt: number | undefined;
-    readonly request: Request;
-    readonly sentAt: number;
-  }[] = [];
+  const reads: { answeredAt: number | undefined; readonly request: Request }[] = [];
   page.on("request", (request) => {
     if (request.method() === "GET" && new URL(request.url()).pathname === path) {
-      reads.push({ answeredAt: undefined, request, sentAt: Date.now() });
+      reads.push({ answeredAt: undefined, request });
     }
   });
   const answer = (request: Request) => {
@@ -594,11 +590,9 @@ export function watchStepsReads(page: Page, key: string): StepsReads {
   page.on("requestfailed", answer);
   return {
     answered: (index) => reads[index]?.answeredAt !== undefined,
-    answeredAt: (index) => reads[index]?.answeredAt,
     quietFor: (ms) =>
       reads.every((read) => read.answeredAt !== undefined && Date.now() - read.answeredAt >= ms),
     sent: () => reads.length,
-    sentAt: (index) => reads[index]?.sentAt,
   };
 }
 

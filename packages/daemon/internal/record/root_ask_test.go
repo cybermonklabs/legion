@@ -12,7 +12,7 @@ import (
 
 func putRoot(t *testing.T, ctx context.Context, records Store, tx pgx.Tx, key string) {
 	t.Helper()
-	must(t, records.PutIssue(ctx, tx, Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+	must(t, writeIssue(ctx, tx, records, Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: key, Project: "LEGION", Title: key, Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"}))
 }
 

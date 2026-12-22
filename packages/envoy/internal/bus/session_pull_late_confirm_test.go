@@ -42,7 +42,7 @@ func TestAReleaseAfterNatsDrainDroppedTheInboxReportsTheLostDelivery(t *testing.
 	drainBegun := make(chan struct{}, 1)
 	consumers.SetDrainObserver(func() { drainBegun <- struct{}{} })
 
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	const session = "ses_drain_late_confirm"
 	agent := contracts.LegacyAgentSubject(session)
 	if _, err := consumers.Ensure(ctx, session, []string{agent}, 0); err != nil {

@@ -6,7 +6,8 @@
   "scripts": {
     "gen": "bun run gen.ts",
     "check": "bun run gen.ts --check",
-    "compare": "bun run compare-writers.ts"
+    "compare": "bun run compare-writers.ts",
+    "capture-main-live": "bun run capture-main-live.ts"
   },
   "dependencies": {
     "@legion/proof-editor": "workspace:*",

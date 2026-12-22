@@ -6,9 +6,9 @@ package pmdoc
 // by that name), decodes, one edit, the entity names, the markdown the live Proof
 // editor writes for a document's JSON (serialize) and the markdown its headless engine writes for
 // one (serialize-headless), each beside its input. gen.ts writes the fixture, and `bun run check`
-// (envoy-go-build's "Check pmdoc fixtures are up to date" step) fails when an answer is stale. No
-// Go test runs Bun. gen/engine-answers.sh sets PMDOC_ENGINE_QUESTIONS to record the questions for
-// regeneration.
+// (//packages/envoy/internal/dispatch/pmdoc/gen:check, which CI's test-x86_64 leg runs) fails
+// when an answer is stale. No Go test runs Bun. gen/engine-answers.sh sets PMDOC_ENGINE_QUESTIONS
+// to record the questions for regeneration.
 
 import (
 	"encoding/base64"

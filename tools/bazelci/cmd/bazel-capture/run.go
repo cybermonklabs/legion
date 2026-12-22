@@ -14,12 +14,8 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/internal/shell"
 )
 
-const (
-	// defaultBazelVersion is the tree's Bazel; --bazel-version takes another (9.3.3).
-	defaultBazelVersion = "8.9.0"
-	bazeliskVersion     = "v1.31.0"
-	bazelRemoteVersion  = "v2.6.4"
-)
+// defaultBazelVersion is the tree's Bazel; --bazel-version takes another (9.3.3).
+const defaultBazelVersion = "8.9.0"
 
 // command is one run of a program: its working directory, the variables it adds to the
 // environment, its argv, and the file its standard output goes to (none: the capture's standard

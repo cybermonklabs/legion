@@ -1,0 +1,5 @@
+kind: Fixed
+body: The listener's denied-bucket budget test isolates the startup sweep so its stream reads cannot race the grant-revocation assertions.
+time: 2026-12-13T20:09:09Z
+custom:
+    Issue: INFRA-4113

@@ -11,10 +11,20 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// waitingForRank is the reason for a member without a current decision.
+// waitingForRank is the reason for a member of a line that no decision ranks any of: admission
+// starts nothing from it until a decision is read.
 const waitingForRank = "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+
+// unrankedLineReason is the reason for a member that Dispatch's last decision does not rank, in a
+// line where that decision ranks others: admission starts those, in its order, and this member
+// waits behind them until the next decision ranks it (record.LineFacts.RankRanked).
+func unrankedLineReason(ranked int) string {
+	return fmt.Sprintf("Dispatch's last delivery rank decision does not rank it, so it waits behind the %s "+
+		"that decision ranks until the daemon reads the next decision.", issuesCounted(ranked))
+}
 
 // waitingWithNoRankRoute is the reason for a member of a line whose Dispatch serves no
 // delivery-rank route (record.LineFacts.RankFallback), which takes the order before the reader
@@ -28,6 +38,8 @@ func fallbackLineReason(entry record.LineEntry) string {
 	switch {
 	case entry.Holds:
 		return waitingWithNoRankRoute + holdsItsSlot
+	case entry.Kind == record.LineWaitingOnIssue && entry.WaitingOn != "":
+		return waitingWithNoRankRoute + takesItsRowBack
 	case entry.Kind == record.LineWaitingOnIssue && len(entry.Waits) > 0:
 		return waitingWithNoRankRoute + waitsItsTurn
 	}
@@ -56,9 +68,16 @@ func waitingLineReason(entry record.LineEntry, partLength, returnedLength int) s
 		case record.LineFirstPhase:
 			came = "Its design gate opened"
 		case record.LineWaitingOnIssue:
-			came = "It gave its admission slot back to wait on another issue"
+			var waits []string
 			if len(entry.Waits) > 0 {
-				came = "It gave its admission slot back to wait on " + strings.Join(entry.Waits, ", ")
+				waits = append(waits, "to wait on "+strings.Join(entry.Waits, ", "))
+			}
+			if entry.WaitingOn != "" {
+				waits = append(waits, fmt.Sprintf("for its worker's declared wait (%q)", entry.WaitingOn))
+			}
+			came = "It gave its admission slot back to wait on another issue"
+			if len(waits) > 0 {
+				came = "It gave its admission slot back " + strings.Join(waits, " and ")
 			}
 		}
 		if !entry.Since.IsZero() {
@@ -66,7 +85,7 @@ func waitingLineReason(entry record.LineEntry, partLength, returnedLength int) s
 		}
 		// A mark that still stands with nothing left to wait on: its blockers closed while the
 		// cap was full, and it now takes the next free slot like the rest of its part.
-		if entry.Kind == record.LineWaitingOnIssue && len(entry.Waits) == 0 {
+		if entry.Kind == record.LineWaitingOnIssue && len(entry.Waits) == 0 && entry.WaitingOn == "" {
 			came += ", and that wait has ended"
 		}
 		place := fmt.Sprintf("%sIt is %s of %s%s whose work came back",
@@ -74,9 +93,13 @@ func waitingLineReason(entry record.LineEntry, partLength, returnedLength int) s
 		if entry.Holds {
 			return came + ". " + place + "." + holdsItsSlot
 		}
-		// The promotion passes over a member that still waits on an issue (its Waits), so it
-		// does not take the free slots before the rest of its band (admit.releaseSlotsForWaits).
-		// A member whose waits all ended takes them like the rest of its part.
+		// The promotion passes over a member that still waits on an issue (its Waits) or on its
+		// worker's declared wait (its WaitingOn), so it does not take the free slots before the
+		// rest of its band (admit.releaseSlotsForWaits). A member whose waits all ended takes them
+		// like the rest of its part.
+		if entry.Kind == record.LineWaitingOnIssue && entry.WaitingOn != "" {
+			return came + ". " + place + "." + takesItsRowBack
+		}
 		if entry.Kind == record.LineWaitingOnIssue && len(entry.Waits) > 0 {
 			return came + ". " + place + "." + waitsItsTurn
 		}
@@ -157,6 +180,37 @@ const holdsItsSlot = " It already holds its admission slot, so it resumes at the
 // the clause says that it takes one by itself after the wait instead. It opens on a space for
 // the reason holdsItsSlot does. The rule is admit.releaseSlotsForWaits.
 const waitsItsTurn = " The promotion passes over it while that wait lasts, and after the wait it takes a free slot again by itself."
+
+// takesItsRowBack is the last clause of a member whose worker's declared wait gave its slot back
+// and still stands (record.LineEntry.WaitingOn): the promotion passes over it while the wait
+// lasts, and its return is within its admitted run, so it takes its row back whatever the cap
+// (admit's capHold). It opens on a space for the reason holdsItsSlot does.
+const takesItsRowBack = " The promotion passes over it while that wait lasts, and when the wait ends it takes its row back whether or not one is free."
+
+// operatorHoldsItsTree is the last clause of a root waiting in the line for its tree to be opened
+// (record.LineQueuedRoot) whose tree the operator holds: an operator spawn opened that tree under
+// the root's key and its cleanup has not confirmed (record.OperatorHoldsTree's rule,
+// treelifecycle.Lifecycle.HeldByOperator, over the lifecycle the pass read). The promotion cannot
+// open a workflow tree under that lifetime: admission records record.PassedOperatorTree while no
+// close has reserved its cleanup (treelifecycle.ErrAuthorityHeld), and record.PassedTreeCleanup
+// once the operator's close has (treelifecycle.ErrCleanupReserved), and the clause stands in both,
+// since the confirmation of that close is what ends either. So the root's next move is the
+// operator's close of that tree, and no slot that frees moves it before then. It is added to
+// whichever sentence the member reads (operatorHeldReason), and opens on a space for the reason
+// holdsItsSlot does.
+const operatorHoldsItsTree = " The operator holds its tree: an operator spawn opened that tree under this root's key and its cleanup has not confirmed, so the promotion passes over it until the operator's close of that tree confirms its cleanup."
+
+// operatorHeldReason is reason, the sentence the member of the line entry stands for reads, with
+// operatorHoldsItsTree after it where entry is a root waiting for its tree to be opened and
+// lifecycles, the pass's tree lifecycles by root key (record.LineFacts.Lifecycles), say the
+// operator holds that tree. A sentence that renders nothing stays empty, as the member is then
+// served no reason at all (waitingLineReason).
+func operatorHeldReason(reason string, entry record.LineEntry, lifecycles map[string]treelifecycle.Lifecycle) string {
+	if reason == "" || entry.Kind != record.LineQueuedRoot || !lifecycles[entry.Issue.Tree].HeldByOperator() {
+		return reason
+	}
+	return reason + operatorHoldsItsTree
+}
 
 // englishOrdinal is n as a person writes a place: 1st, 2nd, 3rd and `th` for the rest, with 11,
 // 12 and 13 taking `th` whatever their last digit says — so 11th, 12th and 13th, and 21st, 22nd,

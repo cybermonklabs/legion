@@ -656,11 +656,9 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			writeError(w, r, apicode.InvalidSuggestion, "accept and reject require a suggestion")
 			return
 		}
-		// Both write the suggestion's document, so a document its delete marked refuses both,
-		// 410 ARTIFACT_DELETED, before the suggestion's own state is read: the decision is the
-		// document's to take once it is restored. The mark is read under the owner's lock
-		// lockedComment took, which the delete and the restore take too. A resolve writes no
-		// document text and stands.
+		// Both write the suggestion's document, so a document an earlier build's delete marked
+		// refuses both, 410 ARTIFACT_DELETED, before the suggestion's own state is read. No route
+		// of this build writes or clears the mark. A resolve writes no document text and stands.
 		if comment.Anchor != nil {
 			if _, err := loadLiveArtifactRowByID(r.Context(), tx, comment.Anchor.ArtifactID); err != nil {
 				s.writeHandlerError(w, r, err)

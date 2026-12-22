@@ -30,7 +30,7 @@ import (
 // configuration names its gh directory (Config.GHDir) reads the files there and
 // not under the start's LEGION_GH_OWNERS_DIR. Each case has its own files and its own launcher,
 // and no case reads the clock against a span of its own: each waits for an answer, or for a read
-// the start made, under the test binary's deadline (testwait) and reads what the answer says.
+// the start made, with testwait.Receive or testwait.Eventually, and reads what the answer says.
 func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testing.T) {
 	// Not parallel: it writes the package variable credentialPoll, which every start's wait reads;
 	// its cases run beside each other.
@@ -391,7 +391,7 @@ func TestAStopReadBeforeAnAnswerTheLauncherCannotWriteEndsItsGeneration(t *testi
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	served := make(chan error, 1)
-	go func() { served <- m.serve(ctx, end.Addr().String()) }()
+	go func() { _, err := m.serve(ctx, end.Addr().String()); served <- err }()
 	conn := acceptRole(t, end)
 	conn.acknowledge()
 	daemon <- conn.conn
@@ -436,7 +436,7 @@ func TestAStopTheReaderDecodedAsServeReturnsEndsItsGeneration(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	served := make(chan error, 1)
-	go func() { served <- m.serve(ctx, end.Addr().String()) }()
+	go func() { _, err := m.serve(ctx, end.Addr().String()); served <- err }()
 	conn := acceptRole(t, end)
 	conn.acknowledge()
 	conn.send(shimwire.LauncherStart{ID: "start-1", Generation: 1, Argv: []string{"/bin/sh", "-c", "exec sleep 600"},
@@ -491,7 +491,7 @@ func TestAStopTheLauncherRefusesEndsNoStartsWait(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	go func() { _ = m.serve(ctx, end.Addr().String()) }()
+	go func() { _, _ = m.serve(ctx, end.Addr().String()) }()
 	conn := acceptRole(t, end)
 	conn.acknowledge()
 	root := t.TempDir()

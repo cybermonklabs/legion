@@ -2,6 +2,7 @@ package admit
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -9,11 +10,15 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // slotlessRoot records key as a root of a live tree of its own, standing in stands with the
@@ -29,22 +34,31 @@ func slotlessRoot(t *testing.T, pool *pgxpool.Pool, key string, stands phase.Pha
 }
 
 // runStart finishes the oldest supervise start row of issue, as that row's lifecycle lane does
-// once it has delivered the task. A lane runs one row of an issue at a time, oldest first
-// (record.Store's outboxInOrder), so a reading of what the next start may do runs the start
-// before it first.
+// once it has delivered the task, and tells the workflow core the start reached its claim where the
+// row carries the core's owed effect, as the lane's delivery does (the daemon's owedDelivered): every
+// start of a step is the core's to owe, and an owe nothing reports delivered stays
+// owed, so the core answers a later start of the task at that place "already owed". A lane runs one
+// row of an issue at a time, oldest first (record.Store's outboxInOrder), so a reading of what the
+// next start may do runs the start before it first. The delivery takes the fact lock, as a fact's
+// writer's does, so its transaction is on a connection counted in facts (countedFixturePool,
+// pg.ClassFacts).
 func runStart(t *testing.T, pool *pgxpool.Pool, issue string) {
 	t.Helper()
-	inTx(t, pool, func(tx pgx.Tx) {
-		ctx := context.Background()
-		var id int64
-		if err := tx.QueryRow(ctx, `select id from outbox where issue = $1 and kind = 'supervise'
-			and payload->>'op' = 'start' order by id limit 1`, issue).Scan(&id); err != nil {
-			t.Fatalf("read the oldest start of %s: %v", issue, err)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+		var id, owed int64
+		if err := tx.QueryRow(ctx, `select id, coalesce((payload->>'owedEffect')::bigint, 0) from outbox where issue = $1 and kind = 'supervise'
+			and payload->>'op' = 'start' order by id limit 1`, issue).Scan(&id, &owed); err != nil {
+			return fmt.Errorf("read the oldest start of %s: %w", issue, err)
 		}
 		if err := record.NewStore().FinishOutbox(ctx, tx, id, ""); err != nil {
-			t.Fatalf("finish the start %d of %s: %v", id, issue, err)
+			return fmt.Errorf("finish the start %d of %s: %w", id, issue, err)
 		}
-	})
+		return engine.OwedStartFinished(ctx, tx, record.OwedStart{Issue: issue, OwedEffect: owed})
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // theOneStart is the one supervise start row issue holds, which every reading of a start below
@@ -129,7 +143,7 @@ func TestAcceptingRetroAndMergingRunWithNoSlot(t *testing.T) {
 	applyFact(t, pool, admission, "sign-off", intake.SignOff{Issue: accepted, By: by, Generation: generation, Entry: entry})
 
 	if got := issue(t, pool, accepted); got.Phase != phase.Retro {
-		t.Fatalf("the accepted issue = %#v, want it in retro: the acceptance is its task's last step (it has no plan rows, so it walks the default steps), and the sign-off moves it there", got)
+		t.Fatalf("the accepted issue = %#v, want it in retro: the acceptance is its task's last step (it walks the default plan its seed writes), and the sign-off moves it there", got)
 	}
 	if holdsSlot(t, pool, accepted) {
 		t.Fatalf("rows = %#v, want %s holding none: its work is past its review", slots(t, pool), accepted)
@@ -145,7 +159,7 @@ func TestAcceptingRetroAndMergingRunWithNoSlot(t *testing.T) {
 	// The retro's own worker reports it finished, which starts the merger.
 	runStart(t, pool, accepted)
 	applyFact(t, pool, admission, "retro-complete", intake.HandoffComplete{Issue: accepted, Role: claim.RoleImplementer,
-		Generation: 1, Claim: "claim-" + accepted, Commit: "retro-head"})
+		Generation: 1, Claim: roleToken(t, accepted, claim.RoleImplementer), Commit: "retro-head"})
 
 	if got := issue(t, pool, accepted); got.Phase != phase.Merging {
 		t.Fatalf("the accepted issue = %#v, want it merging: its retro completion moves it there", got)
@@ -313,7 +327,7 @@ func TestAReturnFromAcceptingToReviewingWaitsForASlot(t *testing.T) {
 // no row for the repair to find (admit's resumeSlottedWorkers).
 // The retro's implementer and the merger are started again, exactly as a row holder's worker is,
 // and nothing else would ever start them: the start their transition wrote has been finished
-// without acting, so the entry their phases row names is one their claim was never given
+// without acting, so the entry their runs stand on is one their claim was never given
 // (workflow.OwedEntry), which is what a worker that lost its task is on the entry model.
 //
 // What the repair does not reach is an issue at work that holds no row, because it waits in the
@@ -341,15 +355,9 @@ func TestTheRepairReachesAWorkerInASlotlessPhase(t *testing.T) {
 	for _, row := range rows {
 		seedTreeAndMember(t, pool, row.root, row.key, row.stands, 1, false)
 		// A worker the daemon suspended holds no task it still works, and its claim was queued no
-		// task of the entry its phases row names, which is the state this repair exists for.
+		// task of the entry its run stands on, which is the state this repair exists for.
 		token := putWorkerClaim(t, pool, row.root, row.key, row.role, 1, supervise.StateSuspended, supervise.SuspendedByDaemon)
-		inTx(t, pool, func(tx pgx.Tx) {
-			if err := record.NewStore().PutPhase(context.Background(), tx, record.PhaseRow{Issue: row.key,
-				Role: row.role, Claim: token, Entry: seededEntry, EntryTask: seededEntryTask(row.key),
-				EntryRaisedAt: fixedNow}); err != nil {
-				t.Fatalf("record the %s's phases row of %s: %v", row.role, row.key, err)
-			}
-		})
+		seedStandingEntry(t, pool, record.PhaseRow{Issue: row.key, Role: row.role, Claim: token}, seededEntry, seededEntryTask(row.key), fixedNow)
 		if starts := startsOf(t, pool, row.key); len(starts) != 0 {
 			t.Fatalf("the starts of %s before the pass = %+v, want none: the row's own premise", row.key, starts)
 		}

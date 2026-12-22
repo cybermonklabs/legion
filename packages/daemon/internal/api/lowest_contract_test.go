@@ -2,7 +2,6 @@ package api
 
 import (
 	"encoding/json"
-	"net/http"
 	"net/http/httptest"
 	"testing"
 
@@ -119,12 +118,12 @@ func TestTheStateReportsTheSnapshotsOwnClaimsAndNotTheFixturesValue(t *testing.T
 		t.Fatalf("the fixture's lowest plugin contract is %v, want the floor; this proves nothing", fixture.LowestPluginContract)
 	}
 	server := NewServer("127.0.0.1", 8437, Options{
-		Steps: config.DesignGateRootIssues.Steps(),
+		Steps: config.DesignGateRootIssues.Steps(), OperatorToken: testOperatorToken,
 		State: fakeSource{state: fixture, claims: podClaims(DaemonAPIVersion())}, StateTransactions: &fakeStateTransactions{tx: &fakeTx{}},
 	})
 	recorder := httptest.NewRecorder()
 
-	server.Handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil))
+	server.Handler.ServeHTTP(recorder, operatorRead("/legion/v1/state"))
 
 	reported, carried := lowestServed(t, recorder.Body.Bytes())
 	if !carried || reported != DaemonAPIVersion() {

@@ -1,0 +1,273 @@
+{
+  "config": {
+    "rootDir": "/__w/legion/legion/packages/dispatch/e2e",
+    "version": "1.64.1",
+    "projects": [
+      {
+        "name": "chromium",
+        "testDir": "/__w/legion/legion/packages/dispatch/e2e"
+      },
+      {
+        "name": "iphone",
+        "testDir": "/__w/legion/legion/packages/dispatch/e2e"
+      }
+    ]
+  },
+  "suites": [
+    {
+      "title": "pipeline.e2e.ts",
+      "file": "pipeline.e2e.ts",
+      "line": 0,
+      "column": 0,
+      "specs": [
+        {
+          "title": "the Pipeline rail entry opens the page",
+          "ok": true,
+          "tags": [],
+          "id": "48e31739de46f4cbe37e-09813b4ef26554df26a5",
+          "file": "pipeline.e2e.ts",
+          "line": 8,
+          "column": 1,
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": null,
+              "projectName": "chromium",
+              "status": "expected",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 2005,
+                  "errors": [],
+                  "retry": 0,
+                  "startTime": "2026-12-17T11:45:47.724Z",
+                  "annotations": [],
+                  "attachments": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "the Pipeline page shows each stage's timing and the failing jobs @pr",
+          "ok": false,
+          "tags": ["pr"],
+          "id": "48e31739de46f4cbe37e-ba8d6872d88261dbe36b",
+          "file": "pipeline.e2e.ts",
+          "line": 27,
+          "column": 1,
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": null,
+              "projectName": "chromium",
+              "status": "unexpected",
+              "results": [
+                {
+                  "workerIndex": 1,
+                  "parallelIndex": 1,
+                  "status": "failed",
+                  "duration": 4210,
+                  "retry": 0,
+                  "startTime": "2026-12-17T11:47:00.120Z",
+                  "annotations": [],
+                  "attachments": [],
+                  "errors": [
+                    {
+                      "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoHaveText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator: getByTestId('pipeline-failing-jobs')\nExpected: \u001b[32m\"3 failing jobs\"\u001b[39m\nReceived: \u001b[31m\"2 failing jobs\"\u001b[39m\nTimeout: 10000ms",
+                      "location": {
+                        "file": "/__w/legion/legion/packages/dispatch/e2e/pipeline.e2e.ts",
+                        "line": 61,
+                        "column": 5
+                      }
+                    }
+                  ]
+                },
+                {
+                  "workerIndex": 1,
+                  "parallelIndex": 1,
+                  "status": "failed",
+                  "duration": 4210,
+                  "retry": 1,
+                  "startTime": "2026-12-17T11:47:01.120Z",
+                  "annotations": [],
+                  "attachments": [],
+                  "errors": [
+                    {
+                      "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoHaveText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator: getByTestId('pipeline-failing-jobs')\nExpected: \u001b[32m\"3 failing jobs\"\u001b[39m\nReceived: \u001b[31m\"2 failing jobs\"\u001b[39m\nTimeout: 10000ms",
+                      "location": {
+                        "file": "/__w/legion/legion/packages/dispatch/e2e/pipeline.e2e.ts",
+                        "line": 61,
+                        "column": 5
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "a pipeline with no staging end-to-end gate omits its card",
+          "ok": true,
+          "tags": [],
+          "id": "48e31739de46f4cbe37e-fc8d0aca64ea33926146",
+          "file": "pipeline.e2e.ts",
+          "line": 99,
+          "column": 1,
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": null,
+              "projectName": "chromium",
+              "status": "flaky",
+              "results": [
+                {
+                  "workerIndex": 1,
+                  "parallelIndex": 1,
+                  "status": "failed",
+                  "duration": 4210,
+                  "retry": 0,
+                  "startTime": "2026-12-17T11:47:00.120Z",
+                  "annotations": [],
+                  "attachments": [],
+                  "errors": [
+                    {
+                      "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoHaveText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator: getByTestId('pipeline-failing-jobs')\nExpected: \u001b[32m\"3 failing jobs\"\u001b[39m\nReceived: \u001b[31m\"2 failing jobs\"\u001b[39m\nTimeout: 10000ms",
+                      "location": {
+                        "file": "/__w/legion/legion/packages/dispatch/e2e/pipeline.e2e.ts",
+                        "line": 61,
+                        "column": 5
+                      }
+                    }
+                  ]
+                },
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 1338,
+                  "errors": [],
+                  "retry": 1,
+                  "startTime": "2026-12-17T11:45:49.750Z",
+                  "annotations": [],
+                  "attachments": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "the pipeline API gives an agent the same numbers",
+          "ok": true,
+          "tags": [],
+          "id": "48e31739de46f4cbe37e-48049c6d71bd99c77562",
+          "file": "pipeline.e2e.ts",
+          "line": 112,
+          "column": 1,
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": null,
+              "projectName": "chromium",
+              "status": "skipped",
+              "results": [
+                {
+                  "workerIndex": 3,
+                  "parallelIndex": 3,
+                  "status": "skipped",
+                  "duration": 0,
+                  "errors": [],
+                  "retry": 0,
+                  "startTime": "2026-12-17T11:45:49.779Z",
+                  "annotations": [],
+                  "attachments": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "the Pipeline page stacks its cards in one column on a phone @phone @phone-only",
+          "ok": false,
+          "tags": ["phone", "phone-only"],
+          "id": "48e31739de46f4cbe37e-8816d00157c99891539f",
+          "file": "pipeline.e2e.ts",
+          "line": 75,
+          "column": 1,
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": null,
+              "projectName": "iphone",
+              "status": "unexpected",
+              "results": [
+                {
+                  "workerIndex": 1,
+                  "parallelIndex": 1,
+                  "status": "failed",
+                  "duration": 4210,
+                  "retry": 0,
+                  "startTime": "2026-12-17T11:47:00.120Z",
+                  "annotations": [],
+                  "attachments": [],
+                  "errors": [
+                    {
+                      "message": "Error: page.goto: net::ERR_CONNECTION_REFUSED at http://127.0.0.1:41983/pipeline",
+                      "location": {
+                        "file": "/__w/legion/legion/packages/dispatch/e2e/pipeline.e2e.ts",
+                        "line": 61,
+                        "column": 5
+                      }
+                    }
+                  ]
+                },
+                {
+                  "workerIndex": 1,
+                  "parallelIndex": 1,
+                  "status": "failed",
+                  "duration": 4210,
+                  "retry": 1,
+                  "startTime": "2026-12-17T11:47:01.120Z",
+                  "annotations": [],
+                  "attachments": [],
+                  "errors": [
+                    {
+                      "message": "Error: page.goto: net::ERR_CONNECTION_REFUSED at http://127.0.0.1:41983/pipeline",
+                      "location": {
+                        "file": "/__w/legion/legion/packages/dispatch/e2e/pipeline.e2e.ts",
+                        "line": 61,
+                        "column": 5
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "errors": [],
+  "stats": {
+    "startTime": "2026-12-17T11:45:14.831Z",
+    "duration": 513473.2619628906,
+    "expected": 1,
+    "skipped": 1,
+    "unexpected": 2,
+    "flaky": 1
+  }
+}

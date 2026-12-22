@@ -88,6 +88,11 @@ compose_resolves() {
       awk -v key="$name=" 'index($0, key) == 1 && !found { print substr($0, length(key) + 1); found = 1 }'
   )
 }
+# Read the image a plain Compose command would use after the deployer has exited.
+compose_dispatch_image() {
+  "$docker_direct" compose -f "$compose/dispatch.compose.yml" config --format json |
+    jq -er '.services.dispatch.image'
+}
 # good_deploy NAME VAR=value... deploys with the login check's callback right, so only a check that
 # dials the wrong port, or a write Compose reads otherwise, can stop it. NAME is the row's.
 good_deploy() {
@@ -103,7 +108,7 @@ good_deploy() {
     fail "$name: a good deploy did not land, or was rolled back"
   fi
   tag=$(compose_resolves ENVOY_IMAGE_TAG "$@")
-  [[ "$tag" == new-image ]] || fail "$name: Compose resolves ENVOY_IMAGE_TAG to '$tag' after the deploy, not new-image"
+  [[ "$tag" == "$default_ref" ]] || fail "$name: Compose resolves ENVOY_IMAGE_TAG to '$tag' after the deploy, not '$default_ref'"
   [[ $(grep -cE '^[[:space:]]*(export[[:space:]]+)?ENVOY_IMAGE_TAG[[:space:]]*=' "$compose/.env") == 1 ]] ||
     fail "$name: more than one line sets ENVOY_IMAGE_TAG after the deploy"
   # The schema record the deployer wrote is the value Compose reads back.
@@ -293,12 +298,12 @@ with_line DISPATCH_PORT "DISPATCH_PORT=\${PORT_FROM_SHELL}"
 good_deploy 'DISPATCH_PORT=${PORT_FROM_SHELL}' PORT_FROM_SHELL=9123 AUTODEPLOY_TEST_PORT=9123
 printf 'PASS: %s\n' "DISPATCH_PORT=\${PORT_FROM_SHELL} is read from the deployer's environment as Compose resolves it, and a good deploy lands"
 # The tag an operator wrote as `export ENVOY_IMAGE_TAG="old-image"` is read as old-image, and the
-# deploy's write leaves Compose reading new-image from one line, not the operator's line.
+# deploy's write leaves Compose reading the pinned reference from one line, not the operator's line.
 fresh_env
 with_line ENVOY_IMAGE_TAG 'export ENVOY_IMAGE_TAG="old-image"'
 good_deploy 'export ENVOY_IMAGE_TAG="old-image"'
 [[ "$output" == *"(deployed old-image)"* ]] || fail 'the deployer did not read export ENVOY_IMAGE_TAG="old-image" as old-image'
-printf 'PASS: %s\n' 'export ENVOY_IMAGE_TAG="old-image" is read as old-image, and the deploy leaves one line that sets ENVOY_IMAGE_TAG, to new-image'
+printf 'PASS: %s\n' 'export ENVOY_IMAGE_TAG="old-image" is read as old-image, and the deploy leaves one line with the pinned reference'
 # A DISPATCH_PORT Compose resolves to no port is refused before the backup.
 fresh_env
 with_line DISPATCH_PORT 'DISPATCH_PORT=not-a-port'
@@ -398,10 +403,11 @@ printf 'PASS: %s\n' 'a start keeps a staging file younger than a minute and dele
 # nothing else in the directory. A TERM exits the deployer and its EXIT trap removes the file.
 # Under Bazel this harness runs in a copy of its declared files (bazel/sh/harness.sh), which no git
 # repository holds, so git reads the checkout's ignore rules: the checkout is where the runfiles'
-# .bazelrc links to, as bazel/sh/checkout.sh finds it, and the target declares both .gitignore
+# .bazelversion links to, as bazel/sh/checkout.sh finds it, and the target declares both .gitignore
 # files that hold rules for the directory.
 if [[ -n ${TEST_SRCDIR:-} ]]; then
-  repo_root=$(dirname "$(readlink -f "$TEST_SRCDIR/_main/.bazelrc")")
+  pins=$(readlink -e "$TEST_SRCDIR/_main/.bazelversion") || fail 'no .bazelversion runfile: the target holds //:bazel_pins'
+  repo_root=$(dirname "$pins")
 else
   repo_root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 fi

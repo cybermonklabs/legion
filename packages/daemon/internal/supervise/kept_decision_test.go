@@ -25,6 +25,7 @@ const keptDecision = `{"decisions":[{"ref":"dispatch://LEGION-208/ask/ask-1","at
 // which hand no phase entry. A row runs again whenever a failure follows its delivery
 // (record.Store.RetryOutbox leaves it unleased), and the claim declines it by that record alone.
 func TestAKeptDecisionOfAStartRowReachesItsClaimOnce(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	start := RequestDeliver{Claim: testToken, Task: "a person decided: dispatch://LEGION-208/ask/ask-1",

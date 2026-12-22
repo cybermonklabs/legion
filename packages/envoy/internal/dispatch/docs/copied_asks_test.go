@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -335,19 +336,24 @@ func TestCopiedAskSourcesAreTheDocumentOwnersOwn(t *testing.T) {
 // (pmdoc.TypedBlockIDAttribute), an id written `id="…"` included: a document of the same owner
 // whose latest version holds the block is a copy, and one holding another block is not. Nor is one
 // holding a plan task under the ask's block id, whose opener, `:::plan_task{…}`, holds `ask{` and
-// the id but not askOpenerMark.
+// the id but none of pmdoc.WaitingOpeners. An id holding LIKE's wildcards matches them as written:
+// a block under an id that `%` or `_` would match unescaped is no copy.
 func TestTheCopiesOfAnAskAreFoundByItsBlockIDAsWritten(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
 	ask := func(id string) string {
 		return ":::ask{" + pmdoc.TypedBlockIDAttribute(id) + " urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"
 	}
-	for _, id := range []string{"plain", "a b", `a"b`, "100%_done"} {
+	decoys := map[string]string{"100%_done": "100-done", "q_1": "qx1"}
+	for _, id := range []string{"plain", "a b", `a"b`, "100%_done", "q_1"} {
 		t.Run(id, func(t *testing.T) {
 			source := createIssueDocument(t, service.store, 1, "Context\n\n"+ask(id))
 			copied := createIssueDocument(t, service.store, 1, "Copy\n\n"+ask(id))
 			createIssueDocument(t, service.store, 1, "Other\n\n"+ask(id+"-other"))
 			createIssueDocument(t, service.store, 1, "Plan\n\n:::plan_task{"+pmdoc.TypedBlockIDAttribute(id)+"}\nRead the version.\n:::\n")
+			if decoy, ok := decoys[id]; ok {
+				createIssueDocument(t, service.store, 1, "Decoy\n\n"+ask(decoy))
+			}
 			ctx := context.Background()
 			tx, err := service.store.Pool.Begin(ctx)
 			if err != nil {
@@ -361,6 +367,41 @@ func TestTheCopiesOfAnAskAreFoundByItsBlockIDAsWritten(t *testing.T) {
 			}
 			if !slices.Equal(found, []string{copied}) {
 				t.Fatalf("copies of the ask under %q = %v, want only %s", id, found, copied)
+			}
+		})
+	}
+}
+
+// Under a manifest where ask and poll both wait on a person, ask first, the copies of an ask are
+// found by its block's opener whichever of the two types the block is: copyOpenerArgs takes the
+// openers of each waiting type (pmdoc.WaitingOpeners), not only the first's or the last's.
+//
+//nolint:paralleltest // installs pmdoc's process-wide block schema.
+func TestTheCopiesOfABlockOfEachWaitingTypeAreFound(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, pmdoctest.BothWaitingSchema("poll"))
+	if types := pmdoc.WaitingTypes(); !slices.Equal(types, []string{"ask", "poll"}) {
+		t.Fatalf("the waiting types are %q, want ask then poll", types)
+	}
+	service, _ := newTestService(t)
+	for _, typ := range []string{"ask", "poll"} {
+		t.Run(typ, func(t *testing.T) {
+			id := typ + "-block"
+			block := ":::" + typ + "{#" + id + " urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"
+			source := createIssueDocument(t, service.store, 1, "Context\n\n"+block)
+			copied := createIssueDocument(t, service.store, 1, "Copy\n\n"+block)
+			ctx := context.Background()
+			tx, err := service.store.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+			defer tx.Rollback(ctx)
+			issue := "DOC-1"
+			found, err := copiesOf(ctx, tx, documentAsks{artifactID: source, owner: artifactOwner{IssueKey: &issue}, asks: []model.Ask{{BlockID: &id}}})
+			if err != nil {
+				t.Fatalf("copiesOf: %v", err)
+			}
+			if !slices.Equal(found, []string{copied}) {
+				t.Fatalf("copies of the %s block %s = %v, want only %s", typ, id, found, copied)
 			}
 		})
 	}

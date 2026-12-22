@@ -1,8 +1,9 @@
-package record
+package record_test
 
 import (
 	"context"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // owedStartRow is a worker start that waits for its issue's admission slot, as a transition
@@ -47,7 +49,7 @@ func TestALapsedLeaseLeavesTheStartOwedAndItsRowTakenOutByTheNextStart(t *testin
 	records := NewStore()
 	const issue = "LEGION-208"
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issueFixture(issue)))
+		seedAt(t, tx, issueFixture(issue), phase.Implementing)
 		must(t, records.Enqueue(ctx, tx, owedStartRow(t, issue, "Implement the change.")))
 		if _, err := tx.Exec(ctx, `update outbox set lease_token = 'lane', lease_until = now() - interval '1 hour'
 			where issue = $1 and kind = 'supervise'`, issue); err != nil {
@@ -87,7 +89,7 @@ func TestEnqueueStartLeavesARowALaneTakesWhileItRuns(t *testing.T) {
 	records := NewStore()
 	const issue = "LEGION-208"
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issueFixture(issue)))
+		seedAt(t, tx, issueFixture(issue), phase.Implementing)
 		must(t, records.Enqueue(ctx, tx, owedStartRow(t, issue, "Implement the change.")))
 	})
 
@@ -162,7 +164,7 @@ func TestEnqueueStartTakesTheOlderOfTwoOwedRows(t *testing.T) {
 	younger := owedStartRow(t, issue, "Implement what the red asked for.")
 	younger.CreatedAt = older.CreatedAt.Add(time.Minute)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issueFixture(issue)))
+		seedAt(t, tx, issueFixture(issue), phase.Implementing)
 		must(t, records.Enqueue(ctx, tx, older))
 		must(t, records.Enqueue(ctx, tx, younger))
 
@@ -223,7 +225,7 @@ func TestAStartThatReplacesAnOwedStartKeepsItsStartAtTheBranch(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			inTx(t, st, func(tx pgx.Tx) {
-				must(t, records.PutIssue(ctx, tx, issueFixture(tc.issue)))
+				seedAt(t, tx, issueFixture(tc.issue), phase.Implementing)
 				must(t, records.Enqueue(ctx, tx, owedStartRowAt(t, tc.issue, "Implement the change.", tc.owedGeneration, tc.owed)))
 				must(t, records.EnqueueStart(ctx, tx, owedStartRowAt(t, tc.issue, "Implement the change again.", generation, tc.start)))
 
@@ -252,6 +254,77 @@ func TestAStartThatReplacesAnOwedStartKeepsItsStartAtTheBranch(t *testing.T) {
 				}
 				if got := starts[0].StartAt; (got == nil) != (tc.want == nil) || got != nil && *got != *tc.want {
 					t.Fatalf("the start of %s starts its working copy at %+v, want %+v", tc.issue, got, tc.want)
+				}
+			})
+		})
+	}
+}
+
+// owedEffectStartRow is an owed worker start of issue's implementer at generation 4 handing the
+// work of entry, which carries the workflow core's owed effect (SuperviseRequest.OwedEffect, with
+// its obligation) where effect is above 0.
+func owedEffectStartRow(t *testing.T, issue, task string, entry, effect int64) OutboxRow {
+	t.Helper()
+	start := SuperviseRequest{Op: "start", Tree: issue, Role: claim.RoleImplementer, Phase: phase.Implementing, Generation: 4, Task: task,
+		NeedsSlot: true, Entry: entry}
+	if effect > 0 {
+		start.OwedEffect, start.ObligationGeneration = effect, 4
+		start.Obligation = &ObligationRef{Kind: "step", Subject: issue + "/default/2/implementer/" + strconv.FormatInt(entry, 10), Episode: effect}
+	}
+	row, err := NewOutboxRow(issue, start, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("build the owed start of %s: %v", issue, err)
+	}
+	return row
+}
+
+// A start written in place of an owed start of the same task, role, phase, generation and entry,
+// which carries no owed effect of its own, keeps the workflow core's owed effect the replaced start
+// carried (SuperviseRequest.OwedEffect, Obligation, ObligationGeneration): three writers write a
+// start over the one owed while they send the same run's entry again (the engine's restart, the
+// boot's resume and the silence repair), and the outbox tells the core a start was delivered only
+// by the effect its row carries, so a replacement that dropped it left the core owing a start whose
+// delivery no claim would ever report, which the core then reads as the live start of that step.
+//
+// The controls: a start of another entry keeps no effect of the replaced one, and a start that
+// carries an effect of its own keeps its own.
+func TestAStartThatReplacesAnOwedStartOfTheSameEntryKeepsItsOwedEffect(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	for _, tc := range []struct {
+		name       string
+		issue      string
+		entry, own int64
+		want       int64
+	}{
+		{name: "a resend of the same entry carrying no effect", issue: "LEGION-311", entry: 3, want: 17},
+		{name: "a start of another entry", issue: "LEGION-312", entry: 4},
+		{name: "a start carrying an effect of its own", issue: "LEGION-313", entry: 3, own: 21, want: 21},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inTx(t, st, func(tx pgx.Tx) {
+				seedAt(t, tx, issueFixture(tc.issue), phase.Implementing)
+				must(t, records.Enqueue(ctx, tx, owedEffectStartRow(t, tc.issue, "Implement the change.", 3, 17)))
+				must(t, records.EnqueueStart(ctx, tx, owedEffectStartRow(t, tc.issue, "Implement the change again.", tc.entry, tc.own)))
+
+				var body []byte
+				var id int64
+				if err := tx.QueryRow(ctx, `select id, payload from outbox where issue = $1 and kind = 'supervise'`, tc.issue).Scan(&id, &body); err != nil {
+					t.Fatalf("read the one start of %s: %v", tc.issue, err)
+				}
+				payload, err := DecodeOutboxPayload(OutboxRow{ID: id, Kind: OutboxKindSupervise, Issue: tc.issue, Payload: body})
+				if err != nil {
+					t.Fatalf("decode the start of %s: %v", tc.issue, err)
+				}
+				start := payload.(SuperviseRequest)
+				if start.Task != "Implement the change again." || start.Entry != tc.entry {
+					t.Fatalf("the start of %s = %+v, want the one the second start wrote in place of the owed one", tc.issue, start)
+				}
+				if start.OwedEffect != tc.want || (tc.want == 0) != (start.Obligation == nil) ||
+					start.Obligation != nil && (start.Obligation.Episode != tc.want || start.ObligationGeneration != 4) {
+					t.Fatalf("the start of %s carries the owed effect %d, obligation %+v of generation %d; want effect %d",
+						tc.issue, start.OwedEffect, start.Obligation, start.ObligationGeneration, tc.want)
 				}
 			})
 		})
@@ -306,4 +379,96 @@ func TestEnqueueStartCopiesNoWaitForThePodToTheRowItWrites(t *testing.T) {
 			})
 		})
 	}
+}
+
+// OwedStarts projects the task/run fence without dropping rows admission must finish.
+// The projection must leave each row's FIFO, write mark and expired lease identity intact.
+func TestOwedStartsProjectsItsRunFenceWithoutLosingStaleRowsOrQueueMetadata(t *testing.T) {
+	t.Parallel()
+	ctx, st, records := context.Background(), migratedStore(t), NewStore()
+	const key = "LEGION-208"
+	const tester claim.Token = "legion-legion-legion-208-tester"
+	inTx(t, st, func(tx pgx.Tx) {
+		issue := seedAt(t, tx, issueFixture(key), phase.Testing)
+		base := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Hour)
+		var ids, marks []int64
+		var times []time.Time
+		for i, tc := range []struct {
+			name       string
+			claim      claim.Token
+			task       string
+			generation uint64
+			phase      phase.Phase
+			stands     bool
+		}{
+			{"current", tester, "default", issue.Generation, phase.Testing, true},
+			{"stale generation", tester, "default", issue.Generation - 1, phase.Testing, false},
+			{"another task", tester, "missing-task", issue.Generation, phase.Testing, false},
+			{"an ended run", "legion-legion-legion-208-implementer", "default", issue.Generation, phase.Implementing, false},
+		} {
+			row, err := NewOutboxRow(key, SuperviseRequest{Op: "start", Tree: key, Role: claim.RoleTester, Claim: tc.claim,
+				Generation: tc.generation, Phase: tc.phase, PlanTask: tc.task, Task: tc.name, NeedsSlot: true}, base)
+			must(t, err)
+			id, err := records.EnqueueID(ctx, tx, row)
+			must(t, err)
+			// EnqueueID stamps created_at itself, so the row's stored time is read back here.
+			var mark int64
+			var created time.Time
+			must(t, tx.QueryRow(ctx, `update outbox set lease_token = 'expired-lane', lease_until = now() - interval '1 hour'
+				where id = $1 returning write_mark, created_at`, id).Scan(&mark, &created))
+			ids, marks, times = append(ids, id), append(marks, mark), append(times, created)
+			owed, err := records.OwedStarts(ctx, tx, "LEGION")
+			must(t, err)
+			if len(owed) != i+1 {
+				t.Fatalf("OwedStarts dropped a stale row: %+v, want all %d queued rows", owed, i+1)
+			}
+			for j, got := range owed {
+				if got.ID != ids[j] || got.WriteMark != marks[j] || !got.CreatedAt.Equal(times[j]) || got.LeaseToken != "expired-lane" {
+					t.Fatalf("row %d projects %+v, want FIFO id %d, write mark %d, created %s and its expired lease", j, got, ids[j], marks[j], times[j])
+				}
+			}
+			got := owed[i]
+			if got.Claim != tc.claim || got.Stands != tc.stands {
+				t.Fatalf("%s projects claim %s, stands %t; want %s, stands %t", tc.name, got.Claim, got.Stands, tc.claim, tc.stands)
+			}
+		}
+	})
+}
+
+// A lane whose lease lapsed may be slow rather than dead, and every move it has left is matched
+// on the row it holds: it renews by the token alone, and finishes the row by the id and the
+// token. So a start written in place of a lapsed row takes that row out from under it. Left in
+// place, that lane could renew, deliver the earlier task it had already read, and then finish
+// the row now carrying the later one — deleting the later task with nothing to re-place it.
+func TestAStartOverALapsedOwedRowTakesItFromItsLane(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	const issue = "LEGION-910"
+	inTx(t, st, func(tx pgx.Tx) {
+		seedAt(t, tx, issueFixture(issue), phase.Implementing)
+		must(t, records.Enqueue(ctx, tx, owedStartRow(t, issue, "Implement the change.")))
+		if _, err := tx.Exec(ctx, `update outbox set lease_token = 'lane', lease_until = now() - interval '1 hour'
+			where issue = $1 and kind = 'supervise'`, issue); err != nil {
+			t.Fatalf("lapse the lease: %v", err)
+		}
+		var lapsed int64
+		if err := tx.QueryRow(ctx, `select id from outbox where issue = $1 and kind = 'supervise'`, issue).Scan(&lapsed); err != nil {
+			t.Fatalf("read the lapsed row: %v", err)
+		}
+		must(t, records.EnqueueStart(ctx, tx, owedStartRow(t, issue, "Implement the change again.")))
+		var id int64
+		var token string
+		var until *time.Time
+		if err := tx.QueryRow(ctx, `select id, lease_token, lease_until from outbox
+			where issue = $1 and kind = 'supervise'`, issue).Scan(&id, &token, &until); err != nil {
+			t.Fatalf("read the start the issue owes: %v", err)
+		}
+		if id == lapsed {
+			t.Fatalf("the later task is on row %d, the very row the lapsed lane holds: that lane can renew its lease, deliver the earlier task and delete the later one", id)
+		}
+		if token != "" || until != nil {
+			t.Fatalf("the start the issue owes carries lease %q until %v, want none: no lane holds a row nobody has claimed", token, until)
+		}
+	})
 }

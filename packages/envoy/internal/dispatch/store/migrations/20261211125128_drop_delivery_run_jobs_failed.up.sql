@@ -1,7 +1,10 @@
 -- pgmigrate:non-transactional
+-- replaces: 20261211125128_drop_delivery_run_jobs_failed.up.sql sha256:edcd37de50ef8ae114065f2c858f9f0ede84bcec62fc3bbbc2e5858f2443a99e
 -- delivery_run_jobs_failing (20261211100639) holds both failure and timed_out jobs. The earlier
 -- release's literal conclusion = 'failure' implies that wider predicate, so its unchanged read
 -- can use the replacement in this release and still answer only failure jobs.
+-- TestTheRunJobsReadsUseTheirIndexesOnEveryPlanAtScale checks that earlier statement's exact
+-- answers, and its indexed custom and generic plans, over 20,000 runs and 100,000 jobs.
 --
 -- A plain drop takes ACCESS EXCLUSIVE on delivery_run_jobs; while it waits behind an older
 -- transaction, new reads and writes queue behind it. Dropping concurrently instead takes

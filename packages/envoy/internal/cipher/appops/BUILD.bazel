@@ -1,0 +1,31 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "appops",
+    srcs = ["appops.go"],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/appops",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/githubname",
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/secrets",
+        "//packages/envoy/internal/cipher/secretstore",
+        "//packages/envoy/internal/cipher/wire",
+    ],
+)
+
+go_test(
+    name = "appops_test",
+    srcs = [
+        "appops_test.go",
+        "callof_test.go",
+    ],
+    embed = [":appops"],
+    deps = [
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/policy/policytest",
+        "//packages/envoy/internal/cipher/secretstore/memory",
+        "//packages/envoy/internal/cipher/secretstore/secretstoretest",
+        "//packages/envoy/internal/cipher/wire",
+    ],
+)

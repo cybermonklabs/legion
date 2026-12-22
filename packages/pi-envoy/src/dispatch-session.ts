@@ -1,22 +1,19 @@
 // The one builder of the session's Dispatch, for every request this plugin makes on the session's
-// own behalf: the extension's calls (`extensions/envoy.ts`) and AskGate's reads of a document
-// (`extensions/askgate/askgate.ts`). The configuration is resolved at each call, so a Dispatch that
-// moved — a new `dispatch.serverUrl` in the session's envoy.json, or a checkout's own
-// `.envoy/envoy.json` under the directory a gated command runs in — takes effect without a reload.
+// own behalf (`extensions/envoy.ts`). The configuration is resolved at each call, so a Dispatch
+// that moved — a new `dispatch.serverUrl` in the session's envoy.json, or a checkout's own
+// `.envoy/envoy.json` under the directory the request is made from — takes effect without a reload.
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config";
-import { dispatchServerUrls, linkBaseOf } from "@legion/envoy-client/dispatch-execute";
+import { linkBaseOf } from "@legion/envoy-client/dispatch-execute";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import {
   type SessionConfigFile,
   sessionDispatchSettings,
 } from "@legion/envoy-client/session-settings";
 
-/** A Dispatch client for one directory, the addresses a dashboard-URL `ref` may be on, and the
- *  base each link to Dispatch is built on (`linkBaseOf`, or undefined to print `dispatch://`
- *  references). */
+/** A Dispatch client for one directory, and the base each link to Dispatch is built on
+ *  (`linkBaseOf`, or undefined to print `dispatch://` references). */
 export interface DispatchSession {
   readonly client: DispatchClient;
-  readonly serverUrls: readonly string[];
   readonly linkBase?: string | undefined;
 }
 
@@ -45,7 +42,6 @@ export async function sessionDispatchClient(
     ? undefined
     : {
         client: new DispatchClient(config.url, config.credential, fetch, { ...limit, userAgent }),
-        serverUrls: dispatchServerUrls(config),
         linkBase: linkBaseOf(config.publicUrl ?? config.url),
       };
 }

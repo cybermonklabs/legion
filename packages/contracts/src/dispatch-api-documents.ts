@@ -177,18 +177,20 @@ export const ArtifactRenamedEventPayloadSchema = z
 
 export type ArtifactRenamedEventPayload = z.output<typeof ArtifactRenamedEventPayloadSchema>;
 
-/** `artifact.removed`: a document of an issue or a project was deleted. `artifact` is the
- *  document as it stood before the delete, and the event's actor and time say who deleted it and
- *  when. Dispatch keeps its rows: `artifact.restored` brings it back. */
+/** `artifact.removed`: a document of an issue was removed. `artifact` is the document as it stood
+ *  before the removal, and the event's actor and time say who removed it and when. The removal
+ *  keeps no row of the document; an earlier build of the marked delete appended this event when it
+ *  marked a document deleted and kept its rows. */
 export const ArtifactRemovedEventPayloadSchema = z
   .strictObject({ artifact: ArtifactSchema })
   .readonly();
 
 export type ArtifactRemovedEventPayload = z.output<typeof ArtifactRemovedEventPayloadSchema>;
 
-/** `artifact.restored`: a deleted document came back with every version, comment, ask, review
- *  and link it had. `artifact` is the document as the restore left it, live; the event's actor
- *  and time say who restored it and when. */
+/** `artifact.restored`: an earlier build of the marked delete brought a deleted document back with
+ *  every version, comment, ask, review and link it had. `artifact` is the document as the restore
+ *  left it, live; the event's actor and time say who restored it and when. This Dispatch restores
+ *  no document and appends no such event; the schema reads the events that build appended. */
 export const ArtifactRestoredEventPayloadSchema = z
   .strictObject({ artifact: ArtifactSchema })
   .readonly();

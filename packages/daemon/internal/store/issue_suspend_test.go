@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -15,9 +16,12 @@ import (
 func TestIssueSuspensionFencesReadmissionAndWaitsForAllStoredRoles(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name     string
-		issue    string
-		change   string
+		name   string
+		issue  string
+		change string
+		// seeds are the issues the case records before change runs, each standing at its Phase as
+		// its walk leaves it there (putRunIssue).
+		seeds    []record.Issue
 		state    supervise.ClaimState
 		start    int64
 		wantAct  bool
@@ -65,10 +69,9 @@ func TestIssueSuspensionFencesReadmissionAndWaitsForAllStoredRoles(t *testing.T)
 		// over by the root's lingering alone and the restart fence is the last thing between the
 		// close and the member's Sandbox: a queued start row the outbox will decline must not hold
 		// that Sandbox open either.
-		{name: "a member of a lingering tree", issue: childIssue, state: supervise.StateSuspended, change: `insert into issues
-			(key, tree, project, title, phase, generation, status, rank, linger_until, last_dispatch_seq)
-			values ('LEGION-209', 'LEGION-208', 'LEGION', 'member', 'implementing', 1, 'in_progress', 'B', null, 1);
-			insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (11,'supervise','LEGION-209','{"op":"start","tree":"LEGION-208","role":"implementer","generation":1}',0,now(),'')`, wantAct: true},
+		{name: "a member of a lingering tree", issue: childIssue, state: supervise.StateSuspended, seeds: []record.Issue{{Key: childIssue, Tree: rootIssue,
+			Project: "LEGION", Title: "member", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1}},
+			change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (11,'supervise','LEGION-209','{"op":"start","tree":"LEGION-208","role":"implementer","generation":1}',0,now(),'')`, wantAct: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := migratedStore(t)
@@ -88,6 +91,9 @@ func TestIssueSuspensionFencesReadmissionAndWaitsForAllStoredRoles(t *testing.T)
 				Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, State: tc.state, LastStartRow: tc.start}
 			if err := st.PutClaim(ctx, c); err != nil {
 				t.Fatal(err)
+			}
+			for _, seed := range tc.seeds {
+				putRunIssue(t, st, seed)
 			}
 			if tc.change != "" {
 				if _, err := st.Pool().Exec(ctx, tc.change); err != nil {
@@ -143,11 +149,8 @@ func TestAnIssueSuspensionWaitsForAnOpenRetroAfterItsCheckCloses(t *testing.T) {
 			st := migratedStore(t)
 			ctx := context.Background()
 			openLingeringTree(t, st)
-			if _, err := st.Pool().Exec(ctx, `insert into issues
-				(key, tree, project, title, phase, generation, status, rank, linger_until, last_dispatch_seq)
-				values ('LEGION-209', 'LEGION-208', 'LEGION', 'child', 'done', 1, 'done', 'B', null, 1)`); err != nil {
-				t.Fatal(err)
-			}
+			putRunIssue(t, st, record.Issue{Key: childIssue, Tree: rootIssue, Project: "LEGION", Title: "child", Phase: phase.Done, Generation: 1,
+				Status: "done", Rank: "B", LastDispatchSeq: 1})
 			implementer, err := claim.NewToken("legion", childIssue, claim.RoleImplementer)
 			if err != nil {
 				t.Fatal(err)

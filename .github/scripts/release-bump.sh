@@ -84,12 +84,12 @@ messages=$(git log "$range" --format='%s%n%b' "$@" | sed -E 's/^[*-] +//')
 
 bump=none
 while IFS= read -r msg; do
-  if printf '%s\n' "$msg" | grep -qE '^[a-z]+(\(.+\))?!:|^BREAKING[- ]CHANGE:'; then
+  if grep -qE '^[a-z]+(\(.+\))?!:|^BREAKING[- ]CHANGE:' <<< "$msg"; then
     bump=major
     break
-  elif printf '%s\n' "$msg" | grep -qE '^feat(\(.+\))?:'; then
+  elif grep -qE '^feat(\(.+\))?:' <<< "$msg"; then
     bump=minor
-  elif printf '%s\n' "$msg" | grep -qE '^(fix|refactor|perf)(\(.+\))?:'; then
+  elif grep -qE '^(fix|refactor|perf)(\(.+\))?:' <<< "$msg"; then
     [ "$bump" = none ] && bump="patch"
   fi
 done <<< "$messages"

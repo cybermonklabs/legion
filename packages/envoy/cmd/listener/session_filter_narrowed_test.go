@@ -46,9 +46,9 @@ import (
 // generation above this build's before the listener starts, so the listener leaves it as it is,
 // and a topic under it is one the deployed stream captures and this build does not store. Each
 // step reports its own result, so a step that fails does not hide the steps after it.
+//
+//nolint:paralleltest // step 5 keeps a fenced write's budget (sessionConsumerCallTimeout) open while it narrows the stream and reads the new subjects in the write's second pass (afterStoredRowRead).
 func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing.T) {
-	// Not parallel: step 5 keeps a fenced write's budget (sessionConsumerCallTimeout) open while it
-	// narrows the stream and reads the new subjects in the write's second pass (afterStoredRowRead).
 	const (
 		teamT      = "notifications.team.t"
 		teamU      = "notifications.team.u"
@@ -80,7 +80,7 @@ func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing
 	registry := rig.harness.registry
 	raw := testnats.Connect(t, url)
 	t.Cleanup(raw.Close)
-	js, err := raw.JetStream()
+	js, err := raw.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -199,7 +199,9 @@ func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing
 		built := 0
 		rig.deps.consumers.afterRepairPlan = func() { built++ }
 		defer func() { rig.deps.consumers.afterRepairPlan = nil }()
-		rig.deps.consumers.repairRegistered(ctx, rig.deps, sesA, 0, "narrowed test")
+		if repair := rig.deps.consumers.repairRegistered(ctx, rig.deps, sesA, 0, "narrowed test"); repair.lost != nil {
+			t.Errorf("the repair lost its connection: %v", repair.lost)
+		}
 		if built == 0 {
 			t.Errorf("the repair built no target through registeredTarget")
 		}
@@ -268,7 +270,7 @@ func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing
 		bustest.RestoreStream(t, js, original.Config)
 		published := []string{teamT, teamU, newerX, contracts.LegacyAgentSubject(sesA)}
 		for _, subject := range published {
-			if _, err := js.Publish(subject, marshalListenerEnvelope(t, listenerTestEnvelope(subject, "narrowed-restore-"+subject))); err != nil {
+			if _, err := js.Publish(subject, marshalListenerEnvelope(t, listenerTestEnvelope(subject, "narrowed-restore-"+subject)), natsgo.Context(testwait.Context(t))); err != nil {
 				t.Fatalf("store a message on %s after the restore: %v", subject, err)
 			}
 		}
@@ -308,7 +310,7 @@ func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing
 			}
 		}
 		for _, subject := range []string{contracts.LegacyAgentSubject(sesA), lane, teamV} {
-			if _, err := js.Publish(subject, marshalListenerEnvelope(t, listenerTestEnvelope(subject, "narrowed-earlier-"+subject))); err != nil {
+			if _, err := js.Publish(subject, marshalListenerEnvelope(t, listenerTestEnvelope(subject, "narrowed-earlier-"+subject)), natsgo.Context(testwait.Context(t))); err != nil {
 				t.Fatalf("store a message on %s: %v", subject, err)
 			}
 		}

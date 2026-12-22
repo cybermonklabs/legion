@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")
 
 go_library(
     name = "distinct",
@@ -10,11 +11,27 @@ go_library(
 go_test(
     name = "distinct_test",
     srcs = ["distinct_test.go"],
+    # Its counting test runs a child `go test` of this package with coverage, with the declared go
+    # and module proxy, in the tree of the files declared here (source_tree, testcheckout): this
+    # package's sources and tests and testcheckout's, which the test imports.
+    data = glob(["*_test.go"]) + [":counted_go_srcs"],  # keep
+    deadline = 1800,  # keep
     embed = [":distinct"],
-    # Its counting test runs the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    race = "on",  # keep
+    tools = [
+        "go",
+        "source_tree",
     ],  # keep
     deps = ["//packages/envoy/testcheckout"],
+)
+
+# The sources the counting child's `go test` compiles: this package's and the test's import.
+# keep
+go_srcs(
+    name = "counted_go_srcs",
+    testonly = True,
+    deps = [
+        ":distinct",
+        "//packages/envoy/testcheckout",
+    ],
 )

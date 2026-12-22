@@ -1,0 +1,52 @@
+diff --git a/packages/dispatch/e2e/collaborators.e2e.ts b/packages/dispatch/e2e/collaborators.e2e.ts
+index 6ccb66f..22b76b2 100644
+--- a/packages/dispatch/e2e/collaborators.e2e.ts
++++ b/packages/dispatch/e2e/collaborators.e2e.ts
+@@ -478,15 +478,12 @@ test("an inline conversation reply keeps the active picker option visible as its
+   }
+ });
+ 
+-// What a stopped role's mention does once it is sent. The reader links the role, because the
+-// issue's collaborators record it (`role-holders.ts`). A stopped session holds no role, so the
+-// listener has no holder for it; but the role is one of the comment's own issue, so Dispatch
+-// publishes the mention for the role's first holder (`keptForIssueRole` in the Go API), the
+-// listener keeps it for an hour, and the comment's card says so and offers no Retry. The picker's
+-// row says the same before the send. A role of another issue keeps the no-holder failure (below).
+-// The words are spelt out here rather than imported from the SPA, so a change to the SPA's wording
+-// fails this row rather than passing with it.
+-test("a stopped role's mention is stored as a link to the role and kept for its next session", async ({
++// What a stopped role's mention does once it is sent, as main does it. The
++// reader links the role, because the issue's collaborators record it (`role-holders.ts`).
++// Delivery reads the holder alone (the Go API's `resolveDeliveryTarget`, through the Envoy
++// client's `Role`), and a stopped session holds no role, so the mention fails at once and is
++// kept for no later holder. The comment's card says so and offers Retry.
++test("a stopped role's mention is stored as a link to the role and fails at once, with Retry", async ({
+   browser,
+ }) => {
+   const { issueKey, tokens } = await seedCollaboratorsFixture();
+@@ -523,20 +520,16 @@ test("a stopped role's mention is stored as a link to the role and kept for its
+     await expect(role).toHaveText(`@${tokens.implementer}`);
+     await expect(card.locator("[data-dispatch-missing]")).toHaveCount(0);
+ 
+-    // The mention reached no session yet: the role has no holder, so the listener keeps it for the
+-    // role's next session, and the card says so with no Retry, since a second copy is what the kept
+-    // one makes unnecessary.
++    // The mention reached nobody: the role has no holder, and its card says so beside Retry.
+     const deliveries = card.getByRole("list", { name: "Mention deliveries" });
+-    await expect(deliveries).toContainText(
+-      `role:${tokens.implementer} · Kept for role:${tokens.implementer}: the role's next session gets it if one takes the role within one hour`
+-    );
+-    await expect(deliveries).not.toContainText("no holder");
+-    await expect(deliveries.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(0);
++    await expect(deliveries).toContainText(`role:${tokens.implementer} · failed`);
++    await expect(deliveries).toContainText(`no holder for role ${tokens.implementer}`);
++    await expect(deliveries.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+     const stored = (await listComments(issueKey)).find((comment) =>
+       comment.body.endsWith("please take the fix")
+     );
+     expect(stored?.deliveries).toMatchObject([
+-      { state: "queued", target: `role:${tokens.implementer}` },
++      { error: `no holder for role ${tokens.implementer}`, state: "failed" },
+     ]);
+   } finally {
+     await alice.close();

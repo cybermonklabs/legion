@@ -30,7 +30,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -61,6 +61,8 @@ type Options struct {
 	// SessionAge is ENVOY_SESSION_MAX_AGE: how long the session bucket keeps a registration
 	// record at all. Zero leaves the bucket's own maximum age.
 	SessionAge time.Duration
+	// Env holds the listener settings needed by a proof.
+	Env []string
 }
 
 // Listener is a running Envoy listener of one test: one process, started by Start and stopped by
@@ -111,14 +113,14 @@ func (l *Listener) Output() string { return l.output.String() }
 // Start runs the listener binary against the NATS at natsURL and returns once it reports healthy.
 // It is stopped when t ends.
 //
-// The port is held open here, on an address of its own (testnats.ListenLoopback), and handed to
+// The port is held open here, on an address of its own (testport.ListenLoopback), and handed to
 // the listener as a descriptor (ENVOY_LISTEN_FD), as internal/intake's proof does, so no other
 // process of a loaded host takes the port between the kernel choosing it and the listener binding
 // it.
 func Start(t testing.TB, binary, natsURL string, options Options) *Listener {
 	t.Helper()
 
-	held, err := testnats.ListenLoopback()
+	held, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("hold a loopback port for the listener: %v", err)
 	}
@@ -143,6 +145,7 @@ func Start(t testing.TB, binary, natsURL string, options Options) *Listener {
 	if options.SessionAge > 0 {
 		environment = append(environment, "ENVOY_SESSION_MAX_AGE="+options.SessionAge.String())
 	}
+	environment = append(environment, options.Env...)
 	if run := os.Getenv(runMarkEnv); run != "" {
 		environment = append(environment, runMarkEnv+"="+run)
 	}

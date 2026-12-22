@@ -142,13 +142,26 @@ func (h *harness) requireProofRequestGone(request contracts.CIVerifyRequest) {
 	})
 }
 
-// Each ERROR names a request revision. Current and unproved successor requests retain their
-// ten-minute ERRORs; only the retired request is required to have none after its stop.
+// Each ERROR names a request revision. An unproved successor request Dispatch does not hold
+// retains its ten-minute ERRORs; only the retired request is required to have none after its stop.
 func (h *harness) proofEpisodeErrors(revision uint64) int {
 	h.t.Helper()
 	count := 0
 	for _, line := range logtest.JSONLines(h.t, h.loopLogs.String()) {
 		if line["level"] == "ERROR" && line["request"] != nil && number(h.t, line, "request") == int(revision) {
+			count++
+		}
+	}
+	return count
+}
+
+// proofEpisodeHolds counts the listener's lines of a look at request revision that found
+// Dispatch's hold of it (listenerVerifyHeld), which take the place of its ten-minute ERRORs.
+func (h *harness) proofEpisodeHolds(revision uint64) int {
+	h.t.Helper()
+	count := 0
+	for _, line := range logtest.JSONLines(h.t, h.loopLogs.String()) {
+		if line["msg"] == listenerVerifyHeld && number(h.t, line, "request") == int(revision) {
 			count++
 		}
 	}

@@ -24,7 +24,7 @@ import (
 // element stays. Each refusal writes one WARN line, which names the elements the document holds
 // and carries nothing of the error (requireNewerContentWarnings).
 func TestEveryRouteAnswersADocumentHoldingNewerContentAlike(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
+	t.Parallel()
 	for _, resident := range []bool{true, false} {
 		name := "stored"
 		if resident {
@@ -32,8 +32,7 @@ func TestEveryRouteAnswersADocumentHoldingNewerContentAlike(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			logs := &logtest.Recorder{}
-			logtest.SetDefault(t, logs)
-			handler, _, deps := newTestServer(t, testServerOptions{})
+			handler, _, deps := newTestServer(t, testServerOptions{logger: slog.New(logs)})
 			issue := createArtifactIssue(t, handler)
 			created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
 				"name": "newer.md", "content": "before\n",
@@ -137,8 +136,9 @@ func requireNewerContentWarnings(t *testing.T, logs *logtest.Recorder, least int
 }
 
 // A stored unknown enum value is quoted to the caller but named by its attribute in logs.
+//
+//nolint:paralleltest // it replaces the default logger with logtest.SetDefault.
 func TestAnEnumValueThisBuildDoesNotListIsLoggedByItsAttributeAlone(t *testing.T) {
-	// Not parallel: it replaces the default logger with logtest.SetDefault.
 	const address = "person-7@example.com"
 	logs := &logtest.Recorder{}
 	logtest.SetDefault(t, logs)

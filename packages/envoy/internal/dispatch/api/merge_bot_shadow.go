@@ -20,9 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// mergeBotShadowReads is what GET /api/v2/merge-bot/shadow reads of the merge bot's records: the
-// part of mergebot.Store it needs, with the Store's own signatures, so any mergebot.Store serves
-// it.
+// mergeBotShadowReads is the historical evidence the print-only comparison reads.
 type mergeBotShadowReads interface {
 	DayGroups(ctx context.Context, repo string, day time.Time) ([]mergebot.Group, error)
 	DayQueueReads(ctx context.Context, repo string, day time.Time) ([]mergebot.QueueRead, error)
@@ -38,7 +36,7 @@ type mergeBotShadowReads interface {
 const mergeBotShadowWorkflow = ".github/workflows/ci.yaml"
 
 // mergeBotStagingBranches is the prefix of the bot's staging branches,
-// automation/merge-bot/<group>: a CI run on one of them is a run the bot started.
+// automation/merge-bot/<group>/<n>: a CI run on one of them is a run the bot started.
 const mergeBotStagingBranches = "automation/merge-bot/"
 
 // mergeBotShadowTail is how long past the day's end the report reads the records of the day's
@@ -55,6 +53,7 @@ const (
 	shadowMembershipsUnknown = "memberships_unknown"
 	shadowBotRanCI           = "bot_ran_ci"
 	shadowDayNotOver         = "day_not_over"
+	shadowStageDay           = "stage_day"
 )
 
 // Comparison-coverage diagnostics do not add pass gates to Verification's print-only day.
@@ -79,7 +78,8 @@ type mergeBotRunV2 struct {
 }
 
 // mergeBotShadowRunV2 compares a GitHub run with the proposal at its members' queue entry,
-// including an entry on an earlier day. Membership is cumulative, null where no read holds it.
+// including an entry on an earlier day. Membership is cumulative, null where no read that
+// mergebot.QueueOrder orders holds it.
 // Differences contain only pull-request numbers, heads and codes, never private issue details.
 // BotVerdict is not_tested unless the proposal has the run's base and ordered members and heads.
 // The actual run's conclusion and cause always describe its own group.
@@ -127,7 +127,7 @@ type mergeBotShadowDifferenceV2 struct {
 
 // mergeBotShadowFailureV2 is one reason a recorded UTC comparison day cannot stand.
 type mergeBotShadowFailureV2 struct {
-	Kind   string `json:"kind" enum:"no_group,no_run,memberships_unknown,bot_ran_ci,day_not_over"`
+	Kind   string `json:"kind" enum:"no_group,no_run,memberships_unknown,bot_ran_ci,day_not_over,stage_day"`
 	Detail string `json:"detail"`
 }
 
@@ -431,6 +431,12 @@ func shadowDayStatus(repo string, day, through, now time.Time, groups []mergeBot
 	if !nonempty {
 		failures = append(failures, mergeBotShadowFailureV2{shadowNoGroup, fmt.Sprintf("the merge bot recorded no group with members of %s on %s", repo, date)})
 	}
+	if slices.ContainsFunc(groups, func(group mergeBotGroupV2) bool {
+		return group.Mode == mergebot.ModeStage || group.Mode == mergebot.ModeLand
+	}) {
+		failures = append(failures, mergeBotShadowFailureV2{shadowStageDay,
+			fmt.Sprintf("the merge bot recorded a stage or land group of %s on %s", repo, date)})
+	}
 	switch {
 	case len(runs) == 0:
 		failures = append(failures, mergeBotShadowFailureV2{shadowNoRun, fmt.Sprintf(
@@ -487,17 +493,20 @@ func mergeGroupMembers(reads []mergebot.QueueRead) mergeGroupReads {
 	return members
 }
 
-// add keeps each cumulative merge group at its earliest queue read. Each commit holds the
-// entries of its own group and every group ahead of it in that read.
+// add keeps each merge group at the earliest queue read that holds it and that mergebot.QueueOrder
+// orders: the entries up to and including its last one in queue order, and the read's groups up to it.
 func (m mergeGroupReads) add(reads []mergebot.QueueRead) {
 	for _, read := range reads {
-		cumulative := mergebot.CumulativeMembers(read.Groups)
+		entries, ends, disorder := mergebot.QueueOrder(read.Groups)
+		if disorder != "" {
+			continue
+		}
 		for i, group := range read.Groups {
 			if group.GroupSHA == "" {
 				continue
 			}
 			if kept, ok := m.first[group.GroupSHA]; !ok || read.ReadAt.Before(kept.at) {
-				m.first[group.GroupSHA] = mergeGroupRead{at: read.ReadAt, entries: cumulative[i], groups: read.Groups[: i+1 : i+1]}
+				m.first[group.GroupSHA] = mergeGroupRead{at: read.ReadAt, entries: entries[:ends[i]:ends[i]], groups: read.Groups[: i+1 : i+1]}
 			}
 		}
 	}

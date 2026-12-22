@@ -320,3 +320,28 @@ func (c *Cluster) awaitStreamOn(t testing.TB, i int, server *Server, stream, sub
 			return fmt.Sprintf("%v (routed %t)", err, routed), err == nil && routed
 		})
 }
+
+// CreateObjectStoreOn creates config's object store through the fixture's bounded
+// create path, as CreateKeyValueOn does, and reports a conflicting stream.
+func CreateObjectStoreOn(t testing.TB, conn *natsgo.Conn, config *natsgo.ObjectStoreConfig) natsgo.ObjectStore {
+	t.Helper()
+	js, err := conn.JetStream(natsgo.MaxWait(createSendWait))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	stream := "OBJ_" + config.Bucket
+	var store natsgo.ObjectStore
+	err = sendCreate(t, conn, "create object store "+config.Bucket, createSendWait, []string{"$JS.API.STREAM.CREATE." + stream}, func() error {
+		var err error
+		store, err = js.CreateObjectStore(config)
+		return err
+	})
+	if errors.Is(err, natsgo.ErrStreamNameAlreadyInUse) {
+		asked, _ := json.Marshal(config)
+		t.Fatalf("create object store %s: conflicting stream %s, requested %s", config.Bucket, heldStream(js, stream), asked)
+	}
+	if err != nil {
+		t.Fatalf("create object store %s: %v", config.Bucket, err)
+	}
+	return store
+}

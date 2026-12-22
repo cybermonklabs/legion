@@ -37,8 +37,8 @@ func authConfOf(t *testing.T, args *gcp.ClusteredNatsHubArgs) string {
 	return s.AuthConf
 }
 
-// The measurement behind envoy-infra.sjawhar.dev/auth-callout: nats-server v2.15.1, the version
-// the clustered hub's chart runs and this test binary links in, takes a users change in auth.conf
+// The measurement behind envoy-infra.sjawhar.dev/auth-callout: nats-server v2.15.4, the version
+// the clustered hub runs and this test binary links in, takes a users change in auth.conf
 // on a reload, as the chart's reloader signals one, but refuses the whole reload when the callout
 // changes, adding it or changing its lines alike ("config reload not supported for AuthCallout"),
 // and keeps serving what it had. So a callout change reaches a server only when it restarts, which

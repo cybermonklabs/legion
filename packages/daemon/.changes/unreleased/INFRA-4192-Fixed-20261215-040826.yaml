@@ -1,0 +1,21 @@
+kind: Fixed
+body: |-
+    `legion gh` no longer starts a workflow twice when gh runs a dispatch again after its first
+    answer was lost, for a workflow that declares a `request_id` string input at the dispatch's ref
+    and carries `inputs.request_id` in its top-level `run-name`. The relay reads whether the
+    workflow does (once a ref, kept 15 minutes), sends the attempt's id as `request_id`, and
+    journals the attempt; the `run-name` puts the id in the run's title. A run of the same dispatch
+    whose earlier attempt has no answer waits for GitHub's run list to catch up and lists the
+    workflow's dispatched runs at the ref until one carries the id, which it answers gh with. Any
+    other workflow is dispatched as before, with no key. After a 422 to a keyed dispatch, the relay
+    reads the workflow again: where it still takes the key, gh gets GitHub's 422 as it is; where it
+    does not, the dispatch is sent again at once without the key. Where the answer to that send is
+    lost or a 5xx, the call fails with a message that the outcome is unknown and a run may have
+    started, to check `gh run list --workflow <w> --event workflow_dispatch`, and GitHub's 422
+    message; nothing holds the next identical dispatch. Eleven of the twelve workflows of this
+    repository that agents dispatch now declare `request_id` and its `run-name`;
+    `ci-image-build.yaml` does not, since it is part of two CI images' recipe.
+    `image-candidate.yaml` reads the workflow file's path rather than a run's name.
+time: 2026-12-15T04:08:26Z
+custom:
+    Issue: INFRA-4192

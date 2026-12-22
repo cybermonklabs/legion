@@ -138,8 +138,10 @@ function sameAway(away: AwayDraft, at: AwayAddress): boolean {
  */
 export interface UnsentDrafts {
   read(name: string): SentDraft | undefined;
-  /** Whether a draft is kept under `name`, re-rendering whenever that changes: a thread card
-   *  whose reply composer is off the page says it keeps the reply's draft. */
+  /** Whether a draft is kept under `name`, re-rendering only when that changes, not at each
+   *  keystroke of the reply kept there (`DraftStore.useSelected`): a thread card whose reply
+   *  composer is off the page says it keeps the reply's draft, and draws every reply of its
+   *  thread. */
   useKept(name: string): boolean;
   /** The draft kept under `name`, re-rendering whenever it changes and read once each time it
    *  does: a host that draws a kept reply itself draws its words (`KeptReplyToDeleted`). */
@@ -235,7 +237,7 @@ export function unsentDraftsOf(client: QueryClient): UnsentDrafts {
       return useMemo(() => parseSent(kept), [kept]);
     }
     function useKept(name: string): boolean {
-      return useUnsent(name) !== undefined;
+      return store.useSelected(name, (kept) => keptDraft(parsed(kept)));
     }
     function useAway(name: string): readonly AwayDraft[] {
       const [kept] = awayStore.useDraft(name);

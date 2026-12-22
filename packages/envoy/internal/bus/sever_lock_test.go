@@ -27,9 +27,9 @@ import (
 // the publish that waited behind the write never reaches the server: once the client has a
 // connection of its own again, a second marker published and flushed on it is the first the
 // subscriber receives.
+//
+//nolint:paralleltest // it reads back something the whole process shares, every goroutine's stack, which HoldStalledWrite reads to find its stalled write.
 func TestASeverDoesNotWaitForACallerHoldingTheClientsLock(t *testing.T) {
-	// Not parallel: it reads back something the whole process shares, every goroutine's stack,
-	// which HoldStalledWrite reads to find its stalled write.
 	testnats.RequireSocketQueues(t)
 	const subject = "testbus.sever.locked-marker"
 	for _, withRead := range []bool{false, true} {
@@ -44,7 +44,7 @@ func TestASeverDoesNotWaitForACallerHoldingTheClientsLock(t *testing.T) {
 			if _, err := subscriber.ChanSubscribe(subject, received); err != nil {
 				t.Fatalf("subscribe to the marker: %v", err)
 			}
-			if err := subscriber.Flush(); err != nil {
+			if err := subscriber.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatalf("flush the marker's subscription: %v", err)
 			}
 			conn := client.Connection()
@@ -93,7 +93,7 @@ func TestASeverDoesNotWaitForACallerHoldingTheClientsLock(t *testing.T) {
 			if err := replacement.Publish(subject, []byte("after")); err != nil {
 				t.Fatalf("publish the second marker on the replacement connection: %v", err)
 			}
-			if err := replacement.Flush(); err != nil {
+			if err := replacement.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatalf("flush the replacement connection: %v", err)
 			}
 			if msg := testwait.Receive(t, "control: the second marker to reach the subscriber", received); string(msg.Data) != "after" {
@@ -108,9 +108,9 @@ func TestASeverDoesNotWaitForACallerHoldingTheClientsLock(t *testing.T) {
 // bus's dialer: the garbage collector's finalizer closes it, and its peer reads the end of the
 // stream. A dialer that kept every socket until nats.go closed it kept these for the life of the
 // process, one descriptor per refused attempt.
+//
+//nolint:paralleltest // it runs the whole process's garbage collector in a loop (runtime.GC) until the finalizers of its dropped sockets have closed them.
 func TestASeverableDialerKeepsNoSocketItsConnectionDropped(t *testing.T) {
-	// Not parallel: it runs the whole process's garbage collector in a loop (runtime.GC) until
-	// the finalizers of its dropped sockets have closed them.
 	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen: %v", err)

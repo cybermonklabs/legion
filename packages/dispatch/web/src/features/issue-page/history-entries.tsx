@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-
 import type { Artifact, HandoffSummary } from "../../api/types";
 import { PinButton } from "../../components/PinButton";
 import {
@@ -28,6 +27,7 @@ import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { buildReferencePath, documentRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { Identifier, Time } from "../steps/StepsTab";
@@ -336,8 +336,10 @@ function handoffLine(handoff: HandoffSummary): SentencePart[] {
 
 /**
  * A handoff of the issue as the list of its handoffs gives it, in its own entry or in the entry of
- * the run that reports it: when it was written, who wrote it and its phase and version, as the
- * line of its event reads (`handoffLine`), with the Pin of that event where the log holds it
+ * the run that reports it: when it was written, who wrote it - and, where the record names one, the
+ * session of the step it reports (`step_session`: the issue's Legion daemon writes a step's
+ * handoff as itself, for the session that held the step) - and its phase and version, as the line
+ * of its event reads (`handoffLine`), with the Pin of that event where the log holds it
  * (`recorded`), then its fields, open until the reader folds them (`HistoryHandoff`), which stand
  * on a row of their own in the flex line the caller draws them in.
  */
@@ -364,6 +366,14 @@ function HandoffParts({
         <span className={AUTHOR}>
           <AgentName actor={handoff.author} inline />
         </span>{" "}
+        {handoff.step_session === undefined ? null : (
+          <span data-handoff-step-session={handoff.step_session}>
+            {CONTROL_LABELS.handoff_for_step}{" "}
+            <span className={AUTHOR}>
+              <AgentName inline sessionId={handoff.step_session} storedTitle={undefined} />
+            </span>{" "}
+          </span>
+        )}
         <SentenceParts parts={handoffLine(handoff)} />
       </span>
       {recorded === undefined ? null : (
@@ -651,6 +661,7 @@ function Turn({
       <div className={WORDS} data-node-words="">
         {turn.deleted === null ? (
           <MarkdownBody
+            taskComments={WHOLE_TEXT}
             markdown={turn.body}
             source={textSourceOf(turn.kind, turn.id, issueKey)}
             surface="issue-page-history-turn"

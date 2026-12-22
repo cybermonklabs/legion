@@ -1,0 +1,5 @@
+kind: Fixed
+body: The cipher helper forgets a session that did not come back only once the broker has taken the revoke of each enrollment its record names. A revoke that fails, or that the helper's stop cuts short, leaves the record, without its key, for each later sweep, with one try a minute, or the next start of the helper to revoke again; the session's end is logged once. A stopped sweep loop sweeps nothing.
+time: 2026-12-15T22:55:36.736173892Z
+custom:
+    Issue: dormant-sweep-keeps-unrevoked

@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -291,7 +292,7 @@ func (s *server) confirmPodRelease(w http.ResponseWriter, r *http.Request, answe
 	var confirmed store.PodReleaseConfirmation
 	var recorded bool
 	var records store.WorkspaceReleaseRecords
-	err := store.Transact(r.Context(), s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err := store.Transact(pg.InClass(r.Context(), pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if confirmed, recorded, err = s.podReleases.ConfirmPodRelease(ctx, s.project, request); err != nil {
 			return err
@@ -362,9 +363,10 @@ func (s *server) podReleaseIssue(issue string, refuse func(status int, code, mes
 }
 
 // podReleaseRecords is `GET /legion/v1/issues/pod-release-records?issue=<key>`, under the read
-// policy `GET /legion/v1/state` has (it authenticates nobody), and its operator twin, `legion issue
-// pod-release-records <issue>`, under the operator's bearer: the records of the issue's pods that no
-// path could read, read in a read-only transaction of their own. An issue that holds none answers
+// policy `GET /legion/v1/state` has (stateReader: a credential of this daemon, since the state's
+// issue carries the same records), and its operator twin, `legion issue pod-release-records
+// <issue>`, under the operator's bearer: the records of the issue's pods that no path could read,
+// read in a read-only transaction of their own. An issue that holds none answers
 // two empty lists. Its body is one no plugin parses (answerUnparsed): the controller reads the same
 // records on the issue of the state. It refuses no issue (400 MISSING_FIELD), an issue key it cannot
 // read and an issue of another project, as a confirmation is refused, and answers 503

@@ -68,7 +68,6 @@ go_test(
         "gotest_test.go",
         "graphsubject_test.go",
         "history_test.go",
-        "imports_test.go",
         "lineartime_test.go",
         "members_test.go",
         "models_test.go",
@@ -92,23 +91,23 @@ go_test(
         "workflowjobs_test.go",
         "yamlinput_test.go",
     ],
+    # Its tests run the declared go (go list, with GOWORK=off) over the module under
+    # testdata/citations, and read spec-check's testdata.
     data = glob(["testdata/**"]) + [
-        ":specgraph",  # keep
         "//packages/envoy/cmd/spec-check:files_testdata_all",  # keep
     ],
+    deadline = 600,  # keep
     embed = [":specgraph"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
+    tags = ["x86_64"],  # keep
+    tools = [
+        "go",
+        "source_tree",
     ],  # keep
     deps = [
         "//packages/envoy/internal/cputest",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/specgraph/specgraphtest",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@in_gopkg_yaml_v3//:yaml_v3",

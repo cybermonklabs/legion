@@ -1,8 +1,8 @@
 // Command refillrig is the Go half of scripts/e2e-refill.sh, the rig that proves on a real listener
 // and a real NATS server that the listener keeps its copy of a bucket while it reads the bucket
 // again, refuses its two list routes while it cannot stand behind that copy, and publishes no
-// active-sessions sample while it refuses (INFRA-261). The script builds, starts and signals the
-// processes; this command does what a shell cannot do quickly or exactly:
+// active-sessions sample while it refuses. The script builds the processes, unless --binaries
+// gives them, and starts and signals them; this does what a shell cannot do fast or exactly:
 //
 //   - seed writes session and interest records straight into their buckets, and register writes
 //     them through the listener's own registration route (POST /v1/interests/subscribe);
@@ -13,9 +13,14 @@
 //     one line per answer saying which seeded records it held;
 //   - await waits for a listener log line, and can signal a process the moment it appears (and
 //     continue a stopped one a fixed time later);
-//   - judge reads the polls beside the listener's own log lines and prints the scenario's verdict:
-//     PASS, FAIL <reason>, or INVALID <reason> when the run missed the window it was meant to
-//     observe, which is never a pass.
+//   - readhold relays the listener's NATS connections and, once the script arms it for a phase,
+//     holds the read of the recreated bucket under way, from the record at half the read's first
+//     pending count, until the script's release file comes or its limit passes, logging what it
+//     held; release follows a poll's file and, at its first answer that began inside the read,
+//     creates that release file, so the read waits for its observation and never for a set time;
+//   - judge reads the polls beside the listener's own log lines, and the relay's log, and prints
+//     the scenario's verdict: PASS, FAIL <reason>, or INVALID <reason> when the run missed the
+//     window it was meant to observe, which is never a pass.
 //
 // Every record belongs to a named set: session id ses_refill_<set>_<index>, title
 // "refill <set> <index> v<variant>" and directory /refill/<set>/v<variant>, in the session record
@@ -28,10 +33,11 @@
 // records and builds them; seed.go writes them straight into a bucket (seed, and recreate's fill),
 // register.go through the listener's route (register), and recreate.go recreates a bucket and
 // writes its fill log; poll.go polls a route and reads the polls back; await.go reads the
-// listener's log and waits on it. judge.go holds what every judge shares: the expectation a list
-// is held to, the verdict and the log lines the judges look for. judge_reread.go,
-// judge_interrupt.go, judge_boot_outage.go and judge_recreate_live.go hold one judge each, boot
-// and outage together because they share their gauge checks.
+// listener's log and waits on it; readhold.go holds a read in the relay and release.go ends the
+// hold. judge.go holds what every judge shares: the expectation a list is held to, the verdict and
+// the log lines the judges look for. judge_reread.go, judge_interrupt.go, judge_boot_outage.go and
+// judge_recreate_live.go hold one judge each, boot and outage together because they share their
+// gauge checks.
 //
 // It is also the Go half of scripts/check-session-consumer-list.sh, which runs a real listener
 // against natsd through a proxy that rewrites the stream's consumer list answers, and judges what
@@ -71,6 +77,8 @@ func main() {
 		"recreate":  runRecreate,
 		"poll":      runPoll,
 		"await":     runAwait,
+		"readhold":  runReadhold,
+		"release":   runRelease,
 		"judge":     runJudge,
 		"listproxy": runListProxy,
 		"stale":     runStale,
@@ -90,5 +98,5 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: refillrig seed|register|recreate|poll|await|judge|listproxy|stale|snapshot|listrules|listjudge [flags]; refillrig <command> -h lists a command's flags")
+	fmt.Fprintln(os.Stderr, "usage: refillrig seed|register|recreate|poll|await|readhold|release|judge|listproxy|stale|snapshot|listrules|listjudge [flags]; refillrig <command> -h lists a command's flags")
 }

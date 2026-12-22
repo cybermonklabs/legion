@@ -19,6 +19,7 @@ func suspendedBy(h *harness, by SuspendSource) {
 // Every suspension records who asked for it, and the store keeps it while the claim is suspended:
 // the rule reads it after a restart as before one. A resume clears it.
 func TestASuspensionRecordsItsSource(t *testing.T) {
+	t.Parallel()
 	for _, by := range []SuspendSource{SuspendedByOperator, SuspendedByController, SuspendedByDaemon, SuspendedByReleased} {
 		t.Run(string(by), func(t *testing.T) {
 			h := newHarness(t)
@@ -52,6 +53,7 @@ func TestASuspensionRecordsItsSource(t *testing.T) {
 // is stopped: the source is what decides whether the daemon may resume the claim and what becomes
 // of its phase's task.
 func TestASuspensionNamingNoSourceIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, by := range []SuspendSource{"", SuspendedByExit, "someone"} {
 		t.Run(string(by), func(t *testing.T) {
 			h := newHarness(t)
@@ -70,6 +72,7 @@ func TestASuspensionNamingNoSourceIsRefused(t *testing.T) {
 // refused before anything is asked (askedBy): read as the operator's, whom no suspension refuses,
 // it would get past every hold over the agent.
 func TestAResumeAStopAndAForgetNamingNoAskerAreRefused(t *testing.T) {
+	t.Parallel()
 	for _, by := range []SuspendSource{"", SuspendedByDaemon, SuspendedByExit, SuspendedByReleased, "someone"} {
 		t.Run(string(by), func(t *testing.T) {
 			h := newHarness(t)
@@ -102,6 +105,7 @@ func TestAResumeAStopAndAForgetNamingNoAskerAreRefused(t *testing.T) {
 // (The boot's resume by rule, the one trigger main did not have, filters for daemon and exit
 // itself, leaving a released claim to its role's wake: workflow's booted.)
 func TestTheRuleResumesEverySuspensionButTheOperators(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		suspend func(h *harness)
@@ -156,6 +160,7 @@ func TestTheRuleResumesEverySuspensionButTheOperators(t *testing.T) {
 // failed claim, whose launch budget is spent, is relaunched only by the workflow's retry. A claim
 // the rule resumes whose launch keeps failing therefore fails at its budget and stays failed.
 func TestTheRuleResumesNothingButASuspendedClaim(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestRuleResume{Claim: testToken, Reason: "it owns its phase"})
@@ -182,6 +187,7 @@ func TestTheRuleResumesNothingButASuspendedClaim(t *testing.T) {
 // resumes it no more; the daemon's suspend of a claim the operator suspended leaves it the
 // operator's.
 func TestTheOperatorsSuspensionTakesASuspendedClaimOver(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	suspendedBy(h, SuspendedByDaemon)
 	h.must(RequestSuspend{Claim: testToken, Reason: "the operator suspended it", By: SuspendedByOperator})
@@ -201,6 +207,7 @@ func TestTheOperatorsSuspensionTakesASuspendedClaimOver(t *testing.T) {
 // start that carries it waits (ErrHeldByOperator). The operator's own delivery resumes the claim,
 // as the operator's resume does.
 func TestTheWorkflowsTaskWaitsOutTheOperatorsSuspension(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	suspendedBy(h, SuspendedByOperator)
 	pendingBefore := h.claim().Pending

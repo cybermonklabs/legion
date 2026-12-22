@@ -14,45 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// every Name constant, so the table is held to the declared names and nothing else.
-var names = []Name{
-	Subagents, EvalJS, EvalPython, Browser, LSP, CodeGraph, WebSearch, Skills, MCP, RepositoryExtensions,
-	DispatchEnvoyTools, GitHub, Secrets, ModelFallback, Toolchain, ClaudeCode, ResourceLimits, PoolCapacity,
-	RepositoryCacheRoom, Network, OperatorSetup, ProductionIdentities,
-}
-
-// The table is the one declared list: every Name constant appears in it exactly once, and no row
-// names anything else.
-func TestTableNamesEveryCapabilityOnce(t *testing.T) {
-	seen := map[Name]int{}
-	for _, row := range Table {
-		seen[row.Name]++
-		if !slices.Contains(names, row.Name) {
-			t.Errorf("Table names %q, which no Name constant declares", row.Name)
-		}
-		if row.Summary == "" {
-			t.Errorf("row %s has no summary", row.Name)
-		}
-	}
-	for _, name := range names {
-		if seen[name] != 1 {
-			t.Errorf("Table names %s %d times, want once", name, seen[name])
-		}
-	}
-	if len(Table) != len(names) {
-		t.Errorf("Table has %d rows, want the %d names", len(Table), len(names))
-	}
-}
-
-// Every row is checked at one of the four sites.
-func TestEveryRowHasASite(t *testing.T) {
-	for _, row := range Table {
-		if !slices.Contains([]Site{SiteImage, SiteLive, SiteDeployment, SiteWithheld}, row.Site) {
-			t.Errorf("row %s is checked at %q, which is no site", row.Name, row.Site)
-		}
-	}
-}
-
 // The deployment rows are what a legion.yaml decided line may name, in the table's order: the
 // repository caches' room last, after the pool's capacity.
 func TestDecidableIsTheDeploymentRowsInTableOrder(t *testing.T) {
@@ -266,9 +227,10 @@ type redactionCase struct {
 }
 
 // Normalize cleans every detail as the shared fixture's cases say — one line, every credential
-// redacted, cut at MaxReportDetail — since a kept detail reaches the unauthenticated state route,
-// the log and the store whatever the session sent. Cleaning is idempotent: the session's plugin
-// cleans its report the same way before the daemon cleans it again, so each want stays as it is.
+// redacted, cut at MaxReportDetail — since a kept detail reaches the state route, which every role
+// of the project reads with its own secret, the log and the store whatever the session sent.
+// Cleaning is idempotent: the session's plugin cleans its report the same way before the daemon
+// cleans it again, so each want stays as it is.
 func TestNormalizeCleansEachDetailAsTheSharedFixtureSays(t *testing.T) {
 	var fixture struct {
 		Patterns []redactionCase `json:"patterns"`

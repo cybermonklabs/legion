@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  The store refuses a run of a step at generation 0 and a plan at a negative generation. Migration
+  20261215102522 replaces `step_starts`' `check (generation >= 0)` with `check (generation >= 1)`,
+  since admission records an issue at generation 1 before any of its steps starts, and adds
+  `check (generation >= 0)` to `issue_plans`, `plan_tasks` and `plan_steps`, since a plan an owner
+  gives before the daemon records its issue waits at generation 0. Before it adds the checks, the
+  upgrade moves each run of generation 0 a database can hold to generation 1: it deletes such a run
+  where a row of the same place and count of starts already stands at generation 1, and ends an
+  open one whose issue stands at generation 1 or less or has no row; the daemon's settle ends any
+  other open one as the run of an earlier generation. It then validates all four checks, which reads
+  each of the four tables under the migration's lock. The way back is in the migration's header.
+time: 2026-12-15T17:52:26Z
+custom:
+    Issue: pr9773

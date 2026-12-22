@@ -26,8 +26,8 @@ The script registers in `.github/e2e-scripts.json` under `hosted`, so `.github/w
 gh workflow run e2e.yaml --ref <branch> -f script=issue-create-clients
 ```
 
-The nightly run and an explicit `e2e` label selection also run it.
-It never runs automatically on push or pull-request synchronization and is not a required check.
+The nightly run also runs it.
+It never runs on push or on a pull request and is not a required check.
 
 The script builds the pre-migration producer, the candidate Dispatch server, the candidate broker, the dashboard bundle and one Go driver binary.
 It reuses that compiled driver and producer for the baseline and all eight independent controls.
@@ -93,6 +93,7 @@ Child creation under an ordinary parent succeeds on both issue APIs, child creat
 
 Each patch under `scripts/e2e/testdata/issue-create-clients-*.patch` mutates one production rule in a private source copy and is reversed after its run.
 Each control must compile (and typecheck for TypeScript mutants), retain real browser authentication and the unrelated public project read, and fail its named live assertions.
+A pull request that changes a patch, this driver or the code a patch applies to applies and builds that patch in the build graph, with no run ([control patches](control-patches.md)).
 
 | Patch | Mutation | Required failed live assertions |
 | --- | --- | --- |

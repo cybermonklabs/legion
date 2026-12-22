@@ -272,7 +272,7 @@ func TestEveryDecisionOnAnAgedProjectFactIsMadeOnAFreshOne(t *testing.T) {
 		m, enr, key, dispatch := newProjectFixture(t, bound(rule(slackToken, "slack")), publicTeam)
 		nameProjects(t, m, enr, teamProject)
 		_, grantID := grantOf(t, m, enr, key, "post the release notes", slackToken)
-		checked, err := m.checkRelease(t.Context(), grantID, "", "")
+		checked, err := m.preflight(t.Context(), m.Policy.Get(), grantID, "", "")
 		if err != nil {
 			t.Fatal(err)
 		}

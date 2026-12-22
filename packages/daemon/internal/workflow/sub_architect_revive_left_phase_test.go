@@ -27,7 +27,7 @@ func TestAChildsNextPhaseStartRevivesItsFailedArchitectPastAStartOfAPhaseItLeft(
 	t.Parallel()
 	pool := migratedPool(t)
 	seedReviveTree(t, pool, phase.Implementing)
-	seedIssue(t, pool, reviveIssue(reviveChild, phase.Planning, PhaseStatus(phase.Planning)))
+	seedAt(t, pool, reviveIssue(reviveChild, phase.Planning, PhaseStatus(phase.Planning)), phase.Planning)
 	plannerCompletes.seed(t, pool, reviveChild)
 	seedIssuesArchitect(t, pool, reviveChild, supervise.StateFailed, "")
 	// The start re-admission queued while the child stood in planning, still waiting.

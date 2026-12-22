@@ -16,6 +16,7 @@ package proxy
 
 import (
 	"bufio"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -28,6 +29,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"os"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -39,8 +41,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -420,39 +424,6 @@ func TestTheProxyRefusesTheAddressesItMustNeverDial(t *testing.T) {
 	}
 }
 
-// TestDialAllowOpensTheAddressesItNamesAndNoOthers: Options.DialAllow is how the broker's local
-// stack reaches its stand-in services on loopback while every other loopback address the pod
-// holds - the broker's own ports among them - stays refused, which one check needs both halves
-// of in one run. An entry is a host and a port, so the same host at another port is refused
-// too.
-func TestDialAllowOpensTheAddressesItNamesAndNoOthers(t *testing.T) {
-	const standIn = "stand-in.example.net"
-	allowed := net.JoinHostPort(standIn, "443")
-	r := newRig(t, Options{DialAllow: []string{allowed}})
-	r.addresses[standIn] = []netip.Addr{netip.MustParseAddr("127.0.0.1")}
-	r.dialTo[allowed] = r.dialTo[net.JoinHostPort(echoHost, "443")]
-
-	before := r.dials.Load()
-	answer, _, _ := r.connectRaw(allowed, basic(workerPlaceholder))
-	if answer.StatusCode != http.StatusOK {
-		t.Fatalf("CONNECT %s = %d %q; want 200: the list names it", allowed, answer.StatusCode, bodyOf(t, answer))
-	}
-	if after := r.dials.Load(); after != before+1 {
-		t.Fatalf("the proxy dialled %d time(s) for an allowed address; want one", after-before)
-	}
-	for _, target := range []string{net.JoinHostPort(standIn, "8443"), net.JoinHostPort("127.0.0.1", "443")} {
-		before := r.dials.Load()
-		answer, _, _ := r.connectRaw(target, basic(workerPlaceholder))
-		body := bodyOf(t, answer)
-		if answer.StatusCode != http.StatusForbidden || !strings.Contains(body, "a loopback IPv4 address") {
-			t.Errorf("CONNECT %s = %d %q; want 403 naming the loopback address, which the list does not name", target, answer.StatusCode, body)
-		}
-		if after := r.dials.Load(); after != before {
-			t.Errorf("the proxy dialled %s %d time(s); want none", target, after-before)
-		}
-	}
-}
-
 // serviceRange is GKE's default Service range, which a cluster's ClusterIPs are drawn from. It is
 // global unicast, so none of netaddr.DialRefusal's fixed rules refuses an address in it: only
 // Options.ClusterRanges does.
@@ -727,43 +698,6 @@ func TestAClusterRangeAddressIsRefusedOnEveryPathTheProxyDials(t *testing.T) {
 	})
 }
 
-// TestDialAllowStillOpensAnAddressInsideTheClusterRanges: Options.DialAllow is a test's way to a
-// stand-in service, and it opens the address it names whatever rule would refuse it, the cluster
-// ranges among them. The same address under any other host:port stays refused.
-func TestDialAllowStillOpensAnAddressInsideTheClusterRanges(t *testing.T) {
-	const standIn = "stand-in.example.net"
-	allowed := net.JoinHostPort(standIn, "443")
-	r := newRig(t, Options{ClusterRanges: []netip.Prefix{serviceRange}, DialAllow: []string{allowed}})
-	r.addresses[standIn] = []netip.Addr{netip.MustParseAddr(clusterIPs[0])}
-	echo := r.dialTo[net.JoinHostPort(echoHost, "443")]
-	r.dialTo[allowed] = echo
-	r.dialTo[net.JoinHostPort(clusterIPs[0], "443")] = echo
-	r.dialTo[net.JoinHostPort(clusterIPs[0], "8443")] = echo
-
-	before := r.dials.Load()
-	answer, _, _ := r.connectRaw(allowed, basic(workerPlaceholder))
-	if answer.StatusCode != http.StatusOK {
-		t.Fatalf("CONNECT %s = %d %q; want 200: DialAllow names it", allowed, answer.StatusCode, bodyOf(t, answer))
-	}
-	if after := r.dials.Load(); after != before+1 {
-		t.Fatalf("the proxy dialled %d time(s) for an allowed address; want one", after-before)
-	}
-	for _, target := range []string{net.JoinHostPort(standIn, "8443"), net.JoinHostPort(clusterIPs[0], "443")} {
-		before := r.dials.Load()
-		answer, _, _ := r.connectRaw(target, basic(workerPlaceholder))
-		if answer.StatusCode != http.StatusForbidden {
-			t.Errorf("CONNECT %s = %d after %d dial(s); want 403 and none, since DialAllow does not name it", target, answer.StatusCode, r.dials.Load()-before)
-			continue
-		}
-		if body := bodyOf(t, answer); !strings.Contains(body, clusterRangeRule) {
-			t.Errorf("the refusal of %s reads %q; want it to name %q", target, body, clusterRangeRule)
-		}
-		if after := r.dials.Load(); after != before {
-			t.Errorf("the proxy dialled %s %d time(s); want none", target, after-before)
-		}
-	}
-}
-
 // TestTheIdleLimitEndsAQuietConnectionAndKeepsABusyOne: a connection carries a grant's
 // placeholders, so one a command walked away from is state the broker holds for nobody. A
 // connection with bytes crossing it is not ended, however long it lives.
@@ -929,6 +863,137 @@ func TestEachCallToABoundHostLogsOneLine(t *testing.T) {
 	if got := fmt.Sprint(refused.fields["secrets"]); got != "["+workerName+"]" {
 		t.Errorf("the refused call's secrets = %s; want [%s]", got, workerName)
 	}
+}
+
+// TestACarriedCallWhoseAnswerIsCutLogsItsOneLine: a call the proxy carried writes its one call
+// line however the copy of its answer to the command ended. When that copy fails after the
+// service has answered - the command went away, the service broke off its answer, or the watcher
+// ended the call because its grant stopped carrying it - ReverseProxy aborts the handler, and the
+// line still comes, marked aborted, with the status the service answered, so whoever counts the
+// lines counts the call. The control is a call whose answer was copied whole: its whole line,
+// masked only in its time and its answer id, is the one below, and names nothing aborted.
+func TestACarriedCallWhoseAnswerIsCutLogsItsOneLine(t *testing.T) {
+	const partial = "partial"
+	served := airlockAnswers("served", "HTTP_200")
+	// cutRig is a rig on the fake clock, whose watcher reads the grant only when a row ticks it,
+	// and whose answers are counted on a registry of its own: an answer is counted after its
+	// handler has returned, which is after the call's line is written, so the count is the row's
+	// wait for the call to be over. Its stand-in service answers the first bytes of a body of
+	// 100 and flushes them; then it ends its answer with end, which has the request.
+	cutRig := func(t *testing.T, end func(*http.Request)) (*rig, *metrics.Registry) {
+		registry := metrics.New()
+		r := newRig(t, Options{Clock: fakeClock(), Answers: answer.NewAnswers(registry)})
+		r.answerWith(func(w http.ResponseWriter, request *http.Request, _ proxyrulestest.Request) bool {
+			w.Header().Set("Content-Length", "100")
+			_, _ = io.WriteString(w, partial)
+			_ = http.NewResponseController(w).Flush()
+			end(request)
+			return true
+		})
+		return r, registry
+	}
+	// untilCancelled is an end that waits for the proxy to cancel the service's call.
+	untilCancelled := func(request *http.Request) { <-request.Context().Done() }
+	// call sends the row's call under ctx and reads the bytes the service flushed.
+	call := func(t *testing.T, r *rig, ctx context.Context) *http.Response {
+		t.Helper()
+		request, err := newRequest(ctx, http.MethodGet, "https://"+boundHost+"/v1/things", "", "Authorization", "Bearer "+workerPlaceholder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reply, err := r.client(workerPlaceholder).Do(request)
+		if err != nil {
+			t.Fatalf("the call through the proxy: %v", err)
+		}
+		t.Cleanup(func() { reply.Body.Close() })
+		got := make([]byte, len(partial))
+		if _, err := io.ReadFull(reply.Body, got); err != nil || string(got) != partial {
+			t.Fatalf("the answer's first bytes are %q (%v); want the service's %q", got, err, partial)
+		}
+		return reply
+	}
+	for _, row := range []struct {
+		name string
+		// cut sends the row's call, ends the copy of its answer before the answer's end, and
+		// answers the rig, its registry and the answer the command was sent.
+		cut func(t *testing.T) (*rig, *metrics.Registry, *http.Response)
+		// cuts is how many lines of the watcher's cut the row writes (cutMessage).
+		cuts int
+	}{
+		{name: "the command leaves while the answer streams", cut: func(t *testing.T) (*rig, *metrics.Registry, *http.Response) {
+			r, registry := cutRig(t, untilCancelled)
+			ctx, leave := context.WithCancel(testwait.Context(t))
+			defer leave()
+			reply := call(t, r, ctx)
+			leave()
+			return r, registry, reply
+		}},
+		{name: "the service breaks off its answer", cut: func(t *testing.T) (*rig, *metrics.Registry, *http.Response) {
+			r, registry := cutRig(t, func(*http.Request) { panic(http.ErrAbortHandler) })
+			reply := call(t, r, testwait.Context(t))
+			if _, err := io.Copy(io.Discard, reply.Body); err == nil {
+				t.Fatal("the answer the service broke off reached its end without a read error")
+			}
+			return r, registry, reply
+		}},
+		{name: "the watcher ends the call once its grant stops carrying it", cuts: 1, cut: func(t *testing.T) (*rig, *metrics.Registry, *http.Response) {
+			r, registry := cutRig(t, untilCancelled)
+			reply := call(t, r, testwait.Context(t))
+			r.grants.refuseConnection(workerPlaceholder, requests.ErrGrantNotLive)
+			r.watchTick(t)
+			if err := streamEnd(t, "the answer to end once the watcher read its ended grant", reply.Body); err == nil {
+				t.Fatal("the answer reached its end after the watcher read its ended grant; want it cut by the proxy")
+			}
+			return r, registry, reply
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r, registry, reply := row.cut(t)
+			// The row's CONNECT and its call.
+			answersCountedReach(t, registry, served, 2)
+			id := reply.Header.Get(answer.Header)
+			lines := linesNaming(r.logs.calls(), id)
+			if len(lines) != 1 {
+				t.Fatalf("the cut call wrote %d call lines naming its answer id %s; want one (every call line: %v)", len(lines), id, r.logs.calls())
+			}
+			for field, want := range map[string]any{
+				"aborted": true, "allowed": true, "status": int64(http.StatusOK), "upstream_status": int64(http.StatusOK),
+				"secret": workerName, "method": http.MethodGet, "path": "/v1/things",
+			} {
+				if got := lines[0].fields[field]; got != want {
+					t.Errorf("the cut call's %s = %v; want %v (whole line: %v)", field, got, want, lines[0].fields)
+				}
+			}
+			if cuts := r.logs.cuts(); len(cuts) != row.cuts {
+				t.Errorf("the row wrote %d lines of the watcher's cut; want %d: %v", len(cuts), row.cuts, cuts)
+			}
+		})
+	}
+
+	t.Run("control: an answer copied whole writes its whole line and names nothing aborted", func(t *testing.T) {
+		registry := metrics.New()
+		r := newRig(t, Options{Clock: fakeClock(), Answers: answer.NewAnswers(registry)})
+		reply, _ := r.get(r.client(workerPlaceholder), "https://"+boundHost+"/v1/things", "Authorization", "Bearer "+workerPlaceholder)
+		answersCountedReach(t, registry, served, 2)
+		var written []string
+		for line := range strings.Lines(r.logs.written.String()) {
+			if strings.Contains(line, `"message":"`+callMessage+`"`) {
+				written = append(written, strings.TrimSuffix(line, "\n"))
+			}
+		}
+		if len(written) != 1 {
+			t.Fatalf("the call wrote %d call lines; want one: %q", len(written), written)
+		}
+		// The time is the moment the line was written, and the answer id is new for each answer.
+		line := regexp.MustCompile(`^\{"time":"[^"]*",`).ReplaceAllString(written[0], `{"time":"<time>",`)
+		line = strings.Replace(line, `"answer_id":"`+reply.Header.Get(answer.Header)+`"`, `"answer_id":"<answer id>"`, 1)
+		const want = `{"time":"<time>","severity":"INFO","message":"airlock proxy: a call to a bound host","answer_id":"<answer id>",` +
+			`"enrollment":"enrollment-00000000","grant":"grant-00000000","secret":"WORKER_TOKEN","issue":"INFRA-1352",` +
+			`"host":"example.com","method":"GET","path":"/v1/things","status":200,"allowed":true,"way":"swap","upstream_status":200}`
+		if line != want {
+			t.Errorf("the call wrote the line\n%s\nwant\n%s", line, want)
+		}
+	})
 }
 
 // TestOneRequestIsHandledForOneNameOfTheGrant: two secrets of one grant can be bound to one host,
@@ -1147,19 +1212,6 @@ func TestAGrantReadThatFailedIsNotTheGrantsOwnRefusal(t *testing.T) {
 				t.Fatalf("the service was sent %d requests; want the one from before the read failed", len(seen))
 			}
 		})
-	}
-}
-
-// TestARequestThatIsNoProxyRequestIsRefused: this port serves nothing of its own.
-func TestARequestThatIsNoProxyRequestIsRefused(t *testing.T) {
-	r := newRig(t, Options{})
-	answer, err := http.DefaultClient.Do(r.healthzRequest(t))
-	if err != nil {
-		t.Fatalf("GET the proxy port: %v", err)
-	}
-	body := bodyOf(t, answer)
-	if answer.StatusCode != http.StatusBadRequest || !strings.Contains(body, "not a proxy request") {
-		t.Fatalf("an ordinary request to the proxy port answered %d %q; want 400", answer.StatusCode, body)
 	}
 }
 
@@ -1442,41 +1494,6 @@ func TestAPolicyChangeTheReloadTookReachesTheValuesThisPodHolds(t *testing.T) {
 	r.get(client, "https://"+boundHost+"/v1/fourth", "Authorization", "Bearer "+workerPlaceholder)
 	if calls := r.grants.valueReads(testGrantID); calls != 2 {
 		t.Fatalf("AirlockValues ran %d times; want twice: the second answer is held as the first was", calls)
-	}
-}
-
-// TestKeepValuesHoldsAValueAcrossAReread is the negative control of the check that a new version
-// of a stored secret reaches a running command: with Options.KeepValues the proxy must go on
-// carrying the value it already holds, so a check that turns the switch on and sees the old value
-// has proved the switch is what the behaviour hangs on. Dropping the name and then holding what
-// is left would read the grant again and find the new value, which is the defect this row pins.
-func TestKeepValuesHoldsAValueAcrossAReread(t *testing.T) {
-	const placeholder = placeholder.Prefix + "keepkeepkeepkeepkeepkeepkeepke01"
-	r := newRig(t, Options{KeepValues: true})
-	r.grants.connections[placeholder] = requests.AirlockConnection{
-		GrantID: testGrantID, EnrollmentID: testEnrollID, RequestID: testRequest, Issue: testIssue,
-		Names: map[string]requests.AirlockGrantName{
-			workerName: {Slots: map[string]string{requests.SlotValue: placeholder}},
-		},
-	}
-	r.grants.setValues(testGrantID, map[string]requests.AirlockSecret{
-		workerName: {Slots: map[string]string{requests.SlotValue: "value-v1"}},
-	})
-	client := r.client(placeholder)
-	r.get(client, "https://"+boundHost+"/v1/things", "Authorization", "Bearer "+placeholder)
-
-	r.grants.setValues(testGrantID, map[string]requests.AirlockSecret{
-		workerName: {Slots: map[string]string{requests.SlotValue: "value-v2"}},
-	})
-	r.proxy.DropName(workerName)
-	r.get(client, "https://"+boundHost+"/v1/other", "Authorization", "Bearer "+placeholder)
-
-	if calls := r.grants.valueReads(testGrantID); calls != 1 {
-		t.Fatalf("AirlockValues ran %d times; want once: with KeepValues a reread reads nothing again", calls)
-	}
-	seen := r.requests()
-	if got, want := seen[len(seen)-1].Header.Get("Authorization"), "Bearer value-v1"; got != want {
-		t.Fatalf("the service saw Authorization %q after the reread; want %q, the value the proxy already held", got, want)
 	}
 }
 

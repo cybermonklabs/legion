@@ -384,8 +384,9 @@ func TestBothOldMembersNameTheOldestOfAnIssuesTwoDecisionsDocuments(t *testing.T
 // refused. Once the document is retired, its heading is 404 TARGET_NOT_FOUND. A heading's node is
 // a plain block and no decision, so the Keep's read of a decision node leaves it out without
 // logging it as a decision whose stored value does not parse.
+//
+//nolint:paralleltest // it swaps the default logger (captureLogs, logtest.SetDefault).
 func TestAHeadingOfAStandingDecisionsDocumentIsKeptUntilItIsRetired(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault).
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
 	logs := captureLogs(t)
 	ctx := context.Background()
@@ -661,9 +662,9 @@ func TestAnAskWhoseNodeHoldsAValueThatDoesNotParseIsLeftOutOfTheDecisionsRead(t 
 // that names the ask it left out, its issue and the value that does not decode, so an operator can
 // find the row. Of two open asks, one row holds an author written by hand that is no actor.
 func TestASpecAskWhoseRowDoesNotDecodeIsLeftOutOfTheOpenQuestions(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault).
-	handler, database, _ := newTestServer(t, testServerOptions{settle: 20 * time.Millisecond})
-	logs := captureLogs(t)
+	t.Parallel()
+	logs, logger := serverLog()
+	handler, database, _ := newTestServer(t, testServerOptions{settle: 20 * time.Millisecond, logger: logger})
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createSpecIssue(t, handler, "CORE", ":::ask{#fine}\nWhich store?\n:::\n\n:::ask{#broken}\nWhich name?\n:::\n")
 	waitForOpenQuestions(t, handler, issue.Key, 2)
@@ -694,11 +695,11 @@ func TestASpecAskWhoseRowDoesNotDecodeIsLeftOutOfTheOpenQuestions(t *testing.T) 
 
 // waitForOpenQuestions reads the view until it holds want open questions: settlement indexes a
 // spec's ask blocks, and until it has the issue holds none. Its one bound is the test binary's
-// deadline (testwait.UntilPolling), and its failure prints the questions it last read.
+// deadline (testwait.Until), and its failure prints the questions it last read.
 func waitForOpenQuestions(t *testing.T, handler http.Handler, key string, want int) (issueDecisions, []string) {
 	t.Helper()
 	var view issueDecisions
-	questions := testwait.UntilPolling(t, 20*time.Millisecond, fmt.Sprintf("the issue's decisions to hold %d open questions (the questions last read)", want), func() ([]string, bool) {
+	questions := testwait.Until(t, fmt.Sprintf("the issue's decisions to hold %d open questions (the questions last read)", want), func() ([]string, bool) {
 		view = readIssueDecisions(t, handler, key)
 		questions := []string{}
 		for _, question := range view.OpenQuestions {

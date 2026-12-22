@@ -89,11 +89,11 @@ index 0000000..e1933a6
 +	}
 +	return sleep
 +}()
-diff --git a/packages/daemon/internal/record/store.go b/packages/daemon/internal/record/store.go
-index f71a35c..6bfb3ed 100644
---- a/packages/daemon/internal/record/store.go
-+++ b/packages/daemon/internal/record/store.go
-@@ -215,6 +215,13 @@ func (s *Postgres) LiveIssues(ctx context.Context, tx pgx.Tx, project string) ([
+diff --git a/packages/daemon/internal/record/store_issue_readers.go b/packages/daemon/internal/record/store_issue_readers.go
+index 310e951..e3f1cd0 100644
+--- a/packages/daemon/internal/record/store_issue_readers.go
++++ b/packages/daemon/internal/record/store_issue_readers.go
+@@ -42,6 +42,13 @@ func (s *Postgres) LiveIssues(ctx context.Context, tx pgx.Tx, project string) ([
  	if err != nil {
  		return nil, fmt.Errorf("list the live issues of project %s: %w", project, err)
  	}

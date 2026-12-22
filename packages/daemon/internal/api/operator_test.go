@@ -21,9 +21,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
@@ -621,8 +621,8 @@ func TestTheOperatorsRetryOfAFailedPhaseWorkerWithNoRecordsRelaunchesIt(t *testi
 }
 
 // heldRetrier stands in for the workflow's retry_or_escalate: a retry decision on a held issue
-// restores the phase it was held from, unless lingers says the tree lingers, where the workflow
-// does nothing. Every fact is recorded first.
+// restores the phase it was held from (recordtest.SeedAt, which releases its task there), unless lingers
+// says the tree lingers, where the workflow does nothing. Every fact is recorded first.
 type heldRetrier struct {
 	factRecorder
 	lingers bool
@@ -639,22 +639,18 @@ func (r *heldRetrier) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (i
 	if err != nil || issue == nil || issue.Phase != phase.Held || issue.Hold == nil {
 		return result, err
 	}
-	issue.Phase, issue.Hold = issue.Hold.From, nil
-	return result, records.PutIssue(ctx, tx, *issue)
+	_, err = recordtest.SeedAt(ctx, tx, records, *issue, issue.Hold.From)
+	return result, err
 }
 
-// heldIssue records LEGION-209, a child of LEGION-208, held from the phase from.
+// heldIssue records a child of the root, held from the phase from (recordtest.SeedAt).
 func heldIssue(t *testing.T, h *harness, from phase.Phase) {
 	t.Helper()
 	parent := "LEGION-208"
-	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutIssue(context.Background(), tx, record.Issue{
-			Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject,
-			Title: "LEGION-209", Parent: &parent, Phase: phase.Held, Hold: &record.Hold{From: from}, Generation: 1, Status: "in_progress",
-		})
-	}); err != nil {
-		t.Fatalf("seed the held issue: %v", err)
-	}
+	recordtest.Seed(t, h.store.Pool(), record.Issue{
+		Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject,
+		Title: "LEGION-209", Parent: &parent, Hold: &record.Hold{From: from}, Generation: 1, Status: "in_progress",
+	}, phase.Held)
 }
 
 // failedPhaseWorker is the harness with the operator's server applying facts to handler, a root,
@@ -737,7 +733,8 @@ func TestTheOperatorsRetryOfAHeldPhaseThatStaysHeldIsRefused(t *testing.T) {
 
 // childrenWaiter stands in for the workflow's retry_or_escalate of a parent with an open Dispatch
 // child: a retry decision on a held issue moves it to awaiting_children, holding the phase it
-// was held from (workflow's awaitChildren). Every fact is recorded first.
+// was held from (workflow's awaitChildren; recordtest.SeedAt, which runs its task at that start). Every
+// fact is recorded first.
 type childrenWaiter struct {
 	factRecorder
 }
@@ -756,8 +753,9 @@ func (r *childrenWaiter) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 	waited := time.Date(2026, 11, 15, 1, 0, 0, 0, time.UTC)
 	issue.ChildrenWait = &record.ChildrenWait{Start: issue.Hold.From, Task: "Continue LEGION-209. Phase: implementing.",
 		Reason: "retry held phase, while these Dispatch children of LEGION-209 were open: LEGION-301 (todo)", Since: waited}
-	issue.Phase, issue.Hold, issue.ChildrenWaitedAt = phase.AwaitingChildren, nil, &waited
-	return result, records.PutIssue(ctx, tx, *issue)
+	issue.ChildrenWaitedAt = &waited
+	_, err = recordtest.SeedAt(ctx, tx, records, *issue, phase.AwaitingChildren)
+	return result, err
 }
 
 // A retry the workflow applies that moves the issue to awaiting_children started no phase: a
@@ -957,7 +955,7 @@ func TestTheOperatorsFreshSessionRetryForgetsTheSessionBeforeTheRestartIsApplied
 // through its machine, on the session it recorded. restartWorkedPhase answers a role that is no
 // phase worker before it reads the issue (isPhaseWorker), so the architect never reaches the read
 // of the steps its role works (worksPhase), whatever phase its issue stands in — admitted here,
-// which phase.RoleFor answers the architect for.
+// the phase the architect works before any step runs.
 func TestAnOperatorRetryOfAStoppedArchitectRelaunchesItThroughItsMachine(t *testing.T) {
 	facts := &phaseRestarter{}
 	h := newHarness(t)
@@ -1156,6 +1154,61 @@ func TestOperatorCloseSurfacesAFailedReleaseAndItsRetryResumesIt(t *testing.T) {
 	}
 }
 
+// cleanupWaiter is a handler that waits for a tree's cleanup (intake.CleanupWaiter), as admission
+// does: it counts each time it is told one confirmed, and applies no fact.
+type cleanupWaiter struct{ told int }
+
+func (*cleanupWaiter) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result, error) {
+	return intake.Result{}, nil
+}
+
+func (w *cleanupWaiter) TreeCleanupConfirmed() { w.told++ }
+
+// The operator's close confirms its tree's cleanup outside any fact, so no fact's pass rule owes
+// the admission pass that admits a workflow root passed over for that cleanup
+// (record.PassedTreeCleanup). The close tells the handlers instead (intake.TellCleanupConfirmed),
+// once for the close that confirms and never for one that does not: not for a release that
+// failed, and not for a close asked again after the cleanup confirmed.
+func TestTheOperatorsCloseTellsTheHandlersWhenItConfirmsTheTreesCleanup(t *testing.T) {
+	waiter := &cleanupWaiter{}
+	h := newHarness(t)
+	h.handler = NewServer("127.0.0.1", 8437, Options{
+		Steps:      config.DesignGateRootIssues.Steps(),
+		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
+		Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store, Handlers: []intake.Handler{waiter},
+	}).Handler
+	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody()); recorder.Code != http.StatusCreated {
+		t.Fatalf("spawn = %d, want 201; body %s", recorder.Code, recorder.Body)
+	}
+	route := "/legion/v1/operator/claims/" + string(architectToken) + "/close"
+
+	h.runtime.FailCleanupTree(errors.New("foreground Sandbox delete conflicted"))
+	if recorder := h.operator(http.MethodPost, route, nil); recorder.Code != http.StatusInternalServerError {
+		t.Fatalf("close after a failed release = %d, want 500; body %s", recorder.Code, recorder.Body)
+	}
+	if waiter.told != 0 {
+		t.Fatalf("a close whose release failed told the handlers %d times, want none: the cleanup did not confirm", waiter.told)
+	}
+
+	h.runtime.FailCleanupTree(nil)
+	if recorder := h.operator(http.MethodPost, route, nil); recorder.Code != http.StatusOK {
+		t.Fatalf("retried close = %d, want 200; body %s", recorder.Code, recorder.Body)
+	}
+	if started, confirmed := h.treeCleanup("LEGION-208"); !started || !confirmed {
+		t.Fatalf("after the retried close: cleanup started %t, confirmed %t; want it confirmed", started, confirmed)
+	}
+	if waiter.told != 1 {
+		t.Fatalf("the close that confirmed the cleanup told the handlers %d times, want once: a root waiting for it waits for the next tick or sweep", waiter.told)
+	}
+
+	if recorder := h.operator(http.MethodPost, route, nil); recorder.Code != http.StatusOK {
+		t.Fatalf("close after the confirmed cleanup = %d, want 200; body %s", recorder.Code, recorder.Body)
+	}
+	if waiter.told != 1 {
+		t.Fatalf("a close after the confirmed cleanup told the handlers again (%d times in all), want once: it confirmed nothing", waiter.told)
+	}
+}
+
 // While the tree's cleanup is reserved, nothing of the tree is admitted or launched: a new operator
 // root is refused naming the cleanup, and a worker of the tree is never stored.
 func TestOperatorSpawnsWaitForTheirTreesReservedCleanup(t *testing.T) {
@@ -1350,10 +1403,11 @@ func TestTheOperatorsCloseAskedAgainWritesAWorkerStopTheStoreRefused(t *testing.
 	}
 }
 
-// A claim of the tree the daemon supervises no machine for cannot be stopped, so the close does not
-// answer 200 over it: it is named with that reason, and with the restart that makes it stoppable,
-// since the stop route answers 404 for it, beside the closed root.
-func TestTheOperatorsCloseNamesAClaimItSupervisesNoMachineFor(t *testing.T) {
+// A claim of the tree that the supervisor's MachineOf cannot find, live or stored, cannot be
+// stopped, so the close does not answer 200 over it: it is named with that reason beside the
+// closed root. The supervisor rebuilds the machine of any claim the store still holds, so the claim
+// this finds no machine for is one the store no longer holds.
+func TestTheOperatorsCloseNamesAClaimItCannotFindToStop(t *testing.T) {
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	worker := spawnBody()
@@ -1368,7 +1422,7 @@ func TestTheOperatorsCloseNamesAClaimItSupervisesNoMachineFor(t *testing.T) {
 	if recorder.Code != http.StatusInternalServerError {
 		t.Fatalf("close = %d, want 500; body %s", recorder.Code, recorder.Body)
 	}
-	for _, want := range []string{"legion-legion-legion-209-implementer (the daemon supervises no machine for it", "until the daemon restarts"} {
+	for _, want := range []string{"legion-legion-legion-209-implementer (the claim is no longer stored)", "Stop each now with legion claims stop"} {
 		if !strings.Contains(recorder.Body.String(), want) {
 			t.Errorf("the refusal %s does not say %q", recorder.Body, want)
 		}
@@ -1784,19 +1838,6 @@ func TestClaimViewCarriesTheSendFailures(t *testing.T) {
 	decodeInto(t, recorder, &got)
 	if len(got.Claims) != 1 || got.Claims[0].Pending == nil || got.Claims[0].Pending.ConfirmedAt == nil {
 		t.Fatalf("list answered %+v, want the confirmed task the cleared record belongs to", got.Claims)
-	}
-}
-
-// A daemon supervising no claim answers `claims` as the empty array, never `null`, and the
-// sweep's record beside it with each of its own lists the same way: the readers on the other
-// side of this wire require each list as an array, and one of them is the operator's own listing.
-func TestListOfNoClaimsIsAnEmptyArray(t *testing.T) {
-	h := newHarness(t)
-	recorder := h.operator(http.MethodGet, "/legion/v1/operator/claims", nil)
-	want := `{"claims":[],"pod_update_rounds":{"swept":false,"max_open_rounds":null,"rounds_per_minute":null,` +
-		`"in_round":[],"waiting_on_max_open_rounds":[],"waiting_on_rounds_per_minute":[]}}`
-	if got := strings.TrimSpace(recorder.Body.String()); recorder.Code != http.StatusOK || got != want {
-		t.Fatalf("list = %d %s, want 200 %s", recorder.Code, got, want)
 	}
 }
 

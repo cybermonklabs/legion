@@ -296,7 +296,8 @@ export const HISTORY_EXCLUDED_TYPES = POST_WRITE_TYPES.join(",");
  *  message, and is a line where it is a turn of a thread the history holds, since no node draws
  *  it (`ofOutlineRow`). An ask's are left out for a question alone: an approval request is no row
  *  of the outline - the identity block draws its step (`ApprovalSteps.tsx`) - so its asking,
- *  hand-back and answer are the history's, as are the followers added to it and removed. */
+ *  hand-back and answer are the history's, as are the followers added to it and removed. A
+ *  check's results and its state at a head are its row's. */
 const OUTLINE_EVENTS: Readonly<Record<string, true>> = {
   "ask.anchor_refreshed": true,
   "ask.answered": true,
@@ -307,6 +308,7 @@ const OUTLINE_EVENTS: Readonly<Record<string, true>> = {
   "ask.handed_back": true,
   "ask.opened": true,
   "ask.resolved": true,
+  "check.state_changed": true,
   "child.added": true,
   "child.status": true,
   "comment.anchor_refreshed": true,

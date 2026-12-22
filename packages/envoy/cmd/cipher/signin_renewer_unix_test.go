@@ -71,8 +71,9 @@ func (c *renewerClock) after(d time.Duration) <-chan time.Time {
 // store of the test's own, against the broker broker serves, on clk. Its broker reads are bounded
 // on the real clock, as a deployed renewer's are, and the test of that bound replaces it. Its
 // trade answers a credential that lasts a day, as a machine that trades without fault, and a test
-// of the trade replaces it. Its renewal directory is not made: the renewer makes nothing
-// (keptSignIn.prepare is a command's).
+// of the trade replaces it. Its renewal directory is not made, since the renewer makes no
+// directory (keptSignIn.prepare is a command's), so a row that does not call holdLock, which
+// makes one, begins its log with the line that says it could not record its pid.
 func unitRenewer(t *testing.T, clk *renewerClock, broker http.Handler) (*signInRenewer, *strings.Builder) {
 	t.Helper()
 	server := httptest.NewServer(broker)
@@ -652,8 +653,9 @@ func notLive(w http.ResponseWriter, _ *http.Request) {
 // command registered enrollment-2 meanwhile and wrote it to the record: the renewer renews that
 // one. The refused enrollment is recorded in the lock file, so a renewer started later sends it
 // no more, and no command starts one for it.
+//
+//nolint:paralleltest // it replaces the package variable launchRenewer, which the commands of the package's other tests call.
 func TestARenewerRefusedForGoodRenewsThatEnrollmentOnce(t *testing.T) {
-	// Not parallel: it replaces the package variable launchRenewer, which the commands of the package's other tests call.
 	t.Run("a use meanwhile", func(t *testing.T) {
 		clock := &renewerClock{t: t, at: time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)}
 		var renewer *signInRenewer

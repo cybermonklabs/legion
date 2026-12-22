@@ -9,6 +9,7 @@ go_library(
         "plan.go",
         "slug.go",
         "validate.go",
+        "validate_steps.go",
         "words.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/plan",
@@ -35,10 +36,13 @@ go_test(
         "plan_test.go",
         "rig_refusals_test.go",
         "slug_test.go",
+        "staged_join_test.go",
+        "unattested_test.go",
         "validate_test.go",
         "words_test.go",
     ],
     data = ["//packages/contracts:fixtures/whole-plan-refusals.json"],  # keep
+    deadline = 900,  # keep
     embed = [":plan"],
     tags = ["x86_64"],
     deps = [

@@ -1,5 +1,6 @@
 import { type MutationKey, useQuery } from "@tanstack/react-query";
 import {
+  memo,
   type ReactNode,
   type RefObject,
   useCallback,
@@ -28,6 +29,7 @@ import { scrollElementToTop } from "../doc/scroll-block";
 import { type ServedAsk, servedAskOfBlock } from "../doc/typed-block-drawing";
 import { VersionView } from "../doc/VersionView";
 import { MarkdownBody } from "../refs/MarkdownBody";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
 import { useThreadOrder } from "../threads/thread-order";
@@ -39,6 +41,7 @@ import {
 import { AskCard } from "./AskCard";
 import { AskThread, askUploadOwner } from "./AskThread";
 import { isDecisionAsk } from "./ask-decision";
+import { AnsweredPane } from "./DonePane";
 import { InboxOpenContext, type InboxOpenTiming, useInboxOpenResult } from "./inbox-open-timing";
 import { type InboxListRow, rowId } from "./list-row";
 import {
@@ -76,7 +79,8 @@ export interface ReadingPaneProps {
   /** The reader's own answer landed; the list selects the next row. */
   onAnswered: AskAnswered;
   openTiming?: InboxOpenTiming | undefined;
-  /** The selected row: an open ask, or a thread of the reader's own. */
+  /** The selected row: an open ask, a thread of the reader's own, or in Done an ask they
+   *  answered. */
   row: InboxListRow;
   viewer: string | undefined;
 }
@@ -233,7 +237,6 @@ export function ApprovalExchange({ ask }: { ask: InboxRow }): ReactNode {
  * - is held as one that mounted first is.
  */
 function FloorHeld({ children, per }: { children: ReactNode; per: string }): ReactNode {
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `per` is what starts the floor afresh, and the ref reads nothing of it.
   const hold = useCallback(
     (box: HTMLDivElement | null) => {
       const drawn = box?.firstElementChild;
@@ -362,10 +365,11 @@ function ApprovalBody({
   // answered block's state, and who answered it and when, but not the words or the options
   // chosen: the server holds those on the ask alone, so the block's card reads them from here.
   // Both reads wait for the version and start only where it holds an ask block, by the test the
-  // server makes of a text before it reads its asks (docs.holdsAskOpener): whether it holds
-  // `:ask{`, which every ask block's opener holds from its fence's last colon on and the opener
-  // of a plan task, `:::plan_task{`, does not. `VersionView` reads the server's read only for an
-  // ask block of that version.
+  // server makes of a text before it reads its asks (pmdoc.HoldsWaitingOpener), which looks for
+  // the opener mark of each type that waits on a person: `:ask{` under the shipped manifest, which
+  // every ask block's opener holds from its fence's last colon on and the opener of a plan task,
+  // `:::plan_task{`, does not. `VersionView` reads the server's read only for an ask block of that
+  // version.
   const issueKey = artifact?.issue_key ?? null;
   const readsAsks =
     settled &&
@@ -390,7 +394,6 @@ function ApprovalBody({
   const opened = isText(versionQuery.data) ? ask.id : undefined;
   // One hold for each request, which is what `[ask.id]` is here for: the reader who moved this
   // column has moved it for the request they moved it in, and the next request is placed.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the request is what this effect is of; the hold it arms reads only the scroller's ref.
   useEffect(() => {
     const column = scroller.current;
     if (column === null) {
@@ -463,6 +466,7 @@ function ApprovalBody({
         data-testid="pane-approval-question"
       >
         <MarkdownBody
+          taskComments={WHOLE_TEXT}
           markdown={ask.question}
           source={textSourceOf("ask", ask.id, ask.issue_key)}
           surface="approval-ask-question"
@@ -605,7 +609,12 @@ function DecisionBody({
  * own. The head holds no write: the Inbox holds each snooze and each Assign to me, by ask, and
  * the head shows its own ask's (`useAskSnoozeWrites`, `AskAssignWritesProvider`).
  */
-export function ReadingPane({ onAnswered, openTiming, row, viewer }: ReadingPaneProps): ReactNode {
+export const ReadingPane = memo(function ReadingPane({
+  onAnswered,
+  openTiming,
+  row,
+  viewer,
+}: ReadingPaneProps): ReactNode {
   useInboxOpenResult(openTiming, row.kind === "ask" ? row.ask : undefined, rowId(row), "ask");
   if (row.kind === "thread") {
     return (
@@ -613,6 +622,9 @@ export function ReadingPane({ onAnswered, openTiming, row, viewer }: ReadingPane
         <ThreadPane thread={row.thread} />
       </InboxOpenContext>
     );
+  }
+  if (row.kind === "answered") {
+    return <AnsweredPane answered={row.answered} />;
   }
   const ask = row.ask;
   const subject = subjectOf(ask);
@@ -624,4 +636,4 @@ export function ReadingPane({ onAnswered, openTiming, row, viewer }: ReadingPane
     return <DecisionBody {...flow} artifactId={subject.artifactId} blockId={subject.blockId} />;
   }
   return <CardBody {...flow} />;
-}
+});

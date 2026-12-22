@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // TestReconcileCatchesAMissedPullRequest proves the plan's "a missed event appears by the next
@@ -491,7 +492,7 @@ func TestReconcileMarksA404RunJobsUnfetchableAndSkipsItUntilItRecovers(t *testin
 
 	// An independent successful write of this run's jobs (a live webhook retry's own
 	// UpsertRunJobs call, intake.go's own write path) clears the mark.
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 901, []DeliveryRunJob{
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 901, nil, []DeliveryRunJob{
 		{Repo: "acme/widgets", RunID: 901, Name: "build", StartedAt: ptrTime("2024-01-01T02:00:00Z"), CompletedAt: ptrTime("2024-01-01T02:05:00Z")},
 	}, true); err != nil {
 		t.Fatalf("UpsertRunJobs (simulating a live webhook retry): %v", err)
@@ -1412,6 +1413,7 @@ func TestALeasedReconcilePassReadsACommitsPagePastOneMiB(t *testing.T) {
 		"GET /repos/acme/widgets/pulls/20": storedPullRequestAnswer(t, 20),
 		"GET /repos/acme/widgets/pulls/20/commits": func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Query().Get("page") == "1" {
+				githubtest.LinkNextPage(w, r, 2)
 				encodeCommitPage(t, w, firstPage)
 				return
 			}

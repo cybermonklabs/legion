@@ -1,9 +1,22 @@
 package main
 
+// Background work is classified at each start in this command. Woken loops run on a wake,
+// retry or due time and may also run at startup. Boot passes and fills start at boot and may
+// retry unfinished work without becoming recurring passes. Timers that stay check for work on a recurring
+// schedule even without a notification. Held duties keep a renewable hold across passes or
+// deliveries. Per-process workers serve one process's own connections or memory. Synchronous
+// boot repairs marked unleased are idempotent and can run safely in concurrent boots.
 func main() {
-	startup := prepareStartup()
+	runDispatch(prepareStartup())
+}
+
+// runDispatch serves Dispatch from startup, the state prepareStartup resolved, until it stops:
+// main's whole run, and the cmd/dispatch test binary's signed-IAP fixture role
+// (iap_fixture_entry_test.go), which hands it a startup whose boot reads IAP's keys from a
+// loopback key set, the one bootConfig.IAPKeySetURL injection no setting makes.
+func runDispatch(startup *startupState) {
 	defer startup.cancel()
-	// Defer the watch end and both NATS closes in main so a boot return also cleans up what it
+	// Defer the watch end and both NATS closes here so a boot return also cleans up what it
 	// opened. End the watch while its publisher can still delete the consumer, then close the
 	// agent-stream connection, then the publisher.
 	closeStream, closeNATS := startup.connectMessageBus()
@@ -11,7 +24,9 @@ func main() {
 	defer closeStream()
 	startup.openDatabase()
 	startup.prepareServices()
+	// Boot pass (unleased).
 	restoreDecidedWordings(startup.ctx, startup.documentService, decidedWordingRestoreTimeout)
+	// Boot fill (unleased).
 	fillReviewContentHashes(startup.ctx, startup.database.Pool, reviewContentHashFillTimeout)
 	startup.startServiceTokens()
 	startup.configureRuntime()
@@ -22,14 +37,15 @@ func main() {
 	defer startup.gitHubCalls.ReceiptStream().Close()
 	startup.openLeasePool()
 	startup.reserveLeases()
-	if !startup.buildAppContext() {
+	closeWatch, ok := startup.buildAppContext()
+	if !ok {
 		return
 	}
+	defer closeWatch()
 	startup.startOutbox()
 	startup.configureWakes()
 	startup.startStoreLoops()
-	closeWatch := startup.startGitHubLoops()
-	defer closeWatch()
+	startup.startGitHubLoops()
 	waitIntakes := startup.startDelivery()
 	if startup.natsClient != nil {
 		// A stop before serving (the admission wait in serve, below) returns without shutdown, and

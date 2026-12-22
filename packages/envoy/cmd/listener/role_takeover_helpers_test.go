@@ -684,10 +684,10 @@ func holdRouteBounds(d *listenerDeps) *listenerDeps {
 // configuration takes newHeldBounds, so every moment its work stamps or judges from Now is the
 // machine's.
 //
-// Its pauses (Sleep) and its timers (After, NewTimer, AfterFunc) are clock.Real's. A pause of
-// the configuration's work delays a row and never decides it: a publish's wait while the stream
-// holds an earlier send of it in process (inProcessPause), a handover's backoff after a walk
-// that failed (roleKeepDrainBackoff), and its wait while another walk has the lane
+// Its pauses (Sleep) and its timers (After, NewTimer, NewTimerAt, AfterFunc) are clock.Real's. A
+// pause of the configuration's work delays a row and never decides it: a publish's wait while the
+// stream holds an earlier send of it in process (inProcessPause), a handover's backoff after a
+// walk that failed (roleKeepDrainBackoff), and its wait while another walk has the lane
 // (bus.KeptRoleClaimWindow). On the fake such a pause would end only when a row moved it, so a
 // row that reaches one only on a loaded machine would wait until the test binary's deadline.
 //
@@ -722,6 +722,12 @@ func (c *heldBounds) Sleep(ctx context.Context, d time.Duration) error {
 func (c *heldBounds) After(d time.Duration) <-chan time.Time { return clock.Real().After(d) }
 
 func (c *heldBounds) NewTimer(d time.Duration) clock.Timer { return clock.Real().NewTimer(d) }
+
+// NewTimerAt is a real timer, as NewTimer is, for the wait from heldBounds' Now to at: the instant
+// is a moment as heldBounds' Now reads it, which is the fake's, not the real clock's.
+func (c *heldBounds) NewTimerAt(at time.Time) clock.Timer {
+	return clock.Real().NewTimer(at.Sub(c.Now()))
+}
 
 func (c *heldBounds) AfterFunc(d time.Duration, f func()) clock.Timer {
 	return clock.Real().AfterFunc(d, f)

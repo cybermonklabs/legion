@@ -68,6 +68,7 @@ func TestANextChangeResetsItsBranchFromTheOwnMergeBesideALinkedSnapshot(t *testi
 			pool := migratedPool(t)
 			engine := noCheckEngine()
 			root := stepRoot(t, pool, phase.Merging)
+			seedAt(t, pool, root, phase.Merging)
 			apply := applyFacts(t, pool, engine)
 			links := []intake.PullRequestLink{deployLink}
 			if len(tc.merges) > 1 {
@@ -94,7 +95,8 @@ func TestANextChangeResetsItsBranchFromTheOwnMergeBesideALinkedSnapshot(t *testi
 			}
 
 			factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				return engine.StartNextChange(ctx, tx, storedIssue(t, pool, root.Key), nil, ChangePlace{})
+				_, err := engine.StartNextChange(ctx, tx, storedIssue(t, pool, root.Key), nil, ChangePlace{})
+				return err
 			})
 			change := storedIssue(t, pool, root.Key)
 			if !record.OnNextChange(change) {
@@ -118,6 +120,7 @@ func TestANextChangeResetsItsBranchFromTheOwnMergeBesideALinkedSnapshot(t *testi
 		pool := migratedPool(t)
 		engine := noCheckEngine()
 		root := stepRoot(t, pool, phase.Merging)
+		seedAt(t, pool, root, phase.Merging)
 		apply := applyFacts(t, pool, engine)
 		mustSpend(t, "the link of "+linkedPR, apply("linked", linkEvent(t, pool, root.Key, "", 2, deployLink)))
 		mustSpend(t, "the read of "+linkedPR, apply("read-6990", linkRead(root.Key, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "fix/deploy")))
@@ -125,7 +128,8 @@ func TestANextChangeResetsItsBranchFromTheOwnMergeBesideALinkedSnapshot(t *testi
 		mustSpend(t, "the merge of "+linkedPR, apply("merged-6990", linked))
 		closedDone(t, pool, root.Key, "the merge of "+linkedPR)
 		factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			return engine.StartNextChange(ctx, tx, storedIssue(t, pool, root.Key), nil, ChangePlace{})
+			_, err := engine.StartNextChange(ctx, tx, storedIssue(t, pool, root.Key), nil, ChangePlace{})
+			return err
 		})
 		first := storedIssue(t, pool, root.Key)
 		if at := nextChangeStartAt(first); !record.OnNextChange(first) || first.NextChangeStart.Number != own42.Number || at == nil || at.MergedHead != own42.HeadSHA {
@@ -141,7 +145,7 @@ func TestANextChangeResetsItsBranchFromTheOwnMergeBesideALinkedSnapshot(t *testi
 		lateMerged := intake.PullRequestMerged{Repo: late.Repo, Number: late.Number, MergeSHA: "merge-7001", HeadSHA: "head-7001",
 			MergedAt: nine.Add(3 * time.Hour)}
 		first.Phase, first.Status = phase.Merging, "in_progress"
-		seedIssue(t, pool, first)
+		seedAt(t, pool, first, phase.Merging)
 		mustSpend(t, "the link of acme/deploy#7001", apply("linked-7001", linkEvent(t, pool, root.Key, "", 3, deployLink, late)))
 		mustSpend(t, "the read of acme/deploy#7001", apply("read-7001", linkRead(root.Key, late.Repo, late.Number, record.PullRequestOpen, "fix/late")))
 		mustSpend(t, "the merge of acme/deploy#7001", apply("merged-7001", lateMerged))
@@ -154,7 +158,7 @@ func TestANextChangeResetsItsBranchFromTheOwnMergeBesideALinkedSnapshot(t *testi
 				root.Key, ended.Phase, ended.Generation, first.Generation)
 		}
 		ended.Phase, ended.Status, ended.NextChange = phase.Verifying, "testing", 0
-		seedIssue(t, pool, ended)
+		seedAt(t, pool, ended, phase.Verifying)
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			_, err := record.NewStore().PutMergeSnapshot(t.Context(), tx, root.Key, record.Merge{Number: lateMerged.Number, Head: lateMerged.HeadSHA,
 				SHA: lateMerged.MergeSHA, Base: "main", Repo: lateMerged.Repo, MergedAt: lateMerged.MergedAt})
@@ -162,7 +166,8 @@ func TestANextChangeResetsItsBranchFromTheOwnMergeBesideALinkedSnapshot(t *testi
 		})
 
 		factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			return engine.StartNextChange(ctx, tx, storedIssue(t, pool, root.Key), nil, ChangePlace{})
+			_, err := engine.StartNextChange(ctx, tx, storedIssue(t, pool, root.Key), nil, ChangePlace{})
+			return err
 		})
 		second := storedIssue(t, pool, root.Key)
 		if !record.OnNextChange(second) || second.Generation != first.Generation+1 {
@@ -192,7 +197,7 @@ func verifiesAtTheLinkedMerge(t *testing.T, pool *pgxpool.Pool, key string, link
 		t.Fatalf("premise: after the close of #42 and the merge of %s %s stands in %s, want merging: no merge of its own moved it", linkedPR, key, issue.Phase)
 	}
 	issue.Phase, issue.Status = phase.Verifying, "testing"
-	seedIssue(t, pool, issue)
+	seedAt(t, pool, issue, phase.Verifying)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		_, err := record.NewStore().PutMergeSnapshot(t.Context(), tx, key, record.Merge{Number: linked.Number, Head: linked.HeadSHA, SHA: linked.MergeSHA,
 			Base: "main", Repo: linked.Repo, MergedAt: linked.MergedAt})

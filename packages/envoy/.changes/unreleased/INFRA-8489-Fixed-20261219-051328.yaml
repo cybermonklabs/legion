@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  `envoy-infra topology apply` runs again after each pause of 1 second, a chosen length, while every
+  failure of a run is a stream create, or an update that raises a stream's replicas, answered
+  `no suitable peers for placement, peer offline` (error code 10005), as a hub answers after a
+  member's route pool registers again until that member's statistics reach the meta leader and
+  while a member is down; a request answered `JetStream system temporarily unavailable` (error code
+  10008); or a read of a stream no member answers within 5 seconds, the last two as a hub leaves
+  them while it elects a leader after such a member comes back. It waits so until a run is taken or
+  the command is stopped, with no span of its own, so a member whose statistics come late on a
+  loaded machine, or whose return starts an election, no longer fails the apply, and a member that
+  stays down holds it until the caller's deadline; the new `--placement-wait` flag bounds the wait
+  for a caller that wants a bound of its own. A create or an update answered 10008, which the hub
+  may still have made, is listed once a later run is taken.
+time: 2026-12-19T05:13:28Z
+custom:
+  Issue: INFRA-8489

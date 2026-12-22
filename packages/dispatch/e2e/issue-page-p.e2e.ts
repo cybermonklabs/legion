@@ -22,7 +22,15 @@ import {
   setGatedSteps,
 } from "./api";
 import { pickFromList } from "./filters";
-import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
+import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
+import {
+  acrossABreakpoint,
+  expectStillOnBody,
+  nextFrames,
+  openAt,
+  resizeTo,
+  scrollOffsets,
+} from "./frames";
 import { closeDetails, gotoIssue, openDetails, phase } from "./issue-page";
 import { expectOpeningLanded, focusThePage } from "./issue-page-g";
 import { liveUpdateTakesTheParentLink } from "./issue-page-h";
@@ -33,6 +41,7 @@ import {
   approvalEntry,
   asAgent,
   assigneeTrigger,
+  attachHeaderLabels,
   closeOpenChildren,
   DESKTOP,
   details,
@@ -43,7 +52,9 @@ import {
   HEADER_PROJECT,
   headerFamilies,
   headerLabels,
+  headerLimit,
   headerParts,
+  headerReading,
   holdClipboard,
   holdFrames,
   holdLabelsAtTheirChips,
@@ -67,6 +78,7 @@ import {
   TYPEFACE,
   timesDrawn,
   titleOfLines,
+  titlesOfLines,
   typefaceAddress,
   typefaceStatuses,
   undersizedTargets,
@@ -76,6 +88,7 @@ import {
 import { onBody } from "./keyboard-issue";
 import { modKey } from "./keyboard-palette";
 import { boxesApart } from "./layout";
+import { COLUMN_WIDTHS, columnProblems } from "./page-column";
 import { safariPress } from "./safari-press";
 import { answeredPost, holdPosts, navigateInApp } from "./sends";
 import { settledState } from "./settled";
@@ -183,15 +196,27 @@ async function pressOutOfTheEdit(
   await page.mouse.up();
 }
 
+/** Opens issue `key` within the app, as a link does, and waits for its key in the band: the band
+ *  draws the key of the issue the page has read, so the header a row reads next is that issue's
+ *  and not the one the page left. */
+async function openInApp(page: Page, key: string): Promise<void> {
+  await navigateInApp(page, `/issues/${key}`);
+  await expect(
+    identityBand(page).getByText(key, { exact: true }),
+    `the page did not open ${key}`
+  ).toBeVisible();
+}
+
 // Row (1): the header draws every property with a value at every width, on the measured title
 // and 20 labels.
 // On the phone it reads what the 390 px viewport decides, a layout claim "Phone acceptance" in
 // `packages/dispatch/AGENTS.md` tags `@phone` for: the header's height limit there, the 24 px
 // targets, the page no wider than the window, the navigation's control first on row one and the
 // dialog it opens, and the 44 px buttons and 16 px type of the dialog a header control opens.
-// SLOW(>=2s): 15,176 ms on chromium and 7,070 ms on iphone (one worker, Job e2e-rows-rdf2g at
-// 43949bc0): twelve loads of the issue on chromium and five on iphone, and at each of its widths
-// every part of the header read whole and Details opened and closed three times.
+// SLOW(>=2s): 27.6 s on chromium and 11.4 s on iphone (one worker on the two CPUs of an issue
+// pod, at 19112b9c): ten loads of the issue and two resizes on
+// chromium, five loads on iphone, and at each of its widths every part of the header read whole
+// and Details opened and closed three times.
 test("the header holds its list and its limits at every width @phone", async ({ browser }) => {
   test.setTimeout(300_000);
   await phase(browser, seedHeader, async (page, seeded) => {
@@ -199,10 +224,13 @@ test("the header holds its list and its limits at every width @phone", async ({ 
     const desktopProject = test.info().project.name !== "iphone";
 
     // No approval request waits on the reader: the approval control reads Not requested and
-    // carries no Approve, and the header holds its limit for that case.
-    for (const width of desktopProject ? [DESKTOP.width, IPHONE_13.width] : [IPHONE_13.width]) {
-      await page.setViewportSize(viewportAt(width));
-      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    // carries no Approve, and the header holds its limit for that case. This pass loads at
+    // 390 px, so the phone's width is read on a fresh load in every project, and reaches 1440 px
+    // by a resize (`resizeTo`), which waits out the renders a width asks for; row (3) reads
+    // 1440 px with no request waiting on a load of its own. The next pass loads at 1440 px.
+    const firstPass = desktopProject ? [IPHONE_13.width, DESKTOP.width] : [IPHONE_13.width];
+    for (const [index, width] of firstPass.entries()) {
+      await openAt(page, viewportAt(width), `/issues/${seeded.key}/conversation`, index === 0);
       await expectHeaderDrawn(page);
       await expect(issueHeader(page)).toContainText(MEASURED_TITLE);
       await expect(issueHeader(page)).toContainText(CONTROL_LABELS.not_requested);
@@ -246,11 +274,28 @@ test("the header holds its list and its limits at every width @phone", async ({ 
     ];
 
     let drawnAtDesktop: number | undefined;
-    for (const width of desktopProject ? [1440, 1280, 1024, 390] : [390]) {
-      await page.setViewportSize(viewportAt(width));
-      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    // Loaded at 1440 px, the first page the request shows on, and at each narrower width across
+    // a breakpoint of the header and the frame from the width before it (`acrossABreakpoint`);
+    // 1280 px is on the same side of every one as 1440 px, and so is reached by a resize: each
+    // width ends with Details and the menus closed, scrolls the page to its top below, and takes
+    // the line's narrowing off before the labels are read again.
+    const widths = desktopProject ? [1440, 1280, 1024, 390] : [390];
+    for (const [index, width] of widths.entries()) {
+      const previous = widths[index - 1];
+      const loaded = previous === undefined || acrossABreakpoint(previous, width);
+      await openAt(page, viewportAt(width), `/issues/${seeded.key}/conversation`, loaded);
       await expectHeaderDrawn(page);
       await expect(issueHeader(page)).toContainText(MEASURED_TITLE);
+      // A load opens the outline with the focus on the question that waits on the reader, in the
+      // frame after the outline's reads settle, which can come after the header is drawn, and
+      // holds that row on screen until the reader acts or the focus leaves it: at 390 by 664 px
+      // that scrolled the page 51 px on chromium and 75 px on iphone, the identity block with it,
+      // and undid a scroll to the top made before that frame. So the focus lands, then leaves
+      // the tree.
+      if (loaded) {
+        await expectOpeningLanded(page);
+        await focusThePage(page);
+      }
       await page.evaluate(() => window.scrollTo(0, 0));
 
       // The header's own values, each where it is drawn, with no control opened.
@@ -550,6 +595,10 @@ test("the header holds its list and its limits at every width @phone", async ({ 
     }
 
     if (drawnAtDesktop !== undefined) {
+      // The page leaves for about:blank first, as `openAt` does: the load below reads nothing of
+      // the page left open at 390 px, which would otherwise be laid out again at 1440 px, and
+      // take in the write below, just before that load throws it away.
+      await page.goto("about:blank");
       await page.setViewportSize(viewportAt(DESKTOP.width));
 
       // At 1440 px, the labels the line drew there of the twenty, which fit beside a count, and
@@ -586,7 +635,10 @@ test("the header holds its list and its limits at every width @phone", async ({ 
       await expect(labelsLeft(page), "labels that fit draw a count").toHaveCount(0);
     }
 
-    // An issue whose labels fit draws them all and no count.
+    // An issue whose labels fit draws them all and no count. The page leaves for about:blank
+    // first here too: on the phone the page left open is at 390 px, and on either project it
+    // would take in the write below just before the load throws it away.
+    await page.goto("about:blank");
     await page.setViewportSize(viewportAt(DESKTOP.width));
     await patchIssue(seeded.key, { labels: ["dispatch"] });
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
@@ -595,7 +647,9 @@ test("the header holds its list and its limits at every width @phone", async ({ 
     await expect(labelsLeft(page), "a label that fits ends on a count").toHaveCount(0);
     await expect(issueHeader(page).getByTestId("issue-route-unreachable")).toHaveCount(0);
 
-    // A child of the issue, which has no children of its own, draws no children's progress.
+    // A child of the issue, which has no children of its own, draws no children's progress. It
+    // and the parent below are each loaded at their own address, so each header is drawn from
+    // the read the page lands with, as a reader who opens either address reads it.
     await gotoIssue(page, `/issues/${seeded.childKeys[0]}/conversation`);
     await expectHeaderDrawn(page);
     await expect(
@@ -723,15 +777,8 @@ test("the approval entries stay in the header and read the document each step ap
     // makes of it, not what a read of the projects still pending would. A root of a project that
     // gates nothing carries the one chip, "Not requested".
     await expect(steps.locator("[data-approval-step]")).toHaveCount(2);
-    const openInApp = async (key: string) => {
-      await navigateInApp(page, `/issues/${key}`);
-      await expect(
-        identityBand(page).getByText(key, { exact: true }),
-        `the page did not open ${key}`
-      ).toBeVisible();
-    };
     const plain = await createIssue({ project: "PLAIN", spec: "The plan.", title: "Plain root" });
-    await openInApp(plain.key);
+    await openInApp(page, plain.key);
     await expectHeaderDrawn(page);
     await expect(issueHeader(page).getByTestId("issue-approval-steps")).toHaveCount(0);
     await expect(issueHeader(page)).toContainText(CONTROL_LABELS.not_requested);
@@ -758,7 +805,7 @@ test("the approval entries stay in the header and read the document each step ap
       spec: "The child's plan.",
       title: "Child of the gated root",
     });
-    await oneChip(gatedChild.key, openInApp);
+    await oneChip(gatedChild.key, (opened) => openInApp(page, opened));
     const childOf = (parent: string, title: string) =>
       createIssue({ parent, project: "PLAIN", spec: "The child's plan.", title });
     const unapproved = await createIssue({
@@ -814,15 +861,93 @@ test("the approval entries stay in the header and read the document each step ap
   });
 });
 
+// `offset` places the extra line from the top of the box that holds it: the clip where the clip
+// is positioned, else the header's band, since an absolute box is held by its nearest positioned
+// ancestor.
+for (const [name, position, offset, overflow, partlyVisible, extraCounted] of [
+  ["fully clipped extra line is excluded", "absolute", 26, "hidden", false, false],
+  ["partially visible extra line exceeds the limit", "absolute", 14, "hidden", true, true],
+  ["visibly overflowing extra line exceeds the limit", "absolute", 26, "visible", false, true],
+  [
+    "an extra line its clipping parent does not hold exceeds the limit",
+    "static",
+    226,
+    "hidden",
+    false,
+    true,
+  ],
+] as const) {
+  test(`the header reader respects overflow clips: ${name}`, async ({ page }) => {
+    const baseLines = Array.from({ length: 9 }, (_, index) => `Header line ${index + 1}`);
+    await page.setContent(`
+      <!doctype html>
+      <html>
+        <body style="margin: 0">
+          <main data-issue-page style="font: 16px/20px monospace; width: 300px">
+            <header data-issue-header style="display: contents">
+              <div style="height: 260px; position: relative">
+                <h1 style="font: inherit; margin: 0">${baseLines[0]}</h1>
+                ${baseLines
+                  .slice(1)
+                  .map((line) => `<div>${line}</div>`)
+                  .join("")}
+                <div data-clip style="height: 20px; left: 0; overflow: ${overflow}; position: ${position}; top: 200px; width: 280px">
+                  <span data-extra style="left: 0; position: absolute; top: ${offset}px; white-space: nowrap">Extra line</span>
+                </div>
+              </div>
+            </header>
+            <div data-filter-row style="height: 20px"></div>
+          </main>
+        </body>
+      </html>
+    `);
+    const geometry = await page.locator("[data-clip]").evaluate((clip) => {
+      const extra = clip.querySelector("[data-extra]");
+      const row = document.querySelector("[data-filter-row]");
+      if (extra === null || row === null) throw new Error("the clipping fixture is incomplete");
+      const range = document.createRange();
+      range.selectNodeContents(extra);
+      const text = range.getBoundingClientRect();
+      return {
+        bandBottom: row.getBoundingClientRect().top,
+        clipBottom: clip.getBoundingClientRect().bottom,
+        overflow: getComputedStyle(clip).overflowY,
+        position: getComputedStyle(clip).position,
+        textBottom: text.bottom,
+        textTop: text.top,
+      };
+    });
+    expect(geometry.overflow).toBe(overflow);
+    expect(geometry.position).toBe(position);
+    expect(geometry.textBottom).toBeLessThan(geometry.bandBottom);
+    expect(geometry.textBottom).toBeGreaterThan(geometry.clipBottom);
+    expect(geometry.textTop < geometry.clipBottom, "the extra line starts inside the clip").toBe(
+      partlyVisible
+    );
+    const reading = await headerReading(page);
+    expect(reading).toEqual({
+      height: 260,
+      lines: extraCounted ? [...baseLines, "Extra line"] : baseLines,
+    });
+    const limit = headerLimit(IPHONE_13.width, true, 1);
+    if (limit === undefined) throw new Error("390 px has no header limit");
+    expect(
+      (reading?.lines.length ?? 0) > limit.lines,
+      `${reading?.lines.length} lines against the ${limit.lines}-line limit`
+    ).toBe(extraCounted);
+  });
+}
+
 // Row (3): the header holds its limits in the typeface and, with every request for the
 // typeface's file refused, in the fallback. What the file holds and its licence are not the
 // header's, and the row reads neither. On the phone it reads what the 390 px viewport decides
 // in the fallback, as row (1) reads it in the face, a layout claim "Phone acceptance" in
 // `packages/dispatch/AGENTS.md` tags `@phone` for: the header's height limit and the 24 px
 // targets at 390 px, and the page no wider than the window at 390 and 320 px.
-// SLOW(>=2s): 14,270 ms on chromium and 13,365 ms on iphone (one worker, Job e2e-rows-rdf2g at
-// 43949bc0): thirteen loads of the issue in two signed-in contexts, each waiting for the
-// typeface to load or fail, and the header's limits measured at twelve of them.
+// SLOW(>=2s): 18.9 s on chromium and 19.8 s on iphone (one worker on the two CPUs of an issue
+// pod, at 19112b9c): ten loads of the issue in two signed-in
+// contexts, each waiting for the typeface to load or fail, two resizes, and the header's limits
+// measured at twelve widths.
 test("the header holds its limits when the typeface does not load @phone", async ({ browser }) => {
   test.setTimeout(240_000);
   await phase(browser, seedHeader, async (page, seeded) => {
@@ -858,9 +983,14 @@ test("the header holds its limits when the typeface does not load @phone", async
         if (requestWaiting) {
           await requestApproval(seeded.specArtifactId, { summary: "Read it back." });
         }
-        for (const width of [DESKTOP.width, IPHONE_13.width]) {
-          await page.setViewportSize(viewportAt(width));
-          await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+        // Each width is read on a load of its own, since 1440 and 390 px are on either side of
+        // every breakpoint of the header and the frame (`openAt`), but for 1440 px with no
+        // request waiting, which reads the load above: the same address and size, with no write
+        // since.
+        for (const [index, width] of [DESKTOP.width, IPHONE_13.width].entries()) {
+          if (index > 0 || requestWaiting) {
+            await openAt(page, viewportAt(width), `/issues/${seeded.key}/conversation`, true);
+          }
           await expectHeaderDrawn(page);
           await expect(issueHeader(page)).toContainText(MEASURED_TITLE);
           await expect
@@ -870,9 +1000,20 @@ test("the header holds its limits when the typeface does not load @phone", async
             .toEqual(["loaded"]);
           await expectHeaderWithinItsLimit(page, width, requestWaiting, TYPEFACE);
         }
-        for (const width of [DESKTOP.width, 1024, IPHONE_13.width, 320]) {
-          await without.setViewportSize(viewportAt(width));
-          await gotoIssue(without, `/issues/${seeded.key}/conversation`);
+        // In the fallback each pass loads at 390 px, the phone's width the `@phone` tag is for,
+        // resizes to 320 px, on the same side of every breakpoint as 390 px, and loads at 1024
+        // and 1440 px, each across one from the width before it (`acrossABreakpoint`). A face
+        // whose request failed stays failed for the document and a resize asks for no file; each
+        // load asks for it again, and the route refuses it again.
+        const fallbackWidths = [IPHONE_13.width, 320, 1024, DESKTOP.width];
+        for (const [index, width] of fallbackWidths.entries()) {
+          const previous = fallbackWidths[index - 1];
+          await openAt(
+            without,
+            viewportAt(width),
+            `/issues/${seeded.key}/conversation`,
+            previous === undefined || acrossABreakpoint(previous, width)
+          );
           await expectHeaderDrawn(without);
           await expect(issueHeader(without)).toContainText(MEASURED_TITLE);
           await expect
@@ -880,6 +1021,9 @@ test("the header holds its limits when the typeface does not load @phone", async
               message: `the ${TYPEFACE} face did not fail at ${width} px, so this is not the fallback`,
             })
             .toEqual(["error"]);
+          if (requestWaiting && width === IPHONE_13.width) {
+            await attachHeaderLabels(without, "fallback-header-390-waiting");
+          }
           await expectHeaderWithinItsLimit(without, width, requestWaiting, "the fallback");
           if (requestWaiting && (width === DESKTOP.width || width === IPHONE_13.width)) {
             expect(
@@ -932,8 +1076,7 @@ test("the count of what waits is a control that opens Dashboard @phone", async (
           [IPHONE_13.width, "Enter"],
         ]
       : [[IPHONE_13.width, "tap"]]) as readonly (readonly [number, Press])[]) {
-      await page.setViewportSize(viewportAt(width));
-      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+      await openAt(page, viewportAt(width), `/issues/${seeded.key}/conversation`, true);
       await expectHeaderDrawn(page);
       // Two questions wait on alice, and the count is a button.
       await expect(waitingCount(page)).toHaveText("Waiting on you (2)");
@@ -974,8 +1117,7 @@ test("the count of what waits is a control that opens Dashboard @phone", async (
       title: "Lone",
     });
     await requestApproval(lone.primary_artifact_id ?? "", { summary: "Read it." });
-    await page.setViewportSize(viewportAt(DESKTOP.width));
-    await gotoIssue(page, `/issues/${lone.key}/conversation`);
+    await openAt(page, viewportAt(DESKTOP.width), `/issues/${lone.key}/conversation`, true);
     await expectHeaderDrawn(page);
     await expect(waitingCount(page)).toHaveText("Waiting on you (1)");
     await press(waitingCount(page), pointer);
@@ -1243,10 +1385,10 @@ test("a press on the status straight out of the title's editor lands on the stat
 // `packages/dispatch/AGENTS.md` tags `@phone` for. A tap's mouse events come after its touch
 // events: the order `IssueTitleRow.tsx` holds the title's height by until the press is
 // delivered, at 390 px.
-// SLOW(>=2s): 10,227 ms on chromium and 4,970 ms on iphone (one worker, Job e2e-rows-rdf2g at
-// 43949bc0): at each width, for a title of two lines and of three, three loads of the issue and
-// a title built a word at a time, each word measured in the page: twelve loads on chromium and
-// six on iphone.
+// SLOW(>=2s): 20.4 s on chromium and 11.9 s on iphone (one worker on the two CPUs of an issue
+// pod, at 16b96e0b): at each width both titles built a word at a time in one page
+// function, then for each two loads of the issue and the presses out of its edit: nine loads and
+// a resize on chromium, five loads on iphone.
 test("the press that ends a title edit reaches the control under it @phone", async ({
   browser,
 }) => {
@@ -1254,12 +1396,18 @@ test("the press that ends a title edit reaches the control under it @phone", asy
   await phase(browser, seedHeader, async (page, seeded) => {
     const tap = test.info().project.name === "iphone";
     const widths = tap ? [IPHONE_13.width] : [DESKTOP.width, IPHONE_13.width];
-    for (const width of widths) {
-      await page.setViewportSize(viewportAt(width));
-      for (const lines of [2, 3]) {
-        await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-        await expectHeaderDrawn(page);
-        const title = await titleOfLines(page, lines);
+    for (const [index, width] of widths.entries()) {
+      // Both titles are measured on the first page each width draws, before either is written:
+      // a load at the first width, and on chromium a resize to 390 px (`resizeTo`), which waits
+      // out the render that takes the rail away. The heading is a stretched grid item
+      // (`IssueTitleRow.tsx`), as wide as its row whatever title it draws, so the title the page
+      // draws when it is measured does not change the measure.
+      await openAt(page, viewportAt(width), `/issues/${seeded.key}/conversation`, index === 0);
+      await expectHeaderDrawn(page);
+      const [twoLines, threeLines] = await titlesOfLines(page, [2, 3]);
+      const titles = { 2: twoLines, 3: threeLines };
+      for (const lines of [2, 3] as const) {
+        const title = titles[lines];
         await patchIssue(seeded.key, { title });
         await gotoIssue(page, `/issues/${seeded.key}/conversation`);
         await expectHeaderDrawn(page);
@@ -1332,9 +1480,9 @@ test("the press that ends a title edit reaches the control under it @phone", asy
 // a key ends finds the press under way, and a title of three lines stays drawn whole at 1440 px
 // instead of clamped to two. A drag of selected words is a press of the mouse, so the row runs at
 // the desktop width and on no phone.
-// SLOW(>=2s): 2,221 ms (one worker, Job e2e-rows-rdf2g at 43949bc0): two loads, a three-line
-// title built a word at a time with a measurement in the page per word, and a drag of the
-// selected words in eight steps, polled until its dragend and the title's clamp.
+// SLOW(>=2s): 6.5 s (one worker on the two CPUs of an issue pod, at 16b96e0b): two loads, a
+// three-line title built a word at a time in one page function, and a drag of the selected words
+// in eight steps, polled until its dragend and the title's clamp.
 test("the title is clamped again after a key ends an edit whose words the reader dragged", async ({
   browser,
 }) => {
@@ -1597,8 +1745,8 @@ test("the header's keys and the palette reach their controls", async ({ browser 
     await expect.poll(() => getIssue(key).then((read) => read.status)).toBe("todo");
     await expect(header.getByRole("status"), "the status's write did not settle").toHaveCount(0);
     await page.unroute(held);
-    // The close keeps Dispatch's parent-status rule only once the issue's children are done, so
-    // the page asks nothing before it: this row reads the palette, not the rule's question.
+    // A close over an open child asks Dispatch's parent-status rule first, so the issue's children
+    // are closed before it and the page asks nothing: this row reads the palette, not the question.
     await closeOpenChildren(seeded);
 
     // The palette's Close issue closes the issue, which then offers Reopen issue and neither
@@ -1628,8 +1776,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
  *  is drawn, makes the page 2000 px tall, taller than the window, so that the page scrolls, and
  *  scrolls it to its top. */
 async function openScrollingPage(page: Page, key: string, width: number): Promise<void> {
-  await page.setViewportSize({ height: 420, width });
-  await gotoIssue(page, `/issues/${key}/conversation`);
+  await openAt(page, { height: 420, width }, `/issues/${key}/conversation`, true);
   await expectHeaderDrawn(page);
   // The outline opens with the focus on the first question that waits on the reader and holds
   // that row on screen until the reader acts or the focus leaves it, so the page's
@@ -1790,8 +1937,7 @@ test("the header draws the words of its two counts as a reader reads them @phone
     const widths =
       test.info().project.name !== "iphone" ? [DESKTOP.width, IPHONE_13.width] : [IPHONE_13.width];
     for (const width of widths) {
-      await page.setViewportSize(viewportAt(width));
-      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+      await openAt(page, viewportAt(width), `/issues/${seeded.key}/conversation`, true);
       await expectHeaderDrawn(page);
       await expect(waitingCount(page)).toHaveText(/^Waiting on you \(\d+\)$/);
       const count = ((await waitingCount(page).textContent()) ?? "").replace(/\s+/g, " ").trim();
@@ -1870,8 +2016,7 @@ test("the header holds its limits on a large gated root @phone", async ({ browse
             await requestApproval(root.primary_artifact_id ?? "", { summary: "Read it." });
           }
           for (const width of widths) {
-            await page.setViewportSize(viewportAt(width));
-            await gotoIssue(page, `/issues/${root.key}/conversation`);
+            await openAt(page, viewportAt(width), `/issues/${root.key}/conversation`, true);
             await expectHeaderDrawn(page);
             await expect(issueHeader(page).getByTestId("issue-approval-steps")).toBeVisible();
             await expect(issueHeader(page).getByTestId("issue-progress-subtree")).toBeVisible();
@@ -2004,9 +2149,9 @@ function framesDrawn(page: Page, frames: number): Promise<void> {
 // This row narrows the line pixel by pixel and reads, at each width, that the chips drawn whole
 // and the count's number add up to every label, and that no chip is drawn cut.
 // SLOW(>=2s): 2,088 frames - four at each of 261 widths of the line, at two viewport widths -
-// after two loads of the issue: 36,518 to 37,382 ms on one worker with the walk in the page (three
-// runs, Job e2e-rows-5q7j2 at 13d67d68 with this walk), and 47,383 ms as three round trips a step
-// (one worker, Job e2e-rows-rdf2g at 43949bc0).
+// after a load of the issue and a resize: 36,518 to 37,382 ms on one worker with the walk in the
+// page and two loads (three runs, Job e2e-rows-5q7j2 at 13d67d68 with this walk), and 47,383 ms
+// as three round trips a step (one worker, Job e2e-rows-rdf2g at 43949bc0).
 test("the labels' count names every label the line leaves out, at every width of the line", async ({
   browser,
 }) => {
@@ -2014,9 +2159,11 @@ test("the labels' count names every label the line leaves out, at every width of
   await phase(browser, seedHeader, async (page, seeded) => {
     await patchIssue(seeded.key, { labels: [...TWENTY_LABELS], title: MEASURED_TITLE });
     await requestApproval(seeded.specArtifactId, { summary: "Read it back." });
+    // The page loads at 1440 px and reaches 1024 px by a resize (`resizeTo`): the labels read
+    // the line again whenever its width changes, and the walk starts from the line as drawn.
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     for (const width of [DESKTOP.width, 1024]) {
-      await page.setViewportSize(viewportAt(width));
-      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+      if (width !== DESKTOP.width) await resizeTo(page, viewportAt(width));
       await expectHeaderDrawn(page);
       await expect(labelsLeft(page)).toBeVisible();
       // The whole walk is one page function, so a step costs its four frames and no round trip of
@@ -2451,8 +2598,7 @@ test("the header's menu gives the focus back to its control on Escape and after 
       return focused;
     };
     for (const width of [DESKTOP.width, IPHONE_13.width]) {
-      await page.setViewportSize(viewportAt(width));
-      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+      await openAt(page, viewportAt(width), `/issues/${seeded.key}/conversation`, true);
       await expectHeaderDrawn(page);
       await expectOpeningLanded(page);
       await focusThePage(page);
@@ -2486,7 +2632,7 @@ test("the header's menu gives the focus back to its control on Escape and after 
     }
 
     // Close issue, last, since it closes the issue. Its children are closed first, so the close
-    // keeps Dispatch's parent-status rule and the page asks nothing before it.
+    // leaves no open issue below it and the page asks nothing before it.
     await closeOpenChildren(seeded);
     const action = await onAction(2);
     expect(action, "the menu's second action is not Close issue").toBe("close");
@@ -3114,8 +3260,8 @@ test("the palette's Close issue, run from a header control, leaves the focus in 
   test.setTimeout(150_000);
   await phase(browser, seedHeader, async (page, seeded) => {
     const key = seeded.key;
-    // Each close keeps Dispatch's parent-status rule only once the issue's children are done, so
-    // the page asks nothing before it: this row reads the focus, not the rule's question.
+    // A close over an open child asks Dispatch's parent-status rule first, so the issue's children
+    // are closed before it and the page asks nothing: this row reads the focus, not the question.
     await closeOpenChildren(seeded);
     const header = issueHeader(page);
     for (const [name, control] of [
@@ -3195,11 +3341,9 @@ test("a change request sent from the header leaves the focus in the header", asy
       ).toBeVisible();
       await open();
       await expect(dialog, `${from} opened no Request changes`).toBeVisible();
-      // The dialog is laid out, and so visible to the row, before it takes the focus: `useDialog`
-      // moves the focus into its Reason box at the next animation frame, which a loaded machine
-      // draws late. A key typed before that frame lands on the control that opened the dialog,
-      // and the Space of "One change." then presses Approve and approves the document. A reader
-      // types once the caret is in the box.
+      // Request changes gives its Reason the focus in the commit that opens it
+      // (`initialFocusRef`); the row still waits for the caret, as a reader types once it is
+      // there.
       await expect(
         dialog.getByRole("textbox", { name: "Reason" }),
         `${from} left the focus outside Request changes' Reason`
@@ -3226,11 +3370,11 @@ test("a change request sent from the header leaves the focus in the header", asy
   });
 });
 
-// Request changes gives its Reason the focus a frame after it opens, and a loaded machine draws
-// that frame late. A key typed into the dialog before that frame presses nothing behind it: the
-// dialog holds the focus itself from the moment it opens. Shift+R opens it from Approve, so a
-// Space that reached Approve would approve the document. The page's frames are held while the row
-// types, then let go.
+// Request changes names its Reason as the field it opens on (`useDialog`'s `initialFocusRef`),
+// and the Reason takes the focus in the commit that opens the dialog, so a key typed into the
+// dialog before its first frame lands in the Reason and presses nothing behind it. Shift+R opens
+// it from Approve, so a Space that reached Approve would approve the document. A loaded machine
+// draws that first frame late, so the page's frames are held while the row types, then let go.
 // SLOW(>=2s): 2.2 to 2.5 s in three one-worker runs on a dev box: one load after an approval
 // request, Shift+R and the typing with the page's frames held, two frames once they go, and
 // Escape.
@@ -4113,4 +4257,99 @@ test("an approval entry's a approves its own document when an earlier entry also
       await expect(waitingCount(page)).toHaveText("Waiting on you (1)");
     }
   );
+});
+
+// The shell's status corner keeps off what stands beside the page, and with Details open beside
+// the new page Details stands there: Pending changes, holding a change Dispatch refused, with the
+// update banner up, stands left of Details and covers none of it, nor the icon rail, at six
+// widths - 800 px, where the page between the rail and Details is narrowest, and five desktops'
+// - and inside the page with Details shut. On a phone Details is a dialog over the whole page, so
+// it is not read there.
+// SLOW(>=2s): a change refused on the issues table, and the new page read at six widths with
+// Details shut and open.
+test("Pending changes stands left of Details open beside the new issue page, at every width", async ({
+  browser,
+}) => {
+  const refused = await seedRefusedMove();
+  const alice = await asUser(browser, "alice");
+  try {
+    await withIssuePage(alice, "alice");
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1600 });
+    await routeFloats(page, refused.key);
+    await openWithFloats(page, refused.key, `/issues/${refused.key}`);
+    const corner = {
+      beside: { Details: "aside[data-details]", "the icon rail": '[data-testid="icon-rail"]' },
+      box: "border" as const,
+      column: "#main-content",
+      float: '[data-testid="pending-writes"]',
+    };
+    const problems: string[] = [];
+    for (const details of ["shut", "open"] as const) {
+      for (const width of [800, ...COLUMN_WIDTHS]) {
+        await resizeTo(page, { height: 900, width });
+        if (details === "open") await openDetails(page);
+        problems.push(
+          ...(await columnProblems(
+            page,
+            `${width}x900, Details ${details}`,
+            corner,
+            details === "open" ? ["Details"] : []
+          ))
+        );
+      }
+    }
+    expect(problems).toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});
+
+// The navigation the icon rail's foot opens is a modal drawer, so with Details open beside the new
+// page the drawer's backdrop lies over Details: none of Details' controls - its Close, its resize
+// handle - is the element drawn at its own centre while the drawer is open, at five widths.
+// SLOW(>=2s): the new page read at five widths with Details and the navigation open.
+test("the navigation drawer and its backdrop lie over Details open beside the new issue page", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Details under the drawer" });
+  const alice = await asUser(browser, "alice");
+  try {
+    await withIssuePage(alice, "alice");
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1600 });
+    await gotoIssue(page, `/issues/${issue.key}`);
+    const navigation = page.getByRole("dialog", { exact: true, name: "Navigation" });
+    const problems: string[] = [];
+    for (const width of COLUMN_WIDTHS) {
+      await resizeTo(page, { height: 900, width });
+      await openDetails(page);
+      await page.getByRole("button", { exact: true, name: "Open navigation" }).first().click();
+      await expect(navigation).toBeVisible();
+      const above = await page.evaluate(() => {
+        const details = document.querySelector("aside[data-details]");
+        const controls = {
+          "Details' Close": '[data-testid="details-close"]',
+          "Details' resize handle": 'aside[data-details] hr[aria-label="Resize margin"]',
+        };
+        return Object.entries(controls).flatMap(([name, selector]) => {
+          const control = document.querySelector(selector);
+          if (details === null || control === null) return [`no ${name} drawn`];
+          const box = control.getBoundingClientRect();
+          const top = document.elementFromPoint(
+            (box.left + box.right) / 2,
+            (box.top + box.bottom) / 2
+          );
+          return top !== null && details.contains(top) ? [`${name} is drawn over the drawer`] : [];
+        });
+      });
+      problems.push(...above.map((problem) => `${width}x900: ${problem}`));
+      await page.keyboard.press("Escape");
+      await expect(navigation).toBeHidden();
+    }
+    expect(problems).toEqual([]);
+  } finally {
+    await alice.close();
+  }
 });

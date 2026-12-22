@@ -272,7 +272,9 @@ func drainScan(ctx context.Context, kv bus.KeyValue, patterns []string, filtered
 // it returns and releases the registration after Stop returns and cancel runs, not after the
 // drain's tail. An early close needs only the cancel, and registers nothing. The loop does not
 // log a failed stop after the caller's ctx ends because nats.go unsubscribes the watch when ctx
-// ends.
+// ends. The watcher's stop ends at its connection's loss (bus.KeyWatcher.Stop), so a stop the loss
+// cut off returns at the loss, with its WARN naming it, rather than at the delete's own wait, and
+// a ScanStops owner waits no longer than that.
 func scanFirstDelivery(ctx context.Context, watcher jetstream.KeyWatcher, cancel context.CancelFunc, what string, idle time.Duration, idleClock clock.Clock, log *slog.Logger, visitLive func(Entry) error, beforeCount func(Entry)) (KeyScan, error) {
 	if idleClock == nil {
 		idleClock = clock.Real()

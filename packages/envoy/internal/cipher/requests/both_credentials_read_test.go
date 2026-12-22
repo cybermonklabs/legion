@@ -62,7 +62,7 @@ func TestEveryReaderReadsTheProjectsOfBothCredentials(t *testing.T) {
 		// still pass maySeeRecord. Only insider may see PRIV.
 		m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 		retag(t, m, policytest.Secret("GROUP_KEY", approversForm, policy.TierHuman, "group-v1"))
-		withGroupApprovers(t, m, insider, outsider)
+		withGroupApprovers(t, m, rulesProfiles(t, proxyrules.Rules{}), insider, outsider)
 		pod, podKey := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-g-asking-"+t.Name())
 		req, err := m.Create(t.Context(), pod, signRequest(t, m, podKey, "rotate the group key", "GROUP_KEY"), "")
 		if err != nil || req.RecordID == nil {

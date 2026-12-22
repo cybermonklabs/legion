@@ -5,10 +5,12 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -40,7 +42,7 @@ func (r *recordedHead) reads() int {
 	return r.read
 }
 
-func (r *recordedHead) answer(context.Context, string) (string, error) {
+func (r *recordedHead) answer(context.Context, string, claim.Role, claim.Token) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.read++
@@ -72,6 +74,7 @@ func newReviewerHarness(t *testing.T, head string) (*harness, *recordedHead) {
 // head once it is ready. A task for the head the process was launched for is sent at once, with
 // no relaunch.
 func TestAReviewersTaskAtAnotherHeadGoesToAProcessLaunchedAtIt(t *testing.T) {
+	t.Parallel()
 	h, recorded := newReviewerHarness(t, "head-1")
 	h.reach(StateIdle)
 	h.wantPrompts(1)
@@ -106,12 +109,11 @@ func TestAReviewersTaskAtAnotherHeadGoesToAProcessLaunchedAtIt(t *testing.T) {
 	h.wantCalls("Resume", 1)
 }
 
+// A review task changes no working copy: once its process is relaunched at the head the task
+// reviews, its send asks the runtime for nothing, as every task's send does.
 func TestAReviewTaskLeavesTheWorkingCopyUnchanged(t *testing.T) {
+	t.Parallel()
 	h, recorded := newReviewerHarness(t, "head-1")
-	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
-		return runtime.GitIdentity{Name: "reviewer", Email: "reviewer@example.com"}, nil
-	}
-	h.restart()
 	h.reach(StateIdle)
 	h.wantPrompts(1)
 
@@ -119,12 +121,13 @@ func TestAReviewTaskLeavesTheWorkingCopyUnchanged(t *testing.T) {
 	h.specs.setReviewHead("head-2")
 	h.must(RequestDeliver{Claim: h.token, Task: "review the new head", Phase: phase.Reviewing})
 	h.wantCalls("Resume", 1)
+	before := len(h.rt.Methods())
 	h.relaunched()
 	h.m.Wait()
 
 	h.wantPrompts(2)
-	if changes := h.calls("AdoptWorkingCopy"); len(changes) != 0 {
-		t.Fatalf("reviewing changed the working copy: %+v", changes)
+	if asked := h.rt.Methods()[before:]; len(asked) != 0 {
+		t.Fatalf("the review task's send asked the runtime %v, want nothing", asked)
 	}
 }
 
@@ -136,6 +139,7 @@ func TestAReviewTaskLeavesTheWorkingCopyUnchanged(t *testing.T) {
 // record that holds no head (an issue with no pull request) holds no task back, and a record that
 // cannot be read holds the task back, unsent and with no relaunch, until it answers.
 func TestAReviewersTaskWaitsForAProcessWhoseHeadTheMachineKnows(t *testing.T) {
+	t.Parallel()
 	t.Run("after a restart, at the same head", func(t *testing.T) {
 		h, _ := newReviewerHarness(t, "head-1")
 		h.reach(StateIdle)
@@ -200,7 +204,7 @@ func TestAReviewersTaskWaitsForAProcessWhoseHeadTheMachineKnows(t *testing.T) {
 		h.wantCalls("Resume", 0)
 		h.wantState(StateIdle)
 		recorded.fail(nil)
-		h.must(IssueTurnEnded{Claim: h.token})
+		h.observe(runtime.Alive)
 		h.m.Wait()
 		h.wantPrompts(2)
 	})
@@ -221,7 +225,7 @@ func TestAReviewersTaskWaitsForAProcessWhoseHeadTheMachineKnows(t *testing.T) {
 		// The record moves on, and the spec builder now gives the reviewer that head.
 		recorded.set("head-3")
 		h.specs.setReviewHead("head-3")
-		h.must(IssueTurnEnded{Claim: h.token})
+		h.observe(runtime.Alive)
 		h.m.Wait()
 		h.wantCalls("Resume", 2)
 		h.relaunched()
@@ -239,6 +243,7 @@ func TestAReviewersTaskWaitsForAProcessWhoseHeadTheMachineKnows(t *testing.T) {
 // retirement, which is owed and ends the decision at its settle. Once the store takes writes again,
 // the reviewer's next round raises the relaunch at the new head and goes to the relaunched process.
 func TestARelaunchWhoseDecisionFailedIsRaisedAgain(t *testing.T) {
+	t.Parallel()
 	h, recorded := newReviewerHarness(t, "head-1")
 	h.reach(StateWorking)
 	h.store.fail("RetireDelivery", ErrOtherDelivery)
@@ -281,6 +286,7 @@ func TestARelaunchWhoseDecisionFailedIsRaisedAgain(t *testing.T) {
 // had moved on. Here the relaunch is raised for head-2, the record moves to head-3 before the
 // launch reads it, and back to head-2 before anything is sent at head-3.
 func TestARelaunchRaisedForAHeadIsRaisedAgainOnceALaunchRecordsAnother(t *testing.T) {
+	t.Parallel()
 	h, recorded := newReviewerHarness(t, "head-1")
 	h.reach(StateIdle)
 	recorded.set("head-2")
@@ -306,6 +312,7 @@ func TestARelaunchRaisedForAHeadIsRaisedAgainOnceALaunchRecordsAnother(t *testin
 // Only a reviewer's task asks for the head: every other role works the issue's shared workspace,
 // which every push reaches, and its task reads no record of a head.
 func TestOnlyAReviewersTaskReadsTheHead(t *testing.T) {
+	t.Parallel()
 	h := newBareHarness(t)
 	recorded := &recordedHead{head: "head-1"}
 	h.deps.ReviewHead = recorded.answer
@@ -330,6 +337,7 @@ func TestOnlyAReviewersTaskReadsTheHead(t *testing.T) {
 // it holds, and once the record's head has moved it does not, and the reviewer's relaunch at the
 // record's head is raised, so the message goes to the process that relaunch starts.
 func TestAMessageHeldForAReviewerHoldsOnlyAtTheHeadItsProcessWasLaunchedAt(t *testing.T) {
+	t.Parallel()
 	h, recorded := newReviewerHarness(t, "head-1")
 	h.reach(StateIdle)
 	if holds, err := h.m.ReviewHeadHolds(h.ctx); err != nil || !holds {
@@ -357,6 +365,7 @@ func TestAMessageHeldForAReviewerHoldsOnlyAtTheHeadItsProcessWasLaunchedAt(t *te
 // again for the record's head, on the same session, and the next process is told why and named
 // the head, though the turn left nothing running. Nothing is sent to the old process.
 func TestARequestOverEnvoyAtAMovedHeadGoesOnInAProcessAtTheRecordedHead(t *testing.T) {
+	t.Parallel()
 	const launched, merged = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
 	h, recorded := newReviewerHarness(t, launched)
 	h.reach(StateIdle)
@@ -393,6 +402,7 @@ func TestARequestOverEnvoyAtAMovedHeadGoesOnInAProcessAtTheRecordedHead(t *testi
 
 // The same turn at the head the process was launched at asks the record and relaunches nothing.
 func TestAReviewersOwnTurnAtItsLaunchHeadRelaunchesNothing(t *testing.T) {
+	t.Parallel()
 	const launched = "1111111111111111111111111111111111111111"
 	h, recorded := newReviewerHarness(t, launched)
 	h.reach(StateIdle)
@@ -411,6 +421,7 @@ func TestAReviewersOwnTurnAtItsLaunchHeadRelaunchesNothing(t *testing.T) {
 
 // The end of another role's turn reads no head and relaunches nothing, however the record moved.
 func TestAnotherRolesTurnEndReadsNoReviewHead(t *testing.T) {
+	t.Parallel()
 	h := newBareHarness(t)
 	recorded := &recordedHead{head: "head-1"}
 	h.deps.ReviewHead = recorded.answer
@@ -427,5 +438,262 @@ func TestAnotherRolesTurnEndReadsNoReviewHead(t *testing.T) {
 	h.wantCalls("Resume", 0)
 	if n := recorded.reads(); n != 0 {
 		t.Fatalf("the implementer's turns read the head %d times, want none", n)
+	}
+}
+
+func TestDeploymentReviewRolesRelaunchAtTheNewReviewHead(t *testing.T) {
+	t.Parallel()
+	deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
+	for _, role := range []string{"security-reviewer", "critic"} {
+		deployment.Roles[role] = plan.RoleDef{Name: role, Type: plan.TypeReview}
+	}
+	for _, role := range []claim.Role{"security-reviewer", "critic"} {
+		t.Run(string(role), func(t *testing.T) {
+			h := newBareHarness(t)
+			head := &recordedHead{head: "head-1"}
+			h.deps.ReviewHead, h.deps.RoleCommits = head.answer, deployment.CommitsOf(nil)
+			h.specs.setReviewHead("head-1")
+			c := queuedClaim()
+			token, err := claim.NewToken("legion", c.Issue, role)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.Token, c.Role, h.token = token, role, token
+			if err := h.store.PutClaim(h.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			h.start(c)
+			h.reach(StateIdle)
+			if got := h.claim().ReviewLaunchHead; got != "head-1" {
+				t.Fatalf("%s launch recorded head %q, want head-1", role, got)
+			}
+			head.set("head-2")
+			h.specs.setReviewHead("head-2")
+			h.must(RequestDeliver{Claim: token, Task: "review the new head"})
+			h.m.Wait()
+			if got := h.wantCalls("Resume", 1)[0].Spec.ReviewHead; got != "head-2" {
+				t.Fatalf("%s relaunched at %q, want head-2", role, got)
+			}
+			h.wantPrompts(1)
+			h.relaunched()
+			h.m.Wait()
+			if prompts := h.wantPrompts(2); !strings.Contains(prompts[1].Message, "review the new head") {
+				t.Fatalf("%s's new process was sent %q", role, prompts[1].Message)
+			}
+		})
+	}
+}
+
+// A role of type review the claim's issue's plan defines is a review role of its machine, as a
+// deployment's is (Deps.RoleCommits, read for the claim's issue): its launch records the head it
+// was given (Claim.ReviewLaunchHead), and a task sent once the record holds another head relaunches
+// it at that head first, on its session. Where the plan and the deployment define one name, the
+// plan's type decides, both ways: the plan's testing role over the deployment's review role of its
+// name records no head, and its task goes to the process it runs. The role's definition is read
+// once for each launch.
+func TestAPlanReviewRoleRelaunchesAtTheNewReviewHead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name              string
+		deployed, planned plan.Type
+		reviews           bool
+	}{
+		{name: "a review role of the plan alone", planned: plan.TypeReview, reviews: true},
+		{name: "the plan's review role over the deployment's testing role", deployed: plan.TypeTesting, planned: plan.TypeReview, reviews: true},
+		{name: "the plan's testing role over the deployment's review role", deployed: plan.TypeReview, planned: plan.TypeTesting},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
+			if tc.deployed != "" {
+				deployment.Roles["critic"] = plan.RoleDef{Name: "critic", Type: tc.deployed}
+			}
+			var reads atomic.Int32
+			read := func(_ context.Context, issue string, role claim.Role) (plan.PlanRole, bool, error) {
+				reads.Add(1)
+				if issue == queuedClaim().Issue && role == "critic" {
+					return plan.PlanRole{Name: "critic", Type: tc.planned}, true, nil
+				}
+				return plan.PlanRole{}, false, nil
+			}
+			h, head := planCriticHarness(t, deployment, read)
+			token := h.token
+			h.reach(StateIdle)
+			recorded := ""
+			if tc.reviews {
+				recorded = "head-1"
+			}
+			if got := h.claim().ReviewLaunchHead; got != recorded {
+				t.Fatalf("the critic's launch recorded head %q, want %q", got, recorded)
+			}
+			head.set("head-2")
+			h.specs.setReviewHead("head-2")
+			h.must(RequestDeliver{Claim: token, Task: "review the new head", Phase: phase.Step, Generation: 1})
+			h.m.Wait()
+			if !tc.reviews {
+				h.wantCalls("Resume", 0)
+				if prompts := h.wantPrompts(2); !strings.Contains(prompts[1].Message, "review the new head") {
+					t.Fatalf("the critic was sent %q, want its phase task", prompts[1].Message)
+				}
+			} else {
+				if got := h.wantCalls("Resume", 1)[0].Spec.ReviewHead; got != "head-2" {
+					t.Fatalf("the critic relaunched at %q, want head-2", got)
+				}
+				h.wantPrompts(1)
+				h.relaunched()
+				h.m.Wait()
+				if prompts := h.wantPrompts(2); !strings.Contains(prompts[1].Message, "review the new head") {
+					t.Fatalf("the critic's new process was sent %q, want its phase task", prompts[1].Message)
+				}
+				if got := h.claim().ReviewLaunchHead; got != "head-2" {
+					t.Fatalf("the critic's relaunch recorded head %q, want head-2", got)
+				}
+			}
+			if launches := len(h.calls("Spawn")) + len(h.calls("Resume")); int(reads.Load()) != launches {
+				t.Errorf("the critic's definition was read %d times, want once for each of its %d launches", reads.Load(), launches)
+			}
+		})
+	}
+}
+
+// planCriticHarness is a machine over a queued claim of the critic, whose definition is the role
+// read gives of the issue's plan over deployment's (Deps.RoleCommits), and whose record and
+// launches hold head-1 until the test moves them. The machine is started.
+func planCriticHarness(t *testing.T, deployment plan.Deployment, read func(context.Context, string, claim.Role) (plan.PlanRole, bool, error)) (*harness, *recordedHead) {
+	t.Helper()
+	h := newBareHarness(t)
+	head := &recordedHead{head: "head-1"}
+	h.deps.ReviewHead, h.deps.RoleCommits = head.answer, deployment.CommitsOf(read)
+	h.specs.setReviewHead("head-1")
+	c := queuedClaim()
+	token, err := claim.NewToken("legion", c.Issue, "critic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Token, c.Role, h.token = token, "critic", token
+	if err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	return h, head
+}
+
+// A later version of the issue's plan changes the type of a role only once the task whose steps
+// name it has stopped (plan.RunningChange), and the task's next start hands the role a phase task
+// of a new entry, which goes to the process its claim already runs: the critic's step reported
+// before the stop, so its process is idle, and nothing launches it again for the new version. That
+// task is decided by the type in force at its entry, not by the type the process was launched for,
+// both ways: changed from review to testing, the critic's next phase task goes to the process it
+// runs; changed from testing to review, the process is started again at the recorded head before
+// it is handed the task, as a review role's launch is.
+func TestAPlanRolesNewTypeDecidesItsNextEntrysPhaseTask(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		from, to plan.Type
+	}{
+		{name: "review to testing", from: plan.TypeReview, to: plan.TypeTesting},
+		{name: "testing to review", from: plan.TypeTesting, to: plan.TypeReview},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var typed atomic.Value
+			typed.Store(tc.from)
+			read := func(_ context.Context, issue string, role claim.Role) (plan.PlanRole, bool, error) {
+				if issue == queuedClaim().Issue && role == "critic" {
+					return plan.PlanRole{Name: "critic", Type: typed.Load().(plan.Type)}, true, nil
+				}
+				return plan.PlanRole{}, false, nil
+			}
+			h, _ := planCriticHarness(t, plan.Deployment{Roles: plan.BuiltinRoles()}, read)
+			h.reach(StateIdle)
+			h.must(RequestDeliver{Claim: h.token, Task: "check the first change", Phase: phase.Step, Generation: 1, Entry: 1})
+			h.m.Wait()
+			h.must(StreamTurnStart{Claim: h.token})
+			h.must(StreamTurnEnd{Claim: h.token})
+			h.wantState(StateIdle)
+			h.wantCalls("Resume", 0)
+
+			typed.Store(tc.to)
+			h.must(RequestDeliver{Claim: h.token, Task: "check the second change", Phase: phase.Step, Generation: 1, Entry: 2})
+			h.m.Wait()
+			if tc.to == plan.TypeTesting {
+				h.wantCalls("Resume", 0)
+			} else {
+				if got := h.wantCalls("Resume", 1)[0].Spec.ReviewHead; got != "head-1" {
+					t.Fatalf("the critic of type review relaunched at %q, want the recorded head-1", got)
+				}
+				h.wantPrompts(2)
+				h.relaunched()
+				h.m.Wait()
+				if got := h.claim().ReviewLaunchHead; got != "head-1" {
+					t.Fatalf("the critic of type review's relaunch recorded head %q, want head-1", got)
+				}
+			}
+			if prompts := h.wantPrompts(3); !strings.Contains(prompts[2].Message, "check the second change") {
+				t.Fatalf("the critic's next entry sent %q, want its phase task", prompts[2].Message)
+			}
+		})
+	}
+}
+
+// After a restart, a phase task no prompt carried to an acknowledgement is taken for a turn the
+// agent started by itself only where the claim's role reviews no recorded head
+// (askFirstNeverTakes), by the definition the issue's plan gives the role: the turn is never the
+// task's for the plan's critic of type review; it is the task's, confirmed on the question's word,
+// for the plan's critic of type testing. Where the store does not say what the role is, the turn
+// is not taken, and the task goes again.
+func TestARestartTakesTheAgentsOwnTurnForAPlanRolesTaskOnlyWhereItReviewsNothing(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		typ   plan.Type
+		err   error
+		taken bool
+	}{
+		{name: "the plan's critic of type review", typ: plan.TypeReview},
+		{name: "the plan's critic of type testing", typ: plan.TypeTesting, taken: true},
+		{name: "the plan unread", typ: plan.TypeTesting, err: errors.New("the store did not answer")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newBareHarness(t)
+			read := func(_ context.Context, issue string, role claim.Role) (plan.PlanRole, bool, error) {
+				if tc.err != nil {
+					return plan.PlanRole{}, false, tc.err
+				}
+				return plan.PlanRole{Name: "critic", Type: tc.typ}, issue == queuedClaim().Issue && role == "critic", nil
+			}
+			h.deps.RoleCommits = plan.Deployment{Roles: plan.BuiltinRoles()}.CommitsOf(read)
+			restored := queuedClaim()
+			token, err := claim.NewToken("legion", restored.Issue, "critic")
+			if err != nil {
+				t.Fatal(err)
+			}
+			restored.Token, restored.Role, h.token = token, "critic", token
+			restored.State, restored.Generation = StateReady, 3
+			restored.Session, restored.SessionFile = session, sessionFile
+			restored.Locator = &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: "4242:77",
+				Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}
+			restored.Pending = &Delivery{ID: "outbox:48", Task: "check the change", Phase: phase.Step, Generation: 1, Entry: 1, QueuedAt: epoch}
+			if err := h.store.PutClaim(h.ctx, restored); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.store.PutDelivery(h.ctx, token, *restored.Pending); err != nil {
+				t.Fatalf("seed the restored delivery: %v", err)
+			}
+			h.conns.Register(token, h.conn)
+			h.conn.SetStreaming(true)
+			h.start(restored)
+
+			h.must(StreamTurnStart{Claim: token})
+
+			h.wantState(StateWorking)
+			h.wantPrompts(0)
+			stored, ok := h.store.delivery(token)
+			if !ok {
+				t.Fatal("the restored delivery is no longer stored")
+			}
+			if taken := !stored.ConfirmedAt.IsZero(); taken != tc.taken {
+				t.Fatalf("the agent's own turn taken for %s's task = %t, want %t", tc.name, taken, tc.taken)
+			}
+		})
 	}
 }

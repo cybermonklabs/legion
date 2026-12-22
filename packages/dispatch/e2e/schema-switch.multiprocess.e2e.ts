@@ -49,7 +49,7 @@ import {
   pinnedTo,
   processPinCookie,
 } from "./harness-processes";
-import { resetDatabase } from "./seed";
+import { resetDatabase } from "./reset";
 import { signIn } from "./users";
 
 test.beforeEach(async () => {

@@ -132,9 +132,12 @@ func issueRows(ctx context.Context, pool *pgxpool.Pool) (map[string]string, erro
 		|| coalesce((select string_agg(p::text, ',' order by p::text) from plan_steps p where p.issue = i.key), '')) from issues i`)
 }
 
-// startRows is each step_starts row's count and run, by its issue, task, kind and place.
+// startRows is, by issue, task, kind and place, the count and the mark of the place's latest run of
+// step_starts, and how many runs the place holds, so a run added anywhere changes it.
 func startRows(ctx context.Context, pool *pgxpool.Pool) (map[string]string, error) {
-	return keyedRows(ctx, pool, `select issue || ' ' || task || ' ' || kind || ' ' || place, starts || ' ' || run from step_starts`)
+	return keyedRows(ctx, pool, `select distinct on (issue, task, kind, place) issue || ' ' || task || ' ' || kind || ' ' || place,
+		starts || ' ' || run || ' of ' || count(*) over (partition by issue, task, kind, place) || ' runs'
+		from step_starts order by issue, task, kind, place, starts desc`)
 }
 
 // keyedRows reads query's two text columns as a map.

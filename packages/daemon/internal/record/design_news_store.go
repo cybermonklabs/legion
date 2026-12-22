@@ -56,9 +56,10 @@ func (s *Postgres) TreeTold(ctx context.Context, tx pgx.Tx, tree string) ([]Desi
 
 // ToldAgent is the agent whose holder record an entry writes (Store.BaselineAgentTold): its name in
 // the issue's generation (RunningStep.RunsAsAgent), the session of its claim the entry runs it in
-// (Session, "" where no session is known yet), and BeforeOf, which reads the agent of the step of
-// its task that ran last before it ("" where the task ran none), only when the agent is fresh, so a
-// returning agent skips reading the task's step records. A nil BeforeOf names none.
+// (Session, "" where no session is known yet or the claim's session is another agent's), and
+// BeforeOf, which reads the agent of the step of its task that ran last before it ("" where the
+// task ran none), only when the agent is fresh, so a returning agent skips reading the task's step
+// records. A nil BeforeOf names none.
 type ToldAgent struct {
 	Name     claim.Agent
 	Session  string
@@ -103,6 +104,12 @@ func (s *Postgres) BaselineTold(ctx context.Context, tx pgx.Tx, issue, root stri
 // none either, from the approved versions root's gate holds now, as the architect's is
 // (BaselineTold). So a name a new session takes never inherits what the old session took, and a
 // fresh agent starts from what the agent before it on its task took.
+//
+// A caller names no session for a claim whose session is another agent's than the entering step's
+// (workflow's baselineTold, supervise.Claim.SessionOfAnotherAgent): two agents can run in one claim
+// in turn, and the step's start leaves that session behind for one of its agent's own. A record
+// written for that session is then the other agent's, which this agent never took, so the agent is
+// fresh, and its record names no session until a write names its own (DesignTold.Session).
 //
 // The record it starts from is taken as it stands: its versions, the credits it keeps waiting and
 // its opening with the mark of that opening's last write (DesignTold.OpeningMark), as stored, and
@@ -301,10 +308,11 @@ func (s *Postgres) FillTold(ctx context.Context, tx pgx.Tx, issue string, audien
 }
 
 // TreeNewsFacts is what OwedNews reads of tree, as tx finds the record: the deployment's steps, the
-// root's gate rows, every member with the root among them, their told rows, and whether each
-// member's pull request has merged, read from the pull request's own state whatever phase the
-// member stands in, in one read for the whole tree (Store.PullRequestsOf). A merge into another
-// issue's branch (PullRequest.MergedIntoIssueBase) is no merge of the member, which is not merged.
+// root's gate rows, every member with the root among them, their told rows, their open runs
+// (Store.OpenRuns, in one read for the whole tree), and whether each member's pull request has
+// merged, read from the pull request's own state whatever phase the member stands in, in one
+// read for the whole tree (Store.PullRequestsOf). A merge into another issue's branch
+// (PullRequest.MergedIntoIssueBase) is no merge of the member, which is not merged.
 // Every reader of a tree's owed news reads its facts here, so the opening, a phase move, the
 // reconcile, a start, the merger's hold, the sweep and the root architect's summary weigh one rule
 // over one read.
@@ -329,12 +337,16 @@ func TreeNewsFacts(ctx context.Context, store Store, tx pgx.Tx, steps []DesignSt
 	if err != nil {
 		return NewsFacts{}, err
 	}
+	runs, err := store.OpenRuns(ctx, tx, keys)
+	if err != nil {
+		return NewsFacts{}, err
+	}
 	merged := make(map[string]bool, len(members))
 	for _, member := range members {
 		pr := requests[member.Key]
 		merged[member.Key] = IssueMerged(&pr)
 	}
-	return NewsFacts{Steps: steps, Gates: gates, Members: members, Told: told, Merged: merged}, nil
+	return NewsFacts{Steps: steps, Gates: gates, Members: members, Told: told, Merged: merged, Runs: runs}, nil
 }
 
 // designNewsNotBegun is the rule of a reconcile of tree $2's news (kind $1) that has not begun to

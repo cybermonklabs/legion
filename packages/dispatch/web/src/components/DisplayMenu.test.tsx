@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 
 import { pressAsInputMethod } from "../__tests__/input-method-keys";
+import { capitalClasses } from "../__tests__/sentence-case";
 import { CONTROL, controlIn } from "./control-names";
 import { DisplayMenu, type DisplayMenuSection } from "./DisplayMenu";
 
@@ -117,6 +118,23 @@ test("a host's trigger class and row height take the place of the menu's own, an
     } finally {
       view.unmount();
     }
+  }
+});
+
+// A section's heading is written in sentence case ("Sort by") and drawn as written, as the
+// page's other headings are.
+test("a section's heading shows its words as written, not in capitals", async () => {
+  const user = userEvent.setup();
+  const view = render(<Host sections={[SORT, SHOW]} />);
+  try {
+    await user.click(screen.getByRole("button", { name: "View" }));
+    const legends = [...screen.getByRole("dialog", { name: "View" }).querySelectorAll("legend")];
+    expect(legends.map((legend) => legend.textContent)).toEqual(["Sort by", "Show"]);
+    for (const legend of legends) {
+      expect(capitalClasses(legend), `${legend.textContent}'s capitals`).toEqual([]);
+    }
+  } finally {
+    view.unmount();
   }
 });
 

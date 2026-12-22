@@ -6,9 +6,6 @@
 // on a second pull request. The GitHub stand-in also supplies independently attributed repairs
 // and directed ancestry, so a later containing merge can be read without replacing the primary
 // merge/head. Every wait is on a row the daemon or Dispatch wrote, and its log line names that row.
-// TestTheDoneByChecksRigDrivesAnIssueToItsMerge is the rig's own acceptance: one issue of the
-// default steps driven to its merge, then a pass and a fail of its after-merge check recorded,
-// each read back from Dispatch. It asserts nothing of when the issue closes.
 package daemon
 
 import (
@@ -35,10 +32,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const (
@@ -61,6 +60,9 @@ const (
 	doneByChecksBaseCommit  = "ba5e000000000000000000000000000000000000"
 	doneByChecksMergeCommit = "3e46e00000000000000000000000000000000000"
 	doneByChecksLaterCommit = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+	// doneByChecksBranchLaterCommit is a commit pushed to the issue's branch after the head its
+	// pull request merged, which main does not hold (commitOnBranch).
+	doneByChecksBranchLaterCommit = "d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5"
 	// doneByChecksAppToken is the installation token the stand-in mints for Dispatch's App.
 	doneByChecksAppToken = "ghs_done_by_checks_rig"
 	// doneByChecksRepoNodeID is the repository's node id, which the stand-in answers beside its
@@ -71,6 +73,11 @@ const (
 	// a minute later at the soonest (workflow's closeReadAgain), so the wait is the walk's own
 	// bound and that minute.
 	doneByChecksReadWait = stepRecordsWait + time.Minute
+	// doneByChecksOutboxSweep is how often the daemon of a run that brings a row due by SQL
+	// sweeps its outbox lanes (overrides.outboxSweep, outboxLease in production): the lane's own
+	// timer still waits for the time the row was queued for, so the row runs at the next sweep
+	// (wakeComesDue).
+	doneByChecksOutboxSweep = time.Second
 )
 
 // doneByChecksVerification is the issue's Verification document: one check, doneByChecksCheck,
@@ -132,16 +139,10 @@ type doneByChecksIssueSpec struct {
 type doneByChecksRig struct {
 	*stepRecordsRig
 	standIn *doneByChecksGitHub
-}
-
-// newDoneByChecksRig is the rig of one issue, ACME-1, with doneByChecksVerification as its
-// Verification document, in a project that runs no production check: the rig of its own
-// acceptance.
-func newDoneByChecksRig(t *testing.T) *doneByChecksRig {
-	t.Helper()
-	return newDoneByChecksRigWith(t, doneByChecksOptions{issues: []doneByChecksIssueSpec{
-		{title: doneByChecksTitle, verification: doneByChecksVerification, number: doneByChecksPull, head: stepRecordsHead},
-	}})
+	// controllerSession and controllerSecret are the project's registered controller's
+	// (registerController): its session holds the controller's role at the listener, and its
+	// registration secret mints the grant its requests take.
+	controllerSession, controllerSecret string
 }
 
 // newDoneByChecksRigWith starts the GitHub stand-in and a scratch Dispatch whose App reads it, with
@@ -188,6 +189,11 @@ func newDoneByChecksRigWith(t *testing.T, options doneByChecksOptions) *doneByCh
 	r.cfg.DispatchURL = r.dispatch.base
 	if options.dispatchURL != nil {
 		r.cfg.DispatchURL = options.dispatchURL(r.dispatch.base)
+		// The daemon signs its broker token's proof for the proxy's URL, which Dispatch takes once
+		// told; without it the boot waits on its whoami (BROKER_TOKEN_PROOF_INVALID).
+		if r.cfg.DispatchURL != r.dispatch.base {
+			r.dispatch.acceptProofsAt(r.cfg.DispatchURL)
+		}
 	}
 	r.tune = options.tune
 	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Done by checks"}, http.StatusCreated, nil)
@@ -268,7 +274,8 @@ func (r *doneByChecksRig) mergedBeforeTheBoot(issue doneByChecksIssueSpec) {
 // with it. The listener then names that session the controller role's live holder, as it does once
 // the controller claims the role, so a notice for the controller is published there (the outbox's
 // controllerNotice) rather than kept waiting. No controller process runs: what the daemon publishes
-// for it is read from the listener (controllerNotices).
+// for it is read from the listener (controllerNotices), and its requests are the rig's own, with the
+// grant its registration secret mints (controllerRequest).
 func (r *doneByChecksRig) registerController() {
 	t := r.t
 	t.Helper()
@@ -280,10 +287,10 @@ func (r *doneByChecksRig) registerController() {
 	if err := json.Unmarshal(body, &capability); err != nil {
 		t.Fatalf("decode the controller's boot secret %s: %v", body, err)
 	}
-	session := "ses_controller_" + randomSuffix(t)
+	r.controllerSession = "ses_controller_" + randomSuffix(t)
 	status, body = r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: capability.Secret, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
-		AgentID: session, PluginContract: api.DaemonAPIVersion(),
+		BootToken: capability.Secret, SessionID: r.controllerSession, OmpSessionFile: "/sessions/" + r.controllerSession + ".jsonl",
+		AgentID: r.controllerSession, PluginContract: api.DaemonAPIVersion(),
 	}, false)
 	if status != http.StatusOK {
 		t.Fatalf("register the controller = %d %s, want 200", status, body)
@@ -292,8 +299,9 @@ func (r *doneByChecksRig) registerController() {
 	if err := json.Unmarshal(body, &registered); err != nil {
 		t.Fatalf("decode the controller's registration %s: %v", body, err)
 	}
-	r.notices.holds(string(claim.ControllerToken(r.project)), session)
-	t.Logf("the project's controller is registered as %s (claim %s) and holds its role at the listener", session, registered.ClaimToken)
+	r.controllerSecret = registered.Secret
+	r.notices.holds(string(claim.ControllerToken(r.project)), r.controllerSession)
+	t.Logf("the project's controller is registered as %s (claim %s) and holds its role at the listener", r.controllerSession, registered.ClaimToken)
 }
 
 // madeIssue is an issue of the run as Dispatch made it (makeIssue), with the id of its spec, which
@@ -361,8 +369,8 @@ func (r *doneByChecksRig) seedIssue(issue doneByChecksIssueSpec, created madeIss
 			if err != nil || seeded == nil {
 				return fmt.Errorf("read the seeded %s: %v", r.key, err)
 			}
-			seeded.Title, seeded.Phase, seeded.Status, seeded.DispatchStatus = issue.title, phase.Reviewing, "needs_review", "needs_review"
-			if err := r.records.PutIssue(ctx, tx, *seeded); err != nil {
+			seeded.Title, seeded.Status, seeded.DispatchStatus = issue.title, "needs_review", "needs_review"
+			if _, err := seedIssueAt(ctx, tx, r.records, *seeded, phase.Reviewing); err != nil {
 				return err
 			}
 		}
@@ -385,8 +393,7 @@ func (r *doneByChecksRig) seedIssue(issue doneByChecksIssueSpec, created madeIss
 
 // childFiled files child in Dispatch under the walk's issue, as a person files one: a todo issue
 // of the project with the legion label and its documents. The daemon takes it in, admits it under
-// the root — a root in verifying is not accepted, so no child of it is held (D10) — and starts its
-// first phase, which the gate of root issues does not hold (config.DesignGateRootIssues). Once it
+// the root and starts its first phase. The rig's design gate applies only to roots. Once it
 // stands in planning, GitHub opens its pull request on its own branch at its head and the rig
 // publishes the opened event. It adds the child to the run's issues and answers its key.
 func (r *doneByChecksRig) childFiled(child doneByChecksIssueSpec) string {
@@ -426,38 +433,42 @@ func (r *doneByChecksRig) walk(step string, run func()) {
 }
 
 // walkToMerging walks the walk's issue, a root, from its first step to merging on its pull request
-// number at head (walkToReviewing, then walkReviewingToMerging), each step's barrier the phase the
-// issue reaches.
+// number at head (walkToReview, then walkReviewToMerging), each step's barrier the phase the issue
+// reaches.
 func (r *doneByChecksRig) walkToMerging(number int, head string) {
 	r.t.Helper()
-	r.walkToReviewing(head)
-	r.walkReviewingToMerging(number, head)
+	r.walkToReview(head)
+	r.walkReviewToMerging(number, head)
 }
 
 // walkToMergingPassingBefore walks the walk's issue, a root, to merging on its pull request number
 // at head as walkToMerging does, with a pass of its check before the merge
-// (doneByChecksBeforeCheck) at head recorded once it reaches reviewing, before its review.
+// (doneByChecksBeforeCheck) at head recorded once its tester passed, before its review.
 // It answers that pass's real result ID, which a caller can retract through Dispatch.
 func (r *doneByChecksRig) walkToMergingPassingBefore(number int, head string) string {
 	r.t.Helper()
-	r.walkToReviewing(head)
+	r.walkToReview(head)
 	result := r.recordCheck(doneByChecksBeforeCheck, "pass", head)
-	r.walkReviewingToMerging(number, head)
+	r.walkReviewToMerging(number, head)
 	return result
 }
 
-// walkToReviewing walks the walk's issue, a root, from its first step to reviewing at head: its
-// planning, its implementing and its testing.
-func (r *doneByChecksRig) walkToReviewing(head string) {
+// walkToReview walks the walk's issue, a root, from its first step to its review at head: its
+// planning, its implementing and its testing. On explicitly stored steps that join the tester and
+// reviewer, the issue then stands in testing, its reviewer started beside its tester at the
+// implementer's pass. On serial steps, including this release's default, it stands in reviewing
+// (walkTesting).
+func (r *doneByChecksRig) walkToReview(head string) {
 	r.t.Helper()
 	r.walkPlanning()
 	r.walkImplementing(head)
-	r.walkTesting()
+	r.walkTesting(head)
 }
 
-// walkReviewingToMerging walks the walk's issue from reviewing to merging on its pull request
-// number at head: its review, its sign-off and its retro.
-func (r *doneByChecksRig) walkReviewingToMerging(number int, head string) {
+// walkReviewToMerging walks the walk's issue from its review to merging on its pull request number
+// at head, its tester having passed at head: its review, which moves it to accepting, its sign-off
+// and its retro.
+func (r *doneByChecksRig) walkReviewToMerging(number int, head string) {
 	r.t.Helper()
 	r.walkReview(number, head)
 	r.walkSignOff()
@@ -481,17 +492,51 @@ func (r *doneByChecksRig) walkImplementing(head string) {
 	})
 }
 
-// walkTesting is one round of the tester, which passes.
-func (r *doneByChecksRig) walkTesting() {
+// walkTesting is one round of the tester, which passes at the implementation head it read. On
+// stored steps whose tester and reviewer run together, the pass moves nothing until the review is
+// in, so the issue stays in testing. On serial steps, including this release's default, the pass
+// moves it to reviewing (testedInto).
+func (r *doneByChecksRig) walkTesting(head string) {
 	r.t.Helper()
-	r.walk("testing", func() { r.stepOn(claim.RoleTester, "test", testCompletion, phase.Reviewing) })
+	r.walk("testing", func() { r.stepOn(claim.RoleTester, "test", testCompletion(head), r.testedInto(r.key)) })
+}
+
+func (r *doneByChecksRig) testedInto(issue string) phase.Phase {
+	r.t.Helper()
+	if r.runsTogetherOf(issue) {
+		return phase.Testing
+	}
+	return phase.Reviewing
 }
 
 // walkReview is the reviewer's round on pull request number at head, which it ends with its own
-// approval (reviewOf).
+// approval (reviewOf), and which moves the issue to accepting: its tester passed at head, so on
+// stored joined steps the approval is the last report of the join. On serial steps, including
+// this release's default, the issue stood in reviewing.
 func (r *doneByChecksRig) walkReview(number int, head string) {
 	r.t.Helper()
 	r.walk(fmt.Sprintf("an approving review of #%d at %s", number, head), func() { r.reviewOf(r.key, number, head, phase.Accepting) })
+}
+
+// walkReviewMerged is the reviewer's round when the issue's pull request merged before the run
+// (reviewMerged), which moves the issue to accepting.
+func (r *doneByChecksRig) walkReviewMerged(head string) {
+	r.t.Helper()
+	r.walk("the reviewer's round on the merged pull request", func() { r.reviewMerged(head, phase.Accepting) })
+}
+
+// reviewMerged is the reviewer's round on the walk's pull request once GitHub merged it:
+// submit_review is refused REVIEW_NO_PULL_REQUEST on the merged pull request. A person's APPROVED
+// review relayed from GitHub sets the round's decision, and the reviewer's handoff at head then
+// runs settleRound (step.go Reviewing case), where reviewRound reads the merged pull request as
+// roundApproved (review.go:223) and moveOn advances the issue to next.
+func (r *doneByChecksRig) reviewMerged(head string, next phase.Phase) {
+	r.t.Helper()
+	c := r.worker(claim.RoleReviewer)
+	r.taskOf(c)
+	c.endTurn()
+	r.publishReview(r.number, "APPROVED")
+	r.finish(c, "review", api.HandoffCompleteRequest{Summary: "reviewed", Commit: head}, next)
 }
 
 // walkSignOff is the tree architect's sign-off of the walk's issue.
@@ -638,7 +683,7 @@ func (r *doneByChecksRig) awaitProcessed(source, event string) time.Time {
 	t := r.t
 	t.Helper()
 	var processedAt time.Time
-	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
+	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool {
 		err := r.st.Pool().QueryRow(context.Background(),
 			"select processed_at from processed_events where source = $1 and event_id = $2", source, event).Scan(&processedAt)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -661,14 +706,19 @@ func (r *doneByChecksRig) publishPull(number int, action string) string {
 	return r.publishPullAs(number, action, fmt.Sprintf("pr-%d-%s", number, action))
 }
 
-// publishPullAs publishes the observation under envelope ID event.
+// publishPullAs publishes the observation under envelope ID event, with the prose the stand-in
+// holds for the pull request, or the rig's title and no body where it holds none.
 func (r *doneByChecksRig) publishPullAs(number int, action, event string) string {
 	r.t.Helper()
 	pull, held := r.standIn.pullRequest(number)
 	if !held {
 		r.t.Fatalf("GitHub holds no pull request #%d to publish %s of", number, action)
 	}
-	return publishRigPull(&r.liveProof, pull.rigGitHubPull, doneByChecksTitle, action, event)
+	title, body := doneByChecksTitle, ""
+	if pull.prose != nil {
+		title, body = pull.prose.title, pull.prose.body
+	}
+	return publishRigPull(&r.liveProof, pull.rigGitHubPull, title, body, action, event)
 }
 
 // record records verdict of doneByChecksCheck at commit (recordCheck).
@@ -796,44 +846,6 @@ func (r *doneByChecksRig) awaitAnswerOf(check, what string, hold func(doneByChec
 	r.t.Logf("Dispatch's answer for %s after %s: %s", check, what, last)
 	if !held {
 		r.t.Errorf("Dispatch's answer for %s after %s does not hold within %s: %v", check, what, stepRecordsWait, why)
-	}
-}
-
-// passStandsAt is the rig's own acceptance of the answer after the pass at merge: the check
-// answers yes, and the compared_with entry of main names merge as its merge_commit.
-func passStandsAt(merge string) func(doneByChecksAnswer) error {
-	return func(answer doneByChecksAnswer) error {
-		if answer.PassStands.Answer != "yes" {
-			return fmt.Errorf("pass_stands.answer is %q, want yes", answer.PassStands.Answer)
-		}
-		for _, basis := range answer.ComparedWith {
-			if basis.Kind != "branch" || basis.Branch != "main" || (basis.Repo != "" && basis.Repo != liveRepo) {
-				continue
-			}
-			if basis.MergeCommit != merge {
-				return fmt.Errorf("the compared_with entry of main names merge_commit %q, want %s", basis.MergeCommit, merge)
-			}
-			return nil
-		}
-		return errors.New("compared_with names no entry of branch main")
-	}
-}
-
-// failDecides is the rig's own acceptance of the answer after the fail recorded as result fail
-// at commit: the check answers no for reason fail, its results name the fail, and its commit is
-// commit.
-func failDecides(fail, commit string) func(doneByChecksAnswer) error {
-	return func(answer doneByChecksAnswer) error {
-		stands := answer.PassStands
-		switch {
-		case stands.Answer != "no" || stands.Reason != "fail":
-			return fmt.Errorf("pass_stands answers %q for reason %q, want no for reason fail", stands.Answer, stands.Reason)
-		case !slices.Contains(stands.Results, fail):
-			return fmt.Errorf("pass_stands.results are %v, want them to name the fail %s", stands.Results, fail)
-		case stands.Commit != commit:
-			return fmt.Errorf("pass_stands.commit is %q, want %s", stands.Commit, commit)
-		}
-		return nil
 	}
 }
 
@@ -1056,19 +1068,35 @@ func subjectAt(subjects []dispatch.PassStandsSubject, commit string) (dispatch.P
 // after what. A read that never comes within doneByChecksReadWait fails the test with the last
 // read and why it did not hold.
 func (r *doneByChecksRig) awaitCloseRead(issue, what string, after time.Time, hold func(doneByChecksRead) error) doneByChecksRead {
+	r.t.Helper()
+	return r.awaitCloseReadSince(issue, what, "read_at", "began", after, hold)
+}
+
+// awaitCloseReadApplied is awaitCloseRead of a read whose fact applied after after, whenever the
+// read began: a read in flight when an event lands is judged with that event, and the read the
+// event asked for is dropped when the close it judged takes the issue out of the workflow, since
+// nothing would use it.
+func (r *doneByChecksRig) awaitCloseReadApplied(issue, what string, after time.Time, hold func(doneByChecksRead) error) doneByChecksRead {
+	r.t.Helper()
+	return r.awaitCloseReadSince(issue, what, "recorded_at", "applied", after, hold)
+}
+
+// awaitCloseReadSince is the wait of awaitCloseRead over the read whose column, read_at or
+// recorded_at, is after after.
+func (r *doneByChecksRig) awaitCloseReadSince(issue, what, column, since string, after time.Time, hold func(doneByChecksRead) error) doneByChecksRead {
 	t := r.t
 	t.Helper()
 	var read doneByChecksRead
 	var why error
-	if !testwait.Holds(doneByChecksReadWait, 200*time.Millisecond, func() bool {
+	if !testwait.Holds(doneByChecksReadWait, 20*time.Millisecond, func() bool {
 		var answer []byte
 		var generation int64
 		got := doneByChecksRead{issue: issue}
 		err := r.st.Pool().QueryRow(context.Background(),
-			"select generation, read_at, recorded_at, answer from close_reads where issue = $1 and failure = '' and read_at > $2",
+			"select generation, read_at, recorded_at, answer from close_reads where issue = $1 and failure = '' and "+column+" > $2",
 			issue, after).Scan(&generation, &got.readAt, &got.recordedAt, &answer)
 		if err != nil {
-			why = fmt.Errorf("no read of %s that answered began after %s: %v", issue, after.UTC().Format(time.RFC3339Nano), err)
+			why = fmt.Errorf("no read of %s that answered %s after %s: %v", issue, since, after.UTC().Format(time.RFC3339Nano), err)
 			return false
 		}
 		got.generation = uint64(generation)
@@ -1186,6 +1214,48 @@ func (r *doneByChecksRig) reportLook(c *stepClaimant, opened time.Time, look int
 	at := r.awaitProcessed("api", event)
 	t.Logf("the report applied: processed_events row (source api, event_id %s, processed_at %s)", event, at.UTC().Format(time.RFC3339Nano))
 	return at
+}
+
+// wakeComesDue brings the wake of the walk's issue's production check due now, once a pending
+// report on look named the wake named. The workflow moves a wake nearer than workflow.CheckWakeFloor
+// out to that floor, so the check's wake (record.ProductionCheck.WakeAt) stands at least the floor,
+// less the second the report may have taken to apply, after named, and no later than the floor and
+// stepRecordsWait after it, the bound the wait on the wall clock held, and the issue's one
+// check_wake row is queued for it. The row is then made due by SQL, as the look-id fixture makes
+// its wakes due (lookIDFixture.wakeComesDue), and runs at the run's next outbox sweep
+// (doneByChecksOutboxSweep) rather than a minute of the wall clock later. The look it starts is the
+// caller's to wait for (lookOf).
+func (r *doneByChecksRig) wakeComesDue(look int, named time.Time) {
+	t := r.t
+	t.Helper()
+	var check record.ProductionCheck
+	var queued []time.Time
+	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool {
+		check = readProductionCheck(t, r.st.Pool(), r.records, r.key)
+		rows, err := r.st.Pool().Query(t.Context(), `select next_at from outbox where issue = $1 and kind = $2`, r.key, string(record.OutboxKindCheckWake))
+		if err != nil {
+			t.Fatalf("read the check_wake rows of %s: %v", r.key, err)
+		}
+		if queued, err = pgx.CollectRows(rows, pgx.RowTo[time.Time]); err != nil {
+			t.Fatalf("read the check_wake rows of %s: %v", r.key, err)
+		}
+		return check.WakeAt != nil && len(queued) == 1 && queued[0].Equal(*check.WakeAt)
+	}) {
+		t.Fatalf("%s's production check after the pending of look %d is %+v with the check_wake rows due at %v, want one row due at the check's wake", r.key, look, check, queued)
+	}
+	floor := named.Add(workflow.CheckWakeFloor - time.Second).Truncate(time.Microsecond)
+	ceiling := named.Add(workflow.CheckWakeFloor + stepRecordsWait)
+	if check.Looks != look || check.LookOpen || check.WakeAt.Before(floor) || check.WakeAt.After(ceiling) {
+		t.Fatalf("%s's production check after the pending of look %d is %+v, want look %d ended and its wake between %s and %s, the floor after the wake %s the report named",
+			r.key, look, check, look, floor.UTC().Format(time.RFC3339Nano), ceiling.UTC().Format(time.RFC3339Nano), named.UTC().Format(time.RFC3339Nano))
+	}
+	tag, err := r.st.Pool().Exec(t.Context(), `update outbox set next_at = now() where issue = $1 and kind = $2 and next_at = $3`,
+		r.key, string(record.OutboxKindCheckWake), *check.WakeAt)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("bring the check_wake row of %s due now: %d rows, %v", r.key, tag.RowsAffected(), err)
+	}
+	t.Logf("the wake of %s's production check after the pending of look %d stood at %s, %s after the wake the report named; its check_wake row is due now",
+		r.key, look, check.WakeAt.UTC().Format(time.RFC3339Nano), check.WakeAt.Sub(named).Round(time.Millisecond))
 }
 
 // reportRefused is c's report of verdict on look of the check that opened at opened, which the
@@ -1408,34 +1478,6 @@ func (r *doneByChecksRig) editDocument(issue string, c *stepClaimant, name, cont
 	})
 }
 
-// The rig's own acceptance drives one issue of the default steps to its merge, M, and the daemon
-// applies GitHub's merge. Then the test records a pass of the issue's after-merge check at M, and
-// reads Dispatch's answer: yes, with main's merge_commit M. Then a fail at C1, a later commit of
-// main that holds M, and the answer: no, for reason fail, naming the fail, at C1. Dispatch reads
-// GitHub at the rig's stand-in, and the log names each request the stand-in was sent. When the
-// issue closes is no part of it: this test stops at Dispatch's own check answer and attribution.
-func TestTheDoneByChecksRigDrivesAnIssueToItsMerge(t *testing.T) {
-	t.Parallel()
-	r := newDoneByChecksRig(t)
-	r.walk("planning", r.plan)
-	r.walk("implementing", r.implement)
-	r.walk("testing", r.test)
-	r.walk("an approving review", func() { r.review("APPROVED", phase.Accepting) })
-	r.walk("the architect's sign-off", r.accept)
-	r.walk("the retro", r.retro)
-	merge := r.merge()
-
-	r.record("pass", merge)
-	r.awaitAnswer("the pass at "+merge, passStandsAt(merge))
-	r.awaitAttribution()
-
-	later := r.standIn.commitOnMain(doneByChecksLaterCommit)
-	t.Logf("main moved to %s, whose history holds %s: the stand-in's compare %s...%s answers behind", later, merge, later, merge)
-	fail := r.record("fail", later)
-	r.awaitAnswer("the fail at "+later, failDecides(fail, later))
-	r.standIn.logRequests()
-}
-
 // doneByChecksGitHub serves the rigs' GitHub App, commit graph, and pull requests for liveRepo.
 // It can also serve the live count's check runs and pull request timeline. Requests it does
 // not serve are logged and answered 404.
@@ -1447,6 +1489,11 @@ type doneByChecksGitHub struct {
 	pulls  map[int]*doneByChecksPullRequest
 	opened []int
 	runs   map[string][]map[string]any // check runs by head SHA
+	// seenRequests is each request the stand-in was sent, in order, as its caller, method and path.
+	seenRequests []string
+	// pullReviews is the reviews of the pull requests, which the daemon's review submission lists
+	// and creates.
+	pullReviews githubReviews
 }
 
 type doneByChecksGitHubOptions struct {
@@ -1463,6 +1510,23 @@ type doneByChecksGitHubOptions struct {
 type doneByChecksPullRequest struct {
 	rigGitHubPull
 	removals []doneByChecksRemoval
+	prose    *doneByChecksPullProse
+}
+
+type doneByChecksPullProse struct {
+	title, body string
+}
+
+// PR prose can change attribution without rewriting the commits that its first read saw.
+func (g *doneByChecksGitHub) setPullProse(number int, title, body string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	pull, held := g.pulls[number]
+	if !held {
+		g.t.Fatalf("set the prose of missing pull request #%d", number)
+	}
+	pull.prose = &doneByChecksPullProse{title: title, body: body}
+	pull.updatedAt = time.Now().UTC()
 }
 
 // doneByChecksRemoval is one removal from the merge queue, as GitHub's timeline answers it.
@@ -1499,6 +1563,7 @@ func newDoneByChecksGitHubWith(t *testing.T, options doneByChecksGitHubOptions) 
 	routes.HandleFunc("GET "+repo+"/pulls/{number}", g.pullRequestRoute)
 	routes.HandleFunc("GET "+repo+"/pulls/{number}/commits", g.pullCommits)
 	routes.HandleFunc("GET "+repo+"/pulls/{number}/reviews", g.reviews)
+	routes.HandleFunc("POST "+repo+"/pulls/{number}/reviews", g.reviews)
 	routes.HandleFunc("GET "+repo+"/commits/{sha}/pulls", g.commitPulls)
 	routes.HandleFunc("GET "+repo+"/git/trees/{sha}", g.tree)
 	handle := routes.ServeHTTP
@@ -1509,6 +1574,9 @@ func newDoneByChecksGitHubWith(t *testing.T, options doneByChecksGitHubOptions) 
 		routes.HandleFunc("POST /graphql", g.graphql)
 		g.requests = &rigGitHubRequests{}
 		handle = func(w http.ResponseWriter, r *http.Request) {
+			g.mu.Lock()
+			g.seenRequests = append(g.seenRequests, standInCaller(r)+" "+r.Method+" "+r.URL.Path)
+			g.mu.Unlock()
 			answered := &doneByChecksStatus{ResponseWriter: w, status: http.StatusOK}
 			routes.ServeHTTP(answered, r)
 			t.Logf("github stand-in: %s %s %s answered %d", standInCaller(r), r.Method, r.URL.RequestURI(), answered.status)
@@ -1543,6 +1611,14 @@ func (g *doneByChecksGitHub) logRequests() {
 	}
 	g.t.Logf("github stand-in: %d requests, %d answered by a route, %d with no route, each answered 404: %s",
 		g.requests.served+len(g.requests.unserved), g.requests.served, len(g.requests.unserved), strings.Join(g.requests.unserved, "; "))
+}
+
+// requestsSince is each request the stand-in was sent after the first from, as its caller, method
+// and path, and the count it holds now, which a later call names as its from.
+func (g *doneByChecksGitHub) requestsSince(from int) ([]string, int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.seenRequests[from:]), len(g.seenRequests)
 }
 
 // repository is GET /repos/{repo}: its name, its default branch, and its node id, which the move
@@ -1606,6 +1682,16 @@ func (g *doneByChecksGitHub) commitOnMain(commit string) string {
 	return commit
 }
 
+// commitOnBranch is a commit pushed to branch after its head, which branch stands at from now on.
+// It answers the commit.
+func (g *doneByChecksGitHub) commitOnBranch(branch, commit string) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.parents[commit] = []string{g.refs[branch]}
+	g.refs[branch] = commit
+	return commit
+}
+
 // pullRequest is pull request number as GitHub holds it now, and whether GitHub holds it.
 func (g *doneByChecksGitHub) pullRequest(number int) (doneByChecksPullRequest, bool) {
 	g.mu.Lock()
@@ -1653,6 +1739,9 @@ func (g *doneByChecksGitHub) thePullRequest(r *http.Request) (doneByChecksPullRe
 // The caller holds g.mu while reading the refs.
 func (g *doneByChecksGitHub) pullAnswer(pull *doneByChecksPullRequest) map[string]any {
 	answer := pull.answer(g.options.pullTitle, g.options.pullLabels)
+	if pull.prose != nil {
+		answer["title"], answer["body"] = pull.prose.title, pull.prose.body
+	}
 	answer["base"].(map[string]any)["sha"] = g.refs[pull.base]
 	return answer
 }
@@ -1709,17 +1798,13 @@ func (g *doneByChecksGitHub) pullCommits(w http.ResponseWriter, r *http.Request)
 	}}})
 }
 
+// reviews lists and creates the reviews of a pull request GitHub holds (githubReviews).
 func (g *doneByChecksGitHub) reviews(w http.ResponseWriter, r *http.Request) {
-	pull, held := g.thePullRequest(r)
-	if !held {
+	if _, held := g.thePullRequest(r); !held {
 		g.write(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
 		return
 	}
-	if pull.rigReview != nil {
-		g.write(w, http.StatusOK, []githubReview{*pull.rigReview})
-		return
-	}
-	g.write(w, http.StatusOK, []any{})
+	g.pullReviews.serve(w, r)
 }
 
 // commitPulls is the pull requests GitHub associates with a commit: each pull request whose head
@@ -1926,7 +2011,7 @@ func (r *doneByChecksRig) seedProductionRepair() record.Defect {
 	failure := record.Defect{Issue: r.key, Generation: 1, Kind: record.DefectKindProduction,
 		Text: "The widget cache still serves stale pages in production.", Head: merge.SHA, ReportedAt: now, CarriedBy: 2}
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) (err error) {
-		if err = r.records.PutIssue(ctx, tx, issue); err != nil {
+		if err = recordtest.WriteIssue(ctx, tx, r.records, issue); err != nil {
 			return err
 		}
 		if _, err = r.records.PutMergeSnapshot(ctx, tx, r.key, merge); err != nil {

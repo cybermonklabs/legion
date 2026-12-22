@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Both OpenAPI documents hold `GET /repositories/{owner}/{repo}/snippet`, under `/api/v1` and
+  `/api/v2`: the lines a GitHub line link names, with the query `blob` (what the link names after
+  `blob/`), `from` and `to`, answered as `GitHubSnippetAnswer`, `{snippet}`, whose `snippet` is
+  `GitHubSnippetLines`, `{commit, path, lines}`, or null where the link draws alone. The rendered
+  types (`@legion/contracts` and `@legion/contracts/dispatch-api-v2`) carry both shapes. No other
+  route's shape changes.
+time: 2026-12-07T04:03:03Z
+custom:
+    Issue: github-line-snippets

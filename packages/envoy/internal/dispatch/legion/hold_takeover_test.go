@@ -53,11 +53,7 @@ func TestATakeOverDuringAHeldReadThatTimesOutKeepsTheFloorAboutElevenMinutes(t *
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			const failures = stateMaxHolds + 1
-			// window is the client's window in the rig (windowed): a guard for a read that must not
-			// hang, since a stalled read ends at its stall.
-			const window = 200 * time.Millisecond
 			rig := newIntakeRig(t)
-			rig.windowed(window)
 			daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
 			seedLegionProject(t, rig.database, "INFRA", daemon.URL)
 			rig.start()
@@ -149,14 +145,10 @@ func TestASettingWrittenDuringAHeldReadThatTimesOutKeepsTheFloorAboutElevenMinut
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			const failures = stateMaxHolds + 1
-			// window is the client's window in the rig (windowed): a guard for a read that must not
-			// hang, since a stalled read ends at its stall.
-			const window = 200 * time.Millisecond
 			// within is the bound in real time on the finish of the message of the daemon the
 			// setting named before, from the wake of the write that names another daemon.
 			const within = 10 * time.Second
 			rig := newIntakeRig(t)
-			rig.windowed(window)
 			daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
 			seedLegionProject(t, rig.database, "INFRA", daemon.URL)
 			rig.start()
@@ -247,7 +239,7 @@ func TestASettingWrittenDuringAHeldReadThatTimesOutKeepsTheFloorAboutElevenMinut
 }
 
 // startingReadHeld brings INFRA to a cursor that follows no daemon yet and whose starting read a
-// message holds (read-rule-cases state S0h), on a rig whose client window is 200 ms, and answers the
+// message holds (read-rule-cases state S0h), with the client's production window, and answers the
 // rig, INFRA's daemon, the holder's stream sequence, the intake's clock as the holder was published,
 // the moment the starting read is due on that clock, and the rig's hold of the holder's first
 // hand-back (first). INFRA's take-over read is good at 10. A write of INFRA's own URL a moment
@@ -266,7 +258,6 @@ func TestASettingWrittenDuringAHeldReadThatTimesOutKeepsTheFloorAboutElevenMinut
 func startingReadHeld(t *testing.T, left time.Duration) (rig *intakeRig, daemon *fakeDaemon, holder uint64, from, due time.Time, first *withheldHandBack) {
 	t.Helper()
 	rig = newIntakeRig(t)
-	rig.windowed(200 * time.Millisecond)
 	daemon = newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
 	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
 	rig.start()

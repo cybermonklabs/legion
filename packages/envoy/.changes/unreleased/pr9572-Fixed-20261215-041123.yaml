@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A stored read or connection probe whose confirming flush a reconnectable link cut ended now answers `ErrRequestLostWithConnection` instead of a bare `nats.ErrConnectionClosed`; a reply that had already arrived is returned, a caller whose context ended gets its context's error, and nothing is sent again. A kept-role handover at shutdown no longer logs a false ERROR for such a lane read, and the session relay restart and Dispatch's held-durable takeover retry it once the connection is back.
+time: 2026-12-15T04:11:23Z
+custom:
+    Issue: pr9572

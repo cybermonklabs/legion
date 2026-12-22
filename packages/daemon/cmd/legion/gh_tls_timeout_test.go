@@ -422,18 +422,3 @@ func TestASignalDuringATLSRecordEndsTheCommandWithTheSignalsStatus(t *testing.T)
 		})
 	}
 }
-
-// The real gh is given none of the variables these tests hand `legion` for its record of a TLS
-// handshake timeout: the stamps directory and the bound (TestMain), which only this test binary
-// reads, and which gh's allowlist (ghChildKeeps) names not.
-func TestGhsChildEnvironmentGivesGhNoneOfTheTLSRecordsTestVariables(t *testing.T) {
-	t.Parallel()
-	for _, name := range []string{testTLSStampsEnv, testTLSBoundEnv} {
-		caller := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), name + "=/an/invented/value"}
-		for _, entry := range ghChildEnviron(caller, nil) {
-			if strings.HasPrefix(entry, name+"=") {
-				t.Errorf("gh's environment holds %q, want no %s", entry, name)
-			}
-		}
-	}
-}

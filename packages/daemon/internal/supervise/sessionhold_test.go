@@ -29,6 +29,7 @@ import (
 // enrollment of the other claim's session; no hold in ensureEnrolled enrolls the re-adopted
 // claim; no hold in start resumes the relaunched one.
 func TestARefusedSessionIsNeverEnrolled(t *testing.T) {
+	t.Parallel()
 	t.Run("a registration of another claim's session", func(t *testing.T) {
 		h := newHarness(t)
 		broker := h.withSecrets()
@@ -354,6 +355,7 @@ func (r *sessionRecorder) released() [][]string {
 // ensureRegistered, below KeepPodSession) still answers no registration of the claim's own, but
 // only once the stub has recorded the other claim's session.
 func TestARefusedSessionIsNeverRegistered(t *testing.T) {
+	t.Parallel()
 	const pod, other = "pod-uid-54", claim.Token("legion-legion-LEGION-209-tester")
 	rig := func(t *testing.T) (*harness, *sessionRecorder, func()) {
 		t.Helper()
@@ -479,6 +481,7 @@ func TestARefusedSessionIsNeverRegistered(t *testing.T) {
 // alone admits the registration and records the other claim's transcript; start resuming without
 // holdRecorded calls the runtime's Resume on that transcript.
 func TestAClaudeLaunchIsHeldToItsClaim(t *testing.T) {
+	t.Parallel()
 	const holder = claim.Token("legion-legion-LEGION-209-tester")
 	const stolen = "11111111-2222-4333-8444-555555555555"
 	transcript := "/legion/state/implementer/claude/projects/-legion-workspaces-acme-widgets-legion-209/" + stolen + ".jsonl"
@@ -545,6 +548,7 @@ func TestAClaudeLaunchIsHeldToItsClaim(t *testing.T) {
 // admits the registration under another folder and resumes the relaunch; without the file-id
 // kind, it admits the one of another timestamp.
 func TestATmuxResumeByNameIsHeldToItsClaim(t *testing.T) {
+	t.Parallel()
 	const holder = claim.Token("legion-legion-LEGION-209-tester")
 	// The holder's two sessions, each named so that one kind of name alone holds what a search
 	// finds it by.
@@ -654,6 +658,7 @@ func TestATmuxResumeByNameIsHeldToItsClaim(t *testing.T) {
 // The control (the pull request records the run): the hold's error sent down the launch-failure
 // path, as before this test: one unanswered hold spends the budget of one, and the claim fails.
 func TestAnUnansweredHoldAtAResumeChargesNothing(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
@@ -693,6 +698,7 @@ func TestAnUnansweredHoldAtAResumeChargesNothing(t *testing.T) {
 // store that did not answer, as before the cap: the registration past the cap answers
 // errHoldUnanswered, not the refusal.
 func TestAClaimAtTheCapOfHeldNamesIsRefusedANewSession(t *testing.T) {
+	t.Parallel()
 	register := func(h *harness) error {
 		return h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
 			CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract})
@@ -776,6 +782,7 @@ func TestAClaimAtTheCapOfHeldNamesIsRefusedANewSession(t *testing.T) {
 // The control (the pull request records the run): forgetSession keeping the cache; the
 // registration is admitted under the other claim's session.
 func TestAForgottenSessionIsAskedOfTheStoreAgain(t *testing.T) {
+	t.Parallel()
 	const taker = claim.Token("legion-legion-LEGION-209-tester")
 	h := newHarness(t)
 	broker := h.withSecrets()
@@ -818,6 +825,7 @@ func TestAForgottenSessionIsAskedOfTheStoreAgain(t *testing.T) {
 // first two rows, since the hold skips a name past the bound rather than refusing it; no clean-path
 // check admits the last two.
 func TestASessionNamePastTheBoundIsRefused(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("s", claim.MaxSessionNameBytes+1)
 	const dotdot, dot = "/state/sessions/2026-11-16T00-00-00-000Z_ses_mine.jsonl/..", "/state/sessions/2026-11-16T00-00-00-000Z_ses_mine.jsonl/."
 	for _, tc := range []struct {
@@ -872,6 +880,7 @@ func TestASessionNamePastTheBoundIsRefused(t *testing.T) {
 // The control (the pull request records the run): holdRecorded without its UnholdableNames check
 // enrolls the re-adopted process and resumes both relaunches.
 func TestARecordedNameNoHoldCoversIsTakenByNoClaim(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("s", claim.MaxSessionNameBytes+45)
 	const unclean = "/state/sessions/2026-11-16T00-00-00-000Z_ses_mine.jsonl/.."
 	// record writes the claim's row as an earlier daemon left it, under session and file.
@@ -931,6 +940,7 @@ func TestARecordedNameNoHoldCoversIsTakenByNoClaim(t *testing.T) {
 // The control (the pull request records the run): compactStart with one sentence for both
 // answers, as before, answers "the claim's session is not held to it" for the store's outage.
 func TestACompactionWhoseHoldTheStoreDoesNotAnswerSaysSo(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.store.fail("HoldSessions", errors.New("the store is down"))
@@ -961,6 +971,7 @@ func TestACompactionWhoseHoldTheStoreDoesNotAnswerSaysSo(t *testing.T) {
 // The control (the pull request records the run): the refusal's line passing "claim" as it did:
 // "the line … names the claim 2 times, want once".
 func TestAHoldsLinesNameTheClaimOnce(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.store.setHold(sessionID(session), "legion-legion-LEGION-209-tester")
 	h.launch()
@@ -991,6 +1002,7 @@ func TestAHoldsLinesNameTheClaimOnce(t *testing.T) {
 // The control (the pull request records the run): resume with no resumeRefusal: the operator's
 // resume answers no refusal and the claim is launched into the hold's refusal.
 func TestAResumeOfASessionTheClaimDoesNotHoldIsRefused(t *testing.T) {
+	t.Parallel()
 	const other = claim.Token("legion-legion-LEGION-209-tester")
 	h := newHarness(t)
 	h.reach(StateReady)
@@ -1038,6 +1050,7 @@ func TestAResumeOfASessionTheClaimDoesNotHoldIsRefused(t *testing.T) {
 // The control: resume with no resumeRefusal: the controller's resume answers no refusal and the
 // agent is launched into the hold's refusal.
 func TestAControllersResumeOfASessionTheClaimDoesNotHoldIsRefused(t *testing.T) {
+	t.Parallel()
 	const other = claim.Token("legion-legion-LEGION-209-tester")
 	h := newHarness(t)
 	h.reach(StateReady)
@@ -1081,6 +1094,7 @@ func TestAControllersResumeOfASessionTheClaimDoesNotHoldIsRefused(t *testing.T) 
 // The control (the pull request records the run): ReleaseNames marking any unreleased abandoned
 // session: "the release = {… Abandoned:ses_implementer}, want no abandoned session".
 func TestAReleaseReportsNoAbandonedSessionTheClaimRecordsAgain(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
@@ -1133,6 +1147,7 @@ func wantRefusedResume(t *testing.T, h *harness, err error) {
 // another-agent case: resumeRefusal without its start, which refuses the retry for a session the
 // admission would leave behind.
 func TestARetryOrDeliveryOfASessionTheClaimDoesNotHoldIsRefused(t *testing.T) {
+	t.Parallel()
 	const other = claim.Token("legion-legion-LEGION-209-tester")
 	for _, tc := range []struct {
 		name     string
@@ -1201,6 +1216,7 @@ func TestARetryOrDeliveryOfASessionTheClaimDoesNotHoldIsRefused(t *testing.T) {
 // The control (the pull request records the run): launchTries sending start's refusal down the
 // retry that charges nothing, as it sends errHoldUnanswered: the claim is left launching.
 func TestADeathsRelaunchIntoAHeldSessionIsChargedToTheLaunchBudget(t *testing.T) {
+	t.Parallel()
 	const other = claim.Token("legion-legion-LEGION-209-tester")
 	h := newHarness(t)
 	h.reach(StateReady)
@@ -1237,6 +1253,7 @@ func TestADeathsRelaunchIntoAHeldSessionIsChargedToTheLaunchBudget(t *testing.T)
 // hold's refusal from start; resumeRefusal without its start refuses the resume for another step's
 // agent, whose session the admission would leave behind.
 func TestARuleResumeOfASessionTheClaimDoesNotHoldLeavesItSuspended(t *testing.T) {
+	t.Parallel()
 	const other = claim.Token("legion-legion-LEGION-209-tester")
 	for _, tc := range []struct {
 		name     string
@@ -1285,6 +1302,7 @@ func TestARuleResumeOfASessionTheClaimDoesNotHoldLeavesItSuspended(t *testing.T)
 // own, the RefusedError a retry or a resume answers with, which is the chain the controller keeper
 // reads (internal/daemon's controllerKeeper.keep).
 func TestIsSessionHeldElsewhereMatchesTheHeldRefusalAlone(t *testing.T) {
+	t.Parallel()
 	const other = claim.Token("legion-legion-LEGION-209-tester")
 	for _, tc := range []struct {
 		name          string

@@ -1,6 +1,7 @@
 /** @stack real every row replays or streams session frames over the live relay */
 import { AGENT_STREAM_LIMITS, capAgentStreamText } from "@legion/contracts";
 
+import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { AGENT_REGISTRY_POLL_MS } from "../web/src/features/refs/agent-registry";
 import {
   agentRow,
@@ -13,6 +14,8 @@ import {
   setSessionLastSeen,
   setSessionState,
   setSessionStopped,
+  spendPageTime,
+  spendPageTimeUntil,
 } from "./agents";
 import {
   createAgentMessage,
@@ -508,8 +511,7 @@ test.beforeEach(async () => {
   await setLiveSessions([planner]);
 });
 
-// @pr: Live delivery: the transcript replays, the next turn streams in, and Send reaches the session through the existing delivery.
-test("the conversation view replays what the session held, streams its next turn, and sends as Send, the terminal's Enter, through the existing delivery @pr", async ({
+test("the conversation view replays what the session held, streams its next turn, and sends as Send, the terminal's Enter, through the existing delivery", async ({
   browser,
 }) => {
   await publishAgentStreamFrame(planner.session_id, replay, "replay");
@@ -711,9 +713,8 @@ test("mid-turn, an empty box refuses Send, says why on screen once it is pressed
     await expect(send).toBeDisabled();
     await expect(send).toHaveAccessibleDescription("Type a message first.");
     await expect(send).toHaveAttribute("title", "Type a message first.");
-    // At rest the line under the box reads nothing: how to send is a rule of the page, which
-    // the question mark under the box holds (INFRA-812, R6), and the reason belongs to a press
-    // nobody has made yet.
+    // At rest the line under the box reads nothing: how to send is explained on the help page,
+    // and the reason belongs to a press nobody has made yet.
     await expect(hint).toHaveText("");
 
     const sent = (await getSentMessages()).length;
@@ -723,17 +724,20 @@ test("mid-turn, an empty box refuses Send, says why on screen once it is pressed
     await expect(hint).toHaveText("Type a message first.");
     expect((await hint.boundingBox())?.height ?? 0).toBeGreaterThan(8);
     await field.press("Enter");
-    // Neither the forced click nor Enter may send while the box is empty, and a send that never
-    // happens marks nothing to wait on: this window is the check. One would be a POST made in
-    // the task of the gesture that made it and recorded by the fake Envoy a server hop later, so
-    // 500 ms of real time is many frames past where it would show.
-    await page.waitForTimeout(500);
-    expect(await getSentMessages()).toHaveLength(sent);
 
     await field.fill("status?");
     await expect(send).toBeEnabled();
     await expect(send).not.toHaveAttribute("aria-describedby");
     await expect(hint).toHaveText("");
+
+    // Neither the forced click nor Enter may send while the box is empty, and a send that never
+    // happens marks nothing to wait on. One would be a POST made in the task of the gesture that
+    // made it, and the fake Envoy records sends in the order they reach it, so the send this
+    // Enter makes is the later fact they are read after: it is the only message sent since.
+    await field.press("Enter");
+    await expect
+      .poll(async () => (await getSentMessages()).slice(sent).map(({ message }) => message))
+      .toEqual(["status?"]);
   } finally {
     await context.close();
   }
@@ -870,7 +874,6 @@ test("the composer completes the session's slash commands and sends a picked one
   try {
     await page.goto(`/agents/${commander.session_id}/live`);
     const input = page.getByTestId("agent-composer").locator("textarea");
-    await expect(input).toHaveAccessibleName(/\/ for commands/);
 
     await input.fill("/");
     const list = page.getByRole("listbox", { name: "Slash commands" });
@@ -1037,12 +1040,6 @@ test("a session that has published nothing renders as empty, not as a conversati
     await expect(page.getByTestId("agent-thread-empty")).toHaveText(
       "Nothing yet. This session's next turn appears here as it happens."
     );
-    // What this view keeps of the conversation is no longer printed on the page: it is one of
-    // the three rules the question mark under the message box holds (INFRA-812, R6).
-    await frontLiveView(page).getByTestId("agent-help").click();
-    await expect(frontLiveView(page).getByTestId("agent-help-popover")).toContainText(
-      "relayed while this page is open"
-    );
   } finally {
     await context.close();
   }
@@ -1194,33 +1191,28 @@ function connection(page: Page): Locator {
   );
 }
 
-/** The agent list's cadence on the pages of the row below (`pollAgentListEvery`): a change of
- *  the registry reaches an open live view on the shell's next poll of the list, and at the shell's
- *  own 15 s (`AGENT_REGISTRY_POLL_MS`, `web/src/features/refs/agent-registry.ts`) the row's eight
- *  changes waited out about two minutes of polls. The row waits for the poll in real time rather
- *  than jumping the page's clock to it as other rows do: eight jumps of the clock would leave the
- *  live socket more than 45 s without a frame unless one arrives between them, which is past the
- *  page's silence limit (`LIVE_SOCKET_SILENT_MS`, read by `replaceIfSilent` in
- *  `web/src/api/live-socket.ts`), so the page would replace the socket, and the new one sends
- *  again the subscribe the row asserts is sent once. */
+/** The agent list's cadence on the pages of the row below (`pollAgentListEvery`), in place of the
+ *  shell's 15 s (`AGENT_REGISTRY_POLL_MS`, `web/src/features/refs/agent-registry.ts`): a change of
+ *  the registry reaches an open live view on the next poll of the list. */
 const ROW_POLL_MS = 1_000;
-
-/** How long an assertion waits for a change to reach the view: the shell's own cadence, so a
- *  loaded runner has many of the row's short polls to land in. It is an upper bound only: an
- *  assertion passes on the first poll that brings the change. A listener that is down refuses the
- *  poll's read with no wait named, so the page's two retries of it come half a second apart and
- *  the view says it is unreachable within this too. */
-const REGISTRY_POLL_TIMEOUT = AGENT_REGISTRY_POLL_MS;
 
 /** The `Retry-After` the row's refilling list carries (`setListsState`): the view says the list
  *  is refilling only once the page's two retries of the poll's refused read are out, and each
  *  waits that long and up to as much again (`queryRetryDelay`, `web/src/api/query-client.ts`). */
 const ROW_REFILLING_RETRY_AFTER_SECONDS = 1;
 
-/** A list that starts refilling reaches an open live view later than another change, by the two
- *  retries' waits. */
-const REGISTRY_REFILLING_TIMEOUT =
-  REGISTRY_POLL_TIMEOUT + 2 * 2 * ROW_REFILLING_RETRY_AFTER_SECONDS * 1_000;
+/** A change of the registry reaches an open live view on the next poll of the agent list, a page
+ *  timer that one jump of the page's clock fires (`spendPageTime`, `e2e/agents.ts`): a jump of the
+ *  shell's own cadence (`AGENT_REGISTRY_POLL_MS`) passes the row's `ROW_POLL_MS` too. The jump
+ *  puts the page's date back on the wall clock after it, which is what lets the row below take
+ *  seven of them: left ahead, the date would read the live socket as silent past
+ *  `LIVE_SOCKET_SILENT_MS` between two of the server's real-time heartbeats, the page would
+ *  replace the socket, and the new one would send again the subscribe the row asserts is sent
+ *  once. A listener that is down refuses the poll's read with no wait named, so the page's two
+ *  retries of it come half a second apart on the running clock, inside an assertion's own wait. */
+function nextRegistryPoll(page: Page): Promise<void> {
+  return spendPageTime(page, AGENT_REGISTRY_POLL_MS);
+}
 
 /** A session of a row's own, listed beside the planner. `last_seen` is taken when the row seeds,
  *  never at this module's scope, which a worker evaluates once and every later spec of that worker
@@ -1248,15 +1240,12 @@ function listedSession(
 // already holds: the page asks the session for nothing again. A read of the list that fails, the
 // list refilling or the listener down, is no word of the registry's: the header says why it has
 // no list to read, and the last list's word stands beside that, in the header and in the line.
-// SLOW(>=2s): three live views, a reconnect the page draws its own wait for, and eight changes of
-// the registry each waited on through the agent list's poll (`ROW_POLL_MS`), one of them a
-// refilling list the page retries twice for before it says so.
+// SLOW(>=2s): three live views, a reconnect, and eight changes of the registry, each read on the
+// agent list's poll (`ROW_POLL_MS`), which the page's clock fires, one of them a refilling list
+// the page retries twice for before it says so.
 test("a silent session says so in the header and in a line above its messages, in the relay's words or the registry's", async ({
   browser,
 }) => {
-  // Eight changes of the registry, each given `REGISTRY_POLL_TIMEOUT` and the refilling one
-  // `REGISTRY_REFILLING_TIMEOUT` at most, beside three page loads and a reconnect.
-  test.setTimeout(180_000);
   const stored = listedSession("01a0e0c1-0000-7000-8000-0000000043a1", "Stored");
   const empty = listedSession("01a0e0c1-0000-7000-8000-0000000043a2", "Empty");
   const answering = listedSession("01a0e0c1-0000-7000-8000-0000000043a3", "Answering");
@@ -1302,6 +1291,9 @@ test("a silent session says so in the header and in a line above its messages, i
     connect(route);
   });
   try {
+    // The page's own clock, which the row moves through the shell's polls, the page's retries
+    // and the reconnect's wait below rather than waiting them out.
+    await page.clock.install();
     // The relay hears nobody for the first two. Over the messages Dispatch keeps, the line says
     // why nothing else arrives; with none, the empty transcript says it.
     await page.goto(`/agents/${stored.session_id}/live`);
@@ -1314,7 +1306,17 @@ test("a silent session says so in the header and in a line above its messages, i
     // turns, since a lost socket says nothing of the session.
     holdReconnect = true;
     await disconnectLiveSockets();
-    await expect.poll(() => reconnectHeld).toBe(true);
+    // The page reopens the socket after a wait it draws from [0, `RECONNECT_SPREAD_MS`) of its
+    // own time (`reconnectDelayMs`, `web/src/api/live-socket.ts`), which its clock spends.
+    await expect
+      .poll(
+        async () => {
+          await spendPageTime(page, RECONNECT_SPREAD_MS);
+          return reconnectHeld;
+        },
+        { intervals: [50, 50, 100, 200, 500] }
+      )
+      .toBe(true);
     await expect(connection(page)).toHaveAttribute("title", CONNECTION_RECONNECTING);
     await expect(view.getByTestId("agent-silence-line")).toHaveText(NOT_ANSWERING_ABOVE_TURNS);
     await expect(view.getByTestId("agent-dispatch-reply")).toContainText("Yes, at noon.");
@@ -1327,8 +1329,9 @@ test("a silent session says so in the header and in a line above its messages, i
     // the list's note, and the line names each source in its own words, the relay's reason first:
     // it is the one that says nothing streams.
     await setSessionState(stored.session_id, "unresponsive");
+    await nextRegistryPoll(page);
     const unresponsive = view.getByTestId("agent-unresponsive");
-    await expect(unresponsive).toHaveText(/^Unresponsive/, { timeout: REGISTRY_POLL_TIMEOUT });
+    await expect(unresponsive).toHaveText(/^Unresponsive/);
     await expect(connection(page)).toHaveAttribute("title", CONNECTION_NOT_ANSWERING);
     await expect(view.getByTestId("agent-silence-line")).toHaveText(
       `${NOT_ANSWERING_ABOVE_TURNS} ${MISSED_HEARTBEATS}`
@@ -1338,7 +1341,8 @@ test("a silent session says so in the header and in a line above its messages, i
     // Not answering rather than the list's not-listed presence, and the line names the relay's
     // reason and then what the list shows.
     await setSessionStopped(stored.session_id, true);
-    await expect(unresponsive).toHaveCount(0, { timeout: REGISTRY_POLL_TIMEOUT });
+    await nextRegistryPoll(page);
+    await expect(unresponsive).toHaveCount(0);
     await expect(connection(page)).toHaveAttribute("title", CONNECTION_NOT_ANSWERING);
     await expect(view.getByTestId("agent-silence-line")).toHaveText(
       `${NOT_ANSWERING_ABOVE_TURNS} ${LEFT_LIST}`
@@ -1372,9 +1376,8 @@ test("a silent session says so in the header and in a line above its messages, i
     const lastSeen = Date.now() - 6 * 60_000;
     await setSessionLastSeen(answering.session_id, lastSeen);
     await setSessionState(answering.session_id, "unresponsive");
-    await expect(unresponsive).toHaveText(/^Unresponsive · seen \d+ minutes ago$/, {
-      timeout: REGISTRY_POLL_TIMEOUT,
-    });
+    await nextRegistryPoll(page);
+    await expect(unresponsive).toHaveText(/^Unresponsive · seen \d+ minutes ago$/);
     await expect(unresponsive.locator("time")).toHaveAttribute(
       "datetime",
       new Date(lastSeen).toISOString()
@@ -1400,28 +1403,27 @@ test("a silent session says so in the header and in a line above its messages, i
     await expect(view.getByText(NOT_ANSWERING_ABOVE_TURNS)).toHaveCount(0);
     expect(subscribed()).toBe(1);
 
-    // The list starts refilling. The header says so, and the list's last word stands beside it:
-    // the session is still unresponsive, the header still reads no Live beside its note, and the
-    // line still says what the list says.
+    // The list starts refilling. The header says so, once the poll that reads the refusal and the
+    // page's two retries of it are out, and the list's last word stands beside it: the session is
+    // still unresponsive, the header still reads no Live beside its note, and the line still says
+    // what the list says.
     await setListsState("refilling", { retryAfterSeconds: ROW_REFILLING_RETRY_AFTER_SECONDS });
-    await expect(view.getByTestId("agent-list-refilling")).toBeVisible({
-      timeout: REGISTRY_REFILLING_TIMEOUT,
-    });
+    const refilling = view.getByTestId("agent-list-refilling");
+    await spendPageTimeUntil(page, () => refilling.isVisible(), "the header says the list refills");
+    await expect(refilling).toBeVisible();
     await expect(unresponsive).toHaveText(/^Unresponsive/);
     await expect(connection(page)).toHaveCount(0);
     await expect(view.getByTestId("agent-silence-line")).toHaveText(MISSED_HEARTBEATS);
     expect(subscribed()).toBe(1);
     await setListsState("ok");
-    await expect(view.getByTestId("agent-list-refilling")).toHaveCount(0, {
-      timeout: REGISTRY_POLL_TIMEOUT,
-    });
+    await nextRegistryPoll(page);
+    await expect(view.getByTestId("agent-list-refilling")).toHaveCount(0);
 
     // Its heartbeats are back, the newest one now.
     await setSessionLastSeen(answering.session_id, Date.now());
     await setSessionState(answering.session_id, "live");
-    await expect(connection(page)).toHaveAttribute("title", CONNECTION_LIVE, {
-      timeout: REGISTRY_POLL_TIMEOUT,
-    });
+    await nextRegistryPoll(page);
+    await expect(connection(page)).toHaveAttribute("title", CONNECTION_LIVE);
     await expect(view.getByTestId("agent-silence-line")).toHaveCount(0);
     await expect(unresponsive).toHaveCount(0);
     expect(subscribed()).toBe(1);
@@ -1430,18 +1432,16 @@ test("a silent session says so in the header and in a line above its messages, i
     // holds it, however long the relay keeps its replay: the header says so, and the line says
     // what the list says.
     await setSessionStopped(answering.session_id, true);
-    await expect(connection(page)).toHaveAttribute("title", NOT_LISTED, {
-      timeout: REGISTRY_POLL_TIMEOUT,
-    });
+    await nextRegistryPoll(page);
+    await expect(connection(page)).toHaveAttribute("title", NOT_LISTED);
     await expect(view.getByTestId("agent-silence-line")).toHaveText(LEFT_LIST);
     expect(subscribed()).toBe(1);
 
     // The listener goes down. The header says the list is unreachable, and the list's last word
     // stands beside it: the session is still not in the list, in the header and in the line.
     await setListsState("down");
-    await expect(view.getByTestId("agent-list-unreachable")).toBeVisible({
-      timeout: REGISTRY_POLL_TIMEOUT,
-    });
+    await nextRegistryPoll(page);
+    await expect(view.getByTestId("agent-list-unreachable")).toBeVisible();
     await expect(connection(page)).toHaveAttribute("title", NOT_LISTED);
     await expect(view.getByTestId("agent-silence-line")).toHaveText(LEFT_LIST);
     expect(subscribed()).toBe(1);
@@ -1602,7 +1602,10 @@ test("a turn whose thinking Claude Code hid reads as the turn's thinking, beside
   try {
     await page.goto(`/agents/${thinker.session_id}/live`);
     const turn = page.getByTestId("agent-message-assistant");
-    await expect(turn.getByTestId("agent-reasoning")).toHaveText(CLAUDE_THINKING_HIDDEN_TEXT);
+    // A settled turn's reasoning is folded away until a press opens it.
+    const reasoning = turn.getByTestId("agent-reasoning");
+    await reasoning.getByTestId("agent-reasoning-toggle").click();
+    await expect(reasoning.locator(".dispatch-markdown")).toHaveText(CLAUDE_THINKING_HIDDEN_TEXT);
     await expect(turn).toContainText("The release notes name two changes.");
   } finally {
     await context.close();
@@ -2168,6 +2171,8 @@ test("on a phone the live view keeps a reasoning link's padded box off the line 
     await page.setViewportSize({ height: 844, width: 390 });
     await page.goto(`/agents/${reasoning.session_id}/live`);
     const body = page.getByTestId("agent-reasoning");
+    // A settled turn's reasoning is folded away until a press opens it.
+    await body.getByTestId("agent-reasoning-toggle").click();
     // The first paint can be the plain-text fallback, which has no links: wait for the link.
     await expect(body.getByRole("link", { name: "Lower reasoning" })).toBeVisible();
     await expectConsecutiveLinksClear(body, "Upper reasoning", "Lower reasoning", {

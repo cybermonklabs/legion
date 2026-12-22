@@ -17,7 +17,7 @@ import {
   patchIssue,
 } from "./api";
 import { barAction } from "./filters";
-import { resetDatabase } from "./seed";
+import { resetDatabase } from "./reset";
 import { signIn } from "./users";
 
 test.beforeEach(async ({ context }) => {

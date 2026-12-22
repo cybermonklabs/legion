@@ -10,5 +10,6 @@ go_library(
 go_test(
     name = "leasetime_test",
     srcs = ["leasetime_test.go"],
+    check = "//packages/envoy/scripts:database_skips_check",
     embed = [":leasetime"],
 )

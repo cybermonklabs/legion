@@ -124,7 +124,7 @@ func TestRigWorld(t *testing.T) {
 
 	// The outbox row id belongs to the envelope, not the notice payload. Every payload byte is
 	// compared: two independent builds from one owner request must give each arm the same task.
-	// Control: in rigWorld's seedIssue, replace Title: issue.Title with
+	// Control: in rigWorld's seedAt, replace Title: issue.Title with
 	// Title: issue.Title + pool.Config().ConnConfig.Database. migratedPool clones a fresh
 	// database for each build, so TreeCatchUp's issue titles make the byte comparison fail.
 	t.Run("one owner request composes identical catch-up payloads", func(t *testing.T) {
@@ -384,9 +384,9 @@ func writeRigWorldAnswer(t *testing.T, path string, answer rigWorldAnswer) {
 //   - the engine is returnEngine's, for the request's project, its repository and workspace.
 //     Gate entries carry the deployment's gated steps; criteria beside spec also joins by its
 //     registration (record.TreeSteps). An empty list keeps the default spec deployment;
-//   - each issue is recorded at its phase and status, the subject at its generation
-//     (generationOfSubject) and every other issue at 1, each root with its tree's lifecycle, then
-//     the gate and the subject's pull request;
+//   - each issue is recorded standing at its phase (seedAt) with its status, the subject at its
+//     generation (generationOfSubject) and every other issue at 1, each root with its tree's
+//     lifecycle, then the gate and the subject's pull request;
 //   - a plan is given as register_plan gives it (intake.PlanGiven), at version 2, whose one task
 //     is the request's id and text;
 //   - a subject at admitted with a plan, or at a step's moment, starts its first phase as the
@@ -421,10 +421,10 @@ func rigWorld(t *testing.T, req rigWorldRequest) rigWorldAnswer {
 		if issue.Key == req.Subject {
 			generation = req.generationOfSubject()
 		}
-		seedIssue(t, pool, record.Issue{Key: issue.Key, Tree: issue.Tree, Project: req.Project, Title: issue.Title, Parent: issue.Parent,
+		seedAt(t, pool, record.Issue{Key: issue.Key, Tree: issue.Tree, Project: req.Project, Title: issue.Title, Parent: issue.Parent,
 			Phase: at, Generation: generation, Status: issue.Status, DispatchStatus: issue.Status, Rank: fmt.Sprintf("R%04d", i),
 			LastDispatchSeq: 1, HandedOver: claim.IsTreeRoot(issue.Key, issue.Tree),
-			Repo: req.Repository, DefaultBranch: req.DefaultBranch, GitHubRepo: req.Repository})
+			Repo: req.Repository, DefaultBranch: req.DefaultBranch, GitHubRepo: req.Repository}, at)
 		if claim.IsTreeRoot(issue.Key, issue.Tree) {
 			seedTreeLifecycle(t, pool, issue.Key)
 		}
@@ -593,16 +593,13 @@ func (w rigWalk) givePlan(subject record.Issue) {
 		Plan: plan.Plan{ArtifactID: "rig-plan-" + subject.Key, Version: 2, Tasks: []plan.Task{{ID: w.req.Plan.Task, Steps: steps, Text: w.req.Plan.Text}}}})
 }
 
-// rigReviewerSession is the session the reviewer's claim records, which its review's footer names.
-const rigReviewerSession = "rig-reviewer-session"
-
 // pass passes earlier step position by its facts: every step's completion with its record, version
-// and commit, and a reviewer's then by the review App's approval of the pull request's head, its
-// footer naming the reviewer's session and the entry of its round (review_test.go's footer). The
-// reviewer's completion comes first, as a reviewer's agent completes once it has posted its review:
-// the completion records the reviewer's handoff and moves nothing, and the review decides when it
-// lands, so the next step's start names the reviewer's report. A review that landed first would move
-// the task on before any report of the reviewer's was recorded.
+// and commit, and a reviewer's then by the review App's approval of the pull request's head, which
+// the daemon recorded under the reviewer's claim and the entry of its round (the review submission
+// route's record). The reviewer's completion comes first, as a reviewer's agent completes once it
+// has posted its review: the completion records the reviewer's handoff and moves nothing, and the
+// review decides when it lands, so the next step's start names the reviewer's report. A review that
+// landed first would move the task on before any report of the reviewer's was recorded.
 func (w rigWalk) pass(position int, step rigWorldStep) {
 	w.t.Helper()
 	subject := issueOf(w.t, w.pool, w.engine, w.req.Subject)
@@ -620,14 +617,7 @@ func (w rigWalk) pass(position int, step rigWorldStep) {
 			w.t.Fatalf("earlier step %d is a review with the verdict %q: this test passes a review by an approval alone", position, verdict)
 		}
 		verdict = ""
-		entry = roleRowOf(w.t, w.pool, w.engine, subject.Key, role).Entry
-		if _, err := w.pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-			values ($1, $2, $3, $4, 'reviewer', $5, $6, '', 'working', 0, 0, 0, 0)
-			on conflict (token) do update set session = excluded.session`,
-			string(w.token(subject.Key, role)), w.req.Project, subject.Tree, subject.Key, int64(subject.Generation), rigReviewerSession); err != nil {
-			w.t.Fatalf("record the reviewer's session: %v", err)
-		}
+		entry = roleEntryOf(w.t, w.pool, w.engine, subject.Key, role).Entry.Entry
 	}
 	w.apply(fmt.Sprintf("rig-step-%d", position), intake.HandoffComplete{Issue: subject.Key, Role: role, Claim: w.token(subject.Key, role),
 		Generation: subject.Generation, Summary: fmt.Sprintf("Step %d (%s) is done: see its handoff record.", position, role), Verdict: verdict,
@@ -636,7 +626,7 @@ func (w rigWalk) pass(position int, step rigWorldStep) {
 		pr := w.req.PullRequest
 		w.apply(fmt.Sprintf("rig-review-%d", position), intake.PullRequestReview{Repo: w.req.Repository, Number: pr.Number, ID: int64(position),
 			State: "approved", CommitID: pr.Head, HeadSHA: pr.Head, Author: w.engine.cfg.ReviewAppLogin,
-			Body:        reviewBodyOfEntry("Approved.", rigReviewerSession, pr.Head, entry),
+			Body: "Approved.", Submitted: submittedAt(w.token(subject.Key, role), pr.Head, entry),
 			SubmittedAt: w.engine.cfg.Clock().Add(5 * time.Second)})
 	}
 }

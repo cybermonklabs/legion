@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
@@ -58,9 +59,9 @@ func TestAMessageWhoseSubjectOrEventIDIsNoStorableTextIsRecordedAndGivenUp(t *te
 		t.Run(row.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			registerCaptureController(t, pool)
-			now := base
+			clock := clocktest.New(base)
 			logs := &lockedBuffer{}
-			run := productionRun(t, pool, logs, func() time.Time { return now })
+			run := productionRun(t, pool, logs, clock)
 			run.spec.ReadDispatchEvent = feed.read
 			seq := uint64(900 + i)
 			data := row.data
@@ -92,7 +93,7 @@ func TestAMessageWhoseSubjectOrEventIDIsNoStorableTextIsRecordedAndGivenUp(t *te
 					t.Fatalf("the record after the first failure = %+v (found %t), want an open failure of subject %q and event id %q",
 						open, found, row.subject, storetext.Text(row.eventID))
 				}
-				now = base.Add(time.Hour)
+				clock.Advance(time.Hour)
 				delivery = first.deliveredAgain(21)
 				consumeDelivery(context.Background(), delivery, run, failingHandler(&calls))
 			}

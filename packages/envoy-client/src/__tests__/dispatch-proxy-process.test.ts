@@ -1,17 +1,18 @@
 // packages/envoy-client/src/__tests__/dispatch-proxy-process.test.ts
 //
-// `dispatch proxy --socket <path> -- <command>` (dispatch://INFRA-4799/spec, R1, R4 and R6) as
-// the shell runs it: the real entry, `bin/dispatch.ts`, as its own process under the same Bun as
-// this test, with standard input, output and error given as files of a temporary directory, as
-// `dispatch-cli.test.ts`'s "the dispatch entry as its own process" runs it. What a call inside
-// this test's process cannot hold is held here: the streams its command inherits, a signal sent
-// to the proxy, the sockets the process holds, its exit status and the exit line it ends on, and
-// every byte it writes. The child's environment is written rather than inherited, a pod's under
-// `DISPATCH_TOKEN_BROKER=1`, so no Dispatch or broker of the developer's is read.
+// `dispatch proxy --socket <path> -- <command>` as the shell runs it: the real entry,
+// `bin/dispatch.ts`, as its own process under the same Bun as this test, with standard input,
+// output and error given as files of a temporary directory, as `dispatch-cli.test.ts`'s "the
+// dispatch entry as its own process" runs it. What a call inside this test's process cannot hold
+// is held here: the streams its command inherits, a signal sent to the proxy, the sockets the
+// process holds, its exit status and the exit line it ends on, and every byte it writes. The
+// child's environment is written rather than inherited, a pod's under `DISPATCH_TOKEN_BROKER=1`,
+// so no Dispatch or broker of the developer's is read.
 //
-// Each wait is bounded and says what it waited for, and the hook below ends every command and
-// every proxy a row started, so a proxy that never makes its socket fails its row in a few
-// seconds and leaves no process behind.
+// Each wait for a fact is a shared wait (`@legion/test-fixtures/wait`) that says what it waited for
+// and ends before its row's guard, a wait for the socket or a file fails at once where the proxy
+// ends first, and the hook below ends every command and every proxy a row started, so none is left
+// behind.
 
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
@@ -27,8 +28,12 @@ import {
 } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { settled, until } from "@legion/test-fixtures/wait";
+import { TEST_MAIN_GUARD_MS } from "../../test/command-guards";
 import { brokerStandIns } from "./broker-stand-ins";
 
 /** One proxy process a row started, and the files of its standard streams. */
@@ -80,7 +85,7 @@ const DONE_LOOP = 'while [ ! -e "$0" ]; do sleep 0.02; done';
 /** The broker's final refusal, a text `KNOWN_BROKER_REFUSALS` lists verbatim. */
 const BROKER_REFUSAL = "no entry lists the account this token names";
 
-/** The proxy's exit line, in its fixed form (R4). */
+/** The proxy's exit line, in its fixed form. */
 function exitLine(requests: number, trades: number, renewed: number): string {
   return `dispatch proxy: ${requests} requests, ${trades} trades, ${renewed} after BROKER_TOKEN_NOT_ACTIVE`;
 }
@@ -128,7 +133,8 @@ function socketPath(): string {
 /**
  * `dispatch proxy --socket <socket> -- <command>` as its own process, its standard input the
  * text `input` in a file and its standard output and error files of their own. `command` is
- * given the run's done file and returns the words after `--`; the `DONE_LOOP` by default.
+ * given the run's done file and returns the words after `--`; the `DONE_LOOP` by default. The
+ * proxy is a Bun process under the row's fresh `HOME`, so it runs with `bunCacheOff`.
  */
 function spawnProxy(
   env: Environment,
@@ -152,7 +158,7 @@ function spawnProxy(
     [process.execPath, ENTRY, "proxy", "--socket", socket, "--", ...command(done)],
     {
       cwd: dir,
-      env: childEnv,
+      env: { ...childEnv, ...bunCacheOff },
       stdin: Bun.file(files.stdin),
       stdout: Bun.file(files.stdout),
       stderr: Bun.file(files.stderr),
@@ -184,40 +190,35 @@ function accepts(path: string): Promise<boolean> {
   return promise;
 }
 
-/** Waits, at most `ms`, until the run's socket accepts a connection; fails at once, naming what
- *  it wrote, where the process exits first. */
-async function untilAccepting(run: Spawned, ms = 10_000): Promise<void> {
-  const deadline = Date.now() + ms;
-  while (true) {
+/** Waits until the run's socket accepts a connection; fails at once, naming what it wrote, where
+ *  the process exits first. */
+async function untilAccepting(run: Spawned): Promise<void> {
+  await until(`the proxy's socket ${run.socket} to accept a connection`, () => {
     if (run.child.exitCode !== null || run.child.signalCode !== null) {
       const { stdout, stderr } = written(run);
       throw new Error(
         `dispatch proxy exited ${run.child.exitCode ?? run.child.signalCode} before its socket ${run.socket} accepted a connection; standard output: ${JSON.stringify(stdout)}; standard error: ${JSON.stringify(stderr)}`
       );
     }
-    if (await accepts(run.socket)) return;
-    if (Date.now() > deadline) {
-      throw new Error(`the proxy's socket ${run.socket} accepted no connection within ${ms} ms`);
-    }
-    await Bun.sleep(20);
-  }
+    return accepts(run.socket);
+  });
 }
 
-/** Waits, at most `ms`, until `path` exists: a file a row's command makes once it is ready. */
-async function untilMade(path: string, run: Spawned, ms = 10_000): Promise<void> {
-  const deadline = Date.now() + ms;
-  while (!existsSync(path)) {
-    if (run.child.exitCode !== null) {
-      throw new Error(`dispatch proxy exited ${run.child.exitCode} before ${path} was made`);
+/** Waits until `path` exists: a file a row's command makes once it is ready. */
+async function untilMade(path: string, run: Spawned): Promise<void> {
+  await until(`${path} to be made`, () => {
+    if (run.child.exitCode !== null || run.child.signalCode !== null) {
+      throw new Error(
+        `dispatch proxy exited ${run.child.exitCode ?? run.child.signalCode} before ${path} was made`
+      );
     }
-    if (Date.now() > deadline) throw new Error(`${path} was not made within ${ms} ms`);
-    await Bun.sleep(20);
-  }
+    return existsSync(path);
+  });
 }
 
 /** The run's exit status, once it exits, and what it wrote. */
 async function exitOf(run: Spawned): Promise<{ code: number; stdout: string; stderr: string }> {
-  const code = await within(run.child.exited, 15_000, "dispatch proxy exited");
+  const code = await settled("dispatch proxy to exit", run.child.exited);
   return { code, ...written(run) };
 }
 
@@ -229,14 +230,18 @@ function finish(run: Spawned): Promise<{ code: number; stdout: string; stderr: s
 
 /** A request through the proxy's socket, as a tool's `fetch` sends it. */
 async function viaSocket(socket: string, path: string, init: RequestInit = {}): Promise<number> {
-  const response = await fetch(`http://dispatch${path}`, {
-    ...init,
-    unix: socket,
-    redirect: "manual",
-    signal: AbortSignal.timeout(10_000),
-  });
-  await response.arrayBuffer();
-  return response.status;
+  return settled(
+    `the proxy's answer to ${init.method ?? "GET"} ${path}`,
+    (async () => {
+      const response = await fetch(`http://dispatch${path}`, {
+        ...init,
+        unix: socket,
+        redirect: "manual",
+      });
+      await response.arrayBuffer();
+      return response.status;
+    })()
+  );
 }
 
 /** A secrets broker that refuses every trade for good, in the words of "Fixtures from the real
@@ -319,12 +324,12 @@ function filesUnder(dir: string): string[] {
 /**
  * The command of the signal row, as a script: it takes `signal`, writes the marker, makes one
  * more request over the proxy's socket, writes that answer's status and exits 7. It says it is
- * ready once its handler is in place, and exits on its own once the done file is made or 20 s
- * have passed, so a proxy that dies leaves it running no longer.
+ * ready once its handler is in place, and exits on its own once the done file is made or `limit`
+ * ms, the row's guard, have passed, so a proxy that dies leaves it running no longer.
  */
 const SIGNAL_SCRIPT = [
   'import { existsSync, writeFileSync } from "node:fs";',
-  "const [signal, ready, marker, answered, done] = process.argv.slice(2);",
+  "const [signal, ready, marker, answered, done, limit] = process.argv.slice(2);",
   "process.on(signal, async () => {",
   '  writeFileSync(marker, "");',
   '  let status = "";',
@@ -340,7 +345,7 @@ const SIGNAL_SCRIPT = [
   "  process.exit(7);",
   "});",
   'writeFileSync(ready, "");',
-  "const until = Date.now() + 20000;",
+  "const until = Date.now() + Number(limit);",
   "setInterval(() => {",
   "  if (existsSync(done) || Date.now() > until) process.exit(9);",
   "}, 20);",
@@ -385,272 +390,313 @@ function bearerFile(): { readonly path: string; readonly bearer: string } {
   return { path, bearer };
 }
 
-// The hang guards below are limits on a row's waits, not budgets: each row runs the entry as a
-// child process, and bun's unwritten 5,000 ms per-test default is a limit on that work rather
-// than on a hang. Each row fails at once where the proxy exits before it makes its socket.
+// Each row runs the entry as a child process, which on a loaded machine takes longer than Bun's
+// 5000 ms default, so each takes test:main's guard of its own (test/command-guards.ts), declared to
+// its waits with useRowGuard. The exit-line row runs ten proxies one after another, and the
+// credential row three proxies and four requests: on a loaded machine each took more than half of
+// test:main's guard, so those two keep a longer one, which package.json's notes give the readings
+// for.
 
-test("opens no TCP listener", async () => {
-  const broker = stubBroker(3600);
-  const dispatch = stubDispatch();
-  const run = spawnProxy(podProxyEnvironment(broker.url, dispatch.url));
-  await untilAccepting(run);
+/** The guard of the exit-line row and the credential row. */
+const LONG_ROW_GUARD_MS = 120_000;
 
-  const held = socketInodes(run.child.pid);
-  const { inodes: listening, tables } = listeningTcpInodes();
-  expect(tables).toBeGreaterThan(0);
-  expect([...held].filter((inode) => listening.has(inode))).toEqual([]);
-  const bound = unixSocketInode(run.socket);
-  expect(bound).toBeDefined();
-  expect(held.has(bound ?? "")).toBe(true);
+test(
+  "opens no TCP listener",
+  async () => {
+    useRowGuard(TEST_MAIN_GUARD_MS);
+    const broker = stubBroker(3600);
+    const dispatch = stubDispatch();
+    const run = spawnProxy(podProxyEnvironment(broker.url, dispatch.url));
+    await untilAccepting(run);
 
-  const { code } = await finish(run);
-  expect(code).toBe(0);
-  expect(existsSync(run.socket)).toBe(false);
-}, 30_000);
+    const held = socketInodes(run.child.pid);
+    const { inodes: listening, tables } = listeningTcpInodes();
+    expect(tables).toBeGreaterThan(0);
+    expect([...held].filter((inode) => listening.has(inode))).toEqual([]);
+    const bound = unixSocketInode(run.socket);
+    expect(bound).toBeDefined();
+    expect(held.has(bound ?? "")).toBe(true);
 
-test("gives its command its own standard input, output and error", async () => {
-  const broker = stubBroker(3600);
-  const dispatch = stubDispatch();
-  const line = `a line from the test ${randomUUID()}`;
-  const run = spawnProxy(
-    podProxyEnvironment(broker.url, dispatch.url),
-    () => [
+    const { code } = await finish(run);
+    expect(code).toBe(0);
+    expect(existsSync(run.socket)).toBe(false);
+  },
+  TEST_MAIN_GUARD_MS
+);
+
+test(
+  "gives its command its own standard input, output and error",
+  async () => {
+    useRowGuard(TEST_MAIN_GUARD_MS);
+    const broker = stubBroker(3600);
+    const dispatch = stubDispatch();
+    const line = `a line from the test ${randomUUID()}`;
+    const run = spawnProxy(
+      podProxyEnvironment(broker.url, dispatch.url),
+      () => [
+        "bash",
+        "-c",
+        String.raw`read -r line; printf "out:%s\n" "$line"; printf "err-line\n" >&2; for n in 0 1 2; do printf "fd%s=%s\n" "$n" "$(readlink /proc/$$/fd/$n)" >&2; done`,
+      ],
+      { input: `${line}\n` }
+    );
+
+    const { code, stdout, stderr } = await exitOf(run);
+
+    expect({ code, stderr }).toMatchObject({ code: 0 });
+    expect(stdout).toBe(`out:${line}\n`);
+    const lines = stderr.split("\n");
+    expect(lines).toContain("err-line");
+    // The command's own descriptors 0, 1 and 2 (`/proc/self/fd` of the command) are the files this
+    // test gave the proxy.
+    expect(lines).toContain(`fd0=${realpathSync(run.stdin)}`);
+    expect(lines).toContain(`fd1=${realpathSync(run.stdout)}`);
+    expect(lines).toContain(`fd2=${realpathSync(run.stderr)}`);
+    expect(lastLine(stderr)).toBe(exitLine(0, 1, 0));
+    expect(existsSync(run.socket)).toBe(false);
+  },
+  TEST_MAIN_GUARD_MS
+);
+
+test(
+  "exits with its command's status",
+  async () => {
+    useRowGuard(TEST_MAIN_GUARD_MS);
+    const broker = stubBroker(3600);
+    const dispatch = stubDispatch();
+    const env = podProxyEnvironment(broker.url, dispatch.url);
+
+    for (const status of [0, 3]) {
+      const run = spawnProxy(env, () => ["bash", "-c", `exit ${status}`]);
+      const { code, stdout, stderr } = await exitOf(run);
+      expect({ status, code, stdout }).toEqual({ status, code: status, stdout: "" });
+      expect(lastLine(stderr), `exit ${status}`).toBe(exitLine(0, 1, 0));
+      expect(existsSync(run.socket), `exit ${status}`).toBe(false);
+    }
+  },
+  TEST_MAIN_GUARD_MS
+);
+
+test(
+  "answers 127 for a command that does not exist and 126 for one that is not executable",
+  async () => {
+    useRowGuard(TEST_MAIN_GUARD_MS);
+    const broker = stubBroker(3600);
+    const dispatch = stubDispatch();
+    const env = podProxyEnvironment(broker.url, dispatch.url);
+    const notExecutable = join(makeDirectory(), "not-executable");
+    writeFileSync(notExecutable, "#!/bin/sh\nexit 0\n");
+    chmodSync(notExecutable, 0o644);
+
+    for (const [what, command, status] of [
+      ["a command that does not exist", "dispatch-proxy-test-no-such-command", 127],
+      ["a command that is not executable", notExecutable, 126],
+    ] as const) {
+      const run = spawnProxy(env, () => [command]);
+      const { code, stdout } = await exitOf(run);
+      expect({ what, code, stdout }).toEqual({ what, code: status, stdout: "" });
+      expect(existsSync(run.socket), what).toBe(false);
+    }
+  },
+  TEST_MAIN_GUARD_MS
+);
+
+test(
+  "sends SIGTERM and SIGINT to its command, keeps serving until the command ends, and exits with its status",
+  async () => {
+    useRowGuard(TEST_MAIN_GUARD_MS);
+    const broker = stubBroker(3600);
+    const dispatch = stubDispatch();
+    const env = podProxyEnvironment(broker.url, dispatch.url);
+    const script = join(makeDirectory("script"), "signalled.mjs");
+    writeFileSync(script, SIGNAL_SCRIPT);
+
+    for (const signal of ["SIGTERM", "SIGINT"] as const) {
+      const dir = makeDirectory(signal);
+      const ready = join(dir, "ready");
+      const marker = join(dir, "marker");
+      const answered = join(dir, "answered");
+      dispatch.asked.length = 0;
+      const run = spawnProxy(env, (done) => [
+        process.execPath,
+        script,
+        signal,
+        ready,
+        marker,
+        answered,
+        done,
+        String(TEST_MAIN_GUARD_MS),
+      ]);
+      await untilAccepting(run);
+      await untilMade(ready, run);
+
+      run.child.kill(signal);
+      const { code, stderr } = await exitOf(run);
+
+      expect({ signal, code }).toEqual({ signal, code: 7 });
+      expect(existsSync(marker), signal).toBe(true);
+      // The command's request after the signal was served.
+      expect(readFileSync(answered, "utf-8"), signal).toBe("200");
+      expect(dispatch.asked, signal).toHaveLength(1);
+      expect(lastLine(stderr), signal).toBe(exitLine(1, 1, 0));
+      expect(existsSync(run.socket), signal).toBe(false);
+    }
+  },
+  TEST_MAIN_GUARD_MS
+);
+
+// A hangup reaches a wrapper whenever its terminal goes: a tmux pane or an ssh session that
+// closes. On every exit the proxy exits when its command ends, with the command's status, removes
+// its socket, and ends with its exit line. The command records the status it exits with: 7 where
+// the hangup reached it, else 9 once the done file is made. Either way the proxy's status is that
+// one.
+test(
+  "exits with its command's status, removes its socket and ends with its exit line when it is sent SIGHUP",
+  async () => {
+    useRowGuard(TEST_MAIN_GUARD_MS);
+    const broker = stubBroker(3600);
+    const dispatch = stubDispatch();
+    const dir = makeDirectory("hangup");
+    const ready = join(dir, "ready");
+    const status = join(dir, "status");
+    const run = spawnProxy(podProxyEnvironment(broker.url, dispatch.url), (done) => [
       "bash",
       "-c",
-      String.raw`read -r line; printf "out:%s\n" "$line"; printf "err-line\n" >&2; for n in 0 1 2; do printf "fd%s=%s\n" "$n" "$(readlink /proc/$$/fd/$n)" >&2; done`,
-    ],
-    { input: `${line}\n` }
-  );
-
-  const { code, stdout, stderr } = await exitOf(run);
-
-  expect({ code, stderr }).toMatchObject({ code: 0 });
-  expect(stdout).toBe(`out:${line}\n`);
-  const lines = stderr.split("\n");
-  expect(lines).toContain("err-line");
-  // The command's own descriptors 0, 1 and 2 (`/proc/self/fd` of the command) are the files this
-  // test gave the proxy.
-  expect(lines).toContain(`fd0=${realpathSync(run.stdin)}`);
-  expect(lines).toContain(`fd1=${realpathSync(run.stdout)}`);
-  expect(lines).toContain(`fd2=${realpathSync(run.stderr)}`);
-  expect(lastLine(stderr)).toBe(exitLine(0, 1, 0));
-  expect(existsSync(run.socket)).toBe(false);
-}, 30_000);
-
-test("exits with its command's status", async () => {
-  const broker = stubBroker(3600);
-  const dispatch = stubDispatch();
-  const env = podProxyEnvironment(broker.url, dispatch.url);
-
-  for (const status of [0, 3]) {
-    const run = spawnProxy(env, () => ["bash", "-c", `exit ${status}`]);
-    const { code, stdout, stderr } = await exitOf(run);
-    expect({ status, code, stdout }).toEqual({ status, code: status, stdout: "" });
-    expect(lastLine(stderr), `exit ${status}`).toBe(exitLine(0, 1, 0));
-    expect(existsSync(run.socket), `exit ${status}`).toBe(false);
-  }
-}, 30_000);
-
-test("answers 127 for a command that does not exist and 126 for one that is not executable", async () => {
-  const broker = stubBroker(3600);
-  const dispatch = stubDispatch();
-  const env = podProxyEnvironment(broker.url, dispatch.url);
-  const notExecutable = join(makeDirectory(), "not-executable");
-  writeFileSync(notExecutable, "#!/bin/sh\nexit 0\n");
-  chmodSync(notExecutable, 0o644);
-
-  for (const [what, command, status] of [
-    ["a command that does not exist", "dispatch-proxy-test-no-such-command", 127],
-    ["a command that is not executable", notExecutable, 126],
-  ] as const) {
-    const run = spawnProxy(env, () => [command]);
-    const { code, stdout } = await exitOf(run);
-    expect({ what, code, stdout }).toEqual({ what, code: status, stdout: "" });
-    expect(existsSync(run.socket), what).toBe(false);
-  }
-}, 30_000);
-
-test("sends SIGTERM and SIGINT to its command, keeps serving until the command ends, and exits with its status", async () => {
-  const broker = stubBroker(3600);
-  const dispatch = stubDispatch();
-  const env = podProxyEnvironment(broker.url, dispatch.url);
-  const script = join(makeDirectory("script"), "signalled.mjs");
-  writeFileSync(script, SIGNAL_SCRIPT);
-
-  for (const signal of ["SIGTERM", "SIGINT"] as const) {
-    const dir = makeDirectory(signal);
-    const ready = join(dir, "ready");
-    const marker = join(dir, "marker");
-    const answered = join(dir, "answered");
-    dispatch.asked.length = 0;
-    const run = spawnProxy(env, (done) => [
-      process.execPath,
-      script,
-      signal,
-      ready,
-      marker,
-      answered,
+      `trap 'echo 7 > "$2"; exit 7' HUP; touch "$1"; ${DONE_LOOP}; echo 9 > "$2"; exit 9`,
       done,
+      ready,
+      status,
     ]);
     await untilAccepting(run);
     await untilMade(ready, run);
 
-    run.child.kill(signal);
+    run.child.kill("SIGHUP");
+    // Real processes and a real signal, so no fake clock reaches them. A proxy that sends the
+    // hangup on exits once its command does, within the race below; one that keeps the hangup to
+    // itself still runs its command after it, so the done file ends that command.
+    await Promise.race([run.child.exited, Bun.sleep(500)]);
+    writeFileSync(run.done, "");
     const { code, stderr } = await exitOf(run);
+    // A proxy that died of the hangup left its command running, which records its status once it
+    // sees the done file.
+    await until("the command to record the status it exits with", () => existsSync(status));
+    const recorded = readFileSync(status, "utf-8").trim();
 
-    expect({ signal, code }).toEqual({ signal, code: 7 });
-    expect(existsSync(marker), signal).toBe(true);
-    // The command's request after the signal was served.
-    expect(readFileSync(answered, "utf-8"), signal).toBe("200");
-    expect(dispatch.asked, signal).toHaveLength(1);
-    expect(lastLine(stderr), signal).toBe(exitLine(1, 1, 0));
-    expect(existsSync(run.socket), signal).toBe(false);
-  }
-}, 60_000);
-
-// A hangup reaches a wrapper whenever its terminal goes: a tmux pane or an ssh session that
-// closes. R4 and R6 hold on every exit: the proxy exits when its command ends, with the command's
-// status, removes its socket, and ends with its exit line. The command records the status it
-// exits with: 7 where the hangup reached it, else 9 once the done file is made. Either way the
-// proxy's status is that one.
-test("exits with its command's status, removes its socket and ends with its exit line when it is sent SIGHUP", async () => {
-  const broker = stubBroker(3600);
-  const dispatch = stubDispatch();
-  const dir = makeDirectory("hangup");
-  const ready = join(dir, "ready");
-  const status = join(dir, "status");
-  const run = spawnProxy(podProxyEnvironment(broker.url, dispatch.url), (done) => [
-    "bash",
-    "-c",
-    `trap 'echo 7 > "$2"; exit 7' HUP; touch "$1"; ${DONE_LOOP}; echo 9 > "$2"; exit 9`,
-    done,
-    ready,
-    status,
-  ]);
-  await untilAccepting(run);
-  await untilMade(ready, run);
-
-  run.child.kill("SIGHUP");
-  // Real processes and a real signal, so no fake clock reaches them. A proxy that sends the
-  // hangup on exits once its command does, within the race below; one that keeps the hangup to
-  // itself still runs its command after it, so the done file ends that command.
-  await Promise.race([run.child.exited, Bun.sleep(500)]);
-  writeFileSync(run.done, "");
-  const { code, stderr } = await exitOf(run);
-  // A proxy that died of the hangup left its command running, which records its status once it
-  // sees the done file: wait for that record, bounded.
-  const deadline = Date.now() + 5_000;
-  while (!existsSync(status) && Date.now() < deadline) await Bun.sleep(20);
-  const recorded = existsSync(status) ? readFileSync(status, "utf-8").trim() : "nothing";
-
-  expect({ code: String(code), last: lastLine(stderr) }).toEqual({
-    code: recorded,
-    last: exitLine(0, 1, 0),
-  });
-  expect(existsSync(run.socket)).toBe(false);
-}, 30_000);
-
-test("prints the exit line on every exit of a run: the command's end, a signal, a command that cannot run, and each start failure", async () => {
-  const broker = stubBroker(3600);
-  const dispatch = stubDispatch();
-  const refusing = refusingBroker();
-  const pod = podProxyEnvironment(broker.url, dispatch.url);
-
-  // The command's end.
-  const ending = spawnProxy(pod, () => ["bash", "-c", "exit 0"]);
-  const ended = await exitOf(ending);
-  expect({ code: ended.code, last: lastLine(ended.stderr) }).toEqual({
-    code: 0,
-    last: exitLine(0, 1, 0),
-  });
-  expect(existsSync(ending.socket)).toBe(false);
-
-  // A signal that ends the command: bash keeps no trap for SIGTERM, so it dies of it.
-  const ready = join(makeDirectory("ready"), "ready");
-  const signalled = spawnProxy(pod, (done) => [
-    "bash",
-    "-c",
-    `touch "$1"; ${DONE_LOOP}`,
-    done,
-    ready,
-  ]);
-  await untilAccepting(signalled);
-  await untilMade(ready, signalled);
-  signalled.child.kill("SIGTERM");
-  const killed = await exitOf(signalled);
-  expect({ code: killed.code, last: lastLine(killed.stderr) }).toEqual({
-    code: 128 + 15,
-    last: exitLine(0, 1, 0),
-  });
-  expect(existsSync(signalled.socket)).toBe(false);
-
-  // A command that cannot run.
-  const cannot = spawnProxy(pod, () => ["dispatch-proxy-test-no-such-command"]);
-  const missing = await exitOf(cannot);
-  expect({ code: missing.code, last: lastLine(missing.stderr) }).toEqual({
-    code: 127,
-    last: exitLine(0, 1, 0),
-  });
-  expect(existsSync(cannot.socket)).toBe(false);
-
-  // Each start failure: nothing was sent, and no trade gave a token.
-  const taken = socketPath();
-  writeFileSync(taken, "kept\n");
-  const failures = startFailures(pod, refusing.url, dispatch.url, bearerFile().path, taken);
-  for (const { what, env, socket } of failures) {
-    const marker = join(makeDirectory(), "ran");
-    const run = spawnProxy(env, () => ["touch", marker], socket === undefined ? {} : { socket });
-    const { code, stderr } = await exitOf(run);
-    expect({ what, code, last: lastLine(stderr) }).toEqual({
-      what,
-      code: 2,
-      last: exitLine(0, 0, 0),
+    expect({ code: String(code), last: lastLine(stderr) }).toEqual({
+      code: recorded,
+      last: exitLine(0, 1, 0),
     });
-    expect(existsSync(marker), what).toBe(false);
-    if (socket === undefined) expect(existsSync(run.socket), what).toBe(false);
-  }
-  expect(readFileSync(taken, "utf-8")).toBe("kept\n");
-}, 90_000);
+    expect(existsSync(run.socket)).toBe(false);
+  },
+  TEST_MAIN_GUARD_MS
+);
 
-test("prints no credential", async () => {
-  const broker = stubBroker(3600);
-  const dispatch = stubDispatch();
-  const refusing = refusingBroker();
-  const pod = podProxyEnvironment(broker.url, dispatch.url);
-  const handed = bearerFile();
+test(
+  "prints the exit line on every exit of a run: a signal, a command that cannot run, and each start failure",
+  async () => {
+    useRowGuard(LONG_ROW_GUARD_MS);
+    const broker = stubBroker(3600);
+    const dispatch = stubDispatch();
+    const refusing = refusingBroker();
+    const pod = podProxyEnvironment(broker.url, dispatch.url);
 
-  // A run that trades and serves reads, a comment POST and a refusal of its own.
-  const serving = spawnProxy(pod);
-  await untilAccepting(serving);
-  expect(await viaSocket(serving.socket, "/api/v1/issues")).toBe(200);
-  expect(await viaSocket(serving.socket, "/api/v1/issues/DSP-1/events")).toBe(200);
-  expect(
-    await viaSocket(serving.socket, "/api/v1/issues/DSP-1/comments", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "Idempotency-Key": randomUUID() },
-      body: JSON.stringify({ body: "Shipped." }),
-    })
-  ).toBe(200);
-  expect(await viaSocket(serving.socket, "/api/v1/issues/DSP-1", { method: "DELETE" })).toBe(405);
-  expect((await finish(serving)).code).toBe(0);
-  expect(existsSync(serving.socket)).toBe(false);
+    // A signal that ends the command: bash keeps no trap for SIGTERM, so it dies of it.
+    const ready = join(makeDirectory("ready"), "ready");
+    const signalled = spawnProxy(pod, (done) => [
+      "bash",
+      "-c",
+      `touch "$1"; ${DONE_LOOP}`,
+      done,
+      ready,
+    ]);
+    await untilAccepting(signalled);
+    await untilMade(ready, signalled);
+    signalled.child.kill("SIGTERM");
+    const killed = await exitOf(signalled);
+    expect({ code: killed.code, last: lastLine(killed.stderr) }).toEqual({
+      code: 128 + 15,
+      last: exitLine(0, 1, 0),
+    });
+    expect(existsSync(signalled.socket)).toBe(false);
 
-  // A run whose first trade the broker refuses, and one handed a bearer outside the setting.
-  const refused = spawnProxy(podProxyEnvironment(refusing.url, dispatch.url), () => ["true"]);
-  expect((await exitOf(refused)).code).toBe(2);
-  const bearer = spawnProxy(
-    { ...pod, DISPATCH_TOKEN_BROKER: undefined, DISPATCH_TOKEN_FILE: handed.path },
-    () => ["true"]
-  );
-  expect((await exitOf(bearer)).code).toBe(2);
+    // A command that cannot run.
+    const cannot = spawnProxy(pod, () => ["dispatch-proxy-test-no-such-command"]);
+    const missing = await exitOf(cannot);
+    expect({ code: missing.code, last: lastLine(missing.stderr) }).toEqual({
+      code: 127,
+      last: exitLine(0, 1, 0),
+    });
+    expect(existsSync(cannot.socket)).toBe(false);
 
-  const credentials = [...broker.trades.map((trade) => trade.token), projectedToken, handed.bearer];
-  expect(broker.trades.length).toBeGreaterThan(0);
-  const outputs = [serving, refused, bearer].flatMap((run) => [run.stdout, run.stderr]);
-  for (const file of [...outputs, ...filesUnder(stateDir)]) {
-    const bytes = readFileSync(file);
-    for (const credential of credentials) {
-      expect(bytes.includes(credential), `${file} holds a credential`).toBe(false);
+    // Each start failure: nothing was sent, and no trade gave a token.
+    const taken = socketPath();
+    writeFileSync(taken, "kept\n");
+    const failures = startFailures(pod, refusing.url, dispatch.url, bearerFile().path, taken);
+    for (const { what, env, socket } of failures) {
+      const marker = join(makeDirectory(), "ran");
+      const run = spawnProxy(env, () => ["touch", marker], socket === undefined ? {} : { socket });
+      const { code, stderr } = await exitOf(run);
+      expect({ what, code, last: lastLine(stderr) }).toEqual({
+        what,
+        code: 2,
+        last: exitLine(0, 0, 0),
+      });
+      expect(existsSync(marker), what).toBe(false);
+      if (socket === undefined) expect(existsSync(run.socket), what).toBe(false);
     }
-  }
-}, 60_000);
+    expect(readFileSync(taken, "utf-8")).toBe("kept\n");
+  },
+  LONG_ROW_GUARD_MS
+);
+
+test(
+  "prints no credential",
+  async () => {
+    useRowGuard(LONG_ROW_GUARD_MS);
+    const broker = stubBroker(3600);
+    const dispatch = stubDispatch();
+    const refusing = refusingBroker();
+    const pod = podProxyEnvironment(broker.url, dispatch.url);
+    const handed = bearerFile();
+
+    // A run that trades and serves reads, a comment POST and a refusal of its own.
+    const serving = spawnProxy(pod);
+    await untilAccepting(serving);
+    expect(await viaSocket(serving.socket, "/api/v1/issues")).toBe(200);
+    expect(await viaSocket(serving.socket, "/api/v1/issues/DSP-1/events")).toBe(200);
+    expect(
+      await viaSocket(serving.socket, "/api/v1/issues/DSP-1/comments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Idempotency-Key": randomUUID() },
+        body: JSON.stringify({ body: "Shipped." }),
+      })
+    ).toBe(200);
+    expect(await viaSocket(serving.socket, "/api/v1/issues/DSP-1", { method: "DELETE" })).toBe(405);
+    expect((await finish(serving)).code).toBe(0);
+    expect(existsSync(serving.socket)).toBe(false);
+
+    // A run whose first trade the broker refuses, and one handed a bearer outside the setting.
+    const refused = spawnProxy(podProxyEnvironment(refusing.url, dispatch.url), () => ["true"]);
+    expect((await exitOf(refused)).code).toBe(2);
+    const bearer = spawnProxy(
+      { ...pod, DISPATCH_TOKEN_BROKER: undefined, DISPATCH_TOKEN_FILE: handed.path },
+      () => ["true"]
+    );
+    expect((await exitOf(bearer)).code).toBe(2);
+
+    const credentials = [
+      ...broker.trades.map((trade) => trade.token),
+      projectedToken,
+      handed.bearer,
+    ];
+    expect(broker.trades.length).toBeGreaterThan(0);
+    const outputs = [serving, refused, bearer].flatMap((run) => [run.stdout, run.stderr]);
+    for (const file of [...outputs, ...filesUnder(stateDir)]) {
+      const bytes = readFileSync(file);
+      for (const credential of credentials) {
+        expect(bytes.includes(credential), `${file} holds a credential`).toBe(false);
+      }
+    }
+  },
+  LONG_ROW_GUARD_MS
+);

@@ -39,6 +39,7 @@ const suspendTool = "the `suspend` of the controller's `legion` tool"
 // names the file name's holder in the last refused row; and forgetWait matching only one of its
 // two markers fails the other marker's check in every wait row.
 func TestAForgetOfASessionTheClaimDoesNotHoldWaitsForItsRole(t *testing.T) {
+	t.Parallel()
 	const holder = claim.Token("legion-legion-LEGION-209-tester")
 	type answer struct {
 		holder, state string
@@ -214,6 +215,7 @@ func TestAForgetOfASessionTheClaimDoesNotHoldWaitsForItsRole(t *testing.T) {
 // The control: forgetSession with no mayForget: the controller's forget clears the session while
 // the listener names it as the role's holder.
 func TestAControllersForgetOfASessionTheClaimDoesNotHoldWaitsForItsRole(t *testing.T) {
+	t.Parallel()
 	const holder = claim.Token("legion-legion-LEGION-209-tester")
 	h := newHarness(t)
 	h.reach(StateIdle)

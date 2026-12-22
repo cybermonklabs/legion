@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `meaning_vectors_fill` gains `progress_at`, the database's time of the meaning vector fill's last
+  change. A trigger sets it to the time of each update that moves the fill's cursor (`kind`, `id`),
+  finishes it (`done`) or pauses or resumes it (`paused`), whatever writes the row, and an update
+  that changes none of those leaves it as it was. Migration `20261221001222` adds it and sets the
+  existing row's value to the time the migration ran. `select progress_at from
+  meaning_vectors_fill;` answers when the fill last moved. No search answer changes.
+time: 2026-12-19T18:35:45Z
+custom:
+  Issue: INFRA-8556

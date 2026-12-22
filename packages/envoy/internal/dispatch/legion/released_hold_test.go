@@ -19,11 +19,10 @@ const (
 
 // windowed has every whole read of the rig's intakes wait readWindow at the most for a daemon's
 // answer (Intake.stateOptions), rather than the production RequestTimeout. It is the rig's own
-// client option, not a change of http.DefaultTransport, which every test of the process shares, so
-// it gives no other test's reads this window: that is what lets the read rule's seeds, which call
-// it, run at once. A stalled read ends at the stall (fakeDaemon.stalls), so the window ends no such
-// read: it is a guard for a read that must not hang, as RequestTimeout is in production. Call it
-// before start.
+// client option, not a change of http.DefaultTransport, so it gives no other test's reads this
+// window. The window runs on the wall clock and ends any read that has not completed, including
+// one the daemon has not yet taken. Such a read is recorded but not served (requireReadsServed).
+// Call it before start.
 func (r *intakeRig) windowed(readWindow time.Duration) {
 	r.t.Helper()
 	r.stateOptions = append(r.stateOptions, WithTimeout(readWindow))
@@ -182,7 +181,6 @@ func TestEachWriteOfAnotherDaemonEndsTheHoldOfTheMessageBeforeIt(t *testing.T) {
 func TestAHeldMessageOfTheStoreASettingNamedBeforeWritesNothingWhenTheNewURLServesThatStore(t *testing.T) {
 	t.Parallel()
 	rig := newIntakeRig(t)
-	rig.windowed(3 * time.Second)
 	daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
 	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
 	rig.start()

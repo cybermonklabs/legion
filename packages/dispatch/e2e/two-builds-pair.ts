@@ -165,7 +165,7 @@ export function pairVerdict(a: Dist, b: Dist): PairVerdict {
 
 /** The commit a dist was built from: the `COMMIT` that `build-dispatch-build.sh` writes beside the
  *  `web/` it copies the dist to, which it writes last, once the build is complete. Undefined where
- *  there is none, which means provenance unknown: a dist of this tree's own `web/dist` has no
+ *  there is none, which means provenance unknown: this tree's own dist (`webDistOf("a")`) has no
  *  such file, and its commit is never taken from this checkout, which may have changed since the
  *  dist was built. A `COMMIT` that holds no commit id is refused by name. */
 export function distCommit(dir: string): string | undefined {

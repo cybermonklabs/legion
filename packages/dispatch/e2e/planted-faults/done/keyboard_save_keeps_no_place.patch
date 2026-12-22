@@ -1,0 +1,14 @@
+A Change answer pressed by key (Enter, `r`: a click with no pointer) keeps no place in Done. It
+fails done.e2e.ts "done items at 1440x900", "done items at 1280x900, the reading column's width",
+"done items at 768x1024" and "done items at 390x844 @phone @phone-only", each at "the
+approve-token answer: after a save the list keeps its place, its scroll position and its row
+order".
+
+--- a/packages/dispatch/web/src/features/inbox/Inbox.tsx
++++ b/packages/dispatch/web/src/features/inbox/Inbox.tsx
+@@ -2192,3 +2192,4 @@
+     );
+-    keepPlace(answered);
++    // Planted fault (INFRA-8839 B5): a press by key (a click with no pointer) keeps no place.
++    if ((window.event as MouseEvent | undefined)?.detail !== 0) keepPlace(answered);
+     setChanging((current) => ({

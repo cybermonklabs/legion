@@ -221,9 +221,12 @@ func recordedContractAtOrBelow(n int) int {
 // this daemon stopped writing put back at restore, and the keys it began writing after strip
 // left out again (contractsFor decides the two).
 //
-// Every answer of the table has a row here, and the answers whose shape has not moved since
-// ServingFloor are named one by one, in the table of identity answers (identityAnswer), rather
-// than left to a default. A shape change that lands with no row of its own is then an answer
+// Every answer of the table has a row here: a case of its own, or, for an answer whose shape has
+// not moved since it arrived, a place in the table of identity answers (identityAnswer), rather
+// than a default. The cases run before the identity check, so an identity answer that a later
+// entry gave a key is shaped by the case that entry added and is not served unchanged to every
+// contract: AnswerOwed is an identity answer, and its case takes `wait` off a caller below the
+// step-run waits entry. A shape change that lands with no row of its own is then an answer
 // this function does not name, which TestShapeAnswerShapesEveryAnswer catches, where a default
 // would quietly serve the new key to a reader that refuses the whole body for it. A body of a
 // type its row does not name is the same mistake and ends the same way, in a panic: a route
@@ -276,10 +279,14 @@ func recordedContractAtOrBelow(n int) int {
 // (entryNumber(repositoryRoleContract)). They follow strip too, and placedByPod places the caller
 // of a registration that carries any of these keys by its pod.
 //
-// The agent actions' row takes off `phaseNotRestarted`, the one key the claim start entry
-// (contract_20261127094305_claim-start.go) added to the controller's agent actions' answer, below
-// that entry's number (entryNumber(claimStartContract)). It follows strip, and placedByPod places
-// the caller of an answer that carries the key by its pod.
+// The agent actions' row takes off `phaseNotRestarted` below the claim start entry and `claim`
+// below the claim-identities entry. It follows strip, and placedByPod places a caller of an
+// answer that carries either key by its pod.
+//
+// The owed answer's row takes off `wait`, the one key the step-run waits entry
+// (contract_20261209015059_step-run-waits.go) added to the owed answer, below that entry's number
+// (entryNumber(stepRunWaitsContract)). It follows strip, and placedByPod places the caller of the
+// owed answer by its pod.
 //
 // On the other side, a caller below fixAttemptsContract is served the two keys that contract
 // removed, each as a stand-in, the one row of the numbered entries' stand-ins (standIns). A
@@ -295,6 +302,18 @@ func recordedContractAtOrBelow(n int) int {
 func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 	var took tookOff
 	switch id {
+	case AnswerOwed:
+		// The row of the step-run waits entry. The owed answer stands among the repository
+		// correction entry's identity answers, and this case, which shapeAnswer reads first, takes
+		// `wait` off a caller below the step-run waits entry.
+		owed, ok := body.(OwedResponse)
+		if !ok {
+			panic(fmt.Sprintf("api: the %s answer was written a %T", id, body))
+		}
+		if strip < entryNumber(stepRunWaitsContract) {
+			owed.Wait = nil
+		}
+		return owed, took
 	case AnswerState:
 		state, isState := body.(State)
 		if !isState {
@@ -340,15 +359,20 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 			panic(fmt.Sprintf("api: the %s answer was written a %T, which its row cannot shape", id, body))
 		}
 	case AnswerPlanRegister:
-		// The running-step entry's row. Every numbered contract reads this answer whole, so it
-		// stands among the numbered entries' identity answers (frozenIdentityAnswers), and this
-		// case, which shapeAnswer reads first, takes `running` off a caller below the entry.
+		// The rows of the running-step and several-tasks entries. Every numbered contract reads
+		// this answer whole, so it stands among the numbered entries' identity answers
+		// (frozenIdentityAnswers), and this case, which shapeAnswer reads first, takes `needs` and
+		// `added` off a caller below the several-tasks entry, and `running` off a caller below the
+		// running-step entry.
 		taken, isTaken := body.(PlanRegisterResponse)
 		if !isTaken {
 			panic(fmt.Sprintf("api: the %s answer was written a %T, which its row cannot shape", id, body))
 		}
+		if strip < entryNumber(severalTasksContract) {
+			taken = withoutNeedsOrAdded(taken)
+		}
 		if strip < entryNumber(runningStepContract) {
-			return withoutRunningSteps(taken), took
+			taken = withoutRunningSteps(taken)
 		}
 		return taken, took
 	case AnswerRegister:
@@ -383,6 +407,9 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 		if strip < entryNumber(claimStartContract) {
 			action.PhaseNotRestarted = ""
 		}
+		if strip < entryNumber(claimIdentitiesContract) {
+			action.Claim = ""
+		}
 		return action, took
 	case answerUnparsed:
 		// The identity too, and for a reason of its own: no plugin parses these bodies, so no
@@ -396,22 +423,26 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 	}
 }
 
-// identityAnswer is whether shapeAnswer serves id's body to every contract as this daemon writes
-// it: an answer of the numbered entries' identity answers (frozenIdentityAnswers), or of an
-// entry's (contracts.go).
+// identityAnswer is whether id is an identity answer: one of the numbered entries'
+// (frozenIdentityAnswers) or of an entry's (contracts.go), each an answer no case of shapeAnswer
+// named when its entry merged. shapeAnswer reads its cases before this check, so it serves an
+// identity answer's body to every contract as this daemon writes it only where no case names the
+// answer: AnswerOwed is an identity answer, and its case takes `wait` off a caller below the
+// step-run waits entry.
 func identityAnswer(id AnswerID) bool { return registry().identityAnswers[id] }
 
-// frozenIdentityAnswers is the identity answers of the numbered entries, one row each: every
-// contract this daemon serves one of these answers reads the body it writes. No key has arrived
-// on any of them since that answer arrived. One key has gone: AnswerHandoffComplete lost its
-// `note` at stateMachineContract, and no reader from ServingFloor to 85 requires it, so no
-// stand-in is written for it (version.go's 86). AnswerTurnOutcome arrived whole at
+// frozenIdentityAnswers is the identity answers of the numbered entries, one row each: no key had
+// arrived on any of them by the last numbered contract. One key has gone: AnswerHandoffComplete
+// lost its `note` at stateMachineContract, and no reader from ServingFloor to 85 requires it, so
+// no stand-in is written for it (version.go's 86). AnswerTurnOutcome arrived whole at
 // stateMachineContract, AnswerProjectPause and AnswerProjectResume arrived whole at
 // pauseContract, AnswerPlanRegister arrived whole at OwnerPlanContract, and AnswerIntakeReplay and
 // AnswerIntakeDiscard arrived whole at intakeGiveUpsContract, so no older contract records any of
 // the six at all. The two registration answers, a role's and the controller's, were identity
 // answers of the numbered entries too, until the replaces entry added `replaces` to both: they
-// have rows of their own in shapeAnswer now.
+// have rows of their own in shapeAnswer now. AnswerPlanRegister keeps its row here although the
+// running-step and several-tasks entries later added `running`, `needs` and `added` to it: its case
+// of shapeAnswer, which runs before the identity check, takes each off a caller below its entry.
 var frozenIdentityAnswers = []AnswerID{AnswerHealth, AnswerNoContent,
 	AnswerGrant, AnswerHandoffComplete, AnswerEmptyObject, AnswerFreshSession,
 	AnswerCompact, AnswerTurnOutcome, AnswerWaveRelease, AnswerProjectPause, AnswerProjectResume,
@@ -491,7 +522,7 @@ func movedAt(moved []bool, rows, place int) []bool {
 //
 // The claims a caller's contract was read from are the state's own snapshot's, because the body
 // is: a claim and the state it was projected into cannot come from two moments
-// (store.Store.EveryClaimOfProjectTx).
+// (store.Store.ShownClaimsTx).
 // A state whose claims the source could not read is no state at all — its claim views are built
 // from them — so the route refuses it before this runs, and no readable state is left whose
 // caller's contract is unknown.
@@ -829,8 +860,8 @@ var frozenStandIns = []standIn{
 // naming the claim. The pod is empty for a caller the header placed, which no pod answers for. A
 // band or a strip that found nothing to take writes no line: it left the body as it was, and a
 // line for it would say something went that the body never carried. The caller chooses the
-// volume of these lines on a route that authenticates nobody, which is why a band that moved
-// nothing stays quiet.
+// volume of these lines on a route every registered session reads, which is why a band that
+// moved nothing stays quiet.
 //
 // The body itself cannot carry the record, which is why the daemon's log holds it: a key added
 // to a body served down is exactly what the serving-down exists to prevent, so an absent fact
@@ -1628,8 +1659,16 @@ func phaseStandIn(at phase.Phase) phase.Phase {
 // before gateBasisContract gave it its own (dispatch://INFRA-3320 R13). `close_waits` is served as
 // `at_work`: the word a merged issue whose close waits read before defectCallsContract gave the
 // wait its own word, in `merging`, the phase a reader below verifyingContract is served for it
-// (phaseStandIn), and in `verifying` from that entry on. Both `children_first` and `at_work`
-// arrived with the field at heldContract, so no reader that knows `admission.held` refuses either
+// (phaseStandIn), and in `verifying` from that entry on. `root_merge_read` is served as
+// `tree_closed`, held by the same root: the owed members of a re-admitted root whose request for
+// new work waits for its merge read read `tree_closed` before blockedCycleAndMergeReadContract
+// gave the wait its own while the root's linger deadline was still ahead, and `design_gate` once
+// it had passed. The strip stands one word in for each word, whatever state the row's issue is
+// in, and of those two only `tree_closed` is true in both windows: the root is closed and
+// lingers. `design_gate`, a person's approval owed, is not what holds such an issue, so a reader
+// below the entry reads `tree_closed` after the deadline too. `children_first`, `at_work` and
+// `tree_closed` arrived with the field at
+// heldContract, so no reader that knows `admission.held` refuses any of them
 // (fieldArrivals.heldBack). Every other word the table holds back has no older word of its own and
 // is served as `unclassified` (withoutUnadmittedHeldWords).
 func heldReasonStandIn(reason record.HeldReason) (record.HeldReason, bool) {
@@ -1638,6 +1677,8 @@ func heldReasonStandIn(reason record.HeldReason) (record.HeldReason, bool) {
 		return record.HeldChildrenFirst, true
 	case record.HeldCloseWaits:
 		return record.HeldAtWork, true
+	case record.HeldRootMergeRead:
+		return record.HeldTreeClosed, true
 	}
 	return "", false
 }
@@ -2165,20 +2206,23 @@ func withoutUnadmittedHoldReason(issue Issue, restore int) (Issue, bool) {
 // reader does not admit. It follows the declared table (answers.go's heldReasons) and takes any
 // word the table holds back from restore (fieldArrivals.heldBack says which words and why): today
 // the `children_before_retro` and `task_stopped` of OwnerPlanContract, the `awaiting_children` of
-// gateBasisContract and the `close_waits` of defectCallsContract, and tomorrow any word the table
-// gives a later arrival. A reader from heldContract up to such a contract reads `reason` with a
-// `z.enum` of the words before it and refuses the whole body for another.
+// gateBasisContract, the `close_waits` of defectCallsContract and the `root_merge_read` of
+// blockedCycleAndMergeReadContract, and tomorrow any word the table gives a later arrival. A reader
+// from heldContract up to such a contract reads `reason` with a `z.enum` of the words before it and
+// refuses the whole body for another.
 //
 // The row is rewritten rather than dropped, which is where this parts company with
 // withoutUnadmittedStrandedStates: an older word does stand for it. A word an older word of the
 // field stands in for is served as that word, with its `heldBy`, which names what that word names
 // (heldReasonStandIn): `awaiting_children` as `children_first`, the wait that word named before
-// gateBasisContract gave it its own, and `close_waits` as `at_work`, the word a merged issue whose
-// close waits read before defectCallsContract gave the wait its own. Every other such word is
+// gateBasisContract gave it its own, `close_waits` as `at_work`, the word a merged issue whose
+// close waits read before defectCallsContract gave the wait its own, and `root_merge_read` as
+// `tree_closed`, held by the same root. Every other such word is
 // served as `unclassified` with no `heldBy`: each issue of the two holds OwnerPlanContract added
 // read `unclassified` at every daemon before that contract, and a word no row of the table
-// declares is no word any older reader is known to admit. `unclassified`, `children_first` and
-// `at_work` all arrived with the field, so every reader that knows the field admits them. So the
+// declares is no word any older reader is known to admit. `unclassified`, `children_first`,
+// `at_work` and `tree_closed` all arrived with the field, so every reader that knows the field
+// admits them. So the
 // row is served as that reader read it before, and every other row as it stands.
 //
 // A state whose rows name no such word is returned as it is, with no copy made. Otherwise the
@@ -2556,6 +2600,27 @@ func withoutRunningSteps(taken PlanRegisterResponse) PlanRegisterResponse {
 	return taken
 }
 
+// withoutNeedsOrAdded is taken with no `added` on the plan and no `needs` on any task, the two keys
+// severalTasksContract added to register_plan's answer. The reader of OwnerPlanContract parses the
+// plan and each task as zod objects, which drop a key they do not name, so it would read the body
+// either way; the band serves each contract below the entry the body its record describes. The
+// tasks are copied before one is written, so the body the route built keeps its own, and the list
+// stays non-nil, as register_plan writes it (RegisteredPlan); an answer whose tasks carry no
+// `needs` is not copied.
+func withoutNeedsOrAdded(taken PlanRegisterResponse) PlanRegisterResponse {
+	taken.Plan.Added = nil
+	if !slices.ContainsFunc(taken.Plan.Tasks, func(task RegisteredTask) bool { return task.Needs != nil }) {
+		return taken
+	}
+	tasks := make([]RegisteredTask, len(taken.Plan.Tasks))
+	for i, task := range taken.Plan.Tasks {
+		task.Needs = nil
+		tasks[i] = task
+	}
+	taken.Plan.Tasks = tasks
+	return taken
+}
+
 // withoutClaimRoundReport is the issue with no claim view carrying `updateState` or `wake`, the
 // two keys shapedAnswersContract added to the claim views.
 func withoutClaimRoundReport(issue Issue) (Issue, bool) {
@@ -2624,6 +2689,52 @@ func withFixAttempts(issue Issue) Issue {
 // answered is left as it was.
 func withMaxFixAttempts(state State) State {
 	state.Settings.maxFixAttemptsShown = true
+	return state
+}
+
+// roundsStandIn is the `rounds` a caller below noRoundCountContract is served on every worker's
+// phase view and every task's counts: zero. Nothing counts review rounds from that contract on,
+// and the plugin reads the key as optional and acts on none of it, so the stand-in gives that
+// contract's reader the key its record holds and reports nothing. One value stands for every view
+// of every body, so it is a constant and each view carries a flag rather than a number
+// (PhaseView.roundsShown, TaskCountsView.roundsShown).
+const roundsStandIn = 0
+
+// reviewRoundCapStandIn is the `review_round_cap` a caller below noRoundCountContract is served
+// in the settings block: three, the setting's default before that contract removed it from
+// legion.yaml. Such a reader types the key as a positive integer, and reads no value from it that
+// moves anything; it is a constant for the reason roundsStandIn is (Settings.reviewRoundCapShown).
+const reviewRoundCapStandIn = 3
+
+// withRounds is the issue whose workers' phase views and tasks' counts carry `rounds`, the key
+// noRoundCountContract took off this route, as the stand-in a reader below that contract is
+// served. The worker map and the task list are copied, so the state the source answered is left
+// as it was.
+func withRounds(issue Issue) Issue {
+	if len(issue.Workers) > 0 {
+		workers := make(map[claim.Role]PhaseView, len(issue.Workers))
+		for role, worker := range issue.Workers {
+			worker.roundsShown = true
+			workers[role] = worker
+		}
+		issue.Workers = workers
+	}
+	if len(issue.Tasks) > 0 {
+		tasks := slices.Clone(issue.Tasks)
+		for place := range tasks {
+			tasks[place].Counts.roundsShown = true
+		}
+		issue.Tasks = tasks
+	}
+	return issue
+}
+
+// withReviewRoundCap is state whose settings block carries `review_round_cap`, the key
+// noRoundCountContract took off the settings, as the stand-in a reader below that contract is
+// served beside `rounds`. The block is a value of the state's own, so the state the source
+// answered is left as it was.
+func withReviewRoundCap(state State) State {
+	state.Settings.reviewRoundCapShown = true
 	return state
 }
 
@@ -2723,10 +2834,10 @@ func (s *server) writeAnswer(w http.ResponseWriter, r *http.Request, id AnswerID
 // by the claims of its pod: true for the release records, for a refusal whose body is a
 // PauseFailure or a PlanRefusal, for a registration, a role's or the controller's, that carries
 // `replaces`, for the controller's registration that carries `watchedWorkflows` or
-// `repositorySkills`, and for an agent action's answer that carries `phaseNotRestarted`, and false
-// for every other answer. Those answers' shapes moved at pauseContract, at OwnerPlanContract, at
-// the replaces entry, at the claim start entry, at the watched-workflows entry and at the
-// repository-role entry, and their writers answer from no snapshot of their own, so writeAnswer
+// `repositorySkills`, and for an agent action's answer that carries `phaseNotRestarted` or
+// `claim`, and false for every other answer. Those answers' shapes moved at pauseContract, at
+// OwnerPlanContract, at the replaces, claim start, claim-identities, watched-workflows and
+// repository-role entries, and their writers answer from no snapshot of their own, so writeAnswer
 // reads the claims for them (placingClaims). A registration
 // that carries no such key is the same body at every contract, so it reads none. Every other
 // answer writeAnswer writes is the identity at every contract, and so is a plain refusal (a
@@ -2736,7 +2847,7 @@ func (s *server) writeAnswer(w http.ResponseWriter, r *http.Request, id AnswerID
 // claims (writeAnswerFrom).
 func placedByPod(id AnswerID, body any) bool {
 	switch id {
-	case AnswerReleaseRecords:
+	case AnswerReleaseRecords, AnswerOwed:
 		return true
 	case AnswerRefusal:
 		switch body.(type) {
@@ -2753,7 +2864,7 @@ func placedByPod(id AnswerID, body any) bool {
 		return isRegistration && (registration.Replaces != "" || len(registration.WatchedWorkflows) > 0 || len(registration.RepositorySkills) > 0)
 	case AnswerAgentAction:
 		action, isAction := body.(AgentActionResponse)
-		return isAction && action.PhaseNotRestarted != ""
+		return isAction && (action.PhaseNotRestarted != "" || action.Claim != "")
 	default:
 		return false
 	}
@@ -2814,7 +2925,9 @@ func (s *server) claimsOfPod(ctx context.Context, pod runtime.CallerPod) ([]supe
 //
 // It is the one writer of a response body in this package: the encoding and the write are its
 // own, and no other function of the package writes a body, so a body written around it is one
-// a route writes by hand, which is a body no contract shaped.
+// a route writes by hand, which is a body no contract shaped. A stale registration's early
+// refusal is written by it too, into a heldAnswer, and registration passes those bytes on
+// unchanged with their length stated.
 //
 // It is also where the pair a write makes — the route's own pattern and the answer id it writes
 // under — is told to answerWritten, so that the package's own census can hold each pair to the

@@ -114,8 +114,8 @@ func withRefusal(err error) error {
 //
 // Nothing else is. A rate limit of either API (a 429, the secondary limit's 403, GraphQL's
 // RATE_LIMITED), a 5xx, a 401 for a token GitHub did not take, an updateRefs error of no type
-// while the branch still points at the merged head, and a call that got no answer may each pass on
-// a retry, as the merge-state reads read GitHub's answers (internal/daemon's queryGate.settle):
+// while the branch still points at the tip the move read, and a call that got no answer may each
+// pass on a retry, as the merge-state reads read GitHub's answers (internal/daemon's queryGate.settle):
 // an answer of GitHub's own is GitHub's verdict, and no answer is no verdict.
 func refusalKind(err error) (RefusalKind, bool) {
 	var named *leakguard.Refusal

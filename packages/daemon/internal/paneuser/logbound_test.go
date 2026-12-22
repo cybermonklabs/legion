@@ -79,6 +79,8 @@ func TestTheEarlierCloneReadNamesTheFirstEntriesAPaneLeftAndCountsTheRest(t *tes
 // still renames aside every one of them.
 //
 // Not parallel: it moves the hook the boot calls (beforeMake).
+//
+//nolint:paralleltest // it sets beforeMake, a hook of the whole test binary.
 func TestABootNamesTheFirstEntriesItRenamesAsideAndCountsTheRest(t *testing.T) {
 	modes := ModesFor(Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"})
 	stateDir := filepath.Join(t.TempDir(), "state")

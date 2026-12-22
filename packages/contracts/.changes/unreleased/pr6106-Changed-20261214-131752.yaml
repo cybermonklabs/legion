@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+    The documentation of the issue status request (POST /legion/v1/issues/status) says that it
+    answers 500 RECORD_UNAVAILABLE, writing nothing, where the daemon could not record who asked
+    before the write; a 502 with the read's code, or DISPATCH_FAILED, where its read of the issue
+    before the write fails; and, where Dispatch's answer leaves the write unsettled, Dispatch's code
+    (409 ISSUE_CHANGED, or a 502 with KEY_IN_FLIGHT, KEY_REUSED or KEY_COMMITTED among them) in a
+    text that says the write may have landed, so a 409 ISSUE_CHANGED does not always mean that
+    nothing was written. The documentation of the wave release and rerun_child requests says that
+    their write of todo answers the same way where it is not made or not known to be made. The
+    daemon API contract entries 20261205210926 (merged-new-work-requests) and 20261208114946
+    (check-report-result-prefix) add no route, request key or answer key: the daemon, the plugin
+    and the worker image pair on them.
+time: 2026-12-14T13:17:52Z
+custom:
+    Issue: pr6106

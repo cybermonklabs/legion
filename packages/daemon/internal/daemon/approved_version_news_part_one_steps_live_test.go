@@ -306,9 +306,8 @@ func (r *versionNewsLive) a5() {
 	r.approve(tree.verification, 2)
 	queued := r.awaitQueued(tester, mark)
 	r.held("the news of version 2 is queued behind %s's open turn (delivery %s)", tester.name(), queued.ID)
-	id, version := r.writeHandoff(key, "test", tester.session)
 	before := r.rt.Calls()
-	status, failure := tester.complete(api.HandoffCompleteRequest{Summary: "every check passes", Verdict: "pass", HandoffID: id, HandoffVersion: version})
+	status, failure := tester.complete(api.HandoffCompleteRequest{Summary: "every check passes", Verdict: "pass", Report: versionNewsReport(key, "test")})
 	if status != http.StatusOK {
 		r.fail("%s's completion with a pass = %d %s: %s, want 200", tester.name(), status, failure.Code, failure.Error)
 	}
@@ -335,9 +334,8 @@ func (r *versionNewsLive) a5() {
 		view := views[record.DesignStepCriteria]
 		return view.Status == api.GatedStepApproved && view.CurrentVersion == 2
 	})
-	id, version = r.writeHandoff(child.key, "test", childTester.session)
 	before = r.rt.Calls()
-	if status, failure := childTester.complete(api.HandoffCompleteRequest{Summary: "every check passes", Verdict: "pass", HandoffID: id, HandoffVersion: version}); status != http.StatusOK {
+	if status, failure := childTester.complete(api.HandoffCompleteRequest{Summary: "every check passes", Verdict: "pass", Report: versionNewsReport(child.key, "test")}); status != http.StatusOK {
 		r.fail("%s's completion with a pass = %d %s: %s, want 200", childTester.name(), status, failure.Code, failure.Error)
 	}
 	r.awaitPhase(child.key, phase.Reviewing)
@@ -358,24 +356,10 @@ func (r *versionNewsLive) a5() {
 		childReviewer.name(), other.root().key, child.key, tree.check, reviewer.name())
 }
 
-// writeHandoff records the handoff of key's phase word under session on Dispatch's own route, as
-// `dispatch handoff-write` does, and returns the record's id and version.
-func (r *versionNewsLive) writeHandoff(key, word, session string) (string, int) {
-	r.t.Helper()
-	r.dispatchAgent(http.MethodPost, "/api/v1/issues/"+key+"/handoffs/"+word, map[string]any{
-		"actor": map[string]string{"kind": "session", "id": session},
-		"body":  fmt.Sprintf("{\"schemaVersion\": 1, \"phase\": %q, \"issue\": %q, \"summary\": \"every check passes\"}\n", word, key),
-	}, http.StatusCreated, nil)
-	var latest struct {
-		ID      string `json:"id"`
-		Version int    `json:"version"`
-	}
-	r.dispatchAgent(http.MethodGet, "/api/v1/issues/"+key+"/handoffs/"+word+"/latest", nil, http.StatusOK, &latest)
-	if latest.ID == "" || latest.Version < 1 {
-		r.fail("the %s handoff of %s reads back as %+v", word, key, latest)
-	}
-	r.note("POST /api/v1/issues/%s/handoffs/%s as session %s: version %d (id %s)", key, word, session, latest.Version, latest.ID)
-	return latest.ID, latest.Version
+// versionNewsReport is the handoff report of key's phase word a completion of this proof carries,
+// which the daemon writes as that phase's record on Dispatch.
+func versionNewsReport(key, word string) string {
+	return fmt.Sprintf("{\"schemaVersion\": 1, \"phase\": %q, \"issue\": %q, \"summary\": \"every check passes\"}\n", word, key)
 }
 
 // Step A6. A root in merging whose pull request GitHub reports merged moves to verifying, where its
@@ -520,7 +504,7 @@ func (r *versionNewsLive) r6() {
 	if !versionNewsNamesCheck(task.message, tree.check) || !versionNewsNamesVersion(task.message, 2) || !versionNewsNamesVersion(task.message, 1) {
 		r.fail("%s's task names %s, want the changed check %s and versions 2 and 1: %q", holder.name(), versionNewsFirstLine(task.message), tree.check, task.message)
 	}
-	r.held("the root's checks-only approval reached %s, at entry %d of its phases row and given that entry, naming the changed check %s and versions 1 and 2",
+	r.held("the root's checks-only approval reached %s, at entry %d of its role and given that entry, naming the changed check %s and versions 1 and 2",
 		holder.name(), r.standingEntry(holder), tree.check)
 	summary := architect.awaitPrompt("the root architect's summary of the root's checks", mark)
 	r.note("%s was prompted:\n%s", architect.name(), summary.message)
@@ -568,9 +552,8 @@ func (r *versionNewsLive) off() {
 		return r.processed("dispatch", eventID), "not processed"
 	})
 	r.held("the daemon took in the person's approval of version 2 of %s's spec (%s)", key, eventID)
-	id, version := r.writeHandoff(control.root().key, "test", tester.session)
 	before := r.rt.Calls()
-	if status, failure := tester.complete(api.HandoffCompleteRequest{Summary: "every check passes", Verdict: "pass", HandoffID: id, HandoffVersion: version}); status != http.StatusOK {
+	if status, failure := tester.complete(api.HandoffCompleteRequest{Summary: "every check passes", Verdict: "pass", Report: versionNewsReport(control.root().key, "test")}); status != http.StatusOK {
 		r.fail("%s's completion with a pass = %d %s: %s, want 200", tester.name(), status, failure.Code, failure.Error)
 	}
 	reviewer := r.connect(control.root(), claim.RoleReviewer, before)

@@ -24,6 +24,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/hosttool"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -41,6 +43,7 @@ import (
 const sharedReviewEvidenceEnv = "LEGION_E2E_REVIEW_EVIDENCE"
 
 func TestSharedReviewerInTmuxLive(t *testing.T) {
+	t.Parallel()
 	evidence := os.Getenv(sharedReviewEvidenceEnv)
 	source := os.Getenv("LEGION_E2E_REVIEW_SOURCE")
 	if evidence == "" || len(source) != 40 {
@@ -122,6 +125,7 @@ type sharedReviewProof struct {
 	t                       *testing.T
 	r                       *rig
 	fixture, evidence       string
+	python                  string
 	source, git, base, head string
 	ws                      workspace.Workspace
 	f                       fixturegit.Runner
@@ -138,19 +142,22 @@ func newSharedReviewProof(t *testing.T, fixture, evidence, source, control strin
 			opts.Launchers[runtime.BackendOmp] = NewOmpLauncher([]string{"/bin/sh", "-c", `cd "$1" && shift && exec "$@"`, "neutral-reviewer", neutral}, ordinary.invocation)
 		})
 	}
-	// The reviewer-git-filter control puts the old reviewer's git filter where an operator puts a
-	// directory of their own on every pane's PATH: the `runtime.tmux.pane_env` PATH, right behind
+	// proof.sh starts python3 by name under the rig's HOME.
+	pythonLinkDir, python := hosttool.LinkDir(t, "python3")
+	paneDirs := []string{pythonLinkDir, rigPathMarker}
+	// The reviewer-git-filter control puts the old reviewer's git filter there too, right behind
 	// the launcher directory, so the pane's git wrapper runs the filter as the first git it finds
 	// after itself.
 	filter := ""
 	if control == "reviewer-git-filter" {
 		filter = filepath.Join(evidence, "fixture-reviewer-filter")
-		adjust = append(adjust, func(opts *Options) {
-			opts.PaneEnv = map[string]string{"PATH": rigPaneEnvPath(opts.StateDir, filter, rigPathMarker)}
-		})
+		paneDirs = slices.Insert(paneDirs, 0, filter)
 	}
+	adjust = append(adjust, func(opts *Options) {
+		opts.PaneEnv = map[string]string{"PATH": rigPaneEnvPath(opts.StateDir, paneDirs...)}
+	})
 	r := newRig(t, adjust...)
-	p := &sharedReviewProof{t: t, r: r, fixture: fixture, evidence: evidence, source: source,
+	p := &sharedReviewProof{t: t, r: r, fixture: fixture, evidence: evidence, python: python, source: source,
 		git: fixturegit.CompiledGit(t), f: fixturegit.Isolated(t, t.TempDir()), control: control}
 	var err error
 	p.ws, err = workspace.Location(r.stateDir, ghrepo.MustParse("acme/widgets"), "LEGION-15")
@@ -265,7 +272,7 @@ func (p *sharedReviewProof) observe(stage string, launch sharedReviewLaunch, ses
 
 func (p *sharedReviewProof) verify(mode, stage string, args ...string) {
 	p.t.Helper()
-	argv := append([]string{"python3", filepath.Join(p.fixture, "verify.py"), mode, filepath.Join(p.evidence, stage)}, args...)
+	argv := append([]string{p.python, filepath.Join(p.fixture, "verify.py"), mode, filepath.Join(p.evidence, stage)}, args...)
 	result := sharedReviewCommand(p.t, p.ws.Dir, p.f.Env, argv...)
 	if err := os.WriteFile(filepath.Join(p.evidence, stage+"-verifier.log"), []byte(result.stdout+result.stderr), 0o644); err != nil {
 		p.t.Fatal(err)
@@ -302,8 +309,9 @@ func (r sharedReviewRun) ok(t *testing.T, what string) sharedReviewRun {
 	return r
 }
 
-// sharedReviewCommand runs argv in dir under env alone, in a process group killed at the test's
-// deadline. In particular, it never substitutes the test harness environment for the agent's.
+// sharedReviewCommand runs argv in dir under env alone, in a process group killed when its
+// testwait.Context ends. In particular, it never substitutes the test harness environment for the
+// agent's.
 func sharedReviewCommand(t *testing.T, dir string, env []string, argv ...string) sharedReviewRun {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -316,7 +324,7 @@ func sharedReviewCommand(t *testing.T, dir string, env []string, argv ...string)
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
 	if ctx.Err() != nil {
-		t.Fatalf("%q in %s did not return before the test's deadline: %s", argv, dir, stderr.String())
+		t.Fatalf("%q in %s did not return before its testwait bound expired: %s", argv, dir, stderr.String())
 	}
 	code := 0
 	if err != nil {

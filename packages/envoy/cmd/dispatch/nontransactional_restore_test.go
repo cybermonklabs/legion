@@ -397,7 +397,7 @@ const pendingRestoreName = "20261120004317_events_created_at.up.sql"
 func pendingRestoreMigration(t *testing.T) pendingRestore {
 	t.Helper()
 	ctx := testwait.Context(t)
-	migrations, err := pgmigrate.LoadBuilt(store.Migrations(), "migrations")
+	migrations, err := store.EmbeddedMigrations()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -471,10 +471,9 @@ const heldPastCleanupTimeout = 1500 * time.Millisecond
 // identity on the connection that built and restored, and the process serves.
 // sigterm_cancels_in_flight_restore sends SIGTERM with the restore held: startup's signal context
 // cancels it, the boot fails naming the restore's cancellation, and no version is recorded.
+//
+//nolint:paralleltest // the success arm holds a quiet window (heldPastCleanupTimeout, 1.5 s) in which the old one-second restore bound would end the boot, and load from parallel tests could let that exit land past the window.
 func TestDispatchBootRestoresAndRecordsNonTransactionalMigrationPastCleanupTimeout(t *testing.T) {
-	// Not parallel: the success arm holds a quiet window (heldPastCleanupTimeout, 1.5 s) in which
-	// the old one-second restore bound would end the boot, and load from parallel tests could let
-	// that exit land past the window.
 	t.Run("success_records_after_release", func(t *testing.T) {
 		pending := pendingRestoreMigration(t)
 		gate, process := startRestoreBoot(t, pending)
@@ -499,8 +498,8 @@ func TestDispatchBootRestoresAndRecordsNonTransactionalMigrationPastCleanupTimeo
 			t.Fatalf("read the version row after release: %v", err)
 		}
 		identity := pending.migration.RecordedIdentity()
-		if version != pending.migration.Version || name != identity.Name || checksum != identity.Checksum || applied != pending.migration.Checksum {
-			t.Fatalf("recorded (%d, %q, %q, %q), want the embedded (%d, %q, %q, %q)", version, name, checksum, applied, pending.migration.Version, identity.Name, identity.Checksum, pending.migration.Checksum)
+		if version != pending.migration.Version || name != identity.Name || checksum != identity.Checksum || applied != pending.migration.AppliedChecksum() {
+			t.Fatalf("recorded (%d, %q, %q, %q), want the embedded (%d, %q, %q, %q)", version, name, checksum, applied, pending.migration.Version, identity.Name, identity.Checksum, pending.migration.AppliedChecksum())
 		}
 		gate.mu.Lock()
 		build, restore, record, early := gate.buildConn, gate.restoreConn, gate.recordConn, gate.recordBeforeRelease

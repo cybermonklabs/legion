@@ -91,7 +91,11 @@ const ChangesChannel = "delivery_changes"
 //     update, then its jobs in name order, then the change log.
 //   - Last, in the statement that ends its transaction: the issue.deployed write
 //     (recordDeployedEvent), which appends the event and then marks its pull request's row, in
-//     the update that locks the row.
+//     the update that locks the row; a complete head write (UpsertPullRequestHead), whose last
+//     batch, the statements before its commit, ends with the write of its issue to the pull
+//     request's row (followHeadIssue); and the walk of the stored pull requests
+//     (AttributePullRequests), which locks the rows it writes for no key update, appends its events
+//     and moves its head rows, and then writes every row of its batch in its last statement.
 //   - First, with this statement queued ahead of its writes (queueLockChanges): every write of
 //     the session groups (writeSessionGroup, after the reads that decide it).
 //   - First, in SQL: the drain (DrainPending), whose function delivery_changes_drain takes it
@@ -153,6 +157,8 @@ const drainBatch = 250
 //     when its last one leaves, and drains nothing while no page subscribes;
 //   - the next Legion facts pass's, every pending row, after its commit (legionfacts' writePass);
 //   - with no process alive, the next process's boot drain, before it serves (cmd/dispatch's main).
+//
+// The boot takes no duty lease for this drain.
 func DrainPending(ctx context.Context, pool *store.Pool) (int64, error) {
 	var total int64
 	for {

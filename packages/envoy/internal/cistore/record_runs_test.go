@@ -60,6 +60,17 @@ func recordRunsStored(t *testing.T, s *Store) (State, uint64) {
 	return st, entry.Revision()
 }
 
+// recordRunsPut is when the bucket last put recordRunsHead's record, read as recordRunsStored reads
+// it: the Created a carriage of the record answers where it carries the head (Carriage.Created).
+func recordRunsPut(t *testing.T, s *Store) time.Time {
+	t.Helper()
+	entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), Key(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA))
+	if err != nil {
+		t.Fatalf("read the record: %v", err)
+	}
+	return entry.Created()
+}
+
 // A head's runs are one write, and every rule a run meets written alone holds inside it: a queued
 // run never replaces the same run finished (observationMayReplace), an older run never replaces a
 // newer one of its name (checkRunIDIsOlder), and a run the record lacks is recorded. The write

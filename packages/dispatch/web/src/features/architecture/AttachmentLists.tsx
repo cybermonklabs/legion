@@ -1,7 +1,6 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-
 import type {
   ArchitectureTree,
   ArchitectureTreeIssueRef,
@@ -29,6 +28,7 @@ import { statusText } from "../project/board-model";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { focusIsLoose } from "../shell/roving";
 import { ComponentPicker } from "./ComponentPicker";
 import { useAttachmentRange } from "./useAttachmentRange";
@@ -398,6 +398,7 @@ function NotArchitecturalRow({
             `not-architectural-reason` (`DISPATCH_READING_SURFACES`). It is drawn from the tree
             the architecture read sends of it (`reason_tree`). */}
         <MarkdownBody
+          taskComments={WHOLE_TEXT}
           markdown={issue.reason}
           surface="not-architectural-reason"
           tree={issue.reason_tree}

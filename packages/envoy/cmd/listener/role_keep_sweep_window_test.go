@@ -507,12 +507,12 @@ func TestALaneHeadReadThatSaysNothingIsLeftStillHoldsAWalkedCopyPastItsCursor(t 
 	lane := keptLane{role: role}
 
 	var control keptSweepHold
-	if left := laneHasCopiesLeft(ctx, harness.config, lane, []walkedKeptCopy{finished}, &control); left || control.kept.seq != 0 {
+	if left := laneHasCopiesLeft(ctx, harness.config, lane, []walkedKeptCopy{finished}, &control, &keptRoleGuard{}); left || control.kept.seq != 0 {
 		t.Fatalf("control: the lane whose cursor passed its one walked copy reads left %v and holds %+v, want nothing left and no hold", left, control)
 	}
 	newer := walkedKeptCopy{seq: stored.Sequence + 1000, stored: time.Now()}
 	var hold keptSweepHold
-	left := laneHasCopiesLeft(ctx, harness.config, lane, []walkedKeptCopy{finished, newer}, &hold)
+	left := laneHasCopiesLeft(ctx, harness.config, lane, []walkedKeptCopy{finished, newer}, &hold, &keptRoleGuard{})
 	if left {
 		t.Fatalf("the lane head read says copies are left, want it to say none: the lane holds nothing past its cursor")
 	}
@@ -687,14 +687,14 @@ func ageOutAfterTheWalk(t *testing.T, harness listenerDeliveryHarness, below uin
 	cfg := harness.config
 	cfg.now = func() time.Time { return time.Now().Add(72*time.Hour + time.Minute) }
 	aged := &atomic.Bool{}
-	cfg.consumerGrant = answeredBy(func(context.Context) bool {
+	cfg.consumerGrant = answeredBy(func(context.Context) (bool, error) {
 		if aged.CompareAndSwap(false, true) {
 			t.Logf("the pass reads the takeover records after its walk and before its lane-head reads: the messages below %d leave the stream, as age removes them", below)
 			if err := harness.client.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: below}); err != nil {
 				t.Errorf("remove the messages below %d from the stream, as age removes them: %v", below, err)
 			}
 		}
-		return false
+		return false, nil
 	})
 	return cfg, aged
 }
@@ -1145,12 +1145,12 @@ func TestTheSweepCountsEachPassItCompletes(t *testing.T) {
 		defer cancel()
 		cfg := harness.config
 		barrier := &atomic.Bool{}
-		cfg.consumerGrant = answeredBy(func(context.Context) bool {
+		cfg.consumerGrant = answeredBy(func(context.Context) (bool, error) {
 			if barrier.CompareAndSwap(false, true) {
 				t.Logf("the pass reads the takeover records after its walk and before its lane-head reads: its context ends here")
 			}
 			cancel()
-			return false
+			return false, nil
 		})
 
 		t.Logf("role %s's copy at %d is under a minute old by the pass's clock, and its cursor passed it; the pass walks from the stream's first kept copy", role, kept)

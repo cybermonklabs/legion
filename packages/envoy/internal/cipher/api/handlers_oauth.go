@@ -155,7 +155,9 @@ func rateLimitedRefusal(every time.Duration) *oauth.Refusal {
 // that URL is BROKER_EDGE_URL (RegisterEdge), so a proof made for either listener is refused at
 // the other. It first spends its source address's token bucket (DefaultTokenLimit), a refusal
 // being 429 invalid_request RATE_LIMITED with Retry-After, as the device authorization
-// endpoint's is.
+// endpoint's is. That refusal and a form that does not parse (readOAuthForm) come before anything
+// reads which grant the request is, so neither writes the registered-session delegation's refusal
+// line: the provider writes it for each delegation it refuses (oauth's writeDelegationError).
 func (s *server) oauthToken(w http.ResponseWriter, r *http.Request) {
 	if !s.tokenAllows(r) {
 		oauth.WriteRefusal(w, &oauth.Refusal{

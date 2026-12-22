@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 )
 
 // GitHubReadBound limits the age of a completed repository read's start time.
@@ -18,11 +20,17 @@ import (
 // Startup then posts no success to withdraw at its first complete read.
 const GitHubReadBound = 15 * time.Minute
 
-// IssueFacts is what the window reads of one Dispatch issue: its project, its own board rank
-// and its resolved priority (its own, else its nearest ancestor's; nil for none).
+// IssueFacts is what the window reads of one Dispatch issue: its delivery rank as deliveryrank's
+// loader reads it (Ranked), or, where the loader could not read that rank, why (Unread, "" where
+// it was read), and the priority it resolves to (its own, else its nearest ancestor's; nil for
+// none), which no rule of the window reads (DeliveryRank.Priority).
+// Backlog is read independently of the rank so a rank bound cannot make a known backlog issue
+// a possible holder.
 type IssueFacts struct {
-	Project, Rank string
-	Priority      *int
+	Ranked   deliveryrank.Ranked
+	Unread   string
+	Priority *int
+	Backlog  bool
 }
 
 // SnapshotPullRequest is one pull request as Dispatch read it, with the facts of its issue link:
@@ -41,15 +49,16 @@ type SnapshotPullRequest struct {
 
 // SnapshotInput is every fact the snapshot's rules read: the start time of the repository's
 // last completed read (ReadAt, nil before the first), its default branch and that branch's head,
-// the checks its rules require, the deployment's approval check (Snapshot.ApprovalCheck), the
-// heads of its open merge groups, its merge queue as the last recorded read of it found it, front
-// first, and when that read began (QueueReadAt, nil before the first), its pull requests, and the
-// issues they name.
+// the checks its rules require and what else that read found of them (Snapshot.Rules), the
+// deployment's approval check (Snapshot.ApprovalCheck), the heads of its open merge groups, its
+// merge queue as the last recorded read of it found it, front first, and when that read began
+// (QueueReadAt, nil before the first), its pull requests, and the issues they name.
 type SnapshotInput struct {
 	Repo                   string
 	ReadAt                 *time.Time
 	DefaultBranch, BaseSHA string
 	RequiredChecks         []string
+	Rules                  BranchRules
 	ApprovalCheck          ApprovalCheck
 	MergeGroups            []string
 	Queue                  []QueueEntry
@@ -59,24 +68,25 @@ type SnapshotInput struct {
 }
 
 // BuildSnapshot applies the snapshot's rules to in at now. A pull request's rank is known
-// when its IssueKey names an issue Dispatch holds, or when a read decided it names none, and no
-// read an issue link asked for is owed; an issue link no read has decided, a read a link change
-// still owes, or an issue Dispatch does not hold, is the unread fact "the Dispatch issue of #<n>",
-// never no issue and never the issue of the overtaken read. A repository gives way when its
-// ReadAt is older than GitHubReadBound at now; with no ReadAt it is unread as a whole, "GitHub not
-// read yet" (GiveWayUnreadSince). The snapshot keeps ReadAt for the moment it gives way (giveWayAt).
-// A merge queue is the unread fact "the merge queue of <repo>", never an empty queue, where no read
-// of it is recorded, where the recorded read is older than the repository's last complete read (a
-// replica of an older release completes reads that record no queue), where it is older than
-// GitHubReadBound, where it is older than a queue fact written after it: a pull request queued by a
-// read of its queue place that the recorded queue does not name, which a replica of an older
-// release leaves when it refreshes the queue alone (a read of this release writes both in one
-// transaction, so they agree), and where its order and GitHub's positions disagree (queueDisorder),
-// the check the tail removal makes too.
+// when its IssueKey names an issue Dispatch holds and whose rank was read, or when a read decided
+// it names none, and no read an issue link asked for is owed; an issue link no read has decided, a
+// read a link change still owes, or an issue Dispatch does not hold, is the unread fact "the
+// Dispatch issue of #<n>", never no issue and never the issue of the overtaken read, and an issue
+// whose rank the loader could not read is the unread fact of that rank, naming why. A repository
+// gives way when its ReadAt is older than GitHubReadBound at now; with no ReadAt it is unread as a
+// whole, "GitHub not read yet" (GiveWayUnreadSince). The snapshot keeps ReadAt for the moment it
+// gives way (giveWayAt). A merge queue is the unread fact "the merge queue of <repo>", never an
+// empty queue, where no read of it is recorded, where the recorded read is older than the
+// repository's last complete read (a replica of an older release completes reads that record no
+// queue), where it is older than GitHubReadBound, where it is older than a queue fact written
+// after it: a pull request queued by a read of its queue place that the recorded queue does not
+// name, which a replica of an older release leaves when it refreshes the queue alone (a read of
+// this release writes both in one transaction, so they agree), and where its order and GitHub's
+// positions disagree (queueDisorder), the check the tail removal makes too.
 func BuildSnapshot(in SnapshotInput, now time.Time) Snapshot {
 	s := Snapshot{
 		Repo: in.Repo, DefaultBranch: in.DefaultBranch, BaseSHA: in.BaseSHA,
-		RequiredChecks: in.RequiredChecks, ApprovalCheck: in.ApprovalCheck, MergeGroups: in.MergeGroups, Queue: in.Queue, readAt: in.ReadAt,
+		RequiredChecks: in.RequiredChecks, Rules: in.Rules, ApprovalCheck: in.ApprovalCheck, MergeGroups: in.MergeGroups, Queue: in.Queue, readAt: in.ReadAt,
 		PullRequests: make([]PullRequest, len(in.PullRequests)),
 	}
 	switch {
@@ -89,6 +99,7 @@ func BuildSnapshot(in SnapshotInput, now time.Time) Snapshot {
 	for i, p := range in.PullRequests {
 		pr := p.PullRequest
 		pr.Rank = rankOf(p, in.Issues)
+		pr.IssueBacklog = !p.LinkReadOwed && in.Issues[p.IssueKey].Backlog
 		s.PullRequests[i] = pr
 		newer = newer || queuedAndRead(pr) && !slices.ContainsFunc(in.Queue, func(e QueueEntry) bool { return e.Number == pr.Number })
 	}
@@ -148,8 +159,12 @@ func rankOf(p SnapshotPullRequest, issues map[string]IssueFacts) DeliveryRank {
 		return DeliveryRank{Known: true}
 	}
 	issue, ok := issues[p.IssueKey]
-	if !ok {
+	switch {
+	case !ok:
 		return unread
+	case issue.Unread != "":
+		return DeliveryRank{Unread: fmt.Sprintf("the delivery rank of the Dispatch issue of #%d (%s)", p.Number, issue.Unread)}
 	}
-	return DeliveryRank{Known: true, HasIssue: true, IssueKey: p.IssueKey, Project: issue.Project, Priority: issue.Priority, BoardRank: issue.Rank}
+	return DeliveryRank{Known: true, HasIssue: true, IssueKey: p.IssueKey, Project: issue.Ranked.Own.Project, Ranked: issue.Ranked,
+		Priority: issue.Priority, BoardRank: issue.Ranked.Own.Board}
 }

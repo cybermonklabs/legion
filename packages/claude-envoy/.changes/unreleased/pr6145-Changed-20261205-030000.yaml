@@ -1,0 +1,5 @@
+kind: Changed
+body: The `legion` tool's description says that an implementer's completion and ready_for_update read the branch of the step's own task, and that the daemon takes a completion from the role working the current step of its task. A completion now reports the newest handoff record of its phase that its own session wrote, so two agents of one role on two tasks of an issue do not report each other's record; the change is in pi-shared, which has no changelog of its own.
+time: 2026-12-05T03:00:00.000000000Z
+custom:
+    Issue: pr6145

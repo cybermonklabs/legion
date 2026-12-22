@@ -4,7 +4,8 @@ body: |-
   `ghcr.io/cybermonklabs/legion/envoy-merge-window:<sha>` (`packages/envoy/docker/merge-window.Dockerfile`,
   on git 2.47). `POST /v1/conflicts` answers, for up to 64 questions a request, whether landing a
   pull request's head, on top of the layer below it in a stack, adds a conflict to another pull
-  request's head, by the method of `.github/scripts/priority-conflicts.sh`: `clean`, `conflict`
+  request's head, by the method of CI's former priority check (`.github/scripts/priority-conflicts.sh`
+  at commit 0ba29150f1a6): `clean`, `conflict`
   with the first 100 files git names and their count, `change_conflicts_base`, or `error`, each
   with the method's version. A stacked head whose lower layer is not one of its ancestors answers
   `error`, the stack not up to date. `POST /v1/forward-merges` answers, for up to 64 pairs and

@@ -1,11 +1,32 @@
 import { describe, expect, test } from "bun:test";
-import { relative, resolve } from "node:path";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, relative, resolve } from "node:path";
 import type { Method, OpenAPI3, PathItemObject } from "openapi-typescript";
 import ts from "typescript";
-import { renderModuleSource } from "./gen-api";
+import { buildApi, renderModuleSource } from "./gen-api";
 
 const generator = resolve(import.meta.dir, "gen-api.ts");
 const repoRoot = resolve(import.meta.dir, "../../..");
+
+test("the image build report includes both versions' actual schema inputs", async () => {
+  const output = mkdtempSync(join(tmpdir(), "gen-api-inputs-"));
+  try {
+    const reads = await buildApi(output);
+    for (const input of [
+      "packages/contracts/schemas/dispatch-openapi/metadata.json",
+      "packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fwhoami.json",
+      "packages/contracts/schemas/dispatch-openapi-v2/metadata.json",
+      "packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues.json",
+    ]) {
+      expect(reads).toContain(resolve(repoRoot, input));
+    }
+    expect(await Bun.file(join(output, "src/dispatch-api.generated.ts")).exists()).toBe(true);
+    expect(await Bun.file(join(output, "src/dispatch-api-v2.generated.ts")).exists()).toBe(true);
+  } finally {
+    rmSync(output, { recursive: true, force: true });
+  }
+}, 120_000);
 
 // The module each document renders into (scripts/gen-api.ts's MODULES), with the document and
 // output paths the cases below read.

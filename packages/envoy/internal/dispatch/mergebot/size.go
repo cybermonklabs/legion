@@ -10,12 +10,17 @@ import (
 )
 
 // GroupSizes holds each repository's configured maximum group size N.
-// ParseGroupSizes requires an entry for every repository in print mode.
+// ParseGroupSizes requires an entry for every repository whose bot is enabled.
 type GroupSizes map[string]int
+
+// MaxStagedGroupSize is the largest N of a repository that stages: a stack's unit takes a group
+// to N plus half of N (Build), which then stays within the staging worker's 64 members.
+const MaxStagedGroupSize = 43
 
 // ParseGroupSizes reads comma-separated owner/name=<N> entries. Names are trimmed,
 // lowercased, in repos and unique; N is from 1 through PostgreSQL integer's maximum,
-// 2147483647. A blank setting is allowed only when no repository is in print mode.
+// 2147483647. Stage, drain and land sizes are at most MaxStagedGroupSize.
+// A blank setting is allowed only when every repository's bot is off.
 func ParseGroupSizes(raw string, repos []string, modes Modes) (GroupSizes, error) {
 	var sizes GroupSizes
 	if strings.TrimSpace(raw) != "" {
@@ -28,6 +33,10 @@ func ParseGroupSizes(raw string, repos []string, modes Modes) (GroupSizes, error
 			}
 			repo := strings.ToLower(strings.TrimSpace(name))
 			n, err := strconv.Atoi(strings.TrimSpace(value))
+			mode := modes.Of(repo)
+			if (mode == ModeStage || finishesLanding(mode)) && (err != nil || n < 1 || n > MaxStagedGroupSize) {
+				return nil, fmt.Errorf("%s is in %s mode: N must be a whole number from 1 through %d", repo, mode, MaxStagedGroupSize)
+			}
 			switch {
 			case err != nil || n < 1:
 				return nil, fmt.Errorf("entry %q: N must be a whole number of at least 1", entry)
@@ -43,8 +52,8 @@ func ParseGroupSizes(raw string, repos []string, modes Modes) (GroupSizes, error
 		}
 	}
 	for _, repo := range slices.Sorted(maps.Keys(modes)) {
-		if modes.Of(repo) == ModePrint && sizes[repo] == 0 {
-			return nil, fmt.Errorf("%s is in print mode but has no group size N", repo)
+		if mode := modes.Of(repo); mode != ModeOff && sizes[repo] == 0 {
+			return nil, fmt.Errorf("%s is in %s mode but has no group size N", repo, mode)
 		}
 	}
 	return sizes, nil

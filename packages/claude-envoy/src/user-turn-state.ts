@@ -50,8 +50,10 @@ const SESSION_ENTRY_SUFFIXES = [TURNS_FILE_SUFFIX, TAKEN_SUFFIX, QUEUED_SUFFIX] 
  *  accepts only an attempt a person asked for within the last minute. */
 const HANDLED_ATTEMPTS_MAX = 1_000
 
-/** The most delivered rows one session's file keeps. It only has to outlive the live view's own
- *  ring, which holds far fewer messages than this. */
+/** The most delivered rows one session's file keeps. A read of the transcript reaches rows older
+ *  than these, and takes the Dispatch message of such a row from the identity the live view kept
+ *  beside the transcript when it drew the row (`./agent-stream-claude`, `ClaudeRowIdentity`'s
+ *  `dispatchMessageId`). */
 const DELIVERED_ROWS_MAX = 1_000
 
 const DeliveredRowSchema = z.object({ row: z.string(), message_id: z.string() })
@@ -120,6 +122,9 @@ export interface UserTurnState {
   /** The Dispatch message a delivered row is, or undefined for a row of the session's own. */
   messageOf(row: string): string | undefined
   delivered(row: string, messageId: string): Promise<void>
+  /** Resolves once every write queued so far has landed. It returns the same promise until a new
+   *  write is queued, which a router's `idle` reads to tell that nothing was queued meanwhile
+   *  (`routerWrites`, `./user-turn-router`). */
   idle(): Promise<void>
 }
 
@@ -235,7 +240,9 @@ async function activeOrUnreadable(entries: string[]): Promise<boolean> {
 /** Takes have no age limit of their own: an as-of cut can keep an old message relevant.
  *  Remove them only with an untouched session's turns state. Cached/cut answers count as
  *  activity too, but are never removed here: a later token can impose that old cut afresh.
- *  After full cleanup an old targeted item has no local take and is excluded again. */
+ *  After full cleanup an old targeted item has no local take and is excluded again, except a
+ *  queued Codex take: its record lives in the Codex inbox's `sent/`, which this sweep keeps, so
+ *  the take is recorded again when a resumed session's follower reads its rollout. */
 export async function pruneStaleSessionTurns(stateDirectory: string): Promise<void> {
   const directory = join(stateDirectory, TURNS_DIRECTORY)
   const names = await readdir(directory).catch((error: unknown) => {

@@ -151,23 +151,7 @@ type specs struct {
 	// Nil for a daemon with no workflow, whose launches work no repository and are told of no
 	// correction.
 	repository func(ctx context.Context, issue string) (launchRepository, error)
-	// appOwners is the owner accounts the role's own GitHub App is installed on AND the role's gh
-	// bundle holds a directory for, lowercased and sorted: the reach a worker's addressing names
-	// beside its own issue's repository, and the controller's after its design gate steps
-	// (RepositoriesClause). The two conditions are one rule, GitHubDirs': an installed owner the
-	// last bundle left out — not installed, suspended, granted none, permissions refused, or a
-	// login that is no directory name — holds no token this role could use, so naming it would
-	// promise a reach the role does not have. Under runtime: kubernetes the Apps read are the
-	// POD's (sandbox.PodAppRoles): an issue pod projects only the directories both Apps' bundles
-	// hold, so an owner one App alone reaches is in no container of that pod and `legion gh`
-	// refuses it there, while a tmux pane holds the role's own bundle and reads that App alone.
-	// The daemon answers it from what GitHub last answered of that App's installations
-	// (appauth.Installed, plan.appOwners): the boot's proof of the App's key first, then the last
-	// gh bundle of it, which costs no read of its own on a launch. It is asked for the App the
-	// launch's resolution of the claim's role names (resolveClaimRole), since a role of the issue's
-	// plan acts as the App of its type there, and for the claim's role, whose pod's Apps it reads
-	// under Kubernetes. The daemon sets it at boot whether or not a workflow is configured; a nil
-	// one, and a daemon with no GitHub Apps, names no owner, as an App installed nowhere does.
+	// appOwners names the installed owners whose tokens the role's pod or pane can use.
 	appOwners func(app appauth.AppRole, role claim.Role) []string
 	// owner is the architect that owns a claim on an issue that is not its tree's root, as the
 	// store records the architect claims of the issue's tree at the launch
@@ -195,13 +179,17 @@ type specs struct {
 	hostWorkspaces  bool
 	ensureWorkspace func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
 	// prepareReview fills the issue workspace's shared object store with the two commits a tmux
-	// reviewer's launch reads, base and head, where it lacks them (outbox.ensureReviewObjects,
+	// review role's launch reads, base and head, where it lacks them (outbox.ensureReviewObjects,
 	// through the workflow); nil for a daemon with no workflow. reviewGit is the compiled Git
-	// used for both preparation and the reviewer's reads.
+	// used for both preparation and the review role's reads.
 	prepareReview func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
 	reviewGit     string
-	// reviewCommits binds the recorded head and the forge's base tip to one launch.
-	reviewCommits func(ctx context.Context, issue string) (head, base string, err error)
+	// reviewCommits binds the head selected for a review claim's run and the forge's base tip to
+	// one launch (workflowRuntime.recordedReviewPR), including its preliminary-review and no-run
+	// cases; "" for a claim that reviews no head. raised is when the launch was raised
+	// (supervise.Claim.OwedStartSince), which bounds that launch's wait for a new assignment
+	// (readReviewBase).
+	reviewCommits func(ctx context.Context, issue string, role claim.Role, token claim.Token, raised time.Time) (head, base string, err error)
 	// roleFile is the role a launch composes of repo's role file for role,
 	// `.legion/roles/<role>.md`, at branch, with no text where repo holds none
 	// (workflowRuntime.roleFiles.read), and controllerRoleFile the controller's, from the project's
@@ -362,16 +350,22 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
+	// Whether the role commits in its phase, and so whether it reviews a recorded head, is that one
+	// resolution's answer (claimRole.commits), and the spec carries it to every later reader of this
+	// launch (runtime.SpawnSpec.PhaseCommits).
+	commits := resolved.commits
+	reviews := stepplan.ReviewWorker(c.Role, commits)
 	// A role the deployment or the claim's issue's plan defines runs the model its definition gives
 	// it; Legion's roles name none and run the profile's own (runtime.SpawnSpec.Model). A role the
 	// plan defines runs on Oh My Pi and takes none of the settings the deployment keys by its name
 	// (runtime.SpawnSpec.PlanRole).
 	spec := runtime.SpawnSpec{
-		Env:      map[string]string{},
-		Secrets:  maps.Clone(s.secrets),
-		Model:    resolved.def.Model,
-		Backend:  runtime.Backend(resolved.def.Backend),
-		PlanRole: resolved.source == stepplan.SourcePlan,
+		Env:          map[string]string{},
+		Secrets:      maps.Clone(s.secrets),
+		Model:        resolved.def.Model,
+		Backend:      runtime.Backend(resolved.def.Backend),
+		PlanRole:     resolved.source == stepplan.SourcePlan,
+		PhaseCommits: runtime.PhaseCommits{Known: true, Commits: commits},
 	}
 	// One read of the record, for the repository the launch works, its default branch and the
 	// correction the next task names beside it (addressingFragment): the three are of one row,
@@ -403,8 +397,8 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		}
 	}
 	spec.IssueTrailer = s.issueTrailer(spec.Repository, c.Issue)
-	if c.Role == claim.RoleReviewer && s.reviewCommits != nil && !spec.Repository.IsZero() {
-		spec.ReviewHead, spec.ReviewBase, err = s.reviewCommits(ctx, c.Issue)
+	if reviews && s.reviewCommits != nil && !spec.Repository.IsZero() {
+		spec.ReviewHead, spec.ReviewBase, err = s.reviewCommits(ctx, c.Issue, c.Role, c.Token, c.OwedStartSince())
 		if err != nil {
 			return runtime.SpawnSpec{}, fmt.Errorf("the commits %s reviews: %w", c.Token, err)
 		}
@@ -418,7 +412,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		if err := s.ensureWorkspace(ctx, c.Issue, spec.Repository, spec.DefaultBranch); err != nil {
 			return runtime.SpawnSpec{}, fmt.Errorf("the workspace of %s: %w", c.Token, err)
 		}
-		if c.Role == claim.RoleReviewer {
+		if reviews {
 			if reviewerEnv, err = s.reviewerEnvironment(ctx, c, spec); err != nil {
 				return runtime.SpawnSpec{}, err
 			}
@@ -490,9 +484,9 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		spec.Env = id.Env()
 		spec.Env[runtime.RoleIdentitiesVariable] = runtime.RoleIdentities(identities)
 	}
-	// After the git identity, which replaces spec.Env rather than merging into it: the reviewer's
-	// git is merged into whatever map the launch holds by then. The stall limits are merged after
-	// the fork, onto every launch (SpawnSpec).
+	// After the git identity, which replaces spec.Env rather than merging into it: the review
+	// role's launch inputs are merged into whatever map the launch holds by then. The stall limits
+	// are merged after the fork, onto every launch (SpawnSpec).
 	maps.Copy(spec.Env, reviewerEnv)
 	return spec, nil
 }
@@ -517,38 +511,209 @@ func (s specs) reviewerEnvironment(ctx context.Context, c supervise.Claim, spec 
 	}, nil
 }
 
-func (w *workflowRuntime) recordedReviewPR(ctx context.Context, issue string) (*record.PullRequest, error) {
-	var pr *record.PullRequest
-	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+// recordedReviewPR reads the pull request whose head a claim of role reviews: that of the claim's
+// stored run, the run token runs, or last ran, at the issue's generation (record.Store.RunOfClaim),
+// provided that run's step runs as role. A run of another role reviews no head (reviews false). A
+// task with a run never borrows a sibling's pull request. An ended run keeps the pull request it
+// held while open, except that a custom review step before its task's implementer may follow that
+// task's own later pull request after its headless run ends. A claim with no run at that generation
+// reads the issue's merge pull request (record.Store.MergePullRequestRow). pr is nil where the store
+// records no pull request. While no pull request is recorded, a role of type review that the
+// deployment or the issue's plan defines (the plan's type decides for a name both define) reviews
+// no head at its own step before its task's implementer step, where its claim runs no run, and for
+// an issue with no record. Its own step after that implementer step reviews the pull request that
+// the implementer opened (followsItsImplementer), so it is refused a launch with none, as the
+// built-in reviewer is in every state. Where the pull request so read is not open, the built-in
+// reviewer reviews the one its tree's architect assigned it instead (assignedReviewPR), and
+// assigned says so. Its reads are of one snapshot of the record, at repeatable read. Both
+// reviewHead and reviewCommits read it, so the head that fences delivery is the head the launch
+// reviews.
+func (w *workflowRuntime) recordedReviewPR(ctx context.Context, issue string, role claim.Role, token claim.Token) (pr *record.PullRequest, reviews, assigned bool, err error) {
+	err = store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		pr, err = w.records.PullRequest(ctx, tx, issue)
+		pr, reviews, assigned = nil, false, false
+		if pr, reviews, err = w.runReviewPR(ctx, tx, issue, role, token); err != nil || role != claim.RoleReviewer || !reviews ||
+			(pr != nil && pr.State == record.PullRequestOpen) {
+			return err
+		}
+		pr, assigned, err = w.assignedReviewPR(ctx, tx, issue, pr)
 		return err
 	})
 	if err != nil {
-		return nil, fmt.Errorf("read the pull request of %s: %w", issue, err)
+		return nil, false, false, fmt.Errorf("read the pull request head of %s: %w", issue, err)
 	}
-	return pr, nil
+	return pr, reviews, assigned, nil
 }
 
-// reviewHead reads the local record to fence delivery. It does not call GitHub.
-func (w *workflowRuntime) reviewHead(ctx context.Context, issue string) (string, error) {
-	pr, err := w.recordedReviewPR(ctx, issue)
+// runReviewPR is recordedReviewPR's read of the pull request of the claim's run, in tx.
+func (w *workflowRuntime) runReviewPR(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, token claim.Token) (pr *record.PullRequest, reviews bool, err error) {
+	held, err := w.records.Issue(ctx, tx, issue)
+	if err != nil {
+		return nil, false, err
+	}
+	var run record.Run
+	ran := false
+	if held != nil {
+		if run, ran, err = w.records.RunOfClaim(ctx, tx, issue, held.Generation, token); err != nil {
+			return nil, false, err
+		}
+	}
+	if !ran {
+		if held != nil {
+			if pr, err = w.records.MergePullRequestRow(ctx, tx, issue); err != nil {
+				return nil, false, err
+			}
+		}
+		return pr, pr != nil || !claim.IsDeploymentRole(role), nil
+	}
+	if run.Role != role {
+		return nil, false, nil
+	}
+	if pr, err = w.records.PullRequestRowOfRun(ctx, tx, run.Ref); err != nil {
+		return nil, false, err
+	}
+	// A custom review before implementation can finish before any pull request exists. Once
+	// its task advances, its idle launch can follow that task's subsequently opened pull request.
+	// Later review runs retain their own binding, including an ended run that named none.
+	if pr == nil && run.Mark == record.RunEnded && claim.IsDeploymentRole(role) && run.Ref.Kind() == record.PlaceStep {
+		before, err := w.precedesItsImplementer(ctx, tx, issue, run.Ref.Generation(), run.Ref.Task().String(), run.Ref.Position())
+		if err != nil {
+			return nil, false, err
+		}
+		if before {
+			if pr, err = w.records.PullRequestRowOfTask(ctx, tx, run.Ref.Task()); err != nil {
+				return nil, false, err
+			}
+		}
+	}
+	reviews = pr != nil || !claim.IsDeploymentRole(role)
+	if !reviews && run.Ref.Kind() == record.PlaceStep {
+		reviews, err = w.followsItsImplementer(ctx, tx, issue, run.Ref.Generation(), run.Ref.Place().Task, run.Ref.Position())
+	}
+	return pr, reviews, err
+}
+
+// assignedReviewPR is the pull request the built-in reviewer of issue reviews where the one its
+// run selects, selected, is not open: the pull request its tree's architect assigned it
+// (record.ReviewAssignment) while issue's merge pull request is not open and is still the one that
+// assignment was written beside (its OwnPullRequest, 0 for none), else selected. assigned says
+// whether it is the assignment. The assignment comes before a merged or closed row because an
+// issue keeps that row until a clear of its generation, while the assignment route refuses an
+// issue whose merge pull request is open (api's reviewAssign); an assignment written while issue
+// had none is not read once that pull request opens and merges.
+func (w *workflowRuntime) assignedReviewPR(ctx context.Context, tx pgx.Tx, issue string, selected *record.PullRequest) (pr *record.PullRequest, assigned bool, err error) {
+	own, err := w.records.MergePullRequestRow(ctx, tx, issue)
+	if err != nil || (own != nil && own.State == record.PullRequestOpen) {
+		return selected, false, err
+	}
+	assignment, err := w.records.ReviewAssignmentOf(ctx, tx, issue)
+	if err != nil || assignment == nil {
+		return selected, false, err
+	}
+	ownNumber := 0
+	if own != nil {
+		ownNumber = own.Number
+	}
+	if assignment.OwnPullRequest != ownNumber {
+		return selected, false, nil
+	}
+	assignedPR := assignment.PullRequest()
+	return &assignedPR, true, nil
+}
+
+// followsItsImplementer says whether the step at position of task, in the plan of issue at
+// generation, stands after that task's implementer step.
+func (w *workflowRuntime) followsItsImplementer(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, position int) (bool, error) {
+	planned, err := w.records.Plan(ctx, tx, issue, generation)
+	if err != nil || planned == nil {
+		return false, err
+	}
+	steps := planned.Steps[task]
+	at := slices.IndexFunc(steps, func(step record.PlanStep) bool { return step.Role == string(claim.RoleImplementer) })
+	return at >= 0 && position > steps[at].Position, nil
+}
+
+// precedesItsImplementer distinguishes a headless preliminary review whose task has advanced from
+// a review of code after implementation. A plan with no implementer gives neither relation.
+func (w *workflowRuntime) precedesItsImplementer(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, position int) (bool, error) {
+	planned, err := w.records.Plan(ctx, tx, issue, generation)
+	if err != nil || planned == nil {
+		return false, err
+	}
+	current, found := planned.TaskOf(task)
+	if !found || current.Place.Rank() <= (record.TaskPlace{Kind: record.PlaceStep, Position: position}).Rank() {
+		return false, nil
+	}
+	steps := planned.Steps[task]
+	at := slices.IndexFunc(steps, func(step record.PlanStep) bool { return step.Role == string(claim.RoleImplementer) })
+	return at >= 0 && position < steps[at].Position, nil
+}
+
+// reviewHead reads the local record to fence delivery to a review claim (supervise's
+// Deps.ReviewHead): the head selected by recordedReviewPR, including its preliminary-review
+// exception. It answers "" for a run of another role or a missing pull request, and does not call
+// GitHub.
+func (w *workflowRuntime) reviewHead(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error) {
+	pr, _, _, err := w.recordedReviewPR(ctx, issue, role, token)
 	if err != nil || pr == nil {
 		return "", err
 	}
 	return pr.HeadSHA, nil
 }
 
-func (w *workflowRuntime) reviewCommits(ctx context.Context, issue string) (head, base string, err error) {
-	pr, err := w.recordedReviewPR(ctx, issue)
-	if err != nil {
+// reviewCommits is the head selected by recordedReviewPR and the base tip GitHub answers for it
+// (readReviewBase), for a launch raised at raised (supervise.Claim.OwedStartSince), the zero time
+// where the claim records none. It answers "" and "" for a run of another role, and for a custom
+// review role with no recorded pull request except at its own step after its task's implementer
+// step. Every other missing pull request is refused.
+func (w *workflowRuntime) reviewCommits(ctx context.Context, issue string, role claim.Role, token claim.Token, raised time.Time) (head, base string, err error) {
+	pr, reviews, assigned, err := w.recordedReviewPR(ctx, issue, role, token)
+	if err != nil || !reviews {
 		return "", "", err
 	}
 	if pr == nil {
-		return "", "", fmt.Errorf("no pull request is recorded for %s", issue)
+		return "", "", fmt.Errorf("no pull request is recorded for %s, and no review of a pull request is assigned to it: %w", issue, supervise.ErrNoReviewPullRequest)
 	}
-	base, err = w.readReviewBase(ctx, *pr)
+	base, err = w.readReviewBase(ctx, *pr, assigned, raised)
 	return pr.HeadSHA, base, err
+}
+
+// firstMessageKeepEnds is when the keep of the first message that gave c its claim ends
+// (supervise.Deps.FirstMessageKeepEnds): firstMessageKeepBound after the first-message start
+// (record.SuperviseRequest.FirstMessage) was queued, where that start is c's newest
+// (supervise.Claim.LastStartRow), of the run c's issue stands in, and still queued: the outbox holds
+// it until its message starts a turn of the claim or the keep ends (awaitFirstMessageTurn), so
+// while it is queued the claim's launch is that start's, before the role's step, whose start runs
+// behind it (record's outboxInOrder). The zero time answers every other claim: one no start gave,
+// one whose newest start is a step's, a production check's look or any other start, one whose
+// first-message start has finished, and one whose issue has left that start's run, a next change
+// among them (record.RunKey). The bound is measured from the row's created_at, as the outbox
+// measures it.
+func (w *workflowRuntime) firstMessageKeepEnds(ctx context.Context, c supervise.Claim) (time.Time, error) {
+	var ends time.Time
+	if c.LastStartRow == 0 {
+		return ends, nil
+	}
+	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := w.records.Issue(ctx, tx, c.Issue)
+		if err != nil || issue == nil {
+			return err
+		}
+		run, err := w.records.RoleRun(ctx, tx, c.Token, *issue, c.Role)
+		if err != nil {
+			return err
+		}
+		for _, queued := range run.Queued {
+			if queued.ID == c.LastStartRow && queued.Request.Op == "start" && queued.Request.FirstMessage {
+				ends = queued.QueuedAt.Add(firstMessageKeepBound)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read the first-message start of %s: %w", c.Token, err)
+	}
+	return ends, nil
 }
 
 // roleIdentities is the table of every role's identity a launch of c carries
@@ -705,14 +870,13 @@ func (s specs) issueTrailer(repository ghrepo.Repository, issue string) string {
 	return ""
 }
 
-// stallLimitVariables are the seven numbers a Legion session's turn runs on, in name order: how
+// stallLimitVariables are the six numbers a Legion session's turn runs on, in name order: how
 // many delivered reminders in a row change nothing before the architect is told, the bound for a
 // tool call no deadline judges, the grace over the deadline a call itself declared, how long the
-// worker waits for a reminder after a settle, how long after a resume on an open phase, the gap
-// between the recovery ladder's steps, and how long a reply that said what it waits on buys. A
-// session told none of them runs on the defaults its plugin holds
-// (packages/pi-shared/src/stall-limits.ts), so the daemon passes exactly the ones its own
-// environment holds and no more. Both runtimes forward spec.Env verbatim — a pane's -e pairs
+// worker waits for a reminder after a settle, how long after a resume on an open phase, and the
+// gap between the recovery ladder's steps. A session told none of them runs on the defaults its
+// plugin holds (packages/pi-shared/src/stall-limits.ts), so the daemon passes exactly the ones
+// its own environment holds and no more. Both runtimes forward spec.Env verbatim — a pane's -e pairs
 // (runtime/tmux's panePairs) and a pod launcher's start command (runtime/sandbox's
 // mainEnvironment) — so SpawnSpec, after its fork, is the one seam that serves them all, the
 // controller's launch among them.
@@ -723,7 +887,6 @@ var stallLimitVariables = []string{
 	"LEGION_STALL_REMINDER_MS",
 	"LEGION_STALL_RESUME_MS",
 	"LEGION_STALL_STEP_MS",
-	"LEGION_STALL_WAITING_MS",
 }
 
 // stalePluginInstall is spec.Plugins for c's launch (LEGION-164): the daemon's resolved pair,
@@ -1059,36 +1222,15 @@ type launchRepository struct {
 	Corrected     *RepositoryCorrection
 }
 
-// RepositoriesClause tells an agent how far its GitHub token reaches, as a clause that ends in a
-// full stop and starts in lower case, to follow a worker's `; `: "your role's GitHub App is
-// installed on the owners a, b, and its token reaches every repository of those owners." owners
-// are the owner accounts of the role's own App, lowercased and sorted (specs.appOwners), and not
-// the owners of any list of the project's repositories: since INFRA-2543 a role's reach is its
-// App's installations and no repository list bounds any of it, so naming such a list's owners
-// told an agent its reach was smaller than it is wherever the App reaches an owner the list held
-// nothing of — the case cmd/legion's own gh tests pin, where a repository of such an owner is
-// answered from that owner's directory.
-//
-// It names no repository list: a role's token is its App's own, with no repository narrowing,
-// so the project's repositories are no bound on the work and the list would be a whole
-// installation's worth of names — 216 of them for this deployment's largest owner when that
-// spec was written. What the agent needs is the account its token acts on and that it reaches
-// every repository there; its own issue's repository is named before this clause, and its gh
-// bundle holds a directory per owner.
-//
-// An App installed on no owner, which a deployment with no installation has, is told so
-// plainly, with the GitHub owner the role has, none: a clause that named nothing would read as one
-// the daemon failed to fill, and a controller whose review App is installed on no account is
-// launched on an empty gh bundle (runtime.ErrNoGitHubOwner), so this clause is what tells it that
-// its gh acts as nobody (dispatch://INFRA-4401 A3).
+// RepositoriesClause tells a role which installed accounts its GitHub tokens reach.
 func RepositoriesClause(owners []string) string {
 	if len(owners) == 0 {
 		return "your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."
 	}
 	if len(owners) == 1 {
-		return "your role's GitHub App is installed on the owner " + owners[0] + ", and its token reaches every repository of that owner."
+		return "your role's GitHub App is installed on the owner " + owners[0] + ", and its token reaches every repository its installation holds there."
 	}
-	return "your role's GitHub App is installed on the owners " + strings.Join(owners, ", ") + ", and its token reaches every repository of those owners."
+	return "your role's GitHub App is installed on the owners " + strings.Join(owners, ", ") + ", and its token reaches every repository its installation holds there."
 }
 
 // RepositoriesSentence is RepositoriesClause as a sentence of its own, for the controller's

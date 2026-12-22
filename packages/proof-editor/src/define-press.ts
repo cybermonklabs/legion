@@ -15,10 +15,11 @@ import { readThePage } from "./progressive-build";
  * ProseMirror's reads the page before a key: a Define pressed right after the reader selected
  * finds `view.state.selection` still the one from before, empty or over other words.
  *
- * What the read takes. `readThePage` reads nothing while a DOM change waits, and the DOM
- * observer's `flush` it calls reads the page's selection into a view only read only where that
- * selection lies in the view, and into an editable one only while it has the focus, so a
- * selection elsewhere on the page is never taken for the view's.
+ * What the read takes. In a view only read, `readThePage` reads even while a DOM change waits,
+ * because such a view's `flush` reads no DOM change. It reads the page's selection into the view
+ * only where both ends of that selection lie in the view. Into an editable view it reads only
+ * while that view has the focus and no DOM change waits. So a selection elsewhere on the page is
+ * never taken for the view's.
  */
 export function selectionToDefine(view: EditorView): MarkRange | null {
   readThePage(view);

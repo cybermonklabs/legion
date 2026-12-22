@@ -1,0 +1,24 @@
+kind: Changed
+body: |-
+  Each rule of Go code that a test of the Dispatch server (`cmd/dispatch`, `internal/dispatch`) held
+  by parsing the module's Go source is now a `go/analysis` analyzer under `internal/lint/<name>`,
+  and the test is gone, except the `t.Parallel` rule, which golangci-lint's `paralleltest` checks
+  in the quality report.
+  `cmd/code-rules` runs every analyzer of `lint.Analyzers`; the Bazel test
+  `//packages/envoy:code_rules_vet` runs it as `go vet -vettool` over the module for linux, once for
+  each build tag set that `.github/scripts/go_build_tags.py` prints, and fails on a finding, which
+  names the file, the line and the analyzer. It starts from an empty Go build cache, since a vet
+  result's cache key holds only the files the build compiles and some analyzers also read the files
+  it leaves out. The analyzers' own tests are the `go_test` targets of `internal/lint`.
+  The rules over the whole server program (the copy-lock order, keyed writes, fixture imports,
+  decision blocks, the `/api/v2` raw query and projection writes) are judged in the pass of each
+  `main` package and each test package, from a summary of each package that its facts carry. An
+  allowlist a deleted test kept is now exported data of its analyzer's package. The new analyzer
+  `testsleep` counts the sleeps of each server test file and server test helper (a call of
+  `time.Sleep` or `testwait.Pause`, a reference that takes either function as a value, such as
+  `f := time.Sleep`, and a statement that only receives from `time.After` or `time.Tick`) and
+  reports each sleep past the count that `internal/lint/testsleep/sleeps.txt` gives its file; a pull
+  request that removes sleeps lowers or deletes its own lines.
+time: 2026-12-03T10:48:43Z
+custom:
+    Issue: INFRA-7379

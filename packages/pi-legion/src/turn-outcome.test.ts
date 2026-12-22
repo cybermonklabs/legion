@@ -289,7 +289,7 @@ test("a run stopped before appending a message posts its own outcome", async () 
 });
 
 // The host drops its saved end when a new run starts after a background-job wait
-// (`agent-session.ts:7111-7117`). An expired deadline can stop that run before it executes an
+// (`agent-session.ts:6999-7005`). An expired deadline can stop that run before it executes an
 // unanswered tool call, leaving the previous reply last. Its end is the new run's, not a
 // republication.
 test("a run after a job wait that appends no reply posts its own outcome", async () => {
@@ -769,8 +769,8 @@ test("a prompt that arrives during an unprompted turn is the next turn's, not th
   ]);
 });
 
-/** OpenAI's cyber-policy refusal as Oh My Pi records it: a gateway's 503, or none for a request
- * the host held after one. The words are the provider's, which this plugin never reads itself. */
+/** OpenAI's cyber-policy refusal as Oh My Pi records it: a gateway's 503, or one with no status.
+ * The words are the provider's, which this plugin never reads itself. */
 function cyberRefused(errorStatus?: number): AgentEndEvent {
   return {
     messages: [
@@ -793,10 +793,12 @@ const marksCyberRefusals = async (message: unknown) =>
   message.errorMessage.includes("cyber_policy");
 
 // The daemon reads a turn with no prompt result from its report alone, and the status of a
-// cyber-policy refusal says nothing it can act on: a gateway relays it as a 503, and a request
-// the host held after one has none. So the report carries the class the host's own classifier
-// gives the refused message (`isCyberPolicyRefusal`, the reading that sets a prompt result's
-// `code`), and the daemon fails the claim on it rather than sending the session another prompt.
+// cyber-policy refusal says nothing it can act on: a gateway relays it as a 503 or a 400. So the
+// report carries the class the host's own classifier gives the refused message
+// (`isCyberPolicyRefusal`, the reading that sets a prompt result's `code`), and the daemon fails
+// nothing for it, whatever the status: the claim stays live in the same session
+// (`TestACyberPolicyRefusalEndsOnlyItsTurnOnEitherPath` in
+// `packages/daemon/internal/supervise/cyberpolicy_test.go`).
 test("a refused turn the host classes as OpenAI's cyber-policy refusal is reported with its code", async () => {
   const { report, runStarted, posted, classified } = rig({
     cyberPolicyRefusal: marksCyberRefusals,
@@ -840,11 +842,11 @@ test("a dropped hook continuation reports the original refusal and status once",
 });
 
 // The host publishes the end of a run that appended no reply with the whole context, so its last
-// assistant message is the run before's (`AgentSession.#settleAgentEnd`). The
-// daemon fails a claim for a `cyber_policy` refusal of an unprompted turn, so that run must not
-// carry the earlier refusal: its `session_stop` pass, with no reply, says it has none. It recorded
-// its input and sent no request, so it reports refused in this plugin's words, with neither that
-// refusal's code nor its status.
+// assistant message is the run before's (`AgentSession.#settleAgentEnd`). The daemon logs a refused
+// turn's code and status, and builds the `provider-errors` notice's cause from them, so that run
+// must not carry the earlier refusal: its `session_stop` pass, with no reply, says it has none. It
+// recorded its input and sent no request, so it reports refused in this plugin's words, with
+// neither that refusal's code nor its status.
 test("a run stopped before replying reports no earlier cyber-policy refusal", async () => {
   const { report, runStarted, stopPassed, posted } = rig({
     cyberPolicyRefusal: marksCyberRefusals,

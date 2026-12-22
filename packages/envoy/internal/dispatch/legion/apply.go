@@ -11,13 +11,13 @@ package legion
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // callRead is the read a message that project's cursor finishes unapplied as a message of a store
@@ -78,7 +78,7 @@ type messageAttempt struct {
 	msg     *natsgo.Msg
 	// seq is the message's sequence in the stream, which names it as the message that holds its
 	// project's owed read (cursor.readHolder), and delivered how many times this durable has
-	// delivered it, which the log lines name: a take-over creates the durable again and starts it
+	// delivered it, which the log lines name: a take-over that creates the durable again starts it
 	// again at 1, so the hold's own count is the cursor's (stateMaxHolds). Both are read off the
 	// message's JetStream metadata (deliveryOf).
 	seq       int64
@@ -210,9 +210,9 @@ func (in *Intake) readRefused(ctx context.Context, attempt *messageAttempt) (out
 // integrity constraint violation. nil for every other error, a lost connection, a lock timeout
 // or a statement a trigger raised among them, which a retry may write.
 func refusedForGood(err error) *pgconn.PgError {
-	var refusal *pgconn.PgError
-	if errors.As(err, &refusal) && (strings.HasPrefix(refusal.Code, "22") || strings.HasPrefix(refusal.Code, "23")) {
-		return refusal
+	s := store.ReadSQLState(err)
+	if s.DataException() || s.IntegrityConstraintViolation() {
+		return s.PgError()
 	}
 	return nil
 }

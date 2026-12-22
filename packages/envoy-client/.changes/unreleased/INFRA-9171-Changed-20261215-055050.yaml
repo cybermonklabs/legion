@@ -1,0 +1,5 @@
+kind: Changed
+body: '`dispatch artifact-delete` says that a removal is permanent and promises no restore: "Removed <name> permanently: Dispatch keeps no row of it, and its name takes a new upload." A document already marked deleted prints that the delete changed nothing and that this Dispatch does not restore documents yet. `dispatch artifact-restore` prints Dispatch''s `409 RESTORE_NOT_AVAILABLE` and exits non-zero.'
+time: 2026-12-15T05:50:50.576338430Z
+custom:
+    Issue: INFRA-9171

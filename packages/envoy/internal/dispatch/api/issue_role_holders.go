@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -251,7 +252,9 @@ func legionRoleTokenOf(key, role string) string {
 }
 
 // isIssueDaemon reports whether actor writes the records of the issue key: its step records, their
-// ratings and experiments, its plans and its role holders. The Legion daemon of the issue's project
+// ratings and experiments, its plans, its role holders and, asked with the issue's own daemon
+// session on that daemon's broker token, the step_session of its handoffs (handoffStepSession).
+// The Legion daemon of the issue's project
 // writes them as legionDaemonSessionOf(key), with one of two credentials: its own broker token,
 // which proves that session and holds model.ScopeLegionStatus, the scope the broker grants to a
 // daemon's own token alone; or a credential that acts for no person, which names that session in
@@ -291,6 +294,16 @@ func (s *server) isIssueDaemon(r *http.Request, actor model.Actor, key string) b
 	session, proved := s.callerSession(r)
 	named, ok := s.callerProject(r)
 	return proved && session == actor.ID && ok && named == project && s.callerHoldsScope(r, model.ScopeLegionStatus)
+}
+
+// provesIssueDaemon is whether credential is the own broker token of the Legion daemon of the
+// issue key's project: it holds legion-status, which the broker grants to a daemon's token alone,
+// and proves that daemon's session. Such a token's actor is the session it proves. Another
+// project's daemon, which isIssueDaemon takes as a writer of the issue's records, does not prove
+// it, and neither does a credential that acts for no person, which proves no session: its body
+// can name any.
+func provesIssueDaemon(credential *model.Credential, key string) bool {
+	return credential != nil && credential.Holds(model.ScopeLegionStatus) && credential.Session == legionDaemonSessionOf(key)
 }
 
 // heldRole is the role that session holds on issueKey, and "" when it holds none. An empty session
@@ -443,26 +456,11 @@ func (s *server) putIssueRoleHolders(w http.ResponseWriter, r *http.Request) {
 	putIssueRoleHoldersFrom(s, w, r, input.asSetInput(), v1RoleHolderShape, false)
 }
 
-// compareRoleHolderOrder orders holders as the role-holder reads answer them: Legion's roles in the
-// order of legionclaim.Roles first (array_position), every other role after them by name, then
-// session.
+// compareRoleHolderOrder orders holders as the role-holder reads answer them: by role
+// (legionclaim.CompareRoles: Legion's roles in the order of legionclaim.Roles first, as
+// array_position orders them, every other role after them by name), then session.
 func compareRoleHolderOrder(aRole, aSession, bRole, bSession string) int {
-	ai, bi := slices.Index(legionclaim.Roles, aRole), slices.Index(legionclaim.Roles, bRole)
-	switch {
-	case ai >= 0 && bi >= 0 && ai != bi:
-		if ai < bi {
-			return -1
-		}
-		return 1
-	case ai >= 0 && bi < 0:
-		return -1
-	case ai < 0 && bi >= 0:
-		return 1
-	}
-	if aRole != bRole {
-		return strings.Compare(aRole, bRole)
-	}
-	return strings.Compare(aSession, bSession)
+	return cmp.Or(legionclaim.CompareRoles(aRole, bRole), strings.Compare(aSession, bSession))
 }
 
 // foldWins reports whether a holder beats another for its role's one row in issue_role_holders: the

@@ -148,7 +148,8 @@ func (s *server) refreshMerge(ctx context.Context, fills *mergeTimeFills, repo s
 
 // newerMerge orders merged pull requests newest merge first, as delivery lists them: the later
 // time of merge first, a row holding no time after every row that holds one, and the higher number
-// first between two of one time or of none.
+// first between two of one time or of none. Rows of one time and one number keep delivery's
+// order (delivery.NewestMergeFirst) through inMergeOrder's stable sort.
 func newerMerge(a, b delivery.MergeTime) int {
 	switch {
 	case a.MergedAt != nil && b.MergedAt != nil && !a.MergedAt.Equal(*b.MergedAt):

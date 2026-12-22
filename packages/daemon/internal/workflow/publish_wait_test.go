@@ -46,7 +46,7 @@ func TestEachChangeOfTheWaitIsDueAtOnce(t *testing.T) {
 }
 
 // The same rule where the change is a withdrawal, whose version close-wait.md must show before
-// the withdrawal is taken out of the stored wait (ClearWaitWithdrawals). The close still waits for
+// the withdrawal is taken out of the stored wait (ClearWaitShown). The close still waits for
 // a check with no result, so the withdrawal writes a new wait that holds it as withdrawn, and the
 // row on its backoff is made due: the withdrawal's version reaches Dispatch at once, not when the
 // backoff runs out.

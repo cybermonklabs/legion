@@ -254,17 +254,22 @@ export function carriedBlocks(
 }
 
 /** The block ids a save held to `etag` carries, given `followed`, the comment's blocks as the
- *  editor followed them, and `body`, the text the save sends: where each carried id starts in
- *  `body` once trimmed. None when the editor follows no blocks, when they were read under another
- *  ETag than the one the save is held to, or when the spans are no longer offsets into `body`;
- *  the server then keeps each block's id by its text. Worked out once, at the press, and kept with
- *  the send (`SentEdit.blocks`), so a Retry and a reload send exactly what its first attempt
- *  did. */
+ *  editor followed them, and `sent`, the text the save sends (`sentBody`): where each carried id
+ *  starts in `sent`, the field's text trimmed. This build sends every edit trimmed
+ *  (`EDIT_TRIMS_BODY`), and `carriedBlocks` measures in the trimmed text alone, whatever that value
+ *  holds: a release that sends edits as written must also measure the ids in the text as written,
+ *  or each edit with whitespace at its ends goes with no ids.
+ *  None when the editor follows no blocks, when they were read under another ETag than the one
+ *  the save is held to, or when the spans are no longer offsets into `sent`; the server then
+ *  keeps each block's id by its text. Worked out once, at the press, and kept with the send
+ *  (`SentEdit.blocks`), so a Retry and a reload send exactly what its first attempt did - a
+ *  reload into the build before this one too, which makes the save from that record trimmed with
+ *  these ids. */
 export function editBlocks(
   etag: string,
   followed: FollowedBlocks | undefined,
-  body: string
+  sent: string
 ): CarriedBlock[] | undefined {
   if (followed === undefined || followed.etag !== etag) return undefined;
-  return carriedBlocks(followed.spans, followed.value, body.trim());
+  return carriedBlocks(followed.spans, followed.value, sent);
 }

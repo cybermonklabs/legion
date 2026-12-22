@@ -21,7 +21,7 @@ const shortcutTest = stubbed(async () => ({
   rows: 1,
 }));
 
-test("over an issue page the drawer opens from the header, keeps its page, and Escape returns focus to the button @pr", async ({
+test("over an issue page the drawer opens from the header, keeps its page, and Escape returns focus to the button", async ({
   page,
   scene,
 }, testInfo) => {
@@ -55,7 +55,7 @@ test("over an issue page the drawer opens from the header, keeps its page, and E
 // panel it opens takes the whole screen rather than the side panel the row above opens. What
 // the drawer does once open is that row's, at any width, so this row's own claim is the phone
 // layout's and it says so with its ` @phone-only` tag, which `stub` inverts.
-test("on a phone the inbox drawer opens from the compact top bar and covers the screen @phone @phone-only @pr", async ({
+test("on a phone the inbox drawer opens from the compact top bar and covers the screen @phone @phone-only", async ({
   page,
   scene,
 }, testInfo) => {
@@ -70,7 +70,7 @@ test("on a phone the inbox drawer opens from the compact top bar and covers the 
 });
 
 shortcutTest(
-  "`i` toggles the drawer, is listed in ?, and is not offered on the Inbox page itself @pr",
+  "`i` toggles the drawer, is listed in ?, and is not offered on the Inbox page itself",
   async ({ page, scene }, testInfo) => {
     await page.goto("/agents");
     await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();

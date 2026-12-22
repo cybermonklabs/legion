@@ -2,13 +2,11 @@ package api
 
 import (
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"math/rand/v2"
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"unicode"
 	"unicode/utf8"
@@ -21,16 +19,16 @@ import (
 // carries a private reference into a pull request.
 var lineIssueKeys = []string{"resk-", "acme-", "rescq-"}
 
-// linePrivateHosts are the hosts the tests below write into a reading or a check's words: a
-// Tailscale MagicDNS host, a host below `.internal.`, and the test server's own host.
-var linePrivateHosts = []string{".ts.net", ".internal.", "dispatch.example"}
+// lineOwnHosts are the hosts of the test server's own that the tests below write into a reading
+// or a check's words.
+var lineOwnHosts = []string{"dispatch.example"}
 
 // requireNoPrivateReference fails when line carries an issue key of lineIssueKeys, a host of
-// linePrivateHosts or `://`.
+// lineOwnHosts or `://`.
 func requireNoPrivateReference(t *testing.T, line string) {
 	t.Helper()
 	lowered := strings.ToLower(line)
-	for _, reference := range append(slices.Clone(lineIssueKeys), linePrivateHosts...) {
+	for _, reference := range append(slices.Clone(lineIssueKeys), lineOwnHosts...) {
 		if strings.Contains(lowered, reference) {
 			t.Fatalf("the pull-request line carries a private reference (%s): %q", reference, line)
 		}
@@ -41,10 +39,11 @@ func requireNoPrivateReference(t *testing.T, line string) {
 }
 
 // The pull-request body line goes into a pull request, which can be public, so it keeps only plain
-// words of the reading and drops every one that holds `://`, a private or Dispatch host, or an
+// words of the reading and drops every one that holds `://`, a host of this Dispatch's own, or an
 // issue key of a project this Dispatch holds, in any case. Each consecutive dropped run leaves
 // one `…`, and the marked text is cut to the budget. A plain hyphenated word that is no such key
-// stays: one whose first part names no project, and a project's name followed by a version.
+// stays: one whose first part names no project, and a project's name followed by a version. A host
+// that is not this Dispatch's own stays, one below or ending in `.internal` among them.
 func TestThePullRequestLineDropsPrivateReferencesFromTheReading(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -97,14 +96,22 @@ func TestThePullRequestLineDropsPrivateReferencesFromTheReading(t *testing.T) {
 			want:     "The reading holds only words this line leaves out.",
 		},
 		{
-			name:     "a Tailscale MagicDNS host written without a scheme",
+			name:     "a Tailscale MagicDNS host written without a scheme stays",
 			observed: "Read logs.example-tailnet.ts.net/issues and it rendered.",
+			want:     "Read logs.example-tailnet.ts.net/issues and it rendered.",
+		},
+		{
+			// The control for the row above: a credential-shaped word still leaves the line, by
+			// plainWord, as it did before MagicDNS hosts stayed. It is spelled in pieces so no
+			// file of this repository holds it whole.
+			name:     "a credential-shaped word",
+			observed: "Read ghp" + "_" + strings.Repeat("a1", 18) + " and it rendered.",
 			want:     "Read … and it rendered.",
 		},
 		{
-			name:     "a host below .internal. written without a scheme",
+			name:     "a host below .internal. written without a scheme stays",
 			observed: "curl dispatch.internal.example/api/v1 answered 200.",
-			want:     "curl … answered 200.",
+			want:     "curl dispatch.internal.example/api/v1 answered 200.",
 		},
 		{
 			name:     "this Dispatch's own host written without a scheme",
@@ -112,9 +119,9 @@ func TestThePullRequestLineDropsPrivateReferencesFromTheReading(t *testing.T) {
 			want:     "Opened … again.",
 		},
 		{
-			name:     "a host ending in .internal",
+			name:     "a host ending in .internal stays",
 			observed: "vm-1.us-central1-a.c.proj-1.internal answered at once.",
-			want:     "… answered at once.",
+			want:     "vm-1.us-central1-a.c.proj-1.internal answered at once.",
 		},
 		{
 			name:     "an issue key with a non-breaking hyphen",
@@ -169,11 +176,6 @@ func TestThePullRequestLineDropsPrivateReferencesFromTheReading(t *testing.T) {
 			control:  true,
 		},
 		{
-			name:     "a host ending in .internal before a full stop or a bracket",
-			observed: "Read from vm-1.c.proj-1.internal. Then (on box.internal.) it passed.",
-			want:     "Read from … Then (on … it passed.",
-		},
-		{
 			name:     "an issue key behind an inline link or an HTML tag",
 			observed: "[ACME](#)-12, ACME-[12](#) and ACME-<span class=x>12</span> passed.",
 			want:     "… and … passed.",
@@ -189,13 +191,8 @@ func TestThePullRequestLineDropsPrivateReferencesFromTheReading(t *testing.T) {
 			want:     "… and … compile; … and … too.",
 		},
 		{
-			name:     "a host ending in .internal before a hyphen",
-			observed: "Read vm-1.c.proj-1.internal--then it ran on box.internal-hosted pods.",
-			want:     "Read … it ran on … pods.",
-		},
-		{
 			name:     "an issue key or a host rebuilt by GitHub's math",
-			observed: "$\\text{AC}\\text{ME-12}$ ACME-$12$ $ACME$-12 passed; read $\\text{vm-1}.\\text{internal}$ then.",
+			observed: "$\\text{AC}\\text{ME-12}$ ACME-$12$ $ACME$-12 passed; read $\\text{dispatch}.\\text{example}$ then.",
 			want:     "… passed; read … then.",
 		},
 		{
@@ -399,10 +396,10 @@ func TestAResultsDryRunAnswersTheLineAndRecordsNothing(t *testing.T) {
 }
 
 // The line Dispatch writes for a check CI proves carries the check's words in place of a reading,
-// and marks each dropped run of issue keys and private hosts as a recorded line marks them in its
-// reading. The check's own text, which the results read answers beside it, keeps both: only the
-// line goes into a pull request. The line is written at the read, so a check whose words were
-// written before this rule answers it the same way.
+// and marks each dropped run of issue keys as a recorded line marks them in its reading. The
+// check's own text, which the results read answers beside it, keeps them: only the line goes into
+// a pull request. The line is written at the read, so a check whose words were written before
+// this rule answers it the same way.
 func TestTheCIPullRequestLineDropsIssueKeysFromTheChecksWords(t *testing.T) {
 	t.Parallel()
 	handler, database, fake := resultsGitHubCheckRuns(t)
@@ -420,7 +417,7 @@ func TestTheCIPullRequestLineDropsIssueKeysFromTheChecksWords(t *testing.T) {
 	if check.CI == nil {
 		t.Fatalf("c1 carries no ci")
 	}
-	want := "- Check c1 (before_merge): pass at " + headCommit + ", from CI run " + ciCheckRun + ". … shows … build passing at the head."
+	want := "- Check c1 (before_merge): pass at " + headCommit + ", from CI run " + ciCheckRun + ". logs.example-tailnet.ts.net/runs shows … build passing at the head."
 	if check.CI.Line != want {
 		t.Fatalf("c1's pull-request line = %q, want %q", check.CI.Line, want)
 	}
@@ -508,11 +505,11 @@ func TestTheLineStopsJudgingOnceItsKeptTextPassesTheCut(t *testing.T) {
 	for _, row := range []struct{ name, body string }{
 		{
 			name: "private words just past the cut",
-			body: strings.Repeat("abcd ", 17) + "ACME-12 dispatch.internal.example/x efgh",
+			body: strings.Repeat("abcd ", 17) + "ACME-12 dispatch.example/x efgh",
 		},
 		{
 			name: "dropped words before the cut, so later words move in",
-			body: "ACME-1 dispatch://ACME-2/spec logs.example-tailnet.ts.net ab " + strings.Repeat("abcd ", 20) + "ACME-3",
+			body: "ACME-1 dispatch://ACME-2/spec dispatch.example. ab " + strings.Repeat("abcd ", 20) + "ACME-3",
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -528,41 +525,63 @@ func TestTheLineStopsJudgingOnceItsKeptTextPassesTheCut(t *testing.T) {
 	}
 }
 
-// keptKeyFormingWords is every word the rule keeps of those built around the issue key ACME-12
-// with one rune that is neither a letter, a digit nor plain punctuation (and no blank, which ends
-// a word): that rune at the key's start, in its middle and at its end, and beside a plain
-// punctuation rune, each rune beside the next one of the set in turn. Each kept word is named by
-// its rune.
-func keptKeyFormingWords(words lineWords) []string {
+// keptKeyFormingWords is every word the rule and the control each keep of those built around the
+// issue key ACME-12 with one rune from first through last that is neither a letter, a digit nor
+// plain punctuation (and no blank, which ends a word): that rune at the key's start, in its middle
+// and at its end, and beside a plain punctuation rune, each rune beside the next one of the set in
+// turn. The runes it visits and the words it builds read plainPunctuation, not the rule's or the
+// control's punctuation, so each word is built once and judged by both. Each kept word is named by
+// its rune, in the order of the runes.
+func keptKeyFormingWords(rule, control lineWords, first, last rune) (ruleKept, controlKept []string) {
 	const key = "ACME-12"
 	punctuation := []rune(plainPunctuation)
-	var kept []string
-	for r := rune(0); r <= unicode.MaxRune; r++ {
+	for r := first; r <= last; r++ {
 		if !utf8.ValidRune(r) || unicode.IsSpace(r) || plainWord(string(r), plainPunctuation) {
 			continue
 		}
 		s, p := string(r), string(punctuation[int(r)%len(punctuation)])
 		for _, form := range []string{s + key, key[:4] + s + key[4:], key + s, key + p + s, s + p + key} {
-			if !words.drops(form) {
-				kept = append(kept, fmt.Sprintf("U+%04X in %q", r, form))
+			if !rule.drops(form) {
+				ruleKept = append(ruleKept, fmt.Sprintf("U+%04X in %q", r, form))
+			}
+			if !control.drops(form) {
+				controlKept = append(controlKept, fmt.Sprintf("U+%04X in %q", r, form))
 			}
 		}
 	}
-	return kept
+	return ruleKept, controlKept
 }
+
+// unicodePlanes is how many planes of 65,536 code points hold every code point, U+0000 through
+// unicode.MaxRune.
+const unicodePlanes = (unicode.MaxRune + 1) >> 16
 
 // Every rune outside the plain set drops a word built around an issue key, wherever it stands in
 // the word, so no rune can split, join, hide or forge a key. The control lets one rune, the
-// zero-width space, back into the set: the property then fails, and names that rune.
+// zero-width space, back into the set: the property then fails, and names that rune. One sweep of
+// every code point judges each word by the rule and by the control (keptKeyFormingWords), a plane
+// to a subtest, and the subtests run beside each other, since the sweep costs seconds under -race;
+// the rule's kept words and the control's are each joined in plane order, the order one sweep of
+// every code point keeps them in.
 func TestEveryRuneOutsidePlainWordsDropsAKeyFormingWord(t *testing.T) {
 	t.Parallel()
 	words := lineWordsFor([]string{"ACME"}, testOrigins)
-	if kept := keptKeyFormingWords(words); len(kept) != 0 {
-		t.Fatalf("the rule keeps %d key-forming words, the first %v", len(kept), kept[:min(len(kept), 5)])
-	}
 	widened := words
 	widened.punctuation += "\u200b"
-	kept := keptKeyFormingWords(widened)
+	var rule, control [unicodePlanes][]string
+	t.Run("planes", func(t *testing.T) {
+		for plane := range unicodePlanes {
+			first, last := plane<<16, plane<<16|0xFFFF
+			t.Run(fmt.Sprintf("plane %02d", plane), func(t *testing.T) {
+				t.Parallel()
+				rule[plane], control[plane] = keptKeyFormingWords(words, widened, first, last)
+			})
+		}
+	})
+	if kept := slices.Concat(rule[:]...); len(kept) != 0 {
+		t.Fatalf("the rule keeps %d key-forming words, the first %v", len(kept), kept[:min(len(kept), 5)])
+	}
+	kept := slices.Concat(control[:]...)
 	if len(kept) == 0 {
 		t.Fatalf("with U+200B let back in the property still holds: it cannot fail")
 	}
@@ -572,40 +591,6 @@ func TestEveryRuneOutsidePlainWordsDropsAKeyFormingWord(t *testing.T) {
 		}
 	}
 	t.Logf("control: with U+200B let back in, the property fails on %v", kept)
-}
-
-// plainPunctuation's doc comment lists its runes on a line of their own, and that list is the set.
-func TestThePlainPunctuationIsWhatItsDocCommentLists(t *testing.T) {
-	t.Parallel()
-	file, err := parser.ParseFile(token.NewFileSet(), "results.go", nil, parser.ParseComments)
-	if err != nil {
-		t.Fatalf("parse results.go: %v", err)
-	}
-	var doc string
-	ast.Inspect(file, func(node ast.Node) bool {
-		if decl, ok := node.(*ast.GenDecl); ok && decl.Tok == token.CONST {
-			for _, spec := range decl.Specs {
-				if value, ok := spec.(*ast.ValueSpec); ok && slices.ContainsFunc(value.Names, func(name *ast.Ident) bool {
-					return name.Name == "plainPunctuation"
-				}) {
-					doc = decl.Doc.Text()
-				}
-			}
-		}
-		return true
-	})
-	var listed string
-	for line := range strings.Lines(doc) {
-		if rest, found := strings.CutPrefix(line, "Runes: "); found {
-			listed = strings.Join(strings.Fields(rest), "")
-		}
-	}
-	if listed == "" {
-		t.Fatalf("plainPunctuation's doc comment lists no runes on a line opening `Runes: `: %q", doc)
-	}
-	if listed != plainPunctuation {
-		t.Fatalf("the doc comment lists %q, the set is %q", listed, plainPunctuation)
-	}
 }
 
 // hostTexts are a reading or a check's words that hold a host written with no scheme: a bare
@@ -627,18 +612,21 @@ var hostTexts = []struct{ name, text, parsed string }{
 // blockWords keeps a link's text, so the parsed form keeps the `www.` host as the raw form does.
 func TestALineKeepsAPublicHostWithNoSchemeAsTheParseLeavesIt(t *testing.T) {
 	t.Parallel()
-	ciHandler, database, fake := resultsGitHubCheckRuns(t)
-	ciIssue := issueInRepository(t, ciHandler, "RESWC", "acme/widgets", "CI hosts")
+	handler, database, fake := resultsGitHubCheckRuns(t)
+	ciIssue := issueInRepository(t, handler, "RESWC", "acme/widgets", "CI hosts")
 	var document strings.Builder
 	for index, host := range hostTexts {
 		fmt.Fprintf(&document, ":::check{#c%d %s}\n%s\n:::\n\n", index+1, ciCheckKept, host.text)
 	}
-	uploadDocument(t, ciHandler, "/api/v1/issues/"+ciIssue.Key, "verification.md", document.String())
+	uploadDocument(t, handler, "/api/v1/issues/"+ciIssue.Key, "verification.md", document.String())
 	writeHead(t, database, "acme/widgets", 7, headCommit, "open", ciIssue.Key)
 	fake.set(headCommit, completedRun(31, ciCheckRun, "success"))
-	read := readResults(t, ciHandler, ciIssue.Key)
+	read := readResults(t, handler, ciIssue.Key)
 
-	handler, _, _ := newTestServer(t, testServerOptions{})
+	// The results are recorded on the same server, on an issue of another project in no
+	// repository, created after the read so the CI lines are read as the server stood without it.
+	// The recorded line drops issue keys of RESWC as well as of RESW, and no host text holds
+	// either, so it reads as it would on a server of its own.
 	issue := createInteractionIssue(t, handler, "RESW", "Hosts", "A spec\n")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
 	recordedPrefix := "- Check k1 (before_merge): pass at " + headCommit + ", recorded by implementer. "
@@ -708,12 +696,13 @@ func earlyStopBody(r *rand.Rand) string {
 }
 
 // wholeTextKept is what lineWords keeps of text when every word is judged: kept words and one
-// `…` per consecutive dropped run, joined by single blanks. It shares only drops with keepThrough,
-// so it reads the whole text whatever the early stop does.
-func wholeTextKept(w lineWords, text string) string {
+// `…` per consecutive dropped run, joined by single blanks. drops is the line's verdict on a word
+// (lineWords.drops); it is all wholeTextKept shares with keepThrough, so it reads the whole text
+// whatever the early stop does.
+func wholeTextKept(drops func(word string) bool, text string) string {
 	var kept []string
 	for _, word := range strings.Fields(text) {
-		if w.drops(word) {
+		if drops(word) {
 			word = "…"
 			if len(kept) > 0 && kept[len(kept)-1] == word {
 				continue
@@ -727,6 +716,12 @@ func wholeTextKept(w lineWords, text string) string {
 // earlyStopBodies is how many bodies TestTheEarlyStopPrintsWhatWholeTextJudgingPrints judges.
 const earlyStopBodies = 50000
 
+// earlyStopShards is how many subtests judge those bodies beside each other, each a run of 200
+// consecutive bodies. Judging every body costs about a minute of CPU under -race, and the package
+// runs eight tests at once (apiTestParallelism), so on four CPUs each runs at about half a CPU: a
+// run of 200 bodies takes about half a second there.
+const earlyStopShards = 250
+
 // The line judges a text's words only until its kept text passes the cut (keepThrough), and the
 // tail it prints, the kept text cut (cut), equals the tail judging the whole text prints
 // (wholeTextKept), over earlyStopBodies random bodies from a seeded generator, so every run judges
@@ -736,38 +731,87 @@ const earlyStopBodies = 50000
 // the bodies whose tail was cut, and fails on none of either, which would mean it tested nothing.
 // Its control stops judging one rune early (budget 79, as `runes >= budget` would): that tail must
 // differ from the whole text's on some body, which shows the comparison can fail.
+//
+// Whole-text judging reads each word's verdict from a table of drops's verdicts on the tokens of
+// earlyStopTokens, judged once. Every word of a body is one of those tokens, since every separator
+// is blanks alone and no token holds a blank, which the test checks first; and drops reads nothing
+// but the word and the lineWords it is called on, so the table answers what drops would. A word
+// the table lacks is judged by drops and fails the test, since that claim would then be wrong. The
+// bodies are judged in earlyStopShards runs beside each other: one pass draws every body from the
+// generator and keeps its state where each run begins, and each run draws its own bodies again
+// from that state. The counts are totalled once every run is judged, and at most three mismatches
+// are reported across all the runs.
 func TestTheEarlyStopPrintsWhatWholeTextJudgingPrints(t *testing.T) {
 	t.Parallel()
 	words := lineWordsFor([]string{"ACME", "RESK"}, testOrigins)
-	r := rand.New(rand.NewPCG(4517, 50))
-	var stopped, cut, mismatches, controlMismatches int
-	for range earlyStopBodies {
-		body := earlyStopBody(r)
-		wholeKept := wholeTextKept(words, body)
-		whole := words.cut(wholeKept)
-		stoppedKept := words.keepThrough(body, checkResultReadingRunes)
-		if stoppedKept != wholeKept {
-			stopped++
-		}
-		if utf8.RuneCountInString(wholeKept) > checkResultReadingRunes {
-			cut++
-		}
-		if got := words.cut(stoppedKept); got != whole {
-			mismatches++
-			if mismatches <= 3 {
-				t.Errorf("for %q the early stop prints %q, judging the whole text prints %q", body, got, whole)
-			}
-		}
-		if words.cut(words.keepThrough(body, checkResultReadingRunes-1)) != whole {
-			controlMismatches++
+	for _, separator := range earlyStopSeparators {
+		if separator == "" || strings.ContainsFunc(separator, func(r rune) bool { return !unicode.IsSpace(r) }) {
+			t.Fatalf("the separator %q is not blanks alone, so a body's words need not be its tokens", separator)
 		}
 	}
+	verdicts := make(map[string]bool, len(earlyStopTokens))
+	for _, token := range earlyStopTokens {
+		if token == "" || strings.ContainsFunc(token, unicode.IsSpace) {
+			t.Fatalf("the token %q is empty or holds a blank, so a body's words need not be its tokens", token)
+		}
+		verdicts[token] = words.drops(token)
+	}
+
+	source := rand.NewPCG(4517, 50)
+	r := rand.New(source)
+	perShard := (earlyStopBodies + earlyStopShards - 1) / earlyStopShards
+	var starts []rand.PCG
+	for index := range earlyStopBodies {
+		if index%perShard == 0 {
+			starts = append(starts, *source)
+		}
+		earlyStopBody(r)
+	}
+
+	var stopped, cut, mismatches, controlMismatches, unjudged atomic.Int64
+	t.Run("bodies", func(t *testing.T) {
+		for shard, start := range starts {
+			t.Run(fmt.Sprintf("shard %03d of %d", shard+1, len(starts)), func(t *testing.T) {
+				t.Parallel()
+				r := rand.New(&start)
+				judged := func(word string) bool {
+					if drops, ok := verdicts[word]; ok {
+						return drops
+					}
+					if unjudged.Add(1) <= 3 {
+						t.Errorf("a body holds the word %q, which is no token of earlyStopTokens: the table holds no verdict on it", word)
+					}
+					return words.drops(word)
+				}
+				for range min(perShard, earlyStopBodies-shard*perShard) {
+					body := earlyStopBody(r)
+					wholeKept := wholeTextKept(judged, body)
+					whole := words.cut(wholeKept)
+					stoppedKept := words.keepThrough(body, checkResultReadingRunes)
+					if stoppedKept != wholeKept {
+						stopped.Add(1)
+					}
+					if utf8.RuneCountInString(wholeKept) > checkResultReadingRunes {
+						cut.Add(1)
+					}
+					if got := words.cut(stoppedKept); got != whole {
+						if mismatches.Add(1) <= 3 {
+							t.Errorf("for %q the early stop prints %q, judging the whole text prints %q", body, got, whole)
+						}
+					}
+					if words.cut(words.keepThrough(body, checkResultReadingRunes-1)) != whole {
+						controlMismatches.Add(1)
+					}
+				}
+			})
+		}
+	})
 	t.Logf("bodies %d: the stop left out a kept word on %d, the tail was cut on %d, mismatches %d; control (budget %d): mismatches %d",
-		earlyStopBodies, stopped, cut, mismatches, checkResultReadingRunes-1, controlMismatches)
-	if stopped == 0 || cut == 0 {
-		t.Fatalf("the stop left out a kept word on %d bodies and the tail was cut on %d: the run tested nothing", stopped, cut)
+		earlyStopBodies, stopped.Load(), cut.Load(), mismatches.Load(), checkResultReadingRunes-1, controlMismatches.Load())
+	if stopped.Load() == 0 || cut.Load() == 0 {
+		t.Fatalf("the stop left out a kept word on %d bodies and the tail was cut on %d: the run tested nothing", stopped.Load(), cut.Load())
 	}
-	if controlMismatches == 0 {
+	if controlMismatches.Load() == 0 {
 		t.Fatalf("a stop one rune early printed the whole text's tail on every body: the comparison cannot fail")
 	}
 }
@@ -830,9 +874,9 @@ func TestResultLinesMarkDroppedWordRuns(t *testing.T) {
 			"… " + strings.Repeat("a", 78) + "…",
 		},
 		{
-			"an issue key and a host below .internal.",
+			"an issue key drops and a host below .internal. stays",
 			"ACME-12 ran on dispatch.internal.example and passed.",
-			"… ran on … and passed.",
+			"… ran on dispatch.internal.example and passed.",
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {

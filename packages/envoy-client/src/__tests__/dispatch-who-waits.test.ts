@@ -247,6 +247,10 @@ test("dispatch ask prints the person the question waits on", async () => {
     "DSP-1",
     "--question",
     QUESTION,
+    "--option",
+    "Ship Friday: Risk signing out users with legacy tokens.",
+    "--option",
+    "Hold to Monday: Review the migration before shipping.",
     "--urgency",
     "med",
   ]);

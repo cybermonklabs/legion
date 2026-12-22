@@ -42,7 +42,11 @@ import "time"
 //
 // The grid compares the clock's own readings. A time Real reads carries a monotonic reading, which
 // Go compares and subtracts by, so a step of the wall clock does not move the grid; a time from a
-// clocktest.Fake carries none, so a step there shifts it (clocktest.Fake.StepWall).
+// clocktest.Fake carries none, so a step there shifts it (clocktest.Fake.StepWall). Each tick is
+// armed for its grid moment as Now reads it (Next), so a ticker needs a clock whose Now and timers
+// run on one timeline: on one whose Now reads another source (clocktest.WithNow), each tick lands
+// off its grid by the difference, that much early where Now reads behind the timers' clock (at
+// once where the difference passes the interval) and that much late where it reads ahead.
 type Ticker struct {
 	clock    Clock
 	interval time.Duration
@@ -98,6 +102,14 @@ func (t *Ticker) Took() time.Time {
 // tick that fell due while the work ran is not armed: it is on C at once, with the moment it fell
 // due, the clock read now less the time since (now plus a wait of zero or less, which Real
 // measures on the monotonic reading, as Go's runtime measures the lateness it subtracts).
+//
+// It arms the tick for its grid moment (Timer.ResetAt, or Clock.NewTimerAt for a ticker started at
+// start, whose first Next makes its timer), not for its wait from the reading above (Reset): a
+// Reset reads the clock again to place the wait, so a pause or a move between the two readings
+// would place the tick past its grid moment by its span, on a clocktest.Fake and on Real alike.
+// Each arms the timer once, so no earlier arm of it can fire and be replaced: a NewTimer that a
+// ResetAt then set again would lose a firing that came between the two, and the ResetAt would send
+// the clock's later present in place of the tick's grid moment.
 func (t *Ticker) Next() {
 	now := t.clock.Now()
 	wait := t.due.Sub(now)
@@ -107,9 +119,9 @@ func (t *Ticker) Next() {
 		return
 	}
 	if t.timer == nil {
-		t.timer = t.clock.NewTimer(wait)
+		t.timer = t.clock.NewTimerAt(t.due)
 	} else {
-		t.timer.Reset(wait)
+		t.timer.ResetAt(t.due)
 	}
 	t.c = t.timer.C()
 }

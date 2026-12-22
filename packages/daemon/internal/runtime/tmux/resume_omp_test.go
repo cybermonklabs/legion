@@ -24,6 +24,8 @@ import (
 // and saying it left it unmodified, answers no RPC frame, and the transcript's bytes are the same
 // after. A fresh launch from the same command, HOME and profile answers `ready`, so the refusal is
 // the transcript's, not a launch that could not start.
+//
+//nolint:paralleltest // testbin.OMPDir points the process's TMPDIR at its directory (t.Setenv).
 func TestThePinnedOhMyPiRefusesToResumeAClaudeCodeTranscript(t *testing.T) {
 	omp := testbin.OMP(t)
 	dir := testbin.OMPDir(t)
@@ -115,6 +117,7 @@ func TestThePinnedOhMyPiRefusesToResumeAClaudeCodeTranscript(t *testing.T) {
 // directory, so a launch that stopped passing the flag fails here. Each run resumes a session file
 // of its own, so no run reads what an earlier one wrote.
 func TestAResumedOhMyPiPaneRunsInItsLaunchDirectory(t *testing.T) {
+	t.Parallel()
 	omp := testbin.OMP(t)
 	dir := t.TempDir()
 	home, recorded, launch := filepath.Join(dir, "home"), filepath.Join(dir, "recorded"), filepath.Join(dir, "launch")
