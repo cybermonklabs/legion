@@ -223,7 +223,7 @@ func deliverFiller(t *testing.T, r *SessionRegistry) {
 // session through the sweep.
 func TestAHeartbeatNewerThanTheReadsValueWinsAndIsKept(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)))
+	client := setupNATS(t, bus.WithBucketReadTimeout(untilGiveUp(t)))
 	r, held := holdingRegistry(t, client, time.Now)
 	putRaw(t, r.watcher.KV().Legacy(), "ses_beat", SessionEntry{Port: 1, MachineID: "m1", Title: "scanned", UpdatedAt: time.Now().UnixMilli()})
 	// The current watcher has applied it, so the held apply below is the new read's.
