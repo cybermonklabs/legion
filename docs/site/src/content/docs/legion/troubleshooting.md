@@ -250,7 +250,11 @@ Apps' installations on it, its name and default branch, and Dispatch's webhook A
     Oh My Pi from the cybermonklabs/oh-my-pi release `v18.18.6-sami.20261117-074351` or a later
     one, and a `legion` from this daemon's release or a later one, or unset `exchange_audience`.
     The Oh My Pi that this release's `.omp-pin` names is that release or a later one, so an image
-    built on that pin passes.
+    built on that pin passes. Under tmux with `dispatch_token_broker: true` the boot gate refuses
+    such an Oh My Pi too, since every fresh Oh My Pi pane then starts with `--session-id <id>`, the
+    session its launch registers at the secrets broker: `boot gate: the configured Oh My Pi
+    invocation <invocation>, version <version>, does not take --session-id …`. Point
+    `omp_invocation` or `LEGION_OMP_PATH` at an Oh My Pi that takes it.
   - `… does not take --resume-in-cwd (omp-resume-in-cwd=absent …)`, `… could not read whether its
     Oh My Pi … takes --resume-in-cwd …` or `… its legion CLI predates the omp-resume-in-cwd mark …`:
     every Oh My Pi resume carries `--resume-in-cwd`, so the session runs in the issue workspace and
