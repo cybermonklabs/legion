@@ -367,13 +367,14 @@ theorem enter_nextMove (X : Stepping) (i : Nat) (T' : Task) (mb : Bool) (c : Han
       (claimOf (forgetRunningAgent X T'.id).s T' T'.«at»)
   · rw [enterRest_ready _ _ _ _ _ _ ha hb]
     have ht : ((stepAt T' T'.«at»).1.phase == Merging && takesMergeAtMove (forgetRunningAgent X T'.id).s T') = false := by
-      simp [hmerge]
-    have hmb : ((stepAt T' T'.«at»).1.phase == Merging && T'.pullState == PullRequestMerged &&
-        T'.pullMergedIntoIssueBase) = false := by
-      simp [hmerge]
+      simp [takesMergeAtMove, ownMergeTakes, hmerge]
+    have hmb : ((stepAt T' T'.«at»).1.phase == Merging &&
+        rootStackedMerge (forgetRunningAgent X T'.id).s T') = false := by
+      simp [rootStackedMerge, hmerge]
     rw [enterReady_owe _ _ _ _ _ _ _ _ ht hmb]
-    have hcm : ¬ (((stepAt T' T'.«at»).1.phase == Merging && onMainByOwnPullRequest T') = true) := by
-      simp [hmerge]
+    have hcm : ¬ (((stepAt T' T'.«at»).1.phase == Merging &&
+        ownMergeTakes (forgetRunningAgent X T'.id).s T') = true) := by
+      simp [ownMergeTakes, hmerge]
     dsimp only
     rw [if_neg hcm, tellEnded_spec]
     dsimp only

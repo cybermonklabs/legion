@@ -279,16 +279,18 @@ theorem enterReady_agent_spec (H : Stepping) (Y : Task) (step : LineStep) (claim
     intro o ho hne
     simp [ho, hne]
   cases hT : (step.phase == Merging && takesMergeAtMove H.s Y)
-  · cases hmb : (step.phase == Merging && Y.pullState == PullRequestMerged && Y.pullMergedIntoIssueBase)
+  · cases hmb : (step.phase == Merging && rootStackedMerge H.s Y)
     · rw [enterReady_agent_owe H Y step _ _ _ _ default _ hT hmb, ite_emit_s]
       rw [tellEnded_default, rememberRunningAgent_started]
       exact ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, fun o ho h => List.mem_append_left _ (hne o ho h),
         startedAgents_cases _ _ _ _,
         Or.inr (Or.inr ⟨rfl, _, List.mem_append_right _ (List.mem_singleton_self _), rfl, rfl⟩)⟩
     · rw [enterReady_agent_mergedBase H Y step _ _ _ _ default _ hT hmb, tellEnded_default]
-      simp only [Bool.and_eq_true, beq_iff_eq] at hmb
+      simp only [Bool.and_eq_true] at hmb
+      obtain ⟨hM, hB⟩ := hmb
+      obtain ⟨hpr, hbase, -⟩ := rootStackedMerge_spec.mp hB
       exact ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, hne, Or.inl rfl,
-        Or.inr (Or.inl ⟨rfl, hmb.1.1, hmb.1.2, hmb.2⟩)⟩
+        Or.inr (Or.inl ⟨rfl, beq_iff_eq.mp hM, hpr, hbase⟩)⟩
   · rw [enterReady_agent_take H Y step _ _ _ _ default _ hT, takeMerge_eq, tellEnded_default]
     simp only [Bool.and_eq_true, beq_iff_eq] at hT
     refine ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, hne, Or.inl rfl, Or.inl ⟨?_, hT.1⟩⟩

@@ -196,10 +196,10 @@ def stepMovedAt (s : State) (e : Event) : State × List Effect :=
 /-! ## `stepMovedBack` -/
 
 /-- `enterReady` whose `owe_task` carries `movedBack := false`, while the run keeps `movedBack`. -/
-def enterReadyMovedBack (st : Stepping) (t : Task) (step : LineStep) (claim : String) (movedBack : Bool)
+def enterReadyMovedBack (start : Stepping) (t : Task) (step : LineStep) (claim : String) (movedBack : Bool)
     (carried : Handoff) (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput)
     (fresh : Bool := false) : Stepping := Id.run do
-  let mut st := st
+  let mut st := start
   if !fromAgent then
     st := mootAgentTask st t.id Core.EntrySuperseded
     let (row, stands) := enteredRow st.s t step
@@ -211,7 +211,7 @@ def enterReadyMovedBack (st : Stepping) (t : Task) (step : LineStep) (claim : St
   st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
   if step.phase == Merging && takesMergeAtMove st.s t then
     return takeMerge st t step claim ended
-  if step.phase == Merging && t.pullState == PullRequestMerged && t.pullMergedIntoIssueBase then
+  if step.phase == Merging && rootStackedMerge start.s t then
     return tellEnded st ended
   let entry := max (highestEntry st.s.runs step.role) (roleEntry st.s.entries step.role) + 1
   st := { st with s.runs := putRun st.s.runs { (default : Run) with task := t.id, place := t.«at», role := step.role,
@@ -223,7 +223,7 @@ def enterReadyMovedBack (st : Stepping) (t : Task) (step : LineStep) (claim : St
     report := carried, reason, failed, fromAgentWait := fromAgent, fresh }
   st := rememberRunningAgent st t step claim
   st := tellEnded st ended
-  if step.phase == Merging && onMainByOwnPullRequest t then
+  if step.phase == Merging && ownMergeTakes start.s t then
     st := (emit st { (default : Effect) with
       kind := EffectTellCloseHolds
       merge := { repo := t.pullRepo, number := t.pullNumber } }).2

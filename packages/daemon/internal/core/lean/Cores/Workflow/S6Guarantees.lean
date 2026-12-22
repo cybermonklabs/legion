@@ -460,7 +460,7 @@ theorem entry_reaches {B : Stepping} {i : Nat} {T' : Task} {reason : String} {s'
             refine by_bool_of j6 j7 (fun hm _ => ?_) (fun _ ho => ?_)
             · right; right; right; right
               simp only [Bool.and_eq_true, beq_iff_eq] at hm
-              exact hm.1.1
+              exact hm.1
             · left
               rw [(hout ho).2]
               exact ⟨_, List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _

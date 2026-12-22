@@ -486,17 +486,16 @@ theorem move_entry_keeps {B : Stepping} {i : Nat} {T' : Task}
   have htk' : ((stepAt T' T'.«at»).fst.phase == Merging && takesMergeAtMove working waiting) = false := by
     simpa using htk
   -- a merge already made into the issue's base
-  by_cases hmb : ((stepAt T' T'.«at»).fst.phase == Merging && waiting.pullState == PullRequestMerged &&
-      waiting.pullMergedIntoIssueBase) = true
+  by_cases hmb : ((stepAt T' T'.«at»).fst.phase == Merging && rootStackedMerge working waiting) = true
   · obtain ⟨hs, -⟩ := hBase hh' hc' ha hb htk' hmb
     subst hs
     refine entered_quiet (frame _ (by exact hwid) rfl rfl rfl (owedFilter _ mOwed [] (by simp)
       (by rw [List.append_nil]))) (Or.inl (by simp only; rw [hleft])) hsnap hap ?_
     rintro ⟨-, -, -, -, -, hm, -⟩
     simp only [Bool.and_eq_true, beq_iff_eq] at hmb
-    exact hm (by rw [hwstep]; exact hmb.1.1)
-  have hmb' : ((stepAt T' T'.«at»).fst.phase == Merging && waiting.pullState == PullRequestMerged &&
-      waiting.pullMergedIntoIssueBase) = false := by simpa using hmb
+    exact hm (by rw [hwstep]; exact hmb.1)
+  have hmb' : ((stepAt T' T'.«at»).fst.phase == Merging && rootStackedMerge working waiting) = false := by
+    simpa using hmb
   -- the start owed at once
   obtain ⟨hs, -⟩ := hReady hh' hc' ha hb htk' hmb'
   have hSarch : S.ownArchitect = B.s.ownArchitect := by rw [hs]

@@ -17,13 +17,10 @@ every task of the state, with no filter.
    is `DoneOnlyThroughAttestation` (`DoneOnlyStep.lean`), proved there of the copy's `step`
    (`done_only_through_attestation`), and cited here; `Faults/DoneOnStalePass.lean` plants a settle that makes a task
    done on a pass at another head, which the statement without the head admits, and is refuted;
-2. where it merges: once its work is on main (`MergingDoneOnMain`). Done here is `isDone`, verifying or done: the
-   merge's take makes a task verifying (`takeMerge`), the move past a merging task's line makes it done (`moveOn`,
-   through `doneState`). "On main" is the copy's one predicate, `onMain` (the task's own pull request merged to main,
-   or its last passed head on main, LEGION's decision of 2026-12-18 00:51Z), read by its name. The merge's take decides
-   from the moving task's own pull request (LEGION's decision of 2026-12-18 01:51Z); before it, the copy read the
-   event's, and both traces of that defect are planted faults (`Faults/MergeTakenOffMain.lean`). The statement reads
-   the loader's contract on tasks that merge (`MergeContract`), and no conjunct on how many merge;
+2. where it merges: its work is on main, or its own pull request merged into another issue's branch and it is a child
+   (`MergingDoneOnMain`). Here `isDone` means verifying or done. The move into merging reads the moving task's own
+   pull request (`ownMergeTakes`), not the event's. The statement reads the loader's contract on tasks that merge
+   (`MergeContract`) and does not limit how many tasks merge;
 3. on a plan that does not attest: past its last step (`UnattestedDonePastLast`, `PastLast`: the move past the line,
    `moveOn`'s first branch, `Step.lean:290`).
 
@@ -51,10 +48,10 @@ instance (t : Task) : Decidable (PastLast t) := by unfold PastLast; infer_instan
 /-! ## 7a -/
 
 /-- 7a(2) at one step: each task of the output that merges and is verifying or done, and that the input `s` does
-not hold verifying or done, has its work on main. -/
+not hold verifying or done, has its work on main or an own merge that the issue may take. -/
 def MergingDoneOnMainAt (s : State) (out : State × List Effect) : Prop :=
   ∀ T ∈ out.1.tasks, merges T = true → isDone T = true → (∀ U ∈ s.tasks, U.id = T.id → isDone U = false) →
-    onMain T = true
+    onMain T = true ∨ (s.issue ≠ s.tree ∧ T.pullState = PullRequestMerged ∧ T.pullMergedIntoIssueBase = true)
 
 /-- The loader's contract on the tasks that merge, which 7a(2) reads, each part the plan's or the record's:
 
@@ -89,7 +86,7 @@ instance (s : State) : Decidable (MergeContract s) :=
     ⟨fun ⟨a, b, c, d⟩ => ⟨a, b, c, d⟩, fun h => ⟨h.1, h.2, h.3, h.4⟩⟩
 
 /-- 7a(2): over every event, from every state whose tasks meet the rows' contract and the loader's contract on tasks
-that merge, a task that merges is made verifying or done only once its own work is on main. -/
+that merge, a task that merges is made verifying or done only if its work is on main or the issue may take its merge. -/
 def MergingDoneOnMain (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), Rows.Contract s → MergeContract s → MergingDoneOnMainAt s (stepFn s e)
 

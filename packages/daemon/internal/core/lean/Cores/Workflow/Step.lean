@@ -209,14 +209,23 @@ stored claim of the task's own open run at that place where the record holds one
 def startBusy (s : State) (t : Task) (step : LineStep) (claim : String) : Bool :=
   agentBusyUnder s t step claim (startIdentity s t step claim)
 
-/-- Go's `takesMergeAtMove`: the move of `t` into its merge takes the merge already made: `t`'s own pull request merged
-to main (`onMainByOwnPullRequest`, so the merge taken is `t`'s own, which `take_merge` names) and no link holds the
-issue's close. LEGION's decision of 2026-12-18 01:51Z (INFRA-3570, on INFRA-6532's 7a(2) finding, planted in
-`Faults/MergeTakenOffMain.lean`): the move into a merge decides from the moving task's own pull request, never from the
-pull request the loader gives the state, which is the pull request of the task the event names (`load.go`'s
-`subjectOf`) and not of a task another task's event moves (the settle's `moveOn`, `settleAttestations`). -/
+/-- Go's `OwnMergeTakes`: a merge into another issue's branch is the child's own merge, not the root's. -/
+def ownMergeTakes (s : State) (t : Task) : Bool :=
+  t.pullState == PullRequestMerged && (!t.pullMergedIntoIssueBase || s.issue != s.tree)
+
+/-- The root's merge into another issue's branch neither takes the merge nor starts a merger. -/
+def rootStackedMerge (s : State) (t : Task) : Bool :=
+  t.pullState == PullRequestMerged && !ownMergeTakes s t
+
+theorem rootStackedMerge_spec {s : State} {t : Task} :
+    rootStackedMerge s t = true ↔
+      t.pullState = PullRequestMerged ∧ t.pullMergedIntoIssueBase = true ∧ s.issue = s.tree := by
+  by_cases h : t.pullState = PullRequestMerged <;> cases hb : t.pullMergedIntoIssueBase <;>
+    simp [rootStackedMerge, ownMergeTakes, h, hb]
+
+/-- Go's `takesMergeAtMove` reads the moving task's pull request, not the event's, and the issue's close hold. -/
 def takesMergeAtMove (s : State) (t : Task) : Bool :=
-  onMainByOwnPullRequest t && !s.closeHeld
+  ownMergeTakes s t && !s.closeHeld
 
 def takeMerge (st : Stepping) (t : Task) (step : LineStep) (claim : String) (ended : Notice) : Stepping := Id.run do
   let (entry, ran) := entryRun st.s.runs t.id t.«at» step.role
@@ -231,10 +240,10 @@ def takeMerge (st : Stepping) (t : Task) (step : LineStep) (claim : String) (end
 
 /-- Go's `enterReady`. `fresh` is the Fresh of the held start a release owes (`agentAvailable`, `awaitAgent`): a start
 held fresh is owed fresh; every move's own entry passes false. -/
-def enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (movedBack : Bool)
+def enterReady (start : Stepping) (t : Task) (step : LineStep) (claim : String) (movedBack : Bool)
     (carried : Handoff) (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput)
     (fresh : Bool := false) : Stepping := Id.run do
-  let mut st := st
+  let mut st := start
   if !fromAgent then
     st := mootAgentTask st t.id Core.EntrySuperseded
     let (row, stands) := enteredRow st.s t step
@@ -246,7 +255,7 @@ def enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mo
   st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
   if step.phase == Merging && takesMergeAtMove st.s t then
     return takeMerge st t step claim ended
-  if step.phase == Merging && t.pullState == PullRequestMerged && t.pullMergedIntoIssueBase then
+  if step.phase == Merging && rootStackedMerge start.s t then
     return tellEnded st ended
   let entry := max (highestEntry st.s.runs step.role) (roleEntry st.s.entries step.role) + 1
   st := { st with s.runs := putRun st.s.runs { (default : Run) with task := t.id, place := t.«at», role := step.role,
@@ -258,7 +267,7 @@ def enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mo
     reason, failed, fromAgentWait := fromAgent, fresh }
   st := rememberRunningAgent st t step claim
   st := tellEnded st ended
-  if step.phase == Merging && onMainByOwnPullRequest t then
+  if step.phase == Merging && ownMergeTakes start.s t then
     st := (emit st { (default : Effect) with
       kind := EffectTellCloseHolds
       merge := { repo := t.pullRepo, number := t.pullNumber } }).2
@@ -1379,10 +1388,8 @@ def backwardWorker (s : State) (t : Task) (role : String) : String :=
 /-- Go's `backwardGuard`: the guard of a move back of the task at `ti` to `target`, `two` the two nearest earlier
 places that run as step where `to` is step and is no one place, in the engine's order (`backwardRefusal`, then
 `backward`'s own refusals): a target named; two earlier steps that run as step; an earlier place that serves the move;
-the requester running the task's step; the task's work not on main (no step changes a task
-whose work is on main, except to close it; read by the copy's one predicate of it, `onMain`, which is also true of a
-task whose passed head a person merged outside its pull request, so
-`MergedNeverBack.NoneSentBack` holds of the move back too); the tree not lingering; a worker's move of the entry its
+the requester running the task's step; neither work on main (`onMain`) nor the task's own merge that the issue may
+take (`ownMergeTakes`); the tree not lingering; a worker's move of the entry its
 role stands on, by the claim that works the step. The two earlier steps are named by their plans' words (`stepWord`),
 as the engine's `backwardRefusal` names them. -/
 def backwardGuard (s : State) (b : Backward) (ti : Nat) (target : Int64) (two : List Int64) : BackwardJudged :=
@@ -1402,7 +1409,7 @@ def backwardGuard (s : State) (b : Backward) (ti : Nat) (target : Int64) (two : 
       { status := 409, code := "BACKWARD_REFUSED",
         words := backwardNotTheRoleWords stands s.issue
           (if roles.length == 0 then "no role's" else theRoles roles ++ "'s") b.role b.to }
-  else if onMain t then
+  else if onMain t || ownMergeTakes s t then
     .refused { status := 409, code := "BACKWARD_REFUSED", words := backwardMergedWords b.role s.issue b.to }
   else if s.lingers then
     .refused { status := 409, code := "TREE_LINGERING", words := backwardLingeringWords s.tree b.role b.to s.issue }

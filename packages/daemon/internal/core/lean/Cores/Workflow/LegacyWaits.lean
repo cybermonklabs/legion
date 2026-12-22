@@ -412,10 +412,8 @@ theorem startFrom_effects {B : Stepping} {j : Nat} {s' : State} {effs : List Eff
         (if HoldPoint { T with wait := "" } then { T with wait := "", retroHeldTold := [] }
           else { T with wait := "" })) with _ | _
     · rcases hm : ((stepAt T T.«at»).1.phase == Merging &&
-          (if HoldPoint { T with wait := "" } then { T with wait := "", retroHeldTold := [] }
-            else { T with wait := "" }).pullState == PullRequestMerged &&
-          (if HoldPoint { T with wait := "" } then { T with wait := "", retroHeldTold := [] }
-            else { T with wait := "" }).pullMergedIntoIssueBase) with _ | _
+          rootStackedMerge B.s (if HoldPoint { T with wait := "" } then { T with wait := "", retroHeldTold := [] }
+            else { T with wait := "" })) with _ | _
       · obtain ⟨-, he⟩ := h4 hr ht hm
         exact ⟨_, he⟩
       · obtain ⟨-, he⟩ := h3 hr ht hm

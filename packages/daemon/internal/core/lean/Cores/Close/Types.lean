@@ -122,7 +122,7 @@ structure CheckReadAnswer where
   mergeAncestry : List MergeAncestry
   deriving DecidableEq, Repr, Inhabited
 
-/-- `record.HeldPullRequest`. -/
+/-- `record.HeldPullRequest`. The judge keeps the supplied hold verbatim, including `uncarried`. -/
 structure HeldPullRequest where
   repo : String
   number : Int64
