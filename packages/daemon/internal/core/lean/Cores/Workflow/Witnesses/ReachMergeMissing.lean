@@ -6,17 +6,17 @@ import Cores.Workflow.ProgressStalls
 Lines are of this tree: `infra-6532/g1-plants`, the copy of cybermonklabs/legion #10082's workflow core. The stall
 (`ProgressClose.lean:216-221`, `Close.MergeMissingAttestationHead`): an open attesting task that merges and implements
 nothing, whose joins lack the head a tester that does not read it read its input at (`containsAttestationHeads s t =
-false`, `Attest.lean:733-744`). The finish and the merge's gate wait for that fence (`finishPass`,
-`Attest.lean:857-858`; `mergeAttested`, `:892-900`), and `returnLacking` returns only a task that implements
-(`readLacksInput`, `Attest.lean:802-804`; `returnsLacking`, `Step.lean:961-964`) and rejoins one that implements
-nothing only where no read of it can be asked (`rejoinsUnread`, `Step.lean:974-977`).
+false`, `Attest.lean:759-760`, its loop `heldAttestationHeads`, `:738-749`). The finish and the merge's gate wait for
+that fence (`finishPass`, `Attest.lean:873-874`; `mergeAttested`, `:905-913`), and `returnLacking` returns only a task
+that implements (`readLacksInput`, `Attest.lean:818-820`; `returnsLacking`, `Step.lean:961-964`) and rejoins one that
+implements nothing only where no read of it can be asked (`rejoinsUnread`, `Step.lean:974-977`).
 
 The read's answer is main's E1 (`EngineWrite.readAnswer`, `Fact.lean:262-264`). Its guard `ReadAnswerOK`
 (`Fact.lean:200-204`) takes an answer each input of which is the task's own head at its joined head, or a head its read
-compares (`readInputs`, `Attest.lean:765-772`: the inputs its join takes and the `attestation:` heads,
-`neededAttestationHeads`, `:750-760`). The engine writes the answer in place of the task's joined inputs, with the digest
+compares (`readInputs`, `Attest.lean:781-788`: the inputs its join takes and the `attestation:` heads,
+`neededAttestationHeads`, `:766-776`). The engine writes the answer in place of the task's joined inputs, with the digest
 of the inputs the read compared (`answeredTask`, `Fact.lean:213-215`), so the read then stands (`readStands`,
-`Attest.lean:781-782`: `readComparedKnown`, and `readCompared` the inputs the task needs now). The guard bounds the
+`Attest.lean:797-798`: `readComparedKnown`, and `readCompared` the inputs the task needs now). The guard bounds the
 answer from above. It asks for no input.
 
 **Answer: REACHED, by two facts the engine can apply, from a state that keeps `Inv` and `Kept` where every open task has
@@ -28,7 +28,7 @@ auditor's step (`[testV, xStep]`), done at `hv`, its tester's pass of `w` read a
 request open at `h`, and stands at its test with its tester's run open and the report owed (M3). `v` does not read `t`,
 so `t`'s fence asks for `attestation:w:v:1` at `r`.
 
-* Fact 1 (`acts1`): `t`'s tester passes `w` at `t`'s joined head `h`. `passAttested` (`Attest.lean:919-950`) records
+* Fact 1 (`acts1`): `t`'s tester passes `w` at `t`'s joined head `h`. `passAttested` (`Attest.lean:932-963`) records
   `h` (the test is `t`'s last step place: `isStepPlace` excludes the merge) and reads the merge's gate (`mergeAttested`):
   no read of `h` stands, so `t` waits for its attestation and the read of `h` is due (M4).
 * Fact 2 (`acts2`): the read's answer holds `head:t` at `h`, `v` at `hv` and `w` at `hw`, and not `attestation:w:v:1` at

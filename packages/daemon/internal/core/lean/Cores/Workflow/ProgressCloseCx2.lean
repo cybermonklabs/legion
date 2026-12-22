@@ -18,12 +18,11 @@ pass of the settle handles them, and the close changes no task (`close_static`).
 On #10082's copy the merge task's read must stand for the state to stay (`readCompared`, main's #9982 rule): with no
 read standing and no run, `returnLacking` rejoins the merge task as unreadable, which b66fed97's state lacked.
 
-The ordering configurations planted as a settle of one pass (`Faults/FinishOwed.lean`, `Faults/StaleJoinUnrejoined.lean`,
-`Faults/AttestationReleasable.lean`) are refuted on the copy: its settle repeats its pass
-(`Stalls.settleFixpoint_onePass`). b66fed97's `cx_missingAttestationHead` (a tester's join lacks
-another attester's head) is the stall `TesterMissingAttestationHead` on #10082, whose fence reads every task
-(`Stalls.attestHeadScope_stalls`). b66fed97's `closeProgress_false_heads` read `ProgressWhole.CloseProgress`, which the
-close's guarantee no longer is; `Cx.factKeepsProgress_false` refutes the guarantee itself.
+The ordering configurations planted as a settle of one pass (`Faults/FinishOwed.lean`,
+`Faults/StaleJoinUnrejoined.lean`, `Faults/AttestationReleasable.lean`) are refuted on the copy: its settle repeats its pass
+(`Stalls.settleFixpoint_onePass`). A tester's join need not hold another attester's head: the attestation-head fence
+applies only to tasks that implement or merge (`AttestHeadScope.lean`), and the close makes the tester done
+(`Witnesses/SiblingTesters.sD_finishes`). `Cx.factKeepsProgress_false` refutes the close's progress guarantee itself.
 -/
 
 namespace Workflow
