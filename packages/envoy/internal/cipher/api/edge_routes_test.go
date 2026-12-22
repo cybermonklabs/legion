@@ -184,8 +184,9 @@ func driveHungEdgePing(t *testing.T, mux *http.ServeMux, fake *clocktest.Fake, e
 // context has not ended, as before, and the hung database writes no line; log every failed check
 // through writeUnavailable at the edge too, and the callers write fifty-five lines, none naming a
 // port.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestTheEdgesHealthWritesOneLineAPing(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	log := &logtest.Recorder{}
 	logtest.SetDefault(t, log)
 	failing := fmt.Errorf("database away")
@@ -266,8 +267,9 @@ func TestAnEdgesOwnPingTimeoutBoundsItsHungPing(t *testing.T) {
 //
 // The named revert: leave cachedPing's timeout unarmed when Deps.Clock is nil, and the ping sees
 // no deadline on its context.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestTheEdgesDefaultPingIsBoundedAndLogsOnceAWindow(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	log := &logtest.Recorder{}
 	logtest.SetDefault(t, log)
 	failing := fmt.Errorf("database away")
