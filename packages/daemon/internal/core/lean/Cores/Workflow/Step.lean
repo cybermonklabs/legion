@@ -113,14 +113,15 @@ def memberStanding (t : Task) (place : Int64) : Bool :=
 
 /-- Go's `invalidAgentWait` (`agent_wait.go`): an obsolete owned wait, against a still-held one. A children-held start
 stays in the queue until the tree's own return releases it. A wait of a member of a group of joined steps
-(`waitMember`) holds while that member stands (`memberStanding`): the task itself waits for nothing and stands at its
-group's first member, beside the other members' runs. -/
+(`waitMember`) holds while that member stands (`memberStanding`) and the group has not taken its report.
+The task itself waits for nothing and stands at the group's first member. -/
 def invalidAgentWait (s : State) (w : AgentWaiter) : Core.Withdrawal := Id.run do
   if w.generation != s.generation then return Core.RunEnd
   let (ti, ok) := taskIndex s.tasks w.task
   if !ok then return Core.TaskWithdrawn
   let t := s.tasks.getD ti default
-  if !memberStanding t w.place && (t.wait != WaitAgent || t.«at» != w.place) then return Core.EntrySuperseded
+  if tookReport t w.place || (!memberStanding t w.place && (t.wait != WaitAgent || t.«at» != w.place)) then
+    return Core.EntrySuperseded
   if t.state != TaskRunning && t.state != TaskAwaitingChildren && t.state != TaskHeldForChildren &&
       t.state != TaskHeld then return Core.EntrySuperseded
   let (step, ok) := stepAt t w.place
@@ -396,7 +397,7 @@ def enterMember (st : Stepping) (t : Task) (p : Int64) (movedBack : Bool) (carri
   if memberBusy st.s view step claim then
     let (row, stands) := enteredRow st.s view step
     if stands then st := { st with s.rows := putRow st.s.rows row }
-    st := mootOwed st (fun o => o.task == t.id && o.place == p && o.role == step.role) Core.EntrySuperseded
+    st := mootOwed st (fun o => o.task == t.id && o.place == p) Core.EntrySuperseded
     st := waitMember st t p step { (default : Owe) with
       claim, movedBack, report := carried, reason, failed, groupReports := st.carry } st.«at»
     return tellEnded st told
