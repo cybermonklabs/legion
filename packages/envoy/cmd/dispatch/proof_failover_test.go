@@ -554,8 +554,9 @@ func reportFailover(t *testing.T, what string, answer failoverAnswer, problems [
 // token's or the server's. Dispatch is stopped first, with SIGTERM as a deploy stops it, and
 // waited for, so only one process serves the drill's database at a time; the primary then stops
 // as a crash does.
+//
+//nolint:paralleltest // it sets BROKER_TEST_DATABASE_URL (t.Setenv) for ciphertest.NewRig.
 func TestAProofSpentBeforeAFailoverIsRefusedAfterIt(t *testing.T) {
-	// Not parallel: it sets BROKER_TEST_DATABASE_URL (t.Setenv) for ciphertest.NewRig.
 	primary, standby := startFailoverPair(t)
 	rig := startFailoverBroker(t)
 	options := failoverDispatchOptions(t, rig)
@@ -597,8 +598,9 @@ func TestAProofSpentBeforeAFailoverIsRefusedAfterIt(t *testing.T) {
 // is down is refused 503 PROOF_STORE_UNAVAILABLE with Retry-After, and Dispatch's log line names
 // its proof store and not the secrets broker, which runs on a server of its own and answered. A
 // fresh proof before the stop is served, so the refusal is the stop's.
+//
+//nolint:paralleltest // it sets BROKER_TEST_DATABASE_URL (t.Setenv) for ciphertest.NewRig.
 func TestARequestWhileTheProofStoreIsStoppedGets503FromTheProofStore(t *testing.T) {
-	// Not parallel: it sets BROKER_TEST_DATABASE_URL (t.Setenv) for ciphertest.NewRig.
 	database := newFailoverServer(t, "dispatch")
 	database.start(t)
 	rig := startFailoverBroker(t)

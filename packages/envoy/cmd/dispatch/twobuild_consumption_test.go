@@ -370,7 +370,7 @@ func keepTwoBuildConsumption(t *testing.T, record twoBuildConsumption) {
 
 // twoBuildCurrentBuild is the receipt of one component of this tree's current side, which no
 // earlier build spawn produces: the envoy-dispatch binary (cmdtest.BuildStamped, or cmdtest.Build
-// for the same-source control newTwoBuildsOf runs) and the dispatch.js bundle
+// for the same-source control twoBuildCurrentBeside picks) and the dispatch.js bundle
 // (build-dispatch-cli.sh). The spawn writes it as it builds the component in the checkout, or, under
 // a Bazel target that declares the component (twoBuildCurrentSource), as it first opens the
 // target's runfile, beside the consumption records. A reader joins each ordinary current record to

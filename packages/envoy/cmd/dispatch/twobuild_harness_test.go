@@ -28,9 +28,10 @@
 // the rows of twobuild_ranks_across_projects_test.go run the rank-first build named by
 // DISPATCH_RANK_FIRST_BUILD on the same terms, held to rankFirstRelease. The current side is this
 // tree: its server from cmdtest.BuildStamped, or from cmdtest.Build where the earlier build is
-// this tree's commit (newTwoBuildsOf), its CLI bundled by build-dispatch-cli.sh, its corpus read
-// from the working tree. Where a Bazel target declares them (twoBuildCurrentSource), the current
-// side's servers, CLI and commit are the target's, and no row reads the checkout or git.
+// this tree's commit (twoBuildCurrentBeside in twobuild_pairs_test.go), its CLI bundled by
+// build-dispatch-cli.sh, its corpus read from the working tree. Where a Bazel target declares them
+// (twoBuildCurrentSource), the current side's servers, CLI and commit are the target's, and no row
+// reads the checkout or git.
 //
 // The suite has its own build tag, twobuild, and its own targets
 // (//packages/envoy/cmd/dispatch:dispatch_twobuild_*_test, packages/envoy/scripts/defs.bzl's
@@ -207,8 +208,8 @@ type twoBuilds struct {
 	*dispatchPair
 	build previousBuild
 	// executable is this tree's server: the stamped ordinary build, or, where build is this
-	// checkout's commit, the unstamped same-source control (newTwoBuildsOf). Lane setup uses its
-	// own unstamped migration-order control.
+	// checkout's commit, the unstamped same-source control (twoBuildCurrentBeside in
+	// twobuild_pairs_test.go). Lane setup uses its own unstamped migration-order control.
 	executable twoBuildExecutable
 }
 

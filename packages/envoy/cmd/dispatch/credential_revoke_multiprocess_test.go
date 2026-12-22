@@ -123,13 +123,15 @@ func signInOn(t *testing.T, process *dispatchProcess, login string) http.Header 
 }
 
 // revokeSocket is one socket a row opened on B, read until it ends: when it opened, and when and
-// how it ended, with the data frames it was sent before.
+// how it ended, with the data frames it was sent before. dropped is a document socket's alone:
+// whether it ended with no close frame on a dropped connection.
 type revokeSocket struct {
-	opened time.Time
-	ended  chan struct{}
-	at     time.Time
-	err    error
-	frames int
+	opened  time.Time
+	ended   chan struct{}
+	at      time.Time
+	err     error
+	frames  int
+	dropped bool
 }
 
 // openLiveOn opens GET /ws/live on process with header, subscribes it to the event feed and reads
@@ -173,7 +175,9 @@ func openLiveOn(t *testing.T, process *dispatchProcess, header http.Header) *rev
 }
 
 // openDocumentOn opens the document socket of artifactID on process with header, as the
-// dashboard's editor does, and records its end. The socket is closed when the test ends.
+// dashboard's editor does, and records its end: when the connection ended, whether it dropped
+// with no close frame (docspeer's DroppedWithoutCloseFrame), and the close frame and read error
+// it ended with. The socket is closed when the test ends.
 func openDocumentOn(t *testing.T, process *dispatchProcess, artifactID string, header http.Header) *revokeSocket {
 	t.Helper()
 	dialed := header.Clone()
@@ -184,9 +188,10 @@ func openDocumentOn(t *testing.T, process *dispatchProcess, artifactID string, h
 	socket := &revokeSocket{opened: time.Now(), ended: make(chan struct{})}
 	go func() {
 		defer close(socket.ended)
-		<-peer.Ended
-		socket.at = time.Now()
-		socket.err = fmt.Errorf("the document socket ended with close frame %d (0 for none)", peer.CloseFrame())
+		var readErr error
+		socket.dropped, readErr = peer.DroppedWithoutCloseFrame()
+		socket.at = peer.EndedAt()
+		socket.err = fmt.Errorf("close frame %d (0 for none) and read error %v", peer.CloseFrame(), readErr)
 	}()
 	return socket
 }
@@ -267,15 +272,18 @@ func revokeAtTheBroker(t *testing.T, rig *ciphertest.Rig, token string) time.Tim
 // the sign-ins and the personal tokens, and for a broker token at most a second more than the
 // verifier kept the broker's answer (ciphertoken.AffirmativeCacheTTL, or less where the token's
 // own expiry comes sooner, read from the broker's introspection of it). Each live socket ends on a
-// close frame of 1008, after which gorilla delivers no frame; each document socket ends with none.
-// The test logs the times as one table.
+// close frame of 1008, after which gorilla delivers no frame; each document socket ends with none,
+// its connection dropped, as a revocation drops it. The test logs the times as one table.
 //
 // Its negative control is DISPATCH_REVOKE_TEST_CHECK=15s in the test's environment, given to both
 // processes as DISPATCH_TEST_CREDENTIAL_CHECK: the first check then falls 15 seconds after each
 // open, and the cookie's socket on B outlives the sign-out by more than 10 seconds. The broker
 // token's document-socket row has a control of its own, a build of the processes whose document
 // socket asks after a broker token only each roomReadInterval (15 s), as a check on the heartbeat
-// would: that row alone fails, its socket outliving the hold and a second.
+// would: that row alone fails, its socket outliving the hold and a second. The document-socket
+// rows have one more, a build whose document socket check (documentSocketStillResolves) answers
+// a refusal as a check past its bound (errCheckPastBound), so the room closes the socket with a
+// close frame of 4412 for a reopen: both rows fail, their sockets ending on that frame.
 func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -353,7 +361,11 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 			if took := socket.at.Sub(row.revoked); took > row.bound {
 				t.Errorf("%s: the %s on B closed %s after the revocation, want within %s (%v)", row.name, what, took, row.bound, socket.err)
 			}
-			if what != "document socket" {
+			if what == "document socket" {
+				if !socket.dropped {
+					t.Errorf("%s: the document socket on B ended with %v, want no close frame and its connection dropped, as a revocation drops it", row.name, socket.err)
+				}
+			} else {
 				var closed *gws.CloseError
 				if !errors.As(socket.err, &closed) || closed.Code != gws.ClosePolicyViolation {
 					t.Errorf("%s: the %s on B ended with %v, want a close frame of 1008, after which no frame is delivered", row.name, what, socket.err)
