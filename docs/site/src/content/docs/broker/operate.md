@@ -4777,7 +4777,7 @@ The broker's access tokens, refresh tokens, device codes and user codes are opaq
 One key is active and signs everything the broker issues.
 Every other key that is not retired verifies: a staged key that can be activated next, and each replaced key that still verifies the credentials it signed.
 Each credential row names the key that signed it (`signer_key_id`).
-Migration 0068 makes the broker's original secret the key `initial`, with the same bytes, and names it as the signer of every credential stored before it, so no token, code or stored claim changes.
+Migration 0069 makes the broker's original secret the key `initial`, with the same bytes, and names it as the signer of every credential stored before it, so no token, code or stored claim changes.
 
 Rotate a key in this order, with the image that serves now ([Running a subcommand](#running-a-subcommand)):
 

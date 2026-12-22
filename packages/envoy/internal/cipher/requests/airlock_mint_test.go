@@ -16,6 +16,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -146,6 +147,16 @@ type mintRig struct {
 	trouble listingTrouble
 }
 
+// openSealer is the rig's sealer of Slack login chains, which leaves each pair as it is. The rig
+// mints no Slack token.
+type openSealer struct{}
+
+func (openSealer) Seal(_ context.Context, plaintext, _ []byte) ([]byte, error) { return plaintext, nil }
+
+func (openSealer) Open(_ context.Context, ciphertext, _ []byte) ([]byte, error) {
+	return ciphertext, nil
+}
+
 func newMintRig(t *testing.T) *mintRig {
 	t.Helper()
 	r := &mintRig{st: storetest.Open(t), tokenFile: filepath.Join(t.TempDir(), "absent-projected-token")}
@@ -157,6 +168,7 @@ func newMintRig(t *testing.T) *mintRig {
 		policytest.Proxied(policytest.TypeSecret("SA_KEY", checkOperator, policy.TierAgent, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount)), "example"),
 		policytest.Proxied(policytest.TypeSecret("DATA_KEY", checkOperator, policy.TierAgent, policy.TypeUserData, policytest.TypeValue(policy.TypeUserData)), "example"),
 		policytest.Proxied(policytest.TypeSecret("FED_KEY", checkOperator, policy.TierHuman, policy.TypeAnthropicFederation, policytest.TypeValue(policy.TypeAnthropicFederation)), "example"),
+		policytest.Proxied(policytest.TypeSecret("SLACK_KEY", checkOperator, policy.TierAgent, policy.TypeSlackLogin, policytest.TypeValue(policy.TypeSlackLogin)), "example"),
 		policytest.Proxied(policytest.TypeSecret("AZURE_KEY", checkOperator, policy.TierHuman, policy.TypeAzureLogin, policytest.TypeValue(policy.TypeAzureLogin)), "example"),
 		policytest.Proxied(policytest.Secret("AWS_PAIR", checkOperator, policy.TierAgent, mintRigPair), "aws"),
 	)
@@ -297,6 +309,7 @@ func (r *mintRig) machine() *requests.Machine {
 		IAMBaseURL: r.elsewhere.URL, STSURL: r.elsewhere.URL, Source: identitySource{&r.identities},
 		Accounts: map[string]string{"DATA_KEY": boundServiceAccount},
 	}
+	slack := &secrets.SlackLogin{Chains: r.st.SecretStoreDatabase(), Sealer: openSealer{}}
 	azure := secrets.AzureLogin{TokenFile: r.tokenFile, SecretName: "AZURE_KEY"}
 	m := &requests.Machine{
 		Store: r.st, Policy: r.policy, Secrets: r.local,
@@ -309,6 +322,7 @@ func (r *mintRig) machine() *requests.Machine {
 			policy.TypeGoogleLogin:          {Mint: login.Mint, Metadata: login.Metadata},
 			policy.TypeGoogleServiceAccount: {Mint: serviceAccount.Mint, Metadata: serviceAccount.Metadata},
 			policy.TypeAnthropicFederation:  {Mint: federation.Mint, Metadata: federation.Metadata},
+			policy.TypeSlackLogin:           {Mint: slack.Mint, Metadata: slack.Metadata},
 			policy.TypeUserData:             {Mint: userData.Mint, Metadata: userData.Metadata},
 			policy.TypeAzureLogin:           {Mint: azure.Mint, Metadata: azure.Metadata},
 		},
@@ -581,6 +595,7 @@ var metadataRows = []metadataRow{
 	{name: "LOGIN_KEY", secretType: policy.TypeGoogleLogin, slots: []string{requests.SlotValue}},
 	{name: "SA_KEY", secretType: policy.TypeGoogleServiceAccount, slots: []string{requests.SlotValue}},
 	{name: "FED_KEY", secretType: policy.TypeAnthropicFederation, slots: []string{requests.SlotValue}},
+	{name: "SLACK_KEY", secretType: policy.TypeSlackLogin, slots: []string{requests.SlotValue}},
 	{name: "DATA_KEY", secretType: policy.TypeUserData, slots: []string{requests.SlotValue}},
 	{name: "AZURE_KEY", secretType: policy.TypeAzureLogin, slots: []string{requests.SlotAzureFederated}, document: azureDocument},
 	{
@@ -695,6 +710,55 @@ func TestEveryAirlockValueKindHasAMetadataRow(t *testing.T) {
 			}
 			if row.secretType == policy.TypeGitHubAppKMS && len(r.kms.Asked()) == signed {
 				t.Fatalf("the release of %s had Cloud KMS sign nothing; want its first metadata read to sign the App's token, which this row's place first in metadataRows gives it", row.name)
+			}
+		})
+	}
+}
+
+// TestASlackLoginReleaseItsMetadataRefusesHandsNothing: the session's release of a slack-login
+// name behind the airlock whose chain Mint refuses before it asks Slack - a seed a newer seed's
+// chain retired, or a refresh a broker claimed and never finished - is refused with Mint's class
+// of refusal, hands no placeholder, writes no grant.used row and leaves the chain as it was.
+func TestASlackLoginReleaseItsMetadataRefusesHandsNothing(t *testing.T) {
+	t.Parallel()
+	r := newMintRig(t)
+	m := r.machine()
+	seed := fmt.Sprintf("%x", sha256.Sum256([]byte("xoxe-1-fixture")))
+	chainState := func(t *testing.T) string {
+		t.Helper()
+		var state string
+		if err := r.st.Pool.QueryRow(t.Context(), `select
+			coalesce((select json_agg(c order by c.created_at)::text from slack_login_chains c where c.source='SLACK_KEY'), '')
+			|| coalesce((select json_agg(s order by s.seed_digest)::text from slack_login_retired_seeds s where s.source='SLACK_KEY'), '')`).Scan(&state); err != nil {
+			t.Fatalf("read the Slack login chain: %v", err)
+		}
+		return state
+	}
+	for _, tc := range []struct {
+		name, chain, class string
+	}{
+		{"a seed a newer seed's chain retired", `insert into slack_login_retired_seeds (source, seed_digest) values ('SLACK_KEY', $1)`, "upstream"},
+		{"a refresh a broker claimed and never finished", `insert into slack_login_chains (source, seed_digest, refresh_digest, created_at,
+			refresh_sent_at, refresh_sent_from, refresh_claim_id) values ('SLACK_KEY', $1, $1, now(), now() - interval '3 minutes', $1, gen_random_uuid())`, "refused"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := r.st.Pool.Exec(t.Context(), `delete from slack_login_chains where source='SLACK_KEY'; delete from slack_login_retired_seeds where source='SLACK_KEY'`); err != nil {
+				t.Fatalf("clear the Slack login chain: %v", err)
+			}
+			if _, err := r.st.Pool.Exec(t.Context(), tc.chain, seed); err != nil {
+				t.Fatalf("store the chain: %v", err)
+			}
+			grantID := r.ask(t, m, "SLACK_KEY")
+			uses, state := grantUses(t, r.st, grantID), chainState(t)
+			release, err := m.Values(t.Context(), grantID, r.enrollmentID, requests.ReleaseCall{})
+			if err == nil || release.Airlock != nil || secrets.MintErrorClass(err) != tc.class {
+				t.Fatalf("the release of SLACK_KEY = %+v, %v; want refused as %s with no placeholder", release, err, tc.class)
+			}
+			if got := grantUses(t, r.st, grantID); got != uses {
+				t.Fatalf("the refused release wrote %d grant.used rows; want none", got-uses)
+			}
+			if chainState(t) != state {
+				t.Fatal("the refused release changed the Slack login chain; want nothing written")
 			}
 		})
 	}
