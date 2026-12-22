@@ -267,6 +267,7 @@ go_test(
         "engine_test.go",
         "entry_forward_replay_test.go",
         "entry_runs_test.go",
+        "entry_serving_gate_test.go",
         "entry_task_claim_test.go",
         "entry_test.go",
         "every_claim_test.go",
