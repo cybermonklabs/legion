@@ -114,6 +114,11 @@ type CheckRun struct {
 	// record has not taken yet. A read answer settles each completed state taken at or before its
 	// boundary (CompareRun).
 	Seq uint64 `json:"seq,omitempty"`
+	// Epoch is the epoch Seq counts in, where a store numbers its versions by a stream's
+	// sequence: the stream's created time in microseconds since the Unix epoch, which a stream
+	// created again moves on as it numbers its messages from 1 again. A position is the pair,
+	// epoch first (CompareRun); 0 where the store numbers versions in one epoch alone.
+	Epoch int64 `json:"epoch,omitempty"`
 }
 
 // problem names what keeps run from being a check run a revision carries, "" for none.
@@ -263,10 +268,12 @@ func (r Record) problem() string {
 
 // ReadPoint is where a read answer stands: its snapshot boundary, the record sequence of the
 // head's record that the reader read before its read of GitHub began (0 where the store held no
-// record of the head), and the time of that read.
+// record of the head), with the epoch that sequence counts in (CheckRun.Epoch), and the time of
+// that read.
 type ReadPoint struct {
-	Boundary uint64    `json:"boundary"`
-	ReadAt   time.Time `json:"read_at"`
+	Boundary      uint64    `json:"boundary"`
+	BoundaryEpoch int64     `json:"boundary_epoch,omitempty"`
+	ReadAt        time.Time `json:"read_at"`
 }
 
 // ReadAnswer is GitHub's state of a head at the time of a read: each check run and status, in
