@@ -49,11 +49,14 @@
 -- instead, before either deadlock check runs: it fails with 55P03 having applied nothing, the
 -- comment write finishes, and the runner retries within the run's shared budget
 -- (internal/pgmigrate/doc.go). This is what 0066 and 20261101182522 do, for the same kind of
--- cycle, and it carries their cost: Postgres cancels an autovacuum that holds a lock only after
--- the waiter has waited deadlock_timeout, so an autovacuum of these three tables outlasts this
--- migration's wait and fails that attempt.
+-- cycle, and it carries their cost: an autovacuum of these three tables fails the boot if it
+-- holds one of them through every attempt at the runner's first lock and Postgres does not cancel
+-- it: an anti-wraparound one, or a routine one where deadlock_timeout is not shorter than the
+-- first lock's effective bound (pgmigrate.FirstLockTimeout, capped by pgmigrate.LockTimeout). The
+-- first lock runs before this migration's statements, so their 500 ms bound does not shorten it.
 -- replaces: 20261109022248_graph_projections.up.sql sha256:870edb5a8acea23e0b455493dd6dc3ce1bdf4c4f2782d1f8caef9512e72afacf
 -- replaces: 20261109022248_graph_projections.up.sql sha256:ad10b6d521cad177bce4f98e7f04c200a834faef5c534986d8575d5d6f492711
+-- replaces: 20261109022248_graph_projections.up.sql sha256:98451babdb5e2cdb83d303a23f1419fa34248d57294ed3573a2c859a0a75754f
 set local lock_timeout = '500ms';
 
 alter table document_blocks add column node_kind text, add column node_address text,

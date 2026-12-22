@@ -563,7 +563,7 @@ func restoredBlockType(ask string, source *pmdoc.Node, indexed string) (string, 
 func askBlockFrom(w writeSearches, typ string, attrs pmdoc.Attrs, content, readings []*pmdoc.Node, decided model.AskEditPrevious) (*pmdoc.Node, bool, error) {
 	children := append(slices.Clone(content), readings...)
 	attrs.Block = maps.Clone(attrs.Block)
-	block, err := parsedTypedBlock(w, &pmdoc.Node{Type: typ, Attrs: attrs, Children: children}, typ)
+	block, err := parsedTypedBlock(w, &pmdoc.Node{Type: typ, Attrs: attrs, Children: children})
 	if err != nil {
 		return nil, false, err
 	}
@@ -786,7 +786,7 @@ func (r *issueRestore) movedBlockOf(ctx context.Context, restore *restoredBlock)
 //
 // kept for one release: decisions-step
 func movedAskBlock(w writeSearches, node *pmdoc.Node, restore *restoredBlock) (*pmdoc.Node, error) {
-	block, err := parsedTypedBlock(w, node, node.Type)
+	block, err := parsedTypedBlock(w, node)
 	if err != nil {
 		return nil, fmt.Errorf("write the ask block %s of the decisions document, which no row names, into the spec: %w", restore.work.BlockID, err)
 	}
