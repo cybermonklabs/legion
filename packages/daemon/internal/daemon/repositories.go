@@ -1031,12 +1031,17 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 	if after == nil {
 		after = time.After
 	}
+	// The refresh timer and the branch cache must agree on when a held branch expires.
+	clockNow := time.Now
+	if w.defaultBranches != nil {
+		clockNow = w.defaultBranches.now
+	}
 	w.prepareAtStart(ctx)
 	retry := w.reads().retry
 	var reread, recovery, heard, live, follow, listedWrites, issueReconcile retrying
 	liveFailed := false
 	for {
-		now := time.Now()
+		now := clockNow()
 		bad := w.badAnswers()
 		reread.stand(len(bad) != 0, now, retry)
 		unread := append(w.recoveringReasons(), w.unreadReasons()...)
@@ -1080,7 +1085,7 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 		case <-w.issueReconcileWake:
 			w.reconcileOwed(ctx)
 		case <-timer:
-			now := time.Now()
+			now := clockNow()
 			if isDue(reread.due, now) {
 				w.log.Info("workflow: reading GitHub again for the repositories whose last answer was bad",
 					"waiting", bad, "waited", reread.wait.String())
