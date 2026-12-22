@@ -22,13 +22,13 @@ import (
 // nothing, beside the users TestOnlyTheHeldOperatorStoresABarrier judges: from the held render,
 // with a fixture stream capturing both barriers, the held daemon's grant (HeldDaemon), the session
 // user's (HeldSession), and HeldAPI of an explicit permissions daemon's grant and of a grant that
-// publishes > with the required denies; the intake receiver's grant (IntakeReceiver) and the hold
-// census's (HoldCensus), each a static user of the global account, where the fixture stream would
-// capture a publish their grant admitted, though calloutd places the census in the system account,
-// where no stream captures; and the prepared operator (Operator(prepare)) from calloutd. Each
-// publish of either barrier draws the server's permissions violation and leaves the stream's
-// count, while the held operator's JetStream publish of each is stored, so the stream ends with
-// those two alone.
+// publishes > with the required denies; the intake receiver's grant (IntakeReceiver), the hold
+// census's (HoldCensus) and one session's (Session), each a static user of the global account,
+// where the fixture stream would capture a publish their grant admitted, though calloutd places the
+// census in the system account, where no stream captures; and the prepared operator
+// (Operator(prepare)) from calloutd. Each publish of either barrier draws the server's permissions
+// violation and leaves the stream's count, while the held operator's JetStream publish of each is
+// stored, so the stream ends with those two alone.
 func TestNoBuiltOrRenderedGrantStoresABarrier(t *testing.T) {
 	t.Parallel()
 	h := heldRigHub(t)
@@ -36,7 +36,10 @@ func TestNoBuiltOrRenderedGrantStoresABarrier(t *testing.T) {
 	admin := adminIn("")
 	intake := &rigStatic{name: "fixture-intake-receiver", grant: natsgrant.IntakeReceiver()}
 	census := &rigStatic{name: "fixture-hold-census", grant: natsgrant.HoldCensus()}
-	s := startRigServer(t, "layout-barrier-grants", "", withStatic(t, h.text(t, natslayout.Layout{}), admin, intake, census))
+	sessionGrant, err := natsgrant.Session("layout-barrier-session")
+	require.NoError(t, err)
+	session := &rigStatic{name: "fixture-session", grant: sessionGrant}
+	s := startRigServer(t, "layout-barrier-grants", "", withStatic(t, h.text(t, natslayout.Layout{}), admin, intake, census, session))
 	barriers := []string{bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier}
 	stream := createIn(t, static(t, s.url, admin.name, admin.seed).Conn, "LAYOUT_BARRIERS", barriers...)
 
@@ -65,6 +68,7 @@ func TestNoBuiltOrRenderedGrantStoresABarrier(t *testing.T) {
 		{"held-wildcard-allow", func(t *testing.T) *rigClient { return static(t, s.url, rigOperator, h.seeds[rigOperator]) }},
 		{"intake-receiver", func(t *testing.T) *rigClient { return connectStatic(t, s.url, intake) }},
 		{"hold-census", func(t *testing.T) *rigClient { return connectStatic(t, s.url, census) }},
+		{"session-grant", func(t *testing.T) *rigClient { return connectStatic(t, s.url, session) }},
 	} {
 		t.Run(row.name, func(t *testing.T) { refused(t, row.connect(t)) })
 	}

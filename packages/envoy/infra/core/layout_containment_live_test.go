@@ -320,29 +320,37 @@ func keyOf(t *testing.T, h *rigHub, name string) string {
 
 // Each reader account reads its store account only, on three servers started from the containment
 // render with the fixture context-source rows, whose envoyctx alias in JETSTREAM is the one alias
-// a layout declares, one test user per reader account under natsgrant.JSRead and
-// natsgrant.StepDown: each of the seven read patterns is answered once with no error. In
-// READER_JETSTREAM the leader step-down of ENVOY_NOTIFICATIONS, replicated on the three servers,
-// and of its durable each succeed and end that group's leadership; from every other reader account
-// each draws no responders and leaves both leaderships as they were. A probe in each reader
-// account under a grant that allows every get draws no responders on the stored-message get and on
-// both direct-get forms of its store's stream, each of which the store side's own connection reads.
+// a layout declares. In each reader account a test user under exactly natsgrant.JSRead, connected
+// with the JetStream reader's inbox prefix, has each of its seven reads (readSubjects) answered
+// once with no error. A test user under exactly natsgrant.StepDown, connected with the step-down
+// service's inbox prefix, has in READER_JETSTREAM the leader step-down of ENVOY_NOTIFICATIONS,
+// replicated on the three servers, and of its durable each succeed and end that group's leadership,
+// and from every other reader account draws no responders on each and leaves both leaderships as
+// they were. A probe in each reader account under a grant that allows every get draws no responders
+// on the stored-message get and on both direct-get forms of its store's stream, each of which the
+// store side's own connection reads.
 //
-// A read's reply aimed elsewhere creates nothing. nats-server refuses and drops a client's publish
-// whose reply subject begins with $JS. (client.go, isReservedReply), so the read aimed at another
+// A read's reply aimed elsewhere creates nothing. The JSRead user's read aimed at another
 // diagnostic operation, at the alias, at a consumer create, at a purge and at a stream delete each
-// draws the server's refusal of that reply subject and is never asked. nats-server sends no answer
-// across an import, so the read aimed at a captured store subject, at a key of a store account's
-// bucket and at another reader's inbox, which the server takes, is answered into the reader's own
-// account alone: an observer there receives the first two answers, the reader's own subscription
-// the third, and the other reader's first message is the answer to its own later request. After
-// every aim the stream keeps its one message and its one consumer, and the key its value. Each aim
-// has its answered twin: the same read on the reader's own inbox is answered with its stream's
-// info. Each aim's target acts where an account reaches it: the store side's same read aimed at
-// the captured subject is stored and aimed at the key changes it, JETSTREAM's request on the alias
-// is answered by STORE about the epoch consumer, and the store side's consumer create, purge and
-// delete of the stream each act. No layout can make an aimed reply act, so these twins are the
-// rows' controls: each shows the effect its row would see.
+// draws the server's refusal of that reply subject and is never asked. Its read aimed at a captured
+// store subject, at a key of a store account's bucket and at another reader's inbox, which the
+// server takes, is answered into the reader's own account alone: an observer there receives the
+// first two answers, the reader's own subscription the third, and the other reader's first message
+// is the answer to its own later request. After every aim the stream keeps its one message and its
+// one consumer, and the key its value. Each aim has its answered twin: the same read on the
+// reader's own inbox is answered with its stream's info. Each aim's target acts where an account
+// reaches it: the store side's same read aimed at the captured subject is stored and aimed at the
+// key changes it, JETSTREAM's request on the alias is answered by STORE about the epoch consumer,
+// and the store side's consumer create, purge and delete of the stream each act.
+//
+// No layout can make the aimed rows fail: nats-server v2.15.4 refuses at publish a client's request
+// whose reply subject begins with $JS. (client.go:4636-4638, by isReservedReply,
+// client.go:4469-4479), and an answer aimed at a subject an account imports does not cross the
+// import, as TestEachImportCarriesOnlyItsDeclaredOperation's aimed/imported-key row shows. So these
+// rows guard that server behaviour, and the layout's controls are the verifier's refusals of a
+// reader import: one mapped onto a captured store subject, one from another store account, and any
+// stream import (TestTheVerifierRefuses/reader-import-mapped, /reader-foreign-store and
+// /reader-stream-import).
 //
 // The census, at start and after a reload, reads each of the ten reader accounts on each server and
 // finds no $JS.API.> import from $SYS in any, while JETSTREAM, which holds JetStream, lists that
@@ -358,21 +366,21 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 	bucketOf := func(account string) string { return "layout_read_" + strings.ToLower(account) }
 	keyOf := func(account string) string { return "$KV." + bucketOf(account) + ".aimed" }
 	readers := map[string]*rigStatic{}
+	steppers := map[string]*rigStatic{}
 	probes := map[string]*rigStatic{}
 	observers := map[string]*rigStatic{}
 	admins := map[string]*rigStatic{}
 	var added []*rigStatic
 	for _, a := range stores {
 		word := strings.ToLower(a.Name)
-		grant := natsgrant.JSRead()
-		grant.Publish = append(grant.Publish, natsgrant.StepDown().Publish...)
 		reader := natslayout.ReaderAccount(a.Name)
-		readers[a.Name] = &rigStatic{name: "layout-reader-" + word, account: reader, grant: natsgrant.Permissions{Publish: grant.Publish, Subscribe: []string{"_INBOX.>"}}}
+		readers[a.Name] = &rigStatic{name: "layout-reader-" + word, account: reader, grant: natsgrant.JSRead()}
+		steppers[a.Name] = &rigStatic{name: "layout-stepdown-" + word, account: reader, grant: natsgrant.StepDown()}
 		probes[a.Name] = &rigStatic{name: "layout-get-probe-" + word, account: reader, grant: getProbeGrant}
 		observers[a.Name] = &rigStatic{name: "layout-aim-observer-" + word, account: reader,
 			grant: natsgrant.Permissions{Publish: []string{"layout.none"}, Subscribe: []string{capturedOf(a.Name), keyOf(a.Name)}}}
 		admins[a.Name] = &rigStatic{name: "layout-admin-" + word, account: a.Name, grant: adminGrant}
-		added = append(added, readers[a.Name], probes[a.Name], observers[a.Name], admins[a.Name])
+		added = append(added, readers[a.Name], steppers[a.Name], probes[a.Name], observers[a.Name], admins[a.Name])
 	}
 	text := withStatic(t, h.text(t, l), added...)
 	c := startRigCluster(t, text)
@@ -401,14 +409,14 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 	for i, a := range stores {
 		stream, captured, key := "LAYOUT_READ_"+a.Name, capturedOf(a.Name), keyOf(a.Name)
 		side := sides[a.Name]
-		reader := static(t, url, readers[a.Name].name, readers[a.Name].seed)
+		reader := static(t, url, readers[a.Name].name, readers[a.Name].seed, natsgo.CustomInboxPrefix(jsReadPrefix))
+		stepper := static(t, url, steppers[a.Name].name, steppers[a.Name].seed, natsgo.CustomInboxPrefix(stepDownPrefix))
 		probe := static(t, url, probes[a.Name].name, probes[a.Name].seed)
 		observer := static(t, url, observers[a.Name].name, observers[a.Name].seed)
 		other := stores[(i+1)%len(stores)].Name
 		t.Run(strings.ToLower(a.Name), func(t *testing.T) {
 			t.Run("reads", func(t *testing.T) {
-				for _, pattern := range natsgrant.JSRead().Publish {
-					subject := strings.Replace(strings.Replace(pattern, "*", stream, 1), "*", "layout-reader", 1)
+				for _, subject := range readSubjects(stream) {
 					got := answers(t, reader.Conn, subject, nil)
 					require.Len(t, got, 1, "%s's %s", a.Name, subject)
 					require.Nil(t, apiErrorOf(got[0]), "%s's %s", a.Name, subject)
@@ -416,12 +424,12 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 			})
 			t.Run("stepdown", func(t *testing.T) {
 				if a.Name == natslayout.JetStreamAccount {
-					notifications.stepDown(t, reader.Conn)
+					notifications.stepDown(t, stepper.Conn)
 					return
 				}
 				before := notifications.leaders(t)
 				for _, subject := range []string{streamStepDown, consumerStepDown} {
-					requireNoRespondersTo(t, reader.Conn, subject, nil)
+					requireNoRespondersTo(t, stepper.Conn, subject, nil)
 				}
 				require.Equal(t, before, notifications.leaders(t), "a step-down from %s moved a leader", natslayout.ReaderAccount(a.Name))
 			})
@@ -444,11 +452,11 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 					return entry
 				}
 				kept := keyEntry(t)
-				victim := static(t, url, readers[other].name, readers[other].seed)
-				victimInbox, err := victim.SubscribeSync("_INBOX.victim.>")
+				victim := static(t, url, readers[other].name, readers[other].seed, natsgo.CustomInboxPrefix(jsReadPrefix))
+				victimInbox, err := victim.SubscribeSync(jsReadPrefix + ".victim.>")
 				require.NoError(t, err)
 				require.NoError(t, victim.Flush())
-				own, err := reader.SubscribeSync("_INBOX.victim.>")
+				own, err := reader.SubscribeSync(jsReadPrefix + ".victim.>")
 				require.NoError(t, err)
 				landed := map[string]*natsgo.Subscription{}
 				for _, subject := range []string{captured, key} {
@@ -458,7 +466,7 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 				require.NoError(t, observer.Flush())
 
 				before := reader.LastError()
-				for _, target := range []string{captured, key, "_INBOX.victim.x"} {
+				for _, target := range []string{captured, key, jsReadPrefix + ".victim.x"} {
 					require.NoError(t, reader.PublishRequest(info, target, nil))
 				}
 				require.NoError(t, reader.Flush())
@@ -488,10 +496,10 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 				got := keyEntry(t)
 				require.Equal(t, kept.Revision(), got.Revision(), "a reply aimed at %s changed the key", key)
 				require.Equal(t, "kept", string(got.Value()), "a reply aimed at %s changed the key", key)
-				require.NoError(t, victim.PublishRequest("$JS.API.INFO", "_INBOX.victim.fence", nil))
+				require.NoError(t, victim.PublishRequest("$JS.API.INFO", jsReadPrefix+".victim.fence", nil))
 				first, err := victimInbox.NextMsgWithContext(rigContext(t))
 				require.NoError(t, err)
-				require.Equal(t, "_INBOX.victim.fence", first.Subject, "another reader's inbox received a reply aimed at it")
+				require.Equal(t, jsReadPrefix+".victim.fence", first.Subject, "another reader's inbox received a reply aimed at it")
 
 				require.NoError(t, side.PublishRequest(info, captured, nil))
 				require.NoError(t, side.PublishRequest(info, key, nil))
@@ -559,6 +567,28 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 		}
 		read(t)
 	})
+}
+
+// The inbox prefixes the deployment's JetStream reader and leader step-down service connect with,
+// written out by hand.
+const (
+	jsReadPrefix   = "_INBOX_legion_jsread"
+	stepDownPrefix = "_INBOX_envoy_stepdown"
+)
+
+// readSubjects are the seven reads of stream that the deployment's JetStream reader sends, one of
+// each pattern its grant allows, written out by hand: the account's information, the stream names
+// and list, stream's info, its consumer names and list, and the info of its consumer layout-reader.
+func readSubjects(stream string) []string {
+	return []string{
+		"$JS.API.INFO",
+		"$JS.API.STREAM.NAMES",
+		"$JS.API.STREAM.LIST",
+		"$JS.API.STREAM.INFO." + stream,
+		"$JS.API.CONSUMER.NAMES." + stream,
+		"$JS.API.CONSUMER.LIST." + stream,
+		"$JS.API.CONSUMER.INFO." + stream + ".layout-reader",
+	}
 }
 
 // readerAccounts are the containment cut's reader accounts, one for each of its ten store accounts.

@@ -1,7 +1,10 @@
 package core_test
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strconv"
@@ -1004,6 +1007,101 @@ func beyondRequest(t *testing.T, operation string, s jetstream.Stream, sample st
 	return subject, body, func(t *testing.T) bool { return streamMsgs(t, s) == before }
 }
 
+// elsewhereStream is the fixture stream the test makes in each account that holds a stream, which
+// no import names: the other stream an import's own request is sent on.
+const elsewhereStream = "LAYOUT_ELSEWHERE"
+
+// elsewhereConsumer is the consumer the test makes on a stream for an import's own request on
+// another consumer than the one it names.
+const elsewhereConsumer = "layout-elsewhere"
+
+// anyTarget reports whether account's imports name any stream, and any consumer, for operation:
+// a reader account reads each stream of its store account and each consumer's info
+// (natsgrant.JSRead) and steps down any consumer of the notification stream (natsgrant.StepDown),
+// whose own step-down alone names the stream; CLIENTS names each stream it reaches, with any
+// consumer of it, since the listeners' session consumers and key-value watchers take names of their
+// own. Every other account's imports name their streams and consumers.
+func anyTarget(account, operation string) (anyStream, anyConsumer bool) {
+	switch {
+	case strings.HasPrefix(account, natslayout.ReaderAccount("")):
+		return !strings.HasSuffix(operation, "LEADER.STEPDOWN"), true
+	case account == natslayout.ClientsAccount:
+		return false, true
+	}
+	return false, false
+}
+
+// elsewhereState is what a request on s could change: its message count, its consumers, and where
+// s holds consumer, its deliveries, its acknowledgement floor and whether it is paused.
+func elsewhereState(t *testing.T, s jetstream.Stream, consumer string) string {
+	t.Helper()
+	var names []string
+	lister := s.ConsumerNames(rigContext(t))
+	for name := range lister.Name() {
+		names = append(names, name)
+	}
+	require.NoError(t, lister.Err())
+	slices.Sort(names)
+	state := fmt.Sprintf("%d messages, consumers %v", streamMsgs(t, s), names)
+	if consumer != "" && slices.Contains(names, consumer) {
+		c, err := s.Consumer(rigContext(t), consumer)
+		require.NoError(t, err)
+		info := c.CachedInfo()
+		state += fmt.Sprintf(", %s delivered %d, acknowledged %d, paused %v", consumer, info.Delivered.Consumer, info.AckFloor.Consumer, info.Paused)
+	}
+	return state
+}
+
+// requireElsewhereRefused requires c's request of operation on subject, which names s, a stream
+// admin's account holds, consumer where operation names one, and get where it names a subject to
+// get, to come back as the server's no-responders status, what it could change on s as it was,
+// while admin's same request is answered. It first stores a message on sample, a subject s
+// captures, for the request to read, purge or delete. A request that does not create consumer
+// finds it on s: where s holds none the call makes it and removes it once the row ends, so no later
+// row finds it there. A create's consumer must be absent before the request, so one the request
+// made shows in the sentinel's consumer list, and admin's create is removed after.
+func requireElsewhereRefused(t *testing.T, c, admin *natsgo.Conn, operation, subject string, s jetstream.Stream, consumer, get, sample string) {
+	t.Helper()
+	name := s.CachedInfo().Config.Name
+	switch {
+	case operation == "CONSUMER.CREATE":
+		require.False(t, consumerExists(t, s, consumer), "%s holds %s before the create of it is sent", name, consumer)
+	case consumer != "" && !consumerExists(t, s, consumer):
+		_, err := rigJetStream(t, admin).CreateOrUpdateConsumer(rigContext(t), name, jetstream.ConsumerConfig{Durable: consumer, AckPolicy: jetstream.AckExplicitPolicy})
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			err := rigJetStream(t, admin).DeleteConsumer(context.Background(), name, consumer)
+			if !errors.Is(err, jetstream.ErrConsumerNotFound) {
+				require.NoError(t, err, "the store side's delete of %s.%s", name, consumer)
+			}
+		})
+	}
+	seq := storeOn(t, admin, sample, "elsewhere")
+	var body []byte
+	switch {
+	case operation == "CONSUMER.CREATE":
+		body = []byte(`{"stream_name":"` + name + `","config":{"durable_name":"` + consumer + `","ack_policy":"explicit"}}`)
+	case operation == "STREAM.MSG.GET", operation == "STREAM.MSG.DELETE":
+		body = []byte(`{"seq":` + strconv.FormatUint(seq, 10) + `}`)
+	case operation == "DIRECT.GET" && get == "":
+		body = []byte(`{"last_by_subj":"` + sample + `"}`)
+	case operation == "CONSUMER.MSG.NEXT":
+		body = []byte(`{"batch":1,"no_wait":true}`)
+	}
+	before := elsewhereState(t, s, consumer)
+	requireRefusedBeside(t, c, subject, body, natsgo.ErrNoResponders, func(t *testing.T) {
+		require.Equal(t, before, elsewhereState(t, s, consumer), "%s changed %s", subject, name)
+	})
+	if strings.HasSuffix(operation, "LEADER.STEPDOWN") {
+		requireStepDownAnswer(t, admin, subject)
+		return
+	}
+	requireAPIAnswer(t, admin, subject, body)
+	if operation == "CONSUMER.CREATE" {
+		require.NoError(t, rigJetStream(t, admin).DeleteConsumer(rigContext(t), name, consumer))
+	}
+}
+
 // requireStepDownAnswer requires conn's leader step-down request on subject to be answered by
 // JetStream: a single server answers natsserver.JSClusterRequiredErr, the one API error an
 // import's own request may draw, before it reads the account, so the answer shows only that the
@@ -1028,17 +1126,22 @@ func requireStepDownAnswer(t *testing.T, conn *natsgo.Conn, subject string) {
 // request, on the stream it names (a stream its exporter holds where it names any), the test's
 // consumer and a subject the stream holds, gets JetStream's answer with no API error, naming the
 // stream, the consumer or the message it reads or showing what it did, a step-down's answered as
-// requireStepDownAnswer says. On each stream an account's imports name, each of beyondOperations
-// the account may not send there (declaredMutation) comes back as the server's no-responders
-// status, its sentinel read first, while the store side's own same request changes it. A JetStream
-// answer aimed at a route-exclusion subject, which a fixture stream captures in the account the
-// family table captures it in, a captured family, another caller's inbox or an imported service
-// subject changes nothing, aimed through CLIENTS' API import and through an answered import of
-// each other account with no JetStream, while each same request is answered on its requester's own
-// inbox and an answer the capture account aims at the route-exclusion subject is stored there. At
-// nats-server v2.15.4 an answer that returns through a service import is stored neither through a
-// service import nor through a stream export of the subject it is aimed at, so the aimed rows
-// guard that server behaviour.
+// requireStepDownAnswer says. Where the import names its stream, the account's same request on
+// LAYOUT_ELSEWHERE, a fixture stream of the same exporter that no import names, and where it names
+// its consumer, the same request on another consumer of its stream, each comes back as the server's
+// no-responders status, what it could change as it was, while the store side's same request is
+// answered; a reader account's reads name any stream and any consumer, and CLIENTS' any consumer,
+// so those take no such row (anyTarget). On each stream an account's imports name, each of
+// beyondOperations the account may not send there (declaredMutation) comes back as the server's
+// no-responders status, its sentinel read first, while the store side's own same request changes
+// it. A JetStream answer aimed at a route-exclusion subject, which a fixture stream captures in the
+// account the family table captures it in, a captured family, another caller's inbox or an
+// imported service subject changes nothing, aimed through CLIENTS' API import and through an
+// answered import of each other account with no JetStream, while each same request is answered on
+// its requester's own inbox and an answer the capture account aims at the route-exclusion subject
+// is stored there. At nats-server v2.15.4 an answer that returns through a service import is stored
+// neither through a service import nor through a stream export of the subject it is aimed at, so
+// the aimed rows guard that server behaviour.
 // clickhouse-api: a test-only CLICKHOUSE principal allowed the whole API has a stream delete in the
 // store account come back as the server's no-responders status and the stream keeps its sentinel,
 // while the store account's own same request deletes a twin. The other caller sits in the
@@ -1092,6 +1195,10 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 				streams[stream] = createIn(t, admins[admin.account].Conn, stream, subjects...)
 				_, err := rigJetStream(t, admins[admin.account].Conn).CreateOrUpdateConsumer(rigContext(t), stream, jetstream.ConsumerConfig{Durable: importConsumer, AckPolicy: jetstream.AckExplicitPolicy})
 				require.NoError(t, err)
+			}
+			elsewhere := map[string]jetstream.Stream{}
+			for account, admin := range admins {
+				elsewhere[account] = createIn(t, admin.Conn, elsewhereStream, "layout.elsewhere."+strings.ToLower(account)+".>")
 			}
 			side := admins[holderOf(t, l, bus.Stream)]
 			notifications := streams[bus.Stream]
@@ -1234,6 +1341,31 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 						}
 						read(t, requireAPIAnswer(t, c.Conn, request, body))
 					})
+					if streamAt < 0 {
+						continue
+					}
+					anyStream, anyConsumer := anyTarget(account, op)
+					exporter := holderOf(t, l, stream)
+					row := strings.ToLower(account) + "/elsewhere/" + stream + "/" + strings.ToLower(strings.ReplaceAll(op, ".", "-"))
+					if consumerAt >= 0 && !anyConsumer {
+						t.Run(row+"/another-consumer", func(t *testing.T) {
+							requireElsewhereRefused(t, c.Conn, admins[exporter].Conn, op, "$JS.API."+op+"."+stream+"."+elsewhereConsumer, streams[stream], elsewhereConsumer, "", samples[stream])
+						})
+					}
+					if !anyStream {
+						sample := "layout.elsewhere." + strings.ToLower(exporter) + ".x"
+						other, otherGet := "$JS.API."+op+"."+elsewhereStream, ""
+						if consumer != "" {
+							other += "." + consumer
+						}
+						if get != "" {
+							otherGet = sample
+							other += "." + otherGet
+						}
+						t.Run(row+"/another-stream", func(t *testing.T) {
+							requireElsewhereRefused(t, c.Conn, admins[exporter].Conn, op, other, elsewhere[exporter], consumer, otherGet, sample)
+						})
+					}
 				}
 				for _, stream := range named {
 					for _, beyond := range beyondOperations {

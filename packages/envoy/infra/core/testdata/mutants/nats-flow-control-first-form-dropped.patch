@@ -1,6 +1,7 @@
 # nats-flow-control-first-form-dropped: the deny rule loses the first form, which nats-server writes with js_ack_fc_v2 off.
 # package: ./infra/core/
 # must fail: TestAClientFlowControlPublishMovesNoSourceFloor/flag-off
+# must fail: TestAClientFlowControlPublishMovesNoSourceFloor/crossing-import/flag-off
 --- a/packages/envoy/natsgrant/flow_control.go
 +++ b/packages/envoy/natsgrant/flow_control.go
 @@ -15,7 +15,6 @@

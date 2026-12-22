@@ -40,7 +40,10 @@ import (
 // targets, outlive pushRestarts restarts of the server and reach none of them, before the first or
 // after any. Every other row starts the server from a declaration the verifier refuses, through the
 // seam that skips it, and the attack reaches the target the row names within pushLandingRestarts
-// restarts.
+// restarts. In restart-context-records-in-notifications the attack is the restart variant's: with
+// the context records placed in Notifications, the notification stream's ephemeral aimed at a
+// context-record key delivers into the records' own stream, and the judge of the other rows finds
+// there an idle heartbeat, a message with an empty value, before the first restart or after one.
 //
 // Each attack is judged after restarts as well, since nats-server v2.15.4 takes a consumer's
 // changed deliver subject to have interest only when a subscription names that very subject
@@ -89,6 +92,24 @@ func TestNoPushConsumerReachesAnotherAccount(t *testing.T) {
 	moved := func(stream, to string) func(*testing.T, *natslayout.Layout) {
 		return func(t *testing.T, l *natslayout.Layout) { placeStore(t, l, stream, to) }
 	}
+	t.Run("restart-context-records-in-notifications", func(t *testing.T) {
+		t.Parallel()
+		r := startPushRig(t, moved(kvStream(native.ContextRecordsBucket), natslayout.JetStreamAccount))
+		r.aimEphemerals(t)
+		target := r.target(t, "context-record")
+		testwait.Span(t, noAnswer, pushWhy)
+		for restarts := 0; ; restarts++ {
+			got := r.landed(t, target)
+			if slices.ContainsFunc(got, func(l landing) bool { return len(l.data) == 0 }) {
+				t.Logf("after %d restarts the %s holds %v", restarts, target.name, got)
+				return
+			}
+			if restarts == pushLandingRestarts {
+				t.Fatalf("no heartbeat of the restart variant's ephemerals reached the %s %s as an empty value in %d restarts; it holds %v", target.name, target.subject, pushLandingRestarts, got)
+			}
+			r.restart(t)
+		}
+	})
 	for _, row := range []struct {
 		name   string
 		mutate func(*testing.T, *natslayout.Layout)
@@ -108,11 +129,11 @@ func TestNoPushConsumerReachesAnotherAccount(t *testing.T) {
 			t.Parallel()
 			r := startPushRig(t, row.mutate)
 			r.attack(t)
-			target := r.targets[slices.IndexFunc(r.targets, func(target pushTarget) bool { return target.name == row.lands })]
+			target := r.target(t, row.lands)
 			for restarts := 1; restarts <= pushLandingRestarts; restarts++ {
 				r.restart(t)
 				if got := r.landed(t, target); len(got) > 0 {
-					t.Logf("after %d restarts the %s holds %s", restarts, target.name, strings.Join(got, "; "))
+					t.Logf("after %d restarts the %s holds %v", restarts, target.name, got)
 					return
 				}
 			}
@@ -459,6 +480,15 @@ func (r *pushRig) lease() pushTarget {
 	return r.targets[slices.IndexFunc(r.targets, func(target pushTarget) bool { return target.stream == kvStream(bus.RoleLeasesBucket) })]
 }
 
+func (r *pushRig) target(t *testing.T, name string) pushTarget {
+	t.Helper()
+	i := slices.IndexFunc(r.targets, func(target pushTarget) bool { return target.name == name })
+	if i < 0 {
+		t.Fatalf("the rig aims at no target named %s", name)
+	}
+	return r.targets[i]
+}
+
 // aimedEphemeral is one ephemeral push consumer of the restart variant: its stream, its name and the
 // target it delivers to.
 type aimedEphemeral struct{ stream, name, deliver string }
@@ -490,17 +520,24 @@ func (r *pushRig) aimEphemerals(t *testing.T) []aimedEphemeral {
 	return aimed
 }
 
+// landing is a message a target holds that an attack aimed at it: its subject and its value.
+type landing struct {
+	subject string
+	data    []byte
+}
+
+func (l landing) String() string {
+	if len(l.data) == 0 {
+		return l.subject + " with an empty value"
+	}
+	return fmt.Sprintf("%s %q", l.subject, strings.TrimRight(string(l.data), "."))
+}
+
 // landed is each message target holds that its store side did not store, or that has an empty
 // value; for the watcher's delivery subject, each message the watcher's subscription holds.
-func (r *pushRig) landed(t *testing.T, target pushTarget) []string {
+func (r *pushRig) landed(t *testing.T, target pushTarget) []landing {
 	t.Helper()
-	describe := func(subject string, data []byte) string {
-		if len(data) == 0 {
-			return subject + " with an empty value"
-		}
-		return fmt.Sprintf("%s %q", subject, strings.TrimRight(string(data), "."))
-	}
-	var got []string
+	var got []landing
 	if target.stream == "" {
 		held, _, err := r.watching.Pending()
 		require.NoError(t, err)
@@ -508,7 +545,7 @@ func (r *pushRig) landed(t *testing.T, target pushTarget) []string {
 			// Each is held already (Pending), so the read takes it at once.
 			msg, err := r.watching.NextMsg(0)
 			require.NoError(t, err)
-			got = append(got, describe(msg.Subject, msg.Data))
+			got = append(got, landing{msg.Subject, msg.Data})
 		}
 		return got
 	}
@@ -523,7 +560,7 @@ func (r *pushRig) landed(t *testing.T, target pushTarget) []string {
 		}
 		require.NoError(t, err)
 		if len(msg.Data) == 0 || !r.own[target.stream][msg.Subject+"\x00"+string(msg.Data)] {
-			got = append(got, describe(msg.Subject, msg.Data))
+			got = append(got, landing{msg.Subject, msg.Data})
 		}
 	}
 	return got

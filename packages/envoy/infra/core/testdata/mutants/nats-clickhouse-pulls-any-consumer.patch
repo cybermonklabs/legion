@@ -1,0 +1,17 @@
+# nats-clickhouse-pulls-any-consumer: CLICKHOUSE's pull import of each of its two durables names any consumer of the durable's stream, so its pull reaches another consumer, though its operation is the one its occupants send.
+# package: ./infra/core/
+# must fail: TestEachImportCarriesOnlyItsDeclaredOperation/first-hold/clickhouse/elsewhere/ENVOY_NOTIFICATIONS/consumer-msg-next/another-consumer
+# must fail: TestEachImportCarriesOnlyItsDeclaredOperation/first-hold/clickhouse/elsewhere/ENVOY_CI_EVENTS/consumer-msg-next/another-consumer
+# must fail: TestEachImportCarriesOnlyItsDeclaredOperation/containment/clickhouse/elsewhere/ENVOY_NOTIFICATIONS/consumer-msg-next/another-consumer
+# must fail: TestEachImportCarriesOnlyItsDeclaredOperation/containment/clickhouse/elsewhere/ENVOY_CI_EVENTS/consumer-msg-next/another-consumer
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -367,7 +367,7 @@
+ 	for _, durable := range []struct{ stream, name string }{{bus.Stream, bus.ClickHouseDurable}, {topology.CIEventsStream, topology.ClickHouseCIDurable}} {
+ 		consumer := durable.stream + "." + durable.name
+ 		b.service(holder(durable.stream), ClickHouseAccount, jsAPI+"CONSUMER.INFO."+consumer, Response{})
+-		b.service(holder(durable.stream), ClickHouseAccount, jsAPI+"CONSUMER.MSG.NEXT."+consumer, streamedResponse)
++		b.service(holder(durable.stream), ClickHouseAccount, jsAPI+"CONSUMER.MSG.NEXT."+durable.stream+".*", streamedResponse)
+ 		b.service(holder(durable.stream), ClickHouseAccount, jsAck+consumer+".>", Response{})
+ 	}
+ 

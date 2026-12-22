@@ -1,6 +1,7 @@
 # nats-push-context-records-imported: at the containment cut JETSTREAM imports the context records' keys from STORE, so a push consumer of JETSTREAM aimed at a context-record key has a subscriber that carries its deliveries into STORE.
 # package: ./infra/core/
 # must fail: TestNoPushConsumerReachesAnotherAccount/declared
+# must fail: TestNoPushConsumerReachesAnotherAccount/restart
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
 @@ -367,6 +367,7 @@
