@@ -210,7 +210,7 @@ func (w *writesWalk) readCall(n *node, x *ast.CallExpr, site *program.CallSite, 
 	call := writeSite{caller: n, at: at, expr: x, site: site}
 	switch {
 	case !report.InModule(fn.Pkg().Path()):
-		outside := outsideOf(fn)
+		outside := w.handing(outsideOf(fn), x, fn.Origin().Signature())
 		if len(x.Args) > 0 {
 			if value := info.Types[x.Args[0]].Value; value != nil {
 				outside.arg = value.ExactString()
@@ -553,7 +553,8 @@ func (w *writesWalk) valueCall(n *node, x *ast.CallExpr, site *program.CallSite,
 	_, arity, _ := w.c.callPlace(x)
 	if named, ok := types.Unalias(value).(*types.Named); ok && named.Obj().Pkg() != nil && !report.InModule(named.Obj().Pkg().Path()) &&
 		w.c.rangeOf[x] == nil {
-		w.outside(n, at, outsideCall{path: named.Obj().Pkg().Path(), recv: named.Obj().Name(), value: true}, "")
+		sig, _ := named.Origin().Underlying().(*types.Signature)
+		w.outside(n, at, w.handing(outsideCall{path: named.Obj().Pkg().Path(), recv: named.Obj().Name(), value: true}, x, sig), "")
 		return
 	}
 	w.throughCall(n, at, call, arity)

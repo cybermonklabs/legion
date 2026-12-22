@@ -570,9 +570,9 @@ var corpusRows = []corpusRow{
 	{kind: "writes", form: "pgx-tracer-module-writer", check: ckWrites},
 	{kind: "writes", form: "module-context-value-writes", check: ckWrites},
 	// A call of the standard library that runs a module method, each in a tree where no other call
-	// runs a method of that name, so each row fails where its own entry of methodsRun goes: the
-	// writes tree's slog call runs Write, String and MarshalJSON, and a statement with arguments
-	// runs String and MarshalJSON.
+	// runs a method of that name, so each row fails where its own entry of methodsRun drops the
+	// method: the writes tree's slog call runs Write, String and MarshalJSON, and a statement with
+	// arguments runs String and MarshalJSON.
 	{kind: "writes", form: "json-marshal-module-writer", check: ckWrites, tree: "writesformat"},
 	{kind: "writes", form: "fmt-sprint-module-writer", check: ckWrites, tree: "writesformat"},
 	{kind: "writes", form: "fprintf-module-writer", check: ckWrites, tree: "writesformat"},
@@ -580,6 +580,14 @@ var corpusRows = []corpusRow{
 	// A call of a context's method enters the method of the module context a judge converts, as a
 	// call of a reader's Read does (implementations), in a tree where no function of context runs it.
 	{kind: "writes", form: "context-method-module-writes", check: ckWrites, tree: "writestee"},
+	// A call outside the module the walk passes runs every exported method of a value of the module
+	// it is handed, or what methodsRun narrows it to, in a tree where no other call runs a method of
+	// that name: base64.NewEncoder, which no entry narrows, runs its writer's Write;
+	// context.WithCancel runs its parent's AfterFunc, through context's unexported afterFuncer; and
+	// binary.Read the Uint16 of its ByteOrder.
+	{kind: "writes", form: "base64-encoder-module-writer", check: ckWrites, tree: "writeshanded"},
+	{kind: "writes", form: "context-afterfunc-module-parent", check: ckWrites, tree: "writeshanded"},
+	{kind: "writes", form: "binary-read-module-byteorder", check: ckWrites, tree: "writeshanded"},
 	{kind: "writes", form: "value-method-unpinned-write", check: ckHeld},
 	{kind: "writes", form: "value-method-called-directly", check: ckWrites},
 	{kind: "writes", form: "admitted-value-method", check: ckAdmitted},

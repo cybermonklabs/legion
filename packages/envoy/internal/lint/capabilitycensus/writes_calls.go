@@ -5,6 +5,7 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -16,7 +17,7 @@ import (
 // What a call is to the walk of the writes: a write that is no SQL, a call of a Deps field
 // (Census.Calls), a statement, read from package api's syntax or another package's summary, and a
 // call outside the module, which passes only as Census.ResultOnly, Census.ThirdParty or
-// Census.OutboundReads names it, entering the methods of the module it runs (runMethods).
+// Census.OutboundReads names it, entering the methods of the module it runs (runHanded).
 
 // nonSQLWrite reports whether a call of name, path.recv.method, is a write that is no SQL, which
 // it judges at the call and does not enter: a method of docs.Service, the ledger's Queue and a
@@ -398,6 +399,14 @@ func outsideIn(pkg *program.Package, call program.OutsideCall) outsideCall {
 	if call.Arg > 0 {
 		held.arg = pkg.Strings[call.Arg-1]
 	}
+	join := func(indexes []int) string {
+		values := make([]string, 0, len(indexes))
+		for _, index := range indexes {
+			values = append(values, pkg.Strings[index])
+		}
+		return strings.Join(values, "\n")
+	}
+	held.handed, held.handedAs = join(call.Handed), join(call.HandedAs)
 	return held
 }
 
@@ -434,10 +443,21 @@ func outsideStatement(call outsideCall) (statementKind, int, bool) {
 // recv (pointer marks a pointer receiver's, iface an interface's), or through a value of its func
 // type recv (value); arg is its first argument where that is a constant, as go/constant writes it,
 // and within, for a method of an interface, the named interface of the call's operand,
-// "<path>.<name>", where that embeds recv (program.OutsideCall's Within).
+// "<path>.<name>", where that embeds recv (program.OutsideCall's Within). handed and handedAs are
+// what it hands a parameter that can hold a value of the module (program.Handed), each list joined
+// by newlines: the type of each value of the module, and the method names of each interface.
 type outsideCall struct {
 	path, recv, name, arg, within string
+	handed, handedAs              string
 	pointer, iface, value         bool
+}
+
+// handing is call with what x, a call of package api's syntax of a function, a method or a func
+// value of the signature sig, as its declaration writes it, hands (program.Handed).
+func (w *writesWalk) handing(call outsideCall, x *ast.CallExpr, sig *types.Signature) outsideCall {
+	held, ifaces := program.Handed(w.c.pass.TypesInfo, x, sig)
+	call.handed, call.handedAs = strings.Join(held, "\n"), strings.Join(ifaces, "\n")
+	return call
 }
 
 func outsideOf(fn *types.Func) outsideCall {
@@ -485,35 +505,24 @@ func (o outsideCall) keys() []string {
 }
 
 // outside judges a call outside the module, at where in n, run through via where a function of the
-// module the program does not keep runs it: a read of pgx's that pgxReads names by its exact name
-// passes, the walk then entering each method of the module the read runs (runMethods), a route
-// reads its request and writes its answer, and any other passes only where Census.ResultOnly
-// names it, a call of the standard library alone, by itself or in the function that makes it
-// ("<function> <call>"), a function literal's call counting as its declaring function's, the walk
-// then entering each method of the module the call runs, Census.ThirdParty names it by its exact
-// name, the walk then entering each implementation of the module its entry follows, or
-// Census.OutboundReads does.
+// module the program does not keep runs it: one the walk does not pass reports (passes); one it
+// passes that Census.ThirdParty names is followed into each implementation of the module its entry
+// follows, and each runs what it runs of the values of the module it is handed (runHanded).
 func (w *writesWalk) outside(n *node, where place, call outsideCall, via string) {
-	scope := n.function()
-	if via != "" {
-		scope = via
-	}
-	named := func(key string) bool {
-		_, plain := w.table.ResultOnly[key]
-		_, scoped := w.table.ResultOnly[scope+" "+key]
-		return plain || scoped
-	}
-	switch {
-	case strings.HasPrefix(call.path, pgxModule) && slices.Contains(pgxReads, call.String()):
-		w.runMethods(n, where, call)
-		return
-	case call.path == "net/http" && slices.Contains(answerTypes, call.recv):
-		return
-	case standardLibrary(call.path) && slices.ContainsFunc(call.keys(), named):
-		w.runMethods(n, where, call)
+	if !w.passes(n, call, via) {
+		through := ""
+		if via != "" {
+			through = " through " + via
+		}
+		if w.mode == valueWalk {
+			w.items[n.name+" calls "+call.String()+through]++
+			return
+		}
+		w.report(n, where, "it calls "+call.String()+through+", outside the module, which Census.ResultOnly does not name as computing only its result nor "+
+			"Census.ThirdParty or Census.OutboundReads as a read, so the capability route may write through it: move the call out of the judge's path, or name it with why it writes nothing")
 		return
 	}
-	if entry, read := w.table.ThirdParty[call.String()]; read {
+	if entry, read := w.table.ThirdParty[call.String()]; read && !pgxRead(call) {
 		for _, name := range entry.Followed {
 			implementations := slices.DeleteFunc(slices.Clone(w.c.named[name]), func(each *node) bool { return !each.api && each.fn == nil })
 			for _, implementation := range implementations {
@@ -536,21 +545,34 @@ func (w *writesWalk) outside(n *node, where place, call outsideCall, via string)
 				w.enterDeclared(n, where, method)
 			}
 		}
-		return
 	}
-	if _, read := w.table.OutboundReads[call.String()]; read {
-		return
-	}
-	through := ""
+	w.runHanded(n, where, call)
+}
+
+// passes reports whether the walk passes call, made in n or through via: a read of pgx's that
+// pgxReads names by its exact name, a route's read of its request and write of its answer, a call
+// of the standard library Census.ResultOnly names, by itself or in the function that makes it
+// ("<function> <call>"), a function literal's call counting as its declaring function's, one
+// Census.ThirdParty names by its exact name, and one Census.OutboundReads names.
+func (w *writesWalk) passes(n *node, call outsideCall, via string) bool {
+	scope := n.function()
 	if via != "" {
-		through = " through " + via
+		scope = via
 	}
-	if w.mode == valueWalk {
-		w.items[n.name+" calls "+call.String()+through]++
-		return
+	named := func(key string) bool {
+		_, plain := w.table.ResultOnly[key]
+		_, scoped := w.table.ResultOnly[scope+" "+key]
+		return plain || scoped
 	}
-	w.report(n, where, "it calls "+call.String()+through+", outside the module, which Census.ResultOnly does not name as computing only its result nor "+
-		"Census.ThirdParty or Census.OutboundReads as a read, so the capability route may write through it: move the call out of the judge's path, or name it with why it writes nothing")
+	_, thirdParty := w.table.ThirdParty[call.String()]
+	_, outbound := w.table.OutboundReads[call.String()]
+	return pgxRead(call) || call.path == "net/http" && slices.Contains(answerTypes, call.recv) ||
+		standardLibrary(call.path) && slices.ContainsFunc(call.keys(), named) || thirdParty || outbound
+}
+
+// pgxRead reports whether call is a read of pgx's that pgxReads names by its exact name.
+func pgxRead(call outsideCall) bool {
+	return strings.HasPrefix(call.path, pgxModule) && slices.Contains(pgxReads, call.String())
 }
 
 // enterDeclared walks fn, a function of the module that n's call at where runs: its body where
@@ -570,14 +592,6 @@ func (w *writesWalk) enterDeclared(n *node, where place, fn *types.Func) {
 		return
 	}
 	w.unkeptCalls(n, where, ref, name)
-}
-
-// runMethods enters, at the first call the walk passes of each key of call that methodsRun names,
-// the methods methodsRun names for the key (runList).
-func (w *writesWalk) runMethods(n *node, where place, call outsideCall) {
-	for _, key := range call.keys() {
-		w.runList(n, where, key, methodsRun[key])
-	}
 }
 
 // statementKey and argumentsKey key what pgx runs at a statement (statementRuns) and on the
@@ -690,15 +704,20 @@ func (w *writesWalk) runTypedMethods(site writeSite, iface types.Type, name stri
 // runLists is each list of methods a call or a statement runs: methodsRun's, statementRuns and
 // argumentRuns.
 func runLists() [][]runMethod {
-	return append(slices.Collect(maps.Values(methodsRun)), statementRuns, argumentRuns)
+	lists := [][]runMethod{statementRuns, argumentRuns}
+	for _, entry := range methodsRun {
+		lists = append(lists, entry.runs)
+	}
+	return lists
 }
 
 // resolveRuns is the interface of each method of runLists that names one, as the pass's packages
-// hold the types it is made of (runInterface), and the fault of each whose package they hold
-// without such an interface: a misspelt or a stale entry would run its method on no value, so it
-// reports, as a stale entry of the census table does. A package of an interface is one the
+// hold the types it is made of (runInterface), and the fault of each the census is built with no
+// such method of (compiledFault): a misspelt entry would run its method on no value, so it reports
+// in every pass, as a stale entry of the census table does. A package of an interface is one the
 // package whose calls run the method names in its own API, so the pass loads it wherever such a
-// call is made; one it does not load the walk cannot type, so it runs that method by its name.
+// call is made; one it does not load, or loads in another build that declares no such interface,
+// as a test tree's stub does, the walk cannot type, so it runs that method by its name.
 func (c *checker) resolveRuns() (map[runMethod]types.Type, []finding) {
 	through, faults := resolveRuns(c.typesPackage, runLists()...)
 	var findings []finding
@@ -709,8 +728,9 @@ func (c *checker) resolveRuns() (map[runMethod]types.Type, []finding) {
 }
 
 // resolveRuns is the interface of each method of lists that names one (runInterface), its package
-// read by lookup, which answers nil for one the pass does not load, and the fault of each whose
-// package lookup answers without such an interface, sorted.
+// read by lookup, which answers nil for one the pass does not load, none where lookup's package
+// declares no such interface, and the fault of each the census is built with no such method of,
+// sorted.
 func resolveRuns(lookup func(path string) *types.Package, lists ...[]runMethod) (map[runMethod]types.Type, []string) {
 	through := map[runMethod]types.Type{}
 	packages := map[string]*types.Package{}
@@ -720,31 +740,113 @@ func resolveRuns(lookup func(path string) *types.Package, lists ...[]runMethod) 
 			if _, done := through[method]; done || method.in == (runSpec{}) {
 				continue
 			}
-			pkg, read := packages[method.in.path]
+			through[method] = nil
+			if fault := compiledFault(method); fault != "" {
+				faults = append(faults, fault)
+				continue
+			}
+			if method.in.shape() {
+				through[method] = types.NewInterfaceType([]*types.Func{types.NewFunc(token.NoPos, nil, method.name, reflectSignature(method.in.t))}, nil).Complete()
+				continue
+			}
+			pkg, read := packages[method.in.path()]
 			if !read {
-				pkg = lookup(method.in.path)
-				packages[method.in.path] = pkg
+				pkg = lookup(method.in.path())
+				packages[method.in.path()] = pkg
 			}
 			if pkg == nil {
-				through[method] = nil
 				continue
 			}
 			through[method] = runInterface(pkg, method)
-			if through[method] == nil {
-				faults = append(faults, "it runs "+method.name+" through "+method.in.String()+", which package "+pkg.Path()+" declares no interface of: "+
-					"point the entry at the interface, or the method standing for one, that the call tests its values against")
-			}
 		}
 	}
 	slices.Sort(faults)
 	return through, slices.Compact(faults)
 }
 
+// compiledFault is the fault of method where its runSpec holds no method of that name as the
+// census is built with it: an interface without it, a type without the method it stands for, a
+// signature that is no func type of the language's own types, or no type at all; "" where it holds
+// one.
+func compiledFault(method runMethod) string {
+	spec := method.in
+	switch {
+	case spec.t == nil:
+		return "it runs " + method.name + " through no type, so the census cannot tell what it runs it through: build the entry with through, asserted, alone or shaped"
+	case spec.shape():
+		if reflectSignature(spec.t) == nil {
+			return "it runs " + method.name + " through " + spec.String() + ", a signature of types the census cannot rebuild: give it of the language's own types"
+		}
+	case spec.method != "":
+		if _, held := reflect.PointerTo(spec.t).MethodByName(spec.method); !held {
+			return "it runs " + method.name + " through " + spec.String() + ", which names no method of " + spec.path() + "." + spec.typ() + ": name the method it stands for"
+		}
+	case spec.t.Kind() != reflect.Interface:
+		return "it runs " + method.name + " through " + spec.String() + ", which is no interface: name the interface the call tests its values against"
+	default:
+		if _, held := spec.t.MethodByName(method.name); !held {
+			return "it runs " + method.name + " through " + spec.String() + ", which declares no such method: name a method the interface declares"
+		}
+	}
+	return ""
+}
+
+// reflectSignature is t, a func type of no name, as go/types writes it, of the predeclared types,
+// func types and slices, pointers and maps of them; nil for one of any other type.
+func reflectSignature(t reflect.Type) *types.Signature {
+	var params, results []*types.Var
+	for index := range t.NumIn() {
+		param := reflectType(t.In(index))
+		if param == nil {
+			return nil
+		}
+		params = append(params, types.NewParam(token.NoPos, nil, "", param))
+	}
+	for index := range t.NumOut() {
+		result := reflectType(t.Out(index))
+		if result == nil {
+			return nil
+		}
+		results = append(results, types.NewParam(token.NoPos, nil, "", result))
+	}
+	return types.NewSignatureType(nil, nil, nil, types.NewTuple(params...), types.NewTuple(results...), t.IsVariadic())
+}
+
+// reflectType is t as go/types writes it, for a predeclared type or a func type, slice, pointer or
+// map of the types it writes; nil for any other.
+func reflectType(t reflect.Type) types.Type {
+	if t.Name() != "" {
+		if declared, ok := types.Universe.Lookup(t.Name()).(*types.TypeName); ok && t.PkgPath() == "" {
+			return declared.Type()
+		}
+		return nil
+	}
+	switch t.Kind() {
+	case reflect.Func:
+		if sig := reflectSignature(t); sig != nil {
+			return sig
+		}
+	case reflect.Slice:
+		if elem := reflectType(t.Elem()); elem != nil {
+			return types.NewSlice(elem)
+		}
+	case reflect.Pointer:
+		if elem := reflectType(t.Elem()); elem != nil {
+			return types.NewPointer(elem)
+		}
+	case reflect.Map:
+		if key, elem := reflectType(t.Key()), reflectType(t.Elem()); key != nil && elem != nil {
+			return types.NewMap(key, elem)
+		}
+	}
+	return nil
+}
+
 // runInterface is the interface method runs through, as pkg, its runSpec's package, declares it: a
 // named interface that holds method's name, or an interface of method's name alone with the
 // signature of the runSpec's method of its type; nil where pkg declares neither.
 func runInterface(pkg *types.Package, method runMethod) types.Type {
-	declared, ok := pkg.Scope().Lookup(method.in.typ).(*types.TypeName)
+	declared, ok := pkg.Scope().Lookup(method.in.typ()).(*types.TypeName)
 	if !ok {
 		return nil
 	}
