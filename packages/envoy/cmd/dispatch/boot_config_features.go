@@ -128,6 +128,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		name   string
 		target *bool
 	}{
+		{"DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER", &boot.TestSignInDomainIssuer},
 		{"DISPATCH_TEST_ROSTER_UNCACHED", &boot.ListenerRosterUncached},
 		{"DISPATCH_TEST_EMBEDDER_OFF", &boot.EmbedderOff},
 		{"DISPATCH_TEST_CREATE_STAGED", &boot.CreateStaged},

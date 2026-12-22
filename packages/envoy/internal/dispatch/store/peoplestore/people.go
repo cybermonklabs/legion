@@ -121,7 +121,7 @@ func (s *PgPeopleStore) SignIn(ctx context.Context, email, refreshToken, name st
 // created has no session to end, however its subject reads. For a row that already existed, when
 // its recorded subject is not subject (Google gave the address to another account, or the row
 // recorded no Google account at all: a Cognito-era, header- or dev-recorded row, which may hold a
-// cookie from before a switch to domain mode) it ends every session of email (revokeSessionsSQL)
+// cookie from before a switch to domain mode) it ends every session of email
 // before it records subject with the refresh token. A revoke that fails rolls the sign-in back,
 // leaving the old subject for the next sign-in to revoke again; one that commits is logged at WARN
 // with the address. It stores name, the verified name claim, keeps the stored name where the
@@ -164,7 +164,7 @@ func (s *PgPeopleStore) signIn(ctx context.Context, email string, subject *strin
 	}
 	revoked := subject != nil && inserted.RowsAffected() == 0 && stored != *subject
 	if revoked {
-		if _, err := tx.Exec(ctx, revokeSessionsSQL, email); err != nil {
+		if err := store.RevokeBrowserSessionsIn(ctx, tx, email); err != nil {
 			return "", fmt.Errorf("end the sessions of an address another Google account signs in to now: %w", err)
 		}
 	}
@@ -219,14 +219,19 @@ func (s *PgPeopleStore) signIn(ctx context.Context, email string, subject *strin
 // subject is read whatever the refresh token holds.
 func (s *PgPeopleStore) Membership(ctx context.Context, email string) (auth.PersonMembership, bool, error) {
 	var sealed *string
-	var age *time.Duration
+	var age, passkeyAge *time.Duration
 	membership := auth.PersonMembership{}
-	err := s.pool.QueryRow(ctx, `select refresh_token, now() - confirmed_at, coalesce(sub, '') from people where email = $1`, email).Scan(&sealed, &age, &membership.Subject)
+	err := s.pool.QueryRow(ctx, `select refresh_token, now() - confirmed_at, coalesce(sub, ''),
+		(select now() - a.confirmed_at from passkey_accounts a where a.email = people.email)
+		from people where email = $1`, email).Scan(&sealed, &age, &membership.Subject, &passkeyAge)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return auth.PersonMembership{}, false, nil
 	}
 	if err != nil {
 		return auth.PersonMembership{}, false, fmt.Errorf("read a person's membership: %w", err)
+	}
+	if passkeyAge != nil {
+		membership.PasskeyConfirmed, membership.PasskeyConfirmedAge = true, *passkeyAge
 	}
 	// people's check pairs the two: a row holds both or neither.
 	if sealed == nil {
@@ -343,7 +348,7 @@ var _ auth.PeopleStore = (*PgPeopleStore)(nil)
 
 // EndSubject ends email's domain-mode sign-in only while its row records subject, empty meaning
 // none (auth.PeopleStore.EndSubject). It locks the row, compares its subject, and only then
-// advances the session generation (revokeSessionsSQL) and forgets the refresh token and
+// advances the session generation and forgets the refresh token and
 // confirmation, all in one transaction, so a sign-in by another account cannot land between the
 // check and the writes.
 func (s *PgPeopleStore) EndSubject(ctx context.Context, email, subject string) (bool, error) {
@@ -363,7 +368,7 @@ func (s *PgPeopleStore) EndSubject(ctx context.Context, email, subject string) (
 	if stored != subject {
 		return false, nil
 	}
-	if _, err := tx.Exec(ctx, revokeSessionsSQL, email); err != nil {
+	if err := store.RevokeBrowserSessionsIn(ctx, tx, email); err != nil {
 		return false, fmt.Errorf("end the sessions of a sign-in: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `update people set refresh_token = null, confirmed_at = null where email = $1`, email); err != nil {

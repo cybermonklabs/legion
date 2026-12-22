@@ -252,6 +252,7 @@ var credentialCreationRows = map[string][]string{
 	"POST /api/v1/credential-requests/{id}/approve":   nil,
 	"POST /api/v1/credential-requests/{id}/deny":      nil,
 	"POST /api/v2/machine-login-lookups":              nil,
+	"POST /api/v2/members/{email}/passkey-links":      nil,
 	"PUT /api/v2/credential-requests/{id}/state":      {"approved", "denied"},
 }
 
@@ -315,6 +316,7 @@ func TestEveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(
 			for _, kind := range kinds {
 				t.Run(strings.TrimSpace(name+" "+state)+" "+kind.name, func(t *testing.T) {
 					target := strings.ReplaceAll(route.Pattern, "{id}", kind.id)
+					target = strings.ReplaceAll(target, "{email}", "listed@example.com")
 					body := map[string]any{"code": kind.code}
 					if state != "" {
 						body["state"] = state
@@ -326,10 +328,14 @@ func TestEveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(
 							body["name"] = "a token"
 						}
 					}
+					var payload any = body
+					if strings.HasSuffix(target, "/passkey-links") {
+						payload = nil
+					}
 					kind.record.RecordID, kind.record.State = kind.id, "pending"
 					broker.bodyByRoute["POST /v1/machine-logins/lookup"] = asJSON(t, kind.record)
 					before, beforeTokens := broker.calls, tokens(t)
-					request := caller.presenting(t, route.Method, target, token, body)
+					request := caller.presenting(t, route.Method, target, token, payload)
 					request.Header.Set(contracts.IdempotencyKeyHeader, "refused-credential-write")
 					response := rig.serve(request)
 					if response.Code != http.StatusForbidden || decodeBody[refusalAnswer](t, response).Code != apicode.BrowserSignInRequired.Name() {
@@ -338,7 +344,7 @@ func TestEveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(
 					if broker.calls != before || tokens(t) != beforeTokens {
 						t.Error("the refused request reached the broker or wrote a personal token")
 					}
-					browser := rig.serve(withPerson(brokerRequest(t, route.Method, target, body, "", ""), brokerTestPerson))
+					browser := rig.serve(withPerson(brokerRequest(t, route.Method, target, payload, "", ""), brokerTestPerson))
 					assertPastBoxApproveGate(t, browser)
 				})
 			}

@@ -127,6 +127,10 @@ type Deps struct {
 	// DISPATCH_ACCESS_ACCOUNTS; access_answer.go, servesServiceToken). Empty names none, and those
 	// routes admit no caller.
 	AccessAccounts []ServiceSubject
+	// WorkspaceAddress reports which addresses must sign in through the configured Google domain.
+	WorkspaceAddress func(email string) bool
+	// PasskeyLinksAvailable allows an administrator to admit a restricted member by passkey.
+	PasskeyLinksAvailable bool
 	// NewIssueLabel and NewIssueSession configure the issue the dashboard's search bar files
 	// from the words a person typed when those words match nothing it found
 	// (GET /api/v1/settings/new-issue and GET /api/v2/settings/new-issue; cmd/dispatch:
@@ -538,8 +542,10 @@ type DepsInput struct {
 	AgentTokens      *auth.SharedAgentTokens
 	CIStamps         CIStamps
 	// Admins and AccessAccounts are DISPATCH_ADMINS and DISPATCH_ACCESS_ACCOUNTS; see Deps.
-	Admins         []string
-	AccessAccounts []ServiceSubject
+	Admins                []string
+	AccessAccounts        []ServiceSubject
+	WorkspaceAddress      func(email string) bool
+	PasskeyLinksAvailable bool
 	// NewIssueLabel and NewIssueSession are the two new-issue settings; see Deps. A label longer
 	// than one an issue may carry, or a session id that is no session id, refuses startup.
 	NewIssueLabel   string
@@ -816,6 +822,8 @@ func NewDeps(input DepsInput) (Deps, error) {
 		CIStamps:                 input.CIStamps,
 		Admins:                   input.Admins,
 		AccessAccounts:           input.AccessAccounts,
+		WorkspaceAddress:         input.WorkspaceAddress,
+		PasskeyLinksAvailable:    input.PasskeyLinksAvailable,
 		NewIssueLabel:            newIssue.Label,
 		NewIssueSession:          newIssue.Session,
 		SpecForm:                 *specForm,

@@ -16,10 +16,12 @@ import (
 // is the Google account (`sub`) that last signed in to the address with Google for a Workspace
 // domain; empty for an address no such sign-in recorded. Ending a sign-in keeps it.
 type PersonMembership struct {
-	RefreshToken string
-	Confirmed    bool
-	ConfirmedAge time.Duration
-	Subject      string
+	RefreshToken        string
+	Confirmed           bool
+	ConfirmedAge        time.Duration
+	PasskeyConfirmed    bool
+	PasskeyConfirmedAge time.Duration
+	Subject             string
 }
 
 // PeopleStore persists the people who have signed in to Dispatch, keyed by lowercase email: the

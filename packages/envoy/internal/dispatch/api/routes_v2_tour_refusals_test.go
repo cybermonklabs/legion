@@ -43,6 +43,13 @@ type tourRefusal struct {
 // tourRefusals are the refusals of tourRefusal by the route their step calls, "<method>
 // /api/v2<pattern>". Each is listed in its operation's x-refusal-codes at its status, with a declared response body.
 var tourRefusals = map[string][]tourRefusal{
+	"POST /api/v2/members/{email}/passkey-links": {
+		{Name: "an unlisted email", Change: refusalPath("email", "unlisted@example.com"), Code: apicode.PasskeyLinkNotInvited},
+		{Name: "an invalid email", Change: refusalPath("email", "no-email"), Code: apicode.MemberInput},
+	},
+	"DELETE /api/v2/members/{email}/passkey-set": {
+		{Name: "an invalid email", Change: refusalPath("email", "no-email"), Code: apicode.MemberInput},
+	},
 	"GET /api/v2/deploy-runs/{id}": {
 		{Name: "an id that is not a positive integer", Change: refusalPath("id", "0"), Code: apicode.RunIDInput},
 		{Name: "no delivery settings", Change: withoutDeliverySettings, Code: apicode.DeliveryNotConfigured},

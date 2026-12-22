@@ -18,6 +18,7 @@ import {
 import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { settingsMonoInput } from "./classes";
+import { PasskeyLinkForm } from "./PasskeyLinkForm";
 
 const pageSize = 100;
 
@@ -134,6 +135,7 @@ export function MembersSection(): ReactNode {
           }
         />
       ) : null}
+      <PasskeyLinkForm />
     </section>
   );
 }

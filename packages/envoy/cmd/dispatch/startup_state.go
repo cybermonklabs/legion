@@ -89,6 +89,7 @@ type startupState struct {
 	searchIndexesInBackground bool
 
 	signIn          *oidc.CodeFlow
+	passkeys        *identity.Passkeys
 	people          *peoplestore.PgPeopleStore
 	signingKey      auth.SigningKeys
 	sessions        *peoplestore.PgSessionStore

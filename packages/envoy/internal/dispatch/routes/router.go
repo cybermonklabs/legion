@@ -73,6 +73,7 @@ type AppContext struct {
 	// answer 503.
 	SignIn     *oidc.CodeFlow
 	SignInRule identity.SignInRule
+	Passkeys   *identity.Passkeys
 	// GitHubLink is AppContextOptions.GitHubLink: how a link start sends a browser to GitHub.
 	GitHubLink GitHubLink
 	// principals is People's durable browser principals where People keeps them
@@ -145,9 +146,11 @@ type AppContextOptions struct {
 	// IdentityCache is the process's one identity cache, the one main gives Identity too; the API
 	// keeps personal tokens in it, and the sign-out and the sign-in callback drop a login's entries
 	// from it once their writes are done. Nil has the API build one of its own (api.DepsInput).
-	IdentityCache *identity.Cache
-	SignIn        *oidc.CodeFlow
-	SignInRule    identity.SignInRule
+	IdentityCache         *identity.Cache
+	SignIn                *oidc.CodeFlow
+	SignInRule            identity.SignInRule
+	Passkeys              *identity.Passkeys
+	PasskeyLinksAvailable bool
 	// GitHubLink is how a person's browser links their GitHub account (cmd/dispatch:
 	// DISPATCH_APP_CLIENT_ID, DISPATCH_GITHUB_LINK_CLIENT_SECRET, DISPATCH_GITHUB_WEB_ORIGIN and
 	// DISPATCH_GITHUB_LINK_CALLBACK_URL); the zero value starts no link (authGitHubStart).
@@ -403,6 +406,8 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		CIStamps:                 opts.CIStamps,
 		Admins:                   opts.Admins,
 		AccessAccounts:           opts.AccessAccounts,
+		WorkspaceAddress:         func(email string) bool { return identity.WorkspaceAddress(opts.SignInRule, email) },
+		PasskeyLinksAvailable:    opts.PasskeyLinksAvailable,
 		NewIssueLabel:            opts.NewIssueLabel,
 		NewIssueSession:          opts.NewIssueSession,
 		SpecForm:                 opts.SpecForm,
@@ -506,6 +511,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Store:             opts.Store,
 		SignIn:            opts.SignIn,
 		SignInRule:        opts.SignInRule,
+		Passkeys:          opts.Passkeys,
 		GitHubLink:        opts.GitHubLink,
 		principals:        principals,
 		InsecureCookie:    opts.InsecureCookie,
@@ -594,6 +600,7 @@ type router struct {
 	// cspReportRate is the one limit of the reports POST /api/csp-reports takes from every caller
 	// of the process, cspReportsPerSecond with a burst of cspReportBurst (takeCSPReports).
 	cspReportRate *rate.Limiter
+	passkeyBegins *passkeyBeginLimiter
 	// apiV1Ending is the end of /api/v1 the context names (AppContext.apiV1End) and what the router
 	// writes for it, which endAPIV1 holds every path under /api/v1 to and gateAPIV1Member each single
 	// read a read of several records runs.
@@ -609,6 +616,7 @@ func newRouter(ctx *AppContext) *router {
 		assets:        newAssetCache(maxCachedAssetBytes),
 		pagePolicies:  pagePolicies{byTag: make(map[string]string)},
 		cspReportRate: rate.NewLimiter(cspReportsPerSecond, cspReportBurst),
+		passkeyBegins: newPasskeyBeginLimiter(),
 		apiV1Ending:   newAPIV1Ending(ctx.apiV1End),
 	}
 }
@@ -674,6 +682,7 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	githubLinkRelayRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkRelayRoute.Pattern(), r.authGitHubRelay))
 	githubLinkCompleteRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubLinkCompleteRoute.Pattern(), r.authGitHubComplete)))
 	authWhoamiPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami)))
+	r.mountPasskeys(mux)
 	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports))
 	rumForwardRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM)))
 	// The proxy's calls to GitHub count under a kind of their own, apart from the API's rows.
@@ -1545,6 +1554,10 @@ func (r *router) googleSignInHere(next http.HandlerFunc) http.HandlerFunc {
 // choice, and the route reads no credential and writes nothing as anyone (takeCSPReports).
 func (r *router) enforceCookieOrigin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if isPasskeyCeremony(req) {
+			next.ServeHTTP(w, req)
+			return
+		}
 		// The method and the headers are read before any cookie is parsed, as most requests are
 		// safe ones that open no document socket.
 		docSocket := opensDocumentSocket(req)
@@ -1563,16 +1576,19 @@ func (r *router) enforceCookieOrigin(next http.Handler) http.Handler {
 			next.ServeHTTP(w, req)
 			return
 		}
-		if origin := req.Header.Get("Origin"); origin != "" && origin == r.ctx.hosts.publicOrigin(req) {
-			next.ServeHTTP(w, req)
+		if !r.sameBrowserOrigin(req) {
+			writeAPIRefusal(w, req, apicode.OriginRefused, "invalid request origin")
 			return
 		}
-		if req.Header.Get("Origin") == "" && req.Header.Get("Sec-Fetch-Site") == "same-origin" {
-			next.ServeHTTP(w, req)
-			return
-		}
-		writeAPIRefusal(w, req, apicode.OriginRefused, "invalid request origin")
+		next.ServeHTTP(w, req)
 	})
+}
+
+func (r *router) sameBrowserOrigin(req *http.Request) bool {
+	if origin := req.Header.Get("Origin"); origin != "" {
+		return origin == r.ctx.hosts.publicOrigin(req)
+	}
+	return req.Header.Get("Sec-Fetch-Site") == "same-origin"
 }
 
 // takesCSPReport reports whether req is a CSP report, POST /api/csp-reports.

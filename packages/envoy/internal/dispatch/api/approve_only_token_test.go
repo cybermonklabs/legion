@@ -234,6 +234,7 @@ var approveExcluded = []string{
 	"PUT /api/v1/projects/{key}/access/persons/{email}", "PUT /api/v2/projects/{key}/access/persons/{email}",
 	"DELETE /api/v1/projects/{key}/access/persons/{email}", "DELETE /api/v2/projects/{key}/access/persons/{email}",
 	"PUT /api/v1/members/{email}", "PUT /api/v2/members/{email}",
+	"POST /api/v2/members/{email}/passkey-links", "DELETE /api/v2/members/{email}/passkey-set",
 }
 
 // TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHandler walks every row of

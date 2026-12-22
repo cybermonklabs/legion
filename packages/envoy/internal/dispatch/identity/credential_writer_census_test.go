@@ -77,11 +77,11 @@ var credentialWriters = map[string]map[string]credentialWriter{
 		"PgPeopleStore.End": {endsACredential, "forgets the refresh token and the confirmation, so the " +
 			"person's cookies stop resolving at the next membership check (identity.Membership)"},
 		"PgPeopleStore.EndSubject": {endsACredential, "advances the session generation " +
-			"(revokeSessionsSQL) and forgets the refresh token and the confirmation"},
+			"(RevokeBrowserSessionsIn) and forgets the refresh token and the confirmation"},
 		"PgPeopleStore.signIn": {endsACredential, "the write every sign-in shares (SignIn, SignInSubject " +
 			"and their principal forms): a new refresh token, confirmed now; a sign-in through a Cognito " +
 			"pool leaves the session generation as it is, and a domain sign-in under another Google " +
-			"account than the row records advances it (revokeSessionsSQL), which ends every cookie of the " +
+			"account than the row records advances it (RevokeBrowserSessionsIn), which ends every cookie of the " +
 			"address, so the class is the stronger"},
 		"PgPeopleStore.retire": {endsACredential, "forgets a refresh token stored in plain text with its " +
 			"confirmation, which ends a sign-in an earlier release confirmed within the hour. The leased " +
@@ -89,11 +89,9 @@ var credentialWriters = map[string]map[string]credentialWriter{
 			"retired login there (ForgetLogin through its forget). Before a sign-in replaces the row " +
 			"(retirePlainBeforeSignIn), the sign-in's callback drops the login whatever its write answered"},
 	},
-	"internal/dispatch/store/peoplestore/sessions.go": {
-		"PgSessionStore.EnsureSession": {makesOrConfirms, "creates a login's first session generation, " +
-			"or keeps the one it has"},
-		"PgSessionStore.RevokeSessions": {endsACredential, "advances the login's session generation, so " +
-			"every cookie signed under an earlier one stops resolving (authLogout's sign-out, GroupRule.End)"},
+	"internal/dispatch/store/browser_sessions.go": {
+		"EnsureSessionIn":         {makesOrConfirms, "creates a login's first session generation, or keeps the one it has"},
+		"RevokeBrowserSessionsIn": {endsACredential, "ends every earlier browser session after logout, a failed membership check or a passkey deletion"},
 	},
 }
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 
 	"github.com/sjawhar/envoy/internal/clock"
@@ -64,7 +65,14 @@ func (state *startupState) startLateBackgroundLoops() {
 	}
 	// Timer that stays.
 	maintenanceCtx := goingrun.WithRecordLogger(ctx, nil, processBuild())
-	go api.RunMaintenanceSweep(maintenanceCtx, database.Pool, maintenanceInterval, maintenanceSweepLeases, background.SettleDeliveries)
+	go api.RunMaintenanceSweep(maintenanceCtx, database.Pool, maintenanceInterval, maintenanceSweepLeases, func(ctx context.Context) error {
+		if state.passkeys != nil {
+			if err := state.passkeys.SweepUninvited(ctx); err != nil {
+				slog.Warn("dispatch: passkey access recheck failed", "error", err)
+			}
+		}
+		return background.SettleDeliveries(ctx)
+	})
 	// The ask's kept inbound count: each process counts again the asks a write marked, and fills
 	// the asks with no count, at most half a connection's time (refs.KeptCounts), woken at each
 	// commit that marked one. Every process runs it: a count from a snapshot older than another

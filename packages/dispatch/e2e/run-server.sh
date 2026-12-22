@@ -535,6 +535,10 @@ if [ -n "${DISPATCH_PARENT_STATUS_RULE_PROJECTS+set}" ]; then
   parent_status_rule_env=(DISPATCH_PARENT_STATUS_RULE_PROJECTS="$DISPATCH_PARENT_STATUS_RULE_PROJECTS")
 fi
 
+# The outside-passkey fixture signs in one administrator on its own database.
+admins="${DISPATCH_E2E_ADMINS:-}"
+passkey_links_available="${DISPATCH_E2E_PASSKEY_LINKS_AVAILABLE:-}"
+
 # The addresses the server answers at beside its dashboard origin (DISPATCH_SERVED_ORIGINS) and the
 # ones it answered at before (DISPATCH_FORMER_ORIGINS), read before the sweep below. Unset is the
 # server's own none, which every run keeps but e2e/served-addresses.e2e.ts's, whose servers stand
@@ -723,6 +727,7 @@ exec "${listen[@]}" env \
   "${model_env[@]}" \
   "${signin_env[@]}" \
   "${rum_env[@]}" \
+  DISPATCH_ADMINS="$admins" \
   DISPATCH_AGENT_TOKEN=e2e-token \
   DISPATCH_APP_CLIENT_ID=Iv1.e2efake \
   DISPATCH_GITHUB_API_BASE="http://127.0.0.1:$fake_github_port" \
@@ -744,6 +749,7 @@ exec "${listen[@]}" env \
   DISPATCH_TEST_HOOKS=1 \
   DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW="$listener_takeover_window" \
   DISPATCH_TEST_MARK_WAIT="$mark_wait" \
+  DISPATCH_TEST_PASSKEY_LINKS_AVAILABLE="$passkey_links_available" \
   DISPATCH_TEST_POOL_IDLE="$pool_idle" \
   DISPATCH_TEST_POOL_BUDGET="$pool_budget" \
   DISPATCH_TEST_ROSTER_UNCACHED=1 \

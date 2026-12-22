@@ -51,6 +51,7 @@ type Membership struct {
 	Sessions auth.SessionStore
 	SignIn   Refresher
 	Rule     SignInRule
+	Passkeys PasskeyConfirmer
 
 	// Clock bounds the refresh, not the confirmation's age. A nil Clock uses clock.Real().
 	Clock clock.Timeouts
@@ -78,8 +79,10 @@ func (m *Membership) Confirm(ctx context.Context, email string) (time.Duration, 
 	if err != nil {
 		return 0, err
 	}
-	if found && m.fresh(membership) {
-		return MembershipMaxAge - membership.ConfirmedAge, nil
+	if found {
+		if left := m.timeLeft(membership); left > 0 {
+			return left, nil
+		}
 	}
 	// The refresh belongs to the person, not to the request that found it due: a browser
 	// hanging up must neither cancel it nor have its cancellation read as the issuer's refusal.
@@ -108,11 +111,20 @@ func (m *Membership) refresh(ctx context.Context, email string) (time.Duration, 
 	if err != nil {
 		return 0, err
 	}
-	if !found || membership.RefreshToken == "" {
+	if !found {
 		return 0, ErrNoIdentity
 	}
-	if m.fresh(membership) {
-		return MembershipMaxAge - membership.ConfirmedAge, nil
+	if left := m.timeLeft(membership); left > 0 {
+		return left, nil
+	}
+	if membership.RefreshToken == "" {
+		if !membership.PasskeyConfirmed || m.Passkeys == nil {
+			return 0, ErrNoIdentity
+		}
+		if err := m.Passkeys.Confirm(ctx, email); err != nil {
+			return 0, err
+		}
+		return MembershipMaxAge, nil
 	}
 	if !m.Rule.CanRefresh(membership.Subject) {
 		return 0, m.end(ctx, email, membership.Subject, "the address's sign-in recorded no Google account to confirm")
@@ -152,8 +164,12 @@ func (m *Membership) end(ctx context.Context, email, subject, reason string) err
 	return err
 }
 
-// fresh reports whether membership's confirmation stands: it exists and the store measures it
-// younger than MembershipMaxAge.
-func (m *Membership) fresh(membership auth.PersonMembership) bool {
-	return membership.Confirmed && membership.ConfirmedAge < MembershipMaxAge
+func (m *Membership) timeLeft(membership auth.PersonMembership) time.Duration {
+	if membership.RefreshToken == "" && membership.PasskeyConfirmed && m.Passkeys != nil {
+		return MembershipMaxAge - membership.PasskeyConfirmedAge
+	}
+	if membership.Confirmed {
+		return MembershipMaxAge - membership.ConfirmedAge
+	}
+	return 0
 }

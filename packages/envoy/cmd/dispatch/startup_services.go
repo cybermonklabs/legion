@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -63,6 +64,23 @@ func (startup *startupState) prepareServices() {
 	// that ends a credential drops its entry there.
 	identityCache := identity.NewCache(clock.Real())
 	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn, identityCache)
+	var passkeys *identity.Passkeys
+	if browser, ok := requestIdentity.(identity.CookieIdentity); ok {
+		origins, err := routes.PasskeyOrigins(serverURL, boot.ServedOrigins)
+		if err == nil {
+			passkeys, err = identity.NewPasskeys(origins, store.NewPgPasskeys(database.Pool),
+				app.Invitations{Pool: database.Pool}, signInRule(boot))
+		}
+		if err != nil {
+			slog.Error("dispatch: configure passkey origins", "error", err)
+			os.Exit(1)
+		}
+		passkeys.Cache = identityCache
+		if browser.Membership != nil {
+			browser.Membership.Passkeys = passkeys
+		}
+		requestIdentity = browser
+	}
 
 	broker := events.NewBroker()
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
@@ -86,6 +104,7 @@ func (startup *startupState) prepareServices() {
 	// kept for one release: decisions-step
 	startup.decisionStep.UseDocuments(documentService)
 	startup.signIn = signIn
+	startup.passkeys = passkeys
 	startup.people = people
 	startup.signingKey = signingKey
 	startup.sessions = sessions
@@ -185,6 +204,7 @@ func (startup *startupState) configureRuntime() {
 		Identity:       requestIdentity,
 		IdentityCache:  identityCache,
 		SignIn:         signIn,
+		Passkeys:       startup.passkeys,
 		Store:          database,
 		ServerURL:      serverURL,
 		Docs:           documentService,
@@ -297,6 +317,7 @@ type bootClock interface {
 func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.AppContextOptions {
 	built.Decider = newDecider(boot.Decision)
 	built.SignInRule = signInRule(boot)
+	built.PasskeyLinksAvailable = boot.TestPasskeyLinksAvailable
 	built.AgentTokens = boot.AgentTokens
 	built.Admins = boot.Admins
 	built.AccessAccounts = boot.AccessAccounts

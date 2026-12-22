@@ -1015,7 +1015,10 @@ var (
 	PrivateSwitchOff = Condition{"switch to private not available"}
 	// RestrictedMemberOff is a person made a restricted member, refused in every release before
 	// E6b's.
-	RestrictedMemberOff = Condition{"restricted member not available"}
+	RestrictedMemberOff        = Condition{"restricted member not available"}
+	PasskeyEmailNotInvited     = Condition{"no project names the passkey email directly"}
+	PasskeyEmailOnWorkspace    = Condition{"the email belongs to the configured sign-in domain"}
+	PasskeyDatabaseUnavailable = Condition{"the passkey store has no database connection pool"}
 )
 
 // Conditions specific to the lens write and its whole-chain read.

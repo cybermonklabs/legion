@@ -18,9 +18,13 @@ const REASONS = {
   9: "9. The divider sets only the share of the measured pane area. The next-agent control appears only in one pane with another open row. Neither branch draws, hides, or moves a draft field.",
   10: "10. The workspace checks whether an agent can open beside the current pane. The same rule gates the row control, its shortcut and pane navigation. It does not hide or re-key a composer. A rejected open keeps both the pane assignment and its drafts.",
   11: "11. Before the split narrows, the workspace's measure of the pane area (`measuredComposerRoom`) reserves the retained composer's rendered height, then commits or releases that reservation once the width commits, and releases it when the area measures wide again before that commit. The minimum height changes neither the textarea's key nor its draft address, and fitting resumes when the reader edits or the viewport changes. `agent-workspace.e2e.ts`'s wrapping-draft row checks the unchanged draft and retained transcript through the passive narrowing and multiline autosizing afterward.",
+  12: "12. App renders enrollment at /enroll instead of the entire shell. No composer moves. The reload and sign-in rows check draft restoration when the shell mounts again.",
 } as const;
 
 export const coverage: readonly CoverageEntry[] = [
+  ...answers("App | AuthGate | conditional | !(location.pathname === ENROLL_PATH) ? …", {
+    reason: REASONS[12],
+  }),
   ...answers(
     "AuthGate | AuthenticatedApp | conditional | (shellFor === whoAmI.data.login) ? …",
     {

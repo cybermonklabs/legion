@@ -322,6 +322,10 @@ const tables = [
 // are the controls of the checks the ask card's specs run (e2e/ask-card-*.e2e.ts). The records
 // job's cursor (word_records_cursor) stays, as `kept` says.
 const tablesIfPresent = [
+  "passkey_accounts",
+  "passkey_ceremonies",
+  "passkey_links",
+  "passkeys",
   "writing_check_events",
   "word_questions",
   "ask_rewrites",

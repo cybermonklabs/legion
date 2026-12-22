@@ -1,0 +1,480 @@
+package identity
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+func seedConfirmedPasskey(t *testing.T, pool *store.Pool, email string, handleByte byte, at *time.Time, listed, hasKey bool) {
+	t.Helper()
+	handle := make([]byte, 16)
+	handle[0] = handleByte
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(t.Context(), sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`insert into people (email, member_kind) values ($1, 'restricted')`, email)
+	if listed {
+		exec(`insert into people (email) values ('admin@example.com') on conflict do nothing`)
+		exec(`insert into projects (key, name, default_assignee) values ('PASSKEY', 'Passkey project', 'admin@example.com') on conflict (key) do nothing`)
+		exec(`insert into project_access (project_key, principal_kind, principal, added_by)
+			values ('PASSKEY', 'person', $1, '{"kind":"user","id":"admin@example.com"}')`, email)
+	}
+	exec(`insert into passkey_accounts (email, user_handle, signed_in_at, confirmed_at) values ($1, $2, now() - interval '2 hours', $3)`, email, handle, at)
+	if hasKey {
+		exec(`insert into passkeys (credential_id, email, user_handle, public_key, aaguid, flags)
+			values ($1, $2, $3, $4, $5, 5)`, []byte(email), email, handle, []byte("public-key"), []byte{})
+	}
+	hash := sha256.Sum256([]byte(email))
+	exec(`insert into passkey_links (token_sha256, email, made_by, made_at, expires_at) values ($1, $2, 'admin@example.com', now(), now() + interval '7 days')`, hash[:], email)
+	if _, err := store.EnsureSessionIn(t.Context(), pool, email); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func removePasskeyListing(t *testing.T, pool *store.Pool, email string) {
+	t.Helper()
+	tag, err := pool.Exec(t.Context(), `delete from project_access where project_key = 'PASSKEY' and principal_kind = 'person' and principal = $1`, email)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("remove the person's listing: %v (%v), want one deleted row", tag, err)
+	}
+}
+
+// passkeyState includes every account, credential, link and session value an end or renewal may
+// change. Reading it also catches a write to signed_in_at during a confirmation.
+func passkeyState(t *testing.T, pool *store.Pool, email string) string {
+	t.Helper()
+	var state string
+	if err := pool.QueryRow(t.Context(), `select jsonb_build_object(
+		'account', (select to_jsonb(a) from passkey_accounts a where email = $1),
+		'keys', (select jsonb_agg(to_jsonb(k) order by credential_id) from passkeys k where email = $1),
+		'links', (select jsonb_agg(to_jsonb(l) order by token_sha256) from passkey_links l where email = $1),
+		'session', (select to_jsonb(s) from user_sessions s where login = $1),
+		'person', (select to_jsonb(p) from people p where email = $1))::text`, email).Scan(&state); err != nil {
+		t.Fatal(err)
+	}
+	return state
+}
+
+func confirmationPasskeys(t *testing.T, pool *store.Pool) *Passkeys {
+	t.Helper()
+	passkeys, err := NewPasskeys([]string{"http://localhost"}, store.NewPgPasskeys(pool), nil, DomainRule{Domain: "workspace.example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return passkeys
+}
+
+func TestPasskeyConfirmationRenewsOrEndsInTheListingTransaction(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, email string
+		listed      bool
+		cleared     bool
+		unreadable  bool
+		want        error
+	}{
+		{name: "directly_listed", email: "listed@outside.example", listed: true},
+		{name: "listing_removed", email: "withdrawn@outside.example", listed: true, want: ErrNoIdentity},
+		{name: "primary_workspace", email: "member@workspace.example", listed: true, want: ErrNoIdentity},
+		{name: "cleared", email: "cleared@outside.example", listed: true, cleared: true, want: ErrNoIdentity},
+		{name: "unreadable", email: "unreadable@outside.example", listed: true, unreadable: true, want: ErrInvitationsUnreadable},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			now := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+			pool := fixedDatabaseClock(t, database, now)
+			old := now.Add(-2 * MembershipMaxAge)
+			at := &old
+			if row.cleared {
+				at = nil
+			}
+			seedConfirmedPasskey(t, pool, row.email, 1, at, row.listed, true)
+			if row.name == "listing_removed" {
+				removePasskeyListing(t, pool, row.email)
+			}
+			p := confirmationPasskeys(t, pool)
+			p.Cache = NewCache(clocktest.New(now))
+			p.Cache.KeepSession(row.email, 0, p.Cache.startRead(), time.Hour)
+			const otherEmail = "other@outside.example"
+			p.Cache.KeepSession(otherEmail, 1, p.Cache.startRead(), time.Hour)
+			if generation, held := p.Cache.Session(row.email); !held || generation != 0 {
+				t.Fatalf("preloaded session = %d, %t; want 0, true", generation, held)
+			}
+			readErr := errors.New("the listing read failed")
+			var readAt time.Time
+			reads := 0
+			listed := p.invited
+			p.invited = func(ctx context.Context, q store.Queryer, email string) (bool, error) {
+				reads++
+				if _, ok := q.(pgx.Tx); !ok {
+					t.Fatal("the listing was not read in the account's transaction")
+				}
+				if err := q.QueryRow(ctx, `select now()`).Scan(&readAt); err != nil {
+					return false, err
+				}
+				if row.unreadable {
+					return false, readErr
+				}
+				return listed(ctx, q, email)
+			}
+			before := passkeyState(t, pool, row.email)
+			err := p.Confirm(t.Context(), row.email)
+			if !errors.Is(err, row.want) {
+				t.Fatalf("Confirm = %v, want %v", err, row.want)
+			}
+			if row.unreadable && !errors.Is(err, readErr) {
+				t.Fatalf("Confirm lost the read's error: %v", err)
+			}
+			if _, held := p.Cache.Session(row.email); held != (row.want == nil || row.unreadable) {
+				t.Fatalf("cache held the checked login = %t after Confirm = %v", held, err)
+			}
+			if generation, held := p.Cache.Session(otherEmail); !held || generation != 1 {
+				t.Fatalf("other login's cached session = %d, %t; want 1, true", generation, held)
+			}
+			if row.cleared || row.unreadable {
+				if after := passkeyState(t, pool, row.email); after != before {
+					t.Fatalf("the refused check wrote state:\nbefore %s\nafter %s", before, after)
+				}
+			}
+			if row.cleared || row.name == "primary_workspace" {
+				if reads != 0 {
+					t.Fatalf("a cleared or Workspace account read its listing %d times", reads)
+				}
+			} else if reads != 1 {
+				t.Fatalf("the account read its listing %d times, want once", reads)
+			}
+			if row.cleared || row.unreadable {
+				return
+			}
+			var confirmedAt *time.Time
+			var keys, links int
+			var generation int64
+			if err := pool.QueryRow(t.Context(), `select confirmed_at,
+				(select count(*) from passkeys where email = $1),
+				(select count(*) from passkey_links where email = $1),
+				(select generation from user_sessions where login = $1)
+				from passkey_accounts where email = $1`, row.email).Scan(&confirmedAt, &keys, &links, &generation); err != nil {
+				t.Fatal(err)
+			}
+			if row.want == nil {
+				if confirmedAt == nil || !confirmedAt.Equal(readAt) || keys != 1 || links != 1 || generation != 0 {
+					t.Fatalf("renewal: confirmed %v, keys %d, links %d, generation %d; want read's now %s, 1, 1, 0", confirmedAt, keys, links, generation, readAt)
+				}
+			} else {
+				if confirmedAt != nil || keys != 0 || links != 0 || generation != 1 {
+					t.Fatalf("end: confirmed %v, keys %d, links %d, generation %d; want nil, 0, 0, 1", confirmedAt, keys, links, generation)
+				}
+				ended := passkeyState(t, pool, row.email)
+				if err := p.Confirm(t.Context(), row.email); !errors.Is(err, ErrNoIdentity) || passkeyState(t, pool, row.email) != ended {
+					t.Fatalf("a second confirmation changed the ended account: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestPasskeySweepChecksOnlyDueCredentialsAndSkipsFailedReads(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	now := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+	pool := fixedDatabaseClock(t, database, now)
+	old, cutoff, fresh := now.Add(-2*MembershipMaxAge), now.Add(-MembershipMaxAge), now.Add(-MembershipMaxAge+time.Second)
+	rows := []struct {
+		email          string
+		at             *time.Time
+		listed, hasKey bool
+	}{
+		{"a-failed@outside.example", &old, false, true},
+		{"b-ended@outside.example", &old, false, true},
+		{"c-boundary@outside.example", &cutoff, true, true},
+		{"d-null@outside.example", nil, true, true},
+		{"e-fresh@outside.example", &fresh, false, true},
+		{"f-no-key@outside.example", nil, false, false},
+	}
+	before := make(map[string]string, len(rows))
+	for index, row := range rows {
+		seedConfirmedPasskey(t, pool, row.email, byte(index+1), row.at, row.listed, row.hasKey)
+		before[row.email] = passkeyState(t, pool, row.email)
+	}
+	p := confirmationPasskeys(t, pool)
+	p.Cache = NewCache(clocktest.New(now))
+	for _, row := range rows {
+		p.Cache.KeepSession(row.email, 0, p.Cache.startRead(), time.Hour)
+	}
+	var read []string
+	listed := p.invited
+	p.invited = func(ctx context.Context, q store.Queryer, email string) (bool, error) {
+		read = append(read, email)
+		if email == rows[0].email {
+			return false, errors.New("the first account's listing cannot be read")
+		}
+		return listed(ctx, q, email)
+	}
+	if err := p.SweepUninvited(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	wantRead := []string{rows[0].email, rows[1].email, rows[2].email, rows[3].email}
+	if !slices.Equal(read, wantRead) {
+		t.Fatalf("the sweep read %v, want only due accounts with a credential, %v", read, wantRead)
+	}
+	for index, row := range rows {
+		if _, held := p.Cache.Session(row.email); held != (index != 1) {
+			t.Errorf("sweep left %s in the cache = %t, want %t", row.email, held, index != 1)
+		}
+	}
+	for _, index := range []int{0, 4, 5} {
+		if after := passkeyState(t, pool, rows[index].email); after != before[rows[index].email] {
+			t.Fatalf("the failed or unselected account %s changed:\nbefore %s\nafter %s", rows[index].email, before[rows[index].email], after)
+		}
+	}
+	for _, index := range []int{2, 3} {
+		var confirmedAt time.Time
+		if err := pool.QueryRow(t.Context(), `select confirmed_at from passkey_accounts where email = $1`, rows[index].email).Scan(&confirmedAt); err != nil || !confirmedAt.Equal(now) {
+			t.Fatalf("the listed account %s was confirmed at %s (%v), want %s", rows[index].email, confirmedAt, err, now)
+		}
+	}
+	var keys int
+	var generation int64
+	if err := pool.QueryRow(t.Context(), `select (select count(*) from passkeys where email = $1), generation from user_sessions where login = $1`, rows[1].email).Scan(&keys, &generation); err != nil || keys != 0 || generation != 1 {
+		t.Fatalf("the unlisted account holds %d keys at generation %d (%v), want 0, 1", keys, generation, err)
+	}
+	ended := passkeyState(t, pool, rows[1].email)
+	read = nil
+	if err := p.SweepUninvited(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(read, []string{rows[0].email}) || passkeyState(t, pool, rows[1].email) != ended {
+		t.Fatalf("a second sweep read %v or rewrote the ended account; want only the failed account", read)
+	}
+}
+
+type passkeyConfirmerFunc func(context.Context, string) error
+
+func (f passkeyConfirmerFunc) Confirm(ctx context.Context, email string) error { return f(ctx, email) }
+
+func TestPasskeyMembershipAgesItsSeparateConfirmationByTheDatabase(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	now := time.Now().Add(-2 * time.Hour)
+	pool := fixedDatabaseClock(t, database, now)
+	at := now.Add(-MembershipMaxAge + time.Second)
+	seedConfirmedPasskey(t, pool, memberEmail, 1, &at, true, true)
+	p := confirmationPasskeys(t, pool)
+	people := peoplestore.NewPgPeopleStore(pool, testSigningKey, nil)
+	calls := 0
+	membership := &Membership{People: people, Passkeys: passkeyConfirmerFunc(func(ctx context.Context, email string) error {
+		calls++
+		return p.Confirm(ctx, email)
+	})}
+	if stands, err := membership.Confirm(t.Context(), memberEmail); err != nil || stands != time.Second || calls != 0 {
+		t.Fatalf("fresh passkey confirmation: stands %s, error %v, checks %d; want one second, nil and none", stands, err, calls)
+	}
+	if _, err := pool.Exec(t.Context(), `update passkey_accounts set confirmed_at = now() - make_interval(secs => $2) where email = $1`, memberEmail, MembershipMaxAge.Seconds()); err != nil {
+		t.Fatal(err)
+	}
+	if stands, err := membership.Confirm(t.Context(), memberEmail); err != nil || stands != time.Hour || calls != 1 {
+		t.Fatalf("hour-old passkey confirmation: stands %s, error %v, checks %d; want one hour, nil and one", stands, err, calls)
+	}
+	got, found, err := people.Membership(t.Context(), memberEmail)
+	if err != nil || !found || !got.PasskeyConfirmed || got.PasskeyConfirmedAge != 0 || got.RefreshToken != "" || got.Confirmed {
+		t.Fatalf("the renewed membership = %+v, found %t, %v; want only a fresh passkey confirmation", got, found, err)
+	}
+	if _, err := pool.Exec(t.Context(), `update passkey_accounts set confirmed_at = null where email = $1`, memberEmail); err != nil {
+		t.Fatal(err)
+	}
+	if stands, err := membership.Confirm(t.Context(), memberEmail); !errors.Is(err, ErrNoIdentity) || stands != 0 || calls != 1 {
+		t.Fatalf("cleared passkey confirmation: stands %s, error %v, checks %d; want zero, ErrNoIdentity and still one", stands, err, calls)
+	}
+}
+
+func TestRemovingThePersonFromTheListEndsTheirPasskeySessionWithinAnHour(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	now := time.Now().Truncate(time.Second)
+	pool := fixedDatabaseClock(t, database, now)
+	const email = "withdrawn@outside.example"
+	at := now.Add(-time.Hour + time.Second)
+	seedConfirmedPasskey(t, pool, email, 1, &at, true, true)
+
+	cacheClock := clocktest.New(now)
+	passkeys := confirmationPasskeys(t, pool)
+	passkeys.Cache = NewCache(cacheClock)
+	cookies := CookieIdentity{
+		SigningKey: testSigningKey,
+		Sessions:   peoplestore.NewPgSessionStore(pool),
+		Membership: &Membership{
+			People:   peoplestore.NewPgPeopleStore(pool, testSigningKey, nil),
+			Passkeys: passkeys,
+		},
+		Cache: passkeys.Cache,
+	}
+	request := cookieRequest(t, email, 0)
+	if login, err := cookies.Login(request); err != nil || login != email {
+		t.Fatalf("listed person's cookie: login %q, error %v; want %q", login, err, email)
+	}
+	removePasskeyListing(t, pool, email)
+	if login, err := cookies.Login(request); err != nil || login != email {
+		t.Fatalf("cookie before the confirmation expires: login %q, error %v; want %q", login, err, email)
+	}
+	// Advance the cache clock and age the stored confirmation to the same boundary.
+	cacheClock.Advance(time.Second)
+	if _, err := pool.Exec(t.Context(), `update passkey_accounts set confirmed_at = now() - interval '1 hour' where email = $1`, email); err != nil {
+		t.Fatal(err)
+	}
+	if login, err := cookies.Login(request); !errors.Is(err, ErrNoIdentity) || login != "" {
+		t.Fatalf("cookie at the confirmation deadline: login %q, error %v; want empty login and ErrNoIdentity", login, err)
+	}
+	if generation, found, err := store.CurrentSessionGeneration(t.Context(), pool, email); err != nil || !found || generation != 1 {
+		t.Fatalf("generation after removal: %d, found %t, error %v; want 1, true, nil", generation, found, err)
+	}
+}
+
+type passkeyMembershipPeople struct {
+	auth.PeopleStore
+}
+
+func (p passkeyMembershipPeople) Membership(ctx context.Context, email string) (auth.PersonMembership, bool, error) {
+	membership, found, err := p.PeopleStore.Membership(ctx, email)
+	membership.PasskeyConfirmed, membership.PasskeyConfirmedAge = true, 0
+	return membership, found, err
+}
+
+func TestMembershipWithAGoogleRefreshTokenKeepsTheGooglePath(t *testing.T) {
+	t.Parallel()
+	rig := newDomainMembershipRig(t)
+	rig.now = rig.now.Add(2 * MembershipMaxAge)
+	rig.membership.People = passkeyMembershipPeople{PeopleStore: rig.people}
+	checks := 0
+	rig.membership.Passkeys = passkeyConfirmerFunc(func(context.Context, string) error {
+		checks++
+		return errors.New("the passkey path must not be used")
+	})
+	if stands, err := rig.membership.Confirm(t.Context(), memberEmail); err != nil || stands != time.Hour || rig.issuer.Refreshes() != 1 || checks != 0 {
+		t.Fatalf("Confirm: stands %s, error %v, Google refreshes %d, passkey checks %d; want one hour, nil, 1, 0", stands, err, rig.issuer.Refreshes(), checks)
+	}
+}
+
+func TestWorkspacePasskeyAddressesComeOnlyFromTheDomainRule(t *testing.T) {
+	t.Parallel()
+	rule := DomainRule{Domain: "workspace.example"}
+	for _, row := range []struct {
+		name, email string
+		rule        SignInRule
+		want        bool
+	}{
+		{name: "primary_domain", email: "person@workspace.example", rule: rule, want: true},
+		{name: "canonical_address", email: " PERSON@WORKSPACE.EXAMPLE ", rule: rule, want: true},
+		{name: "subdomain_is_outside", email: "person@sub.workspace.example", rule: rule},
+		{name: "another_domain_is_outside", email: "person@other.example", rule: rule},
+		{name: "group_rule_has_no_workspace", email: "person@workspace.example", rule: GroupRule{Group: memberGroup}},
+		{name: "nil_rule_has_no_workspace", email: "person@workspace.example"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := WorkspaceAddress(row.rule, row.email); got != row.want {
+				t.Errorf("WorkspaceAddress(%T, %q) = %t, want %t", row.rule, row.email, got, row.want)
+			}
+		})
+	}
+}
+
+type passkeySignInsFunc func(context.Context, string, func(pgx.Tx) error) error
+
+func (f passkeySignInsFunc) SignInPasskey(ctx context.Context, email string, write func(pgx.Tx) error) error {
+	return f(ctx, email, write)
+}
+
+type unreadPasskeyBody struct {
+	reads int
+}
+
+func (b *unreadPasskeyBody) Read([]byte) (int, error) {
+	b.reads++
+	return 0, errors.New("the ceremony body was read after UseCeremony failed")
+}
+
+func TestFinishEnrollmentFailsClosedOnCeremonyConsumeError(t *testing.T) {
+	t.Parallel()
+	const origin = "https://dispatch.example"
+	for _, row := range []struct {
+		name  string
+		setup func(t *testing.T, database *store.Store) context.Context
+		want  error
+	}{
+		{
+			name: "cancelled_context",
+			setup: func(t *testing.T, _ *store.Store) context.Context {
+				ctx, cancel := context.WithCancel(t.Context())
+				cancel()
+				return ctx
+			},
+			want: context.Canceled,
+		},
+		{
+			name: "closed_pool",
+			setup: func(t *testing.T, database *store.Store) context.Context {
+				database.Pool.Close()
+				return t.Context()
+			},
+		},
+		{
+			name: "write_error",
+			setup: func(t *testing.T, database *store.Store) context.Context {
+				if _, err := database.Pool.Exec(t.Context(), `drop table passkey_ceremonies`); err != nil {
+					t.Fatal(err)
+				}
+				return t.Context()
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			signInCalls := 0
+			p, err := NewPasskeys([]string{origin}, store.NewPgPasskeys(database.Pool), passkeySignInsFunc(func(context.Context, string, func(pgx.Tx) error) error {
+				signInCalls++
+				return errors.New("SignInPasskey must not be called after a UseCeremony error")
+			}), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var ceremony PasskeyCeremony
+			ceremony.Origin = origin
+			ceremony.Enrollment = true
+			ceremony.Session.Challenge = "enrollment-consume-" + row.name
+			ceremony.Session.Expires = time.Now().Add(time.Hour)
+			ceremony.LinkHash = make([]byte, sha256.Size)
+			ceremony.UserHandle = make([]byte, passkeyUserHandleBytes)
+			ceremony.Email = "person@outside.example"
+			ctx := row.setup(t, database)
+			body := &unreadPasskeyBody{}
+			login, generation, err := p.FinishEnrollment(ctx, origin, ceremony, body)
+			if err == nil {
+				t.Fatal("FinishEnrollment returned nil error after a UseCeremony persistence error")
+			}
+			if row.want != nil && !errors.Is(err, row.want) {
+				t.Fatalf("FinishEnrollment error = %v, want %v", err, row.want)
+			}
+			if errors.Is(err, ErrPasskeyRefused) || errors.Is(err, ErrPasskeyCeremonyExpired) || errors.Is(err, store.ErrPasskeyCeremonyUsed) {
+				t.Fatalf("FinishEnrollment masked persistence error as refusal: %v", err)
+			}
+			if login != "" || generation != 0 || body.reads != 0 || signInCalls != 0 {
+				t.Fatalf("FinishEnrollment = (%q, %d), body reads %d, SignInPasskey calls %d; want empty login, generation 0, 0 reads and 0 settlement calls",
+					login, generation, body.reads, signInCalls)
+			}
+		})
+	}
+}

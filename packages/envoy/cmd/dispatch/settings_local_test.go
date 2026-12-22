@@ -1151,6 +1151,29 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			}
 		})
 	},
+	"DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER": func(t *testing.T) {
+		const name = "DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER"
+		issuer := newPasskeyIssuer(t)
+		env := map[string]string{
+			name: "1", "DISPATCH_TEST_HOOKS": "1", "DISPATCH_SIGNIN_DOMAIN": "example.com",
+			"DISPATCH_SIGNIN_ISSUER": issuer.URL(), "DISPATCH_SIGNIN_CLIENT_ID": cookieClientID,
+			"DISPATCH_SIGNIN_CLIENT_SECRET": cookieClientSecret, "DISPATCH_IDENTITY": "cookie",
+		}
+		if boot := resolveWith(t, env); !boot.TestSignInDomainIssuer {
+			t.Fatal("loopback fixture issuer was not admitted")
+		}
+		env["DISPATCH_SIGNIN_ISSUER"] = "https://remote.example"
+		refusedWith(t, env, "DISPATCH_SIGNIN_DOMAIN needs DISPATCH_SIGNIN_ISSUER")
+		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
+	"DISPATCH_TEST_PASSKEY_LINKS_AVAILABLE": func(t *testing.T) {
+		const name = "DISPATCH_TEST_PASSKEY_LINKS_AVAILABLE"
+		boot := resolveWith(t, map[string]string{name: "1", "DISPATCH_TEST_HOOKS": "1"})
+		if !appContextOptions(boot, routes.AppContextOptions{}).PasskeyLinksAvailable {
+			t.Fatal("isolated test setting did not enable the mint dependency")
+		}
+		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
 	"DISPATCH_TEST_ROSTER_UNCACHED": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_ROSTER_UNCACHED": "1"}); !boot.ListenerRosterUncached {
 			t.Error("DISPATCH_TEST_ROSTER_UNCACHED=1: ListenerRosterUncached false")

@@ -502,6 +502,12 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			s.refuseKeyed(w, r, route, err, nil)
 			return
 		}
+		// Validate the header as for any keyed route, but never claim a key for a mint that
+		// cannot run. The handler still checks permission, Workspace and direct listing.
+		if method == http.MethodPost && pattern == "/api/v2"+passkeyLinkPattern && !s.deps.PasskeyLinksAvailable {
+			handler(w, r)
+			return
+		}
 		actor, human, err := s.optionalActor(r)
 		if err != nil {
 			s.refuseKeyed(w, r, route, err, nil)

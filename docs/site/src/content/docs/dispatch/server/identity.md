@@ -132,6 +132,20 @@ title: Identity
 
 The people Dispatch has seen, either way, are the assignee picker's options and the only names an issue may be assigned to.
 
+### Passkeys
+
+The cookie server also serves passkey enrollment and sign-in at `/auth/passkey/*` on its canonical and served origins.
+An administrator makes a single-use link from **Settings → Members** for an address named directly as a project owner or on a project's access list.
+An address at `DISPATCH_SIGNIN_DOMAIN` must sign in through Google.
+This release refuses a valid mint with `409 RESTRICTED_MEMBER_UNAVAILABLE` while restricted-member reads are not yet enabled.
+
+The link opens `/enroll` with a token in its fragment and expires after seven days.
+Only its hash is kept in `passkey_links`; a successful mint shows the link once.
+The browser enrolls a discoverable passkey on the origin it signs in to.
+The person's first passkey sign-in records them as restricted, and a later sign-in keeps their stored member kind.
+Dispatch checks the listing again at least hourly while the passkey is in use.
+Deleting a person's passkeys as an administrator (`DELETE /api/v2/members/{email}/passkey-set`) ends their browser sessions when they held a passkey or confirmation.
+
 `DISPATCH_INSECURE_COOKIE=1` omits the `Secure` attribute for local plain-HTTP testing.
 Do not use it on an HTTPS deployment.
 

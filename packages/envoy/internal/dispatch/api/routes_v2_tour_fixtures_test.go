@@ -141,9 +141,10 @@ func newRouteTour(t *testing.T) *routeTour {
 		identity:                 principals,
 		// alice, every step's person, is the tour's administrator, so the member routes and every
 		// project's access record answer her (routes_v2_tour_access_test.go).
-		admins:   []string{"alice"},
-		tracer:   statements,
-		ciStamps: stampedCIStamps{},
+		admins:                []string{"alice"},
+		passkeyLinksAvailable: true,
+		tracer:                statements,
+		ciStamps:              stampedCIStamps{},
 	})
 	// The database exists once the server does, and no request has been sent yet.
 	principals.header = headerIdentity(database)

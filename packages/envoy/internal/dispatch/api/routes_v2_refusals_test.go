@@ -156,6 +156,8 @@ func namesAStoredObject(route apiRoute, wildcard string) bool {
 	// one who has never signed in, and the DELETE of one the list does not name changes nothing.
 	case wildcard == "email" && strings.HasSuffix(route.Pattern, "/access/persons/{email}"):
 		return false
+	case wildcard == "email" && (route.Pattern == "/api/v2"+passkeyLinkPattern || route.Pattern == "/api/v2/members/{email}/passkey-set"):
+		return false
 	}
 	return true
 }
