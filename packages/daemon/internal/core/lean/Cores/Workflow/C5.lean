@@ -2468,6 +2468,15 @@ theorem enterReady_agentWaiters (st : Stepping) (t : Task) (step : LineStep) (cl
     ↓reduceIte, Id.run]
   repeat' (first | split | rfl | simp only [emit, tellEnded, owe_eq, mootOwed_eq])
 
+private theorem Ok.keepWitness {st : Stepping} {ti : Nat} {key : PullRequestKey} (h : Ok s e A st) :
+    Ok s e A { st with s := Workflow.keepWitness st.s ti key } := by
+  unfold Workflow.keepWitness
+  dsimp only
+  split
+  · exact h
+  · exact ok_update h
+      (C5Frames.lines_putTask h.lines (C5Frames.linked_of_fields (C5Frames.linked_getD h.lines ti) rfl rfl))
+
 set_option maxHeartbeats 2000000 in
 theorem Ok.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim reason : String} {movedBack fromAgent : Bool}
     {carried : Handoff} {ended : Notice} {failed : FailedInput} (h : Ok s e A st) (ht : C5Frames.Linked s t)
@@ -2481,7 +2490,7 @@ theorem Ok.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim reason
     subst hpre
     repeat' ok_step
   clear hpre
-  repeat' ok_entry_step
+  repeat' (first | apply Ok.keepWitness | ok_entry_step)
 
 /-- `t` stands at `j` of `st`'s tasks, whose ids are distinct: the task `enter` finds again after a
 `holdsStart` that holds nothing is `t`'s id at `t`'s place. -/

@@ -1054,7 +1054,7 @@ theorem KeepsMain.enterReady {a x : Stepping} {t : Task} {step : LineStep} {clai
     KeepsMain a (enterReady x t step claim movedBack carried reason ended fromAgent failed fresh) := by
   ok_unfold [Workflow.enterReady]
   dsimp only
-  repeat' kmn_step
+  repeat' (first | apply KeepsMain.keepWitness | kmn_step)
   all_goals first
     | exact ht
     | exact onMain_of_take (by assumption)
