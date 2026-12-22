@@ -20,10 +20,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// s5TakeTree is a tree the writer of a take writes in (takeCarried): a tree that runs, whose root
-// LEGION-208 stands implementing (enterVerifying), and a lingering tree, whose root LEGION-208 is done
-// and lingers while its member LEGION-209 stands merging (takeLingering). build records the tree and
-// answers the issue whose plan the test seeds, and the engine.
+// s5TakeTree is a tree the writer of a take writes in (writeTake, from takeCarried): a tree that
+// runs, whose root LEGION-208 stands implementing, and a lingering tree, whose root LEGION-208 is done
+// and lingers while its member LEGION-209 stands merging. build records the tree and answers the
+// issue whose plan the test seeds, and the engine.
 type s5TakeTree struct {
 	name    string
 	lingers bool
@@ -55,16 +55,14 @@ type s5Written struct {
 }
 
 // s5WriteTake writes the take of the merge of task a of key, its own pull request #44 merged to main,
-// with the writer of tree's kind (enterVerifying, or takeLingering in a lingering tree, as takeCarried
-// routes it) and the core's final as given, on a's scope and the record's row of #44, in one fact's
-// transaction (Engine.OpenFact) that is then rolled back, and answers what the writer left
-// (s5Written). It reads the writer's write alone: the take's assertion (tookAsChosen) that follows
-// the writer in takeCarried is not run.
+// with the take's writer (writeTake) in tree's kind and the core's final as given, on a's scope and
+// the record's row of #44, in one fact's transaction (Engine.OpenFact) that is then rolled back, and
+// answers what the writer left (s5Written). It reads the writer's write alone: the take's assertion
+// (tookAsChosen) that follows the writer in takeCarried is not run.
 func s5WriteTake(t *testing.T, pool *pgxpool.Pool, engine *Engine, tree s5TakeTree, key string, final bool) s5Written {
 	t.Helper()
-	write := engine.enterVerifying
-	if tree.lingers {
-		write = engine.takeLingering
+	write := func(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, final bool) error {
+		return engine.writeTake(ctx, tx, s, pr, tree.lingers, final)
 	}
 	var got s5Written
 	err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
@@ -112,8 +110,8 @@ func s5WriteTake(t *testing.T, pool *pgxpool.Pool, engine *Engine, tree s5TakeTr
 // and writes no own state of the issue's, even where the plan as the record holds it after the take
 // would put the issue in verifying (every other task done, ownStateAfter). Here b stands done at its
 // merge with its own pull request merged, a stands at its merge with its own merged, and the take of
-// a's merge the writer is given is early. Each writer, in a tree that runs (enterVerifying) and in a
-// lingering tree (takeLingering), answers no error and leaves a done at its merge, the issue's own
+// a's merge the writer is given is early. The writer (writeTake), in a tree that runs and in a
+// lingering tree, answers no error and leaves a done at its merge, the issue's own
 // state none (not verifying and not done), the issue out of verifying, and no task named as the one
 // a verifying stands over. That record disagrees with the core, and the take's assertion refuses it
 // after the writer (tookAsChosen, TestAnEarlyTakeWhoseRecordEndsTheIssueFailsTheFact), so the test
@@ -156,8 +154,8 @@ func TestAnEarlyTakeWritesNoOwnStateWhereThePlanWouldVerify(t *testing.T) {
 }
 
 // S5 (INFRA-3570): a take of a task's merge before the issue's last starts each task whose needs
-// that merge made done once. In a tree that runs the take's writer starts it (enterVerifying's
-// startReady); in a lingering tree no task starts (takeLingering). The apply's settle starts nothing
+// that merge made done once. In a tree that runs the take's writer starts it (writeTake's
+// startReady); in a lingering tree no task starts. The apply's settle starts nothing
 // more for the take: Save queues no move past a task's last step for a take (queueReady, runReady).
 // Here a merges by itself (merges="true") and b needs a, waiting at no act, and GitHub's merge of a's
 // own pull request at a's merge is the core's early take. A start of b moves it to its first step,

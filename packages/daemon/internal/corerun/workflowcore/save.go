@@ -335,8 +335,8 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 			}
 			// A move past the task's last step starts, at the apply's settle, each task of the plan
 			// that move made ready, as the engine's move past a task's last step starts them after it.
-			// A take queues none: its carrier starts them, once, in a tree that runs (enterVerifying),
-			// and none in a lingering tree (takeLingering).
+			// A take queues none: its carrier starts them, once, in a tree that runs, and none in a
+			// lingering tree (writeTake).
 			if !take && passedSteps(task.State) && !passedSteps(before.State) {
 				role := ""
 				if before.At >= 1 && before.At <= int64(len(before.Line)) {

@@ -337,12 +337,12 @@ func (e *Engine) mergeRow(ctx context.Context, tx pgx.Tx, merge record.RunPullRe
 // completion owed, no production check and no taken merge of its own. The issue's merge snapshot is
 // the newest merge of its run (newestMergeOfRun, the merge whose fact asked breaking a tie:
 // appliedMergeOf), the change it ends is ended there (changeMerged), the slot binding of its
-// approval ends, and the issue stands verifying over task (record.Store.MarkVerifyingOver),
-// written where its tasks put it with the status testing (putScope), its wait stored
-// (storeEnteredWait), its merge forward cleared, its movement marked, and the row that writes
-// close-wait.md, the first read of the checks and one close-waits notice queued (waitEntered). A
-// move whose write leaves the issue anywhere but verifying fails the fact rather than writing an
-// outcome the core did not choose. It chooses nothing.
+// approval ends, and the issue stands verifying over task (standVerifyingOver), written where its
+// tasks put it with the status testing (putScope). The tail is the one the core's final take
+// writes too (verifyingEntered): a write that leaves the issue anywhere but verifying fails the fact
+// rather than writing an outcome the core did not choose; then its wait stored, its merge forward
+// cleared, its movement marked, and the row that writes close-wait.md, the first read of the checks
+// and one close-waits notice queued. It chooses nothing.
 func (e *Engine) EnterVerifyingAtNoTake(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error {
 	s, err := e.scopeOf(ctx, tx, issue, task)
 	if err != nil {
@@ -361,42 +361,27 @@ func (e *Engine) EnterVerifyingAtNoTake(ctx context.Context, tx pgx.Tx, issue re
 			return err
 		}
 	}
-	at := s.issue.Merge.MergedAt
-	if at.IsZero() {
-		at = now
-	}
 	var ended *record.WaitChangeEnd
-	if s.issue, ended, err = e.changeMerged(ctx, tx, s.issue, task, merge, at); err != nil {
+	if s.issue, ended, err = e.changeMerged(ctx, tx, s.issue, merge, mergedAtOr(s.issue, now)); err != nil {
 		return err
 	}
 	if err := e.endSlotBinding(ctx, tx, &s.issue); err != nil {
 		return err
 	}
-	if err := e.store.MarkVerifyingOver(ctx, tx, issue.Key, issue.Generation, task); err != nil {
+	if err := e.standVerifyingOver(ctx, tx, &s, task); err != nil {
 		return err
 	}
-	s.walk.VerifyingOver = true
-	s.issue.OwnState = record.IssueVerifying
-	written, err := e.putScope(ctx, tx, &s)
-	if err != nil {
+	if _, err := e.putScope(ctx, tx, &s); err != nil {
 		return err
 	}
-	if written.Phase != phase.Verifying {
-		return fmt.Errorf("enter %s into verifying over task %s with no take: its tasks put it at %s", issue.Key, task, written.Phase)
-	}
-	written, view, err := e.storeEnteredWait(ctx, tx, &s, ended, now)
-	if err != nil {
-		return err
-	}
-	if _, err := e.clearMergeForward(ctx, tx, written.Key); err != nil {
-		return err
-	}
-	if err := e.store.MarkIssueMoved(ctx, tx, written.Key, now); err != nil {
-		return err
-	}
-	e.logOnCommit(ctx, "workflow: an issue none of whose tasks stands at its merge enters verifying with no take", "issue", written.Key,
-		"tree", written.Tree, "over", task, "pullRequest", prName(written.Merge.Repo, written.Merge.Number))
-	return e.waitEntered(ctx, tx, written, view, nil)
+	return e.verifyingEntered(ctx, tx, &s, ended, now, nil, func(written record.Issue) error {
+		if err := e.store.MarkIssueMoved(ctx, tx, written.Key, now); err != nil {
+			return err
+		}
+		e.logOnCommit(ctx, "workflow: an issue none of whose tasks stands at its merge enters verifying with no take", "issue", written.Key,
+			"tree", written.Tree, "over", task, "pullRequest", prName(written.Merge.Repo, written.Merge.Number))
+		return nil
+	})
 }
 
 // coreTrigger is the trigger of the engine's table a move the core chose names in the engine's

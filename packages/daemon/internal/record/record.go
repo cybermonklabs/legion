@@ -385,7 +385,7 @@ const (
 	// record, a re-admission, a next change, a child entered into its tree.
 	IssueAdmitted IssueState = "admitted"
 	// IssueVerifying is an issue whose merged work's close waits for the checks of its goal
-	// (workflow's enterVerifying, endChange), over the done of its tasks.
+	// (workflow's writeTake, EnterVerifyingAtNoTake, endChange), over the done of its tasks.
 	IssueVerifying IssueState = "verifying"
 	// IssueDone is an issue out of the workflow: closed, left, or parked at done at a generation no
 	// task of which runs (workflow's moveIntoTree).

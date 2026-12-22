@@ -364,13 +364,13 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 }
 
 // arriveKeeping is arrive, where keepOwn says the move keeps the issue's own state as the issue holds
-// it (moveTaskKeeping): the write of the workflow core's take before the issue's last
-// (enterVerifying), whose move to verifying ends its task alone and puts the issue where its tasks
-// put it.
+// it (moveTaskKeeping): the move of the workflow core's take (writeTake), which ends its task alone,
+// done at its merge, and puts the issue where its tasks and the own state the take wrote or kept put
+// it.
 func (e *Engine) arriveKeeping(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger TriggerKind, to phase.Phase, place record.TaskPlace,
 	hold *record.Hold, handoff record.PhaseRow, pr *record.PullRequest, reason string, keepOwn bool) (phase.Phase, record.Issue, error) {
 	issue, w := &s.issue, &s.walk
-	// A task whose merge was taken is done at its merge (enterVerifying), and a task that closes on
+	// A task whose merge was taken is done at its merge (writeTake), and a task that closes on
 	// its checks or ends at its last step is done there (to done).
 	state := record.TaskRunning
 	if to == phase.Done || to == phase.Verifying {

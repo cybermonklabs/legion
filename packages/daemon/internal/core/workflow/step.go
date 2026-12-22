@@ -638,7 +638,7 @@ func (st *stepping) takeMerge(t Task, step LineStep, rec StepRecord, merge PullR
 
 // lastToFinish says whether every task of tasks but task has its steps passed (stepsPassed: passed,
 // verifying or done), so the take of task's merge is the issue's last and the issue enters verifying
-// (D2), as the engine's derivation of the issue over its tasks reads it (ownStateAfter): a task that
+// (D2), which the engine's take writes as the core chose it, reading no plan (writeTake): a task that
 // merges by itself stands at its merge until its own take, and it, or any task still working,
 // waiting or held, keeps the issue running.
 func lastToFinish(tasks []Task, task string) bool {
