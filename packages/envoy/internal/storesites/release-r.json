@@ -645,7 +645,7 @@
       "package": "github.com/sjawhar/envoy/cmd/listener",
       "function": "readBuckets",
       "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
-      "store": "KV_envoy_roles",
+      "store": "KV_envoy_rolez",
       "ordinal": 0,
       "verbs": [
         "INFO"
