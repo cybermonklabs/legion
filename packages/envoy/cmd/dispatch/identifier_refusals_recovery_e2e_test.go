@@ -1706,6 +1706,32 @@ time=2026-12-21T08:01:03.005Z level=INFO msg="dispatch duty: leased pass ran" le
 			}
 		}
 
+		// The text of a tree W's edit of its seeded comment replaced lies only where the fill reads
+		// nothing: the history of the comment's bodies, the event that carried the body, a JSON text
+		// and the keyword index. A planted row of a table the fill reads that holds it fails by name.
+		initial := sha256.Sum256([]byte("W seeded comment initial."))
+		initialSum := hex.EncodeToString(initial[:])
+		history := map[string]recoveryStartupTable{
+			"post_body_history":    table([]string{"id"}, `{"id":1,"body":"W seeded comment initial."}`),
+			"events":               table([]string{"id"}, `{"id":8,"payload":{"body":"W seeded comment initial."}}`),
+			"outbox":               table([]string{"id"}, `{"id":3,"data":"{\"body\":\"W seeded comment initial.\"}"}`),
+			"search_text_versions": table([]string{"id"}, `{"id":"c1","body":"W seeded comment initial."}`),
+		}
+		replaced := recoveryUnheldTrees(recoveryStartupSnapshot{Tables: history}, []string{initialSum})
+		if got, want := recoveryJSON(t, replaced), recoveryJSON(t, []recoveryUnheldTree{{Sum: initialSum,
+			HeldBy: []string{"events.payload.body", "outbox.data.body", "post_body_history.body", "search_text_versions.body"}}}); got != want {
+			t.Errorf("the places that hold a replaced text were read as %s, not %s", got, want)
+		}
+		if problems := judged(before, retained, recoveryRetentionSelection, func(r *recoveryRetention) { r.Unheld = replaced }); len(problems) != 0 {
+			t.Errorf("a dropped tree whose text only tables the fill does not read hold was refused: %v", problems)
+		}
+		history["comments"] = table([]string{"id"}, `{"id":"c9","body":"W seeded comment initial."}`)
+		planted := recoveryUnheldTrees(recoveryStartupSnapshot{Tables: history}, []string{initialSum})
+		if problems, named := judged(before, retained, recoveryRetentionSelection, func(r *recoveryRetention) { r.Unheld = planted }),
+			"the text of the dropped tree "+initialSum+" is held at comments.body, in a table the display tree fill reads, and no read of the case answers it"; !slices.Equal(problems, []string{named}) {
+			t.Errorf("a planted comment that holds the text of a dropped tree no read answers was not refused naming it alone: %v", problems)
+		}
+
 		changesOf := func(r *recoveryRetention, after recoveryStartupSnapshot) []string {
 			c := newRecoveryStartupContext("6d9d8ebba9fa8c37bd7f828426d5f602a61fccbe", recoveryStartupExpectation{}, before, after)
 			if r != nil {
@@ -1941,10 +1967,10 @@ func TestIdentifierRecoveryFillPassAgainstARealFill(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !slices.Contains(r.SelectedPartitions, plantedPartition.Name) || len(r.Selected["text_trees"]) == 0 || len(r.Selected["text_trees"]) != len(plantedPartition.Rows) ||
-		len(r.Selected["text_tree_rebuild"]) != 1 || len(sums) != len(r.Selected["text_trees"]) || len(r.Kept) == 0 || unheld != 0 || len(owners) == 0 {
+		len(r.Selected["text_tree_rebuild"]) != 1 || len(sums) != len(r.Selected["text_trees"]) || len(r.Kept) == 0 || len(unheld) != 0 || len(owners) == 0 {
 		t.Fatalf("the older version's partition, its rows and the rows that hold their texts were not read: partitions %s of %s, %d trees, %d cursors, %d sums, %d kept, %d unheld, %d owners",
 			recoveryDescribePartitions(before.TextTreePartitions, r.SelectedPartitions), recoveryDescribePartitions(before.TextTreePartitions, nil),
-			len(r.Selected["text_trees"]), len(r.Selected["text_tree_rebuild"]), len(sums), len(r.Kept), unheld, len(owners))
+			len(r.Selected["text_trees"]), len(r.Selected["text_tree_rebuild"]), len(sums), len(r.Kept), len(unheld), len(owners))
 	}
 	r.Owners, r.Reads = owners, recoveryRetentionReads(owners)
 	proc := startDispatchProcessWith(t, dbURL, dispatchOptions{Binary: binary})
@@ -6152,8 +6178,9 @@ var recoveryRetentionReadOf = map[string]func(owner string) string{
 
 // recoveryRetentionOwners reads, from every row the display tree fill reads (recoveryFillSources)
 // whatever its time, each that holds a text whose SHA-256, the sum a tree is keyed by, is one of
-// sums, and answers them with how many of sums no row holds: the trees of texts an edit replaced.
-func recoveryRetentionOwners(ctx context.Context, pool *pgxpool.Pool, sums map[string]bool) ([]recoveryRetentionOwner, int, error) {
+// sums, and answers them with the sums no such row holds, in order: the trees of texts an edit
+// replaced (recoveryUnheldTrees says where the database still holds them).
+func recoveryRetentionOwners(ctx context.Context, pool *pgxpool.Pool, sums map[string]bool) ([]recoveryRetentionOwner, []string, error) {
 	var owners []recoveryRetentionOwner
 	held := map[string]bool{}
 	hold := func(kind, owner string, texts []string) {
@@ -6178,7 +6205,7 @@ func recoveryRetentionOwners(ctx context.Context, pool *pgxpool.Pool, sums map[s
 		if source.kind == "ask" {
 			rows, err := pool.Query(ctx, `SELECT `+source.owner+`, stored.question, stored.options, stored.answer, stored.resolution FROM `+source.from+` WHERE `+filter)
 			if err != nil {
-				return nil, 0, fmt.Errorf("read the asks: %w", err)
+				return nil, nil, fmt.Errorf("read the asks: %w", err)
 			}
 			var id, question string
 			var options, answer, resolution []byte
@@ -6202,13 +6229,13 @@ func recoveryRetentionOwners(ctx context.Context, pool *pgxpool.Pool, sums map[s
 				hold(source.kind, id, texttrees.AppendAskTexts(nil, content))
 				return nil
 			}); err != nil {
-				return nil, 0, fmt.Errorf("read the asks: %w", err)
+				return nil, nil, fmt.Errorf("read the asks: %w", err)
 			}
 			continue
 		}
 		rows, err := pool.Query(ctx, `SELECT `+source.owner+`, `+source.texts+` FROM `+source.from+` WHERE `+filter)
 		if err != nil {
-			return nil, 0, fmt.Errorf("read the rows of %s: %w", source.kind, err)
+			return nil, nil, fmt.Errorf("read the rows of %s: %w", source.kind, err)
 		}
 		var owner string
 		var texts []string
@@ -6216,17 +6243,87 @@ func recoveryRetentionOwners(ctx context.Context, pool *pgxpool.Pool, sums map[s
 			hold(source.kind, owner, texts)
 			return nil
 		}); err != nil {
-			return nil, 0, fmt.Errorf("read the rows of %s: %w", source.kind, err)
+			return nil, nil, fmt.Errorf("read the rows of %s: %w", source.kind, err)
 		}
 	}
-	unheld := 0
-	for sum := range sums {
+	unheld := []string{}
+	for _, sum := range slices.Sorted(maps.Keys(sums)) {
 		if !held[sum] {
-			unheld++
+			unheld = append(unheld, sum)
 		}
 	}
 	return owners, unheld, nil
 }
+
+// recoveryUnheldTree is a tree retention drops whose text no row the display tree fill reads holds
+// (recoveryRetentionOwners): its sum, and each place the database the image starts on holds its
+// text, as the table, the column and, inside a JSON value, the path of keys.
+type recoveryUnheldTree struct {
+	Sum    string   `json:"sum"`
+	HeldBy []string `json:"held_by"`
+}
+
+// recoveryUnheldTrees finds the places, in every table of before, that hold the text of each of
+// sums: each string a row holds, and each string inside a JSON value or a JSON text a row holds,
+// whose SHA-256 is the sum. A value the snapshot keeps as its digest (recoveryStartupLargeValue)
+// is not searched.
+func recoveryUnheldTrees(before recoveryStartupSnapshot, sums []string) []recoveryUnheldTree {
+	places := map[string]map[string]bool{}
+	for _, sum := range sums {
+		places[sum] = map[string]bool{}
+	}
+	var walk func(value any, at string)
+	walk = func(value any, at string) {
+		switch value := value.(type) {
+		case string:
+			sum := sha256.Sum256([]byte(value))
+			if held, wanted := places[hex.EncodeToString(sum[:])]; wanted {
+				held[at] = true
+			}
+			var nested any
+			if json.Unmarshal([]byte(value), &nested) == nil {
+				switch nested.(type) {
+				case map[string]any, []any:
+					walk(nested, at)
+				}
+			}
+		case map[string]any:
+			for key, inner := range value {
+				walk(inner, at+"."+key)
+			}
+		case []any:
+			for _, inner := range value {
+				walk(inner, at)
+			}
+		}
+	}
+	for table, read := range before.Tables {
+		for _, row := range read.Rows {
+			for column, raw := range recoveryStartupDecode(row) {
+				var value any
+				if json.Unmarshal(raw, &value) == nil {
+					walk(value, table+"."+column)
+				}
+			}
+		}
+	}
+	trees := []recoveryUnheldTree{}
+	for _, sum := range sums {
+		trees = append(trees, recoveryUnheldTree{Sum: sum, HeldBy: slices.Sorted(maps.Keys(places[sum]))})
+	}
+	return trees
+}
+
+// recoveryFillTables is the tables the display tree fill reads texts from: the first table of each
+// of recoveryFillSources (treeSources, texttreefill.go:243-264 at B, the same at H and R).
+var recoveryFillTables = func() map[string]bool {
+	tables := map[string]bool{}
+	for _, source := range recoveryFillSources {
+		table, _, _ := strings.Cut(source.from, " ")
+		tables[table] = true
+	}
+	return tables
+}()
 
 // recoveryRetentionRead is one display read of the rows that hold the texts of trees retention
 // deletes: its path, the rows it answers, and B's and R's status and body, the bodies kept as their
@@ -6315,8 +6412,9 @@ func recoveryAnswerHolds(body []byte, text string) bool {
 // the partitions it drops and the rows it deletes, by table and by version; the partitions B, on a
 // copy of the database R starts on, and R dropped, and the rows each deleted; the keys of the trees
 // at H's display tree version, which both must keep; the rows that hold the texts of the trees the
-// prediction deletes, with the display reads that answer them, and how many of those trees no row
-// holds the text of; B's and R's answers to each read; and each problem (recoveryRetentionProblems).
+// prediction deletes, with the display reads that answer them, and each of those trees no such row
+// holds the text of, with the places that hold it (recoveryUnheldTrees); B's and R's answers to each
+// read; and each problem (recoveryRetentionProblems).
 type recoveryRetention struct {
 	BaseCommit         string                   `json:"base_commit"`
 	Bound              int64                    `json:"bound"`
@@ -6332,7 +6430,7 @@ type recoveryRetention struct {
 	RVersions          map[string]map[int64]int `json:"r_deleted_by_version"`
 	Kept               []string                 `json:"kept"`
 	Owners             []recoveryRetentionOwner `json:"owners"`
-	Unheld             int                      `json:"selected_trees_no_row_holds"`
+	Unheld             []recoveryUnheldTree     `json:"unheld_trees"`
 	Reads              []*recoveryRetentionRead `json:"reads"`
 	Problems           []string                 `json:"problems"`
 }
@@ -6344,7 +6442,9 @@ type recoveryRetention struct {
 // partition at or below the bound that R or B left undropped, or one above it that either dropped;
 // a row the prediction deletes that R or B kept, or one it keeps that R or B deleted; a row one of
 // them deleted and the other kept; a tree at version that either deleted; a row that holds the text
-// of a tree the prediction deletes and that no read of the case answers; and each read that R or B
+// of a tree the prediction deletes and that no read of the case answers; a dropped tree that no such
+// row holds the text of, whose text a table the display tree fill reads holds all the same
+// (recoveryFillTables), so a read is owed that the case does not make; and each read that R or B
 // did not answer 200, whose answers differ, named by the first path where they do, or whose answer
 // from R does not hold a text of a row it answers.
 func recoveryRetentionProblems(r *recoveryRetention, version int64) []string {
@@ -6446,6 +6546,13 @@ func recoveryRetentionProblems(r *recoveryRetention, version int64) []string {
 	for _, owner := range r.Owners {
 		if owner.Read == "" {
 			problems = append(problems, fmt.Sprintf("no display read of the case answers %s %s, which holds the text of a tree retention deletes", owner.Kind, owner.ID))
+		}
+	}
+	for _, tree := range r.Unheld {
+		for _, place := range tree.HeldBy {
+			if table, _, _ := strings.Cut(place, "."); recoveryFillTables[table] {
+				problems = append(problems, fmt.Sprintf("the text of the dropped tree %s is held at %s, in a table the display tree fill reads, and no read of the case answers it", tree.Sum, place))
+			}
 		}
 	}
 	for _, read := range r.Reads {
@@ -6557,7 +6664,7 @@ func recoveryRetainOnB(t *testing.T, stack *identifierRoleStack, in recoveryInpu
 	if err != nil {
 		t.Fatalf("forced retention: %v", err)
 	}
-	r.Owners, r.Unheld, r.Reads = owners, unheld, recoveryRetentionReads(owners)
+	r.Owners, r.Unheld, r.Reads = owners, recoveryUnheldTrees(before, unheld), recoveryRetentionReads(owners)
 
 	copyURL := recoveryCopyDatabase(t, stack, "_b")
 	copyPool, err := pgxpool.New(ctx, copyURL)
@@ -6632,10 +6739,14 @@ func recoveryJudgeRetention(t *testing.T, in recoveryInputs, report *recoveryEvi
 		t.Fatalf("retain the retention record: %v", err)
 	}
 	report.RetentionSHA256 = recoverySHA256Bytes(encoded)
-	t.Logf("forced retention: bound %d; partitions %s; selected %s, rows %v; B dropped %s, deleted %v; R dropped %s, deleted %v; %d version-%d trees kept; %d reads of %d rows; %d selected trees no row holds the text of",
+	unheld := []string{}
+	for _, tree := range r.Unheld {
+		unheld = append(unheld, tree.Sum+" held at ["+strings.Join(tree.HeldBy, ", ")+"]")
+	}
+	t.Logf("forced retention: bound %d; partitions %s; selected %s, rows %v; B dropped %s, deleted %v; R dropped %s, deleted %v; %d version-%d trees kept; %d reads of %d rows; %d selected trees no fill-source row holds the text of: %s",
 		r.Bound, recoveryDescribePartitions(r.Partitions, nil), recoveryDescribePartitions(r.Partitions, r.SelectedPartitions), r.SelectedVersions,
 		recoveryDescribePartitions(r.Partitions, r.BDropped), r.BVersions, recoveryDescribePartitions(r.Partitions, r.RDropped), r.RVersions,
-		len(r.Kept), pmdoc.DisplayTreeVersion, len(r.Reads), len(r.Owners), r.Unheld)
+		len(r.Kept), pmdoc.DisplayTreeVersion, len(r.Reads), len(r.Owners), len(r.Unheld), strings.Join(unheld, "; "))
 	for _, problem := range r.Problems {
 		t.Errorf("forced retention: %s", problem)
 	}
