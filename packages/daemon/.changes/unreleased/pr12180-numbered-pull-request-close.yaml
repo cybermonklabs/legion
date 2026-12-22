@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The worker image uses `leak-check-v65`. When the checker cannot read its list of protected names, a numbered `gh pr close` or `gh pr reopen` in the checkout no longer treats a link in the comment as the destination. The checker still refuses writes whose destination it cannot determine.
+
+  If your deployment pins `leak_check.manifest_sha256`, update it with the worker image. The new digest is `38f73f896053e6c0e31ad1f93639b2808e3940d383b6dff02437e0463da27843`. The old digest prevents role startup on the new image.
+time: 2026-12-22T15:58:35Z
+custom:
+  Issue: pr12180
