@@ -80,6 +80,7 @@ func ClassesOf(tool string) []string {
 			classes = append(classes, c.Name)
 		}
 	}
+	slices.Reverse(classes)
 	return classes
 }
 
