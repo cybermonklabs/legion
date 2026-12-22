@@ -939,21 +939,25 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// it rebuilds, the restore of the held catch-ups, the replay of unapplied launch rows,
 	// replayLaunches, the replay of terminal facts, replayTerminal, and the recovery of the late
 	// counts, recoverLateCounts) run on ctx, each on a bound of its own: starting carries no
-	// deadline, and each fails the boot. The restore, replayLaunches and replayTerminal are bounded
-	// as each read and fact of a replay is: each waits at most replayAcquire for a connection of the
-	// pool, and each transaction it opens runs at most bootTimeout from the moment it holds one
-	// (pg.BoundAfterAcquire; the restore's is a test's bootCall where one is set,
-	// plan.heldCatchUpsRestore). Each replay takes that bound per read and per fact, since one
-	// budget would end it on the number of facts no daemon applied. recoverLateCounts runs one
-	// transaction on context.WithTimeout(ctx, bootTimeout), which counts its budget from before the
-	// wait for a connection. All five are boot steps run one after another on start's goroutine
-	// after the claims' restore, so they share one hold mark (a sequential flow).
+	// deadline, and each fails the boot. The recovery, the restore, replayLaunches and replayTerminal
+	// are bounded as each read and fact of a replay is: each waits at most replayAcquire for a
+	// connection of the pool, and each transaction it opens runs at most bootTimeout from the moment
+	// it holds one (pg.BoundAfterAcquire; the recovery's and the restore's is a test's bootCall where
+	// one is set, plan.raisesRecovery and plan.heldCatchUpsRestore). Each replay takes that bound per
+	// read and per fact, since one budget would end it on the number of facts no daemon applied.
+	// recoverLateCounts runs one transaction on context.WithTimeout(ctx, bootTimeout), which counts
+	// its budget from before the wait for a connection. All five are boot steps run one after
+	// another on start's goroutine after the claims' restore, so they share one hold mark (a
+	// sequential flow).
 	var settle func() error
 	if workflow != nil {
 		settle = func() error {
 			settling := pg.Track(ctx, pg.ClassBoot)
 			if workflow.outbox != nil {
-				if err := workflow.outbox.recoverRaises(settling); err != nil {
+				recovering, cancelRecovering := plan.raisesRecovery(settling)
+				err := workflow.outbox.recoverRaises(recovering)
+				cancelRecovering()
+				if err != nil {
 					return fmt.Errorf("carry the raises an earlier daemon left: %w", err)
 				}
 			}

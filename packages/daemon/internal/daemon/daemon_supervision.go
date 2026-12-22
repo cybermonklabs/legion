@@ -519,6 +519,7 @@ func (p plan) claimCallBound() time.Duration {
 // bounded call of the boot; restoreWriteCall, stopControllerCall and suspendCall name a call by the
 // claim it is made for.
 const (
+	recoverRaisesCall            = "recover raises"
 	heldCatchUpsRestoreCall      = "restore held catch-ups"
 	pauseReadCall                = "pause read"
 	startStoppedResumeClocksCall = "start stopped resume clocks"
@@ -561,6 +562,18 @@ func (p plan) heldCatchUpsRestore(parent context.Context) (context.Context, cont
 	began := p.bootCallMade()
 	ctx, cancel := pg.BoundAfterAcquire(parent, replayAcquire, cmp.Or(p.bootCall, programbound.Of(&bootTimeout)))
 	p.tellBootCall(ctx, heldCatchUpsRestoreCall, began)
+	return ctx, cancel
+}
+
+// raisesRecovery is the context of settle's recovery of the raises an earlier daemon left
+// (outbox.recoverRaises), and its cancel, bounded as the restore of the held catch-ups is
+// (heldCatchUpsRestore): parent under pg.BoundAfterAcquire with bootTimeout, or the bound a test
+// set, so a lock on message_raises or on the outbox rows it carries fails the boot at that bound
+// rather than holding it for ever. A test's bootCallBegan is told of it (tellBootCall).
+func (p plan) raisesRecovery(parent context.Context) (context.Context, context.CancelFunc) {
+	began := p.bootCallMade()
+	ctx, cancel := pg.BoundAfterAcquire(parent, replayAcquire, cmp.Or(p.bootCall, programbound.Of(&bootTimeout)))
+	p.tellBootCall(ctx, recoverRaisesCall, began)
 	return ctx, cancel
 }
 
