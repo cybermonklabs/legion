@@ -22,17 +22,16 @@ after, `CloseOK`, `Kept` of the result, the stall, and no `Progressing`), and `C
 refutes `FactKeepsProgress step`.
 
 The reading: the close first releases waits for a verifying where no task verifies, then settles the attestations
-(its pass repeated until a pass changes nothing, `settleFix`, so one more pass changes nothing: `settleFix_fixpoint`),
-the run end, the release of tasks held for their
-children, the carried joins, `returnLacking`, the release of blocking attesters and a second run end, then the engine's
+(its pass repeated until a pass changes nothing, `settleFix`, so one more pass changes nothing: `settleFix_fixpoint`).
+It then ends the runs over, releases tasks held for their children, rejoins the carried joins, runs `returnLacking`,
+releases blocking attesters and ends runs again, then runs the engine's
 acts before `AgentAvailable` (`mid`: the end of the settle's apply and the hand-offs it queued), the release of the
 agents, and the acts after it (`post`: that apply's end and its hand-offs; `closeFact_eq`). From an input that keeps the
 invariant the first run end and release keep every task (`release_none`), and the carried joins write only a task's
 `joinUnqueued` (`settleInput_fix`). The return pass returns, rejoins or keeps each task where no task verifies; while
 one verifies it holds eligible tasks instead (`returnLacking_tasks_verifying`). The blocking release rejoins only idle
 running attesters, and the run end after it ends their stale runs. Each act of the engine inside the close keeps each task
-or moves a running one to a
-state
+or moves a running one to a state
 that is neither passed nor waiting for its attestation, of the same view, and writes the rows of no attesting task
 (`closeAct_keeps`: a run's end or start, a `SettleStart`, the snapshot and the move time write no task; the start of a
 task that has not started puts it at place 1, waiting for nothing or for its join; the clear of a handoff writes the rows
@@ -56,7 +55,7 @@ namespace Workflow
 namespace Progress
 namespace Close
 
-/-- What the settle's last pass leaves of a task it read: as it was, or, where it ran or passed, of the same view
+/-- What the settle's return pass leaves of a task it read: as it was, or, where it ran or passed, of the same view
 running and not waiting for its attestation, or, while a task verifies, a task the verifying guard holds waiting for
 that verifying (`verifyingHeld`). -/
 def LastPassMoved (x y : Task) : Prop :=
@@ -591,7 +590,7 @@ theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : In
   obtain ⟨-, hpost⟩ := acts_final mid _ [] h2
   rw [step_agentAvailable] at hpost
   have hPost := mid_keeps (fun _ _ h => AvailAct.closeAct h) _ post _ [] hpost
-  -- where no task verifies, the last pass holds no task and leaves no wait for a verifying
+  -- where no task verifies, the return pass holds no task and leaves no wait for a verifying
   have hlp0 := lastPass_unverified s «at» hs hM.1
   rw [closeFact_eq] at hS ⊢
   generalize hA5 : (settleInput s «at») = A5 at hc5 hlen6 hall6 hver hrows6 hev6 hat6 hli6 hrun6 hoo6 hlp0
@@ -609,7 +608,7 @@ theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : In
   have hb : X.beneath = [] := hbeS.symm.trans (hPost.beneath.symm.trans hNH.2.1)
   have hr : X.resting = [] := hreS.symm.trans (hPost.resting.symm.trans hNH.2.2.1)
   have hc : X.openChildren = [] := hocS.symm.trans (hPost.openChildren.symm.trans hNH.2.2.2.1)
-  -- what the last pass leaves of each task: returned, rejoined or kept where no task verifies, kept or held while one
+  -- what the return pass leaves of each task: returned, rejoined or kept where no task verifies, kept or held while one
   -- does; an attesting task it leaves that waits for no verifying it neither returned nor rejoined into a step
   have hlp : ∀ j, LastPassMoved (A5.s.tasks.getD j default) (A6.tasks.getD j default) ∧
       (Attesting (A6.tasks.getD j default) → (A6.tasks.getD j default).wait ≠ WaitVerifying →
@@ -803,11 +802,11 @@ theorem close_heldBlocked (s : State) («at» : Core.Time) (mid post : List Act)
 /-! ## Every wait for a verifying the close leaves has a task that verifies -/
 
 /-- **Every wait for a verifying the close leaves has a task that verifies** (LEGION's rule and ruling (a)).
-Each wait for a verifying in the state the settle's last pass reads has a task that verifies (`settleInput_holds`: the
+Each wait for a verifying in the state the settle's return pass reads has a task that verifies (`settleInput_holds`: the
 settle's first pass ends every such wait where no task verifies, the settle of the attestations writes one only while a
-task verifies, the carried joins write neither a state nor a wait). Where no task verifies there, the last pass holds no
+task verifies, the carried joins write neither a state nor a wait). Where no task verifies there, the return pass holds no
 task and leaves no wait for a verifying (`lastPass_unverified`, read through `CloseRel.unverified`); where one does, the
-last pass keeps it (`returnLacking_tasks_verifying`). The engine's acts and the release of the agents keep each
+return pass keeps it (`returnLacking_tasks_verifying`). The blocking release, engine's acts and release of the agents keep each
 verifying task (`closeMoved_verifying`) and make no wait for a verifying (`MidKeeps.holds`). -/
 theorem close_verifying (s : State) («at» : Core.Time) (mid post : List Act) (hs : Inv s)
     (hS : Inv (closeFact step s «at» mid post)) (hM : CloseOK step «at» mid post s) :
@@ -821,9 +820,9 @@ theorem close_verifying (s : State) («at» : Core.Time) (mid post : List Act) (
   have hlenS : (closeFact step s «at» mid post).tasks.length = (settleInput s «at»).s.tasks.length :=
     hM6.length.trans hlen6
   cases hv : aTaskVerifies (settleInput s «at»).s.tasks
-  · -- no task verifies: the last pass holds no task, and no task of the result waits for a verifying
+  · -- no task verifies: the return pass holds no task, and no task of the result waits for a verifying
     exact verifyingStands_of (Or.inr fun j => (hR.unverified hv j).2)
-  · -- a task verifies: the last pass keeps it, and so do the acts after it
+  · -- a task verifies: the return pass keeps it, and so do the passes and acts after it
     obtain ⟨k, hk, hkv⟩ := aTaskVerifies_getD.mp hv
     have h6 : ((returnLacking (settleInput s «at»)).s.tasks.getD k default).state = TaskVerifying := by
       rcases (returnLacking_tasks_verifying (settleInput s «at») hc5 hv k hk).1 with h | h

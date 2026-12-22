@@ -329,7 +329,7 @@ theorem releaseHeldRetro_keeps_of
   · exact Or.inl (hb.grows (grows_releaseHeldRetro_of hE st))
   · rw [releaseHeldRetro_inv hi]; exact Or.inr hi
 
-/-! ## The settle's last pass -/
+/-! ## The settle's return pass -/
 
 /-- A predicate every pass of a loop keeps holds of what the loop hands back. -/
 theorem forIn_holds {α β : Type} (P : β → Prop) {l : List α} {init : β} {f : α → β → Id (ForInStep β)}
@@ -360,7 +360,7 @@ theorem lastImplementation_step {P : List (String × Int64)} {st : Stepping} (h 
     (stepAt (st.s.tasks.getD k default) (lastImplementation (st.s.tasks.getD k default))).2 = true :=
   ((Rows.lastImplementation_spec _ (h.1.1.2.2 _ (getD_mem hk))).1 h0).1
 
-/-- **The settle's last pass keeps the invariant**, given what a return (`returnMoved`, the copy's `returnInput`) and a
+/-- **The settle's return pass keeps the invariant**, given what a return (`returnMoved`, the copy's `returnInput`) and a
 rejoin (`rejoinAttester`) keep; while a task verifies it holds a task it would return (`waitVerifying`), which keeps the
 invariant (`ProgressEntry.waitVerifying_keeps`). -/
 theorem returnLacking_keeps_of

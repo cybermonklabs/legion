@@ -1162,7 +1162,7 @@ theorem Ph.releaseVerifying {st : Stepping} (h : Ph st) : Ph (releaseVerifying s
   ok_unfold [Workflow.releaseVerifying, Std.Legacy.Range.forIn_eq_forIn_range']
   repeat' ph_step
 
-/-- The settle's last pass returns tasks through `returnInput` and rejoins them through `rejoinAttester`, or, while a
+/-- The settle's return pass returns tasks through `returnInput` and rejoins them through `rejoinAttester`, or, while a
 task verifies, holds them (`waitVerifying`). -/
 theorem Ph.returnLacking {st : Stepping} (h : Ph st) : Ph (returnLacking st) := by
   rw [returnLacking_eq]
