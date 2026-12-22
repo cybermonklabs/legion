@@ -41,8 +41,9 @@ const (
 // TestANewerTaskIsTakenAndSettledInTheRunningPaneLive joins the listener's receipt, the real
 // pane's Remote Procedure Call (RPC) transcript and the daemon's log and store by event and
 // delivery ID. Neither a later run taking the card nor a write without a card can pass.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestANewerTaskIsTakenAndSettledInTheRunningPaneLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	natsURL := os.Getenv(liveNATSURLEnv)
 	if natsURL == "" {

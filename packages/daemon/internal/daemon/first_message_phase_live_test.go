@@ -29,8 +29,9 @@ import (
 )
 
 // TestFirstMessagePrecedesPhaseWorkLive opens testing while the tester's first message is held.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestFirstMessagePrecedesPhaseWorkLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 	const title = "First-message phase proof"
 	r := startFirstMessageRig(t, "scripts/e2e/first-message-phase.sh", title, nil)
 	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository",

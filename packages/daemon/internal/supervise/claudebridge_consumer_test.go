@@ -269,8 +269,9 @@ func readInboxAnswer(t *testing.T, reader *bufio.Reader) claudebridge.InboxAnswe
 // its report. A step that ended without running its delivery writes no card of it, so the task is
 // still owed, unconfirmed under its own id and charged no attempt, and its publication stands;
 // the delivery of that message again is taken, and the end of the turn that took it retires it.
+//
+//nolint:paralleltest // it sets environment variables of the whole process.
 func TestClaudeBridgeBackgroundFailureIsJudgedOnce(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
 	for _, own := range []string{"completed", "cancelled", "discarded", "refused", "runs"} {
 		t.Run(own, func(t *testing.T) {
 			r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_OWN="+own)
@@ -367,8 +368,9 @@ func TestClaudeBridgeBackgroundFailureIsJudgedOnce(t *testing.T) {
 // before the Send's clean turn runs; the Send's card names no publication of the task, so the
 // Send completes without retiring it; and the task's message delivered again is taken and retired
 // only on its own run.
+//
+//nolint:paralleltest // it sets environment variables of the whole process.
 func TestClaudeBridgeQueuedSendDoesNotCompleteAnUntakenTask(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
 	for _, tc := range []struct {
 		name, mode string
 	}{
@@ -482,8 +484,8 @@ func TestClaudeBridgeQueuedSendDoesNotCompleteAnUntakenTask(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it sets environment variables of the whole process.
 func TestClaudeBridgeInitializeHoldDoesNotChargeATake(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
 	r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_MODE="+bridgeConsumerHoldInit)
 	h := r.h
 	h.silentTurns = true
@@ -519,8 +521,8 @@ func TestClaudeBridgeInitializeHoldDoesNotChargeATake(t *testing.T) {
 	h.wantPrompts(1)
 }
 
+//nolint:paralleltest // it sets environment variables of the whole process.
 func TestClaudeBridgeEmptyInitializeHoldChargesTheNextIdleTakeCheck(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
 	r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_MODE="+bridgeConsumerHoldInit)
 	h := r.h
 	// The listener stores the card, but never relays it to the bridge's inbox.
@@ -549,8 +551,8 @@ func TestClaudeBridgeEmptyInitializeHoldChargesTheNextIdleTakeCheck(t *testing.T
 	}
 }
 
+//nolint:paralleltest // it sets environment variables of the whole process.
 func TestClaudeBridgeInitializeHoldDefersRestoredTurnCheck(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
 	r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_MODE="+bridgeConsumerHoldInit)
 	h := r.h
 	// The earlier daemon recorded a turn; this bridge is still starting.
@@ -573,8 +575,8 @@ func TestClaudeBridgeInitializeHoldDefersRestoredTurnCheck(t *testing.T) {
 	h.wantBudgets(Budgets{})
 }
 
+//nolint:paralleltest // it sets environment variables of the whole process.
 func TestClaudeBridgeSettlesTheFirstTaskWithoutAnAnswer(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
 	for _, outcome := range []string{"stop", "provider-error"} {
 		t.Run(outcome, func(t *testing.T) {
 			r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_MODE=own-end-at-init", "LEGION_BRIDGE_CONSUMER_OWN="+outcome)
@@ -635,8 +637,9 @@ func TestClaudeBridgeSettlesTheFirstTaskWithoutAnAnswer(t *testing.T) {
 // background abort never becomes a provider error or a take: the task's step writes no card, its
 // delivery is answered not taken, the task stays owed, its message delivered again is taken and
 // retired cleanly, and Stop withdraws the captured queued person Send.
+//
+//nolint:paralleltest // it sets environment variables of the whole process.
 func TestClaudeBridgeCapturedInterruptionLeavesTheTaskUntaken(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
 	r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_MODE=stop-interrupted-own-final", "LEGION_BRIDGE_CONSUMER_OWN=cancelled")
 	h := r.h
 	h.must(RequestDeliver{Claim: h.token, Task: "consumer task", Generation: 7})
@@ -719,8 +722,9 @@ func TestClaudeBridgeCapturedInterruptionLeavesTheTaskUntaken(t *testing.T) {
 // with its phase completion, and another turn's failure counts nothing against it; the task's own
 // 529 keeps it, to be published again; and under the Stop the turn ends aborted, which retires the
 // task with no completion. The other turn's result is judged once, unprompted.
+//
+//nolint:paralleltest // it sets environment variables of the whole process.
 func TestClaudeBridgeATaskThatRanIsSettledByItsTurnDespiteAQueuedSendsForeignEnd(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
 	for _, tc := range []struct {
 		name, own, foreign            string
 		foreignOutcome, turnOutcome   string
@@ -839,8 +843,9 @@ func TestClaudeBridgeATaskThatRanIsSettledByItsTurnDespiteAQueuedSendsForeignEnd
 // run: a clean step that ended before the failure leaves the run at 1, and one that ended after it
 // ends the run. The failure is judged once, the Send that ran writes its card, and the Send that
 // did not run writes none.
+//
+//nolint:paralleltest // it sets environment variables of the whole process.
 func TestClaudeBridgeSendOnlyTurnIsOrderedByItsOwnResult(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
 	for _, tc := range []struct {
 		name, mode        string
 		ownFirst          bool
@@ -919,8 +924,9 @@ func TestClaudeBridgeSendOnlyTurnIsOrderedByItsOwnResult(t *testing.T) {
 // reports under the next number after the 529's and ends the run, the task retires once at the
 // end of the turn that took it, which the other turn's 529 does not fail, and the next turn's
 // report, after the unused number, is judged in order.
+//
+//nolint:paralleltest // it sets environment variables of the whole process.
 func TestClaudeBridgeAnUnusedReservationLeavesTheReportsInOrder(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
 	r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_MODE=prompt-ran-foreign-529-runs")
 	h := r.h
 	h.must(RequestDeliver{Claim: h.token, Task: "consumer task", Phase: "testing", Generation: 7,
@@ -985,8 +991,9 @@ func TestClaudeBridgeAnUnusedReservationLeavesTheReportsInOrder(t *testing.T) {
 // the daemon before that clean report, which the rig holds. The 529 counts (run 1) until the newer
 // clean report arrives and ends the run, and the task, whose own turn ended on the provider's
 // failure, is kept with one attempt counted.
+//
+//nolint:paralleltest // it sets environment variables of the whole process.
 func TestClaudeBridgeAnOlderTaskTurnErrorCountsUntilTheNewerCleanReportArrives(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
 	r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_MODE=prompt-ran-foreign-clean", "LEGION_BRIDGE_CONSUMER_OWN=529")
 	gate := make(chan struct{})
 	releaseClean := sync.OnceFunc(func() { close(gate) })
