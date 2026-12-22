@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -126,6 +127,8 @@ type Config struct {
 	Network, Address string
 	// BootToken is the pane's boot token, the hello's only field.
 	BootToken string
+	// SessionEvidenceID is set only by a launch that opts in with its exact native session ID.
+	SessionEvidenceID string
 	// Argv is the wrapped OMP invocation.
 	Argv []string
 	// Env is the shim's own environment (os.Environ()). OMP and the workspace read's commands
@@ -245,6 +248,10 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	}
 	s.loop, s.stop = context.WithCancel(context.Background())
 	s.warm, s.stopWarm = context.WithCancel(s.loop)
+	if cfg.SessionEvidenceID != "" {
+		s.evidenceContext, s.cancelEvidence = context.WithCancel(s.loop)
+		defer s.cancelEvidence()
+	}
 	// The commands take the stop the shim was given, and end with the agent's own SIGTERM
 	// (terminate) and with the shim's loop as well, so that whichever of the three comes first
 	// ends them (s.commands).
@@ -254,6 +261,12 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	// the daemon asked for and which the wait behind it reaps; the renewer ends with the loop as
 	// well; and the warm-up — ended with the loop too — is waited for last, inside the stop grace.
 	defer s.drainWarmUp()
+	defer func() {
+		// A started pump owns the writer until it exits. A startup refusal has no pump.
+		if s.child == nil {
+			s.closeEvidence()
+		}
+	}()
 	defer s.renewers.Wait()
 	defer s.drainCommands()
 	defer s.stop()
@@ -270,7 +283,11 @@ type shim struct {
 	dedupe    shimwire.Dedupe
 	out       outbox
 	// totals is what the shim counted of its launch's calls, which the daemon reads (totals.go).
-	totals totals
+	totals          totals
+	evidence        *ompsessions.Evidence
+	evidenceErr     error // written by the stdout pump, read after it drains
+	evidenceContext context.Context
+	cancelEvidence  context.CancelFunc
 	// stateSizeLogged logs the size of the harness's first answer to a get_state of the shim's
 	// own, once (ownAnswer).
 	stateSizeLogged sync.Once
@@ -619,6 +636,16 @@ func (s *shim) spawnOnce() bool {
 			s.cfg.Env = append(slices.Clone(s.cfg.Env), leakguard.CheckVar+"="+check)
 		}
 	}
+	if err := s.openEvidence(); err != nil {
+		s.exiting = true
+		s.finish(1, err)
+		return false
+	}
+	if s.evidence != nil && s.commands.Err() != nil {
+		s.exiting = true
+		s.finish(1, errors.New("session evidence startup was cancelled before spawning the agent"))
+		return false
+	}
 	cmd := exec.Command(s.cfg.Argv[0], s.cfg.Argv[1:]...)
 	// The agent's exec alone loads the preload a microVM pod's launcher names in the shim's own
 	// environment, which makes the agent not dumpable (shimwire.PreloadedAgentEnv); the shim's other
@@ -677,12 +704,13 @@ func (s *shim) spawnOnce() bool {
 func (s *shim) pump(stdout *os.File, done chan<- struct{}) {
 	defer close(done)
 	defer stdout.Close()
+	defer s.closeEvidence()
 	var frames harnessFrames
 	// A sequence the harness left open at the end of its stdout goes on as it came.
 	defer func() { s.out.send(frames.take()) }()
 	r := shimwire.NewReader(stdout)
 	for {
-		line, err := r.ReadLine()
+		line, original, err := r.ReadLineWithOriginal()
 		if errors.Is(err, shimwire.ErrLineTooLong) {
 			// OMP chunks every frame over the limit; a longer line is a child whose stream can no
 			// longer be framed, and nothing from mid-line can be forwarded honestly.
@@ -698,7 +726,7 @@ func (s *shim) pump(stdout *os.File, done chan<- struct{}) {
 			return
 		}
 		s.warmed.Do(s.warmCodegraph)
-		s.harnessLine(&frames, bytes.Clone(line))
+		s.harnessLine(&frames, bytes.Clone(line), original)
 	}
 }
 
@@ -718,7 +746,7 @@ func (h *harnessFrames) take() [][]byte {
 
 // harnessLine forwards abandoned chunk lines before a new sequence or a plain frame. It holds
 // a new sequence until it completes and sends skipped chunks as they arrive.
-func (s *shim) harnessLine(h *harnessFrames, line []byte) {
+func (s *shim) harnessLine(h *harnessFrames, line, original []byte) {
 	frame, err := shimwire.Decode(line)
 	if err != nil {
 		// A line that is not a frame goes on at once, held sequence or not. The daemon's reader
@@ -737,7 +765,7 @@ func (s *shim) harnessLine(h *harnessFrames, line []byte) {
 	}
 	if !isChunk {
 		_ = h.chunks.Interrupt()
-		s.harnessFrame(frame, [][]byte{line}, len(line))
+		s.harnessFrame(frame, [][]byte{line}, original, len(line))
 		return
 	}
 	// Push can report an abandoned sequence and still be building the new one. Building, not
@@ -750,18 +778,31 @@ func (s *shim) harnessLine(h *harnessFrames, line []byte) {
 	lines := append(h.take(), line)
 	if whole != nil {
 		if joined, err := shimwire.Decode(whole); err == nil {
-			s.harnessFrame(joined, lines, len(whole))
+			s.harnessFrame(joined, lines, whole, len(whole))
 			return
 		}
 	}
 	s.out.send(lines)
 }
 
-// harnessFrame takes one whole frame of the harness, of size bytes, and the lines that carried
+// harnessFrame takes one whole frame of the harness, its unmodified JSON, and the lines that carried
 // it. A frame of the shim's own goes no further. Every other frame is counted, shown to the
 // dedupe and sent on, followed by what the dedupe owes.
-func (s *shim) harnessFrame(frame shimwire.Frame, lines [][]byte, size int) {
+func (s *shim) harnessFrame(frame shimwire.Frame, lines [][]byte, raw []byte, size int) {
 	switch f := frame.(type) {
+	case shimwire.AgentEnd:
+		if s.evidenceErr != nil {
+			return
+		}
+		if s.evidence != nil {
+			ctx, cancel := context.WithTimeout(s.evidenceContext, evidenceWriteTimeout)
+			s.evidenceErr = s.evidence.AgentEnd(ctx, raw)
+			cancel()
+			if s.evidenceErr != nil {
+				s.terminate("session evidence write failed")
+				return
+			}
+		}
 	case shimwire.Response:
 		if strings.HasPrefix(f.ID, ownPrefix) {
 			s.ownAnswer(f, size)
@@ -877,6 +918,9 @@ func (s *shim) reap(cmd *exec.Cmd, stdout *os.File, pumped <-chan struct{}) {
 	select {
 	case <-pumped:
 	case <-time.After(DrainTimeout):
+		if s.cancelEvidence != nil {
+			s.cancelEvidence()
+		}
 		s.log.Printf("[worker-shim] the wrapped process exited and something it started still holds its stdout; closing it")
 		_ = stdout.Close()
 		<-pumped
@@ -888,6 +932,10 @@ func (s *shim) reap(cmd *exec.Cmd, stdout *os.File, pumped <-chan struct{}) {
 	}
 	s.toDaemon(final)
 	s.order.Unlock()
+	if s.evidenceErr != nil {
+		s.finish(1, s.evidenceErr)
+		return
+	}
 	s.finish(exitStatus(cmd.ProcessState), nil)
 }
 

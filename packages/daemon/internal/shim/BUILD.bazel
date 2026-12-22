@@ -8,6 +8,7 @@ go_library(
         "commands.go",
         "config.go",
         "outbox.go",
+        "session_evidence.go",
         "shim.go",
         "totals.go",
         "unpushed.go",
@@ -16,7 +17,9 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/shim",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/claim",
         "//packages/daemon/internal/leakguard",
+        "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/programbound",
         "//packages/daemon/internal/redact",
@@ -41,6 +44,7 @@ go_test(
         "outbox_test.go",
         "reap_linux_test.go",
         "redial_test.go",
+        "session_evidence_test.go",
         "shim_test.go",
         "socketpath_test.go",
         "stop_test.go",
@@ -55,6 +59,7 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":shim"],
+    services = ["postgres"],  # keep
     # Its child-start walk loads the shim and every package it imports from source with the declared
     # go and module proxy (go/packages, startwalk.Walk) in the tree of the files declared here
     # (source_tree, testcheckout): the sources of this package and of every package of this
@@ -85,10 +90,12 @@ go_test(
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/startwalk",
         "//packages/daemon/internal/testlog",
+        "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/testexec",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
 
