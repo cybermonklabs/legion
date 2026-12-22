@@ -149,8 +149,10 @@ type listenerDeliveryHandlerConfig struct {
 	// role, under two labels: kept_by, listener, dispatch_outbox for a copy Dispatch's outbox
 	// kept (bus.KeptCopyOutbox), or dispatch_keep_for for a copy Dispatch asked the listener to
 	// keep (bus.KeptCopyDispatchKept), a copy a Legion daemon asked a keep time for counting as
-	// the listener's; and stale, true for a copy no walk had claimed whose
-	// window ended more than an hour before the walk that dropped it (roleKeepStaleAfter).
+	// the listener's; and stale, true for a copy no walk had claimed that the
+	// stream stored more than its window and an hour before the walk that dropped it
+	// (roleKeepStaleAfter): its own store time, not when its message was first kept, so a
+	// takeover's copy of an old frame is not stale at the first walk after it.
 	// A listener copy dropped with stale false is one whose sender is sent a dead letter when
 	// its publish named one. A copy Dispatch answers for gets an expiry notice even when
 	// stale, a copy of its delivery of a post (bus.KeptCopyDispatchDelivery) among them.
@@ -166,6 +168,12 @@ type listenerDeliveryHandlerConfig struct {
 	// (envoy_role_dead_letters_total, endKeptCopyWithDeadLetter), under the label result: stored
 	// for one the stream took, refused for one it refused for good, which is not sent again.
 	roleDeadLetters *metrics.Counter
+	// roleReceipts counts the receipts this listener's relays sent the sender of a role message
+	// whose holder's session answered the frame done (envoy_role_receipts_total,
+	// settleOwedReceipt), under the label result: stored for one the stream took, refused for one
+	// it refused for good, which is not sent again, and not_stored for one that still failed at the
+	// frame's relayReceiptDeliveries-th delivery.
+	roleReceipts *metrics.Counter
 	// roleKeptExpiryNotices counts the expiry notices a walk sent Dispatch for a copy Dispatch
 	// answers for that it dropped (envoy_role_kept_expiry_notices_total,
 	// endKeptCopyWithExpiryNotice): a copy Dispatch's outbox kept, a copy of Dispatch's delivery
@@ -208,12 +216,13 @@ type listenerDeliveryHandlerConfig struct {
 	// session's subject: main.go and the test configurations use bus.Client.PublishStoredAckKeptFor,
 	// while a test that answers that publish itself replaces it on its copy.
 	keepPublish keptRolePublish
-	// publishDeadLetter stores a dead letter, item, on subject - the agent subject of the session
-	// whose kept copy a walk dropped - under the Nats-Msg-Id msgID, and returns the stream's
-	// refusal or failure; a duplicate the stream drops is no error (endKeptCopyWithDeadLetter).
-	// main.go sets it to client.PublishStoredAs, and so does every test that builds a config,
-	// while a test that must fail a dead letter's publish alone, with the cursor's writes going
-	// through, replaces it on its copy.
+	// publishDeadLetter stores one of Envoy's own reports to the sender of a role message, item, on
+	// subject, the sender's agent subject, under the Nats-Msg-Id msgID, and returns the stream's
+	// refusal or failure; a duplicate the stream drops is no error. The reports are the dead letter
+	// of a kept copy a walk dropped (endKeptCopyWithDeadLetter) and the receipt of a frame whose
+	// holder's session answered it done to its relay (settleOwedReceipt). main.go sets it to
+	// client.PublishStoredAs, and so does every test that builds a config, while a test that must
+	// fail such a publish alone, with the cursor's writes going through, replaces it on its copy.
 	publishDeadLetter func(ctx context.Context, subject string, item contracts.Envelope, msgID string) error
 	// publishExpiryNotice stores notice, the expiry notice of a copy Dispatch answers for that a
 	// walk dropped (an outbox copy, or a copy of Dispatch's delivery of a post), on its role's
