@@ -501,6 +501,8 @@ var DispatchEventTypes = []string{
 	"issue.released",
 	"issue.role_holders_changed",
 	"issue.updated",
+	"merge_bot.group_recorded",
+	"merge_window.stack_lending_changed",
 	"message.accepted",
 	"message.answered",
 	"message.created",
