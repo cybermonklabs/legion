@@ -1718,13 +1718,14 @@ theorem moves_engineReturnAttested {s : State} {y : Stepping} {ti : Nat} {row : 
     split
     · exact opt_failure_bind
     · rename_i h0
-      refine opt_pure ⟨moves_return hb.1 hB h0, ?_⟩
+      -- The return writes its receipt (`markReturned`) between the task's write and its entry, the evidence alone: the
+      -- task's write and the entry are those of `b` with that evidence (`moves_return`, `return_task_ne`).
+      refine opt_pure ⟨moves_return (b := { b with s.evidence := _ }) (hb.1.congr (by frame_rfl) rfl) hB h0, ?_⟩
       have hne : ti ≠ (taskIndex b.s.tasks id).1 := by
         intro he
         rw [← he, hb.2, hxr] at hnp
         exact absurd hnp (by decide)
-      rw [return_task_ne hne]
-      exact hb.2
+      exact (return_task_ne (b := { b with s.evidence := _ }) hne).trans hb.2
   · exact opt_pure hw.1
 
 /-- The place a return of a task's own step sends it to is a step of its line. -/

@@ -473,11 +473,12 @@ theorem revokeInv_step {st W q : Stepping} {T : Task} {ti : Nat} {done : List St
     by_cases hjl : j < q.s.tasks.length
     · rcases hall j with he | hs
       · left
-        rw [hO j (Ne.symm hj), hLt]
+        rw [markedEvidence_tasks, hO j (Ne.symm hj), hLt]
         exact he
       · exact Or.inr (htransport j hjl hj _ hs)
     · left
-      rw [hO j (Ne.symm hj), hLt, List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega), Option.getD_none,
+      rw [markedEvidence_tasks, hO j (Ne.symm hj), hLt, List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega),
+        Option.getD_none,
         List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega), Option.getD_none]
   · rcases List.mem_append.1 hid with hid | hid
     · have hd := hdone' id hid hr hl

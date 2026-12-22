@@ -797,6 +797,15 @@ def markedEvidence (st : Stepping) (id attester : String) (place : Int64) : Step
 @[simp] theorem markedEvidence_effects (st : Stepping) (id attester : String) (place : Int64) :
     (markedEvidence st id attester place).effects = st.effects := rfl
 
+@[simp] theorem markedEvidence_tasks (st : Stepping) (id attester : String) (place : Int64) :
+    (markedEvidence st id attester place).s.tasks = st.s.tasks := rfl
+
+@[simp] theorem markedEvidence_agentWaiters (st : Stepping) (id attester : String) (place : Int64) :
+    (markedEvidence st id attester place).s.agentWaiters = st.s.agentWaiters := rfl
+
+@[simp] theorem markedEvidence_issue (st : Stepping) (id attester : String) (place : Int64) :
+    (markedEvidence st id attester place).s.issue = st.s.issue := rfl
+
 /-- One pass of `returnInputs`' loop for the failed input `id`: an input that is not revocable (its steps did not
 pass, or its work is on main by its own pull request) or has no implementing place stays; else it returns as
 `returnInput` returns it, and its fail keeps the receipt of that return (`markReturned`). -/
