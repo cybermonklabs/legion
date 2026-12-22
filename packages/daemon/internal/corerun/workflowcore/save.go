@@ -201,11 +201,11 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 			if task.CIFix != nil {
 				var err error
 				if fix, err = json.Marshal(task.CIFix); err != nil {
-					return "", err
+					return "", false, err
 				}
 			}
 			if err := record.PutTaskCIFix(ctx, tx, l.task.ID, fix); err != nil {
-				return "", err
+				return "", false, err
 			}
 		}
 		if task.Pass > before.Pass && before.At >= 1 && task.At >= 1 && (task.At != before.At || before.CIFix != nil) {
