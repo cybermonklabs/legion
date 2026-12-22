@@ -1519,9 +1519,7 @@ describe("the dispatch CLI", () => {
     expect(requests).toEqual([]);
   });
 
-  // `skill://using-dispatch` says "Exit 2 is a usage error" and exit 1 any other failure, so a call
-  // Dispatch never saw because an argument is missing exits 2: a script reading the code alone
-  // tells it from a write Dispatch refused (a near copy), which exits 1.
+  // A script uses the status to tell a local usage error from a write Dispatch refused.
   test("a command missing a required argument is a usage error, exit 2", async () => {
     const { code, stdout } = await run(["issue", "--project", "DSP"], omp);
     expect(code).toBe(2);
@@ -4162,8 +4160,7 @@ describe("the dispatch entry as its own process", () => {
   }
 
   // Exit 2, not 1: an argument this CLI refuses before it calls Dispatch is a usage error, and 1
-  // is any other failure, a write Dispatch refused among them (`skill://using-dispatch`, "Exit 2 is a
-  // usage error").
+  // is any other failure, including a write Dispatch refused.
   //
   // The row runs the entry as a child process, and bun's unwritten 5,000 ms per-test default is a
   // limit on that work rather than on a hang. Measured in a 2-CPU pod: 0.37 s idle; under 16 busy
@@ -4211,8 +4208,8 @@ describe("the dispatch entry as its own process", () => {
 
   // A body holding an ask block is refused whatever its length (400 DECISION_BLOCK_IN_BODY), and
   // what the writer reads is the whole of the server's message, which says where the question
-  // belongs. The refusal opens with the server's code, because `skill://using-dispatch` has every
-  // agent branch on the code, and the server's message follows it unchanged. It runs the entry
+  // belongs. The refusal opens with the server's code so a script can choose what to do
+  // without parsing the prose. The server's message follows unchanged. It runs the entry
   // twice over too, as the row above does.
   test("exits nonzero on the server's decision-block refusal, printing its code and its whole message", async () => {
     const refusal = `DECISION_BLOCK_IN_BODY: ${decisionBlockRefusal(2)}`;
@@ -4895,8 +4892,7 @@ describe("the dispatch CLI's subscription note", () => {
     expect(new Set(checkKeys).size).toBe(2);
   });
 
-  // `skill://using-dispatch` promises exit 1 for a refusal, and a create the near-copy gate stops made
-  // nothing: a caller that reads the status must not be told an issue was filed.
+  // A caller that reads only the exit status must not think a refused issue was filed.
   test("a create the near-copy gate refuses exits 1, and a create it lets through exits 0", async () => {
     const candidates = [
       {
