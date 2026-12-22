@@ -1,0 +1,108 @@
+name: Publish test report
+
+on: workflow_call
+
+permissions: {}
+
+jobs:
+  report:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - name: Check out the publisher from main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: cybermonklabs/legion
+          ref: refs/heads/main
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.work
+          go-download-base-url: https://go.dev/dl
+          cache: false
+      - name: Build the publisher and grant client
+        shell: bash
+        run: |
+          go build -o "$RUNNER_TEMP/ci-report" ./packages/envoy/cmd/ci-report
+          go build -o "$RUNNER_TEMP/agent-secrets" ./packages/envoy/cmd/cipher
+      - name: Download this attempt's test report input
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: test-report-input-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/test-report-input
+      - name: Prepare the test report
+        shell: bash
+        env:
+          TESTED_COMMIT: ${{ github.event.inputs.commit || github.event.pull_request.head.sha || github.sha }}
+          DISPATCH_MODE: ${{ github.event.inputs.mode || 'labels' }}
+        run: |
+          "$RUNNER_TEMP/ci-report" tests prepare \
+            --input-dir "$RUNNER_TEMP/test-report-input" \
+            --output-dir "$RUNNER_TEMP/test-report" \
+            --commit "$TESTED_COMMIT" --mode "$DISPATCH_MODE"
+      - name: Upload this attempt's manual dispatch inputs
+        id: event-fields
+        if: github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: event-fields-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/test-report/event-fields/event-fields.json
+          if-no-files-found: error
+      - name: Join the broker's tailnet
+        id: tailnet
+        if: steps.event-fields.outcome != 'failure'
+        continue-on-error: true
+        uses: tailscale/github-action@99a8333667fff04fdd6cffb46dfd409f8329a7bf # v4.3.0
+        with:
+          oauth-client-id: ${{ vars.LEGION_TEST_REPORT_TAILNET_CLIENT_ID }}
+          audience: ${{ vars.LEGION_TEST_REPORT_TAILNET_AUDIENCE }}
+          tags: ${{ vars.LEGION_TEST_REPORT_TAILNET_TAGS }}
+          hostname: test-report-${{ github.run_id }}-${{ github.run_attempt }}
+          version: 1.104.2
+          sha256sum: 512f613ed7d04fc7282f7dc5bd76aa105aae28168fbb9357eb749ebcbc29f0ae
+          use-cache: 'false'
+      - name: Deliver the test report
+        id: deliver
+        if: steps.tailnet.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        env:
+          AGENT_SECRETS_MACHINE_IDENTITY: github-actions
+          AGENT_SECRETS_MACHINE_AUDIENCE: ${{ vars.AGENT_SECRETS_MACHINE_AUDIENCE }}
+          AGENT_SECRETS_URL: ${{ vars.AGENT_SECRETS_URL }}
+          DISPATCH_URL: ${{ vars.DISPATCH_URL }}
+          DISPATCH_PROJECT: ${{ vars.DISPATCH_TEST_REPORT_PROJECT }}
+        run: |
+          if ! "$RUNNER_TEMP/agent-secrets" result-grant -- "$RUNNER_TEMP/ci-report" tests send \
+            --output-dir "$RUNNER_TEMP/test-report" --project "$DISPATCH_PROJECT"; then
+            echo 'Dispatch did not confirm delivery. See the delivery step log.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+      - name: Explain missing manual dispatch inputs
+        if: steps.event-fields.outcome == 'failure'
+        shell: bash
+        run: echo 'The manual run inputs could not be uploaded. Dispatch did not receive a report.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Explain inability to join the tailnet
+        if: steps.tailnet.outcome == 'failure'
+        shell: bash
+        run: echo 'The publisher could not join the tailnet. Dispatch did not receive a report.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the undelivered report with this attempt
+        if: steps.event-fields.outcome == 'failure' || steps.tailnet.outcome == 'failure' || steps.deliver.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: test-report-undelivered-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/test-report/report.json
+          if-no-files-found: error
+      - name: Leave the tailnet
+        if: always()
+        shell: bash
+        run: |
+          if command -v tailscale > /dev/null && sudo tailscale status > /dev/null 2>&1; then
+            sudo tailscale logout
+          fi
