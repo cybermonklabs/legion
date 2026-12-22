@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -527,16 +529,19 @@ func TestSpellPlacesRunNoMoreSpellingsThanTheirCapacity(t *testing.T) {
 }
 
 // A request that tries twice more than it needs leaves what one that spelled once leaves: its
-// version, its authors, the room's history and the document's pending authors. The tries it
-// abandons roll back whole.
+// version, its authors, the room's history, the document's pending authors, the events it
+// appended and the document's anchors. The tries it abandons roll back whole.
 func TestARequestRetriedTwiceLeavesWhatOneTryLeaves(t *testing.T) {
 	t.Parallel()
+	const commentID, markID = "00000000-0000-4000-8000-000000000002", "retried-mark"
 	type left struct {
 		markdown string
 		number   int
 		authors  []model.Actor
 		updates  int
 		owed     int
+		events   []appendedEvent
+		anchors  []string
 	}
 	run := func(t *testing.T, retried bool) left {
 		t.Helper()
@@ -546,10 +551,17 @@ func TestARequestRetriedTwiceLeavesWhatOneTryLeaves(t *testing.T) {
 		if err := service.warmLiveDocument(ctx, artifactID); err != nil {
 			t.Fatalf("load the document's room: %v", err)
 		}
+		// An open comment whose stored quote is stale, so the request's write refreshes its anchor
+		// and appends that refresh's event.
+		if _, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkComment, ID: markID, By: spellRunAuthor}, "First", nil); err != nil {
+			t.Fatalf("mark the comment's quote: %v", err)
+		}
+		insertAnchorRow(t, service, artifactID, "comment", commentID, markID, "Firs")
 		var before int
 		if err := service.store.Pool.QueryRow(ctx, `select count(*) from doc_updates where artifact_id = $1`, artifactID).Scan(&before); err != nil {
 			t.Fatalf("count the document's updates: %v", err)
 		}
+		lastEvent := latestEventID(t, service.store)
 		tries := editRequest(t, service, artifactID, insertOneBlock, func(try int, run *spellRun) {
 			if retried && try <= 2 {
 				// The try finds no spelling of its tree, as one whose pre-read went stale does.
@@ -573,13 +585,51 @@ func TestARequestRetriedTwiceLeavesWhatOneTryLeaves(t *testing.T) {
 		if err := service.store.Pool.QueryRow(ctx, `select count(*) from doc_pending_authors where artifact_id = $1`, artifactID).Scan(&got.owed); err != nil {
 			t.Fatalf("count the document's pending authors: %v", err)
 		}
+		got.events = eventsAfter(t, service.store, lastEvent)
+		got.anchors = documentAnchors(t, service, artifactID)
 		return got
 	}
 	once, retried := run(t, false), run(t, true)
-	if once.markdown != retried.markdown || once.number != retried.number || once.updates != retried.updates || once.owed != retried.owed ||
-		fmt.Sprint(once.authors) != fmt.Sprint(retried.authors) {
-		t.Fatalf("a request retried twice left %+v, want what one try left, %+v", retried, once)
+	var differ []string
+	for name, same := range map[string]bool{
+		"version":         once.markdown == retried.markdown && once.number == retried.number,
+		"authors":         fmt.Sprint(once.authors) == fmt.Sprint(retried.authors),
+		"history":         once.updates == retried.updates,
+		"pending authors": once.owed == retried.owed,
+		"events":          fmt.Sprint(once.events) == fmt.Sprint(retried.events),
+		"anchors":         fmt.Sprint(once.anchors) == fmt.Sprint(retried.anchors),
+	} {
+		if !same {
+			differ = append(differ, name)
+		}
 	}
+	if len(differ) > 0 {
+		slices.Sort(differ)
+		t.Fatalf("a request retried twice left other %s than one try: it left %+v, want what one try left, %+v", strings.Join(differ, ", "), retried, once)
+	}
+	if len(once.events) == 0 || !strings.Contains(fmt.Sprint(once.anchors), `"quote": "First"`) {
+		t.Fatalf("one try appended the events %+v and left the anchors %v, want its write to refresh the comment's anchor to its quote and append that refresh's event", once.events, once.anchors)
+	}
+}
+
+// documentAnchors is each open or closed anchored ask and comment row of artifactID, by its id,
+// with its stored anchor less the document's id, which differs between two services' databases.
+func documentAnchors(t *testing.T, service *Service, artifactID string) []string {
+	t.Helper()
+	rows, err := service.store.Pool.Query(context.Background(), `
+		select 'ask ' || id::text || ' ' || (anchor - 'artifact_id')::text from asks where anchor->>'artifact_id' = $1
+		union all
+		select 'comment ' || id::text || ' ' || (anchor - 'artifact_id')::text from comments where anchor->>'artifact_id' = $1
+		order by 1
+	`, artifactID)
+	if err != nil {
+		t.Fatalf("read the document's anchors: %v", err)
+	}
+	anchors, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the document's anchors: %v", err)
+	}
+	return anchors
 }
 
 // uploadRequest runs an upload replacing artifactID's text with markdown as the upload route does

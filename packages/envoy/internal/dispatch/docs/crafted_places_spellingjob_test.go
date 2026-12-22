@@ -87,8 +87,26 @@ func commentParagraph(count int) *pmdoc.Node {
 	return &pmdoc.Node{Type: "paragraph", Children: inline}
 }
 
+// readSpelling is artifactID's room spelled as a read spells it (spellRead): the room's tree,
+// seeded from the document's latest stored version, spelled with no room within place, nil for
+// none.
+func readSpelling(t *testing.T, service *Service, artifactID string, place pmdoc.Place) pmdoc.DocumentSpelling {
+	t.Helper()
+	tree := liveTree(t, service, artifactID)
+	seeds := seedsOf(latestVersionMarkdown(t, service, artifactID))
+	if err := seeds.seed(tree); err != nil {
+		t.Fatalf("seed the room of %s from its latest version: %v", artifactID, err)
+	}
+	spelling, err := pmdoc.Form{}.In(place).Spell(tree)
+	if err != nil {
+		t.Fatalf("spell the room of %s as a read does: %v", artifactID, err)
+	}
+	return spelling
+}
+
 // requireReadsAsRoomOrItsStop fails unless text, a read of artifactID's room, reads back as the
-// room's tree, or reads where the read's own spelling stopped at a bound, which its line names.
+// room's tree, or, where the work bound stopped the read's spelling, which its line names, as the
+// tree that spelling parses to (readSpelling). It reports whether the read took the second.
 func requireReadsAsRoomOrItsStop(t *testing.T, service *Service, logs interface{ String() string }, artifactID, text string) bool {
 	t.Helper()
 	back, err := pmdoc.ParseRendering(text)
@@ -99,8 +117,16 @@ func requireReadsAsRoomOrItsStop(t *testing.T, service *Service, logs interface{
 		return false
 	}
 	read := linesHolding(linesHolding(logs.String(), "artifact="+artifactID+" "), " path=read ")
-	if !strings.Contains(read, workBoundStopMessage) && !strings.Contains(read, holdBoundStopMessage) {
-		t.Fatalf("the read of %s reads as another tree than its room's, and no line names its spelling's stop", artifactID)
+	if !strings.Contains(read, workBoundStopMessage) {
+		t.Fatalf("the read of %s reads as another tree than its room's, and no line names its spelling's stop at the work bound", artifactID)
+	}
+	own := readSpelling(t, service, artifactID, nil)
+	nearest, err := pmdoc.ParseRendering(own.Markdown)
+	if err != nil {
+		t.Fatalf("the read's own spelling of %s does not read: %v", artifactID, err)
+	}
+	if !own.Stopped || !back.Equal(nearest) {
+		t.Fatalf("the read of %s reads as another tree than its room's and than its own nearest spelling's (the work bound stopped that spelling: %t): %s", artifactID, own.Stopped, treeDifference(back, nearest))
 	}
 	return true
 }
@@ -110,8 +136,9 @@ func requireReadsAsRoomOrItsStop(t *testing.T, service *Service, logs interface{
 // read after each: no moment holds more places than there are, no load, admission or commit note
 // searches (the spellguard build's path-wide check records none), a keystroke's note reads back no
 // block but the one it changed (pmdoc.ParseWork, which counts the comments' reading, does not
-// grow by it), and each room's read reads back as its tree, or as its own nearest spelling where
-// its spelling stopped. Run with -tags spellingjob,spellguard.
+// grow by it), and each room's read reads back as its tree, or as the tree its own nearest
+// spelling parses to where the work bound stopped that spelling. Run with
+// -tags spellingjob,spellguard.
 func TestJobRowKeystrokesInCraftedRooms(t *testing.T) {
 	// Not parallel: it reads and empties the path-wide check's record of every search of the process
 	// (pmdoc.SearchViolations), which a search of a test beside it would add to.
@@ -341,10 +368,11 @@ func TestJobRowTenReadsOfARealShapedRoom(t *testing.T) {
 // Beside a stream of keystrokes and reads in twice as many crafted rooms as the places, every
 // spelling slowed past the real H, a real write whose tree holds a candidate waits for a place at
 // most 2 × H and the hold path's bound scaled by the machine factor (machineFactor). A crafted
-// room's read that reaches H answers the hold path's rendering, logged with cause=hold-bound, the
-// next read of that version spells nothing, and a write in that room spells its text before the
-// write within a place: its run holds a place before its first try, and that try finds every
-// search made, so it makes one try, counting no retry and no spelling under the lock.
+// room's read that reaches H answers the hold path's rendering of the room's tree, the test's own
+// spelling of it within a place past its deadline, logged with cause=hold-bound, the next read of
+// that version spells nothing, and a write in that room spells its text before the write within a
+// place: its run holds a place before its first try, and that try finds every search made, so it
+// makes one try, counting no retry and no spelling under the lock.
 func TestJobRowARealWriteBesideAStreamOfReads(t *testing.T) {
 	// Not parallel: it slows every spelling of the process (pmdoc.SlowSpellingsForTest) and records
 	// every spelling and owner-lock hold of it (recordJob: SpellingsForTest, OwnerLockHoldsForTest).
@@ -454,6 +482,22 @@ func TestJobRowARealWriteBesideAStreamOfReads(t *testing.T) {
 		t.Fatal("no crafted room's read reached H and logged cause=hold-bound")
 	}
 	id := rooms[heldRoom]
+	past, err := newSpellPlaces(1, 0, time.Now).take(ctx, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := readSpelling(t, service, id, past)
+	past.release()
+	if held.Held == nil {
+		t.Fatal("the test's own spelling of the room within a place past its deadline took no hold path")
+	}
+	if read := lastRead[heldRoom]; read != held.Markdown {
+		same := 0
+		for same < min(len(read), len(held.Markdown)) && read[same] == held.Markdown[same] {
+			same++
+		}
+		t.Fatalf("the read that reached H answered %d bytes, not the hold path's rendering of the room's tree, %d bytes, the first %d of them the same", len(read), len(held.Markdown), same)
+	}
 	spelled := service.renderPaths.readSpellings.Load()
 	again, err := service.Text(ctx, id)
 	if err != nil || again != lastRead[heldRoom] {

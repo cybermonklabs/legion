@@ -22,13 +22,15 @@ import (
 // nothing (seedlessUpload) and once into the room, whose settlement is timed from its start to its
 // commit, the settle delay not counted.
 //
-// The upload halves assert no stop at the work bound. A parse cannot carry the shapes that make the
-// work: measured at the head in the issue pod (GOMAXPROCS=2), the 300-node document spelled with
-// no bound reads back with 61 of its 96 HTML values as text, since no markdown spells them, and its
-// upload, every title in single quotes, which seeds nothing, spells from its first choice to a work
-// of 134,961 against a bound of 761,520 in 84 ms, unstopped. The same titles in single quotes with
-// raw line feeds break the paragraph (119 titles read as 7). So the upload halves record their work
-// and bound, and the room halves, whose trees hold those shapes, assert the stop.
+// The upload halves of the crafted paragraph's rows do not assert the stop at the work bound. A
+// parse cannot carry the shapes that make the work: measured at the head in the issue pod
+// (GOMAXPROCS=2), the 300-node document spelled with no bound reads back with 61 of its 96 HTML
+// values as text, since no markdown spells them, and its upload, every title in single quotes,
+// which seeds nothing, spells from its first choice to a work of 134,961 against a bound of 761,520
+// in 84 ms, unstopped. The same titles in single quotes with raw line feeds break the paragraph
+// (119 titles read as 7). So those upload halves record their work and bound, and the room halves,
+// whose trees hold those shapes, assert the stop. The writes whose work stays within the bound
+// assert no stop.
 
 // craftedService is a service whose lines go to its log, its spelling events counted, no
 // settlement armed but the ones a row runs, and its rooms resident for the row's run, as a typing
@@ -97,14 +99,25 @@ func requireOneSettlement(t *testing.T, w jobWrite) {
 	}
 }
 
+// workStop is what a row asserts of the work bound's stop on one write, beyond what every write
+// holds (requireCraftedWrite): nothing (anyStop), that the bound stopped the write's spelling
+// (mustStop), or that it stopped none of the write's spellings (noStop).
+type workStop int
+
+const (
+	anyStop workStop = iota
+	mustStop
+	noStop
+)
+
 // craftedCheck is what requireCraftedWrite holds of one write.
 type craftedCheck struct {
 	// written is the tree the write wrote: the room's, or the write's parse of the upload.
 	written *pmdoc.Node
 	// answer is the upload's answer, "" for a room write.
 	answer string
-	// stop requires the work bound to have stopped the write's spelling.
-	stop bool
+	// stop is what the row asserts of the work bound's stop.
+	stop workStop
 	// named is the stored markdown the test's own spelling of written gives, "" for none.
 	named string
 }
@@ -112,10 +125,11 @@ type craftedCheck struct {
 // requireCraftedWrite holds a crafted write: stored, under the raised H (workBoundService), by no
 // hold, within the byte bound and never in the base's spelling, its answer the stored bytes, the
 // room's tree the parse of the stored bytes, each work-bound line naming its node's writer and
-// shape, the series counting each stop, each spelling the bound did not stop within its bound, each
-// top-level block no line names reading back as written, and where named is given the stored bytes
-// the test's own spelling. It prints the write's line, its time and node among its fields, extra
-// too, whether or not the write holds.
+// shape, the series counting each stop, each spelling the bound did not stop within its bound, the
+// stop or its absence where the row asserts one (craftedCheck.stop), each top-level block no line
+// names reading back as written, and where named is given the stored bytes the test's own
+// spelling. It prints the write's line, its time and node among its fields, extra too, whether or
+// not the write holds.
 func requireCraftedWrite(t *testing.T, service *Service, artifactID string, logs *storetest.LockedLog, registry *metrics.Registry, w jobWrite, check craftedCheck, row string, extra ...string) {
 	t.Helper()
 	stored := latestVersionMarkdown(t, service, artifactID)
@@ -162,8 +176,11 @@ func requireCraftedWrite(t *testing.T, service *Service, artifactID string, logs
 	if w.stopped() != (len(stops) > 0) || w.stopped() != (counts[spellingEventWorkBound] > 0) {
 		t.Fatalf("the %s stopped %t, with %d work-bound lines and the series counting %v", w.path, w.stopped(), len(stops), counts)
 	}
-	if check.stop && !w.stopped() {
+	switch {
+	case check.stop == mustStop && !w.stopped():
 		t.Fatalf("the work bound did not stop the %s's spelling", w.path)
+	case check.stop == noStop && w.stopped():
+		t.Fatalf("the work bound stopped the %s's spelling, want no stop", w.path)
 	}
 	for _, s := range w.spellings {
 		if !s.spelling.Stopped && s.spelling.Work > s.spelling.Bound {
@@ -236,26 +253,27 @@ func namedSpelling(t *testing.T, tree *pmdoc.Node) string {
 }
 
 // writeBoth writes doc as an upload of its seedless markdown and into the room, each on a service
-// of its own, and holds each write, the stop asserted on the room write where roomStop is set.
-func writeBoth(t *testing.T, row string, doc *pmdoc.Node, roomStop bool, extra ...string) {
+// of its own, and holds each write: upload is what it asserts of the work bound's stop on the
+// upload, and room on the room write.
+func writeBoth(t *testing.T, row string, doc *pmdoc.Node, upload, room workStop, extra ...string) {
 	t.Helper()
 	record := recordJob(t)
-	upload := seedlessUpload(t, doc)
+	markdown := seedlessUpload(t, doc)
 	t.Run("upload", func(t *testing.T) {
 		service, artifactID, logs, registry := workBoundService(t)
-		written, err := pmdoc.ParseForWrite(upload, nil)
+		written, err := pmdoc.ParseForWrite(markdown, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		w, answer := uploadWrite(t, service, record, artifactID, upload)
-		requireCraftedWrite(t, service, artifactID, logs, registry, w, craftedCheck{written: written, answer: answer}, row, append([]string{fmt.Sprintf("upload_bytes=%d", len(upload))}, extra...)...)
+		w, answer := uploadWrite(t, service, record, artifactID, markdown)
+		requireCraftedWrite(t, service, artifactID, logs, registry, w, craftedCheck{written: written, answer: answer, stop: upload}, row, append([]string{fmt.Sprintf("upload_bytes=%d", len(markdown))}, extra...)...)
 	})
-	t.Run("room", func(t *testing.T) { writeRoom(t, record, row, doc, roomStop, extra...) })
+	t.Run("room", func(t *testing.T) { writeRoom(t, record, row, doc, room, extra...) })
 }
 
-// writeRoom writes doc into the room of a service of its own and holds the write, the stop
-// asserted where stop is set.
-func writeRoom(t *testing.T, record *jobRecord, row string, doc *pmdoc.Node, stop bool, extra ...string) {
+// writeRoom writes doc into the room of a service of its own and holds the write, stop being what
+// it asserts of the work bound's stop.
+func writeRoom(t *testing.T, record *jobRecord, row string, doc *pmdoc.Node, stop workStop, extra ...string) {
 	t.Helper()
 	service, artifactID, logs, registry := workBoundService(t)
 	named := namedSpelling(t, doc)
@@ -298,10 +316,10 @@ func TestJobRowTheThreeHundredNodeParagraph(t *testing.T) {
 	// Not parallel: its writes record every spelling and owner-lock hold of the process (recordJob:
 	// SpellingsForTest, OwnerLockHoldsForTest), which a test beside it would add its own to.
 	t.Run("no limit", func(t *testing.T) {
-		writeBoth(t, "three-hundred-nodes/no-limit", pmdoctest.CraftedDocument(), true)
+		writeBoth(t, "three-hundred-nodes/no-limit", pmdoctest.CraftedDocument(), anyStop, mustStop)
 	})
 	t.Run("the limit one byte below its first choice", func(t *testing.T) {
-		writeRoom(t, recordJob(t), "three-hundred-nodes/limit", pastTheBound(t), false)
+		writeRoom(t, recordJob(t), "three-hundred-nodes/limit", pastTheBound(t), noStop)
 	})
 }
 
@@ -372,22 +390,23 @@ func TestJobRowTheNearBoundAndCopiesDocuments(t *testing.T) {
 		}
 		crafted := reachingCount(t, build, jobSize(25, 4))
 		doc := build(crafted)
-		writeBoth(t, "near-bound", doc, true, fmt.Sprintf("crafted=%d first_choice=%d", crafted, len(pmdoctest.FirstChoice(t, doc))))
+		writeBoth(t, "near-bound", doc, anyStop, mustStop, fmt.Sprintf("crafted=%d first_choice=%d", crafted, len(pmdoctest.FirstChoice(t, doc))))
 	})
 	t.Run("copies", func(t *testing.T) {
 		copies := jobSize(47, 8)
 		doc := pmdoctest.CopiesDocument(copies)
-		writeBoth(t, "copies", doc, true, fmt.Sprintf("copies=%d first_choice=%d", copies, len(pmdoctest.FirstChoice(t, doc))))
+		writeBoth(t, "copies", doc, anyStop, mustStop, fmt.Sprintf("copies=%d first_choice=%d", copies, len(pmdoctest.FirstChoice(t, doc))))
 	})
 }
 
 // The synthetic document dominated by parsing: one paragraph of 1,000 titled links among plain
-// paragraphs near the byte bound. It runs at its full size in the pod too.
+// paragraphs near the byte bound. Its work stays within the work bound, so neither write may stop
+// at it. It runs at its full size in the pod too.
 func TestJobRowTheTitledLinksDocument(t *testing.T) {
 	// Not parallel: its writes record every spelling and owner-lock hold of the process (recordJob:
 	// SpellingsForTest, OwnerLockHoldsForTest), which a test beside it would add its own to.
 	doc := pmdoctest.TitledLinksDocument(t)
-	writeBoth(t, "titled-links", doc, false, fmt.Sprintf("first_choice=%d", len(pmdoctest.FirstChoice(t, doc))))
+	writeBoth(t, "titled-links", doc, noStop, noStop, fmt.Sprintf("first_choice=%d", len(pmdoctest.FirstChoice(t, doc))))
 }
 
 // toFirstChoice is doc with a paragraph of y after its blocks that brings its first choice to
@@ -442,7 +461,7 @@ func TestJobRowANearBoundDocumentPastTheByteBound(t *testing.T) {
 	fitSearches := pmdoc.FitSearchesAfterStopForTest()
 	w := roomWrite(t, service, record, artifactID, doc)
 	afterStop := pmdoc.FitSearchesAfterStopForTest() - fitSearches
-	requireCraftedWrite(t, service, artifactID, logs, registry, w, craftedCheck{written: doc, stop: true, named: named},
+	requireCraftedWrite(t, service, artifactID, logs, registry, w, craftedCheck{written: doc, stop: mustStop, named: named},
 		"near-bound-past-the-byte-bound", fmt.Sprintf("crafted=%d first_choice=%d base_bytes=%d fit_searches_after_stop=%d", crafted, target, len(base), afterStop))
 	if afterStop != 0 {
 		t.Fatalf("the fit made %d searches after the work bound stopped the spelling, want none", afterStop)
