@@ -14,6 +14,15 @@ import { join } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { hostGate } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import {
+  firstTitle,
+  noJudgementVerdict,
+  noRegressionVerdict,
+  recordedOnly,
+  regressionVerdict,
+  secondTitle,
+  unjudgedVerdict,
+} from "../../../packages/dispatch/e2e/__tests__/witness-row-verdicts";
 import { libRowBoundMs, rowWaits } from "./row-waits";
 import {
   base,
@@ -345,8 +354,6 @@ test("a bunfig.toml where the driver runs preloads nothing into the check of eac
 const firstFails = JSON.stringify(
   report(rows(100, 2), (title) => (title === rows(100, 1)[0] ? "unexpected" : "expected"))
 );
-const firstTitle = `concurrent-witness.e2e.ts › ${rows(100, 1)[0]}`;
-const secondTitle = `concurrent-witness.e2e.ts › ${rows(101, 1)[0]}`;
 
 test("a run of every row fails on a row that passes at the merge base and fails at the head, and lists it", () => {
   const result = judge(
@@ -439,38 +446,9 @@ test("a run of every row could not run where a row of the merge base has no row 
 // reach the summary and the exit status, the reader's failure, and the counts it judges at all.
 // What a verdict is, and every row of what is a regression, are the real reader's, in
 // packages/dispatch/e2e/__tests__/witness-compare-rows.test.ts, which holds the real reader to
-// print the verdicts below for its fixed pairs.
+// print the verdicts of witness-row-verdicts.ts that the stand-in prints here.
 
-const recordedOnly = (title: string) => `${title} [main: recorded only]`;
 const [firstRow, secondRow] = rows(100, 2) as [string, string];
-const regressionVerdict = {
-  class: "recorded only",
-  head: "unexpected",
-  kind: "regression",
-  line: `regression: 1 process(es): ${firstTitle} is recorded only at the merge base and unexpected at the head, unlike the record of the merge base: it loses stored: word CHARLIE`,
-  lost: [{ kind: "word", surface: "stored", what: "CHARLIE" }],
-  processes: 1,
-  title: firstTitle,
-};
-const noJudgementVerdict = {
-  class: "recorded only",
-  head: "unexpected",
-  judgement: null,
-  kind: "regression",
-  line: `regression: 1 process(es): ${secondTitle} is recorded only at the merge base and unexpected at the head, whose record holds no judgement`,
-  processes: 1,
-  title: secondTitle,
-  why: "whose record holds no judgement",
-};
-const unjudgedVerdict = {
-  base: "expected",
-  kind: "unjudged",
-  line: `unjudged row: 1 process(es): ${recordedOnly(firstTitle)} is expected at the merge base, whose record holds no judgement`,
-  processes: 1,
-  title: recordedOnly(firstTitle),
-  why: "whose record holds no judgement",
-};
-const noRegressionVerdict = { kind: "no regression", processes: 1, title: secondTitle };
 
 /** `bothSides`, with the merge base's one-process rows classed `recorded only` as its run names
  *  them, each attaching a witness record, the head's one-process rows failed, each of `recorded`
@@ -570,6 +548,35 @@ test("a run of every row could not run where compare-rows.ts fails, and lists no
   expect(result.summary.unjudged).toEqual([]);
   expect(result.summary.verdict).toBe("could not run");
   expect(result.code).toBe(2);
+});
+
+test("a run of every row could not run where compare-rows.ts exits 0 with no verdict, a verdict of a kind the driver does not read, or a line that is no JSON, and lists none of the rows it was to judge", () => {
+  const unknown = JSON.stringify({ ...noRegressionVerdict, kind: "not judged", title: firstTitle });
+  for (const [name, reader, why] of [
+    ["none", { verdicts: [] }, "compare-rows.ts printed 0 verdict(s) for 2 row pair(s)"],
+    [
+      "unknown",
+      { verdicts: [noRegressionVerdict], lines: [unknown] },
+      `compare-rows.ts printed a verdict this driver does not read: ${unknown}`,
+    ],
+    [
+      "text",
+      { verdicts: [noRegressionVerdict], lines: ["judged"] },
+      "compare-rows.ts printed a line that is no JSON (",
+    ],
+  ] as const) {
+    const result = judge(scratch(`all-rows-recorded-reader-${name}`), recordedOnlyRun(), {
+      rows: "all",
+      reader,
+    });
+    expect(result.out).toContain(
+      `  1 process(es): the rows of class recorded only not judged, since ${why}`
+    );
+    expect(result.summary.regressions).toEqual([]);
+    expect(result.summary.unjudged).toEqual([]);
+    expect(result.summary.verdict).toBe("could not run");
+    expect(result.code).toBe(2);
+  }
 });
 
 test("a run of every row judges no row of a process count where a shard's copy of its records reached its time budget after its rows, and the run reaches no verdict", () => {

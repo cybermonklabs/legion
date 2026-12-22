@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import type { TemporaryDirectoryMaker } from "@legion/test-fixtures/temporary-directories";
+import type { RowVerdict } from "../../../packages/dispatch/e2e/witness/row-verdict";
 
 // The rig of the tests of scripts/e2e/structural-witness-job.sh: structural-witness-job.test.ts,
 // its steps, its row coverage and comparisons; structural-witness-results.test.ts, its false-pass
@@ -239,14 +240,22 @@ export interface Answer {
 export const controlKey = "K-api-move-paragraph alone 1 process(es) @default";
 export const sameControl: Answer = { stdout: `${controlKey}: same`, stderr: "", code: 0 };
 
-/** What the stand-in compare-rows.ts prints, one verdict a line as the real one does (the verdicts
- *  packages/dispatch/e2e/__tests__/witness-compare-rows.test.ts holds the real one to print for its
- *  fixed pairs), and its stderr and exit status. */
+/** What the stand-in compare-rows.ts prints: one verdict a line as the real one does, then each of
+ *  `lines` as it stands, which the real one never prints, and its stderr and exit status. */
 export interface Reader {
-  verdicts: readonly Readonly<Record<string, unknown>>[];
+  verdicts: readonly RowVerdict[];
+  lines?: readonly string[];
   stderr?: string;
   code?: number;
 }
+
+/** A verdict of `kind` as summary.json lists it, without its kind and line. */
+type Listed<Kind extends RowVerdict["kind"]> =
+  Extract<RowVerdict, { kind: Kind }> extends infer Each
+    ? Each extends unknown
+      ? Omit<Each, "kind" | "line">
+      : never
+    : never;
 
 interface Verdict {
   code: number | null;
@@ -258,24 +267,10 @@ interface Verdict {
     comparisons: { processes: number; exit: number | null; reason?: string }[];
     jobs: { part: string; verdict: string; reasons: string[]; results_generation: string | null }[];
     regressions?:
-      | {
-          processes: number;
-          title: string;
-          head: string;
-          class?: string;
-          lost?: { surface: string; kind: string; what: string }[];
-          duplicated?: { surface: string; kind: string; text: string }[];
-          extra?: { surface: string; kind: string; text: string }[];
-          errors?: string[];
-          order?: { surface: string; head: string[]; base: string[] }[];
-          judgement?: null;
-          why?: string;
-        }[]
+      | (Listed<"regression"> | { processes: number; title: string; head: string })[]
       | null;
     unmatched?: { processes: number; title: string; base: string }[] | null;
-    unjudged?:
-      | { processes: number; title: string; base?: string; head?: string; why: string }[]
-      | null;
+    unjudged?: Listed<"unjudged">[] | null;
   };
 }
 
@@ -498,9 +493,10 @@ export const judging =
     writeFileSync(
       rowsScript,
       [
-        ...reader.verdicts.map(
-          (verdict) => `console.log(${JSON.stringify(JSON.stringify(verdict))});`
-        ),
+        ...[
+          ...reader.verdicts.map((verdict) => JSON.stringify(verdict)),
+          ...(reader.lines ?? []),
+        ].map((line) => `console.log(${JSON.stringify(line)});`),
         ...(reader.stderr === undefined
           ? []
           : [`console.error(${JSON.stringify(reader.stderr)});`]),

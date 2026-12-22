@@ -1806,10 +1806,15 @@ exports_files(
 all_files()
 
 # The frame guard //scripts/e2e/lib's bun_test runs: live-conversation-sender-check.test.ts imports
-# scripts/e2e/lib/live-conversation-check.ts, which checks each frame with it.
+# scripts/e2e/lib/live-conversation-check.ts, which checks each frame with it. And the verdicts
+# structural-witness-results.test.ts has its stand-in compare-rows.ts print, which
+# e2e/__tests__/witness-compare-rows.test.ts holds the real one to print.
 filegroup(
     name = "reads_scripts_e2e_lib",
-    srcs = ["web/src/features/agent-view/renderable-frame.ts"],
+    srcs = [
+        "e2e/__tests__/witness-row-verdicts.ts",
+        "web/src/features/agent-view/renderable-frame.ts",
+    ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 

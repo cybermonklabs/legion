@@ -14,18 +14,28 @@ import {
 } from "lib0/encoding";
 
 import { witnessCases } from "../witness/cases";
-import { judgeRowPair, type RowPair, type RowVerdict } from "../witness/compare-rows";
+import { judgeRowPair } from "../witness/compare-rows";
 import { decodeFrame } from "../witness/doc-wire";
 import type { ContentJudgement, Duplicate, Extra, Loss } from "../witness/judge";
 import { emptyRecord, type WitnessRecord } from "../witness/record";
+import type { RowPair, RowVerdict } from "../witness/row-verdict";
 import type { StoredState } from "../witness/shadow";
 import { rowLimit, runBounded } from "./bounded-subprocess";
+import {
+  firstTitle,
+  noJudgementVerdict,
+  noRegressionVerdict,
+  recordedOnly,
+  regressionVerdict,
+  secondTitle,
+  unjudgedVerdict,
+} from "./witness-row-verdicts";
 
 // The judgement of the rows a run of every witness row pairs where the merge base classes its row
 // `recorded only` (compare-rows.ts): every row of what is a regression, what is none and what is
 // unjudged. The driver's part, the pairs it hands the reader and what it makes of the verdicts, is
 // held in scripts/e2e/lib/structural-witness-results.test.ts with a stand-in reader, which prints
-// the verdicts the last row here holds the real reader to print.
+// the verdicts of witness-row-verdicts.ts that the command row here holds the real reader to print.
 
 const directory = temporaryDirectory("witness-compare-rows-");
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
@@ -101,10 +111,6 @@ function kept(...records: readonly WitnessRecord[]): string {
   });
   return at;
 }
-
-const firstTitle = "concurrent-witness.e2e.ts › witness K-case-100 a-first";
-const secondTitle = "concurrent-witness.e2e.ts › witness K-case-101 a-first";
-const recordedOnly = (title: string) => `${title} [main: recorded only]`;
 
 /** The pair of a merge-base row that passed with `base` and a head row of `status` with `head`;
  *  null for a directory that holds no record. */
@@ -232,7 +238,11 @@ const credentials = (count: number) =>
 const errorPair = (base: string, head: string) =>
   judgeRowPair(pair(record({ errors: [base] }), record({ errors: [head] })));
 
-const noRegression = { kind: "no regression", processes: 1, title: firstTitle };
+const noRegression = {
+  kind: "no regression",
+  processes: 1,
+  title: firstTitle,
+} satisfies RowVerdict;
 
 test("compare-rows: a kept word or an error the merge base's record does not hold is a regression, and an error both hold, at another time, is none", async () => {
   const base = record({ errors: [malformedAt(1_797_960_338_450, "{}")] });
@@ -426,7 +436,7 @@ test("compare-rows: a merge-base row with no judgement or no one record, and a p
 });
 
 test(
-  "compare-rows command prints the verdicts the driver's rows feed their stand-in reader, reads a Markdown surface through the headless engine, and prints its usage without arguments",
+  "compare-rows command prints the verdicts witness-row-verdicts.ts holds for the driver's rows, reads a Markdown surface through the headless engine, and prints its usage without arguments",
   async () => {
     const pairs = join(directory, "pairs.json");
     const markdown = (text: string) => record({ markdown: text });
@@ -456,34 +466,10 @@ test(
         .split("\n")
         .map((line) => JSON.parse(line))
     ).toEqual([
-      {
-        class: "recorded only",
-        head: "unexpected",
-        kind: "regression",
-        line: `${regressed("unexpected")}, unlike the record of the merge base: it loses stored: word CHARLIE`,
-        lost: lostCharlie,
-        processes: 1,
-        title: firstTitle,
-      },
-      {
-        class: "recorded only",
-        head: "unexpected",
-        judgement: null,
-        kind: "regression",
-        line: `regression: 1 process(es): ${secondTitle} is recorded only at the merge base and unexpected at the head, whose record holds no judgement`,
-        processes: 1,
-        title: secondTitle,
-        why: "whose record holds no judgement",
-      },
-      {
-        base: "expected",
-        kind: "unjudged",
-        line: `unjudged row: 1 process(es): ${recordedOnly(firstTitle)} is expected at the merge base, whose record holds no judgement`,
-        processes: 1,
-        title: recordedOnly(firstTitle),
-        why: "whose record holds no judgement",
-      },
-      { kind: "no regression", processes: 1, title: secondTitle },
+      regressionVerdict,
+      noJudgementVerdict,
+      unjudgedVerdict,
+      noRegressionVerdict,
       expect.objectContaining({
         order: [
           {

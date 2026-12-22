@@ -86,9 +86,10 @@
 # printed as `  unjudged row: <processes> process(es): <title> is <status> at the merge base,
 # <why>` or `... at the head, <why>, and recorded only at the merge base`, then `  unjudged rows:
 # <count>`, recorded in summary.json as unjudged with why, and makes the run one that could not
-# run, as does a count whose compare-rows.ts did not run or exited other than 0. A process count is
-# judged only where every shard of both sides kept its rows' report and their records; otherwise it
-# prints `  <processes> process(es): not judged, since ...`, and the row coverage gives the run its
+# run, as does a count whose compare-rows.ts did not run, exited other than 0, or printed other
+# than one verdict of a kind this driver reads for each pair. A process count is judged only where
+# every shard of both sides kept its rows' report and their records; otherwise it prints
+# `  <processes> process(es): not judged, since ...`, and the row coverage gives the run its
 # verdict, 3 where such a shard reached no verdict. The controls, the row coverage, the comparisons
 # and every other guard hold as in a run of the check's rows, and it reads pinned cache objects
 # alone as a check run does, but it is no check run: it holds no row to its expectation, so
@@ -380,7 +381,8 @@
 #      without every shard's records, for a cause other than a Job that reached no verdict; or,
 #      where --rows all, a row of the merge base that matches no row of the head, a row of class
 #      recorded only that cannot be judged (no record or no judgement at the merge base, or none at
-#      the head where that row passed), or a count whose compare-rows.ts exited other than 0.
+#      the head where that row passed), or a count whose compare-rows.ts exited other than 0 or
+#      printed other than one verdict of a known kind for each pair.
 #      Nothing is proved either way.
 #   3  a Job reached no verdict, as its sealed results say: its controls or its rows had not
 #      finished by its deadline, one of its steps reached its time budget, or the harness of its
@@ -2473,6 +2475,18 @@ pairs_filter='
 structural_witness_rows_found_of() {
   jq -nc --argjson processes "$1" --slurpfile head "$2" --slurpfile base "$3" "$pairs_filter"
 }
+# A verdict missing, or of a kind the filter below does not read, would leave its pair judged clean,
+# so the reader's output is refused unless it holds one verdict of a known kind for each pair.
+# shellcheck disable=SC2016 # $pairs and $verdicts are jq's own variables
+verdicts_check_filter='[inputs] as $verdicts
+  | if ($verdicts | length) != $pairs then
+      "compare-rows.ts printed \($verdicts | length) verdict(s) for \($pairs) row pair(s)"
+    else
+      [$verdicts[] | select(type != "object"
+        or ((.kind | IN("regression", "no regression", "unjudged")) | not))]
+      | if length == 0 then empty
+        else "compare-rows.ts printed a verdict this driver does not read: \(.[0] | tojson | .[0:200])" end
+    end'
 # shellcheck disable=SC2016 # $found and $verdicts are jq's own variables
 verdicts_filter='$found[0] as $found
   | {regressions: ($found.regressions + [$verdicts[] | select(.kind == "regression") | del(.kind)]),
@@ -2515,14 +2529,18 @@ if [ "$row_selection" = all ] && [ "$run_head" -eq 1 ] && [ "$run_base" -eq 1 ];
       <(for part in "${base_parts[@]}"; do structural_witness_part_rows_of "$out/jobs/$part"; done) > "$rows_found"
     jq -c '.recorded' "$rows_found" > "$pairs"
     : > "$verdicts"
-    if [ "$(jq length "$pairs")" != 0 ]; then
+    pair_count=$(jq length "$pairs")
+    if [ "$pair_count" != 0 ]; then
       # A change of the worktree since the start would reach compare-rows.ts, so it is checked now.
       rows_fault=$(structural_witness_tree_fault)
       if [ -z "$rows_fault" ]; then
         rows_exit=0
         (cd "$compare_tree" && bun "$rows_script" "$pairs") > "$verdicts" 2> "$out/compare/rows-$processes.err" || rows_exit=$?
-        [ "$rows_exit" -eq 0 ] ||
+        if [ "$rows_exit" -ne 0 ]; then
           rows_fault="compare-rows.ts exited $rows_exit ($(tail -n 3 "$out/compare/rows-$processes.err" | tr '\n' ' '))"
+        elif ! rows_fault=$(jq -rn --argjson pairs "$pair_count" "$verdicts_check_filter" "$verdicts" 2>&1); then
+          rows_fault="compare-rows.ts printed a line that is no JSON ($(head -n 1 <<< "$rows_fault"))"
+        fi
       fi
       if [ -n "$rows_fault" ]; then
         any_cannot=1
