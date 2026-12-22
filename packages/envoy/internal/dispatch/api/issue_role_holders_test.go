@@ -1076,12 +1076,12 @@ func inRoleOrder(holders []issueRoleHolder) []issueRoleHolder {
 // This release's write raises it by one where it changes a pair of the fold it answers, and
 // nothing else; the triggers on issue_role_holders and issue_role_session_holders raise it by one
 // for every other transaction that changes a pair of either table. A set that no write changed
-// reads 0, a set stored before the migration among them. Each transaction that inserts or deletes
-// a pair, or changes a pair's role or session, raises it by one, an update in place, which no build
-// writes, included; a change of a by-session pair's claim, works_step or daemon_proven alone leaves
-// it. Each /api/v1 publication of the release before this one, which knows no revision, deletes and
-// inserts the whole set, so it raises the revision by one, also with the stored pairs, and the read
-// answers the pairs it stored; its publication of no holder over a fold whose copy in
+// reads 0, a set stored before the migration among them. Each other transaction that inserts or
+// deletes a pair, or changes a pair's role or session, raises it by one, an update in place, which no
+// build writes, included; a change of a by-session pair's claim, works_step or daemon_proven alone
+// leaves it. Each /api/v1 publication of the release before this one, which knows no revision,
+// deletes and inserts the whole set, so it raises the revision by one, also with the stored pairs,
+// and the read answers the pairs it stored; its publication of no holder over a fold whose copy in
 // issue_role_holders is gone raises it by one too. A republication of the stored pairs by this
 // release, a change of daemon_proven and an update that writes each pair as it was leave it. A
 // write that changes the answered fold where issue_role_holders does not move, as after a roll left

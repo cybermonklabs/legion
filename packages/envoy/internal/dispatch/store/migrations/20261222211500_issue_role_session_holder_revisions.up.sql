@@ -19,10 +19,9 @@
 -- there anyway.
 --
 -- Locks: the migration takes issue_role_session_holders SHARE ROW EXCLUSIVE, the lock each CREATE
--- TRIGGER takes, before the first one, and no other table. A role-holder write of a serving build
--- takes that table first (its delete of the by-session set is the data-modifying CTE of its first
--- statement), so it waits for the migration's short transaction and the two cannot deadlock; a
--- read does not wait.
+-- TRIGGER takes, before the first one, and no other table. It takes one lock, so no order of a
+-- serving role-holder write's locks can deadlock with it: the write waits for the migration's
+-- short transaction, or the migration for the write's. A read does not wait.
 lock table public.issue_role_session_holders in share row exclusive mode;
 
 create trigger issue_role_session_holders_revise_insert after insert on public.issue_role_session_holders
