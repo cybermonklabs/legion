@@ -16,6 +16,15 @@ exports_files(
     ],
 )
 
+# The actions' formatting targets use their own declared source inputs.
+exports_files(
+    ["gofmt-check.sh"],
+    visibility = [
+        "//.github/actions:__pkg__",
+        "//.github/actions/setup-bazel:__pkg__",
+    ],
+)
+
 sh_binary(
     name = "gofmt_command",
     srcs = ["gofmt-check.sh"],
