@@ -31,34 +31,28 @@ import (
 // TestFirstMessagePrecedesPhaseWorkLive opens testing while the tester's first message is held.
 func TestFirstMessagePrecedesPhaseWorkLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
-	r := startFirstMessageRig(t, "scripts/e2e/first-message-phase.sh", "First-message phase proof", nil)
+	const title = "First-message phase proof"
+	r := startFirstMessageRig(t, "scripts/e2e/first-message-phase.sh", title, nil)
 	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository",
 		map[string]any{"repo": liveRepo}, nil)
-	issue := firstMessageIssue(t, r, "First-message phase proof", false)
+	issue := firstMessageIssue(t, r, title, false)
 	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+issue,
 		map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
 	r.cfg.DispatchURL, r.cfg.DispatchTokenFile = r.scratch.base, r.rt.dispatchTokenFile
 
 	// Reuse the completion proof's real jj workspace, GitHub stub and Dispatch handoff writer.
 	completion := &lateCompletionLive{liveAgentProof: r.liveAgentProof, key: issue,
-		title: "First-message phase proof", number: 123, home: r.home, profile: r.profile,
+		title: title, number: 123, home: r.home, profile: r.profile,
 		dispatch: &handoffDispatch{scratchDispatch: r.scratch, client: &http.Client{Timeout: 10 * time.Second}}}
 	completion.initWorkspace(t.TempDir())
 	completion.serveGitHub()
 	r.githubAPI = completion.github.url
 	model := newCompletionStandin(t, rigModelProvider, runtime.BackendOmp)
-	models := filepath.Join(r.home, ".omp", "profiles", r.profile, "agent", "models.yml")
-	body, err := os.ReadFile(models)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Count(string(body), r.standin.url) != 1 {
-		t.Fatalf("profile does not name the rig model once: %s", body)
-	}
-	writeProofFile(t, models, strings.Replace(string(body), r.standin.url, model.url, 1))
 	call := model.arm("Prove the first message.", map[string]any{"op": "handoff_complete", "summary": "Implemented and pushed the change.",
 		"report": completion.report("implement")}, true)
-	defer call.release()
+	// After the stand-in's own cleanup is registered, so it runs first and lets a held answer go
+	// before the stand-in's server waits for it.
+	t.Cleanup(call.release)
 
 	implementer := r.token(issue, claim.RoleImplementer)
 	tester := r.token(issue, claim.RoleTester)
@@ -79,6 +73,7 @@ func TestFirstMessagePrecedesPhaseWorkLive(t *testing.T) {
 	}
 	assertFirstMessageClaimVisible(t, r, implementer)
 	assertNoFirstMessageClaim(t, r, tester)
+	pointFirstMessageModel(t, r, model.url)
 	completionReached, releaseCompletion := holdFirstPhaseCompletion(t, r)
 	r.boot()
 	call.awaitReached(t, 3*time.Minute)
@@ -166,6 +161,21 @@ func TestFirstMessagePrecedesPhaseWorkLive(t *testing.T) {
 		t.Fatalf("tester agent after its phase = %q, found %t; want %q", storedAfter.SessionAgent, found, storedBefore.SessionAgent)
 	}
 	assertOneFirstMessageProcess(t, r, tester)
+}
+
+// pointFirstMessageModel has the profile name base as its model's base URL in place of the rig's
+// own stand-in, before the boot launches any pane.
+func pointFirstMessageModel(t *testing.T, r *rig, base string) {
+	t.Helper()
+	models := filepath.Join(r.home, ".omp", "profiles", r.profile, "agent", "models.yml")
+	body, err := os.ReadFile(models)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(body), r.standin.url) != 1 {
+		t.Fatalf("profile does not name the rig model once: %s", body)
+	}
+	writeProofFile(t, models, strings.Replace(string(body), r.standin.url, base, 1))
 }
 
 // holdFirstPhaseCompletion delays the real tool's request before it reaches the daemon.
