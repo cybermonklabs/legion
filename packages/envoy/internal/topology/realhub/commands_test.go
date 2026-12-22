@@ -3,6 +3,8 @@ package realhub_test
 import (
 	"crypto/sha256"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -34,7 +36,7 @@ var madeLines = []string{
 
 const owedLine = "consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS is owed to its fresh-mode creator, Dispatch"
 
-//nolint:paralleltest // the ordered cases share cluster state.
+//nolint:paralleltest // the route-reload case must run before the other clusters start.
 func TestTopologyCommandsOnARealHub(t *testing.T) {
 	bin := binaries{
 		server:  bazelBinary(t, "nats-server", *serverPath),
@@ -54,6 +56,7 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 	})
 
 	t.Run("fixed_steps_01_to_07", func(t *testing.T) {
+		t.Parallel()
 		h := newHub(t, bin, false)
 		h.startCallout(t, false)
 		for _, step := range []struct {
@@ -74,6 +77,7 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 		}
 	})
 	t.Run("seeded_steps_08_to_09", func(t *testing.T) {
+		t.Parallel()
 		h := newHub(t, bin, false)
 		h.startCallout(t, false)
 		if !t.Run("step_08_apply_and_check_as_seeded_user", func(t *testing.T) {
@@ -94,6 +98,7 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 		})
 	})
 	t.Run("step_11_fresh_names_and_invalid_mode", func(t *testing.T) {
+		t.Parallel()
 		h := newHub(t, bin, false)
 		h.startCallout(t, false)
 		fixedOnly := slices.Delete(slices.Clone(madeLines), 1, 2)
@@ -433,7 +438,12 @@ func stepIsolation(t *testing.T, h *hub) {
 }
 
 func stepUnlisted(t *testing.T, h *hub) {
-	got := h.topology(t, "apply", service("unlisted"), "", "--admit-wait", "1m")
+	// Also exercise refusal through the shipped binary, without repeating the clock test.
+	cli := h.topology(t, "apply", service("unlisted"), "")
+	cli.want(t, 1)
+	require.Contains(t, cli.stderr, "Authorization Violation")
+
+	got := h.topologyAdmission(t, "apply", h.tokens["unlisted"], "1m", nil)
 	got.want(t, 1)
 	require.Contains(t, got.stderr, "Authorization Violation")
 	require.GreaterOrEqual(t, got.elapsed, time.Minute)
@@ -441,9 +451,30 @@ func stepUnlisted(t *testing.T, h *hub) {
 }
 
 func stepAdmissionRecovers(t *testing.T, h *hub) {
-	h.stopCallout(t)
-	h.startCallout(t, false, "-refuse-services-for", "25s")
-	got := h.topology(t, "check", service("topology"), "", "--admit-wait", "1m")
+	valid, err := os.ReadFile(h.tokens["topology"])
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "token")
+	unlisted, err := os.ReadFile(h.tokens["unlisted"])
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, unlisted, 0o600))
+
+	// Keep the credential unlisted until the same 25 seconds have passed on
+	// the command's clock. Calloutd answers every attempt with its real grant.
+	const refusalWindow = 25 * time.Second
+	var refused bool
+	var updateErr error
+	got := h.topologyAdmission(t, "check", path, "1m", func(line string) {
+		if !strings.Contains(line, " refused: ") {
+			return
+		}
+		if !refused {
+			refused = true
+			time.AfterFunc(refusalWindow, func() {
+				updateErr = os.WriteFile(path, valid, 0o600)
+			})
+		}
+	})
+	require.NoError(t, updateErr)
 	got.want(t, 0)
 	var stamps []time.Time
 	for _, line := range strings.Split(got.stderr, "\n") {
@@ -455,31 +486,41 @@ func stepAdmissionRecovers(t *testing.T, h *hub) {
 		require.NoError(t, err)
 		stamps = append(stamps, at)
 	}
-	// A slow connect can make the second request the first one past the 25 s window.
-	require.NotEmpty(t, stamps)
-	require.LessOrEqual(t, len(stamps), 3)
+	require.Len(t, stamps, 3)
 	for i := 1; i < len(stamps); i++ {
 		gap := stamps[i].Sub(stamps[i-1])
 		t.Logf("refusal %d gap: %s", i+1, gap)
 		require.GreaterOrEqual(t, gap, 10*time.Second)
 	}
+	require.GreaterOrEqual(t, got.elapsed, 30*time.Second)
 }
 
 func controlNoTopology(t *testing.T, bin binaries) {
 	h := newHub(t, bin, false)
 	h.startCallout(t, true)
-	got := h.topology(t, "apply", service("topology"), "", "--admit-wait", "30s")
+	admin := h.open(t, user("admin"))
+	streamNames := func() (int, []string) {
+		var names struct {
+			Total   int      `json:"total"`
+			Streams []string `json:"streams"`
+		}
+		admin.api(t, jsAPI+"STREAM.NAMES", nil, &names)
+		return names.Total, names.Streams
+	}
+	// The cluster's placement probe can still be listed after its delete reply.
+	// Wait for its absence before running the command, not after a possible write.
+	testwait.Until(t, "no streams before apply", func() ([]string, bool) {
+		total, names := streamNames()
+		return names, total == 0 && len(names) == 0
+	})
+	got := h.topologyAdmission(t, "apply", h.tokens["topology"], "30s", nil)
 	got.want(t, 1)
 	require.Contains(t, got.stderr, "Authorization Violation")
 	require.GreaterOrEqual(t, got.elapsed, 30*time.Second)
 	require.Contains(t, got.stderr, "admission wait of 30s ended; last refusal: ")
-	var names struct {
-		Total   int      `json:"total"`
-		Streams []string `json:"streams"`
-	}
-	h.open(t, user("admin")).api(t, jsAPI+"STREAM.NAMES", nil, &names)
-	require.Zero(t, names.Total)
-	require.Empty(t, names.Streams)
+	total, names := streamNames()
+	require.Zero(t, total)
+	require.Empty(t, names)
 }
 
 func controlAdminReads(t *testing.T, bin binaries) {

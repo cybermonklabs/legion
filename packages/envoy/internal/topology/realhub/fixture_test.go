@@ -21,11 +21,13 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	command "github.com/sjawhar/envoy/infra/topology"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -240,7 +242,7 @@ cluster {
 func account(kind string) string { return "system:serviceaccount:realhub:" + kind }
 
 // startCallout lists all six kinds unless this is the missing-topology-entry control.
-func (h *hub) startCallout(t *testing.T, omitTopology bool, flags ...string) {
+func (h *hub) startCallout(t *testing.T, omitTopology bool) {
 	t.Helper()
 	var entries []string
 	for _, kind := range serviceKinds {
@@ -257,7 +259,7 @@ func (h *hub) startCallout(t *testing.T, omitTopology bool, flags ...string) {
 		entries = append(entries, kind+"/"+machine+"/*="+account(kind))
 	}
 	args := []string{"-keys", h.keys, "-nats", h.urls[0], "-services", strings.Join(entries, " "), "-service-tokens", filepath.Join(h.dir, "tokens")}
-	cmd := exec.Command(h.bin.callout, append(args, flags...)...)
+	cmd := exec.Command(h.bin.callout, args...)
 	cmd.Env = cleanEnvironment()
 	t.Logf("$ %s", cmd.String())
 	h.callout = cmdtest.Start(t, "calloutd", cmd)
@@ -277,15 +279,6 @@ func (h *hub) startCallout(t *testing.T, omitTopology bool, flags ...string) {
 		}
 		return "", true
 	})
-}
-
-// stopCallout waits for the exact process before replacing it, and keeps its whole log.
-func (h *hub) stopCallout(t *testing.T) {
-	t.Helper()
-	h.callout.Terminate(t)
-	h.callout.WaitExit(t, "SIGTERM before its replacement")
-	t.Logf("stopped calloutd whole output:\n%s", h.callout.Output.String())
-	h.callout = nil
 }
 
 // monitor reads a member's loopback-only HTTP monitoring endpoint without an environment proxy.
@@ -757,7 +750,7 @@ func cleanEnvironment() []string {
 	})
 }
 
-// result keeps the shipped command's separate outputs, real exit code and wall time.
+// result keeps the command's separate outputs, exit code and elapsed time.
 type result struct {
 	stdout, stderr string
 	exit           int
@@ -856,6 +849,23 @@ func (h *hub) topologyThrough(t *testing.T, servers []string, stderrLine func(st
 		t.Log("ENVOY_CONSUMER_NAMES is unset")
 	}
 	return runCommand(t, h.bin.infra, append(args, extra...), env, stderrLine)
+}
+
+// topologyAdmission runs the same command as envoy-infra, linked into the test so its
+// admission timers use synthetic time. The server and callout still answer over real sockets.
+func (h *hub) topologyAdmission(t *testing.T, word, tokenFile, wait string, stderrLine func(string)) result {
+	t.Helper()
+	args := []string{word, "--servers", strings.Join(h.urls, ","), "--token-file", tokenFile, "--admit-wait", wait}
+	var got result
+	synctest.Test(t, func(t *testing.T) {
+		var stdout bytes.Buffer
+		stderr := &lineWriter{line: stderrLine}
+		start := time.Now()
+		code := command.Command(t.Context(), args, &stdout, stderr, func(string) string { return "" })
+		got = result{stdout: stdout.String(), stderr: stderr.String(), exit: code, elapsed: time.Since(start)}
+	})
+	t.Logf("stdout:\n%sstderr:\n%sexit status: %d; elapsed (synthetic): %s", got.stdout, got.stderr, got.exit, got.elapsed)
+	return got
 }
 
 func (got result) want(t *testing.T, exit int, lines ...string) {
