@@ -21,6 +21,8 @@ import (
 // snapshot's own sequence, so the real Dispatch event, once it finally arrived, was dropped by
 // Engine.dispatchIssue's sequence check. applySummary now routes a status-changing snapshot
 // through the engine first, exactly as the live event it stands in for would, before recording it.
+// The snapshot's status is icebox, a leave: a backlog stops the root and keeps it in the workflow
+// (R36 of dispatch://INFRA-3570/spec).
 func TestReleaseAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineNotOnlyTheRecord(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -36,7 +38,7 @@ func TestReleaseAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineNotOnlyTheR
 	})
 
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
-		{Key: "LEGION-756", ResolvedRepo: "acme/widgets", Title: "park", Status: "backlog", Rank: "A", HandedOver: true, LastSeq: 2},
+		{Key: "LEGION-756", ResolvedRepo: "acme/widgets", Title: "park", Status: "icebox", Rank: "A", HandedOver: true, LastSeq: 2},
 	}, 10, 0, false)
 	if !admission.Held() {
 		t.Fatal("Held() = false after seeding a behind parked record, want it held")
@@ -53,8 +55,8 @@ func TestReleaseAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineNotOnlyTheR
 	if got.Phase != phase.Done || got.LingerUntil == nil {
 		t.Fatalf("released LEGION-756 = %#v, want phase done with a linger armed (the engine's own beginLinger), not just the record's status moved", got)
 	}
-	if got.Status != "backlog" {
-		t.Fatalf("released LEGION-756 status = %q, want backlog (the snapshot's own status, still recorded)", got.Status)
+	if got.Status != "icebox" {
+		t.Fatalf("released LEGION-756 status = %q, want icebox (the snapshot's own status, still recorded)", got.Status)
 	}
 	assertSlots(t, pool, nil)
 	var sawLingerClose bool

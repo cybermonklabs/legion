@@ -233,7 +233,7 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 				})
 				before := len(superviseRowsOf(t, rig.pool, "LEGION-209", "retire_look"))
 				if res := rig.apply("parked", intake.DispatchIssue{
-					Key: "LEGION-209", Seq: 2, Type: "issue.updated", Status: "backlog",
+					Key: "LEGION-209", Seq: 2, Type: "issue.updated", Status: "icebox", // a leave: a backlog stops and keeps the run (R36)
 					Title: "child", Parent: "LEGION-208", Rank: "V",
 				}); res.Refusal != nil {
 					t.Fatalf("leave with no merge refused: %+v", res.Refusal)

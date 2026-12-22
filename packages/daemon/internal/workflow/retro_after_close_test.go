@@ -1108,7 +1108,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r.root(t, phase.Implementing)
 			r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
 			r.runTo(t, "LEGION-209", phase.Implementing)
-			r.person(t, "LEGION-209", "backlog")
+			r.person(t, "LEGION-209", "icebox") // a re-admission: a backlog would return the same run (R36)
 			r.person(t, "LEGION-209", "todo")
 			if child := issueRecord(t, r.pool, "LEGION-209"); child.Phase != phase.Admitted || child.Generation != 4 {
 				t.Fatalf("the child set back to todo = %+v, want run 2 (generation 4) at admitted", child)
@@ -1122,7 +1122,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r.root(t, phase.Implementing)
 			r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
 			r.runTodaysLineTo(t, "LEGION-209", phase.Retro)
-			r.person(t, "LEGION-209", "backlog")
+			r.person(t, "LEGION-209", "icebox") // a re-admission: a backlog would return the same run (R36)
 			r.person(t, "LEGION-209", "todo")
 			if child := issueRecord(t, r.pool, "LEGION-209"); child.Phase != phase.Admitted || child.Generation != 4 {
 				t.Fatalf("the child set back to todo = %+v, want run 2 (generation 4) at admitted", child)
@@ -1301,7 +1301,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r.runTo(t, "LEGION-209", phase.Implementing)
 			r.person(t, "LEGION-209", "done")
 			end.end(t, r)
-			r.person(t, "LEGION-209", "backlog")
+			r.person(t, "LEGION-209", "icebox")
 			mark := lastOutboxID(t, r.pool)
 			r.person(t, "LEGION-209", "done")
 			assertNoRetroQueued(t, r.pool, "LEGION-209", mark)

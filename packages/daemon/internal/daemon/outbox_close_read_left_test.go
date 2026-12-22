@@ -172,10 +172,11 @@ func (r *closeReadLeftRig) apply(eventID string, fact intake.Fact) {
 	}
 }
 
-// backlog is a person's move of key to backlog, which takes it out of the workflow.
-func (r *closeReadLeftRig) backlog(key string) {
+// leave is a person's move of key to icebox, which takes it out of the workflow (a backlog stops
+// the issue and keeps it in the workflow, R36 of dispatch://INFRA-3570/spec).
+func (r *closeReadLeftRig) leave(key string) {
 	r.t.Helper()
-	r.apply("backlog-"+key, intake.DispatchIssue{Key: key, Seq: 2, Type: "issue.updated", Status: "backlog", Title: "Workflow",
+	r.apply("icebox-"+key, intake.DispatchIssue{Key: key, Seq: 2, Type: "issue.updated", Status: "icebox", Title: "Workflow",
 		Rank: "U", ResolvedRepo: "acme/widgets"})
 }
 
@@ -211,7 +212,7 @@ func TestTheCloseReadARunnerHoldsWhenItsIssueLeavesEndsWithThatAttempt(t *testin
 	id := r.queue(closeReadLeftIssue, time.Now())
 	r.board.resultsErr = closeReadLeftTimeout(closeReadLeftIssue)
 	r.duringRead = func() {
-		r.backlog(closeReadLeftIssue)
+		r.leave(closeReadLeftIssue)
 		if rows := r.readRows(closeReadLeftIssue); !slices.Equal(rows, []int64{id}) {
 			t.Errorf("the close_read rows once the issue left during the read = %v, want row %d still standing: the leave drops no row a runner holds", rows, id)
 		}
@@ -248,7 +249,7 @@ func TestAnIssueBackInTheWorkflowReadsOnAFreshRowAfterItsLeave(t *testing.T) {
 	failing := r.queue(closeReadLeftIssue, clock.Now())
 	r.set(failing, 12, clock.Now().Add(time.Hour))
 
-	r.backlog(closeReadLeftIssue)
+	r.leave(closeReadLeftIssue)
 	// Not fatal: a row the leave keeps is the row the return's event would make due again, with its
 	// attempts, which the check of that event below names.
 	if rows := r.readRows(closeReadLeftIssue); len(rows) != 0 {

@@ -1032,17 +1032,19 @@ func TestAPendingBasisSeedNoStepWaitsOnEndsWithoutARead(t *testing.T) {
 		var left error
 		client.onApproval = func() {
 			client.onApproval = nil
-			_, left = intake.ApplyFact(ctx, rig.pool, "dispatch", "root-backlog", intake.DispatchIssue{Key: basisSeedRoot, Seq: 2, Type: "issue.updated",
-				Status: "backlog", Title: "root", Rank: "U", ResolvedRepo: "acme/widgets"}, rig.runner.handlers...)
+			// The leave is a person's icebox: a backlog stops the root and keeps it in the workflow
+			// (R36 of dispatch://INFRA-3570/spec).
+			_, left = intake.ApplyFact(ctx, rig.pool, "dispatch", "root-icebox", intake.DispatchIssue{Key: basisSeedRoot, Seq: 2, Type: "issue.updated",
+				Status: "icebox", Title: "root", Rank: "U", ResolvedRepo: "acme/widgets"}, rig.runner.handlers...)
 		}
 
 		runSeed(t, rig, basisSeedPending(1))
 
 		if left != nil {
-			t.Fatalf("apply the root's backlog while the seed's read was on the wire: %v", left)
+			t.Fatalf("apply the root's icebox while the seed's read was on the wire: %v", left)
 		}
 		if root := readIssue(t, rig.pool, basisSeedRoot); root == nil || record.InWorkflow(*root) {
-			t.Fatalf("%s after its backlog = %#v, want it recorded out of the workflow", basisSeedRoot, root)
+			t.Fatalf("%s after its icebox = %#v, want it recorded out of the workflow", basisSeedRoot, root)
 		}
 		if gate := rig.gate(); gate.PendingOnBasis() {
 			t.Fatalf("the spec step after the root's leave = %#v, want its wait ended by the leave", gate)

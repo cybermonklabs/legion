@@ -1158,7 +1158,9 @@ func TestOnlyAPersonCanConfirmNeverMergedWork(t *testing.T) {
 		admission := quiet(t, 4)
 		seedSlottedInPhase(t, pool, testProject, mnwRoot, "A", phase.Implementing, func(root *record.Issue) { root.LastDispatchSeq = mnwSeq })
 		midPhaseChild(t, pool, mnwRoot, mnwChild, phase.Implementing, "in_progress")
-		mnwMoves(t, pool, admission, mnwMove(mnwChild, mnwRoot, "backlog", mnwSeq+1, "controller"), mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+2, "controller"))
+		// The park is an icebox: a backlog stops the running child and its todo returns the same run
+		// (R36 of dispatch://INFRA-3570/spec).
+		mnwMoves(t, pool, admission, mnwMove(mnwChild, mnwRoot, "icebox", mnwSeq+1, "controller"), mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+2, "controller"))
 		mnwRerun(t, pool, mnwChild, 2)
 	})
 }
