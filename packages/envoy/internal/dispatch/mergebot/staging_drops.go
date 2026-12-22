@@ -57,8 +57,8 @@ func omittedCause(group Group, m Member) string {
 	return fmt.Sprintf("the merge window's read behind group %s did not include #%d", group.ID, m.Number)
 }
 
-// evidenceCause is the cause v gives: the window's line, or the words for its snapshot fact,
-// which name group for a pull request the window read and gave no verdict.
+// evidenceCause is the cause v gives: the window's line, or the words for its snapshot fact. The
+// words for an unjudged pull request name group.
 func evidenceCause(group Group, v WindowVerdict) string {
 	switch v.Fact {
 	case "":
@@ -67,8 +67,10 @@ func evidenceCause(group Group, v WindowVerdict) string {
 		return fmt.Sprintf("the merge window did not judge #%d: it is a draft", v.Number)
 	case WindowFactOtherTrunk:
 		return fmt.Sprintf("the merge window did not judge #%d: it lands on %s, not %s", v.Number, v.Trunk, v.DefaultBranch)
+	case WindowFactUnjudged:
+		return fmt.Sprintf("the merge window's read behind group %s held #%d but gave it no verdict", group.ID, v.Number)
 	}
-	return fmt.Sprintf("the merge window's read behind group %s held #%d but gave it no verdict", group.ID, v.Number)
+	return fmt.Sprintf("the merge window's evidence for #%d names a fact this bot does not know: %s", v.Number, v.Fact)
 }
 
 // holdCause is why hold h keeps its members out of a staging on base.
@@ -106,12 +108,13 @@ func RetiredStagingHalfDrops(members []Member, facts []StagingPullFact) []Stagin
 }
 
 // freshHeadDrop is the drop a fresh read of m's pull request, current or err, makes of a half's
-// beyond-size member it does not keep: a failed read, or one that found no head, with that
-// failure, and a new head with the old and new heads. One that closed or merged makes none.
+// beyond-size member it does not keep. A failed read, or one that found no head, gives a plain
+// cause; the reader logs the error itself (stagingHalfPullReaders), so the issue's tell carries no
+// raw error. A new head gives the old and new heads. One that closed or merged makes no drop.
 func freshHeadDrop(m Member, current StagingPullFact, err error) (StagingDrop, bool) {
 	switch {
 	case err != nil:
-		return StagingDrop{Member: m, Cause: fmt.Sprintf("the merge bot could not read #%d: %v", m.Number, err)}, true
+		return StagingDrop{Member: m, Cause: fmt.Sprintf("the merge bot could not read #%d from GitHub", m.Number)}, true
 	case !current.Known:
 		return StagingDrop{Member: m, Cause: fmt.Sprintf("the merge bot's read of #%d found no head", m.Number)}, true
 	case current.State.Closed || current.State.Merged:

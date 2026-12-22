@@ -227,7 +227,8 @@ func TestStagingRetiredObsoleteHalfTellsTheMovedMember(t *testing.T) {
 }
 
 // A beyond-size member of a half is read again before the half starts. A read that fails drops it,
-// and it leaves the split with that failure as its cause, told (R8).
+// and it leaves the split, told (R8), with a plain cause; the raw error goes to the log, not to the
+// issue.
 func TestStagingHalfFreshReadFailureTellsItsCause(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
@@ -242,10 +243,9 @@ func TestStagingHalfFreshReadFailureTellsItsCause(t *testing.T) {
 		t.Fatalf("the half started with %v, want [1]; %s", got, r.logs.String())
 	}
 	r.step(t)
-	d := readHalfDeparture(t, r, split.ID, 2)
-	if !d.found || d.reason != mergebot.LeftNotReady || d.head != "head-2" || !d.told ||
-		!strings.HasPrefix(d.test, "the merge bot could not read #2: ") || !strings.Contains(d.test, "GitHub answered 502") {
-		t.Fatalf("split %s recorded %+v for #2; want a told not_ready departure at head-2 naming the failed read; %s", split.ID, d, r.logs.String())
+	requireHalfDeparture(t, r, split.ID, 2, "head-2", "the merge bot could not read #2 from GitHub")
+	if !strings.Contains(r.logs.String(), "GitHub answered 502") {
+		t.Fatalf("the log does not name the failed read's error: %s", r.logs.String())
 	}
 }
 

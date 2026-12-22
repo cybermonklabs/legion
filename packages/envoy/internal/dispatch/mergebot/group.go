@@ -24,11 +24,13 @@ import (
 // owner-acceptance and before_merge facts, by pull request number; one the map does not hold
 // was not read, and the bot takes no such pull request. Size is the repository's configured
 // maximum group size N for this pass. StacksProven is whether the repository's stack route is
-// proven (Stacks): until it is, land mode takes no layer of a GitHub stack. EvidenceFor is the
-// number of each member of every in-flight staging and every pending half
-// (StagingStore.StagingEvidenceNumbers): a group keeps window evidence for these alone, so a line
-// that changes for any other open pull request records no new group, while a half consumed with
-// this group, even after a split that ended later, finds its omitted members' evidence.
+// proven (Stacks): until it is, land mode takes no layer of a GitHub stack.
+//
+// EvidenceFor is the numbers of the members of every in-flight staging and every pending half
+// (StagingStore.StagingEvidenceNumbers). The group keeps window evidence for these pull requests
+// only. So a line that changes for another open pull request records no new group. A half is part
+// of a staging that was in flight until its split, so a half consumed with this group still finds
+// the evidence for its members.
 type Input struct {
 	Repo         string
 	ID           uuid.UUID
@@ -204,14 +206,14 @@ func Build(in Input) Group {
 	return group
 }
 
-// omittedVerdicts is the window's evidence, at the head it read, for each pull request of in's
-// read that in.EvidenceFor names and g holds no row for, in number then head order
-// (Group.Verdicts): its rendered verdict where the window judged it, whatever the verdict, queued
-// or not; else the snapshot fact for which the window, which judges only its subjects, gave it
-// none: a draft outside the queue, or a trunk, read, other than the default branch. A verdict with
-// no line is no evidence, and a merge group's head is no pull request's. A pull request not in the
-// snapshot has none. The evidence names nothing of the pass that recorded it, so a group's
-// evidence changes only when the window's own answer does (SameGroup).
+// omittedVerdicts is the window's evidence for the group (Group.Verdicts). It covers each pull
+// request that in.EvidenceFor names, that the window read, and that g holds no row for. Where the
+// window judged the pull request, the evidence is its rendered verdict, whatever it is. The window
+// judges only its subjects, so it gives no verdict to a draft outside the queue or to a pull
+// request whose trunk is not the default branch; there the evidence is that snapshot fact. A
+// verdict with no line is no evidence, and a merge group's head is no pull request's. The result
+// is in number order, then head order. It names nothing of the pass that recorded it, so it
+// changes only when the window's own answer does (SameGroup).
 func omittedVerdicts(in Input, g Group, trunks map[int]mergewindow.Trunk) []WindowVerdict {
 	wanted := make(map[int]bool, len(in.EvidenceFor))
 	for _, number := range in.EvidenceFor {

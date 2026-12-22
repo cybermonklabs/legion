@@ -81,13 +81,13 @@ func EligibleAfterStagingHolds(members []Member, base string, holds []StagingMem
 }
 
 func eligibleAfterStagingHolds(members []Member, base string, holds []StagingMemberHold, cooldowns bool) []Member {
-	eligible, _ := stagingHoldsBlock(members, base, holds, cooldowns)
+	eligible, _ := splitByStagingHolds(members, base, holds, cooldowns)
 	return eligible
 }
 
-// stagingHoldsBlock is members less each that a hold blocks, with the hold that blocks each of
-// those, by number.
-func stagingHoldsBlock(members []Member, base string, holds []StagingMemberHold, cooldowns bool) ([]Member, map[int]StagingMemberHold) {
+// splitByStagingHolds splits members by holds: the members no hold blocks, and, by number, the
+// hold that blocks each of the others.
+func splitByStagingHolds(members []Member, base string, holds []StagingMemberHold, cooldowns bool) ([]Member, map[int]StagingMemberHold) {
 	if len(holds) == 0 {
 		return members, nil
 	}

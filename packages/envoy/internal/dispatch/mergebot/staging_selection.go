@@ -54,7 +54,7 @@ func SelectStagingCandidates(candidates []Member, group Group, excluded map[int]
 		}
 		kept = append(kept, m)
 	}
-	eligible, blocked := stagingHoldsBlock(kept, group.BaseSHA, holds, true)
+	eligible, blocked := splitByStagingHolds(kept, group.BaseSHA, holds, true)
 	for _, m := range kept {
 		if h, held := blocked[m.Number]; held {
 			out.Drops = append(out.Drops, StagingDrop{Member: m, Cause: holdCause(h, group.BaseSHA)})
