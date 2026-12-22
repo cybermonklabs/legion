@@ -31,6 +31,8 @@
     "type": "User"
   },
   "repository": {
+    "id": 1296269,
+    "node_id": "MDEwOlJlcG9zaXRvcnkxMjk2MjY5",
     "name": "example-repo",
     "full_name": "example-org/example-repo",
     "owner": {

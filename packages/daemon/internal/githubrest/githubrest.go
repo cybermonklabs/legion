@@ -412,9 +412,9 @@ func (c Client) exchange(ctx context.Context, through *http.Client, method, targ
 	var retainAnswer func([]byte, bool)
 	if accept == graphQLAccept {
 		if observer, ok := through.Transport.(interface {
-			GraphQLReceiptWithQuota(context.Context) (context.Context, func([]byte, bool))
+			GraphQLBufferedReceipt(context.Context) (context.Context, func([]byte, bool))
 		}); ok {
-			ctx, retainAnswer = observer.GraphQLReceiptWithQuota(ctx)
+			ctx, retainAnswer = observer.GraphQLBufferedReceipt(ctx)
 			defer retainAnswer(nil, false)
 		}
 	}

@@ -196,9 +196,9 @@ const SESSION_ANSWERS_MAX_CHARS = 100_000;
  *   `as_of` the time it answers at;
  * - `GET /api/v1/agents/<session>/answers[?since=<time>][&max_chars=<n>][&command_outcomes=<bool>]`,
  *   what people wrote to it (listSessionAnswers, api/session_answers.go, and
- *   model.SessionAnswersResponse): no item, with or without command outcomes, its `since` the
- *   window's start, `SESSION_ANSWERS_WINDOW_NS` before the time it answers at where the read
- *   names none.
+ *   displaymodel.SessionAnswersResponse): no item, with or without command outcomes, its
+ *   `since` the window's start, `SESSION_ANSWERS_WINDOW_NS` before the time it answers at where
+ *   the read names none.
  * A read with a query member the route does not read, or one it refuses the form of, is not
  * answered here; the stand-in makes none of the routes' refusals of a `since` out of their bounds.
  */

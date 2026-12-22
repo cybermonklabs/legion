@@ -144,6 +144,14 @@ type State struct {
 	// with no workflow has none, and a body served a caller below intakeGiveUpsContract carries no
 	// such key (shaping.go's withoutIntakeGiveUps, contract 228).
 	IntakeGiveUps IntakeGiveUpsView `json:"intakeGiveUps"`
+	// ProjectRelease is the newest project release of the project (a
+	// released daemon still serves its API, and `legion state --json` shows the release and its
+	// result): its record's id, times and bound, who ended it, and its result as the release last
+	// recorded it, the same body its own `GET /legion/v1/operator/project/release` answers.
+	// Absent while no release of the project was ever recorded, and from a body served a caller
+	// below the project release entry's number (entryNumber(projectReleaseContract), shaping.go's
+	// withoutProjectRelease).
+	ProjectRelease *ProjectReleaseResponse `json:"projectRelease,omitempty"`
 	// wakesWaitingHidden is set on the copy the state route serves a caller whose plugin is older
 	// than the contract that added WakesWaiting (api's withoutWakesWaiting, below shaping.go's
 	// wakesWaitingContract): that reader knows no `wakesWaiting` and refuses the key as surely
@@ -543,13 +551,21 @@ type AgentSecretsLoginView struct {
 // dispatch_token_transition_file, and LastTransitionLaunchAt, when the latest of them was sent,
 // null before the first; and LiveLaunchesWithDispatchToken, the live launches whose start carried a
 // Dispatch token, whichever daemon started them (sandbox.Runtime.DispatchTokens). A deployment
-// removes dispatch_token_transition_file once the last is zero: a pod started before the setting
-// holds the shared token while a generation started with it runs. Never a token.
+// removes dispatch_token_transition_file once that count is zero and complete: a pod started before
+// the setting holds the shared token while a generation started with it runs. LiveLaunchesComplete
+// is whether the count holds the current generation of every claim (sandbox.DispatchTokens'
+// Complete): a restarted daemon learns an earlier daemon's generations only as it reads each claim
+// it adopted, so the count can read low until this is true. It can be true for a short time while
+// a process its claim has let go still holds a token, between a relaunch's start and the earlier
+// process's stop or after a daemon stopped in the middle of a launch, until the claim's next launch
+// stops it. A pointer, so a caller below the entry that added it is served no key
+// (withoutLiveLaunchesComplete). Never a token.
 type DispatchCredentialView struct {
 	Session                       string     `json:"session"`
 	TransitionLaunches            int        `json:"transitionLaunches"`
 	LastTransitionLaunchAt        *time.Time `json:"lastTransitionLaunchAt"`
 	LiveLaunchesWithDispatchToken int        `json:"liveLaunchesWithDispatchToken"`
+	LiveLaunchesComplete          *bool      `json:"liveLaunchesComplete,omitempty"`
 }
 
 // MarshalJSON keeps `issues` an object and `pendingStatusWrites`, `heldOutboxRows`,
@@ -1446,15 +1462,15 @@ func ClaimLeftViewOf(left *record.ClaimLeft) *ClaimLeftView {
 // is how a reader tells a unit settled at no arm from a unit never drawn, which is no row at all.
 // Carried, the record's mark of such a row, is no part of the view: what a reader of the state
 // measures is the arm the unit ran under, and a carried row names the arm as a drawn one does.
-// Plan is absent where the arm named none. It is the group the issue runs on for its whole life,
-// read from the record rather than from the settings, which can change an arm's plan or rename
-// the arm after the draw.
+// Plan is the immutable group drawn, absent where the arm named none. OwnerPlanSelected marks a
+// default draw for which a first step selected an owner's plan in any generation of the issue.
 type AssignmentView struct {
-	Experiment string     `json:"experiment"`
-	Variant    string     `json:"variant"`
-	Mode       string     `json:"mode"`
-	DrawnAt    *time.Time `json:"drawnAt,omitempty"`
-	Plan       string     `json:"plan,omitempty"`
+	Experiment        string     `json:"experiment"`
+	Variant           string     `json:"variant"`
+	Mode              string     `json:"mode"`
+	DrawnAt           *time.Time `json:"drawnAt,omitempty"`
+	Plan              string     `json:"plan,omitempty"`
+	OwnerPlanSelected bool       `json:"ownerPlanSelected,omitempty"`
 }
 
 // WaitingOnView is what a root in awaiting_person waits on from a person: record.WaitingOnView,
@@ -2547,6 +2563,10 @@ func StrandedMoves() []StrandedMove {
 // state: read as released, it would name a pod coming back from a wake, and nothing is coming
 // back. For the same reason the released case asks for the suspended state itself rather than for
 // anything that has not failed.
+//
+// No move names a claim the project release stopped: workflow.Stranded never lists one, since
+// the daemon's next boot starts it, and a resume the operator asked for before that boot would be
+// refused while the release holds every start.
 func (c StrandedClaim) Move(suspendedBy string) StrandedMove {
 	state := supervise.ClaimState(c.State)
 	switch {
