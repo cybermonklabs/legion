@@ -304,6 +304,7 @@ go_test(
         "sqlstate_test.go",
         "statement_timeout_test.go",
         "store_test.go",
+        "task_reservations_migration_test.go",
         "template_drop_bound_test.go",
         "text_tree_partition_repair_test.go",
         "text_tree_partitions_test.go",

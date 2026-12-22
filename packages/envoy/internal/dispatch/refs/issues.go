@@ -53,15 +53,28 @@ var issueAncestorsStatement = `select ` + IssueAncestorsTerm(`(select parent_key
 // parent, bounded by IssueDepthCap. A statement that reads many issues splices it once per row, so
 // one statement walks every issue's chain (api's issueEventRowsStatement).
 func IssueAncestorsTerm(parent string) string {
+	return issueAncestorWalk(parent, "") + `select coalesce(array_agg(key order by depth), '{}') from ancestors)`
+}
+
+// IssueCompositionRootTerm follows physical parent links only as far as they stay in project.
+func IssueCompositionRootTerm(key, project string) string {
+	return issueAncestorWalk(key, project) + `select key from ancestors order by depth desc limit 1)`
+}
+
+func issueAncestorWalk(start, project string) string {
+	startDepth, inProject := "1", ""
+	if project != "" {
+		startDepth = "0"
+		inProject = ` and p.project_key = ` + project
+	}
 	return `(with recursive ancestors as (
-			select p.key, p.parent_key, 1 as depth
-			from issues p where p.key = ` + parent + `
+			select p.key, p.parent_key, ` + startDepth + ` as depth
+			from issues p where p.key = ` + start + inProject + `
 			union
-			select n.key, n.parent_key, a.depth + 1
-			from issues n join ancestors a on n.key = a.parent_key
-			where a.depth < ` + issueDepthCapSQL + `
-		)
-		select coalesce(array_agg(key order by depth), '{}') from ancestors)`
+			select p.key, p.parent_key, a.depth + 1
+			from issues p join ancestors a on p.key = a.parent_key
+			where a.depth < ` + issueDepthCapSQL + inProject + `
+		) `
 }
 
 // IssueAuthorityAncestorsTerm includes the starting parent. Authority links can

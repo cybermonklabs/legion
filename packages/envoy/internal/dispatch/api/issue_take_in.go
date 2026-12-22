@@ -17,13 +17,15 @@ import (
 
 type issueTakeInInput struct {
 	Parent           json.RawMessage `json:"parent"`
-	ExpectedParent   json.RawMessage `json:"expected_parent" required:"true"`
+	ExpectedParent   json.RawMessage `json:"expected_parent,omitempty"`
 	Tree             string          `json:"tree" required:"true"`
 	Session          string          `json:"session" required:"true"`
 	Operation        string          `json:"operation" required:"true" format:"uuid"`
 	BlockID          string          `json:"block_id"`
+	BlockIDs         []string        `json:"block_ids,omitempty" minItems:"1" uniqueItems:"true"`
+	Generation       int64           `json:"generation,omitempty" minimum:"1"`
 	IncludeChildren  bool            `json:"include_children"`
-	Kind             string          `json:"kind,omitempty" enum:"take_in,takeover" default:"take_in"`
+	Kind             string          `json:"kind,omitempty" enum:"take_in,takeover,subset" default:"take_in"`
 	ExpectedRevision *int64          `json:"expected_revision,omitempty" minimum:"0"`
 	Acknowledged     []string        `json:"acknowledged,omitempty"`
 }
@@ -63,13 +65,17 @@ func (s *server) gateIssueTakeIn(route apiRoute, handler http.HandlerFunc) http.
 			s.writeAuthenticationError(w, r, err)
 			return
 		}
-		if !s.requireIssueV2(w, r, key) {
+		body := v2Body[issueTakeInInput](r)
+		if body.Kind != model.TakeInKindSubset && !s.requireIssueV2(w, r, key) {
 			return
 		}
 		project, _ := s.callerProject(r)
 		writer := issueWriter{actor: caller.Recorded(), credential: caller.Credential, callerProject: project}
 		if !writer.provesProjectDaemon(legionProjectOf(key)) {
 			s.writeHandlerError(w, r, takeInDaemonRefusal(key))
+			return
+		}
+		if body.Kind == model.TakeInKindSubset && s.answerRecordedIssueSubset(w, r, body) {
 			return
 		}
 		handler(w, r)
@@ -92,8 +98,8 @@ func (s *server) takeInIssue(w http.ResponseWriter, r *http.Request) {
 	if kind == "" {
 		kind = model.TakeInKindTakeIn
 	}
-	if kind != model.TakeInKindTakeIn && kind != model.TakeInKindTakeover {
-		s.writeHandlerError(w, r, errorf(apicode.InvalidIssue, "kind must be take_in or takeover"))
+	if kind != model.TakeInKindTakeIn && kind != model.TakeInKindTakeover && kind != model.TakeInKindSubset {
+		s.writeHandlerError(w, r, errorf(apicode.InvalidIssue, "kind must be take_in, takeover or subset"))
 		return
 	}
 	parent := body.Parent
@@ -102,6 +108,15 @@ func (s *server) takeInIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(body.Session) == "" || !isWriteID(body.Operation) || (kind == model.TakeInKindTakeIn && len(parent) == 0) {
 		s.writeHandlerError(w, r, errorf(apicode.InvalidIssue, "take-in needs an architect session and an operation UUID; kind take_in also needs a parent key"))
+		return
+	}
+	if kind == model.TakeInKindSubset {
+		answer, err := s.claimIssueSubset(r.Context(), r.PathValue("key"), tree, writer, body)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		WriteJSON(w, http.StatusOK, answer)
 		return
 	}
 	expected, provided, err := parseIssueParent(body.ExpectedParent)
@@ -133,9 +148,34 @@ func (s *server) takeInIssue(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, issueTakeInAnswer{Issue: written.issue, TakenIn: *written.takenIn, Changed: written.wrote})
 }
 
+func (s *server) issueTakeInReplay() keyedReplay {
+	recoverAnswer := replayRecovered(s, s.replayIssueTakeIn)
+	return func(w http.ResponseWriter, r *http.Request, held heldRequestKey, stored []byte) {
+		if stored != nil {
+			var point struct {
+				TakenIn struct {
+					Kind string `json:"kind"`
+				} `json:"taken_in"`
+			}
+			if err := json.Unmarshal(held.recovery, &point); err != nil {
+				s.writeHandlerError(w, r, fmt.Errorf("read the take-in recovery point: %w", err))
+				return
+			}
+			if point.TakenIn.Kind != model.TakeInKindSubset {
+				s.replayStoredAnswer(w, r, keyedRoute{}, held, false)
+				return
+			}
+		}
+		recoverAnswer(w, r, held, stored)
+	}
+}
+
 func (s *server) replayIssueTakeIn(w http.ResponseWriter, _ *http.Request, answer issueTakeInAnswer, _ []byte) {
 	if answer.TakenIn.Kind == "" {
 		answer.TakenIn.Kind = model.TakeInKindTakeIn
+	}
+	if answer.TakenIn.Kind == model.TakeInKindSubset {
+		answer.Changed = false
 	}
 	WriteJSON(w, http.StatusOK, answer)
 }

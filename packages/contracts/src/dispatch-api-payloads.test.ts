@@ -37,7 +37,12 @@ test("issue events keep both takeover receipts and receipts from before takeover
     block_id: "task",
     tree: "ACME-1",
   };
-  const takeover = { ...original, kind: "takeover", revision: 2, issues: ["ACME-2", "ACME-3"] };
+  const takeover = {
+    ...original,
+    kind: "takeover" as const,
+    revision: 2,
+    issues: ["ACME-2", "ACME-3"],
+  };
   expect(IssueEventChangesSchema.parse({ taken_in: takeover }).taken_in).toEqual(takeover);
   expect(IssueEventPayloadSchema.parse({ taken_in: takeover }).taken_in).toEqual(takeover);
   expect(IssueEventChangesSchema.parse({ taken_in: original }).taken_in).toEqual(original);
@@ -49,6 +54,24 @@ test("issue events keep both takeover receipts and receipts from before takeover
   ).toBe(false);
   expect(
     IssueEventChangesSchema.safeParse({ taken_in: { ...takeover, issues: "ACME-2" } }).success
+  ).toBe(false);
+});
+
+test("a subset receipt keeps its original task block IDs", () => {
+  const subset = {
+    operation: "b0b9c33b-5a5b-462e-b785-6a4225da2ee0",
+    session: "ses-architect",
+    block_id: "",
+    tree: "ACME-1",
+    kind: "subset" as const,
+    revision: 0,
+    generation: 2,
+    block_ids: ["b-build", "b-test"],
+  };
+  expect(IssueEventChangesSchema.parse({ taken_in: subset }).taken_in).toEqual(subset);
+  expect(IssueEventPayloadSchema.parse({ taken_in: subset }).taken_in).toEqual(subset);
+  expect(
+    IssueEventChangesSchema.safeParse({ taken_in: { ...subset, block_ids: "b-build" } }).success
   ).toBe(false);
 });
 

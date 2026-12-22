@@ -781,6 +781,194 @@ func TestIssueTakeoverCannotMakeTheReceivingRootItsOwnAuthorityParent(t *testing
 	requireChildStatusUnchanged(t, rig, before, keys...)
 }
 
+func TestIssueSubsetClaimReservesOnlyItsOriginalBlocks(t *testing.T) {
+	t.Parallel()
+	rig := newIssueTakeInRig(t, true, true)
+	composition := rig.issue(t, nil, "", "in_progress")
+	tree := rig.issue(t, []string{"legion"}, composition, "in_progress")
+	branch := rig.issue(t, nil, tree, "in_progress")
+	source := rig.issue(t, []string{"legion"}, composition, "in_progress")
+	rig.publishRoles(t, branch, architectOf(childStatusArchitect))
+	rig.publishRoles(t, source, architectOf(oldTakeInArchitect))
+	path := "/api/v2/issues/" + source + "/take-in"
+	send := issueTakeInKeyedDaemon(t, rig)
+	before := childStatusSnapshotOf(t, rig, source, tree, branch)
+
+	body := subsetClaimBody(tree, childStatusArchitect, "b-test", "b-build")
+	body["parent"] = nil
+	first := send(t, path, body)
+	requireTaken(t, "reserve both blocks", first, http.StatusOK)
+	answer := decodeBody[issueTakeInAnswer](t, first)
+	receipt := answer.TakenIn
+	if !answer.Changed || answer.Issue.Key != source || receipt.Kind != "subset" ||
+		receipt.Operation != body["operation"] || receipt.Tree != tree || receipt.Session != childStatusArchitect || receipt.Generation != 1 ||
+		!slices.Equal(receipt.BlockIDs, []string{"b-build", "b-test"}) {
+		t.Fatalf("unexpected subset claim answer: %s", first.Body.String())
+	}
+	var blockIDs []string
+	if err := rig.database.Pool.QueryRow(t.Context(), `select array_agg(block_id order by block_id)
+		from task_reservations where issue_key = $1 and operation = $2 and tree = $3 and session = $4`,
+		source, receipt.Operation, tree, childStatusArchitect).Scan(&blockIDs); err != nil ||
+		!slices.Equal(blockIDs, []string{"b-build", "b-test"}) {
+		t.Fatalf("reserved blocks = %v, want [b-build b-test]: %v", blockIDs, err)
+	}
+	requireChildStatusUnchanged(t, rig, before, source, tree, branch)
+	if got := countRows(t, rig.database, `select count(*) from issue_managers where issue_key = $1`, source); got != 0 {
+		t.Fatalf("a subset claim wrote %d source manager rows", got)
+	}
+
+	competing := subsetClaimBody(tree, childStatusArchitect, "b-available", "b-build")
+	refused := send(t, path, competing)
+	requireRefused(t, refused, http.StatusConflict, "TAKE_IN_HELD")
+	if text := refused.Body.String(); !strings.Contains(text, tree) || !strings.Contains(text, receipt.Operation) {
+		t.Fatalf("refusal does not name the holding tree and operation: %s", text)
+	}
+	if got := countRows(t, rig.database, `select count(*) from task_reservations where issue_key = $1`, source); got != 2 {
+		t.Fatalf("competing claim left %d reservations, want 2", got)
+	}
+
+	raw := decodeBody[map[string]json.RawMessage](t, first)
+	requireReplay := func(next *httptest.ResponseRecorder) {
+		t.Helper()
+		requireTaken(t, "replay the subset claim", next, http.StatusOK)
+		replay := decodeBody[map[string]json.RawMessage](t, next)
+		if string(replay["changed"]) != "false" || string(replay["taken_in"]) != string(raw["taken_in"]) {
+			t.Fatalf("replay did not return the original receipt with changed:false: %s", next.Body.String())
+		}
+	}
+	requireReplay(send(t, path, body))
+	loseAnswer(t, rig.database, receipt.Operation)
+	requireReplay(send(t, path, body))
+	if _, err := rig.database.Pool.Exec(t.Context(),
+		`update request_keys set created_at = now() - interval '25 hours' where idempotency_key = $1`, receipt.Operation); err != nil {
+		t.Fatalf("expire the cached answer: %v", err)
+	}
+	rig.publishRoles(t, branch)
+	setChildStatusAsPerson(t, rig, source, "done")
+	body["block_ids"] = []string{"b-build", "b-test"}
+	requireReplay(send(t, path, body))
+	body["block_ids"] = []string{"b-build"}
+	requireRefused(t, send(t, path, body), http.StatusConflict, "OPERATION_REUSED")
+	body["block_ids"] = []string{"b-build", "b-test"}
+	for _, row := range []struct {
+		field string
+		value any
+	}{
+		{"tree", branch},
+		{"session", oldTakeInArchitect},
+		{"generation", 2},
+	} {
+		prior := body[row.field]
+		body[row.field] = row.value
+		requireRefused(t, send(t, path, body), http.StatusConflict, "OPERATION_REUSED")
+		body[row.field] = prior
+	}
+	requireRefused(t, send(t, "/api/v2/issues/"+branch+"/take-in", body), http.StatusConflict, "OPERATION_REUSED")
+	if got := countRows(t, rig.database, `select count(*) from task_reservations where issue_key = $1`, source); got != 2 {
+		t.Fatalf("replay left %d reservations, want 2", got)
+	}
+}
+
+func TestIssueSubsetClaimReservesEachSourceGenerationSeparately(t *testing.T) {
+	t.Parallel()
+	rig := newIssueTakeInRig(t, true, true)
+	composition := rig.issue(t, nil, "", "in_progress")
+	tree := rig.issue(t, []string{"legion"}, composition, "in_progress")
+	source := rig.issue(t, nil, composition, "in_progress")
+	rig.publishRoles(t, tree, architectOf(childStatusArchitect))
+	path := "/api/v2/issues/" + source + "/take-in"
+	send := issueTakeInKeyedDaemon(t, rig)
+	requireTaken(t, "reserve the first generation", send(t, path, subsetClaimBody(tree, childStatusArchitect, "b-build")), http.StatusOK)
+	body := subsetClaimBody(tree, childStatusArchitect, "b-build")
+	body["generation"] = 2
+	next := send(t, path, body)
+	requireTaken(t, "reserve the next generation of the same block", next, http.StatusOK)
+	if answer := decodeBody[issueTakeInAnswer](t, next); !answer.Changed || answer.TakenIn.Generation != 2 {
+		t.Fatalf("wrong next generation receipt: %s", next.Body.String())
+	}
+	if got := countRows(t, rig.database, `select count(*) from task_reservations where issue_key = $1 and block_id = 'b-build'`, source); got != 2 {
+		t.Fatalf("the two generations have %d reservations, want 2", got)
+	}
+}
+
+func TestIssueSubsetClaimChecksTheDaemonSourceAndTree(t *testing.T) {
+	t.Parallel()
+	rig := newIssueTakeInRig(t, true, true)
+	composition := rig.issue(t, nil, "", "in_progress")
+	tree := rig.issue(t, []string{"legion"}, composition, "in_progress")
+	rig.publishRoles(t, tree, architectOf(childStatusArchitect))
+	open := rig.issue(t, []string{"legion"}, composition, "in_progress")
+	outside := rig.issue(t, []string{"legion"}, "", "in_progress")
+	done := rig.issue(t, nil, composition, "done")
+	alreadyManaged := rig.issue(t, nil, tree, "in_progress")
+	send := issueTakeInKeyedDaemon(t, rig)
+	architect := rig.provenSession(t, childStatusArchitect)
+	for _, row := range []struct {
+		name, source, session, code, message string
+		status                               int
+		nonDaemon                            bool
+	}{
+		{"outside", outside, childStatusArchitect, "TAKE_IN_NOT_PERMITTED", "outside the composition", http.StatusForbidden, false},
+		{"not daemon", open, childStatusArchitect, "TAKE_IN_NOT_PERMITTED", "proven project daemon", http.StatusForbidden, true},
+		{"done", done, childStatusArchitect, "ISSUE_CLOSED", "", http.StatusConflict, false},
+		{"not architect", open, oldTakeInArchitect, "TAKE_IN_NOT_PERMITTED", "architect role", http.StatusForbidden, false},
+		{"already managed", alreadyManaged, childStatusArchitect, "TAKE_IN_NOT_PERMITTED", "already manages", http.StatusForbidden, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			path := "/api/v2/issues/" + row.source + "/take-in"
+			body := subsetClaimBody(tree, row.session, "b-build")
+			caller := send
+			if row.nonDaemon {
+				caller = func(t *testing.T, path string, body map[string]any) *httptest.ResponseRecorder {
+					return architect.send(t, http.MethodPost, path, body)
+				}
+			}
+			response := caller(t, path, body)
+			requireRefused(t, response, row.status, row.code)
+			if !strings.Contains(response.Body.String(), row.message) {
+				t.Fatalf("refusal did not say %q: %s", row.message, response.Body.String())
+			}
+			if got := countRows(t, rig.database, `select count(*) from task_reservations where issue_key = $1`, row.source); got != 0 {
+				t.Fatalf("refused claim wrote %d reservations", got)
+			}
+		})
+	}
+}
+
+func TestIssueSubsetClaimRefusesInvalidBlockListsAndParent(t *testing.T) {
+	t.Parallel()
+	rig := newIssueTakeInRig(t, true, true)
+	composition := rig.issue(t, nil, "", "in_progress")
+	tree := rig.issue(t, []string{"legion"}, composition, "in_progress")
+	source := rig.issue(t, nil, composition, "in_progress")
+	rig.publishRoles(t, tree, architectOf(childStatusArchitect))
+	send := issueTakeInKeyedDaemon(t, rig)
+	for _, row := range []struct {
+		name   string
+		change func(map[string]any)
+	}{
+		{"missing blocks", func(body map[string]any) { delete(body, "block_ids") }},
+		{"empty blocks", func(body map[string]any) { body["block_ids"] = []string{} }},
+		{"duplicate blocks", func(body map[string]any) { body["block_ids"] = []string{"b-build", "b-build"} }},
+		{"parent provided", func(body map[string]any) { body["parent"] = tree }},
+		{"missing generation", func(body map[string]any) { delete(body, "generation") }},
+		{"zero generation", func(body map[string]any) { body["generation"] = 0 }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			body := subsetClaimBody(tree, childStatusArchitect, "b-build")
+			row.change(body)
+			requireRefused(t, send(t, "/api/v2/issues/"+source+"/take-in", body), http.StatusBadRequest, "INVALID_ISSUE")
+		})
+	}
+	if got := countRows(t, rig.database, `select count(*) from task_reservations where issue_key = $1`, source); got != 0 {
+		t.Fatalf("invalid requests wrote %d reservations", got)
+	}
+}
+
+func subsetClaimBody(tree, session string, blockIDs ...string) map[string]any {
+	return map[string]any{"kind": "subset", "generation": 1, "tree": tree, "session": session, "operation": uuid.NewString(), "block_ids": blockIDs}
+}
+
 func issueTakeoverTestBody(parent, expected any, tree, session string, include bool, revision int, acknowledged ...string) map[string]any {
 	body := issueTakeInTestBody("", expected, tree, session, include)
 	body["parent"], body["kind"], body["expected_revision"] = parent, "takeover", revision

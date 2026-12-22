@@ -21,17 +21,22 @@ var _ = declareRow(func(s *server) routeRow {
 			"Send expected_revision as the issue's current management revision (zero before its first takeover). " +
 			"Send acknowledged as the sessions of all architect holders on the issue, its open descendants in this project and its old authority chain. " +
 			"A missing acknowledgement returns 409 TAKE_IN_HELD; running workers keep their roles. " +
-			"For either kind, send tree as the reserved Legion root; a mismatched root, a parent outside the project or a Legion tree, " +
-			"or a session without the required role returns 403 TAKE_IN_NOT_PERMITTED. " +
-			"For a parent move, send expected_parent as the parent you read, or null if there was none. A changed parent or management revision returns 409 ISSUE_CHANGED. " +
+			"For kind subset, leave parent unset or null. Send the source generation (an integer of at least 1) and a nonempty list of distinct IDs in block_ids. " +
+			"The source and the receiving root must share a top ancestor within their project. " +
+			"The session must hold architect on an issue in the receiving tree, and the receiving tree must not already manage the source. " +
+			"A block held in that generation by another operation returns 409 TAKE_IN_HELD and names its tree and operation. Dispatch reserves all requested blocks or none. " +
+			"For all kinds, send tree as the reserved Legion root. A mismatched root or a session without the required role returns 403 TAKE_IN_NOT_PERMITTED. " +
+			"For take_in and takeover, send expected_parent as the parent you read, or null if there was none. A changed parent or management revision returns 409 ISSUE_CHANGED. " +
 			"A Dispatch claim on the issue or an included open descendant returns 409 TAKE_IN_HELD. A takeover transfers only descendants in the same project. " +
 			"Any open descendant without include_children returns 409 TAKE_IN_CHILDREN. " +
 			"A closed issue or receiving tree returns 409 ISSUE_CLOSED. The ordinary parent, priority and closed-issue rules still apply. " +
-			"Send operation as a UUID and Idempotency-Key. block_id names the taking task's plan block, or is empty. " +
-			"A successful write includes the taken_in receipt in its issue.updated event, including when takeover keeps the parent. " +
-			"The 200 answer gives the issue, receipt and whether the request wrote a change. The receipt's revision is zero for a take-in and the new management revision for a takeover. " +
+			"Send operation as a UUID and Idempotency-Key. For take_in and takeover, block_id names the taking task's plan block, or is empty. " +
+			"A take-in or takeover write includes the taken_in receipt in its issue.updated event, including when takeover keeps the parent. " +
+			"The 200 answer gives the issue, receipt and whether the request wrote a change. The receipt's revision is zero except for takeover, which returns the new management revision. " +
 			"A takeover receipt includes issues, the keys whose management changed, sorted by key and including the issue named by the request. " +
-			"A replay returns the stored result. Moving work does not discharge its checks.",
+			"A subset receipt gives the source generation and lists the reserved block_ids in sorted order. A subset replay returns the same receipt with changed: false. " +
+			"Changing the source, tree, session, generation or set of blocks under a recorded operation returns 409 OPERATION_REUSED. " +
+			"Other replays return the stored result. Moving work does not discharge its checks.",
 		Handler:  s.takeInIssue,
 		Resource: "take-in", Kind: kindCollection,
 		Body: requestBody{Kind: bodyJSON, Type: issueTakeInInput{}},
@@ -39,7 +44,8 @@ var _ = declareRow(func(s *server) routeRow {
 			{Status: http.StatusConflict, Body: parentStatusConflictBody{}},
 		}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
-		Replay: replayKeptOrRecovered(s, s.replayIssueTakeIn),
+		Replay:    s.issueTakeInReplay(),
+		RefuseKey: s.refuseIssueTakeInKey,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, issueMissingRefusal, issueClosedRefusal, parentStatusConflictRefusal, parentLoopRefusal, dependencyLoopRefusal,
 			{Condition: apicode.IssueInputInvalid, Code: apicode.InvalidIssue},
@@ -50,6 +56,7 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.TakeInParentMoved, Code: apicode.IssueChanged},
 			{Condition: apicode.TakeInForbidden, Code: apicode.TakeInNotPermitted},
 			{Condition: apicode.TakeInHasHolder, Code: apicode.TakeInHeld},
+			{Condition: apicode.TakeInOperationChanged, Code: apicode.TakeInOperationReused},
 			{Condition: apicode.TakeInHasChildren, Code: apicode.TakeInChildren},
 		},
 	}

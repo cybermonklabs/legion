@@ -812,7 +812,8 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"outcome": "'recorded'"},
 		},
 	},
-	"spec_check_run_reads.head_sha": {meets: "spec_check_run_reads_head_sha_check", literal: seedCommitSHA},
+	"spec_check_run_reads.head_sha":         {meets: "spec_check_run_reads_head_sha_check", literal: seedCommitSHA},
+	"task_reservation_operations.block_ids": {meets: "task_reservation_operations_block_ids_check", literal: "array['b-seed']"},
 	"text_trees.version": {meets: "text_trees' partitions, of which only text_trees_legacy covers a version on a database no boot ensured, every version below its bound H, " +
 		"which is 1 on a database whose text_trees and text_tree_builds held no row when 20261221081300 ran", literal: "0"},
 	"text_trees_legacy.version": {meets: "text_trees_legacy_versions, version below H, and text_trees_legacy's bound as a partition", literal: "0"},

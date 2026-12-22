@@ -503,10 +503,11 @@ var (
 	AcceptanceUndoAfterPersonClose = Condition{"a person closed an ancestor after the acceptance close"}
 	StatusChangeOptionsInvalid     = Condition{"status change options or fields invalid"}
 	TreeMoveForbidden              = Condition{"Legion tree move exceeds the writer's authority"}
-	TakeInForbidden                = Condition{"take-in lacks the issue project's daemon or the receiving tree's current architect"}
+	TakeInForbidden                = Condition{"the caller lacks the proved authority to take in the work, or it is outside the permitted composition"}
 	TakeInParentMoved              = Condition{"the issue parent or management revision changed since the take-in read"}
-	TakeInHasHolder                = Condition{"a claim, a take-in role holder, or an unacknowledged takeover architect holds the issue, its old authority chain or an open descendant"}
+	TakeInHasHolder                = Condition{"another claim, role holder, unacknowledged takeover architect or task reservation holds the work"}
 	TakeInHasChildren              = Condition{"take-in omitted include_children for open descendants"}
+	TakeInOperationChanged         = Condition{"the subset operation already records a different claim"}
 	LegionStatusForbidden          = Condition{"Legion status move exceeds the writer's authority"}
 	// StatusWriterNotPermitted is a status write the child-status rule refuses its writer: a move of
 	// a Legion child, or of a Legion root to backlog, or a reopen of a closed child in a listed tree.

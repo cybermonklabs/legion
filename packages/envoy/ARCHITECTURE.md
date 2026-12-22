@@ -43,6 +43,8 @@ The three share one module, which pins their dependency versions, and one image;
 - A Legion takeover transfers Dispatch status and move authority through a separate authority chain so a workflow can keep its parent link and running workers.
   It locks both chains before deciding the transfer, and commits the management revisions and receipt with any parent move.
 
+- Dispatch reserves the original task blocks for a subset claim without moving the source issue or changing its management.
+
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
 
 - Dispatch's hourly leased pass (`internal/dispatch/hnswfreeze`) freezes each HNSW heap before wraparound autovacuum is due, on one counted direct PostgreSQL connection, with `INDEX_CLEANUP OFF`, so ordinary autovacuum keeps index cleanup.

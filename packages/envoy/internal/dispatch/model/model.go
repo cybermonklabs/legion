@@ -3035,16 +3035,19 @@ type IssueEventPayload struct {
 const (
 	TakeInKindTakeIn   = "take_in"
 	TakeInKindTakeover = "takeover"
+	TakeInKindSubset   = "subset"
 )
 
 type TakeInReceipt struct {
-	Operation string   `json:"operation" format:"uuid"`
-	Session   string   `json:"session"`
-	BlockID   string   `json:"block_id"`
-	Tree      string   `json:"tree"`
-	Kind      string   `json:"kind" enum:"take_in,takeover"`
-	Revision  int64    `json:"revision" minimum:"0"`
-	Issues    []string `json:"issues,omitempty"`
+	Operation  string   `json:"operation" format:"uuid"`
+	Session    string   `json:"session"`
+	BlockID    string   `json:"block_id"`
+	BlockIDs   []string `json:"block_ids,omitempty"`
+	Generation int64    `json:"generation,omitempty" minimum:"1"`
+	Tree       string   `json:"tree"`
+	Kind       string   `json:"kind" enum:"take_in,takeover,subset"`
+	Revision   int64    `json:"revision" minimum:"0"`
+	Issues     []string `json:"issues,omitempty"`
 }
 
 // IssueEventCauseRank is the kind of the cause of an issue.updated that a board move between

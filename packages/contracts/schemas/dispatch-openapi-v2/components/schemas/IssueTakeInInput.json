@@ -1,4 +1,19 @@
 {
+  "else": {
+    "required": [
+      "expected_parent"
+    ]
+  },
+  "if": {
+    "properties": {
+      "kind": {
+        "const": "subset"
+      }
+    },
+    "required": [
+      "kind"
+    ]
+  },
   "properties": {
     "acknowledged": {
       "items": {
@@ -8,6 +23,14 @@
     },
     "block_id": {
       "type": "string"
+    },
+    "block_ids": {
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "type": "array",
+      "uniqueItems": true
     },
     "expected_parent": {
       "anyOf": [
@@ -24,6 +47,11 @@
       "minimum": 0,
       "type": "integer"
     },
+    "generation": {
+      "format": "int64",
+      "minimum": 1,
+      "type": "integer"
+    },
     "include_children": {
       "type": "boolean"
     },
@@ -31,7 +59,8 @@
       "default": "take_in",
       "enum": [
         "take_in",
-        "takeover"
+        "takeover",
+        "subset"
       ],
       "type": "string"
     },
@@ -58,10 +87,20 @@
     }
   },
   "required": [
-    "expected_parent",
     "tree",
     "session",
     "operation"
   ],
+  "then": {
+    "properties": {
+      "parent": {
+        "type": "null"
+      }
+    },
+    "required": [
+      "block_ids",
+      "generation"
+    ]
+  },
   "type": "object"
 }

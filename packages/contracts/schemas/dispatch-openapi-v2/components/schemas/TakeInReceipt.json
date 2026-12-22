@@ -4,6 +4,17 @@
     "block_id": {
       "type": "string"
     },
+    "block_ids": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "generation": {
+      "format": "int64",
+      "minimum": 1,
+      "type": "integer"
+    },
     "issues": {
       "items": {
         "type": "string"
@@ -13,7 +24,8 @@
     "kind": {
       "enum": [
         "take_in",
-        "takeover"
+        "takeover",
+        "subset"
       ],
       "type": "string"
     },

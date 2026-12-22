@@ -8,6 +8,8 @@ package api
 import (
 	"reflect"
 
+	"github.com/swaggest/jsonschema-go"
+
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -311,6 +313,15 @@ type itemUnion struct {
 // naming a type neither document declares fails the emit.
 var itemUnions = map[reflect.Type]itemUnion{
 	reflect.TypeOf(markItemV2{}): {Key: "kind", Arms: markArms},
+}
+
+func (issueTakeInInput) PrepareJSONSchema(schema *jsonschema.Schema) error {
+	schema.WithIf((&jsonschema.Schema{}).WithRequired("kind").
+		WithPropertiesItem("kind", (&jsonschema.Schema{}).WithConst(model.TakeInKindSubset).ToSchemaOrBool()).ToSchemaOrBool())
+	schema.WithThen((&jsonschema.Schema{}).WithRequired("block_ids", "generation").
+		WithPropertiesItem("parent", jsonschema.Null.ToSchemaOrBool()).ToSchemaOrBool())
+	schema.WithElse((&jsonschema.Schema{}).WithRequired("expected_parent").ToSchemaOrBool())
+	return nil
 }
 
 // The schemas rawFieldSchemas writes out, where no Go type names what a field's bytes hold.
