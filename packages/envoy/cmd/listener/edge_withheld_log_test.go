@@ -123,7 +123,7 @@ func TestAWithheldFrameIsLoggedWithItsSubjectAndReasonAndCounted(t *testing.T) {
 		t.Cleanup(client.Close)
 		frame := func(data []byte) *natsgo.Msg {
 			return &natsgo.Msg{Subject: "relay." + payloadSession, Reply: bus.RelayReplyPrefix + "m1.n1." + payloadSession + ".t1",
-				Header: natsgo.Header{relayHeaderSubject: []string{own}}, Data: data}
+				Header: natsgo.Header{bus.RelayHeaderSubject: []string{own}}, Data: data}
 		}
 		for _, tc := range withheldFrameCases(t) {
 			t.Run(tc.name, func(t *testing.T) {
