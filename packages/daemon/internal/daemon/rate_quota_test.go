@@ -101,18 +101,18 @@ func TestGitHubQuotaMetricsObservesBootAndWorkflowResponses(t *testing.T) {
 		t.Errorf("metrics on daemon API = %d, want 404", status)
 	}
 
-	lease, err := runtime.apps.ReadToken(t.Context(), appauth.Implement, "acme")
+	lease, err := runtime.apps.ReadToken(testwait.Context(t), appauth.Implement, "acme")
 	if err != nil || lease.Installation != "77" {
 		t.Fatalf("read token from the daemon's implement App = installation %q, %v; want 77", lease.Installation, err)
 	}
 	client := githubrest.Client{Token: lease.Token, API: github.url + "/repos/acme/widgets"}
 	for _, pull := range []string{"/pulls/71", "/pulls/72"} {
-		if err := client.Get(t.Context(), pull, nil); err != nil {
+		if err := client.Get(testwait.Context(t), pull, nil); err != nil {
 			t.Fatalf("GET %s through the daemon's REST transport: %v", pull, err)
 		}
 	}
 	var permission *githubrest.Answer
-	if err := client.Get(t.Context(), "/pulls/73", nil); !errors.As(err, &permission) || permission.Status != http.StatusForbidden || !strings.Contains(err.Error(), "Resource not accessible by integration") {
+	if err := client.Get(testwait.Context(t), "/pulls/73", nil); !errors.As(err, &permission) || permission.Status != http.StatusForbidden || !strings.Contains(err.Error(), "Resource not accessible by integration") {
 		t.Fatalf("ordinary permission refusal = %v, want the upstream 403 with its body", err)
 	}
 	text := scrapeDaemonQuota(t, d, address)
@@ -140,7 +140,7 @@ func TestGitHubQuotaMetricsObservesBootAndWorkflowResponses(t *testing.T) {
 
 	queryClient := githubrest.Client{Token: lease.Token, API: githubrest.GraphQLEndpoint(github.url)}
 	var refused *githubrest.Answer
-	if err := queryClient.GraphQL(t.Context(), "query { viewer { login } }", nil, nil); !errors.As(err, &refused) || !refused.RateLimited {
+	if err := queryClient.GraphQL(testwait.Context(t), "query { viewer { login } }", nil, nil); !errors.As(err, &refused) || !refused.RateLimited {
 		t.Fatalf("typed GraphQL refusal = %v, want the client to report a rate limit", err)
 	}
 	text = scrapeDaemonQuota(t, d, address)
