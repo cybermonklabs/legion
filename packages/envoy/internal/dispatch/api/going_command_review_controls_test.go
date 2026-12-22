@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 )
 
@@ -17,14 +19,18 @@ func TestCommandReviewAndReversalAreOwnerScopedAndReplaySafe(t *testing.T) {
 	path, client := w.propose(t, "Publish the chart title", e4Rename(t, issue, "Published chart"))
 	plan := w.readPlan(t, path)
 	before := w.issues(t)
-	review := map[string]any{"decision": "approve", "plan": plan.Number, "version": plan.Version}
+	review := map[string]any{
+		"decision": "approve", "plan": plan.Number, "version": plan.Version,
+		"rows": []commandTick{{Row: 0, Tick: true}},
+	}
 	requireCommandStatus(t, "another signed-in person cannot approve", dispatchRequest(t, w.bob, http.MethodPut, path+"/plan-review", review, ""), http.StatusNotFound)
 	review["version"] = "not-the-presented-version"
 	requireCommandStatus(t, "wrong plan version", dispatchRequest(t, w.alice, http.MethodPut, path+"/plan-review", review, ""), http.StatusConflict)
 	w.unchanged(t, before)
 
-	requireCommandStatus(t, "approve the presented version", w.review(t, path, plan), http.StatusOK)
-	requireCommandStatus(t, "the old approval cannot release the rows twice", w.review(t, path, plan), http.StatusConflict)
+	tick := commandTick{Row: 0, Tick: true}
+	requireCommandStatus(t, "approve the presented version", w.review(t, path, plan, tick), http.StatusOK)
+	requireCommandStatus(t, "the old approval cannot release the rows twice", w.review(t, path, plan, tick), http.StatusConflict)
 	run, step := claimCommandRows(t, client, plan.Run, []int{0})
 	row := run.Rows[0]
 	req := agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1,
@@ -85,7 +91,7 @@ func TestCommandRejectionDoesNotReleaseRows(t *testing.T) {
 	if got := w.readPlan(t, path); got.State != "rejected" || got.Rows[0].State != "skipped" {
 		t.Fatalf("rejected review did not settle the plan: %+v", got)
 	}
-	requireCommandStatus(t, "rejected plan cannot later be approved", w.review(t, path, plan), http.StatusConflict)
+	requireCommandStatus(t, "rejected plan cannot later be approved", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusConflict)
 	w.unchanged(t, before)
 }
 
@@ -97,7 +103,7 @@ func TestApprovedCommandResumesAfterLeaseLossBeforeSavingTheStep(t *testing.T) {
 	path, client := w.propose(t, "Publish both charts",
 		e4Rename(t, first, "First public chart"), e4Rename(t, second, "Second public chart"))
 	plan := w.readPlan(t, path)
-	requireCommandStatus(t, "approve both rows", w.review(t, path, plan), http.StatusOK)
+	requireCommandStatus(t, "approve both rows", w.review(t, path, plan, commandTick{Row: 0, Tick: true}, commandTick{Row: 1, Tick: true}), http.StatusOK)
 	run, step := claimCommandRows(t, client, plan.Run, []int{0, 1})
 	initial := run.Rows[0]
 	req := agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1,
@@ -142,11 +148,11 @@ func TestApprovedCommandResumesAfterLeaseLossBeforeSavingTheStep(t *testing.T) {
 
 func TestApprovedCommandChecksTheIssueAgainAfterReview(t *testing.T) {
 	t.Parallel()
-	w := newCommandWitness(t)
+	w := newHeaderCommandWitness(t)
 	issue := createTestIssue(t, w.alice, commandWitnessProject, "Unpublished chart")
 	path, client := w.propose(t, "Publish the chart title", e4Rename(t, issue, "Published chart"))
 	plan := w.readPlan(t, path)
-	requireCommandStatus(t, "approve plan", w.review(t, path, plan), http.StatusOK)
+	requireCommandStatus(t, "approve plan", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
 	run, step := claimCommandRows(t, client, plan.Run, []int{0})
 	requireCommandStatus(t, "Bob edits after approval", dispatchRequest(t, w.bob, http.MethodPatch,
 		"/api/v2/issues/"+issue, map[string]string{"title": "Bob's corrected chart"}, ""), http.StatusOK)
@@ -157,8 +163,156 @@ func TestApprovedCommandChecksTheIssueAgainAfterReview(t *testing.T) {
 	requireAgentCode(t, err, agentwire.CodeRowWaits)
 	w.unchanged(t, before)
 	fresh := w.readPlan(t, path)
-	if fresh.State != "waiting" || fresh.Version == plan.Version ||
+	if fresh.Run != run.ID || fresh.Number != plan.Number || fresh.State != "waiting" ||
+		fresh.Version == plan.Version || len(fresh.Rows) != 1 || fresh.Rows[0].State != "waiting" ||
 		!bytes.Contains(fresh.Rows[0].Before, []byte("Bob's corrected chart")) {
 		t.Fatalf("the row must show the intervening edit without applying: %+v", fresh)
 	}
+	var state string
+	var leaseCleared bool
+	if err := w.db.Pool.QueryRow(t.Context(), `select state,
+		lease_owner is null and lease_token is null and lease_ends_at is null
+		from going_runs where id = $1::uuid`, run.ID).Scan(&state, &leaseCleared); err != nil {
+		t.Fatal(err)
+	}
+	if state != "waiting" || !leaseCleared {
+		t.Errorf("refreshed run state = %q, lease cleared = %t; want waiting with no lease", state, leaseCleared)
+	}
+	claim, err := goingrun.Claim(t.Context(), w.db.Pool, "command-refresh-before-review", 1)
+	if err != nil || claim != nil {
+		t.Fatalf("worker claimed the run before its fresh review: %+v (%v)", claim, err)
+	}
+	err = client.End(t.Context(), agentwire.EndRequest{Run: run.ID, LeaseToken: run.LeaseToken, State: agentwire.StateDone})
+	requireAgentCode(t, err, agentwire.CodeStaleLease)
+	w.unchanged(t, before)
+
+	tick := commandTick{Row: 0, Tick: true}
+	requireCommandStatus(t, "owner cannot approve the superseded version", w.review(t, path, plan, tick), http.StatusConflict)
+	requireCommandStatus(t, "owner approves the refreshed version", w.review(t, path, fresh, tick), http.StatusOK)
+	resumed, resumedStep := claimCommandRows(t, client, run.ID, []int{0})
+	if resumed.LeaseToken == run.LeaseToken {
+		t.Fatal("the reviewed run resumed under the superseded lease")
+	}
+	reviewed := resumed.Rows[0]
+	answer, err := client.Call(t.Context(), agentwire.CallRequest{Run: resumed.ID, LeaseToken: resumed.LeaseToken,
+		Step: resumedStep, Call: 1, Kind: agentwire.KindRoute, Row: &reviewed.PlanRow, Tool: reviewed.Tool, Arguments: reviewed.Arguments})
+	if err != nil || answer.Status != http.StatusOK || answer.Cut {
+		t.Fatalf("apply the refreshed row: HTTP %d %s (%v)", answer.Status, answer.Body, err)
+	}
+	e4IssueTitle(t, w.alice, issue, "", "Published chart")
+	if err := client.End(t.Context(), agentwire.EndRequest{Run: resumed.ID, LeaseToken: resumed.LeaseToken, State: agentwire.StateDone}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCommandReviewReleasesOnlyExplicitlyTickedRows(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		ticks []commandTick
+	}{
+		{name: "only_first_row_ticked", ticks: []commandTick{{Row: 0, Tick: true}}},
+		{name: "no_rows_sent"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newHeaderCommandWitness(t)
+			first := createTestIssue(t, w.alice, commandWitnessProject, "First chart")
+			second := w.newChild(t, "Second chart", first)
+			change0 := e4Rename(t, first, "First public chart")
+			change1 := e4Rename(t, second, "Second public chart")
+			path, client := w.propose(t, "Publish the two charts", change0, change1)
+			plan := w.readPlan(t, path)
+			before := w.issues(t)
+			res := w.review(t, path, plan, tc.ticks...)
+			w.unchanged(t, before)
+
+			if len(tc.ticks) == 0 {
+				// Sending no ticks may be refused or settle the plan without
+				// writes. Neither outcome may release a row to the worker.
+				if res.Code == http.StatusBadRequest {
+					if got := decodeBody[struct{ Code string }](t, res).Code; got != apicode.GoingPlanReviewInput.Name() {
+						t.Fatalf("empty review refused for the wrong reason: %s", res.Body)
+					}
+				} else {
+					requireCommandStatus(t, "review with no rows", res, http.StatusOK)
+				}
+				kept := w.readPlan(t, path)
+				for _, row := range kept.Rows {
+					if row.State == "approved" || row.State == "done" {
+						t.Errorf("empty review released row %d: %+v", row.Number, row)
+					}
+				}
+				claim, err := goingrun.Claim(t.Context(), w.db.Pool, "command-empty-review", 1)
+				if err != nil || claim != nil {
+					t.Fatalf("empty review released a claimable run: %+v (%v)", claim, err)
+				}
+				w.unchanged(t, before)
+				return
+			}
+
+			requireCommandStatus(t, "review with only the first row ticked", res, http.StatusOK)
+			run, step := claimCommandRows(t, client, plan.Run, []int{0})
+			row := run.Rows[0]
+			answer, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+				Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+			if err != nil || answer.Status != http.StatusOK || answer.Cut {
+				t.Fatalf("apply the selected row: HTTP %d %s (%v)", answer.Status, answer.Body, err)
+			}
+			e4IssueTitle(t, w.alice, first, "", "First public chart")
+			afterFirst := w.issues(t)
+			// Try the exact omitted change after row 0 lands, so the
+			// execution-order fence cannot explain the refusal.
+			_, err = client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+				Step: step + 1, Call: 1, Kind: agentwire.KindRoute,
+				Row: &agentwire.PlanRow{Plan: plan.Number, Row: 1}, Tool: change1.Tool, Arguments: change1.Arguments})
+			requireAgentCode(t, err, agentwire.CodeWriteNotApproved)
+			e4IssueTitle(t, w.alice, second, "", "Second chart")
+			w.unchanged(t, afterFirst)
+		})
+	}
+}
+
+func TestSignedCookieCommandApproval(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	issue := createTestIssue(t, w.alice, commandWitnessProject, "Unpublished chart")
+	path, client := w.propose(t, "Publish the chart title", e4Rename(t, issue, "Published chart"))
+	plan := w.readPlan(t, path)
+	before := w.issues(t)
+	res := w.review(t, path, plan, commandTick{Row: 0, Tick: true})
+	requireCommandStatus(t, "approve with a current signed cookie", res, http.StatusOK)
+	w.unchanged(t, before)
+	var sessionRecorded bool
+	if err := w.db.Pool.QueryRow(t.Context(), `select coalesce(p.approver_kind = 'sign_in'
+		and p.approver_generation = s.generation and p.approver_expires_at > statement_timestamp(), false)
+		from going_plans p cross join user_sessions s
+		where p.run_id = $1::uuid and p.plan = $2 and s.login = $3`,
+		plan.Run, plan.Number, commandWitnessAlice).Scan(&sessionRecorded); err != nil || !sessionRecorded {
+		t.Fatalf("approval did not record the owner's live signed session: %t (%v)", sessionRecorded, err)
+	}
+	applyCommandRows(t, client, plan.Run, []int{0})
+	e4IssueTitle(t, w.alice, issue, "", "Published chart")
+}
+
+func TestSignedCookieCommandUndo(t *testing.T) {
+	t.Parallel()
+	// Make a real landed change without depending on signed-cookie approval.
+	// The same owner then reverses it through the registered cookie route.
+	w := newHeaderCommandWitness(t)
+	issue := createTestIssue(t, w.alice, commandWitnessProject, "Unpublished chart")
+	path, client := w.propose(t, "Publish the chart title", e4Rename(t, issue, "Published chart"))
+	plan := w.readPlan(t, path)
+	requireCommandStatus(t, "approve the setup row", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+	applyCommandRows(t, client, plan.Run, []int{0})
+	e4IssueTitle(t, w.alice, issue, "", "Published chart")
+
+	browser := newCookieCommandWitness(t, w.db)
+	res := dispatchRequest(t, browser.alice, http.MethodPut, path+"/reversal", nil, "")
+	requireCommandStatus(t, "reverse a landed issue edit with a current signed cookie", res, http.StatusOK)
+	undo := decodeBody[goingplan.Undo](t, res)
+	if undo.Run != plan.Run || len(undo.Lines) != 1 || undo.Lines[0].Row != 0 ||
+		len(undo.Lines[0].Fields) != 1 || undo.Lines[0].Fields[0].Field != "title" || !undo.Lines[0].Fields[0].OK {
+		t.Fatalf("Undo did not reverse the landed title: %s", res.Body)
+	}
+	e4IssueTitle(t, browser.alice, issue, "", "Unpublished chart")
 }

@@ -19,6 +19,7 @@ import (
 
 const (
 	commandWitnessProject = "FERRY"
+	commandWitnessAlice   = "alice@d.example"
 	commandWitnessBob     = "bob@d.example"
 )
 
@@ -30,7 +31,11 @@ type commandWitness struct {
 
 func newCommandWitness(t *testing.T) commandWitness {
 	t.Helper()
-	db := storetest.Open(t)
+	return newCookieCommandWitness(t, storetest.Open(t))
+}
+
+func newCookieCommandWitness(t *testing.T, db *store.Store) commandWitness {
+	t.Helper()
 	people := peoplestore.NewPgPeopleStore(db.Pool, testSigningKey, nil)
 	sessions := peoplestore.NewPgSessionStore(db.Pool)
 	mux, _, _, served := newRegisteredTestServer(t, testServerOptions{store: db, identity: identity.CookieIdentity{
@@ -55,7 +60,21 @@ func newCommandWitness(t *testing.T) commandWitness {
 			mux.ServeHTTP(w, r.WithContext(t.Context()))
 		})
 	}
-	return commandWitness{db: db, alice: signIn("alice@d.example"), bob: signIn(commandWitnessBob), server: served}
+	return commandWitness{db: db, alice: signIn(commandWitnessAlice), bob: signIn(commandWitnessBob), server: served}
+}
+
+// Use the deployment's header identity when a witness must reach review or the
+// worker even if the separate signed-cookie transaction checks are broken.
+func newHeaderCommandWitness(t *testing.T) commandWitness {
+	t.Helper()
+	mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
+	asPerson := func(login string) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			r.Header.Set(identity.UserHeader, login)
+			mux.ServeHTTP(w, r.WithContext(t.Context()))
+		})
+	}
+	return commandWitness{db: db, alice: asPerson(commandWitnessAlice), bob: asPerson(commandWitnessBob), server: served}
 }
 
 func requireCommandStatus(t *testing.T, name string, res *httptest.ResponseRecorder, want int) {
@@ -250,7 +269,10 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 		w.unchanged(t, before)
 
 		// Explicitly tick the move while unticking its create; the server must still omit the move.
-		res := w.review(t, path, plan, commandTick{Row: 4, Tick: false}, commandTick{Row: 5, Tick: true},
+		res := w.review(t, path, plan,
+			commandTick{Row: 0, Tick: true}, commandTick{Row: 1, Tick: true},
+			commandTick{Row: 2, Tick: true}, commandTick{Row: 3, Tick: true},
+			commandTick{Row: 4, Tick: false}, commandTick{Row: 5, Tick: true},
 			commandTick{Row: 6, Tick: true, Values: map[string]string{"title": "Reviewed timetable"}})
 		requireCommandStatus(t, "approve selected rows via PUT /api/v2/going-runs/{id}/plan-review", res, http.StatusOK)
 		applyCommandRows(t, client, plan.Run, []int{0, 1, 2, 3, 6},
@@ -340,7 +362,7 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 		requireCommandStatus(t, "Bob edits the shown item", res, http.StatusOK)
 		e4IssueTitle(t, w.alice, issue, "", later)
 		afterBob := w.issues(t)
-		res = w.review(t, path, shown)
+		res = w.review(t, path, shown, commandTick{Row: 0, Tick: true})
 		if res.Code == http.StatusConflict {
 			if code := decodeBody[struct{ Code string }](t, res).Code; code != "GOING_PLAN_CHANGED" {
 				t.Fatalf("stale review refused for the wrong reason: %s", res.Body)
@@ -361,7 +383,7 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 		if err := json.Unmarshal(fresh.Rows[0].Before, &now); err != nil || now.Title != later {
 			t.Fatalf("the refreshed row must show Bob's title for review: %s, %v", fresh.Rows[0].Before, err)
 		}
-		res = w.review(t, path, fresh)
+		res = w.review(t, path, fresh, commandTick{Row: 0, Tick: true})
 		requireCommandStatus(t, "approve the refreshed version", res, http.StatusOK)
 		applyCommandRows(t, client, fresh.Run, []int{0})
 		e4IssueTitle(t, w.alice, issue, "", "Published tide chart")
@@ -381,7 +403,7 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 				Arguments: commandJSON(t, map[string]string{"issue": child, "parent": destination}),
 			})
 		plan := w.readPlan(t, path)
-		review := w.review(t, path, plan)
+		review := w.review(t, path, plan, commandTick{Row: 0, Tick: true}, commandTick{Row: 1, Tick: true})
 		requireCommandStatus(t, "approve the create and its dependent move via PUT /api/v2/going-runs/{id}/plan-review", review, http.StatusOK)
 
 		// Bob files the exact title after the review, while the approved work is still queued.
