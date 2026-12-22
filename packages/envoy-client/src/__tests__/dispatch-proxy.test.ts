@@ -780,12 +780,14 @@ function onTheWire(
 /** A wait in a hand-written answer for a fact rather than for time: until the tools of the row
  *  have read `toolRead` from the proxy's socket ({@link untilClosed}), until Dispatch's request
  *  for the target `asked` has come and its answer's steps up to their first wait are written,
- *  until the proxy has written the head of its response to the target `headedQueued`, or
- *  destroyed its response to the target `destroyedQueued`, while that response still waited for
- *  its socket ({@link queued}), or until the proxy hangs up the connection it waits on. */
+ *  until Dispatch's connection for the target `ended` has closed, until the proxy has written the
+ *  head of its response to the target `headedQueued`, or destroyed its response to the target
+ *  `destroyedQueued`, while that response still waited for its socket ({@link queued}), or until
+ *  the proxy hangs up the connection it waits on. */
 type Gate =
   | { readonly toolRead: Buffer | string }
   | { readonly asked: string }
+  | { readonly ended: string }
   | { readonly headedQueued: string }
   | { readonly destroyedQueued: string }
   | { readonly hungUp: true };
@@ -811,6 +813,7 @@ async function rawDispatch(answers: Readonly<Record<string, readonly Step[]>>) {
   const cutShort: string[] = [];
   const closings: Promise<void>[] = [];
   const sockets = new Set<Socket>();
+  const closedTargets = new Set<string>();
   /** Settles once `gate` holds for the connection `socket`, or once the proxy hangs it up. */
   const passed = (socket: Socket, gate: Gate): Promise<void> => {
     const { promise, resolve } = Promise.withResolvers<void>();
@@ -821,9 +824,11 @@ async function rawDispatch(answers: Readonly<Record<string, readonly Step[]>>) {
           ? toolRead.bytes.includes(gate.toolRead)
           : "asked" in gate
             ? targets.includes(gate.asked)
-            : "headedQueued" in gate
-              ? queued.headed.has(gate.headedQueued)
-              : "destroyedQueued" in gate && queued.destroyed.has(gate.destroyedQueued));
+            : "ended" in gate
+              ? closedTargets.has(gate.ended)
+              : "headedQueued" in gate
+                ? queued.headed.has(gate.headedQueued)
+                : "destroyedQueued" in gate && queued.destroyed.has(gate.destroyedQueued));
       if (!holds) return;
       toolRead.watchers.delete(check);
       resolve();
@@ -851,6 +856,7 @@ async function rawDispatch(answers: Readonly<Record<string, readonly Step[]>>) {
     let done = false;
     socket.on("close", () => {
       if (target !== undefined && !done) cutShort.push(target);
+      if (target !== undefined) closedTargets.add(target);
       closing.resolve();
       for (const watcher of [...toolRead.watchers]) watcher();
     });
@@ -1639,6 +1645,23 @@ const SLOW_STEPS: readonly Step[] = [
   { toolRead: "aaabbb" },
   "ccc",
   { destroyedQueued: FRAMED },
+  "ddd",
+  "eee",
+];
+
+/** {@link SLOW_STEPS} with its last six held only until Dispatch's connection for the queued
+ *  request has closed. A queued answer whose bytes reach the response's high water mark is read no
+ *  further until its turn (`HeldWhileQueued` in dispatch-proxy.ts), so the proxy meets its
+ *  break-off only after the slow answer ends, and never destroys it while it is queued. */
+const SLOW_STEPS_TO_CLOSE: readonly Step[] = [
+  onTheWire("HTTP/1.1 200 OK", ["Content-Type: text/plain", "Content-Length: 15"]),
+  { asked: FRAMED },
+  "aaa",
+  { toolRead: "aaa" },
+  "bbb",
+  { toolRead: "aaabbb" },
+  "ccc",
+  { ended: FRAMED },
   "ddd",
   "eee",
 ];
@@ -2919,7 +2942,7 @@ test("gives back at most a start of a 1 MiB answer cut after 128 KiB, queued beh
   const sent = Buffer.concat([FIRST_64_KIB, FIRST_64_KIB]);
   const dispatch = await rawDispatch({
     [SECOND]: SECOND_STEPS,
-    [SLOW]: SLOW_STEPS,
+    [SLOW]: SLOW_STEPS_TO_CLOSE,
     [FRAMED]: [
       onTheWire("HTTP/1.1 200 OK", [
         "Content-Type: application/octet-stream",
