@@ -69,7 +69,7 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 		Consumers                 []string
 	}
 	var after []row
-	for _, store := range listed.Stores[5:] {
+	for _, store := range listed.Stores[7:] {
 		after = append(after, row{store.Name, store.Kind, store.Owner, store.MaxAge, store.MaxBytes, store.Replicas, store.Consumers})
 	}
 	require.Equal(t, []row{
@@ -77,6 +77,48 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 		{"KV_envoy_webhook_redelivery", "bucket", "dispatch://INFRA-7173", "72h0m0s", -1, 3, []string{}},
 		{"KV_envoy_presence", "stream", "dispatch://INFRA-7053", "1h0m0s", -1, 3, []string{}},
 	}, after)
+	require.Equal(t, "bucket", listed.Stores[1].Kind)
+}
+
+func TestTopologyListIncludesIntake(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	require.Equal(t, 0, run(t.Context(), []string{"list", "--json"}, "", &stdout, &stderr), stderr.String())
+	var listed listing
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &listed))
+	rows := map[string]int{}
+	for i, row := range listed.Stores {
+		rows[row.Name] = i
+	}
+	require.Contains(t, rows, "ENVOY_INTAKE_DELIVERIES")
+	require.Contains(t, rows, "OBJ_envoy_intake_bodies")
+	deliveries := listed.Stores[rows["ENVOY_INTAKE_DELIVERIES"]]
+	require.Equal(t, "stream", deliveries.Kind)
+	require.Equal(t, []string{"envoy-intake-github", "envoy-intake-slack"}, deliveries.Consumers)
+	require.EqualValues(t, 27<<30, deliveries.MaxBytes)
+	require.EqualValues(t, 1_600_000, deliveries.MaxMsgs)
+	require.Equal(t, 3, deliveries.Replicas)
+	bodies := listed.Stores[rows["OBJ_envoy_intake_bodies"]]
+	require.Equal(t, "object", bodies.Kind)
+	require.EqualValues(t, 3181<<20, bodies.MaxBytes)
+	require.Empty(t, bodies.Consumers)
+	require.Equal(t, 3, bodies.Replicas)
+}
+
+func TestTopologyApplyRecognizesGoogleAudience(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	// Without --servers, argument validation must stop before requesting a token.
+	require.Equal(t, 2, run(t.Context(), []string{"apply", "--google-audience", "test-topology"}, "", &stdout, &stderr))
+	require.Contains(t, stderr.String(), "--servers is required")
+	require.NotContains(t, stderr.String(), "a flag it does not take")
+}
+
+func TestTopologyApplyRefusesGoogleAudienceWithAnyOtherCredential(t *testing.T) {
+	for _, other := range []string{"--token-file", "--seed-file"} {
+		var stdout, stderr bytes.Buffer
+		require.Equal(t, 2, run(t.Context(), []string{"apply", "--google-audience", "test-topology", other, "unread"}, "", &stdout, &stderr))
+		require.Contains(t, stderr.String(), "exactly one of --token-file, --seed-file and --google-audience")
+		require.NotContains(t, stderr.String(), "--servers is required")
+	}
 }
 
 // `list --json` prints the CI events row at its byte limit, sized for workflow_job and

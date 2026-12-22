@@ -1,11 +1,8 @@
 // Package topology declares JetStream stores of Envoy's hub, each with its consumers and the
-// source of its settings (Declared): the CI revisions stream with Dispatch's durable, the listener
-// state bucket, the measurement job's stream, the Legion task bucket, the CI events stream with
-// ClickHouse's durable, the merge-state and webhook redelivery buckets, and the presence bucket's
-// stream. A serving program makes three of them for itself where the hub lacks them and its
-// ENVOY_STREAMS_OPERATOR_MADE is unset: the webhook listener the CI events stream with ClickHouse's
-// durable and the merge-state bucket, and Dispatch the webhook redelivery bucket. Each call to
-// Declared returns fresh values that callers may change.
+// source of its settings (Declared). A serving program makes three of them for itself where the
+// hub lacks them and its ENVOY_STREAMS_OPERATOR_MADE is unset: the webhook listener the CI events
+// stream with ClickHouse's durable and the merge-state bucket, and Dispatch the webhook redelivery
+// bucket.
 //
 // The package imports the standard library, nats.go, cievidence for the CI names and legiontasks
 // for the task bucket's name, and nothing else of the Envoy module. natsgrant builds the topology
@@ -109,18 +106,14 @@ const measureMaxBytes = 1 << 20
 // 134,836,387,840 bytes.
 const ciEventsMaxBytes = 128_590 << 20
 
-// Store is one row of the table: a stream or a bucket, its declared consumers, its owner and the
-// source of its settings. Exactly one of Stream and Bucket is set.
+// Store is one row of the table. Exactly one of Stream, Bucket and Object is set.
 type Store struct {
-	// Stream is a stream's declared configuration, nil for a bucket.
 	Stream *nats.StreamConfig
-	// Bucket is a bucket's declared configuration, as its program opens it, nil for a stream.
-	// Apply and Check work on the bucket's stream, KV_<bucket>, with the configuration nats.go
-	// gives it (Config).
 	Bucket *nats.KeyValueConfig
+	Object *nats.ObjectStoreConfig
 	// Consumers are the stream's declared consumers, each a durable.
 	Consumers []Consumer
-	// Owner is the issue whose decision the row's values are.
+	// Owner identifies the rule or component that owns the row's values.
 	Owner string
 	// Source is where the row's settings come from.
 	Source string
@@ -133,7 +126,7 @@ type Store struct {
 type Consumer struct {
 	// Config is the consumer's declared configuration. Its Durable names it.
 	Config nats.ConsumerConfig
-	// Owner is the issue whose decision the consumer's values are.
+	// Owner identifies the rule or component that owns the consumer's values.
 	Owner string
 	// Source is where the consumer's settings come from.
 	Source string
@@ -288,15 +281,12 @@ func ciEventsLimit() *ByteLimit {
 	}
 }
 
-// Declared is the table, in this order: CIRevisionsStream with its one consumer,
-// DispatchCIRevisionsDurable; the bucket ListenerStateBucket; MeasureStream; the bucket
-// legiontasks.Bucket; CIEventsStream with its one consumer, ClickHouseCIDurable; the bucket
-// MergeStateBucket; the bucket WebhookRedeliveryBucket; and PresenceBucket's stream
-// (presenceStream). Every row is on file storage at 3 replicas. The merge-state and webhook
-// redelivery rows take the settings their owning code gives the bucket, so an apply over a bucket
-// that code made changes no more than its copies. Each call returns fresh values, so a caller may
-// change its copy.
+// Declared returns the hub's ordered topology: intake's stream and body store after the CI events
+// stream, then the merge-state and webhook redelivery buckets and the presence bucket's stream
+// (presenceStream). The merge-state and webhook redelivery rows take the settings their owning
+// code gives the bucket, so an apply over a bucket that code made changes no more than its copies.
 func Declared() []Store {
+	intake := Intake(IntakeCopies)
 	return []Store{
 		{
 			Stream: &nats.StreamConfig{
@@ -393,6 +383,8 @@ func Declared() []Store {
 			Source: "dispatch://INFRA-3663/artifact/github-design-md, 5.4 item 2; the byte limit is Limit's",
 			Limit:  ciEventsLimit(),
 		},
+		intake[0],
+		intake[1],
 		{
 			Bucket: &nats.KeyValueConfig{
 				Bucket:   MergeStateBucket,
@@ -431,19 +423,24 @@ func presenceStream() *nats.StreamConfig {
 	return &stream
 }
 
-// Name is the name of the store's stream: Stream's name, or KV_<bucket> for a bucket.
+// Name is the JetStream name, including the KV_ or OBJ_ prefix for a bucket.
 func (s Store) Name() string {
 	if s.Bucket != nil {
 		return "KV_" + s.Bucket.Bucket
 	}
+	if s.Object != nil {
+		return "OBJ_" + s.Object.Bucket
+	}
 	return s.Stream.Name
 }
 
-// Config is the stream configuration the row declares: Stream, or for a bucket the stream nats.go
-// makes for it (bucketStream).
+// Config returns the declared stream configuration, translating buckets as nats.go does.
 func (s Store) Config() nats.StreamConfig {
 	if s.Bucket != nil {
 		return bucketStream(s.Bucket)
+	}
+	if s.Object != nil {
+		return objectStream(s.Object)
 	}
 	return *s.Stream
 }
@@ -491,5 +488,36 @@ func bucketStream(kv *nats.KeyValueConfig) nats.StreamConfig {
 		MaxConsumers:      -1,
 		AllowDirect:       true,
 		Discard:           nats.DiscardNew,
+	}
+}
+
+// objectStream matches nats.go's CreateObjectStore: chunks and metadata share one stream.
+func objectStream(object *nats.ObjectStoreConfig) nats.StreamConfig {
+	replicas := object.Replicas
+	if replicas == 0 {
+		replicas = 1
+	}
+	maxBytes := object.MaxBytes
+	if maxBytes == 0 {
+		maxBytes = -1
+	}
+	var compression nats.StoreCompression
+	if object.Compression {
+		compression = nats.S2Compression
+	}
+	return nats.StreamConfig{
+		Name:        "OBJ_" + object.Bucket,
+		Description: object.Description,
+		Subjects:    []string{"$O." + object.Bucket + ".C.>", "$O." + object.Bucket + ".M.>"},
+		MaxAge:      object.TTL,
+		MaxBytes:    maxBytes,
+		Storage:     object.Storage,
+		Replicas:    replicas,
+		Placement:   object.Placement,
+		Discard:     nats.DiscardNew,
+		AllowRollup: true,
+		AllowDirect: true,
+		Metadata:    object.Metadata,
+		Compression: compression,
 	}
 }

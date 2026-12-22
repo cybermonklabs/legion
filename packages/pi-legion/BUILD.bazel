@@ -157,7 +157,9 @@ _PLUGIN_TOOLS = [
 # packages/envoy/dispatch-e2e and its lock (packages/dispatch/e2e/run-server.sh), which only the two
 # .gitignore files keep out of that key. The scorer reads these and runs no Go.
 _RIG_DATA = _PLUGIN_DATA + [
-    "//:reads_pi_legion",
+    # scripts/skill-scenarios/rig.test.ts's judge-omp rows (rig.sh's judge_profiles) and its
+    # controller profile row (cmd_profile) copy this repository's Oh My Pi pin.
+    "//:.omp-pin",
     "//docs/site:src/content/docs/legion/concepts.md",
     "//packages/dispatch:e2e_files",
     # rig.sh reads the worker image's ARG OMP_SHA256 for the Oh My Pi it installs.
@@ -183,7 +185,7 @@ _GO_TOOLS = ["go"] + _PLUGIN_TOOLS
 _RIG_BINARIES = {
     "SKILL_SCENARIOS_PREBUILT_TEXTS": "//packages/daemon:rig_test_binaries",
     "SKILL_SCENARIOS_PREBUILT_LISTENER": "//packages/envoy/cmd/listener:listener",
-    "SKILL_SCENARIOS_PREBUILT_DISPATCH": "//packages/envoy/cmd/dispatch:dispatch",
+    "SKILL_SCENARIOS_PREBUILT_DISPATCH": "//packages/envoy/cmd/dispatch:dispatch_test_plain",
     "SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS": "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets",
     "SKILL_SCENARIOS_PREBUILT_CONNECTIONS": "//packages/envoy/internal/dispatch/store/cmd/connections:connections",
     "SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST": "//packages/envoy/internal/testnats/cmd/loopbackhost:loopbackhost",
@@ -220,7 +222,7 @@ _RIG_ENV = dict(
 # runs them only under SKILL_SCENARIOS_PREBUILT_KEY, which controller-p0-run.test.ts alone sets,
 # so bun_test's rig rows build theirs with go.
 _ROW_PROGRAMS = {
-    "LEGION_TEST_DISPATCH_SERVER": "//packages/envoy/cmd/dispatch:dispatch",
+    "LEGION_TEST_DISPATCH_SERVER": "//packages/envoy/cmd/dispatch:dispatch_test_plain",
     "LEGION_TEST_LEGION": "//packages/daemon/cmd/legion:legion",
     "SKILL_SCENARIOS_DAEMON_PANE": ":daemon_pane_programs",
     "SKILL_SCENARIOS_LABEL_FEATURES_PROGRAM": ":label_features",
@@ -652,32 +654,8 @@ harness_test(
     data = glob(["scripts/skill-scenarios/**/*.go"]) + ["//:go_work"],
 )
 
-# This package's all_files, context_files and go_files (bazel/go/defs.bzl).
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
-
-# The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
-# under this directory.
-# keep
-filegroup(
-    name = "tree",
-    srcs = [
-        ":all_files",
-    ],
-    visibility = ["//visibility:public"],
-)
-
-# The context_files of every package under this directory, for the image targets whose builds copy
-# it whole: bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the
-# packages under this directory.
-# keep
-filegroup(
-    name = "context_tree",
-    srcs = [
-        ":context_files",
-    ],
-    visibility = ["//visibility:public"],
-)
 
 # The guides' layout target reads this package's architecture.
 exports_files(

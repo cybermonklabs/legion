@@ -79,6 +79,16 @@ var FailedStatuses = []string{"FAILED", "FAILED_TO_BUILD", "FLAKY", "REMOTE_FAIL
 //     before it leaves out a target whose inputs did not read whole and before it cuts the file to
 //     the reader's limit, so neither drops it. The reader names no member from a file that has it:
 //     the cause is unknown.
+//   - oom_kills: how many processes the kernel's out-of-memory killer ended while the leg's Bazel
+//     run lasted, as machine (the rise of /proc/vmstat's oom_kill, the whole runner's) and cgroup
+//     (the rise of the job cgroup's memory.events oom_kill), each null where it could not be read
+//     before and after the run, never 0 for one that could not be read. A rise in either marks the
+//     file infrastructure: such a kill can end the compiler or linker that rules_go's builder runs,
+//     and the builder then exits 1, as it does for a compile error. Absent from a file of a writer
+//     that read no counts.
+//   - oom_control: what the leg's planted kill, which shows each count can see one, did: `ran`, or
+//     `not_run (exit N)` where it could not run (a job container has no systemd) and the counts are
+//     used as read, unproven. Where it ran, a count it did not raise reads as null.
 //   - global_names, global_suffixes: the rule for a file that no graph edge reaches and whose
 //     change can change every target's actions: a path whose base name is one of global_names, or
 //     ends in one of global_suffixes (Bazel's own configuration, the Starlark files that define
@@ -105,20 +115,30 @@ var FailedStatuses = []string{"FAILED", "FAILED_TO_BUILD", "FLAKY", "REMOTE_FAIL
 //     own build failed also has class (the category and code of Bazel's failure detail, as
 //     bazel-cache verdict writes it), infrastructure (whether the writer reads that class as a
 //     failure that does not come from the target's own action exiting with an error: every class
-//     but spawn.NON_ZERO_EXIT) and log (the first line of the failing action's stderr). The reader
-//     names no member from a FAILED_TO_BUILD target that is infrastructure or has no class or no
-//     log: its cause is unknown. A file of a writer before these fields has none, so the same holds
-//     of it.
+//     but spawn.NON_ZERO_EXIT), log (the first line of the failing action's stderr) and exit (the
+//     spawn's exit status, where Bazel's detail gives one). The reader names no member from a
+//     FAILED_TO_BUILD target that is infrastructure, whose exit is 128 or more (a signal ended
+//     the spawn), or that has no class or no log: its cause is unknown. A file of a writer before
+//     these fields has none, so the same holds of it.
 type FailedTargetsFile struct {
 	Version        int            `json:"version"`
 	Complete       bool           `json:"complete"`
 	Reason         string         `json:"reason,omitempty"`
 	Infrastructure string         `json:"infrastructure,omitempty"`
+	OOMKills       *OOMKills      `json:"oom_kills,omitempty"`
+	OOMControl     string         `json:"oom_control,omitempty"`
 	GlobalNames    []string       `json:"global_names"`
 	GlobalSuffixes []string       `json:"global_suffixes"`
 	GlobalDirs     []string       `json:"global_dirs"`
 	Packages       []string       `json:"packages"`
 	Targets        []FailedTarget `json:"targets"`
+}
+
+// OOMKills is a FailedTargetsFile's oom_kills: the rise of each out-of-memory kill count over the
+// leg's Bazel run, nil where the count could not be read.
+type OOMKills struct {
+	Machine *int `json:"machine"`
+	Cgroup  *int `json:"cgroup"`
 }
 
 // FailedTarget is one failed target of a FailedTargetsFile.
@@ -130,6 +150,7 @@ type FailedTarget struct {
 	Class           string   `json:"class,omitempty"`
 	Infrastructure  bool     `json:"infrastructure,omitempty"`
 	Log             string   `json:"log,omitempty"`
+	Exit            int32    `json:"exit,omitempty"`
 }
 
 // MemberChange is one pull request of a group and the files its change touches, as GitHub lists a
@@ -298,14 +319,21 @@ func FindCause(artifacts []FailedJob, members []MemberChange) Cause {
 
 // UnknownBuildFailure says why a target that failed to build shows no failure a member's change
 // made, empty where it shows one or did not fail to build: its class is one the writer reads as
-// infrastructure, or it has no class or no log line to show that its own action exited with an
-// error. FindCause names no member from such a target, and merge-bot-check goal reads it as unread.
+// infrastructure, a signal ended its spawn (exit 128 or more), or it has no class or no log line
+// to show that its own action exited with an error. FindCause names no member from such a target,
+// and merge-bot-check goal reads it as unread.
 func (t FailedTarget) UnknownBuildFailure() string {
 	switch {
 	case t.Status != "FAILED_TO_BUILD":
 		return ""
 	case t.Infrastructure:
 		return fmt.Sprintf("for a cause of infrastructure (%s)", t.Class)
+	case t.Exit > 128 && t.Exit <= 128+64:
+		// 128 plus the number of a Linux signal, 1 to 64, is the exit a shell gives a process that
+		// signal ended.
+		return fmt.Sprintf("when a signal ended it (signal %d, exit %d)", t.Exit-128, t.Exit)
+	case t.Exit >= 128:
+		return fmt.Sprintf("with exit %d, 128 or more, as a signal or a crash leaves it", t.Exit)
 	case t.Class == "":
 		return "with no failure class"
 	case t.Log == "":

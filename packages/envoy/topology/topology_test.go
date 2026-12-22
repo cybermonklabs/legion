@@ -48,20 +48,25 @@ func rowNamed(t *testing.T, name string) topology.Store {
 	return topology.Store{}
 }
 
-// The table holds exactly eight stores and two durables in declaration order, with the declared
-// settings, each row naming its owner and the source of its settings; the revisions subjects
-// lie outside the notification stream's, and the CI events stream's subjects are the CI lane's,
-// which the notification stream does not capture. Dispatch's durable is named by the hub's
-// consumer-name mode, and ClickHouse's under its declared name in every mode. The three rows
-// after the CI events stream are the merge-state and webhook redelivery buckets and the presence
-// bucket's stream, none with a byte limit.
-func TestTheTableDeclaresExactlyTheEightStoresAndTwoDurables(t *testing.T) {
+// The table names exactly ten stores and four durables in declaration order, each row with one
+// kind, an owner and the source of its settings. The rows before intake's hold their declared
+// settings: the revisions subjects lie outside the notification stream's, and the CI events
+// stream's subjects are the CI lane's, which the notification stream does not capture. The three
+// rows after intake's are the merge-state and webhook redelivery buckets and the presence bucket's
+// stream, none with a byte limit.
+func TestTheTableDeclaresExactlyTheTenStoresAndFourDurables(t *testing.T) {
 	t.Parallel()
 	stores := topology.Declared()
 	var names, consumers []string
 	for i, store := range stores {
-		if (store.Stream == nil) == (store.Bucket == nil) {
-			t.Fatalf("row %d sets a stream (%t) and a bucket (%t); a row is exactly one of them", i, store.Stream != nil, store.Bucket != nil)
+		kinds := 0
+		for _, present := range []bool{store.Stream != nil, store.Bucket != nil, store.Object != nil} {
+			if present {
+				kinds++
+			}
+		}
+		if kinds != 1 {
+			t.Fatalf("row %d sets %d store kinds, want one", i, kinds)
 		}
 		names = append(names, store.Name())
 		if store.Owner == "" || store.Source == "" {
@@ -74,17 +79,17 @@ func TestTheTableDeclaresExactlyTheEightStoresAndTwoDurables(t *testing.T) {
 			}
 		}
 	}
-	if want := []string{"ENVOY_CI_REVISIONS", "KV_envoy_listener", "ENVOY_MEASURE", "KV_legion_tasks", "ENVOY_CI_EVENTS", "KV_envoy_merge_state", "KV_envoy_webhook_redelivery", "KV_envoy_presence"}; !slices.Equal(names, want) {
+	if want := []string{"ENVOY_CI_REVISIONS", "KV_envoy_listener", "ENVOY_MEASURE", "KV_legion_tasks", "ENVOY_CI_EVENTS", "ENVOY_INTAKE_DELIVERIES", "OBJ_envoy_intake_bodies", "KV_envoy_merge_state", "KV_envoy_webhook_redelivery", "KV_envoy_presence"}; !slices.Equal(names, want) {
 		t.Fatalf("Declared() names %v, want exactly %v", names, want)
 	}
-	if want := []string{"ENVOY_CI_REVISIONS/dispatch-ci-revisions", "ENVOY_CI_EVENTS/clickhouse-ci"}; !slices.Equal(consumers, want) {
+	if want := []string{"ENVOY_CI_REVISIONS/dispatch-ci-revisions", "ENVOY_CI_EVENTS/clickhouse-ci", "ENVOY_INTAKE_DELIVERIES/envoy-intake-github", "ENVOY_INTAKE_DELIVERIES/envoy-intake-slack"}; !slices.Equal(consumers, want) {
 		t.Fatalf("Declared() declares the consumers %v, want exactly %v", consumers, want)
 	}
 
 	revisions, listener, measure, tasks, ciEvents := stores[0].Stream, stores[1].Bucket, stores[2].Stream, stores[3].Bucket, stores[4].Stream
-	mergeState, redelivery, presence := stores[5].Bucket, stores[6].Bucket, stores[7].Stream
+	mergeState, redelivery, presence := stores[7].Bucket, stores[8].Bucket, stores[9].Stream
 	if mergeState == nil || redelivery == nil || presence == nil {
-		t.Fatalf("rows 5, 6 and 7 are bucket %t, bucket %t and stream %t, want a bucket, a bucket and a stream", mergeState != nil, redelivery != nil, presence != nil)
+		t.Fatalf("rows 7, 8 and 9 are bucket %t, bucket %t and stream %t, want a bucket, a bucket and a stream", mergeState != nil, redelivery != nil, presence != nil)
 	}
 	durable := stores[0].Consumers[0].Config
 	if len(stores[4].Consumers) != 1 {
@@ -156,14 +161,14 @@ func TestTheTableDeclaresExactlyTheEightStoresAndTwoDurables(t *testing.T) {
 		{"envoy_merge_state storage", mergeState.Storage, nats.FileStorage},
 		{"envoy_merge_state replicas", mergeState.Replicas, 3},
 		{"envoy_merge_state byte limit (none)", mergeState.MaxBytes, int64(0)},
-		{"envoy_merge_state owner", stores[5].Owner, "dispatch://INFRA-8494"},
+		{"envoy_merge_state owner", stores[7].Owner, "dispatch://INFRA-8494"},
 		{"envoy_webhook_redelivery bucket", redelivery.Bucket, "envoy_webhook_redelivery"},
 		{"envoy_webhook_redelivery history", redelivery.History, uint8(1)},
 		{"envoy_webhook_redelivery age", redelivery.TTL, 72 * time.Hour},
 		{"envoy_webhook_redelivery storage", redelivery.Storage, nats.FileStorage},
 		{"envoy_webhook_redelivery replicas", redelivery.Replicas, 3},
 		{"envoy_webhook_redelivery byte limit (none)", redelivery.MaxBytes, int64(0)},
-		{"envoy_webhook_redelivery owner", stores[6].Owner, "dispatch://INFRA-7173"},
+		{"envoy_webhook_redelivery owner", stores[8].Owner, "dispatch://INFRA-7173"},
 		{"KV_envoy_presence subjects", presence.Subjects, []string{"$KV.envoy_presence.>"}},
 		{"KV_envoy_presence history", presence.MaxMsgsPerSubject, int64(1)},
 		{"KV_envoy_presence age", presence.MaxAge, time.Hour},
@@ -172,8 +177,8 @@ func TestTheTableDeclaresExactlyTheEightStoresAndTwoDurables(t *testing.T) {
 		{"KV_envoy_presence rollup headers (refused)", presence.AllowRollup, false},
 		{"KV_envoy_presence subject delete marker (none)", presence.SubjectDeleteMarkerTTL, time.Duration(0)},
 		{"KV_envoy_presence byte limit (none)", presence.MaxBytes, int64(-1)},
-		{"KV_envoy_presence owner", stores[7].Owner, "dispatch://INFRA-7053"},
-		{"the three rows' consumers (none)", len(stores[5].Consumers) + len(stores[6].Consumers) + len(stores[7].Consumers), 0},
+		{"KV_envoy_presence owner", stores[9].Owner, "dispatch://INFRA-7053"},
+		{"the three rows' consumers (none)", len(stores[7].Consumers) + len(stores[8].Consumers) + len(stores[9].Consumers), 0},
 	} {
 		if !reflect.DeepEqual(row.got, row.want) {
 			t.Errorf("%s = %v, want %v", row.field, row.got, row.want)

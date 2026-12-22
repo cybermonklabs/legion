@@ -1,0 +1,6 @@
+exit 0
+jobs	pull_request	1
+jobs	merge_group	1
+jobs	push	2
+jobs	workflow_dispatch	1
+jobs	schedule	1
