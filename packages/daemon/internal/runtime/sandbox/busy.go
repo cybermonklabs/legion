@@ -25,7 +25,7 @@ type launchKey struct{}
 // context made from it, is sent again while the API server answers it overloaded (resend). relaunch
 // marks its whole launch, a failed launch's suspension of its Sandbox included (suspendFailedLaunch,
 // bounded by apiTimeout), so every request of a launch waits the server out and none of the
-// runtime's other requests does: a sweep, a claim's suspension and a hello's read each fail on the
+// runtime's other requests does: a sweep, a claim's stop and a hello's read each fail on the
 // answer and are tried again by their own callers.
 func launching(ctx context.Context) context.Context {
 	return context.WithValue(ctx, launchKey{}, true)

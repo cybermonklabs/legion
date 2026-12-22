@@ -454,7 +454,7 @@ func (m *Machine) dropLoggedWake(w *wake, cause wakeDropCause) {
 // wakeDropCause is what dropped a launch that wrote its join line instead of running it, as its
 // drop line names it (dropLoggedWake): the kind of the event whose decision dropped it (kindOf),
 // which names a timer by the timer's kind, so a wake dropped by an operator's retry reads apart from
-// one dropped by a stop, a suspension, the pause gate's own stop or a launch that replaced it; the
+// one dropped by a stop, an end of the session, the pause gate's own stop or a launch that replaced it; the
 // name of the locked section outside Handle that dropped it, which decides no event
 // (Machine.section); or the refusal a turn's lifecycle recheck met (runWake), which the event of
 // that turn's decision does not say.
@@ -585,13 +585,6 @@ func (m *Machine) waitOnMachine(ctx context.Context, waiting *wake) error {
 
 // wakeNow is the wake's turn (TimerWake): the pacer has let the wake's place out, which is the one
 // turn of the pacing the launch takes, and the launch the gate held runs now.
-//
-// Both ways out of a held suspension leave no launch of this refresh owed, so the end of this
-// decision gives the credit of the refresh gate this machine may hold back (endRefreshLane,
-// laneLaunchOwed, dispatch://INFRA-2712 R1): the wake that starts no process is spent where it
-// is read, and the suspension that ends the claim's process lets that process go with the wake
-// it was parked over (endHeld, suspendedFor, letGo). The wake is off the machine either way, and
-// neither arms a retry, which is what that end reads.
 //
 // Two things a launch does before it launches, which together close the window over a process
 // the gate left running (reserveWake), and which runWake below takes for this turn and for an
@@ -806,7 +799,7 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 // it, so an intent put back at the refusal or at the failed write would be dropped as that
 // decision ended and the retry would park under the launch kind after all (endRefreshLane).
 // The closure is what carries it across the probe interval the retry waits out. A retry
-// relaunchLater armed and the machine then drops — by a suspension it ends that claim with at
+// relaunchLater armed and the machine then drops — by an end of the claim's session it makes at
 // that timer instead (relaunchAgain), or with the process it is let go with (letGo) — takes the
 // intent with it, so nothing is left to mark the next launch of this machine, whatever raised
 // it (markPluginRelaunch, commitPluginRelaunch), and the end of that decision gives the credit
@@ -1191,8 +1184,8 @@ func (m *Machine) runParkedLaunchNow(ctx context.Context, ev Event) error {
 // exemptWake draws: the controller's retries, which it asks of as many agents at once as it decides
 // to, keep the turn the pacing gave them and launch at it) of a claim whose launch the pacing or
 // the pause's gate parked over no process, where the state the gate found is one no retry row acts
-// on: queued, which every spawn and the boot's relaunch of an unfinished launch park from;
-// suspended, which a rule's resume parks from; and launching, which a try the pause met after its
+// on: queued, which every spawn, a rule's resume and the boot's relaunch of an unfinished launch
+// park from; and launching, which a try the pause met after its
 // write (pauseHeldTry) and a start whose pod grant the pause met (podStartDue) are held in, their
 // wake already past the pacing (wake.ran), whose run is a fresh try. The claim reads launching for
 // the whole wait, so a person who sees it stuck reaches for `legion claims retry`; refusing that

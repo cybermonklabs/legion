@@ -280,8 +280,8 @@ func (p UndeliveredHookPrompts) Message(issue string) MessagePost {
 //
 // The ask is best effort: the round ends at its bound whether or not the role reads it. So a
 // row whose role no live session holds finishes undelivered, and a row of an update round the
-// claim no longer records, or whose claim the daemon suspended after the row was queued, finishes
-// without a publish (the daemon's updateAsk). The daemon marks a claim asked only once its row's
+// claim no longer records, or whose claim's session the daemon ended after the row was queued,
+// finishes without a publish (the daemon's updateAsk). The daemon marks a claim asked only once its row's
 // publish reached a session, so an ask that finished undelivered is lost, not given, and the
 // daemon's sweep writes the claim a new row of this kind at a later tick. A release's ask is
 // checked against the running release's round instead of the claim's, and marks no claim, and one

@@ -64,7 +64,7 @@ const (
 // person's decision on the agent's ask, and the agent's claim was released then, so the loop gave
 // the decision to nobody else and holds it for the agent's wake (Wake). The wake row then carries
 // the decision (record.AgentMessage's Decision), which goes to the architect or the controller if
-// the claim fails or retires before the row wakes it.
+// the claim fails or is over before the row wakes it.
 //
 // DecisionRelayed is set with HoldsDecision and never changed either: whether the parked-decision
 // relay carries the held decision itself, as the loop read it where it recorded the question

@@ -463,8 +463,8 @@ func endNeverReady(never string) string { return "its agent " + never + ", so th
 // recorded already (EndedWork.Generation), and for a process whose end is decided
 // (Claim.DeathCharged): the decision recorded what that end ended before it decided it, died
 // and endedFromOutside alike, or found nothing worth recording, and that stands through every
-// let-go of that process — the relaunch's, run in the decision or at a wake's turn, a held
-// suspension's, a failure's — and every later report of it. Read again here, the launch's
+// let-go of that process — the relaunch's, run in the decision or at a wake's turn, an end of the
+// session's, a failure's — and every later report of it. Read again here, the launch's
 // activity could answer otherwise than it did for the decision, a store that refuses the read
 // among them, and a role whose death ended nothing worth telling would be told that its process
 // died (queueRelaunch). A verdict that finds the process running clears the decision
@@ -515,7 +515,7 @@ func endNeverReady(never string) string { return "its agent " + never + ", so th
 // sentence, and letGo, which calls this first, ends the mark with the process.
 //
 // It writes nothing itself: the record is a field of the claim, and the let-go's own write — the
-// launch's, the suspension's, the failure's, the retirement's, the death's charge, or the decision
+// launch's, the end of the session's, the failure's, the retirement's, the death's charge, or the decision
 // of an end from outside the pod (endedFromOutside) — carries it, and the untelling with it. So it
 // costs the relaunch one read and waits for nothing else.
 //

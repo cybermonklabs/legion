@@ -365,6 +365,8 @@ func (m *Machine) giveBackHeld() {
 //     refused (PublishUpdateAsk), which the row read again does not hold.
 //   - bootRelaunchOwed: whether the boot's relaunch of a launch it released is still to be
 //     decided, which the row read again does not hold; that relaunch's decision clears it.
+//   - bootRelaunching: whether the decision in flight is one of the boot's relaunch, set and
+//     cleared by that decision's handle (endBootRelaunch), as launchWritten is.
 //   - committing: the answer of the launch of the generation it names and the phase entry of the
 //     task it was read for (roleCommits), which the launch's spec gave or a read of it made. The
 //     row records that launch's process where it names that generation, and that process's task of

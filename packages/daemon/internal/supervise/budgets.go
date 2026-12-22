@@ -450,7 +450,7 @@ func (m *Machine) waitsOutLaunchFailures() bool {
 // held for its failed launches over no process (waitOutLaunchFailures): one a person or the
 // controller asks (RequestAskedRetry), and the start of a person's re-admission
 // (RequestRetry.Readmission), which reaches a held claim where the re-admission fenced off the old
-// generation's suspends of its park (internal/daemon's outbox). The table answers a launching
+// generation's end_session rows of its park (internal/daemon's outbox). The table answers a launching
 // claim's retry "the claim has not failed", but this claim launches nothing only because its
 // launches failed, and such a retry is the reset of that count: so it is made here
 // as it is made of a failed claim (askedRetry, retry), which starts the budget and the window over
@@ -765,7 +765,7 @@ func (m *Machine) turnOpen() bool {
 }
 
 // chargePrompt counts one prompt failure where the policy charges o (Charges), and charges
-// nothing where it does not. At the limit the process is retired — suspended, the session kept —
+// nothing where it does not. At the limit the process is retired — stopped, the session kept —
 // and the same session relaunched, or, once retirements run out too, the claim fails with its
 // prompt count left at the limit, under the prompt budget's own word: what ran out is the
 // retirements, whichever event spent the last of them (CausePromptRetiresExhausted).
@@ -774,7 +774,7 @@ func (m *Machine) turnOpen() bool {
 // relaunch the tree lifecycle refuses is checked before the retirement so the process is kept
 // (checkLaunch): it asks whether the tree may launch at all. And the last retirement fails the claim (fail)
 // rather than relaunching it, which is the budget running out, not an event's charge. A retirement
-// that relaunches and whose suspension fails charges nothing: the next failure reaches the limit
+// that relaunches and whose stop fails charges nothing: the next failure reaches the limit
 // again and tries the retirement again. The last retirement writes the claim failed first, and a
 // stop the runtime then refuses is logged at Error (stopRefusedLine) and sets stopUnconfirmed: the
 // claim stays failed, and nothing tries the stop again (stopRecorded).

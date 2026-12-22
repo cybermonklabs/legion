@@ -15,8 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
-// The jj and git plumbing the shim runs over an issue workspace (internal/shim), the idle release's
-// read of the workspace's unpushed work among it: one runner, so every command of it stops the same
+// The jj and git plumbing the shim runs over an issue workspace (internal/shim), the workspace
+// check's read of the workspace's unpushed work among it: one runner, so every command of it stops the same
 // way at its budget's end and every failure names the stale git locks it hit.
 
 // OutputLines is out's non-empty lines, trimmed: what a jj or git command's output is read as,
