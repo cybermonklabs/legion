@@ -24,3 +24,10 @@ go_binary(
     embed = [":tagged-tests_lib"],
     visibility = ["//visibility:public"],
 )
+
+sh_test(
+    name = "ci_oom_kill_control",
+    size = "small",
+    srcs = ["ci-oom-kill-control.sh"],
+    tags = ["manual", "no-sandbox"],
+)
