@@ -179,15 +179,17 @@ theorem actual_rejoin_removes_occupants (x : Stepping) (i : Nat) (hk : x.s.runni
   simp only [hi, hv, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte, emit, clearRejoinedRound_eq]
   exact retired_task_absent _ _ (by rw [mootOwed_eq]; exact hk)
 
-/-- While a task verifies, a holdable attester waits for verification instead of rejoining. No occupant is removed
-and no join or other effect is emitted. -/
+/-- While a task verifies, the rejoin defers. A new wait clears the attester's occupant (`attest.go:1268`);
+an existing wait leaves it alone. Neither branch emits an effect. -/
 theorem actual_rejoin_waits_for_verifying (x : Stepping) (i : Nat) (hv : aTaskVerifies x.s.tasks = true)
     (hi : implements (x.s.tasks.getD i default) = false)
     (hs : (stepAt (x.s.tasks.getD i default) (firstAttesting (x.s.tasks.getD i default))).2 = true)
     (hh : holdable (x.s.tasks.getD i default) = true) :
     let out := rejoinAttester x i
     (out.s.tasks.getD i default).wait = WaitVerifying ∧
-      out.s.runningAgents = x.s.runningAgents ∧ out.effects = x.effects := by
+      out.s.runningAgents = (if (x.s.tasks.getD i default).wait = WaitVerifying then x.s.runningAgents
+        else (forgetRunningAgent x (x.s.tasks.getD i default).id).s.runningAgents) ∧
+      out.effects = x.effects := by
   have he : rejoinAttester x i = waitVerifying x i := by
     unfold rejoinAttester
     dsimp only [Id.run, pure, bind]
@@ -202,12 +204,24 @@ theorem actual_rejoin_waits_for_verifying (x : Stepping) (i : Nat) (hv : aTaskVe
     · exact h
     · rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none h] at hh
       exact absurd hh (by decide)
-  change ((rejoinAttester x i).s.tasks.getD i default).wait = WaitVerifying ∧
-    (rejoinAttester x i).s.runningAgents = x.s.runningAgents ∧ (rejoinAttester x i).effects = x.effects
+  have hwritten : ((waitVerifying x i).s.tasks.getD i default).wait = WaitVerifying := by
+    rw [waitVerifying_getD_self x i hl, verifyingHeld, if_pos hh]
+  dsimp only
   rw [he]
-  refine ⟨?_, ?_⟩
-  · rw [waitVerifying_getD_self x i hl, verifyingHeld, if_pos hh]
-  · rcases waitVerifying_cases x i with h | ⟨-, h⟩ <;> rw [h] <;> exact ⟨rfl, rfl⟩
+  refine ⟨hwritten, ?_⟩
+  by_cases hw : (x.s.tasks.getD i default).wait = WaitVerifying
+  · have hskip : skipWaitVerifying (x.s.tasks.getD i default) = true := by
+      simp only [skipWaitVerifying, hw, beq_self_eq_true, Bool.or_true]
+    have hstay : waitVerifying x i = x := by
+      unfold waitVerifying
+      rw [if_pos hskip]
+    rw [hstay, if_pos hw]
+    exact ⟨rfl, rfl⟩
+  · rcases waitVerifying_cases x i with h | ⟨-, h⟩
+    · rw [h] at hwritten
+      exact (hw hwritten).elim
+    · rw [h, if_neg hw]
+      exact ⟨rfl, rfl⟩
 
 private def rejoinWhileVerifying (verifying : Bool) : State :=
   let s := rejoinBefore true
@@ -222,7 +236,7 @@ theorem verifying_defers_rejoin :
     x.s.runningAgentsKnown = true ∧ implements task = false ∧
       (stepAt task (firstAttesting task)).2 = true ∧ aTaskVerifies x.s.tasks = true ∧
       (out.s.tasks.getD 0 default).wait = WaitVerifying ∧
-      attester ∈ out.s.runningAgents ∧ attester.task = task.id := by
+      attester ∈ x.s.runningAgents ∧ attester ∉ out.s.runningAgents ∧ attester.task = task.id := by
   decide +kernel
 
 theorem verifying_deferral_control :
@@ -231,6 +245,17 @@ theorem verifying_deferral_control :
     aTaskVerifies x.s.tasks = false ∧ (out.s.tasks.getD 0 default).wait = WaitJoin ∧
       out.s.runningAgents = [] := by
   decide +kernel
+
+/-- A passed task already waiting for verification is not held a second time. -/
+theorem already_verifying_wait_control :
+    let x := atEvent (rejoinWhileVerifying true)
+    let t := { x.s.tasks.getD 0 default with state := TaskPassed, wait := WaitVerifying }
+    let b := { x with s.tasks := x.s.tasks.set 0 t }
+    t.state = TaskPassed ∧ holdable t = true ∧ aTaskVerifies b.s.tasks = true ∧ implements t = false ∧
+      (stepAt t (firstAttesting t)).2 = true ∧ b.s.runningAgents = [attester] ∧
+      (forgetRunningAgent b t.id).s.runningAgents = [] ∧ rejoinAttester b 0 = b := by
+  refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
+    by decide +kernel, by decide +kernel, by decide +kernel, rfl⟩
 
 /-- Dropping the occupant removal from the actual rejoin leaves an occupant on a task waiting for its join. -/
 theorem transition_and_plant :
@@ -264,6 +289,12 @@ info: 'Workflow.Faults.StaleAgentReservations.verifying_deferral_control' depend
  Quot.sound]
 -/
 #guard_msgs in #print axioms verifying_deferral_control
+/--
+info: 'Workflow.Faults.StaleAgentReservations.already_verifying_wait_control' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms already_verifying_wait_control
 /-- info: 'Workflow.Faults.StaleAgentReservations.transition_and_plant' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms transition_and_plant
 
