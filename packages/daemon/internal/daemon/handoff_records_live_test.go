@@ -111,8 +111,9 @@ type handoffRecordsLive struct {
 // TestHandoffRecordsLive drives the proof's steps against one booted daemon and one Dispatch.
 // A10 runs after the others, since it stops Dispatch under the daemon, and the retry of its
 // completion last.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestHandoffRecordsLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newHandoffRecordsLive(t)
 	r.step("a6-a-40kb-handoff-reads-back-byte-identical-two-writes-are-versions-1-and-2", r.a6RoundTrip)
@@ -1324,10 +1325,11 @@ func (d *handoffDispatch) do(request *http.Request) (int, []byte) {
 
 // handoffDispatchIssue is the part of a Dispatch issue the seed copies into the daemon's record.
 type handoffDispatchIssue struct {
-	Title   string `json:"title"`
-	Status  string `json:"status"`
-	Rank    string `json:"rank"`
-	LastSeq int64  `json:"last_seq"`
+	Title             string `json:"title"`
+	Status            string `json:"status"`
+	Rank              string `json:"rank"`
+	LastSeq           int64  `json:"last_seq"`
+	PrimaryArtifactID string `json:"primary_artifact_id"`
 }
 
 func (d *handoffDispatch) issue(key string) handoffDispatchIssue {

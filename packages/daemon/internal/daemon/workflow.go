@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -63,7 +64,7 @@ type workflowRuntime struct {
 	// route, never to the controller; without a topic they are logged as undelivered.
 	alerts *alertline.Route
 	// Nil for a workflow that authenticates with dispatch_token_file.
-	putProjectController func(context.Context, string, *string, int64) (dispatch.ProjectControllerRecord, error)
+	putProjectController func(context.Context, string, dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error)
 	// controllerP0 is `controller_p0`, which each outbox's controller publication reads.
 	controllerP0 bool
 	// recordStore is the Postgres store openWorkflow builds records over (projectRecords), kept so
@@ -258,6 +259,14 @@ type workflowRuntime struct {
 	// the reading. Nil where release is off and in a test that builds the runtime by hand, which
 	// reads as no drift.
 	idleRepositoryDrifted func(ctx context.Context, issue string) bool
+	// releaseMark is the daemon's project release mark, set by attach: while it holds, the idle and
+	// unowned ticks decide no pod (idlePass) and the wakes fire nothing (wakePass). Nil, in a test
+	// that builds the runtime by hand, holds nothing.
+	releaseMark *projectRelease
+	// releaseStopped is the claims a boot found stopped by a project release whose sessions do not
+	// hold their roles yet, the set attach also gives the outbox: a claim's turn or failure takes
+	// it out (claimDurableState). Nil, in a test that builds the runtime by hand, holds no claim.
+	releaseStopped *releaseStoppedClaims
 	// now is the daemon's one clock (overrides.clock, the machines' clock, the wall clock in
 	// production), which the engine stamps its deadlines with (workflow.Config.Clock) and the
 	// idle, wake and stuck passes read their now from, so a test clock moves all of them
@@ -1053,27 +1062,20 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	}
 	// The reconcile is its own transaction, so it owns the commit hooks its admission and workflow
 	// changes register (pg.OnCommit), as ApplyFact does for a fact, and it records issues, so it
-	// takes the lock every fact applies under: a read of the live records for the repository
-	// caches (refreshLive) never publishes over an issue it is recording. It settles the runs its
-	// writes end as a fact does (intake.OpenSettlers), before it commits.
-	// Keep the fact turn until the listing's pass report reaches the owed-pass timer, before
-	// another fact takes its turn.
-	turn, err := w.pool.FactTurn(ctx)
-	if err != nil {
-		return nil, nil, fmt.Errorf("wait for the reconcile's fact turn: %w", err)
-	}
-	defer turn()
+	// runs under the project barrier held exclusive, as every fact does: a read of the live records
+	// for the repository caches (refreshLive) never publishes over an issue it is recording. It
+	// settles the runs its writes end as a fact does (intake.OpenSettlers), before it commits. The
+	// listing's pass report reaches the owed-pass timer before the runner releases the pool's fact
+	// gate (intake.OnCommitBeforeNextFact), before another fact takes the gate.
 	var refused []string
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(ctx, w.pool, "reconcile admission", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		refused = nil
 		ctx, settle := intake.OpenSettlers(ctx, w.handlers...)
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return fmt.Errorf("serialize the reconcile with every fact: %w", err)
-		}
 		// The boot's whole listing refills the project's rows of the copy of Dispatch's issues
 		// where the project's mark asks for it (record.Store.TakeDispatchRefill): the first boot
 		// of a project on the release of 20261120055717_dispatch_issue_value_sequences empties
 		// the project's rows here, and the mirror below fills them from this listing, so the
-		// empty, the fill and the mark's stamp commit together, under the fact lock and before
+		// empty, the fill and the mark's stamp commit together, under the barrier and before
 		// admission's pass, the boot's first decision. A transaction that fails leaves the mark,
 		// and the next attempt refills. A recovery's listing is a part of the project, and it
 		// never refills. Dispatch deletes no issue and moves none to another project, and the
