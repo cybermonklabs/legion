@@ -862,7 +862,7 @@ theorem waiters_removeAgentWait (st : Stepping) (i : Nat) {tail : List Effect} :
 theorem keeps_forgetRunningAgent (st : Stepping) (task : String) : Keeps st (forgetRunningAgent st task) := by
   unfold forgetRunningAgent
   repeat' split
-  all_goals exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, WaitersFrom.refl _ _, ⟨rfl, rfl⟩⟩
+  all_goals exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, WaitersFrom.refl _ _, rfl⟩
 
 theorem forgetRunningAgent_tasks (st : Stepping) (task : String) :
     (forgetRunningAgent st task).s.tasks = st.s.tasks := (keeps_forgetRunningAgent st task).tasks
@@ -871,7 +871,7 @@ theorem keeps_rememberRunningAgent (st : Stepping) (t : Task) (step : LineStep) 
     Keeps st (rememberRunningAgent st t step claim) := by
   unfold rememberRunningAgent
   repeat' split
-  all_goals exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, WaitersFrom.refl _ _, ⟨rfl, rfl⟩⟩
+  all_goals exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, WaitersFrom.refl _ _, rfl⟩
 
 theorem keeps_rememberHeldRetroAgent (st : Stepping) (task : String) :
     Keeps st (rememberHeldRetroAgent st task) := by
@@ -880,7 +880,7 @@ theorem keeps_rememberHeldRetroAgent (st : Stepping) (task : String) :
   all_goals first | exact Keeps.refl _ | exact keeps_rememberRunningAgent _ _ _ _
 
 theorem keeps_removeAgentWait (st : Stepping) (i : Nat) : Keeps st (removeAgentWait st i) :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, waiters_removeAgentWait st i, ⟨rfl, rfl⟩⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, waiters_removeAgentWait st i, rfl⟩
 
 theorem keeps_setAgentWaitFailure (st : Stepping) (episode : Core.EffectID) (failed : FailedInput) :
     Keeps st (setAgentWaitFailure st episode failed) := by
@@ -894,7 +894,7 @@ theorem keeps_setAgentWaitFailure (st : Stepping) (episode : Core.EffectID) (fai
     split
     · intro r hr
       cases hr
-      refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun x hx => Or.inl ?_, ⟨rfl, rfl⟩⟩
+      refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun x hx => Or.inl ?_, rfl⟩
       rcases List.mem_or_eq_of_mem_set hx with hx | rfl
       · exact ⟨x, hx, SameStart.refl x⟩
       · exact ⟨w, hwm, rfl, rfl, rfl, rfl, rfl⟩
@@ -2948,13 +2948,13 @@ theorem report_cases (s : State) (r : Report) :
 
 theorem ok_init (t : Core.Time) (he : e.kind = EventReport) : Ok s e s.applied { s, effects := [], «at» := t } :=
   ⟨rfl, rfl, rfl, good_nil, fun _ ho => Or.inl ho, C5Frames.lines_refl s,
-    by simp [EventPull, he, EventReport, EventPullRequest], waiters_init s [], rfl, ⟨rfl, rfl⟩⟩
+    by simp [EventPull, he, EventReport, EventPullRequest], waiters_init s [], rfl, rfl⟩
 
 theorem ok_initPull (t : Core.Time) (he : e.kind = EventPullRequest)
     (ho : s.ownsPullRequest e.pullRequest.pullRequest = true) :
     Ok s e s.applied { s := { s with pullRequest := e.pullRequest.pullRequest }, effects := [], «at» := t } :=
   ⟨rfl, rfl, rfl, good_nil, fun _ ho => Or.inl ho, C5Frames.lines_refl s,
-    by simp [EventPull, he, ho], waiters_init s [], rfl, ⟨rfl, rfl⟩⟩
+    by simp [EventPull, he, ho], waiters_init s [], rfl, rfl⟩
 
 theorem ok_spend {st : Stepping} {r : Report} (h : Ok s e A st) :
     Ok s e (putApplied st.s.applied { key := r.key, report := r.body }) (spend st r) :=
@@ -2985,7 +2985,7 @@ theorem ok_takenWith {t : Core.Time} {row : Row} (hT : Taken s e.report) (he : e
     Ok s e (putApplied s.applied { key := e.report.key, report := e.report.body }) (takenWith s t e.report row) := by
   unfold takenWith
   rw [closeOwed_eq]
-  refine ⟨rfl, rfl, rfl, ⟨?_, ?_, ?_⟩, ?_, C5Frames.lines_refl s, ?_, waiters_init s _, rfl, ⟨rfl, rfl⟩⟩
+  refine ⟨rfl, rfl, rfl, ⟨?_, ?_, ?_⟩, ?_, C5Frames.lines_refl s, ?_, waiters_init s _, rfl, rfl⟩
   · simp only [List.nil_append]
     exact paired_closes
   · intro f hf _
@@ -3053,7 +3053,7 @@ theorem ReachAt.ok {t : Core.Time} {st : Stepping} (hT : Taken s e.report) (he :
   | returnWork c reason n w hp =>
     refine Ok.returnWork (Pre.ok hT he hp) fun hd => ?_
     obtain ⟨hti, h1, h2, h3⟩ := pre_src hT hp hd
-    refine ⟨⟨he, hT, hp.kept.2.1⟩, hti, Or.inl ⟨he, hT, Or.inl ⟨h1, ?_⟩⟩,
+    refine ⟨⟨he, hT, hp.kept.2⟩, hti, Or.inl ⟨he, hT, Or.inl ⟨h1, ?_⟩⟩,
       Or.inl ⟨he, hT, Or.inl ⟨h1, Or.inl (by rw [h2])⟩⟩⟩
     unfold returnPlace
     dsimp only
@@ -3065,7 +3065,7 @@ theorem ReachAt.ok {t : Core.Time} {st : Stepping} (hT : Taken s e.report) (he :
   | settleRound row before at' c n w hp =>
     refine Ok.settleRound (Pre.ok hT he hp) fun hd => ?_
     obtain ⟨hti, h1, h2, h3⟩ := pre_src hT hp hd
-    refine ⟨⟨he, hT, hp.kept.2.1⟩, hti, Or.inl ⟨he, hT, Or.inl ⟨h1, Or.inl (by rw [h2])⟩⟩,
+    refine ⟨⟨he, hT, hp.kept.2⟩, hti, Or.inl ⟨he, hT, Or.inl ⟨h1, Or.inl (by rw [h2])⟩⟩,
       Or.inl ⟨he, hT, Or.inl ⟨h1, ?_⟩⟩⟩
     unfold returnPlace
     dsimp only

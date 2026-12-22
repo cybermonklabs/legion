@@ -494,7 +494,7 @@ theorem report_refuses_main {s : State} {t : Core.Time} {r : Report} (hJ : Workf
     (hall : ∀ id ∈ failureNames s r, onMain (taskOf s.tasks id).1 = true) :
     Refusal s r (report s t r) := by
   have hRL : RefusedLater s r := by
-    refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ?_))))
+    refine Or.inr (Or.inr (Or.inr (Or.inl ?_)))
     have fc : Case.current s r = true := hC
     have hg : s.attests = true ∧ isStepPlace (Case.task s r) (Case.task s r).«at» = true := by
       revert hn
