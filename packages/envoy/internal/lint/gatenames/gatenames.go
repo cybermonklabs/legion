@@ -9,8 +9,7 @@
 // build leaves out included. The rule reads declarations of functions, methods, fields, variables,
 // constants and types from types.Info.Defs for compiled files and from syntax for ignored Go
 // files. Test declarations stay in the builds that reach their test package. The rule also admits
-// the names gatenames.TSGateNames lists (TestEveryTSGateNameIsDeclared in
-// internal/dispatch/api/comment_names_test.go reads the .ts and .tsx files it names).
+// the names gatenames.TSGateNames lists.
 // A comment may cite checks of any package its judging build reaches. A name declared nowhere
 // is a comment that outlived its code, and the reader it misleads cannot tell which. The rule does
 // not read what a comment claims: a comment that names only existing things passes, whatever it
@@ -81,13 +80,9 @@ const (
 	rootPackage     = report.ModulePath + "/cmd/dispatch"
 )
 
-// TSGateNames is each refuse… or within… name that a comment of api cites and that only a .ts or
-// .tsx file of the repository declares, keyed by the name, with that file's path from the
-// repository's root. TestEveryTSGateNameIsDeclared (internal/dispatch/api/comment_names_test.go)
-// reads each file it names, refuses one that is no .ts or .tsx file, and finds the name declared
-// there outside comment lines; under Bazel that test reads only the files its target declares, so
-// whoever adds an entry adds its file to api_test's data, which the part that runs the test
-// (api_no_database_test) inherits.
+// TSGateNames is each refuse… or within… name that a comment of api may cite although no Go package
+// declares it, keyed by the name, with the path of the .ts or .tsx file that declares it. The rule
+// admits each key as written; nothing reads the paths or checks that a file declares its name.
 var TSGateNames = map[string]string{}
 
 var (
