@@ -480,7 +480,7 @@ answers its URL and the agent bearer token it minted for the run. Among the test
 `src/__tests__/moved-approval-advice.live.test.ts` proves the moved-approval line of a document
 write's advice the same way, `src/__tests__/comment-mention.live.test.ts` proves a comment's
 `--mention`, `src/__tests__/result-role.live.test.ts` proves that the CLI sends no role, that a
-recorded result stores the role its session holds on the issue and not a role the request names,
+recorded result stores the role its session holds on the issue,
 and what the CLI prints of it, `src/__tests__/typed-block-insert.live.test.ts` proves that
 `dispatch doc-edit`'s insert anchored on a paragraph of a requirement lands inside that
 requirement, and `src/__tests__/retired-document-read.live.test.ts` proves the reads of a retired

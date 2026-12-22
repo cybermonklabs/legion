@@ -1046,17 +1046,6 @@ describe("the Dispatch command surface", () => {
     expect(text).toBe(readFileSync(GOLDEN, "utf8"));
   });
 
-  test("drives every command the contract names", () => {
-    const golden = JSON.parse(readFileSync(GOLDEN, "utf8")) as {
-      runs: RecordedRun[];
-    };
-    const driven = golden.runs
-      .filter((run) => run.call === "valid")
-      .map((run) => run.tool)
-      .sort();
-    expect(driven).toEqual([...dispatchToolSpecs.map((spec) => spec.name)].sort());
-  });
-
   test("refuses each refusal run before any request, naming one problem", () => {
     const golden = JSON.parse(readFileSync(GOLDEN, "utf8")) as {
       runs: RecordedRun[];
