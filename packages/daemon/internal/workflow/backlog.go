@@ -39,6 +39,19 @@ func (e *Engine) ObserveBacklog(ctx context.Context, tx pgx.Tx, issue record.Iss
 			return true, err
 		}
 	}
+	if !wanted && issue.BacklogAt != nil && !record.InWorkflow(issue) {
+		// A person's done, icebox or triage took the issue out of the workflow while its stop was
+		// still owed (the branch above keeps that stop running). The later person's action wins, so
+		// a move back into the workflow after it is no return from backlog: it re-admits the issue,
+		// as any such move of an issue out of the workflow does, and the episode ends here. The
+		// stop's row then finds no episode and acts on nothing; the leave's own rows end the run's
+		// writers. Kept, the episode would hold the re-admission back and return the closed run
+		// through admission once the stop ended.
+		if _, err := tx.Exec(ctx, `update issues set backlog_at = null, backlog_stopped = false where key = $1`, issue.Key); err != nil {
+			return true, err
+		}
+		return false, nil
+	}
 	if issue.Phase == phase.Done && issue.BacklogAt == nil && !ancestor {
 		return false, nil
 	}
