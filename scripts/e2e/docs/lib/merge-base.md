@@ -10,3 +10,4 @@ Otherwise it fetches SHA from `origin`: `--depth=1` into a shallow checkout, and
 It returns the fetch's status, so each caller prints its own refusal.
 
 [`lib/merge-base.test.ts`](../../lib/merge-base.test.ts) runs it against a local bare repository served as GitHub serves one (`uploadpack.allowFilter`), from a one-commit-deep clone of a branch that left `main` two commits back, and for a head that is `main`'s own commit and one that `origin` does not have.
+It runs `fetch_base_commit` for `main`'s tip from that clone, which stays shallow and holds the commit one deep, and from a whole clone of the branch alone, which stays whole and holds the commit's history (INFRA-2257: a depth would make a shared clone shallow for every worktree of it).

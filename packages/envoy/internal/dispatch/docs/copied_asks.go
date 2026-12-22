@@ -422,8 +422,8 @@ func owedCopiesOf(ctx context.Context, tx pgx.Tx, ahead *blockWriteReads, docume
 // within one session), and returns, sorted and once each, every other document of each document's
 // owner whose latest version holds the block of one of that document's asks with no ask of its own
 // under that block's id (copiesOf). A document's latest version is read for the block's opener as
-// copyOpenerArgs spells it, from pmdoc.WaitingOpenerMark on. One that quotes the opener elsewhere,
-// in code, is settled for nothing.
+// copyOpenerArgs spells it, from pmdoc.WaitingOpeners. One that quotes the opener elsewhere, in
+// code, is settled for nothing.
 // The caller has taken no pending row and appended no event. A copy's settlement waits on the row
 // this marks holding its own owner lock and room lock, which the caller never takes, and deletes
 // its own row before it appends an event, so the two can wait on each other in only one direction.
@@ -549,27 +549,13 @@ func copiesStatement(document documentAsks) (string, []any, bool) {
 }
 
 // copyOpenerArgs is what owedCopiesQuery binds for the openers of the ask blocks under blockIDs,
-// as the two lists it pairs by position: the LIKE patterns of each block's opener, and the block's
-// id once for each pattern. A waiting type's opener matches one of its two patterns: the opener
-// mark, the id as pmdoc.TypedBlockIDAttribute writes it, then a space before the next attribute
-// or the closing brace. The last character keeps a longer id from matching.
+// as the two lists it pairs by position: the LIKE patterns of each block's openers
+// (pmdoc.WaitingOpeners), and the block's id once for each pattern.
 func copyOpenerArgs(blockIDs ...string) (ids, patterns []string) {
-	ends := [...]string{` %`, `}%`}
-	waiting := pmdoc.WaitingTypes()
-	prefixes := make([]string, len(waiting))
-	for i, typeName := range waiting {
-		prefixes[i] = "%" + likeLiteral(pmdoc.WaitingOpenerMark(typeName))
-	}
-	count := len(ends) * len(blockIDs) * len(prefixes)
-	ids = make([]string, 0, count)
-	patterns = make([]string, 0, count)
 	for _, blockID := range blockIDs {
-		id := likeLiteral(pmdoc.TypedBlockIDAttribute(blockID))
-		for _, prefix := range prefixes {
-			for _, end := range ends {
-				ids = append(ids, blockID)
-				patterns = append(patterns, prefix+id+end)
-			}
+		for _, opener := range pmdoc.WaitingOpeners(blockID) {
+			ids = append(ids, blockID)
+			patterns = append(patterns, "%"+likeLiteral(opener)+"%")
 		}
 	}
 	return ids, patterns

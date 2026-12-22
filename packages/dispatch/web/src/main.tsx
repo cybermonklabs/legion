@@ -11,6 +11,7 @@ import { oneTaskNotifications } from "./api/notify-scheduler";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "./api/query-client";
 import { App } from "./app";
 import { KeepNewIssuePage } from "./features/issue-page/new-page-parameter";
+import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 import {
   DeploymentResilience,
   installChunkFailureRecovery,
@@ -20,7 +21,7 @@ import { observeBrowserTimings } from "./lib/browser-timings";
 import { observeFirstLoadPresses } from "./lib/first-load";
 import { observeResourceReads } from "./lib/read-observation";
 import { loadRum, readRumConfig } from "./lib/rum";
-import { preloadRouteAt } from "./route-table";
+import { preloadRoute, routeAt } from "./route-table";
 import "./styles.css";
 
 // TanStack Query tells each query's observers in a timer of its own, so each can force a React
@@ -42,8 +43,13 @@ installChunkFailureRecovery();
 // The page at this address loads beside the sign-in read, after the chunk failure handler is in
 // place, rather than once the shell first draws it: a page whose code the browser holds then draws
 // in the shell's first render, with no loading view and no wait for React's retry throttle after
-// one (`preloadRouteAt`, `route-table.tsx`).
-void preloadRouteAt(window.location.pathname);
+// one (`preloadRoute`, `route-table.tsx`). A page whose first screen draws Markdown starts the
+// Markdown engine's load here too, so the engine downloads beside the page's own chunk and before
+// its reads; a page that draws none downloads none of it. The shell starts it after a move inside
+// the app (`app.tsx`).
+const firstRoute = routeAt(window.location.pathname);
+void preloadRoute(firstRoute);
+if (firstRoute?.markdown) void warmMarkdownRenderer().catch(() => undefined);
 
 // A first load's record is written whether or not RUM tracks, and starts at the press that
 // opened its tab, so the page keeps its presses, and counts the answers its elements fetch,

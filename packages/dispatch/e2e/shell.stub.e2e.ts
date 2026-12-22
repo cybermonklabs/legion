@@ -1,9 +1,12 @@
 /** @stack stub
- *  What the application shell draws when its own assets fail to download, and what it reserves
- *  for the rails beside a route.
+ *  What the application shell draws when its own assets fail to download, what it reserves for
+ *  the rails beside a route, and which of its lazy chunks a page's first load fetches: the
+ *  margin's code only on a route where the margin draws, and the Markdown engine's only on a
+ *  route whose first screen draws Markdown, where its load starts before the page's own read.
  *
  *  Every row here is about the page: a chunk the browser could not download, a `whoami` the row
- *  itself refuses, a sidebar taller than the viewport, the gutter a route with no margin takes.
+ *  itself refuses, a sidebar taller than the viewport, the gutter a route with no margin takes,
+ *  the files a page fetches.
  *  None of it is a claim about what the server computes, so each runs against a recording rather
  *  than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). Three of
  *  them run with no recording at all, and take no `scene`: their page never reaches the API,
@@ -13,12 +16,20 @@
  */
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { expect } from "@playwright/test";
+import { expect, type Page, type Request } from "@playwright/test";
 
 import { QUERY_RETRY_DELAY_MS } from "../web/src/api/query-client";
-import { createIssue, createProject } from "./api";
+import {
+  createAsk,
+  createIssue,
+  createProject,
+  putArchitectureSource,
+  syncArchitectureSource,
+} from "./api";
+import { seedFakeGithub } from "./fake-github-helpers";
 import { missEntryChunk, pageAssetPath, tabReloads } from "./shell";
 import { stubbed } from "./stub/stub-test";
+import { expectLoadSettled, watchApiRequests } from "./traffic";
 
 declare global {
   interface Window {
@@ -28,18 +39,43 @@ declare global {
   }
 }
 
+/** Core's two issues, one whose code never downloads and one with a margin; a third whose spec
+ *  opens with a heading and holds an ask, which puts it in the Inbox; one architecture component
+ *  of Core's, whose body the Architecture view draws as Markdown; and enough projects that the
+ *  navigation is taller than any viewport under test. The architecture sync is the seeding's own
+ *  check that the component reached the project, and runs in record mode alone. */
 const test = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
   const unreachable = await createIssue({ project: "CORE", title: "Unreachable page" });
   const withMargin = await createIssue({ project: "CORE", title: "Has a margin" });
-  // Enough projects that the navigation is taller than any viewport under test.
+  const markdown = await createIssue({
+    project: "CORE",
+    spec: "# The first heading\n\nThe spec's first paragraph.",
+    title: "Spec drawn as Markdown",
+  });
+  await createAsk(
+    markdown.key,
+    { question: "Does the margin draw here?" },
+    { actor: { id: "e2e-shell", kind: "session" }, as: "agent" }
+  );
+  await seedFakeGithub({
+    "legion/arch": {
+      contents: "read",
+      files: { "platform.md": "---\ntitle: Platform\n---\nEverything that runs.\n" },
+      installation_id: 101,
+    },
+  });
+  await putArchitectureSource("CORE", { branch: "main", repo: "legion/arch" });
+  expect((await syncArchitectureSource("CORE", "legion/arch")).last_error).toBeNull();
   for (let index = 0; index < 17; index += 1) {
     const key = `P${String(index).padStart(2, "0")}`;
     await createProject({ key, name: `Project ${key}` });
   }
   return {
     lastProject: "P16",
+    markdown: markdown.key,
     person: "alice",
+    project: "CORE",
     unreachable: unreachable.key,
     withMargin: withMargin.key,
   };
@@ -334,24 +370,136 @@ test("the sidebar scrolls, so Sign out is reachable with a navigation taller tha
   expect(await page.evaluate(() => window.scrollY)).toBe(0);
 });
 
-// The right gutter is reserved for the collapsed-margin rail, and that rail only exists where
-// the route has a margin. Reading the raw preference instead left 80px of padding on the right
-// of the Inbox, beside nothing.
-test("a route with no margin reserves no gutter for a margin rail", async ({ page, scene }) => {
+/** The chunks of the margin's code and of the Markdown engine, by the name each file starts
+ *  with. */
+const MARGIN_OR_ENGINE =
+  /\/assets\/(Margin|ThreadCard|lib-headless|block-ids|markdown-serializer|proof-schema)-/;
+/** The Markdown engine's largest file, 272,469 of its 397,000 bytes at `main` `e3ffe20c`: a page
+ *  that fetched it has fetched the engine, not only the small module that imports it. */
+const ENGINE = /\/assets\/block-ids-/;
+/** Every file of the engine that `markdown-engine.ts`'s two imports load. */
+const ENGINE_FILES =
+  /\/assets\/(lib-headless|block-ids|empty-list-paragraph|syntax|hard-break-before-html|task-check-outside-item|proof-schema|markdown-serializer)-/;
+
+/** Each request the page sends from now on, in the order the browser sends them. */
+function requestsOf(page: Page): Request[] {
+  const sent: Request[] = [];
+  page.on("request", (request) => sent.push(request));
+  return sent;
+}
+
+/** Waits for the page's first request for the engine and its first `GET` of `readPath` once
+ *  `open` runs, then checks that the engine's request started first. The stub answers each read
+ *  at once from its recording, so the order checked is of the requests' starts. */
+async function expectEngineBefore(
+  page: Page,
+  readPath: string,
+  open: () => Promise<unknown>
+): Promise<Request[]> {
+  const sent = requestsOf(page);
+  const both = Promise.all([
+    page.waitForRequest((request) => ENGINE.test(new URL(request.url()).pathname)),
+    page.waitForRequest(
+      (request) => request.method() === "GET" && new URL(request.url()).pathname === readPath
+    ),
+  ]);
+  await open();
+  await both;
+  const started = sent.map((request) => `${request.method()} ${new URL(request.url()).pathname}`);
+  const engine = started.findIndex((line) => ENGINE.test(line));
+  const read = started.indexOf(`GET ${readPath}`);
+  expect.soft(engine, `${started[engine]} before ${started[read]}`).toBeLessThan(read);
+  return sent;
+}
+
+// One row of five steps, each opening its page with a new load: the gutter a route with no margin
+// reserves, and the four checks of which lazy chunks a first load fetches, which share its 1440 px
+// signed-in page and its seed. The page's routes (the recording's) keep the browser's cache off,
+// so no step reads a file an earlier one fetched. Each check is soft, so a build that breaks one
+// still runs and reports the others. The gutter's step runs last, because it hides the margin
+// and the sidebar, which the page keeps as preferences.
+test("a route with no margin reserves no gutter for a margin rail, and fetches neither the margin's chunks nor the Markdown engine's; on a Markdown route the engine's chunk is requested before the issue read; on the Architecture view of a component the engine is requested before the architecture read; the margin draws on an issue opened after the Inbox", async ({
+  page,
+  scene,
+}) => {
   await page.setViewportSize({ height: 900, width: 1440 });
-  await page.goto(`/issues/${scene.withMargin}`);
-  await page.getByRole("button", { name: "Hide margin" }).click();
-  await expect(page.getByTestId("margin-rail")).toBeVisible();
-  const main = page.getByTestId("main-content");
-  expect(await main.evaluate((node) => getComputedStyle(node).paddingRight)).toBe("80px");
 
-  await page.goto("/");
-  await expect(page.getByTestId("margin-rail")).toHaveCount(0);
-  expect(await main.evaluate((node) => getComputedStyle(node).paddingRight)).toBe("24px");
-  await expect(main).toHaveAttribute("data-shell-layout", "standard");
+  await test.step("a route with no margin and no Markdown fetches neither the margin's chunks nor the Markdown engine's", async () => {
+    const sent = requestsOf(page);
+    const traffic = watchApiRequests(page);
+    await page.goto("/settings");
+    // The page and the shell around it drew, so the margin had its chance to mount: an absence
+    // read off a page that never drew would pass for any build.
+    await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+    await expectLoadSettled(traffic);
+    expect
+      .soft(
+        sent
+          .map((request) => new URL(request.url()).pathname)
+          .filter((path) => MARGIN_OR_ENGINE.test(path))
+      )
+      .toEqual([]);
+  });
 
-  await page.getByRole("button", { name: "Hide sidebar" }).click();
-  await expect(main).toHaveAttribute("data-shell-layout", "full-width");
-  expect(await main.evaluate((node) => getComputedStyle(node).paddingRight)).toBe("24px");
-  expect(await main.evaluate((node) => getComputedStyle(node).paddingLeft)).toBe("80px");
+  // The engine is fetched before the app's first render on a page that draws Markdown
+  // (`main.tsx`), not when the first body draws: a page that waited for its body would fetch it
+  // only after its own read had answered. The step then waits for the page to settle, since the
+  // spec's body comes through the document room, which the stub does not replay. Each file of the
+  // engine is fetched once and answers 200: a second import under another URL would fetch it
+  // again.
+  await test.step("on a Markdown route the engine's chunk is requested before the issue read", async () => {
+    const traffic = watchApiRequests(page);
+    const sent = await expectEngineBefore(page, `/api/v1/issues/${scene.markdown}`, () =>
+      page.goto(`/issues/${scene.markdown}/spec`)
+    );
+    await expectLoadSettled(traffic);
+    const engineRequests = sent.filter((request) =>
+      ENGINE_FILES.test(new URL(request.url()).pathname)
+    );
+    const names = engineRequests.map((request) =>
+      new URL(request.url()).pathname.replace(/-[\w-]{8}\.js$/, "")
+    );
+    expect.soft(names, names.join(", ")).toEqual([...new Set(names)]);
+    for (const request of engineRequests) {
+      expect.soft((await request.response())?.status(), request.url()).toBe(200);
+    }
+  });
+
+  // The Architecture view of a component draws the component's body as Markdown on its first
+  // screen, so the project's own chunk starts the engine's load with the page's first reads
+  // (`ProjectPage.tsx`), before the architecture read starts, rather than once the body mounts
+  // after that read answers.
+  await test.step("on the Architecture view of a component the engine is requested before the architecture read", async () => {
+    await expectEngineBefore(page, `/api/v1/projects/${scene.project}/architecture`, () =>
+      page.goto(`/projects/${scene.project}/architecture?component=platform`)
+    );
+  });
+
+  await test.step("the margin draws on an issue opened after the Inbox", async () => {
+    await page.goto("/");
+    await page.locator(`a[href^="/issues/${scene.markdown}"]`).first().click();
+    await page.getByRole("tab", { name: "Spec" }).click();
+    await expect.soft(page.getByTestId("desktop-margin-shell")).toBeVisible();
+  });
+
+  // The right gutter is reserved for the collapsed-margin rail, and that rail only exists where
+  // the route has a margin. Reading the raw preference instead left 80px of padding on the right
+  // of the Inbox, beside nothing.
+  await test.step("a route with no margin reserves no gutter for a margin rail", async () => {
+    await page.goto(`/issues/${scene.withMargin}`);
+    await page.getByRole("button", { name: "Hide margin" }).click();
+    await expect.soft(page.getByTestId("margin-rail")).toBeVisible();
+    const main = page.getByTestId("main-content");
+    expect.soft(await main.evaluate((node) => getComputedStyle(node).paddingRight)).toBe("80px");
+
+    await page.goto("/");
+    await expect.soft(page.getByTestId("margin-rail")).toHaveCount(0);
+    expect.soft(await main.evaluate((node) => getComputedStyle(node).paddingRight)).toBe("24px");
+    await expect.soft(main).toHaveAttribute("data-shell-layout", "standard");
+
+    await page.getByRole("button", { name: "Hide sidebar" }).click();
+    await expect.soft(main).toHaveAttribute("data-shell-layout", "full-width");
+    expect.soft(await main.evaluate((node) => getComputedStyle(node).paddingRight)).toBe("24px");
+    expect.soft(await main.evaluate((node) => getComputedStyle(node).paddingLeft)).toBe("80px");
+  });
 });

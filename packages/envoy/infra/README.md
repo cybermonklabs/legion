@@ -1080,6 +1080,7 @@ resources each of those is, the sandbox and the public origin in the paragraph u
 | Three Deployments | The app at `replicas` pods, the front door at `frontDoorReplicas` (2 by default) and the listener at `listenerReplicas` (1 by default), each `Recreate` at one pod and `RollingUpdate` (`maxUnavailable: 0`, `maxSurge: 1`) above one, by its own count. An apply waits up to 2,735 seconds for the app Deployment's create or update with the default grace period, through the Deployment's Create and Update timeouts; its delete and every other Deployment keep the provider's default ([The pods](#the-pods)). With `replaceUnderHold: true`, the app and the listener are `Recreate` at any count, with no `rollingUpdate` block, and carry `pulumi.com/skipAwait: "true"`; the front door keeps its strategy ([The consumer-name mode and the writer hold's update rule](#the-consumer-name-mode-and-the-writer-holds-update-rule)). Every pod carries required pod anti-affinity on `kubernetes.io/hostname` and a `topology.kubernetes.io/zone` spread with `minDomains: 2`, both over its own Deployment's pods, and every serving container a startup and a liveness probe ([The pods](#the-pods)). The app's pre-stop wait and termination grace period are `preStopSeconds` and `terminationGracePeriodSeconds`, 5 and 35 seconds by default, around the stop it is built for; the listener has a five-second pre-stop wait and a 40-second grace period for its own. The front door has 60 seconds, for its drain ([The front door](#the-front-door)). Every container has equal requests and limits. A pod template whose Deployment has no PodDisruptionBudget carries `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`; one whose Deployment has a budget does not. | Not built |
 | Up to three PodDisruptionBudgets | `<hostname>` with `appPdbMinAvailable`, `<hostname>-tailnet` with `frontDoorPdbMinAvailable` and `<hostname>-listener` with `listenerPdbMinAvailable`, each over its own Deployment's pods (`app=<name>`) alone, with that `minAvailable` and Kubernetes' default `unhealthyPodEvictionPolicy`, so a drain cannot take that workload below that many ready pods. | Not built |
 | With `mergeWindowImage` only: Deployment, ClusterIP Service and NetworkPolicy `<hostname>-merge-window` | The merge window's conflict worker, `envoy-merge-window` from the image `mergeWindowImage` pins by digest: one pod (16 CPU, 32Gi of memory and 1Gi of ephemeral storage, `Recreate`, probes on `/livez`; at 16 CPU the worker answered one base of cybermonklabs/legion, 14,960 questions, and one of the deployment repository, 8,871 questions, within the evaluator's 5-minute ask bound in each of four runs of each repository, as it did in three more runs on legion bases of 22,318 and 23,079 questions (eleven runs in all), each with a maintenance pass inside the base: `dispatchMergeWindowPod`) that runs as the image's non-root user with a read-only root filesystem, mounts no account token, and holds no Dispatch secret, since each request carries the fetch token it needs. Like the pods of the three Deployments above, it names `priorityClassName` when that input is set, carries the required anti-affinity on `kubernetes.io/hostname` and the `topology.kubernetes.io/zone` spread over its own Deployment's pods, and, with no PodDisruptionBudget, `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`. Its clones live on a generic ephemeral volume of 20Gi at `/var/lib/merge-window`, made and deleted with the pod by the cluster's default StorageClass, because Autopilot rejects a pod with more than 10Gi of ephemeral storage, an `emptyDir` included. The Service serves port 8780 and the policy admits the app's pods alone, since the worker's API has no authentication of its own. The app's `DISPATCH_MERGE_WINDOW_WORKER_URL` is `http://<hostname>-merge-window.<namespace>.svc.cluster.local:8780`. A non-empty `mergeWindowRepos` also renders `DISPATCH_MERGE_WINDOW_REPOS` in the app pod, with the entries joined by commas in input order, and a non-empty `mergeWindowQueueCaps` renders `DISPATCH_MERGE_WINDOW_QUEUE_CAPS` there, its `owner/name=<cap>` entries in the order of the names. The component renders no image pull secret, and the release's first push creates the GHCR package `ghcr.io/cybermonklabs/legion/envoy-merge-window` private, so an organization owner sets that package public after that first push; until then the pod's pull fails and so does the update that renders it. Without `mergeWindowImage`, the worker and the settings are absent. `clusterOnly` refuses `mergeWindowImage`, a non-empty `mergeWindowRepos` and a non-empty `mergeWindowQueueCaps`. | Not built |
+| ServiceAccount `merge-bot-runner` | The merge bot runner's account, rendered with no runner so that the deployment can grant it a Google account of its own, outside this repository, before any runner runs. Its name is fixed, not `<hostname>-merge-bot-runner`, because that grant names it. No pod of the component runs as it, and it automounts no token. With `mergeBotRunnerGoogleServiceAccount` it carries `iam.gke.io/gcp-service-account: <mergeBotRunnerGoogleServiceAccount>`. | Not built |
 
 Five inputs change what the first four rows register:
 
@@ -1511,6 +1512,13 @@ An empty list is the default: the component omits the variable.
 Each name must be one of `mergeWindowRepos`, named once without regard to case; the component refuses any other name and the list with `clusterOnly`.
 
 The [merge bot site guide](https://cybermonklabs.github.io/legion/dispatch/merge-bot/) describes exact groups, staging refs, recovery, retries and landing.
+
+`mergeBotRunnerGoogleServiceAccount` is an optional email of a project-owned Google IAM service account, `<account>@<project>.iam.gserviceaccount.com`.
+The component renders the merge bot runner's ServiceAccount `merge-bot-runner` in its namespace whatever this input holds.
+Set, that ServiceAccount carries `iam.gke.io/gcp-service-account` naming the account, so a pod that runs as it acts as that account through Workload Identity Federation for GKE.
+The deployment grants the account to it outside this repository: `roles/iam.workloadIdentityUser` on the account, for the member `serviceAccount:<project>.svc.id.goog[<namespace>/merge-bot-runner]`.
+Empty is the default: the ServiceAccount carries no annotation.
+The component refuses a person's address, a Compute Engine default account or any other value that is not such an email, and the input with `clusterOnly`.
 
 `databaseVersion` defaults to `POSTGRES_18`, `databaseTier` to `db-custom-4-15360`, `namespace`
 to `dispatch`, and `deletionProtection` to `true`; it sets both Pulumi's own guard and the Cloud SQL
@@ -2205,6 +2213,11 @@ False leaves the variable unset and existing pods unchanged; `clusterOnly` refus
 Leave it false until the rollout prerequisites in `packages/envoy/cmd/dispatch/settings_issue_create.go` hold.
 An image predating the setting ignores it, so deploying the input alone does not establish enforcement.
 
+`nativeRemovalStep`, `false` by default, renders `DISPATCH_NATIVE_REMOVAL_STEP` on the `envoy-dispatch` container in every mode that runs Dispatch: `on` when true, `off` otherwise.
+The variable is never absent, so that a later Dispatch build that refuses to start without the setting can reach a stack that already renders it; an image that does not read the setting ignores it.
+An unset input renders `off` too, so the first update that renders the variable replaces the app's pods once, as any change to its pod template does.
+`clusterOnly` refuses it, since that mode runs no Dispatch.
+
 `priorityClassName`, `appPdbMinAvailable`, `frontDoorPdbMinAvailable` and
 `listenerPdbMinAvailable` protect the pods from being displaced; with none set the component
 renders no priority class and no budget.
@@ -2433,7 +2446,9 @@ component refuses invalid hostnames, and holds `hostname` to the rule the `outsi
 paragraph above states for each label of that origin's host, since the front door puts
 `<hostname>.<tailnetDnsName>` on a certificate. It refuses a hostname that breaks that rule in
 every mode, so a stack in the cluster-only mode or the sandbox keeps a hostname a front door can
-later serve, and before any resource registers. The component also refuses invalid tailnet DNS
+later serve, and before any resource registers. In every mode it also refuses the hostname
+`merge-bot-runner`: the app runs as ServiceAccount `<hostname>`, so that hostname would make the
+app's account the merge bot runner's. The component also refuses invalid tailnet DNS
 names, tags, image references, a `signInDomain` Dispatch would refuse at its boot (any whose text,
 trimmed of surrounding whitespace as Dispatch trims it, is not a lowercase DNS name in ASCII of two
 labels or more, each of at most 63 characters, at most 253 in all, the rule `signInWorkspaceDomains`
@@ -2945,6 +2960,22 @@ The front door is built only where the tailnet group is set: `tailnetDnsName`, `
 `tailscaleImage`, `frontDoorToolsImage` and exactly one of `tailnetAuthKey` and `tailnetIdentity`.
 With that group unset the component registers none of the front door's pods, Services, policies,
 accounts, Secrets or ConfigMap. The rest of this section is about a deployment that has one.
+
+`tailscaleImage` is the image of each front-door pod's `cert-seed`, `tailscale` and `advertiser`
+containers, and the `tailscale` container's tailscaled serves the front door. Pin
+`ghcr.io/cybermonklabs/legion/frontdoor-tailscale` at a digest that
+`.github/workflows/frontdoor-tailscale-image.yaml` pushed from `main`, not upstream's
+`tailscale/tailscale`. Upstream's Serve proxy keeps Go's transparent decompression on
+(`ipn/ipnlocal/serve.go`, `reverseProxy.getTransport`, in v1.104.7 to at least v1.107.0-pre).
+For a client that sends no `Accept-Encoding`, it asks the app for gzip, decodes the answer and
+keeps the gzip representation's `ETag` on the identity bytes. A conditional read of an answer
+with a strong `ETag`, such as `GET /api/v2/openapi`, then gets the wrong `304` or `200`. That
+image is upstream's image at the same version
+(`packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile`), with only tailscaled
+rebuilt with that decompression off, by upstream's own Go toolchain, whose version output the build
+holds to upstream's, and built for linux/amd64 only, where upstream's index carries other
+platforms too. Its build runs a test that reads each representation through the tailscaled it
+built. Rebuild it, and move this pin, at each Tailscale upgrade.
 
 The front door's `frontDoorReplicas` pods each run a tailnet node of their own, registered under
 the pod's name (`TS_HOSTNAME` from `metadata.name`), and all of them host one Tailscale Service,
@@ -4689,7 +4720,7 @@ tailnet needs the component's own network, since a mount target goes in each sub
 | `databaseMasterSecretProtection` | `key-and-policy` | For a made database: create a key and restrict the managed secret to the bootstrap execution role. `policy` keeps the existing key and adds the policy; `none` makes neither. Refused with `existingDatabaseServer`. See [Safe defaults](#safe-defaults). |
 | `databaseClientImage` | `postgres:16.11-alpine` by the digest the dump runs | The PostgreSQL client the bootstrap and restore run. It must be Alpine-based because the restore runs `apk add aws-cli`. A tag is taken too. See [Safe defaults](#safe-defaults). |
 | `listener` | one of the two | `{listenerArn, loadBalancerArnSuffix, loadBalancerDnsName, loadBalancerSecurityGroupId, rulePriority, hostname}`: an internal load balancer listener Dispatch answers on |
-| `tailnet` | one of the two | `{image, clientSecretArn, tags, hostname, dnsName}`: a Tailscale sidecar serving HTTPS at `dnsName` |
+| `tailnet` | one of the two | `{image, clientSecretArn, tags, hostname, dnsName}`: a Tailscale sidecar serving HTTPS at `dnsName`. Its Serve proxy is the one `gcp:Dispatch`'s front door runs, so upstream's `image` has the same fault: an answer to a client that sends no `Accept-Encoding` carries the gzip representation's `ETag` on the identity bytes ([The front door](#the-front-door)). |
 | `privateDns` | none | `{namespaceId, serviceLogicalName?}`: registers the listener's hostname in your Cloud Map namespace |
 | `agentTokenSecretArn`, `signingKeySecretArn` | random values in secrets it makes | secrets you hold |
 | `githubAppPemSecretArn` + `githubAppClientId` | the GitHub App off | both or neither |
@@ -5171,12 +5202,13 @@ named bucket first, and changes no bucket that is there, so it can run again:
 
 For each absent bucket, the run sends a create with no writer proof
 (`bus.CreateMissingCopiedBucket`). Where a JetStream cluster answers it with `did_create`, the run
-prints `created <bucket> (<n> copies)`. A cluster's answer without `did_create` means the stream is
-already there. The run reads it again: if it matches, the run exits 0, and if it differs, the run
-exits 1 and names each difference. With no lost create answer, the present line is `<bucket>
+prints `created <bucket> (<n> copies)`. A successful cluster reply without `did_create` includes
+the existing stream's configuration. The run compares that configuration without another request.
+If it matches, the run exits 0; if it differs, it exits 1 and names each difference. With no lost
+create answer, the present line is `<bucket>
 present at <n> copies with its own configuration, made by another client after the read: left as
 it is`. After a lost create answer, the run does not say who made the bucket: its own create may
-have made it. The run reads the bucket again the same way when the create's own lookup finds it,
+have made it. The run reads the configuration separately when the create's own lookup finds it,
 or when the server answers "stream name already in use". A standalone server answers two equal
 creates the same, so there the run prints
 `created <bucket> (<n> copies), unless another client created it at the same moment`.
@@ -5276,9 +5308,11 @@ flag and this section.
 
 `envoy-infra topology apply` makes the stores in `topology.Declared()` and compares
 existing stores with their declared settings.
-The table contains `ENVOY_CI_REVISIONS`, its pull durable `dispatch-ci-revisions`, the bucket
-`envoy_listener`, `ENVOY_MEASURE`, the bucket `legion_tasks`, and `ENVOY_CI_EVENTS` with
-ClickHouse's pull durable `clickhouse-ci`.
+The table contains `ENVOY_CI_REVISIONS` with `dispatch-ci-revisions`, the key-value buckets
+`envoy_listener` and `legion_tasks`, `ENVOY_MEASURE`, and `ENVOY_CI_EVENTS` with
+`clickhouse-ci`. It also contains `ENVOY_INTAKE_DELIVERIES` with `envoy-intake-github` and
+`envoy-intake-slack`, and the object store `envoy_intake_bodies`. Apply these intake rows before
+starting the [webhook intake receiver](../cmd/intake-receiver/README.md).
 The revisions stream uses interest retention, file storage, three replicas and discard new.
 It has no age limit: its byte limit is a capacity budget, not an expiry.
 Its durable must exist before publication starts, because interest retention keeps no revision
@@ -5317,14 +5351,15 @@ envoy-infra topology list --json
 `fileStore`, the bytes each hub member's JetStream file store needs for the byte limits of the
 stores that have one, with a tenth more for Raft logs and snapshots (`internal/topology.FileStore`;
 an unbounded bucket adds nothing), and `stores`, each with its `name`, `kind`, `owner`,
-`maxBytes`, `maxMsgs`, `maxAge`, `replicas` and `consumers`.
+`maxBytes`, `maxMsgs`, `maxAge`, `replicas` and `consumers`. The `kind` is `stream`, `bucket`
+(key-value) or `object`; the last two use their backing stream name, `KV_<bucket>` or `OBJ_<bucket>`.
 Without `--json` it is a usage error.
 
-The token identifies a service listed as `topology/-/*=<account>` in `BROKER_NATS_SERVICES`.
-The broker must know the `topology` kind before it can admit the Job.
-On a hub without an auth callout, replace `--token-file` with `--seed-file <path>` and give the
-seeded user a copy of `natsgrant.Topology()` as its permissions.
-Exactly one credential flag is required.
+For a token file, list its service identity as `topology/-/*=<account>` in `BROKER_NATS_SERVICES`.
+To apply from Google Cloud, use `--google-audience <audience>` instead and list the workload's
+service account as `topology/-/*=google:<service account email>`. Use the audience the broker
+verifies for NATS. On a hub without an auth callout, use `--seed-file <path>` and give the seeded
+user a copy of `natsgrant.Topology()` as its permissions. Choose exactly one credential flag.
 `apply` and `check` use the inbox prefix `_INBOX_envoy._topology` (`natsgrant.TopologyInbox`).
 
 `check` reads the configuration of each declared stream and of each declared durable as nats-server returns it, and compares every key of it.
@@ -7190,13 +7225,9 @@ both are asked for by the user `service`, and two entries of one account for tha
 refused at the broker's start, naming both. A broker older than this release refuses to start on
 either entry, as an entry of an unknown kind.
 
-`natsgrant.Topology()` is the grant of the topology service, the provisioning Job that makes and
-checks the stores of the public `topology` table (`envoy-infra topology apply` and `check`,
-below): `ENVOY_CI_REVISIONS` with its durable `dispatch-ci-revisions`, the bucket
-`envoy_listener`, `ENVOY_MEASURE`, the bucket `legion_tasks` and `ENVOY_CI_EVENTS` with its durable
-`clickhouse-ci`. Its lists are built from that
-table (`topology.Declared()`), so a store reaches the grant only through a row of the table. It
-publishes `$JS.API.INFO`; for each declared stream, a bucket's `KV_<bucket>` included,
+`natsgrant.Topology()` is the provisioning grant for the [public topology table](#envoy-infra-topology).
+The authoritative inventory is `envoy-infra topology list --json`. The grant publishes
+`$JS.API.INFO` and, for every declared stream (including `KV_<bucket>` and `OBJ_<bucket>`),
 `$JS.API.STREAM.INFO.<name>`, `$JS.API.STREAM.CREATE.<name>` and `$JS.API.STREAM.UPDATE.<name>`
 by the stream's exact name; and for each declared consumer,
 `$JS.API.CONSUMER.INFO.<stream>.<durable>`, `$JS.API.CONSUMER.CREATE.<stream>.<durable>` and
@@ -7208,11 +7239,11 @@ wildcard over a stream or a consumer and nothing of `ENVOY_NOTIFICATIONS`, and i
 no acknowledgement, no delete of a stream or a consumer, no stored-message get and no direct get.
 What its names do not hold back: a stream create or update carries a configuration of the caller's
 choosing, whose source or republish can read any stream of the account (`released`, above), and a
-consumer create carries one too, so while `dispatch-ci-revisions` or `clickhouse-ci` is absent a
-holder can create it as a push consumer that delivers each revision or CI-lane message to a subject
-of its choosing. NATS checks no
-request's body, so only the provisioning Job's service account holds the kind, and its token
-reaches no serving process; on a hub with no auth callout the same reach is a static user's
+consumer create carries one too, so while a declared durable is absent a holder can create it
+as a push consumer that delivers to a subject of its choosing. This applies to the intake
+route durables as well as to the CI durables. NATS does not restrict the configuration in the
+request body, so only the provisioning Job's service account holds the kind and its token reaches
+no serving process. On a hub without an auth callout the same reach is a static user's
 long-lived seed, whose permissions are a copy of `natsgrant.Topology()`. As every grant that holds
 a JetStream API request, it can have the server publish a JetStream answer on a reply subject of
 its choosing (`released`, above). The table holds every project's revisions, so the grant cannot
@@ -7691,4 +7722,4 @@ Its body-stream message-get and purge calls are stream-wide because NATS cannot 
 The receiver restricts their use to its own attempt objects.
 Its one subscription is `_INBOX_envoy._intake_receiver.>`.
 The grant has no stream creation/update, delivery read, notification or CI-store permission.
-This wrapper creates no deployment or topology; provision the stores separately from `internal/intake/stores.Declared` (or, for test and harness clusters, `go run ./internal/intake/stores/testdata/provision` from `packages/envoy`).
+This wrapper creates no deployment or topology. Provision the canonical `topology.Intake` stores with `envoy-infra topology apply`. For test and harness clusters, run `go run ./internal/intake/stores/testdata/provision` from `packages/envoy`.

@@ -100,32 +100,6 @@ take_census() {
   pass "$1" "envoy-dispatch census --store, run whole, exited $3: $verdict"
 }
 
-# start_nats: builds natsd, packages/envoy's one nats-server for a shell script
-# (internal/testnats/cmd/natsd, the nats-server its go.mod pins, with JetStream on, on a loopback
-# address it claims for itself, 127.0.0.1 off Linux), as scripts/e2e/dispatch-claimant-delivery.sh
-# builds it for its Dispatch, and starts it on a port the kernel picks (-p -1), its store under
-# $work, with -envoy-stream, so ENVOY_NOTIFICATIONS exists before Dispatch starts. It sets
-# $nats_url from the <address>:<port> natsd names on its client line, and its pid joins the fakes'
-# (pids), so stop_processes stops it with them. run-server.sh starts a server's events outbox only
-# for a server it hands a NATS (DISPATCH_E2E_NATS_URLS), and that publisher is the one writer of a
-# role's node and its page beside the row that addresses the role (outbox.deliveredGraph).
-start_nats() {
-  local pid line
-  mkdir -p "$work/bin" "$work/nats-store"
-  go -C "$tree/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd >"$work/natsd-build.log" 2>&1 ||
-    fail setup "build packages/envoy's ./internal/testnats/cmd/natsd" "go build exited non-zero: $(tail -n 20 "$work/natsd-build.log")"
-  "$work/bin/natsd" -envoy-stream -p -1 -store_dir "$work/nats-store" >"$work/nats.log" 2>&1 &
-  pid="$!"
-  pids+=("$pid")
-  await_line setup "start the NATS server" "$pid" "$work/nats.log" 'natsd: provisioned ENVOY_NOTIFICATIONS'
-  line="$(grep -m 1 -E 'Listening for client connections on [^ ]+:[0-9]+$' "$work/nats.log")" ||
-    fail_with_log setup "start the NATS server" "it logged no client address" "$work/nats.log"
-  nats_url="nats://${line##* }"
-  [[ "$nats_url" =~ ^nats://127(\.[0-9]+){3}:[0-9]+$ ]] || fail setup "start the NATS server" "its line reads: $line"
-  readonly nats_url
-  printf '%s: natsd, a NATS server with JetStream, listens on %s (pid %s)\n' "$driver" "$nats_url" "$pid"
-}
-
 # boot_head SECTION NAME: boots this head's server (boot_server) with the run's NATS as its
 # DISPATCH_E2E_NATS_URLS, which run-server.sh hands it as NATS_URLS, so its events outbox
 # publishes and writes what a delivery states in the store, as a deployment's does. The base build
