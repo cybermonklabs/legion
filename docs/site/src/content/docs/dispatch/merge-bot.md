@@ -800,17 +800,18 @@ go run ./cmd/merge-groups --repo <clone> --main <default-branch-tip> \
 ```
 
 If the base contains several planned chains, include their links in landing order.
-The planner does not reapply a landed lower layer if its recorded squash is already in the
+The planner never reapplies a landed lower layer. It checks for its recorded squash in the
 candidate's shared fork with the chain or default branch, even if a later commit reverted it.
 It leaves the candidate out in these cases:
 
-- The candidate shares a commit with the chain from before the squash of a landed lower layer,
+- The candidate's shared fork does not contain the squash of a landed lower layer,
   or it has a landed lower layer but no single shared fork at or after its fork from `--main`.
   With `base-conflict` and `merge-base`, merge the current `--base` into the candidate's branch.
   `members` names the landed lower layer.
 - An active lower layer anywhere in the stack is itself on a landed pull request. With
-  `base-conflict` and `merge-base-branch`, `members` names that active layer. Once it lands,
-  merge its branch or the current `--base` into the candidate's branch.
+  `base-conflict` and `merge-base`, `members` names that active layer. Once it lands, merge
+  the current `--base` into the candidate's branch. Merging the lower branch does not bring in
+  its squash.
 - The candidate forked from an older revision of an active lower layer listed in `members`,
   and the base is a synthetic chain, the lower is itself stacked, or the old revision has no
   single merge base with `--main`. With `base-conflict` and `merge-base-branch`, merge that
@@ -818,8 +819,7 @@ It leaves the candidate out in these cases:
   (`--base` equals `--main`) can the planner use the old revision's own merge base, and only
   if the lower is based on the default branch and the old revision has one merge base with it.
 
-After either merge, obtain approval at the new head before planning again. The planner does
-not guess which edits belong to an upper layer when it cannot establish the history below it.
+After updating the branch, obtain approval at the new head before planning again.
 
 ## Operator checks
 

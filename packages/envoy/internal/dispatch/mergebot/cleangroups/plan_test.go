@@ -560,9 +560,8 @@ func TestLandedHeadsAndBranchesAreNotWaitingOnOpenPullRequests(t *testing.T) {
 		},
 	}
 	git := &fakeGit{
-		holds:            map[int][]int{4: {2, 9}},
-		mergeBases:       map[string]string{},
-		missingAncestors: map[string][]string{"fork": {in.Landed[0].Commit, in.Landed[1].Commit}},
+		holds:      map[int][]int{4: {2, 9}},
+		mergeBases: map[string]string{},
 	}
 	got, err := Plan(t.Context(), git, in, Options{})
 	if err != nil {
@@ -571,11 +570,18 @@ func TestLandedHeadsAndBranchesAreNotWaitingOnOpenPullRequests(t *testing.T) {
 	if len(got.Rounds) != 1 || !slices.Equal(got.Rounds[0].Members, []int{3, 4}) {
 		t.Fatalf("rounds %+v, want both layers in round 1", got.Rounds)
 	}
-	for probe, want := range map[string]string{"base h3": "fp3", "base h4": "h2", "c:3 h4": "h2"} {
+	for probe, want := range map[string]string{"base h3": "fork", "base h4": "fork", "c:3 h4": "fork"} {
 		if got := git.mergeBases[probe]; got != want {
 			t.Errorf("merge %q used base %q, want %q", probe, got, want)
 		}
 	}
+	git.missingAncestors = map[string][]string{"fork": {in.Landed[0].Commit, in.Landed[1].Commit}}
+	got, err = Plan(t.Context(), git, in, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertNeedsCurrentBase(t, got, 3, 1, in.Base)
+	assertNeedsCurrentBase(t, got, 4, 2, in.Base)
 }
 
 func TestRound1ConflictReportsOnlyConfirmedPairMembersWhenKnown(t *testing.T) {

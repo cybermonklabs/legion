@@ -182,8 +182,13 @@ func TestTheCommandRerunsWithLandedBranchesAndHeads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	upper1 := commit(t, dir, lower1, "a.txt", "upper #3\n")
-	upper2 := commit(t, dir, lower2, "b.txt", "upper #4\n")
+	update := func(lower, path, change string) string {
+		head := commit(t, dir, first.Chain.Head, path, change)
+		tree := gitIn(t, dir, "", nil, "rev-parse", head+"^{tree}")
+		return gitIn(t, dir, "", nil, "commit-tree", tree, "-p", lower, "-p", first.Chain.Head, "-m", "fixture")
+	}
+	upper1 := update(lower1, "a.txt", "upper #3\n")
+	upper2 := update(lower2, "b.txt", "upper #4\n")
 	got := runPlan(t, dir, first.Chain.Head, open, fmt.Sprintf(`[
 		{"number": 3, "head": %q, "base_branch": "lower-one", "after": [1]},
 		{"number": 4, "head": %q}]`, upper1, upper2), "--main", "main", "--landed", writeFile(t, string(landed)))

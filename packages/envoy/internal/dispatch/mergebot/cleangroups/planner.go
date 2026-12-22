@@ -631,11 +631,6 @@ func (p *planner) stackTips(ctx context.Context, i int, lower Landed, fork strin
 			heads = append(heads, p.activeLower(j))
 		}
 	}
-	for _, l := range p.landedBelow[i] {
-		if l.Number != lower.Number {
-			heads = append(heads, l)
-		}
-	}
 	if len(heads) <= 1 {
 		return heads, nil
 	}
@@ -670,14 +665,16 @@ nextHead:
 	return tips, nil
 }
 
-// A represented lower must not be folded again: its squash may have been reverted.
-// Where only part of the landed stack is represented, the candidate must update first.
+// A landed lower must be present at the measured fork. Folding its original head could
+// restore changes reverted by a later squash or hide an edit approved in the upper.
 func (p *planner) landedStackStart(ctx context.Context, i int, mainFork, chainFork string) (string, error) {
-	start, represented := chainFork, chainFork != ""
+	start := chainFork
 	if start == "" {
+		if len(p.landedBelow[i]) == 0 {
+			return "", nil
+		}
 		start = mainFork
 	}
-	missing := 0
 nextHead:
 	for _, lower := range p.landedBelow[i] {
 		for _, record := range p.landedByHead[lower.Head] {
@@ -686,25 +683,10 @@ nextHead:
 				return "", fmt.Errorf("check #%d's fork for #%d's squash: %w", p.cands[i].Number, record.Number, err)
 			}
 			if holds {
-				represented = true
-				if missing != 0 {
-					break nextHead
-				}
 				continue nextHead
 			}
 		}
-		if missing == 0 {
-			missing = lower.Number
-		}
-		if represented {
-			break
-		}
-	}
-	if !represented {
-		return "", nil
-	}
-	if missing != 0 {
-		p.refuseLandedStack(i, missing, fmt.Sprintf("merged a state of the base from before #%d's squash", missing))
+		p.refuseLandedStack(i, lower.Number, fmt.Sprintf("does not hold #%d's squash", lower.Number))
 		return "", nil
 	}
 	return start, nil
@@ -721,26 +703,25 @@ func (p *planner) refuseMixedStack(i int) bool {
 			if len(landed) == 0 {
 				continue
 			}
-			lower := p.activeLower(j)
-			p.stackRefusal[i] = &Status{Number: p.cands[i].Number, Class: ClassBaseConflict, Do: DoMergeBaseBranch, Members: []int{lower.Number}, Files: []string{},
-				Reason: fmt.Sprintf("its lower layer #%d is itself on landed #%d: once #%d lands, merge %s or the current base",
-					lower.Number, landed[0].Number, lower.Number, branchToMerge(lower))}
+			lower := p.cands[j].Number
+			p.stackRefusal[i] = &Status{Number: p.cands[i].Number, Class: ClassBaseConflict, Do: DoMergeBase, Members: []int{lower}, Files: []string{},
+				Reason: fmt.Sprintf("its lower layer #%d is itself on landed #%d: once #%d lands, merge the current base",
+					lower, landed[0].Number, lower)}
 			return true
 		}
 	}
 	return false
 }
 
-func branchToMerge(lower Landed) string {
-	if lower.HeadBranch != "" {
-		return "branch " + lower.HeadBranch
-	}
-	return fmt.Sprintf("#%d's branch", lower.Number)
-}
-
 func (p *planner) refuseOlderActive(i int, lower Landed, why string) {
+	branch := lower.HeadBranch
+	if branch != "" {
+		branch = "branch " + branch
+	} else {
+		branch = fmt.Sprintf("#%d's branch", lower.Number)
+	}
 	p.stackRefusal[i] = &Status{Number: p.cands[i].Number, Class: ClassBaseConflict, Do: DoMergeBaseBranch, Members: []int{lower.Number}, Files: []string{},
-		Reason: fmt.Sprintf("branched from an older revision of #%d (%s): merge %s", lower.Number, why, branchToMerge(lower))}
+		Reason: fmt.Sprintf("branched from an older revision of #%d (%s): merge %s", lower.Number, why, branch)}
 }
 
 func (p *planner) olderActiveBase(ctx context.Context, i, j int, older Landed) (string, error) {
