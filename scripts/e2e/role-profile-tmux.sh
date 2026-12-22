@@ -258,8 +258,11 @@ else
   [ "$status" -ne 0 ] || fail "the negative control $control passed; it must fail $expected_failure"
   grep -q "^FAIL $expected_failure: " "$evidence/proof.log" ||
     fail "the negative control $control did not fail $expected_failure; the checks that failed: ${failed:-none}"
-  if [ "$control" = replace-drops-the-architect-operations-part ] && [ "$failed" != "$expected_failure " ]; then
-    fail "the negative control $control also failed another check: $failed"
+  if [ "$control" = replace-drops-the-architect-operations-part ]; then
+    [ "$failed" = "$expected_failure " ] ||
+      fail "the negative control $control also failed another check: $failed"
+    grep -Fq 'ok a-session-with-pi-legion-removed-offers-no-canonical-agent ' "$evidence/proof.log" ||
+      fail "the negative control $control did not reach the last check"
   fi
   if [ "$control" = guidance-in-generic-prompt ]; then
     grep -q '^ok repository-layer-overlay-keeps-fixture ' "$evidence/proof.log" &&

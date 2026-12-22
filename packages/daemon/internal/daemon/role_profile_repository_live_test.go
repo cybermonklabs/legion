@@ -625,18 +625,23 @@ func (r *roleProfileRun) replaceHoldsItsFile(c *roleProfileCheck, replace, plain
 			continue
 		}
 		system := first.req.systemText()
-		whole := w.sent(replace.composed(replace.rolePaths(w, replace.expected)))
+		ordinary := replace.rolePaths(w, replace.expected)
+		whole := w.sent(replace.composed(ordinary))
 		text, err := replacedText(replace.expected, w.role)
 		if err != nil {
 			r.t.Fatalf("read the %s's kept prompt parts: %v", w.role, err)
 		}
-		kept := w.sent(strings.TrimRight(text, "\n"))
+		kept := strings.TrimRight(text, "\n")
+		if len(ordinary) > 1 {
+			kept += "\n\n" + replace.composed(ordinary[1:])
+		}
+		kept = w.sent(kept)
 		switch {
 		case strings.Contains(system, whole):
 			c.failFor(w, "%s's first request holds Legion's whole %s text, which its file's `mode: replace` takes the place of", w.token, w.role)
 			continue
-		case !strings.Contains(system, kept):
-			c.failFor(w, "%s's first request holds not the parts of Legion's %s text its role shares, which tell the role its task rules, its handoff and its `legion` operations: %s",
+		case w.contribution == nil || !strings.HasPrefix(w.contribution.text, kept+"\n\n"+w.contribution.repository):
+			c.failFor(w, "%s's first request does not have exactly the kept %s prompt parts before its repository role file: %s",
 				w.token, w.role, promptShown(kept))
 			continue
 		case !strings.Contains(system, r.repoRoleMarker(w.role)):
