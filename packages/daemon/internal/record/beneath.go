@@ -64,14 +64,15 @@ func byKey(members []Issue) map[string]Issue {
 }
 
 // OpenBeneath is the sorted keys of the issues Beneath issue that are still in the workflow
-// (InWorkflow), and nothing at all when none is. The close of a tree that never started a phase
+// (InWorkflow), or whose verification a controller parked (VerificationParked), and nothing at all
+// when none is. The close of a tree that never started a phase
 // (workflow's closeRootRefusal) is refused while it is not empty, and the close of an issue whose
 // pull request merged waits in verifying until it empties (CloseFacts.Beneath, through workflow's
 // takeCarried and the close wait). An architect's sign-off, its acceptance of the step before it
 // (workflow's signOff), reads WorkBeneath instead: this set less each issue in verifying, whose
 // work has already merged.
 func OpenBeneath(issue Issue, members []Issue) []string {
-	return keysBeneath(issue, members, InWorkflow)
+	return keysBeneath(issue, members, func(member Issue) bool { return InWorkflow(member) || VerificationParked(member) })
 }
 
 // WorkBeneath is the issues beneath issue whose work has still to happen: OpenBeneath less the

@@ -111,7 +111,7 @@ func (st *stepping) completeAuxiliary(run Run, r Report) (State, []Effect) {
 	read := run.AuxiliaryRead
 	if r.Commit != read.Head || r.Read.Head != read.Head || r.Read.Task != run.Task || r.Read.Position != run.Place ||
 		r.Read.Entry != run.Entry || !slices.Equal(r.Read.Inputs, read.Inputs) {
-		return st.refuse(409, "ATTESTATION_STALE_READ", staleReadWords)
+		return st.refuse(409, "ATTESTATION_STALE_READ", staleReadRemedy)
 	}
 	// Without a verdict, the report cannot establish whether the recorded inputs passed or failed.
 	if r.Verdict != VerdictPass && r.Verdict != VerdictFail {

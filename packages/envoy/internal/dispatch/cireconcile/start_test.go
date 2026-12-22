@@ -14,7 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // pacedBound gives the pass a fake clock that its own pace moves: each pause the pass leaves
@@ -690,6 +692,7 @@ func TestARollupReadGitHubIsSlowToAnswerEndsWithinItsShareOfTheFirstPass(t *test
 			h.pacedBound()
 			paced := h.bound.Now()
 			h.reconciler.now = func() time.Time { return restarted.Add(Interval + h.bound.Now().Sub(paced)) }
+			h.reconciler.GitHub = h.github.client(h.reconciler.Limits, githubapp.WithRateLimitClock(h.bound))
 			h.github.atGraphQL(func() { h.bound.Advance(row.took) })
 			if row.status != 0 {
 				h.github.answerStatus(graphQLPath, row.status)
@@ -739,4 +742,46 @@ func TestARollupReadGitHubIsSlowToAnswerEndsWithinItsShareOfTheFirstPass(t *test
 			}
 		})
 	}
+}
+
+func TestARollupQueryCanceledWaitingForItsSlotIsNotCounted(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	h.github.setRepository(rowRepository, gitHubRepository, repositoryID)
+	limits := waitingRollupSlot{Limits: h.reconciler.Limits, waiting: make(chan struct{})}
+	r := h.reconciler
+	r.GitHub = h.github.client(limits)
+	token, err := r.GitHub.RepositoryToken(h.ctx, rowOwner, rowName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(h.ctx)
+	defer cancel()
+	from := h.github.count()
+	var c counts
+	done := make(chan bool, 1)
+	go func() {
+		var read rollupRead
+		batch := []rollupHead{{owner: rowOwner, name: rowName, sha: "head"}}
+		_, more := r.queryRollups(ctx, token, r.GitHub.TokenScope(token), batch, &c, &read)
+		done <- more
+	}()
+	testwait.Receive(t, "the rollup read waiting to acquire a slot", limits.waiting)
+	cancel()
+	more := testwait.Receive(t, "the canceled rollup read returning", done)
+	sent := len(h.github.sincePath(from, graphQLPath))
+	if more || sent != 0 || c.queries != 0 {
+		t.Fatalf("canceled slot wait: continue=%t, %d GitHub requests, %d queries counted; want false, zero, zero", more, sent, c.queries)
+	}
+}
+
+type waitingRollupSlot struct {
+	githubapp.Limits
+	waiting chan struct{}
+}
+
+func (s waitingRollupSlot) TakeGraphQLSlot(ctx context.Context, _ int64, _ bool) (func(), error) {
+	close(s.waiting)
+	<-ctx.Done()
+	return nil, ctx.Err()
 }

@@ -535,6 +535,26 @@ func TestLean_Faults_AttestNamesOnly_controls(t *testing.T) {
 	attestNamesOnly.Check(t, "Workflow.Faults.AttestNamesOnly.controls")
 }
 
+var staleReadOtherStep = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.StaleReadOtherStep",
+	"Workflow.Faults.StaleReadOtherStep.refutes", "Workflow.Faults.StaleReadOtherStep.controls")
+
+func TestLean_Faults_StaleReadOtherStep_refutes(t *testing.T) {
+	staleReadOtherStep.Check(t, "Workflow.Faults.StaleReadOtherStep.refutes")
+}
+func TestLean_Faults_StaleReadOtherStep_controls(t *testing.T) {
+	staleReadOtherStep.Check(t, "Workflow.Faults.StaleReadOtherStep.controls")
+}
+
+var staleReadRunZero = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.StaleReadRunZero",
+	"Workflow.Faults.StaleReadRunZero.refutes", "Workflow.Faults.StaleReadRunZero.controls")
+
+func TestLean_Faults_StaleReadRunZero_refutes(t *testing.T) {
+	staleReadRunZero.Check(t, "Workflow.Faults.StaleReadRunZero.refutes")
+}
+func TestLean_Faults_StaleReadRunZero_controls(t *testing.T) {
+	staleReadRunZero.Check(t, "Workflow.Faults.StaleReadRunZero.controls")
+}
+
 var roundStuckOpened = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RoundStuckOpened",
 	"Workflow.Faults.RoundStuckOpened.refutes", "Workflow.Faults.RoundStuckOpened.controls")
 

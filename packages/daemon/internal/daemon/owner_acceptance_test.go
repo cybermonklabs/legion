@@ -680,7 +680,9 @@ const ownerPlanSelectionMigration = 20261221115720
 func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// The task retros and merger debts depend on columns from the step runs, like owner-plan selections.
+	// The task retros and merger debts depend on columns from the step runs, like owner-plan
+	// selections. storeWithholding withholds the tree fence beside them, since the boot must create
+	// step_sign_offs and the owner-plan selection table before it installs their fence.
 	st, _ := storeWithholding(t, "legion_owner_told_upgrade", ownerToldMigration, stepRunsMigration,
 		legacyReviewerRunsMigration, generationBoundsMigration, signOffTimeMigration, noRoundCountMigration,
 		fixedTaskBranchesMigration, ownerPlanSelectionMigration, taskRetrosMigration, taskMergerDebtsMigration)

@@ -60,7 +60,11 @@ func TestOnlyRunNamedLinksHoldTheCloseOfSeveralMerges(t *testing.T) {
 				if held != named {
 					t.Errorf("merge gate held = %t, want %t", held, named)
 				}
-				view, err := engine.closeWaitFrom(ctx, tx, root, stepClock)
+				entering, err := enteredAt(root, stepClock)
+				if err != nil {
+					return err
+				}
+				view, err := engine.closeWaitFrom(ctx, tx, root, entering)
 				if err != nil {
 					return err
 				}

@@ -52,7 +52,8 @@ planning, whose planner runs its gap analyst and its plan-review rounds, which h
 The handoff checks read the daemon's phase record (the `phases` table joined to `issues`, and the same row as `legion state --json` shows it under `.workers[ROLE]`), not the ids of the facts it processed, so they hold whatever format a handoff event id takes.
 A role's completion of a file-backed phase (planning, implementing, testing, reviewing) carries its handoff report, which the daemon writes as the Dispatch handoff record as itself (`legion-daemon:<project>`, on its broker token), naming the session the role's claim registered as the record's `step_session` (`handoffRecord`:
 its id and version), and the head that report names under `head` (`handoff_commit`:
-the head the work it reports was done against, which for the implementer in implementing the `legion` tool holds to be the commit the workspace stands on, pushed to `legion/<issue>@origin`, and for retro and the merger the commit the workspace stands on).
+the head the work it reports was done against, which for the implementer in implementing the `legion` tool holds to be the commit the workspace stands on, pushed to `legion/<issue>@origin`).
+The merger's report names the pull request head GitHub merged, not the workspace head.
 The daemon empties both when a transition starts that role on a new phase (`clearHandoff`, `packages/daemon/internal/workflow/effects_handoffs.go`).
 A round is the count of the move back `reviewing-implementing` (`review_round`): on the implementer's phases row for an issue with no plan rows, and on its task (`plan_tasks.backward_moves`) for one with plan rows.
 Read right after the transition a completion caused, a role's handoff is that phase's own:

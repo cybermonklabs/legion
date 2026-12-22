@@ -283,7 +283,7 @@ func TestTheKeyProofReadsOneAppOnceAndRecordsItForBothRoles(t *testing.T) {
 			p := plan{repositories: newRepositories("LEGION", ghrepo.Renames{}), installed: appauth.NewInstalled(), left: appauth.NewLeftOut()}
 			p.repositories.fill(ghrepo.MustParse("acme/widgets"))
 			p.repositories.setLive(liveOf(t, "acme/widgets"))
-			if err := proveAppKeys(context.Background(), source, p.installed, tc.oneApp, newStartWaits(productionAppCalls()), quietLogger()); err != nil {
+			if err := proveAppKeys(context.Background(), source.InstalledOwners, p.installed, tc.oneApp, newStartWaits(productionAppCalls()), quietLogger()); err != nil {
 				t.Fatalf("proveAppKeys: %v", err)
 			}
 			if !maps.Equal(source.reads, tc.reads) {

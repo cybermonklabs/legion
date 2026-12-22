@@ -175,16 +175,18 @@ func TestTheStepCommitsMigrationKeepsEachRowAndItsWayBackTakesTheCommitsOff(t *t
 // 20261215102522_plan_run_generation_bounds, which replaces their check on step_starts,
 // 20261217084900_step_sign_off_time, which adds a column to their step_sign_offs,
 // 20261217084908_no_round_count, which drops the round columns the step runs copy,
-// 20261221082259_fixed_task_branches, which drops plan_branches.one_task, and the owner-plan
-// selections, task retros and merger debts, which read columns the step runs add.
+// 20261221082259_fixed_task_branches, which drops plan_branches.one_task, the owner-plan
+// selections, task retros and merger debts, which read columns the step runs add, and the tree
+// fence, which protects step_sign_offs and the selections.
 // The step runs change step_starts in place (they rename agent to claim, add each run's columns
 // and key a row by its run), so each run keeps its start and end commits, and the record reads
-// them (record.Run.StartCommit and EndCommit). A rollback to main runs the ways back newest first.
-// The fixed-branch way back restores plan_branches.one_task for the step-run replay. The step-run
-// way back folds step_starts to the latest run at each place, leaving both commits. Running the
-// ways back twice leaves the same rows, and rolling forward restores the run schema and keeps
-// the commits. A rollback past step commits runs the same ways back, then drops the commit
-// columns, as docs/rollbacks/20261207052831_step_runs.md#release-rollback-order specifies.
+// them (record.Run.StartCommit and EndCommit). A rollback to main runs the ways back newest first,
+// so the fence goes before the tables it protects. The fixed-branch way back restores
+// plan_branches.one_task for the step-run replay. The step-run way back folds step_starts to the
+// latest run at each place, leaving both commits. Running the ways back twice leaves the same rows,
+// and rolling forward restores the run schema and keeps the commits. A rollback past step commits
+// runs the same ways back, then drops the commit columns, as
+// docs/rollbacks/20261207052831_step_runs.md#release-rollback-order specifies.
 // Rolling forward from there leaves the runs with their claims and no commits.
 //
 // The faults it catches are a step-run migration or way back that names a commit column, which a
@@ -270,6 +272,7 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	// plan_branches.one_task, which the step-run replay writes.
 	laterWaysBack := []string{
 		wayBackOf(t, taskMergerDebtsVersion, "the release before the task merger debts"),
+		wayBackOf(t, treeFenceVersion, "the tree write fence"),
 		wayBackOf(t, taskRetrosVersion, "the release before the task retros"),
 		wayBackOf(t, ownerPlanSelectionVersion, ownerPlanSelectionRelease),
 		wayBackOf(t, fixedTaskBranchesVersion, fixedTaskBranchesRelease),

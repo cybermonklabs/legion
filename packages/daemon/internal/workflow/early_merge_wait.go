@@ -59,7 +59,11 @@ func (e *Engine) rememberEarlyCheckWait(ctx context.Context, tx pgx.Tx, issue re
 	}
 	snapshot := issue
 	snapshot.Merge = e.mergeOf(issue, *pr)
-	view, err := e.closeWaitFrom(ctx, tx, snapshot, snapshot.Merge.MergedAt)
+	entering, err := enteredAt(snapshot, snapshot.Merge.MergedAt)
+	if err != nil {
+		return err
+	}
+	view, err := e.closeWaitFrom(ctx, tx, snapshot, entering)
 	if err != nil {
 		return err
 	}

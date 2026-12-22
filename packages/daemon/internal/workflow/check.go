@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -412,7 +411,7 @@ func (e *Engine) lookChecks(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		if err != nil {
 			return nil, "", "", err
 		}
-		if read.ReadAt.After(stored.Entered) {
+		if readCounted(read, stored, issue.Generation) {
 			facts, err := record.CloseCheckFacts(ctx, e.store, tx, issue, e.cfg.RepositoryRenames, answer.Results.Checks)
 			if err != nil {
 				return nil, "", "", err
@@ -435,7 +434,8 @@ func lookChecksOf(read *record.CheckRead) (checks []dispatch.CheckBlock, unread 
 	case read.Failure != "":
 		return nil, readFailedCause(read.Failure), answer
 	}
-	if err := json.Unmarshal(read.Answer, &answer); err != nil {
+	var ok bool
+	if answer, ok = record.DecodeCheckAnswer(read.Answer); !ok {
 		return nil, undecodedReadCause, record.CheckReadAnswer{}
 	}
 	for _, block := range answer.Results.Checks {
@@ -789,7 +789,7 @@ func (e *Engine) judgeCheckIssue(ctx context.Context, tx pgx.Tx, key string) err
 		return err
 	}
 	if record.OnNextChange(*issue) {
-		return e.judgeOpenChange(ctx, tx, *issue, nil)
+		return e.judgeOpenChange(ctx, tx, *issue, nil, false)
 	}
 	if issue.Phase != phase.Verifying {
 		return nil
@@ -975,9 +975,9 @@ func checkRoleFailedReason(fact intake.ClaimFailed, check record.ProductionCheck
 // the check as not run. Every other look names when the check is next looked at (nameWake: the
 // clamped wake the record already carries, with reason as what wakes it), which is the one thing
 // that starts the look after this one — nothing else reads production any more. Ending a look
-// retires its task, not its session. The checking role remains live and messageable until the
-// ordinary idle release frees otherwise-unused compute, including after the issue's close.
-// That release keeps its workspace checks and every other role's activity fence.
+// retires its task, not its session. The checking role remains live and messageable between
+// looks. Ordinary idle release keeps a verifying issue's pod; once the issue leaves verifying,
+// the release can free unused compute after checking the workspace and other roles' activity.
 func (e *Engine) endLookPending(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, reason string) error {
 	if check.Last {
 		return e.closeCheck(ctx, tx, check, record.CheckNotRun)
@@ -1038,11 +1038,11 @@ func (e *Engine) closeCheck(ctx context.Context, tx pgx.Tx, check *record.Produc
 }
 
 // checkClosed ends the checking role's work after the check has closed. Its close (issue_close)
-// reaches the assigned claim. That claim stays live if it serves a retro or
-// another open check, including between looks. Ordinary idle release frees its unused pod. A new run keeps
-// its claims and pod. A verifying issue asks for a new read, and its close owes the
-// close-wait-no-result judgement to the first usable read made after the close
-// (closeNoResultAtRead): the newest stored read can be older than a pass recorded just before the
+// reaches the assigned claim. That claim stays live if it serves a retro or another open check,
+// including between looks. An unused pod is eligible for ordinary idle release only outside
+// verifying. A new run keeps its claims and pod. A verifying issue asks for a new read and owes the
+// close-wait-no-result judgement to the first usable read after the production check closes
+// (closeNoResultAtRead), since the newest stored read may predate a pass recorded at
 // close. The close keeps what that judgement reads (record.OwedClose) on the check's list of the
 // closes it owes, with the entry into verifying it was made in, so a further look that reopens
 // the check before that read leaves the judgement owed. A tree past its linger can close after its

@@ -320,10 +320,12 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// The issue leaves the workflow where its tasks put it in done (putScope): the move of the
 	// last unfinished task of its plan to done at its last step. A task that does not merge is done
 	// at its last step while another task waits or runs, and the issue goes on: each task whose
-	// needs that move made done starts, on the plan the move's write read (startReady). No merge
-	// moves an issue here: a move into merging onto a merge already made ends with the workflow
-	// core's take (startMove), whose writer stands the issue in verifying at its last merge
-	// (takeCarried), and only the judge of its close moves it on to done (judgeClose).
+	// needs that move made done starts, on the plan the move's write read (startReady). A done the
+	// write resolves otherwise leaves the issue in the workflow (putScopeAt: verifying where its
+	// generation merged, or the open change's judge). No merge moves an issue here: a move into
+	// merging onto a merge already made ends with the workflow core's take (startMove), whose writer
+	// stands the issue in verifying at its last merge (takeCarried), and only the judge of its close
+	// moves it on to done (judgeClose).
 	if written.Phase == phase.Done {
 		return e.leave(ctx, tx, written, "done", "Legion (at its last step)")
 	}
@@ -337,7 +339,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 // transaction, and answers the phase the task moved from (TaskScope.at before the move) and the
 // issue as written: the end of the step the task stood in (nameMoveEnd, on the task as it stood:
 // before the move, and before the start that follows ends that run and begins its own), the task's
-// move (moveTask, to the place the caller names), the Dispatch status (Engine.status, with reason,
+// move (moveTask, to the place the caller names), the Dispatch status (putScopeAt, with reason,
 // the move's own, where moveReason posts one), and the issue's write and its mark of movement. A
 // hold, where one is given, is the hold of the task at its new place for the hold's reason
 // (holdTask), from the phase that place derives, which the issue's derivation reads, for every run
@@ -350,14 +352,12 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 // task's move to done does while another task stands stopped. holdBegan reads the phase the
 // issue's record stood in before the write, read from the record, since s's task stood where it
 // stood and not where the issue did, so an issue that stood held already keeps the moment its hold
-// began. s is left standing where its task now stands. The status written is the one of the phase
-// the issue's write puts it in, read once on the issue and the tasks as the move leaves them
-// (tasksStanding), carrying the move's reason, in one row, whatever the plan's count of tasks; the
-// write (putScopeAt) then writes none of its own. So a move of one task of a parent that waits on
-// its children over another task's held start writes no status: the issue stays in
-// awaiting_children. For a plan of one task that phase is to, or held where a hold is given. A
-// move to verifying puts the issue there over its done tasks (derivedStanding), with verifying's
-// status, where its move writes the issue's own state verifying (moveTask).
+// began. s is left standing where its task now stands. putScopeAt writes the issue's standing,
+// carrying the move's reason in its status row, and resolves any close the task move proposes.
+// A move of one task of a parent that waits on its children over another task's held start
+// writes no status: the issue stays in awaiting_children. A move to verifying puts the issue
+// there over its done tasks (derivedStanding), with verifying's status, where its move writes the
+// issue's own state verifying (moveTask).
 func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger TriggerKind, to phase.Phase, place record.TaskPlace,
 	hold *record.Hold, handoff record.PhaseRow, pr *record.PullRequest, reason string) (phase.Phase, record.Issue, error) {
 	return e.arriveKeeping(ctx, tx, s, trigger, to, place, hold, handoff, pr, reason, false)
@@ -384,9 +384,11 @@ func (e *Engine) arriveKeeping(ctx context.Context, tx pgx.Tx, s *TaskScope, tri
 	if err := e.nameMoveEnd(ctx, *s, trigger, placeNamed(place, to), handoff); err != nil {
 		return "", record.Issue{}, err
 	}
+	passedBefore := w.State.StepsPassed()
 	if err := e.moveTaskKeeping(ctx, tx, s, to, place, state, keepOwn); err != nil {
 		return "", record.Issue{}, err
 	}
+	taskFinished := !passedBefore && w.State.StepsPassed()
 	if hold != nil {
 		if err := e.holdTask(ctx, tx, s, hold.Reason); err != nil {
 			return "", record.Issue{}, err
@@ -417,13 +419,6 @@ func (e *Engine) arriveKeeping(ctx context.Context, tx pgx.Tx, s *TaskScope, tri
 	if err != nil {
 		return "", record.Issue{}, err
 	}
-	status := PhaseStatus(at)
-	if err := e.status(ctx, tx, *issue, status, said); err != nil {
-		return "", record.Issue{}, err
-	}
-	if status != "" {
-		issue.Status = status
-	}
 	// left is the phase the issue's record stood in before this write, which holdBegan reads where
 	// the tasks put the issue in held: s's task stood where that task stood, not where the issue
 	// did, and an issue already held for another task stays held, its hold keeping the moment it
@@ -439,7 +434,7 @@ func (e *Engine) arriveKeeping(ctx context.Context, tx pgx.Tx, s *TaskScope, tri
 		}
 		left = stood.Phase
 	}
-	written, err := e.putScopeAt(ctx, tx, s, at, held, stored)
+	written, err := e.putScopeAt(ctx, tx, s, at, held, stored, &said, taskFinished)
 	if err != nil {
 		return "", record.Issue{}, err
 	}

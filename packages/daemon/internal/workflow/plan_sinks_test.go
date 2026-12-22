@@ -277,6 +277,31 @@ func TestTheBootHoldsAPlanOfTwoSinks(t *testing.T) {
 	}
 }
 
+func TestBootKeepsTheMergeHeldWhenNoTaskOwnsIt(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine, _, root, _ := seedSinks(t, pool, sinksCase{passed: record.TaskDone})
+	factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		b := storedTaskID(t, tx, engine.store, root.Key, root.Generation, "b")
+		if err := engine.store.MoveTask(ctx, tx, b, stepPlace(1), record.TaskDone); err != nil {
+			return err
+		}
+		return engine.WriteIssue(ctx, tx, root)
+	})
+	before := storedIssue(t, pool, root.Key)
+	if before.Phase != phase.Held || before.Hold == nil || before.Hold.From != phase.Merging {
+		t.Fatalf("premise: phase %s and hold %+v, want held from merging", before.Phase, before.Hold)
+	}
+
+	rebooted(t, pool)
+	applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})
+
+	after := storedIssue(t, pool, root.Key)
+	if after.Phase != phase.Held || after.Hold == nil || after.Hold.From != phase.Merging || after.Hold.Reason != sinksHoldReason {
+		t.Fatalf("after boot: phase %s and hold %+v, want the plan's merge still held", after.Phase, after.Hold)
+	}
+}
+
 // Whichever write first puts an issue in the hold of its plan's tasks that no task needs begins it:
 // a write of the issue that is no load, boot or first step (the aggregate write, WriteIssue, as
 // admission's re-admission of an orphan with a carried plan and the engine's moves of a task make

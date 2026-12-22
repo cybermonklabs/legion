@@ -144,7 +144,8 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		}
 		s.Tasks = append(s.Tasks, task)
 	}
-	if err := c.mergeInputs(ctx, tx, *issue, lines, s.Tasks, pulls); err != nil {
+	handedMerge := e.Kind == workflow.EventPullRequest && e.PullRequest.Cause == workflow.CauseMergeEntry
+	if err := c.mergeInputs(ctx, tx, *issue, lines, s.Tasks, pulls, handedMerge); err != nil {
 		return workflow.State{}, err
 	}
 	if err := mergeContract(s.Tasks); err != nil {

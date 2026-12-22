@@ -127,14 +127,15 @@ type moveStart struct {
 //     merger either (startStandingStep). The engine's own move into merging (a table's move or a
 //     held parent's release the core did not carry) onto an own pull request already merged to main
 //     hands that entry to the core (handMergeEntry, the merge_entry cause), which takes the merge or
-//     not; where it took, the take carried the whole merge step and the retro, and the move ends
-//     with its news and notices. Every other move starts what a move into its phase starts (start):
-//     the phase's worker, the merger among them where the core took no merge GitHub already made
-//     (its close held by a link or the boot), and for accepting, whose role is the architect, a
-//     child's failed architect started again and the accepting step. The merger's start that the
-//     first move into merging after the owner's latest sign-off owes carries that sign-off's mark
-//     (followsSignOff). One whose earlier-release sign-off the backfill could not prove carries
-//     none, and the log names it (logUnprovedStart).
+//     not; a task with no own pull request hands the merge of the linked pull request it waits on
+//     instead (linkedMergeOfTask). Where the core took, the take carried the whole merge step and the
+//     retro, and the move ends with its news and notices. Every other move starts what a move into
+//     its phase starts (start): the phase's worker, the merger among them where the core took no
+//     merge GitHub already made (its close held by a link or the boot), and for accepting, whose
+//     role is the architect, a child's failed architect started again and the accepting step. The
+//     merger's start that the first move into merging after the owner's latest sign-off owes carries
+//     that sign-off's mark (followsSignOff). One whose earlier-release sign-off the backfill could
+//     not prove carries none, and the log names it (logUnprovedStart).
 //   - On the line of the retro beside the merge, a move into merging gives the implementer the
 //     retro of the run as a task of no phase beside the merger it started, or beside a merge the
 //     core takes, before the take, so the retro goes on whether the take is early or the issue's
@@ -171,25 +172,38 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 		return err
 	}
 	pull := move.pull
+	ownAbsenceKnown := false
 	switch {
 	case move.take != nil:
 		// The merger and the retro beside it work the core's decision, the pull request its take
 		// names, never a row ranked again here.
 		pull, pr = decidedPull(move.takeRow), move.takeRow
 	case move.into == phase.Merging:
-		// The merger and the retro beside it work this new decision, not an ended run's row.
+		// The merger and the retro beside it work this new decision, not an ended run's row. A
+		// carried decision can name no pull request even when an own row now exists, so only a
+		// decision this start made knows the task has none (linkedMergeOfTask).
+		wasDecided := pull.decided
 		if pull, err = e.startPull(ctx, tx, s, pull); err != nil {
 			return err
 		}
 		pr = pull.row
+		ownAbsenceKnown = pr == nil && !wasDecided && pull.decided
 	}
-	if move.into == phase.Merging && move.take == nil && !move.core && record.IssueMerged(pr) {
-		took, err := e.handMergeEntry(ctx, tx, s, pr)
-		if err != nil || took {
-			if err == nil {
-				err = e.movedNews(ctx, tx, issue, move.notices)
+	if move.into == phase.Merging && move.take == nil && !move.core {
+		entry := pr
+		if entry == nil {
+			if entry, err = e.linkedMergeOfTask(ctx, tx, s, ownAbsenceKnown); err != nil {
+				return err
 			}
-			return err
+		}
+		if record.IssueMerged(entry) {
+			took, err := e.handMergeEntry(ctx, tx, s, entry)
+			if err != nil || took {
+				if err == nil {
+					err = e.movedNews(ctx, tx, issue, move.notices)
+				}
+				return err
+			}
 		}
 	}
 	switch {
@@ -245,15 +259,16 @@ func (e *Engine) movedNews(ctx context.Context, tx pgx.Tx, issue record.Issue, n
 }
 
 // handMergeEntry hands the workflow core the engine's own entry of s's task into its merge, where pr,
-// the pull request the move selected, already merged to main (S5, INFRA-3570: the merge_entry cause,
-// Events.Merge), and answers whether the core took that merge. The core decides on pr as the entry's
-// selection; a take it makes is carried before this answer (Engine.TakeMerge), with the whole merge
-// step and the retro beside it (recordHandedEntry), and the move starts nothing more. Where the core
-// takes nothing (a hold of the issue's close keeps the issue-final take) the move starts its merger
-// as any move into merging does. A core that holds the issue for its plan's unrecorded needs takes
-// nothing either, as it answers every other merge cause (pastTheSinksHold), and the move starts its
-// merger, whose start that hold defers (giveStarts). The cause spends no key (Core.Spent), so a
-// later entry on the same pull request is decided again.
+// the pull request the move selected, or for a task with no own pull request the linked pull request
+// whose merge it waits on (linkedMergeOfTask), already merged to main (S5, INFRA-3570: the
+// merge_entry cause, Events.Merge), and answers whether the core took that merge. The core decides on
+// pr as the entry's selection; a take it makes is carried before this answer (Engine.TakeMerge), with
+// the whole merge step and the retro beside it (recordHandedEntry), and the move starts nothing more.
+// Where the core takes nothing (a hold of the issue's close keeps the issue-final take) the move
+// starts its merger as any move into merging does. A core that holds the issue for its plan's
+// unrecorded needs takes nothing either, as it answers every other merge cause (pastTheSinksHold),
+// and the move starts its merger, whose start that hold defers (giveStarts). The cause spends no key
+// (Core.Spent), so a later entry on the same pull request is decided again.
 func (e *Engine) handMergeEntry(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) (bool, error) {
 	key := fmt.Sprintf("merge_entry:%s:%d:%s:%s#%d", s.issue.Key, s.issue.Generation, s.walk.Task, pr.Repo, pr.Number)
 	decided, err := e.coreEvents.Merge(context.WithValue(ctx, handedEntryKey{}, handedEntry{issue: s.issue.Key, task: s.walk.Task}), tx,

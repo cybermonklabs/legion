@@ -665,7 +665,7 @@ func ownStateOf(to phase.Phase) record.IssueState {
 }
 
 // ownStateAfter is the issue's own state a move of one of its tasks into a phase of the issue's
-// own writes (moveTask), own being that phase's (ownStateOf), read from tasks, the walk of every
+// own proposes (moveTask), own being that phase's (ownStateOf), read from tasks, the walk of every
 // task of the plan as the move leaves them: done and verifying only where every task is done or
 // left (issuePhaseOfTasks answers done), so the move of one task of several to done while another
 // waits, runs or is held leaves the issue standing where its tasks put it; admitted only where no
@@ -673,7 +673,9 @@ func ownStateOf(to phase.Phase) record.IssueState {
 // the move of its last task closes it: the close's on its checks (closeOnChecks) or a leave's
 // (endTasks); and it waits in verifying only where the end of a next change with no pull request
 // leaves each task done (endChange). The workflow core's take reads none of it: the core decides
-// whether the take is the issue's last (writeTake, standVerifyingOver).
+// whether the take is the issue's last (writeTake, standVerifyingOver). A done proposed for the
+// last task to finish is the write's to resolve: putScopeAt enters verifying where that generation
+// merged, or lets the open change's judge decide whether the change can end.
 func ownStateAfter(own record.IssueState, tasks []Walk) record.IssueState {
 	switch own {
 	case record.IssueDone, record.IssueVerifying:

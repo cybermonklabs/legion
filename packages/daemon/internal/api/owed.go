@@ -108,9 +108,10 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 		return
 	}
-	// The claim is read once: the session it is held to, the stale check and the answer all come
-	// from the claim the secret was checked against (authenticated). The claim holds its session as
-	// the store keeps it, so the request's is compared as the store would keep it (HoldsSession).
+	// The claim is read once: the session it is held to, the stale check, the position and the
+	// answer all come from the claim the secret was checked against (authenticated). The claim holds
+	// its session as the store keeps it, so the request's is compared as the store would keep it
+	// (HoldsSession).
 	if c.Session != "" && !c.HoldsSession(req.SessionID) {
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 		return
@@ -135,6 +136,8 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 	if look := c.ServingCheck(); look.Look > 0 {
 		openedAt = &look.OpenedAt
 	}
+	// The position is read with this claim, so it is of the run whose start raised the entry the
+	// claim serves and holds the retro it serves, as the completion route reads them (handoffPosition).
 	position, err := s.handoffPosition(r.Context(), c.Issue, c.Role, c.Token, openedAt, &c, true)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: the record of a claim's issue could not be read for what it owes", "claim", req.ClaimToken)

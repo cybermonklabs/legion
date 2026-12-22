@@ -209,10 +209,6 @@ theorem visitInputs_rej {a b : List Task} (h : RejoinLe a b) :
       funext acc need; exact ih need acc
     simp only [himp, hn, hfun]
 
-theorem RejoinLe.implements_at {a b : List Task} (h : RejoinLe a b) (id : String) :
-    implements (Workflow.taskOf b id).1 = implements (Workflow.taskOf a id).1 := by
-  rcases (h.taskOf id).2 with hr | hr | hr <;> rw [hr] <;> rfl
-
 theorem implementationInputs_rej {a b : List Task} (h : RejoinLe a b) (t : Task) :
     implementationInputs b t = implementationInputs a t := by
   have hneeds : b.map (fun u => u.needs.length) = a.map (fun u => u.needs.length) :=
@@ -310,15 +306,12 @@ structure Rej (sa sb : State) : Prop where
 theorem attestedInputs_rej {sa sb : State} (h : Rej sa sb) (t : Task) (p : Int64) :
     attestedInputs sb t p = attestedInputs sa t p := by
   unfold attestedInputs
-  rw [h.attests, integrationAttestationTargets_congr h.tasks.ids rfl rfl h.tasks.implements_at]
+  rw [h.attests, implementationInputs_rej h.tasks t]
 
 theorem attesterCovered_rejoined (s : State) (u : Task) : attesterCovered s (Rejoined u) = attesterCovered s u := rfl
 
 theorem implementationInputs_rejoined (tasks : List Task) (u : Task) :
     implementationInputs tasks (Rejoined u) = implementationInputs tasks u := rfl
-
-theorem attestationTargets_rejoined (tasks : List Task) (u : Task) :
-    attestationTargets tasks (Rejoined u) = attestationTargets tasks u := rfl
 
 theorem attesterCovered_waited (s : State) (u : Task) : attesterCovered s (Waited u) = attesterCovered s u := rfl
 
@@ -449,48 +442,13 @@ theorem reads_rej {a b : List Task} (h : RejoinLe a b) (fr to : String) : reads 
   unfold reads
   rw [hneeds, visitReads_rej h]
 
-private theorem attestation_at_mark_rej {a b : State} (h : Rej a b) (e : Attestation)
-    (hm : (taskOf b.tasks e.task).1.endedUnmerged = (taskOf a.tasks e.task).1.endedUnmerged) :
-    attestationDeclared b e = attestationDeclared a e ∧ attestationNamed b.tasks e = attestationNamed a.tasks e := by
-  obtain ⟨hfound, hv⟩ := h.tasks.taskOf e.attester
-  have hv' : (taskOf b.tasks e.attester).1.id = (taskOf a.tasks e.attester).1.id ∧
-      (taskOf b.tasks e.attester).1.needs = (taskOf a.tasks e.attester).1.needs ∧
-      (taskOf b.tasks e.attester).1.line = (taskOf a.tasks e.attester).1.line ∧
-      (taskOf b.tasks e.attester).1.attestationTargets = (taskOf a.tasks e.attester).1.attestationTargets := by
-    rcases hv with he | he | he <;> rw [he] <;> exact ⟨rfl, rfl, rfl, rfl⟩
-  exact attestation_head_read_eq e h.attests hfound hv'.1 hv'.2.2.1 hv'.2.1 hv'.2.2.2
-    (h.tasks.taskOf e.task).1 hm
-
-private theorem skip_head_rej {a b : State} (h : Rej a b) (t : Task)
-    (hm : ∀ id ∈ implementationInputs a.tasks t,
-      (taskOf b.tasks id).1.endedUnmerged = (taskOf a.tasks id).1.endedUnmerged) (e : Attestation) :
-    (!(implementationInputs b.tasks t).contains e.task || e.verdict != VerdictPass || reads b.tasks e.attester t.id ||
-      !attestationDeclared b e || !attestationNamed b.tasks e) =
-    (!(implementationInputs a.tasks t).contains e.task || e.verdict != VerdictPass || reads a.tasks e.attester t.id ||
-      !attestationDeclared a e || !attestationNamed a.tasks e) := by
-  rw [implementationInputs_rej h.tasks, reads_rej h.tasks]
-  by_cases hi : e.task ∈ implementationInputs a.tasks t
-  · obtain ⟨hd, hn⟩ := attestation_at_mark_rej h e (hm _ hi)
-    rw [hd, hn]
-  · have hno : (implementationInputs a.tasks t).contains e.task = false :=
-      Bool.eq_false_iff.mpr fun hyes => hi (List.contains_iff_mem.mp hyes)
-    simp [hno]
-
-private theorem marks_rej_ready {a b : State} (h : Rej a b) (t : Task) (hr : (joinInputs b.tasks t).2 = true) :
-    ∀ id ∈ implementationInputs a.tasks t,
-      (taskOf b.tasks id).1.endedUnmerged = (taskOf a.tasks id).1.endedUnmerged := by
-  intro id hid
-  have hp := joinInputs_passed b.tasks t hr
-  rw [implementationInputs_rej h.tasks] at hp
-  obtain ⟨-, he | he⟩ := h.tasks.taskOf_passed id (hp id (List.mem_append_right _ hid))
-  · rw [he]
-  · rw [he] <;> rfl
-
-theorem containsAttestationHeads_rej {sa sb : State} (h : Rej sa sb) (t : Task)
-    (hr : (joinInputs sb.tasks t).2 = true) :
+theorem containsAttestationHeads_rej {sa sb : State} (h : Rej sa sb) (t : Task) :
     containsAttestationHeads sb t = containsAttestationHeads sa t := by
-  unfold containsAttestationHeads
-  simp only [h.evidence, skip_head_rej h t (marks_rej_ready h t hr)]
+  suffices hHeads : heldAttestationHeads sb t = heldAttestationHeads sa t by
+    simp only [containsAttestationHeads, hHeads]
+  unfold heldAttestationHeads
+  rw [implementationInputs_rej h.tasks t, h.evidence]
+  simp only [reads_rej h.tasks]
   congr 3
   funext x r
   obtain ⟨hok, hv⟩ := h.tasks.taskOf x.task
@@ -502,12 +460,11 @@ theorem containsAttestationHeads_rej {sa sb : State} (h : Rej sa sb) (t : Task)
   subst hok
   rcases hv with rfl | rfl | rfl <;> rfl
 
-theorem neededAttestationHeads_rej {sa sb : State} (h : Rej sa sb) (t : Task)
-    (hm : ∀ id ∈ implementationInputs sa.tasks t,
-      (taskOf sb.tasks id).1.endedUnmerged = (taskOf sa.tasks id).1.endedUnmerged) :
+theorem neededAttestationHeads_rej {sa sb : State} (h : Rej sa sb) (t : Task) :
     neededAttestationHeads sb t = neededAttestationHeads sa t := by
   unfold neededAttestationHeads
-  simp only [h.evidence, skip_head_rej h t hm]
+  rw [implementationInputs_rej h.tasks t, h.evidence]
+  simp only [reads_rej h.tasks]
   congr 3
   funext x r
   obtain ⟨hok, hv⟩ := h.tasks.taskOf x.task
@@ -525,7 +482,7 @@ theorem readStands_rej {sa sb : State} (h : Rej sa sb) (t : Task) (hr : (joinInp
     readStands sb t = readStands sa t := by
   have hi : readInputs sb t = readInputs sa t := by
     unfold readInputs
-    rw [joinInputs_rej h.tasks t hr, neededAttestationHeads_rej h t (marks_rej_ready h t hr)]
+    rw [joinInputs_rej h.tasks t hr, neededAttestationHeads_rej h t]
   unfold readStands
   rw [hi]
 
@@ -648,10 +605,6 @@ theorem readStands_rej_done {sa sb : State} (h : Rej sa sb)
   have hi : readInputs sb t = readInputs sa t := by
     unfold readInputs
     rw [hj, neededAttestationHeads_rej h t]
-    intro id hid
-    obtain ⟨-, hs | hs⟩ := hsame id (List.mem_append_right _ hid)
-    · rw [hs]
-    · rw [hs] <;> rfl
   unfold readStands
   rw [hi]
 
@@ -676,11 +629,12 @@ theorem attestedPass_rej {sa sb : State} (h : Rej sa sb) (required : List String
       try dsimp only
       split
       · exact Or.inl ⟨_, rfl⟩
-      · split
-        · exact Or.inl ⟨_, rfl⟩
-        · split
-          · exact Or.inr ⟨_, rfl⟩
-          · exact Or.inl ⟨_, rfl⟩) sb.tasks _ r heq
+      · split <;> (try dsimp only) <;> split
+        all_goals first
+          | exact Or.inl ⟨_, rfl⟩
+          | (split
+             · exact Or.inr ⟨_, rfl⟩
+             · exact Or.inl ⟨_, rfl⟩)) sb.tasks _ r heq
     subst hr
     cases hp
   · rename_i heq
@@ -691,17 +645,15 @@ theorem attestedPass_rej {sa sb : State} (h : Rej sa sb) (required : List String
       intro u v acc huv
       try dsimp only
       have hl : u.line = v.line := by rcases huv with rfl | rfl | rfl <;> rfl
+      have hi : implements u = implements v := by rcases huv with rfl | rfl | rfl <;> rfl
+      have hid : u.id = v.id := by rcases huv with rfl | rfl | rfl <;> rfl
       have hcov : attesterCovered sb u = attesterCovered sb v := by rcases huv with rfl | rfl | rfl <;> rfl
-      have htargets : attestationTargets sb.tasks u = attestationTargets sa.tasks v := by
-        have hsame : attestationTargets sb.tasks u = attestationTargets sb.tasks v := by
-          rcases huv with rfl | rfl | rfl
-          · rfl
-          · exact attestationTargets_rejoined _ _
-          · rfl
-        rw [hsame]
-        unfold attestationTargets
-        rw [integrationAttestationTargets_congr h.tasks.ids rfl rfl h.tasks.implements_at]
-      simp only [hl, htargets, hcov]
+      have himpl : implementationInputs sb.tasks u = implementationInputs sa.tasks v := by
+        rcases huv with rfl | rfl | rfl
+        · exact implementationInputs_rej h.tasks u
+        · rw [implementationInputs_rejoined]; exact implementationInputs_rej h.tasks v
+        · rw [implementationInputs_waited]; exact implementationInputs_rej h.tasks v
+      simp only [hl, hi, hid, hcov, himpl]
       by_cases hc : attesterCovered sb v = true
       · simp only [hc, attesterCovered_rej h v hc]
         exact Or.inl trivial
@@ -711,21 +663,30 @@ theorem attestedPass_rej {sa sb : State} (h : Rej sa sb) (required : List String
         · simp only [h1, ↓reduceIte]
           exact Or.inl trivial
         · simp only [h1, Bool.false_eq_true, ↓reduceIte]
-          by_cases h2 : (!(attestationTargets sa.tasks v).any fun id => acc.fst.contains id) = true
+          by_cases h2 : (!implements v) = true
           · simp only [h2, ↓reduceIte]
-            exact Or.inl trivial
+            by_cases h3 : (!(implementationInputs sa.tasks v).any fun id => acc.fst.contains id) = true
+            · simp only [h3, ↓reduceIte]
+              exact Or.inl trivial
+            · simp only [h3, Bool.false_eq_true, ↓reduceIte]
+              exact Or.inr ⟨_, _, rfl⟩
           · simp only [h2, Bool.false_eq_true, ↓reduceIte]
-            exact Or.inr ⟨_, _, rfl⟩
+            by_cases h3 : (![v.id].any fun id => acc.fst.contains id) = true
+            · simp only [h3, ↓reduceIte]
+              exact Or.inl trivial
+            · simp only [h3, Bool.false_eq_true, ↓reduceIte]
+              exact Or.inr ⟨_, _, rfl⟩
     case hy =>
       intro v acc s' hy
       try dsimp only at hy
       split at hy
       · cases hy; rfl
-      · split at hy
-        · cases hy; rfl
-        · split at hy
-          · cases hy
-          · cases hy; rfl
+      · split at hy <;> (try dsimp only at hy) <;> split at hy
+        all_goals first
+          | (cases hy; rfl)
+          | (split at hy
+             · cases hy
+             · cases hy; rfl)
 
 theorem growAttested_rej {sa sb : State} (h : Rej sa sb) :
     ∀ (fuel : Nat) (r : List String), growAttested sb fuel r = true → growAttested sa fuel r = true
@@ -769,142 +730,14 @@ theorem complete_rej {sa sb : State} (h : Rej sa sb) (t : Task) (hc : Attestatio
   have hr := joinedCurrent_ready _ _ h2
   refine ⟨inputsDone_rej h.tasks t h1, ?_, taskAttested_rej h t.id h3, attesterCovered_rej h t h4, ?_, ?_⟩
   · rw [← joinedCurrent_rej h.tasks t hr]; exact h2
-  · rw [← containsAttestationHeads_rej h t hr]; exact h5
+  · rw [← containsAttestationHeads_rej h t]; exact h5
   · unfold passedHeadCurrent at h6 ⊢
     rw [← readStands_rej h t hr]; exact h6
 
-theorem attestationCovered_rej {sa sb : State} (h : Rej sa sb) (t : Task) (p : Int64)
-    (id : String) (hc : attestationCovered sb t p id = true) :
-    attestationCovered sa t p id = true := by
-  obtain ⟨_, hv⟩ := h.tasks.taskOf id
-  have head : (taskOf sb.tasks id).1.passedHead = (taskOf sa.tasks id).1.passedHead := by
-    rcases hv with e | e | e <;> rw [e] <;> rfl
-  have passed : inputPassed (taskOf sb.tasks id).1 = true → inputPassed (taskOf sa.tasks id).1 = true := by
-    intro hp
-    rcases hv with e | e | e
-    · simpa only [e] using hp
-    · rw [e] at hp
-      have hw : (WaitJoin == WaitAttestation) = false := by decide
-      simp [inputPassed, rejoined_stepsPassed, waitsAtMergeGate, Rejoined, hw] at hp
-    · rw [e] at hp
-      have hw : (WaitVerifying == WaitAttestation) = false := by decide
-      have hs : stepsPassed (Waited (taskOf sa.tasks id).1) = stepsPassed (taskOf sa.tasks id).1 := rfl
-      exact Bool.or_eq_true.mpr (Or.inl (by simpa [inputPassed, hs, waitsAtMergeGate, Waited, hw] using hp))
-  simp only [attestationCovered, h.evidence, head, Bool.and_eq_true, Bool.or_eq_true, and_assoc] at hc ⊢
-  obtain ⟨he, hn, hi, hs, hv, hr⟩ := hc
-  exact ⟨he, hn, hi.imp (fun e => e) passed, hs, hv, hr⟩
-
-theorem gateAttestationsCovered_rej {sa sb : State} (h : Rej sa sb) (t : Task)
-    (hc : gateAttestationsCovered sb t = true) : gateAttestationsCovered sa t = true := by
-  unfold gateAttestationsCovered at hc ⊢
-  refine List.all_eq_true.mpr fun a ha => ?_
-  obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem ha
-  let u := sa.tasks.getD i default
-  let v := sb.tasks.getD i default
-  have hib : i < sb.tasks.length := by rw [← h.tasks.1]; exact hi
-  have hv : v ∈ sb.tasks := by simp [v, List.getD_eq_getElem?_getD, hib]
-  have hab : v = u ∨ v = Rejoined u ∨ v = Waited u := h.tasks.2 i
-  have hl : v.line = u.line := by rcases hab with e | e | e <;> rw [e] <;> rfl
-  have ha' : sa.tasks[i] = u := by simp [u, List.getD_eq_getElem?_getD, hi]
-  rw [ha']
-  apply List.all_eq_true.mpr
-  intro j hj
-  let p := Int64.ofNat (j + 1)
-  have hstep : isStepPlace v p = isStepPlace u p := by
-    unfold isStepPlace stepAt
-    rw [hl]
-  have hj' : j ∈ List.range v.line.length := by rwa [hl]
-  have hc' := List.all_eq_true.mp (List.all_eq_true.mp hc v hv) j hj'
-  change (!isStepPlace u p || _) = true
-  rw [hstep] at hc'
-  cases hs : isStepPlace u p
-  · simp [hs]
-  · have allB : ((attestedInputs sb v p).all fun id =>
-        !reads sb.tasks t.id id || attestationCovered sb v p id) = true := by simpa [hs] using hc'
-    simp only [hs, Bool.not_true, Bool.false_or]
-    refine List.all_eq_true.mpr fun key hk => ?_
-    have inputs : attestedInputs sb v p = attestedInputs sb u p := by
-      rcases hab with e | e | e <;> rw [e] <;> rfl
-    have keyB : key ∈ attestedInputs sb v p := by
-      rw [inputs]
-      rw [attestedInputs_rej h u p] at hk
-      split at hk
-      · exact hk
-      · exact (List.mem_filter.mp hk).1
-    have hb := List.all_eq_true.mp allB key keyB
-    rw [reads_rej h.tasks] at hb
-    apply Bool.or_eq_true.mpr
-    rcases Bool.or_eq_true.mp hb with hb | hb
-    · exact Or.inl hb
-    · have cover : attestationCovered sb v p key = attestationCovered sb u p key := by
-        rcases hab with e | e | e <;> rw [e] <;> rfl
-      exact Or.inr (attestationCovered_rej h u p key (cover ▸ hb))
-
-theorem gateCoverage_rej {sa sb : State} (h : Rej sa sb) (t : Task) (hc : GateCoverage sb t) :
-    GateCoverage sa t := by
-  obtain ⟨hh, hn, hj, hg, hc⟩ := hc
-  have hr := joinedCurrent_ready _ _ hj
-  refine ⟨?_, inputsDone_rej h.tasks t hn, ?_, gateAttestationsCovered_rej h t hg, ?_⟩
-  · unfold passedHeadCurrent at hh ⊢
-    rw [← readStands_rej h t hr]
-    exact hh
-  · rw [← joinedCurrent_rej h.tasks t hr]
-    exact hj
-  · rw [← containsAttestationHeads_rej h t hr]
-    exact hc
-
-/-- A rejoin or hold leaves the planned step and the passed heads an auxiliary waiter checks. -/
-theorem auxiliaryPending_rej {sa sb : State} (h : RejoinLe sa.tasks sb.tasks) (task : String)
-    (hg : sb.generation = sa.generation) (hl : sb.lingers = sa.lingers)
-    (hf : sb.outOfWorkflow = sa.outOfWorkflow) (hw : sb.agentWaiters = sa.agentWaiters)
-    (hr : sb.openRuns = sa.openRuns)
-    (ho : sb.owed.filter (fun o => o.task == task) = sa.owed.filter (fun o => o.task == task)) :
-    auxiliaryPending sb task 0 = auxiliaryPending sa task 0 := by
-  have fields id : (taskOf sb.tasks id).2 = (taskOf sa.tasks id).2 ∧
-      (taskOf sb.tasks id).1.line = (taskOf sa.tasks id).1.line ∧
-      (taskOf sb.tasks id).1.passedHead = (taskOf sa.tasks id).1.passedHead := by
-    obtain ⟨hok, hv⟩ := h.taskOf id
-    exact ⟨hok, by rcases hv with e | e | e <;> rw [e] <;> exact ⟨rfl, rfl⟩⟩
-  have inputs (r : AuxiliaryRead) : auxiliaryInputsCurrent sb r = auxiliaryInputsCurrent sa r := by
-    unfold auxiliaryInputsCurrent
-    congr 1
-    funext i
-    simp only [(fields i.key).1, (fields i.key).2.2]
-  have current (w : AgentWaiter) (r : AuxiliaryRead) :
-      auxiliaryWaitCurrent sb w r = auxiliaryWaitCurrent sa w r := by
-    unfold auxiliaryWaitCurrent
-    dsimp only
-    have step : stepAt (taskOf sb.tasks w.task).1 w.place = stepAt (taskOf sa.tasks w.task).1 w.place := by
-      unfold stepAt
-      rw [(fields w.task).2.1]
-    simp only [hg, (fields w.task).1, isStepPlace, step, inputs, hl, hf]
-  have waitTest (w : AgentWaiter) :
-      w.start.auxiliaryRead.any (auxiliaryWaitCurrent sb w) =
-        w.start.auxiliaryRead.any (auxiliaryWaitCurrent sa w) := by
-    cases w.start.auxiliaryRead with
-    | none => rfl
-    | some r => exact current w r
-  let owedTest := fun o : Owed => o.auxiliary && o.task == task && (0 == (0 : Int64) || o.place == 0)
-  have owedFilter (os : List Owed) :
-      os.any owedTest = (os.filter (fun o => o.task == task)).any owedTest := by
-    induction os with
-    | nil => rfl
-    | cons o os ih =>
-      cases htask : o.task == task <;> simp [List.filter_cons, owedTest, htask, ih]
-  have owes : sb.owed.any owedTest = sa.owed.any owedTest := by
-    rw [owedFilter sb.owed, ho, ← owedFilter sa.owed]
-  unfold auxiliaryPending
-  change (_ || sb.owed.any owedTest || _) = (_ || sa.owed.any owedTest || _)
-  simp only [hw, waitTest, hr, hg, owes]
-
-/-- A rejoin or hold cannot open a closed gate if the earlier state also has no
-pending auxiliary run whenever the later state has none. -/
-theorem gateOpen_rej {sa sb : State} (h : Rej sa sb) (t : Task)
-    (hp : auxiliaryPending sb t.id 0 = false → auxiliaryPending sa t.id 0 = false)
-    (hg : GateOpen sb t) : GateOpen sa t := by
-  obtain ⟨h1, h2, h3⟩ := hg
-  refine ⟨fun u hu hne hr => ?_, hp h2, h3.imp id (gateCoverage_rej h t)⟩
-  rw [← reads_rej h.tasks] at hr
+/-- **A gate open on `sb` is open on `sa`**: a rejoined task holds the gate shut on both, and a held one reads alike. -/
+theorem gateOpen_rej {sa sb : State} (h : Rej sa sb) (t : Task) (hg : GateOpen sb t) : GateOpen sa t := by
+  obtain ⟨h1, h2⟩ := hg
+  refine ⟨fun u hu hne => ?_, h2.imp id (complete_rej h t)⟩
   obtain ⟨i, hi, hiu⟩ := List.getElem_of_mem hu
   have hib : i < sb.tasks.length := by rw [← h.tasks.1]; exact hi
   have hga : sa.tasks.getD i default = u := by simp [List.getD_eq_getElem?_getD, hi, hiu]
@@ -913,13 +746,13 @@ theorem gateOpen_rej {sa sb : State} (h : Rej sa sb) (t : Task)
   rcases h.tasks.2 i with he | he | he
   · rw [hga] at he
     rw [he] at hmem
-    exact h1 u hmem hne hr
+    exact h1 u hmem hne
   · rw [hga] at he
-    have hd := h1 _ hmem (by rw [he]; exact hne) (by rw [he]; exact hr)
+    have hd := h1 _ hmem (by rw [he]; exact hne)
     rw [he, rejoined_inputDone] at hd
     exact absurd hd (by decide)
   · rw [hga] at he
-    have hd := h1 _ hmem (by rw [he]; exact hne) (by rw [he]; exact hr)
+    have hd := h1 _ hmem (by rw [he]; exact hne)
     rw [he] at hd
     exact hd
 

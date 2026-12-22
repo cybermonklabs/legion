@@ -775,7 +775,7 @@ func TestABusyRefusalAfterTheNoticesTurnConfirmedTheSendIsChargedNothing(t *test
 	}
 	gated.FailPrompt(busyRefusal())
 	gated.release <- struct{}{}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
 	if p := h.pending(); p.ID != task || !p.ConfirmedAt.IsZero() || !p.DeliveredAt.IsZero() {
 		t.Fatalf("pending after the busy refusal = %+v, want the task waiting unread and unconfirmed", p)
@@ -1088,7 +1088,7 @@ func TestARealTurnStartConfirmsTheDeliveryInFlight(t *testing.T) {
 		t.Fatalf("pending %+v, want the in-flight delivery %s confirmed", p, inFlight)
 	}
 	gated.release <- struct{}{}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
 	if live := h.clock.Live(); live != 0 {
 		t.Errorf("%d timers armed after the late acknowledgement of a confirmed delivery", live)
@@ -1126,7 +1126,7 @@ func TestAnAcknowledgementReadAfterItsTurnEndedArmsNoWaitForATurn(t *testing.T) 
 	}
 
 	gated.release <- struct{}{}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	if h.armed(TimerTurn) {
 		t.Error("a wait for a turn is armed after the acknowledgement of a task whose turn had ended, want none")
 	}
@@ -1172,7 +1172,7 @@ func TestAnAcknowledgementAfterItsResultDoesNotHoldTheTaskAtTurnEnd(t *testing.T
 		t.Fatalf("pending after the result, before the turn ended = %+v, want %s confirmed", p, id)
 	}
 	gated.release <- struct{}{}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	h.mustQuiet(StreamTurnEnd{Claim: testToken})
 	if c := h.claim(); c.Pending != nil || c.ServingGeneration != 7 {
 		t.Fatalf("after the acknowledgement and turn end: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
@@ -1372,7 +1372,7 @@ func TestTheFirstPromptsResultDecidesTheTaskWhileItsResendIsInFlight(t *testing.
 				h.conns.Register(testToken, h.conn)
 			}
 			gated.release <- struct{}{}
-			h.m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
 			switch {
 			case !tc.invoked:
@@ -1442,7 +1442,7 @@ func TestAPromptsNoTurnAnswerTakesBackTheTaskATurnConfirmedWhileItsResendWasInFl
 			handle(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
 			task := testwait.Receive(t, "the first send", gated.entered)
 			gated.release <- struct{}{}
-			h.m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			h.advance(testRPC)
 			handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Alive, At: h.clock.Now()}})
 			if resent := testwait.Receive(t, "the resend", gated.entered); resent != task {
@@ -1463,7 +1463,7 @@ func TestAPromptsNoTurnAnswerTakesBackTheTaskATurnConfirmedWhileItsResendWasInFl
 			// send, so no send waits at the gate.
 			h.conns.Register(testToken, h.conn)
 			gated.release <- struct{}{}
-			h.m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			if c := h.claim(); c.Pending == nil || !c.Pending.ConfirmedAt.IsZero() || c.ServingGeneration == 7 {
 				t.Fatalf("after the resend's outcome: pending %+v serving %d, want the task kept, unconfirmed", c.Pending, c.ServingGeneration)
 			}
@@ -1536,7 +1536,7 @@ func TestATurnThatStartsAfterTheSendsPromptRanNoTurnIsNotTheTasks(t *testing.T) 
 			cutOff := h.generation()
 			handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}})
 			gated.release <- struct{}{}
-			h.m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
 			for where, got := range map[string]EndedWork{"the machine": h.claim().EndedWork, "the store": h.store.load(h.token).EndedWork} {
 				if got.Generation != cutOff || got.Told || !slices.Contains(got.Kinds, "subagent") {
@@ -1591,7 +1591,7 @@ func TestATurnThatStartsAfterTheSendsPromptRanNoTurnIsNotTheTasks(t *testing.T) 
 				// no send waits at the gate.
 				h.conns.Register(testToken, h.conn)
 				gated.release <- struct{}{}
-				h.m.Wait()
+				testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 				if again := h.wantPrompts(1)[0]; again.DeliveryID != taken.ID {
 					t.Fatalf("the send's outcome sent %s, want the task again under %s", again.DeliveryID, taken.ID)
 				}
@@ -1900,7 +1900,7 @@ func TestAFailedSendAfterAConfirmingTurnTakesTheConfirmationBack(t *testing.T) {
 			h.wantState(StateWorking)
 
 			gated.release <- struct{}{}
-			h.m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
 			h.wantState(StateWorking)
 			h.wantBudgets(failure.charged)
@@ -1944,7 +1944,7 @@ func TestAForeignTurnThatEndsBeforeItsSendFailsRetiresNothing(t *testing.T) {
 	}
 
 	gated.release <- struct{}{}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
 	if p := h.pending(); p.ID != id || !p.ConfirmedAt.IsZero() {
 		t.Fatalf("pending %+v after the send failed, want %s unconfirmed and owed", p, id)
@@ -1982,7 +1982,7 @@ func TestASuspensionWhileTheSendIsInFlightKeepsTheTaskOwed(t *testing.T) {
 		t.Fatalf("the store holds %+v after the suspension, want %s owed and unconfirmed", stored, id)
 	}
 	gated.release <- struct{}{}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 }
 
 // The same suspension, and the store will not take the delivery's write. The take-back and the
@@ -2028,7 +2028,7 @@ func TestASuspensionsTakeBackOfAConfirmationIsOneWriteWithTheClaim(t *testing.T)
 	wantNoSuspendedConfirmed("the round's told mark")
 	h.store.fail("PutDelivery", nil)
 	gated.release <- struct{}{}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 }
 
 // The send's acknowledgement is still on its way when the turn it started ends and the prompt's
@@ -2062,7 +2062,7 @@ func TestAPromptsResultEndsTheDoubtItsSendInFlightLeft(t *testing.T) {
 		t.Fatalf("suspend: %v", err)
 	}
 	gated.release <- struct{}{}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	if p := h.claim().Pending; p != nil {
 		t.Fatalf("after the suspension the claim holds %+v, want nothing: the task's prompt ran", p)
 	}
@@ -2108,7 +2108,7 @@ func TestAnEarlierPromptsResultEndsTheDoubtALaterSendLeft(t *testing.T) {
 	}
 	first := waitFor(t, "the first send", gated.entered)
 	gated.release <- struct{}{}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	h.advance(2 * testRPC) // the first prompt's turn does not start in time: the task goes back under its id
 	if p := h.pending(); p.ID != first {
 		t.Fatalf("the task went back as %s, want its own id %s", p.ID, first)
@@ -2133,7 +2133,7 @@ func TestAnEarlierPromptsResultEndsTheDoubtALaterSendLeft(t *testing.T) {
 	}
 
 	gated.release <- struct{}{}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	if p := h.claim().Pending; p != nil {
 		t.Fatalf("after the send of %s failed the claim holds %+v, want nothing: the task's turn ran", second, p)
 	}
@@ -2156,7 +2156,7 @@ func TestAnEarlierPromptsErrorEndsNoDoubtALaterSendLeft(t *testing.T) {
 	}
 	first := waitFor(t, "the first send", gated.entered)
 	gated.release <- struct{}{}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	h.advance(2 * testRPC) // the first prompt's turn does not start in time: the task goes back under its id
 	if err := h.m.Handle(h.ctx, RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Alive, At: h.clock.Now()}}); err != nil {
 		t.Fatalf("observe: %v", err)
@@ -2191,7 +2191,7 @@ func TestAnEarlierPromptsErrorEndsNoDoubtALaterSendLeft(t *testing.T) {
 	}
 	gated.FailPrompt(nil)
 	gated.release <- struct{}{}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	if p := h.claim().Pending; p == nil || p.ID != second || !p.ConfirmedAt.IsZero() {
 		t.Fatalf("after the re-send's acknowledgement the claim holds %+v, want %s owed and unconfirmed", p, second)
 	}
@@ -2269,7 +2269,7 @@ func TestAnUnansweredPromptsLateTurnHoldsItsTaskUntilItsResult(t *testing.T) {
 
 	h.conn.FailPrompt(unansweredPrompt)
 	handle(RequestDeliver{Claim: testToken, Task: "implement the plan", Phase: phase.Implementing, Generation: 7})
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	id := h.wantPrompts(1)[0].DeliveryID
 	if lines := h.logs.lines("the prompt was lost to the transport", id); len(lines) != 1 {
 		t.Fatalf("lines of the lost prompt = %v, want one", lines)
@@ -2298,7 +2298,7 @@ func TestAnUnansweredPromptsLateTurnHoldsItsTaskUntilItsResult(t *testing.T) {
 	if c := h.claim(); c.Pending != nil || c.ServingGeneration != 7 {
 		t.Fatalf("after the prompt's result: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
 	}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	if prompts := h.prompts(); len(prompts) != 1 {
 		t.Fatalf("the task was prompted %d times, %+v, want once", len(prompts), prompts)
 	}
@@ -2314,7 +2314,7 @@ func TestAnEarlierPromptsResultWhileTheResendIsOnItsWayLeavesThatPromptUnsent(t 
 	h, gate, handle := sendGatedReady(t)
 
 	handle(RequestDeliver{Claim: testToken, Task: "implement the plan", Phase: phase.Implementing, Generation: 7})
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	first := h.wantPrompts(1)[0].DeliveryID
 	h.advance(testRPC) // the first prompt's turn does not start in time: the task goes back under its id
 	if p := h.pending(); p.ID != first {
@@ -2332,7 +2332,7 @@ func TestAnEarlierPromptsResultWhileTheResendIsOnItsWayLeavesThatPromptUnsent(t 
 	}
 
 	gate.release <- struct{}{}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	if prompts := h.prompts(); len(prompts) != 1 {
 		t.Fatalf("the task was prompted %d times, %+v, want once: the resend's prompt went out after the first prompt's result retired the task", len(prompts), prompts)
 	}
@@ -2349,7 +2349,7 @@ func TestASendAnAnswerMadeMootIsNoTransportLossAfterARefusedWriteForgetsIt(t *te
 	h, gate, handle := sendGatedReady(t)
 
 	handle(RequestDeliver{Claim: testToken, Task: "implement the plan", Phase: phase.Implementing, Generation: 7})
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	first := h.wantPrompts(1)[0].DeliveryID
 	h.advance(testRPC) // the first prompt's turn does not start in time: the task goes back under its id
 	gate.hold()
@@ -2370,7 +2370,7 @@ func TestASendAnAnswerMadeMootIsNoTransportLossAfterARefusedWriteForgetsIt(t *te
 	}
 
 	gate.release <- struct{}{}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	if lines := h.logs.lines("the prompt was lost to the transport"); len(lines) != 0 {
 		t.Fatalf("lines of a lost prompt = %v, want none: the send wrote no prompt", lines)
 	}
@@ -2553,7 +2553,7 @@ func TestARetryWhoseTakeBackWriteFailedKeepsItsID(t *testing.T) {
 	if err := h.m.Handle(h.ctx, RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Alive, At: h.clock.Now()}}); err != nil {
 		t.Fatalf("observe: %v", err)
 	}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	prompts := h.wantPrompts(2)
 	if prompts[1].DeliveryID != first {
 		t.Fatalf("the retry went under %s, want the task's id %s", prompts[1].DeliveryID, first)
@@ -2633,7 +2633,7 @@ func TestAHelloDuringAFailingSendTriggersTheResend(t *testing.T) {
 	resent := waitFor(t, "the re-send", gated.entered)
 	gated.FailPrompt(nil)
 	gated.release <- struct{}{}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
 	if resent != id || len(gated.Prompts()) != 2 {
 		t.Fatalf("re-sent %s after prompts %+v, want the delivery sent again under its own id %s", resent, gated.Prompts(), id)

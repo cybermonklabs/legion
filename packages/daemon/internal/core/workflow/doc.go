@@ -268,7 +268,10 @@
 //
 //   - SignOff (NewSignOff): the owner's sign-off of SignOffTask, "" where the call names none.
 //   - Report (NewReport): one completion call. Key, the report's key (intake idempotency); Claim and
-//     Role of the caller; Task, the task the route named; Generation, the issue's run the route read,
+//     Role of the caller; Task, the task the route named, and Place, the step of that task whose run
+//     the completion reports (0 for no step's run): the run whose start raised the entry the claim
+//     serves (record.Store.RunOfEntry), where it is of another task or step than the claim's open
+//     or latest run, else that run; Generation, the issue's run the route read,
 //     and Serving, the run the claim serves; Entry, the entry the claim serves (0 none); Commit,
 //     Verdict, Summary; ReturnTo, the step a fail names to return to (0 none); FailedTasks; Body,
 //     the report; Record and Version, the record written; Session, the claim's session it was
@@ -425,15 +428,14 @@
 //     ends T's task alone: the issue goes on running its other tasks, and those T's merge made
 //     ready start. Only the issue-final take (T verifying, lastToFinish) moves the issue into
 //     verifying with what that move writes: the change it ends, the stored wait, the merge forward
-//     cleared, the row that writes close-wait.md, the first read of the checks and the close-waits
-//     notice. It opens no wait.
+//     cleared, the row that writes close-wait.md, and the first read of the checks. It opens no wait.
 //   - enter_verifying: the issue-final decision with no take (merge_final):
 //     the runner enters the issue into verifying over Step.Task, the task whose taken merge it
 //     stands over (the engine's Engine.EnterVerifyingAtNoTake): the issue's merge snapshot at the
 //     newest merge of its run, the change it ends, its own state verifying over Step.Task, the
 //     status testing, the stored wait, the merge forward cleared, the row that writes
-//     close-wait.md, the first read of the checks and the close-waits notice. No merge step, merger,
-//     production check or taken merge. It opens no wait.
+//     close-wait.md, and the first read of the checks. It adds no merge step, merger, production
+//     check or taken merge, and opens no wait.
 //   - merge_waiting: the issue-final decision held by CloseHeld. It carries nothing, and the
 //     runner writes, tells and opens nothing: the engine's recheck answers it as held.
 //
@@ -627,16 +629,27 @@
 //     then nothing is attested, and nothing more refused, where the step reads no input and does
 //     not implement, or where r is a late review; else ATTESTATION_WAITING (T's step waits),
 //     ATTESTATION_INPUT_RUNNING (an input has not passed at a recorded head),
-//     ATTESTATION_STALE_READ (r.Read is of another task, place, entry than entry's, attempt, head
-//     or inputs, r.Entry being rule 8's alone; the inputs of a task that implements are its
-//     JoinedInputs but the keys of what was read of them, attestation:, head: and read:, as
-//     record.StoredPlan.CompletionInputs leaves them out) and ATTESTATION_OLD_HEAD (r.Commit is not
-//     an input's head, is not T's join holding it, and no read proves it).
-//     If either refusal finds that an implementing task's joined head of a listed input is
-//     stale and its inputs are ready, T rejoins at its first attesting step. The report is not taken.
-//     Else the evidence is one attestation of each input at entry's Entry and T's join attempt,
-//     from the input's passed head to r.Commit: fail where failed names it, read where r.Role is
-//     the reviewer and does not fail, else pass.
+//     ATTESTATION_STALE_READ (r.Read is of another task, place or entry than entry's, the entry of
+//     the run r is read against, which the route reads, or of another attempt, head or inputs; or
+//     r.Entry, the entry r's claim serves, stands for no entry of entry: both are above 0, as rule
+//     8 requires, r.Entry is not entry's Entry, and it is not one below it that no run of another
+//     step raised, where the step r.Task and r.Place name, or else a run in Runs of r's Claim and
+//     Role at that entry, is of another task or place than entry. A claim that serves no entry,
+//     and a run whose start raised none, are compared with nothing, as rule 8 leaves them. Its
+//     words name the first that differs, and the run of another step that holds the entry, then
+//     what the worker does: where r is of the run of another step than entry's (that step or that
+//     run), the turn ends, as HANDOFF_NOT_CURRENT_STEP's words say, since the route reads a retry
+//     against that step again while the claim serves its entry; else how to retry the completion;
+//     the inputs of a task that implements are its JoinedInputs but the keys of what was read of
+//     them, attestation:, head: and read:, as record.StoredPlan.CompletionInputs leaves them out)
+//     and ATTESTATION_OLD_HEAD (r.Commit is not an input's head, is not T's join holding it, and no
+//     read proves it).
+//     If either refusal finds a stale joined head of an implementing task's listed input and
+//     its inputs are ready, T rejoins without spending the report. At or before its last
+//     implementation step it keeps its place; afterward it returns to its first attesting step.
+//     Else the evidence is one attestation of each input at entry's Entry (the entry of the run r
+//     is read against, not r's own) and T's join attempt, from the input's passed head to r.Commit:
+//     fail where failed names it, read where r.Role is the reviewer and does not fail, else pass.
 //  15. reported ends with a handoff record its writer is r.Role: no r.Body, refuse 400
 //     HANDOFF_REPORT_REQUIRED; otherwise r.Body, refuse 400 HANDOFF_REPORT_UNEXPECTED. Unspent.
 //  16. A Rating refuses nothing: r ends the retro (current at retro) with one or with none, and
@@ -707,8 +720,8 @@
 // Otherwise T's attestation must be complete:
 // T's own head is current (its pull request stands at its JoinedHead, or at a head to which only
 // merges of main lead from it, whatever they change, as Forward answers (each pass, the owner's
-// acceptance included, carries across a merge of main), and an ancestry read of that
-// head stands for the inputs T needs now: JoinedInputs names it under "head:" and T's id, and the
+// acceptance included, carries across a merge of main), and an ancestry read of its JoinedHead
+// stands for the inputs T needs now: JoinedInputs names it under "head:" and T's id, and the
 // inputs it compared, ReadCompared where ReadComparedKnown, are T's join's inputs and the heads at
 // which its inputs were attested by an attester that does not read T, all ready; neither the inputs
 // a pass carried nor a merge of the pull request proves it, and a read answers only for the inputs
@@ -717,7 +730,11 @@
 // lets a step attest another task. The built-in acceptance role never attests. T's join holds
 // the current attestation heads for inputs attested by a step that does not read T.
 // A merge into another issue's branch is not a merge to main. The normal settle marks finished
-// tasks done before the gate advances. Where T's work is not on main, it asks for the ancestry read
+// tasks done before the gate advances; it holds a task to those attestation heads only where the
+// task implements or merges. The first task that implements or merges on each path from a task
+// that does neither to the merge is held to each of them, as an attester that does not read the
+// task reads none of the tasks that build on it; the heads a read compares stay as above. Where
+// T's work is not on main, it asks for the ancestry read
 // (read_attestations), once in a step, where no read of T's own current head stands for the inputs
 // it needs now: a head is read once for those inputs. No read of a task on main is asked at its gate:
 // no read can send merged work back.
@@ -755,8 +772,8 @@
 // its own pull request stays where it is; a failure that names only such inputs is refused before
 // it is taken (14c). If T returned to repair its own work, its failed attestation step waits
 // when T next reaches it, so the step can read the repaired inputs.
-// Once the inputs are ready, T rejoins at its first attesting step so every attesting step reads
-// the repaired work.
+// Once the inputs are ready, T rejoins at its current step if it has not passed its last
+// implementation step, or at its first attesting step otherwise.
 // A move on and a return each end the run of the step T left; so do a pass the
 // merge's gate holds and a return of the inputs, where T did not already wait for attestation (the
 // engine's waitAttestation). end_step names the run (Task, Place, Role, row's Claim, entry's Entry,
