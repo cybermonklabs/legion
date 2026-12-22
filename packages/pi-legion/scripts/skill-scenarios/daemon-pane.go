@@ -123,7 +123,7 @@ func ownsPlan(c supervise.Claim) bool {
 // checkout before the plan guidance lacks. daemon-pane_test.go holds it to the daemon's at this
 // checkout.
 func planGuidanceCopy(project string, guidance []byte) string {
-	return "# Plan guidance of this deployment (" + project + ")\n\nLegion requires none of this guidance and refuses no plan for a step it lacks.\n\n" + string(guidance)
+	return "# Plan guidance of this deployment (" + project + ")\n\nLegion requires none of this guidance, and refuses a plan for its own rules alone.\n\n" + string(guidance)
 }
 
 // planGuidanceMaxBytes is this program's copy of config.PlanGuidanceMaxBytes, which a checkout

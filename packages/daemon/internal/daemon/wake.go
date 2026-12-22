@@ -955,9 +955,8 @@ func getsBackstop(ctx context.Context, records record.Store, tx pgx.Tx, issue re
 // that run, its kind and role name a phase, and its step still stands at that phase
 // (record.Store.StepStands). works is false for a claim that works no such step: one whose step
 // has ended, one whose run is of an earlier run of the issue, and one that ran no step of it. It is
-// the one statement of that rule for the two readers that ask whether a claim works its issue now:
-// a released or pause-stopped claim's backstop (getsBackstop) and the background hold of another
-// claim's adoption of the issue's working copy (workflowRuntime.worksCurrentRun).
+// the statement of that rule for a released or pause-stopped claim's backstop (getsBackstop), which
+// asks whether a claim works its issue now.
 func openStepRun(ctx context.Context, records record.Store, tx pgx.Tx, issue string, generation uint64,
 	token claim.Token) (run record.Run, at phase.Phase, works bool, err error) {
 	run, found, err := records.RunOfClaim(ctx, tx, issue, generation, token)

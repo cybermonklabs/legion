@@ -89,7 +89,12 @@ COPY scripts/third-party-notices.ts scripts/third-party-notices.ts
 WORKDIR /repo/packages/contracts
 RUN bun run gen:go
 WORKDIR /repo/packages/dispatch
-RUN bun run build:web
+# The test build's switch (packages/dispatch/web/vite.config.ts#__DISPATCH_TEST_HOOKS__): only the
+# acceptance image (deploy/compose/dispatch.acceptance.compose.yml) is built with
+# DISPATCH_TEST_HOOKS=1, so it carries the browser suite's test hooks; every other image is built
+# without it and drops them.
+ARG DISPATCH_TEST_HOOKS=
+RUN DISPATCH_TEST_HOOKS="$DISPATCH_TEST_HOOKS" bun run build:web
 
 # Go version must match go.mod.
 # ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)
