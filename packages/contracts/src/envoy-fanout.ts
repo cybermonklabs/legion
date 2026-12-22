@@ -43,23 +43,25 @@ import { SUBJECT_MAX_BYTES } from "./subject";
 
 /** The phase of a partition owner: `acquiring` from its owner-key write until both of its fences
  *  are installed, then `active`, the only phase in which it processes sources; `damaged` once the
- *  owner stopped at damage, which its owner key's damaged record names (FanoutDamage). No replica
- *  takes a slot in phase `damaged` until a read finds the damage ended. A reader whose list lacks
- *  `damaged` refuses such a record as a phase outside its closed list, so a replica of a release
- *  before it takes no damaged slot and writes nothing to its owner key. */
+ *  owner stopped at damage, which its owner key's damaged record names (FanoutDamage). A replica
+ *  that takes a slot in phase `damaged` reads the phase from the key rather than stopping afresh:
+ *  each of its owner-key writes, its fence installs included, keeps `damaged` and the same record,
+ *  and it copies nothing until a read finds the damage ended; with its fences installed, it then
+ *  writes `active` by compare-and-set on the key's revision. A reader whose list lacks `damaged`
+ *  refuses such a record as a phase outside its closed list, so a replica of a release before it
+ *  takes no damaged slot and writes nothing to its owner key. */
 export const FANOUT_PHASES = ["acquiring", "active", "damaged"] as const;
 export type FanoutPhase = (typeof FANOUT_PHASES)[number];
 
 /** What an owner stopped at damage at: `skipped_sequence`, a sequence of ENVOY_NOTIFICATIONS its
  *  durable skipped that two message gets and two deleted-list reads at least 30 seconds apart found
- *  neither stored nor deleted; or `broken_lead`, partition 0's ENVOY_CONTROL leading
- *  ENVOY_NOTIFICATIONS by more than one pass, which the write order makes impossible. */
-export const FANOUT_DAMAGE_KINDS = ["skipped_sequence", "broken_lead"] as const;
+ *  neither stored nor deleted. A broken lead is no kind of it: that stop is not kept in the owner
+ *  key, and the contender that takes the partition checks the lead again itself. */
+export const FANOUT_DAMAGE_KINDS = ["skipped_sequence"] as const;
 export type FanoutDamageKind = (typeof FANOUT_DAMAGE_KINDS)[number];
 
-/** The streams an owner stops at damage in: ENVOY_NOTIFICATIONS for a skipped sequence and
- *  ENVOY_CONTROL for a broken lead. */
-export const FANOUT_DAMAGE_STREAMS = ["ENVOY_NOTIFICATIONS", "ENVOY_CONTROL"] as const;
+/** The streams an owner stops at damage in: ENVOY_NOTIFICATIONS, for a skipped sequence. */
+export const FANOUT_DAMAGE_STREAMS = ["ENVOY_NOTIFICATIONS"] as const;
 export type FanoutDamageStream = (typeof FANOUT_DAMAGE_STREAMS)[number];
 
 /** What the head in force says of a context: `registered`, so fan-out copies to its mailbox;
@@ -275,7 +277,7 @@ export const FANOUT_SHAPES = {
   FanoutOwner: {
     kind: "record",
     heldWhen: [{ field: "phase", word: "damaged", fields: ["damaged"] }],
-    doc: "The value of envoy_fanout's owner key owner.<partition>: the partition's owner, its phase, and the sequences of the fences it installed, which each of its copies, markers, control records and pass copies names in its publish condition: the copy fence, the mailbox fence and, for partition 0, the control fence. An owner writes it by compare-and-set on the key's revision, and its state batches carry that revision as their condition. An owner that stops at damage writes it so in the phase damaged, with its damaged record, before it stops, and every replica reads that damage again before it takes the slot.",
+    doc: "The value of envoy_fanout's owner key owner.<partition>: the partition's owner, its phase, and the sequences of the fences it installed, which each of its copies, markers, control records and pass copies names in its publish condition: the copy fence, the mailbox fence and, for partition 0, the control fence. An owner writes it by compare-and-set on the key's revision, and its state batches carry that revision as their condition. An owner that stops at damage writes it so in the phase damaged, with its damaged record, before it stops; a replica that takes the slot then writes its own term and holder and keeps the phase damaged and the record in each write until a read finds the damage ended.",
     fields: [
       term,
       holder,
@@ -310,7 +312,7 @@ export const FANOUT_SHAPES = {
   },
   FanoutDamage: {
     kind: "record_part",
-    doc: "The damage an owner in the phase damaged stopped at, which a replica reads again before it takes the slot: the slot resumes once a skipped sequence reads whole, the stream's deleted list names it, it is below the stream's first sequence, or the stream is under another identity than stream_id after a restore. A broken lead resumes once the takeover's comparison, made again and reading only, finds no broken lead: it reads ENVOY_CONTROL's pass subject's last message, the newest pass copy at or before it and the copy before that, and ENVOY_NOTIFICATIONS' pass subject's last message and newest pass record, and the lead has ended where ENVOY_CONTROL holds no pass copy, its newest copy names another identity of ENVOY_CONTROL than the stream's now, ENVOY_NOTIFICATIONS was restored since its newest pass, or the newest copy leads that pass by at most one pass. That comparison reads neither stream_id nor seq of a broken lead, which name the copy that led at the stop.",
+    doc: "The damage an owner in the phase damaged stopped at, which its holder reads again at least every five minutes: the slot copies nothing until the skipped sequence reads whole, the stream's deleted list names it, it is below the stream's first sequence, or the stream is under another identity than stream_id after a restore.",
     fields: [
       {
         name: "kind",
@@ -322,19 +324,19 @@ export const FANOUT_SHAPES = {
         name: "stream",
         go: "Stream",
         type: { of: "enum", list: "damage_stream" },
-        doc: "The stream the damage is in: ENVOY_NOTIFICATIONS, of which seq is a sequence, for skipped_sequence; ENVOY_CONTROL, whose pass copy at seq led, for broken_lead.",
+        doc: "The stream the damage is in: ENVOY_NOTIFICATIONS, of which seq is a sequence.",
       },
       {
         name: "stream_id",
         go: "StreamID",
         type: { of: "stream_id" },
-        doc: "The stream's identity at the stop: for skipped_sequence the identity of ENVOY_NOTIFICATIONS in the reading of its deleted list that decided the damage; for broken_lead the identity of ENVOY_CONTROL that the takeover read.",
+        doc: "The stream's identity at the stop: the identity of ENVOY_NOTIFICATIONS in the reading of its deleted list that decided the damage.",
       },
       {
         name: "seq",
         go: "Seq",
         type: seq(1),
-        doc: "For skipped_sequence, the sequence of ENVOY_NOTIFICATIONS that the owner's durable skipped. For broken_lead, the sequence in ENVOY_CONTROL of its newest pass copy at the stop, which leads ENVOY_NOTIFICATIONS' newest pass record by more than one pass, or stands over a pass subject of ENVOY_NOTIFICATIONS that holds no pass.",
+        doc: "The sequence of ENVOY_NOTIFICATIONS that the owner's durable skipped.",
       },
     ],
   },

@@ -23,10 +23,6 @@
       "value": "{\"term\":3,\"holder\":\"envoy-fanout-6d4f9-2xk7p\",\"phase\":\"damaged\",\"copy_fence_seq\":120,\"mailbox_fence_seq\":4481,\"damaged\":{\"kind\":\"skipped_sequence\",\"stream\":\"ENVOY_NOTIFICATIONS\",\"stream_id\":\"src-1\",\"seq\":5120}}"
     },
     {
-      "name": "partition 0's owner stopped at a broken lead, its damaged record naming ENVOY_CONTROL's newest pass copy",
-      "value": "{\"term\":5,\"holder\":\"envoy-fanout-6d4f9-2xk7p\",\"phase\":\"damaged\",\"copy_fence_seq\":120,\"mailbox_fence_seq\":4481,\"control_fence_seq\":17,\"damaged\":{\"kind\":\"broken_lead\",\"stream\":\"ENVOY_CONTROL\",\"stream_id\":\"ctl-1\",\"seq\":44}}"
-    },
-    {
       "name": "a damaged record of a later release, whose field this one does not know is kept after its own",
       "value": "{\"term\":3,\"holder\":\"envoy-fanout-0\",\"phase\":\"damaged\",\"copy_fence_seq\":120,\"mailbox_fence_seq\":4481,\"damaged\":{\"seen\":2,\"kind\":\"skipped_sequence\",\"stream\":\"ENVOY_NOTIFICATIONS\",\"stream_id\":\"src-1\",\"seq\":5120}}",
       "encoded": "{\"term\":3,\"holder\":\"envoy-fanout-0\",\"phase\":\"damaged\",\"copy_fence_seq\":120,\"mailbox_fence_seq\":4481,\"damaged\":{\"kind\":\"skipped_sequence\",\"stream\":\"ENVOY_NOTIFICATIONS\",\"stream_id\":\"src-1\",\"seq\":5120,\"seen\":2}}"
@@ -141,6 +137,14 @@
     {
       "name": "null",
       "value": "null"
+    },
+    {
+      "name": "a damaged record of kind broken_lead, which the closed list of kinds does not hold",
+      "value": "{\"term\":5,\"holder\":\"envoy-fanout-6d4f9-2xk7p\",\"phase\":\"damaged\",\"copy_fence_seq\":120,\"mailbox_fence_seq\":4481,\"control_fence_seq\":17,\"damaged\":{\"kind\":\"broken_lead\",\"stream\":\"ENVOY_NOTIFICATIONS\",\"stream_id\":\"src-1\",\"seq\":44}}"
+    },
+    {
+      "name": "a damaged record in ENVOY_CONTROL, which the closed list of streams does not hold",
+      "value": "{\"term\":5,\"holder\":\"envoy-fanout-6d4f9-2xk7p\",\"phase\":\"damaged\",\"copy_fence_seq\":120,\"mailbox_fence_seq\":4481,\"control_fence_seq\":17,\"damaged\":{\"kind\":\"skipped_sequence\",\"stream\":\"ENVOY_CONTROL\",\"stream_id\":\"ctl-1\",\"seq\":44}}"
     },
     {
       "name": "not JSON",

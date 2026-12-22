@@ -35,7 +35,7 @@ const LISTS: Record<
   phase: {
     type: "FanoutPhase",
     all: "AllFanoutPhases",
-    doc: "FanoutPhase is a partition owner's phase: acquiring from its owner-key write until both of its fences are installed, then active, the only phase in which it processes sources; damaged once the owner stopped at damage, which its owner key's damaged record names (FanoutDamage). No replica takes a slot in phase damaged until a read finds the damage ended. A reader whose list lacks damaged refuses such a record as a phase outside its closed list, so a replica of a release before it takes no damaged slot and writes nothing to its owner key. Generated from FANOUT_PHASES.",
+    doc: "FanoutPhase is a partition owner's phase: acquiring from its owner-key write until both of its fences are installed, then active, the only phase in which it processes sources; damaged once the owner stopped at damage, which its owner key's damaged record names (FanoutDamage). A replica that takes a slot in phase damaged reads the phase from the key rather than stopping afresh: each of its owner-key writes, its fence installs included, keeps damaged and the same record, and it copies nothing until a read finds the damage ended; with its fences installed, it then writes active by compare-and-set on the key's revision. A reader whose list lacks damaged refuses such a record as a phase outside its closed list, so a replica of a release before it takes no damaged slot and writes nothing to its owner key. Generated from FANOUT_PHASES.",
   },
   context_status: {
     type: "FanoutContextStatus",
@@ -45,13 +45,13 @@ const LISTS: Record<
   damage_kind: {
     type: "FanoutDamageKind",
     all: "AllFanoutDamageKinds",
-    doc: "FanoutDamageKind is what an owner stopped at damage at: skipped_sequence, a sequence of ENVOY_NOTIFICATIONS its durable skipped that two message gets and two deleted-list reads at least 30 seconds apart found neither stored nor deleted; or broken_lead, partition 0's ENVOY_CONTROL leading ENVOY_NOTIFICATIONS by more than one pass, which the write order makes impossible. Generated from FANOUT_DAMAGE_KINDS.",
+    doc: "FanoutDamageKind is what an owner stopped at damage at: skipped_sequence, a sequence of ENVOY_NOTIFICATIONS its durable skipped that two message gets and two deleted-list reads at least 30 seconds apart found neither stored nor deleted. A broken lead is no kind of it: that stop is not kept in the owner key. Generated from FANOUT_DAMAGE_KINDS.",
   },
   damage_stream: {
     type: "FanoutDamageStream",
     all: "AllFanoutDamageStreams",
-    doc: "FanoutDamageStream is a stream an owner stops at damage in: ENVOY_NOTIFICATIONS for a skipped sequence and ENVOY_CONTROL for a broken lead. Generated from FANOUT_DAMAGE_STREAMS.",
-    goNames: { ENVOY_NOTIFICATIONS: "Notifications", ENVOY_CONTROL: "Control" },
+    doc: "FanoutDamageStream is a stream an owner stops at damage in: ENVOY_NOTIFICATIONS, for a skipped sequence. Generated from FANOUT_DAMAGE_STREAMS.",
+    goNames: { ENVOY_NOTIFICATIONS: "Notifications" },
   },
 };
 
