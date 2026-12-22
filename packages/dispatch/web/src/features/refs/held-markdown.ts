@@ -6,6 +6,17 @@ import { ReferenceReadsHeld } from "./reference-reads-held";
 
 const NO_PICTURES: readonly PictureAnchor[] = [];
 
+export const HELD_IMAGE_SOURCE = "data-held-image-src";
+
+/** Restore just the source so an image never requires a replacement paint on scroll. */
+export function releaseHeldImages(root: HTMLElement): void {
+  for (const image of root.querySelectorAll(`img[${HELD_IMAGE_SOURCE}]`)) {
+    const source = image.getAttribute(HELD_IMAGE_SOURCE);
+    if (source !== null) image.setAttribute("src", source);
+    image.removeAttribute(HELD_IMAGE_SOURCE);
+  }
+}
+
 /** Search marks drawn by a portal must survive a hold; formatted words already stay in the host. */
 function portalUnderHold(reference: ReferenceAnchor): boolean {
   return !reference.wordsKept && reference.marked.length > 0;
