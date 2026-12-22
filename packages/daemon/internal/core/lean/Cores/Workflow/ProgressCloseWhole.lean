@@ -192,7 +192,9 @@ theorem rejoinAttester_midKeeps (st : Stepping) (n : Nat)
     rcases SettleAttest.rejoin_of_verifying st n hv with h | h
     · rw [h]; exact MidKeeps.refl _
     · have hh : holdable (st.s.tasks.getD n default) = false := by
-        simp [holdable, hrun, hwait, TaskRunning, TaskPassed, WaitAttestation]
+        unfold holdable
+        rw [hrun, hwait]
+        decide
       rw [h, waitVerifying_of_not_holdable st n (Or.inl hh)]
       exact MidKeeps.refl _
   | false =>
