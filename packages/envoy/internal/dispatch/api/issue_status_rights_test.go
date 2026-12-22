@@ -114,6 +114,76 @@ func requireChildStatusRefusal(t *testing.T, response *httptest.ResponseRecorder
 	}
 }
 
+func TestTurningOnProvenSessionsRequiresDaemonPublishedArchitectsForChildTodo(t *testing.T) {
+	t.Parallel()
+	rig := newLegionStatusRigOn(t, testServerOptions{parentStatusRuleProjects: []string{brokerTestProject}, settle: time.Hour})
+	architect := rig.provenSession(t, childStatusArchitect)
+	daemon := rig.credential(t, legionDaemonToken)
+	shared := rig.credential(t, legionSharedToken)
+	legacyRoot := rig.issue(t, []string{"legion"}, "", "in_progress")
+	provenRoot := rig.issue(t, []string{"legion"}, "", "in_progress")
+	holder := issueRoleHolderSetEntry{Role: "architect", Session: childStatusArchitect}
+	legacyPath := "/api/v2/issues/" + legacyRoot + "/role-holder-session-set"
+	requireTaken(t, "shared token publishes while proven sessions are off", shared.send(t, http.MethodPut, legacyPath, map[string]any{
+		"actor": daemonSessionOf(brokerTestProject), "holders": []issueRoleHolderSetEntry{holder},
+	}), http.StatusOK)
+	requireTaken(t, "daemon proves both architects before the switch", daemon.send(t, http.MethodPut,
+		"/api/v2/issues/"+provenRoot+"/role-holder-session-set", map[string]any{
+			"holders": []issueRoleHolderSetEntry{holder, {Role: "architect", Session: "ses-z-other-architect"}},
+		}), http.StatusOK)
+
+	patch := childStatusRoutes[1]
+	child := rig.issue(t, nil, legacyRoot, "triage")
+	requireTaken(t, "shared-token row still qualifies while proven sessions are off",
+		patch.write(t, rig, architect, child, "todo", false), http.StatusOK)
+	switchResponse := rig.asPerson(t, http.MethodPut, "/api/v1/projects/"+brokerTestProject+"/proven-sessions", map[string]any{})
+	if !answeredProvenSessions(t, "turn proven sessions on", http.StatusOK, switchResponse) {
+		t.Fatal("proven sessions stayed off")
+	}
+
+	t.Run("daemon-published architect still qualifies", func(t *testing.T) {
+		child := rig.issue(t, nil, provenRoot, "triage")
+		requireTaken(t, "daemon-published architect sets child to todo", patch.write(t, rig, architect, child, "todo", false), http.StatusOK)
+		(ruleRig{database: rig.database}).requireIssue(t, child, "todo", provenRoot)
+	})
+	t.Run("shared-token row no longer grants authority", func(t *testing.T) {
+		child := rig.issue(t, nil, legacyRoot, "triage")
+		before := childStatusSnapshotOf(t, rig, child)
+		requireChildStatusRefusal(t, patch.write(t, rig, architect, child, "todo", false), "STATUS_WRITE_NOT_PERMITTED", "daemon must republish "+strings.ToLower(legacyRoot))
+		requireChildStatusUnchanged(t, rig, before, child)
+	})
+	t.Run("identical daemon republication grants authority", func(t *testing.T) {
+		before := childStatusSnapshotOf(t, rig, legacyRoot)
+		requireTaken(t, "daemon proves the unchanged holder set", daemon.send(t, http.MethodPut, legacyPath, map[string]any{
+			"holders": []issueRoleHolderSetEntry{holder},
+		}), http.StatusOK)
+		requireChildStatusUnchanged(t, rig, before, legacyRoot)
+		child := rig.issue(t, nil, legacyRoot, "triage")
+		requireTaken(t, "newly proven architect sets child to todo", patch.write(t, rig, architect, child, "todo", false), http.StatusOK)
+		(ruleRig{database: rig.database}).requireIssue(t, child, "todo", legacyRoot)
+	})
+}
+
+func TestTheLegacyRoleHolderMirrorDoesNotProveAChangedRole(t *testing.T) {
+	t.Parallel()
+	rig := childStatusRig(t)
+	root := rig.issue(t, []string{"legion"}, "", "in_progress")
+	rig.publishRoles(t, root, issueRoleHolder{Role: "reviewer", Session: childStatusArchitect})
+	// The legacy table's trigger must not carry a by-session row's proof to a role it mirrors.
+	tag, err := rig.database.Pool.Exec(t.Context(), `update issue_role_holders set role = 'architect', daemon_proven = true
+		where issue_key = $1 and session = $2 and role = 'reviewer'`, root, childStatusArchitect)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("change the legacy holder's role: rows=%d err=%v", tag.RowsAffected(), err)
+	}
+	mirrored := readRoleHolderSessionSet(t, rig.handler, root).Holders
+	if len(mirrored) != 1 || mirrored[0].Session != childStatusArchitect || mirrored[0].Role != "architect" {
+		t.Fatalf("the legacy update mirrored %+v; want the same session as architect", mirrored)
+	}
+	child := rig.issue(t, nil, root, "triage")
+	architect := rig.provenSession(t, childStatusArchitect)
+	requireChildStatusRefusal(t, childStatusRoutes[1].write(t, rig, architect, child, "todo", false), "STATUS_WRITE_NOT_PERMITTED", "daemon must republish "+strings.ToLower(root))
+}
+
 func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild(t *testing.T) {
 	t.Parallel()
 	rig := childStatusRig(t)
