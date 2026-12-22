@@ -155,8 +155,9 @@ func wtobV3IssueOwnRemoval(pattern, issue, project, session string, wIDs, bIDs [
 // own-session-subscriber-controls/v2-issues/person-scope's ordinary-keyed step (private request
 // effects 11d8304cc0f8f50a): the issue removal's events and publishes, under a fresh key both
 // builds stored, W with no header and B with WB-4a's copied headers, WB-4c's Vary and the private
-// recipients header naming its subscription.removed; B's interests reads of that event's two owner
-// topic subjects; and each side's 204, Vary as its keyed layer sends it.
+// recipients header naming its subscription.removed; each side's read of the removed session's
+// interests and its unsubscribe, then B's interests reads of that event's two owner topic subjects;
+// and each side's 204, Vary as its keyed layer sends it.
 func wtobV3RecordedKeyedOwnRemoval() identifierWToBCase {
 	const issue, project, session, key = "AR1574C85B-1", "AR1574C85B", "ar1os-2-person-scope-keyed", "ar1os-2-person-scope-2320-keyed"
 	o := wtobV3IssueOwnRemoval("/api/v2/issues/{key}/subscribers/{session_id}", issue, project, session, [2]int64{14, 15}, [2]int64{20, 21})
@@ -171,12 +172,15 @@ func wtobV3RecordedKeyedOwnRemoval() identifierWToBCase {
 		"Idempotency-Key": wtobTestLines(key), "Link": wtobTestLines(wtobLinkV2ServiceDesc), "Vary": wtobTestLines(wtobVaryMergedPrefer...),
 		"X-Content-Type-Options": wtobTestLines("nosniff"), wtobPrivateRecipients: wtobTestLines(`{"known":true,"items":[],"event_ids":[21]}`),
 	})}
-	c.W.RequestEffects.Probes["listener_requests"] = 0
-	c.B.RequestEffects.Calls["listener"] = []map[string]any{
-		wtobFxInterestCall(contracts.LegacyDispatchIssueSubject(issue, "subscription.removed")),
-		wtobFxInterestCall(contracts.DispatchIssueSubject(project, issue, "subscription.removed")),
+	removal := func() []map[string]any {
+		return []map[string]any{wtobFxListenerCall(http.MethodGet, "/v1/interests/"+session, nil), wtobFxListenerCall(http.MethodPost, "/v1/interests/unsubscribe", nil)}
 	}
-	c.B.RequestEffects.Probes["listener_requests"] = 2
+	c.W.RequestEffects.Calls["listener"] = removal()
+	c.W.RequestEffects.Probes["listener_requests"] = 2
+	c.B.RequestEffects.Calls["listener"] = append(removal(),
+		wtobFxInterestCall(contracts.LegacyDispatchIssueSubject(issue, "subscription.removed")),
+		wtobFxInterestCall(contracts.DispatchIssueSubject(project, issue, "subscription.removed")))
+	c.B.RequestEffects.Probes["listener_requests"] = 4
 	header := func(vary []string) http.Header {
 		return http.Header{"Vary": vary, "Idempotency-Key": {key}, "Link": {wtobLinkV2ServiceDesc}, "X-Content-Type-Options": {"nosniff"}}
 	}
