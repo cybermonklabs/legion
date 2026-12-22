@@ -92,11 +92,14 @@
 -- under READ COMMITTED whatever the interleaving of the writes: it first takes the lock of the
 -- issue's state row, inserting the key as a row no class counts (has_text false) where the issue
 -- has none, and computes the row only in a later statement, whose snapshot is taken after every
--- transaction that held that lock before it has committed. Every write of an input refreshes
--- after it in its own transaction, so of two transactions that change two inputs of one issue,
--- the one that takes the lock second computes after the other has committed and sees both
--- changes. The statement triggers that refresh several issues (embeddings' insert, update and
--- delete triggers, and the truncate triggers of embeddings, artifacts and artifact_versions)
+-- transaction that held that lock before it has committed. Every write that can change an issue's
+-- class (its title or created_at, its primary document, a version of that document, or its
+-- embeddings row's embedding, embedded_hash, model, dead or pending_since) refreshes the issue
+-- after it in its own transaction, so of two transactions that change two such inputs of one issue,
+-- the one that takes the lock second computes after the other has committed and sees both changes.
+-- A queue claim, which moves only the embeddings row's xmin, and a write of embedding_issue_sources
+-- refresh nothing. The statement triggers that refresh several issues (embeddings' insert, update
+-- and delete triggers, and the truncate triggers of embeddings, artifacts and artifact_versions)
 -- refresh them in key order. A row trigger of issues, artifacts or artifact_versions refreshes,
 -- for each row in the order the statement writes it, the issue before the write and the issue
 -- after it: an artifact's or a version's old issue first, an issue's new key first. inputs is
@@ -132,8 +135,9 @@
 -- shorter than deadlock_timeout (1 s by default), so against any such writer the migration gives
 -- up first, before either deadlock check runs: it fails with 55P03 having applied nothing, the
 -- writer finishes, and pgmigrate retries within the run's shared budget, then at the next boot
--- if exhausted (internal/pgmigrate/doc.go). The rule applies while the earlier build serves in a
--- rolling deployment and to external writers. An uncancellable vacuum holder through every
+-- if exhausted (internal/pgmigrate/doc.go). It gives up first against every such writer: the
+-- server's own, the earlier build's while it serves during a rolling deployment, and an external
+-- writer's. An uncancellable vacuum holder through every
 -- first-lock attempt can still fail boot. Other sessions cannot reach the four new tables before
 -- commit. Once
 -- applied, a write that refreshes an issue holds that issue's state row until it commits, so two
