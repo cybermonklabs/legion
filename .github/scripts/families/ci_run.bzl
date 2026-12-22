@@ -1,6 +1,9 @@
 """The machinery of a ci.yaml run: its routes, the targets job's selection, the legs and their
 evidence, the graph checks, the change base and fetches, and the Go and Bun records a leg keeps.
 
+Also the log guard for a step's network commands, the writer of a step's own workflow commands and
+the helper that writes its file commands.
+
 Each is a target of //.github/scripts: its BUILD.bazel calls ci_run_targets()."""
 
 load("//bazel/sh:defs.bzl", "harness_test")
@@ -20,11 +23,12 @@ def ci_run_targets():
     # real reader, so the FLAKY control is that reader's judgment of the captured flaky shape. The
     # ordinary step's own `run:` text, read from ci.yaml, is signalled as the runner signals it at
     # the step's timeout-minutes.
-    harness_test(
+    tool_harness_test(
         name = "ci_leg_test",
         src = "ci-leg.test.sh",
         data = [
             "ci-leg.sh",
+            "dispatch-browser-runtime-inputs.sh",
             "fetch-main-history.sh",
             "leg-evidence.sh",
             "leg-failed-targets.sh",
@@ -33,6 +37,7 @@ def ci_run_targets():
             "//tools/bazelci/cmd/bazel-cache",
             "//:.github/workflows/ci.yaml",
         ],
+        tools = ["pyyaml"],
         env = {"CI_LEG_TEST_BAZEL_CACHE": "$(rootpath //tools/bazelci/cmd/bazel-cache)"},
     )
 
@@ -75,21 +80,6 @@ def ci_run_targets():
         ],
         env = {"DAILY_REPORT_TEST_BAZEL_CACHE": "$(rootpath //tools/bazelci/cmd/bazel-cache)"},
     )
-
-    # Job test-arm64: the daily run's lean-compare job (lean-compare.sh), over a stand-in Bazel: one
-    # build of every run target, then each core's two, a core's before the next core's, each keeping
-    # its findings under its name; a target's difference, or a run with no leancompare line, fails
-    # the job naming the core and target; a failed query, no target, or a core with one of its two
-    # fails it as UNKNOWN.
-    harness_test(
-        name = "lean_compare_test",
-        src = "lean-compare.test.sh",
-        data = [
-            "lean-compare.sh",
-            "test-lib.sh",
-        ],
-    )
-
     # Job test-arm64: the CI run reading (ci_run_reading.py) as a command, over a stand-in gh and a
     # stand-in Bazel: a run's jobs, runner-minutes, queue entry and Bazel test targets read from its
     # logs; two runs of one tree, and the refusal to call two trees' overlap reruns; UNKNOWN, never
@@ -329,6 +319,7 @@ def ci_run_targets():
             "ci-targets/gate.py",
             "ci-targets/gate.sh",
             "ci-targets/pr-state.sh",
+            "ci-targets/select.sh",
             "ci-targets/targets.py",
             "gh-read.sh",
             "leg_selection.py",
@@ -340,8 +331,80 @@ def ci_run_targets():
         tools = ["pyyaml"],
     )
 
-    # The targets job's selection: each route's population, the classes, the graph-audit and
-    # ci-shared-image exclusions, a pull request's impacted tests, its leaving out
+    # Job test-arm64: ci-log-guard.sh under bash and dash, over a stand-in client that plants each
+    # workflow command form on both streams, read in the runner's four stream orders; and each
+    # inline copy of the guard that a step of any workflow or action file defines, found with the
+    # declared PyYAML, driven the same way, each npm publish step whole, its own workflow commands
+    # through the writer beside the guard (ci-log-command). The data holds every workflow and action
+    # file.
+    tool_harness_test(
+        name = "ci_log_guard_test",
+        src = "ci-log-guard.test.sh",
+        data = [
+            "ci-log-parse.py",
+            "test-lib.sh",
+            ":ci_log_command",
+            "//:github_workflows",
+            "//.github/actions:tree",
+        ],
+        tools = ["pyyaml"],
+    )
+
+    # Job test-arm64: the step writer, ci-log-command, run alone and through ci-log-command.sh: its
+    # frame and escaping, the cut at the one write's limit, the plain command with no token file,
+    # and its refusal of a bad token, sink or writer; and each run-step template of
+    # ci-log-templates.txt: the writer it embeds is ci-log-command, a planted workflow command on
+    # either stream stays inert in each of the runner's read orders (ci-log-parse.py), and each
+    # failure of its prelude stops the step before its script runs.
+    harness_test(
+        name = "ci_log_command_test",
+        src = "ci-log-command.test.sh",
+        data = [
+            "ci-log-command.test.py",
+            "ci-log-parse.py",
+            "ci-log-templates.txt",
+            "test-lib.sh",
+            ":ci_log_command",
+        ],
+    )
+
+    # Job test-arm64: ci_log_command.py's emit: the plain command on standard error with no token
+    # file, the framed command on the sink with one, and its refusal of a missing or failed writer.
+    harness_test(
+        name = "ci_log_command_python_test",
+        src = "//bazel/sh:python-unittest.sh",
+        args = [
+            ".github/scripts",
+            "ci_log_command_test",
+        ],
+        data = [
+            "ci_log_command_test.py",
+            ":ci_log_command",
+        ],
+    )
+
+    # Job test-arm64: ci-file-command.sh under bash and dash, its records read with the runner's
+    # env and PATH file rules, each refusal beside a control that writes; the real file-command step
+    # bodies the test's rows name, with planted values and helper-removed controls; and each write
+    # in a step of a workflow or action file in its list of converted files, found with the
+    # declared PyYAML. The rows and the list draw from every workflow and action file, which the
+    # data holds.
+    tool_harness_test(
+        name = "ci_file_command_test",
+        src = "ci-file-command.test.sh",
+        data = [
+            "ci-file-command.sh",
+            "ci-file-command.test.py",
+            "ci-log-templates.txt",
+            ":ci_log_command",
+            "//:github_workflows",
+            "//.github/actions:tree",
+        ],
+        tools = ["pyyaml"],
+    )
+
+    # The targets job's selection: each route's population, the classes, the merge-group-excluded,
+    # graph-audit and ci-shared-image exclusions, a pull request's impacted tests, its leaving out
     # of each test whose timeout is long or eternal, that is external or that reads the listener
     # image, and its build list, the release population, the bootstrap's dealt partition and the
     # times table's packed one, each leg's flags and time limit, the manifest and the browser rows
@@ -373,6 +436,18 @@ def ci_run_targets():
             "ci-targets/gate.sh",
             "ci-targets/pr-state.sh",
             "gh-read.sh",
+        ],
+    )
+
+    # The live test times (live-times.sh): fetch's choice of the newest table of a run on main and
+    # its fallbacks, and fold's runs, their order and the runs it leaves out, over a stand-in gh
+    # and a stand-in bazel.
+    harness_test(
+        name = "ci_live_times_test",
+        src = "ci-targets/live-times.test.sh",
+        data = [
+            "ci-targets/live-times.sh",
+            "test-lib.sh",
         ],
     )
 
@@ -410,6 +485,5 @@ def ci_run_targets():
             "graph_inputs.py",
             "test-lib.sh",
             "//bazel:bazel_patterns.py",
-            "//bazel:tree_aggregates.py",
         ],
     )
