@@ -28,21 +28,33 @@
 #      bypass dispatch on main tested a tree this commit names. A dispatch counts only on
 #      main or on a branch under force-march/, each compared exactly, and only when the
 #      inputs its event-fields artifact holds name no job and no two-builds-previous; a
-#      dispatch whose inputs cannot be read does not count.
+#      dispatch whose inputs cannot be read does not count. Under force-march/ it counts only
+#      when ci-route.sh routes it as the train for the account that started each attempt.
 #
-# Why rule B reads a dispatch's inputs: a run does not record its route, and a dispatch that
-# names a job or two-builds-previous tests one class of tests or the release comparison alone.
-# A passing ci-ok does not show that it named neither: ci-route.sh reads the actor of the attempt
-# that runs targets, ci-ok's `if:` the actor of the attempt that runs ci-ok, and a re-run of some
-# jobs runs ci-ok again without targets. A train actor's dispatch of force-march/x that names a
-# job is refused; another actor's re-run of it takes the named route and skips ci-ok; the train
-# actor's re-run of the named job then runs ci-ok over the named route's jobs, and it passes. The
-# inputs are the same in every attempt; ci.yaml's targets job keeps them in the event-fields
-# artifact of every dispatch for 90 days, and main-bypass-check.sh's rule B reads them there too.
-# With both inputs empty, ci-route.sh routes main as full, and force-march/ as the train or
-# refuses it, whichever attempt ran targets. The branch is compared exactly, as ci-route.sh
-# compares it: ci.yaml's conditions ignore case and read a train actor's dispatch of
-# Force-March/x as the train too.
+# Why rule B reads a dispatch's inputs: no field of the run that the runs API serves records its
+# route, and a dispatch that names a job or two-builds-previous tests one class of tests or the
+# release comparison alone. A passing ci-ok does not show that it named neither: ci-route.sh
+# reads the actor of the attempt that runs targets, ci-ok's `if:` the actor of the attempt that
+# runs ci-ok, and a re-run of some jobs runs ci-ok again without targets. A train actor's dispatch
+# of force-march/x that names a job is refused; another actor's re-run of it takes the named route
+# and skips ci-ok; the train actor's re-run of the named job then runs ci-ok over the named route's
+# jobs, and it passes. The inputs are the same in every attempt. ci.yaml's targets job keeps them
+# in the run's event-fields artifact for 90 days, written after its route step and its history
+# fetch passed, so a run refused there has none; main-bypass-check.sh's rule B reads them there
+# too.
+#
+# Why it reads the account of every attempt under force-march/: there each test job's `if:` and
+# ci-ok's read the account that started their attempt, and ci-ok-judge.sh passes a skipped test
+# job. A train account's attempt 1 fails a test-arm64 leg; another account's re-run of the failed
+# jobs skips test-arm64 and ci-ok; the train account's re-run of one test-x86_64 leg runs ci-ok
+# again, which passes over the skipped test-arm64. When ci-route.sh routes the dispatch, with both
+# inputs empty, as the train for every attempt's account (actions/runs/<id>/attempts/<n>), each
+# test job's `if:` holds in every attempt wherever targets passed, and ci-ok fails a failed
+# targets, so a passing ci-ok judged every test job of the train. An attempt whose account cannot
+# be read counts the run out. A dispatch of main is not read so: there no job's `if:` reads the
+# account, and main-bypass-check.yaml dispatches main as github-actions[bot], which is no train
+# account. The branch is compared exactly, as ci-route.sh compares it: ci.yaml's conditions
+# ignore case and read a train actor's dispatch of Force-March/x as the train too.
 #
 # A bypass push to main has no passing run of its tree yet, so its release skips. The bypass
 # check (main-bypass-check.yaml) dispatches ci.yaml on main's tip; once that run passes,
@@ -119,7 +131,7 @@ for event in push workflow_dispatch; do
     "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/runs?event=$event&status=success&created=>=$since&per_page=100" \
     --jq ".workflow_runs[] | select(.head_commit.tree_id == \"$COMMIT_TREE\") | {id, event,
       headBranch: .head_branch, headSha: .head_sha, conclusion,
-      checkSuiteId: .check_suite_id}")
+      checkSuiteId: .check_suite_id, runAttempt: .run_attempt}")
   listed=$(jq -c . <<<"$listed")
   while IFS= read -r run; do
     [ -n "$run" ] || continue
@@ -146,6 +158,34 @@ for event in push workflow_dispatch; do
         elif (.["two-builds-previous"] // "") != "" then
           "was dispatched with two-builds-previous \(.["two-builds-previous"]), which runs the release comparison alone"
         else empty end' <<<"${inputs:-null}")
+      if [ -n "$why" ]; then
+        echo "run $id on $branch $why: not counted" >&2
+        continue
+      fi
+    fi
+    if [ "$run_event" = workflow_dispatch ] && [ "$branch" != main ]; then
+      why=''
+      attempts=$(jq -r '.runAttempt // ""' <<<"$run")
+      if [[ $attempts =~ ^[1-9][0-9]*$ ]]; then
+        for ((n = 1; n <= attempts; n++)); do
+          account=$(_gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/attempts/$n" \
+            --jq '.triggering_actor.login // ""') || account=''
+          if [ -z "$account" ]; then
+            why="has attempt $n, whose account could not be read"
+            break
+          fi
+          # ci-route.sh's refusal is an ::error:: line, which would annotate this job: drop it.
+          route=$(GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REF="refs/heads/$branch" \
+            GITHUB_TRIGGERING_ACTOR="$account" CI_JOB='' TWO_BUILDS_PREVIOUS='' \
+            "$script_dir/ci-route.sh" 2>/dev/null) || route=''
+          if [ "$route" != group ]; then
+            why="has attempt $n, started by $account, for whom ci-route.sh does not route it as the train"
+            break
+          fi
+        done
+      else
+        why="has no attempt count to read"
+      fi
       if [ -n "$why" ]; then
         echo "run $id on $branch $why: not counted" >&2
         continue
