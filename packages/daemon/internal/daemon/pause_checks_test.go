@@ -700,20 +700,28 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 	r.applyFact("listener", "wake-h", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(H), At: r.clock.Now(), Report: "report-h"})
 
 	restarted := len(r.rt.launches())
-	r.restart()
+	stored := r.restart()
+	// The second boot relaunches each claim it reads with a launch no process carries, which it
+	// restores launch_uncertain, and each it reads launch_uncertain already (supervisor.restore,
+	// relaunchUnfinished), and each whose recorded death it raises again (recordedDeaths). Those
+	// relaunches reach their machines outside the supervisor's inbox, so settled joins none of them,
+	// and a launch of one could reach the runtime after the snapshot below. So no claim but the
+	// controller's, whose launch that snapshot allows, may be stored in such a shape: the pause
+	// stored each role it stopped suspended, and G's turn records its process.
+	deaths := recordedDeaths(stored)
+	for _, c := range stored {
+		relaunched := c.UnfinishedLaunch() || c.State == supervise.StateLaunchUncertain || slices.Contains(deaths, c.Token)
+		if relaunched && c.Token != controller {
+			t.Fatalf("the restart relaunches %s, stored %s, want each role stored suspended or with its process recorded", c.Token, c.State)
+		}
+	}
 	testwait.Eventually(t, "the second boot to apply its boot fact", func() bool {
 		return r.count(`select count(*) from processed_events where source = 'daemon' and event_id like 'boot:%'`) == 2
 	})
 	// The boot fact's transaction queues the start the boot owes a claim the daemon itself
-	// suspended (workflow's booted), so a start of S would be in the outbox now. The boot relaunches
-	// each launch it restored unfinished (launch_uncertain) on a goroutine of its own
-	// (relaunchUnfinished), and each relaunch's decision writes the claim out of launch_uncertain.
-	// So once no claim of the project is launch_uncertain and each claim's machine has handled
-	// every event posted to it and ended the work those started, every launch the boot raised has
-	// reached the runtime.
-	testwait.Eventually(t, "the restarted boot's relaunch of each launch it found unfinished to be decided", func() bool {
-		return r.count(`select count(*) from claims where project = $1 and state = 'launch_uncertain'`, r.project) == 0
-	})
+	// suspended (workflow's booted), so a start of S would be in the outbox now. The boot fact is
+	// applied only once the boot's start has returned (run serves after it), so each event that
+	// start posted to a machine is in its inbox ahead of the mark settled waits for.
 	for _, token := range []claim.Token{G, H, S, T, R, controller} {
 		r.settled(token)
 	}

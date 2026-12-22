@@ -142,7 +142,6 @@ func (tr *rigTrace) laneLocked(issue, kinds any) *lanePasses {
 	return tr.lanes[lane]
 }
 
-// tickedSince is how many wake ticks read a moment at or after at.
 func (tr *rigTrace) tickedSince(at time.Time) int {
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
@@ -155,7 +154,6 @@ func (tr *rigTrace) tickedSince(at time.Time) int {
 	return n
 }
 
-// passes is key's lane's passes so far.
 func (tr *rigTrace) passes(key record.LaneKey) lanePasses {
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
@@ -670,12 +668,18 @@ func (r *pauseDaemonRig) traced() *rigTrace {
 	return trace
 }
 
-// restart stops the daemon and boots it again on the same store, as a deployment's restart does.
-func (r *pauseDaemonRig) restart() {
+// restart stops the daemon and boots it again on the same store, as a deployment's restart does,
+// and returns the claims the store held between the two: the rows the second boot reads.
+func (r *pauseDaemonRig) restart() []supervise.Claim {
 	r.t.Helper()
 	r.d.stop()
+	stored, err := r.st.LiveClaims(r.ctx, r.project)
+	if err != nil {
+		r.t.Fatalf("read the claims the restart boots over: %v", err)
+	}
 	rebindHeldPorts(r.t, &r.cfg)
 	r.boot()
+	return stored
 }
 
 // tail is the last n lines of the daemon's log but the idle and wake passes' own, which a tick
