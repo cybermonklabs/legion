@@ -20,6 +20,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/router"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -132,7 +133,35 @@ func TestARestoredOldFenceAgreesWithTheRestartTrace(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			rigs := newRigs(t, durableOf(kind))
 			for _, trace := range all {
-				replayStates(t, kind, trace.Name, traceStates(t, trace), rigs.take(t))
+				replayStates(t, kind, trace.Name, traceStates(t, trace), rigs.take(t), nil)
+			}
+		})
+	}
+}
+
+// A restart whose acquisition's first read of the partition's state decides nothing, as a direct
+// get a follower answers before it applied the witness makes it (store.ErrUndecided), reads it
+// again a retry interval later, and the restart's activation, which joins that read, completes:
+// the arm agrees with the restart trace.
+func TestARestartWhoseStateReadDecidesNothingAgreesWithTheRestartTrace(t *testing.T) {
+	all := traces(t, "restartTrace")
+	for _, kind := range []string{"scan", "router"} {
+		t.Run(kind, func(t *testing.T) {
+			rigs := newRigs(t, durableOf(kind))
+			for _, trace := range all {
+				states := traceStates(t, trace)
+				i := slices.IndexFunc(states, func(st modelState) bool { return st.action == "restartOwner" })
+				if i < 0 {
+					t.Fatalf("%s holds no restart", trace.Name)
+				}
+				restarted := states[i].fanout.ownerTerm
+				var undecided *testnats.ReplacedAnswers
+				replayStates(t, kind, trace.Name, states, rigs.take(t), func(term int, proxy *testnats.Proxy) {
+					if term == restarted {
+						undecided = proxy.NoMessageAnswers(t, "$JS.API.DIRECT.GET."+fanouttest.StateStream, `"multi_last"`, 1)
+					}
+				})
+				fanouttest.RequireReplaced(t, fmt.Sprintf("the first multi_last read of model term %d's acquisition", restarted), undecided)
 			}
 		})
 	}
@@ -161,7 +190,7 @@ func replayAll(t *testing.T, kind string) {
 					states := traceStates(t, trace)
 					ran.Add(1)
 					began := time.Now()
-					replayStates(t, kind, trace.Name, states, rigs.take(t))
+					replayStates(t, kind, trace.Name, states, rigs.take(t), nil)
 					t.Logf("replayed %d states of %s in %s", len(states), trace.Name, time.Since(began).Round(time.Millisecond))
 				})
 			}
@@ -236,6 +265,9 @@ type replay struct {
 	// excused are the model mailbox messages the comparison excused (excuse), by their
 	// position, each logged once.
 	excused map[int]bool
+	// deposed are the model terms whose stopped process the comparison took as the model's active
+	// one (deposedAgree), each logged once.
+	deposed map[int]bool
 }
 
 // traceStates are trace's states as the replay reads them.
@@ -251,13 +283,15 @@ func traceStates(t *testing.T, trace modelreplay.Trace) []modelState {
 	return states
 }
 
-// replayStates replays the trace name's states against the arm of kind, on rg.
-func replayStates(t *testing.T, kind, name string, states []modelState, rg *rig) {
+// replayStates replays the trace name's states against the arm of kind, on rg, with fault, where
+// it is not nil, armed on each model term's storage proxy as its acquisition connects (world.fault).
+func replayStates(t *testing.T, kind, name string, states []modelState, rg *rig, fault func(term int, proxy *testnats.Proxy)) {
 	if states[0].action != "init" {
 		t.Fatalf("%s starts with %s, not init", name, states[0].action)
 	}
 	started := time.Now()
 	w := startWorld(t, rg, durableOf(kind))
+	w.fault = fault
 	t.Logf("made the trace's stores in %s", time.Since(started).Round(time.Millisecond))
 	r := &replay{
 		t: t, w: w, kind: kind, name: name, profile: states[0].profile, trace: states,
@@ -265,7 +299,7 @@ func replayStates(t *testing.T, kind, name string, states []modelState, rg *rig)
 		retired: map[int]bool{}, rebuilding: map[int]bool{}, starting: map[int]bool{}, mailboxSnaps: map[int]mailboxSnap{},
 		notificationSnaps: map[int]testnats.StreamSnapshot{}, stateSnaps: map[int]testnats.StreamSnapshot{},
 		restartedMailboxSnaps: map[int]mailboxSnap{}, restartedNotificationSnaps: map[int]testnats.StreamSnapshot{},
-		unrouted: unroutedSources(kind, states), excused: map[int]bool{},
+		unrouted: unroutedSources(kind, states), excused: map[int]bool{}, deposed: map[int]bool{},
 	}
 	if kind == "router" {
 		r.arm = newRouterArm(w)

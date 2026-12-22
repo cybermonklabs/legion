@@ -119,6 +119,9 @@ type world struct {
 	// durable is the arm's durable on ENVOY_NOTIFICATIONS, which a restore of the stream brings
 	// back as provisioning made it.
 	durable jetstream.ConsumerConfig
+	// fault arms a row's fault on a model term's storage proxy as the term's acquisition connects,
+	// before its first read through it; nil where the row has none.
+	fault func(term int, proxy *testnats.Proxy)
 }
 
 // startWorld makes a trace's world on r, which holds no stream, for an arm whose durable is
@@ -311,7 +314,7 @@ func TestARigATraceUsedStartsTheNextWorldAsANewRigDoes(t *testing.T) {
 			var used *rig
 			if !t.Run("trace", func(t *testing.T) {
 				used = rigs.take(t)
-				replayStates(t, kind, trace.Name, traceStates(t, trace), used)
+				replayStates(t, kind, trace.Name, traceStates(t, trace), used, nil)
 			}) {
 				return
 			}

@@ -52,6 +52,9 @@ const (
 	// at each move of its clock past it, which is how a replay takes the model's writerPass on the
 	// router arm.
 	passEvery = time.Hour
+	// retryEvery is an owner's retry interval (scan.Config.RetryEvery): a routed owner's turn, and
+	// the wait after which an owner reads again where a read decided nothing.
+	retryEvery = 100 * time.Millisecond
 )
 
 // arm is one prototype as a replay drives it. Model term t's process is the arm's owner of the
@@ -121,13 +124,57 @@ func scanConfig(w *world, term int, clk *clocktest.Fake) scan.Config {
 			Projects: []string{projectP}, CipherURL: w.cipher.url, CipherAccount: bearer("fanout"), Visibility: privateProjects{}, PassEvery: passEvery,
 		},
 		CheckpointEvery: receiveWait, LivenessEvery: beyondTheTrace, FenceRefreshEvery: beyondTheTrace,
-		RetryEvery: 100 * time.Millisecond, Clock: clk,
+		RetryEvery: retryEvery, Clock: clk,
 	}
 }
 
 // stepContext bounds one arm operation.
 func stepContext(t testing.TB) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(testnats.Context(t), stepWait)
+}
+
+// acquisitionStep runs step, a step of the acquisition whose term's own fake clock is clk, and
+// meanwhile moves clk to each retry wait the acquisition arms: the earliest pending timer, where it
+// is due exactly a retry interval from clk's present (retryEvery, or scan.DefaultRetryEvery, which
+// store's retries wait) and no timer pending at clk's last move shares its moment. A read that
+// decides nothing yet (store.ErrUndecided), as a direct get a follower answers before it applied
+// the witness, is made again after such a wait: production waits it on the wall clock and the
+// model's step takes no time for it, while a fake nothing else moves would hold the step until
+// stepWait. Until its activation returns, a term's clock carries only its acquisition's waits and
+// the intervals of the owner the activation starts, each due a checkpoint interval or more after
+// its arm, so no move fires a timer the model's steps move: a running owner's turn, or a
+// checkpoint, liveness or pass interval.
+func acquisitionStep(clk *clocktest.Fake, step func() error) error {
+	done, finished := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(finished)
+		poll := time.NewTicker(5 * time.Millisecond)
+		defer poll.Stop()
+		var carried []time.Time
+		for {
+			select {
+			case <-done:
+				return
+			case <-poll.C:
+			}
+			clk.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+				if len(armed) == 0 || slices.ContainsFunc(carried, armed[0].Equal) {
+					return now, false
+				}
+				due := armed[0]
+				if !due.Equal(now.Add(retryEvery)) && !due.Equal(now.Add(scan.DefaultRetryEvery)) {
+					return now, false
+				}
+				carried = slices.DeleteFunc(armed, func(at time.Time) bool { return !at.After(due) })
+				return due, true
+			})
+		}
+	}()
+	defer func() {
+		close(done)
+		<-finished
+	}()
+	return step()
 }
 
 // connection is one owner's storage connection, the proxy a hold cuts, and the replica's pinned
@@ -166,31 +213,44 @@ func (c connection) restore(t *testing.T) {
 // scanArm drives the scan arm: each model term's owner is a scan.Partition the replay steps
 // itself (CopyStep, CommitStep, RebuildStep, Pass, CheckAbsence, RecoverAfterHold).
 type scanArm struct {
-	w     *world
-	clock *clocktest.Fake
-	acq   map[int]*scan.Acquisition
-	parts map[int]*scan.Partition
-	conns map[int]connection
+	w *world
+	// clocks are each model term's own fake clock (acquisitionStep), and at is the model's moment
+	// on them: where tick has taken them all, and where a new term's clock starts.
+	clocks map[int]*clocktest.Fake
+	at     time.Time
+	acq    map[int]*scan.Acquisition
+	parts  map[int]*scan.Partition
+	conns  map[int]connection
 }
 
 func newScanArm(w *world) *scanArm {
-	return &scanArm{w: w, clock: clocktest.New(time.Now()), acq: map[int]*scan.Acquisition{}, parts: map[int]*scan.Partition{}, conns: map[int]connection{}}
+	return &scanArm{
+		w: w, clocks: map[int]*clocktest.Fake{}, at: time.Now(),
+		acq: map[int]*scan.Acquisition{}, parts: map[int]*scan.Partition{}, conns: map[int]connection{},
+	}
 }
 
 func (a *scanArm) contend(term int) error {
 	conn, proxy := connect(a.w, term)
-	cfg := scanConfig(a.w, term, a.clock)
+	if a.w.fault != nil {
+		a.w.fault(term, proxy)
+	}
+	clk := clocktest.New(a.at)
+	a.clocks[term] = clk
+	cfg := scanConfig(a.w, term, clk)
 	cfg.Pinned = a.w.rig.KeepPinned(a.w.t, proxy.URL())
 	a.conns[term] = connection{conn: conn, proxy: proxy, pinned: cfg.Pinned}
-	ctx, cancel := stepContext(a.w.t)
-	defer cancel()
-	acq, err := scan.Contend(ctx, conn, cfg, 0)
-	if err != nil {
-		return err
-	}
-	a.acq[term] = acq
-	a.w.t.Cleanup(acq.Close)
-	return acq.TakeOwnerKey(acquisitionContext(a.w))
+	return acquisitionStep(clk, func() error {
+		ctx, cancel := stepContext(a.w.t)
+		defer cancel()
+		acq, err := scan.Contend(ctx, conn, cfg, 0)
+		if err != nil {
+			return err
+		}
+		a.acq[term] = acq
+		a.w.t.Cleanup(acq.Close)
+		return acq.TakeOwnerKey(acquisitionContext(a.w))
+	})
 }
 
 // acquisitionContext is the context of an acquisition's first step, the owner key: the read of the
@@ -203,9 +263,11 @@ func (a *scanArm) step(term int, f func(context.Context, *scan.Acquisition) erro
 	if !ok {
 		return fmt.Errorf("term %d has no acquisition", term)
 	}
-	ctx, cancel := stepContext(a.w.t)
-	defer cancel()
-	return f(ctx, acq)
+	return acquisitionStep(a.clocks[term], func() error {
+		ctx, cancel := stepContext(a.w.t)
+		defer cancel()
+		return f(ctx, acq)
+	})
 }
 
 func (a *scanArm) installCopyFence(term int) error {
@@ -346,7 +408,7 @@ func (a *scanArm) checkAbsence(term int) error {
 	}
 	ctx, cancel := stepContext(a.w.t)
 	defer cancel()
-	return p.CheckAbsence(ctx, a.clock.Now())
+	return p.CheckAbsence(ctx, a.clocks[term].Now())
 }
 
 func (a *scanArm) recoverAfterHold(term int) (bool, error) {
@@ -371,7 +433,12 @@ func (a *scanArm) heal() {
 	}
 }
 
-func (a *scanArm) tick(d time.Duration) { a.clock.Advance(d) }
+func (a *scanArm) tick(d time.Duration) {
+	a.at = a.at.Add(d)
+	for _, clk := range a.clocks {
+		clk.Advance(d)
+	}
+}
 
 func (a *scanArm) stopped(term int) error {
 	p, ok := a.parts[term]
@@ -432,6 +499,9 @@ type routerArm struct {
 	// watch is a storage connection no hold cuts, on which resumedThrough asks an owner its
 	// position.
 	watch *natsgo.Conn
+	// held is routed as the last heal left it: the router routed each source at or below it before
+	// a restore of ENVOY_MAILBOXES may have taken the copies its owners confirmed.
+	held uint64
 }
 
 func newRouterArm(w *world) *routerArm {
@@ -494,19 +564,25 @@ func (a *routerArm) resumedThrough(term int) (position, error) {
 
 func (a *routerArm) contend(term int) error {
 	conn, proxy := connect(a.w, term)
-	a.clocks[term] = clocktest.New(time.Now())
-	cfg := routerConfig(a.w, term, a.clocks[term])
+	if a.w.fault != nil {
+		a.w.fault(term, proxy)
+	}
+	clk := clocktest.New(time.Now())
+	a.clocks[term] = clk
+	cfg := routerConfig(a.w, term, clk)
 	cfg.Pinned = a.w.rig.KeepPinned(a.w.t, proxy.URL())
 	a.conns[term] = connection{conn: conn, proxy: proxy, pinned: cfg.Pinned}
-	ctx, cancel := stepContext(a.w.t)
-	defer cancel()
-	acq, err := router.ContendOwner(ctx, conn, cfg, 0)
-	if err != nil {
-		return err
-	}
-	a.acq[term] = acq
-	a.w.t.Cleanup(acq.Close)
-	return acq.TakeOwnerKey(acquisitionContext(a.w))
+	return acquisitionStep(clk, func() error {
+		ctx, cancel := stepContext(a.w.t)
+		defer cancel()
+		acq, err := router.ContendOwner(ctx, conn, cfg, 0)
+		if err != nil {
+			return err
+		}
+		a.acq[term] = acq
+		a.w.t.Cleanup(acq.Close)
+		return acq.TakeOwnerKey(acquisitionContext(a.w))
+	})
 }
 
 func (a *routerArm) step(term int, f func(context.Context, *router.OwnerAcquisition) error) error {
@@ -514,9 +590,11 @@ func (a *routerArm) step(term int, f func(context.Context, *router.OwnerAcquisit
 	if !ok {
 		return fmt.Errorf("term %d has no acquisition", term)
 	}
-	ctx, cancel := stepContext(a.w.t)
-	defer cancel()
-	return f(ctx, acq)
+	return acquisitionStep(a.clocks[term], func() error {
+		ctx, cancel := stepContext(a.w.t)
+		defer cancel()
+		return f(ctx, acq)
+	})
 }
 
 func (a *routerArm) installCopyFence(term int) error {
@@ -608,7 +686,7 @@ func (a *routerArm) advance(term int, d time.Duration) {
 	clk := a.clocks[term]
 	wait := func() {
 		if o, running := a.owners[term]; running && a.stops[term] != nil && o.Err() == nil {
-			at := clk.Now().Add(scanConfig(a.w, term, clk).RetryEvery)
+			at := clk.Now().Add(retryEvery)
 			clk.AwaitArmedWhere(a.w.t, fmt.Sprintf("term %d's owner's next turn", term), func(armed []time.Time) bool {
 				return o.Err() != nil || slices.ContainsFunc(armed, at.Equal)
 			})
@@ -621,20 +699,46 @@ func (a *routerArm) advance(term int, d time.Duration) {
 
 // copyThrough has the router route each source up to seq, one copy step each: the owner it
 // routes to decides each and confirms it.
-func (a *routerArm) copyThrough(_ int, seq uint64) error {
+//
+// A source the router routed before a restore of ENVOY_MAILBOXES is taken again by term's owner
+// where that owner has not taken it, as after a forced restart, which resumes from the checkpoint:
+// the restore may have taken the copies the earlier owner stored, which the model's copy step
+// stores again. The router routes such a source again only when it next asks the owner, which
+// answers that it is behind (router.Router's "Owners"): at its next copy step or commit step. The
+// commit step would also commit partition 0's checkpoint through each source the router routed,
+// at or past seq, and acknowledge them, where the model's copy step moves neither, so the arm
+// takes the router's next copy step, which routes the owner's missing sources first and then the
+// next stored source. Without such a restore every earlier copy is still stored, so routing the
+// source again would store nothing, and the arm takes no step.
+func (a *routerArm) copyThrough(term int, seq uint64) error {
 	for a.routed < seq {
-		next, err := a.w.ops.Leader(bus.Stream).NextBySubject(testnats.Context(a.w.t), bus.Stream, ">", a.routed+1)
-		if err != nil {
-			return fmt.Errorf("read the router's next source after %d: %w", a.routed, err)
-		}
-		ctx, cancel := stepContext(a.w.t)
-		err = a.router.CopyStep(ctx)
-		cancel()
-		if err != nil {
+		if err := a.routeNext(); err != nil {
 			return err
 		}
-		a.routed = next.Sequence
 	}
+	if seq > a.held {
+		return nil
+	}
+	at, err := a.resumedThrough(term)
+	if err != nil || at.seq >= seq {
+		return err
+	}
+	return a.routeNext()
+}
+
+// routeNext has the router take its next copy step, which routes the next stored source.
+func (a *routerArm) routeNext() error {
+	next, err := a.w.ops.Leader(bus.Stream).NextBySubject(testnats.Context(a.w.t), bus.Stream, ">", a.routed+1)
+	if err != nil {
+		return fmt.Errorf("read the router's next source after %d: %w", a.routed, err)
+	}
+	ctx, cancel := stepContext(a.w.t)
+	err = a.router.CopyStep(ctx)
+	cancel()
+	if err != nil {
+		return err
+	}
+	a.routed = next.Sequence
 	return nil
 }
 
@@ -710,6 +814,7 @@ func (a *routerArm) heal() {
 	if checkpoint, identity := a.storedCheckpoint(); identity == info.CachedInfo().Config.Metadata[bus.StreamIDMetadataKey] && checkpoint < a.committed {
 		a.routed, a.committed = checkpoint, checkpoint
 	}
+	a.held = a.routed
 	for _, c := range a.connections() {
 		c.restore(a.w.t)
 	}

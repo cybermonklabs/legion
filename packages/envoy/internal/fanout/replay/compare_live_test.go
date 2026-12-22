@@ -3,11 +3,13 @@
 package replay_test
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -76,6 +78,9 @@ func (r *replay) compare(st modelState) string {
 		mailboxes[c] = r.w.mailbox(c)
 	}
 	m, a := r.modelView(st), r.armView(st, mailboxes)
+	if r.kind == "router" {
+		r.deposedAgree(st, m, &a)
+	}
 	var diffs []string
 	add := func(field string, model, arm any) {
 		if fmt.Sprint(model) != fmt.Sprint(arm) {
@@ -119,6 +124,56 @@ func (r *replay) compare(st modelState) string {
 		add("mailbox of "+c, model, a.mailboxes[c])
 	}
 	return strings.Join(diffs, "\n")
+}
+
+// deposedAgree takes, in the router arm, a process the arm stopped as the model's active process
+// of its term where that term is below the owner key's and the model's process stores nothing
+// more. In this layout every route of a partition reaches every live owner of it, so a deposed
+// owner takes the new term's first route and stops at its write, which the new term's owner key or
+// fence refuses, where the model's process of the deposed term goes on until a step of its own is
+// refused. The two agree only while the arm's process stopped at such a refusal, so it stored
+// nothing past the model's state, which the rest of the comparison weighs, and each later step the
+// model takes of that process stores nothing, each of its writes refused.
+func (r *replay) deposedAgree(st modelState, m view, a *view) {
+	for term, role := range a.roles {
+		if role != "stopped" || m.roles[term] != "active" || term >= a.ownerTerm {
+			continue
+		}
+		if stop := r.arm.stopped(term); !errors.Is(stop, store.ErrSuperseded) && !errors.Is(stop, store.ErrFenceRefused) {
+			continue
+		}
+		if !r.storesNothingLater(st, term) {
+			continue
+		}
+		a.roles[term] = "active"
+		if !r.deposed[term] {
+			r.deposed[term] = true
+			r.t.Logf("%s state %d: the arm's process of term %d stopped at a refused write after the takeover (%v); the model's goes on storing nothing", r.name, st.index, term, r.arm.stopped(term))
+		}
+	}
+}
+
+// storesNothingLater reports whether each step the trace takes of term's process after st, while
+// the model holds that process active, leaves the stream, every mailbox, the checkpoint and the
+// acknowledgement floor as they were.
+func (r *replay) storesNothingLater(st modelState, term int) bool {
+	for i := 1; i < len(r.trace); i++ {
+		before, s := r.trace[i-1], r.trace[i]
+		if s.index <= st.index {
+			continue
+		}
+		if before.fanout.procs[term].role != "active" {
+			return true
+		}
+		if t, err := s.pickInt("t"); err != nil || t != term {
+			continue
+		}
+		if len(s.stream) != len(before.stream) || len(s.items) != len(before.items) ||
+			s.fanout.cpSeq != before.fanout.cpSeq || s.fanout.acked != before.fanout.acked {
+			return false
+		}
+	}
+	return true
 }
 
 // termMarkerDiffs are where a context's mailbox, msgs in stream order, departs from the term-marker

@@ -1,0 +1,34 @@
+Control router-skips-on-deposed-behind of fanout-v-engine: the router takes an answer that the
+owner is behind, which it cannot tell from a deposed owner's or a new owner's, as copied at a copy
+step and as committed at the owner's own position at a commit step, and routes it nothing again,
+so after a takeover while the deposed owner still runs the new owner never takes the sources the
+router routed to the partition since its checkpoint.
+It must fail TestATakeoverWhileTheDeposedOwnerRunsRoutesTheNewOwnerEverySourceOnceInOrder:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestATakeoverWhileTheDeposedOwnerRunsRoutesTheNewOwnerEverySourceOnceInOrder$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/router/route.go
++++ b/packages/envoy/internal/fanout/router/route.go
+@@ -969,9 +969,8 @@ func (r *Router) copyTo(ctx context.Context, partition uint32, seq, after uint64
+ 		case StatusCopied:
+ 			return nil
+ 		case StatusBehind:
+-			if err := r.reroute(ctx, partition, answer.Seq, seq); err != nil {
+-				return err
+-			}
++			// Control router-skips-on-deposed-behind: a behind answer is taken as copied.
++			return nil
+ 		case StatusRefused:
+ 			return fmt.Errorf("%w: partition %d's owner at term %d refused source %d at router term %d: %s", errRefused, partition, answer.Term, seq, r.owner.Term(), answer.Reason)
+ 		default:
+@@ -1000,9 +999,8 @@ func (r *Router) commitTo(ctx context.Context, partition uint32, through, after
+ 		case StatusCommitted:
+ 			return answer.Seq, nil
+ 		case StatusBehind:
+-			if err := r.reroute(ctx, partition, answer.Seq, after+1); err != nil {
+-				return 0, err
+-			}
++			// Control router-skips-on-deposed-behind: a behind answer is taken as committed at its position.
++			return answer.Seq, nil
+ 		case StatusRefused:
+ 			return 0, fmt.Errorf("%w: partition %d's owner at term %d refused a checkpoint through %d at router term %d: %s", errRefused, partition, answer.Term, through, r.owner.Term(), answer.Reason)
+ 		default:

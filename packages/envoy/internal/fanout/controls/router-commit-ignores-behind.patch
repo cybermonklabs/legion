@@ -1,0 +1,21 @@
+Control router-commit-ignores-behind of fanout-v-engine: the router's commit step takes an owner
+that answers it is behind as committed at its own position, and routes it nothing again, so on a
+quiet stream a partition's new owner that resumed below a source the router routed to the owner
+before it never takes that source.
+It must fail TestARestartedOwnerTakesARoutedSourceAgainAtTheRoutersNextCommitStep:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestARestartedOwnerTakesARoutedSourceAgainAtTheRoutersNextCommitStep$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/router/route.go
++++ b/packages/envoy/internal/fanout/router/route.go
+@@ -1000,9 +1000,8 @@ func (r *Router) commitTo(ctx context.Context, partition uint32, through, after
+ 		case StatusCommitted:
+ 			return answer.Seq, nil
+ 		case StatusBehind:
+-			if err := r.reroute(ctx, partition, answer.Seq, after+1); err != nil {
+-				return 0, err
+-			}
++			// Control router-commit-ignores-behind: an owner behind is taken as committed at its position.
++			return answer.Seq, nil
+ 		case StatusRefused:
+ 			return 0, fmt.Errorf("%w: partition %d's owner at term %d refused a checkpoint through %d at router term %d: %s", errRefused, partition, answer.Term, through, r.owner.Term(), answer.Reason)
+ 		default:

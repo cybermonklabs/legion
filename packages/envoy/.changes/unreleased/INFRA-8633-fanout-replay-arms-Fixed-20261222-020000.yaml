@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  The fan-out replay agrees with the delivery-promise model again on both arms. Its router arm
+  takes the router's next copy step where a forced restart after a restore of ENVOY_MAILBOXES
+  resumed the new term's owner below a source the router routed, so that owner takes the source
+  again as the model's copy step stores it, and it takes a deposed owner that stops at its refused
+  write after a takeover, storing nothing, as the model's still-active process. Each arm runs a
+  term on a fake clock of its own and moves it through the retry waits the term's acquisition
+  arms, so a read that decides nothing at a takeover or a restart, such as a direct get a follower
+  answers before it applied the witness, is made again within the step, as production makes it on
+  the wall clock. The router's tests `TestARestartedOwnerTakesARoutedSourceAgainAtTheRoutersNextCommitStep`
+  and `TestATakeoverWhileTheDeposedOwnerRunsRoutesTheNewOwnerEverySourceOnceInOrder`, with the
+  controls `router-commit-ignores-behind` and `router-skips-on-deposed-behind`, check that the
+  router routes an owner that answers it is behind each source again since its checkpoint, and
+  the replay's `TestARestartWhoseStateReadDecidesNothingAgreesWithTheRestartTrace` checks the
+  retried read on both arms.
+time: 2026-12-22T02:00:00Z
+custom:
+  Issue: INFRA-8633
