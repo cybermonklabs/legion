@@ -40,10 +40,13 @@ func TestChangingAStoppedTasksBaseClearsItsAncestryAndRejectsAnOldRead(t *testin
 		return nil
 	})
 	oldBase := "legion/LEGION-208.c.join"
+	// The later version keeps d, c's tester: main's plan rule refuses a plan where a task's work no
+	// step attests (record.HoldPlanSinks' sibling check).
 	result := applyFactsRaw(t, pool, engine)("new-base", laterVersion(t, root.Key, root.Generation, 2,
 		keyed(t, "a", "", []string{"reviewer:a"}),
 		keyed(t, "b", "", []string{"tester:b"}),
-		keyed(t, "c", "", []string{"implementer:c"}, "a", "b")))
+		keyed(t, "c", "", []string{"implementer:c"}, "a", "b"),
+		keyed(t, "d", "", []string{"tester:d"}, "c")))
 	mustTake(t, "the version changing c's base", result)
 	tasks := tasksOf(t, pool, engine, root.Key)
 	if c := tasks["c"]; c.PassedHead != "head-c" || c.PassedHeadOnBase != "" {

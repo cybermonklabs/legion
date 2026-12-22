@@ -218,7 +218,7 @@ func TestAttestationFailureOfInputsOnMainStandsAndRecordsTheirDefects(t *testing
 					t.Fatalf("defect-reported notices to the architect = %d, want 2", architectNotices)
 				}
 				if c := tasks["c"]; c.State != record.TaskPassed || c.Counts.Pass != 0 {
-					t.Fatalf("c after the failure of inputs on main = %+v, want it passed past its step", c)
+					t.Fatalf("c after the failure of inputs on main = %+v, want it passed past its step; a = %+v; b = %+v", c, tasks["a"], tasks["b"])
 				}
 				for _, id := range []string{"a", "b"} {
 					if input := tasks[id]; input.State != record.TaskPassed || input.Counts.Pass != 0 {
