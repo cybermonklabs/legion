@@ -65,6 +65,15 @@ func (e *Engine) ObserveBacklog(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if !wanted || issue.BacklogAt != nil {
 		return true, nil
 	}
+	if held, err := record.OperatorHoldsTree(ctx, e.store, tx, issue); err != nil || held {
+		// The operator runs a tree of its own under the key of this root, which waits for its slot
+		// (promotion waits on the operator's lifetime), and that tree's claims and pod carry the
+		// root's tokens and names. Nothing of the workflow's runs there to stop, and a stop would
+		// end the operator's sessions and suspend its pod, as a leave of such a root does not
+		// (leaveUnderOperator). The backlog keeps the root from its promotion (record.WantsAgents),
+		// and its todo lets it wait again.
+		return true, err
+	}
 	return true, e.stopForBacklog(ctx, tx, issue)
 }
 
