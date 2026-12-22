@@ -1067,8 +1067,9 @@ func isWithdrawnFrame(dedupeKey, msgID, role string) bool {
 // takeover copy of it, when holder no longer holds role, the role the frame's topic names. In
 // sendToRole a late-stored forward is answered 200 when the role's claim, read from the leader,
 // still names holder (not withdrawn, and no mark published); 503 maybe_stored when that claim
-// cannot be read, or no mark can be published at all (err); 504 when its withdrawal mark lands
-// first (withdrawn); and 200 when a takeover's copy landed first (not withdrawn).
+// cannot be read, or no mark can be published at all (err); 200 when a takeover's copy landed
+// first (not withdrawn); and, when its withdrawal mark lands first (withdrawn), by the forward the
+// send makes past the withdrawal to the role's holder resolved again (pastWithdrawn), not a 504.
 //
 // It publishes the frame's withdrawal mark (withdrawnFrame) with its keep headers on role's lane
 // for the frame's keep time, under the message id that a takeover pass's copy and the session
