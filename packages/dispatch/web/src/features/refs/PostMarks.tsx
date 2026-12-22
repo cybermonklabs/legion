@@ -30,6 +30,7 @@ export function DeletedBody({
   actorName,
   className = "",
   deleted,
+  elementTiming,
   inboxOpenTiming,
   marks,
   onRendered,
@@ -39,6 +40,9 @@ export function DeletedBody({
   actorName?: string;
   className?: string;
   deleted: PostDeletion;
+  /** The line's `elementtiming` where the host passes no `inboxOpenTiming`; with one, the line's
+   *  box carries that value instead. */
+  elementTiming?: string;
   /** The `elementtiming` of the line inside an Inbox result (`useInboxOpenElementTiming`): the
    *  line is then a block of its own, built again for each value. */
   inboxOpenTiming?: string | undefined;
@@ -71,17 +75,20 @@ export function DeletedBody({
       · {marks === undefined ? time : <span {...marks.theirs}>{time}</span>}
     </>
   );
-  const attributes = {
-    className: `italic ${textMutedOnSurface} ${className}`,
-    "data-post-deleted": "",
-    ...marks?.own,
-  };
+  const deletedClass = `italic ${textMutedOnSurface} ${className}`;
   return inboxOpenTiming === undefined ? (
-    <span {...attributes}>{line}</span>
+    <span
+      className={deletedClass}
+      data-post-deleted=""
+      {...{ elementtiming: elementTiming }}
+      {...marks?.own}
+    >
+      {line}
+    </span>
   ) : (
     <div {...{ [INBOX_OPEN_BODY_ATTRIBUTE]: "" }}>
       <InboxOpenTextBox
-        attributes={attributes}
+        attributes={{ className: deletedClass, "data-post-deleted": "", ...marks?.own }}
         element="div"
         identifier={inboxOpenTiming}
         shows={[deleted.at, deleted.by?.id ?? "", actorName ?? ""]}

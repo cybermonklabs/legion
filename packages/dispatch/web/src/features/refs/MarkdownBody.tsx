@@ -401,7 +401,7 @@ function PaintedBody({
           ? undefined
           : markFirstBlock,
       pictures: variant,
-      onRendered,
+      onRendered: onRendered === undefined ? undefined : () => onRendered(),
       inboxOpenTiming,
       inInboxScope: scopedTiming !== undefined,
       ...sliceOptions,

@@ -111,7 +111,7 @@ test:ci --test_timeout=60,300,900,4200
 # The environment the tests read to decide whether a missing tool fails or skips the test. A bare
 # --test_env passes a variable only where the job sets it. The URLs of the databases and NATS
 # servers a job starts reach no test from here: the test macros add them to the env_inherit of an
-# external test and of a service owner's job_services alone (bazel/go/services.bzl#JOB_URLS), so a
+# external test that starts no servers of its own alone (bazel/go/services.bzl#JOB_URLS), so a
 # test whose result may be reused reads none. Nor do the paths of the pinned Oh My Pi and uv
 # (LEGION_TEST_OMP, LEGION_TEST_UV): each install action puts the pinned bytes at a path that names
 # them (the archive's digest, or the pinned release), and only the targets that run the tool
@@ -126,10 +126,10 @@ test:ci --test_env=GITHUB_ACTIONS
 # test:ci entries, which every ordinary/fresh invocation reads after this file. Never inherit a
 # LEGION_SERVICE_* variable on a target: env_inherit would override the frozen value.
 # Source/data/tool edges and public-test attributes key the target's remaining declared inputs.
-# Uncovered host, job-service and generated-payload dependencies retain external protection;
-# these identities alone do not make a job-service or kernel-dependent test cacheable. A test that
-# starts containers is cacheable as requires-docker alone (bazel/sh/defs.bzl), whose images are
-# declared inputs and whose Docker the runner closes.
+# Uncovered host, job-server and generated-payload dependencies retain external protection;
+# these identities alone do not make a test that reads a job's server, or a kernel-dependent test,
+# cacheable. A test that starts containers is cacheable as requires-docker alone
+# (bazel/sh/defs.bzl), whose images are declared inputs and whose Docker the runner closes.
 test:ci --test_env=LEGION_RUNNER_TOOLS
 test:ci --test_env=LEGION_SERVICE_IMAGES
 test:ci --test_env=LEGION_SERVICE_SETTINGS

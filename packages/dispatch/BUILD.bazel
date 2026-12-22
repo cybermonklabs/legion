@@ -1,6 +1,7 @@
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 load(":browser-groups.bzl", "BROWSER_REAL_GROUPS", "BROWSER_SPLIT_SPECS", "BROWSER_STUB_SECONDS")
@@ -35,6 +36,8 @@ _LANE_LABELS = [
     "//scripts:third-party-notices.ts",
 ]
 
+_BLACKHOLE_NETWORK = "e2e/__tests__/with-blackhole-network.sh"
+
 # What every target of the package reads: its own files and _LANE_LABELS. Not what a local run
 # writes: the builds' dist and the typecheck's .tsbuild.
 _LANE_DATA = glob(
@@ -44,6 +47,7 @@ _LANE_DATA = glob(
         "**/*.test.tsx",
         ".tsbuild/**",
         "blob-report/**",
+        _BLACKHOLE_NETWORK,
         "e2e/playwright-report/**",
         "e2e/test-results/**",
         "web/dist/**",
@@ -128,7 +132,8 @@ bun_test(
 # missing from PATH; the database cases of psql-session.test.ts, harness-stacks.test.ts,
 # replace-blocks-guard.test.ts and migration-tables.test.ts run on the Postgres its postgres_bun
 # service starts, skip where psql is missing from PATH, and fail under GITHUB_ACTIONS where
-# LEGION_TEST_PG_DSN names no server (hostGate).
+# LEGION_TEST_PG_DSN names no server (hostGate). preview-postgres.test.ts starts its own server
+# and runs in bun_test_preview_postgres below, not here.
 # e2e/__tests__/reading-walk.test.ts reads the web lane's test files as text (each reading
 # surface's proof is a test one declares). e2e/__tests__/program-membership.test.ts asks git which
 # files of the package it tracks and which it ignores, so the copy is a repository whose index holds
@@ -143,9 +148,16 @@ _BLACKHOLE_TESTS = [
     "e2e/__tests__/outside-path-reach-blackhole.test.ts",
 ]
 
-# The population index's test reads the index this package builds, which only its own target
-# declares, so the harness lane leaves it out rather than running it over a file that is not there.
-_POPULATION_TEST = "e2e/__tests__/population.test.ts"
+# e2e/__tests__/preview-postgres.test.ts starts the preview's PostgreSQL (e2e/preview/postgres.sh)
+# from initdb and holds that a TCP connection without the pod's password is refused. Its server is
+# the pinned PostgreSQL 18 tree of //bazel/postgres (the postgresql_server tool: its bin/ first on
+# PATH and in PGBIN), so the test runs wherever the target does, whatever the runner has installed.
+# DISPATCH_REQUIRE_PREVIEW_POSTGRES makes a missing server fail this target rather than skip it.
+_PREVIEW_POSTGRES_TESTS = ["e2e/__tests__/preview-postgres.test.ts"]
+
+# Only Bazel supplies the population index. Keep its test outside e2e/__tests__ so the
+# standalone Bun harness lane does not load it.
+_POPULATION_TEST = "e2e/population.test.ts"
 
 # The lane's deadline, by the rule of e2e/__tests__/bounded-subprocess.ts's bounds (at least three
 # times the largest reading): the lane read 529.1 s and 342.7 s in its two test-arm64 legs of
@@ -160,7 +172,7 @@ bun_test(
     name = "bun_test_harness_cached",
     srcs = glob(
         ["e2e/**/*.test.ts"],
-        exclude = _BLACKHOLE_TESTS + [_POPULATION_TEST],
+        exclude = _BLACKHOLE_TESTS + _PREVIEW_POSTGRES_TESTS + [_POPULATION_TEST],
     ),
     before = _SAME_TEST_SCRIPT + "cd packages/dispatch && bun run build:contracts\n",
     bun_args = ["e2e/__tests__"],
@@ -173,7 +185,11 @@ bun_test(
         # directory it runs in, bazel/bun/defs.bzl).
         "//:bun_install_inputs",
         # Workflow files and scripts the lane's tests read as text.
-        "//:reads_dispatch_harness",
+        # e2e/__tests__/shard-split.test.ts reads the shard job's matrix, and
+        # e2e/__tests__/census-scripts.test.ts runs the census's scripts group over this
+        # repository, including the testing index and its per-rule guides.
+        "//:.github/workflows/dispatch-browser.yaml",
+        "//:testing_guides",
         "//.github/scripts:reads_dispatch_harness",
         "//packages/contracts:reads_dispatch_harness",
         # The Codex frames agent-codex-kinds.e2e.ts reads when it loads; listing the specs loads
@@ -202,21 +218,38 @@ bun_test(
     ],
 )
 
-# These rows need a network that drops TEST-NET-1. A refusal must fail this CI target,
-# rather than skipping the reach rows or exercising the edge row's immediate-refusal path.
+# These rows need TEST-NET-1 to drop connections, not refuse them. The test starts its own
+# network namespace with loopback and a dummy interface for that subnet. CI keys the host
+# ip and unshare binaries in LEGION_RUNNER_TOOLS.
+# The moderate timeout lets pull-request CI run these rows without running the rest of the lane.
 bun_test(
     name = "bun_test_harness_blackhole",
-    timeout = "long",
+    timeout = "moderate",
     srcs = _BLACKHOLE_TESTS,
     before = _SAME_TEST_SCRIPT,
+    # The Dispatch census reads command arguments as literals.
     bun_args = [
         "e2e/__tests__/outside-edge-refusals-blackhole.test.ts",
         "e2e/__tests__/outside-path-reach-blackhole.test.ts",
     ],
-    data = _LANE_DATA,
+    data = _LANE_DATA + [_BLACKHOLE_NETWORK],
     env = {"DISPATCH_REQUIRE_BLACKHOLE": "1"},
+    script = "test:harness:blackhole",
+    tags = [
+        "block-network",
+        "requires-userns",
+    ],
+)
+
+bun_test(
+    name = "bun_test_preview_postgres",
+    srcs = _PREVIEW_POSTGRES_TESTS,
+    before = _SAME_TEST_SCRIPT,
+    bun_args = ["e2e/__tests__/preview-postgres.test.ts"],
+    data = _LANE_DATA,
+    env = {"DISPATCH_REQUIRE_PREVIEW_POSTGRES": "1"},
     script = "test:harness",
-    tags = ["requires-network"],
+    tools = ["postgresql_server"],
 )
 
 # The population index's own test (e2e/population.bzl writes the index; the macro call is at the
@@ -226,9 +259,9 @@ bun_test(
 # script and this package's files, which are what it reads.
 bun_test(
     name = "population_test",
-    srcs = ["e2e/__tests__/population.test.ts"],
+    srcs = ["e2e/population.test.ts"],
     before = _SAME_TEST_SCRIPT,
-    bun_args = ["e2e/__tests__/population.test.ts"],
+    bun_args = ["e2e/population.test.ts"],
     data = _LANE_DATA + [
         ":e2e_population",
         "//.github/scripts:dispatch-browser-shard-suite.sh",
@@ -236,13 +269,14 @@ bun_test(
     script = "test:harness",
 )
 
-# The harness lane's one label: Bazel's tests() expands it to both tests, leaving the rest of the
-# harness sandboxed and cacheable.
+# The harness lane's one label: Bazel's tests() expands it to its three tests, leaving the rest of
+# the harness sandboxed and cacheable.
 test_suite(
     name = "bun_test_harness",
     tests = [
         ":bun_test_harness_blackhole",
         ":bun_test_harness_cached",
+        ":bun_test_preview_postgres",
     ],
 )
 
@@ -566,7 +600,8 @@ bun_script_test(
 )
 
 # This tree's web app, which the browser targets serve (.github/scripts/dispatch-browser-built-inputs.sh
-# hands it to them as DISPATCH_E2E_WEB_DIST): `bun run build:web` on the pinned Bun
+# hands it to them as DISPATCH_E2E_WEB_DIST) and this tree's own build carries as its web/
+# (//packages/envoy/cmd/dispatch:dispatch_current_build): `bun run build:web` on the pinned Bun
 # (bazel/bun/defs.bzl, bun_build), from what the build reads. The stamp of its entry chunk
 # (web/vite.config.ts#__DISPATCH_BUILD__) is a constant: Vite reads DISPATCH_BUILD before GITHUB_SHA
 # and the clock, so one tree builds the same bytes in every run and under every commit that holds
@@ -583,6 +618,7 @@ bun_build(
     memory = 5600,
     out_dir = "web/dist",
     script = "build:web",
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
 # The historical web app the full lane's live-socket rows serve beside this tree's
@@ -1041,7 +1077,9 @@ _NIGHTLY_LEG = browser_legs(
 
 # The command every group target runs from this directory of the checkout, after the tool wrapper:
 # the run identity reader, then the group runner (.github/scripts/dispatch-browser-shard-suite.sh
-# --target), which starts a real-stack group's own file store and servers.
+# --target), which starts a real-stack group's own file store and servers. Its data also holds the
+# nightly's leg script (dispatch-browser-shard-by-name.sh), which names the group targets a leg
+# runs, so a change to it selects them.
 sh_binary(
     name = "e2e_group_command",
     testonly = True,
@@ -1052,6 +1090,7 @@ sh_binary(
         "//:bazel_pins",
         "//:dispatch_browser_runtime_inputs",
         "//.github/scripts:dispatch-browser-samples.sh",
+        "//.github/scripts:dispatch-browser-shard-by-name.sh",
         "//.github/scripts:dispatch-browser-shard-record.sh",
         "//.github/scripts:dispatch-browser-shard-suite.sh",
         "//scripts/e2e/lib:process-tree.sh",
@@ -1317,56 +1356,47 @@ bun_script_test(
     tools = _HOST_BROWSER_TOOLS,
 )
 
-# Job test-x86_64: its two browser targets, which run cross-build.multiprocess against an earlier
-# build (e2e/cross-build-run.sh): the directory DISPATCH_PREVIOUS_BUILD or
-# DISPATCH_FIRST_ROLLOUT_BUILD names where the caller built it
-# (packages/envoy/scripts/build-dispatch-build.sh), else a build
-# each prepares under its own $TEST_TMPDIR (//packages/envoy/scripts:dispatch_build_prepare; the
-# previous build of TWO_BUILDS_PREVIOUS where a release dispatch names one). Declaring them over
-# :e2e_harness_data puts the web app, contracts, envoy-client and Dispatch server into their graph, so a
-# dashboard or e2e change selects them. exclusive runs each alone in its leg. A Playwright run
-# empties its output directory when it starts (e2e/playwright.config.ts's outputDir,
-# e2e/test-results), so each writes under a directory of its own beneath it (--output, which
-# Playwright resolves from this package, the target's working directory).
-[
-    step_test(
-        name = "e2e_cross_build_%s" % build.replace("-", "_"),
-        timeout = "long",
-        command = [_RUN_IDENTITY] + _BUILT + [
-            "e2e/cross-build-run.sh",
-            build,
-        ],
-        data = _BUILT_DATA + [
-            _RUN_IDENTITY_DATA,
-            ":e2e_harness_data",
-            "//packages/envoy/scripts:dispatch_build_prepare",
-        ] + ["e2e/cross-build.multiprocess.e2e.ts"],
-        deadline = 1800,
-        directory = "packages/dispatch",
-        env_inherit = _CI_IDENTITY + inherit + [
-            "DISPATCH_BUILD_CACHE",
-            "DISPATCH_E2E_PG_CONNECTIONS",
-            "DISPATCH_E2E_PG_IMAGE",
-            "LEGION_BASE_SHA",
-            "HOME",
-        ],
-        tags = [
-            "exclusive",
-            "leg-prepare:dispatch-host",
-            "no-sandbox",
-            "release-comparison",
-            "requires-network",
-            "x86_64",
-        ],
-    )
-    for build, inherit in [
-        ("first-rollout", []),
-        (
-            "previous",
-            ["TWO_BUILDS_PREVIOUS"],
-        ),
-    ]
-]
+# Job test-x86_64: its browser target, which runs cross-build.multiprocess against the previous
+# build (e2e/cross-build-run.sh): the directory DISPATCH_PREVIOUS_BUILD names where the caller built
+# it (packages/envoy/scripts/build-dispatch-build.sh), else a build it prepares under its own
+# $TEST_TMPDIR (//packages/envoy/scripts:dispatch_build_prepare; the previous build of
+# TWO_BUILDS_PREVIOUS where a release dispatch names one). Declaring it over :e2e_harness_data puts
+# the web app, contracts, envoy-client and Dispatch server into its graph, so a dashboard or e2e
+# change selects it. exclusive runs it alone in its leg. A Playwright run empties its output
+# directory when it starts (e2e/playwright.config.ts's outputDir, e2e/test-results), so it writes
+# under a directory of its own beneath it (--output, which Playwright resolves from this package,
+# the target's working directory).
+step_test(
+    name = "e2e_cross_build_previous",
+    timeout = "long",
+    command = [_RUN_IDENTITY] + _BUILT + [
+        "e2e/cross-build-run.sh",
+        "previous",
+    ],
+    data = _BUILT_DATA + [
+        _RUN_IDENTITY_DATA,
+        ":e2e_harness_data",
+        "//packages/envoy/scripts:dispatch_build_prepare",
+    ] + ["e2e/cross-build.multiprocess.e2e.ts"],
+    deadline = 1800,
+    directory = "packages/dispatch",
+    env_inherit = _CI_IDENTITY + [
+        "DISPATCH_BUILD_CACHE",
+        "DISPATCH_E2E_PG_CONNECTIONS",
+        "DISPATCH_E2E_PG_IMAGE",
+        "LEGION_BASE_SHA",
+        "HOME",
+        "TWO_BUILDS_PREVIOUS",
+    ],
+    tags = [
+        "exclusive",
+        "leg-prepare:dispatch-host",
+        "no-sandbox",
+        "release-comparison",
+        "requires-network",
+        "x86_64",
+    ],
+)
 
 # Job test-x86_64: the multiprocess-witness rows, which main's dispatch-browser workflow ran as its
 # own job (the full lane; e2e/multiprocess-witness-run.sh): the two-process witness file's rows
@@ -1563,12 +1593,8 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()
 
 # The typeface the Dispatch web app ships, whose package.json and license
 # scripts/third-party-notices.test.ts of //scripts reads.
@@ -1645,17 +1671,6 @@ exports_files(
         "web/src/features/refs/ReferencedBy.tsx",
     ],
     visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
-)
-
-# File the Dispatch census script's test imports (//scripts/dispatch):
-# scripts/dispatch/__tests__/ask-census-window.test.ts imports shellQuote from
-# scripts/shell-quote.ts.
-# keep
-exports_files(
-    [
-        "scripts/shell-quote.ts",
-    ],
-    visibility = ["//scripts/dispatch:__pkg__"],
 )
 
 # A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for

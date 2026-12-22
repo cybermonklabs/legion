@@ -44,6 +44,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/hosttool"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -61,14 +63,11 @@ import (
 // tester, so a failed tester's returnTo has an earlier step to name.
 var clientPlan = []string{"implementer", "tester"}
 
-// ownerStepsClientLive is one run: the rig over its issues, the person's CLI over the same rig
-// (reads), the checkout the client runs from, the tree and contract of the release before, which
-// older-client-tree builds, and the home, the git and jj runner and, by issue, the working copy of
-// the clones each completion reports from.
 type ownerStepsClientLive struct {
 	*ownerStepsRig
 	reads       *stepRecordsLive
 	root        string
+	bun         string
 	oldTree     string
 	oldContract int
 	home        string
@@ -405,8 +404,12 @@ func newOwnerStepsClientLive(t *testing.T, proof liveProof, issues int, project 
 	owner, name, _ := strings.Cut(liveRepo, "/")
 	home := t.TempDir()
 	origin := githubtest.GitRepository(t, owner, name, "main")
+	bun, err := hosttool.Path("bun")
+	if err != nil {
+		t.Fatal(err)
+	}
 	l := &ownerStepsClientLive{
-		root: root, home: home, fixture: fixturegit.Isolated(t, home),
+		root: root, bun: bun, home: home, fixture: fixturegit.Isolated(t, home),
 		workspaces: map[string]string{},
 	}
 	rig := seededOwnerStepsRig(t, proof, startHandoffDispatch(t, root).scratchDispatch, issues, project, newStepRecordsGitHub(t))
@@ -760,7 +763,7 @@ func (l *ownerStepsClientLive) client(tree string, c *stepClaimant, call string,
 	}
 	ctx, cancel := replyContext(t)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "bun", filepath.Join(l.root, "scripts/e2e/owner-steps-client.ts"))
+	cmd := exec.CommandContext(ctx, l.bun, filepath.Join(l.root, "scripts/e2e/owner-steps-client.ts"))
 	cmd.Dir = l.workspaces[c.issue]
 	cmd.Env = append(slices.Clone(l.fixture.Env),
 		"ENVOY_CONFIG_FILE="+filepath.Join(l.home, "envoy.json"),

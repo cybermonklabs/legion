@@ -145,6 +145,10 @@ type Deps struct {
 	// its stream carries the error frame contracts.GoingErrorNoModelConfigured, and the
 	// capability route says no model is configured.
 	Answerer Answerer
+	// AnswerModel is the model the Answerer asks, the command bar's group's deployment
+	// (cmd/dispatch: DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT), which the capability route names so an
+	// operator compares deployments; "" where no model is configured.
+	AnswerModel string
 	// RewriteDefine is a person's Rewrite and Define (rewrite_define.go); nil is
 	// a deployment that sets no model group for them (cmd/dispatch:
 	// DISPATCH_REWRITE_DEFINE_MODEL_*), whose Rewrite and Define routes answer 503.
@@ -485,6 +489,11 @@ type DepsInput struct {
 	// EnvoyTimeout replaces the listener client's window. Zero keeps the client's own default;
 	// a test exercising a receipt timeout sets a short one rather than waiting that out.
 	EnvoyTimeout time.Duration
+	// EnvoyCallDeadline ends every listener call at its moment, or at no moment, in place of the
+	// client's window and EnvoyTimeout (envoy.WithCallDeadline); a call's own context still ends it
+	// first. The zero value keeps the window. Only a test sets it: one that holds a call at its
+	// stand-in listener until a fact it waits on gives its own give-up (testwait.GiveUpAt).
+	EnvoyCallDeadline clock.Deadline
 	// Docs is the document service the API serves documents through, and NewDeps refuses an input
 	// without one. Its caller builds it (docs.New; cmd/dispatch's newDocumentService) and shuts it
 	// down (docs.Service.Shutdown) once the server is done with it. NewDeps builds none of its own:
@@ -496,6 +505,8 @@ type DepsInput struct {
 	// Answerer answers a going request's question (INFRA-1279); nil means no model is
 	// configured. See Deps.Answerer; cmd/dispatch builds it (newAnswerer).
 	Answerer Answerer
+	// AnswerModel is the model the Answerer asks; see Deps.AnswerModel.
+	AnswerModel string
 	// RewriteDefine is Rewrite and Define; nil is none. See Deps.RewriteDefine.
 	RewriteDefine *RewriteDefine
 	// TestModels are the models the Dispatch-Test-Model header may name; see Deps.TestModels.
@@ -648,8 +659,14 @@ func NewDeps(input DepsInput) (Deps, error) {
 		if input.EnvoyTimeout > 0 {
 			options = append(options, envoy.WithTimeout(input.EnvoyTimeout))
 		}
+		if !input.EnvoyCallDeadline.IsZero() {
+			options = append(options, envoy.WithCallDeadline(input.EnvoyCallDeadline))
+		}
 		if input.Clock != nil {
 			options = append(options, envoy.WithClock(input.Clock))
+		}
+		if input.TestHooksEnabled {
+			options = append(options, envoy.WithSendRecorder())
 		}
 		envoyClient = envoy.New(envoyURL, options...)
 	}
@@ -689,6 +706,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Docs:                     input.Docs,
 		Embedder:                 input.Embedder,
 		Answerer:                 input.Answerer,
+		AnswerModel:              input.AnswerModel,
 		RewriteDefine:            input.RewriteDefine,
 		TestModels:               input.TestModels,
 		Envoy:                    envoyClient,
@@ -1354,7 +1372,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	if route.decoded() {
 		decoder = mustV2Decoder(route)
 	}
-	handler := s.withinSeenDocument(route, route.Handler)
+	handler := s.withinSeenDocument(route, s.routeOwnHandler(route))
 	if route.VariesOnAsks {
 		handler = varyOnAsks(handler)
 	}
@@ -1424,6 +1442,11 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		handler = s.writeNeedsASignedInPerson(handler)
 		handler = s.refuseChangedLogin(handler)
 	}
+	// Just inside the prefix layer and outside every other, so a request for an ask, or for a
+	// comment's create an issue, of a project its caller does not read is marked before any layer
+	// or the handler reads it, and each read of it by its name answers as for a name no row has
+	// (withinSeenTarget).
+	handler = s.withinSeenTarget(route, handler)
 	// Outside the two scope checks and outside the GET test, so it runs before them and
 	// before every handler, on a read as on a write: the whole id it resolves a path
 	// prefix into is the value the project check resolves and the value the handler
@@ -3160,8 +3183,13 @@ const issueStatusRead = `select status, closed_at is null from issues where key 
 // issueStatus is that read made through read: under the issue's owner lock for the check that
 // decides (lockIssue, ownerStatus), and through the pool for the check a comment makes before
 // its transaction opens, which reads exactly what the locked check will. It refuses nothing:
-// each write that a closed issue refuses decides that from open.
+// each write that a closed issue refuses decides that from open. An issue ctx marks as one its
+// request's caller does not read (hidesIssue) answers pgx.ErrNoRows, as a key no issue has, reading
+// nothing.
 func issueStatus(ctx context.Context, key string, read ownerRead) (string, bool, error) {
+	if hidesIssue(ctx, key) {
+		return "", false, pgx.ErrNoRows
+	}
 	var status string
 	var open bool
 	if err := read(ctx, store.IssueOwner(key), issueStatusRead, []any{key}, &status, &open); err != nil {
