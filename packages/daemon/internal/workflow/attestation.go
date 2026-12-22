@@ -814,7 +814,7 @@ func (e *Engine) tellAttestedHeads(ctx context.Context, tx pgx.Tx, issue record.
 			continue
 		}
 		for _, a := range evidence {
-			if a.Task != task.Task || a.SourceHead != task.PassedHead || a.Verdict != "pass" {
+			if a.Task != task.Task || !stored.CurrentAttestationPass(a, task.PassedHead) {
 				continue
 			}
 			if err := e.tellInputHead(ctx, tx, issue, stored, task.Task, task.PassedHead, "passed", a.ReadHead); err != nil {
