@@ -912,6 +912,28 @@ for (const variant of quoteRecoveryCases) {
         await page.evaluate(() => {
           const calls: unknown[] = [];
           Object.assign(window, { quoteScrollTrace: calls });
+          const root = document.scrollingElement;
+          const outside = document.activeElement;
+          const frames: unknown[] = [];
+          Object.assign(window, { quoteScrollFrames: frames });
+          let last = "";
+          const sample = () => {
+            const box = outside?.getBoundingClientRect();
+            const state = {
+              scroll: window.scrollY,
+              maximum: root === null ? null : root.scrollHeight - root.clientHeight,
+              viewport: window.visualViewport?.pageTop,
+              outside: box === undefined ? null : box.top + window.scrollY,
+              rootAnchoring: root === null ? null : getComputedStyle(root).overflowAnchor,
+            };
+            const key = JSON.stringify(state);
+            if (last !== key) {
+              last = key;
+              frames.push({ ...state, at: performance.now() });
+            }
+            requestAnimationFrame(sample);
+          };
+          sample();
           const focus = HTMLElement.prototype.focus;
           const into = Element.prototype.scrollIntoView;
           const to = window.scrollTo;
@@ -971,10 +993,14 @@ for (const variant of quoteRecoveryCases) {
         offsets
       );
       if (variant.kind === "stable" && JSON.stringify(after) !== JSON.stringify(before)) {
-        const calls = await page.evaluate(
-          () => (window as Window & { quoteScrollTrace?: unknown[] }).quoteScrollTrace
-        );
-        console.log(`QUOTE_SCROLL_DIAGNOSTIC ${JSON.stringify(calls)}`);
+        const evidence = await page.evaluate(() => {
+          const captured = window as Window & {
+            quoteScrollFrames?: unknown[];
+            quoteScrollTrace?: unknown[];
+          };
+          return { frames: captured.quoteScrollFrames, trace: captured.quoteScrollTrace };
+        });
+        console.log(`QUOTE_SCROLL_DIAGNOSTIC ${JSON.stringify(evidence)}`);
       }
       await testInfo.attach("quote-recovery-observation", {
         body: JSON.stringify({
