@@ -1025,8 +1025,7 @@ func listedAgain(t *testing.T, client *repositoryDispatch) {
 // live tree and that child's own child recorded under the tree, and a person's sub-issue under a
 // person's epic left as it is. After that the daemon reads nothing more and applies nothing more,
 // and tells the controller nothing: the refresher asks for no wait at its next turn, so no pass of
-// its own comes after it (refresherTurns). The per-issue hold this replaced kept the person's
-// sub-issue held for good, reading and applying it at every read again.
+// its own comes after it (refresherTurns).
 func TestARepositoryUnreadAtBootIsRecoveredOnceServed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1894,7 +1893,7 @@ func (r *refresherTurns) afterAWake(t *testing.T) []time.Duration {
 // did not record, with what to release: here C, todo under a backlog parent P, which the recovery
 // records no child under. A child the recovery recorded, E, is not named. Nothing more is told:
 // the refresher then asks for no wait at its next turn, so no pass of its own comes after it
-// (refresherTurns). Before, such a child stranded silently.
+// (refresherTurns).
 func TestARecoveryTellsTheArchitectOfTheChildrenItDidNotRecord(t *testing.T) {
 	t.Parallel()
 	installs := &installations{}
@@ -1985,9 +1984,7 @@ func childEnvelope(t *testing.T, key, parent, repo string, id, seq int64) []byte
 // pass after the told one lists Dispatch and, with nothing left to tell, settles the recovery while
 // the hold lasts, after which the refresher asks for no wait at its next turn (refresherTurns), so
 // no later pass of its own can tell again. When the consumer runs, the parent's event records the
-// parent, the hold releases, the child is recorded, and nothing more is told. Before, the notice
-// waited for the hold to release, so while the hold lasted the child was neither recorded nor
-// named.
+// parent, the hold releases, the child is recorded, and nothing more is told.
 func TestARecoveryHeldPastItsBoundTellsItsReleaseWaitsOnce(t *testing.T) {
 	t.Parallel()
 	var turns refresherTurns
@@ -2389,16 +2386,20 @@ func TestARecoveryWhoseHoldFlapsIsToldOnceAtTheBound(t *testing.T) {
 	}
 }
 
-// failPastTheBound holds the recovery's listing, lets the bound pass with fault set, and then
-// checks the refresher waits its backoff (1 s here) between runs, not a busy loop: the wait it asks
-// after its first run past the bound is the backoff, and fewer than five Dispatch listings and five
-// installation reads of zeta/tools come before it. From the hold on, the refresher's clock is a
-// fake the test moves (boundClock): once the hold has lasted twice the bound, the test moves it past
-// the bound, so the run the bound is due for runs, and reads the wait the refresher asks after that
-// run without spending it, while a busy loop's waits of none fire as they are asked. It then clears
-// the fault with clear and lets the refresher's clock run, and the notice comes once: the pass after
-// the told one settles the recovery, and the refresher then asks for no wait at its next turn
-// (refresherTurns), so no later pass of its own tells again.
+// failPastTheBound holds the recovery's listing, lets the bound pass with fault set, and checks that
+// the refresher waits its backoff (1 s here) between runs past the bound, not a busy loop: the waits
+// it asks after its first and its second run past the bound are each the backoff, and fewer than
+// five Dispatch listings and five installation reads of zeta/tools come in that span. From the hold
+// on, the refresher's clock is a fake the test moves (boundClock). The refresher reads its jobs' due
+// times off the wall clock and only waits on the fake's timers, so the test spends a wait (spend)
+// only once the refresher has asked it, since a timer armed after a move counts from the moved
+// time, and once the wall clock has passed that wait's due, since a timer that fires before it runs
+// no job. Once the hold has lasted twice the bound, the test spends the first wait asked of the
+// fake, so the run that wait is for runs; it reads the wait asked after the first run past the
+// bound, spends it with the fault still set, and reads the wait asked after that run, while a busy
+// loop's waits of none fire as they are asked. It then clears the fault and spends that wait, and
+// the notice comes once: the pass after the told one settles the recovery, and the refresher then
+// asks for no wait at its next turn (refresherTurns), so no later pass of its own tells again.
 func failPastTheBound(t *testing.T, fault, clear func(h *heldRecovery)) {
 	t.Helper()
 	const backoff = time.Second
@@ -2423,20 +2424,34 @@ func failPastTheBound(t *testing.T, fault, clear func(h *heldRecovery)) {
 		held := time.Since(since)
 		return held, held >= 2*h.w.reads().holdBound
 	})
-	fake.Advance(h.w.reads().holdBound)
-	ask := testwait.Until(t, "the wait asked after the recovery's first run past its bound", func() (boundAsk, bool) { return clock.askedAfter(listings) })
-	if ask.wait < backoff/2 {
-		t.Fatalf("the wait asked after the recovery's first run past the bound = %s, want the %s backoff: a fault past the bound must not run it again at once", ask.wait, backoff)
+	spend := func(ask boundAsk) {
+		due := ask.at.Add(ask.wait)
+		testwait.Until(t, "the wall clock past the due time of the wait asked", func() (time.Time, bool) {
+			now := time.Now()
+			return now, now.After(due)
+		})
+		fake.Advance(ask.wait)
+	}
+	armed := testwait.Until(t, "a wait the refresher asked of the fake clock", clock.firstAsk)
+	spend(armed)
+	first := testwait.Until(t, "the wait asked after the recovery's first run past its bound", func() (boundAsk, bool) { return clock.askedAfter(listings) })
+	if first.wait < backoff/2 {
+		t.Fatalf("the wait asked after the recovery's first run past the bound = %s, want the %s backoff: a fault past the bound must not run it again at once", first.wait, backoff)
+	}
+	spend(first)
+	next := testwait.Until(t, "the wait asked after the recovery's second run past its bound", func() (boundAsk, bool) { return clock.askedAfter(first.listings) })
+	if next.wait < backoff/2 {
+		t.Fatalf("the wait asked after the recovery's second run past the bound = %s, want the %s backoff: a fault past the bound must not run it again at once after one wait", next.wait, backoff)
 	}
 	if got, read := h.client.listingCount()-listings, h.installs.reads("implement zeta/tools")-reads; got >= 5 || read >= 5 {
-		t.Fatalf("past the bound, up to the refresher's wait of its backoff: %d Dispatch listings and %d installation reads of zeta/tools, want fewer than 5 each", got, read)
+		t.Fatalf("past the bound, up to the refresher's second wait of its backoff: %d Dispatch listings and %d installation reads of zeta/tools, want fewer than 5 each", got, read)
 	}
 	if n := h.notices(t) - before; n != 0 {
 		t.Fatalf("notices while the fault lasts = %d, want none", n)
 	}
 	clear(h)
 	clock.back()
-	fake.Advance(ask.wait)
+	spend(next)
 	if !within(4*time.Second, func() bool { return h.notices(t) > before }) {
 		t.Fatal("no notice once the fault cleared")
 	}
@@ -2455,7 +2470,8 @@ func failPastTheBound(t *testing.T, fault, clear func(h *heldRecovery)) {
 
 // boundClock is failPastTheBound's refresher clock (recheckAfter): the real one until onto hands
 // it a fake, whose timers fire only as the test moves it, and the real one again from back. Each
-// wait asked of the fake is kept with how many Dispatch listings had been made when it was asked.
+// wait asked of the fake is kept with how many Dispatch listings had been made when it was asked,
+// and when.
 type boundClock struct {
 	mu       sync.Mutex
 	fake     *clocktest.Fake
@@ -2463,10 +2479,12 @@ type boundClock struct {
 	asked    []boundAsk
 }
 
-// boundAsk is a wait the refresher asked of the fake, and the Dispatch listings made by then.
+// boundAsk is a wait the refresher asked of the fake, the Dispatch listings made by then, and the
+// wall clock's time then: the job the wait is for is due by that time plus the wait.
 type boundAsk struct {
 	wait     time.Duration
 	listings int
+	at       time.Time
 }
 
 // watch is the rig option that installs the clock on w.
@@ -2477,7 +2495,7 @@ func (c *boundClock) watch(w *workflowRuntime) {
 		if c.fake == nil {
 			return time.After(d)
 		}
-		c.asked = append(c.asked, boundAsk{wait: d, listings: c.listings()})
+		c.asked = append(c.asked, boundAsk{wait: d, listings: c.listings(), at: time.Now()})
 		return c.fake.After(d)
 	}
 }
@@ -2492,6 +2510,17 @@ func (c *boundClock) back() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.fake = nil
+}
+
+// firstAsk is the first wait asked of the fake. watch keeps an ask and arms its timer under one hold
+// of mu, so a wait read here is armed.
+func (c *boundClock) firstAsk() (boundAsk, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.asked) == 0 {
+		return boundAsk{}, false
+	}
+	return c.asked[0], true
 }
 
 // askedAfter is the first wait asked of the fake once more than listings Dispatch listings had

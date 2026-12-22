@@ -245,9 +245,7 @@ func TestAnIssueLeftUnreadIsAdmittedWhenAnotherIssuesPreparationGetsGitHubsAnswe
 // re-preparation is swallowed, so its listing succeeds while GitHub answered nothing. The
 // architect is told once, of the child still unrecorded, by the recovery GitHub does answer, and
 // nothing after it: the refresher then asks for no wait at its next turn, so no pass of its own
-// comes after it (refresherTurns). Every pass counted the repository as recovered before, so the
-// first one told the architect that GitHub had answered for it again and dropped the wait, and the
-// recovery that followed GitHub's answer told nothing.
+// comes after it (refresherTurns).
 func TestARecoveryGitHubFailsAgainTellsNoArchitectAndKeepsItsReleaseWaits(t *testing.T) {
 	t.Parallel()
 	installs := &installations{}
@@ -302,8 +300,7 @@ func TestARecoveryGitHubFailsAgainTellsNoArchitectAndKeepsItsReleaseWaits(t *tes
 // answered, so no preparation will ever drop its marker, and the refresher stops listing the
 // project for it: it then asks for no wait at its next turn, so it lists and reads nothing of its
 // own after the repository is let go (refresherTurns). The issue coming back to todo is prepared
-// afresh and admitted on what GitHub says then. The marker stood for ever before, and the refresher
-// listed the whole project on its backoff for as long as the daemon ran.
+// afresh and admitted on what GitHub says then.
 func TestARepositoryLeftUnreadIsLetGoOnceNoTodoIssueIsLeftOnIt(t *testing.T) {
 	t.Parallel()
 	installs := &installations{}
@@ -351,9 +348,7 @@ func TestARepositoryLeftUnreadIsLetGoOnceNoTodoIssueIsLeftOnIt(t *testing.T) {
 // first, since the daemon records neither and a child only under a recorded parent. The waits
 // leave with the repository's marker, so nothing is told twice: the refresher then asks for no
 // wait at its next turn, so no pass of its own tells anything after it (refresherTurns). A child
-// recorded since is named in no notice. Before, the waits stayed in the daemon's memory for the
-// whole of its life and the architect, whose release_children had answered that the child was
-// released, heard nothing at all.
+// recorded since is named in no notice.
 func TestLettingARepositoryGoTellsTheArchitectOfTheChildrenNothingWillRecord(t *testing.T) {
 	t.Parallel()
 	installs := &installations{}

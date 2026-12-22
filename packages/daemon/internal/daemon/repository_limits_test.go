@@ -553,21 +553,22 @@ func TestABootsBackfillLeavesARecordGitHubDoesNotAnswerForAndTheRefresherFillsIt
 
 // The refresher's first job reads the repositories the records name repositoryReads at a time:
 // here more records than that each name a repository of their own, and GitHub, holding each read of
-// a default branch until every preparation the job has begun has sent its own, never has more than
+// a default branch while the job could still send another beside it, never has more than
 // repositoryReads in flight, and every repository is recorded on.
 //
-// A preparation reads the implement App's installation before its default branch (prepareName),
-// so the preparations begun are the repositories whose installation was read. Held so, the reads
-// the job runs at once are all in flight together, and most counts them: a preparation begun
-// beside repositoryReads held reads is one read more in flight before any of them is let go.
+// GitHub lets the held reads go once repositoryReads+1 are in flight; once repositoryReads are and
+// the job waits at its limit, its goroutine sending on errgroup's semaphore inside eachRepository,
+// which sends on nothing else; or once every repository's read is in flight or done (recorded on).
+// Without the limit the job never waits in Go and nothing is recorded on while every read is held,
+// so repositoryReads+1 reads are in flight together. The job's state is read rather than errgroup's
+// frame, which would have the test import errgroup.
 func TestTheFirstJobReadsTheRecordsRepositoriesRepositoryReadsAtATime(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	var inFlight, most, arrived atomic.Int64
+	var inFlight, most atomic.Int64
 	named := map[string]string{}
-	installs := &installations{}
 	w := &workflowRuntime{pool: isolatedOutboxPool(t), records: projectRecords{Store: record.NewStore(), project: "LEGION"}, dispatch: &repositoryDispatch{},
-		dispatchProject: "LEGION", installs: installs, repositories: newRepositories("LEGION", ghrepo.Renames{}), log: quietLogger()}
+		dispatchProject: "LEGION", installs: &installations{}, repositories: newRepositories("LEGION", ghrepo.Renames{}), log: quietLogger()}
 	var repos []string
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		for index := range repositoryReads + 4 {
@@ -581,23 +582,33 @@ func TestTheFirstJobReadsTheRecordsRepositoriesRepositoryReadsAtATime(t *testing
 	}); err != nil {
 		t.Fatal(err)
 	}
-	begun := func() int64 {
-		var n int64
+	job := goroutineHeader()
+	free := func() bool {
+		// Recorded first: a read is recorded on only after it has left inFlight, so none is counted
+		// twice.
+		var recorded int64
 		for _, repo := range repos {
-			if installs.reads("implement "+repo) != 0 {
-				n++
+			if recordsOn(w, repo) {
+				recorded++
 			}
 		}
-		return n
+		n := inFlight.Load()
+		if n > repositoryReads || n+recorded == int64(len(repos)) {
+			return true
+		}
+		if n != repositoryReads {
+			return false
+		}
+		state, in := goroutineIn(job, frameOf(eachRepository))
+		return in && state == "chan send"
 	}
 	end := time.Now().Add(testwait.Remaining(t))
 	github := newLimitedGitHub(t, named, func(_ http.ResponseWriter, repo string, _ int) bool {
 		now := inFlight.Add(1)
-		arrived.Add(1)
 		for seen := most.Load(); now > seen && !most.CompareAndSwap(seen, now); seen = most.Load() {
 		}
-		if !testwait.Holds(time.Until(end), testwait.Poll, func() bool { return arrived.Load() >= begun() }) {
-			t.Errorf("the read of %s was held to the test binary's deadline: %d preparations begun, %d reads arrived", repo, begun(), arrived.Load())
+		if !testwait.Holds(time.Until(end), testwait.Poll, free) {
+			t.Errorf("the read of %s was held to the test binary's deadline with %d reads in flight", repo, inFlight.Load())
 		}
 		inFlight.Add(-1)
 		return false
