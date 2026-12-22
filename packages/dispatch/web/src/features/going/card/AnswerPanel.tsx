@@ -5,6 +5,7 @@ import {
   GOING_ERROR_NO_MODEL_CONFIGURED,
   GOING_ERROR_SERVER_BUSY,
 } from "@legion/contracts";
+import { Button } from "@legion/design/ui";
 import { type ReactNode, useMemo } from "react";
 import { Link } from "react-router-dom";
 
@@ -15,7 +16,6 @@ import {
   dangerText,
   linkHoverText,
   linkText,
-  secondaryButtonCompact,
   textMutedOnSurface,
 } from "../../../theme/shell-classes";
 import { ItemChip } from "../../refs/ItemChip";
@@ -183,8 +183,7 @@ export function AnswerPanel({
       {offered || stoppable ? (
         <div className="flex justify-end gap-2 px-3 pt-1 pb-3">
           {stoppable ? (
-            <button
-              className={secondaryButtonCompact}
+            <Button
               data-testid="going-answer-stop"
               onClick={onStop}
               // A press leaves the focus in the box, so the person types on after the stop, and
@@ -192,19 +191,20 @@ export function AnswerPanel({
               // answer it stopped.
               onMouseDown={(event) => event.preventDefault()}
               type="button"
+              variant="secondary-compact"
             >
               Stop
-            </button>
+            </Button>
           ) : null}
           {offered ? (
-            <button
-              className={secondaryButtonCompact}
+            <Button
               data-testid="going-answer-open"
               onClick={onOpenInPanel}
               type="button"
+              variant="secondary-compact"
             >
               Open in panel
-            </button>
+            </Button>
           ) : null}
         </div>
       ) : null}
