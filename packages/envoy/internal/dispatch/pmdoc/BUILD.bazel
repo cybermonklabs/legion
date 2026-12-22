@@ -501,7 +501,6 @@ filegroup(
     name = "files_testdata_corpus_display_any_md",
     srcs = glob(["testdata/corpus-display/*.md"]),
     visibility = [
-        "//packages/envoy/dispatchblocks:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
     ],
 )
