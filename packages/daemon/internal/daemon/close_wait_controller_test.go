@@ -242,15 +242,16 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 	// outbox's wall clock, which the stepped days do not reach, so the test counts what the daemon
 	// wrote rather than what ran.
 	noticeMark := len(writtenNotices(t, pool, m, ""))
-	queuedFor := func() (starts, controller, role int) {
-		if err := pool.QueryRow(ctx, `select count(*) filter (where kind = 'supervise' and payload->>'op' = 'start'),
-			count(*) filter (where kind = 'controller_notice'), count(*) filter (where kind = 'role_message')
-			from outbox_written where issue = $1`, m).Scan(&starts, &controller, &role); err != nil {
+	queuedFor := func() (starts, controller, role, dispatch int) {
+		if err := pool.QueryRow(ctx, `select count(*) filter (where kind = $2 and payload->>'op' = 'start'),
+			count(*) filter (where kind = $3), count(*) filter (where kind = $4), count(*) filter (where kind = $5)
+			from outbox_written where issue = $1`, m, string(record.OutboxKindSupervise), string(record.OutboxKindControllerNotice),
+			string(record.OutboxKindRoleMessage), string(record.OutboxKindDispatchMessage)).Scan(&starts, &controller, &role, &dispatch); err != nil {
 			t.Fatal(err)
 		}
-		return starts, controller, role
+		return starts, controller, role, dispatch
 	}
-	startsMark, controllerMark, roleMark := queuedFor()
+	startsMark, controllerMark, roleMark, dispatchMark := queuedFor()
 	dispatchMessages = r.daemonMessages(m)
 	r.notices.mu.Lock()
 	messageMark := len(r.notices.accepted)
@@ -286,6 +287,44 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 		t.Fatal("the project controller never registered")
 	}
 	points := outboxWrites(t, pool, m, record.OutboxKindCorePoint)
+	// silent fails the test on anything the daemon did for M's wait after its owner's exit: an
+	// obligation point, a notice, a queued start or message, an Envoy message to a session, a
+	// Dispatch message, or a session start or resume.
+	silent := func(when string) {
+		t.Helper()
+		if got := outboxWrites(t, pool, m, record.OutboxKindCorePoint); got != points {
+			t.Errorf("%s: daemon scheduled obligation points while %s waited: %d new rows", when, m, got-points)
+		}
+		for _, notice := range writtenNotices(t, pool, m, "")[noticeMark:] {
+			t.Errorf("%s: daemon queued a notice for %s after its owner's exit: %s: %s", when, m, notice.Kind, notice.Reason)
+		}
+		if starts, controller, role, dispatch := queuedFor(); starts != startsMark || controller != controllerMark || role != roleMark || dispatch != dispatchMark {
+			t.Errorf("%s: after its owner's exit the daemon queued for %s %d session starts, %d controller notices, %d role messages and %d Dispatch messages",
+				when, m, starts-startsMark, controller-controllerMark, role-roleMark, dispatch-dispatchMark)
+		}
+		r.notices.mu.Lock()
+		messages := slices.Clone(r.notices.accepted[messageMark:])
+		r.notices.mu.Unlock()
+		// The state topic carries record changes to Dispatch's own reader, never to a session.
+		stateTopic := notify.StateTopic(r.project)
+		for _, message := range messages {
+			if message.Topic == stateTopic || !strings.Contains(message.Message+message.Payload, m) {
+				continue
+			}
+			var notice record.Notice
+			if message.Topic != controllerTopic || json.Unmarshal([]byte(message.Payload), &notice) != nil || notice.Kind != record.TickNotice {
+				t.Errorf("%s: Envoy got a message about the passive wait for %s: %+v", when, m, message)
+			}
+		}
+		if got := r.daemonMessages(m); got != dispatchMessages {
+			t.Errorf("%s: Dispatch recorded %d issue messages for %s, want unchanged at %d", when, got, m, dispatchMessages)
+		}
+		for _, call := range r.rt.Calls()[launchMark:] {
+			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == m {
+				t.Errorf("%s: the runtime was asked to %s %s while its check waited", when, call.Method, call.Spec.Claim)
+			}
+		}
+	}
 
 	for day := 1; day <= 3; day++ {
 		at := mAt.Add(time.Duration(day) * 24 * time.Hour)
@@ -342,41 +381,10 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 		if obligations != 0 {
 			t.Errorf("day %d: %s has %d live obligations while waiting", day, m, obligations)
 		}
-		if got := outboxWrites(t, pool, m, record.OutboxKindCorePoint); got != points {
-			t.Errorf("day %d: daemon scheduled obligation points while %s waited: %d new rows", day, m, got-points)
-		}
-		for _, notice := range writtenNotices(t, pool, m, "")[noticeMark:] {
-			t.Errorf("day %d: daemon queued a notice for %s after its owner's exit: %s: %s", day, m, notice.Kind, notice.Reason)
-		}
-		if starts, controller, role := queuedFor(); starts != startsMark || controller != controllerMark || role != roleMark {
-			t.Errorf("day %d: after its owner's exit the daemon queued for %s %d session starts, %d controller notices and %d role messages",
-				day, m, starts-startsMark, controller-controllerMark, role-roleMark)
-		}
+		silent(fmt.Sprintf("day %d", day))
 		if open {
 			if c := readProductionCheck(t, pool, r.records, m); !c.Open() || c.LookOpen || c.Looks != 1 || c.WakeAt == nil || !c.WakeAt.Equal(wake) {
 				t.Errorf("day %d: %s's production check = %+v, want open between looks after look 1, its next look at %s", day, m, c, wake)
-			}
-		}
-		r.notices.mu.Lock()
-		messages := slices.Clone(r.notices.accepted[messageMark:])
-		r.notices.mu.Unlock()
-		// The state topic carries record changes to Dispatch's own reader, never to a session.
-		stateTopic := notify.StateTopic(r.project)
-		for _, message := range messages {
-			if message.Topic == stateTopic || !strings.Contains(message.Message+message.Payload, m) {
-				continue
-			}
-			var notice record.Notice
-			if message.Topic != controllerTopic || json.Unmarshal([]byte(message.Payload), &notice) != nil || notice.Kind != record.TickNotice {
-				t.Errorf("day %d: Envoy got a message about the passive wait for %s: %+v", day, m, message)
-			}
-		}
-		if got := r.daemonMessages(m); got != dispatchMessages {
-			t.Errorf("day %d: Dispatch recorded %d issue messages for %s, want unchanged at %d", day, got, m, dispatchMessages)
-		}
-		for _, call := range r.rt.Calls()[launchMark:] {
-			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == m {
-				t.Errorf("day %d: the runtime was asked to %s %s while its check waited", day, call.Method, call.Spec.Claim)
 			}
 		}
 		if t.Failed() {
@@ -412,4 +420,6 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 			t.Logf("%s closed after Dispatch recorded its pass: %s", n, result)
 		}
 	}
+	// The last idle pass and the day's own rows can land after day 3's reads.
+	silent("after day 3")
 }
