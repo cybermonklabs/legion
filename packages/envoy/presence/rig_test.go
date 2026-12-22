@@ -279,22 +279,31 @@ func connectSeed(t *testing.T, url, seed string) (*natsgo.Conn, <-chan error) {
 
 // refusedRequest runs request on a goroutine of its own with a context under testnats.Context's,
 // waits for the server's permissions violation naming what, a fragment of its text such as
-// `Publish to "x"`, among errs, then cancels the context and returns request's error. A refused
-// publish gets no reply, so the violation, not a timeout of the request's own, is the event that
-// ends it. A request the server accepted is sent no violation and returns on its own, and one the
-// server refused on another subject draws a violation naming that subject: each fails the test at
-// once, naming what it returned or drew. request runs off the test goroutine, so it calls no
-// method of t.
+// `Publish to "x"`, among errs, and returns request's error. A request that confirms its publish
+// (bus.RequestConfirmedMsgOnConn and RequestConfirmedOnConn, through which Write, StopIf's delete
+// and the stream info go) answers the server's refusal itself, as that violation, and can return
+// before the violation reaches errs, so such an answer is kept and the wait goes on for the
+// violation. A refused publish with no
+// confirmation gets no reply, so the violation, not a timeout of the request's own, is the event
+// that ends it: the context is cancelled once the violation is in. A request the server accepted
+// is sent no violation and returns on its own, and one the server refused on another subject draws
+// a violation naming that subject: each fails the test at once, naming what it returned or drew.
+// request runs off the test goroutine, so it calls no method of t.
 func refusedRequest(t *testing.T, errs <-chan error, what string, request func(ctx context.Context) error) error {
 	t.Helper()
 	ctx, cancel := context.WithCancel(testnats.Context(t))
 	defer cancel()
 	returned := make(chan error, 1)
 	go func() { returned <- request(ctx) }()
+	var answer error
+	answered := false
 	testwait.Until(t, "the server's permissions violation naming "+what, func() (error, bool) {
 		select {
 		case err := <-returned:
-			t.Fatalf("the request returned %v before any permissions violation naming %s", err, what)
+			if !errors.Is(err, natsgo.ErrPermissionViolation) {
+				t.Fatalf("the request returned %v before any permissions violation naming %s", err, what)
+			}
+			answer, answered = err, true
 		case err := <-errs:
 			violation := errors.Is(err, natsgo.ErrPermissionViolation)
 			if violation && !strings.Contains(err.Error(), what) {
@@ -305,6 +314,9 @@ func refusedRequest(t *testing.T, errs <-chan error, what string, request func(c
 		}
 		return nil, false
 	})
+	if answered {
+		return answer
+	}
 	cancel()
 	return testwait.Receive(t, "the refused request to return once its context was cancelled", returned)
 }

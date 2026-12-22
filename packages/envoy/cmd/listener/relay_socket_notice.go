@@ -18,13 +18,14 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // relaySocketNoticeCheckWait bounds the whole check of one frame that claims to be a too-large
 // notice (relaySocket.noticeVerdict), its read of the message the stream stores and of the
-// stream's identity under one context: within the relay's receipt wait (relayReceiptWait, 3 s),
-// so a check that gets no answer is held and answered nak before the relay takes the session
-// for one that does not answer.
+// stream's identity under one context on the sockets' check clock (relaySockets.checkClock):
+// within the relay's receipt wait (relayReceiptWait, 3 s), so a check that gets no answer is held
+// and answered nak before the relay takes the session for one that does not answer.
 const relaySocketNoticeCheckWait = 2 * time.Second
 
 // withheldNoticeUnread is why the relay socket holds a frame that claims to be a too-large notice
@@ -63,7 +64,7 @@ func (socket *relaySocket) frameVerdict(subject string, msg *nats.Msg) (frameVer
 // of the message stored at its Envoy-Subject and Envoy-Stream-Seq in the stream its Envoy-Stream-Id
 // names (publishTooLargeNotice). Nothing on the relay subject is the relay's word: whoever the
 // edge's grant lets publish there writes the frame and its headers alike. So the stream decides,
-// under one context of relaySocketNoticeCheckWait:
+// under one context of relaySocketNoticeCheckWait on the sockets' check clock:
 //
 //   - each of the three headers is there once (relayNoticeIdentity), the stream holds a message at
 //     that sequence on that very subject (readStoredAt, and the subject compared, since the read
@@ -83,7 +84,7 @@ func (socket *relaySocket) frameVerdict(subject string, msg *nats.Msg) (frameVer
 // A hold is answered nak (withhold), so the message stays unacknowledged and the relay sends it
 // again: a notice that could not be shown to be the message's is never answered done for it.
 func (socket *relaySocket) noticeVerdict(msg *nats.Msg) (frameVerdict, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), relaySocketNoticeCheckWait)
+	ctx, cancel := clock.WithShownTimeout(socket.sockets.checkClock, context.Background(), relaySocketNoticeCheckWait)
 	defer cancel()
 	subject, seq, streamID, err := relayNoticeIdentity(msg.Header)
 	if err != nil {

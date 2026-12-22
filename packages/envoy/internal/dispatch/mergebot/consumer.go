@@ -181,15 +181,18 @@ func (c *RunnerConsumer) Bind(ctx context.Context) error {
 	}
 	// The stream's identity is read after the bind, never before. Another reader can still create the
 	// durable again on a stream created again while this one stays bound, so ReadOne checks each
-	// message's stream against it too.
+	// message's stream against it too. A bind that cannot use the subscription lets it go on a
+	// goroutine of its own and answers at once: nats.go's Unsubscribe takes the connection's lock,
+	// which a reconnect holds through its handshake, so after a read the drop lost it would hold the
+	// answer past the loss.
 	stream, err := c.js.StreamInfo(bus.Stream, natsgo.Context(ctx))
 	if err != nil {
-		_ = sub.Unsubscribe()
+		go func() { _ = sub.Unsubscribe() }()
 		return fmt.Errorf("read the runner durable's stream identity: %w", err)
 	}
 	streamID := stream.Config.Metadata[bus.StreamIDMetadataKey]
 	if streamID == "" {
-		_ = sub.Unsubscribe()
+		go func() { _ = sub.Unsubscribe() }()
 		return bus.ErrNoStreamID
 	}
 	c.mu.Lock()

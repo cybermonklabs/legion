@@ -12,6 +12,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -119,7 +120,7 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 	resemblingSeq, resemblingData := store(resembling)
 	doubled := []byte(`{"source":"envoy","source":"agent","dedupe_key":"` + relayNoticeDedupePrefix + `x","topic":"` + agent + `"}`)
 	logs := &cmdtest.LockedBuffer{}
-	socket := &relaySocket{sockets: &relaySockets{client: client, logger: logging.NewWithWriter("test", logs)}, session: session,
+	socket := &relaySocket{sockets: &relaySockets{client: client, logger: logging.NewWithWriter("test", logs), checkClock: clock.Real()}, session: session,
 		admitted: ciphertoken.Caller{Projects: []string{"PRIV"}}}
 	unread, uncanonical := noticeHold(withheldNoticeUnread), noticeHold(withheldNoticeNotCanonical)
 	for _, row := range []struct {

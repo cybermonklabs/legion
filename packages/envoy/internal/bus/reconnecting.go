@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -481,6 +482,55 @@ func (j namedRequests) CreateKeyValue(cfg *nats.KeyValueConfig) (nats.KeyValue, 
 func (j namedRequests) Subscribe(subject string, handler nats.MsgHandler, opts ...nats.SubOpt) (*nats.Subscription, error) {
 	sub, err := j.JetStreamContext.Subscribe(subject, handler, opts...)
 	return sub, namedWith(j, err, opts)
+}
+
+// PullSubscribe binds or creates the pull subscription's consumer: a CONSUMER.INFO, and a
+// CONSUMER.CREATE when it creates one. nats.go makes that lookup on its own context with no
+// nats.Context of the caller's, and for a bound pull subscription it takes a lookup that ran out
+// of time as no error (nats.go@v1.55.0 js.go:1831-1855), so a drop that lost the lookup's reply
+// would hold the call to the context's MaxWait and then bind with no consumer read. On a
+// connection a bus client owns the watch ends the call at that loss instead (watchedRequest); on
+// one no client owns nothing watches the call, and the lookup's bound is the legacy context's
+// MaxWait, not the caller's context. nats.go also subscribes once the lookup has answered, whether
+// or not the caller's context has ended, and unsubscribes such a subscription only on a goroutine
+// of its own (:1946, :2072-2077), so a call whose context has ended by the moment it would start
+// is not made: it answers that end, named as every request of j is (namedCall), with nothing sent
+// and no subscription made. The call the watch leaves runs on and can still subscribe, a
+// subscription no caller holds: whichever of the call and its caller ends second unsubscribes it,
+// never on the caller's goroutine and never under the lock the two share, since nats.go's
+// Unsubscribe takes the connection's lock, which a reconnect's handshake holds.
+func (j namedRequests) PullSubscribe(subject, durable string, opts ...nats.SubOpt) (*nats.Subscription, error) {
+	ctx := requestContext(opts)
+	var mu sync.Mutex
+	var made *nats.Subscription
+	abandoned := false
+	sub, err := namedCall(j, ctx, func() (*nats.Subscription, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		sub, err := j.JetStreamContext.PullSubscribe(subject, durable, opts...)
+		mu.Lock()
+		gone := abandoned
+		if !gone {
+			made = sub
+		}
+		mu.Unlock()
+		if gone && sub != nil {
+			_ = sub.Unsubscribe()
+			return nil, err
+		}
+		return sub, err
+	})
+	if err != nil {
+		mu.Lock()
+		abandoned = true
+		left := made
+		mu.Unlock()
+		if left != nil {
+			go func() { _ = left.Unsubscribe() }()
+		}
+	}
+	return sub, err
 }
 
 // Publish and PublishMsg wait for the stream's acknowledgement. sendStored reads publish refusals

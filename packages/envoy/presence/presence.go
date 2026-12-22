@@ -22,10 +22,9 @@ import (
 // Write opens no bucket handle and sends no $JS.API subject, so it runs on a connection of an
 // account without JetStream that imports the bucket's key subjects as a service, a native
 // session's, as it runs on one of the account that holds the bucket. A put conn's grant does not
-// cover draws no reply: the server drops it and tells conn alone, by a permissions violation, so
-// Write ends as ctx does, or at nats.go's JetStream default timeout where ctx carries no deadline,
-// and answers *Refused naming that violation. A put no stream answered, or no answer before that
-// end with no such violation, is an *Outage.
+// cover is refused at once, as the server's permissions violation, and Write answers *Refused
+// naming it. A put no stream answered, or no answer before ctx ends (nats.go's JetStream default
+// timeout where ctx carries no deadline) or before conn's connection is lost, is an *Outage.
 func Write(ctx context.Context, conn *nats.Conn, sid string, record native.Presence) (uint64, error) {
 	op := "write the presence of " + sid
 	if record.SessionID != sid {

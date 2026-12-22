@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -115,9 +116,10 @@ func (s *sessionAccounts) last(t *testing.T, bucket, key string) *jetstream.RawS
 //   - the same user's Write of ses_b's presence draws the server's permissions violation of the
 //     key's subject, which Write answers as *Refused naming that violation, and ses_b's key keeps
 //     the entry the admin wrote;
-//   - that Write under a context with no deadline, which nothing else would end since the server
-//     answers a refused publish with nothing, ends at nats.go's JetStream default timeout, the
-//     bound ReadSession takes too, as the same *Refused;
+//   - that Write under a context with no deadline ends at the server's refusal, which its
+//     confirmation reads (bus.ErrPublishDenied), as the same *Refused: the server answers a refused
+//     publish with nothing, so without that confirmation nothing short of the write's own bound
+//     would end it;
 //   - the same user's open of the bucket's handle, jetstream.KeyValue, which first sends
 //     $JS.API.STREAM.INFO.KV_envoy_presence, is refused, so a write through a handle could not run
 //     there.
@@ -181,7 +183,7 @@ func TestPresenceWriteFromTheSessionAccount(t *testing.T) {
 		var refused *presence.Refused
 		require.ErrorAs(t, err, &refused)
 		require.ErrorIs(t, err, natsgo.ErrPermissionViolation, "the refusal is the server's permissions violation")
-		require.ErrorIs(t, err, context.DeadlineExceeded, "the write ended at a bound of its own")
+		require.ErrorIs(t, err, bus.ErrPublishDenied, "the write ended at the refusal its confirmation read")
 		violation := testwait.Receive(t, "the server's permissions violation of the refused write", s.errs)
 		require.Contains(t, violation.Error(), `Publish to "$KV.`+native.PresenceBucket+"."+v.Key+`"`)
 	})

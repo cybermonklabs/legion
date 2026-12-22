@@ -82,6 +82,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -250,6 +251,10 @@ type relaySockets struct {
 	// now is the clock a socket judges its token's expiry by; a test moves it with the
 	// verifier's.
 	now func() time.Time
+	// checkClock is the clock the check of a frame that claims to be a too-large notice bounds its
+	// reads on (relaySocket.noticeVerdict): the real clock, which only a test replaces, so a row
+	// that loses one of those reads gets the loss as its answer and never that bound.
+	checkClock clock.Timeouts
 
 	mu   sync.Mutex
 	open map[string]map[*relaySocket]struct{}
@@ -285,6 +290,7 @@ func newRelaySockets(client *bus.Client, brokers *brokerTokens, logger *logging.
 		budget:                relaySocketReplicaPendingBytes,
 		callerBudget:          relaySocketCallerPendingBytes,
 		now:                   time.Now,
+		checkClock:            clock.Real(),
 		open:                  map[string]map[*relaySocket]struct{}{},
 		callers:               map[string]*relayCaller{},
 	}

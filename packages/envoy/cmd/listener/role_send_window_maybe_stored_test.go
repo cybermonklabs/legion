@@ -38,6 +38,9 @@ import (
 //     nothing: the 503 under earlierAttemptInProcessPrefix with the first forward's error,
 //     recorded earlier_attempt_in_process.
 //   - "nothing stored": no forward may be held, and the send is the 504 delivery_failed.
+//   - "in process, then unanswered" and "unanswered, then in process": the last forward the stream
+//     may hold decides the answer, so the first is the bus-unanswered 503 carrying the second
+//     forward's error and the second is the 503 under earlierAttemptInProcessPrefix with it.
 //
 // The route runs as main wires it, with its bounds held (publishDeps), and each forward is a
 // stand-in that answers as the bus's forward does. The window is the request's: the row ends the
@@ -45,8 +48,11 @@ import (
 // once the first forward has ended (windowMaybeStoredPassing).
 //
 // The controls: sendToRole keeping a forward that ended in process for its own pass alone, apart
-// from unacknowledged, answers "in process, then nothing stored" the 504 delivery_failed; and
-// sendToRole keeping no forward that went out unacknowledged answers both "unanswered" rows so.
+// from unacknowledged, answers "in process, then nothing stored" the 504 delivery_failed;
+// sendToRole keeping no forward that went out unacknowledged answers both "unanswered" rows so; and
+// sendToRole keeping a forward that ended in process over a later one that went out
+// unacknowledged, as an in-process record of its own that wins whatever came after did, answers
+// "in process, then unanswered" recorded earlier_attempt_in_process.
 func TestARoleSendWhoseWindowEndsAfterAForwardTheStreamMayHoldIsAnsweredMaybeStored(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
@@ -57,8 +63,8 @@ func TestARoleSendWhoseWindowEndsAfterAForwardTheStreamMayHoldIsAnsweredMaybeSto
 	for _, row := range []struct {
 		name string
 		// first is the first forward's error; every later forward waits for the window to end
-		// and then answers storedNothing.
-		first error
+		// and then answers later, or storedNothing where later is nil.
+		first, later error
 		// passing has the request report its deadline passed once the first forward ended, in
 		// place of the row ending the request after the second forward.
 		passing  bool
@@ -66,8 +72,9 @@ func TestARoleSendWhoseWindowEndsAfterAForwardTheStreamMayHoldIsAnsweredMaybeSto
 		status   int
 		prefix   string
 		outcome  requestOutcome
-		// wrapped has the answer carry the first forward's error inside its own, as a forward that
-		// went out unacknowledged is answered; otherwise the error after the prefix is that error.
+		// wrapped has the answer carry the error of the last forward the stream may hold (later,
+		// or first where later is nil) inside its own, as a forward that went out unacknowledged
+		// is answered; otherwise the error after the prefix is that error.
 		wrapped bool
 	}{
 		{name: "unanswered, then nothing stored", first: unanswered, forwards: 2,
@@ -78,6 +85,10 @@ func TestARoleSendWhoseWindowEndsAfterAForwardTheStreamMayHoldIsAnsweredMaybeSto
 			status: http.StatusServiceUnavailable, prefix: earlierAttemptInProcessPrefix, outcome: outcomeEarlierAttemptInProcess},
 		{name: "nothing stored", first: storedNothing, forwards: 2,
 			status: http.StatusGatewayTimeout, outcome: outcomeDeliveryFailed},
+		{name: "in process, then unanswered", first: inProcess, later: unanswered, forwards: 2,
+			status: http.StatusServiceUnavailable, prefix: busUnansweredPrefix, outcome: outcomeBusUnavailable, wrapped: true},
+		{name: "unanswered, then in process", first: unanswered, later: inProcess, forwards: 2,
+			status: http.StatusServiceUnavailable, prefix: earlierAttemptInProcessPrefix, outcome: outcomeEarlierAttemptInProcess},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			holder := "ses_window_maybe_stored_" + id.New()[:8]
@@ -86,6 +97,10 @@ func TestARoleSendWhoseWindowEndsAfterAForwardTheStreamMayHoldIsAnsweredMaybeSto
 			passed := &atomic.Bool{}
 			var made atomic.Int32
 			forwarded := &testwait.Stream[int32]{}
+			later, last := storedNothing, row.first
+			if row.later != nil {
+				later, last = row.later, row.later
+			}
 			d.delivery.forwardRole = func(ctx context.Context, _ string, _ contracts.Envelope, _ string, _ time.Duration, _ bus.Keep) (func() (bus.StoredAck, error), error) {
 				n := made.Add(1)
 				forwarded.Add(n)
@@ -95,7 +110,7 @@ func TestARoleSendWhoseWindowEndsAfterAForwardTheStreamMayHoldIsAnsweredMaybeSto
 						return bus.StoredAck{}, row.first
 					}
 					<-ctx.Done()
-					return bus.StoredAck{}, storedNothing
+					return bus.StoredAck{}, later
 				}, nil
 			}
 			request := postJSON("/v1/messages/publish", messageJSON(t, map[string]any{
@@ -137,11 +152,11 @@ func TestARoleSendWhoseWindowEndsAfterAForwardTheStreamMayHoldIsAnsweredMaybeSto
 					row.name, answer.retryAfter, answer.raw, listenerwire.CodeMaybeStored, row.prefix)
 			}
 			kept := strings.TrimPrefix(body.Error, row.prefix+": ")
-			if row.wrapped && !strings.Contains(kept, row.first.Error()) {
-				t.Fatalf("%s: the error after the prefix is %q, want it to carry the first forward's %q", row.name, kept, row.first.Error())
+			if row.wrapped && !strings.Contains(kept, last.Error()) {
+				t.Fatalf("%s: the error after the prefix is %q, want it to carry the last uncertain forward's %q", row.name, kept, last.Error())
 			}
-			if !row.wrapped && kept != row.first.Error() {
-				t.Fatalf("%s: the error after the prefix is %q, want the first forward's %q", row.name, kept, row.first.Error())
+			if !row.wrapped && kept != last.Error() {
+				t.Fatalf("%s: the error after the prefix is %q, want the last uncertain forward's %q", row.name, kept, last.Error())
 			}
 		})
 	}
