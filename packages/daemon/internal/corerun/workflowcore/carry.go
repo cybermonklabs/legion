@@ -353,7 +353,7 @@ type start struct {
 // the start of the step where the task stands (Engine.StartStep), each naming the owe effect; then
 // the check that the run it opened holds the entry owed (raised), unless the engine refused the
 // start of a step whose role or model the deployment no longer defines, which opens no run and
-// leaves the obligation open. An owe_task the core made at once of a start the engine handed it
+// leaves the obligation open, or the step waits for the join of its task's needs (waitsForJoin). An owe_task the core made at once of a start the engine handed it
 // (Events.Start) starts that start whole (Engine.StartHandedStep). An await_agent start owes
 // nothing: its carrier keeps the start whole on the task's row for the start after the wait
 // (KeepWaitedStart), opening no run.
@@ -385,7 +385,24 @@ func (c Core) start(ctx context.Context, tx pgx.Tx, s start) error {
 	if err != nil || !started || s.owe.Kind == workflow.EffectAwaitAgent {
 		return err
 	}
+	// A start of the next step of a running task a later version gave a need waits for the join of
+	// its needs and opens no run (the engine's joinNewNeeds); the join's end starts the step, as the
+	// end of a first start's join does.
+	if waits, err := c.waitsForJoin(ctx, tx, issue, o.Task); err != nil || waits {
+		return err
+	}
 	return c.raised(ctx, tx, s.on, o)
+}
+
+// waitsForJoin says whether task of issue's plan stands running with its step waiting for the join
+// of its needs (record.StepWaitJoin).
+func (c Core) waitsForJoin(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (bool, error) {
+	stored, err := c.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil || stored == nil {
+		return false, err
+	}
+	row, ok := stored.TaskOf(task)
+	return ok && row.State == record.TaskRunning && row.StepWait == record.StepWaitJoin, nil
 }
 
 // awaitSince is the moment f, an await_agent, holds its start from (its AgentWait.Since), which the

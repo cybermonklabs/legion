@@ -134,6 +134,9 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 		begun.StartPull = pull.snapshot()
 	}
 	begun.StartFirst = pull.first
+	if err := e.joinNewNeeds(ctx, tx, &s); err != nil {
+		return err
+	}
 	if s.walk.Wait == record.StepWaitJoin {
 		return e.waitForJoin(ctx, tx, s, role, begun)
 	}

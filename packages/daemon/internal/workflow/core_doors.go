@@ -52,18 +52,17 @@ func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 	marks := owedStartMarks(owed, obligationGeneration)
 	begun := record.WaitedStart{StartReport: startReport(issue, handoff, priorReportsOf(s.walk)), StartReason: reason, StepWaitFrom: from,
 		StartMovedBack: movedBack, AgentWaitEffect: agentWaitEffectOf(owed), AgentWaitSince: agentWaitSince}
-	if err := e.joinNewNeeds(ctx, tx, &s); err != nil {
-		return false, err
-	}
 	return true, e.startWith(ctx, tx, s, role, begun, marks, taskPull{})
 }
 
 // joinNewNeeds makes the start of s's step, the next step of a running task a later version gave
 // a need it has not joined (record.PlanTask.JoinsNeeds), wait for the join of its needs, as a
-// task's first start does: it writes that wait on s (record.Store.WaitForJoin), so the start that
-// follows keeps itself on the task's row and waits (startWith, waitForJoin), which queues the join
-// once every need is done (joinHeldNeeds queues it for a need that is not). Newly required inputs
-// so gate the later work that uses them; the join's end starts the step (taskJoined).
+// task's first start does: it writes that wait on s (record.Store.WaitForJoin), so the start
+// (startWith) keeps itself on the task's row and waits (waitForJoin), which queues the join once
+// every need is done (joinHeldNeeds queues it for a need that is not). Newly required inputs so
+// gate the later work that uses them; the join's end starts the step (taskJoined), as the end of a
+// first start's join does, and a start the workflow core owed opens no run, which its adapter
+// reads as the step's wait for that join.
 func (e *Engine) joinNewNeeds(ctx context.Context, tx pgx.Tx, s *TaskScope) error {
 	row, ok := s.plan.TaskOf(s.walk.Task)
 	if !ok || !row.JoinsNeeds || row.State != record.TaskRunning || s.walk.Place.Kind != record.PlaceStep || s.walk.Wait == record.StepWaitJoin {
@@ -158,9 +157,6 @@ func (e *Engine) StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Is
 	if !ok {
 		return fmt.Errorf("start the waited step of task %s of %s: its plan holds no such task", id, issue.Key)
 	}
-	if err := e.joinNewNeeds(ctx, tx, &s); err != nil {
-		return err
-	}
 	agents, _ := stepAgentsAt(s.walk)
 	e.logOnCommit(ctx, "workflow: a freed agent starts the step that waited for it", "issue", issue.Key, "tree", issue.Tree, "task", id,
 		"place", placeWords(s.walk.Place), "role", role, "agent", agents.name())
@@ -181,9 +177,6 @@ func (e *Engine) StartHandedStep(ctx context.Context, tx pgx.Tx, issue record.Is
 	}
 	s, err := e.scopeOf(ctx, tx, issue, id)
 	if err != nil {
-		return err
-	}
-	if err := e.joinNewNeeds(ctx, tx, &s); err != nil {
 		return err
 	}
 	owedMarks := owedStartMarks(owed, obligationGeneration)
@@ -294,9 +287,6 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	}
 	if why, lost, refused := s.walk.lostWork(place, e.cfg.Deployment); refused {
 		return false, e.refuseLostStart(ctx, tx, issue, id, s, why, lost, owed, obligationGeneration)
-	}
-	if err := e.joinNewNeeds(ctx, tx, &s); err != nil {
-		return false, err
 	}
 	m := owedStartMarks(owed, obligationGeneration)
 	move := moveStart{into: to, role: s.walk.endingRole(to), pull: pull, owedEffect: m.owedEffect, obligation: m.obligation,
