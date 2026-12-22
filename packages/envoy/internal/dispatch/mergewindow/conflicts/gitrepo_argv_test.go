@@ -33,8 +33,7 @@ const (
 // refused before any git runs. Each row fails where its call's guard is undone. The last row runs
 // whole requests with valid commits and refs under the same stand-in git.
 //
-// Not parallel: t.Setenv puts the stand-in git first on the test process's PATH, where execute's
-// exec.CommandContext looks git up, and two rows move the process's working directory (t.Chdir).
+//nolint:paralleltest // t.Setenv puts the stand-in git first on the test process's PATH, where execute's exec.CommandContext looks git up, and two rows move the process's working directory (t.Chdir).
 func TestGitArgvGuardsEveryOutsideValue(t *testing.T) {
 	git := newStandInGit(t)
 	sha := strings.Repeat("a", 40)

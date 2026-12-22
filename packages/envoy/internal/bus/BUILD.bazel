@@ -1,7 +1,14 @@
-load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 # gazelle:build_tags natslive
 # gazelle:build_tags odatrace
+
+# The bus's test that reads the module path from ../../go.mod and parses every non-test Go file of
+# the module (giveup_census_test.go): bus_census_test runs it, the one target that holds them.
+# keep
+CENSUS = [
+    "TestEveryGivenUpBucketWritePassesItsCallersContext",
+]
 
 go_library(
     name = "bus",
@@ -211,6 +218,7 @@ go_test(
         "marker_gate_test.go",
         "name_test.go",
         "narrowed_filter_cluster_test.go",
+        "native_subject_project_test.go",
         "natslive_resolver_test.go",
         "nkey_refusal_test.go",
         "no_stream_bucket_listed_test.go",
@@ -218,7 +226,6 @@ go_test(
         "no_stream_stored_listed_test.go",
         "no_stream_test.go",
         "owner_lookup_test.go",
-        "parallel_rule_test.go",
         "prompt_redial_test.go",
         "proxy_test.go",
         "publish_cancel_reconnect_test.go",
@@ -235,6 +242,7 @@ go_test(
         "reconnect_writes_test.go",
         "reconnecting_test.go",
         "recovery_test.go",
+        "reduce_ci_copies_test.go",
         "refusal_subject_choice_test.go",
         "refusal_subject_test.go",
         "registration_lost_test.go",
@@ -332,15 +340,17 @@ go_test(
         "window_request_test.go",
         "write_deadline_test.go",
     ],
-    data = glob(["testdata/**"]) + [
-        # giveup_census_test.go reads the module path from ../../go.mod and parses every non-test
-        # Go file of the module; hold the module's go_tree so no directory needs a hand-kept list.
-        "//packages/envoy:go.mod",  # keep
-        "//packages/envoy:go_tree",  # keep
-    ],
+    # Every test but CENSUS, which bus_census_test runs on this binary.
+    args = [
+        "-test.skip",
+        anchored(CENSUS),
+    ],  # keep
+    data = glob(["testdata/**"]),  # keep
     deadline = 1800,  # keep
     embed = [":bus"],
     race = "on",  # keep
+    # bus_census_test runs this test's inner with args of its own, compiled and linked once.
+    shared_inner = True,  # keep
     # resources:memory: its processes held 1,312 MB at once (run 50592398535's test-arm64 (1), its
     # leg's `ci-leg: machine` line at 07:00:28Z), with a tenth more (INFRA-6469).
     tags = ["resources:memory:1500"],  # keep
@@ -377,11 +387,11 @@ go_test(
         "//packages/envoy/internal/testsocks5",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsconn",
         "//packages/envoy/natscred",
         "//packages/envoy/natsversion",
         "//packages/envoy/testnatscallout",
-        "//packages/envoy/testparallel",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
@@ -405,6 +415,24 @@ go_tagged_test(
         "no-sandbox",
         "requires-network",
     ],
+)
+
+# CENSUS, on bus_test's race binary (shared), with the module's go.mod and every Go file of it
+# (go_tree): the one bus target a change to any of them reruns.
+# keep
+go_test_part(
+    name = "bus_census_test",
+    of = "bus_test",
+    args = [
+        "-test.run",
+        anchored(CENSUS),
+    ],
+    data = [
+        "//packages/envoy:go.mod",
+        "//packages/envoy:go_tree",
+    ],
+    deadline = 600,
+    shared = True,
 )
 
 # The listener's own cases src/__tests__/stream-topics.test.ts of //packages/envoy-client reads.
