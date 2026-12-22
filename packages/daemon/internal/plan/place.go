@@ -3,6 +3,8 @@ package plan
 import (
 	"fmt"
 	"strings"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch/blockref"
 )
 
 // PlaceKind says where a task block stands in its plan.
@@ -154,7 +156,7 @@ func fromFirst(cycle []string, order map[string]int) []string {
 // for the issue's primary document, `dispatch://<issue>/artifact/<slug>` for any other. So each
 // form names its own document alone, and a block of another document or another issue, or an ask,
 // a comment or a message, names no block of document, whatever its id. The id is read as a need's
-// is (neededID): after the last `#b-`, with a pin left out, percent-decoded. It errs on a value
+// is (blockref.ID): after the last `#b-`, with a pin left out, percent-decoded. It errs on a value
 // that is not one `dispatch://` reference, and on a reference to a block of document whose id does
 // not decode.
 func ParentOf(value, document string) (string, error) {
@@ -167,7 +169,7 @@ func ParentOf(value, document string) (string, error) {
 	case !strings.HasPrefix(words[0], document+"#b-"):
 		return "", nil
 	}
-	id := neededID(words[0])
+	id := blockref.ID(words[0])
 	if id == "" {
 		return "", fmt.Errorf("its parent %q names a block of this document by an id that does not decode", quoted(value))
 	}

@@ -1248,6 +1248,8 @@ type AttributedHead struct {
 	Number  int
 	HeadSHA string
 	HeadRef string
+	// InRepo is false when a claim or merge-window read found the head outside Repo.
+	InRepo bool
 	// Open is whether the pull request is open; a merged one's head is its final head.
 	Open            bool
 	CheckedAt       *time.Time
@@ -1261,6 +1263,14 @@ type AttributedHead struct {
 	// results read of a check that names the repository its CI runs in (`ci_repo`) reads, and
 	// among the rows on a check's branches.
 	MergeRank int
+}
+
+// ApplicabilityBranch is the branch a check can name in the pull request's repository.
+func (head AttributedHead) ApplicabilityBranch() string {
+	if !head.InRepo {
+		return ""
+	}
+	return head.HeadRef
 }
 
 // MergeTime is one merged pull request row as a read that orders merged pull requests by when
@@ -1787,7 +1797,8 @@ func (a HeadAnswers) args() []any {
 // the pull request's writes keep current.
 var headsAttributedQuery = `
 	select repo, number, head_sha, head_ref, is_open, checked_at, event_at, linked_repo, merged_at, attribution_rule,
-		row_number() over (partition by is_open order by ` + NewestMergeFirst + `) as merge_rank from (
+		row_number() over (partition by is_open order by ` + NewestMergeFirst + `) as merge_rank,
+		pull_request_head_in_repo(repo, number) as in_repo from (
 		select distinct on (lower(repo), number, head_sha, checked_at, event_at)
 			repo, number, head_sha, head_ref, is_open, checked_at, event_at, linked_repo, merged_at, attribution_rule
 		from (
@@ -1860,7 +1871,7 @@ func (a *Attributor) HeadsAttributedTo(ctx context.Context, q store.Queryer, iss
 	for rows.Next() {
 		var head AttributedHead
 		if err := rows.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.HeadRef, &head.Open, &head.CheckedAt, &head.EventAt,
-			&head.LinkedRepo, &head.MergedAt, &head.AttributionRule, &head.MergeRank); err != nil {
+			&head.LinkedRepo, &head.MergedAt, &head.AttributionRule, &head.MergeRank, &head.InRepo); err != nil {
 			return nil, fmt.Errorf("read the pull request heads of %s: %w", issueKey, err)
 		}
 		heads = append(heads, head)

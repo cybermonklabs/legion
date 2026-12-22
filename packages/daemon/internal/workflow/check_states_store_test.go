@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // statesRepo is the repository the check states of these tests are on.
@@ -60,7 +61,7 @@ func TestAStateEventReachesTheRecordThroughTheEngine(t *testing.T) {
 	at := time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
 	apply := func(eventID string, fact intake.DispatchCheckState) {
 		t.Helper()
-		if result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "dispatch", eventID, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
+		if result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "dispatch", eventID, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
 			t.Fatalf("apply the state event %s: %+v, %v", eventID, result.Refusal, err)
 		}
 	}
