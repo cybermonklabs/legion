@@ -302,6 +302,31 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			}
 		}
 		return encode(map[string]any{"total_count": len(checks), "check_runs": checks})
+	case method == http.MethodGet && strings.HasPrefix(path, runtimeRepoPath+"/commits/") && strings.HasSuffix(path, "/pulls"):
+		sha := strings.TrimSuffix(strings.TrimPrefix(path, runtimeRepoPath+"/commits/"), "/pulls")
+		pulls := []json.RawMessage{}
+		for _, p := range h.pulls[:min(h.visible, len(h.pulls))] {
+			if sha != p.Head && sha != p.MergeCommit {
+				continue
+			}
+			request := r.Clone(r.Context())
+			request.URL.Path = fmt.Sprintf("%s/pulls/%d", runtimeRepoPath, p.Number)
+			status, pull := h.githubAnswer(w, request, nil)
+			if status != http.StatusOK {
+				return status, pull
+			}
+			pulls = append(pulls, pull)
+		}
+		return encode(pulls)
+	case method == http.MethodGet && strings.HasPrefix(path, runtimeRepoPath+"/commits/"):
+		sha := strings.TrimPrefix(path, runtimeRepoPath+"/commits/")
+		if fullCommit.MatchString(sha) {
+			message, err := h.bareGit("show", "-s", "--format=%B", sha)
+			if err != nil {
+				return http.StatusNotFound, []byte(`{"message":"Not Found"}`)
+			}
+			return encode(map[string]any{"sha": sha, "commit": map[string]any{"message": message}})
+		}
 	case path == runtimeRepoPath+"/actions/workflows/ci.yaml/runs":
 		h.startPushRuns()
 		runs := []any{}
