@@ -118,6 +118,25 @@ type State struct {
 	// LostWorkers are the points the core keeps of the lost workers of the issue's generation
 	// (workerLostJudge), in the order the core kept them.
 	LostWorkers []LostWorker
+
+	// S7 entry (INFRA-3570). SignOffs is each owner's sign-off the record holds of a task's
+	// acceptance place, whatever its generation, in (Task, Place) order (record.SignOffsOf): the one
+	// read S4's synthetic acceptance rows come from too. An actual entry into a merge consumes the
+	// mark at its task's acceptance place (enterMerge), and Save deletes that exact mark.
+	SignOffs []SignOffMark
+	// The entry inputs, loaded only for EventEntryApplied (zero for every other event) and read only
+	// by the merge-forward rule of an entry (entryApplied): EntryPullRequest is the pull request of
+	// the moved task's applicable run (the engine's scopePullRequest), the branch's only where no run
+	// applies, and zero where the run names none; EntryForwardReadPresent says that row holds a
+	// forward read; EntryCurrentPhase is the task's actual phase and EntryEffectivePhase the phase it
+	// stands at under a hold (record.StandsAtOf); EntryWorkers are the task's workers under the two
+	// run views; EntryReask is the merger claim's own run row, for a retained merger ask.
+	EntryPullRequest        PullRequest
+	EntryForwardReadPresent bool
+	EntryCurrentPhase       Phase
+	EntryEffectivePhase     Phase
+	EntryWorkers            EntryWorkers
+	EntryReask              EntryReask
 }
 
 // RoleEntry is the highest entry the record holds for Role: over its runs of every generation and
@@ -226,6 +245,11 @@ type Task struct {
 	// (takeMerge) and the one whose close's holds that move tells (EffectTellCloseHolds).
 	PullRepo   string
 	PullNumber int64
+	// RetroOpened says the task's retro of no phase of this generation was ever opened (S7 entry,
+	// INFRA-3570): the record's per-task retro (record.RetroOfTask of the task's key) holds an
+	// opening, ended or not. The entry into the merge of a line of the retro beside the merge opens
+	// it only where none ever did (enterMerge).
+	RetroOpened bool
 }
 
 type LineStep struct {
@@ -385,6 +409,8 @@ type Event struct {
 	Backward   Backward
 	Retry      Retry
 	WorkerLost WorkerLost
+	// Entry is the move writer's observation of an entry (EventEntryApplied, S7 entry).
+	Entry EntryApplied
 }
 
 // Backward is a move back of Task, asked by the worker of its step in Role, or by the issue's
@@ -623,6 +649,15 @@ type Effect struct {
 
 	Message  Message
 	Children []OpenChild `json:",omitempty"`
+	// S7 entry (INFRA-3570): Retro names the task's retro beside its merge an entry opens
+	// (EffectRetroBesideMerge), Credit what the merger's start an entry into a merge owes carries of
+	// the sign-off the entry consumed (EffectSignOffCredit), and Forward the ordered merge-forward
+	// operations an entry's observation selects (EffectMergeForward). None of these effects is kept
+	// with an obligation, and each field is left out of the encoding where it is zero, so a kept
+	// owe_task an earlier daemon decodes strictly carries none of them.
+	Retro   RetroBesideMerge `json:",omitzero"`
+	Credit  SignOffCredit    `json:",omitzero"`
+	Forward []MergeForwardOp `json:",omitzero"`
 }
 
 // The results a move ends a run with, and the end of a run no move named.
