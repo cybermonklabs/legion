@@ -64,7 +64,9 @@ func openRunAt(s State, task string, place int64, role string) (OpenRun, bool) {
 
 // standAtMerge decides, for the task at ti standing at its merge step, the merge its run selected:
 // takeStanding where takesMergeAtMove; else, where CloseHeld holds the close of a selected merge to
-// main, tell_close_holds has the runner tell the owner what holds it.
+// main, tell_close_holds has the runner tell the owner what holds it, and the task keeps that merge
+// as its witness that its work is on main (keepWitness) without taking it, so no move back returns
+// it while the hold stands (R7, R12); the take still comes once the hold clears.
 func (st *stepping) standAtMerge(ti int, step LineStep) {
 	t := st.s.Tasks[ti]
 	merge := selectedPull(t)
@@ -73,6 +75,7 @@ func (st *stepping) standAtMerge(ti int, step LineStep) {
 		st.takeStanding(ti, step)
 	case st.s.CloseHeld && merge.mergedToMain():
 		st.emit(Effect{Kind: EffectTellCloseHolds, Merge: merge.Key})
+		st.keepWitness(ti, merge.Key)
 	}
 }
 
@@ -147,8 +150,11 @@ func mergeEntry(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 // place, done among them. Outside a batch (merge) it applies the implementing gate (pullRequestEvent,
 // which moves a held implementation on), then tells the owner (pr-merged, naming MergeNoticePhase,
 // the phase before the gate). At a batch's trigger (merge_batch) it only tells; the batch's flush
-// (merge_batch_round) applies the gate and tells nothing. A merge into another issue's branch tells
-// nothing: outside a batch it reaches the implementing gate alone.
+// (merge_batch_round) applies the gate and tells nothing. At each of them a task that stood outside
+// its merge place keeps that merge as its witness that its work is on main (keepWitness), so a
+// later fail or move back never returns it (R7, R12); a task at its merge place keeps only the merge
+// it takes there (standAtMerge). A merge into another issue's branch tells nothing and keeps no
+// witness: outside a batch it reaches the implementing gate alone.
 func earlyOwnMerge(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 	ti, found := taskIndex(s.Tasks, p.Task)
 	pr := p.PullRequest
@@ -165,6 +171,9 @@ func earlyOwnMerge(s State, at core.Time, p PullRequestEvent) (State, []Effect) 
 	st := &stepping{s: s, at: at}
 	if p.Cause != CauseMergeBatch {
 		st.s, st.effects = pullRequestEvent(s, at, p)
+	}
+	if _, atMerge := mergePlaceOf(t); !atMerge {
+		st.keepWitness(ti, PullRequestKey{Repo: pr.Repo, Number: pr.Number})
 	}
 	if p.Cause != CauseMergeBatchRound {
 		st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: s.Owner, Kind: NoticePullRequestMerged, Task: t.ID, Role: Architect,

@@ -221,9 +221,10 @@ func onMainByOwnPullRequest(t Task) bool {
 	return t.PullState == PullRequestMerged && !t.PullMergedIntoIssueBase
 }
 
-// takenOwnMerge says whether t took the merge of a pull request its run selected (TakenMerge names
-// one, by a repository and a positive number): S5's witness that the task's work is on main after
-// its branch ranks another row (INFRA-3570).
+// takenOwnMerge says whether t holds a witness that its work is on main (TakenMerge names a pull
+// request, by a repository and a positive number): the merge it took, or the merge to main of its own
+// pull request before its take (keepWitness). It is S5's witness that the task's work is on
+// main after its branch ranks another row (INFRA-3570).
 func takenOwnMerge(t Task) bool {
 	return t.TakenMerge.Repo != "" && t.TakenMerge.Number > 0
 }
@@ -231,9 +232,10 @@ func takenOwnMerge(t Task) bool {
 // onMain says whether t's work is already on main, by each way R7 names ("it merged by itself, or
 // a person merged it outside Legion's merge"): its own pull request merged to main
 // (onMainByOwnPullRequest), its last passed head is an ancestor of the head of the issue's base
-// branch (PassedHeadOnMain, the fact the loader reads with each task), or it took its selected
-// pull request's merge (takenOwnMerge). Every rule of merged work reads this one fact (LEGION's
-// decisions of 2026-12-17 23:45Z and 2026-12-18 00:51Z and 03:00Z, INFRA-3570); no take reads it.
+// branch (PassedHeadOnMain, the fact the loader reads with each task), or it holds a witness of a
+// merge of its own pull request to main (takenOwnMerge). Every rule of merged work reads this one
+// fact (LEGION's decisions of 2026-12-17 23:45Z and 2026-12-18 00:51Z and 03:00Z, INFRA-3570); no
+// take reads it.
 func onMain(t Task) bool {
 	return onMainByOwnPullRequest(t) || t.PassedHeadOnMain || takenOwnMerge(t)
 }
