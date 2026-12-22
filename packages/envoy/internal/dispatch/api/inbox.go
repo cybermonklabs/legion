@@ -262,20 +262,18 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	trees := wantsDisplayTrees(r)
+	reader := s.readDisplayTrees(r.Context(), trees)
+	threads, err := s.readAskThreads(ctx, tx, caller, askIDs, reader)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if err := tx.Commit(ctx); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	if err := countAskBacklinksInSlices(r.Context(), s.deps.Store.Pool, caller, askPointers, inboxCountSlice); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	// The Inbox's asks and the threads under them are one read of the stored trees: each row
-	// registers its texts with this reader, and one query answers the page.
-	trees := wantsDisplayTrees(r)
-	reader := s.readDisplayTrees(r.Context(), trees)
-	threads, err := s.readInboxAskThreads(ctx, caller, credential, askIDs, listedAt, reader)
-	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
