@@ -56,22 +56,25 @@ theorem Waits.frame {a b c : Stepping} {j : Nat} (h1 : Waits a b) (h2 : Frame j 
 theorem Waits.whole {a b c : Stepping} (h1 : Waits a b) (h2 : Whole b c) : Waits a c :=
   h1.frame (h2.frame 0) fun hs _ => DoneOrSame.running (h2.2 0) hs
 
-/-! ## An entry leaves the entered task's wait, or makes it wait for its agent -/
+/-! ## An entry can clear the wait or make the task wait for its agent -/
 
 theorem putTask_getD {l : List Task} {k : Nat} {u : Task} (h : k < l.length) : (putTask l k u).getD k default = u :=
   getD_set_self h
 
 theorem holdsStart_wait (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) (k : Nat)
     (hkk : (taskIndex st.s.tasks t.id).1 = k) (hkl : k < st.s.tasks.length) (hget : st.s.tasks.getD k default = t) :
-    ((holdsStart st t mb c reason ended).2.s.tasks.getD k default).wait = t.wait := by
+    ((holdsStart st t mb c reason ended).2.s.tasks.getD k default).wait = t.wait ∨
+      ((holdsStart st t mb c reason ended).2.s.tasks.getD k default).wait = "" := by
   unfold holdsStart
   simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run, hkk]
   split
-  · unfold holdRetro
+  · right
+    unfold holdRetro
     simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run]
     split <;> simp only [Rows.emit_tasks, Rows.tellEnded_tasks, Rows.ite_s_tasks, Rows.ite_id_s_tasks,
       putTask_getD hkl, ite_self]
-  · split
+  · left
+    split
     · unfold awaitChildren
       simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run, Rows.id_bind]
       split <;> simp only [Rows.emit_tasks, putTask_getD hkl]
@@ -100,10 +103,11 @@ theorem enterReady_wait (st : Stepping) (t : Task) (step : LineStep) (claim : St
   repeat' split
   all_goals first | exact Or.inl rfl | exact Or.inr rfl
 
-/-- `enter` leaves the task it enters, at its index, waiting as it did, or for its agent. -/
+/-- `enter` leaves the task waiting as it did, clears the wait, or makes it wait for its agent. -/
 theorem enter_wait (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) (k : Nat)
     (hkk : (taskIndex st.s.tasks t.id).1 = k) (hkl : k < st.s.tasks.length) (hget : st.s.tasks.getD k default = t) :
-    ((enter st t mb c reason ended).s.tasks.getD k default).wait = t.wait ∨
+    (((enter st t mb c reason ended).s.tasks.getD k default).wait = t.wait ∨
+      ((enter st t mb c reason ended).s.tasks.getD k default).wait = "") ∨
       ((enter st t mb c reason ended).s.tasks.getD k default).wait = WaitAgent := by
   have hk : Rows.key t = Rows.key (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default) := by rw [hkk, hget]
   have hf := Rows.holdsStart_frame (forgetRunningAgent st t.id) t mb c reason ended
@@ -269,9 +273,11 @@ theorem moveOn_waits (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : St
       have hE := enter_wait { st2 with s.tasks := putTask st2.s.tasks j { T with «at» := T.«at» + 1 } }
         { T with «at» := T.«at» + 1 } false c "" n j hti hl2 (putTask_getD hl1)
       simp only [Rows.emit_tasks] at hwa
-      rcases hE with hE | hE
+      rcases hE with (hE | hE) | hE
       · rw [hE] at hwa
         rw [hw1] at hwa
+        exact absurd hwa (by decide)
+      · rw [hE] at hwa
         exact absurd hwa (by decide)
       · rw [hE] at hwa
         exact absurd hwa (by decide)
@@ -348,6 +354,9 @@ theorem waits_settle (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : Wai
   SettleRepeat.settle_rel (fun x => (x.s.tasks.map (·.id)).Nodup)
     (fun x hx => by rw [(settled_pass x hx).2.2.1]; exact hx) Waits Waits.refl
     (fun _ _ _ => Waits.trans) waits_pass st hN
+
+/-- info: 'Workflow.SettleWaits.waits_settle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms waits_settle
 
 end SettleWaits
 
