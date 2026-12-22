@@ -32,8 +32,8 @@ const Stream = "ENVOY_NOTIFICATIONS"
 // election all keep it. The stream's Created time is no identity: a restore changes it, and after
 // a clustered restore the servers can report different Created times (per nats-server's clustered
 // restore code), so it can change again at a later leader election. Every relay frame carries the
-// key's value in its Envoy-Stream-Id header (cmd/listener/session_relay.go), so a session can tell
-// a cursor of its own apart from one belonging to a stream that was restored. It is the library's
+// key's value in its Envoy-Stream-Id header (RelayFrameHeader), so a session can tell a cursor
+// of its own apart from one belonging to a stream that was restored. It is the library's
 // key (consumernames.StreamIdentityMetadataKey), so a last floor every family records is read
 // against the one identity.
 const StreamIDMetadataKey = consumernames.StreamIdentityMetadataKey
@@ -262,12 +262,12 @@ const NotificationTopicPrefix = "notifications."
 const ExceptionTopicPrefix = NotificationTopicPrefix + "envoy.exceptions."
 
 // DispatchTopicPrefix begins Dispatch's lane: every topic Dispatch publishes an issue's, a
-// document's or a project's events on, and its own announcements. Only Dispatch's NATS user may
-// publish directly under it, since the Legion daemon trusts an event there as Dispatch's
-// (packages/envoy/natsgrant, listenerGrant's publish deny, which a hub's users and the auth
-// service's answers both carry). A session on a host user it shares with the host's listener can
-// still have a message stored under it, by a stream update that adds a subject transform, until
-// the host's sessions connect through the auth service.
+// document's or a project's events on, the Legion records of a run of an issue, and its own
+// announcements. Only Dispatch's NATS user may publish directly under it, since the Legion daemon
+// trusts an event there as Dispatch's (packages/envoy/natsgrant, listenerGrant's publish deny,
+// which a hub's users and the auth service's answers both carry). A session on a host user it
+// shares with the host's listener can still have a message stored under it, by a stream update
+// that adds a subject transform, until the host's sessions connect through the auth service.
 const DispatchTopicPrefix = NotificationTopicPrefix + "dispatch."
 
 // LegionWakeTopic is the shared topic the listener reports a wake of a released Legion issue pod
@@ -338,6 +338,9 @@ const DispatchJobDurable = consumernames.DispatchJobDurable
 // over every Legion daemon's state lane, notifications.legion.*.state
 // (internal/dispatch/legion, intake.go).
 const DispatchLegionStateDurable = "legion-state-events"
+
+// DispatchMergeBotRunnerDurable is the merge bot's pull consumer of the runner's run events.
+const DispatchMergeBotRunnerDurable = "merge-bot-runner-events"
 
 // ClickHouseDurable is the stream's durable pull consumer the event store's reader, Redpanda
 // Connect, reads (natsgrant.ClickHouse), over the subjects whose owners publish their own facts
@@ -545,7 +548,7 @@ func SessionReplies(sessionID string) string {
 // relay subject (DeliverSubject), with the value "1", and no body: a core request whose answer, or
 // a second of silence, says something still subscribes the subject, and whose no-responders says
 // nothing does (cmd/listener/connection_probe.go). It is not a relay frame header (Envoy-Subject
-// and the rest, cmd/listener/session_relay.go): the probe carries none of those, since a message on
+// and the rest, RelayFrameHeader): the probe carries none of those, since a message on
 // the relay subject that carried them would be read as a frame and move the session's resume point
 // past the messages it stands for. Every subscriber of a relay subject that stands for a session -
 // the plugins, and each stand-in for one in the tests, the load test and the end-to-end scripts -
