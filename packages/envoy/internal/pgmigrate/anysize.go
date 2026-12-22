@@ -41,12 +41,62 @@ func ReadPlaced(sql string) ([]Placed, []RelationName, error) {
 	if err := r.readSQL(sql); err != nil {
 		return nil, nil, err
 	}
+	return r.placed(0), r.calls, nil
+}
+
+// placed is each statement the reader read with its place, its At counted from offset.
+func (r *statementReader) placed(offset int) []Placed {
 	placed := make([]Placed, len(r.statements))
 	for i, st := range r.statements {
+		at := r.at[i]
+		if at >= 0 {
+			at -= offset
+		}
 		placed[i] = Placed{Statement: st, InBody: within(r.bodies, i), Function: within(r.functions, i), Template: r.templated(i),
-			At: r.at[i], ValueArgs: within(r.valued, i), Using: within(r.usings, i), Handled: within(r.handled, i), FoldedCalls: r.folded[i]}
+			At: at, ValueArgs: within(r.valued, i), Using: within(r.usings, i), Handled: within(r.handled, i), FoldedCalls: r.folded[i]}
 	}
-	return placed, r.calls, nil
+	return placed
+}
+
+// Reading is a migration's text as ReadPieces reads it: the checksum of its tokens (TokenChecksum)
+// and each of its top-level statements.
+type Reading struct {
+	Checksum string
+	Pieces   []Piece
+}
+
+// Piece is a top-level statement of a text as StatementTexts gives it and ReadPlaced reads it
+// alone: its text, each statement it runs with its place, At counted in that text, and the names it
+// calls, or why the reader cannot read it.
+type Piece struct {
+	Text   string
+	Placed []Placed
+	Calls  []RelationName
+	Err    error
+}
+
+// ReadPieces reads sql from one lexing of it: its TokenChecksum, and each piece StatementTexts
+// splits, read as ReadPlaced reads that piece's text. A text the lexer refuses is an error.
+func ReadPieces(sql string) (Reading, error) {
+	tokens, err := significantTokens(sql)
+	if err != nil {
+		return Reading{}, err
+	}
+	reading := Reading{Checksum: tokenChecksum(sql, tokens)}
+	for from := 0; from < len(tokens); {
+		to := statementEnd(sql, tokens, from)
+		if to > from {
+			start := tokens[from].start
+			piece := Piece{Text: sql[start:tokens[to-1].end]}
+			var r statementReader
+			if piece.Err = r.readTokens(sql, tokens[from:to]); piece.Err == nil {
+				piece.Placed, piece.Calls = r.placed(start), r.calls
+			}
+			reading.Pieces = append(reading.Pieces, piece)
+		}
+		from = to + 1
+	}
+	return reading, nil
 }
 
 // BodyDDL says whether p is DDL of a do body that a new entry of AdmittedTexts lifts (liftable)
@@ -447,8 +497,13 @@ func (a AdmittedTexts) Entry(m Migration) (AdmittedText, bool) {
 	if err != nil {
 		return AdmittedText{}, false
 	}
+	return a.EntryOf(m.Version, checksum)
+}
+
+// EntryOf is the entry of a that names the text of version whose TokenChecksum is checksum.
+func (a AdmittedTexts) EntryOf(version int, checksum string) (AdmittedText, bool) {
 	for _, text := range a {
-		if text.Checksum == checksum && (text.Version == 0 || text.Version == m.Version) {
+		if text.Checksum == checksum && (text.Version == 0 || text.Version == version) {
 			return text, true
 		}
 	}
@@ -463,12 +518,17 @@ func TokenChecksum(sql string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return tokenChecksum(sql, tokens), nil
+}
+
+// tokenChecksum is TokenChecksum of sql, whose significant tokens are tokens.
+func tokenChecksum(sql string, tokens []sqlToken) string {
 	sum := sha256.New()
 	for _, token := range tokens {
 		text := sql[token.start:token.end]
 		sum.Write([]byte(strconv.Itoa(len(text)) + ":" + text))
 	}
-	return hex.EncodeToString(sum.Sum(nil)), nil
+	return hex.EncodeToString(sum.Sum(nil))
 }
 
 // wordSet is the set of the space-separated words of words.

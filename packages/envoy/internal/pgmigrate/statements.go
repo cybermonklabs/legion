@@ -1382,6 +1382,10 @@ func formatTemplate(format string, name func(placeholder string) string, integer
 // which a statement of the migration can turn off, and then such a backslash ends the string at
 // another place.
 func backslashBeforeQuote(text string) bool {
+	// A literal that holds a backslash before a quote is part of text, so text holds one too.
+	if !strings.Contains(text, `\'`) {
+		return false
+	}
 	for _, token := range readingOf(text, true).tokens {
 		literal := text[token.start:token.end]
 		if token.kind == sqlString && literal[0] != 'e' && literal[0] != 'E' && strings.Contains(literal, `\'`) {

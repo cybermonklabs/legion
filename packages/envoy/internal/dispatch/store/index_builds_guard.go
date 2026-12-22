@@ -520,34 +520,22 @@ type pieceRead struct {
 	unfollowed error
 }
 
-// pieceText is a piece of a migration's text as the reader reads it alone: each statement it runs
-// with its place and the names it calls, or why the reader cannot read it.
-type pieceText struct {
-	text   string
-	placed []pgmigrate.Placed
-	calls  []pgmigrate.RelationName
-	err    error
-}
-
-// readPieces reads each top-level statement's text of each of pending (onProcessors), one at a
-// time, so the text of each is at hand where the guard reads an index's definition from it
-// (tableIndexes, buildDefinition) and where the runner measures a table right before it
-// (guardPlan). On a cold migration this read of every migration's text is almost all of the
-// guard's time.
-func readPieces(pending []pgmigrate.Migration) [][]pieceText {
-	texts := make([][]pieceText, len(pending))
+// readPieces reads each of pending (onProcessors) from one lexing of its text
+// (pgmigrate.ReadPieces): the checksum of its tokens, by which the store's list names it, and each
+// top-level statement's text and reading, so the text of each is at hand where the guard reads an
+// index's definition from it (tableIndexes, buildDefinition) and where the runner measures a table
+// right before it (guardPlan). A text the lexer refuses is one piece that holds the lexer's error.
+// On a cold migration this read of every migration's text is almost all of the guard's time.
+func readPieces(pending []pgmigrate.Migration) []pgmigrate.Reading {
+	readings := make([]pgmigrate.Reading, len(pending))
 	onProcessors(len(pending), func(i int) {
-		pieces, err := pgmigrate.StatementTexts(pending[i].SQL)
+		reading, err := pgmigrate.ReadPieces(pending[i].SQL)
 		if err != nil {
-			texts[i] = []pieceText{{text: pending[i].SQL, err: err}}
-			return
+			reading = pgmigrate.Reading{Pieces: []pgmigrate.Piece{{Text: pending[i].SQL, Err: err}}}
 		}
-		for _, piece := range pieces {
-			placed, calls, err := pgmigrate.ReadPlaced(piece)
-			texts[i] = append(texts[i], pieceText{text: piece, placed: placed, calls: calls, err: err})
-		}
+		readings[i] = reading
 	})
-	return texts
+	return readings
 }
 
 // onProcessors runs read(i) once for each i below count, on as many processors as the process may
@@ -585,16 +573,16 @@ func onProcessors(count int, read func(i int)) {
 func readPending(pending []pgmigrate.Migration, overloads *overloads, admitted pgmigrate.AdmittedTexts) []migrationRead {
 	var bodies pgmigrate.FunctionBodies
 	reads := make([]migrationRead, len(pending))
-	for i, pieces := range readPieces(pending) {
-		entry, ok := admitted.Entry(pending[i])
+	for i, reading := range readPieces(pending) {
+		entry, ok := admitted.EntryOf(pending[i].Version, reading.Checksum)
 		read := migrationRead{migration: pending[i], admitted: ok && entry.Landed, listed: ok && !entry.Landed}
-		for _, piece := range pieces {
-			p := pieceRead{text: piece.text, placed: piece.placed, err: piece.err}
-			if piece.err == nil && !read.admitted {
-				p.followed, p.unfollowed = bodies.FollowCalls(piece.calls, overloads.define)
+		for _, piece := range reading.Pieces {
+			p := pieceRead{text: piece.Text, placed: piece.Placed, err: piece.Err}
+			if piece.Err == nil && !read.admitted {
+				p.followed, p.unfollowed = bodies.FollowCalls(piece.Calls, overloads.define)
 			}
 			read.pieces = append(read.pieces, p)
-			for _, placed := range piece.placed {
+			for _, placed := range piece.Placed {
 				if f, ok := placed.Statement.(pgmigrate.CreateFunction); ok && !placed.InBody && !placed.Template {
 					overloads.add(f)
 				}

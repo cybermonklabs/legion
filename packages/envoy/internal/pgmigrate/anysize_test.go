@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -415,6 +416,39 @@ func TestReadStatementsSplitsStatementTexts(t *testing.T) {
 	var two int
 	if err := tx.QueryRow(ctx, "select ib_texts_f()").Scan(&two); err != nil || two != 2 {
 		t.Fatalf("ib_texts_f() = %d, %v; want 2, its begin atomic body whole", two, err)
+	}
+}
+
+// ReadPieces reads each piece of every Dispatch migration, and of a do body whose measure offsets
+// count in the piece, as ReadPlaced reads that piece's text alone, from one lexing of the whole
+// text, and its checksum is TokenChecksum's; a text the lexer refuses is its error.
+func TestReadPiecesReadsEachPieceAsReadPlacedReadsItAlone(t *testing.T) {
+	t.Parallel()
+	texts := dispatchMigrations(t)
+	texts["body"] = "create table ib_p (c int);\ndo $$ begin if true then alter table ib_p add constraint k check (c > 0); end if; end $$;\n"
+	for _, name := range sortedNames(texts) {
+		sql := texts[name]
+		reading, err := ReadPieces(sql)
+		if err != nil {
+			t.Fatalf("%s: ReadPieces: %v", name, err)
+		}
+		if checksum, _ := TokenChecksum(sql); reading.Checksum != checksum {
+			t.Errorf("%s: ReadPieces' checksum %s, TokenChecksum %s", name, reading.Checksum, checksum)
+		}
+		pieces, _ := StatementTexts(sql)
+		if len(reading.Pieces) != len(pieces) {
+			t.Fatalf("%s: ReadPieces gives %d pieces, StatementTexts %d", name, len(reading.Pieces), len(pieces))
+		}
+		for i, text := range pieces {
+			placed, calls, err := ReadPlaced(text)
+			got := reading.Pieces[i]
+			if got.Text != text || fmt.Sprint(got.Err) != fmt.Sprint(err) || !reflect.DeepEqual(got.Placed, placed) || !reflect.DeepEqual(got.Calls, calls) {
+				t.Errorf("%s piece %d: ReadPieces reads %q as %+v, %v, %v; ReadPlaced as %+v, %v, %v", name, i, text, got.Placed, got.Calls, got.Err, placed, calls, err)
+			}
+		}
+	}
+	if _, err := ReadPieces("select 'unended"); err == nil {
+		t.Error("ReadPieces read a text the lexer refuses")
 	}
 }
 
