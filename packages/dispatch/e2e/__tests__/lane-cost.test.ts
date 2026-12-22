@@ -767,7 +767,9 @@ for (const kind of [
           return {
             ...event,
             testResult:
-              kind === "untimed local" ? { status, cachedLocally: true } : { status, executionInfo },
+              kind === "untimed local"
+                ? { status, cachedLocally: true }
+                : { status, executionInfo },
           };
         })
       );
@@ -844,8 +846,12 @@ test("a merged report cannot restore rows whose TestResult is missing or reused"
   expect(out.filter((line) => line.startsWith("target "))).toEqual([
     `target ${shard2} (stub): 4.0 row-seconds, 100.0%, 2 rows`,
   ]);
-  expect(err.some((line) => line.includes(shard1) && line.includes("came from a cache"))).toBe(true);
-  expect(err.some((line) => line.includes(alone) && line.includes("holds no test result"))).toBe(true);
+  expect(err.some((line) => line.includes(shard1) && line.includes("came from a cache"))).toBe(
+    true
+  );
+  expect(err.some((line) => line.includes(alone) && line.includes("holds no test result"))).toBe(
+    true
+  );
   expect(err).toContainEqual(expect.stringMatching(/^budget --seed-requests 1000: UNKNOWN/u));
   expect(err).toContainEqual(expect.stringMatching(/^budget --no-duplicate-seeds: UNKNOWN/u));
   expect(status).toBe(2);
