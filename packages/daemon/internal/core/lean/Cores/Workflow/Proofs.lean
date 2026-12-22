@@ -405,7 +405,8 @@ theorem report_afterTaken {s : State} {t : Core.Time} {r : Report} (h : Taken s 
     simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
       Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
       Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
-      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk, rg, rh]
+      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk, rg, rh,
+      RefusedLater.placed hR]
     by_cases late : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = true
     · simp only [late, ↓reduceIte, Case.answeredRound, Case.late, fc, Bool.true_and, Bool.not_true,
         Bool.false_and, Bool.false_eq_true, report.settleAnsweredRound, report.settleStep,
@@ -425,7 +426,7 @@ theorem report_afterTaken {s : State} {t : Core.Time} {r : Report} (h : Taken s 
       Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
       Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
       Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk,
-      hlf, rg, reviewRow, reviewBasisRefusal]
+      hlf, rg, reviewRow, reviewBasisRefusal, RefusedLater.placed hR]
     simp only [Case.answeredRound, fc, Bool.false_and, Bool.false_eq_true, ↓reduceIte,
       report.settleAnsweredRound, report.settleStep]
 
@@ -7002,17 +7003,26 @@ abbrev GateHoldOutcome := GateHoldOutcomeWith Settles
 section
 variable {s : State} {t : Core.Time} {r : Report}
 
+theorem moveOnWithApproval_held {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    (head : String) (pull : Int64) (h : (passAttested st ti).1 = true) :
+    moveOnWithApproval st ti c n w head pull =
+      if (st.s.tasks.getD ti default).wait == WaitAttestation then (passAttested st ti).2
+      else (emit (passAttested st ti).2
+        { (default : Effect) with kind := EffectEndStep, step := workedEnd w }).2 := by
+  unfold moveOnWithApproval
+  simp only [Id.run, pure, bind]
+  generalize passAttested st ti = p at h ⊢
+  obtain ⟨b, st'⟩ := p
+  cases b <;> simp_all only [Bool.false_eq_true, ↓reduceIte]
+  cases (st.s.tasks.getD ti default).wait == WaitAttestation <;> simp [workedEnd]
+
 theorem moveOn_held {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
     (h : (passAttested st ti).1 = true) :
     moveOn st ti c n w =
       if (st.s.tasks.getD ti default).wait == WaitAttestation then (passAttested st ti).2
       else (emit (passAttested st ti).2
-        { (default : Effect) with kind := EffectEndStep, step := workedEnd w }).2 := by
-  unfold moveOn
-  generalize passAttested st ti = p at h ⊢
-  obtain ⟨b, st'⟩ := p
-  cases b <;> simp_all only [Bool.false_eq_true, ↓reduceIte]
-  cases (st.s.tasks.getD ti default).wait == WaitAttestation <;> simp [workedEnd]
+        { (default : Effect) with kind := EffectEndStep, step := workedEnd w }).2 :=
+  moveOnWithApproval_held "" 0 h
 
 theorem stepTaken_attests (hc : Case.current s r = true) (ha : s.attests = true) :
     (stepTaken s t r).s.runs = s.runs ∧ (stepTaken s t r).s.owed = owedLeft s r ∧
@@ -7890,8 +7900,64 @@ theorem passAttested_through {st : Stepping} {ti : Nat} (hi : ti < st.s.tasks.le
   obtain ⟨h1, h2, h3⟩ := passGate_through hi (passRecorded_at st ti) hu h
   exact ⟨h1, h2, h3.trans (passRecorded_at st ti)⟩
 
-/-- A pass the gate lets through leaves the task's place (`Leaves`), then finishes the task or enters its next step,
-its run ending as `w` says. -/
+/-- The approval binding is emitted after the gate and before the task leaves its place. -/
+def approvalBoundMove (B : Stepping) (T : Task) (w : StepRecord) (head : String) (pull : Int64) : Stepping :=
+  let pr := B.s.pullRequest
+  if head != "" && (pr.state == "" || pr.number != pull || pr.task == T.id) then
+    (emit B { (default : Effect) with
+      kind := EffectBindApproval
+      bind := { task := T.id, head, entry := w.entry, pullRequest := pull } }).2
+  else B
+
+theorem approvalBoundMove_tasks (B : Stepping) (T : Task) (w : StepRecord) (head : String) (pull : Int64) :
+    (approvalBoundMove B T w head pull).s.tasks = B.s.tasks := by
+  unfold approvalBoundMove
+  split <;> rfl
+
+theorem approvalBoundMove_attests (B : Stepping) (T : Task) (w : StepRecord) (head : String) (pull : Int64) :
+    (approvalBoundMove B T w head pull).s.attests = B.s.attests := by
+  unfold approvalBoundMove
+  split <;> rfl
+
+theorem moveOnWithApproval_through {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    (head : String) (pull : Int64) (h : (passAttested st ti).1 = false) :
+    let B := (passAttested st ti).2
+    let T := B.s.tasks.getD ti default
+    let e : Effect := { (default : Effect) with kind := EffectEndStep, step := workedEnd w }
+    let L := Leaves (approvalBoundMove B T w head pull) T.id T.«at»
+    moveOnWithApproval st ti c n w head pull =
+      if T.«at» + 1 > Int64.ofNat T.line.length then
+        (emit (tellEnded { forgetRunningAgent L T.id with
+          s.tasks := B.s.tasks.set ti { T with state := doneState B.s T } } n) e).2
+      else
+        (emit (enter { L with s.tasks := B.s.tasks.set ti { T with «at» := T.«at» + 1 } }
+          { T with «at» := T.«at» + 1 } false c "" n) e).2 := by
+  have hEntry : (workedEnd w).entry = w.entry := by unfold workedEnd; split <;> rfl
+  have hWorked : (if w.result == "" then { w with result := ResultPassed } else w) = workedEnd w := rfl
+  unfold moveOnWithApproval
+  dsimp only [Id.run, pure, bind]
+  generalize hp : passAttested st ti = p at h ⊢
+  obtain ⟨held, B⟩ := p
+  simp only at h
+  subst h
+  simp only [Bool.false_eq_true, ↓reduceIte, mootOwed_leaves, hWorked, hEntry]
+  let T := B.s.tasks.getD ti default
+  let L := Leaves (approvalBoundMove B T w head pull) T.id T.«at»
+  let e : Effect := { (default : Effect) with kind := EffectEndStep, step := workedEnd w }
+  change (if _ then
+      (emit (tellEnded { forgetRunningAgent L T.id with
+        s.tasks := L.s.tasks.set ti { T with state := doneState L.s T } } n) e).2
+    else
+      (emit (enter { L with s.tasks := L.s.tasks.set ti { T with «at» := T.«at» + 1 } }
+        { T with «at» := T.«at» + 1 } false c "" n) e).2) = _
+  split
+  · simp only [putTask, forgetRunningAgent_tasks, Leaves_tasks, approvalBoundMove_tasks]
+    unfold doneState
+    simp only [approvalBoundMove_attests]
+    rfl
+  · simp only [putTask, Leaves_tasks, approvalBoundMove_tasks]
+    rfl
+
 theorem moveOn_through {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
     (h : (passAttested st ti).1 = false) :
     let B := (passAttested st ti).2
@@ -7905,22 +7971,8 @@ theorem moveOn_through {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w 
       else
         (emit (enter { L with s.tasks := B.s.tasks.set ti { T with «at» := T.«at» + 1 } }
           { T with «at» := T.«at» + 1 } false c "" n) e).2 := by
-  intro B T e L
-  unfold moveOn
-  simp only [Id.run_bind]
-  generalize hp : passAttested st ti = p at h
-  obtain ⟨held, st1⟩ := p
-  simp only at h
-  subst h
-  simp only [Bool.false_eq_true, ↓reduceIte, mootOwed_leaves]
-  have hB : B = st1 := by show (passAttested st ti).2 = st1; rw [hp]
-  subst hB
-  dsimp only [T, e, L, workedEnd]
-  split
-  · simp only [putTask, forgetRunningAgent_tasks, Leaves_tasks]
-    rfl
-  · simp only [putTask, Leaves_tasks]
-    rfl
+  simpa [moveOn, approvalBoundMove] using
+    (moveOnWithApproval_through (c := c) (n := n) (w := w) "" 0 h)
 
 /-- The stepping a reviewer's completion settles its round from, on an attesting plan: rule 17's taken step, its
 task's round cleared (`clearRound`, INFRA-6532 spec R7 revised 2026-12-19: the composed route closes that episode on
@@ -12284,8 +12336,8 @@ def Rerun : Prop :=
   stands s r = Merging ∧ (task s r).state = TaskRunning ∧ place s r ≠ (task s r).«at» ∧
     (task s r).reruns.head? = some (place s r) ∧ (entryOf s (task s r) r.role).isSome = true ∧ (entry s r).given = true
 
-/-- current (doc.go rule 9, 463-464); since S3 also a rerun's report at its own place (`Rerun`). -/
-def Current : Prop := IsCurrent s (task s r) r ∨ Rerun s r
+/-- Matching the phase (rule 9) or reporting a rerun at its own place. Rule 9a checks placement separately. -/
+def Current : Prop := reported s r = stands s r ∨ Rerun s r
 
 /-- r left its phase (doc.go rule 10, 465-469). -/
 def Left : Prop := LeftItsPhase s (task s r) (row s r) (entry s r) r
@@ -12361,8 +12413,11 @@ theorem rerun_eq : decide (Rerun s r) = Case.rerun s r := by
   exact rerun_iff
 
 theorem current_eq : decide (Current s r) = Case.current s r := by
-  show decide (IsCurrent s (task s r) r ∨ Rerun s r) = _
-  rw [Bool.decide_or, rerun_eq, task_eq, ← current_rule]
+  show decide (reported s r = stands s r ∨ Rerun s r) = _
+  simp only [Case.current, Bool.decide_or, rerun_eq, reported_eq, stands_eq]
+  have h : decide (Case.reported s r = Case.stands s r) = (Case.reported s r == Case.stands s r) := by
+    rw [Bool.eq_iff_iff, decide_eq_true_iff, beq_iff_eq]
+  rw [h]
 
 theorem current_iff : Current s r ↔ Workflow.Current s r := by
   show _ ↔ Case.current s r = true
@@ -12478,7 +12533,7 @@ def RatingMismatch : Prop := EndsRetro s r ∧ r.rating = 0 ∧ r.mustRate = tru
 
 /-- Rules 10 to 16 refuse r; rule 12 is no rule, since no task stops (doc.go:473-474). -/
 def RefusedLater : Prop :=
-  ¬ Current s r ∧ ¬ Left s r ∨ s.lingers = true ∨ ReturnRefused s r ∨ ForwardFenced s r ∨
+  (Case.misplaced s r = true ∨ ¬ Current s r ∧ ¬ Left s r) ∨ s.lingers = true ∨ ReturnRefused s r ∨ ForwardFenced s r ∨
   AttestationRefused s r ∨ BodyMismatch s r ∨ RatingMismatch s r ∨
   (reviewGate s r).isSome = true ∨ (reviewBasis s r).isSome = true
 

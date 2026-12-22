@@ -15,7 +15,7 @@ obligation: it is on the controller's hourly list (INFRA-3570 ask d5dc55fd)".
 The copy keeps the episode of a task's open round obligation as its `round` (0: none open). `openRound` asks the round
 effect and records its id only where the round runs unanswered (`Unanswered`: the task runs free, stands at its round,
 and the round does not wait on GitHub); the reviewer's completion clears the task's `round` before its round settles
-(`clearRound`: the composed route closes that episode on the report it takes); `endRound`, after every round that
+(`clearRound` returns that episode for `report` to close after settling the attestations); `endRound`, after every round that
 settles, moots the episode where the round no longer runs unanswered; and a rejoin moots the episode of
 the task it moves (`rejoinAttester`).
 
@@ -58,11 +58,10 @@ theorem roundStands_round (t : Task) (k : Int64) : roundStands { t with round :=
 theorem roundWaits_round (s : State) (t : Task) (k : Int64) :
     roundWaits s { t with round := k } = roundWaits s t := rfl
 
-/-- Whether a round waits on GitHub reads the state's rows and pull requests only. -/
+/-- A round's wait reads the review row, the runs and the pull requests. -/
 theorem roundWaits_congr {s s' : State} (hr : s'.rows = s.rows) (hp : s'.pullRequest = s.pullRequest)
-    (hl : s'.linked = s.linked) (t : Task) : roundWaits s' t = roundWaits s t := by
-  unfold roundWaits
-  rw [hr, hp, hl]
+    (hl : s'.linked = s.linked) (hn : s'.runs = s.runs) (t : Task) : roundWaits s' t = roundWaits s t := by
+  simp only [roundWaits, reviewRerunDecisionCurrent, hr, hp, hl, hn]
 
 theorem getD_set_self {l : List Task} {i : Nat} {u : Task} (h : i < l.length) : (l.set i u).getD i default = u := by
   simp [List.getD_eq_getElem?_getD, h]
@@ -80,8 +79,8 @@ theorem lt_of_round_ne {l : List Task} {i : Nat} (h : (l.getD i default).round �
 /-- INFRA-6532 spec R7 (revised 2026-12-19): "A round that waits on GitHub's merge-state answer holds no obligation".
 Where the round of the task at `ti` waits on GitHub, `openRound` asks no round effect and writes no episode: it leaves
 the stepping as it is. -/
-theorem openRound_no_round_while_waiting (st : Stepping) (ti : Nat) (w : StepRecord)
-    (h : roundWaits st.s (st.s.tasks.getD ti default) = true) : openRound st ti w = st := by
+theorem openRound_no_round_while_waiting (st : Stepping) (ti : Nat)
+    (h : roundWaits st.s (st.s.tasks.getD ti default) = true) : openRound st ti = st := by
   unfold openRound
   simp only [h, Bool.not_true, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
 
@@ -108,14 +107,15 @@ theorem not_unanswered {s : State} {ti : Nat}
   unfold Unanswered
   rcases h with h | h <;> rw [h] <;> simp
 
-/-- Whether a round runs unanswered reads the task's fields but its `round`, the owed starts, the rows and the pull
-requests. -/
+/-- Whether a round runs unanswered reads the task's fields but its `round`, the owed starts, the rows, the runs and
+the pull requests. -/
 theorem unanswered_congr {s s' : State} {ti : Nat} {k : Int64}
     (ht : s'.tasks.getD ti default = { s.tasks.getD ti default with round := k }) (ho : s'.owed = s.owed)
-    (hr : s'.rows = s.rows) (hp : s'.pullRequest = s.pullRequest) (hl : s'.linked = s.linked) :
+    (hr : s'.rows = s.rows) (hp : s'.pullRequest = s.pullRequest) (hl : s'.linked = s.linked)
+    (hn : s'.runs = s.runs) :
     Unanswered s' ti = Unanswered s ti := by
   unfold Unanswered
-  rw [ht, ho, roundWaits_congr hr hp hl]
+  rw [ht, ho, roundWaits_congr hr hp hl hn]
   rfl
 
 /-- The condition on which `endRound` moots the task's episode. -/
@@ -173,7 +173,7 @@ theorem endRound_unanswered (st : Stepping) (ti : Nat) (hti : ti < st.s.tasks.le
     Unanswered (endRound st ti).s ti = Unanswered st.s ti := by
   rw [endRound_eq]
   split
-  · exact unanswered_congr (getD_set_self hti) rfl rfl rfl rfl
+  · exact unanswered_congr (getD_set_self hti) rfl rfl rfl rfl rfl
   · rfl
 
 theorem endRound_length (st : Stepping) (ti : Nat) : (endRound st ti).s.tasks.length = st.s.tasks.length := by
@@ -491,18 +491,30 @@ def KK (A : List Task) (x : Stepping) : Prop := KeysKept A x.s.tasks
 /-- A task a function is handed carries the key of `A`'s task of its id (the one `taskIndex` finds). -/
 def VA (A : List Task) (v : Task) : Prop := key v = key (A.getD (taskIndex A v.id).1 default)
 
-/-- What the walk keeps of an effect: its kind, its moot and its id. -/
-abbrev KM := EffectKind × Core.Moot × Core.EffectID
+/-- What the walk keeps of an effect: its kind, moot and generic open payload. -/
+abbrev KM := EffectKind × Core.Moot × Core.Open
 
-/-- An effect's kind, moot and id. -/
-def km (e : Effect) : KM := (e.kind, e.moot, e.id)
+def km (e : Effect) : KM := (e.kind, e.moot, e.«open»)
 
-/-- `x`'s issue is `I`, and its effects are, by kind, moot and id, those `K` reads, then effects none of which is a
-round effect. -/
+def IsRoundOpen (k : KM) : Prop := k.1 = EffectOpen ∧ k.2.2.kind = ObligationRound
+
+instance (k : KM) : Decidable (IsRoundOpen k) := by unfold IsRoundOpen; infer_instance
+
+/-- A generic open effect for a review-round obligation. -/
+def RoundOpen (f : Effect) : Prop := IsRoundOpen (km f)
+
+instance (f : Effect) : Decidable (RoundOpen f) := by unfold RoundOpen; infer_instance
+
+/-- `x` keeps the issue and the recorded fields of its prior effects, and adds no review-round open. -/
 def NR (K : List KM) (I : String) (x : Stepping) : Prop :=
-  x.s.issue = I ∧ ∃ ks, x.effects.map km = K ++ ks ∧ ∀ k ∈ ks, k.1 ≠ EffectRound
+  x.s.issue = I ∧ ∃ ks, x.effects.map km = K ++ ks ∧ ∀ k ∈ ks, ¬ IsRoundOpen k
 
-/-- `x`'s issue is `I`, and its effects are, by kind, moot and id, those `K` reads, then effects none of which is a
+theorem NR.refl (x : Stepping) : NR (x.effects.map km) x.s.issue x := ⟨rfl, [], by simp, by simp⟩
+
+theorem NR.empty (s : State) (at_ : Core.Time) : NR [] s.issue { s, effects := [], «at» := at_ } :=
+  NR.refl _
+
+/-- `x`'s issue is `I`, and its effects are, by kind, moot and open payload, those `K` reads, then effects none of which is a
 read of GitHub's merge state (`read_merge_state`, which since CoreDeletions-2's 4acf7572 only the report asks, for a
 deferred technical read, after its round). -/
 def NoRead (K : List KM) (I : String) (x : Stepping) : Prop :=
@@ -673,7 +685,7 @@ theorem key_at {A : List Task} {x : Stepping} {t : Task} (h : KK A x) (hv : VA A
 /-! ### `NR` and `TK` -/
 
 theorem NR.emit {K : List KM} {I : String} {x : Stepping} {f : Effect} (h : NR K I x)
-    (hf : f.kind ≠ EffectRound) : NR K I (emit x f).2 := by
+    (hf : ¬ RoundOpen f) : NR K I (emit x f).2 := by
   obtain ⟨hi, ks, he, hk⟩ := h
   refine ⟨hi, ks ++ [km { f with id := x.s.lastEffect + 1 }], ?_, ?_⟩
   · show (x.effects ++ [({ f with id := x.s.lastEffect + 1 } : Effect)]).map km = _
@@ -759,7 +771,7 @@ def UW (A : List Task) (j : Nat) (T : Task) (x : Stepping) : Prop :=
 /-- `x` keeps `x0`'s tasks, owed starts, rows, pull requests and issue. -/
 def FK (x0 x : Stepping) : Prop :=
   x.s.tasks = x0.s.tasks ∧ x.s.owed = x0.s.owed ∧ x.s.rows = x0.s.rows ∧ x.s.pullRequest = x0.s.pullRequest ∧
-    x.s.linked = x0.s.linked ∧ x.s.issue = x0.s.issue
+    x.s.linked = x0.s.linked ∧ x.s.issue = x0.s.issue ∧ x.s.runs = x0.s.runs
 
 /-- `b` holds at `j` the task `a` holds there. -/
 def TJ (j : Nat) (a b : List Task) : Prop := b.getD j default = a.getD j default
@@ -923,61 +935,134 @@ theorem enteredRow_task (s : State) (t : Task) (step : LineStep) : (enteredRow s
 
 /-! ### What a round's wait on GitHub reads -/
 
-/-- The round's wait reads the review row and the task's own pull request. -/
+/-- The run lookup visits only runs for the named task. -/
+theorem entryRun_filter (runs : List Run) (id : String) (p : Int64) (role : String) :
+    entryRun runs id p role = entryRun (runs.filter (·.task == id)) id p role := by
+  have walk {α : Type} (f : Run → α → Id (ForInStep α))
+      (skipRun : ∀ r a, (r.task == id) = false → f r a = pure (.yield a)) :
+      ∀ (rs : List Run) (a : α), (forIn rs a f : Id α) = forIn (rs.filter (·.task == id)) a f := by
+    intro rs
+    induction rs with
+    | nil => intro a; rfl
+    | cons r rs ih =>
+      intro a
+      cases hr : r.task == id
+      · simp only [List.filter_cons, hr, Bool.false_eq_true, ↓reduceIte, List.forIn_cons, skipRun r a hr,
+          Id.run_pure, pure_bind, ih]
+      · simp only [List.filter_cons, hr, ↓reduceIte, List.forIn_cons]
+        generalize f r a = step
+        cases step <;> simp [ih]
+  unfold entryRun
+  rw [walk _ (fun r a hr => by cases a <;> simp [hr, pure])]
+
+theorem filter_putRun_ne {runs : List Run} {r : Run} {id : String} (h : r.task ≠ id) :
+    (putRun runs r).filter (·.task == id) = runs.filter (·.task == id) := by
+  have hr : (r.task == id) = false := by simpa using h
+  unfold putRun put
+  have hf := @binarySearchFunc_found _ _ _ runs r (fun x y =>
+    (compare x.task y.task).then <| (compare x.place y.place).then <|
+      (compare x.role y.role).then (compare x.entry y.entry))
+  generalize binarySearchFunc runs r (fun x y =>
+    (compare x.task y.task).then <| (compare x.place y.place).then <|
+      (compare x.role y.role).then (compare x.entry y.entry)) = q at hf
+  obtain ⟨i, found⟩ := q
+  cases found
+  · simp only [Bool.false_eq_true, ↓reduceIte, List.filter_append, List.filter_cons, hr]
+    rw [← List.filter_append, List.take_append_drop]
+  · obtain ⟨-, hc⟩ := hf rfl
+    simp only [↓reduceIte]
+    refine filter_set_of_false (fun x : Run => x.task == id) hr runs i fun hi => ?_
+    have hk := Std.LawfulEqOrd.eq_of_compare (Ordering.then_eq_eq.mp hc).1
+    simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, Option.getD_some] at hk
+    simpa [hk] using hr
+
+/-- All reads of runs in a round are for this task. -/
+def RoundRunsKept (t : Task) (s s' : State) : Prop :=
+  s'.runs.filter (·.task == t.id) = s.runs.filter (·.task == t.id)
+
+theorem RoundRunsKept.of_eq {T : Task} {s s' : State} (h : s'.runs = s.runs) : RoundRunsKept T s s' := by
+  unfold RoundRunsKept
+  rw [h]
+
+theorem RoundRunsKept.entry {T : Task} {s s' : State} (h : RoundRunsKept T s s') (p : Int64) (role : String) :
+    entryRun s'.runs T.id p role = entryRun s.runs T.id p role := by
+  rw [entryRun_filter s'.runs, h, ← entryRun_filter]
+
 theorem roundWaits_of {s s' : State} {T : Task}
     (hr : rowAt s'.rows T.id (rolePlace T Reviewer) Reviewer = rowAt s.rows T.id (rolePlace T Reviewer) Reviewer)
-    (hp : s'.pullRequest = s.pullRequest) (_hl : s'.linked = s.linked) : roundWaits s' T = roundWaits s T := by
-  unfold roundWaits
-  dsimp only
-  rw [hr, hp]
+    (hp : s'.pullRequest = s.pullRequest) (hl : s'.linked = s.linked)
+    (hn : RoundRunsKept T s s') : roundWaits s' T = roundWaits s T := by
+  simp only [roundWaits, reviewRerunDecisionCurrent, hr, hp, hl, hn.entry]
 
-/-- Clearing linked decisions cannot change whether the round waits on GitHub. -/
-theorem roundWaits_without {s s' : State} {T : Task}
-    (hr : rowAt s'.rows T.id (rolePlace T Reviewer) Reviewer = rowAt s.rows T.id (rolePlace T Reviewer) Reviewer)
-    (hp : s'.pullRequest = s.pullRequest)
-    (_hl : s'.linked = s.linked ∨ s'.linked = withoutLinkedDecisions s.linked) (h : roundWaits s T = false) :
-    roundWaits s' T = false := by
-  unfold roundWaits at h ⊢
-  simpa only [hr, hp] using h
-
-theorem RWI.same {T : Task} {s s' : State} (hr : s'.rows = s.rows) (hp : s'.pullRequest = s.pullRequest)
-    (hl : s'.linked = s.linked) : RWI T s s' := fun h => by rwa [roundWaits_of (by rw [hr]) hp hl] at h
-
-theorem RWI.putRow' {T : Task} {s s' : State} {r : Row} (hr : s'.rows = putRow s.rows r)
-    (hp : s'.pullRequest = s.pullRequest) (hl : s'.linked = s.linked) (h : r.task ≠ T.id) : RWI T s s' := fun hw => by
-  rwa [roundWaits_of (by rw [hr, rowAt_putRow_ne h]) hp hl] at hw
-
-/-- A linked pull request of the round (`mergesInRound`, as `roundWaits` reads them) whose decision
-`withoutLinkedDecisions` cleared waits on no merge state. -/
-theorem withoutLinked_any (linked : List PullRequest) :
+/-- Clearing linked decisions cannot create a wait on GitHub. -/
+theorem withoutLinked_any (row : Row) (entry : Run) (linked : List PullRequest) :
     ((withoutLinkedDecisions linked).any fun pr =>
-        pr.state == PullRequestOpen && mergesInRound pr false && roundWaitsOnMergeState pr.decision pr false) = true →
+        linkedInRound pr && roundWaitsOnMergeState (linkedRoundDecision row entry pr) pr false) = true →
       (linked.any fun pr =>
-        pr.state == PullRequestOpen && mergesInRound pr false && roundWaitsOnMergeState pr.decision pr false) = true := by
+        linkedInRound pr && roundWaitsOnMergeState (linkedRoundDecision row entry pr) pr false) = true := by
   unfold withoutLinkedDecisions
   split
   · exact id
   · intro h
-    exfalso
+    have noDecision (pr : PullRequest) : linkedRoundDecision row entry { pr with decision := default } = default := by
+      unfold linkedRoundDecision
+      split <;> rfl
     have hd : ((default : ReviewDecision).state == DecisionApproved) = false := by decide
-    simp only [List.any_map, List.any_eq_true, Function.comp_apply, Bool.and_eq_true] at h
-    obtain ⟨pr, -, -, h2⟩ := h
-    simp only [roundWaitsOnMergeState, hd, Bool.and_false, Bool.false_and, Bool.false_eq_true] at h2
+    exfalso
+    simp only [List.any_map, List.any_eq_true, Function.comp_apply] at h
+    obtain ⟨pr, -, h⟩ := h
+    simp only [noDecision, roundWaitsOnMergeState, hd, Bool.and_false, Bool.false_and, Bool.false_eq_true] at h
 
-theorem RWI.linked' {T : Task} {s s' : State} (hr : s'.rows = s.rows) (hp : s'.pullRequest = s.pullRequest)
-    (_hl : s'.linked = withoutLinkedDecisions s.linked) : RWI T s s' := by
+theorem RWI.same {T : Task} {s s' : State} (hr : s'.rows = s.rows) (hp : s'.pullRequest = s.pullRequest)
+    (hl : s'.linked = s.linked) (hn : RoundRunsKept T s s') : RWI T s s' :=
+  fun h => by rwa [roundWaits_of (by rw [hr]) hp hl hn] at h
+
+theorem RWI.putRow' {T : Task} {s s' : State} {r : Row} (hr : s'.rows = putRow s.rows r)
+    (hp : s'.pullRequest = s.pullRequest) (hl : s'.linked = s.linked) (hn : RoundRunsKept T s s')
+    (h : r.task ≠ T.id) : RWI T s s' := fun hw => by
+  rwa [roundWaits_of (by rw [hr, rowAt_putRow_ne h]) hp hl hn] at hw
+
+theorem RWI.putRun' {T : Task} {s s' : State} {r : Run} (hr : s'.rows = s.rows)
+    (hp : s'.pullRequest = s.pullRequest) (hl : s'.linked = s.linked) (hn : s'.runs = putRun s.runs r)
+    (h : r.task ≠ T.id) : RWI T s s' := by
+  refine RWI.same hr hp hl ?_
+  unfold RoundRunsKept
+  rw [hn, filter_putRun_ne h]
+
+theorem RWI.linkedRow {T : Task} {s s' : State}
+    (hr : rowAt s'.rows T.id (rolePlace T Reviewer) Reviewer = rowAt s.rows T.id (rolePlace T Reviewer) Reviewer)
+    (hp : s'.pullRequest = s.pullRequest) (hl : s'.linked = withoutLinkedDecisions s.linked)
+    (hn : RoundRunsKept T s s') : RWI T s s' := by
   intro hw
   unfold roundWaits at hw ⊢
-  simpa only [hr, hp] using hw
+  simp only [reviewRerunDecisionCurrent, hr, hp, hl, hn.entry, Bool.and_eq_true, Bool.or_eq_true] at hw ⊢
+  refine ⟨hw.1, hw.2.elim Or.inl (fun h => Or.inr ⟨h.1, withoutLinked_any _ _ _ h.2⟩)⟩
+
+theorem RWI.linked' {T : Task} {s s' : State} (hr : s'.rows = s.rows) (hp : s'.pullRequest = s.pullRequest)
+    (hl : s'.linked = withoutLinkedDecisions s.linked) (hn : RoundRunsKept T s s') : RWI T s s' :=
+  RWI.linkedRow (by rw [hr]) hp hl hn
+
+theorem roundWaits_without {s s' : State} {T : Task}
+    (hr : rowAt s'.rows T.id (rolePlace T Reviewer) Reviewer = rowAt s.rows T.id (rolePlace T Reviewer) Reviewer)
+    (hp : s'.pullRequest = s.pullRequest)
+    (hl : s'.linked = s.linked ∨ s'.linked = withoutLinkedDecisions s.linked)
+    (hn : RoundRunsKept T s s') (h : roundWaits s T = false) : roundWaits s' T = false := by
+  rcases hl with he | he
+  · rwa [roundWaits_of hr hp he hn]
+  · cases hw : roundWaits s' T
+    · rfl
+    · have bad := RWI.linkedRow hr hp he hn hw
+      simp [h] at bad
 
 /-- The merger's told status is not read by a round's wait on GitHub. -/
 theorem roundWaits_told (s : State) (T : Task) (v : String) :
     roundWaits { s with pullRequest := { s.pullRequest with mergerTold := v } } T = roundWaits s T := rfl
 
 theorem RWI.told {T : Task} {s s' : State} {v : String} (hr : s'.rows = s.rows)
-    (hp : s'.pullRequest = { s.pullRequest with mergerTold := v }) (hl : s'.linked = s.linked) : RWI T s s' := by
+    (hp : s'.pullRequest = { s.pullRequest with mergerTold := v }) (hl : s'.linked = s.linked)
+    (hn : RoundRunsKept T s s') : RWI T s s' := by
   intro hw
-  rw [roundWaits_of (s := { s with pullRequest := { s.pullRequest with mergerTold := v } }) (by rw [hr]) hp hl,
+  rw [roundWaits_of (s := { s with pullRequest := { s.pullRequest with mergerTold := v } }) (by rw [hr]) hp hl hn,
     roundWaits_told] at hw
   exact hw
 
@@ -1009,15 +1094,16 @@ theorem UW.mkF {A : List Task} {j : Nat} {T : Task} {x : Stepping} {S : State} {
   ⟨KeysKept.trans h.1 hs, Eq.trans hj h.2.1, fun o hoS => (ho o hoS).elim (fun e => e) (h.2.2.1 o),
     UW.of_rwi h.2.2.2 hr⟩
 
-theorem FK.refl (x : Stepping) : FK x x := ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+theorem FK.refl (x : Stepping) : FK x x := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem FK.emit {x0 x : Stepping} {f : Effect} (h : FK x0 x) (_ : True) : FK x0 (emit x f).2 := h
 
 theorem FK.mk {x0 x : Stepping} {S : State} {E : List Effect} {t : Core.Time} (h : FK x0 x) (_ : E = x.effects)
     (h1 : S.tasks = x.s.tasks) (h2 : S.owed = x.s.owed) (h3 : S.rows = x.s.rows)
-    (h4 : S.pullRequest = x.s.pullRequest) (h5 : S.linked = x.s.linked) (h6 : S.issue = x.s.issue) :
-    FK x0 { s := S, effects := E, «at» := t } :=
-  ⟨h1.trans h.1, h2.trans h.2.1, h3.trans h.2.2.1, h4.trans h.2.2.2.1, h5.trans h.2.2.2.2.1, h6.trans h.2.2.2.2.2⟩
+    (h4 : S.pullRequest = x.s.pullRequest) (h5 : S.linked = x.s.linked) (h6 : S.issue = x.s.issue)
+    (h7 : S.runs = x.s.runs) : FK x0 { s := S, effects := E, «at» := t } :=
+  ⟨h1.trans h.1, h2.trans h.2.1, h3.trans h.2.2.1, h4.trans h.2.2.2.1, h5.trans h.2.2.2.2.1,
+    h6.trans h.2.2.2.2.2.1, h7.trans h.2.2.2.2.2.2⟩
 
 theorem KK.lt {A : List Task} {x : Stepping} {i : Nat} (hi : i < x.s.tasks.length) (h : KK A x) : i < A.length := by
   rw [← h.1]
@@ -1154,8 +1240,9 @@ elab "ro_step" : tactic => withMainContext do
       evalTactic (← `(tactic| exact OS.refl _ _))
     return
   if tgt.isAppOf ``Workflow.RoundObligation.RWI then
-    tryAll #[← `(tactic| exact RWI.same rfl rfl rfl), ← `(tactic| refine RWI.putRow' rfl rfl rfl ?_),
-      ← `(tactic| exact RWI.linked' rfl rfl rfl), ← `(tactic| exact RWI.told rfl rfl rfl)] m!"{tgt}"
+    tryAll #[← `(tactic| exact RWI.same rfl rfl rfl rfl), ← `(tactic| refine RWI.putRow' rfl rfl rfl rfl ?_),
+      ← `(tactic| refine RWI.putRun' rfl rfl rfl rfl ?_),
+      ← `(tactic| exact RWI.linked' rfl rfl rfl rfl), ← `(tactic| exact RWI.told rfl rfl rfl rfl)] m!"{tgt}"
     return
   -- The key of a task written back: the same task, read through the functions that write no task, a hypothesis, or a
   -- view written where its id finds it (`key_at`).
@@ -1287,11 +1374,11 @@ elab "ro_step" : tactic => withMainContext do
         let l := if failed then mkIdent (Name.str fam "mkF") else lemmaOf ``Workflow.Stepping.mk
         if fam == ``Workflow.RoundObligation.KK then `(tactic| refine $l ?_ rfl ?_)
         else if fam == ``Workflow.RoundObligation.UW then `(tactic| refine $l ?_ rfl ?_ ?_ ?_ ?_)
-        else if fam == ``Workflow.RoundObligation.FK then `(tactic| refine $l ?_ rfl rfl rfl rfl rfl rfl rfl)
+        else if fam == ``Workflow.RoundObligation.FK then `(tactic| refine $l ?_ rfl rfl rfl rfl rfl rfl rfl rfl)
         else `(tactic| refine $l ?_ rfl rfl)
       else if c == ``Workflow.owe then
         let l := lemmaOf ``Workflow.owe
-        if fam == ``Workflow.RoundObligation.NR || fam == ``Workflow.RoundObligation.NoRead then
+        if fam == ``Workflow.RoundObligation.NoRead then
           `(tactic| refine $l (by decide) ?_)
         else `(tactic| apply $l)
       else do
@@ -1366,10 +1453,11 @@ theorem NR.tellEnded {x : Stepping} {n : Notice} (h : NR K I x) : NR K I (tellEn
   ro_unfold [Workflow.tellEnded]
   repeat' ro_step
 
-theorem NR.owe {x : Stepping} {kind : EffectKind} {o : Owe} (hk : kind ≠ EffectRound) (h : NR K I x) :
+theorem NR.owe {x : Stepping} {kind : EffectKind} {o : Owe} (h : NR K I x) :
     NR K I (owe x kind o) := by
   ro_unfold [Workflow.owe]
-  refine NR.mk (NR.emit (NR.emit h hk) (by dsimp only; decide)) rfl rfl
+  have hnone : (default : Core.Open).kind ≠ ObligationRound := by decide
+  refine NR.mk (NR.emit (NR.emit h (fun hround => hnone hround.2)) (by dsimp only; decide)) rfl rfl
 
 theorem NR.mootOwed {x : Stepping} {m : Owed → Bool} {by_ : Core.Withdrawal} (h : NR K I x) :
     NR K I (mootOwed x m by_) := by
@@ -1473,6 +1561,33 @@ theorem NR.oweRerun {x : Stepping} {ti : Nat} {why : String} (h : NR K I x) : NR
   ro_unfold [Workflow.oweRerun]
   repeat' ro_step
 
+theorem NR.withdrawAgentWaits {x : Stepping} {which : AgentWaiter → Bool} {by_ : Core.Withdrawal} (h : NR K I x) :
+    NR K I (withdrawAgentWaits x which by_) := by
+  ro_unfold [Workflow.withdrawAgentWaits]
+  repeat' ro_step
+
+theorem NR.supersedeReruns {x : Stepping} {t : Task} (h : NR K I x) : NR K I (supersedeReruns x t) := by
+  ro_unfold [Workflow.supersedeReruns]
+  repeat' ro_step
+
+theorem NR.rerunAgain {x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
+    (h : NR K I x) : NR K I (rerunAgain x ti why stale newCommit) := by
+  ro_unfold [Workflow.rerunAgain]
+  repeat' ro_step
+theorem NR.carryLegacyApproval {x : Stepping} {ti : Nat} {head : String} {discarded : Bool} (h : NR K I x) :
+    NR K I (carryLegacyApproval x ti head discarded) := by
+  ro_unfold [Workflow.carryLegacyApproval]
+  repeat' ro_step
+
+theorem NR.tellMergerApproval {x : Stepping} {ti : Nat} (h : NR K I x) : NR K I (tellMergerApproval x ti) := by
+  ro_unfold [Workflow.tellMergerApproval]
+  repeat' ro_step
+
+theorem NR.checkMergerApproval {x : Stepping} {ti : Nat} (h : NR K I x) :
+    OnP (NR K I) (checkMergerApproval x ti) := by
+  ro_unfold [Workflow.checkMergerApproval, Workflow.discardUnbackedApproval]
+  repeat' ro_step
+
 theorem NR.tellMerger {x : Stepping} {ti : Nat} (h : NR K I x) : NR K I (tellMerger x ti) := by
   ro_unfold [Workflow.tellMerger]
   repeat' ro_step
@@ -1509,10 +1624,13 @@ theorem NR.passAttested {x : Stepping} {ti : Nat} (h : NR K I x) : OnP (NR K I) 
   ro_unfold [Workflow.passAttested]
   repeat' ro_step
 
-theorem NR.moveOn {x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : NR K I x) :
-    NR K I (moveOn x ti c n w) := by
-  ro_unfold [Workflow.moveOn]
+theorem NR.moveOnWithApproval {x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    {head : String} {pull : Int64} (h : NR K I x) : NR K I (moveOnWithApproval x ti c n w head pull) := by
+  ro_unfold [Workflow.moveOnWithApproval]
   repeat' ro_step
+
+theorem NR.moveOn {x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : NR K I x) :
+    NR K I (moveOn x ti c n w) := NR.moveOnWithApproval h
 
 theorem NR.returnInput {x : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff}
     (h : NR K I x) : NR K I (returnInput x id place why c) := by
@@ -1578,19 +1696,6 @@ theorem NR.stuckRound {x : Stepping} {t : Task} {row : Row} {r : Round} {by_ : S
   ro_unfold [Workflow.stuckRound]
   repeat' ro_step
 
-theorem NR.withdrawAgentWaits {x : Stepping} {which : AgentWaiter → Bool} {by_ : Core.Withdrawal} (h : NR K I x) :
-    NR K I (withdrawAgentWaits x which by_) := by
-  ro_unfold [Workflow.withdrawAgentWaits]
-  repeat' ro_step
-
-theorem NR.supersedeReruns {x : Stepping} {t : Task} (h : NR K I x) : NR K I (supersedeReruns x t) := by
-  ro_unfold [Workflow.supersedeReruns]
-  repeat' ro_step
-
-theorem NR.rerunAgain {x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
-    (h : NR K I x) : NR K I (rerunAgain x ti why stale newCommit) := by
-  ro_unfold [Workflow.rerunAgain]
-  repeat' ro_step
 
 theorem NR.resetApproval {x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
     (h : NR K I x) : NR K I (resetApproval x ti why stale newCommit) := by
@@ -1616,16 +1721,16 @@ theorem NR.reviewOn {x : Stepping} {ti : Nat} {rv : Review} (h : NR K I x) : NR 
   repeat' ro_step
 
 theorem NR.changeOn {x : Stepping} {ti : Nat} {p : PullRequestEvent} (h : NR K I x) : NR K I (changeOn x ti p) := by
-  ro_unfold [Workflow.changeOn]
+  ro_unfold [Workflow.changeOn, Workflow.discardUnbackedApproval]
   repeat' ro_step
 
 theorem NR.endRound {x : Stepping} {ti : Nat} (h : NR K I x) : NR K I (endRound x ti) := by
   ro_unfold [Workflow.endRound]
   repeat' ro_step
 
-theorem NR.clearRound {x : Stepping} {ti : Nat} (h : NR K I x) : NR K I (clearRound x ti) := by
-  ro_unfold [Workflow.clearRound]
-  repeat' ro_step
+theorem NR.clearRound {x : Stepping} {ti : Nat} (h : NR K I x) : NR K I (clearRound x ti).2 := by
+  unfold clearRound
+  split <;> exact h
 
 end NRWalk
 
@@ -1752,6 +1857,31 @@ theorem NoRead.oweRerun {x : Stepping} {ti : Nat} {why : String} (h : NoRead K I
   ro_unfold [Workflow.oweRerun]
   repeat' ro_step
 
+theorem NoRead.supersedeReruns {x : Stepping} {t : Task} (h : NoRead K I x) :
+    NoRead K I (supersedeReruns x t) := by
+  ro_unfold [Workflow.supersedeReruns, Workflow.withdrawAgentWaits]
+  repeat' ro_step
+
+theorem NoRead.rerunAgain {x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {fresh : Bool}
+    (h : NoRead K I x) : NoRead K I (rerunAgain x ti why stale fresh) := by
+  ro_unfold [Workflow.rerunAgain]
+  repeat' ro_step
+
+theorem NoRead.carryLegacyApproval {x : Stepping} {ti : Nat} {head : String} {discarded : Bool}
+    (h : NoRead K I x) : NoRead K I (carryLegacyApproval x ti head discarded) := by
+  ro_unfold [Workflow.carryLegacyApproval]
+  repeat' ro_step
+
+theorem NoRead.tellMergerApproval {x : Stepping} {ti : Nat} (h : NoRead K I x) :
+    NoRead K I (tellMergerApproval x ti) := by
+  ro_unfold [Workflow.tellMergerApproval]
+  repeat' ro_step
+
+theorem NoRead.checkMergerApproval {x : Stepping} {ti : Nat} (h : NoRead K I x) :
+    OnP (NoRead K I) (checkMergerApproval x ti) := by
+  ro_unfold [Workflow.checkMergerApproval, Workflow.discardUnbackedApproval]
+  repeat' ro_step
+
 theorem NoRead.tellMerger {x : Stepping} {ti : Nat} (h : NoRead K I x) : NoRead K I (tellMerger x ti) := by
   ro_unfold [Workflow.tellMerger]
   repeat' ro_step
@@ -1792,10 +1922,16 @@ theorem NoRead.passAttested {x : Stepping} {ti : Nat} (h : NoRead K I x) :
   ro_unfold [Workflow.passAttested]
   repeat' ro_step
 
-theorem NoRead.moveOn {x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : NoRead K I x) :
-    NoRead K I (moveOn x ti c n w) := by
-  ro_unfold [Workflow.moveOn]
+theorem NoRead.moveOnWithApproval {x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    {head : String} {pull : Int64} (h : NoRead K I x) :
+    NoRead K I (moveOnWithApproval x ti c n w head pull) := by
+  ro_unfold [Workflow.moveOnWithApproval]
   repeat' ro_step
+
+theorem NoRead.moveOn {x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : NoRead K I x) :
+    NoRead K I (moveOn x ti c n w) := NoRead.moveOnWithApproval h
+
+
 
 theorem NoRead.returnInput {x : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff}
     (h : NoRead K I x) : NoRead K I (returnInput x id place why c) := by
@@ -1862,14 +1998,19 @@ theorem NoRead.stuckRound {x : Stepping} {t : Task} {row : Row} {r : Round} {by_
   ro_unfold [Workflow.stuckRound]
   repeat' ro_step
 
+theorem NoRead.tellStuck {x : Stepping} {t : Task} {row : Row} {r : Round} {by_ : String} (h : NoRead K I x) :
+    NoRead K I (tellStuck x t row r by_) := by
+  ro_unfold [Workflow.tellStuck]
+  repeat' ro_step
+
 /-- The round effect `openRound` asks is no read. -/
-theorem NoRead.openRound {x : Stepping} {ti : Nat} {w : StepRecord} (h : NoRead K I x) :
-    NoRead K I (openRound x ti w) := by
+theorem NoRead.openRound {x : Stepping} {ti : Nat} (h : NoRead K I x) :
+    NoRead K I (openRound x ti) := by
   ro_unfold [Workflow.openRound]
   repeat' ro_step
 
-theorem NoRead.roundOpens {x : Stepping} {ti : Nat} {by_ : String} {w : StepRecord} (h : NoRead K I x) :
-    NoRead K I (roundOpens x ti by_ w) := by
+theorem NoRead.roundOpens {x : Stepping} {ti : Nat} {by_ : String} (h : NoRead K I x) :
+    NoRead K I (roundOpens x ti by_) := by
   ro_unfold [Workflow.roundOpens]
   repeat' ro_step
 
@@ -2007,6 +2148,33 @@ theorem KK.oweRerun {x : Stepping} {ti : Nat} {why : String} (h : KK A x) : KK A
   rw [e]
   exact h
 
+theorem KK.withdrawAgentWaits {x : Stepping} {which : AgentWaiter → Bool} {by_ : Core.Withdrawal} (h : KK A x) :
+    KK A (withdrawAgentWaits x which by_) := by
+  ro_unfold [Workflow.withdrawAgentWaits]
+  repeat' ro_step
+
+theorem KK.supersedeReruns {x : Stepping} {t : Task} (h : KK A x) : KK A (supersedeReruns x t) := by
+  ro_unfold [Workflow.supersedeReruns]
+  repeat' ro_step
+
+theorem KK.rerunAgain {x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
+    (h : KK A x) : KK A (rerunAgain x ti why stale newCommit) := by
+  ro_unfold [Workflow.rerunAgain]
+  repeat' ro_step
+  all_goals exact (h.2 ti).trans ((KK.supersedeReruns (t := x.s.tasks.getD ti default) h).2 ti).symm
+theorem KK.carryLegacyApproval {x : Stepping} {ti : Nat} {head : String} {discarded : Bool} (h : KK A x) :
+    KK A (carryLegacyApproval x ti head discarded) := by
+  ro_unfold [Workflow.carryLegacyApproval]
+  repeat' ro_step
+
+theorem KK.tellMergerApproval {x : Stepping} {ti : Nat} (h : KK A x) : KK A (tellMergerApproval x ti) := by
+  ro_unfold [Workflow.tellMergerApproval]
+  repeat' ro_step
+
+theorem KK.checkMergerApproval {x : Stepping} {ti : Nat} (h : KK A x) : OnP (KK A) (checkMergerApproval x ti) := by
+  ro_unfold [Workflow.checkMergerApproval, Workflow.discardUnbackedApproval]
+  repeat' ro_step
+
 theorem KK.tellMerger {x : Stepping} {ti : Nat} (h : KK A x) : KK A (tellMerger x ti) := by
   ro_unfold [Workflow.tellMerger]
   repeat' ro_step
@@ -2046,10 +2214,14 @@ theorem KK.passAttested {x : Stepping} {ti : Nat} (h : KK A x) : OnP (KK A) (pas
   repeat' ro_step
 
 set_option maxHeartbeats 2000000 in
-theorem KK.moveOn {x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : KK A x)
-    (hN : (A.map (·.id)).Nodup) (hti : ti < A.length) : KK A (moveOn x ti c n w) := by
-  ro_unfold [Workflow.moveOn]
+theorem KK.moveOnWithApproval {x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    {head : String} {pull : Int64} (h : KK A x)
+    (hN : (A.map (·.id)).Nodup) (hti : ti < A.length) : KK A (moveOnWithApproval x ti c n w head pull) := by
+  ro_unfold [Workflow.moveOnWithApproval]
   repeat' ro_step
+
+theorem KK.moveOn {x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : KK A x)
+    (hN : (A.map (·.id)).Nodup) (hti : ti < A.length) : KK A (moveOn x ti c n w) := KK.moveOnWithApproval h hN hti
 
 /-! ### Loops -/
 
@@ -2071,30 +2243,33 @@ theorem forIn_invariant_mem {α β : Type} (l : List α) (init : β) (f : α →
 theorem mootOwed_frame (x : Stepping) (m : Owed → Bool) (by_ : Core.Withdrawal) :
     (mootOwed x m by_).s.tasks = x.s.tasks ∧ (mootOwed x m by_).s.rows = x.s.rows ∧
       (mootOwed x m by_).s.pullRequest = x.s.pullRequest ∧ (mootOwed x m by_).s.linked = x.s.linked ∧
-      (∀ o ∈ (mootOwed x m by_).s.owed, o ∈ x.s.owed) ∧ (mootOwed x m by_).s.issue = x.s.issue := by
+      (∀ o ∈ (mootOwed x m by_).s.owed, o ∈ x.s.owed) ∧ (mootOwed x m by_).s.issue = x.s.issue ∧
+      (mootOwed x m by_).s.runs = x.s.runs := by
   unfold mootOwed
   simp only [Id.run_bind]
   generalize hres : (forIn x.s.owed (x, ([] : List Owed)) _ : Id (Stepping × List Owed)) = res
   have key : res.run.1.s.tasks = x.s.tasks ∧ res.run.1.s.rows = x.s.rows ∧
       res.run.1.s.pullRequest = x.s.pullRequest ∧ res.run.1.s.linked = x.s.linked ∧
-      res.run.1.s.owed = x.s.owed ∧ res.run.1.s.issue = x.s.issue ∧ ∀ o ∈ res.run.2, o ∈ x.s.owed := by
+      res.run.1.s.owed = x.s.owed ∧ res.run.1.s.issue = x.s.issue ∧ res.run.1.s.runs = x.s.runs ∧
+      ∀ o ∈ res.run.2, o ∈ x.s.owed := by
     rw [← hres]
     refine forIn_invariant_mem x.s.owed (x, []) _ (fun p : Stepping × List Owed =>
       p.1.s.tasks = x.s.tasks ∧ p.1.s.rows = x.s.rows ∧ p.1.s.pullRequest = x.s.pullRequest ∧
-        p.1.s.linked = x.s.linked ∧ p.1.s.owed = x.s.owed ∧ p.1.s.issue = x.s.issue ∧ ∀ o ∈ p.2, o ∈ x.s.owed)
-      ⟨rfl, rfl, rfl, rfl, rfl, rfl, by simp⟩ ?_
-    rintro a ha ⟨y, kept⟩ ⟨h1, h2, h3, h4, h5, h6, h7⟩
+        p.1.s.linked = x.s.linked ∧ p.1.s.owed = x.s.owed ∧ p.1.s.issue = x.s.issue ∧
+        p.1.s.runs = x.s.runs ∧ ∀ o ∈ p.2, o ∈ x.s.owed)
+      ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, by simp⟩ ?_
+    rintro a ha ⟨y, kept⟩ ⟨h1, h2, h3, h4, h5, h6, hn, h7⟩
     dsimp only
     split
-    · refine ⟨h1, h2, h3, h4, h5, h6, fun o ho => ?_⟩
+    · refine ⟨h1, h2, h3, h4, h5, h6, hn, fun o ho => ?_⟩
       rcases List.mem_append.mp ho with ho | ho
       · exact h7 o ho
       · rw [List.mem_singleton.mp ho]; exact ha
-    · exact ⟨h1, h2, h3, h4, h5, h6, h7⟩
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := key
+    · exact ⟨h1, h2, h3, h4, h5, h6, hn, h7⟩
+  obtain ⟨h1, h2, h3, h4, h5, h6, hn, h7⟩ := key
   split
-  · exact ⟨h1, h2, h3, h4, h7, h6⟩
-  · refine ⟨h1, h2, h3, h4, fun o ho => ?_, h6⟩
+  · exact ⟨h1, h2, h3, h4, h7, h6, hn⟩
+  · refine ⟨h1, h2, h3, h4, fun o ho => ?_, h6, hn⟩
     have ho' : o ∈ res.run.1.s.owed := ho
     rw [h5] at ho'
     exact ho'
@@ -2177,20 +2352,6 @@ theorem KK.stuckRound {x : Stepping} {t : Task} {row : Row} {r : Round} {by_ : S
   ro_unfold [Workflow.stuckRound]
   repeat' ro_step
 
-theorem KK.withdrawAgentWaits {x : Stepping} {which : AgentWaiter → Bool} {by_ : Core.Withdrawal} (h : KK A x) :
-    KK A (withdrawAgentWaits x which by_) := by
-  ro_unfold [Workflow.withdrawAgentWaits]
-  repeat' ro_step
-
-theorem KK.supersedeReruns {x : Stepping} {t : Task} (h : KK A x) : KK A (supersedeReruns x t) := by
-  ro_unfold [Workflow.supersedeReruns]
-  repeat' ro_step
-
-theorem KK.rerunAgain {x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
-    (h : KK A x) : KK A (rerunAgain x ti why stale newCommit) := by
-  ro_unfold [Workflow.rerunAgain]
-  repeat' ro_step
-  all_goals exact (h.2 ti).trans ((KK.supersedeReruns (t := x.s.tasks.getD ti default) h).2 ti).symm
 
 theorem KK.resetApproval {x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
     (h : KK A x) : KK A (resetApproval x ti why stale newCommit) := by
@@ -2218,7 +2379,7 @@ theorem KK.reviewOn {x : Stepping} {ti : Nat} {rv : Review} (h : KK A x) (hN : (
   repeat' ro_step
 
 theorem KK.changeOn {x : Stepping} {ti : Nat} {p : PullRequestEvent} (h : KK A x) : KK A (changeOn x ti p) := by
-  ro_unfold [Workflow.changeOn]
+  ro_unfold [Workflow.changeOn, Workflow.discardUnbackedApproval]
   repeat' ro_step
 
 end KKWalk
@@ -2297,22 +2458,25 @@ theorem FK.queueAttestationRead {x0 x : Stepping} {s' : State} {t : Task} (h : F
 /-- `x` keeps `x0`'s task at `j`, its owed starts, rows, pull requests and issue. -/
 def FKJ (j : Nat) (x0 x : Stepping) : Prop :=
   x.s.tasks.getD j default = x0.s.tasks.getD j default ∧ x.s.owed = x0.s.owed ∧ x.s.rows = x0.s.rows ∧
-    x.s.pullRequest = x0.s.pullRequest ∧ x.s.linked = x0.s.linked ∧ x.s.issue = x0.s.issue
+    x.s.pullRequest = x0.s.pullRequest ∧ x.s.linked = x0.s.linked ∧ x.s.issue = x0.s.issue ∧ x.s.runs = x0.s.runs
 
-theorem FKJ.refl (j : Nat) (x : Stepping) : FKJ j x x := ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+theorem FKJ.refl (j : Nat) (x : Stepping) : FKJ j x x := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem FKJ.trans {j : Nat} {x y z : Stepping} (h1 : FKJ j x y) (h2 : FKJ j y z) : FKJ j x z :=
   ⟨h2.1.trans h1.1, h2.2.1.trans h1.2.1, h2.2.2.1.trans h1.2.2.1, h2.2.2.2.1.trans h1.2.2.2.1,
-    h2.2.2.2.2.1.trans h1.2.2.2.2.1, h2.2.2.2.2.2.trans h1.2.2.2.2.2⟩
+    h2.2.2.2.2.1.trans h1.2.2.2.2.1, h2.2.2.2.2.2.1.trans h1.2.2.2.2.2.1,
+    h2.2.2.2.2.2.2.trans h1.2.2.2.2.2.2⟩
 
 theorem FKJ.of_fk {j : Nat} {x y z : Stepping} (h : FKJ j x y) (hz : FK y z) : FKJ j x z :=
   ⟨Eq.trans (congrArg (fun l => List.getD l j default) hz.1) h.1, hz.2.1.trans h.2.1, hz.2.2.1.trans h.2.2.1,
-    hz.2.2.2.1.trans h.2.2.2.1, hz.2.2.2.2.1.trans h.2.2.2.2.1, hz.2.2.2.2.2.trans h.2.2.2.2.2⟩
+    hz.2.2.2.1.trans h.2.2.2.1, hz.2.2.2.2.1.trans h.2.2.2.2.1, hz.2.2.2.2.2.1.trans h.2.2.2.2.2.1,
+    hz.2.2.2.2.2.2.trans h.2.2.2.2.2.2⟩
 
 theorem FKJ.put {j n : Nat} {x y z : Stepping} {u : Task} (h : FKJ j x y) (hz : FK y z) (hn : n ≠ j) :
     FKJ j x { z with s.tasks := putTask z.s.tasks n u } :=
   ⟨Eq.trans (TJ.put hn) (Eq.trans (congrArg (fun l => List.getD l j default) hz.1) h.1), hz.2.1.trans h.2.1,
-    hz.2.2.1.trans h.2.2.1, hz.2.2.2.1.trans h.2.2.2.1, hz.2.2.2.2.1.trans h.2.2.2.2.1, hz.2.2.2.2.2.trans h.2.2.2.2.2⟩
+    hz.2.2.1.trans h.2.2.1, hz.2.2.2.1.trans h.2.2.2.1, hz.2.2.2.2.1.trans h.2.2.2.2.1,
+    hz.2.2.2.2.2.1.trans h.2.2.2.2.2.1, hz.2.2.2.2.2.2.trans h.2.2.2.2.2.2⟩
 
 /-- The invariant of `finishPass`'s second loop at its place `n`. -/
 abbrev FPInv (x : Stepping) (j n : Nat) (p : Stepping × Nat) : Prop := p.2 = n ∧ FKJ j x p.1
@@ -2325,7 +2489,8 @@ theorem finishPass_keeps (x : Stepping) (j : Nat) (hj : (x.s.tasks.getD j defaul
   unfold finishPass
   refine key _ (forIn_pos (P := FPInv x j) _ _ _ ?_ ?_)
   · have hX : ∀ X : Stepping, FK x X → FPInv x j 0 (X, 0) := fun X h =>
-      ⟨rfl, congrArg (fun l => List.getD l j default) h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2⟩
+      ⟨rfl, congrArg (fun l => List.getD l j default) h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1,
+        h.2.2.2.2.2.1, h.2.2.2.2.2.2⟩
     apply hX
     repeat' ro_step
   · rintro n hn ⟨y, i⟩ ⟨hi, hy⟩
@@ -2364,11 +2529,11 @@ theorem UW.owe {x : Stepping} {kind : EffectKind} {o : Owe} (ho : o.task ≠ T.i
 
 theorem UW.mootOwed {x : Stepping} {m : Owed → Bool} {by_ : Core.Withdrawal} (h : UW A j T x) :
     UW A j T (mootOwed x m by_) := by
-  obtain ⟨h1, h2, h3, h4, h5, -⟩ := mootOwed_frame x m by_
+  obtain ⟨h1, h2, h3, h4, h5, -, hn⟩ := mootOwed_frame x m by_
   refine ⟨?_, ?_, fun o ho => h.2.2.1 o (h5 o ho), ?_⟩
   · unfold KK; rw [h1]; exact h.1
   · rw [h1]; exact h.2.1
-  · rw [roundWaits_of (by rw [h2]) h3 h4]; exact h.2.2.2
+  · rw [roundWaits_of (by rw [h2]) h3 h4 (RoundRunsKept.of_eq hn)]; exact h.2.2.2
 
 theorem UW.forgetRunningAgent {x : Stepping} {task : String} (h : UW A j T x) :
     UW A j T (forgetRunningAgent x task) := by
@@ -2389,7 +2554,7 @@ theorem UW.setAgentWaitFailure {x : Stepping} {episode : Core.EffectID} {failed 
     UW A j T (setAgentWaitFailure x episode failed) := by
   obtain ⟨ws, e⟩ := setAgentWaitFailure_eq x episode failed
   rw [e]
-  exact UW.mk h rfl (KeysKept.refl _) (TJ.refl _ _) (OS.refl _ _) (RWI.same rfl rfl rfl)
+  exact UW.mk h rfl (KeysKept.refl _) (TJ.refl _ _) (OS.refl _ _) (RWI.same rfl rfl rfl rfl)
 
 theorem UW.removeAgentWait {x : Stepping} {i : Nat} (h : UW A j T x) : UW A j T (removeAgentWait x i) := by
   ro_unfold [Workflow.removeAgentWait]
@@ -2489,9 +2654,16 @@ theorem UW.oweRerun {x : Stepping} {ti : Nat} {why : String} (h : UW A j T x)
       exact ⟨h.1, h.2.1, h'.2.2.1, h'.2.2.2⟩
     · exact h
 
-theorem UW.tellMerger {x : Stepping} {ti : Nat} (h : UW A j T x) : UW A j T (tellMerger x ti) := by
-  ro_unfold [Workflow.tellMerger]
+theorem UW.tellMergerApproval {x : Stepping} {ti : Nat} (h : UW A j T x) :
+    UW A j T (tellMergerApproval x ti) := by
+  ro_unfold [Workflow.tellMergerApproval]
   repeat' ro_step
+
+theorem UW.tellMerger {x : Stepping} {ti : Nat} (h : UW A j T (checkMergerApproval x ti).2) :
+    UW A j T (tellMerger x ti) := UW.tellMergerApproval h
+
+-- The sender preserves `UW`; the check needs a separate frame. In an unrestricted stepping it can introduce
+-- a sibling's wait, as `sibling_approval_check_can_make_round_wait` shows.
 
 theorem UW.afterEntry {x : Stepping} {t : Task} {step : LineStep} (h : UW A j T x) (hv : VA A t)
     (hb : t.id ≠ T.id) (hAj : (A.getD j default).id = T.id) : UW A j T (afterEntry x t step) := by
@@ -2507,9 +2679,9 @@ theorem UW.enter {x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff
 
 theorem UW.finishAttested {x : Stepping} (h : UW A j T x) (hT : T.state ≠ TaskPassed) :
     UW A j T (finishAttested x) := by
-  obtain ⟨f1, f2, f3, f4, f5, -⟩ := finishAttested_keeps x j (by rw [h.2.1]; exact hT)
+  obtain ⟨f1, f2, f3, f4, f5, -, fn⟩ := finishAttested_keeps x j (by rw [h.2.1]; exact hT)
   refine ⟨KK.finishAttested h.1, f1.trans h.2.1, fun o ho => h.2.2.1 o (by rw [f2] at ho; exact ho), ?_⟩
-  rw [roundWaits_of (by rw [f3]) f4 f5]
+  rw [roundWaits_of (by rw [f3]) f4 f5 (RoundRunsKept.of_eq fn)]
   exact h.2.2.2
 
 theorem UW.mergeAttested {x : Stepping} {ti : Nat} (h : UW A j T x) (hT : T.state ≠ TaskPassed) :
@@ -2526,10 +2698,12 @@ theorem UW.passAttested {x : Stepping} {ti : Nat} (h : UW A j T x) (hne : ti ≠
 set_option maxHeartbeats 4000000 in
 /-- A move on of a task that is not `T`'s keeps `T` at `j`, owes no start of `T`'s, and leaves `T`'s round not
 waiting on GitHub. -/
-theorem UW.moveOn {x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : UW A j T x)
+theorem UW.moveOnWithApproval {x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    {head : String} {pull : Int64} (h : UW A j T x)
     (hN : (A.map (·.id)).Nodup) (hti : ti < A.length) (hAj : (A.getD j default).id = T.id)
-    (hid : (A.getD ti default).id ≠ T.id) (hT : T.state ≠ TaskPassed) : UW A j T (moveOn x ti c n w) := by
-  ro_unfold [Workflow.moveOn]
+    (hid : (A.getD ti default).id ≠ T.id) (hT : T.state ≠ TaskPassed) :
+    UW A j T (moveOnWithApproval x ti c n w head pull) := by
+  ro_unfold [Workflow.moveOnWithApproval]
   repeat' ro_step
 
 end UWWalk
@@ -2590,7 +2764,7 @@ theorem KN.refl (a : Stepping) : KN a a := ⟨KeysKept.refl _, rfl, [], by simp,
 /-- What a round settled from `a` leaves: a stepping that keeps `a`'s keys and asks no round, or one that does so up to
 a last `roundOpens`. -/
 def OpensLast (a : Stepping) (ti : Nat) (S : Stepping) : Prop :=
-  KN a S ∨ ∃ Y b w, KN a Y ∧ S = roundOpens Y ti b w
+  KN a S ∨ ∃ Y b, KN a Y ∧ S = roundOpens Y ti b
 
 /-- `settleRound` keeps every task's id and episode and asks no round effect, but at its exits through `roundOpens`,
 which come last. -/
@@ -2598,11 +2772,11 @@ theorem settleRound_cases (a X : Stepping) (ti : Nat) (row : Row) (by_ : String)
     (n : Notice) (w : StepRecord) (hX : KN a X) (hN : (a.s.tasks.map (·.id)).Nodup) (hti : ti < a.s.tasks.length) :
     OpensLast a ti (settleRound X ti row by_ «at» c n w) := by
   obtain ⟨hK, hR⟩ := hX
-  ro_unfold [Workflow.settleRound]
+  ro_unfold [Workflow.settleRound, Workflow.tellStuck, Workflow.moveOnWithApproval]
   dsimp only
   repeat' split
   all_goals first
-    | (refine Or.inr ⟨_, _, _, ⟨?_, ?_⟩, rfl⟩ <;> (repeat' ro_step) <;> (repeat' ro_step))
+    | (refine Or.inr ⟨_, _, ⟨?_, ?_⟩, rfl⟩ <;> (repeat' ro_step) <;> (repeat' ro_step))
     | (refine Or.inl ⟨?_, ?_⟩ <;> (repeat' ro_step) <;> (repeat' ro_step))
 
 /-- `roundAfter` is the end of the round obligation (`endRound`) after its input, or after a round settled from its
@@ -2637,12 +2811,11 @@ theorem roundAfter_cases (a X : Stepping) (ti : Nat) (by_ : String) (hX : KN a X
 
 /-- `roundOpens` changes nothing, or asks the round effect where the round runs unanswered (`openRound`'s guard) and
 records its id as the task's `round`. -/
-theorem roundOpens_cases (W : Stepping) (ti : Nat) (b : String) (w : StepRecord) :
-    roundOpens W ti b w = W ∨
+theorem roundOpens_cases (W : Stepping) (ti : Nat) (b : String) :
+    roundOpens W ti b = W ∨
       (Unanswered W.s ti = true ∧
-        roundOpens W ti b w = { (emit W (roundEffect (W.s.tasks.getD ti default) w)).2 with
-          s.tasks := putTask W.s.tasks ti
-            { W.s.tasks.getD ti default with round := (emit W (roundEffect (W.s.tasks.getD ti default) w)).1 } }) := by
+        roundOpens W ti b = { (emit W (roundEffect W.s (W.s.tasks.getD ti default))).2 with
+          s.tasks := putTask W.s.tasks ti { W.s.tasks.getD ti default with round := W.s.lastEffect + 1 } }) := by
   unfold roundOpens
   split
   · unfold openRound
@@ -2654,7 +2827,7 @@ theorem roundOpens_cases (W : Stepping) (ti : Nat) (b : String) (w : StepRecord)
   · exact Or.inl rfl
 
 theorem NR.not_round {K : List KM} {I : String} {x : Stepping} (h : NR K I x) {n : Nat} (hn : K.length = n)
-    {f : Effect} (hf : f ∈ x.effects.drop n) : f.kind ≠ EffectRound := by
+    {f : Effect} (hf : f ∈ x.effects.drop n) : ¬ RoundOpen f := by
   obtain ⟨-, ks, he, hk⟩ := h
   have h1 : km f ∈ (x.effects.drop n).map km := List.mem_map_of_mem hf
   rw [List.map_drop, he, ← hn, List.drop_left] at h1
@@ -2682,9 +2855,9 @@ def AfterWait (a : Stepping) (ti : Nat) (out : Stepping) : Prop :=
       Moots (out.effects.drop a.effects.length) (roundMoot a.s.issue (a.s.tasks.getD ti default))) ∧
     ((out.s.tasks.getD ti default).round = 0 ∨
       (out.s.tasks.getD ti default).round = (a.s.tasks.getD ti default).round ∨
-      ∃ f ∈ out.effects.drop a.effects.length, f.kind = EffectRound ∧ f.id = (out.s.tasks.getD ti default).round) ∧
-    (∀ f ∈ out.effects.drop a.effects.length, f.kind = EffectRound →
-      Unanswered out.s ti = true ∧ (out.s.tasks.getD ti default).round = f.id)
+      ∃ f ∈ out.effects.drop a.effects.length, RoundOpen f ∧ f.«open».episode = (out.s.tasks.getD ti default).round) ∧
+    (∀ f ∈ out.effects.drop a.effects.length, RoundOpen f →
+      Unanswered out.s ti = true ∧ (out.s.tasks.getD ti default).round = f.«open».episode)
 
 /-- The end of the round obligation after a stepping that keeps `a`'s keys and asks no round. -/
 theorem endRound_kept (a Z : Stepping) (ti : Nat) (hti : ti < a.s.tasks.length) (hZ : KN a Z) :
@@ -2714,11 +2887,12 @@ theorem endRound_kept (a Z : Stepping) (ti : Nat) (hti : ti < a.s.tasks.length) 
 /-- The end of the round obligation after a round effect `f` was asked last, from a stepping `Y` that keeps `a`'s keys
 and asks no round, where the round runs unanswered: it changes nothing. -/
 theorem endRound_fired (a Y Z : Stepping) (ti : Nat) (f : Effect) (hY : KN a Y)
-    (hZt : Z.s.tasks.getD ti default = { Y.s.tasks.getD ti default with round := f.id })
+    (hZt : Z.s.tasks.getD ti default = { Y.s.tasks.getD ti default with round := f.«open».episode })
     (hZl : ti < Z.s.tasks.length) (hu : Unanswered Y.s ti = true) (ho : Z.s.owed = Y.s.owed)
     (hr : Z.s.rows = Y.s.rows) (hp : Z.s.pullRequest = Y.s.pullRequest) (hl : Z.s.linked = Y.s.linked)
-    (hZe : Z.effects = Y.effects ++ [f]) (hf : f.kind = EffectRound) : AfterWait a ti (endRound Z ti) := by
-  have hZu : Unanswered Z.s ti = true := (unanswered_congr hZt ho hr hp hl).trans hu
+    (hn : Z.s.runs = Y.s.runs) (hZe : Z.effects = Y.effects ++ [f]) (hf : RoundOpen f) :
+    AfterWait a ti (endRound Z ti) := by
+  have hZu : Unanswered Z.s ti = true := (unanswered_congr hZt ho hr hp hl hn).trans hu
   have hout : endRound Z ti = Z := ((endRound_round Z ti hZl).2.2.2.2.2 hZu).1
   rw [hout]
   have hle : a.effects.length ≤ Y.effects.length := by
@@ -2740,15 +2914,15 @@ theorem endRound_fired (a Y Z : Stepping) (ti : Nat) (f : Effect) (hY : KN a Y)
 /-- The end of the round obligation after a round settled from `a` (`OpensLast`). -/
 theorem endRound_opensLast (a Z : Stepping) (ti : Nat) (hti : ti < a.s.tasks.length) (hc : OpensLast a ti Z) :
     AfterWait a ti (endRound Z ti) := by
-  rcases hc with hZ | ⟨Y, b, w, hY, rfl⟩
+  rcases hc with hZ | ⟨Y, b, hY, rfl⟩
   · exact endRound_kept a Z ti hti hZ
-  rcases roundOpens_cases Y ti b w with e | ⟨hu, e⟩
+  rcases roundOpens_cases Y ti b with e | ⟨hu, e⟩
   · rw [e]
     exact endRound_kept a Y ti hti hY
   · rw [e]
     have htY : ti < Y.s.tasks.length := by have := hY.1.1; omega
-    exact endRound_fired a Y _ ti { roundEffect (Y.s.tasks.getD ti default) w with id := Y.s.lastEffect + 1 } hY
-      (getD_set_self htY) (by simpa [putTask] using htY) hu rfl rfl rfl rfl rfl rfl
+    exact endRound_fired a Y _ ti { roundEffect Y.s (Y.s.tasks.getD ti default) with id := Y.s.lastEffect + 1 } hY
+      (getD_set_self htY) (by simpa [putTask] using htY) hu rfl rfl rfl rfl rfl rfl ⟨rfl, rfl⟩
 
 /-- CoreDeletions-2's 4acf7572 (Go `approval.go:676-701` at ee7c1f79): after a pull-request event `roundAfter` asks no
 `read_merge_state`, at any fact, whatever the round's settle does: the engine's `askMergeState` asks each read a fact
@@ -2771,15 +2945,11 @@ theorem roundAfter_asks_no_read (st : Stepping) (ti : Nat) (by_ : String) :
     · rw [hX]
       exact NoRead.mk h rfl rfl
 
-/-- The pull request event settles the round of its task (S3's widened event, `roundEvent`'s `roundAfter`): the event
-names a task of the state and a cause; it is no fact only the review round reads of a task whose round neither stands
-nor is held (`roundOnly`, `roundEvent`'s first guard, Go 8b3e3a2f: such a fact changes nothing); the task is not at
-implementing with a change of its pull request (the implementing gate's own event, `pullRequestEvent`, which settles no
-round, as does the event of cause ""); and it is not a passed task whose work is on main (`roundEvent` writes the round's
-own record there and settles nothing: no step changes such a task except to close it, LEGION 2026-12-17 22:52Z).
-Restated for Go 8b3e3a2f (old form: without the second conjunct). -/
+/-- The pull request event reaches `roundAfter`: it finds a task, carries a settlement cause (not a raw review
+or deferred-review expiry), and passes the guards for that task's standing. -/
 def SettlesRound (s : State) (p : PullRequestEvent) : Prop :=
   (taskIndex s.tasks p.task).2 = true ∧ p.cause ≠ "" ∧ p.cause ≠ CauseReview ∧
+    p.cause ≠ CauseDeferredReviewExpired ∧
     (roundOnly p.cause && !roundStands (s.tasks.getD (taskIndex s.tasks p.task).1 default) &&
       !roundHeld (s.tasks.getD (taskIndex s.tasks p.task).1 default)) = false ∧
     standing (s.tasks.getD (taskIndex s.tasks p.task).1 default) ≠ Implementing ∧
@@ -2788,26 +2958,57 @@ def SettlesRound (s : State) (p : PullRequestEvent) : Prop :=
 
 instance (s : State) (p : PullRequestEvent) : Decidable (SettlesRound s p) := by unfold SettlesRound; infer_instance
 
+private theorem expiry_notices (s : State) (at_ : Core.Time) (t : Task) (row : Row) :
+    let out := tellDeferredReviewExpired { s, effects := [], «at» := at_ } t row at_
+    out.s.tasks = s.tasks ∧ ∀ f ∈ out.effects, f.kind = EffectNotice := by
+  unfold tellDeferredReviewExpired tellStuck
+  split
+  · split
+    · unfold tellStuckMergeState
+      simp only [Id.run, pure, bind, beq_self_eq_true, ↓reduceIte]
+      repeat' split
+      all_goals simp [emit]
+    · unfold stuckRound
+      simp only [Id.run, pure, bind]
+      repeat' split
+      all_goals simp [emit]
+  · exact ⟨rfl, by simp⟩
+
+/-- Deferred-review expiry can add a notice, but it does not move a task or open, end or read a round. -/
+theorem pullRequestStep_expiry_notices (s : State) (at_ : Core.Time) (p : PullRequestEvent)
+    (hc : p.cause = CauseDeferredReviewExpired) :
+    (pullRequestStep s at_ p).1.tasks = s.tasks ∧
+      ∀ f ∈ (pullRequestStep s at_ p).2, f.kind = EffectNotice := by
+  have h0 : (CauseDeferredReviewExpired == "") = false := by decide
+  have h1 : (CauseDeferredReviewExpired == CauseReview) = false := by decide
+  simp only [pullRequestStep, roundEvent, hc, h0, h1, Bool.false_eq_true, beq_self_eq_true,
+    ↓reduceIte, Id.run, pure, bind]
+  split
+  · exact ⟨rfl, by simp⟩
+  · split
+    · exact expiry_notices _ _ _ _
+    · exact ⟨rfl, by simp⟩
+
 theorem pullRequestStep_settles (s : State) (at_ : Core.Time) (p : PullRequestEvent) (h : SettlesRound s p)
     (hN : (s.tasks.map (·.id)).Nodup) :
     ∃ Y b, KN { s, effects := [], «at» := at_ } Y ∧
       pullRequestStep s at_ p =
         ((roundAfter Y (taskIndex s.tasks p.task).1 b).s, (roundAfter Y (taskIndex s.tasks p.task).1 b).effects) := by
-  obtain ⟨hf, hc, hreview, hk, hi, hm⟩ := h
+  obtain ⟨hf, hc, hreview, hexpired, hk, hi, hm⟩ := h
   have hc' : (p.cause == "") = false := by simpa using hc
   have hreview' : (p.cause == CauseReview) = false := by simpa using hreview
+  have hexpired' : (p.cause == CauseDeferredReviewExpired) = false := by simpa using hexpired
   have hi' : (standing (s.tasks.getD (taskIndex s.tasks p.task).1 default) == Implementing) = false :=
     beq_eq_false_iff_ne.mpr hi
   have hm' : (onMain (s.tasks.getD (taskIndex s.tasks p.task).1 default) &&
       stepsPassed (s.tasks.getD (taskIndex s.tasks p.task).1 default)) = false := by
     cases h1 : onMain (s.tasks.getD (taskIndex s.tasks p.task).1 default) <;>
       cases h2 : stepsPassed (s.tasks.getD (taskIndex s.tasks p.task).1 default) <;> simp_all
-  have hR : NR (([] : List Effect).map km) s.issue { s, effects := [], «at» := at_ } :=
-    ⟨rfl, [], by simp, by simp⟩
+  have hR := NR.empty s at_
   unfold pullRequestStep
   rw [ite_eq_right (by rw [hc']; decide)]
   ro_unfold [Workflow.roundEvent]
-  simp only [hreview', hf, hk, hi', hm', Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+  simp only [hreview', hf, hexpired', hk, hi', hm', Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   exact ⟨_, _, ⟨KK.changeOn (KeysKept.refl _), NR.changeOn hR⟩, rfl⟩
 
 theorem step_pull (s : State) (e : Event) (h : e.kind = EventPullRequest) :
@@ -2826,8 +3027,8 @@ def PullRequestRoundOK (s : State) (ti : Nat) (out : State × List Effect) : Pro
   (Unanswered out.1 ti = false → (out.1.tasks.getD ti default).round = 0) ∧
     ((s.tasks.getD ti default).round ≠ 0 → Unanswered out.1 ti = false →
       Moots out.2 (roundMoot s.issue (s.tasks.getD ti default))) ∧
-    (∀ f ∈ out.2, f.kind = EffectRound →
-      Unanswered out.1 ti = true ∧ (out.1.tasks.getD ti default).round = f.id)
+    (∀ f ∈ out.2, RoundOpen f →
+      Unanswered out.1 ti = true ∧ (out.1.tasks.getD ti default).round = f.«open».episode)
 
 /-- (c) at the reviewer's completion, `out` the stepping the completion's lines of `report` leave from `st`, its task at
 `ti` (`t'`): where its round no longer runs unanswered, it holds no episode; it holds no episode or the one of the
@@ -2836,9 +3037,9 @@ report); and every round effect asked is for a round that runs unanswered, whose
 def CompletionRoundOK (st : Stepping) (ti : Nat) (out : Stepping) : Prop :=
   (Unanswered out.s ti = false → (out.s.tasks.getD ti default).round = 0) ∧
     ((out.s.tasks.getD ti default).round = 0 ∨
-      ∃ f ∈ out.effects.drop st.effects.length, f.kind = EffectRound ∧ f.id = (out.s.tasks.getD ti default).round) ∧
-    (∀ f ∈ out.effects.drop st.effects.length, f.kind = EffectRound →
-      Unanswered out.s ti = true ∧ (out.s.tasks.getD ti default).round = f.id)
+      ∃ f ∈ out.effects.drop st.effects.length, RoundOpen f ∧ f.«open».episode = (out.s.tasks.getD ti default).round) ∧
+    (∀ f ∈ out.effects.drop st.effects.length, RoundOpen f →
+      Unanswered out.s ti = true ∧ (out.s.tasks.getD ti default).round = f.«open».episode)
 
 theorem pullRequestStep_round (s : State) (at_ : Core.Time) (p : PullRequestEvent)
     (hN : (s.tasks.map (·.id)).Nodup) (h : SettlesRound s p) :
@@ -2862,23 +3063,33 @@ theorem map_set_getD {α β : Type} [Inhabited α] (l : List α) (f : α → β)
     simp [List.getD_eq_getElem?_getD, hl]
   · rfl
 
+/-- Clearing a round returns the old episode, clears that task's slot, and emits nothing. -/
+theorem clearRound_frame (st : Stepping) (ti : Nat) (hti : ti < st.s.tasks.length) :
+    (clearRound st ti).1 = (st.s.tasks.getD ti default).round ∧
+    ((clearRound st ti).2.s.tasks.getD ti default).round = 0 ∧
+    (clearRound st ti).2.effects = st.effects ∧ (clearRound st ti).2.s.issue = st.s.issue ∧
+    (clearRound st ti).2.s.tasks.length = st.s.tasks.length ∧
+    ((clearRound st ti).2.s.tasks.map (·.id)) = st.s.tasks.map (·.id) := by
+  unfold clearRound
+  split
+  · rename_i hz
+    have hzero : (st.s.tasks.getD ti default).round = 0 := by simpa using hz
+    exact ⟨hzero.symm, hzero, rfl, rfl, rfl, rfl⟩
+  · refine ⟨rfl, ?_, rfl, rfl, by simp [putTask], ?_⟩
+    · exact congrArg Task.round (getD_set_self hti)
+    · rw [putTask, List.map_set]
+      exact map_set_getD st.s.tasks (·.id) ti
+
 theorem completion_round (st : Stepping) (ti : Nat) (row : Row) («at» : Core.Time) (c : Handoff) (n : Notice)
     (w : StepRecord) (hN : (st.s.tasks.map (·.id)).Nodup) (hti : ti < st.s.tasks.length) :
-    CompletionRoundOK st ti (endRound (settleRound (clearRound st ti) ti row byCompletion «at» c n w) ti) := by
-  have hCl : (clearRound st ti).s.tasks.length = st.s.tasks.length := by simp [clearRound, putTask]
-  have hCN : ((clearRound st ti).s.tasks.map (·.id)).Nodup := by
-    have e : (clearRound st ti).s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
-      show (st.s.tasks.set ti { st.s.tasks.getD ti default with round := 0 }).map (·.id) = _
-      rw [List.map_set]
-      exact map_set_getD st.s.tasks (·.id) ti
-    rw [e]; exact hN
-  have hCt : ti < (clearRound st ti).s.tasks.length := by omega
-  have hC0 : ((clearRound st ti).s.tasks.getD ti default).round = 0 := by
-    show ((st.s.tasks.set ti { st.s.tasks.getD ti default with round := 0 }).getD ti default).round = 0
-    rw [getD_set_self hti]
-  have hc := settleRound_cases (clearRound st ti) (clearRound st ti) ti row byCompletion «at» c n w
+    CompletionRoundOK st ti (endRound (settleRound (clearRound st ti).2 ti row byCompletion «at» c n w) ti) := by
+  obtain ⟨-, hC0, he, -, hl, hids⟩ := clearRound_frame st ti hti
+  have hCN : ((clearRound st ti).2.s.tasks.map (·.id)).Nodup := by rw [hids]; exact hN
+  have hCt : ti < (clearRound st ti).2.s.tasks.length := by rw [hl]; exact hti
+  have hc := settleRound_cases (clearRound st ti).2 (clearRound st ti).2 ti row byCompletion «at» c n w
     (KN.refl _) hCN hCt
-  obtain ⟨h1, -, h3, h4⟩ := endRound_opensLast (clearRound st ti) _ ti hCt hc
+  obtain ⟨h1, -, h3, h4⟩ := endRound_opensLast (clearRound st ti).2 _ ti hCt hc
+  rw [he] at h3 h4
   refine ⟨h1, ?_, h4⟩
   rcases h3 with h3 | h3 | h3
   · exact Or.inl h3
@@ -2935,7 +3146,7 @@ def reviewerReport : Report :=
   { (default : Report) with
     key := "reviewer-1", claim := reviewerClaim, role := Reviewer, task := "a", generation := 3,
     serving := 3, entry := 1, commit := "h2", body := "{}", record := "rec", version := 1,
-    session := "s" }
+    session := "s", verdict := VerdictPass }
 
 /-- A review of `acme/app#7` at `h2` of `state`, by the review App for the reviewer's claim and entry 1. -/
 def review (state : String) : Review :=
@@ -2956,53 +3167,72 @@ def open7 : State := state 7 (pull "") [reviewRow]
 end Witness
 
 open Witness
+/-- The raw `Stepping` frame cannot promise that a sibling's merge approval check leaves this round free.
+Both tasks completed reviews at the same commit. The loaded pull request names `a`, but entering `b`'s
+merge checks that shared record against `b`'s completion. -/
+theorem sibling_approval_check_can_make_round_wait :
+    let a := task 7
+    let b := { task 0 with id := "b", «at» := 3 }
+    let row := { reviewRow with verdict := VerdictPass,
+      decision := { (default : ReviewDecision) with state := DecisionApproved, head := "h2", entry := 1 } }
+    let s := { state 7 { conflictPull with task := "a", approval := { yes := true, head := "old" } }
+      [row, { row with task := "b" }] with tasks := [a, b] }
+    let x : Stepping := { s, effects := [], «at» := 300 }
+    let out := afterEntry x b merger
+    Unanswered x.s 0 = true ∧ out.s.pullRequest.approval = { yes := true, head := "h2" } ∧
+      roundWaits out.s a = true ∧ (out.s.tasks.getD 0 default).round = 7 := by
+  decide +kernel
 
-/-- (c), the completion whose round waits on GitHub: the reviewer's completion at the head GitHub reports conflicting
-defers its notice to GitHub's merge state; the task held episode 5 from an earlier completion. After the step it
-holds none, its round waits on GitHub, and the step asked only the read of the merge state: no round effect. -/
+
+/-- The reviewer's completion at a conflicting head asks for a merge-state read, closes the answered episode,
+and opens no replacement while the round waits on GitHub. -/
 theorem witness_completion_waits :
     let s := state 5 conflictPull []
     let out := step s (NewReport 200 reviewerReport)
     roundWaits out.1 (out.1.tasks.getD 0 default) = true ∧ (out.1.tasks.getD 0 default).round = 0 ∧
-      out.2.map (·.kind) = [EffectReadMergeState] := by
+      out.2.map (·.kind) = [EffectReadMergeState, EffectClose] := by
   decide +kernel
 
-/-- Main's moot at the completion, refuted: the episode 5 the task held before the reviewer's completion is not
-mooted among the step's effects. It is cleared (`clearRound`): the composed route closes it on the report it takes
-(`core/workflow/doc.go:305-306`), so (c) states the clear at the completion, the moot at the pull request event. -/
+/-- The reviewer's completion closes the episode it answered rather than mooting it. -/
 theorem completion_clears_without_moot :
     let s := state 5 conflictPull []
     let out := step s (NewReport 200 reviewerReport)
     (s.tasks.getD 0 default).round = 5 ∧ (out.1.tasks.getD 0 default).round = 0 ∧
-      ¬ Moots out.2 (roundMoot s.issue (s.tasks.getD 0 default)) := by
+      ¬ Moots out.2 (roundMoot s.issue (s.tasks.getD 0 default)) ∧
+      (out.2.getLast?).map (·.close) =
+        some { kind := ObligationRound, subject := roundSubject s.issue "a", episode := 5, outcome := Core.Answered } := by
   decide +kernel
 
-/-- (c), the completion whose round runs unanswered: no decision, the head not conflicting: the step asks the round
-effect, the task holds its id, and the round stands and does not wait on GitHub. -/
+/-- A review completion without a pull request opens an unanswered round. -/
 theorem witness_completion_opens :
-    let out := step (state 0 (pull "clean") []) (NewReport 200 reviewerReport)
+    let out := step (state 0 default []) (NewReport 200 reviewerReport)
     (out.1.tasks.getD 0 default).round ≠ 0 ∧ roundStands (out.1.tasks.getD 0 default) = true ∧
       roundWaits out.1 (out.1.tasks.getD 0 default) = false ∧
-      ∃ f ∈ out.2, f.kind = EffectRound ∧ f.id = (out.1.tasks.getD 0 default).round := by
+      ∃ f ∈ out.2, RoundOpen f ∧ f.«open».workLimit = Core.StartBound ∧
+        f.«open».episode = (out.1.tasks.getD 0 default).round := by
   decide +kernel
 
-/-- (c), a review event that approves the head so the round waits on GitHub: the episode 7 the task held is mooted,
-the task holds none, and the step asks the read of the merge state. -/
+/-- A pull-request fact finds a recorded approval waiting on merge state; it moots the old episode. -/
 theorem witness_review_waits :
-    let e := reviewEvent (review DecisionApproved)
-    let out := step open7 e
-    (open7.tasks.map (·.id)).Nodup ∧ SettlesRound open7 e.pullRequest ∧
+    let row := { reviewRow with verdict := VerdictPass,
+      decision := { (default : ReviewDecision) with state := DecisionApproved, head := "h2", entry := 1 } }
+    let s := state 7 { conflictPull with approval := { yes := true, head := "h2" } } [row]
+    let e := NewPullRequest 300 { task := "a", pullRequest := conflictPull, cause := "checks" }
+    let out := step s e
+    (s.tasks.map (·.id)).Nodup ∧ SettlesRound s e.pullRequest ∧
       roundWaits out.1 (out.1.tasks.getD 0 default) = true ∧ (out.1.tasks.getD 0 default).round = 0 ∧
-      Moots out.2 (roundMoot open7.issue (open7.tasks.getD 0 default)) := by
+      Moots out.2 (roundMoot s.issue (s.tasks.getD 0 default)) := by
   decide +kernel
 
-/-- (c), a review event at which a decision at the head returns the task (a request for changes): it no longer stands
-at its round, holds no episode, and the episode 7 is mooted. -/
+/-- A pull-request fact finds a recorded rejection that returns the task. The task leaves its round and moots the
+old episode. -/
 theorem witness_review_returns :
-    let e := reviewEvent (review DecisionChangesRequested)
-    let out := step open7 e
-    SettlesRound open7 e.pullRequest ∧ roundStands (out.1.tasks.getD 0 default) = false ∧
-      (out.1.tasks.getD 0 default).round = 0 ∧ Moots out.2 (roundMoot open7.issue (open7.tasks.getD 0 default)) := by
+    let row := { reviewRow with verdict := VerdictFail,
+      decision := { (default : ReviewDecision) with state := DecisionChangesRequested, head := "h2", entry := 1 } }
+    let s := state 7 (pull "") [row]
+    let out := step s changeEvent
+    SettlesRound s changeEvent.pullRequest ∧ roundStands (out.1.tasks.getD 0 default) = false ∧
+      (out.1.tasks.getD 0 default).round = 0 ∧ Moots out.2 (roundMoot s.issue (s.tasks.getD 0 default)) := by
   decide +kernel
 
 /-- (c), a round still running unanswered: a change of the pull request that decides nothing leaves the round standing
@@ -3144,16 +3374,16 @@ theorem rejoinAttester_frame (x : Stepping) (k : Nat) :
       (rejoinAttester x k).s.pullRequest = x.s.pullRequest ∧
       ((rejoinAttester x k).s.linked = x.s.linked ∨
         (rejoinAttester x k).s.linked = withoutLinkedDecisions x.s.linked) ∧
-      (rejoinAttester x k).s.issue = x.s.issue := by
-  obtain ⟨m1, m2, m3, m4, m5, m6⟩ :=
+      (rejoinAttester x k).s.issue = x.s.issue ∧ (rejoinAttester x k).s.runs = x.s.runs := by
+  obtain ⟨m1, m2, m3, m4, m5, m6, mn⟩ :=
     mootOwed_frame x (fun o => o.task == (x.s.tasks.getD k default).id) Core.EntrySuperseded
   rcases rejoinAttester_shape x k with e | ⟨t', L, rows, linked, e, ht', hrw, hli⟩
   · rw [e]
-    exact ⟨rfl, fun _ _ => rfl, rfl, fun _ h => h, fun _ _ _ _ => rfl, rfl, Or.inl rfl, rfl⟩
+    exact ⟨rfl, fun _ _ => rfl, rfl, fun _ h => h, fun _ _ _ _ => rfl, rfl, Or.inl rfl, rfl, rfl⟩
   · rw [e]
     dsimp only
     refine ⟨by simp only [putTask, List.length_set]; rw [m1], fun i hi => ?_, ?_, m5,
-      fun id hid p role => (hrw id hid p role).trans (by rw [m2]), m3, by rw [← m4]; exact hli, m6⟩
+      fun id hid p role => (hrw id hid p role).trans (by rw [m2]), m3, by rw [← m4]; exact hli, m6, mn⟩
     · simp only [putTask]
       rw [List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hi), ← List.getD_eq_getElem?_getD, m1]
     · simp only [putTask]
@@ -3183,7 +3413,7 @@ rejoin, a move on of a task that runs and waits for its attestation, or nothing.
 theorem settlePass_cases (Q : Stepping → Prop) (st : Stepping) (h0 : Q st) (hf : Q (finishAttested st))
     (hr : ∀ t ∈ (finishAttested st).s.tasks, ∀ y, Q y → Q (rejoinAttester y (taskIndex y.s.tasks t.id).1))
     (hm : ∀ t ∈ (finishAttested st).s.tasks, t.state = TaskRunning → t.wait = WaitAttestation →
-      ∀ y c n w, Q y → Q (moveOn y (taskIndex y.s.tasks t.id).1 c n w)) :
+      ∀ y c n w head pull, Q y → Q (moveOnWithApproval y (taskIndex y.s.tasks t.id).1 c n w head pull)) :
     Q (settlePass st) := by
   ro_unfold [Workflow.settlePass]
   split
@@ -3198,7 +3428,7 @@ theorem settlePass_cases (Q : Stepping → Prop) (st : Stepping) (h0 : Q st) (hf
     all_goals first
       | exact hy
       | exact hr t ht y hy
-      | (refine hm t ht ?_ ?_ y _ _ _ hy <;> simp_all)
+      | (refine hm t ht ?_ ?_ y _ _ _ _ _ hy <;> simp_all)
 
 /-- What the settle of the attestations does: its pass, again until a pass is quiet, each pass the finish, then for
 each task of that pass's finish a rejoin, a move on of a task that runs and waits for its attestation, or nothing. -/
@@ -3206,7 +3436,7 @@ theorem settleAttestations_cases (Q : Stepping → Prop) (st : Stepping) (h0 : Q
     (hf : ∀ x, Q x → Q (finishAttested x))
     (hr : ∀ x, Q x → ∀ t ∈ (finishAttested x).s.tasks, ∀ y, Q y → Q (rejoinAttester y (taskIndex y.s.tasks t.id).1))
     (hm : ∀ x, Q x → ∀ t ∈ (finishAttested x).s.tasks, t.state = TaskRunning → t.wait = WaitAttestation →
-      ∀ y c n w, Q y → Q (moveOn y (taskIndex y.s.tasks t.id).1 c n w)) :
+      ∀ y c n w head pull, Q y → Q (moveOnWithApproval y (taskIndex y.s.tasks t.id).1 c n w head pull)) :
     Q (settleAttestations st) :=
   SettleRepeat.settle_inv Q (fun x hx => settlePass_cases Q x hx (hf x hx) (hr x hx) (hm x hx)) st h0
 
@@ -3279,26 +3509,24 @@ theorem NR.moots {I : String} {x y : Stepping} (hR : NR (x.effects.map km) I y) 
     simp only [km] at this
     rw [this, hm]
 
-/-- A round effect among `y`'s effects from `n` on was among `x`'s, by kind and id, where the effects `y` added are
-none a round effect. -/
+/-- A round open among `y`'s effects from `n` on has the same open payload as one among `x`'s. -/
 theorem NR.old {I : String} {x y : Stepping} (hR : NR (x.effects.map km) I y) {n : Nat} (hn : n ≤ x.effects.length)
-    {f : Effect} (hf : f ∈ y.effects.drop n) (hk : f.kind = EffectRound) :
-    ∃ g ∈ x.effects.drop n, g.kind = EffectRound ∧ g.id = f.id := by
+    {f : Effect} (hf : f ∈ y.effects.drop n) (hk : RoundOpen f) :
+    ∃ g ∈ x.effects.drop n, RoundOpen g ∧ g.«open» = f.«open» := by
   obtain ⟨-, ks, he, hks⟩ := hR
   have h1 : km f ∈ (y.effects.drop n).map km := List.mem_map_of_mem hf
   rw [List.map_drop, he, List.drop_append_of_le_length (by simpa using hn), ← List.map_drop] at h1
   rcases List.mem_append.mp h1 with h1 | h1
   · obtain ⟨g, hg, hgk⟩ := List.mem_map.mp h1
     refine ⟨g, hg, ?_, ?_⟩
-    · have := congrArg (·.1) hgk
-      simp only [km] at this
-      rw [this, hk]
+    · change IsRoundOpen (km g)
+      rwa [hgk]
     · have := congrArg (·.2.2) hgk
       simp only [km] at this
       exact this
   · exact absurd hk (hks _ h1)
 
-theorem NR.none {I : String} {y : Stepping} (h : NR [] I y) : ∀ f ∈ y.effects, f.kind ≠ EffectRound := by
+theorem NR.none {I : String} {y : Stepping} (h : NR [] I y) : ∀ f ∈ y.effects, ¬ RoundOpen f := by
   intro f hf
   obtain ⟨-, ks, he, hk⟩ := h
   have : km f ∈ y.effects.map km := List.mem_map_of_mem hf
@@ -3365,9 +3593,9 @@ theorem RM.settlePass {A : List Task} {I : String} {n : Nat} {x : Stepping} (h :
       NR.finishAttested ⟨hI, [], by simp, by simp⟩⟩
   · rintro t ht y ⟨hy, hyR⟩
     exact ⟨RM.rejoin hy hyR.1 (hlt t ht y hy), NR.rejoinAttester hyR⟩
-  · rintro t ht - - y c n' w ⟨hy, hyR⟩
-    exact ⟨RM.step hy (KK.moveOn (KeysKept.refl _) (hids y hy) (hlt t ht y hy))
-      (NR.moveOn ⟨rfl, [], by simp, by simp⟩), NR.moveOn hyR⟩
+  · rintro t ht - - y c n' w head pull ⟨hy, hyR⟩
+    exact ⟨RM.step hy (KK.moveOnWithApproval (KeysKept.refl _) (hids y hy) (hlt t ht y hy))
+      (NR.moveOnWithApproval ⟨rfl, [], by simp, by simp⟩), NR.moveOnWithApproval hyR⟩
 
 /-- The settle of the attestations, its pass again until a pass is quiet, keeps `RM` and adds no round effect: each
 pass keeps `RM` and adds none to the effects the pass before it left. -/
@@ -3452,18 +3680,18 @@ theorem settlePass_keeps_unanswered (B : Stepping) (ti : Nat) (hN : (B.s.tasks.m
           (NR.finishAttested ⟨rfl, [], by simp, by simp⟩),
         (NR.finishAttested (K := B.effects.map km) (I := B.s.issue) ⟨rfl, [], by simp, by simp⟩).1,
         Or.inr ⟨hS.1.trans hT, fun o ho => howed o (by rw [hS.2.1] at ho; exact ho), ?_⟩⟩
-      rw [roundWaits_of (by rw [hS.2.2.1]) hS.2.2.2.1 hS.2.2.2.2.1]
+      rw [roundWaits_of (by rw [hS.2.2.1]) hS.2.2.2.1 hS.2.2.2.2.1 (RoundRunsKept.of_eq hS.2.2.2.2.2.2)]
       exact hrw
     · rintro t ht y ⟨hy, hyi, hyP⟩
       have hk := (hlt t ht y ⟨hy, hyi, hyP⟩).1
-      refine ⟨RM.rejoin hy hyi hk, (rejoinAttester_frame y _).2.2.2.2.2.2.2.trans hyi, ?_⟩
+      refine ⟨RM.rejoin hy hyi hk, (rejoinAttester_frame y _).2.2.2.2.2.2.2.1.trans hyi, ?_⟩
       by_cases hki : (taskIndex y.s.tasks t.id).1 = ti
       · rw [hki] at hk ⊢
         rcases rejoinAttester_round y ti hk with e | ⟨h0, -⟩
         · rw [e]
           exact hyP
         · exact Or.inl h0
-      · obtain ⟨-, f2, -, f4, f5, f6, f7, -⟩ := rejoinAttester_frame y (taskIndex y.s.tasks t.id).1
+      · obtain ⟨-, f2, -, f4, f5, f6, f7, -, fn⟩ := rejoinAttester_frame y (taskIndex y.s.tasks t.id).1
         rw [f2 ti (Ne.symm hki)]
         rcases hyP with h0 | ⟨h1, h2, h3⟩
         · exact Or.inl h0
@@ -3480,14 +3708,14 @@ theorem settlePass_keeps_unanswered (B : Stepping) (ti : Nat) (hN : (B.s.tasks.m
             rw [e1] at e2
             exact hki (Prod.mk.inj e2).1.symm
           refine Or.inr ⟨h1, fun o ho => h2 o (f4 o ho), ?_⟩
-          exact roundWaits_without (f5 T.id hTne _ _) f6 f7 h3
-    · rintro t ht - htw y c' n' w' ⟨hy, hyi, hyP⟩
+          exact roundWaits_without (f5 T.id hTne _ _) f6 f7 (RoundRunsKept.of_eq fn) h3
+    · rintro t ht - htw y c' n' w' head pull ⟨hy, hyi, hyP⟩
       obtain ⟨hk, hkf⟩ := hlt t ht y ⟨hy, hyi, hyP⟩
       have hNy' := hNy y ⟨hy, hyi, hyP⟩
-      have hK : KK y.s.tasks (moveOn y (taskIndex y.s.tasks t.id).1 c' n' w') :=
-        KK.moveOn (KeysKept.refl _) hNy' hk
-      refine ⟨RM.step hy hK (NR.moveOn ⟨rfl, [], by simp, by simp⟩),
-        (NR.moveOn (K := y.effects.map km) (I := y.s.issue) ⟨rfl, [], by simp, by simp⟩).1.trans hyi, ?_⟩
+      have hK : KK y.s.tasks (moveOnWithApproval y (taskIndex y.s.tasks t.id).1 c' n' w' head pull) :=
+        KK.moveOnWithApproval (KeysKept.refl _) hNy' hk
+      refine ⟨RM.step hy hK (NR.moveOnWithApproval ⟨rfl, [], by simp, by simp⟩),
+        (NR.moveOnWithApproval (K := y.effects.map km) (I := y.s.issue) ⟨rfl, [], by simp, by simp⟩).1.trans hyi, ?_⟩
       rcases hyP with h0 | ⟨h1, h2, h3⟩
       · left
         rw [(KeysKept.getD hK ti).2]
@@ -3517,8 +3745,8 @@ theorem settlePass_keeps_unanswered (B : Stepping) (ti : Nat) (hN : (B.s.tasks.m
         have hid : (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default).id ≠ T.id := by
           rw [taskIndex_found hkf]
           exact htid
-        have hU' : UW y.s.tasks ti T (moveOn y (taskIndex y.s.tasks t.id).1 c' n' w') :=
-          UW.moveOn ⟨KeysKept.refl _, h1, h2, h3⟩ hNy' hk (by rw [h1]) hid hTp
+        have hU' : UW y.s.tasks ti T (moveOnWithApproval y (taskIndex y.s.tasks t.id).1 c' n' w' head pull) :=
+          UW.moveOnWithApproval ⟨KeysKept.refl _, h1, h2, h3⟩ hNy' hk (by rw [h1]) hid hTp
         exact ⟨hU'.2.1, hU'.2.2.1, hU'.2.2.2⟩
   obtain ⟨-, -, hfin⟩ := hP
   rcases hfin with h0 | ⟨h1, h2, h3⟩
@@ -3559,10 +3787,10 @@ theorem endRound_basics (x : Stepping) (ti : Nat) :
   · exact ⟨by simp [emit], rfl, ids_putTask_round _ _ _⟩
   · exact ⟨Nat.le_refl _, rfl, rfl⟩
 
-theorem roundOpens_basics (Y : Stepping) (ti : Nat) (b : String) (w : StepRecord) :
-    Y.effects.length ≤ (roundOpens Y ti b w).effects.length ∧ (roundOpens Y ti b w).s.issue = Y.s.issue ∧
-      (roundOpens Y ti b w).s.tasks.map (·.id) = Y.s.tasks.map (·.id) := by
-  rcases roundOpens_cases Y ti b w with e | ⟨-, e⟩
+theorem roundOpens_basics (Y : Stepping) (ti : Nat) (b : String) :
+    Y.effects.length ≤ (roundOpens Y ti b).effects.length ∧ (roundOpens Y ti b).s.issue = Y.s.issue ∧
+      (roundOpens Y ti b).s.tasks.map (·.id) = Y.s.tasks.map (·.id) := by
+  rcases roundOpens_cases Y ti b with e | ⟨-, e⟩
   · rw [e]
     exact ⟨Nat.le_refl _, rfl, rfl⟩
   · rw [e]
@@ -3573,10 +3801,10 @@ theorem opensLast_basics {a Z : Stepping} {ti : Nat} (h : OpensLast a ti Z) :
   have kn : ∀ Y, KN a Y → a.effects.length ≤ Y.effects.length ∧ Y.s.issue = a.s.issue ∧
       Y.s.tasks.map (·.id) = a.s.tasks.map (·.id) := fun Y hY =>
     ⟨by simpa using NR.length_le hY.2, hY.2.1, KeysKept.ids hY.1⟩
-  rcases h with hZ | ⟨Y, b, w, hY, rfl⟩
+  rcases h with hZ | ⟨Y, b, hY, rfl⟩
   · exact kn Z hZ
   · obtain ⟨y1, y2, y3⟩ := kn Y hY
-    obtain ⟨r1, r2, r3⟩ := roundOpens_basics Y ti b w
+    obtain ⟨r1, r2, r3⟩ := roundOpens_basics Y ti b
     exact ⟨Nat.le_trans y1 r1, r2.trans y2, r3.trans y3⟩
 
 /-- (c) at the end of the reviewer's completion, `out` the stepping `report` hands back from `st` (the completion's
@@ -3585,27 +3813,47 @@ episode; and every round effect the step asked is held by the task, or mooted in
 episode. -/
 def CompletionEndOK (st : Stepping) (ti : Nat) (out : Stepping) : Prop :=
   (Unanswered out.s ti = false → (out.s.tasks.getD ti default).round = 0) ∧
-    ∀ f ∈ out.effects.drop st.effects.length, f.kind = EffectRound →
-      (out.s.tasks.getD ti default).round = f.id ∨
+    ∀ f ∈ out.effects.drop st.effects.length, RoundOpen f →
+      (out.s.tasks.getD ti default).round = f.«open».episode ∨
         Moots (out.effects.drop st.effects.length)
-          { kind := "round", subject := roundSubject st.s.issue (out.s.tasks.getD ti default).id, episode := f.id,
-            by_ := Core.NoLongerWanted }
+          { kind := ObligationRound, subject := roundSubject st.s.issue (out.s.tasks.getD ti default).id,
+            episode := f.«open».episode, by_ := Core.NoLongerWanted }
+
+/-- The unrestricted completion frame can open the review round of `a`, then recover its shared approval while
+advancing a sibling from an attestation wait at retro. The merge gate does not run when moving past a retro.
+The final wait clause is therefore false for the raw helper composition, before adding any report-admission premise. -/
+theorem completion_end_wait_counterexample :
+    let retro := lineStep Retro "retro" false ""
+    let a := task 0
+    let b := { task 0 with id := "b", «at» := 3, line := [implementer, reviewer, retro, merger],
+                           wait := WaitAttestation }
+    let row := { reviewRow with verdict := VerdictPass,
+      decision := { (default : ReviewDecision) with state := DecisionApproved, head := "h2", entry := 1 } }
+    let retroRow := { (default : Row) with task := "b", place := 3, role := "retro", completed := 200 }
+    let s := { state 0 { conflictPull with task := "a", approval := { yes := true, head := "old" } }
+      [row, { row with task := "b" }, retroRow] with tasks := [a, b], attests := true }
+    let x : Stepping := { s, effects := [], «at» := 300 }
+    let lines := endRound (settleRound (clearRound x 0).2 0 row byCompletion 300 default default default) 0
+    let out := settleAttestations lines
+    (s.tasks.map (·.id)).Nodup ∧ 0 < s.tasks.length ∧ Unanswered lines.s 0 = true ∧
+      Unanswered out.s 0 = false ∧ (out.s.tasks.getD 0 default).round ≠ 0 := by
+  decide +kernel
 
 theorem completion_settled (st : Stepping) (ti : Nat) (row : Row) («at» : Core.Time) (c : Handoff) (n : Notice)
     (w : StepRecord) (hN : (st.s.tasks.map (·.id)).Nodup) (hti : ti < st.s.tasks.length) :
     CompletionEndOK st ti
-      (settleAttestations (endRound (settleRound (clearRound st ti) ti row byCompletion «at» c n w) ti)) := by
-  have hCids : (clearRound st ti).s.tasks.map (·.id) = st.s.tasks.map (·.id) := ids_putTask_round _ _ _
-  have hCN : ((clearRound st ti).s.tasks.map (·.id)).Nodup := by rw [hCids]; exact hN
-  have hCt : ti < (clearRound st ti).s.tasks.length := by simpa [clearRound, putTask] using hti
-  have hc := settleRound_cases (clearRound st ti) (clearRound st ti) ti row byCompletion «at» c n w (KN.refl _) hCN
-    hCt
-  have hW := endRound_opensLast (clearRound st ti) _ ti hCt hc
+      (settleAttestations (endRound (settleRound (clearRound st ti).2 ti row byCompletion «at» c n w) ti)) := by
+  obtain ⟨-, -, he, hi, hl, hCids⟩ := clearRound_frame st ti hti
+  have hCN : ((clearRound st ti).2.s.tasks.map (·.id)).Nodup := by rw [hCids]; exact hN
+  have hCt : ti < (clearRound st ti).2.s.tasks.length := by rw [hl]; exact hti
+  have hc := settleRound_cases (clearRound st ti).2 (clearRound st ti).2 ti row byCompletion «at» c n w
+    (KN.refl _) hCN hCt
+  have hW := endRound_opensLast (clearRound st ti).2 _ ti hCt hc
   obtain ⟨z1, z2, z3⟩ := opensLast_basics hc
-  obtain ⟨b1, b2, b3⟩ := endRound_basics (settleRound (clearRound st ti) ti row byCompletion «at» c n w) ti
-  generalize endRound (settleRound (clearRound st ti) ti row byCompletion «at» c n w) ti = B at hW b1 b2 b3 ⊢
-  have hBe : st.effects.length ≤ B.effects.length := Nat.le_trans z1 b1
-  have hBi : B.s.issue = st.s.issue := b2.trans z2
+  obtain ⟨b1, b2, b3⟩ := endRound_basics (settleRound (clearRound st ti).2 ti row byCompletion «at» c n w) ti
+  generalize endRound (settleRound (clearRound st ti).2 ti row byCompletion «at» c n w) ti = B at hW b1 b2 b3 ⊢
+  have hBe : st.effects.length ≤ B.effects.length := by rw [← he]; exact Nat.le_trans z1 b1
+  have hBi : B.s.issue = st.s.issue := b2.trans (z2.trans hi)
   have hBids : B.s.tasks.map (·.id) = st.s.tasks.map (·.id) := b3.trans (z3.trans hCids)
   have hBN : (B.s.tasks.map (·.id)).Nodup := by rw [hBids]; exact hN
   have hBt : ti < B.s.tasks.length := by
@@ -3613,6 +3861,7 @@ theorem completion_settled (st : Stepping) (ti : Nat) (row : Row) («at» : Core
     simp only [List.length_map] at this
     omega
   obtain ⟨w1, -, -, w4⟩ := hW
+  rw [he] at w4
   obtain ⟨hRM, hNR⟩ := RM.settleAttestations (RM.refl B B.s.issue hBe) rfl hBN
   refine ⟨fun hu => ?_, fun f hf hk => ?_⟩
   · by_cases hB0 : (B.s.tasks.getD ti default).round = 0
@@ -3627,13 +3876,13 @@ theorem completion_settled (st : Stepping) (ti : Nat) (row : Row) («at» : Core
       · exact h
       · rw [h] at hu
         exact absurd hu (by decide)
-  · obtain ⟨g, hg, hgk, hgid⟩ := NR.old hNR hBe hf hk
+  · obtain ⟨g, hg, hgk, hgo⟩ := NR.old hNR hBe hf hk
     obtain ⟨-, hgr⟩ := w4 g hg hgk
-    rw [hgid] at hgr
+    rw [hgo] at hgr
     obtain ⟨hid, hr⟩ := hRM.2.2 ti
     rcases hr with hr | ⟨hr0, hm⟩
     · exact Or.inl (hr.trans hgr)
-    · by_cases hf0 : f.id = 0
+    · by_cases hf0 : f.«open».episode = 0
       · exact Or.inl (hr0.trans hf0.symm)
       · right
         have hmo := hm (by rw [hgr]; exact hf0)
@@ -3651,7 +3900,7 @@ def SettleRoundOK (s : State) (out : State × List Effect) : Prop :=
       ((out.1.tasks.getD k default).round = (s.tasks.getD k default).round ∨
         ((out.1.tasks.getD k default).round = 0 ∧
           ((s.tasks.getD k default).round ≠ 0 → Moots out.2 (roundMoot s.issue (s.tasks.getD k default)))))) ∧
-    ∀ f ∈ out.2, f.kind ≠ EffectRound
+    ∀ f ∈ out.2, ¬ RoundOpen f
 
 theorem settle_round (s : State) (at_ : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) :
     SettleRoundOK s (settle s at_) := by
@@ -3721,8 +3970,8 @@ waits on GitHub, or the task left its round) is the special case `not_unanswered
   `report` (`settleAttestations`), the task, where its round no longer runs unanswered, holds no episode, and every
   round effect the step asked is held by the task or mooted in the same step, the moot naming its episode
   (`CompletionEndOK`; the settle may rejoin the task, which moots the episode, `witness_asked_then_rejoined`). The
-  episode the task held before the completion is cleared, not mooted: the composed route closes it on this report
-  (`core/workflow/doc.go:305-306`; `completion_clears_without_moot`).
+  episode the task held before the completion is cleared, not mooted: the report closes it after settling the
+  attestations (`completion_clears_without_moot`).
 - After every settle event (`EventSettle`), each task keeps its id, and keeps its episode or holds none, the episode
   it held then mooted among the step's effects, naming that episode; and the step asks no round effect
   (`SettleRoundOK`; a rejoin moves a task off its round and moots its episode, `settle_moots_episode`).
@@ -3738,9 +3987,9 @@ theorem step_round_open_only_while_unanswered :
       SettlesRound s e.pullRequest → PullRequestRoundOK s (taskIndex s.tasks e.pullRequest.task).1 (step s e)) ∧
     (∀ (st : Stepping) (ti : Nat) (row : Row) («at» : Core.Time) (c : Handoff) (n : Notice) (w : StepRecord),
       (st.s.tasks.map (·.id)).Nodup → ti < st.s.tasks.length →
-      CompletionRoundOK st ti (endRound (settleRound (clearRound st ti) ti row byCompletion «at» c n w) ti) ∧
+      CompletionRoundOK st ti (endRound (settleRound (clearRound st ti).2 ti row byCompletion «at» c n w) ti) ∧
       CompletionEndOK st ti
-        (settleAttestations (endRound (settleRound (clearRound st ti) ti row byCompletion «at» c n w) ti))) ∧
+        (settleAttestations (endRound (settleRound (clearRound st ti).2 ti row byCompletion «at» c n w) ti))) ∧
     (∀ (s : State) (e : Event), e.kind = EventSettle → (s.tasks.map (·.id)).Nodup → SettleRoundOK s (step s e)) :=
   ⟨fun s e he hN h => by rw [step_pull s e he]; exact pullRequestStep_round s e.«at» e.pullRequest hN h,
    fun st ti row at_ c n w hN hti =>
@@ -3762,13 +4011,13 @@ end Witness
 lines ask the round effect and the task holds its id; after the settle of the attestations the task holds no episode,
 and the round effect asked is mooted in the same step, naming its episode. -/
 theorem witness_asked_then_rejoined :
-    let B := endRound (settleRound (clearRound askRejoin 1) 1 reviewRow byCompletion 200 default default default) 1
+    let B := endRound (settleRound (clearRound askRejoin 1).2 1 reviewRow byCompletion 200 default default default) 1
     let out := settleAttestations B
-    (∃ f ∈ B.effects, f.kind = EffectRound ∧ (B.s.tasks.getD 1 default).round = f.id) ∧
+    (∃ f ∈ B.effects, RoundOpen f ∧ (B.s.tasks.getD 1 default).round = f.«open».episode) ∧
       (out.s.tasks.getD 1 default).round = 0 ∧
-      ∃ f ∈ out.effects, f.kind = EffectRound ∧
-        Moots out.effects { kind := "round", subject := roundSubject askRejoin.s.issue "a", episode := f.id,
-                             by_ := Core.NoLongerWanted } := by
+      ∃ f ∈ out.effects, RoundOpen f ∧
+        Moots out.effects { kind := ObligationRound, subject := roundSubject askRejoin.s.issue "a",
+                            episode := f.«open».episode, by_ := Core.NoLongerWanted } := by
   decide +kernel
 
 /-- info: 'Workflow.RoundObligation.completion_settled' depends on axioms: [propext, Classical.choice, Quot.sound] -/

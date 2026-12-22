@@ -350,7 +350,7 @@ theorem carryLegacyApproval_mark (st : Stepping) (ti : Nat) (fromHead : String) 
         pr.mergerTold = "" ∧ pr.resetWhy = approvalRerunUnavailable ∧
           st.s.pullRequest.resetWhy ≠ approvalRerunUnavailable) ∧
       pr.state = st.s.pullRequest.state := by
-  unfold carryLegacyApproval
+  unfold carryLegacyApproval legacyReviewPlace markApprovalRerunUnavailable
   dsimp only [Id.run, pure, bind]
   repeat' split
   all_goals first
@@ -439,7 +439,7 @@ theorem carryLegacyApproval_keeps_or_recovers (st : Stepping) (ti : Nat) (fromHe
     let approval := (carryLegacyApproval st ti fromHead discarded).s.pullRequest.approval
     approval = st.s.pullRequest.approval ∨
       completionApproves row fromHead = true ∧ approval = { yes := true, head := fromHead } := by
-  unfold carryLegacyApproval
+  unfold carryLegacyApproval legacyReviewPlace markApprovalRerunUnavailable
   dsimp only [Id.run, pure, bind]
   repeat' split
   all_goals first

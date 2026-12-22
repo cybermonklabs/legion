@@ -1238,10 +1238,11 @@ theorem KeepsMain.passAttested {a x : Stepping} {ti : Nat} (h : KeepsMain a x) :
 
 /-- A move on of the task at `ti`, which stands at a step of its line that is no merge: past its line it does not
 merge; else it moves one place on, waiting for nothing. -/
-theorem KeepsMain.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+theorem KeepsMain.moveOnWithApproval {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    {head : String} {pull : Int64}
     (h : KeepsMain a x) (hok : (stepAt (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).2 = true)
     (hph : (stepAt (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).1.phase ≠ Merging) :
-    KeepsMain a (moveOn x ti c n w) := by
+    KeepsMain a (moveOnWithApproval x ti c n w head pull) := by
   have hti : ti < x.s.tasks.length := by
     refine Nat.lt_of_not_le fun hn => ?_
     rw [getD_default_of_le hn] at hok
@@ -1256,7 +1257,7 @@ theorem KeepsMain.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} 
       stepAt (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at» := by
     rw [hat, Rows.stepAt_congr hline]
   obtain ⟨hL, -, hN⟩ := hp.line hti'
-  ok_unfold [Workflow.moveOn]
+  ok_unfold [Workflow.moveOnWithApproval]
   repeat' kmn_step
   all_goals first
     | (refine TaskMain.unmerging (hp.task ti) rfl rfl rfl rfl rfl ?_
@@ -1269,6 +1270,12 @@ theorem KeepsMain.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} 
        first
          | exact TaskMain.waitOff (hp.task ti) rfl rfl rfl rfl (by rw [hcl]; decide)
          | exact KeepsMain.enter_at hp hti' rfl (TaskMain.waitOff (hp.task ti) rfl rfl rfl rfl (by rw [hcl]; decide)))
+
+theorem KeepsMain.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    (h : KeepsMain a x) (hok : (stepAt (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).2 = true)
+    (hph : (stepAt (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).1.phase ≠ Merging) :
+    KeepsMain a (moveOn x ti c n w) :=
+  KeepsMain.moveOnWithApproval h hok hph
 
 /-- The end of a hold as a refusal (`endHold`): the task, its wait cleared and its pass count raised, in its state and
 with its own pull request's facts, entered again at its place. -/
@@ -1473,14 +1480,15 @@ step of its line that is no merge (`reviewing_of_round`). S3: a rejection on wor
 (`tellRejection`) and moves the task on or passes its rerun (`rerunPassed`); a rejection at a rerun leaves the merge's
 reruns (`clearReruns`) and returns the task. -/
 theorem KeepsMain.settleRound {a x : Stepping} {ti : Nat} {row : Row} {by_ : String} {at' : Core.Time}
-    {c : Handoff} {n : Notice} {w : StepRecord} (h : KeepsMain a x) (hti : ti < x.s.tasks.length) :
-    KeepsMain a (settleRound x ti row by_ at' c n w) := by
+    {c : Handoff} {n : Notice} {w : StepRecord} {rt : Int64} (h : KeepsMain a x) (hti : ti < x.s.tasks.length) :
+    KeepsMain a (settleRound x ti row by_ at' c n w rt) := by
   have hmove : ∀ X : Stepping, X.s.tasks = x.s.tasks → KeepsMain a X → ∀ o : RoundOutcome,
       ((reviewRound x.s (x.s.tasks.getD ti default) row at').outcome == o) = true →
       ((default : Round).outcome == o) = false → ¬ reviewRerun (x.s.tasks.getD ti default) = true →
-      ∀ c n w, KeepsMain a (Workflow.moveOn X ti c n w) := fun X hX hk o ho hd hr c n w => by
-    obtain ⟨hok, hph⟩ := reviewing_of_round ho hd hr
-    exact KeepsMain.moveOn hk (by rw [hX]; exact hok) (by rw [hX]; exact hph)
+      ∀ c n w head pull, KeepsMain a (Workflow.moveOnWithApproval X ti c n w head pull) :=
+    fun X hX hk o ho hd hr c n w head pull => by
+      obtain ⟨hok, hph⟩ := reviewing_of_round ho hd hr
+      exact KeepsMain.moveOnWithApproval hk (by rw [hX]; exact hok) (by rw [hX]; exact hph)
   unfold Workflow.settleRound
   dsimp only
   obtain ⟨⟨-, heR⟩, -⟩ := rejectedAttestation_shape x (x.s.tasks.getD ti default) row
@@ -1505,15 +1513,21 @@ theorem KeepsMain.settleRound {a x : Stepping} {ti : Nat} {row : Row} {by_ : Str
   all_goals first
     | with_reducible exact KeepsMain.tellRejection h
     | with_reducible exact KeepsMain.rerunPassed (KeepsMain.tellRejection h)
-    | with_reducible exact hmove _ (tellRejection_tasks _ _ _ _ _) (KeepsMain.tellRejection h) _ ‹_› hdR ‹_› _ _ _
+    | (unfold Workflow.moveOn
+       with_reducible exact hmove _ (tellRejection_tasks _ _ _ _ _) (KeepsMain.tellRejection h) _ ‹_› hdR ‹_› _ _ _ "" 0)
     | with_reducible exact KeepsMain.roundOpens (KeepsMain.tellRejection hR)
     | with_reducible exact KeepsMain.returnWork (KeepsMain.clearReruns hR) hti''
     | with_reducible exact KeepsMain.returnWork hR hti'
-    | with_reducible exact KeepsMain.rerunPassed h
+    | with_reducible exact KeepsMain.rerunPassed hA
     | with_reducible exact KeepsMain.roundOpens hA
-    | with_reducible exact hmove _ htA hA _ ‹_› hdA ‹_› _ _ _
+    | with_reducible exact hmove _ htA hA _ ‹_› hdA ‹_› _ _ _ _ _
     | with_reducible exact KeepsMain.roundOpens (KeepsMain.tellStuckMergeState h)
     | with_reducible exact KeepsMain.roundOpens (KeepsMain.stuckRound h)
+    | (apply KeepsMain.roundOpens
+       unfold tellStuck
+       split
+       · exact KeepsMain.tellStuckMergeState h
+       · exact KeepsMain.stuckRound h)
     | with_reducible exact KeepsMain.roundOpens h
 
 set_option maxHeartbeats 1000000 in

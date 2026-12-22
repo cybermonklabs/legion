@@ -113,20 +113,26 @@ theorem keeps_withTasks {P : List (String × Int64)} {E : Stepping} {ts : List T
   subst he
   exact h
 
-/-- Telling the merger writes the pull request's told mark and a message, which no part of the invariant reads. -/
-theorem fr_tellMerger (st : Stepping) (ti : Nat) : Fr st (tellMerger st ti) := by
+/-- Sending the checked result changes only the mark and effects. The checker can queue a reviewer
+(`Workflow.Witnesses.Round.tell_merger_can_queue_review`), so its task table has no such frame. -/
+theorem fr_tellMerger (st : Stepping) (ti : Nat) : Fr st (tellMergerApproval st ti) := by
   have hT : ∀ told : String, Fr st { st with s.pullRequest.mergerTold := told } :=
     fun _ => ⟨by same_rfl, grows_of_eq rfl rfl⟩
-  unfold tellMerger
+  unfold tellMergerApproval
   simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run]
-  repeat' split
-  all_goals first
+  repeat' first
     | exact Fr.refl _
-    | exact (hT _).trans (fr_emit _ _)
     | exact hT _
+    | exact (hT _).trans (fr_emit _ _)
+    | exact ((hT _).trans (fr_emit _ _)).trans (fr_emit _ _)
+    | split
 
-theorem tellMerger_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (ti : Nat) :
-    Keeps P (tellMerger st ti) := h.fr (fr_tellMerger st ti)
+theorem tellMergerApproval_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (ti : Nat) :
+    Keeps P (tellMergerApproval st ti) := h.fr (fr_tellMerger st ti)
+
+theorem tellMerger_keeps {P : List (String × Int64)} {st : Stepping} (ti : Nat)
+    (h : Keeps P (checkMergerApproval st ti).2) : Keeps P (tellMerger st ti) :=
+  tellMergerApproval_keeps h ti
 
 /-- The row an entry writes at its place (`holdRerun`'s and `enterReady`'s). -/
 def rerunRows (X : Stepping) (t : Task) (step : LineStep) : Stepping :=
@@ -196,13 +202,62 @@ theorem grows_oweRerun (st : Stepping) (ti : Nat) (why : String) : Grows st (owe
     · exact grows_withTasks ((grows_forgetRunningAgent _ _).trans (grows_rerunStart _ _ _ _ _)) _
     · exact Grows.refl _
 
+private theorem grows_withdrawRerunWaits (st : Stepping) (which : AgentWaiter → Bool) (by_ : Core.Withdrawal) :
+    Grows st (withdrawAgentWaits st which by_) := by
+  unfold withdrawAgentWaits
+  simp only [Id.run_bind, Id.run_pure]
+  refine forIn_invariant _ _ _ (fun p : Stepping × Nat => Grows st p.1) (Grows.refl _) ?_
+  intro _ p hp
+  dsimp only [Id.run, ForInStep.run]
+  repeat' split
+  all_goals first | exact hp | exact hp.trans (grows_of_eq rfl rfl) | exact hp.trans (grows_emit _ _)
+
+private theorem grows_supersedingReruns (st : Stepping) (t : Task) : Grows st (supersedeReruns st t) := by
+  unfold supersedeReruns
+  simp only [Id.run_bind, Id.run_pure]
+  refine (forIn_invariant _ _ _ (Grows st) (Grows.refl _) ?_).trans (grows_withdrawRerunWaits _ _ _)
+  intro place X hX
+  dsimp only [Id.run, ForInStep.run]
+  cases stepAt t place
+  split
+  · exact hX.trans (grows_mootOwed _ _ _)
+  · exact hX
+
+theorem grows_rerunAgainEffects (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool) :
+    Grows st (rerunAgain st ti why stale newCommit) := by
+  unfold rerunAgain
+  dsimp only
+  split
+  · exact (grows_withTasks (grows_supersedingReruns _ _) _).trans (grows_oweRerun _ _ _)
+  · exact grows_withTasks (grows_supersedingReruns _ _) _
+
+theorem grows_checkMergerApproval (st : Stepping) (ti : Nat) : Grows st (checkMergerApproval st ti).2 := by
+  unfold checkMergerApproval discardUnbackedApproval
+  split
+  · split
+    · exact Grows.refl _
+    · refine (grows_of_eq rfl rfl).trans ?_
+      unfold carryLegacyApproval legacyReviewPlace markApprovalRerunUnavailable
+      simp only [Id.run_bind, Id.run_pure]
+      repeat' split
+      all_goals first
+        | exact grows_of_eq rfl rfl
+        | exact (grows_of_eq rfl rfl).trans (grows_rerunAgainEffects _ _ _ _ _)
+  · exact Grows.refl _
+
+theorem grows_tellMerger (st : Stepping) (ti : Nat) : Grows st (tellMerger st ti) :=
+  (grows_checkMergerApproval st ti).trans (fr_tellMerger _ _).2
+
 /-- `afterEntry` only adds effects. -/
 theorem grows_afterEntry (st : Stepping) (t : Task) (step : LineStep) : Grows st (afterEntry st t step) := by
   unfold afterEntry
   split
-  · dsimp only
-    exact (grows_oweRerun _ _ _).trans (fr_tellMerger _ _).2
   · exact Grows.refl _
+  · split
+    · exact (grows_oweRerun _ _ _).trans (grows_tellMerger _ _)
+    · split
+      · exact (grows_checkMergerApproval _ _).trans (fr_tellMerger _ _).2
+      · exact grows_checkMergerApproval _ _
 
 theorem grows_rerunTail (X : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (n : Notice) : Grows X (rerunTail X t step claim mb c reason n) := by
@@ -1054,30 +1109,44 @@ theorem grows_leftFrom (B : Stepping) (T : Task) (d : Int64) : Grows B (leftFrom
   rw [leftFrom_leavesFor]
   exact grows_leavesFor B T d
 
-/-- `moveOn` only adds effects. -/
-theorem grows_moveOn (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord) :
-    Grows st (moveOn st ti carried ended worked) := by
+theorem grows_approvalBoundMove (B : Stepping) (T : Task) (w : StepRecord) (head : String) (pull : Int64) :
+    Grows B (approvalBoundMove B T w head pull) := by
+  unfold approvalBoundMove
+  split
+  · exact grows_emit _ _
+  · exact Grows.refl _
+
+/-- Moving on only adds effects, including any approval binding. -/
+theorem grows_moveOnWithApproval (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice)
+    (worked : StepRecord) (head : String) (pull : Int64) :
+    Grows st (moveOnWithApproval st ti carried ended worked head pull) := by
   have hp := grows_passAttested st ti
   cases hheld : (passAttested st ti).1
-  · rw [moveOn_through hheld]
+  · rw [moveOnWithApproval_through head pull hheld]
     dsimp only
-    generalize (passAttested st ti).2 = B at hp
-    have hL := hp.trans (grows_leaves B (B.s.tasks.getD ti default).id (B.s.tasks.getD ti default).«at»)
+    generalize (passAttested st ti).2 = B at hp ⊢
+    let T := B.s.tasks.getD ti default
+    have hL := (hp.trans (grows_approvalBoundMove B T worked head pull)).trans
+      (grows_leaves (approvalBoundMove B T worked head pull) T.id T.«at»)
     split
     · exact (((hL.trans (grows_forgetRunningAgent _ _)).trans (grows_tasks _ _)).trans
         (grows_tellEnded _ _)).trans (grows_emit _ _)
     · exact ((hL.trans (grows_tasks _ _)).trans (grows_enter _ _ _ _ _ _)).trans (grows_emit _ _)
-  · rw [moveOn_held hheld]
+  · rw [moveOnWithApproval_held head pull hheld]
     split
     · exact hp
     · exact hp.trans (grows_emit _ _)
+
+theorem grows_moveOn (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord) :
+    Grows st (moveOn st ti carried ended worked) :=
+  grows_moveOnWithApproval st ti carried ended worked "" 0
 
 /-- `moveOn` keeps the invariant: where the gate holds the task it waits for its attestation (carried); else at its
 line's end it is passed or done, waiting for nothing (carried), or it enters its next step (`enter_keeps`). Its
 exemptions leave the list. The task leaves its merge only owing no rerun (`hmr`: the settle skips a merge with reruns,
 `Step.lean:787-791`, and a report moves a task on only at a phase that is no merge), so the task it writes off its
 merge owes none (`RerunsAtMerge`). -/
-theorem moveOn_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {ti : Nat}
+theorem moveOnWithApproval_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {ti : Nat}
     (hi : ti < st.s.tasks.length)
     (hT : (st.s.tasks.getD ti default).state = TaskRunning ∧
         (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true ∨
@@ -1086,9 +1155,10 @@ theorem moveOn_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P
         0 < (st.s.tasks.getD ti default).line.length)
     (hmr : standing (st.s.tasks.getD ti default) = Merging → (st.s.tasks.getD ti default).reruns = [])
     (hPQ : ∀ x ∈ P, x.1 ≠ (st.s.tasks.getD ti default).id → x ∈ Q) (carried : Handoff) (ended : Notice)
-    (worked : StepRecord) : Keeps Q (moveOn st ti carried ended worked) := by
+    (worked : StepRecord) (head : String) (pull : Int64) :
+    Keeps Q (moveOnWithApproval st ti carried ended worked head pull) := by
   rcases h with hb | hI
-  · exact Or.inl (hb.grows (grows_moveOn st ti carried ended worked))
+  · exact Or.inl (hb.grows (grows_moveOnWithApproval st ti carried ended worked head pull))
   have h : Keeps P st := Or.inr hI
   have hc := (invAt_iff.mp hI).1
   have hTm : st.s.tasks.getD ti default ∈ st.s.tasks := getD_mem hi
@@ -1097,7 +1167,7 @@ theorem moveOn_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P
   · have hpa := (passAttested_keeps h hi hT hmr).1
     obtain ⟨hlen, hfs⟩ := passAttested_task st ti hi hT
     obtain ⟨hw', hid', hl', -, hat', hst', -, -, hrr'⟩ := hfs hheld
-    rw [moveOn_through hheld]
+    rw [moveOnWithApproval_through head pull hheld]
     dsimp only
     generalize (passAttested st ti).2 = B at hpa hlen hw' hid' hl' hat' hst' hrr' ⊢
     generalize hT0 : st.s.tasks.getD ti default = T at hT hPQ hTm hN62 hpa hid' hl' hat' hst' hrr' hmr
@@ -1115,15 +1185,23 @@ theorem moveOn_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P
       rcases hT with hT | hT
       · exact len_pos_of_stepAt hT.2
       · exact hT.2.2
-    -- the task leaves its place first: each start owed to it there is mooted (LEGION 2026-12-19 04:37:14Z)
-    have hL : Keeps ((T.id, T.«at») :: P) (Leaves B T'.id T'.«at») :=
-      (leaves_keeps hpa hT'm).mono fun x hx => by
+    let C := approvalBoundMove B T' worked head pull
+    have hCB : C.s.tasks = B.s.tasks := approvalBoundMove_tasks _ _ _ _ _
+    have hC : Keeps P C := by
+      unfold C approvalBoundMove
+      split
+      · exact emit_keeps hpa _
+      · exact hpa
+    have hL : Keeps ((T.id, T.«at») :: P) (Leaves C T'.id T'.«at») :=
+      (leaves_keeps hC (by rwa [hCB])).mono fun x hx => by
         rcases List.mem_cons.mp hx with rfl | hx
         · rw [hid', hat']; exact List.mem_cons_self
         · exact hx
-    generalize hLdef : Leaves B T'.id T'.«at» = L at hL ⊢
-    have hLt : L.s.tasks = B.s.tasks := by rw [← hLdef]; rfl
-    have hLa : L.s.attests = B.s.attests := by rw [← hLdef]; rfl
+    generalize hLdef : Leaves C T'.id T'.«at» = L at hL ⊢
+    have hLt : L.s.tasks = B.s.tasks := by rw [← hLdef, Leaves_tasks, hCB]
+    have hLa : L.s.attests = B.s.attests := by
+      rw [← hLdef]
+      exact approvalBoundMove_attests _ _ _ _ _
     have hiL : ti < L.s.tasks.length := by rw [hLt]; exact hiB
     have hTL : L.s.tasks.getD ti default = T' := by rw [hLt]; exact hT'
     have hT'mL : T' ∈ L.s.tasks := by rw [hLt]; exact hT'm
@@ -1211,11 +1289,23 @@ theorem moveOn_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P
       rcases List.mem_cons.mp hx with rfl | hx
       · exact absurd hid'.symm hne
       · exact hPQ x hx (by rw [← hid']; exact hne)
-  · rw [moveOn_held hheld]
+  · rw [moveOnWithApproval_held head pull hheld]
     have hk := passAttested_held_keeps h hi hT hPQ hheld
     split
     · exact hk
     · exact emit_keeps hk _
+
+theorem moveOn_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {ti : Nat}
+    (hi : ti < st.s.tasks.length)
+    (hT : (st.s.tasks.getD ti default).state = TaskRunning ∧
+        (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true ∨
+      (st.s.tasks.getD ti default).state = TaskPassed ∧
+        Int64.ofNat (st.s.tasks.getD ti default).line.length < (st.s.tasks.getD ti default).«at» + 1 ∧
+        0 < (st.s.tasks.getD ti default).line.length)
+    (hmr : standing (st.s.tasks.getD ti default) = Merging → (st.s.tasks.getD ti default).reruns = [])
+    (hPQ : ∀ x ∈ P, x.1 ≠ (st.s.tasks.getD ti default).id → x ∈ Q) (carried : Handoff) (ended : Notice)
+    (worked : StepRecord) : Keeps Q (moveOn st ti carried ended worked) :=
+  moveOnWithApproval_keeps h hi hT hmr hPQ carried ended worked "" 0
 
 /-! ## Exemptions of an id no task has -/
 

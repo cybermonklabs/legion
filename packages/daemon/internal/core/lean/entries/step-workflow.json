@@ -11497,7 +11497,8 @@
       "id": "lean-report-without-placement",
       "kind": "go",
       "test": "TestBusyRetroReportPlacementAgreesWithLean/without_placement",
-      "refutes": "TestBusyRetroReportPlacementAgreesWithLean/placed"
+      "refutes": "TestBusyRetroReportPlacementAgreesWithLean/placed",
+      "valid_test": "TestBusyRetroReportPlacementAgreesWithLean/placed"
     },
     {
       "id": "open-on-resend-open-once",

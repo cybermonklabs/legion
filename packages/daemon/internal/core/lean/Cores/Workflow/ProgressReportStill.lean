@@ -111,17 +111,20 @@ theorem report_still_left {s : State} {t : Core.Time} {r : Report} (h : Taken s 
   obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
   have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC
   have hlf := RefusedLater.left hR hC
-  have hsite : site s r = stepOfRole (Case.task s r) r.role := by simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
-  rw [hsite] at l2
-  simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4 l7 l8
+  obtain ⟨rg, rh⟩ := review_gate_clear hR
+  simp only [site, fc] at l2
+  simp only [Case.reviewGate, Case.reviewBasis, Case.attestingRow, Case.attestingPlace, Case.decidesReview,
+    reviewRow, Case.late, fc, Bool.false_and, Bool.and_false, Bool.not_false, Bool.true_and] at l3 l4 l7 l8 rg rh
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
-  simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
-    Bool.not_true, Bool.not_false, Bool.false_and, Bool.and_false, Id.run_pure, f0, g1, g2, g3, fc, l1,
-    l3, l4, l5, l6, l8, fwk, hlf]
+  simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
+    Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.false_and, Bool.and_false,
+    Bool.true_and, Bool.and_true, Id.run_pure, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l8, fwk, hlf,
+    rg, rh, reviewRow, RefusedLater.placed hR]
   repeat' (with_reducible apply finishesStill_ite)
   all_goals first | with_reducible apply finishesStill_settle | with_reducible apply finishesStill_settle'
   all_goals repeat' still_step
-  all_goals (apply Pre.base'; rfl)
+  all_goals (apply Pre.base'; simp only [takenWith, Case.completedLinks, Case.attestingRow, Case.decidesReview,
+    fc, Bool.and_false, Bool.false_and] <;> rfl)
 
 set_option maxHeartbeats 1000000 in
 /-- A taken report of its task's current run, its task running at no step, moves no task. -/
@@ -136,22 +139,23 @@ theorem report_still_current {s : State} {t : Core.Time} {r : Report} (h : Taken
   obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
   obtain ⟨m1, m2, m3, m4, m5, m6, m7⟩ := standing_still hJ.1.1.2.2.2 hM
   have fc : Case.current s r = true := hC
-  -- The task does not stand at its merge (`m7`), so the report is no rerun's; `↓fc` reads `current` before `m7` takes
-  -- the rerun out of it.
-  have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
-  rw [hsite] at l2
-  simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8
+  obtain ⟨rg, rh⟩ := review_gate_clear hR
+  have hr : Case.rerun s r = false := by simp only [Case.rerun, m7, Bool.false_and]
+  simp only [site, fc, hr] at l2
+  simp only [Case.reviewGate, Case.reviewBasis, Case.attestingRow, Case.attestingPlace, Case.decidesReview,
+    Case.late, fc, hr, Bool.true_and, Bool.and_true, Bool.false_eq_true, ↓reduceIte] at l3 l4 l7 l8 rg rh
   simp only [m2, Bool.not_false, Bool.true_and] at l8
-  have l8' : (r.rating != 0) = false := l8
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
-  simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, ↓fc, Bool.false_eq_true, ↓reduceIte,
-    Bool.not_true, Bool.not_false, Bool.true_and, Bool.false_and, Bool.and_false, Bool.false_or, Bool.or_false, f0,
-    g1, g2, g3, l1,
-    l3, l4, l5, l6, l7, l8', fwk, m1, m2, m3, m4, m5, m6, m7]
+  simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
+    ↓fc, Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and, Bool.and_true,
+    Bool.false_and, Bool.and_false, Bool.false_or, Bool.or_false, Id.run_pure, f0, g1, g2, g3,
+    l1, l3, l4, l5, l6, l7, l8, fwk, rg, rh, hr, m1, m2, m3, m4, m5, m6, m7, settleAnsweredRound_none,
+    RefusedLater.placed hR]
   repeat' (with_reducible apply finishesStill_ite)
   all_goals first | with_reducible apply finishesStill_settle | with_reducible apply finishesStill_settle'
   all_goals repeat' still_step
-  all_goals (apply Pre.base'; rfl)
+  all_goals (apply Pre.base'; simp only [takenWith, Case.completedLinks, Case.attestingRow, Case.decidesReview,
+    Case.late, fc, Bool.and_true, Bool.true_and] <;> rfl)
 
 /-- **A taken report that is not of its task's current run, or whose task runs at no step, moves no task.** -/
 theorem report_still {s : State} {t : Core.Time} {r : Report} (h : Taken s r) (hm : ¬ (Current s r ∧ Moves s r)) :

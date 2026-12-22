@@ -784,7 +784,7 @@ theorem carryLegacyApproval_blocked (st : Stepping) (ti : Nat) (fromHead : Strin
         carryLegacyApproval st ti fromHead =
           { st with s.pullRequest.resetWhy := approvalRerunUnavailable, s.pullRequest.mergerTold := "" } := by
   unfold carryBlocked at h
-  unfold carryLegacyApproval
+  unfold carryLegacyApproval legacyReviewPlace markApprovalRerunUnavailable
   dsimp only [Id.run, id_pure, id_bind, id_run] at h ⊢
   repeat' split
   all_goals first
@@ -808,8 +808,8 @@ theorem carryLegacyApproval_owes_reviewer (st : Stepping) (ti : Nat) (fromHead :
     cases h : (standing (st.s.tasks.getD ti default) == Merging) <;> simp_all
   have hn : (st.s.tasks.getD ti default).reruns.contains (rolePlace (st.s.tasks.getD ti default) Reviewer) = false := by
     cases h : (st.s.tasks.getD ti default).reruns <;> simp_all
-  simp only [carryLegacyApproval, Id.run, id_pure, id_bind, id_run, hown, hsite, hstep, hlegacy, hd, hmerge, hn,
-    Bool.false_eq_true, ↓reduceIte]
+  simp only [carryLegacyApproval, legacyReviewPlace, Id.run, id_pure, id_bind, id_run, hown, hsite, hstep,
+    hlegacy, hd, hmerge, hn, Bool.false_eq_true, ↓reduceIte]
 
 theorem carryLegacyApproval_frame (st : Stepping) (ti : Nat) (fromHead : String) {m0 : String}
     (hm : MergerMark m0 st.s.pullRequest.mergerTold) (discarded : Bool := false) :
@@ -820,7 +820,7 @@ theorem carryLegacyApproval_frame (st : Stepping) (ti : Nat) (fromHead : String)
     · rwa [hm']
     · exact Or.inr (Or.inl hm')
   refine ⟨?_, fun _ => hm'⟩
-  unfold Workflow.carryLegacyApproval carriedApproval carryBlocked carryApproved
+  unfold Workflow.carryLegacyApproval legacyReviewPlace markApprovalRerunUnavailable carriedApproval carryBlocked carryApproved
   dsimp only [Id.run, id_pure, id_bind, id_run]
   repeat' split
   all_goals first | rfl | (simp_all only [Bool.or_eq_true, Bool.or_eq_false_iff, Bool.false_eq_true,

@@ -35,23 +35,21 @@ def settleRound (st : Stepping) (ti : Nat) (row : Row) (by_ : String) («at» : 
     let (returns, st') := rejectedAttestation st t row
     st := st'
     if !returns then
-      return roundOpens (tellRejection st t row r.other by_) ti by_ worked
+      return roundOpens (tellRejection st t row r.other by_) ti by_
     if reviewRerun t then
       st := clearReruns st ti
     return returnWork st ti 0 carried r.body ended worked
   else if r.outcome == .roundApproved then
-    if reviewRerun t then
-      return rerunPassed st ti (rolePlace t Reviewer) worked
     let (approves, st') := approveAttestation st t row
     st := st'
     if !approves then
-      return roundOpens st ti by_ worked
-    return moveOn st ti carried ended worked
+      return roundOpens st ti by_
+    if reviewRerun t then
+      return rerunPassed st ti row.place worked
+    return moveOnWithApproval st ti carried ended worked row.decision.head st.s.pullRequest.number
   else if r.outcome == .roundStuck then
-    if r.cause == .stuckMergeState then
-      return roundOpens (tellStuckMergeState st t row r by_) ti by_ worked
-    return roundOpens (stuckRound st t row r by_) ti by_ worked
-  return roundOpens st ti by_ worked
+    return roundOpens (tellStuck st t row r by_) ti by_
+  return roundOpens st ti by_
 
 /-- The request for changes recorded by the reviewer's completion at `h2`. -/
 def rejected : ReviewDecision :=

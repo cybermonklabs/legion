@@ -25,7 +25,7 @@ holds. The copy's one source of HANDOFF_NO_PULL_REQUEST is rule 14c (`attestatio
   settled against the report (`AttestRules.Settled`: closed, or merged at another head). `attestationOf_rule` proves it
   of the copy, so a completion with no pull request known yet is never refused for it.
 - `held_valid`: on a plan that does not attest, a completion that clears ordinary refusals and names no failed task
-  is valid exactly when both review checks clear. Standing at implementing does not rule out a configured review.
+  is valid exactly when placement and both review checks clear. Standing at implementing does not rule out a configured review.
 - `HeldRule` states the hold over a step function: a valid current completion at implementing that no pull request
   applies and whose pull request is not open is taken, records the implementer's row, moves no task and emits no
   refusal. `held_rule` proves it of the copy from `valid_report_advances`.
@@ -134,19 +134,20 @@ theorem attestCode_plain {s : State} {r : Report} (hI : Case.stands s r = Implem
   unfold AttestRules.attestCode
   rw [RoundRules.ite_f hO, RoundRules.ite_f hP, RoundRules.ite_t hA, RoundRules.ite_f hF]
 
-/-- On a plan that does not attest, a current implementation with no failed tasks and a pull request not settled
-against it passes the attestation check. Once the other ordinary rules clear, it is valid exactly when review
-admission and the review's pull request and head check both clear. -/
+/-- A current implementation without attested inputs is valid once placement and both review checks clear.
+The placement fence is `core/workflow/step.go:138–139,936–964`. Busy-retro seed `1797898262` in
+`TestBusyRetroReportPlacementAgreesWithLean` refuses a report against a different task's run before moving. -/
 theorem held_valid {s : State} {r : Report} (hJ : Judged s r) (hC : Current s r) (hl : s.lingers = false)
     (hR : ¬ ReturnRefused s r) (hF : ¬ ForwardFenced s r) (hB : ¬ BodyMismatch s r) (hRt : ¬ RatingMismatch s r)
     (ha : s.attests = false) (hf : r.failedTasks = []) (hI : Case.stands s r = Implementing)
     (hp : ¬ AttestRules.Settled s.pullRequest r) :
-    Valid s r ↔ Case.reviewGate s r = none ∧ Case.reviewBasis s r = none := by
-  refine ⟨fun hv => review_gate_clear hv.1.2, ?_⟩
-  rintro ⟨hg, hBasis⟩
+    Valid s r ↔ Case.misplaced s r = false ∧ Case.reviewGate s r = none ∧ Case.reviewBasis s r = none := by
+  refine ⟨fun hv => ⟨RefusedLater.placed hv.1.2, review_gate_clear hv.1.2⟩, ?_⟩
+  rintro ⟨hPlace, hg, hBasis⟩
   refine ⟨⟨hJ, fun h => ?_⟩, hC⟩
   unfold RefusedLater at h
-  rcases h with ⟨hnc, -⟩ | h | h | h | h | h | h | h | h
+  rcases h with (hm | ⟨hnc, -⟩) | h | h | h | h | h | h | h | h
+  · rw [hPlace] at hm; cases hm
   · exact hnc hC
   · rw [hl] at h; exact absurd h (by decide)
   · exact hR h

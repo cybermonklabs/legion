@@ -584,10 +584,11 @@ end StartAgentMove
 
 /-- A move on keeps the invariant: the pass recorded, the task held at the merge's gate (its wait for the attestation
 keeps the invariant), ended, or entered at its next place. -/
-theorem moveOn_keeps (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord)
-    (hti : ti < st.s.tasks.length) (h : AgentInv st.s) : AgentInv (moveOn st ti carried ended worked).s := by
+theorem moveOnWithApproval_keeps (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord)
+    (head : String) (pull : Int64) (hti : ti < st.s.tasks.length) (h : AgentInv st.s) :
+    AgentInv (moveOnWithApproval st ti carried ended worked head pull).s := by
   have hP := passAttested_keeps st ti hti h
-  unfold moveOn
+  unfold moveOnWithApproval
   dsimp only [Id.run, pure, bind]
   generalize passAttested st ti = p at hP ⊢
   obtain ⟨held, st1⟩ := p
@@ -599,12 +600,27 @@ theorem moveOn_keeps (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Not
     have hid1 : (st1.s.tasks.getD ti default).id = (st.s.tasks.getD ti default).id := hA.2.1 ti
     rw [← hid1] at hB
     generalize hT : st1.s.tasks.getD ti default = T at hB ⊢
-    have hB2 : AgentInvBut (mootOwed st1 (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted).s T.id :=
-      calm_keeps_but' (StartAgentMove.mootOwed_calm _ _ _) hB
-    have hMt := C5Reach.mootOwed_tasks st1 (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted
-    generalize mootOwed st1 (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted = st2 at hB2 hMt ⊢
-    have hl2 : ti < st2.s.tasks.length := by rw [hMt]; exact hl1
-    have hT2 : st2.s.tasks.getD ti default = T := by rw [hMt, hT]
+    simp only [apply_ite (fun v : StepRecord => v.entry), ite_self]
+    let f : Effect := { (default : Effect) with kind := EffectBindApproval,
+      bind := { task := T.id, head, entry := worked.entry, pullRequest := pull } }
+    let stB := if head != "" && (st1.s.pullRequest.state == "" ||
+        st1.s.pullRequest.number != pull || st1.s.pullRequest.task == T.id) then (emit st1 f).2 else st1
+    have hF : Fixed st1.s stB.s := by
+      unfold stB
+      split
+      · exact fixed_emit _ _
+      · exact Fixed.refl _
+    have hBB : AgentInvBut stB.s T.id :=
+      calm_keeps_but' (calmBut_of hF.2.1 hF.2.2.1 hF.2.2.2.1
+        (fun _ ho => by rw [hF.2.2.2.2] at ho; exact ho) (congrArg List.length hF.1)
+        (fun i => congrArg (fun l : List Task => (l.getD i default).id) hF.1)
+        (fun i _ => by rw [hF.1]; exact Alike.refl _)) hB
+    have hB2 : AgentInvBut (mootOwed stB (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted).s T.id :=
+      calm_keeps_but' (StartAgentMove.mootOwed_calm _ _ _) hBB
+    have hMt := C5Reach.mootOwed_tasks stB (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted
+    generalize mootOwed stB (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted = st2 at hB2 hMt ⊢
+    have hl2 : ti < st2.s.tasks.length := by rw [hMt, hF.1]; exact hl1
+    have hT2 : st2.s.tasks.getD ti default = T := by rw [hMt, hF.1, hT]
     split
     · exact keeps_emit _ ((fixed_tellEnded _ _).keeps
         (finish_keeps st2 ti { T with state := doneState st2.s T } hl2 (by rw [hT2]) hB2 (doneState_ne_running _ _)))
@@ -614,6 +630,10 @@ theorem moveOn_keeps (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Not
     split
     · exact keeps_emit _ (hP.1 rfl)
     · exact hP.1 rfl
+
+theorem moveOn_keeps (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord)
+    (hti : ti < st.s.tasks.length) (h : AgentInv st.s) : AgentInv (moveOn st ti carried ended worked).s :=
+  moveOnWithApproval_keeps st ti carried ended worked "" 0 hti h
 
 /-! ## The returns -/
 
@@ -820,9 +840,12 @@ theorem fixed_tellRejection (st : Stepping) (t : Task) (row : Row) (other : Nat)
 
 /-- The task at `ti` with its round obligation cleared (`clearRound`, INFRA-6532 spec R7 revised 2026-12-19) keeps the
 invariant: the task is alike, its `round` read by nothing the invariant reads. -/
-theorem clearRound_keeps (st : Stepping) (ti : Nat) (h : AgentInv st.s) : AgentInv (clearRound st ti).s :=
-  keeps_alikeAll (X := st.s) rfl rfl rfl (fun _ ho => ho)
-    (alikeAll_set _ _ ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl⟩⟩) h
+theorem clearRound_keeps (st : Stepping) (ti : Nat) (h : AgentInv st.s) : AgentInv (clearRound st ti).2.s := by
+  unfold clearRound
+  split
+  · exact h
+  · exact keeps_alikeAll (X := st.s) rfl rfl rfl (fun _ ho => ho)
+      (alikeAll_set _ _ ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl⟩⟩) h
 
 /-- The round obligation ended (`endRound`): a moot of its episode, and the task alike with its `round` cleared. -/
 theorem endRound_keeps (st : Stepping) (ti : Nat) (h : AgentInv st.s) : AgentInv (endRound st ti).s := by
@@ -834,8 +857,8 @@ theorem endRound_keeps (st : Stepping) (ti : Nat) (h : AgentInv st.s) : AgentInv
   · exact h
 
 /-- The round effect (`openRound`) and the task's `round` set to its id: the task is alike. -/
-theorem openRound_keeps (st : Stepping) (ti : Nat) (w : StepRecord) (h : AgentInv st.s) :
-    AgentInv (openRound st ti w).s := by
+theorem openRound_keeps (st : Stepping) (ti : Nat) (h : AgentInv st.s) :
+    AgentInv (openRound st ti).s := by
   unfold openRound
   simp only [emit_eq]
   split
@@ -844,11 +867,11 @@ theorem openRound_keeps (st : Stepping) (ti : Nat) (w : StepRecord) (h : AgentIn
   · exact h
 
 /-- The round opened at the reviewer's completion (`roundOpens`) keeps the invariant (`openRound_keeps`). -/
-theorem roundOpens_keeps (st : Stepping) (ti : Nat) (by_ : String) (w : StepRecord) (h : AgentInv st.s) :
-    AgentInv (roundOpens st ti by_ w).s := by
+theorem roundOpens_keeps (st : Stepping) (ti : Nat) (by_ : String) (h : AgentInv st.s) :
+    AgentInv (roundOpens st ti by_).s := by
   unfold roundOpens
   split
-  · exact openRound_keeps st ti w h
+  · exact openRound_keeps st ti h
   · exact h
 
 /-- S3: leaving a task's reruns (`clearReruns`) keeps the invariant: the task is alike. -/
@@ -934,8 +957,8 @@ approval moves on, a rejection on work on main tells, and at the reviewer's comp
 rerun's round passes that run (`rerunPassed`), and the rest writes only rows, decisions of linked pull requests and
 effects. -/
 theorem settleRound_keeps (st : Stepping) (ti : Nat) (row : Row) (by_ : String) (at' : Core.Time)
-    (carried : Handoff) (ended : Notice) (worked : StepRecord) (hti : ti < st.s.tasks.length) (h : AgentInv st.s) :
-    AgentInv (settleRound st ti row by_ at' carried ended worked).s := by
+    (carried : Handoff) (ended : Notice) (worked : StepRecord) (hti : ti < st.s.tasks.length) (h : AgentInv st.s)
+    (returnTo : Int64 := 0) : AgentInv (settleRound st ti row by_ at' carried ended worked returnTo).s := by
   have hrej := fixed_evidence (rejectedAttestation_shape st (st.s.tasks.getD ti default) row).1
   have happ := fixed_evidence (approveAttestation_shape st (st.s.tasks.getD ti default) row).1
   have hrejK := hrej.keeps h
@@ -947,25 +970,26 @@ theorem settleRound_keeps (st : Stepping) (ti : Nat) (row : Row) (by_ : String) 
   have hcl : ti < (clearReruns (rejectedAttestation st (st.s.tasks.getD ti default) row).2 ti).s.tasks.length := by
     simp only [clearReruns, putTask, List.length_set]
     exact hrejL
-  have hO : ∀ X : Stepping, Fixed st.s X.s → AgentInv (roundOpens X ti by_ worked).s := fun X hf =>
-    roundOpens_keeps X ti by_ worked (hf.keeps h)
+  have hO : ∀ X : Stepping, Fixed st.s X.s → AgentInv (roundOpens X ti by_).s := fun X hf =>
+    roundOpens_keeps X ti by_ (hf.keeps h)
   have hT : ∀ (other : Nat) (b : String), Fixed st.s (tellRejection st (st.s.tasks.getD ti default) row other b).s :=
     fun other b => fixed_tellRejection _ _ _ _ _
   have hTL : ∀ (other : Nat) (b : String),
       ti < (tellRejection st (st.s.tasks.getD ti default) row other b).s.tasks.length :=
     fun other b => by rw [(hT other b).1]; exact hti
-  unfold settleRound
+  unfold settleRound tellStuck
   dsimp only [Id.run, pure, bind]
   repeat' split
   all_goals first
     | exact returnWork_keeps _ _ _ _ _ _ _ hrejL hrejK
     | exact returnWork_keeps _ _ _ _ _ _ _ hcl (clearReruns_keeps _ _ hrejK)
-    | exact moveOn_keeps _ _ _ _ _ happL happK
+    | exact moveOnWithApproval_keeps _ _ _ _ _ _ _ happL happK
     | exact (hT _ _).keeps h
     | exact moveOn_keeps _ _ _ _ _ (hTL _ _) ((hT _ _).keeps h)
     | exact rerunPassed_keeps _ _ _ _ ((hT _ _).keeps h)
         ((congrArg (fun l => standing (l.getD ti default) == Merging) (hT _ _).1).trans (merging_of_reviewRerun ‹_›))
-    | exact rerunPassed_keeps _ _ _ _ h (merging_of_reviewRerun ‹_›)
+    | exact rerunPassed_keeps _ _ _ _ happK
+        ((congrArg (fun l => standing (l.getD ti default) == Merging) happ.1).trans (merging_of_reviewRerun ‹_›))
     | exact hO _ (hrej.trans (fixed_tellRejection _ _ _ _ _))
     | exact hO _ happ
     | exact hO _ (fixed_tellStuckMergeState _ _ _ _ _)

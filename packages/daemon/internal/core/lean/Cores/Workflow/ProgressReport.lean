@@ -257,12 +257,13 @@ structure Parts : Prop where
     (standing (st.s.tasks.getD ti default) = Merging → (st.s.tasks.getD ti default).reruns = []) →
     ProgressEntry.Keeps P (returnWork st ti rt c reason n w)
   settleRound : ∀ (P : List (String × Int64)) (st : Stepping) (ti : Nat) (row : Row) (by_ : String)
-    (at' : Core.Time) (c : Handoff) (n : Notice) (w : StepRecord), ProgressEntry.Keeps P st →
+    (at' : Core.Time) (c : Handoff) (n : Notice) (w : StepRecord) (rt : Int64), ProgressEntry.Keeps P st →
     ti < st.s.tasks.length → (st.s.tasks.getD ti default).state = TaskRunning →
     (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true →
+    (0 < rt → (stepAt (st.s.tasks.getD ti default) rt).2 = true) →
     (standing (st.s.tasks.getD ti default) = Merging → reviewRerun (st.s.tasks.getD ti default) = false →
       (st.s.tasks.getD ti default).reruns = []) →
-    ProgressEntry.Keeps P (settleRound st ti row by_ at' c n w)
+    ProgressEntry.Keeps P (settleRound st ti row by_ at' c n w rt)
   settle : ∀ (P : List (String × Int64)) (st : Stepping), ProgressEntry.Keeps P st →
     ProgressEntry.Keeps P (settleAttestations st)
   rerunPassed : ∀ (P : List (String × Int64)) (st : Stepping) (ti : Nat) (place : Int64) (w : StepRecord),
@@ -374,30 +375,40 @@ theorem report_invAt (parts : Parts) {s : State} {t : Core.Time} {r : Report} (h
     rw [hw] at hp ⊢; exact invAt_behind h hc hp
   · exact invAt_refShape h (report_later hJ hRL) hp
   · have hpre := fun st (hq : Pre s t r st) => pre_keeps h hown hq
+    have hTm : Case.task s r ∈ s.tasks := ProgressEntry.getD_mem (C5Frames.taskIndex_found hc.1.1.1.2.2.1).1
+    have hc0 := (invAt_iff.mp h).1
+    have hrerun : Case.rerun s r = true → (stepAt (Case.task s r) (Case.place s r)).2 = true := by
+      intro hr
+      simp only [Case.rerun, Bool.and_eq_true, beq_iff_eq] at hr
+      have hh := hr.1.1.2
+      exact (hc0.contract.rerunPlaces _ hTm _ (List.mem_of_mem_head? hh)).1
+    have hreturn {X : Stepping} (hC : Current s r) (hM : Moves s r) (hq : Pre s t r X)
+        (hr : 0 < r.returnTo) :
+        (stepAt (X.s.tasks.getD (Case.index s r) default) r.returnTo).2 = true := by
+      rw [Rows.stepAt_congr (hq.kept.getD (Case.index s r)).2.2]
+      exact returnTo_step hc hC hr hM.2 hrerun
     obtain ⟨st, hK, hout⟩ := taken_keeps_of (ProgressEntry.Keeps P) (t := t) hpre (fun _ f hk => keeps_emit hk f)
       (fun _ hM _ c n w hq hg hk => by
         obtain ⟨m1, m2, m3, -⟩ := moved_task hc hM hq
         exact parts.moveOn P _ _ c n w hk m1 m2 m3
           fun hm => absurd ((C5Reach.standing_of_places hq.kept.1 _).symm.trans hm) hg)
       (fun hC hM _ c reason n w hq hg hk => by
-        obtain ⟨m1, m2, m3, m4⟩ := moved_task hc hM hq
-        exact parts.returnWork P _ _ _ c reason n w hk m1 m2 m3
-          (fun hr => stepAt_before m3 hr (by rw [m4]; exact returnTo_lt hc hC hr))
+        obtain ⟨m1, m2, m3, -⟩ := moved_task hc hM hq
+        exact parts.returnWork P _ _ _ c reason n w hk m1 m2 m3 (hreturn hC hM hq)
           fun hm => absurd ((C5Reach.standing_of_places hq.kept.1 _).symm.trans hm) hg)
-      (fun _ hM X row by_ at' c n w hq hg hk => by
+      (fun hC hM X row by_ at' c n w hq hg hk => by
         obtain ⟨m1, m2, m3, -⟩ := moved_task hc hM hq
         have f := fr_clearRound X (Case.index s r)
         obtain ⟨c1, c2, c3, c4⟩ := fr_moves f m1 m2 m3
-        refine parts.settleRound P _ _ row by_ at' c n w (keeps_clearRound hk _) c1 c2 c3 fun hm hnr => ?_
+        obtain ⟨-, vl, -, vat, -⟩ := view_eq (view_getD f.1.tasks (Case.index s r))
+        refine parts.settleRound P _ _ row by_ at' c n w r.returnTo (keeps_clearRound hk _) c1 c2 c3
+          (fun hr => by rw [Rows.stepAt_congr vl]; exact hreturn hC hM hq hr) fun hm hnr => ?_
         -- at its merge the round is its review step's rerun (`reviewRerun_of_settle`), which `hnr` denies
         exfalso
         have hK := hq.kept
         obtain ⟨-, ka, kl⟩ := hK.getD (Case.index s r)
-        obtain ⟨-, vl, -, vat, -⟩ := view_eq (view_getD f.1.tasks (Case.index s r))
         have hs0 : Case.stands s r = Merging :=
           ((C5Reach.standing_of_places hK.1 _).symm.trans c4.symm).trans hm
-        have hTm : Case.task s r ∈ s.tasks := ProgressEntry.getD_mem (C5Frames.taskIndex_found hc.1.1.1.2.2.1).1
-        have hc0 := (invAt_iff.mp h).1
         have hrv := reviewRerun_of_settle hc0.contract.reviewingIsReviewer hc0.contract.rerunPlaces hTm
           (hc0.contract.parts.1.1.2.2 _ hTm) hg hs0
         have he : reviewRerun ((clearRound X (Case.index s r)).2.s.tasks.getD (Case.index s r) default) =
@@ -414,10 +425,10 @@ theorem report_invAt (parts : Parts) {s : State} {t : Core.Time} {r : Report} (h
         simp only [Case.rerun, Bool.and_eq_true] at hr
         exact beq_iff_eq.mp hr.1.1.1.1.1)
       (fun hC hM _ c reason n w hq hk => by
-        obtain ⟨m1, m2, m3, m4⟩ := moved_task hc hM hq
-        exact keeps_rerunReturn hk m1 ⟨m2, m3⟩
-          (fun hr => stepAt_before m3 hr (by rw [m4]; exact returnTo_lt hc hC hr)) c reason n w)
+        obtain ⟨m1, m2, m3, -⟩ := moved_task hc hM hq
+        exact keeps_rerunReturn hk m1 ⟨m2, m3⟩ (hreturn hC hM hq) c reason n w)
       (fun _ _ _ hk => hk.fr (fr_endRound _ _))
+      (parts.settle P) hc
     rw [hout] at hp ⊢
     exact ProgressEntry.Keeps.invAt hK hp
 
@@ -460,7 +471,8 @@ theorem parts
      ProgressEntry.moveOn_keeps h hi (Or.inl ⟨hr, hok⟩) hmr (fun _ hx _ => hx) c n w,
    fun _ _ _ _ c reason n w h hi hr hok hto hmr =>
      ProgressEntry.returnWork_keeps h hi ⟨hr, hok⟩ hto hmr (fun _ hx _ => hx) c reason n w,
-   fun _ _ _ row by_ at' c n w h hi hr hok hmr => settleRound_keeps hPass h hi hr hok hmr row by_ at' c n w,
+   fun _ _ _ row by_ at' c n w rt h hi hr hok hto hmr =>
+     settleRound_keeps_at hPass h hi hr hok hmr row by_ at' c n w rt hto,
    fun _ st h => settleAttestations_keeps st h,
    fun _ _ _ place w h hi hr hok hm => hPass h hi hr hok hm place w⟩
 

@@ -9,7 +9,7 @@ runs again at the merge (`reviewRerun`) it passes that rerun (`rerunPassed`), el
 rejection that returns work writes the failing evidence (`rejectedAttestation`) and returns the task (`returnWork`, to
 the step `returnPlace` names), at a rerun out of the merge's reruns first (`clearReruns`); one that returns nothing
 tells the reviewer once (`tellRejection`, the clarification included). An approval passes a rerun (`rerunPassed`), or
-writes the passing evidence (`approveAttestation`) and moves the task on (`moveOn`), or waits. A stuck round tells the
+writes the passing evidence (`approveAttestation`) and moves the task on (`moveOnWithApproval`), or waits. A stuck round tells the
 owner and the reviewer, and writes the round's row or linked pull request (`tellStuckMergeState`, `stuckRound`). Each
 exit that moves no task opens the round at the reviewer's completion (`roundOpens`, `openRound`: an effect and the
 task's `round`, which the invariant does not read). Each write but the moves keeps every field the invariant reads
@@ -65,12 +65,14 @@ theorem fr_tellClarification (st : Stepping) (t : Task) (row : Row) (inputs : Li
   repeat' split
   all_goals repeat' fr_step
 
-theorem fr_tellRejection (st : Stepping) (t : Task) (row : Row) (other : Nat) :
-    Fr st (tellRejection st t row other) := by
+theorem fr_tellRejection (st : Stepping) (t : Task) (row : Row) (other : Nat) (by_ : String) :
+    Fr st (tellRejection st t row other by_) := by
   unfold tellRejection
   split
   · split
-    · exact fr_tellClarification _ _ _ _
+    · split
+      · exact fr_tellClarification _ _ _ _
+      · exact Fr.refl _
     · exact fr_tellReviewerOnce _ _ _ _ _ _
   · exact Fr.refl _
 
@@ -109,7 +111,7 @@ theorem fr_openRound (st : Stepping) (ti : Nat) : Fr st (openRound st ti) := by
   unfold openRound
   dsimp only
   split
-  · exact (fr_emit st (roundEffect (st.s.tasks.getD ti default) w)).trans (fr_task _ ti _ rfl)
+  · exact (fr_emit st (roundEffect st.s (st.s.tasks.getD ti default))).trans (fr_task _ ti _ rfl)
   · exact Fr.refl _
 
 theorem fr_roundOpens (st : Stepping) (ti : Nat) (by_ : String) : Fr st (roundOpens st ti by_) := by
@@ -276,6 +278,103 @@ set_option backward.split false in
 the list) and `rerunPassed` keep of the round's task, running at a step; at the pass of a rerun the task stands at its
 merge (`reviewRerun`). Off its review step's rerun the task owes no rerun at its merge (`hmr`: there the round stands
 only as that rerun, `roundStands`), so its moves on and returns leave no rerun off the merge. -/
+private theorem settleRound_keeps_of_at (rt : Int64)
+    (hMove : ∀ {P : List (String × Int64)} {st : Stepping} {ti : Nat}, ProgressEntry.Keeps P st → ti < st.s.tasks.length →
+      (st.s.tasks.getD ti default).state = TaskRunning →
+      (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true →
+      (standing (st.s.tasks.getD ti default) = Merging → (st.s.tasks.getD ti default).reruns = []) →
+      ∀ c n w, ProgressEntry.Keeps P (moveOn st ti c n w))
+    (hRet : ∀ {P Q : List (String × Int64)} {st : Stepping} {ti : Nat}, ProgressEntry.Keeps P st →
+      ti < st.s.tasks.length → (st.s.tasks.getD ti default).state = TaskRunning →
+      (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true →
+      (standing (st.s.tasks.getD ti default) = Merging → (st.s.tasks.getD ti default).reruns = []) →
+      (∀ x ∈ P, x.1 ≠ (st.s.tasks.getD ti default).id → x ∈ Q) →
+      (0 < rt → (stepAt (st.s.tasks.getD ti default) rt).2 = true) →
+      ∀ c reason n w, ProgressEntry.Keeps Q (returnWork st ti rt c reason n w))
+    (hPass : ∀ {P : List (String × Int64)} {st : Stepping} {ti : Nat}, ProgressEntry.Keeps P st →
+      ti < st.s.tasks.length → (st.s.tasks.getD ti default).state = TaskRunning →
+      (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true →
+      standing (st.s.tasks.getD ti default) = Merging →
+      ∀ place w, ProgressEntry.Keeps P (rerunPassed st ti place w))
+    {P : List (String × Int64)} {st : Stepping} {ti : Nat} (h : ProgressEntry.Keeps P st) (hi : ti < st.s.tasks.length)
+    (hr : (st.s.tasks.getD ti default).state = TaskRunning)
+    (hok : (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true)
+    (hmr : standing (st.s.tasks.getD ti default) = Merging → reviewRerun (st.s.tasks.getD ti default) = false →
+      (st.s.tasks.getD ti default).reruns = [])
+    (row : Row) (by_ : String) (at' : Core.Time) (c : Handoff) (n : Notice) (w : StepRecord)
+    (hto : 0 < rt → (stepAt (st.s.tasks.getD ti default) rt).2 = true) :
+    ProgressEntry.Keeps P (settleRound st ti row by_ at' c n w rt) := by
+  have hstand : reviewRerun (st.s.tasks.getD ti default) = true → standing (st.s.tasks.getD ti default) = Merging := by
+    intro hrr
+    unfold reviewRerun at hrr
+    simp only [Bool.and_eq_true, beq_iff_eq] at hrr
+    exact hrr.1
+  -- off its review step's rerun the task, in a frame of `st`, owes no rerun at its merge
+  have hoff : ∀ X : Stepping, Fr st X → ¬ reviewRerun (st.s.tasks.getD ti default) = true →
+      standing (X.s.tasks.getD ti default) = Merging → (X.s.tasks.getD ti default).reruns = [] := by
+    intro X f hnr hm
+    obtain ⟨-, -, -, m4⟩ := fr_moves f hi hr hok
+    rw [(view_eq (view_getD f.1.tasks ti)).2.2.2.2.2.2.2.2.2.2]
+    exact hmr (m4.symm.trans hm) (Bool.of_not_eq_true hnr)
+  have htoFr (X : Stepping) (f : Fr st X) (hrt : 0 < rt) :
+      (stepAt (X.s.tasks.getD ti default) rt).2 = true := by
+    rw [Rows.stepAt_congr (view_eq (view_getD f.1.tasks ti)).2.1]
+    exact hto hrt
+  have hM : ∀ X : Stepping, Fr st X → ¬ reviewRerun (st.s.tasks.getD ti default) = true →
+      ∀ c' n' w', ProgressEntry.Keeps P (moveOn X ti c' n' w') := by
+    intro X f hnr c' n' w'
+    obtain ⟨m1, m2, m3, -⟩ := fr_moves f hi hr hok
+    exact hMove (h.fr f) m1 m2 m3 (hoff X f hnr) c' n' w'
+  have hP : ∀ X : Stepping, Fr st X → standing (st.s.tasks.getD ti default) = Merging → ∀ place w',
+      ProgressEntry.Keeps P (rerunPassed X ti place w') := by
+    intro X f hs place w'
+    obtain ⟨m1, m2, m3, m4⟩ := fr_moves f hi hr hok
+    exact hPass (h.fr f) m1 m2 m3 (m4.trans hs) place w'
+  have hRt : ∀ X : Stepping, Fr st X → ¬ reviewRerun (st.s.tasks.getD ti default) = true → ∀ reason,
+      ProgressEntry.Keeps P (returnWork X ti rt c reason n w) := by
+    intro X f hnr reason
+    obtain ⟨m1, m2, m3, -⟩ := fr_moves f hi hr hok
+    exact hRet (h.fr f) m1 m2 m3 (hoff X f hnr) (fun x hx _ => hx) (htoFr X f) c reason n w
+  have hB : ∀ X : Stepping, Fr st X → ∀ reason,
+      ProgressEntry.Keeps P (returnWork (clearReruns X ti) ti rt c reason n w) := by
+    intro X f reason
+    obtain ⟨m1, m2, m3, -⟩ := fr_moves f hi hr hok
+    have hg := getD_clearReruns (st := X) m1
+    refine hRet (clearReruns_keepsEx (h.fr f) m1 m2) (by rw [length_clearReruns]; exact m1) (by rw [hg]; exact m2)
+      (by rw [hg, stepAt_reruns]; exact m3) (fun _ => by rw [hg]; all_goals rfl) ?_
+      (fun hrt => by rw [hg, stepAt_reruns]; exact htoFr X f hrt) c reason n w
+    intro x hx hne
+    rcases List.mem_cons.mp hx with rfl | hx
+    · exact (hne (by rw [hg])).elim
+    · exact hx
+  have frj := fr_evidenceOnly (rejectedAttestation_shape st (st.s.tasks.getD ti default) row).1
+  have fra := fr_evidenceOnly (approveAttestation_shape st (st.s.tasks.getD ti default) row).1
+  unfold settleRound tellStuck
+  dsimp only [Id.run, pure, bind]
+  generalize rejectedAttestation st (st.s.tasks.getD ti default) row = R at frj ⊢
+  generalize approveAttestation st (st.s.tasks.getD ti default) row = A at fra ⊢
+  obtain ⟨rb, R2⟩ := R
+  obtain ⟨ab, A2⟩ := A
+  dsimp only at frj fra ⊢
+  repeat' split
+  -- a rejection on work on main: the pass of its rerun, or the move on, after the reviewer is told
+  · exact h.fr (fr_tellRejection _ _ _ _ _)
+  · exact hP _ (fr_tellRejection _ _ _ _ _) (hstand ‹_›) _ _
+  · exact hM _ (fr_tellRejection _ _ _ _ _) ‹_› _ _ _
+  -- a rejection that returns nothing tells the reviewer; one that returns work returns the task, at a rerun out of the
+  -- merge's reruns first
+  · exact (h.fr frj).fr ((fr_tellRejection _ _ _ _ _).trans (fr_roundOpens _ _ _))
+  · exact hB _ frj _
+  · exact hRt _ frj ‹_› _
+  -- an approval: wait, pass a rerun, or bind the approval and move on
+  · exact (h.fr fra).fr (fr_roundOpens _ _ _)
+  · exact hP _ fra (hstand ‹_›) _ _
+  · obtain ⟨m1, m2, m3, -⟩ := fr_moves fra hi hr hok
+    exact moveOnWithApproval_keeps (h.fr fra) m1 (Or.inl ⟨m2, m3⟩) (hoff _ fra ‹_›) (fun _ hx _ => hx) _ _ _ _ _
+  · exact h.fr ((fr_tellStuckMergeState _ _ _ _ _).trans (fr_roundOpens _ _ _))
+  · exact h.fr ((fr_stuckRound _ _ _ _ _).trans (fr_roundOpens _ _ _))
+  · exact h.fr (fr_roundOpens _ _ _)
+
 theorem settleRound_keeps_of
     (hMove : ∀ {P : List (String × Int64)} {st : Stepping} {ti : Nat}, ProgressEntry.Keeps P st → ti < st.s.tasks.length →
       (st.s.tasks.getD ti default).state = TaskRunning →
@@ -299,71 +398,9 @@ theorem settleRound_keeps_of
     (hmr : standing (st.s.tasks.getD ti default) = Merging → reviewRerun (st.s.tasks.getD ti default) = false →
       (st.s.tasks.getD ti default).reruns = [])
     (row : Row) (by_ : String) (at' : Core.Time) (c : Handoff) (n : Notice) (w : StepRecord) :
-    ProgressEntry.Keeps P (settleRound st ti row by_ at' c n w) := by
-  have hstand : reviewRerun (st.s.tasks.getD ti default) = true → standing (st.s.tasks.getD ti default) = Merging := by
-    intro hrr
-    unfold reviewRerun at hrr
-    simp only [Bool.and_eq_true, beq_iff_eq] at hrr
-    exact hrr.1
-  -- off its review step's rerun the task, in a frame of `st`, owes no rerun at its merge
-  have hoff : ∀ X : Stepping, Fr st X → ¬ reviewRerun (st.s.tasks.getD ti default) = true →
-      standing (X.s.tasks.getD ti default) = Merging → (X.s.tasks.getD ti default).reruns = [] := by
-    intro X f hnr hm
-    obtain ⟨-, -, -, m4⟩ := fr_moves f hi hr hok
-    rw [(view_eq (view_getD f.1.tasks ti)).2.2.2.2.2.2.2.2.2.2]
-    exact hmr (m4.symm.trans hm) (Bool.of_not_eq_true hnr)
-  have hM : ∀ X : Stepping, Fr st X → ¬ reviewRerun (st.s.tasks.getD ti default) = true → ∀ c' n' w',
-      ProgressEntry.Keeps P (moveOn X ti c' n' w') := by
-    intro X f hnr c' n' w'
-    obtain ⟨m1, m2, m3, -⟩ := fr_moves f hi hr hok
-    exact hMove (h.fr f) m1 m2 m3 (hoff X f hnr) c' n' w'
-  have hP : ∀ X : Stepping, Fr st X → standing (st.s.tasks.getD ti default) = Merging → ∀ place w',
-      ProgressEntry.Keeps P (rerunPassed X ti place w') := by
-    intro X f hs place w'
-    obtain ⟨m1, m2, m3, m4⟩ := fr_moves f hi hr hok
-    exact hPass (h.fr f) m1 m2 m3 (m4.trans hs) place w'
-  have hRt : ∀ X : Stepping, Fr st X → ¬ reviewRerun (st.s.tasks.getD ti default) = true → ∀ reason,
-      ProgressEntry.Keeps P (returnWork X ti 0 c reason n w) := by
-    intro X f hnr reason
-    obtain ⟨m1, m2, m3, -⟩ := fr_moves f hi hr hok
-    exact hRet (h.fr f) m1 m2 m3 (hoff X f hnr) (fun x hx _ => hx) c reason n w
-  have hB : ∀ X : Stepping, Fr st X → ∀ reason,
-      ProgressEntry.Keeps P (returnWork (clearReruns X ti) ti 0 c reason n w) := by
-    intro X f reason
-    obtain ⟨m1, m2, m3, -⟩ := fr_moves f hi hr hok
-    have hg := getD_clearReruns (st := X) m1
-    refine hRet (clearReruns_keepsEx (h.fr f) m1 m2) (by rw [length_clearReruns]; exact m1) (by rw [hg]; exact m2)
-      (by rw [hg, stepAt_reruns]; exact m3) (fun _ => by rw [hg]; all_goals rfl) ?_ c reason n w
-    intro x hx hne
-    rcases List.mem_cons.mp hx with rfl | hx
-    · exact (hne (by rw [hg])).elim
-    · exact hx
-  have frj := fr_evidenceOnly (rejectedAttestation_shape st (st.s.tasks.getD ti default) row).1
-  have fra := fr_evidenceOnly (approveAttestation_shape st (st.s.tasks.getD ti default) row).1
-  unfold settleRound
-  dsimp only [Id.run, pure, bind]
-  generalize rejectedAttestation st (st.s.tasks.getD ti default) row = R at frj ⊢
-  generalize approveAttestation st (st.s.tasks.getD ti default) row = A at fra ⊢
-  obtain ⟨rb, R2⟩ := R
-  obtain ⟨ab, A2⟩ := A
-  dsimp only at frj fra ⊢
-  repeat' split
-  -- a rejection on work on main: the pass of its rerun, or the move on, after the reviewer is told
-  · exact hP _ (fr_tellRejection _ _ _ _) (hstand ‹_›) _ _
-  · exact hM _ (fr_tellRejection _ _ _ _) ‹_› _ _ _
-  -- a rejection that returns nothing tells the reviewer; one that returns work returns the task, at a rerun out of the
-  -- merge's reruns first
-  · exact (h.fr frj).fr ((fr_tellRejection _ _ _ _).trans (fr_roundOpens _ _ _ _))
-  · exact hB _ frj _
-  · exact hRt _ frj ‹_› _
-  -- an approval: the pass of a rerun, or the wait, or the move on
-  · exact hP _ (Fr.refl _) (hstand ‹_›) _ _
-  · exact (h.fr fra).fr (fr_roundOpens _ _ _ _)
-  · exact hM _ fra ‹_› _ _ _
-  -- a stuck round tells; any other round opens
-  · exact h.fr ((fr_tellStuckMergeState _ _ _ _ _).trans (fr_roundOpens _ _ _ _))
-  · exact h.fr ((fr_stuckRound _ _ _ _ _).trans (fr_roundOpens _ _ _ _))
-  · exact h.fr (fr_roundOpens _ _ _ _)
+    ProgressEntry.Keeps P (settleRound st ti row by_ at' c n w) :=
+  settleRound_keeps_of_at 0 hMove (fun h hi hr hok hmr hPQ _ => hRet h hi hr hok hmr hPQ)
+    hPass h hi hr hok hmr row by_ at' c n w (fun h0 => absurd h0 (by decide))
 
 /-- info: 'Workflow.ProgressReport.settleRound_keeps_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settleRound_keeps_of
@@ -371,6 +408,26 @@ theorem settleRound_keeps_of
 /-- **The review round keeps the invariant within a fact**, given what the pass of a rerun keeps (`hPass`, the one move
 not proved here; see the module's note): the moves on and the returns are `ProgressEntry`'s. Off its review step's
 rerun the task owes no rerun at its merge (`hmr`), as where the round stands (`roundStands`). -/
+theorem settleRound_keeps_at
+    (hPass : ∀ {P : List (String × Int64)} {st : Stepping} {ti : Nat}, ProgressEntry.Keeps P st →
+      ti < st.s.tasks.length → (st.s.tasks.getD ti default).state = TaskRunning →
+      (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true →
+      standing (st.s.tasks.getD ti default) = Merging →
+      ∀ place w, ProgressEntry.Keeps P (rerunPassed st ti place w))
+    {P : List (String × Int64)} {st : Stepping} {ti : Nat} (h : ProgressEntry.Keeps P st)
+    (hi : ti < st.s.tasks.length) (hr : (st.s.tasks.getD ti default).state = TaskRunning)
+    (hok : (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true)
+    (hmr : standing (st.s.tasks.getD ti default) = Merging → reviewRerun (st.s.tasks.getD ti default) = false →
+      (st.s.tasks.getD ti default).reruns = [])
+    (row : Row) (by_ : String) (at' : Core.Time) (c : Handoff) (n : Notice) (w : StepRecord)
+    (rt : Int64) (hto : 0 < rt → (stepAt (st.s.tasks.getD ti default) rt).2 = true) :
+    ProgressEntry.Keeps P (settleRound st ti row by_ at' c n w rt) :=
+  settleRound_keeps_of_at rt
+    (fun h hi hr hok hmr c n w => moveOn_keeps h hi (Or.inl ⟨hr, hok⟩) hmr (fun _ hx _ => hx) c n w)
+    (fun h hi hr hok hmr hPQ hto c reason n w =>
+      returnWork_keeps h hi ⟨hr, hok⟩ hto hmr hPQ c reason n w)
+    hPass h hi hr hok hmr row by_ at' c n w hto
+
 theorem settleRound_keeps
     (hPass : ∀ {P : List (String × Int64)} {st : Stepping} {ti : Nat}, ProgressEntry.Keeps P st →
       ti < st.s.tasks.length → (st.s.tasks.getD ti default).state = TaskRunning →
@@ -384,11 +441,7 @@ theorem settleRound_keeps
       (st.s.tasks.getD ti default).reruns = [])
     (row : Row) (by_ : String) (at' : Core.Time) (c : Handoff) (n : Notice) (w : StepRecord) :
     ProgressEntry.Keeps P (settleRound st ti row by_ at' c n w) :=
-  settleRound_keeps_of
-    (fun h hi hr hok hmr c n w => moveOn_keeps h hi (Or.inl ⟨hr, hok⟩) hmr (fun _ hx _ => hx) c n w)
-    (fun h hi hr hok hmr hPQ c reason n w =>
-      returnWork_keeps h hi ⟨hr, hok⟩ (fun h0 => absurd h0 (by decide)) hmr hPQ c reason n w)
-    hPass h hi hr hok hmr row by_ at' c n w
+  settleRound_keeps_at hPass h hi hr hok hmr row by_ at' c n w 0 (fun h0 => absurd h0 (by decide))
 
 /-- info: 'Workflow.ProgressReport.settleRound_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settleRound_keeps

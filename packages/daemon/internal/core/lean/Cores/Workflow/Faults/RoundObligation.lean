@@ -8,8 +8,8 @@ holds no obligation"; the round's obligation closes when "the round is answered 
 to wait on GitHub's merge state, which closes the obligation (a moot close)".
 
 - c2's `openRound` asks the round effect wherever the round is due, also where it waits on GitHub, and records no
-  episode: at the deferred completion at a conflicting head the planted completion's lines ask `[EffectRound]`, the
-  copy's nothing (its report asks the deferred read after them). `AsksNoWaitingRound` ((a)) and `CompletionOK` ((c) at
+  episode: at the deferred completion at a conflicting head the planted completion opens a round obligation, the
+  copy opens none (its report asks the deferred read after those lines). `AsksNoWaitingRound` ((a)) and `CompletionOK` ((c) at
   the completion) refuse it.
 - c2's `waitOnGitHub`, the read of the merge state with no end of the round obligation where the copy ends it
   (`endRound`): an open round (episode 7), then a review event that approves the head so the round waits on GitHub:
@@ -33,8 +33,8 @@ open Workflow Workflow.RoundObligation Workflow.RoundObligation.Witness
 /-! ## The properties -/
 
 /-- (a) over an `openRound`: where the round waits on GitHub, it changes nothing. -/
-def AsksNoWaitingRound (openR : Stepping → Nat → StepRecord → Stepping) : Prop :=
-  ∀ st ti w, roundWaits st.s (st.s.tasks.getD ti default) = true → openR st ti w = st
+def AsksNoWaitingRound (openR : Stepping → Nat → Stepping) : Prop :=
+  ∀ st ti, roundWaits st.s (st.s.tasks.getD ti default) = true → openR st ti = st
 
 /-- (b) over the end of a round obligation (`finish`): where the round waits on GitHub or no longer stands, the task
 holds no episode after, and the one it held is mooted among the new effects. -/
@@ -49,7 +49,7 @@ def EndsWaitingRound (finish : Stepping → Nat → Stepping) : Prop :=
 def CompletionOK
     (settle : Stepping → Nat → Row → String → Core.Time → Handoff → Notice → StepRecord → Stepping) : Prop :=
   ∀ st ti row «at» c n w, (st.s.tasks.map (·.id)).Nodup → ti < st.s.tasks.length →
-    CompletionRoundOK st ti (endRound (settle (clearRound st ti) ti row byCompletion «at» c n w) ti)
+    CompletionRoundOK st ti (endRound (settle (clearRound st ti).2 ti row byCompletion «at» c n w) ti)
 
 /-- (c) at the pull request event, over a `pullRequestStep`. -/
 def PullRequestOK (prStep : State → Core.Time → PullRequestEvent → State × List Effect) : Prop :=
@@ -60,8 +60,8 @@ theorem control_a : AsksNoWaitingRound Workflow.openRound := openRound_no_round_
 
 theorem control_b : EndsWaitingRound Workflow.endRound := fun st ti hti hc => endRound_round_main st ti hti hc
 
-theorem control_completion : CompletionOK Workflow.settleRound := fun st ti row at_ c n w hN hti =>
-  completion_round st ti row at_ c n w hN hti
+theorem control_completion : CompletionOK (fun st ti r b at_ c n w => Workflow.settleRound st ti r b at_ c n w) :=
+  fun st ti row at_ c n w hN hti => completion_round st ti row at_ c n w hN hti
 
 theorem control_pull : PullRequestOK Workflow.pullRequestStep := fun s at_ p hN h =>
   pullRequestStep_round s at_ p hN h
@@ -71,11 +71,11 @@ theorem control_pull : PullRequestOK Workflow.pullRequestStep := fun s at_ p hN 
 namespace AsksWhileWaiting
 
 /-- c2's `openRound`: the round effect wherever the round is due, also where it waits on GitHub; no episode recorded. -/
-def openRound (st : Stepping) (ti : Nat) (worked : StepRecord) : Stepping :=
-  if roundDue st ti then (emit st (roundEffect (st.s.tasks.getD ti default) worked)).2 else st
+def openRound (st : Stepping) (ti : Nat) : Stepping :=
+  if roundDue st ti then (emit st (roundEffect st.s (st.s.tasks.getD ti default))).2 else st
 
-def roundOpens (st : Stepping) (ti : Nat) (by_ : String) (worked : StepRecord) : Stepping :=
-  if by_ == byCompletion then openRound st ti worked else st
+def roundOpens (st : Stepping) (ti : Nat) (by_ : String) : Stepping :=
+  if by_ == byCompletion then openRound st ti else st
 
 /-- The copy's `settleRound`, through the planted `roundOpens`. -/
 def settleRound (st : Stepping) (ti : Nat) (row : Row) (by_ : String) («at» : Core.Time) (carried : Handoff)
@@ -94,23 +94,21 @@ def settleRound (st : Stepping) (ti : Nat) (row : Row) (by_ : String) («at» : 
     let (returns, st') := rejectedAttestation st t row
     st := st'
     if !returns then
-      return roundOpens (tellRejection st t row r.other by_) ti by_ worked
+      return roundOpens (tellRejection st t row r.other by_) ti by_
     if reviewRerun t then
       st := clearReruns st ti
     return returnWork st ti 0 carried r.body ended worked
   else if r.outcome == .roundApproved then
-    if reviewRerun t then
-      return rerunPassed st ti (rolePlace t Reviewer) worked
     let (approves, st') := approveAttestation st t row
     st := st'
     if !approves then
-      return roundOpens st ti by_ worked
-    return moveOn st ti carried ended worked
+      return roundOpens st ti by_
+    if reviewRerun t then
+      return rerunPassed st ti row.place worked
+    return moveOnWithApproval st ti carried ended worked row.decision.head st.s.pullRequest.number
   else if r.outcome == .roundStuck then
-    if r.cause == .stuckMergeState then
-      return roundOpens (tellStuckMergeState st t row r by_) ti by_ worked
-    return roundOpens (stuckRound st t row r by_) ti by_ worked
-  return roundOpens st ti by_ worked
+    return roundOpens (tellStuck st t row r by_) ti by_
+  return roundOpens st ti by_
 
 /-- The reviewer's row, completed at `h2`, its technical read deferred to GitHub's merge state of the conflicting
 head (the report's `deferredStuck`). -/
@@ -123,30 +121,29 @@ def deferred : Stepping := { s := state 0 conflictPull [deferredRow], effects :=
 /-- The completion's lines of `report` (`clearRound`, `settleRound … byCompletion`, `endRound`) with `settle`. -/
 def completion (settle : Stepping → Nat → Row → String → Core.Time → Handoff → Notice → StepRecord → Stepping) :
     Stepping :=
-  endRound (settle (clearRound deferred 0) 0 deferredRow byCompletion 200 default default default) 0
+  endRound (settle (clearRound deferred 0).2 0 deferredRow byCompletion 200 default default default) 0
 
 /-- The fault fires on (a): the round waits on GitHub, and the planted `openRound` asks the round effect. -/
 theorem fires_a :
-    roundWaits deferred.s (deferred.s.tasks.getD 0 default) = true ∧ (openRound deferred 0 default).effects.length = 1 := by
+    roundWaits deferred.s (deferred.s.tasks.getD 0 default) = true ∧ (openRound deferred 0).effects.length = 1 := by
   decide +kernel
 
 /-- CLOSED: (a) refuses c2's `openRound`. -/
 theorem refutes_a : ¬ AsksNoWaitingRound openRound := fun h => by
   obtain ⟨hw, hl⟩ := fires_a
-  rw [h deferred 0 default hw] at hl
+  rw [h deferred 0 hw] at hl
   exact absurd hl (by decide)
 
 /-- The control on the same state: the copy's `openRound` changes nothing. -/
-theorem control_a_here : (Workflow.openRound deferred 0 default).effects.length = 0 := by
+theorem control_a_here : (Workflow.openRound deferred 0).effects.length = 0 := by
   decide +kernel
 
-/-- The fault fires on (c): the planted completion's lines ask `[EffectRound]`, a round effect while the round waits on
-GitHub. -/
+/-- The planted completion opens a round obligation while the round waits on GitHub. -/
 theorem fires_completion :
-    (completion settleRound).effects.map (·.kind) = [EffectRound] ∧
+    (completion settleRound).effects.map (·.kind) = [EffectOpen] ∧
       roundWaits (completion settleRound).s ((completion settleRound).s.tasks.getD 0 default) = true ∧
       Unanswered (completion settleRound).s 0 = false ∧
-      ∃ f ∈ (completion settleRound).effects.drop deferred.effects.length, f.kind = EffectRound := by
+      ∃ f ∈ (completion settleRound).effects.drop deferred.effects.length, RoundOpen f := by
   decide +kernel
 
 /-- CLOSED: (c) at the completion refuses the planted `settleRound`. -/
@@ -158,8 +155,8 @@ theorem refutes_completion : ¬ CompletionOK settleRound := fun h => by
 /-- The control on the same state: the copy's completion lines ask nothing (its report asks the deferred read after
 them). -/
 theorem control_completion_here :
-    (completion Workflow.settleRound).effects.map (·.kind) = [] ∧
-      ((completion Workflow.settleRound).s.tasks.getD 0 default).round = 0 := by
+    let out := completion (fun st ti r b at_ c n w => Workflow.settleRound st ti r b at_ c n w)
+    out.effects.map (·.kind) = [] ∧ (out.s.tasks.getD 0 default).round = 0 := by
   decide +kernel
 
 end AsksWhileWaiting
@@ -200,20 +197,16 @@ def roundAfter (st : Stepping) (ti : Nat) (by_ : String) : Stepping := Id.run do
 
 /-- The copy's `roundEvent`, through the planted `roundAfter`. -/
 def roundEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
+  if p.cause == CauseReview || p.cause == CauseDeferredReviewExpired then
+    return Workflow.roundEvent s «at» p
   let (ti, found) := taskIndex s.tasks p.task
   if !found then return (s, [])
   let t := s.tasks.getD ti default
   if roundOnly p.cause && !roundStands t && !roundHeld t then return (s, [])
-  if standing t == Implementing && p.cause != CauseReview then
+  if standing t == Implementing then
     return pullRequestEvent s «at» p
-  let row := rowAt s.rows t.id (rolePlace t Reviewer) Reviewer
-  let answered := p.cause == CauseReview && p.review.byApp && !s.pullRequest.commentReviews &&
-    p.review.claim == reviewerClaim s t && p.review.claim != "" && row.completed != 0 &&
-    p.review.submitted > row.completed + answerSkew
-  let st : Stepping := { s, effects := [], «at» }
-  let st := if p.cause == CauseReview then reviewOn st ti p.review else changeOn st ti p
-  let by_ := if p.cause == CauseReview then (if answered then byAnswer else byOtherReview) else p.cause
-  let st := if onMain t && stepsPassed t then st else roundAfter st ti by_
+  let st := changeOn { s, effects := [], «at» } ti p
+  let st := if onMain t && stepsPassed t then st else roundAfter st ti p.cause
   return (st.s, st.effects)
 
 def pullRequestStep (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect :=
@@ -221,10 +214,13 @@ def pullRequestStep (s : State) («at» : Core.Time) (p : PullRequestEvent) : St
 
 /-- The reviewer's approval of `h2`. -/
 def approvedRow : Row :=
-  { reviewRow with decision := { (default : ReviewDecision) with state := DecisionApproved, head := "h2" } }
+  { reviewRow with verdict := VerdictPass,
+    decision := { (default : ReviewDecision) with state := DecisionApproved, head := "h2", entry := 1 } }
 
 /-- Task `a` holding episode 7, its reviewer's approval of `h2` in its row, GitHub's merge state not read. -/
-def approved : Stepping := { s := state 7 (pull "") [approvedRow], effects := [], «at» := 300 }
+def approved : Stepping :=
+  { s := state 7 { conflictPull with approval := { yes := true, head := "h2" } } [approvedRow],
+    effects := [], «at» := 300 }
 
 /-- The fault fires on (b): the round waits on GitHub, and the planted `waitOnGitHub` keeps episode 7. -/
 theorem fires_b :
@@ -243,30 +239,29 @@ theorem control_b_here :
       Moots (Workflow.endRound approved 0).effects (roundMoot approved.s.issue (approved.s.tasks.getD 0 default)) := by
   decide +kernel
 
-/-- The review event that approves the head. -/
-def approve : PullRequestEvent := (reviewEvent (review DecisionApproved)).pullRequest
+/-- A pull-request fact that leaves the recorded approval waiting on merge state. -/
+def approve : PullRequestEvent := { task := "a", pullRequest := conflictPull, cause := "checks" }
 
-/-- The fault fires on (c): after a review event that approves the head, the round waits on GitHub, and the planted
-event keeps episode 7 and moots nothing. -/
+/-- The fact settles a round waiting on GitHub, but the plant keeps episode 7 and moots nothing. -/
 theorem fires_pull :
-    let out := pullRequestStep open7 300 approve
-    let ti := (taskIndex open7.tasks approve.task).1
-    (open7.tasks.map (·.id)).Nodup ∧ SettlesRound open7 approve ∧
+    let out := pullRequestStep approved.s 300 approve
+    let ti := (taskIndex approved.s.tasks approve.task).1
+    (approved.s.tasks.map (·.id)).Nodup ∧ SettlesRound approved.s approve ∧
       roundWaits out.1 (out.1.tasks.getD ti default) = true ∧ Unanswered out.1 ti = false ∧
       (out.1.tasks.getD ti default).round = 7 ∧
-      ¬ Moots out.2 (roundMoot open7.issue (open7.tasks.getD ti default)) := by
+      ¬ Moots out.2 (roundMoot approved.s.issue (approved.s.tasks.getD ti default)) := by
   decide +kernel
 
 /-- CLOSED: (c) at the pull request event refuses the planted step. -/
 theorem refutes_pull : ¬ PullRequestOK pullRequestStep := fun h => by
   obtain ⟨hN, hS, -, hu, hr, -⟩ := fires_pull
-  exact absurd (hr.symm.trans ((h open7 300 approve hN hS).1 hu)) (by decide)
+  exact absurd (hr.symm.trans ((h approved.s 300 approve hN hS).1 hu)) (by decide)
 
 /-- The control on the same state: the copy's event moots episode 7 and clears it. -/
 theorem control_pull_here :
-    let out := Workflow.pullRequestStep open7 300 approve
-    let ti := (taskIndex open7.tasks approve.task).1
-    (out.1.tasks.getD ti default).round = 0 ∧ Moots out.2 (roundMoot open7.issue (open7.tasks.getD ti default)) := by
+    let out := Workflow.pullRequestStep approved.s 300 approve
+    let ti := (taskIndex approved.s.tasks approve.task).1
+    (out.1.tasks.getD ti default).round = 0 ∧ Moots out.2 (roundMoot approved.s.issue (approved.s.tasks.getD ti default)) := by
   decide +kernel
 
 end KeptWhileWaiting
@@ -310,20 +305,16 @@ def roundAfter (st : Stepping) (ti : Nat) (by_ : String) : Stepping := Id.run do
 
 /-- The copy's `roundEvent`, through the planted `roundAfter`. -/
 def roundEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
+  if p.cause == CauseReview || p.cause == CauseDeferredReviewExpired then
+    return Workflow.roundEvent s «at» p
   let (ti, found) := taskIndex s.tasks p.task
   if !found then return (s, [])
   let t := s.tasks.getD ti default
   if roundOnly p.cause && !roundStands t && !roundHeld t then return (s, [])
-  if standing t == Implementing && p.cause != CauseReview then
+  if standing t == Implementing then
     return pullRequestEvent s «at» p
-  let row := rowAt s.rows t.id (rolePlace t Reviewer) Reviewer
-  let answered := p.cause == CauseReview && p.review.byApp && !s.pullRequest.commentReviews &&
-    p.review.claim == reviewerClaim s t && p.review.claim != "" && row.completed != 0 &&
-    p.review.submitted > row.completed + answerSkew
-  let st : Stepping := { s, effects := [], «at» }
-  let st := if p.cause == CauseReview then reviewOn st ti p.review else changeOn st ti p
-  let by_ := if p.cause == CauseReview then (if answered then byAnswer else byOtherReview) else p.cause
-  let st := if onMain t && stepsPassed t then st else roundAfter st ti by_
+  let st := changeOn { s, effects := [], «at» } ti p
+  let st := if onMain t && stepsPassed t then st else roundAfter st ti p.cause
   return (st.s, st.effects)
 
 def pullRequestStep (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect :=
@@ -350,30 +341,34 @@ theorem control_b_here :
       Moots (Workflow.endRound returned 0).effects (roundMoot returned.s.issue (returned.s.tasks.getD 0 default)) := by
   decide +kernel
 
-/-- The review event at which a request for changes at the head returns the task. -/
-def requestChanges : PullRequestEvent := (reviewEvent (review DecisionChangesRequested)).pullRequest
+/-- A pull-request fact which lets the recorded rejection return the task. -/
+def requestChanges : PullRequestEvent := changeEvent.pullRequest
+
+def rejected : State :=
+  state 7 (pull "") [{ reviewRow with verdict := VerdictFail,
+    decision := { (default : ReviewDecision) with state := DecisionChangesRequested, head := "h2", entry := 1 } }]
 
 /-- The fault fires on (c): after the request for changes the task no longer stands at its round, and the planted
 event keeps episode 7 and moots nothing. -/
 theorem fires_pull :
-    let out := pullRequestStep open7 300 requestChanges
-    let ti := (taskIndex open7.tasks requestChanges.task).1
-    (open7.tasks.map (·.id)).Nodup ∧ SettlesRound open7 requestChanges ∧
+    let out := pullRequestStep rejected 300 requestChanges
+    let ti := (taskIndex rejected.tasks requestChanges.task).1
+    (rejected.tasks.map (·.id)).Nodup ∧ SettlesRound rejected requestChanges ∧
       roundStands (out.1.tasks.getD ti default) = false ∧ Unanswered out.1 ti = false ∧
       (out.1.tasks.getD ti default).round = 7 ∧
-      ¬ Moots out.2 (roundMoot open7.issue (open7.tasks.getD ti default)) := by
+      ¬ Moots out.2 (roundMoot rejected.issue (rejected.tasks.getD ti default)) := by
   decide +kernel
 
 /-- CLOSED: (c) at the pull request event refuses the planted step. -/
 theorem refutes_pull : ¬ PullRequestOK pullRequestStep := fun h => by
   obtain ⟨hN, hS, -, hu, hr, -⟩ := fires_pull
-  exact absurd (hr.symm.trans ((h open7 300 requestChanges hN hS).1 hu)) (by decide)
+  exact absurd (hr.symm.trans ((h rejected 300 requestChanges hN hS).1 hu)) (by decide)
 
 /-- The control on the same state: the copy's event moots episode 7 and clears it. -/
 theorem control_pull_here :
-    let out := Workflow.pullRequestStep open7 300 requestChanges
-    let ti := (taskIndex open7.tasks requestChanges.task).1
-    (out.1.tasks.getD ti default).round = 0 ∧ Moots out.2 (roundMoot open7.issue (open7.tasks.getD ti default)) := by
+    let out := Workflow.pullRequestStep rejected 300 requestChanges
+    let ti := (taskIndex rejected.tasks requestChanges.task).1
+    (out.1.tasks.getD ti default).round = 0 ∧ Moots out.2 (roundMoot rejected.issue (rejected.tasks.getD ti default)) := by
   decide +kernel
 
 /-- The second control: a round that still runs unanswered (a change of the pull request that decides nothing) keeps

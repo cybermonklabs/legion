@@ -725,9 +725,10 @@ theorem KeepsStarts.enterReady {a x : Stepping} {t : Task} {step : LineStep} {cl
   clear hpre
   repeat' keeps_step
 
-/-- S3: telling the merger writes no held start. -/
-theorem KeepsStarts.tellMerger {a x : Stepping} {ti : Nat} (h : KeepsStarts a x) : KeepsStarts a (tellMerger x ti) := by
-  ok_unfold [Workflow.tellMerger]
+/-- Sending the checked merge or hold message writes no held start. -/
+theorem KeepsStarts.tellMergerApproval {a x : Stepping} {ti : Nat} (h : KeepsStarts a x) :
+    KeepsStarts a (tellMergerApproval x ti) := by
+  ok_unfold [Workflow.tellMergerApproval]
   repeat' keeps_step
 
 /-- S3 (point 3): the held start of a stale step. -/
@@ -745,6 +746,76 @@ theorem KeepsStarts.oweRerun {a x : Stepping} {ti : Nat} {why : String} (h : Kee
     KeepsStarts a (oweRerun x ti why) := by
   ok_unfold [Workflow.oweRerun]
   repeat' keeps_step
+
+/-- The withdrawals of the held starts `which` names end each such held start with an episode. -/
+theorem waitWithdrawals_ends {issue : String} {gen : Int64} {which : AgentWaiter → Bool} {by_ : Core.Withdrawal} :
+    ∀ {last : Core.EffectID} {l : List AgentWaiter} {w : AgentWaiter}, w ∈ l → which w = true → w.episode ≠ 0 →
+      StartEnded (waitWithdrawals issue gen which by_ last l) issue w
+  | _, [], _, h, _, _ => absurd h List.not_mem_nil
+  | last, y :: l, w, h, ht, hep => by
+    unfold waitWithdrawals
+    rcases List.mem_cons.mp h with h | h
+    · subst h
+      rw [ite_eq_left (by simp [ht, hep])]
+      exact ⟨_, List.mem_cons_self, Or.inl ⟨rfl, rfl, rfl, rfl⟩⟩
+    · split
+      · obtain ⟨f, hf, hr⟩ := waitWithdrawals_ends (last := last + 1) h ht hep
+        exact ⟨f, List.mem_cons_of_mem _ hf, hr⟩
+      · exact waitWithdrawals_ends h ht hep
+
+theorem KeepsStarts.withdrawAgentWaits {a x : Stepping} {which : AgentWaiter → Bool} {by_ : Core.Withdrawal}
+    (h : KeepsStarts a x) : KeepsStarts a (withdrawAgentWaits x which by_) := by
+  have hspec := withdrawAgentWaits_spec x which by_
+  refine h.trans ⟨by rw [hspec], fun g hg => ⟨g, ?_, rfl⟩, fun w hw hep hmiss => ?_, fun ho => ?_⟩
+  · rw [hspec]
+    exact List.mem_append_left _ hg
+  · rw [hspec] at hmiss ⊢
+    by_cases ht : which w = true
+    · obtain ⟨f, hf, hr⟩ := waitWithdrawals_ends (issue := x.s.issue) (gen := x.s.generation) (by_ := by_)
+        (last := x.s.lastEffect) hw ht hep
+      exact ⟨f, List.mem_append_right _ hf, hr⟩
+    · exact (hmiss w (List.mem_filter.mpr ⟨hw, by simpa using ht⟩) (HeldAs.refl _ w)).elim
+  · rw [hspec]
+    exact List.Pairwise.filter _ ho
+
+theorem KeepsStarts.supersedeReruns {a x : Stepping} {t : Task} (h : KeepsStarts a x) :
+    KeepsStarts a (supersedeReruns x t) := by
+  ok_unfold [Workflow.supersedeReruns]
+  repeat' keeps_step
+
+theorem KeepsStarts.rerunAgain {a x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
+    (h : KeepsStarts a x) : KeepsStarts a (rerunAgain x ti why stale newCommit) := by
+  ok_unfold [Workflow.rerunAgain]
+  repeat' keeps_step
+
+theorem KeepsStarts.carryLegacyApproval {a x : Stepping} {ti : Nat} {head : String} {discarded : Bool}
+    (h : KeepsStarts a x) : KeepsStarts a (carryLegacyApproval x ti head discarded) := by
+  ok_unfold [Workflow.carryLegacyApproval]
+  repeat' keeps_step
+
+theorem KeepsStarts.discardUnbackedApproval {a x : Stepping} {t : Task} (h : KeepsStarts a x) :
+    KeepsStarts a (discardUnbackedApproval x t).2 := by
+  unfold Workflow.discardUnbackedApproval
+  split
+  · exact h
+  · exact KeepsStarts.mk h rfl rfl rfl
+
+theorem KeepsStarts.checkMergerApproval {a x : Stepping} {ti : Nat} (h : KeepsStarts a x) :
+    KeepsStarts a (checkMergerApproval x ti).2 := by
+  unfold Workflow.checkMergerApproval
+  dsimp only
+  split
+  · have hd := KeepsStarts.discardUnbackedApproval (t := x.s.tasks.getD ti default) h
+    generalize discardUnbackedApproval x (x.s.tasks.getD ti default) = result at hd ⊢
+    rcases result with ⟨discarded, y⟩
+    dsimp only
+    split
+    · exact KeepsStarts.carryLegacyApproval hd
+    · exact hd
+  · exact h
+
+theorem KeepsStarts.tellMerger {a x : Stepping} {ti : Nat} (h : KeepsStarts a x) : KeepsStarts a (tellMerger x ti) :=
+  KeepsStarts.tellMergerApproval (KeepsStarts.checkMergerApproval h)
 
 /-- S3 (R1): what follows an entry. -/
 theorem KeepsStarts.afterEntry {a x : Stepping} {t : Task} {step : LineStep} (h : KeepsStarts a x) :
@@ -812,10 +883,15 @@ theorem KeepsStarts.rejoinAttester {a x : Stepping} {ti : Nat} (h : KeepsStarts 
   ok_unfold [Workflow.rejoinAttester]
   repeat' keeps_step
 
-theorem KeepsStarts.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
-    (h : KeepsStarts a x) : KeepsStarts a (moveOn x ti c n w) := by
-  ok_unfold [Workflow.moveOn]
+theorem KeepsStarts.moveOnWithApproval {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    {head : String} {pull : Int64} (h : KeepsStarts a x) :
+    KeepsStarts a (moveOnWithApproval x ti c n w head pull) := by
+  ok_unfold [Workflow.moveOnWithApproval]
   repeat' keeps_step
+
+theorem KeepsStarts.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    (h : KeepsStarts a x) : KeepsStarts a (moveOn x ti c n w) :=
+  KeepsStarts.moveOnWithApproval h
 
 theorem KeepsStarts.settlePass {a x : Stepping} (h : KeepsStarts a x) : KeepsStarts a (settlePass x) := by
   ok_unfold [Workflow.settlePass]
@@ -876,14 +952,19 @@ theorem KeepsStarts.tellClarification {a x : Stepping} {t : Task} {row : Row} {i
   ok_unfold [Workflow.tellClarification]
   repeat' keeps_step
 
-theorem KeepsStarts.openRound {a x : Stepping} {ti : Nat} {w : StepRecord} (h : KeepsStarts a x) :
-    KeepsStarts a (openRound x ti w) := by
+theorem KeepsStarts.openRound {a x : Stepping} {ti : Nat} (h : KeepsStarts a x) :
+    KeepsStarts a (openRound x ti) := by
   ok_unfold [Workflow.openRound]
   repeat' keeps_step
 
 theorem KeepsStarts.stuckRound {a x : Stepping} {t : Task} {row : Row} {r : Round} {by_ : String}
     (h : KeepsStarts a x) : KeepsStarts a (stuckRound x t row r by_) := by
   ok_unfold [Workflow.stuckRound]
+  repeat' keeps_step
+
+theorem KeepsStarts.tellDeferredReviewExpired {a x : Stepping} {t : Task} {row : Row} {at' : Core.Time}
+    (h : KeepsStarts a x) : KeepsStarts a (tellDeferredReviewExpired x t row at') := by
+  ok_unfold [Workflow.tellDeferredReviewExpired, Workflow.tellStuck]
   repeat' keeps_step
 
 theorem KeepsStarts.tellRejection {a x : Stepping} {t : Task} {row : Row} {other : Nat} {by_ : String}
@@ -986,16 +1067,19 @@ theorem KeepsStarts.rerunPassed {a x : Stepping} {ti : Nat} {place : Int64} {w :
   ok_unfold [Workflow.rerunPassed]
   repeat' keeps_step
 
-theorem KeepsStarts.roundOpens {a x : Stepping} {ti : Nat} {by_ : String} {w : StepRecord} (h : KeepsStarts a x) :
-    KeepsStarts a (roundOpens x ti by_ w) := by
+theorem KeepsStarts.roundOpens {a x : Stepping} {ti : Nat} {by_ : String} (h : KeepsStarts a x) :
+    KeepsStarts a (roundOpens x ti by_) := by
   ok_unfold [Workflow.roundOpens]
   repeat' keeps_step
 
 /-- INFRA-6532 spec R7 (revised 2026-12-19): the completion's clear of the task's round obligation writes no held
 start. -/
-theorem KeepsStarts.clearRound {a x : Stepping} {ti : Nat} (h : KeepsStarts a x) : KeepsStarts a (clearRound x ti) := by
-  ok_unfold [Workflow.clearRound]
-  repeat' keeps_step
+theorem KeepsStarts.clearRound {a x : Stepping} {ti : Nat} (h : KeepsStarts a x) :
+    KeepsStarts a (clearRound x ti).2 := by
+  unfold Workflow.clearRound
+  split
+  · exact h
+  · exact KeepsStarts.mk h rfl rfl rfl
 
 /-- The end of the round obligation emits its moot (of kind `round`, no start) and writes no held start. -/
 theorem KeepsStarts.endRound {a x : Stepping} {ti : Nat} (h : KeepsStarts a x) : KeepsStarts a (endRound x ti) := by
@@ -1013,53 +1097,12 @@ theorem KeepsStarts.applyOnMain {a x : Stepping} {at' : Core.Time} {ti : Nat} {c
   repeat' keeps_step
 
 theorem KeepsStarts.settleRound {a x : Stepping} {ti : Nat} {row : Row} {by_ : String} {at' : Core.Time}
-    {c : Handoff} {n : Notice} {w : StepRecord} (h : KeepsStarts a x) :
-    KeepsStarts a (settleRound x ti row by_ at' c n w) := by
-  ok_unfold [Workflow.settleRound]
+    {c : Handoff} {n : Notice} {w : StepRecord} {rt : Int64} (h : KeepsStarts a x) :
+    KeepsStarts a (settleRound x ti row by_ at' c n w rt) := by
+  ok_unfold [Workflow.settleRound, Workflow.tellStuck]
   repeat' keeps_step
 
 /-! S3: the functions of the widened `pull_request` event (the review event, the change, and the round after). -/
-
-/-- The withdrawals of the held starts `which` names end each such held start with an episode. -/
-theorem waitWithdrawals_ends {issue : String} {gen : Int64} {which : AgentWaiter → Bool} {by_ : Core.Withdrawal} :
-    ∀ {last : Core.EffectID} {l : List AgentWaiter} {w : AgentWaiter}, w ∈ l → which w = true → w.episode ≠ 0 →
-      StartEnded (waitWithdrawals issue gen which by_ last l) issue w
-  | _, [], _, h, _, _ => absurd h List.not_mem_nil
-  | last, y :: l, w, h, ht, hep => by
-    unfold waitWithdrawals
-    rcases List.mem_cons.mp h with h | h
-    · subst h
-      rw [ite_eq_left (by simp [ht, hep])]
-      exact ⟨_, List.mem_cons_self, Or.inl ⟨rfl, rfl, rfl, rfl⟩⟩
-    · split
-      · obtain ⟨f, hf, hr⟩ := waitWithdrawals_ends (last := last + 1) h ht hep
-        exact ⟨f, List.mem_cons_of_mem _ hf, hr⟩
-      · exact waitWithdrawals_ends h ht hep
-
-theorem KeepsStarts.withdrawAgentWaits {a x : Stepping} {which : AgentWaiter → Bool} {by_ : Core.Withdrawal}
-    (h : KeepsStarts a x) : KeepsStarts a (withdrawAgentWaits x which by_) := by
-  have hspec := withdrawAgentWaits_spec x which by_
-  refine h.trans ⟨by rw [hspec], fun g hg => ⟨g, ?_, rfl⟩, fun w hw hep hmiss => ?_, fun ho => ?_⟩
-  · rw [hspec]
-    exact List.mem_append_left _ hg
-  · rw [hspec] at hmiss ⊢
-    by_cases ht : which w = true
-    · obtain ⟨f, hf, hr⟩ := waitWithdrawals_ends (issue := x.s.issue) (gen := x.s.generation) (by_ := by_)
-        (last := x.s.lastEffect) hw ht hep
-      exact ⟨f, List.mem_append_right _ hf, hr⟩
-    · exact (hmiss w (List.mem_filter.mpr ⟨hw, by simpa using ht⟩) (HeldAs.refl _ w)).elim
-  · rw [hspec]
-    exact List.Pairwise.filter _ ho
-
-theorem KeepsStarts.supersedeReruns {a x : Stepping} {t : Task} (h : KeepsStarts a x) :
-    KeepsStarts a (supersedeReruns x t) := by
-  ok_unfold [Workflow.supersedeReruns]
-  repeat' keeps_step
-
-theorem KeepsStarts.rerunAgain {a x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
-    (h : KeepsStarts a x) : KeepsStarts a (rerunAgain x ti why stale newCommit) := by
-  ok_unfold [Workflow.rerunAgain]
-  repeat' keeps_step
 
 theorem KeepsStarts.resetApproval {a x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
     (h : KeepsStarts a x) : KeepsStarts a (resetApproval x ti why stale newCommit) := by
@@ -1147,7 +1190,7 @@ theorem reachAt_keepsStarts {s : State} {t : Core.Time} {r : Report} {st : Stepp
   | pre hp => exact pre_keepsStarts hp
   | moveOn c n w hp => exact KeepsStarts.moveOn (pre_keepsStarts hp)
   | returnWork c reason n w hp => exact KeepsStarts.returnWork (pre_keepsStarts hp)
-  | settleRound row by_ at' c n w hp =>
+  | settleRound row by_ at' c n w hp _ =>
     exact KeepsStarts.settleRound (KeepsStarts.clearRound (pre_keepsStarts hp))
   | rerunPassed place w hp => exact KeepsStarts.rerunPassed (pre_keepsStarts hp)
   | rerunReturn c reason n w hp => exact KeepsStarts.returnWork (KeepsStarts.clearReruns (pre_keepsStarts hp))
@@ -1193,7 +1236,12 @@ theorem keptBy_report (s : State) (t : Core.Time) (r : Report) : KeptBy s (repor
       exact keptBy_refuse (KeepsStarts.refl _) rfl
   · obtain ⟨st, hR, hout⟩ := C5Reach.report_takenAt (t := t) h
     rw [hout]
-    exact keptBy_of (KeepsStarts.settleAttestations (reachAt_keepsStarts hR)) rfl
+    have hs := KeepsStarts.settleAttestations (reachAt_keepsStarts hR)
+    by_cases he : Case.answeredRound s r = 0
+    · rw [he, settleAnsweredRound_none]
+      exact keptBy_of hs rfl
+    · rw [settleAnsweredRound_last _ _ _ he]
+      exact keptBy_of (KeepsStarts.emit hs) rfl
 
 theorem keptBy_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEvent) :
     KeptBy s (pullRequestEvent s t p) := by
@@ -1219,6 +1267,10 @@ theorem keptBy_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) : K
   · exact keptBy_same rfl
   · split
     · exact keptBy_same rfl
+    split
+    · split
+      · exact keptBy_of (KeepsStarts.tellDeferredReviewExpired (KeepsStarts.refl _)) rfl
+      · exact keptBy_same rfl
     split
     · exact keptBy_same rfl
     split

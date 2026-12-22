@@ -22,9 +22,11 @@ open Workflow Workflow.Round Workflow.Witnesses.Round
 
 /-- The copy's `tellMerger`, telling merge whatever the approval reads. -/
 def tellMerger (st : Stepping) (ti : Nat) : Stepping := Id.run do
+  let st := (checkMergerApproval st ti).2
   let t := st.s.tasks.getD ti default
   let pr := st.s.pullRequest
   if standing t != Merging || pr.state != PullRequestOpen then return st
+  if rolePlace t Reviewer != 0 && !pr.approval.yes && pr.resetWhy == "" && t.reruns.isEmpty then return st
   let merges := t.reruns.isEmpty
   let status := if merges then "merge" else "hold"
   let told := status ++ "@" ++ pr.head
@@ -37,18 +39,22 @@ def tellMerger (st : Stepping) (ti : Nat) : Stepping := Id.run do
     kind := EffectRoleMessage, message := { «to» := merger, role := Merger, body := words } }).2
 
 /-- Task `a` at its merge, the approval of its own pull request reading no, no stale step running again. -/
-def unapproved : Stepping := stepping (atMerge (approval false))
+def unapproved : Stepping :=
+  let s := atMerge (approval false)
+  stepping { s with pullRequest.resetWhy := "the head changed" }
 
 /-- The fault fires: the planted `tellMerger` tells merge at `h2` while the approval reads no. -/
 theorem fires_merge :
     (tellMerger unapproved 0).s.pullRequest.mergerTold = "merge@" ++ unapproved.s.pullRequest.head ∧
     unapproved.s.pullRequest.mergerTold ≠ "merge@" ++ unapproved.s.pullRequest.head ∧
-    unapproved.s.pullRequest.approval.yes = false := by
+    rolePlace ((tellMerger unapproved 0).s.tasks.getD 0 default) Reviewer ≠ 0 ∧
+    (tellMerger unapproved 0).s.pullRequest.approval.yes = false := by
   decide +kernel
 
 /-- CLOSED: `MergeOnlyOnYes` refuses a merger told to merge while the approval reads no. -/
 theorem refutes_merge : ¬ MergeOnlyOnYes tellMerger := fun h =>
-  Bool.false_ne_true (fires_merge.2.2.symm.trans (h unapproved 0 fires_merge.1 fires_merge.2.1).1)
+  Bool.false_ne_true (fires_merge.2.2.2.symm.trans
+    ((h unapproved 0 fires_merge.1 fires_merge.2.1).2.2.2 fires_merge.2.2.1))
 
 theorem control_merge : MergeOnlyOnYes Workflow.tellMerger := tellMerger_merges_only_on_yes
 

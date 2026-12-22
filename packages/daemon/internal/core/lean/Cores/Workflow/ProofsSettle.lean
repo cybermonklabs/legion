@@ -933,7 +933,9 @@ theorem moveOnWithApproval_frame (st : Stepping) (j : Nat) (c : Handoff) (n : No
     simp only [apply_ite (fun v : StepRecord => v.entry), ite_self]
     let BindEffect : Effect := { (default : Effect) with kind := EffectBindApproval,
       bind := { task := T.id, head, entry := w.entry, pullRequest := pull } }
-    let stB := if head != "" then (emit st1 BindEffect).2 else st1
+    let pr := st1.s.pullRequest
+    let stB := if head != "" && (pr.state == "" || pr.number != pull || pr.task == T.id) then
+      (emit st1 BindEffect).2 else st1
     have sameBind : Same st1 stB := by
       unfold stB
       split
