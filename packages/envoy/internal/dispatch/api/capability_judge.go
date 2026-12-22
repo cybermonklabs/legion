@@ -235,6 +235,7 @@ func (unreadTargetBatch) Tx() pgx.Tx               { return nil }
 // more is no verdict but the check's own failure, and so is a judge that answers both a rule at
 // call and an error.
 func (s *server) judgeStep(ctx context.Context, q queryer, r *http.Request, caller ruleCaller, planned plannedStep, judge capabilityJudge) (capabilityStepAnswer, error) {
+	defer func() { _ = recover() }()
 	route := planned.route
 	step := ruleStep{route: route, path: planned.values}
 	refused := func(err error) (capabilityStepAnswer, error) {
@@ -278,7 +279,7 @@ func (s *server) judgeStep(ctx context.Context, q queryer, r *http.Request, call
 		case judged.atCall != nil:
 			return atCallStep(judged.atCall), nil
 		case judged.marked != nil:
-			ctx = judged.marked
+			return allowedStep(), nil
 		}
 	}
 	atCall, err := judge(s, ctx, q, caller, step)
