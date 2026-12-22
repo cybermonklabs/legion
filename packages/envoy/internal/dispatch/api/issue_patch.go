@@ -1245,8 +1245,13 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	appended = append(appended, aboveEvents...)
 	if parentChanged {
 		if before.Parent != nil {
-			removedEvent, err := s.queueEvent(ledger, issueOwner(*before.Parent).event(
-				"child.removed", actor, map[string]any{"child_key": after.Key},
+			formerParent := *before.Parent
+			ancestors, err := refs.IssueAncestors(ctx, tx, formerParent)
+			if err != nil {
+				return issueWriteResult{}, err
+			}
+			removedEvent, err := s.queueEvent(ledger, issueOwner(formerParent).event(
+				"child.removed", actor, map[string]any{"child_key": after.Key, "ancestors": ancestors},
 			))
 			if err != nil {
 				return issueWriteResult{}, err

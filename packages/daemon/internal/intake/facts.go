@@ -1063,8 +1063,8 @@ type DispatchClaim struct {
 
 func (f DispatchClaim) namedIssue() (string, bool) { return f.Key, true }
 
-// DispatchChildRemoved names the former parent first. Unlike an issue update, the removal
-// event carries no ancestor chain.
+// DispatchChildRemoved cues close reads on the old side of a reparent; the child's issue update
+// cues the new side. CloseIssues starts with the nearest former ancestor in this daemon's project.
 type DispatchChildRemoved struct {
 	CloseIssues []string
 }
