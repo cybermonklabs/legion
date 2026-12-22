@@ -264,6 +264,7 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 	// Bound the extra reads by the work left on live paths, not the width of old merges.
 	const staleBurst = 32
 	credit := staleBurst
+	staleLookahead := 0
 	var probe []string
 	resolveLiveHoles := func(incomplete *reviewIncompleteObjects) error {
 		needed := incomplete.ids
@@ -358,6 +359,7 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 			return nil, err
 		}
 		advanceStale := false
+		firstDateStale := 0
 		orderedBatch := byDate && pendingRepair == nil
 		if !orderedBatch {
 			visit, live = live, visit[:0]
@@ -380,8 +382,13 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 			visit = visit[:0]
 			for len(*queue) != 0 && len(visit) < limit {
 				next := (*queue)[0]
-				if next.date != date && (len(visit) >= crossDateLimit || (other != nil && other.before(next))) {
-					break
+				if next.date != date {
+					if len(visit) >= crossDateLimit || (other != nil && other.before(next)) ||
+						(advanceStale && len(visit)-firstDateStale >= staleLookahead) {
+						break
+					}
+				} else if advanceStale {
+					firstDateStale++
 				}
 				entry := heap.Pop(queue).(*reviewPaintEntry)
 				if advanceStale || entry.marks&reviewDominated == 0 {
@@ -392,7 +399,10 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 
 		unread = unread[:0]
 		if advanceStale {
-			credit -= len(visit)
+			// Work from later dates cannot spend the slots reserved for the
+			// next stale entry in priority order, even when every read succeeds.
+			credit -= firstDateStale
+			staleLookahead -= len(visit) - firstDateStale
 			for _, entry := range visit {
 				if _, verified := store.commits[entry.id]; !verified {
 					unread = append(unread, entry.id)
@@ -470,6 +480,9 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 				mark(parent, entry.marks, commit.date, entry.depth+1)
 			}
 		}
+		// Let several small date groups share a read without giving
+		// lookahead an allowance independent of live progress.
+		staleLookahead = 4 * credit
 		if pendingRepair != nil {
 			repairWaves--
 		}

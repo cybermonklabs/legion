@@ -593,6 +593,50 @@ func TestReviewIgnoresMissingOlderCommitWhenLivePathsCloseAtDifferentDates(t *te
 	}
 }
 
+func TestReviewKeepsStaleProofAllowanceWhenReadingAhead(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	missing := f.at(1).commit("older ancestor", map[string]string{"notes.txt": "root\n"})
+	tree := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", missing+"^{tree}")
+	commit := func(date int, name string, parents ...string) string {
+		return reviewFixtureCommitTree(f.at(date), tree, name, parents...)
+	}
+	q := commit(100, "proof", missing)
+	p := commit(200, "parent of proof", q)
+	a := commit(200, "stale priority path", p)
+	roots := make([]string, 61)
+	for i := range roots {
+		roots[i] = commit(1, fmt.Sprintf("old root %d", i))
+	}
+	b := commit(150, "stale wide path", roots...)
+	fork := commit(300, "fork", a, b)
+	side := commit(10, "live path", missing)
+	base := commit(400, "base", fork, side)
+	head := commit(401, "head", fork)
+	f.checkout(head)
+	if err := os.Remove(f.loose(missing)); err != nil {
+		t.Fatal(err)
+	}
+	check := func(t *testing.T) {
+		t.Helper()
+		run, err := reviewReaderRunner(procgroup.NoReaper, f.git)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := PrepareReviewObjects(t.Context(), run, f.ws.Dir, base, head, ReviewOrigin{}); err != nil {
+			t.Errorf("prepare with only older commits missing: %v", err)
+		}
+		if diff, err := ReadReviewPullDiff(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, base, head, ""); err != nil || diff.From != fork {
+			t.Errorf("review diff = %+v, %v; want the verified base %s", diff, err, fork)
+		}
+	}
+	t.Run("later_date_present", check)
+	if err := os.Remove(f.loose(roots[0])); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("later_date_missing", check)
+}
+
 func TestReviewProvesMissingCommitIsDominatedBeforeRequestingIt(t *testing.T) {
 	t.Parallel()
 	f := newReviewFixture(t)
