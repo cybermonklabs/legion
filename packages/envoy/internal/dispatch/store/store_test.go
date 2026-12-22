@@ -1782,7 +1782,7 @@ func TestMigrate0009DropsMalformedArtifactReferences(t *testing.T) {
 // The first deployment cannot know which saved file lists preceded a base move.
 func TestMigrateInvalidatesPreviouslySavedWindowFileLists(t *testing.T) {
 	t.Parallel()
-	const version = 20261221210947
+	const version = 20261222041424
 	ctx := t.Context()
 	store := openMigratedTestStore(t, version-1)
 	if _, err := store.Pool.Exec(ctx, `

@@ -75,7 +75,7 @@ each entry's pull request and head, its place and its state as GitHub numbers an
 a failed read keeps a good read at the same head.
 The CODEOWNERS query uses the same bounded retries as the other GitHub fact reads.
 `pull_request_window_files` holds, for each open pull request the window reads in such a repository, its changed files at the head and base they were read at, a renamed file's earlier path too, or why the read failed.
-A complete pass reads these lists after the repository reads and mergeability repair.
+A complete pass reads these lists for repositories whose reads completed, after the repository reads and mergeability repair.
 It chooses pull requests within 10 seconds, in the order it read the repositories.
 A repository not chosen in time waits for the next pass and is named in a warning (`readPassFiles`).
 The pass then reads until the later of its four-minute deadline and 35 seconds after choosing ends.
@@ -83,7 +83,7 @@ At its longest, 4 minutes 45 seconds (`windowPassMost`), the pass still leaves 1
 It reads at most 100 pull requests a repository and chooses ordinary missing lists before upgrade catch-up lists.
 In each set, it chooses lists that never failed at their head and base in number order, then the least recently failed (`merge_window_file_failures`).
 The refresh that confirms a pull request's approval reads them too.
-Both process ordinary work across all repositories before spending the time left on upgrade catch-up.
+Both process ordinary work across the repositories they read before spending the time left on upgrade catch-up.
 Each wakes the evaluator when it records any list.
 The window reads a list again if the pull request's head or base branch name changes, if GitHub reports a force push to that base branch, or if that branch is deleted or created.
 `merge_window_base_force_pushes` records these base branch events.
