@@ -110,7 +110,7 @@ export function createStallExits(deps: StallExitsDeps): StallWatchdogExits {
       if (exits === undefined) {
         deps.log.warn("legion: the stall watch's exit count is not a count it wrote", { file });
       }
-      return exits;
+      return exits === undefined ? undefined : 0;
     },
 
     write: (count: number): boolean => {

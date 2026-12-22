@@ -3443,7 +3443,7 @@ controller_launch() {
     echo "DISPATCH_TOKEN_FILE=$work/services/dispatch-token"
   } >>"$R/pane.env"
   [ -z "${SKILL_SCENARIOS_STARTUP_TURN_CAP_MS:-}" ] ||
-    echo "ENVOY_STARTUP_TURN_CAP_MS=$SKILL_SCENARIOS_STARTUP_TURN_CAP_MS" >>"$R/pane.env"
+    echo "ENVOY_STARTUP_TURN_CAP_MS=$((SKILL_SCENARIOS_STARTUP_TURN_CAP_MS + 1))" >>"$R/pane.env"
 }
 
 # pod_standins puts pod-standin.ts first on the run's PATH for each pod tool (POD_TOOLS of
@@ -3557,6 +3557,7 @@ controller_profile_plugin() {
     set +x
     local bound=$1 omp timer
     shift
+    if [ "$1" = disable ]; then return 0; fi
     omp=$(rig_omp "$pin" "$pin_sha256") || exit 1
     timer=$(type -P timeout) || exit 1
     [[ $omp = /* ]] || omp=$PWD/$omp
