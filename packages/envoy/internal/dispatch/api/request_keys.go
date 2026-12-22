@@ -242,12 +242,8 @@ func (s *server) keyedReplays() map[string]keyedRoute {
 	}
 }
 
-// statusChangeKeyedRoute is the keyed write of a status change; its refuse is a literal rather than
-// the method value, so a judge's walk of the capability census can name what it runs.
 func (s *server) statusChangeKeyedRoute() keyedRoute {
-	return keyedRoute{replay: replayRecovered(s, s.replayStatusChange), resumes: true, refuse: func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage) {
-		s.refuseStatusChangeKey(w, r, err, recovery)
-	}}
+	return keyedRoute{replay: replayRecovered(s, s.replayStatusChange), resumes: true, refuse: s.refuseStatusChangeKey}
 }
 
 // refuseKeyed answers err, a refusal the keyed layer decides itself, as route answers one
