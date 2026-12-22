@@ -8,14 +8,15 @@
 # A tree counts as tested when any of:
 #   A. the commit is the exact head of a successful merge-group CI run with a passing
 #      ci-ok in that run's own check suite;
-#   B. a CI run whose head's tree equals this commit's tree concluded success and has a
-#      passing ci-ok (or ci-ok (dispatch)) check run in its own check suite: a merge-bot
-#      staging push (automation/merge-bot/**), a train dispatch (force-march/**) or a
-#      bypass dispatch on main tested a tree this commit names. A dispatch counts only on
-#      main or on a branch under force-march/, each compared exactly, and only when the
-#      inputs its event-fields artifact holds name no job and no two-builds-previous; a
-#      dispatch whose inputs cannot be read does not count. Under force-march/ it counts only
-#      when ci-route.sh routes it as the train for the account that started each attempt.
+#   B. a CI run created on or after the UTC date three days ago, whose head's tree equals this
+#      commit's tree, concluded success and has a passing ci-ok (or ci-ok (dispatch)) check run
+#      in its own check suite: a merge-bot staging push (automation/merge-bot/**), a train
+#      dispatch (force-march/**) or a bypass dispatch on main tested a tree this commit names.
+#      A dispatch counts only on main or on a branch under force-march/, each compared exactly,
+#      and only when the inputs its event-fields artifact holds name no job and no
+#      two-builds-previous; a dispatch whose inputs cannot be read does not count. Under
+#      force-march/ it counts only when ci-route.sh routes it as the train for the account that
+#      started each attempt.
 #
 # Why rule B reads a dispatch's inputs: no field of the run that the runs API serves records its
 # route, and a dispatch that names a job or two-builds-previous tests one class of tests or the
@@ -42,13 +43,11 @@
 # account. The branch is compared exactly, as ci-route.sh compares it: ci.yaml's conditions
 # ignore case and read a train actor's dispatch of Force-March/x as the train too.
 #
-# A bypass push to main has no passing run of its tree yet, so its own release run releases
-# nothing. The bypass check (main-bypass-check.yaml) dispatches ci.yaml on main's tip; once that
-# run passes, `gh workflow run release.yaml --ref main` releases main's tip when its tree is the
-# one that run tested. release-tree-tested.yaml fails a manual dispatch whose tree no passing run
-# tested, and ends a dispatch that relays a CI run (ci_run_id) whose receiving tree is untested
-# without a release. The next merge-bot group's last commit carries the bypass commit's changes and
-# releases them too.
+# A bypass push to main whose tree no CI run has tested releases once the CI run that
+# main-bypass-check.yaml dispatches on main's tip passes: a release run whose check reads after
+# that (the push's own run, if it was still waiting, or `gh workflow run release.yaml --ref main`
+# while main's tip has that tree) releases it. Otherwise the next merge-bot group's last commit
+# carries the bypass commit's changes.
 #
 # Inputs (env):
 #   COMMIT_SHA              optional: check CI evidence for a specific commit (test harness).
@@ -58,8 +57,8 @@
 #                           tests that put a stub gh first on PATH.
 #
 # Output: tested=true or tested=false, and release_sha only for a tested receiving source
-# (GITHUB_SHA) that main's fetched history contains. With no COMMIT_SHA it prints nothing and
-# exits 0 off main, and when main's history does not hold GITHUB_SHA.
+# (GITHUB_SHA) that main's fetched history contains. With no COMMIT_SHA it writes no output line
+# and exits 0 off main, and when main's history does not hold GITHUB_SHA (a notice on stderr).
 # Exit 0 on a decision; non-zero only on a bad input, a failed fetch of main or a failed read
 # of runs or check runs.
 #
@@ -87,8 +86,9 @@ if [[ -z ${COMMIT_SHA:-} ]]; then
   [[ $GITHUB_SHA =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid receiving source SHA." >&2; exit 2; }
   git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
   if [[ "$GITHUB_SHA" != "$(git rev-parse --verify 'refs/remotes/origin/main^{commit}')" ]]; then
-    # A source behind main's tip is still checked when main's history holds it: an operator's
-    # rerun of a tested arrival that a newer arrival replaced in the queue keeps that arrival's commit.
+    # A source behind main's tip is still checked when main's history holds it: main can move
+    # after a run starts and before this check reads it, and an operator's rerun of a tested
+    # arrival that a newer arrival replaced keeps that arrival's commit.
     depth=()
     if [[ $(git rev-parse --is-shallow-repository) == true ]]; then
       depth+=(--unshallow)

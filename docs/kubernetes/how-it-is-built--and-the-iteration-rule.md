@@ -64,8 +64,8 @@ In a `release.yaml` run, `--failed` keeps the build jobs' recorded outputs, and 
 npm reuses a published version, the tag step accepts its own tag, and the release step reuses a published release.
 A dispatch or whole-run rerun skips builds only if a different run completed all three publishers for the exact same commit.
 A rerun cannot use its own earlier attempt as that receipt, so it can repeat builds; the worker-image job can still reuse an already attested digest.
-Every production arrival of `release.yaml` on main (a push, a dispatch, or a successful CI completion of a merge-bot staging push or a merge group) shares one `release-production` group, which holds one running and one pending run; a newer arrival replaces the pending one, and any other CI completion takes no place in it.
-When it replaced a tested run and main's tip stays untested, rerun the replaced run with `gh run rerun <run-id>`, which keeps that run's main source, while its CI evidence is still valid.
+Every production arrival of `release.yaml` on main (a push, a dispatch, or a successful completion of this repository's `ci.yaml` on a merge-bot staging push or a merge group) shares one `release-production` group, which holds one running and one pending run; a newer arrival replaces the pending one, and any other CI completion takes no place in it.
+When it replaced a tested run and main's tip stays untested, rerun the replaced run with `gh run rerun <run-id>`, which keeps that run's main source, within three days of the staging or dispatch CI run that tested its tree; a merge-group run of that exact commit counts without that limit.
 A manual dispatch starts from main's current tip and fails when no passing run tested that tree; a dispatch that relays a CI run (`ci_run_id`) whose receiving tree is untested ends without a release.
 
 The build has no prerequisites outside this repository.
