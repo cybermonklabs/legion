@@ -105,7 +105,7 @@ func (st *stepping) rerunStart(view Task, step LineStep, claim, reason string) {
 		st.holdRerun(view, step, claim, reason)
 		return
 	}
-	st.enterReady(view, step, claim, false, Handoff{}, reason, Notice{}, false, FailedInput{})
+	st.enterReady(view, step, claim, false, Handoff{}, reason, Notice{}, false, FailedInput{}, false)
 }
 
 // Only the rerun's start uses the stale step's place. The task stays at the merge

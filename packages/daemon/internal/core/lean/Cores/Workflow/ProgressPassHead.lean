@@ -108,11 +108,12 @@ theorem ph_update {x : Stepping} {issue tree owner : String} {generation : Int64
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
     {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand : Bool}
-    {effects : List Effect} {at' : Core.Time} (h : Ph x) :
+    {openStep : StepEntry} {lostWorkers : List LostWorker} {effects : List Effect} {at' : Core.Time} (h : Ph x) :
     Ph ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, x.s.evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩, effects, at'⟩ :=
+      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, openStep, lostWorkers⟩,
+      effects, at'⟩ :=
   h
 
 /-- `putAttestation` keeps the old rows and puts the new one. -/
@@ -143,11 +144,13 @@ theorem ph_put {x : Stepping} {a : Attestation} {issue tree owner : String} {gen
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
     {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand : Bool}
-    {effects : List Effect} {at' : Core.Time} (h : Ph x) (ha : Good a) :
+    {openStep : StepEntry} {lostWorkers : List LostWorker} {effects : List Effect} {at' : Core.Time} (h : Ph x)
+    (ha : Good a) :
     Ph ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, putAttestation x.s.evidence a, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩, effects, at'⟩ :=
+      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, openStep, lostWorkers⟩,
+      effects, at'⟩ :=
   good_put h ha
 
 /-- A write of the input state `s0` of an event that keeps its evidence. -/
@@ -159,11 +162,13 @@ theorem ph_updateS {s0 : State} {issue tree owner : String} {generation : Int64}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
     {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand : Bool}
-    {effects : List Effect} {at' : Core.Time} (h : PassReadHead s0) :
+    {openStep : StepEntry} {lostWorkers : List LostWorker} {effects : List Effect} {at' : Core.Time}
+    (h : PassReadHead s0) :
     Ph ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, s0.evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩, effects, at'⟩ :=
+      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, openStep, lostWorkers⟩,
+      effects, at'⟩ :=
   h
 
 theorem ph_bind {m : Id Stepping} {k : Stepping → Id Stepping} (hm : Ph m) (hk : ∀ y, Ph y → Ph (k y)) :
@@ -717,7 +722,7 @@ theorem Ph.mootAgentWait {st : Stepping} {i : Nat} {by_ : Core.Withdrawal} (h : 
 
 theorem Ph.mootAgentTask {st : Stepping} {task : String} {by_ : Core.Withdrawal} (h : Ph st) :
     Ph (mootAgentTask st task by_) := by
-  ok_unfold [Workflow.mootAgentTask, Workflow.withdrawAgentWaits]
+  ok_unfold [Workflow.mootAgentTask]
   repeat' ph_step
 
 theorem Ph.waitAgent {st : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time} (h : Ph st) :
@@ -772,19 +777,19 @@ theorem Ph.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n
   ok_unfold [Workflow.holdRetro]
   repeat' ph_step
 
-theorem Ph.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
-    {n : Notice} (h : Ph st) : Ph (awaitChildren st ti t mb c reason n) := by
+theorem Ph.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
+    {reason : String} (h : Ph st) : Ph (awaitChildren st ti t mb c n reason) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' ph_step
 
-theorem Ph.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
-    (h : Ph st) : Ph (holdsStart st t mb c reason n).2 := by
+theorem Ph.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} {reason : String}
+    (h : Ph st) : Ph (holdsStart st t mb c n reason).2 := by
   show PhP _
   ok_unfold [Workflow.holdsStart]
   repeat' ph_step
 
-theorem Ph.tellStuckMergeState {st : Stepping} {t : Task} {row : Row} {r : Round} {by_ : String} (h : Ph st) :
-    Ph (tellStuckMergeState st t row r by_) := by
+theorem Ph.tellStuckMergeState {st : Stepping} {t : Task} {row : Row} {r : Round} (h : Ph st) :
+    Ph (tellStuckMergeState st t row r) := by
   ok_unfold [Workflow.tellStuckMergeState]
   repeat' ph_step
 
@@ -793,17 +798,12 @@ theorem Ph.tellReviewerOnce {st : Stepping} {t : Task} {row : Row} {other : Nat}
   ok_unfold [Workflow.tellReviewerOnce]
   repeat' ph_step
 
-theorem Ph.tellClarification {st : Stepping} {t : Task} {row : Row} {inputs : List String} (h : Ph st) :
-    Ph (tellClarification st t row inputs) := by
-  ok_unfold [Workflow.tellClarification]
-  repeat' ph_step
-
 theorem Ph.openRound {st : Stepping} {ti : Nat} {w : StepRecord} (h : Ph st) : Ph (openRound st ti w) := by
   ok_unfold [Workflow.openRound]
   repeat' ph_step
 
-theorem Ph.stuckRound {st : Stepping} {t : Task} {row : Row} {r : Round} {by_ : String} (h : Ph st) :
-    Ph (stuckRound st t row r by_) := by
+theorem Ph.stuckRound {st : Stepping} {t : Task} {row : Row} {before r : Round} (h : Ph st) :
+    Ph (stuckRound st t row before r) := by
   ok_unfold [Workflow.stuckRound]
   repeat' ph_step
 
@@ -811,9 +811,7 @@ theorem Ph.tellRejection {st : Stepping} {t : Task} {row : Row} {other : Nat} (h
     Ph (tellRejection st t row other) := by
   unfold Workflow.tellRejection
   split
-  · split
-    · exact Ph.tellClarification h
-    · exact Ph.tellReviewerOnce h
+  · exact Ph.tellReviewerOnce h
   · exact h
 
 /-- A bind whose first part meets an invariant `I` every continuation reads. -/
@@ -921,38 +919,13 @@ theorem Ph.takeMerge {st : Stepping} {t : Task} {line : LineStep} {claim : Strin
   repeat' ph_step
 
 theorem Ph.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim reason : String} {mb fromAgent : Bool}
-    {c : Handoff} {n : Notice} {failed : FailedInput} (h : Ph st) :
-    Ph (enterReady st t step claim mb c reason n fromAgent failed) := by
+    {c : Handoff} {n : Notice} {failed : FailedInput} {fresh : Bool} (h : Ph st) :
+    Ph (enterReady st t step claim mb c reason n fromAgent failed fresh) := by
   ok_unfold [Workflow.enterReady]
   repeat' ph_step
 
-/-- S3: telling the merger emits a role message and writes the approval's told mark, writing no evidence. -/
-theorem Ph.tellMerger {st : Stepping} {ti : Nat} (h : Ph st) : Ph (tellMerger st ti) := by
-  ok_unfold [Workflow.tellMerger]
-  repeat' ph_step
-
-theorem Ph.holdRerun {st : Stepping} {view : Task} {step : LineStep} {claim reason : String} (h : Ph st) :
-    Ph (holdRerun st view step claim reason) := by
-  ok_unfold [Workflow.holdRerun]
-  repeat' ph_step
-
-theorem Ph.rerunStart {st : Stepping} {view : Task} {step : LineStep} {claim reason : String} (h : Ph st) :
-    Ph (rerunStart st view step claim reason) := by
-  ok_unfold [Workflow.rerunStart]
-  repeat' ph_step
-
-/-- S3: the start of the first stale step at the merge writes no evidence. -/
-theorem Ph.oweRerun {st : Stepping} {ti : Nat} {why : String} (h : Ph st) : Ph (oweRerun st ti why) := by
-  ok_unfold [Workflow.oweRerun]
-  repeat' ph_step
-
-/-- S3: what follows an entry (`afterEntry`) writes no evidence. -/
-theorem Ph.afterEntry {st : Stepping} {t : Task} {step : LineStep} (h : Ph st) : Ph (afterEntry st t step) := by
-  ok_unfold [Workflow.afterEntry]
-  repeat' ph_step
-
-theorem Ph.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
-    (h : Ph st) : Ph (enter st t mb c reason n) := by
+theorem Ph.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice} {fresh : Bool}
+    (h : Ph st) : Ph (enter st t mb c reason n fresh) := by
   ok_unfold [Workflow.enter]
   repeat' ph_step
 
@@ -1164,80 +1137,21 @@ theorem Ph.applyOnMain {st : Stepping} {at' : Core.Time} {ti : Nat} {c : Handoff
   ok_unfold [Workflow.applyOnMain]
   repeat' ph_step
 
-/-- S3: the task at `ti` leaves its merge's reruns, a write of the task alone. -/
-theorem Ph.clearReruns {st : Stepping} {ti : Nat} (h : Ph st) : Ph (clearReruns st ti) := h
-
-/-- The task's round obligation cleared (`clearRound`) writes a task only. -/
-theorem Ph.clearRound {st : Stepping} {ti : Nat} (h : Ph st) : Ph (clearRound st ti) := h
-
-/-- The round obligation ended (`endRound`) writes a moot and the task's `round`. -/
-theorem Ph.endRound {st : Stepping} {ti : Nat} (h : Ph st) : Ph (endRound st ti) := by
-  ok_unfold [Workflow.endRound]
+/-- A move back (`moveBack`) enters its task at an earlier place and ends its run, writing no evidence. -/
+theorem Ph.moveBack {st : Stepping} {ti : Nat} {target : Int64} {reason : String} {n : Notice} {w : StepRecord}
+    (h : Ph st) : Ph (moveBack st ti target reason n w) := by
+  ok_unfold [Workflow.moveBack]
   repeat' ph_step
 
-/-- S3: a stale step passed again at the merge writes the task's reruns, ends its run, and starts the next. -/
-theorem Ph.rerunPassed {st : Stepping} {ti : Nat} {place : Int64} {w : StepRecord} (h : Ph st) :
-    Ph (rerunPassed st ti place w) := by
-  ok_unfold [Workflow.rerunPassed]
+/-- A move back nothing refuses (`applyBackward`): the carried defects, the move and the reason, writing no evidence. -/
+theorem Ph.applyBackward {st : Stepping} {ti : Nat} {target : Int64} {b : Backward} (h : Ph st) :
+    Ph (applyBackward st ti target b) := by
+  ok_unfold [Workflow.applyBackward]
   repeat' ph_step
 
-theorem Ph.roundOpens {st : Stepping} {ti : Nat} {by_ : String} {w : StepRecord} (h : Ph st) :
-    Ph (roundOpens st ti by_ w) := by
-  unfold Workflow.roundOpens
-  split
-  · exact Ph.openRound h
-  · exact h
-
-theorem Ph.settleRound {st : Stepping} {ti : Nat} {row : Row} {by_ : String} {at' : Core.Time} {c : Handoff}
-    {n : Notice} {w : StepRecord} (h : Ph st) : Ph (settleRound st ti row by_ at' c n w) := by
+theorem Ph.settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round} {at' : Core.Time} {c : Handoff}
+    {n : Notice} {w : StepRecord} (h : Ph st) : Ph (settleRound st ti row before at' c n w) := by
   ok_unfold [Workflow.settleRound]
-  repeat' ph_step
-
-/-! ### S3's pull request event: the review, the change, and the round after them -/
-
-theorem Ph.withdrawAgentWaits {st : Stepping} {which : AgentWaiter → Bool} {by_ : Core.Withdrawal} (h : Ph st) :
-    Ph (withdrawAgentWaits st which by_) := by
-  ok_unfold [Workflow.withdrawAgentWaits]
-  repeat' ph_step
-
-theorem Ph.supersedeReruns {st : Stepping} {t : Task} (h : Ph st) : Ph (supersedeReruns st t) := by
-  ok_unfold [Workflow.supersedeReruns]
-  repeat' ph_step
-
-theorem Ph.rerunAgain {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
-    (h : Ph st) : Ph (rerunAgain st ti why stale newCommit) := by
-  ok_unfold [Workflow.rerunAgain]
-  repeat' ph_step
-
-theorem Ph.resetApproval {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
-    (h : Ph st) : Ph (resetApproval st ti why stale newCommit) := by
-  ok_unfold [Workflow.resetApproval]
-  repeat' ph_step
-
-theorem Ph.resetOn {st : Stepping} {ti : Nat} {o : OwnEvent} (h : Ph st) : Ph (resetOn st ti o) := by
-  ok_unfold [Workflow.resetOn]
-  repeat' ph_step
-
-theorem Ph.startApproval {st : Stepping} {d : ReviewDecision} {rv : Review} (h : Ph st) :
-    Ph (startApproval st d rv) := by
-  ok_unfold [Workflow.startApproval]
-  repeat' ph_step
-
-theorem Ph.decideEach {st : Stepping} {t : Task} {rv : Review} {d : ReviewDecision} {own : Bool} {li : Nat}
-    {linked : Bool} {entry : Run} (h : Ph st) : Ph (decideEach st t rv d own li linked entry) := by
-  ok_unfold [Workflow.decideEach]
-  repeat' ph_step
-
-theorem Ph.reviewOn {st : Stepping} {ti : Nat} {rv : Review} (h : Ph st) : Ph (reviewOn st ti rv) := by
-  ok_unfold [Workflow.reviewOn]
-  repeat' ph_step
-
-theorem Ph.changeOn {st : Stepping} {ti : Nat} {p : PullRequestEvent} (h : Ph st) : Ph (changeOn st ti p) := by
-  ok_unfold [Workflow.changeOn]
-  repeat' ph_step
-
-theorem Ph.roundAfter {st : Stepping} {ti : Nat} {by_ : String} (h : Ph st) : Ph (roundAfter st ti by_) := by
-  ok_unfold [Workflow.roundAfter]
   repeat' ph_step
 
 /-- One pass of the settle of the attestations: the finish, then a rejoin (`rejoinAttester`) or a move (`moveOn`) of
@@ -1265,23 +1179,6 @@ theorem Ph.joinCarried {st : Stepping} (h : Ph st) : Ph (joinCarried st) := by
   ok_unfold [Workflow.joinCarried, Std.Legacy.Range.forIn_eq_forIn_range']
   repeat' ph_step
 
-/-- S3: the settle's start of the stale steps a re-admission carried (`oweCarriedReruns`, ee7c1f79) starts each through
-`oweRerun`, writing no evidence. -/
-theorem Ph.oweCarriedReruns {st : Stepping} (h : Ph st) : Ph (oweCarriedReruns st) := by
-  unfold Workflow.oweCarriedReruns
-  generalize List.range st.s.tasks.length = l
-  induction l generalizing st with
-  | nil => exact h
-  | cons ti l ih =>
-    apply ih
-    unfold Workflow.oweCarriedRerun
-    dsimp only
-    split
-    · exact h
-    · split
-      · exact h
-      · exact Ph.oweRerun h
-
 theorem Ph.releaseVerifying {st : Stepping} (h : Ph st) : Ph (releaseVerifying st) := by
   ok_unfold [Workflow.releaseVerifying, Std.Legacy.Range.forIn_eq_forIn_range']
   repeat' ph_step
@@ -1307,8 +1204,8 @@ theorem Ph.returnLacking {st : Stepping} (h : Ph st) : Ph (returnLacking st) := 
 
 /-! ## Every event keeps the rule -/
 
-theorem Ph.refuse {st : Stepping} {status : Int64} {code words : String} (h : Ph st) :
-    PhR (refuse st status code words) := by
+theorem Ph.refuse {st : Stepping} {status : Int64} {code words : String} {unspent : Bool} (h : Ph st) :
+    PhR (refuse st status code words unspent) := by
   unfold Workflow.refuse emit
   exact h
 
@@ -1337,32 +1234,6 @@ theorem phR_pullRequestEvent (s : State) (at_ : Core.Time) (p : PullRequestEvent
   repeat' ph_step
   all_goals assumption
 
-/-- S3's widened pull request event: the implementing gate's own event (`phR_pullRequestEvent`), or the review or the
-change, then the round after it, which a passed task on main skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
-theorem phR_roundEvent (s : State) (at_ : Core.Time) (p : PullRequestEvent) (h : PassReadHead s) :
-    PhR (roundEvent s at_ p) := by
-  ok_unfold [Workflow.roundEvent]
-  repeat' ph_step
-  all_goals exact phR_pullRequestEvent s at_ p h
-
-/-- Go's `Step` at a `pull_request` event: the gate's own event, or S3's widened one. -/
-theorem phR_pullRequestStep (s : State) (at_ : Core.Time) (p : PullRequestEvent) (h : PassReadHead s) :
-    PhR (pullRequestStep s at_ p) := by
-  unfold pullRequestStep
-  split
-  · exact phR_pullRequestEvent s at_ p h
-  · exact phR_roundEvent s at_ p h
-
-/-- One start pass (`startPass`, the old start loop of `agentAvailable`) writes no evidence. -/
-theorem Ph.startPass {st : Stepping} {g : Int64} {p : Option WorkPoint} (h : Ph st) : Ph (startPass st g p) := by
-  ok_unfold [Workflow.startPass]
-  repeat' ph_step
-
-/-- The start passes (`startPasses`, LEGION 2026-12-19 11:23:24Z) keep what each pass keeps. -/
-theorem Ph.startPasses {st : Stepping} {g : Int64} {p : Option WorkPoint} {n : Nat} (h : Ph st) :
-    Ph (startPasses g p n st) :=
-  StartPasses.startPasses_induct (P := Ph) g p (fun _ hy => Ph.startPass hy) n st h
-
 theorem phR_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point : Option WorkPoint)
     (h : PassReadHead s) : PhR (agentAvailable s at_ g point) := by
   ok_unfold [Workflow.agentAvailable]
@@ -1378,12 +1249,42 @@ theorem phR_awaitAgent (s : State) (at_ : Core.Time) (start : Owe) (h : PassRead
   · exact Ph.waitAgent (Ph.forgetRunningAgent (Ph.mootOwed (st := { s, effects := [], «at» := at_ }) h))
 
 theorem phR_settle (s : State) (at_ : Core.Time) (h : PassReadHead s) : PhR (settle s at_) :=
-  Ph.returnLacking (Ph.oweCarriedReruns (Ph.joinCarried (Ph.releaseHeldRetro (Ph.endOverRuns
-    (Ph.settleAttestations (Ph.releaseVerifying (ph_init s at_ h)))))))
+  Ph.returnLacking (Ph.joinCarried (Ph.releaseHeldRetro (Ph.endOverRuns
+    (Ph.settleAttestations (Ph.releaseVerifying (ph_init s at_ h))))))
 
 theorem phR_settleStart (s : State) (at_ : Core.Time) (p : StartPlace) (h : PassReadHead s) :
     PhR (settleStart s at_ p) :=
   Ph.endOverRuns (ph_init s at_ h)
+
+theorem phR_backward (s : State) (at_ : Core.Time) (b : Backward) (h : PassReadHead s) : PhR (backward s at_ b) := by
+  unfold Workflow.backward
+  split
+  · exact Ph.refuse (ph_init s at_ h)
+  · exact phR_mk (Ph.applyBackward (ph_init s at_ h))
+
+/-- A lost worker's point (`keepLost`) writes the lost workers alone. -/
+theorem Ph.keepLost {st : Stepping} {l : Option LostWorker} (h : Ph st) : Ph (keepLost st l) := by
+  obtain ⟨lw, hk⟩ := S6Judge.keepLost_eq st l
+  rw [hk]
+  exact h
+
+/-- A retry's or a lost worker's decision (`restartOut`) writes no evidence, whatever it decides. -/
+theorem phR_restartOut (s : State) (at_ : Core.Time) (d : Restart) (h : PassReadHead s) : PhR (restartOut s at_ d) := by
+  cases d with
+  | refused => exact Ph.refuse (ph_init s at_ h)
+  | nothing => exact h
+  | rehold => exact phR_mk (Ph.waitAgent (Ph.forgetRunningAgent (Ph.mootOwed (ph_init s at_ h))))
+  | reowe o lost =>
+    rw [S6Judge.restartOut_reowe_eq]
+    exact phR_mk (Ph.owe (Ph.keepLost (ph_init s at_ h)))
+  | resend => exact phR_mk (ph_emit (ph_init s at_ h))
+  | enter ti fresh reason =>
+    rw [S6Judge.restartOut_enter_eq]
+    exact phR_mk (Ph.enter (ph_init s at_ h))
+  | stopped o lost limit =>
+    rw [S6Judge.restartOut_stopped_eq]
+    exact phR_mk (ph_emit (Ph.keepLost (ph_init s at_ h)))
+  | awaitChildren ti reason => exact phR_mk (Ph.awaitChildren (ph_init s at_ h))
 
 /-- **Every core event keeps `PassReadHead`**, whatever the state and the event. -/
 theorem step_passReadHead (s : State) (e : Event) (h : PassReadHead s) : PassReadHead (step s e).1 := by
@@ -1395,7 +1296,7 @@ theorem step_passReadHead (s : State) (e : Event) (h : PassReadHead s) : PassRea
   · rw [ite_eq_left_of_eq_true _ _ (eq_true h2)]; exact Ph.closeOwed (ph_init s 0 h)
   rw [ite_eq_right_of_eq_false _ _ (eq_false h2)]
   by_cases h3 : (e.kind == EventPullRequest) = true
-  · rw [ite_eq_left_of_eq_true _ _ (eq_true h3)]; exact phR_pullRequestStep s e.«at» e.pullRequest h
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true h3)]; exact phR_pullRequestEvent s e.«at» e.pullRequest h
   rw [ite_eq_right_of_eq_false _ _ (eq_false h3)]
   by_cases h4 : (e.kind == EventAgentAvailable) = true
   · rw [ite_eq_left_of_eq_true _ _ (eq_true h4)]; exact phR_agentAvailable s e.«at» e.agentGeneration none h
@@ -1412,6 +1313,15 @@ theorem step_passReadHead (s : State) (e : Event) (h : PassReadHead s) : PassRea
   by_cases h8 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · rw [ite_eq_left_of_eq_true _ _ (eq_true h8)]; exact phR_agentAvailable s e.«at» s.generation (some e.point) h
   rw [ite_eq_right_of_eq_false _ _ (eq_false h8)]
+  by_cases h9 : (e.kind == EventBackward) = true
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true h9)]; exact phR_backward s e.«at» e.backward h
+  rw [ite_eq_right_of_eq_false _ _ (eq_false h9)]
+  by_cases h10 : (e.kind == EventRetry) = true
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true h10)]; exact phR_restartOut s e.«at» _ h
+  rw [ite_eq_right_of_eq_false _ _ (eq_false h10)]
+  by_cases h11 : (e.kind == EventWorkerLost) = true
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true h11)]; exact phR_restartOut s e.«at» _ h
+  rw [ite_eq_right_of_eq_false _ _ (eq_false h11)]
   exact h
 
 end PassHead

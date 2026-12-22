@@ -62,6 +62,14 @@ var carriers = map[workflow.EffectKind]carrier{
 		}
 		return c.flow.BindApproval(ctx, tx, issue, f.Bind)
 	}},
+	// The start names the defects, so record them before the start the same event owes.
+	workflow.EffectCarryDefects: {early: true, carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
+		issue, err := c.issue(ctx, tx, subject)
+		if err != nil {
+			return err
+		}
+		return c.flow.CarryReturn(ctx, tx, issue, f.Step.Task)
+	}},
 	workflow.EffectEndStep: {early: true, carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 		if f.Step.Result == workflow.ResultStopped {
 			return c.endOverRun(ctx, tx, subject, f.Step)
@@ -99,7 +107,7 @@ var carriers = map[workflow.EffectKind]carrier{
 		if err != nil {
 			return err
 		}
-		return c.flow.AwaitChildren(ctx, tx, on.issue, f.Owe.Task, phase.Phase(f.Owe.Phase), from, handoff, f.Owe.MovedBack, f.Owe.Reason)
+		return c.flow.AwaitChildren(ctx, tx, on.issue, f.Owe.Task, phase.Phase(f.Owe.Phase), from, handoff, f.Owe.MovedBack, f.Owe.Reason, f.Notice.Why)
 	}},
 	workflow.EffectLateReview: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 		return c.lateReview(ctx, tx, subject, f.Late)
@@ -123,11 +131,19 @@ var carriers = map[workflow.EffectKind]carrier{
 }
 
 // awaitAgent carries an await_agent: the busy start the engine handed the core (Events.AwaitAgent)
-// keeps that start on the task's row (keepAgentWait); every other await_agent is the start of a
-// move's entry, which the engine's start keeps as it finds the agent busy.
+// keeps that start on the task's row (keepAgentWait), and so does a start held again that the task's
+// row already keeps (reheldStart); every other await_agent is the start of a move's
+// entry, which the engine's start keeps as it finds the agent busy.
 func (c Core) awaitAgent(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 	if h, ok := handedOff(ctx, subject, f.Owe); ok {
 		return c.keepAgentWait(ctx, tx, subject, f, h.begun)
+	}
+	kept, reheld, err := c.reheldStart(ctx, tx, subject, f.Owe)
+	if err != nil {
+		return err
+	}
+	if reheld {
+		return c.keepAgentWait(ctx, tx, subject, f, kept)
 	}
 	return c.oweTask(ctx, tx, subject, f)
 }
@@ -302,11 +318,16 @@ func ownHeadReturn(o workflow.Owe) bool {
 }
 
 // reportOf reads the handoff and the phase the move left. A backward move can have no handoff:
-// the engine has not received the reviewer's report, the merge ended a hold, or the core found
-// a missing input itself. The report field, not the presence of review text, distinguishes these
-// moves from ones that carry a report.
+// the engine has not received the reviewer's report, the merge ended a hold, the core found a
+// missing input itself, or the core judged a move back (its backward). The report field, not the
+// presence of review text, distinguishes these moves from ones that carry a report. A start that is
+// no move back and that no step's report precedes (unreported: the core's retry of a step no run
+// has entered, or that retry held for open children) carries no row and no phase.
 func (c Core) reportOf(ctx context.Context, tx pgx.Tx, on owed, f workflow.Effect) (record.PhaseRow, phase.Phase, error) {
 	o := f.Owe
+	if !o.MovedBack && unreported(o) {
+		return record.PhaseRow{Issue: on.issue.Key}, "", nil
+	}
 	if !o.MovedBack || o.Report != (workflow.Handoff{}) {
 		return c.handoffOf(ctx, tx, on, o.Report)
 	}
@@ -328,6 +349,14 @@ func (c Core) reportOf(ctx context.Context, tx pgx.Tx, on owed, f workflow.Effec
 			o.Task, on.issue.Key, on.line.task.Task, from)
 	}
 	return record.PhaseRow{Issue: on.issue.Key}, on.line.phases[from-1], nil
+}
+
+// unreported says whether o is a start no step's report precedes: no report and no failed input.
+// The core owes such a start for a move back (its backward, whose reason the start tells and its
+// post names) and for the retry of a step no run has entered (its retry, entered as a move's entry
+// is), and no row is the report it follows.
+func unreported(o workflow.Owe) bool {
+	return o.Report == (workflow.Handoff{}) && o.Failed.Input == ""
 }
 
 // failedReason is the reason of the start of a returned task, from why the core returned it (f) and,
@@ -412,10 +441,11 @@ func (c Core) start(ctx context.Context, tx pgx.Tx, s start) error {
 		if _, handed := handedOff(ctx, s.subject, o); handed {
 			err = c.flow.StartHandedStep(ctx, tx, issue, o.Task, claim.Role(o.Role), identity.ref, identity.generation)
 		} else {
-			err = c.flow.StartWaitedStep(ctx, tx, issue, o.Task, claim.Role(o.Role), identity.ref, identity.generation)
+			err = c.flow.StartWaitedStep(ctx, tx, issue, o.Task, claim.Role(o.Role), identity.ref, identity.generation, o.Fresh)
 		}
 	default:
-		started, err = c.flow.StartStep(ctx, tx, issue, o.Task, claim.Role(o.Role), s.handoff, s.from, o.MovedBack, s.reason, identity.ref, identity.generation, since)
+		started, err = c.flow.StartStep(ctx, tx, issue, o.Task, claim.Role(o.Role), s.handoff, s.from, o.MovedBack, s.reason, identity.ref, identity.generation, since,
+			o.Fresh)
 	}
 	if err != nil || !started || s.owe.Kind == workflow.EffectAwaitAgent {
 		return err
@@ -482,6 +512,28 @@ func (c Core) keepAgentWait(ctx context.Context, tx pgx.Tx, subject string, f wo
 	}
 	begun.AgentWaitEffect = int64(f.ID)
 	return c.store.KeepWaitedStart(ctx, tx, issue.Key, issue.Generation, f.Owe.Task, begun)
+}
+
+// reheldStart is the start o's task keeps on its row for after its wait for its agent, held fresh
+// (WaitedStart.StartFresh), where o is a retry's hold of that start again (the core's retry of a
+// start held for a busy agent that asks for a fresh session): the task's step waits for its agent at
+// o's place, so the carrier keeps that start with the new wait's mark rather than starting the step.
+// Every other await_agent is no such hold.
+func (c Core) reheldStart(ctx context.Context, tx pgx.Tx, subject string, o workflow.Owe) (record.WaitedStart, bool, error) {
+	if !o.Fresh || o.FromAgentWait {
+		return record.WaitedStart{}, false, nil
+	}
+	on, err := c.owedOn(ctx, tx, subject, o.Task, o.Place)
+	if err != nil || !on.line.planned {
+		return record.WaitedStart{}, false, err
+	}
+	row := on.line.task
+	if row.StepWait != record.StepWaitAgent || row.Place != on.place {
+		return record.WaitedStart{}, false, nil
+	}
+	kept := row.WaitedStart
+	kept.StartFresh = true
+	return kept, true, nil
 }
 
 // handoffOf is the phases row of h's role on on's task whose report h is, newest completion first
@@ -705,7 +757,7 @@ func (e Events) HandBack(ctx context.Context, tx pgx.Tx, issue string) error {
 		}
 		o := r.owe.Owe
 		started, err := e.core.flow.StartStep(ctx, tx, r.on.issue, o.Task, claim.Role(o.Role), s.handoff, s.from, o.MovedBack, s.reason,
-			r.identity.ref, r.identity.generation, awaitSince(r.owe))
+			r.identity.ref, r.identity.generation, awaitSince(r.owe), o.Fresh)
 		if err != nil {
 			return err
 		}
@@ -762,7 +814,7 @@ func (c Core) oweEntry(ctx context.Context, tx pgx.Tx, subject string, f workflo
 			continue
 		}
 		return c.flow.SendOwedEntryOfStep(ctx, tx, on.issue, record.RunningStep{Task: o.Task, Place: on.place, Role: run.Role}, run,
-			identity.ref, identity.generation)
+			identity.ref, identity.generation, o.Fresh, o.Reason)
 	}
 	return fmt.Errorf("send entry %d of %s at place %d of task %s of %s: the record holds no run of it", o.Entry, o.Role, o.Place, o.Task, subject)
 }

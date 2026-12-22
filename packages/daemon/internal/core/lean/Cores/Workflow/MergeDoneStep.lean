@@ -8,10 +8,10 @@ import Cores.Workflow.DoneKeptStep
 `merging_done_on_main`: every event of the copy's `step`, from every state whose tasks meet the rows' contract and the
 loader's contract on tasks that merge (`DoneKept.MergeContract`), makes a task that merges verifying or done only where
 its own work is on main (`DoneKept.MergingDoneOnMain`). Each event's output is a stepping the walk (`MergeDoneWalk.lean`)
-reaches from the input (`MainOut`). A taken report reaches its move through `RReach`, which keeps the branch it takes and,
-for a move on, that the report's task stands at a step of its line that is no merge. The settle of the attestations
-moves only a task that waits for its attestation, which no task does at a merge. `run_merging_done_on_main` is 7a(2) at
-each step of every run: a step keeps both contracts (`step_keeps_mergeContract`).
+reaches from the input (`MainOut`). A taken report reaches its move through `RReach`, which keeps the branch it takes and
+that the report's task stands at a step of its line that is no merge. The settle of the attestations moves only a task
+that waits for its attestation, which no task does at a merge. `run_merging_done_on_main` is 7a(2) at each step of
+every run: a step keeps both contracts (`step_keeps_mergeContract`).
 -/
 
 namespace Workflow
@@ -202,26 +202,16 @@ def StepMoves (s : State) (r : Report) : Prop :=
   (stepAt (Case.task s r) (Case.task s r).«at»).2 = true ∧
     (stepAt (Case.task s r) (Case.task s r).«at»).1.phase ≠ Merging
 
-/-- `C5Reach.ReachAt`, with what each move needs: the report's task stands at a step of its line that is no merge. Since
-S3 a reviewer's round settles once the completion has cleared the task's round obligation (`clearRound`, INFRA-6532
-spec R7 revised 2026-12-19), and moves the task on only where it stands at its review step (`KeepsMain.settleRound`); a
-report of a stale step that runs again at the merge passes it (`rerunPassed`) or clears the task's reruns and returns it
-(`rerunReturn`); the round ends with the end of its obligation (`endRound`, 4acf7572). -/
+/-- `C5Reach.ReachAt`, with what each move needs: the report's task stands at a step of its line that is no merge. -/
 inductive RReach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | pre {st : Stepping} : C5Reach.Pre s t r st → RReach s t r st
   | moveOn {st : Stepping} (c : Handoff) (n : Notice) (w : StepRecord) : StepMoves s r → C5Reach.Pre s t r st →
       RReach s t r (moveOn st (Case.index s r) c n w)
   | returnWork {st : Stepping} (c : Handoff) (reason : String) (n : Notice) (w : StepRecord) :
       C5Reach.Pre s t r st → RReach s t r (returnWork st (Case.index s r) r.returnTo c reason n w)
-  | settleRound {st : Stepping} (row : Row) (by_ : String) (at' : Core.Time) (c : Handoff) (n : Notice)
-      (w : StepRecord) : C5Reach.Pre s t r st →
-      RReach s t r (settleRound (clearRound st (Case.index s r)) (Case.index s r) row by_ at' c n w)
-  | rerunPassed {st : Stepping} (place : Int64) (w : StepRecord) : C5Reach.Pre s t r st →
-      RReach s t r (rerunPassed st (Case.index s r) place w)
-  | rerunReturn {st : Stepping} (c : Handoff) (reason : String) (n : Notice) (w : StepRecord) :
-      C5Reach.Pre s t r st →
-      RReach s t r (returnWork (clearReruns st (Case.index s r)) (Case.index s r) r.returnTo c reason n w)
-  | endRound {st : Stepping} : RReach s t r st → RReach s t r (endRound st (Case.index s r))
+  | settleRound {st : Stepping} (row : Row) (before : Round) (at' : Core.Time) (c : Handoff) (n : Notice)
+      (w : StepRecord) : StepMoves s r → C5Reach.Pre s t r st →
+      RReach s t r (settleRound st (Case.index s r) row before at' c n w)
   | plain {st : Stepping} (f : Effect) : Quiet f → RReach s t r st → RReach s t r (emit st f).2
   | ite {a b : Stepping} {p : Prop} [Decidable p] : RReach s t r a → RReach s t r b →
       RReach s t r (if p then a else b)
@@ -276,12 +266,8 @@ elab "rreach_step" : tactic => do
     | some ``ite, false => `(tactic| refine rreach_ite (fun _ => ?_) (fun _ => ?_))
     | some ``Prod.snd, _ => plainStep
     | some ``Workflow.moveOn, false => `(tactic| apply RReach.moveOn)
-    | some ``Workflow.returnWork, false =>
-      if (x.getArg! 0).isAppOf ``Workflow.clearReruns then `(tactic| apply RReach.rerunReturn)
-      else `(tactic| apply RReach.returnWork)
+    | some ``Workflow.returnWork, false => `(tactic| apply RReach.returnWork)
     | some ``Workflow.settleRound, false => `(tactic| apply RReach.settleRound)
-    | some ``Workflow.rerunPassed, false => `(tactic| apply RReach.rerunPassed)
-    | some ``Workflow.endRound, false => `(tactic| apply RReach.endRound)
     | _, false => `(tactic| apply RReach.pre)
     | some ``Workflow.tellLateReview, true => `(tactic| apply C5Reach.Pre.lateReview)
     | some ``Workflow.tellPullRequestAtAnotherHead, true => `(tactic| apply C5Reach.Pre.pullRequest)
@@ -328,7 +314,7 @@ theorem stepMoves_of_two {s : State} {r : Report} {p q : Phase}
   · exact stepMoves_of_one h hp
   · exact stepMoves_of_one h hq
 
-set_option maxHeartbeats 4000000 in
+set_option maxHeartbeats 1000000 in
 /-- A taken report of the task's current run: an `RReach` stepping, settled. -/
 theorem report_rfinishes_current {s : State} {t : Core.Time} {r : Report} (h : Taken s r) (hC : Current s r) :
     RFinishes s t r (report s t r) := by
@@ -338,15 +324,14 @@ theorem report_rfinishes_current {s : State} {t : Core.Time} {r : Report} (h : T
   obtain ⟨fw1, fw2⟩ := hJ.1.bools
   have fwk := OfTheWorker.bool hJ.1
   simp only [Case.worker] at fwk
-  obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
+  obtain ⟨l1, l2, l3, l4, l5, l6⟩ := RefusedLater.bools hR
   have fc : Case.current s r = true := hC
   have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
   rw [hsite] at l2
-  simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8
+  simp only [Case.late, fc, Bool.true_and] at l3 l4
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, report]
   simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
-    Bool.not_true, Bool.true_and, Bool.false_and, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk,
-    C5Reach.returnWork_ite]
+    Bool.not_true, Bool.true_and, Bool.false_and, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, fwk]
   repeat' (first | (intro _) | with_reducible apply rfinishes_ite)
   all_goals first | with_reducible apply rfinishes_settle | with_reducible apply rfinishes_settle'
   all_goals repeat' rreach_step
@@ -354,8 +339,6 @@ theorem report_rfinishes_current {s : State} {t : Core.Time} {r : Report} (h : T
     | (apply C5Reach.Pre.base'; rfl)
     | exact stepMoves_of_one ‹_› (by decide)
     | exact stepMoves_of_two ‹_› (by decide) (by decide)
-    | exact stepMoves_of_one (stand_of_phase ‹_› ‹_›) (by decide)
-    | exact stepMoves_of_two (stands_of_phase ‹_› ‹_›) (by decide) (by decide)
 
 set_option maxHeartbeats 1000000 in
 /-- A taken report that is not of the task's current run: rule 17's writes alone, settled. -/
@@ -367,16 +350,16 @@ theorem report_rfinishes_left {s : State} {t : Core.Time} {r : Report} (h : Take
   obtain ⟨fw1, fw2⟩ := hJ.1.bools
   have fwk := OfTheWorker.bool hJ.1
   simp only [Case.worker] at fwk
-  obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
+  obtain ⟨l1, l2, l3, l4, l5, l6⟩ := RefusedLater.bools hR
   have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC
   have hlf := RefusedLater.left hR hC
   have hsite : site s r = stepOfRole (Case.task s r) r.role := by simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
   rw [hsite] at l2
-  simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4 l7 l8
+  simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, report]
   simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
     Bool.not_true, Bool.not_false, Bool.false_and, Bool.and_false, Id.run_pure, f0, g1, g2, g3, fc, l1,
-    l3, l4, l5, l6, l8, fwk, hlf]
+    l3, l4, l5, l6, fwk, hlf]
   repeat' (first | (intro _) | with_reducible apply rfinishes_ite)
   all_goals first | with_reducible apply rfinishes_settle | with_reducible apply rfinishes_settle'
   all_goals repeat' rreach_step
@@ -440,16 +423,9 @@ theorem rreach_main {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hc
   | returnWork c reason n w hp =>
     have hk := pre_main hc hm hp
     exact KeepsMain.returnWork hk (by rw [hk.2.2.1]; exact hlt)
-  | settleRound row by_ at' c n w hp =>
-    have hk := pre_main hc hm hp
-    exact KeepsMain.settleRound (KeepsMain.clearRound hk)
-      (by simp only [Workflow.clearRound, putTask, List.length_set]; rw [hk.2.2.1]; exact hlt)
-  | rerunPassed place w hp => exact KeepsMain.rerunPassed (pre_main hc hm hp)
-  | rerunReturn c reason n w hp =>
-    have hk := pre_main hc hm hp
-    exact KeepsMain.returnWork (KeepsMain.clearReruns hk)
-      (by simp only [Workflow.clearReruns, putTask, List.length_set]; rw [hk.2.2.1]; exact hlt)
-  | endRound _ ih => exact KeepsMain.endRound ih
+  | settleRound row before at' c n w hmv hp =>
+    obtain ⟨hok, hph⟩ := move_facts hmv hp
+    exact KeepsMain.settleRound (pre_main hc hm hp) hok hph
   | plain f _ _ ih =>
     rw [emit_eq]
     exact KeepsMain.mk ih rfl
@@ -460,8 +436,8 @@ theorem rreach_main {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hc
 
 /-! ## The events -/
 
-theorem mainOut_refuse {s : State} {t : Core.Time} {X : Stepping} {status : Int64} {code w : String}
-    (h : KeepsMain { s, effects := [], «at» := t } X) : MainOut s (refuse X status code w) := by
+theorem mainOut_refuse {s : State} {t : Core.Time} {X : Stepping} {status : Int64} {code w : String} {unspent : Bool}
+    (h : KeepsMain { s, effects := [], «at» := t } X) : MainOut s (refuse X status code w unspent) := by
   unfold refuse
   exact mainOut_of (KeepsMain.emit h)
 
@@ -495,31 +471,26 @@ theorem mainOut_report (s : State) (t : Core.Time) (r : Report) (hc : Rows.Contr
     exact mainOut_of (KeepsMain.settleAttestations
       (rreach_main hc hm (C5Frames.taskIndex_found (OfTask.bools h.1.1.1).2.1).1 hR))
 
-/-- What a move of the task an own pull request's event names reads: it stands at its implementation step. -/
-theorem impl_facts {T : Task} (h : ¬(standing T != Implementing) = true) :
+/-- What a move of the task an own pull request's event names reads: it stands at its implementation step (the event's
+first guard, which also holds every passed task). -/
+theorem impl_facts {T : Task} {b c : Bool} (h : ¬(!b || standing T != Implementing || c) = true) :
     (stepAt T T.«at»).2 = true ∧ (stepAt T T.«at»).1.phase ≠ Merging := by
-  have e : standing T = Implementing := by simpa using h
+  have e : standing T = Implementing := by
+    simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq, not_or, Decidable.not_not] at h
+    exact h.1.2
   refine ⟨MergedNeverBack.stepAt_ok_of_standing e (by decide) (by decide) (by decide) (by decide) (by decide), ?_⟩
   rw [phase_of_standing e (by unfold StepPhaseOf; decide)]
   decide
 
-/-- The implementing gate's own event: the task's own pull request takes the place of the state's (`gatePull`); off
-implementing the merger is told (`tellMerger`, which writes no task); at implementing the implementer's record moves
-the task it names on, which stands at its implementation step, or ends its hold (`endHold`, `applyOnMain`). -/
 theorem mainOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hc : Rows.Contract s)
     (hm : MergeContract s) : MainOut s (pullRequestEvent s t p) := by
   have ha : KeepsMain { s, effects := [], «at» := t }
-      { s := { s with pullRequest := gatePull s.pullRequest p }, effects := [], «at» := t } :=
+      { s := { s with pullRequest := p.pullRequest }, effects := [], «at» := t } :=
     KeepsMain.mk (KeepsMain.refl_of (X := { s, effects := [], «at» := t }) hc hm) rfl
   unfold pullRequestEvent
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, ite_app, ite_app2, Id.run_pure,
     Id.run_bind]
-  -- `split` on the expanded event exceeds `simp`'s steps with the stepping written out; name it first.
-  generalize hst : ({ s := { s with pullRequest := gatePull s.pullRequest p }, effects := [], «at» := t } :
-    Stepping) = st0
   repeat' split
-  all_goals subst hst
-  all_goals (try dsimp only)
   all_goals first
     | exact mainOut_same hc hm []
     | exact ⟨_, rfl, ha⟩
@@ -530,63 +501,6 @@ theorem mainOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEve
     | exact (impl_facts ‹_›).2
     | exact (C5Frames.taskIndex_found (l := s.tasks) (id := p.task) (by simp_all)).1
 
-/-- S3's widened `pull_request` event: nothing at a fact only the round reads where no round stands or is held
-(`roundOnly`); at implementing the gate's own event; elsewhere the review event or the change, then the round after it,
-which skips a passed task on main (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
-theorem mainOut_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hc : Rows.Contract s)
-    (hm : MergeContract s) : MainOut s (roundEvent s t p) := by
-  have hk : KeepsMain { s, effects := [], «at» := t } { s, effects := [], «at» := t } :=
-    KeepsMain.refl_of (X := { s, effects := [], «at» := t }) hc hm
-  unfold roundEvent
-  rcases hT : taskIndex s.tasks p.task with ⟨ti, found⟩
-  have hfound : found = true → ti < s.tasks.length := fun hf => by
-    have := (C5Frames.taskIndex_found (l := s.tasks) (id := p.task) (by rw [hT]; exact hf)).1
-    rwa [hT] at this
-  simp only [Id.run_pure, Id.run_bind]
-  cases found
-  · simp only [Bool.not_false, ↓reduceIte]
-    exact mainOut_same hc hm []
-  have hti := hfound rfl
-  simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-  split
-  · exact mainOut_same hc hm []
-  split
-  · exact mainOut_pullRequestEvent s t p hc hm
-  have hE : ∀ X : Stepping, KeepsMain { s, effects := [], «at» := t } X → ∀ by_ : String,
-      KeepsMain { s, effects := [], «at» := t }
-        (if (onMain (s.tasks.getD ti default) && stepsPassed (s.tasks.getD ti default)) = true then X
-         else roundAfter X ti by_) := by
-    intro X hX by_
-    split
-    · exact hX
-    · exact KeepsMain.roundAfter hX (by rw [hX.2.2.1]; exact hti)
-  refine mainOut_of (t := t) (hE _ ?_ _)
-  split
-  · exact KeepsMain.reviewOn hk hti
-  · exact KeepsMain.changeOn hk
-
-/-- Go's `Step` at a `pull_request` event: the implementing gate's own event, or the widened one (S3). -/
-theorem mainOut_pullRequestStep (s : State) (t : Core.Time) (p : PullRequestEvent) (hc : Rows.Contract s)
-    (hm : MergeContract s) : MainOut s (pullRequestStep s t p) := by
-  unfold pullRequestStep
-  split
-  · exact mainOut_pullRequestEvent _ _ _ hc hm
-  · exact mainOut_roundEvent _ _ _ hc hm
-
-set_option maxHeartbeats 1000000 in
-/-- One start pass keeps the walk: the old start loop of `agentAvailable`, pass by pass. -/
-theorem _root_.Workflow.KeepsMain.startPass {a x : Stepping} {g : Int64} {p : Option WorkPoint}
-    (h : KeepsMain a x) : KeepsMain a (startPass x g p) := by
-  unfold Workflow.startPass
-  simp only [Id.run_bind, id_bind, id_pure, id_run]
-  repeat' kmn_step
-
-/-- The start passes (`startPasses`, LEGION 2026-12-19 11:23:24Z) keep the walk; `kmn_step` takes them by this lemma. -/
-theorem _root_.Workflow.KeepsMain.startPasses {a x : Stepping} {g : Int64} {p : Option WorkPoint} {n : Nat}
-    (h : KeepsMain a x) : KeepsMain a (startPasses g p n x) :=
-  StartPasses.startPasses_induct (P := KeepsMain a) g p (fun _ hy => KeepsMain.startPass hy) n x h
-
-set_option maxHeartbeats 1000000 in
 theorem mainOut_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point : Option WorkPoint)
     (hc : Rows.Contract s) (hm : MergeContract s) : MainOut s (agentAvailable s at_ g point) := by
   unfold agentAvailable
@@ -615,6 +529,80 @@ theorem mainOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hc : Rows.
   · exact mainOut_of (KeepsMain.enterReady hk (hE ti hT.1))
   · exact mainOut_of (KeepsMain.waitAgent (KeepsMain.forgetRunningAgent (KeepsMain.mootOwed hk)) (hE ti hT.1))
 
+/-- A move back of the task at `ti`, which stands in the list: written at an earlier place, waiting for nothing, its
+count raised, in its state and with its own pull request's facts, then entered there. -/
+theorem KeepsMain.moveBack {a x : Stepping} {ti : Nat} {target : Int64} {reason : String} {n : Notice}
+    {w : StepRecord} (h : KeepsMain a x) (hti : ti < x.s.tasks.length) :
+    KeepsMain a (moveBack x ti target reason n w) := by
+  have hT : TaskMain a.s ti { x.s.tasks.getD ti default with
+      wait := "", «at» := target, pass := (x.s.tasks.getD ti default).pass + 1 } :=
+    TaskMain.waitOff (h.task ti) rfl rfl rfl rfl (by kmn_dec)
+  have hP : KeepsMain a { x with s.tasks := putTask x.s.tasks ti { x.s.tasks.getD ti default with
+      wait := "", «at» := target, pass := (x.s.tasks.getD ti default).pass + 1 } } :=
+    KeepsMain.put h rfl hT
+  have hE : EnterMain a { x.s.tasks.getD ti default with
+      wait := "", «at» := target, pass := (x.s.tasks.getD ti default).pass + 1 } :=
+    EnterMain.waitOff (KeepsMain.fresh_at h hti) rfl rfl rfl rfl (by kmn_dec)
+  unfold Workflow.moveBack
+  exact KeepsMain.emit (KeepsMain.enter hP hE)
+
+/-- A move back makes no task verifying or done: its refusal writes none, and its move enters a task at an earlier
+place, waiting for nothing. -/
+theorem mainOut_backward (s : State) (t : Core.Time) (b : Backward) (hc : Rows.Contract s) (hm : MergeContract s) :
+    MainOut s (backward s t b) := by
+  have hk : KeepsMain { s, effects := [], «at» := t } { s, effects := [], «at» := t } :=
+    KeepsMain.refl_of (X := { s, effects := [], «at» := t }) hc hm
+  unfold backward
+  split
+  · exact mainOut_refuse hk
+  · rename_i ti target hj
+    have hti := (S6Judge.backwardJudge_applied hj).index
+    refine mainOut_of (t := t) ?_
+    unfold applyBackward
+    dsimp only
+    refine kmn_ite ?_ (KeepsMain.emit ?_) <;> refine KeepsMain.moveBack ?_ ?_ <;> split
+    all_goals first
+      | exact KeepsMain.emit (KeepsMain.mk hk rfl)
+      | exact KeepsMain.mk hk rfl
+      | (rw [emit_eq]; exact hti)
+      | exact hti
+
+/-- A lost worker's point (`keepLost`) writes the lost workers alone. -/
+theorem KeepsMain.keepLost {a x : Stepping} {l : Option LostWorker} (h : KeepsMain a x) :
+    KeepsMain a (keepLost x l) := by
+  obtain ⟨lw, hk⟩ := S6Judge.keepLost_eq x l
+  rw [hk]
+  exact KeepsMain.mk h rfl
+
+/-- What a retry's or a lost worker's decision does makes no task verifying or done: a start held again sets only its
+task's wait for its agent, a start held for the children writes its task awaiting them, a step entered enters a task as
+a move's entry does, and an owe, a re-send or the notice of a stop writes no task. -/
+theorem mainOut_restartOut (s : State) (t : Core.Time) (j : Restart) (hc : Rows.Contract s) (hm : MergeContract s)
+    (hrh : ∀ ti start since, j = .rehold ti start since → ti < s.tasks.length)
+    (hen : ∀ ti fresh reason, j = .enter ti fresh reason → ti < s.tasks.length) :
+    MainOut s (restartOut s t j) := by
+  have hk : KeepsMain { s, effects := [], «at» := t } { s, effects := [], «at» := t } :=
+    KeepsMain.refl_of (X := { s, effects := [], «at» := t }) hc hm
+  cases j with
+  | refused status code words => exact mainOut_refuse hk
+  | nothing => exact mainOut_same hc hm []
+  | rehold ti start since =>
+    exact mainOut_of (KeepsMain.waitAgent (KeepsMain.forgetRunningAgent (KeepsMain.mootOwed hk))
+      (KeepsMain.fresh_at hk (hrh ti start since rfl)))
+  | reowe o lost =>
+    rw [S6Judge.restartOut_reowe_eq]
+    exact mainOut_of (KeepsMain.owe (KeepsMain.keepLost hk))
+  | resend o => exact mainOut_of (KeepsMain.emit hk)
+  | enter ti fresh reason =>
+    rw [S6Judge.restartOut_enter_eq]
+    exact mainOut_of (KeepsMain.enter hk (KeepsMain.fresh_at hk (hen ti fresh reason rfl)))
+  | stopped o lost limit =>
+    rw [S6Judge.restartOut_stopped_eq]
+    exact mainOut_of (KeepsMain.emit (KeepsMain.keepLost hk))
+  | awaitChildren ti reason =>
+    rw [S6Judge.restartOut_awaitChildren_eq]
+    exact mainOut_of (KeepsMain.awaitChildren hk (hk.task ti))
+
 /-- Every step of the copy, from a state whose tasks meet the rows' contract and the loader's contract on tasks that
 merge, writes a stepping the walk reaches. -/
 theorem step_mainOut (s : State) (e : Event) (hc : Rows.Contract s) (hm : MergeContract s) :
@@ -630,7 +618,7 @@ theorem step_mainOut (s : State) (e : Event) (hc : Rows.Contract s) (hm : MergeC
     exact mainOut_of (KeepsMain.closeOwed (hk 0))
   by_cases h3 : (e.kind == EventPullRequest) = true
   · simp only [h1, h2, h3, Bool.false_eq_true, ↓reduceIte]
-    exact mainOut_pullRequestStep _ _ _ hc hm
+    exact mainOut_pullRequestEvent _ _ _ hc hm
   by_cases h4 : (e.kind == EventAgentAvailable) = true
   · simp only [h1, h2, h3, h4, Bool.false_eq_true, ↓reduceIte]
     exact mainOut_agentAvailable _ _ _ _ hc hm
@@ -640,10 +628,9 @@ theorem step_mainOut (s : State) (e : Event) (hc : Rows.Contract s) (hm : MergeC
   by_cases h8 : (e.kind == EventSettle) = true
   · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
-    exact mainOut_of (KeepsMain.returnLacking (Rows.oweCarriedReruns_induct _ (KeepsMain.joinCarried
+    exact mainOut_of (KeepsMain.returnLacking (KeepsMain.joinCarried
       (KeepsMain.releaseHeldRetro (KeepsMain.endOverRuns (KeepsMain.settleAttestations
-        (KeepsMain.releaseVerifying (hk e.«at»))))))
-      (fun _ _ _ hx => KeepsMain.oweRerun hx)))
+        (KeepsMain.releaseVerifying (hk e.«at»)))))))
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
     unfold settleStart
@@ -651,7 +638,19 @@ theorem step_mainOut (s : State) (e : Event) (hc : Rows.Contract s) (hm : MergeC
   by_cases h6 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
     exact mainOut_agentAvailable _ _ _ _ hc hm
-  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
+  by_cases h10 : (e.kind == EventBackward) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
+    exact mainOut_backward _ _ _ hc hm
+  by_cases h11 : (e.kind == EventRetry) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, Bool.false_eq_true, ↓reduceIte]
+    exact mainOut_restartOut _ _ _ hc hm (fun _ _ _ hj => (S6Judge.retryJudge_rehold hj).index)
+      (fun _ _ _ hj => (S6Judge.retryJudge_enter hj).index)
+  by_cases h12 : (e.kind == EventWorkerLost) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, Bool.false_eq_true, ↓reduceIte]
+    exact mainOut_restartOut _ _ _ hc hm
+      (fun _ _ _ hj => by exact absurd hj (S6Judge.workerLostJudge_ne_rehold _ _ _ _ _ _))
+      (fun _ _ _ hj => by exact absurd hj (S6Judge.workerLostJudge_ne_enter _ _ _ _ _ _))
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, Bool.false_eq_true, ↓reduceIte]
     exact mainOut_same hc hm []
 
 /-- A step keeps the loader's contract on tasks that merge. -/
