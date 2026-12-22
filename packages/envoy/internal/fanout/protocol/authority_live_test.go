@@ -14,6 +14,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -448,17 +449,20 @@ func TestAGivenFreshnessWindowDecidesFreshness(t *testing.T) {
 // (m14) acme/site_io belongs to public project A and is listed; acme/site.io is listed in no
 // project, and both publish their events on notifications.github.acme.site_io, whose key they
 // share. Each event is decided by the repository its own payload names, read by its exact keys,
-// never by the subject's key: a context whose scope permits A, by listing it or as a public scope,
-// receives site_io's event alone. site.io's event, one that names no repository and one that names
-// acme/widget, a repository of A under another key, are withheld not_in_project; one whose payload
-// holds repo only under "__proto__", which the plugin's envelope read takes as the payload's own,
-// is withheld prototype_key, and one that names repo under two keys ambiguous_key. None owes a
-// marker, in A's contexts or in B's, which is outside every event's projects. Each is so decided
-// at once, held for the first pass after it, and backfilled.
+// never by the subject's key, and compared with a project's repositories ignoring case
+// (githubevent.Named): a context whose scope permits A, by listing it or as a public scope,
+// receives site_io's event and the one that names it as Acme/Site_io, and no other.
+// site.io's event, one that names no repository and one that names acme/widget, a repository of A
+// under another key, are withheld not_in_project; one whose payload holds repo only under
+// "__proto__", which the plugin's envelope read takes as the payload's own, is withheld
+// prototype_key, and one that names repo under two keys ambiguous_key. None owes a marker, in A's
+// contexts or in B's, which is outside every event's projects. Each is so decided at once, held
+// for the first pass after it, and backfilled.
 func TestAGitHubSourceIsDecidedByTheRepositoryItsEventNames(t *testing.T) {
 	const subject, topic = "notifications.github.acme.site_io.pr", "notifications.github.acme.site_io.>"
 	events := []struct{ name, payload string }{
 		{"site_io", fanouttest.RepositoryPayload("acme/site_io")},
+		{"Acme/Site_io", fanouttest.RepositoryPayload("Acme/Site_io")},
 		{"site.io", fanouttest.RepositoryPayload("acme/site.io")},
 		{"no repository", `{"kind":"pr"}`},
 		{"__proto__", `{"kind":"pr","__proto__":{"repo":"acme/site_io"}}`},
@@ -478,6 +482,7 @@ func TestAGitHubSourceIsDecidedByTheRepositoryItsEventNames(t *testing.T) {
 	}
 	want := map[string]map[string]string{
 		"site_io":       {"cA": "copied", "cB": string(protocol.WithheldOutsideProjects), "cPub": "copied"},
+		"Acme/Site_io":  {"cA": "copied", "cB": string(protocol.WithheldOutsideProjects), "cPub": "copied"},
 		"site.io":       withheldFromEach(protocol.WithheldNotInProject),
 		"no repository": withheldFromEach(protocol.WithheldNotInProject),
 		"__proto__":     withheldFromEach(protocol.WithheldPrototypeKey),
@@ -568,7 +573,7 @@ func TestAGitHubSourceIsDecidedByTheRepositoryItsEventNames(t *testing.T) {
 				seq, storedAt := uint64(8+3*i), 100*(i+1)
 				result := step(t, p, githubEvent(t, seq, subject, at(storedAt), e.payload))
 				pass := log.pass(seq+1, at(storedAt+10), []string{publicProject, privateProject}, nil)
-				if held, wantHeld := result.Pending != nil, e.name == "site_io" || e.name == "site.io"; held != wantHeld {
+				if held, wantHeld := result.Pending != nil, e.name == "site_io" || e.name == "Acme/Site_io" || e.name == "site.io"; held != wantHeld {
 					t.Fatalf("the %s event is held: %t, want %t", e.name, held, wantHeld)
 				}
 				if result.Pending != nil {
@@ -630,23 +635,29 @@ func TestAGitHubSourceIsDecidedByTheRepositoryItsEventNames(t *testing.T) {
 	})
 }
 
-// A CI-kind copy (notifications.github.<owner>.<repo>.ci.>) carries GitHub's own payload, which
-// names its repository in a raw repository object and no normalized repo, so fan-out reads it by
-// the CI kind's rule of githubevent.Repository: acme/site_io's workflow_job copy, whose subject's
-// repository tokens are acme.site_io, reaches cA, which follows the CI kind of the subject's key
-// and whose scope lists A, the project acme/site_io's set holds, and is withheld outside_projects
-// from cB, which lists B alone. Control: the same payload on a pull request's subject of the same
-// key names no repository by the normalized repo rule every other GitHub event takes, and is
-// withheld not_in_project from both, as every CI-kind copy was before fan-out read the CI kind.
+// A CI-kind copy (notifications.github.<owner>.<repo>.ci.>), as the listener stores it
+// (fanouttest.GitHubCICopy), carries GitHub's own body, which names its repository in GitHub's
+// repository object and no normalized repo, or the marker that stands for a body too large for the
+// hub, which names it as owner/name beside body_omitted, so fan-out reads either by the CI kind's
+// rule of githubevent.Repository: acme/site_io's workflow_job copy and its marker, on the copy's
+// subject, whose repository tokens are acme.site_io, each reach cA, which follows the CI kind of
+// the subject's key and whose scope lists A, the project acme/site_io's set holds, and are withheld
+// outside_projects from cB, which lists B alone. Control: the same stored copy on a pull request's
+// subject of the same key names no repository by the normalized repo rule every other GitHub event
+// takes, and is withheld not_in_project from both.
 func TestACIKindCopyIsDecidedByTheRepositoryItsGitHubPayloadNames(t *testing.T) {
-	const ciSubject, prSubject = "notifications.github.acme.site_io.ci.workflow_job.completed", "notifications.github.acme.site_io.pr"
-	const ciTopic = "notifications.github.acme.site_io.ci.>"
-	const payload = `{"action":"completed","workflow_job":{"id":7},"repository":{"full_name":"acme/site_io","name":"site_io","owner":{"login":"acme"}}}`
+	const prSubject, ciTopic = "notifications.github.acme.site_io.pr", "notifications.github.acme.site_io.ci.>"
+	ciSubject, copied, marker := fanouttest.GitHubCICopy(t, "acme", "site_io", contracts.GithubWorkflowJob)
 	scopes := map[string]protocol.Scope{"cA": scope(publicProject), "cB": scope(privateProject)}
 	names := slices.Sorted(maps.Keys(scopes))
-	want := map[string]map[string]string{
-		ciSubject: {"cA": "copied", "cB": string(protocol.WithheldOutsideProjects)},
-		prSubject: {"cA": string(protocol.WithheldNotInProject), "cB": string(protocol.WithheldNotInProject)},
+	rows := []struct {
+		name, subject string
+		data          []byte
+		want          map[string]string
+	}{
+		{"the copy", ciSubject, copied, map[string]string{"cA": "copied", "cB": string(protocol.WithheldOutsideProjects)}},
+		{"the marker", ciSubject, marker, map[string]string{"cA": "copied", "cB": string(protocol.WithheldOutsideProjects)}},
+		{"the copy on a pull request's subject", prSubject, copied, map[string]string{"cA": string(protocol.WithheldNotInProject), "cB": string(protocol.WithheldNotInProject)}},
 	}
 	synctest.Test(t, func(t *testing.T) {
 		p := onePartition(t, protocol.Config{})
@@ -660,10 +671,12 @@ func TestACIKindCopyIsDecidedByTheRepositoryItsGitHubPayloadNames(t *testing.T) 
 		for _, rec := range log.pass(4, at(0), []string{publicProject, privateProject}, nil) {
 			step(t, p, rec)
 		}
-		for i, subject := range []string{ciSubject, prSubject} {
-			result := step(t, p, githubEvent(t, uint64(6+i), subject, at(10+i), payload))
+		for i, row := range rows {
+			src := source(uint64(6+i), row.subject, at(10+i))
+			src.Data = row.data
+			result := step(t, p, src)
 			if result.Pending != nil {
-				t.Fatalf("the copy on %s is held for %+v, want it decided at once", subject, *result.Pending)
+				t.Fatalf("%s on %s is held for %+v, want it decided at once", row.name, row.subject, *result.Pending)
 			}
 			got := map[string]string{}
 			for _, w := range result.Withheld {
@@ -674,8 +687,8 @@ func TestACIKindCopyIsDecidedByTheRepositoryItsGitHubPayloadNames(t *testing.T) 
 					got[contexts[w.Context]] += "copied"
 				}
 			}
-			if !maps.Equal(got, want[subject]) {
-				t.Errorf("the copy on %s made %v, want %v", subject, got, want[subject])
+			if !maps.Equal(got, row.want) {
+				t.Errorf("%s on %s made %v, want %v", row.name, row.subject, got, row.want)
 			}
 		}
 	})

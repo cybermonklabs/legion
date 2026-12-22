@@ -68,3 +68,26 @@ func TestAnAnswerNamesOnlyTheEventsOfTheRepositoryItNames(t *testing.T) {
 		})
 	}
 }
+
+// NamedOne compares a repository's owner and its name each ignoring case and nothing else, and
+// Named answers by it for each repository of an answer.
+func TestNamedOneComparesOwnerAndNameIgnoringCaseAlone(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		answerOwner, answerName, owner, name string
+		named                                bool
+	}{
+		{"acme", "site_io", "acme", "site_io", true},
+		{"acme", "site_io", "Acme", "Site_io", true},
+		{"acme", "site_io", "acme", "site.io", false},
+		{"acme", "site_io", "Acme", "site_ia", false},
+		{"acme", "site_io", "acmf", "site_io", false},
+	} {
+		if got := NamedOne(tc.answerOwner, tc.answerName, tc.owner, tc.name); got != tc.named {
+			t.Errorf("NamedOne(%q, %q, %q, %q) = %t, want %t", tc.answerOwner, tc.answerName, tc.owner, tc.name, got, tc.named)
+		}
+		if got := Named([]string{tc.answerOwner + "/" + tc.answerName}, tc.owner, tc.name); got != tc.named {
+			t.Errorf("Named([%s/%s], %q, %q) = %t, want %t", tc.answerOwner, tc.answerName, tc.owner, tc.name, got, tc.named)
+		}
+	}
+}
