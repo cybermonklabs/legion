@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // largeTree is the issue count of the large tree the owed route is asked about here: twice the 514
@@ -156,7 +157,7 @@ func TestClaimOwedSendsAsManyStatementsOnATreeOf1024IssuesAsOn16(t *testing.T) {
 		t.Fatalf("open the counted pool: %v", err)
 	}
 	t.Cleanup(traced.Close)
-	serveOwedOver(h, store.NewPool(traced), record.NewStore())
+	serveOwedOver(h, testpg.ForProject(traced).(*store.Pool), record.NewStore())
 
 	chains := []owedChain{seedOwedChain(t, h, 100, 16), seedOwedChain(t, h, 1000, largeTree)}
 	sent := make([]int64, len(chains))
