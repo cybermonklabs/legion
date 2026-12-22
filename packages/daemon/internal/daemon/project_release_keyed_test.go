@@ -94,8 +94,10 @@ func TestTheReleaseReadCountsTheSessionsOfEveryClaimOfTheIssue(t *testing.T) {
 // LEGION-208's plan holds task a, done at its one step, and task b, which needs a and so merges,
 // at its merge. b took legion/LEGION-208.b at its start and a, which started after it in this
 // record, the issue's own branch legion/LEGION-208 (record.Store.AssignTaskBranch); a's pull
-// request is #43 and b's #45. With b's #45 merged and a's #43 open the read carries merged; with
-// a's #43 merged and b's #45 open it carries not merged.
+// request is #43 and b's #45. With a's #43 merged and b's #45 open the read carries not merged;
+// once b's #45 merged too it carries merged. The cases run in that order because a write that does
+// not say merged, onto a row that merged, writes nothing (record.Store.PutPullRequest): GitHub
+// merges a pull request once.
 //
 // The fault it catches is another task's pull request read as the issue's merge (its control: the
 // read of the issue's own pull request, the row of its branch, which is a's #43).
@@ -146,8 +148,8 @@ func TestTheReleaseReadsAnIssuesMergeFromTheTaskThatMerges(t *testing.T) {
 		merged int
 		want   bool
 	}{
-		{name: "the merging task's pull request merged", merged: 45, want: true},
 		{name: "only the other task's pull request merged", merged: 43, want: false},
+		{name: "the merging task's pull request merged", merged: 45, want: true},
 	} {
 		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 			for number, branch := range map[int]string{43: branches["a"], 45: branches["b"]} {

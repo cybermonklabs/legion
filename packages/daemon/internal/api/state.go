@@ -551,13 +551,21 @@ type AgentSecretsLoginView struct {
 // dispatch_token_transition_file, and LastTransitionLaunchAt, when the latest of them was sent,
 // null before the first; and LiveLaunchesWithDispatchToken, the live launches whose start carried a
 // Dispatch token, whichever daemon started them (sandbox.Runtime.DispatchTokens). A deployment
-// removes dispatch_token_transition_file once the last is zero: a pod started before the setting
-// holds the shared token while a generation started with it runs. Never a token.
+// removes dispatch_token_transition_file once that count is zero and complete: a pod started before
+// the setting holds the shared token while a generation started with it runs. LiveLaunchesComplete
+// is whether the count holds the current generation of every claim (sandbox.DispatchTokens'
+// Complete): a restarted daemon learns an earlier daemon's generations only as it reads each claim
+// it adopted, so the count can read low until this is true. It can be true for a short time while
+// a process its claim has let go still holds a token, between a relaunch's start and the earlier
+// process's stop or after a daemon stopped in the middle of a launch, until the claim's next launch
+// stops it. A pointer, so a caller below the entry that added it is served no key
+// (withoutLiveLaunchesComplete). Never a token.
 type DispatchCredentialView struct {
 	Session                       string     `json:"session"`
 	TransitionLaunches            int        `json:"transitionLaunches"`
 	LastTransitionLaunchAt        *time.Time `json:"lastTransitionLaunchAt"`
 	LiveLaunchesWithDispatchToken int        `json:"liveLaunchesWithDispatchToken"`
+	LiveLaunchesComplete          *bool      `json:"liveLaunchesComplete,omitempty"`
 }
 
 // MarshalJSON keeps `issues` an object and `pendingStatusWrites`, `heldOutboxRows`,

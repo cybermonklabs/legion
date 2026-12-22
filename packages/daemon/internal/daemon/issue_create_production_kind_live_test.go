@@ -262,12 +262,13 @@ func runIssueCreateArm(t *testing.T, in issueCreateInputs, arm issueCreateArm) {
 	o.environ = issueCreateDaemonIdentity(o.environment(), in.broker.URL, in.exchangeTokenFile)
 	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source, _ appauth.RoleApps,
 		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
-		_ func() bool) (runtime.Runtime, error) {
+		held func() bool) (runtime.Runtime, error) {
 		external := "tcp://" + podTCPForward(t, in.host, strings.TrimPrefix(address, "tcp://"))
 		rt, _, err := burstableLiveRuntime(ctx, r.cfg, rc, listener, leakAPI, slog.New(r.daemon), burstableLiveRepository,
 			func(opts *sandbox.Options) {
 				opts.Agent = nil
 				opts.Store = st
+				opts.ProjectReleaseHolds = held
 				opts.StreamURL = external
 			})
 		if err == nil {
@@ -523,7 +524,7 @@ func configureIssueCreateModel(t *testing.T, r *rig, client *kubernetes.Clientse
 // next arm starts on a node that holds none of them, and says what it could not remove.
 func sweepIssueCreateArm(t *testing.T, in issueCreateInputs, namespace, evidence string) {
 	kubectl := func(args ...string) ([]byte, error) {
-		return exec.Command("kubectl", append([]string{"--kubeconfig", in.kubeconfig, "--context", in.kubecontext, "-n", namespace}, args...)...).CombinedOutput()
+		return exec.CommandContext(testwait.Context(t), "kubectl", append([]string{"--kubeconfig", in.kubeconfig, "--context", in.kubecontext, "-n", namespace}, args...)...).CombinedOutput()
 	}
 	reads := [][]string{{"get", "sandboxes.agents.x-k8s.io,pods,pvc", "-o", "wide"}, {"get", "events", "--sort-by=.lastTimestamp"}}
 	if t.Failed() {
@@ -760,7 +761,7 @@ func closeIssueCreateProbe(t *testing.T, r *rig, key string) string {
 		cli = "/opt/legion/pi-envoy/bin/dispatch"
 	}
 	home := t.TempDir()
-	cmd := exec.Command(cli, "issue-update", "--issue", key, "--status", "done", "--reason", issueCreateCloseReason)
+	cmd := exec.CommandContext(testwait.Context(t), cli, "issue-update", "--issue", key, "--status", "done", "--reason", issueCreateCloseReason)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + home, "DISPATCH_HOST=omp",
 		"DISPATCH_SESSION_ID=issue-create-production-tester", "DISPATCH_STATE_DIR=" + filepath.Join(home, "state"),
 		"DISPATCH_URL=" + r.scratch.base, "DISPATCH_TOKEN=" + r.scratch.token}

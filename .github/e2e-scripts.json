@@ -1071,6 +1071,10 @@
       "needs": "a devbox, from the operator's own session, or a Legion issue pod: tmux, docker (or, with none, legion-testpg, psql and the nats-server packages/envoy pins, which it builds), Claude Code on PATH (or, with none, npm and the /opt/legion/claude-code pin it installs), Oh My Pi on a model route (LEGION_E2E_MODEL_ROUTE, with a gateway or a key file; in a pod key-file, the gateway's key file and LEGION_E2E_MODEL_BASE_URL the in-cluster model gateway), agent-secrets, and the smoke repository, written as the proof human: the operator's own session's gh, or, in a Legion issue pod, LEGION_E2E_PROOF_HUMAN_SECRET, a broker proxy profile of the proof human's App that the driver's gh alone runs through; with LEGION_E2E_REVIEW_APP_KEY_COMMAND the roles take the key route, two Apps, and without it, as in a pod, the proxy route, both roles the implement App through the secrets broker's airlock proxy (GITHUB_WRITE and GITHUB_READ narrowed to the smoke repository); in a Legion role's process the run first drops the role's own session store, agent directory, App tokens, Envoy and Dispatch from its environment"
     },
     {
+      "script": "multi-task-release.sh",
+      "needs": "a devbox, from the operator's own session, or a Legion issue pod: a clean git checkout of the release under test (MULTI_TASK_RELEASE_TREE, this checkout when unset), bun, which installs node_modules in that checkout and this one, tmux, docker (or, with none, legion-testpg, psql and the nats-server packages/envoy pins, which it builds), the Oh My Pi that checkout's .omp-pin names (or LEGION_OMP_PATH), every pane on a model route (LEGION_E2E_MODEL_ROUTE, with a gateway or a key file and LEGION_E2E_MODEL_BASE_URL; LEGION_E2E_MODEL where the endpoint's Claude ids are not Anthropic's), agent-secrets, and the smoke repository, written by its role Apps and as the proof human as claude-backend-tmux.sh writes it; real agents walk four issues to done there, merging into its main, for an hour or more"
+    },
+    {
       "script": "claude-bridge-stop.sh",
       "needs": "a Linux host with go, bun and bunx, the local Git object store with the commit named by --base, writable TMPDIR, and a real model key file (CLAUDE_BRIDGE_STOP_MODEL_KEY_FILE, default /var/run/model-gateway-key/key); optionally ANTHROPIC_BASE_URL for a model gateway. It runs the worker image's pinned Claude Code, two builds of the bridge and no database"
     },
@@ -1100,7 +1104,7 @@
     },
     {
       "script": "daemon-go-job.sh",
-      "needs": "an x86_64 Linux client with git holding the whole history and origin/main, jq, python3 (with PyYAML unless --no-nats), gcc, go, kubectl, gcloud, a manager kubeconfig, and the build bucket of LEGION_BUILD_JOB_SETTINGS with the prepush strace recorder of install-strace's inputs; it runs in a build Job, never on a hosted runner"
+      "needs": "an x86_64 Linux client with git holding the whole history and origin/main, jq, python3 with PyYAML, gcc, go, kubectl, gcloud, a manager kubeconfig, and the build bucket of LEGION_BUILD_JOB_SETTINGS with the prepush strace recorder of install-strace's inputs; it runs in a build Job, never on a hosted runner"
     },
     {
       "script": "daemon-dispatch-skew.sh",
@@ -1240,7 +1244,7 @@
     },
     {
       "script": "plan-task-size.sh",
-      "needs": "the caller's own builds of Dispatch at 6cece6d2631c, the version-16 release before (LEGION_E2E_SIZE_V16_BINARY), of the ordinary Dispatch and of the overlay-built candidate writer, whose embedded manifest alone is raised to size's creatable_since (LEGION_E2E_SIZE_READER_BINARY and LEGION_E2E_SIZE_WRITER_BINARY), a disposable loopback PostgreSQL with pgvector and permission to create and drop databases (LEGION_TEST_PG_DSN), a writable TMPDIR, go, awk, python3 and libpq. The wrapper uses a native nats-server from LEGION_E2E_NATS_BIN or builds its pinned version. The daemon's boot also needs git and jj 0.38 or later. scripts/e2e/docs/plan-task-size.md gives the build commands"
+      "needs": "the caller's own builds of Dispatch at 6cece6d2631c, the version-16 release before (LEGION_E2E_SIZE_V16_BINARY), and of Dispatch built from this checkout with overlays selecting schemas 18 and 19 (LEGION_E2E_SIZE_READER_BINARY and LEGION_E2E_SIZE_WRITER_BINARY), a disposable loopback PostgreSQL with pgvector and permission to create and drop databases (LEGION_TEST_PG_DSN), a writable TMPDIR, go, awk, python3 and libpq. The wrapper uses a native nats-server from LEGION_E2E_NATS_BIN or builds its pinned version. The daemon's boot also needs git and jj 0.38 or later. scripts/e2e/docs/plan-task-size.md gives the build commands"
     },
     {
       "script": "role-profile-tmux.sh",
