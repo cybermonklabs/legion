@@ -114,6 +114,17 @@ CONTAINER_PARTS = {
         "TestTheMigrationKeepsTheStoredVisibilityUntilTheNextSnapshot",
         "TestTwoRepositoriesOfOneNameReadAsTwo",
     ],
+    "telemetry_containers_49_test": [
+        "TestLegionReaderReadsRepositoryCIOfAPublicRepositoryAlone",
+        "TestRepositoryCIQueueReworkRunnerMinutesAndMerges",
+        "TestRepositoryCIWaitsSplitIntoTheirCriticalPaths",
+        "TestTheCIJobsTableTypesEachJobsStepsRunnerGroupAndDefaultBranch",
+    ],
+    "telemetry_containers_50_test": [
+        "TestRepositoryCIHeadsKeepTheirPushRunsAndStartWhateverTheWindow",
+        "TestRepositoryCIPricesListCountsCeilingsAndCompleteness",
+        "TestTheRequestOfARunOutlivesItsCompletedDelivery",
+    ],
     "telemetry_containers_versions_blockers_test": [
         "TestLegionReaderReadsTheVersionsPromptsAndWaitsOfAPublicProjectAlone",
         "TestTheHoursIssuesWaitedOnABlocker",
@@ -172,6 +183,7 @@ go_test(
         "no_loss_test.go",
         "prerequisite_edges_test.go",
         "project_deploys_test.go",
+        "repository_ci_test.go",
         "store_schema_test.go",
         "store_test.go",
         "telemetry_test.go",
