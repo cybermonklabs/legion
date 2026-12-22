@@ -108,6 +108,21 @@ def AuxiliaryReport (s : State) (r : Report) (run : Run) (read : AuxiliaryRead) 
 def NoAuxiliaryReport (s : State) (r : Report) : Prop :=
   (exactReportRun s.runs r).all (fun run => run.auxiliaryRead.isNone) = true
 
+theorem no_auxiliary_route {s : State} {r : Report} {α : Type} {next : α} {take : Run → AuxiliaryRead → α}
+    (h : NoAuxiliaryReport s r) :
+    (match exactReportRun s.runs r with
+     | none => next
+     | some run => match run.auxiliaryRead with
+       | none => next
+       | some read => take run read) = next := by
+  cases hx : exactReportRun s.runs r with
+  | none => rfl
+  | some run =>
+    cases hr : run.auxiliaryRead
+    · rfl
+    · simp [NoAuxiliaryReport, hx, hr] at h
+
+
 /-- A merger reporting while an extra read of its task is pending does not enter the ordinary
 report clauses. This is the guard between the task lookup and the ordinary passed-task check. -/
 def PendingAuxiliaryMerger (s : State) (r : Report) : Prop :=
@@ -115,7 +130,7 @@ def PendingAuxiliaryMerger (s : State) (r : Report) : Prop :=
 
 def OfTask : Prop :=
   Serves s r ∧ r.role ≠ Architect ∧ (taskIndex s.tasks (scopeTask s r)).2 = true ∧
-    (Case.task s r).state ≠ TaskPassed
+    (Case.task s r).state ≠ TaskPassed ∧ NoAuxiliaryReport s r ∧ ¬ PendingAuxiliaryMerger s r
 
 def AnotherAuthor : Prop :=
   OfTask s r ∧ (Case.task s r).id ≠ "" ∧ Case.worker s r ≠ "" ∧ r.claim ≠ "" ∧ r.claim ≠ Case.worker s r
@@ -588,8 +603,15 @@ theorem ite_serves {s : State} {r : Report} {α : Type} {x y z : α} (h : Serves
 theorem OfTask.bools {s : State} {r : Report} (h : OfTask s r) :
     (r.role == Architect) = false ∧ (taskIndex s.tasks (scopeTask s r)).snd = true ∧
     ((Case.task s r).state == TaskPassed) = false := by
-  obtain ⟨-, h1, h2, h3⟩ := h
+  obtain ⟨-, h1, h2, h3, -, -⟩ := h
   exact ⟨beq_eq_false_iff_ne.mpr h1, h2, beq_eq_false_iff_ne.mpr h3⟩
+
+theorem OfTask.noAuxiliary {s : State} {r : Report} (h : OfTask s r) : NoAuxiliaryReport s r :=
+  h.2.2.2.2.1
+
+theorem OfTask.notPending {s : State} {r : Report} (h : OfTask s r) :
+    (r.role == Merger && auxiliaryPending s (Case.task s r).id 0) = false :=
+  Bool.eq_false_iff.mpr h.2.2.2.2.2
 
 theorem worker_bool {i w c : String} (h : i = "" ∨ w = "" ∨ c = "" ∨ c = w) :
     (i != "" && w != "" && c != "" && c != w) = false := by
