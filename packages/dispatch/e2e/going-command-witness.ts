@@ -58,7 +58,8 @@ export async function seedGoingCommandWitness() {
       source: `dispatch://${parent.key}/spec`,
       original: spec,
       prompt: `Suggest changes to the spec of ${parent.key}: move the Departure check section before Crew handoff; in Departure check replace the tide-board instruction with "Check the digital tide reading at the west gate." In Crew handoff replace the roster instruction with "The duty mate signs the electronic roster." Leave Passenger notice alone.`,
-      revision: 'Keep the section move and crew edit, but say "Check the digital tide reading at the east gate."',
+      revision:
+        'Keep the section move and crew edit, but say "Check the digital tide reading at the east gate."',
       revisedHeadings: ["Departure check", "Crew handoff", "Passenger notice"],
       revisedParagraphs: [
         "Check the digital tide reading at the east gate.",
