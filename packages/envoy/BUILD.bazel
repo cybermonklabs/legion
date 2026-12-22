@@ -2104,6 +2104,7 @@ go_srcs(
         "//packages/envoy/cmd/mcp",
         "//packages/envoy/cmd/merge-bot-check",
         "//packages/envoy/cmd/merge-window",
+        "//packages/envoy/cmd/merge-window:merge-window_test_plain",
         "//packages/envoy/cmd/merge-window-replay",
         "//packages/envoy/cmd/natsprobe",
         "//packages/envoy/cmd/natstail",
