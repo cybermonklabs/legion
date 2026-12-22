@@ -380,6 +380,7 @@ func TestStreamConfigExcludesRoleLanes(t *testing.T) {
 		"notifications.envoy.kept.>",
 		"notifications.envoy.resume.>",
 		"notifications.envoy.takeover.>",
+		"notifications.envoy.github_rate.>",
 	}
 	if !reflect.DeepEqual(streamCfg.Subjects, wantSubjects) {
 		t.Fatalf("stream subjects = %v, want %v", streamCfg.Subjects, wantSubjects)
@@ -545,6 +546,35 @@ var streamGenerations = map[int]struct {
 			"issue", "job", "mention", "merge_group", "pr", "push", "repository", "review", "stream", "sub_issue", "workflow",
 		},
 	},
+	// Generation 8 adds each program's GitHub API use (contracts.GithubRateTopicPrefix,
+	// readerOwnStreamLanes), which ClickHouse's durable reads and no listener consumer takes. Its
+	// retention durable keeps that lane as well (retentionFilters), so every filter of generation
+	// 7's durable lies inside one of generation 8's and a start retires keep-to-max-age-g7
+	// (retireOlderRetentionDurables).
+	8: {
+		maxAge:     72 * time.Hour,
+		duplicates: 72 * time.Hour,
+		subjects: []string{
+			"notifications.agent.>",
+			"notifications.dispatch.>",
+			"notifications.github.>",
+			"notifications.slack.>",
+			"notifications.legion.>",
+			"notifications.ghostwispr.>",
+			"notifications.whatsapp.>",
+			"notifications.team.>",
+			"notifications.envoy.exceptions.notifications.agent.>",
+			"notifications.envoy.exceptions.notifications.team.>",
+			"notifications.envoy.kept.>",
+			"notifications.envoy.resume.>",
+			"notifications.envoy.takeover.>",
+			"notifications.envoy.github_rate.>",
+		},
+		githubKinds: []string{
+			"comment", "default_branch", "github_app_authorization", "installation", "installation_repositories",
+			"issue", "job", "mention", "merge_group", "pr", "push", "repository", "review", "stream", "sub_issue", "workflow",
+		},
+	},
 }
 
 // The stream this build ensures, and the retention durable it creates, have exactly the settings
@@ -582,6 +612,25 @@ func TestTheStreamConfigEqualsItsGenerationsPinnedRow(t *testing.T) {
 	}
 }
 
+// The stream carries the github_rate lane for ClickHouse's durable: no consumer filter the
+// listener builds over the stream's subjects takes it (StreamSubjects, and consumerFilterSubjects
+// over every subject the stream carries), so the listener's fan-out reads no github_rate message.
+func TestNoListenerConsumerFilterTakesTheGithubRateLane(t *testing.T) {
+	t.Parallel()
+	lane := contracts.GithubRateTopicPrefix + ">"
+	if !slices.Contains(StreamCarriedSubjects(), lane) {
+		t.Fatalf("StreamCarriedSubjects() = %q, want %s among them", StreamCarriedSubjects(), lane)
+	}
+	for name, filters := range map[string][]string{
+		"StreamSubjects()": StreamSubjects(),
+		"consumerFilterSubjects(StreamCarriedSubjects())": consumerFilterSubjects(StreamCarriedSubjects()),
+	} {
+		if slices.ContainsFunc(filters, func(filter string) bool { return subjectsOverlap(filter, lane) }) {
+			t.Errorf("%s = %q, which takes %s", name, filters, lane)
+		}
+	}
+}
+
 // Every subject of the stream's configuration is classified by whether a topic under it ever
 // carries one agent session's private payload: a private one is in privateStreamSubjects, which
 // POST /v1/interests/subscribe reads (ReachesPrivateStreamSubject) to refuse a session an
@@ -613,6 +662,10 @@ func TestEveryStreamSubjectIsClassifiedForInterestRegistration(t *testing.T) {
 		// (cmd/listener publishHandler): a group's lane carries no one session's private payload,
 		// as its sender names the team and not a session.
 		"notifications.team.>",
+		// Each program's GitHub API use, one message a minute for each scope it counts its calls
+		// under (githubrateevents, contracts.GithubRateSubject): an installation's, an App's or
+		// the program's own figures, no session's payload.
+		"notifications.envoy.github_rate.>",
 	}
 	for _, subject := range streamCfg.Subjects {
 		private, shared := slices.Contains(privateStreamSubjects, subject), slices.Contains(notPrivate, subject)

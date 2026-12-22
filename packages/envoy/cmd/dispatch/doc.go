@@ -275,10 +275,9 @@
 //
 // A role hold waits for a session. It does not count as a publish failure.
 //
-// envoy_dispatch_mention_sends_held and envoy_dispatch_mention_send_held_oldest_seconds report the
-// count and oldest wait of mention sends behind an earlier event.
 // envoy_dispatch_outbox_fallback_copies_held and
-// envoy_dispatch_outbox_fallback_copy_held_oldest_seconds do the same for fallback copies. These
+// envoy_dispatch_outbox_fallback_copy_held_oldest_seconds report the count and oldest wait of
+// fallback copies behind an earlier event. These
 // gauges omit owner labels because owner keys are private and unbounded.
 //
 // A held mention copy has no wait deadline. At MentionCopyHeldWarnAfter it logs one warning with
@@ -393,6 +392,11 @@
 // github_quota_inspection_gap records response identity and time when the body cannot be
 // classified. The observation still retains independently valid header evidence.
 // A new process has no refusal timestamp until it sees one, not a zero series.
+//
+// envoy_dispatch_github_rate_publications_total{result} counts each github_rate message the
+// process publishes (githubRatePass in githubrate_events.go): result stored (the notification
+// stream took it), duplicate (the stream held a message under its id already) or failed (no stream
+// confirmed a copy; the message's seq is then a gap a reader sees).
 //
 // envoy_dispatch_http_request_duration_seconds{method, route, code} is the server's time for each
 // request a route's line is written for (accesslog.Observer): from the route taking the request to
@@ -653,11 +657,12 @@
 //   - In api: a conversation's artifacts, a project's and the deployment's issue dependencies, a
 //     root's spec terms, a person's marks, the row of the message a delivery is accepted on
 //     (lockDeliveredMessage), the rows of the messages a stop withdraws (lockWithdrawnMessages),
-//     the row of the parent a reply names a block of (queueReplyParentMessageLock) and the root of
-//     the Agent thread a person's own reply marks read (queueOwnAgentReplyRootLock). Also the
-//     Inbox's rows, under its own 10 s: the Agent threads' roots (lockInboxAgentRoots), the
-//     caller's dismissals of them (lockInboxAgentThreads) and the caller's threads
-//     (lockInboxThreads).
+//     the row of the parent a reply names a block of (queueReplyParentMessageLock), the root of
+//     the Agent thread a person's own reply marks read (queueOwnAgentReplyRootLock), and the row of
+//     the attempt the delivery relay checks its claim on, a message's (lockMessageAttemptTx) or a
+//     mention's (lockCommentAttemptTx). Also the Inbox's rows, under its own 10 s: the Agent
+//     threads' roots (lockInboxAgentRoots), the caller's dismissals of them (lockInboxAgentThreads)
+//     and the caller's threads (lockInboxThreads).
 //   - In boardrank: a project's board rank (Lock), which a move that met a contended rank key also
 //     waits for alone, by the least project name that gives that key (WaitKey).
 //   - In access: a group's name, the Slack channels and an owner's groups. Also a person's
@@ -789,7 +794,13 @@
 // (20261206010100_priority_members_fields.up.sql) has a lock-only body with control flow
 // (if … else). Only trigger functions call it, directly or through priority_members_trigger_lock,
 // so no statement that the server's Go code sends takes its lock past the helpers. The server's code
-// holds none of these forms; review, not this analyzer, holds a new one to the rule.
+// holds one of these forms: api/going_grant.go's goingTokenCaller takes its token row's lock clause
+// as a parameter (lock, which goingGrantCallerOn sets to for share when a storing call holds the
+// grant, and passes from its token case), so the analyzer does not see that row lock, and no
+// lockwaits.Exemptions entry can name it. It reads its answer (the token's owner, name, scopes,
+// revocation and expiry, in a materialized with) under the role's default, as the exempt row locks
+// do; goingGrantCallerOn's own lock of the grant row, folded from its local, stands in
+// lockwaits.Exemptions. Review, not this analyzer, holds that form and any new one to the rule.
 //
 // # Caller share of database time
 //
