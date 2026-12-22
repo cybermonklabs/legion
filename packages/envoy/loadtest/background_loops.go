@@ -71,12 +71,15 @@ var backgroundLoops = []backgroundLoopDef{
 		name: "compaction sweep", unit: "documents", tables: []string{"doc_compaction_owed"},
 		count: `select count(*) from doc_compaction_owed`,
 		class: classPhase, why: "step 1 reads each live owed document once, which queues its room on the reading process " +
-			"(docs/persistence.go:107-110), and counts apart one deleted or with no document row, and one whose read answers 410 " +
+			"(PgVersioned.loadStored notes it, noteStoredUpdates queues it), and counts apart one deleted or with no document row, and one whose read answers 410 " +
 			"or 404 in a project the reader does not see, which only the hourly sweep compacts; step 3's edits owe each edited " +
 			"document a compaction (docs/append_writes.go:315-318), and step 4's stop of every api and rooms pod leaves each pod's " +
 			"queued rooms owed",
 		drain: &phaseDrain{bound: 5 * time.Minute, readDocuments: true, period: "internal/dispatch/docs.compactTail",
-			how: "one read of each live owed document's text (" + phaseDocumentRead + ") queues it on the reading process, whose queue compacts it at its first check, compactTail (2 minutes) on, backing off to a minute; " +
+			begin: 18 * time.Minute, beginPeriod: "internal/dispatch/docs.compactMaxTailAge",
+			how: "one read of each live owed document's text (" + phaseDocumentRead + ") queues it on the reading process, whose queue first checks it compactTail (2 minutes) on and compacts it once it is due, " +
+				"which for a document whose rows after its first are under 16 is compactMaxTailAge (15 minutes) after the oldest of them, so the setup wait's begin bound, " +
+				"compactMaxTailAge, compactTail and a minute for the reads, covers the documents the seed or the copy wrote just before it, and a retry backs off to a minute; " +
 				"an owed document deleted or with no document row is counted apart and left to the hourly sweep, since Dispatch answers its read 410 or 404, which queues nothing, " +
 				"and so is one whose read Dispatch answers 410, or 404 for a document of a project the reader does not see",
 			drained: `select count(*) ` + liveOwedDocuments + ` and o.artifact_id <> all(coalesce($1::uuid[], '{}'))`,

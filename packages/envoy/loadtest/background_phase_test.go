@@ -195,6 +195,21 @@ func TestEveryLoopThePhaseFeedsHasADrainWithinStepOnesBound(t *testing.T) {
 		case drain.bound <= 0 || drain.bound > phaseDrainBound:
 			t.Errorf("step 1's drain of %s waits %s, outside (0, %s]", def.name, drain.bound, phaseDrainBound)
 		}
+		if drain.begin != 0 || drain.beginPeriod != "" {
+			// The server holds the work back until it is due, up to beginPeriod, and checks it first a
+			// period after step 0 queues it: the begin bound covers both.
+			hold, err := serverDuration(drain.beginPeriod)
+			var first time.Duration
+			if err == nil && drain.period != "" {
+				first, err = serverDuration(drain.period)
+			}
+			switch {
+			case err != nil:
+				t.Errorf("step 0 lets %s begin within %s, held by %s: %v", def.name, drain.begin, drain.beginPeriod, err)
+			case drain.begin <= hold+first:
+				t.Errorf("step 0 lets %s begin within %s, which the server holds back up to %s (%s) and checks first %s on", def.name, drain.begin, hold, drain.beginPeriod, first)
+			}
+		}
 		if drain.period == "" {
 			continue
 		}
@@ -709,13 +724,28 @@ func TestStepZeroDrainsEachLoopsOwedWorkWithinTheBoundItsFirstMinuteGives(t *tes
 		t.Errorf("a loop that stops draining after its first minute answered %v, want a stop naming what is left and the bound its rate gives", err)
 	}
 
+	// The seed's or the copy's documents written just before the wait are not due for up to
+	// compactMaxTailAge, so their first compaction comes 10 minutes in, past the 2-minute step 1
+	// bound and within the begin bound, and the wait drains them.
+	owe(10)
+	now, sleep = clocked(func(ctx context.Context, poll int) error {
+		if poll > 120 {
+			return compactOne(ctx)
+		}
+		return nil
+	})
+	if debts, err := drainSetupDebts(ctx, conn, c.js, drains, reader, seen, 5*time.Second, now, sleep); err != nil ||
+		len(debts) != 1 || debts[0].DrainStartSeconds != 600 || debts[0].Left != 0 {
+		t.Errorf("documents first due 10 minutes in answered %+v, %v; want them drained, beginning 600 s in", debts, err)
+	}
+
 	owe(10)
 	now, sleep = clocked(func(context.Context, int) error { return nil })
 	missing := func(context.Context, string) (int, error) { return http.StatusNotFound, nil }
 	if _, err := drainSetupDebts(ctx, conn, c.js, drains, missing, seen, 5*time.Second, now, sleep); err == nil ||
-		!strings.Contains(err.Error(), "compaction sweep: none of the 10 documents owed at its start drained within its step 1 bound, 2m0s; of its reads, 10 refused: ") ||
+		!strings.Contains(err.Error(), "compaction sweep: none of the 10 documents owed at its start drained within its begin bound, 18m0s, which covers the server's internal/dispatch/docs.compactMaxTailAge; of its reads, 10 refused: ") ||
 		!strings.Contains(err.Error(), live[0]+": answered 404 in project CMP, which the reader sees") {
-		t.Errorf("a loop that drains nothing, each read answered 404 in a project the reader sees, answered %v, want a stop at its step 1 bound naming what it owes and each refusal", err)
+		t.Errorf("a loop that drains nothing, each read answered 404 in a project the reader sees, answered %v, want a stop at its begin bound naming what it owes and each refusal", err)
 	}
 
 	unread := func(context.Context, []string) (map[string]bool, error) { return nil, errors.New("answered 500") }

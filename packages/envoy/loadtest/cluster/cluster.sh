@@ -413,8 +413,9 @@
 #       live document the compaction sweep owes through Dispatch (one deleted or with no document
 #       row is counted apart, and so is one whose read answers 410, or 404 in a project the agent
 #       token does not see, as step 1 counts them, each left to the server's hourly sweep), each
-#       loop beginning within its step 1 bound and then within twice the time its first minute of
-#       draining's rate gives its work, then waits for the embedding queue to come down to N
+#       loop beginning within its step 1 bound, or its begin bound where the server holds the work
+#       back until it is due (the compaction sweep's documents), and then within twice the time its
+#       first minute of draining's rate gives its work, then waits for the embedding queue to come down to N
 #       pending rows, above step 0's floor (-embed-floor): 1,000 rows, or, with --background-base,
 #       the larger of that and four times --phase-pending P, the pending rows the base's phase
 #       added to the queue at multiple 1 for T. P is the base run's background-start.json's

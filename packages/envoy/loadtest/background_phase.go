@@ -56,11 +56,16 @@ const phaseDocumentRead = "/api/v1/artifacts/{id}/text"
 // writing to. A drain with drained counts, in place of the loop's count, only the owed work its
 // path can drain, less the documents $1 names, those its reads set apart; and apart counts the
 // owed documents it sets apart at its start, as deleted and as having no artifacts row, whose
-// reads queue no compaction.
+// reads queue no compaction. begin, where set, is the most step 0's setup wait, which drains what
+// the copy left, lets the loop go before its count first falls, for a drainer the server holds
+// back until the work is due: beginPeriod names the server's constant for that hold, which begin
+// covers as bound covers period. Step 1 keeps bound, since what it drains is owed after that wait.
 type phaseDrain struct {
 	how            string
 	bound          time.Duration
 	period         string
+	begin          time.Duration
+	beginPeriod    string
 	readDocuments  bool
 	mark           string
 	marked, since  string
@@ -165,6 +170,18 @@ func embeddingQueueIndex() int {
 }
 
 func embeddingQueueCount() string { return backgroundLoops[embeddingQueueIndex()].count }
+
+// setupBegins names each loop whose drain has a begin bound, with that bound, as the help gives
+// them.
+func setupBegins() string {
+	var out []string
+	for _, def := range backgroundLoops {
+		if def.drain != nil && def.drain.begin > 0 {
+			out = append(out, fmt.Sprintf("%s: %s", def.name, def.drain.begin))
+		}
+	}
+	return strings.Join(out, ", ")
+}
 
 // countEmbedding counts the embedding queue's pending rows, as its count reads them, and its done
 // rows, as raiseEmbeddings picks them.
@@ -516,12 +533,13 @@ const setupDebtMargin = 2
 // below the mark it reads then for a drain with one, the compaction sweep's live documents each
 // read once through Dispatch as step 1 reads them, then every such loop's count read back each poll
 // until it is 0, less the documents those reads set apart. A loop begins draining after a delay of
-// its own (a read document is compacted compactTail after its read, a periodic loop at its next
-// pass), which its step 1 bound covers. The minute from the last poll before its count first fell
+// its own (a periodic loop at its next pass; a read document once the server finds it due, which
+// for a document written shortly before is well after its read), which its begin bound, else its
+// step 1 bound, covers (beganWithin). The minute from the last poll before its count first fell
 // gives its rate, and its bound is that delay and setupDebtMargin times the time the rate gives the
 // work then owed, or its step 1 bound where that is longer. It answers each loop it found owing
 // work or setting owed documents apart, and an error naming each one that did not begin draining
-// within its step 1 bound or was not at 0 by its bound, with its numbers and the reads Dispatch
+// within beganWithin or was not at 0 by its bound, with its numbers and the reads Dispatch
 // refused, or whose reads could not learn which projects the reader sees.
 func drainSetupDebts(ctx context.Context, conn *pgx.Conn, js nats.JetStreamContext, defs []backgroundLoopDef, read documentReader, seen projectsSeen, poll time.Duration, now func() time.Time, sleep func(context.Context, time.Duration) bool) ([]backgroundDebt, error) {
 	loops, err := drainedLoops(defs, "step 0's setup wait")
@@ -614,10 +632,10 @@ func drainSetupDebts(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 			switch {
 			case n == 0:
 				o.done = true
-			case !o.draining && waited > o.drain.bound:
+			case !o.draining && waited > o.drain.beganWithin():
 				o.done = true
-				left = append(left, fmt.Sprintf("%s: none of the %d %s owed at its start drained within its step 1 bound, %s%s",
-					d.Loop, d.OwedAtStart, d.Unit, o.drain.bound, refusedReads(d.ReadFailed, d.Refused)))
+				left = append(left, fmt.Sprintf("%s: none of the %d %s owed at its start drained within %s%s",
+					d.Loop, d.OwedAtStart, d.Unit, o.drain.beganWhy(), refusedReads(d.ReadFailed, d.Refused)))
 			case d.BoundSeconds > 0 && d.WaitedSeconds > d.BoundSeconds:
 				o.done = true
 				left = append(left, fmt.Sprintf("%s: %d of the %d %s owed at its start left after %.0f s, past its bound of %.0f s (%s)%s",
@@ -637,6 +655,20 @@ func drainSetupDebts(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 		return answer(), fmt.Errorf("step 0's setup wait left work owed past its bound, so the run stops: %s", strings.Join(left, "; "))
 	}
 	return answer(), nil
+}
+
+// beganWithin is the most step 0's setup wait lets a loop owe all it owed at its start, with its
+// count not yet fallen: its begin bound where it has one, else its step 1 bound.
+func (d phaseDrain) beganWithin() time.Duration {
+	return max(d.begin, d.bound)
+}
+
+// beganWhy names beganWithin and where it comes from.
+func (d phaseDrain) beganWhy() string {
+	if d.begin > d.bound {
+		return fmt.Sprintf("its begin bound, %s, which covers the server's %s", d.begin, d.beginPeriod)
+	}
+	return fmt.Sprintf("its step 1 bound, %s", d.bound)
 }
 
 // setupBoundWhy says where a loop's bound in step 0's setup wait came from.
