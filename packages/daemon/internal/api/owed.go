@@ -78,7 +78,7 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 	}
 	_, c, ok := s.authenticated(req.ClaimToken, req.Secret)
 	if !ok {
-		c, held, found, read := s.claimWithoutSecret(w, r, req.ClaimToken, "an owed request", "the owed request")
+		c, held, found, read := s.claimWithoutSecret(w, r, req.ClaimToken, "an owed request", "the owed request", true)
 		if !read {
 			return
 		}

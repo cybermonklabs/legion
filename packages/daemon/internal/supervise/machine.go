@@ -592,9 +592,10 @@ type Claim struct {
 	// registration was issued.
 	BootTokenHash  []byte
 	CapabilityHash []byte
-	// TerminalCapabilityHash proves the last launch's secret only for terminal report responses.
-	TerminalCapabilityHash []byte `json:"-"`
-	UncertainStreak        int
+	// The retained hash cannot authorize live operations or a different launch.
+	TerminalCapabilityHash       []byte `json:"-"`
+	TerminalCapabilityGeneration uint64 `json:"-"`
+	UncertainStreak              int
 	// SuspendedBy is who suspended the claim while it is suspended, and "" otherwise.
 	SuspendedBy SuspendSource
 	// SuspensionHeld is whether a suspension is held for the agent's turn (holdSuspension), and
@@ -5671,6 +5672,8 @@ func (m *Machine) writeTry(starting context.Context, l launchTry) (token string,
 	m.claim.State = StateLaunching
 	m.claim.StartOwedSince = m.claim.OwedStartSince()
 	m.claim.Generation++
+	// The next write must not associate the previous launch's live hash with the new generation.
+	m.claim.CapabilityHash = nil
 	if !m.claim.StartOwedSince.IsZero() {
 		m.claim.StartOwedGeneration = m.claim.Generation
 	} else {
@@ -8611,15 +8614,14 @@ func (m *Machine) takeOpenCall(callID string) (openCall, bool) {
 // start (Claim.StartOwedSince): what stopped it ended whatever launch it was owed, and a start
 // that brings it back is raised afresh.
 func NormalizeClaim(c *Claim) (enrollment *Enrollment, changed bool) {
-	terminal := c.State == StateRetired || c.State == StateFailed
 	if !HoldsCapability(c.State) && len(c.CapabilityHash) != 0 {
-		if terminal {
-			c.TerminalCapabilityHash = c.CapabilityHash
-		}
+		c.TerminalCapabilityHash = c.CapabilityHash
+		c.TerminalCapabilityGeneration = c.Generation
 		c.CapabilityHash, changed = nil, true
 	}
-	if !terminal && len(c.TerminalCapabilityHash) != 0 {
-		c.TerminalCapabilityHash, changed = nil, true
+	if c.TerminalCapabilityGeneration != c.Generation &&
+		(c.TerminalCapabilityGeneration != 0 || len(c.TerminalCapabilityHash) != 0) {
+		c.TerminalCapabilityHash, c.TerminalCapabilityGeneration, changed = nil, 0, true
 	}
 	if c.State != StateSuspended && c.SuspendedBy != "" {
 		c.SuspendedBy, changed = "", true

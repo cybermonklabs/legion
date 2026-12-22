@@ -557,7 +557,7 @@ func (s *server) claimByBootToken(w http.ResponseWriter, r *http.Request, caller
 		return "", nil, false
 	}
 	if !supervised {
-		c, _, found, read := s.claimWithoutSecret(w, r, launch.Claim, "a "+name, "the "+name)
+		c, _, found, read := s.claimWithoutSecret(w, r, launch.Claim, "a "+name, "the "+name, false)
 		if !read {
 			return "", nil, false
 		}

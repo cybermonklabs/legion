@@ -135,6 +135,8 @@ var ClaimRecordFields = []RecordFieldDecision{
 		Reason: "a secret: the hash of what the agent's registration was issued"},
 	{Field: "TerminalCapabilityHash", Column: ColumnWithheld,
 		Reason: "a secret: proof of the last launch for terminal responses"},
+	{Field: "TerminalCapabilityGeneration", Column: ColumnWithheld,
+		Reason: "binds the retained credential to its launch"},
 	{Field: "UncertainStreak", Column: ColumnOperator, Keys: []string{"uncertainStreak"},
 		Reason: "the run of uncertain process reports, which an operator reads in the listing and no role acts on"},
 	{Field: "SuspendedBy", Column: ColumnOperator, Keys: []string{"suspendedBy"},

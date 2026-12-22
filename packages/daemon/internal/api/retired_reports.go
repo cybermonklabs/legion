@@ -8,10 +8,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// claimWithoutSecret finds the claim for a route that checks terminal credentials separately.
-// The machine takes precedence because retirement can be in memory before its store write.
-func (s *server) claimWithoutSecret(w http.ResponseWriter, r *http.Request, token claim.Token, one, the string) (c supervise.Claim, held, found, read bool) {
-	if machine, ok := s.supervisor.Machine(token); ok {
+// claimWithoutSecret looks in the machine first and uses a project-scoped store lookup.
+// After failed secret authentication, read the store even for a held claim so a store failure
+// cannot reveal that the daemon holds it. The boot-token path has already proved its launch.
+func (s *server) claimWithoutSecret(w http.ResponseWriter, r *http.Request, token claim.Token, one, the string, afterSecretFailure bool) (c supervise.Claim, held, found, read bool) {
+	machine, held := s.supervisor.Machine(token)
+	if held && !afterSecretFailure {
 		return machine.Claim(), true, true, true
 	}
 	c, found, err := s.supervisor.ClaimOfProject(r.Context(), token)
@@ -20,16 +22,20 @@ func (s *server) claimWithoutSecret(w http.ResponseWriter, r *http.Request, toke
 		s.refuse(w, r, http.StatusInternalServerError, "could not read the claim of "+the)
 		return supervise.Claim{}, false, false, false
 	}
+	if held {
+		return machine.Claim(), true, true, true
+	}
 	return c, false, found, true
 }
 
 func provesTerminalClaim(c supervise.Claim, secret string) bool {
-	return len(c.TerminalCapabilityHash) != 0 &&
+	return c.TerminalCapabilityGeneration != 0 && c.TerminalCapabilityGeneration == c.Generation &&
+		len(c.TerminalCapabilityHash) != 0 &&
 		subtle.ConstantTimeCompare(c.TerminalCapabilityHash, capabilityHash(secret)) == 1
 }
 
 func (s *server) refuseReportClaim(w http.ResponseWriter, r *http.Request, token claim.Token, secret string) string {
-	c, _, found, read := s.claimWithoutSecret(w, r, token, "a report", "the report")
+	c, _, found, read := s.claimWithoutSecret(w, r, token, "a report", "the report", true)
 	if !read {
 		return "could not read the claim of the report"
 	}
