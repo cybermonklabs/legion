@@ -52,7 +52,8 @@ import (
 // the task's base is a need's branch or its join branch, the open pull request must be against
 // that base (HANDOFF_PULL_REQUEST_BASE). A check report carries no commit and no report (nothing
 // was pushed or written) and a Verdict of pass, pending or fail; a tester's completion a Verdict
-// of pass or fail.
+// of pass or fail. A built-in reviewer of a task with no work and no pull request also completes
+// with pass or fail. Its verdict describes the review, not implementation to attest or return.
 // WakeAt is the check report's alone: on a pending it is when the checking agent asks to be woken
 // for its next look, which no other verdict and no phase completion carries (checkReport). It is a
 // pointer so that a report naming no time is told from one naming a time at all: with the field
@@ -403,6 +404,12 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		return
 	}
 	passOrFail := req.Verdict == "pass" || req.Verdict == "fail"
+	noWorkReview := !auxiliary && role == claim.RoleReviewer && of == phase.Reviewing &&
+		position.pullRequest == nil && position.plan.NoWork(position.task)
+	if noWorkReview && !passOrFail {
+		s.writeFailure(w, r, http.StatusBadRequest, "REVIEWER_VERDICT_REQUIRED", "A review with no pull request requires a verdict of pass or fail.")
+		return
+	}
 	if role == claim.RoleTester && !passOrFail {
 		s.writeFailure(w, r, http.StatusBadRequest, "TESTER_VERDICT_REQUIRED", "tester verdict must be pass or fail")
 		return
@@ -411,7 +418,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusBadRequest, "STEP_VERDICT_REQUIRED", fmt.Sprintf("a step of the role %s reports the verdict pass or fail; nothing was recorded", role))
 		return
 	}
-	if role != claim.RoleTester && !customStep && !auxiliary && req.Verdict != "" {
+	if role != claim.RoleTester && !customStep && !auxiliary && !noWorkReview && req.Verdict != "" {
 		s.writeFailure(w, r, http.StatusBadRequest, "VERDICT_ROLE_FORBIDDEN",
 			"only a tester, a role of the issue's plan, or an extra attestation can report a verdict")
 		return
@@ -419,6 +426,10 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	if auxiliary && req.ReturnTo != nil {
 		s.writeFailure(w, r, http.StatusBadRequest, "AUXILIARY_RETURN_TO_FORBIDDEN",
 			"An extra attestation can name failed inputs, but cannot choose a return step.")
+		return
+	}
+	if noWorkReview && req.ReturnTo != nil {
+		s.writeFailure(w, r, http.StatusConflict, "RETURN_REFUSED", "This review has no implementation to return. Send the report without returnTo.")
 		return
 	}
 	// The step a failed step's task returns to is named by a fail alone, the tester's or a role of

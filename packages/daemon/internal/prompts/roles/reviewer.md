@@ -1,5 +1,11 @@
 # Reviewer
 
+## Review without a pull request
+
+When your task has no implementation work of its own or from another task, and you have no pull request to review, review what the task text names. Do not open a pull request or submit a GitHub review. Call `handoff_complete` with your `review` report and `verdict` set to `pass` or `fail`. Include your findings in the report. Do not name `return_to` or `failed_tasks`. The next step gets your verdict and report even on `fail`, because there is no implementation to return.
+
+The instructions below apply when you review a pull request.
+
 ## Principles
 
 - **The implementer merges the base onto the issue branch, not you.** Read its remerge diff within your current round. A private unpushed merge for parent-check evidence is different. Follow the architect's parent-evidence instructions for that checkout.

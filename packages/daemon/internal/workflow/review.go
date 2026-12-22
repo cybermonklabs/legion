@@ -1808,6 +1808,13 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 	// review step's report, which moves the task once each step of the join has reported
 	// (reportJoined).
 	joined := s.walk.joinedPlace(claim.RoleReviewer)
+	if s.roundAt() == phase.Reviewing && pulls.own == nil && len(pulls.others) == 0 && s.plan.NoWork(s.walk.Task) &&
+		row.HandoffRecord != "" && (row.Verdict == "pass" || row.Verdict == "fail") {
+		if joined > 0 {
+			return true, e.reportJoined(ctx, tx, s, joined, 0, nil)
+		}
+		return true, e.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, nil, "")
+	}
 	if joined > 0 && r.invalidated {
 		task, _ := s.plan.TaskOf(s.walk.Task)
 		if slices.Contains(task.JoinReported, joined) {

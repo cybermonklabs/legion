@@ -326,6 +326,15 @@ func reviewedConflictingHead(row Row, pr PullRequest) bool {
 // that moves nothing asks for the round's obligation (openRound), which the runner drops.
 func (st *stepping) settleRound(ti int, row Row, before round, at core.Time, carried Handoff, ended Notice, worked StepRecord) {
 	t := st.s.Tasks[ti]
+	if st.s.PullRequest.State == "" && st.s.PullRequest.Head == "" && noWork(st.s.Tasks, t) &&
+		row.Record != "" && (row.Verdict == VerdictPass || row.Verdict == VerdictFail) {
+		// The verdict describes the review. With no implementation, even a fail moves forward.
+		if row.Verdict == VerdictFail {
+			worked.Result = ResultFailed
+		}
+		st.moveOn(ti, carried, ended, worked)
+		return
+	}
 	r := reviewRound(st.s, t, row, at)
 	switch r.outcome {
 	case roundRejected:

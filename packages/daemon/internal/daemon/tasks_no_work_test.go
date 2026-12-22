@@ -148,8 +148,8 @@ func TestATaskThatNeedsANoWorkTaskStartsAfterItsPassAndJoinsNothing(t *testing.T
 
 // S25: an architect's integration parent whose plan is `acceptance:owner` alone, with a child of
 // its tree whose own pull request merges into main. The child's merge closes the child on its
-// checks, and the parent's sign-off then finishes the parent with no pull request of its own: it
-// waits in verifying while anything beneath it is open, starts no merger, and closes on its checks.
+// checks, and the parent's sign-off then finishes the parent on its own checks without opening a
+// pull request or starting a merger.
 // The project runs no production check, so the child's close reads the checks of its goal alone
 // (the first test of this file holds the parent's close with a production check on).
 // The fault it catches on the release before is the refusal of the parent's plan at register_plan;

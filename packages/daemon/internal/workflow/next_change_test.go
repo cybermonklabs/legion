@@ -1723,6 +1723,94 @@ func TestAChangeWithNoPullRequestEndsWhenItsCheckPasses(t *testing.T) {
 	closedOnChecks(t, rig, waitRoot)
 }
 
+// Finishing an acceptance-only plan ends a next change only if its carried check already passes.
+// An unresolved change keeps its generation open until a later read passes that check.
+func TestANoWorkNextChangeWaitsForItsCarriedCheck(t *testing.T) {
+	t.Parallel()
+	const checkID = "c-after"
+	for _, tc := range []struct {
+		name     string
+		resolved bool
+	}{
+		{name: "unresolved_check"},
+		{name: "resolved_check", resolved: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, claim.RoleTester)
+			mergedRoot(t, rig)
+			fail := answerOf(waitRoot, nil, failing(checkID, waitRootMerge))
+			pass := answerOf(waitRoot, nil, passing(checkID, waitRootMerge))
+			rig.read(waitRoot, fail)
+			rig.started(waitRoot, changeGeneration, 1)
+			seedTasks(t, rig.pool, waitRoot, changeGeneration,
+				planTask{id: "a", steps: []string{"acceptance:owner"}, agents: []claim.Agent{"owner"}, state: record.TaskWaiting})
+			firstStep(t, rig.pool, rig.engine, waitRoot)
+			signOff := rootsSignOff(t, rig.pool, rig.engine, waitRoot)
+			signOff.Task = "a"
+
+			// Leave the answer in the store for the entry to judge. Applying the passing
+			// read as a fact here would end the change before the owner's sign-off.
+			answer := fail
+			if tc.resolved {
+				answer = pass
+			}
+			encoded, err := json.Marshal(answer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rig.now = rig.now.Add(time.Minute)
+			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+				kept, err := record.NewStore().PutCheckRead(t.Context(), tx, record.CheckRead{Issue: waitRoot, Generation: changeGeneration,
+					ReadAt: rig.now, RecordedAt: rig.now, Answer: encoded})
+				if err == nil && !kept {
+					return fmt.Errorf("the read of change %d was not stored", changeGeneration)
+				}
+				return err
+			})
+			rig.ranOut(waitRoot, string(record.OutboxKindCloseRead))
+
+			mustTake(t, "the owner's sign-off", rig.fact(signOff))
+
+			rig.stands(waitRoot, phase.Verifying, "testing")
+			if task := tasksOf(t, rig.pool, rig.engine, waitRoot)["a"]; task.State != record.TaskDone {
+				t.Fatalf("the signed-off task is %s, want done", task.State)
+			}
+			if !tc.resolved {
+				if got := rig.issue(waitRoot); got.Generation != changeGeneration || got.NextChange != changeGeneration {
+					t.Fatalf("sign-off left generation %d with change %d open, want unresolved change %d still open", got.Generation, got.NextChange, changeGeneration)
+				}
+				stored := rig.stored(waitRoot)
+				if stored.Ended != nil || stored.Unread != nil || stored.NextChange == nil || stored.NextChange.Generation != changeGeneration ||
+					len(stored.NextChange.Reasons) != 1 || stored.NextChange.Reasons[0].Kind != record.DefectKindCheck {
+					t.Fatalf("the wait after sign-off = %+v, want the unresolved carried check and no change end", stored)
+				}
+				if check := productionCheck(t, rig.pool, waitRoot); check != nil && check.Generation == changeGeneration {
+					t.Fatalf("the unresolved change opened a production check: %+v", check)
+				}
+				if got := rig.rows(waitRoot, string(record.OutboxKindCloseRead)); got != 1 {
+					t.Fatalf("the unresolved change queued %d checks reads, want one", got)
+				}
+				rig.now = rig.now.Add(time.Minute)
+				mustTake(t, "the fresh passing read", rig.runQueuedRead(waitRoot, pass))
+			}
+
+			if got := rig.issue(waitRoot); got.Generation != changeGeneration || got.NextChange != 0 ||
+				got.Merge.Repo != waitRepo || got.Merge.Number != waitRootNumber || got.Merge.SHA != waitRootMerge {
+				t.Fatalf("the resolved change left generation %d, open change %d, merge %+v; want generation %d ended at the retained #%d",
+					got.Generation, got.NextChange, got.Merge, changeGeneration, waitRootNumber)
+			}
+			if ended := rig.stored(waitRoot).Ended; ended == nil || ended.Generation != changeGeneration || ended.PullRequest != 0 {
+				t.Fatalf("the stored change end = %+v, want change %d ended with no pull request", ended, changeGeneration)
+			}
+			rig.stands(waitRoot, phase.Verifying, "testing")
+			if check := rig.check(waitRoot); !check.Open() || check.Generation != changeGeneration || check.MergeSHA != waitRootMerge {
+				t.Fatalf("the production check after the change ended = %+v, want a new check at the retained merge", check)
+			}
+		})
+	}
+}
+
 // A change whose own pull request a person merges in its retro, before merging, is still the change
 // that opened that pull request. The merge moves the snapshot (Issue.Merge) to #44, so the
 // snapshot cannot tell #44 from the merge the change follows: read that way, a read passing the

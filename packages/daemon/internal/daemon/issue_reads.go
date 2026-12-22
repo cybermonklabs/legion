@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -238,24 +239,16 @@ func (w *workflowRuntime) issuePullRequest(ctx context.Context, key, task string
 	return after, nil
 }
 
-// tellMissing tells the architect of recorded's issue that the implementer of the task the read
-// judges completed and GitHub lists no open pull request on that task's branch, with none open or
-// merged recorded for that task either (intake.PullRequestMissing, which the workflow decides and
-// tells: workflow's pullRequestMissing, which reads the task from the branch the fact names). The
-// per-issue read reaches it where the pass once did: an implementer's completion queues the read
-// of its own task's pull request (handoffCompleted), and the daemon's start reads each task whose
-// implementer completed with no pull request recorded (readIssuesAtStart). A task in any other
-// phase, a held one, or one whose record lets the implementation move, is told nothing, and only
-// then is the handoff commit read, in a read-only transaction of its own, off the row of the
-// implementer's step the task runs (issueRecords.implementing, record.StepRowOf). The selected
-// task's standing is computed from its plan and the issue's own waits, not the copied phase.
-// An implementer that has recorded no handoff commit there is
-// told nothing either. The event id names the issue's generation and the handoff commit, so the
-// architect is told once per handoff commit, whichever read finds it, and again only for a
-// completion at another commit. A failed apply is logged, and the next read of the issue tells it.
+// tellMissing tells the architect when a task's implementation step handed off and GitHub
+// lists no open pull request on its branch, with none open or merged recorded for the task
+// either. The workflow rechecks the task and its handoff before sending the notice
+// (pullRequestMissing). The handoff and boot reads both reach this check.
+// A held task, a waiting task, or a task at another kind of step is told nothing. The
+// handoff commit comes from the row of the selected implementation step (record.StepRowOf).
+// The event id names the generation and commit so the notice is not repeated on the next read.
 func (w *workflowRuntime) tellMissing(ctx context.Context, recorded issueRecords, pr *record.PullRequest) {
-	step, implementing := recorded.implementing()
-	if !implementing || record.LetsImplementationMove(pr) {
+	step, role := recorded.implementing()
+	if role == "" || record.LetsImplementationMove(pr) {
 		return
 	}
 	issue := *recorded.issue
@@ -270,15 +263,15 @@ func (w *workflowRuntime) tellMissing(ctx context.Context, recorded issueRecords
 		}
 		return
 	}
-	implementer, _ := record.StepRowOf(rows, claim.RoleImplementer, step.Task, step.Place)
-	commit := implementer.HandoffCommit
+	row, _ := record.StepRowOf(rows, role, step.Task, step.Place)
+	commit := row.HandoffCommit
 	if commit == "" {
 		return
 	}
 	branch := recorded.branch
 	eventID := fmt.Sprintf("pull-request-missing:%s:%s:%d:%s", w.dispatchProject, issue.Key, issue.Generation, commit)
-	w.log.Warn("workflow: GitHub lists no open pull request on the branch of a task whose implementer completed; telling its architect",
-		"repo", issue.GitHubRepo, "issue", issue.Key, "task", recorded.task, "branch", branch, "handoff", commit)
+	w.log.Warn("workflow: GitHub lists no open pull request on the branch of a task whose implementation step completed; telling its architect",
+		"repo", issue.GitHubRepo, "issue", issue.Key, "task", recorded.task, "role", role, "branch", branch, "handoff", commit)
 	fact := intake.PullRequestMissing{Issue: issue.Key, Repo: issue.GitHubRepo, Branch: branch, HandoffCommit: commit}
 	if _, err := intake.ApplyFact(ctx, w.pool, "github", eventID, fact, w.handlers...); err != nil {
 		w.log.Warn("apply a missing pull request read from GitHub", "repo", issue.GitHubRepo, "issue", issue.Key, "error", err)
@@ -359,19 +352,26 @@ func (r issueRecords) numbered(repo string, number int) *record.PullRequest {
 	return &r.prs[at]
 }
 
-// implementing is the place of the selected task's implementation step, if it stands there
-// unheld and waiting for no agent. StandingOfTask reads its authoritative state and issue waits,
-// so a stale copied issue phase or hold cannot suppress a missing-pull-request notice.
-func (r issueRecords) implementing() (record.StepPlace, bool) {
+// implementing returns the selected task's current implementation step and its role, if the
+// task is not held or waiting. StandingOfTask reads the task's state and issue waits, not the
+// issue's copied phase.
+func (r issueRecords) implementing() (record.StepPlace, claim.Role) {
 	if r.plan == nil {
-		return record.StepPlace{}, false
+		return record.StepPlace{}, ""
 	}
 	task, found := r.plan.TaskOf(r.task)
 	if !found || task.StepWait != record.StepWaitNone {
-		return record.StepPlace{}, false
+		return record.StepPlace{}, ""
 	}
-	at, _ := record.StandingOfTask(*r.issue, task, record.Line(r.plan.Steps[task.Task], r.plan.MergesTask(task.Task)))
-	return task.Place.StepPlace(task.Task), at == phase.Implementing
+	steps := r.plan.Steps[task.Task]
+	at, _ := record.StandingOfTask(*r.issue, task, record.Line(steps, r.plan.MergesTask(task.Task)))
+	if at == phase.Implementing {
+		return task.Place.StepPlace(task.Task), claim.RoleImplementer
+	}
+	if step, ok := record.StepAt(steps, task.Place); at == phase.Step && ok && step.Type == plan.TypeImplementation {
+		return task.Place.StepPlace(task.Task), claim.Role(step.Role)
+	}
+	return record.StepPlace{}, ""
 }
 
 // judgedTask is the task of stored, the plan of an issue at its generation, whose pull request the
@@ -824,7 +824,7 @@ func (w *workflowRuntime) unlinkedRowIssues(ctx context.Context, tx pgx.Tx, prs 
 // the hand-offs the start lists name it by the task of their run
 // (record.Store.HandedOffWithoutOpenOrMergedPullRequest), so one read reads it.
 // A task that has begun and opened no pull request yet costs one list of its branch and tells
-// nobody (tellMissing tells only an implementing task whose implementer completed).
+// nobody (tellMissing requires a recorded handoff from its current implementation step).
 func (w *workflowRuntime) taskBranchesUnrecorded(ctx context.Context, tx pgx.Tx) ([]taskRead, error) {
 	issues, err := w.records.LiveIssues(ctx, tx, w.dispatchProject)
 	if err != nil {

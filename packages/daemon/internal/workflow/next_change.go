@@ -823,10 +823,10 @@ func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (b
 	return true, e.carryVersion(ctx, tx, issue.Key, carry, started)
 }
 
-// judgeOpenChange is the judge of an issue whose next change is open (Issue.NextChange), which
-// stands in a phase of that change and not in verifying: a read of its checks, a withdrawal and a
-// result's event reach it. It judges no change of an issue at done (worksOpenChange), whatever read
-// lands then. Otherwise a check now failed is recorded as a reason (recordCheckReasons) and joins
+// judgeOpenChange judges an open next change, including one whose tasks finished without a merge
+// and left the issue itself in verifying. A checks read, a withdrawal and the controller's tick
+// reach it. It judges no change of an issue at done (worksOpenChange), whatever read lands then.
+// Otherwise a check now failed is recorded as a reason (recordCheckReasons) and joins
 // the change where the change has not passed its last step, so the change's work takes it; one that
 // comes later waits for the change after it. Where the change opened no pull request of its own and
 // each reason it carries is resolved, the change ends (endChange). Otherwise its wait is stored as
@@ -851,7 +851,7 @@ func (e *Engine) judgeOpenChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	if view, err = e.closeWait(ctx, tx, issue); err != nil {
 		return err
 	}
-	if !record.AcceptedPhase(record.StandsAt(issue)) {
+	if issue.Phase != phase.Verifying && !record.AcceptedPhase(record.StandsAt(issue)) {
 		if joined := changeReasons(issue, view); len(joined) > 0 {
 			if err := e.joinReasons(ctx, tx, issue, joined); err != nil {
 				return err

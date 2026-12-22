@@ -149,7 +149,6 @@ const (
 	waitsAttester
 	waitsCycle
 	roleFile
-	reviewNoPullRequest
 	causes // how many kinds there are
 )
 
@@ -185,7 +184,6 @@ var causeWords = [causes]string{
 	waitsAttester:          "attesting steps that need a waiter on the merge they attest",
 	waitsCycle:             "cycles of plan waits",
 	roleFile:               "role files of the issue's repository that define no role",
-	reviewNoPullRequest:    "reviewer steps of a task that implements nothing and needs no task",
 }
 
 // reasons is the reasons of one refusal of a plan, as Supported and Validate find them: of each

@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-
-	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
 // joinKeyReasons adds to found each key that two or more steps of one join of t name, the joins in
@@ -39,7 +37,7 @@ func joinKeyReasons(t Task, found *reasons) {
 }
 
 func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
-	firstImplementation, lastImplementation := 0, 0
+	lastImplementation := 0
 	for i, step := range t.Steps {
 		at := i + 1
 		switch {
@@ -52,19 +50,8 @@ func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 			found.yet(stepKey, t.ID, func() string { return fmt.Sprintf("step %d of task %s names the key %s.", at, t.ID, quoted(step.Key)) })
 		}
 		if defs[step.Role].Type == TypeImplementation {
-			if firstImplementation == 0 {
-				firstImplementation = at
-			}
 			lastImplementation = at
 		}
-	}
-	// The reviewer's round is decided by a review of its task's pull request, and a task that
-	// implements nothing and needs no task has none, so such a step could never end.
-	if reviewAt := slices.IndexFunc(t.Steps, func(step Step) bool { return RunsAs(step.Role) == phase.Reviewing }) + 1; reviewAt > 0 &&
-		firstImplementation == 0 && len(t.Needs) == 0 {
-		found.add(reviewNoPullRequest, t.ID, func() string {
-			return fmt.Sprintf("task %s implements nothing and needs no task, so its reviewer step (step %d) has no pull request to review.", t.ID, reviewAt)
-		})
 	}
 	for i, step := range t.Steps {
 		at := i + 1

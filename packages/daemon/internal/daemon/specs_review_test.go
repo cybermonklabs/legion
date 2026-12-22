@@ -317,6 +317,27 @@ func TestAReviewersHeadIsThePullRequestHeadTheStoreRecords(t *testing.T) {
 	}
 }
 
+func TestAReviewerWithImplementationStillNeedsAPullRequest(t *testing.T) {
+	t.Parallel()
+	const issue = "CAPTURE-1"
+	pool := isolatedOutboxPool(t)
+	seedTasks(t, pool, []string{"a", "b"}, "a")
+	w := readRuntime(pool, "", quietLogger())
+	ctx := t.Context()
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		run, found, err := w.records.RunOfClaim(ctx, tx, issue, 1, captureReviewClaim)
+		if err == nil && (!found || run.Ref.Task().String() != "a" || run.Role != claim.RoleReviewer) {
+			t.Fatalf("reviewer run = %+v, found %t, want task a's reviewer run", run, found)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if head, base, err := w.reviewCommits(ctx, issue, claim.RoleReviewer, captureReviewClaim, time.Time{}); !errors.Is(err, supervise.ErrNoReviewPullRequest) || head != "" || base != "" {
+		t.Fatalf("review launch for an implementation task without a pull request = %q..%q, %v, want a refusal", base, head, err)
+	}
+}
+
 // A custom review before implementation may finish without a PR. Its idle launch follows the PR
 // subsequently opened for its own task, never a sibling's. Later review runs retain their binding.
 func TestAnIdlePreImplementationCriticFollowsOnlyItsOwnTasksLaterPullRequest(t *testing.T) {

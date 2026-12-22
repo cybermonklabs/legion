@@ -2350,11 +2350,20 @@ func leftMergingAt(s TaskScope, lingers bool, pr record.PullRequest, own *record
 // lookup is reserved for scopes without a task row.
 func (e *Engine) pullRequestMissing(ctx context.Context, tx pgx.Tx, fact intake.PullRequestMissing) (intake.Result, error) {
 	s, ok, err := e.issueOfPullRequest(ctx, tx, record.PullRequest{Issue: fact.Issue, Repo: fact.Repo, Branch: fact.Branch})
-	if err != nil || !ok || s.at() != phase.Implementing {
+	if err != nil || !ok {
 		return intake.Result{}, err
 	}
+	at := s.at()
+	role, standing := claim.RoleImplementer, "in implementing"
+	if at != phase.Implementing {
+		if at != phase.Step || s.walk.Wait != record.StepWaitNone || !s.walk.atImplementation(at) {
+			return intake.Result{}, nil
+		}
+		role = s.walk.endingRole(at)
+		standing = "at the " + string(role) + " step"
+	}
 	issue := s.issue
-	row, err := e.phaseRowOn(ctx, tx, issue, s.walk, claim.RoleImplementer)
+	row, err := e.phaseRowOn(ctx, tx, issue, s.walk, role)
 	if err != nil || row.HandoffCommit != fact.HandoffCommit {
 		return intake.Result{}, err
 	}
@@ -2362,13 +2371,13 @@ func (e *Engine) pullRequestMissing(ctx context.Context, tx pgx.Tx, fact intake.
 	if err != nil || record.LetsImplementationMove(pr) {
 		return intake.Result{}, err
 	}
-	worker, err := e.taskWorkerOf(ctx, tx, s, claim.RoleImplementer)
+	worker, err := e.taskWorkerOf(ctx, tx, s, role)
 	if err != nil {
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("%s's implementer completed at %s, and GitHub shows no open pull request on %s %s, so %s stays in implementing. "+
-			"Tell its implementer (envoy_publish to `%s%s`) to open the pull request from %s; the daemon records it and moves %s to the next step of its task once it is open at %s. "+
+		Reason: fmt.Sprintf("%s's %s completed at %s, and GitHub shows no open pull request on %s %s, so %s stays %s. "+
+			"Tell its %s (envoy_publish to `%s%s`) to open the pull request from %s; the daemon records it and moves %s to the next step of its task once it is open at %s. "+
 			"When the work should not go on, decide %s's phase as for a pull request closed without merging.",
-			issue.Key, fact.HandoffCommit, fact.Repo, fact.Branch, issue.Key, notify.RoleTopicPrefix, worker, fact.Branch, issue.Key, fact.HandoffCommit, issue.Key)})
+			issue.Key, role, fact.HandoffCommit, fact.Repo, fact.Branch, issue.Key, standing, role, notify.RoleTopicPrefix, worker, fact.Branch, issue.Key, fact.HandoffCommit, issue.Key)})
 }
