@@ -1,6 +1,7 @@
 package tmux
 
 import (
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -42,6 +43,8 @@ type paneBrokerLog struct {
 	events  []string
 	calls   []paneBrokerCall
 	refusal int
+	// refusalCode is the code a refused registration carries, PANE_REGISTRAR_NOT_LISTED where "".
+	refusalCode string
 }
 
 // paneBrokerCall is one call the broker received: "register" or "release", its credential headers
@@ -75,13 +78,13 @@ func (b *paneBrokerLog) handle(route string) http.HandlerFunc {
 		b.mu.Lock()
 		b.calls = append(b.calls, call)
 		b.events = append(b.events, route)
-		refusal := b.refusal
+		refusal, code := b.refusal, cmp.Or(b.refusalCode, "PANE_REGISTRAR_NOT_LISTED")
 		b.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case route == "register" && refusal != 0:
 			w.WriteHeader(refusal)
-			_ = json.NewEncoder(w).Encode(map[string]string{"code": "PANE_REGISTRAR_NOT_LISTED", "error": "this machine registers no pane sessions"})
+			_ = json.NewEncoder(w).Encode(map[string]string{"code": code, "error": "the broker refused the registration"})
 		case route == "register":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"machine": "system:serviceaccount:legion:box", "session": call.body["session"], "thumbprint": call.body["thumbprint"],
@@ -413,6 +416,34 @@ func TestABrokerPanesRegistrationIsRenewedWhileItRuns(t *testing.T) {
 	if n := len(b.received("register")); n != 2 {
 		t.Errorf("the broker received %d registrations after the pane ended, want the two written while it ran", n)
 	}
+}
+
+// A renewal the broker refuses because the box's machine token has expired (401
+// MACHINE_TOKEN_EXPIRED) is written again on the retry's backoff, with the token the identity reads
+// then, rather than ending the renewal for good: the broker's own text says the daemon retries it,
+// and a renewal that stopped would leave the pane's trades refused a day after its last write.
+func TestABrokerPanesRenewalRefusedForAnExpiredMachineTokenIsWrittenAgain(t *testing.T) {
+	t.Parallel()
+	b, url := newPaneBrokerLog(t)
+	clk := clocktest.New(time.Now())
+	f, _ := brokerPaneRuntime(t, b, url, func(o *Options) { o.Clock = clk })
+	if _, err := f.Spawn(context.Background(), f.spec(t, claim.RoleTester)); err != nil {
+		t.Fatalf("Spawn: %v", err)
+	}
+	clk.AwaitArmed(t, "the registration's renewal", 1)
+	b.mu.Lock()
+	b.refusal, b.refusalCode = http.StatusUnauthorized, "MACHINE_TOKEN_EXPIRED"
+	b.mu.Unlock()
+
+	clk.Advance(cipher.RegistrationRenewal)
+
+	testwait.Eventually(t, "the renewal refused for the expired token", func() bool { return len(b.received("register")) == 2 })
+	clk.AwaitArmed(t, "the renewal's retry after the expired machine token", 1)
+	b.mu.Lock()
+	b.refusal = 0
+	b.mu.Unlock()
+	clk.Advance(paneRetryMax)
+	testwait.Eventually(t, "the registration written again after the refusal", func() bool { return len(b.received("register")) == 3 })
 }
 
 // A daemon that restarts over a broker pane it adopts keeps that pane's registration written —

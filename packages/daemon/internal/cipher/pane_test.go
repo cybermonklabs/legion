@@ -257,6 +257,7 @@ func TestAPaneRegistrationReadsTheBrokersRefusals(t *testing.T) {
 		permanent bool
 	}{
 		{http.StatusForbidden, "PANE_REGISTRAR_NOT_LISTED", false},
+		{http.StatusUnauthorized, "MACHINE_TOKEN_EXPIRED", false},
 		{http.StatusConflict, "SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR", true},
 		{http.StatusBadRequest, "THUMBPRINT_INVALID", true},
 		{http.StatusInternalServerError, "INTERNAL", false},
