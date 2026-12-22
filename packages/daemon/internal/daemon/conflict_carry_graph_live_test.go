@@ -152,7 +152,7 @@ func (r *conflictCarryGraph) acceptA(branch, head string) (int, *stepClaimant, m
 	r.test(tester, step)
 	r.reviewAt(number, head)
 	r.waitPhase(phase.Accepting)
-	r.signOffA()
+	r.signOffA(head)
 	r.waitPhase(phase.Merging)
 	retro, retrospective := r.takeStep("a", phase.Retro)
 	r.retroOf(retro, retrospective)
@@ -187,7 +187,7 @@ func (r *conflictCarryGraph) renewA(number int, merger *stepClaimant, head strin
 	if got := r.awaitMergeDecision(number, head); got != "hold@"+head {
 		r.t.Fatalf("the daemon let the merger proceed at %s before the owner signed off: %q", head, got)
 	}
-	r.signOffA()
+	r.signOffA(head)
 	r.requireTaskAtMerge()
 	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, "the merger released after the owner's new sign-off", func() bool {
 		return r.mergeDecision(number, head) == "merge@"+head
@@ -212,12 +212,12 @@ func (r *conflictCarryGraph) reviewAt(number int, head string) {
 	r.review(reviewer, step)
 }
 
-func (r *conflictCarryGraph) signOffA() {
+func (r *conflictCarryGraph) signOffA(head string) {
 	r.t.Helper()
 	owner := r.worker(claim.RoleArchitect)
 	owner.ownTurn()
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", api.SignOffRequest{
-		GrantID: owner.grant(), Issue: r.key, Task: "a",
+		GrantID: owner.grant(), Issue: r.key, Task: "a", Head: head,
 	}, false); status != http.StatusOK {
 		r.t.Fatalf("owner sign-off of task a = %d %s, want 200", status, body)
 	}
