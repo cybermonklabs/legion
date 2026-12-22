@@ -427,7 +427,7 @@ func ensureTextTreePartition(ctx context.Context, pool *Pool, version int, waits
 			return nil
 		case errors.As(err, new(textTreePendingError)):
 			return fmt.Errorf("make the partition of display tree version %d: %w: the boot or the display tree fill finishes its detach", version, err)
-		case !waits && (errors.Is(err, errTextTreeNameHeld) || errors.Is(err, errTextTreeKeyHeld) || IsLockNotAvailable(err)):
+		case !waits && (errors.Is(err, errTextTreeKeyHeld) || IsLockNotAvailable(err)):
 			return fmt.Errorf("make the partition of display tree version %d: %w: %w", version, err, ErrTextTreeStoreSkipped)
 		case errors.Is(err, errTextTreeNameHeld):
 			if _, err := guardedDropTextTreePartition(ctx, pool, name); err != nil {
