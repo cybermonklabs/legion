@@ -142,9 +142,7 @@ func (st *stepping) completeAuxiliary(run Run, r Report) (State, []Effect) {
 		end.Result = ResultFailed
 	}
 	st.endAuxiliary(end)
-	word, _ := handoffOf(run.Phase)
-	carried := Handoff{Word: word, Version: r.Version, Role: r.Role, Session: r.Session,
-		Head: r.Commit, Verdict: r.Verdict, Summary: r.Summary, Body: r.Body}
+	var carried Handoff
 	for _, in := range read.Inputs {
 		verdict := VerdictPass
 		if slices.Contains(failed, in.Key) {
@@ -158,6 +156,12 @@ func (st *stepping) completeAuxiliary(run Run, r Report) (State, []Effect) {
 				input := st.s.Tasks[ii]
 				st.tellInputHead(in.Key, in.Head, verdict, read.Head)
 				if place := lastImplementation(input); place != 0 {
+					if carried.Auxiliary == nil {
+						word, _ := handoffOf(run.Phase)
+						carried = Handoff{Word: word, Version: r.Version, Role: r.Role, Session: r.Session,
+							Head: r.Commit, Verdict: r.Verdict, Summary: r.Summary, Body: r.Body,
+							Auxiliary: &AuxiliaryHandoff{Phase: run.Phase, Record: r.Record}}
+					}
 					st.returnInput(ii, place, FailedInput{Task: t.ID, Place: run.Place, Input: in.Key, Head: in.Head}, carried)
 				}
 			}

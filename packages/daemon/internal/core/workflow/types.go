@@ -701,14 +701,21 @@ type Owe struct {
 // Handoff is the report a next task carries: the record's word and version, its author's role and
 // session, the head, the verdict, the summary and the body.
 type Handoff struct {
-	Word    string
-	Version int64
-	Role    string
-	Session string
-	Head    string
-	Verdict string
-	Summary string
-	Body    string
+	Word      string
+	Version   int64
+	Role      string
+	Session   string
+	Head      string
+	Verdict   string
+	Summary   string
+	Body      string
+	Auxiliary *AuxiliaryHandoff `json:",omitempty"`
+}
+
+// AuxiliaryHandoff keeps the report link and phase needed to replay a return without an ordinary phase row.
+type AuxiliaryHandoff struct {
+	Phase  Phase
+	Record string
 }
 
 // Notice kinds.

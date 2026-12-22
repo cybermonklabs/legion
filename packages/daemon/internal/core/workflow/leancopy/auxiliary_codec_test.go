@@ -61,3 +61,18 @@ func TestTaskCodecCarriesNamedAttestationTargets(t *testing.T) {
 		}
 	}
 }
+
+func TestHandoffCodecKeepsAnAuxiliaryReportAcrossReturns(t *testing.T) {
+	t.Parallel()
+	for _, auxiliary := range []*workflow.AuxiliaryHandoff{nil, {Phase: workflow.Testing},
+		{Phase: workflow.Testing, Record: "extra-report"}} {
+		want := workflow.Handoff{Role: workflow.Tester, Verdict: workflow.VerdictFail, Auxiliary: auxiliary}
+		var w leancodec.Writer
+		PutHandoff(&w, want)
+		r := leancodec.NewReader(w.Bytes())
+		got := GetHandoff(r)
+		if err := r.Done(); err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("auxiliary report = %+v, want %+v: %v", got.Auxiliary, want.Auxiliary, err)
+		}
+	}
+}

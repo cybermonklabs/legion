@@ -256,6 +256,14 @@ func (c Core) owedStart(ctx context.Context, tx pgx.Tx, subject string, f workfl
 	if s.waited || s.release {
 		return s, nil
 	}
+	if h := o.Report; h.Auxiliary != nil {
+		s.handoff = record.PhaseRow{Issue: on.issue.Key, Role: claim.Role(h.Role), StepTask: o.Failed.Task,
+			StepPlace: int(o.Failed.Place), HandoffCommit: h.Head, HandoffRecord: h.Auxiliary.Record,
+			HandoffVersion: int(h.Version), HandoffReport: h.Body, HandoffSession: h.Session, Verdict: h.Verdict, Summary: h.Summary}
+		s.from = phase.Phase(h.Auxiliary.Phase)
+		s.reason = failedReason(o.Failed, int(o.Failed.Place), c.flow.AttestationReport(on.issue, s.handoff))
+		return s, nil
+	}
 	reported := on
 	var err error
 	if o.Failed.Input != "" {
