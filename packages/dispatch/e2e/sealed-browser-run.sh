@@ -25,7 +25,8 @@ case ${1:-} in
     mkdir -p "$rows" "$worker_logs"
     # Keep the socket path short. PostgreSQL writes its own log under the run directory in TMPDIR.
     scratch=$(mktemp -d /tmp/dispatch-sealed.XXXXXXXX)
-    trap 'status=$?; rm -rf -- "${scratch:?}" || :; exit "$status"' EXIT
+    keep_scratch=false
+    trap 'if [[ $keep_scratch == false ]]; then rm -rf -- "${scratch:?}" || :; fi' EXIT
     export TMPDIR="$scratch" DISPATCH_E2E_KEEP_LOGS=1
     # Dispatch and the fakes log to stderr for one worker. This file also contains Playwright output.
     log=$worker_logs/dispatch.log
@@ -35,7 +36,14 @@ case ${1:-} in
     sed -n 's/^Running \([0-9][0-9]*\) tests\? using .*/\1/p' "$log" | tail -n 1 > "$rows/alone-$1.txt"
     for postgres_log in "$scratch"/dispatch-e2e-run-*/worker-0/postgres.log; do
       [[ -f "$postgres_log" ]] || continue
-      cp -- "$postgres_log" "$worker_logs/" || :
+      if ! cp -- "$postgres_log" "$worker_logs/postgres.log"; then
+        keep_scratch=true
+        printf '::error::Cannot copy %s to %s; keeping the source.\n' \
+          "$postgres_log" "$worker_logs/postgres.log" >&2
+        if (( status == 0 )); then
+          status=1
+        fi
+      fi
     done
     exit "$status"
     ;;
