@@ -1731,7 +1731,18 @@ digits, and a cut at the zero time (`0001-01-01T00:00:00Z`, under any offset), w
 refuses since it would read as no cut, turn Dispatch off with an error that names the setting. No
 such error quotes the value.
 
-The two settings narrow the Dispatch trade alone (`brokerCredential`'s `read`). The Dispatch
+When `AGENT_SECRETS_MACHINE_IDENTITY=token-file`, the session runtime, not the client, obtains the tokens.
+Set `AGENT_SECRETS_SESSION` to the session name, `AGENT_SECRETS_KEY_DIR` to the directory holding its `key.pem`, and `CIPHER_TOKEN_FILE` to the default token file.
+Each file contains one JSON object with `access_token`, `token_type` set to `DPoP`, `expires_at` as an RFC 3339 timestamp, and `session` matching `AGENT_SECRETS_SESSION`.
+The runtime replaces each file by rename.
+
+`DISPATCH_TOKEN_BROKER_READ=1` selects `read.json` beside the default file.
+Setting `DISPATCH_TOKEN_BROKER_AS_OF` as well selects `read-as-of-<cut>.json`, using the cut as written.
+Configure the runtime to issue each restricted token the role uses.
+When a selected file is missing, expired, or for another session, the client sends no HTTP request.
+It neither uses the default token nor tries an exchange.
+
+Outside token-file mode, the two settings narrow the Dispatch trade alone (`brokerCredential`'s `read`). The Dispatch
 credential gets a broker client of its own, keyed by the session, the broker variables and the two
 settings. The Envoy listener and NATS keep the session's shared client, which asks for no scope,
 since both refuse a read-only token and a session's inbound messages must keep working. A

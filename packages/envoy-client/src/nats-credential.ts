@@ -15,7 +15,12 @@
 // lapses (`keepNatsCredential`), and nats.js reconnects at the user's expiry, which the auth
 // service decides again.
 
-import type { BrokerEnvironment } from "@legion/cipher-client/environment";
+import {
+  type BrokerEnvironment,
+  type TokenFileClient,
+  tokenFileClient,
+  usesTokenFile,
+} from "@legion/cipher-client/environment";
 import { SettingsFileError } from "@legion/cipher-client/settings-file";
 import {
   NoSignInClientError,
@@ -66,6 +71,8 @@ export type NatsCredential =
  * calls are given instead (`ENVOY_TOKEN`, a file's `token`) is theirs alone.
  */
 export interface BrokerNatsCredential {
+  /** A file-backed connection presents a fresh credential on CONNECT, not while live. */
+  readonly renewOnLiveConnection?: false;
   /**
    * Takes the token to present, trading for one where the token in hand is not live: a connection
    * is dialled only once this has answered, since the CONNECT is signed at once. It is one wait on
@@ -272,6 +279,7 @@ export function brokerNatsCredential(
   source: string = NATS_AUTH_VAR,
   tradeDeadlineMs: number = TRADE_DEADLINE_MS
 ): BrokerNatsCredential {
+  if (usesTokenFile(env)) return tokenFileNatsCredential(env, session, source);
   const traded = brokerTokenFor(env, session);
   let held: TradedToken | undefined;
   let generation = 0;
@@ -402,6 +410,57 @@ export function brokerNatsCredential(
     admitted: (dialedAt?: number) => {
       admissions = { count: admissions.count + 1, dialedAt };
       refusals.reset();
+    },
+    admissions: () => admissions,
+  };
+}
+
+function tokenFileNatsCredential(
+  env: BrokerEnvironment,
+  session: BrokerSessionName | undefined,
+  source: string
+): BrokerNatsCredential {
+  let client: TokenFileClient | undefined;
+  let expiry = new Date(0);
+  let admissions: NatsAdmissions = { count: 0, dialedAt: undefined };
+  const ready = async (signal?: AbortSignal) => {
+    const own = sessionName(session);
+    if (own === "") throw new NoSessionNamedError(source);
+    const next = client ?? (await tokenFileClient(env, own));
+    if (next.session !== own)
+      throw new LoggableError("the NATS token file cannot serve a different session");
+    const token = await next.token(signal);
+    if (sessionName(session) !== own)
+      throw new LoggableError("the NATS session changed while reading its token file");
+    client = next;
+    expiry = token.expiresAt;
+  };
+  return {
+    renewOnLiveConnection: false,
+    ready: ({ life } = {}) => ready(life),
+    renew: ready,
+    authenticator(nonce?: string): Auth {
+      if (nonce === undefined || nonce === "") throw new LoggableError(noAuthService(source));
+      if (client === undefined || client.session !== sessionName(session)) return undefined;
+      try {
+        const token = client.tokenSync();
+        const proof = client.key.connectionProof({ accessToken: token.accessToken, nonce });
+        expiry = token.expiresAt;
+        return {
+          auth_token: token.accessToken,
+          sig: Buffer.from(proof, "utf8").toString("base64url"),
+        };
+      } catch {
+        return undefined;
+      }
+    },
+    expiresAt: () => expiry,
+    needsReconnect: () => false,
+    tokenGeneration: () => admissions.count,
+    tokenSession: () => client?.session,
+    refused: () => undefined,
+    admitted: (dialedAt) => {
+      admissions = { count: admissions.count + 1, dialedAt };
     },
     admissions: () => admissions,
   };
@@ -703,7 +762,9 @@ export function keepNatsCredential(
     if (!stopped) warn(`the NATS connection's status reader failed: ${natsFailureReason(error)}`);
   });
   connection.closed().then(stop, stop);
-  schedule(renewDelay(credential.expiresAt().getTime(), Date.now()));
+  if (credential.renewOnLiveConnection !== false) {
+    schedule(renewDelay(credential.expiresAt().getTime(), Date.now()));
+  }
   return stop;
 }
 
