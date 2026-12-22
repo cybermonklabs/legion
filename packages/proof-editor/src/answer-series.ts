@@ -86,6 +86,7 @@
 
 import * as Y from "yjs";
 import type { ItemId } from "./item-ranges";
+import { updateDeletes } from "./update-deletes";
 
 /** A run of clocks of one client: `from` up to, not including, `to`. */
 interface Clocks {
@@ -97,15 +98,16 @@ interface Clocks {
 type Added = Map<number, Clocks[]>;
 
 /**
- * What a series recorded: what its messages added and deleted, how many were applied, and which
- * of those deletes are of a format cleanup the pending sync keeps until the server answers it. The
- * series that begins with a kept set records on in that set's record, which nothing else holds
- * then.
+ * What a series recorded: what its messages added and deleted, how many were applied, which of
+ * those deletes are of a format cleanup the pending sync keeps until the server answers it, and
+ * each message's update as the connection read it from the message (`frameDeleted`). The series
+ * that begins with a kept set records on in that set's record, which nothing else holds then.
  */
 interface Recorded {
   readonly added: Added;
   readonly deletes: Y.Transaction["deleteSet"][];
   readonly syncKeeps: Set<Y.Transaction["deleteSet"]>;
+  readonly updates: Uint8Array[];
   messages: number;
 }
 
@@ -264,6 +266,17 @@ export interface AnswerSeriesReader {
    */
   deleted(): readonly Y.Transaction["deleteSet"][];
   /**
+   * Whether the delete set of the frame `transaction` applies names an item, as the connection
+   * read the frame before it applied it, and where `whole`, the delete set of any message of the
+   * series so far (`AnswerReading.whole`). A frame names an item only where its writer deleted it:
+   * the sender, or a room that re-encodes the frame, which names every child it held of an
+   * element the frame deletes. Undefined where `transaction` applies no frame the connection
+   * handed over (`arriving`). The delete sets are read from the updates once, on the first call,
+   * which the plan of most frames never makes, and without building their structs
+   * (`updateDeletes`).
+   */
+  frameDeleted(transaction: Y.Transaction, whole: boolean): ((id: ItemId) => boolean) | undefined;
+  /**
    * Where `transaction` comes, whether an earlier message added an item as part of an answer the
    * page reads in parts it cannot join: one that came with no marker (`unmarkedCopies`), or one
    * whose socket closed before its last part, and the series that goes on from its kept set, or a
@@ -310,7 +323,7 @@ export function answerSeriesOf(doc: Y.Doc): AnswerSeriesReader | undefined {
 
 /** What a series that began with nothing begins with. */
 function nothing(): Recorded {
-  return { added: new Map(), deletes: [], messages: 0, syncKeeps: new Set() };
+  return { added: new Map(), deletes: [], messages: 0, syncKeeps: new Set(), updates: [] };
 }
 
 /**
@@ -355,6 +368,8 @@ export class AnswerSeries implements AnswerSeriesReader {
   private cleaning: Y.Transaction | undefined;
   /** The last transaction to begin while `cleaning` is set, where it is local with no origin. */
   private cleanup: Y.Transaction | undefined;
+  /** The update of the message the connection is applying, until its transactions end. */
+  private frame: Uint8Array | undefined;
   private readonly endListeners = new Set<(kept: boolean) => void>();
   /** The join window of the page's latest socket, while it holds or reads past the bound. */
   private window: JoinWindow | undefined;
@@ -518,13 +533,18 @@ export class AnswerSeries implements AnswerSeriesReader {
   }
 
   /**
-   * A sync message the provider is about to apply: an Update, or the SyncStep2 when `last`. A
-   * SyncStep2 answers the page's SyncStep1, so no marker counts after it; with no series running it
-   * ends an answer that came with no marker, and with it the wait of a kept set.
+   * A sync message the provider is about to apply, with its update as the message holds it: an
+   * Update, or the SyncStep2 when `last`. A SyncStep2 answers the page's SyncStep1, so no marker
+   * counts after it; with no series running it ends an answer that came with no marker, and with
+   * it the wait of a kept set.
    */
-  arriving(last: boolean): void {
-    if (this.running !== undefined) this.running.applying = last ? "last" : "part";
-    else if (last) this.unmarkedEnding = true;
+  arriving(last: boolean, update: Uint8Array): void {
+    this.frame = update;
+    const running = this.running;
+    if (running !== undefined) {
+      running.applying = last ? "last" : "part";
+      running.recorded.updates.push(update);
+    } else if (last) this.unmarkedEnding = true;
   }
 
   /**
@@ -644,6 +664,20 @@ export class AnswerSeries implements AnswerSeriesReader {
     return this.running?.recorded.deletes ?? [];
   }
 
+  frameDeleted(transaction: Y.Transaction, whole: boolean): ((id: ItemId) => boolean) | undefined {
+    const { frame, running } = this;
+    if (frame === undefined || transaction.origin !== this.origin) return undefined;
+    const updates =
+      whole && running !== undefined && this.carries(transaction)
+        ? running.recorded.updates
+        : [frame];
+    let deletes: Y.Transaction["deleteSet"] | undefined;
+    return (id) => {
+      deletes ??= Y.mergeDeleteSets(updates.map(updateDeletes));
+      return Y.isDeleted(deletes, id);
+    };
+  }
+
   earlierCopies(transaction: Y.Transaction): ((id: ItemId) => boolean) | undefined {
     const unmarked = this.unmarkedCopies(transaction);
     const dropped = this.droppedCopies(transaction);
@@ -756,6 +790,7 @@ export class AnswerSeries implements AnswerSeriesReader {
   private readonly applied = (): void => {
     this.keepsDeletes = false;
     this.cleanup = undefined;
+    this.frame = undefined;
     const running = this.running;
     if (running === undefined) {
       if (!this.unmarkedEnding) return;

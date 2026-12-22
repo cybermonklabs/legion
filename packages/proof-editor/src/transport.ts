@@ -8,7 +8,7 @@
  * the connection's `doc` and `awareness`.
  */
 
-import { HocuspocusProvider, HocuspocusProviderWebsocket } from "@hocuspocus/provider";
+import { HocuspocusProvider, HocuspocusProviderWebsocket, MessageType } from "@hocuspocus/provider";
 import { DOCUMENT_SCHEMA_CLOSE_CODE } from "@legion/contracts/dispatch-api-constants";
 import {
   DOCUMENT_ANSWER_START_MESSAGE,
@@ -18,6 +18,7 @@ import {
   DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
   DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX,
 } from "@legion/contracts/dispatch-api-limits";
+import { readVarUint } from "lib0/decoding";
 import type { Awareness } from "y-protocols/awareness";
 import { messageYjsSyncStep1, messageYjsSyncStep2, messageYjsUpdate } from "y-protocols/sync";
 import { Doc } from "yjs";
@@ -31,7 +32,7 @@ import {
   type RefusalOutcome,
   startPendingSync,
 } from "./pending-sync";
-import { statelessMessageOf, syncMessageOf } from "./sync-wire";
+import { readField, readFrame, statelessMessageOf, syncMessageOf } from "./sync-wire";
 
 export { type KeptEntry, keptEntries } from "./kept-text";
 export {
@@ -177,6 +178,22 @@ export function refusalSeed(payload: string): Map<number, number> | undefined {
   return seed;
 }
 
+/**
+ * The update a sync Update or SyncStep2 frame carries, with whether it is the SyncStep2, or
+ * undefined for any other frame or one that does not read.
+ */
+function syncUpdateOf(frame: Uint8Array): { last: boolean; update: Uint8Array } | undefined {
+  try {
+    const { decoder, type } = readFrame(frame);
+    if (type !== MessageType.Sync) return undefined;
+    const kind = readVarUint(decoder);
+    if (kind !== messageYjsUpdate && kind !== messageYjsSyncStep2) return undefined;
+    return { last: kind === messageYjsSyncStep2, update: readField(decoder) };
+  } catch {
+    return undefined;
+  }
+}
+
 /** Whether the server closed the socket for an update this page sent. */
 function isUpdateRefusedClose(event: { code: number; reason: string }): boolean {
   return (
@@ -302,21 +319,21 @@ export function createDocumentConnection({
     });
   };
   // The answer series takes each sync message its socket's join window holds, or reads alone after
-  // the bound (`AnswerSeries.takes`). The apply this hands it counts the message for the series
-  // right before the provider's own apply (`AnswerSeries.arriving`), so a frame the window held
-  // counts as it applies, not as it came. The provider's socket bookkeeping, which runs before
-  // this, counts each frame as it came.
+  // the bound (`AnswerSeries.takes`). The apply this hands it counts the message for the series,
+  // with the update it carries, right before the provider's own apply (`AnswerSeries.arriving`),
+  // so a frame the window held counts as it applies, not as it came. The provider's socket
+  // bookkeeping, which runs before this, counts each frame as it came.
   const DocumentProvider = class extends HocuspocusProvider {
     override onMessage(event: Parameters<HocuspocusProvider["onMessage"]>[0]): void {
-      const kind =
-        event.data instanceof ArrayBuffer ? syncMessageOf(new Uint8Array(event.data)) : undefined;
-      if (kind !== messageYjsUpdate && kind !== messageYjsSyncStep2) {
+      const message =
+        event.data instanceof ArrayBuffer ? syncUpdateOf(new Uint8Array(event.data)) : undefined;
+      if (message === undefined) {
         super.onMessage(event);
         return;
       }
-      const last = kind === messageYjsSyncStep2;
+      const { last, update } = message;
       const apply = () => {
-        series?.arriving(last);
+        series?.arriving(last, update);
         super.onMessage(event);
       };
       if (series?.takes(event.target, last, apply) !== true) apply();
