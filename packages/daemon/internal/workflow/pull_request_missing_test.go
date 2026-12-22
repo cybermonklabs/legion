@@ -218,9 +218,13 @@ func TestAGitHubHeadReleasesAHeldImplementerJoinedToAPlanner(t *testing.T) {
 func TestAClosedPullRequestRetiresTheBusyJoinedImplementersPriorRun(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		busy bool
-	}{{"agent already queued", true}, {"agent free control", false}} {
+		name           string
+		busy, promoted bool
+	}{
+		{name: "agent already queued", busy: true},
+		{name: "agent already queued after promotion recorded its run", busy: true, promoted: true},
+		{name: "agent free control"},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
@@ -239,8 +243,16 @@ func TestAClosedPullRequestRetiresTheBusyJoinedImplementersPriorRun(t *testing.T
 				return engine.start(ctx, tx, s, claim.RolePlanner, record.WaitedStart{}, taskPull{})
 			})
 			deliverStart(t, pool, root.Key, "a", claim.RoleImplementer)
+			prior := taskRoleRun(t, pool, engine, root.Key, "a", claim.RoleImplementer)
 			report := completedBy(t, root.Key, claim.RoleImplementer, "k", "a", "")
-			report.Entry = taskRoleRun(t, pool, engine, root.Key, "a", claim.RoleImplementer).Entry.Entry
+			report.Entry = prior.Entry.Entry
+			if tc.promoted {
+				onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+					return engine.EndRun(ctx, tx, s.issue, prior)
+				})
+				onStored(t, pool, engine, root.Key, engine.StartStepRecord)
+				report.Entry = 0
+			}
 			report.Commit, report.HandoffRecord, report.GitHubUnread = "unseen-a", "held-implementation-a", true
 			mustTake(t, "the hold at an unread head", completeRaw(t, pool, engine, "hold-a", report))
 			if tc.busy {
@@ -257,6 +269,11 @@ func TestAClosedPullRequestRetiresTheBusyJoinedImplementersPriorRun(t *testing.T
 				return r.Task == "a" && r.Place == 2 && r.Commit == report.Commit && r.Completed != 0
 			}) {
 				t.Fatal("the joined implementation needs both a held completion and its open run before the close")
+			}
+			if tc.promoted && !slices.ContainsFunc(before.Runs, func(r coreworkflow.Run) bool {
+				return r.Task == "a" && r.Place == 2 && r.Role == coreworkflow.Implementer && r.Entry > 0 && r.Entry == prior.Entry.Entry
+			}) {
+				t.Fatalf("the zero-entry open run needs a different stored entry for its member: %+v", before.Runs)
 			}
 			pr := pullRequestsOf(t, pool, root.Key)[44]
 			closedAt := stepClock.Add(time.Minute)

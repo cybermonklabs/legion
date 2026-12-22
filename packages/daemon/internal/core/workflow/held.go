@@ -112,11 +112,12 @@ func (st *stepping) endHold(ti int, reason string, worked StepRecord) {
 	worked.Result, worked.ReturnedTo = ResultFailed, t.At
 	if st.group != nil {
 		// A member that waits again still stands at its place, so a later settle cannot
-		// distinguish its old run from a running member. End the exact old run here.
+		// distinguish its old run from a running member. A promotion can record the
+		// open run without raising an entry, so take its identity from the open run.
 		st.endSelectedRuns(func(r OpenRun) bool {
-			return r.Generation == st.s.Generation && namesRun(worked, r)
+			return r.Generation == st.s.Generation && r.Task == t.ID && r.Place == t.At
 		}, func(r OpenRun) {
-			worked.Claim, worked.Generation = r.Claim, r.Generation
+			worked.Role, worked.Claim, worked.Entry, worked.Generation = r.Role, r.Claim, r.Entry, r.Generation
 		})
 		st.emit(Effect{Kind: EffectEndStep, Step: worked})
 		st.enterMember(t, t.At, true, Handoff{}, reason, Notice{}, false, FailedInput{})
