@@ -97,7 +97,14 @@ theorem refutes : ¬ ValidReportAdvances waitsOnDone := by
   have hwA : (pre.s.tasks.getD 0 default).wait ≠ WaitAttestation := by
     rw [hpt]
     rcases hwait with hw | hw <;> rw [hw] <;> decide +kernel
-  have hkeep := settle_keeps_pass pre hN 0 himpA hwA
+  have hkeep := (settle_keeps_pass pre hN 0 himpA hwA).2 (by
+    intro ⟨f, hf, hk, ht⟩
+    have hEffects := congrArg Prod.snd hS
+    rw [← hEffects] at hf
+    have hId : (pre.s.tasks.getD 0 default).id = "a" := by
+      rw [SettleFrame.getD_id hids 0]; decide +kernel
+    exact (by decide +kernel : ¬ ∃ e ∈ waitedOut.2, e.kind = EffectJoin ∧ e.join.task = "a")
+      ⟨f, List.mem_of_mem_drop hf, hk, ht.trans hId⟩)
   have hout : (waitedOut.1.tasks.getD 0 default).pass = ((settleAttestations pre).s.tasks.getD 0 default).pass :=
     congrArg (fun o : State × List Effect => (o.1.tasks.getD 0 default).pass) hS
   rw [hkeep, hpt, hp, hpass0] at hout

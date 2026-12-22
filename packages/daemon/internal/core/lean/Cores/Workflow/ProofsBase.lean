@@ -771,10 +771,16 @@ theorem RefusedLater.bools {s : State} {r : Report} (h : ¬ RefusedLater s r) :
 
 /-! ## A taken report -/
 
-/-- `o` is the owed task of `r`'s run: the task, place, role and entry of the run `r` reports for. -/
+/-- Only an ordinary owe of the reporting run can be closed as advanced. -/
 def runMatch (s : State) (r : Report) (o : Owed) : Bool :=
-  o.task == (Case.entry s r).task && o.place == (Case.entry s r).place && o.role == r.role &&
+  !o.auxiliary && o.task == (Case.entry s r).task && o.place == (Case.entry s r).place && o.role == r.role &&
     o.entry == (Case.entry s r).entry
+
+theorem runMatch_auxiliary_control (s : State) (r : Report) :
+    let e := Case.entry s r
+    let o : Owed := { default with task := e.task, place := e.place, role := r.role, entry := e.entry }
+    runMatch s r o = true ∧ runMatch s r { o with auxiliary := true } = false := by
+  simp [runMatch]
 
 /-- The step once rule 17 took `r` with the completed row `row`: the key spent, the row written, `movedAt`
 the time, and the wait of the run's owed task closed as advanced. -/

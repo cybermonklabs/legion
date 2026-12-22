@@ -220,7 +220,7 @@ theorem pre_keeps {s : State} {t : Core.Time} {r : Report} (h : InvAt P s)
   · exfalso
     by_cases h0e : (Case.entry s r).entry = 0
     · exact hne (hm.2.trans h0e)
-    · exact hno _ (entry_spec s r h0e).1 ⟨hm.1.1.1.symm, hm.1.1.2.symm, hm.2.symm⟩
+    · exact hno _ (entry_spec s r h0e).1 ⟨hm.1.1.1.2.symm, hm.1.1.2.symm, hm.2.symm⟩
 
 /-- **A report keeps the invariant within a fact.** -/
 theorem report_invAt (parts : Parts) {s : State} {t : Core.Time} {r : Report} (h : InvAt P s)

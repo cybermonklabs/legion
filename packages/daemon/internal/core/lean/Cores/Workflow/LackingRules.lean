@@ -282,7 +282,7 @@ theorem rejoinAttester_spec (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length)
     · simp [rejoinedFrom, hv, List.getD_eq_getElem?_getD, hn]
     · simp only [rejoinedFrom, hv, Bool.false_eq_true, ↓reduceIte, Rows.starts, Rows.count, List.countP_append]
       omega
-  · rw [rejoin_noop x n (Bool.eq_false_iff.mpr hok)]
+  · rw [rejoin_noop x n (by simpa [rejoinPlace, hi] using Bool.eq_false_iff.mpr hok)]
     exact ⟨rfl, fun _ _ => rfl, ⟨fun h => absurd h hok, fun _ => rfl⟩, fun _ => Nat.le_refl _⟩
 
 /-- What the settle's last pass leaves, for a state whose tasks keep the rows' contract: where no task verifies, each

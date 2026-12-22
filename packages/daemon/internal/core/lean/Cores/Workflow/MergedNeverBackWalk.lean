@@ -1719,10 +1719,10 @@ theorem MergedNeverBack.SettleInv.pass {a x : Stepping} (hL : ∀ u ∈ a.s.task
       (∀ i, r.getD i default ≠ a.s.tasks.getD i default →
         (y.s.tasks.getD i default).state = TaskRunning ∧ (y.s.tasks.getD i default).wait = WaitJoin) ∧
       ∀ u ∈ S.s.tasks, u.id ∉ done.map (·.id) →
-        (y.s.tasks.getD (taskIndex y.s.tasks u.id).1 default).«at» = u.«at»
+        SettleFrame.DoneOrSame u (y.s.tasks.getD (taskIndex y.s.tasks u.id).1 default)
   have hP : P S.s.tasks (Id.run (forIn S.s.tasks S (MergedNeverBack.settleBody S.s))) := by
     refine Rows.forIn_prefix S.s.tasks S (MergedNeverBack.settleBody S.s) P ⟨r0, hR0, fun i hi => Or.inl hi, hF,
-      hJF, fun u hu _ => by rw [MergedNeverBack.getD_index_of_mem hNS hu]⟩ ?_
+      hJF, fun u hu _ => by rw [MergedNeverBack.getD_index_of_mem hNS hu]; exact SettleFrame.DoneOrSame.refl _⟩ ?_
     intro done t rest y hl ⟨r, hR, hD, hy, hJ, hat⟩
     have hrids : r.map (·.id) = a.s.tasks.map (·.id) := hR.ids
     have ht : t ∈ S.s.tasks := by rw [hl]; simp
@@ -1759,10 +1759,10 @@ theorem MergedNeverBack.SettleInv.pass {a x : Stepping} (hL : ∀ u ∈ a.s.task
         rcases hD i hi with h | ⟨u, hu, e⟩
         · exact Or.inl h
         · exact Or.inr ⟨u, List.mem_append_left _ hu, e⟩
-    -- the other tasks keep their places under a write of task `t`'s index
+    -- A write of another task keeps each unvisited task or marks it done.
     have hother : ∀ y' : Stepping, SettleFrame.Frame (taskIndex y.s.tasks t.id).1 y y' →
         ∀ u ∈ S.s.tasks, u.id ∉ (done ++ [t]).map (·.id) →
-          (y'.s.tasks.getD (taskIndex y'.s.tasks u.id).1 default).«at» = u.«at» := by
+          SettleFrame.DoneOrSame u (y'.s.tasks.getD (taskIndex y'.s.tasks u.id).1 default) := by
       intro y' hfr u hu hud
       have hud' : u.id ∉ done.map (·.id) := fun hm => hud (by simp only [List.map_append]; exact List.mem_append_left _ hm)
       have hne : u.id ≠ t.id := fun he => hud (by simp [he])
@@ -1772,7 +1772,7 @@ theorem MergedNeverBack.SettleInv.pass {a x : Stepping} (hL : ∀ u ∈ a.s.task
       obtain ⟨hui, huid⟩ := Rows.taskIndex_mem hfu
       have hij : (taskIndex y.s.tasks u.id).1 ≠ (taskIndex y.s.tasks t.id).1 := by
         intro he; rw [he, hid] at huid; exact hne huid.symm
-      rcases hfr.2 _ hij with e | ⟨-, e⟩ <;> rw [e] <;> exact hat u hu hud'
+      exact (hat u hu hud').trans (hfr.2 _ hij)
     have hsame : P (done ++ [t]) y := ⟨r, hR, hDmono, hy, hJ, fun u hu hud =>
       hat u hu (fun hm => hud (by simp only [List.map_append]; exact List.mem_append_left _ hm))⟩
     by_cases hold : r0.getD (taskIndex y.s.tasks t.id).1 default = a.s.tasks.getD (taskIndex y.s.tasks t.id).1 default
@@ -1803,17 +1803,27 @@ theorem MergedNeverBack.SettleInv.pass {a x : Stepping} (hL : ∀ u ∈ a.s.task
       exact h'
     obtain ⟨y', hb, hc⟩ := MergedNeverBack.settleBody_cases S.s t y
     refine ⟨y', hb, ?_⟩
-    rcases hc with rfl | ⟨_, -, carried, rfl⟩ | ⟨hrun, -, hok, p, c, e, w, rfl⟩
+    rcases hc with rfl | ⟨hRoute, -, carried, rfl⟩ | ⟨hrun, -, hok, p, c, e, w, rfl⟩
     · exact hsame
     · cases hm : onMain (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default)
       · exact hkeep _ (KeepsMerged.rejoinAttester hy hm) (SettleFrame.rejoin_frame y _ carried).1
-      rcases (SettleFrame.rejoin_frame y (taskIndex y.s.tasks t.id).1 carried).2 with heq | ⟨-, -, -, heq, -⟩ | ⟨hi, hv, -⟩
+      have hT : implements t = false := by
+        rcases hRoute with hi | ⟨hRetry, -⟩
+        · exact hi
+        · simp only [retriesListedInput, Bool.and_eq_true, Bool.not_eq_true'] at hRetry
+          have hMain : onMain t = true := by
+            rcases hat t ht htd with he | ⟨-, he⟩ <;> simpa only [he] using hm
+          exact (Bool.false_ne_true (hRetry.1.2.symm.trans hMain)).elim
+      have hi : implements (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default) = false := by
+        rcases hat t ht htd with he | ⟨-, he⟩ <;> simpa only [he] using hT
+      rcases (SettleFrame.rejoin_frame y (taskIndex y.s.tasks t.id).1 carried).2 with heq | ⟨-, -, -, heq, -⟩ |
+        ⟨hValid, hv, -⟩
       · rw [heq]; exact hsame
       -- while a task verifies the rejoin holds the task: the wait writes only its wait
       · rw [heq]; exact hkeep _ (KeepsMerged.waitVerifying hy) (SettleFrame.waitVerifying_frame y _)
-      cases hok' : (stepAt (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default)
-          (firstAttesting (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default))).2
-      · rw [SettleAttest.rejoin_noop y _ hok']; exact hsame
+      have hok' : (stepAt (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default)
+          (firstAttesting (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default))).2 = true := by
+        simpa only [hi, Bool.false_eq_true, ↓reduceIte] using hValid
       have hfr := (SettleFrame.rejoin_frame y (taskIndex y.s.tasks t.id).1 carried).1
       generalize hk : (taskIndex y.s.tasks t.id).1 = k at hm hi hok' hra hti hfr
       have hline : (y.s.tasks.getD k default).line = (a.s.tasks.getD k default).line := by
@@ -1830,7 +1840,8 @@ theorem MergedNeverBack.SettleInv.pass {a x : Stepping} (hL : ∀ u ∈ a.s.task
           simp only [List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hik)]
         rw [e] at hi'
         exact hDmono i hi'
-    · have hat' : (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default).«at» = t.«at» := hat t ht htd
+    · have hat' : (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default).«at» = t.«at» := by
+        rcases hat t ht htd with he | ⟨-, he⟩ <;> rw [he]
       have hline : (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default).line = t.line := by
         have h1 := (hy.task (taskIndex y.s.tasks t.id).1).1.1
         have h2 := (hF.task (taskIndex y.s.tasks t.id).1).1.1

@@ -614,7 +614,8 @@ theorem returnLacking_tasks (st : Stepping) (hc : Rows.Contract st.s) :
             -- A rejoin that enters no step writes no rows, even if this pass asks a forward read.
             cases hok : (stepAt (X j) (firstAttesting (X j))).2
             · have hrows : y.s.rows = x.s.rows := by
-                rw [hyr, SettleAttest.rejoin_noop x j (by rw [hxn]; exact hok)]
+                rw [hyr, SettleAttest.rejoin_noop x j (by
+                  rw [hxn]; simpa [SettleAttest.rejoinPlace, not_implements_of_rejoinsUnread hu] using hok)]
               exact ((hall j hj).2.2.2 fun ⟨h1, h2⟩ => hnot ⟨by omega, h2⟩).trans
                 (SettleAttest.RowsOf.of_eq hrows)
             · exact absurd ⟨Nat.lt_succ_self _, Or.inr ⟨hu, hok⟩⟩ hnot
