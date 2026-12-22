@@ -557,51 +557,19 @@ func (s *server) listAgentComments(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	r = requestWithViewer(r, caller)
-	viewer, err := s.requestViewer(r.Context())
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	login := ""
 	if person {
 		login = who.ID
 	}
 	query := v2Query[agentCommentsQuery](r)
-	args := []any{model.CanonicalLogin(login), login, session, access.VisibilityArgument(viewer), person, proven, query.Unread}
-	var total int
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), agentCommentRoots+`
-		select count(*) from roots where not $7::boolean or unread`, args...).Scan(&total); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("count the session's conversations: %w", err))
-		return
-	}
-	rows, err := s.deps.Store.Pool.Query(r.Context(), agentCommentRoots+`
+	args := []any{model.CanonicalLogin(login), login, session, nil, person, proven, query.Unread}
+	items, total, err := s.agentCommentReads(r.Context(), who, caller, args, agentCommentRoots+`
+		select count(*) from roots where not $7::boolean or unread`, agentCommentRoots+`
 		select `+commentColumns+`, unread
 		from comments join roots using (id)
 		where not $7::boolean or unread
 		order by last_moved desc, id desc
-		limit $8 offset $9`, append(args, query.Limit, query.Offset)...)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	var roots []model.Comment
-	var unread []bool
-	for rows.Next() {
-		var held bool
-		root, err := scanComment(rows, &held)
-		if err != nil {
-			rows.Close()
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		roots, unread = append(roots, root), append(unread, held)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	items, err := s.agentCommentRows(r.Context(), who, roots, unread, wantsDisplayTrees(r))
+		limit $8 offset $9`, []any{query.Limit, query.Offset}, wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -609,10 +577,67 @@ func (s *server) listAgentComments(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, newPage(items, total, query.pageQuery))
 }
 
-// agentCommentRows hydrates roots and their replies, oldest first, in one batch and shapes each
-// as an agent list's row for who, with the request key of each post of who's own Send
-// (comment_send_request_keys).
-func (s *server) agentCommentRows(ctx context.Context, who model.Actor, roots []model.Comment, unread []bool, trees bool) ([]agentCommentRow, error) {
+// agentCommentReads reads one session's conversations for who in one read-only snapshot: the
+// projects caller reads, bound at args' $4 (agentCommentRootsCTE), then, where count is given, the
+// conversations it counts, and the roots the statement roots reads with more after args, each
+// with its unread verdict, as agent list rows (agentCommentRows). An access change can race the
+// read, so the snapshot that read a grant reads no row written after the grant ended, a reply to
+// an old root among them.
+func (s *server) agentCommentReads(
+	ctx context.Context, who, caller model.Actor, args []any, count, roots string, more []any, trees bool,
+) ([]agentCommentRow, int, error) {
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	viewer, err := access.Resolve(ctx, tx, caller)
+	if err != nil {
+		return nil, 0, err
+	}
+	args[3] = access.VisibilityArgument(viewer)
+	var total int
+	if count != "" {
+		if err := tx.QueryRow(ctx, count, args...).Scan(&total); err != nil {
+			return nil, 0, fmt.Errorf("count the session's conversations: %w", err)
+		}
+	}
+	rows, err := tx.Query(ctx, roots, append(args, more...)...)
+	if err != nil {
+		return nil, 0, err
+	}
+	var read []model.Comment
+	var unread []bool
+	for rows.Next() {
+		var held bool
+		root, err := scanComment(rows, &held)
+		if err != nil {
+			rows.Close()
+			return nil, 0, err
+		}
+		read, unread = append(read, root), append(unread, held)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	reader := s.readDisplayTrees(ctx, trees)
+	items, err := s.agentCommentRows(ctx, tx, who, read, unread, reader)
+	if err != nil {
+		return nil, 0, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, 0, err
+	}
+	// The trees are keyed by the texts the snapshot read, not by their rows.
+	reader.resolve()
+	return items, total, nil
+}
+
+// agentCommentRows hydrates roots and their replies through q, oldest first, in one batch and
+// shapes each in reader as an agent list's row for who, with the request key of each post of
+// who's own Send (comment_send_request_keys).
+func (s *server) agentCommentRows(ctx context.Context, q queryer, who model.Actor, roots []model.Comment, unread []bool, reader *displayTreeReader) ([]agentCommentRow, error) {
 	if len(roots) == 0 {
 		return []agentCommentRow{}, nil
 	}
@@ -620,8 +645,7 @@ func (s *server) agentCommentRows(ctx context.Context, who model.Actor, roots []
 	for index, root := range roots {
 		ids[index] = root.ID
 	}
-	pool := s.deps.Store.Pool
-	rows, err := pool.Query(ctx, `select `+commentColumns+` from comments where reply_to = any($1::uuid[]) order by created_at, id`, ids)
+	rows, err := q.Query(ctx, `select `+commentColumns+` from comments where reply_to = any($1::uuid[]) order by created_at, id`, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -629,7 +653,7 @@ func (s *server) agentCommentRows(ctx context.Context, who model.Actor, roots []
 	if err != nil {
 		return nil, err
 	}
-	every, err := s.hydrateCommentSideTables(ctx, pool, who, append(append([]model.Comment{}, roots...), replies...))
+	every, err := s.hydrateCommentSideTables(ctx, q, who, append(append([]model.Comment{}, roots...), replies...))
 	if err != nil {
 		return nil, err
 	}
@@ -640,7 +664,7 @@ func (s *server) agentCommentRows(ctx context.Context, who model.Actor, roots []
 			owned = append(owned, post.ID)
 		}
 	}
-	keys, err := s.commentSendRequestKeys(ctx, owned)
+	keys, err := commentSendRequestKeys(ctx, q, owned)
 	if err != nil {
 		return nil, err
 	}
@@ -656,7 +680,6 @@ func (s *server) agentCommentRows(ctx context.Context, who model.Actor, roots []
 		byRoot[*reply.ReplyTo] = append(byRoot[*reply.ReplyTo], keyed(reply))
 	}
 	items := make([]agentCommentRow, len(roots))
-	reader := s.readDisplayTrees(ctx, trees)
 	for index, root := range roots {
 		item := &items[index]
 		item.agentComment, item.Unread = keyed(root), unread[index]
@@ -671,18 +694,17 @@ func (s *server) agentCommentRows(ctx context.Context, who model.Actor, roots []
 			item.Replies[reply].shapedComment.shape(reader)
 		}
 	}
-	reader.resolve()
 	return items, nil
 }
 
 // commentSendRequestKeys is the request key of each post of ids that has one, by the post's id
-// (comment_send_request_keys). It sends no query for no id.
-func (s *server) commentSendRequestKeys(ctx context.Context, ids []string) (map[string]*string, error) {
+// (comment_send_request_keys), read through q. It sends no query for no id.
+func commentSendRequestKeys(ctx context.Context, q queryer, ids []string) (map[string]*string, error) {
 	keys := map[string]*string{}
 	if len(ids) == 0 {
 		return keys, nil
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, `
+	rows, err := q.Query(ctx, `
 		select comment_id::text, send_request_key from comment_send_request_keys where comment_id = any($1::uuid[])`, ids)
 	if err != nil {
 		return nil, err

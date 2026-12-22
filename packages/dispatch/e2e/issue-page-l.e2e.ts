@@ -4,7 +4,6 @@
 import type { Locator, Page } from "@playwright/test";
 
 import type { ArtifactBlock } from "../web/src/api/types";
-import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import {
   ANSWER_LINES,
   CONTROL_LABELS,
@@ -12,6 +11,7 @@ import {
   NODE_TYPE_NAMES,
   PRESET_NAMES,
 } from "../web/src/features/issue-page/page-words";
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import {
   answerAsk,

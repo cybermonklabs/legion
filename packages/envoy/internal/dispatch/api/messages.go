@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -599,18 +598,18 @@ func (s *server) issueMessageRoots(ctx context.Context, key string) ([]model.Com
 // would be lost.
 func (s *server) listAgentMessages(w http.ResponseWriter, r *http.Request) {
 	r = asMessageRoute(r, true)
-	who, args, ok := s.agentMessageRoots(w, r, false)
+	who, caller, args, ok := s.agentMessageRoots(w, r, false)
 	if !ok {
 		return
 	}
-	reads, err := s.agentConversations(r.Context(), who, agentCommentRoots+`,
+	reads, _, err := s.agentConversations(r.Context(), who, caller, args[:6], "", agentCommentRoots+`,
 		ranked as (
 			select id, unread, last_moved, row_number() over (order by last_moved desc, id desc) as rank from roots
 		)
 		select `+commentColumns+`, unread
 		from comments join ranked using (id)
 		where rank <= 50 or unread
-		order by last_moved desc, id desc`, args[:6], wantsDisplayTrees(r))
+		order by last_moved desc, id desc`, nil, wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -619,56 +618,34 @@ func (s *server) listAgentMessages(w http.ResponseWriter, r *http.Request) {
 }
 
 // agentMessageRoots is who reads the path's session's conversations at an agent message route, the
-// person the route's scope holds the caller to, and the arguments of agentCommentRoots for them,
+// person the route's scope holds the caller to, the credential whose projects the read is held to,
+// and the arguments of agentCommentRoots for them but the viewer, which agentCommentReads binds,
 // unread alone where unread holds; ok is false once it has written the refusal.
-func (s *server) agentMessageRoots(w http.ResponseWriter, r *http.Request, unread bool) (model.Actor, []any, bool) {
+func (s *server) agentMessageRoots(w http.ResponseWriter, r *http.Request, unread bool) (model.Actor, model.Actor, []any, bool) {
 	caller, _, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
-		return model.Actor{}, nil, false
+		return model.Actor{}, model.Actor{}, nil, false
 	}
 	who, ok := s.actingPerson(w, r)
 	if !ok {
-		return model.Actor{}, nil, false
+		return model.Actor{}, model.Actor{}, nil, false
 	}
 	session := strings.TrimSpace(r.PathValue("session_id"))
 	if session == "" {
 		writeError(w, r, apicode.MessageInput, "session id is required")
-		return model.Actor{}, nil, false
+		return model.Actor{}, model.Actor{}, nil, false
 	}
-	viewer, err := s.requestViewer(requestWithViewer(r, caller).Context())
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Actor{}, nil, false
-	}
-	return who, []any{model.CanonicalLogin(who.ID), who.ID, session, access.VisibilityArgument(viewer), true, "", unread}, true
+	return who, caller, []any{model.CanonicalLogin(who.ID), who.ID, session, nil, true, "", unread}, true
 }
 
-// agentConversations reads the roots query answers, each with its unread verdict, and shapes each
-// as an agent message list's row for who (agentCommentRows).
-func (s *server) agentConversations(ctx context.Context, who model.Actor, query string, args []any, trees bool) ([]agentConversationRead, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, query, args...)
+// agentConversations is agentCommentReads' conversations, each as an agent message list's row.
+func (s *server) agentConversations(
+	ctx context.Context, who, caller model.Actor, args []any, count, roots string, more []any, trees bool,
+) ([]agentConversationRead, int, error) {
+	listed, total, err := s.agentCommentReads(ctx, who, caller, args, count, roots, more, trees)
 	if err != nil {
-		return nil, err
-	}
-	var roots []model.Comment
-	var unread []bool
-	for rows.Next() {
-		var held bool
-		root, err := scanComment(rows, &held)
-		if err != nil {
-			rows.Close()
-			return nil, err
-		}
-		roots, unread = append(roots, root), append(unread, held)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	listed, err := s.agentCommentRows(ctx, who, roots, unread, trees)
-	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	reads := make([]agentConversationRead, len(listed))
 	for index, row := range listed {
@@ -679,7 +656,7 @@ func (s *server) agentConversations(ctx context.Context, who model.Actor, query 
 			reads[index].Replies[reply] = agentConversationMessageOf(comment)
 		}
 	}
-	return reads, nil
+	return reads, total, nil
 }
 
 // agentConversationMessageOf is post, an agent list's comment, as an agent message list's message.

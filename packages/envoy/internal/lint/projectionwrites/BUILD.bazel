@@ -20,6 +20,7 @@ go_analysis_test(
         # the go_files of each package that holds one (internal/lint/internal/linttest).
         "//packages/envoy/consumernames/pgstore:go_files",  # keep
         "//packages/envoy/cmd/dispatch-seed:go_files",  # keep
+        "//packages/envoy/going/eval:go_files",  # keep
         "//packages/envoy/internal/cipher/natshold:go_files",  # keep
         "//packages/envoy/internal/dispatch/api:go_files",  # keep
         "//packages/envoy/internal/dispatch/docs:go_files",  # keep

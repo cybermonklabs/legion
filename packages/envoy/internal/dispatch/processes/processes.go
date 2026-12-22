@@ -17,13 +17,11 @@
 // Each row also records what the decisions over the fleet read (migration 20261101030537): the
 // document schema numbers the process reads and creates, which the document socket's admission
 // takes (docs.Service.authorize), its embedder's identity, and whether it stores files in a bucket;
-// and the owner lock protocol it serialises an owner's writers by (migration 20261115100924),
-// which every owner lock's fleet read takes (store.LockOwner): a row at 0 counts there until it is
-// deregistered or pruned (store.OwnerLockLegacyWindow, PruneAge), and its insert, an earlier
-// build's registration or the return of its lapsed row, takes the owner lock gate (migration
-// 20261115200014). It records too whether the process takes the Legion daemons' observations from
-// their state events (LegionStateIntake, migration 20261118212431), which the Legion intake reads
-// before it takes a project's starting point (EarlierLegionIntake). Four registration tables hold
+// and the owner lock protocol it serialises an owner's writers by (migration 20261115100924).
+// The database refuses registrations at protocol 0 (migration 20261221082654). The row also
+// records whether the process takes the Legion daemons' observations from their state events
+// (LegionStateIntake, migration 20261118212431), which the Legion intake reads before it takes a
+// project's starting point (EarlierLegionIntake). Four registration tables hold
 // facts whose migrations take no lock on server_processes: server_process_keyword_spec_vectors
 // records whether the process reads an issue version that stores its spec's vector once whole
 // (KeywordSpecVectors, migration 20261202072449), which the keyword pass reads before it narrows
@@ -72,9 +70,7 @@ var (
 	LiveWindow = 15 * time.Second
 	// PruneAge is how old a heartbeat must be before the prune loop deletes its row: a process
 	// that died without deregistering (killed, out of memory, its node lost) leaves its row
-	// behind, and long past LiveWindow nothing reads it but the owner lock's fleet read, which
-	// counts a row of an earlier build until it is pruned (store.OwnerLockLegacyWindow, the same
-	// ten minutes).
+	// behind until the next prune.
 	PruneAge = 10 * time.Minute
 	// PruneInterval is the prune loop's period, and the period of its lease (duty.Exclusive).
 	PruneInterval = time.Minute
@@ -201,9 +197,8 @@ const selectLive = `
 // rule of legion's startBlocked.
 const LegionStateIntake = 1
 
-// selectEarlierLegionIntake is the owner lock's fleet read of an earlier build
-// (public.owner_lock_fleet_read, migration 20261115200014) on legion_state_intake: a row at 0 whose
-// heartbeat is within $1 seconds of the database's now().
+// selectEarlierLegionIntake finds a row at legion_state_intake 0 whose heartbeat is within
+// $1 seconds of the database's now().
 const selectEarlierLegionIntake = `
 	select exists (
 		select from server_processes
@@ -212,8 +207,8 @@ const selectEarlierLegionIntake = `
 
 // EarlierLegionIntake reports whether a process of a build before LegionStateIntake is in the
 // fleet: a server_processes row at legion_state_intake 0 that has heartbeated within
-// store.OwnerLockLegacyWindow of the database's now(), the window in which the owner lock counts a
-// row of an earlier build, so until that row is deregistered or pruned (PruneAge).
+// store.OwnerLockLegacyWindow of the database's now(), the same duration as PruneAge.
+// It stops counting when its heartbeat leaves that window or it is deregistered; no prune is needed.
 func EarlierLegionIntake(ctx context.Context, pool *store.Pool) (bool, error) {
 	return earlierInFleet(ctx, pool, selectEarlierLegionIntake, "read whether a Dispatch process of an earlier build is in the fleet")
 }
@@ -227,10 +222,9 @@ func EarlierLegionIntake(ctx context.Context, pool *store.Pool) (bool, error) {
 // while such a process is in the fleet (EarlierKeywordSpecVectors).
 const KeywordSpecVectors = 1
 
-// selectEarlierKeywordSpecVectors is the owner lock's fleet read of an earlier build
-// (public.owner_lock_fleet_read, migration 20261115200014): a server_processes row whose heartbeat
-// is within $1 seconds of the database's now() and whose keyword registration reads 0, either
-// because it has no row in server_process_keyword_spec_vectors or because that row holds 0.
+// selectEarlierKeywordSpecVectors finds a server_processes row whose heartbeat is within $1
+// seconds of the database's now() and whose keyword registration reads 0, either because it has
+// no row in server_process_keyword_spec_vectors or because that row holds 0.
 const selectEarlierKeywordSpecVectors = `
 	select exists (
 		select from server_processes
@@ -239,17 +233,17 @@ const selectEarlierKeywordSpecVectors = `
 
 // EarlierKeywordSpecVectors reports whether a process whose keyword registration reads 0 (no
 // row, or a row at 0) has heartbeated within store.OwnerLockLegacyWindow of the database's now(),
-// the window in which the owner lock counts a row of an earlier build, so until that row is
-// deregistered or pruned (PruneAge). A build that registered only the unused
+// the same duration as PruneAge. It stops counting when its heartbeat leaves that window or it is
+// deregistered; no prune is needed. A build that registered only the unused
 // server_processes.keyword_spec_vectors column also has no registration row and counts here.
 func EarlierKeywordSpecVectors(ctx context.Context, db store.Queryer) (bool, error) {
 	return earlierInFleet(ctx, db, selectEarlierKeywordSpecVectors,
 		"read whether a Dispatch process of a build that reads no narrowed keyword version is in the fleet")
 }
 
-// earlierInFleet answers query, an owner lock's fleet read of an earlier build
-// (selectEarlierLegionIntake, selectEarlierKeywordSpecVectors), over store.OwnerLockLegacyWindow,
-// through db; a failed read's error starts with what, which names the read.
+// earlierInFleet answers query, a fleet read of an earlier build (selectEarlierLegionIntake,
+// selectEarlierKeywordSpecVectors), over store.OwnerLockLegacyWindow, through db; a failed read's
+// error starts with what, which names the read.
 func earlierInFleet(ctx context.Context, db store.Queryer, query, what string) (bool, error) {
 	var earlier bool
 	if err := db.QueryRow(ctx, query, store.OwnerLockLegacyWindow.Seconds()).Scan(&earlier); err != nil {
@@ -569,17 +563,16 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 // heartbeat. The second result is a failure to reach a decision. The caller commits.
 //
 // The row names this build's owner lock protocol, store.OwnerLockProtocol, which no Instance
-// carries: the column's default, 0, is an earlier build's, whose insert takes the owner lock gate
-// and stamps the earlier build's mark (migration 20261115200014), which a registration of this
-// build must never do. It names this build's Legion state intake, LegionStateIntake, as well: the
-// column's default, 0, is an earlier build's, which legion's startBlocked reads
-// (EarlierLegionIntake). In the same statement, fed by the registry row, it writes the process's
-// feature rows in server_process_rank_lock_order, server_process_keyword_spec_vectors,
-// server_process_excerpts_owed_by_document, server_process_comment_posts and, for a print-enabled
-// Instance, server_process_mergeable_barriers. A process with no rank row records no rank lock
-// order; one with no keyword row reads as 0; one with no excerpt row reads refs alone; one with no
-// comment posts row still writes messages (EarlierCommentPosts); one with no barrier row requires
-// no mergeability cutoff. Feature tables avoid locking the registry that every page reads.
+// carries: the database refuses the column's default, 0. The row also names this build's Legion
+// state intake, LegionStateIntake. That column's default, 0, is an earlier build's, which
+// legion's startBlocked reads (EarlierLegionIntake). In the same statement, fed by the registry
+// row, it writes the process's feature rows in server_process_rank_lock_order,
+// server_process_keyword_spec_vectors, server_process_excerpts_owed_by_document,
+// server_process_comment_posts and, for a print-enabled Instance,
+// server_process_mergeable_barriers. A process with no rank row records no rank lock order; one
+// with no keyword row reads as 0; one with no excerpt row reads refs alone; one with no comment
+// posts row still writes messages (EarlierCommentPosts); one with no barrier row requires no
+// mergeability cutoff. Feature tables avoid locking the registry that every page reads.
 func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {
 	live, err := Live(ctx, tx)
 	if err != nil {

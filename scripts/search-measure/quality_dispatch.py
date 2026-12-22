@@ -253,7 +253,7 @@ class ItemReads:
             seed = self.seeded.get(key)
             return ItemMetadata(seed["owner"] if seed else None, None)
         if kind in ("comment", "message", "ask"):
-            row = self._record(row, kind)
+            row = self.record(row, kind)
         if kind == "issue":
             owner = identifier
         else:
@@ -304,7 +304,7 @@ class ItemReads:
         return f"{key} [{row['status']}]: {row['title']}"
 
     @staticmethod
-    def _record(row, kind):
+    def record(row, kind):
         return row["comment" if kind == "message" else kind]
 
     def _build_text(self, kind, identifier, path, block_id):
@@ -324,7 +324,7 @@ class ItemReads:
             text = self._row(path + "/text")["markdown"]
             excerpt = _block_excerpt(text, self._row(path + "/blocks"), block_id) if block_id else text[:1500]
             return title, excerpt
-        record = self._record(row, kind)
+        record = self.record(row, kind)
         owner, project = record.get("issue_key"), None
         if not owner and record.get("artifact_id"):
             artifact = self._row(self._item_path(f"doc:{record['artifact_id']}"))

@@ -575,7 +575,7 @@ func (s *server) goingWithdrawal(ctx context.Context, requestID string, state go
 // rows, which the verdict reads as one. Each row names the post's comment alone: a message is a
 // moved post, whose comment has its id, and the mirror writes the row of its message
 // (going_request_posts_mirror).
-func (s *server) recordGoingPosts(ctx context.Context, requestID string, hits []going.Hit, texts map[string]string) error {
+func (s *server) recordGoingPosts(ctx context.Context, requestID string, hits []going.Hit, texts map[string]going.Body) error {
 	var posts []string
 	for _, hit := range hits {
 		if _, given := texts[hit.Key()]; !given {

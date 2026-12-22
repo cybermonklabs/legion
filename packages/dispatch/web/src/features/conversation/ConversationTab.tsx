@@ -626,9 +626,11 @@ export const ConversationTab = memo(function ConversationTab({
       composerSending,
       isClosed,
       issueArtifacts,
+      readAskThreadSeedTime: () =>
+        queryClient.getQueryState(["asks", issueKey, "thread"])?.dataUpdatedAt,
       viewerLogin,
     }),
-    [actions, composerSending, isClosed, issueArtifacts, viewerLogin]
+    [actions, composerSending, isClosed, issueArtifacts, issueKey, queryClient, viewerLogin]
   );
   // Each card's props, as this render defines them (`DrawnTurns`).
   const turnProps = (item: Conversation): ConversationTurnProps => {
@@ -639,7 +641,6 @@ export const ConversationTab = memo(function ConversationTab({
         comment !== undefined && commentActions.actionFailure?.id === comment.root.id
           ? commentActions.actionFailure
           : undefined,
-      asksUpdatedAt: item.kind === "ask" ? asks.dataUpdatedAt : 0,
       current,
       currentReplyId: current ? focus?.replyId : undefined,
       editingCommentId: comment === undefined ? undefined : editingIn.get(comment.root.id),

@@ -780,12 +780,24 @@ export function takeDirectPost(commentID: string, attempt: number, actor: Actor)
   );
 }
 
+/** What a read of a session's answers that names no `after` answers: the document's success less
+ *  its arm for a read after a cursor (`SessionAnswersChanges`, which carries `changed`), since only
+ *  a read that names `after` is answered that. */
+export type SessionAnswersRead = Exclude<
+  Result<"/api/v1/agents/{session_id}/answers", "get">,
+  { changed: unknown }
+>;
+
 /** What people wrote that Dispatch delivered to one session (`GET
  *  /api/v1/agents/{session_id}/answers`): read from the events whose published_destinations hold
  *  the session's own topic, so an item is there once the outbox has recorded the batch that
- *  published it there. */
+ *  published it there. It names no `after`, so it is answered the whole list (SessionAnswersRead). */
 export function listSessionAnswers(sessionID: string, options: ApiOptions = {}) {
-  return get("/api/v1/agents/{session_id}/answers", { params: { session_id: sessionID } }, options);
+  return getAnswering<SessionAnswersRead, "/api/v1/agents/{session_id}/answers">(
+    "/api/v1/agents/{session_id}/answers",
+    { params: { session_id: sessionID } },
+    options
+  );
 }
 
 export function createIssue(input: Body<"/api/v1/issues", "post">, options: ApiOptions = {}) {

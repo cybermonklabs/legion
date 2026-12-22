@@ -67,6 +67,8 @@ var AskOpeningWriterCensus = map[string]string{
 	// The moved posts' fixture writes the ask of an Ask Rewrite side question into a test's own
 	// database, which no person's approval reads.
 	"SeedMessageShapes": "internal/dispatch/store/storetest/message_shapes.go",
+	// Loads historical asks into owners inserted in the same offline transaction.
+	"writeEvalAsks": "going/eval/write.go",
 }
 
 // AskOpeningChangeCensus is every function that builds a change of an ask's answer state that can

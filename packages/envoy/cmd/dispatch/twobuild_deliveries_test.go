@@ -652,7 +652,7 @@ func ageOwedDeliveryAttempts(t *testing.T, builds *twoBuilds) {
 func TestThePreviousPublisherSendsANewAttemptAfterItsClaimLapses(t *testing.T) {
 	t.Parallel()
 	build := openPreviousBuild(t)
-	oldSchema := soloDatabase(t, "delivery intents capability "+build.dir, build.executable())
+	oldSchema := soloDatabase(t, build.executable())
 	if hasTable(t, oldSchema, "delivery_intents") {
 		t.Skipf("previous build %s already has delivery intents; its sweep is not the pre-intent sender", shortCommit(build.commit))
 	}

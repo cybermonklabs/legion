@@ -187,20 +187,26 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id str
 	if run.waiting, err = s.waitingAskRewriteQuestion(ctx, tx, ask.ID); err != nil {
 		return askRewriteAnswer{}, project, true, err
 	}
+	var questionComment *string
+	if run.waiting != nil {
+		questionComment = &run.waiting.post
+	}
 	// The run takes the row unless a fresh run holds it: a request while one runs is answered
 	// that run's state and starts nothing. A run older than the bound is one a stopped process
-	// left, which a new run replaces. Every column a run writes starts empty, so nothing of the run
-	// before reaches this one's card or record.
+	// left, which a new run replaces. Every column a run writes but question_comment starts empty,
+	// so nothing of the run before reaches this one's card or record. question_comment takes the
+	// side question still out, in the transaction that found it waiting, so the row the next press
+	// reads it from (waitingAskRewriteQuestion) names it whatever becomes of this run.
 	err = tx.QueryRow(ctx, `
-		insert into ask_rewrites (ask_id, run, state, asked_by, original)
-		values ($1, $2, 'rewriting', $3, $4)
+		insert into ask_rewrites (ask_id, run, state, asked_by, original, question_comment)
+		values ($1, $2, 'rewriting', $3, $4, $6)
 		on conflict (ask_id) do update
 		set run = excluded.run, state = 'rewriting', asked_by = excluded.asked_by, original = excluded.original,
-			question_comment = null, reason = null, calls = '[]', started_at = now(), finished_at = null,
+			question_comment = excluded.question_comment, reason = null, calls = '[]', started_at = now(), finished_at = null,
 			first_text_at = null, refined_at = null
 		where ask_rewrites.state <> 'rewriting' or ask_rewrites.started_at <= now() - $5::interval
 		returning started_at`,
-		ask.ID, run.run, encodedPerson, encodedOriginal, intervalOf(askRewriteBound())).Scan(&run.started)
+		ask.ID, run.run, encodedPerson, encodedOriginal, intervalOf(askRewriteBound()), questionComment).Scan(&run.started)
 	if errors.Is(err, pgx.ErrNoRows) {
 		running, err := s.runningAskRewrite(ctx, tx, ask.ID)
 		return askRewriteAnswer{AskID: ask.ID, Rewrite: running}, project, true, err
@@ -531,17 +537,17 @@ type sideAnswer struct {
 // not live would hold the run for the whole wait and answer nothing. The question goes as a direct
 // post from Dispatch to that session, kept on its own conversation, whose text names the ask by
 // its address, so the reference graph links the two; the session's answer is kept in the same
-// conversation. A run that finds an earlier run's question still waiting (askRewriteRun.waiting)
-// sends none and waits for the answer to that one until that question's wait ends. The lookup and
-// the send run on ctx and the wait for the answer on waiting, until deadline. It answers the
-// channel the goroutine sends its one sideAnswer on, the zero sideAnswer where no question goes
-// out.
+// conversation. A run that finds an earlier run's question still waiting (askRewriteRun.waiting),
+// which its row names from its start (startAskRewrite), sends none and waits for the answer to
+// that one until that question's wait ends. The lookup and the send run on ctx and the wait for
+// the answer on waiting, until deadline. It answers the channel the goroutine sends its one
+// sideAnswer on, the zero sideAnswer where no question goes out.
 func (s *server) askRewriteSideQuestion(ctx, waiting context.Context, run askRewriteRun, subject reviewer.Subject, deadline time.Time) <-chan sideAnswer {
 	answers := make(chan sideAnswer, 1)
 	s.detached.Go(func() {
 		switch {
 		case run.waiting != nil:
-			answers <- s.awaitRewriteSideQuestion(ctx, waiting, run, subject.Writer, run.waiting.post, run.waiting.question, run.waiting.deadline)
+			answers <- s.awaitRewriteAnswer(waiting, subject.Writer, *run.waiting)
 		case s.sideQuestionSession(ctx, subject.Writer):
 			answers <- s.sendRewriteSideQuestion(ctx, waiting, run, subject, deadline)
 		default:
@@ -552,26 +558,32 @@ func (s *server) askRewriteSideQuestion(ctx, waiting context.Context, run askRew
 }
 
 // sendRewriteSideQuestion is askRewriteSideQuestion's goroutine where it asks: the question posted
-// (postRewriteSideQuestion), and its answer awaited (awaitRewriteSideQuestion).
+// (postRewriteSideQuestion), and its answer awaited (awaitRewriteAnswer). The run's row names the
+// question in the transaction that stores the post, so a press that can find the question sent
+// finds it waiting too (waitingAskRewriteQuestion) and asks no second one.
 func (s *server) sendRewriteSideQuestion(ctx, waiting context.Context, run askRewriteRun, subject reviewer.Subject, deadline time.Time) sideAnswer {
 	question, err := reviewer.RewriteQuestion(s.askAddress(ctx, run.askID), subject.Text)
 	if err != nil {
 		slog.Warn("dispatch: write a rewrite's side question", "ask", run.askID, "error", err)
 		return sideAnswer{}
 	}
-	post, err := s.postRewriteSideQuestion(ctx, subject.Writer, question)
+	post, err := s.postRewriteSideQuestion(ctx, run, subject.Writer, question)
 	if err != nil {
+		// A send that failed after the post's commit leaves the post stored with an attempt the
+		// delivery sweep sends, and the row naming it, so a later press within its wait joins it
+		// rather than asking again; this run reads no answer.
 		slog.Warn("dispatch: send a rewrite's side question", "ask", run.askID, "error", err)
 		return sideAnswer{}
 	}
-	return s.awaitRewriteSideQuestion(ctx, waiting, run, subject.Writer, post, question, deadline)
+	return s.awaitRewriteAnswer(waiting, subject.Writer, waitingSideQuestion{post: post, question: question, deadline: deadline})
 }
 
 // postRewriteSideQuestion writes question as Dispatch's reviewer's direct post to writer, sent
-// btw, which wants an answer, in a transaction of its own (queueDirectPost), and answers the post's
-// id: the outbox relays its attempt after the commit. The question takes the comment routes'
-// bound on a body (itemblocks.Check).
-func (s *server) postRewriteSideQuestion(ctx context.Context, writer, question string) (string, error) {
+// btw, which wants an answer, with run's row naming it (ask_rewrites.question_comment), in a
+// transaction of its own (queueDirectPost), and answers the post's id: the outbox relays its
+// attempt after the commit. The question takes the comment routes' bound on a body
+// (itemblocks.Check).
+func (s *server) postRewriteSideQuestion(ctx context.Context, run askRewriteRun, writer, question string) (string, error) {
 	question = pmdoc.LineFeeds(question)
 	if err := blockBoundError(itemblocks.Check("body", question)); err != nil {
 		return "", err
@@ -593,6 +605,12 @@ func (s *server) postRewriteSideQuestion(ctx context.Context, writer, question s
 	if err != nil {
 		return "", err
 	}
+	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		b.Queue("", `update ask_rewrites set question_comment = $3 where ask_id = $1 and run = $2`, run.askID, run.run, post.ID)
+		return nil
+	}); err != nil {
+		return "", err
+	}
 	if s.beforeDeliveryCommit != nil {
 		if err := ledger.AfterWrites(func(*store.WriteBatch) error {
 			return s.beforeDeliveryCommit(ctx, tx, deliveryWrite{PostKind: model.IntentPostComment, PostID: post.ID, IntentIDs: intents})
@@ -607,15 +625,10 @@ func (s *server) postRewriteSideQuestion(ctx context.Context, writer, question s
 	return post.ID, nil
 }
 
-// awaitRewriteSideQuestion keeps post, the side question asked as question, on the run's row
-// (ask_rewrites.question_comment), and waits on waiting until deadline for writer's answer to it.
-func (s *server) awaitRewriteSideQuestion(ctx, waiting context.Context, run askRewriteRun, writer, post, question string, deadline time.Time) sideAnswer {
-	if _, err := s.deps.Store.Pool.Exec(ctx, `
-		update ask_rewrites set question_comment = $3 where ask_id = $1 and run = $2`, run.askID, run.run, post); err != nil {
-		slog.Warn("dispatch: record a rewrite's side question", "ask", run.askID, "error", err)
-	}
-	answer := reviewer.Answer{Question: question, Text: s.awaitSideAnswer(waiting, post, writer, deadline)}
-	return sideAnswer{answer: answer, post: post}
+// awaitRewriteAnswer waits on waiting, until asked's wait ends, for writer's answer to asked.
+func (s *server) awaitRewriteAnswer(waiting context.Context, writer string, asked waitingSideQuestion) sideAnswer {
+	answer := reviewer.Answer{Question: asked.question, Text: s.awaitSideAnswer(waiting, asked.post, writer, asked.deadline)}
+	return sideAnswer{answer: answer, post: asked.post}
 }
 
 // awaitSideAnswer waits until deadline for session's first post in the thread of the direct post

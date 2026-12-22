@@ -260,9 +260,12 @@ starts. When the list leaves older items out, its last line says how many; `disp
 reads them all. The request waits at most 800 ms for the list and carries the last one read when
 Dispatch does not answer.
 
-The server holds every write to a size, refuses rather than truncates, and names what passed the
-bound; `dispatch limits` prints every bound the server you write to holds, and no command carries
-a bound of its own:
+`dispatch ask` limits the submitted question to 1,000 UTF-16 units, not counting options or
+references and images the command appends. When the question offers choices, give each choice
+its own `--option` so the reader can select it. A free-text question needs no options.
+
+The server applies separate size limits. It refuses rather than truncates and names the limit
+the write exceeded. `dispatch limits` prints the limits of the server you write to:
 
 - an ask's question and its options together are at most 32,000 characters, with at most eight
   options;
@@ -283,7 +286,7 @@ To show a picture inline, pass its local path with `--image` on `dispatch commen
 `dispatch message` or `dispatch ask` (PNG, JPEG, GIF or WebP, at most 25 MiB each), once per
 picture. The command uploads it to the issue — to the project for a comment or ask on a project
 document, and to the direct conversation, `dispatch://agent/<session id>`, for a post in one — and
-appends one `![<file name>](dispatch://…@vN)` line per picture, which counts toward the caps above.
+appends one `![<file name>](dispatch://…@vN)` line per picture. These lines count toward the server's limits.
 `dispatch doc-read` and `dispatch read` write the pictures they return to files and print each
 one's path; `dispatch read` returns the pictures the messages, asks and comments it shows embed,
 newest first, at most eight and 10 MiB per read. A picture over 3,750,000 bytes (5 MB once

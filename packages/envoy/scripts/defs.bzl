@@ -436,7 +436,7 @@ for set in "$@"; do
     cp -- "$edited" "$out/$set/$name"
   done
   (cd "$work/src/packages/envoy" &&
-    "$go" build -trimpath -buildvcs=false -ldflags "-X main.buildCommit=$stamp" -o "$out/$set/envoy-dispatch" ./cmd/dispatch)
+    "$go" build -tags testhooks -trimpath -buildvcs=false -ldflags "-X main.buildCommit=$stamp" -o "$out/$set/envoy-dispatch" ./cmd/dispatch)
 done
 """
 
