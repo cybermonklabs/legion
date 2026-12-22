@@ -3,7 +3,6 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "pulumitest",
     srcs = [
-        "heldport.go",
         "mocks.go",
         "pulumitest.go",
     ],

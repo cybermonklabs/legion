@@ -1,0 +1,23 @@
+kind: Fixed
+body: |-
+  The listener's GitHub payloads now carry GitHub's ids of the repository beside its owner/name:
+  `repository_id` (the numeric id) and `repository_node_id` (the GraphQL node id), in the payload
+  of every webhook delivery that names a repository (pull requests, reviews, comments, finished
+  Actions jobs, workflow runs, merge groups, issues, pushes and repository events), and in the
+  marker that stands for a CI delivery too large to store whole (a check run's, a check suite's, a
+  status's, a job's or a run's). A renamed repository keeps both ids under its new name, and a
+  repository made later under an old name has its own, so a reader can tell the two apart; before,
+  the payload named the repository by owner/name alone. Migration
+  `20261222101353_github_repository_ids`, which Dispatch applies at boot with the store's other
+  migrations, adds the columns `repository_id` and `repository_node_id` to
+  `events.github_deliveries` and `events.github_deliveries_public`, read from each stored payload:
+  its own two fields, or, in a CI delivery's copy (GitHub's body whole), its `repository.id` and
+  `repository.node_id` (0 and empty for a payload an older listener published). It also makes
+  `events.github_deliveries_public` as migration `20261222123001_github_deliveries_named_repository`
+  makes it, with the same `named_repository` column, so whichever of the two a store applies last
+  leaves that view's filter in place: a CI copy or marker of a private project's repository, and a
+  GitHub row that names no repository, are not shown to `legion_reader`. The timeline's
+  `events.pull_request_deliveries` still keys a pull request by owner/name (REFERENCE.md says why).
+time: 2026-12-22T10:18:26Z
+custom:
+    Issue: INFRA-979

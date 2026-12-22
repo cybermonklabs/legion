@@ -118,6 +118,7 @@ CONTAINER_PARTS = {
         "TestEachVisitNamesItsWorkflowVersion",
         "TestGithubRefusedHourlyGivesTheRowsOfOneInstantWhicheverViewReadsTheClockFirst",
         "TestTheMigrationKeepsTheStoredVisibilityUntilTheNextSnapshot",
+        "TestTwoRepositoriesOfOneNameReadAsTwo",
     ],
     "telemetry_containers_versions_blockers_test": [
         "TestLegionReaderReadsTheVersionsPromptsAndWaitsOfAPublicProjectAlone",
@@ -171,6 +172,7 @@ go_test(
         "github_deliveries_public_test.go",
         "github_rate_example_test.go",
         "github_rate_test.go",
+        "github_repository_ids_test.go",
         "github_use_instant_test.go",
         "github_use_test.go",
         "no_loss_test.go",
