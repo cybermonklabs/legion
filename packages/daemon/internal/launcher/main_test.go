@@ -101,7 +101,7 @@ func TestMain(m *testing.M) {
 	}
 	for _, name := range helperChildVariables {
 		if os.Getenv(name) != "" {
-			os.Exit(m.Run())
+			os.Exit(testwait.Run(m))
 		}
 	}
 	fixtureenv.MustGuard(guardKeep...)
@@ -111,7 +111,7 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 	}
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
 }
 
 // childRaceOptions is the GORACE every child this test binary starts runs under: options, the
