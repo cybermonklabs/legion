@@ -71,6 +71,7 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 		tokenStarted  bool
 		lapseAtClaim  bool
 		endBeforeCall bool
+		outage        string
 	}{
 		{name: "cookie_started", lapseAtClaim: true},
 		{name: "ended_approver", tokenStarted: true, endBeforeCall: true},
@@ -78,6 +79,8 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 		// Claim while the confirmation is fresh so a refusal at claim cannot hide
 		// the separate failure when a worker calls an already delivered row.
 		{name: "token_started_call", tokenStarted: true},
+		{name: "issuer_unavailable_at_claim", tokenStarted: true, lapseAtClaim: true, outage: "claim"},
+		{name: "issuer_unavailable_at_call", tokenStarted: true, outage: "call"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w, issuer := newRenewableCommandWitness(t)
@@ -167,6 +170,24 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 				lapse("after approval, before claim")
 				refreshes++
 			}
+			requireUnavailable := func(stage string, err error) {
+				t.Helper()
+				var refusal *agentwire.Error
+				if !errors.As(err, &refusal) || refusal.Code != agentwire.CodeSignInUnavailable {
+					t.Fatalf("%s: got %v, want temporary sign-in refusal", stage, err)
+				}
+				requireMembership(stage, true)
+				w.unchanged(t, before)
+			}
+			if tc.outage == "claim" {
+				issuer.FailToken(http.StatusServiceUnavailable, "")
+				claim, err := client.Claim(ctx, agentwire.ClaimRequest{Instance: "unavailable-issuer"})
+				requireUnavailable("claim during an issuer outage", err)
+				if claim.Run != nil {
+					t.Fatal("claim released approved rows during an issuer outage")
+				}
+				issuer.FailToken(0, "")
+			}
 			run, step := claimCommandRows(t, client, started, []int{0})
 			wantRow := agentwire.PlanRow{Plan: 1, Row: 0}
 			row := run.Rows[0]
@@ -187,10 +208,15 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 				lapse("after claim, before the approved call")
 				refreshes++
 			}
-			result, err := client.Call(ctx, agentwire.CallRequest{
-				Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1, Kind: agentwire.KindRoute,
-				Row: &wantRow, Tool: change.Tool, Arguments: change.Arguments,
-			})
+			call := agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1,
+				Kind: agentwire.KindRoute, Row: &wantRow, Tool: change.Tool, Arguments: change.Arguments}
+			if tc.outage == "call" {
+				issuer.FailToken(http.StatusServiceUnavailable, "")
+				_, err := client.Call(ctx, call)
+				requireUnavailable("approved call during an issuer outage", err)
+				issuer.FailToken(0, "")
+			}
+			result, err := client.Call(ctx, call)
 			if tc.endBeforeCall {
 				var refusal *agentwire.Error
 				if !errors.As(err, &refusal) || (refusal.Code != agentwire.CodeWriteNotApproved &&
