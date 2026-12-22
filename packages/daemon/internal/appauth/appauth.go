@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/cipherappops"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/httpoutage"
 
@@ -191,11 +192,12 @@ type Manager struct {
 	client  *http.Client
 	// noRedirect is client following no redirect, so a 3xx is the answer the caller reads
 	// (InstalledUnder).
-	noRedirect *http.Client
-	now        func() time.Time
-	stderr     io.Writer
-	log        *slog.Logger
-	counter    *githubrate.Counter
+	noRedirect    *http.Client
+	now           func() time.Time
+	stderr        io.Writer
+	log           *slog.Logger
+	counter       *githubrate.Counter
+	appOperations map[AppRole]*cipherappops.Client
 
 	mu                sync.Mutex
 	leases            map[scope]Lease
@@ -305,6 +307,18 @@ func New(apps config.GitHubApps, options Options) *Manager {
 	if log == nil {
 		log = slog.Default()
 	}
+	var appOperations map[AppRole]*cipherappops.Client
+	for i, app := range [2]config.GitHubApp{apps.Implement, apps.Review} {
+		if i == 1 && apps.OneAppForBothRoles {
+			break
+		}
+		if app.TokenCommand != "" && app.AppOperationsURL != "" {
+			if appOperations == nil {
+				appOperations = make(map[AppRole]*cipherappops.Client, 2)
+			}
+			appOperations[Roles[i]] = newAppOperationsClient(app)
+		}
+	}
 	root, stop := context.WithCancel(context.Background())
 	return &Manager{
 		root:                 root,
@@ -317,6 +331,7 @@ func New(apps config.GitHubApps, options Options) *Manager {
 		stderr:               stderr,
 		log:                  log,
 		counter:              options.Counter,
+		appOperations:        appOperations,
 		leases:               map[scope]Lease{},
 		pending:              map[scope]*pendingLease{},
 		installations:        map[AppRole]map[string]string{},
@@ -790,8 +805,8 @@ type Source interface {
 // In token mode each call waits for the command's run under its own context for at most
 // installationReadLimit, and runTokenCommand's doc holds every rule of that run.
 //
-// AppLogin in token mode reads the same scope, so a login read and a call here share one run and
-// what is kept of it; anyInstallation says what that means for the boot's key proof.
+// Without an App operations endpoint, AppLogin in token mode reads the same scope, so a login
+// read and a call here can join the same command run.
 func (m *Manager) InstalledOwners(ctx context.Context, role AppRole) ([]string, error) {
 	role = m.entryRole(role)
 	app, err := m.app(role)
@@ -817,6 +832,26 @@ func (m *Manager) InstalledOwners(ctx context.Context, role AppRole) ([]string, 
 	case <-ctx.Done():
 		return nil, waitEnded(ctx, fmt.Sprintf("the read of the %s App's installations", role))
 	}
+}
+
+// BootInstalledOwners proves App-level discovery without asking for a grant of every
+// installation token. Runtime bundles still use InstalledOwners, where the release's scope
+// rather than the list of all installations decides which owners the role can serve.
+func (m *Manager) BootInstalledOwners(ctx context.Context, role AppRole) ([]string, error) {
+	role = m.entryRole(role)
+	client := m.appOperations[role]
+	if client == nil {
+		return m.InstalledOwners(ctx, role)
+	}
+	app, err := m.app(role)
+	if err != nil {
+		return nil, err
+	}
+	listed, err := listCipherInstallations(ctx, client, app.AppID)
+	if err != nil {
+		return nil, err
+	}
+	return m.holdInstallations(role, standing(listed.Installations)), nil
 }
 
 // installationReadLimit bounds the one installation read every overlapping caller of an App
@@ -950,21 +985,25 @@ type AppInstallations struct {
 	Installations []ListedInstallation
 }
 
-// ListInstallations is role's App as its own JWT reads it, for a reader that must account for
-// every installation GitHub lists whatever the project serves: the daemon's rate reading
-// (internal/daemon), which writes a line for each. Unlike InstalledOwners it keeps a suspended
-// installation, marked so, since GitHub lists it, and it names each installation's id. What it
-// read replaces the ids held for every role of this App and drops leases of replaced
-// installations (holdInstallations), so the next ReadToken reaches the installation GitHub lists
-// now. An App on token_command holds no key to sign the JWT with, and is refused.
-//
-// The slug is the one GitHub lists the installations with (app_slug), read at every call rather
-// than kept, so an App renamed while the daemon runs is named by its new slug at the next list;
-// GET /app is read for it only when the list names none, an empty list among them.
+// ListInstallations reads the full App-level list for the rate reader, including suspended
+// installations. The list's slug follows an App rename; if absent, GET /app supplies it.
 func (m *Manager) ListInstallations(ctx context.Context, role AppRole) (AppInstallations, error) {
 	app, err := m.app(role)
 	if err != nil {
 		return AppInstallations{}, err
+	}
+	if client := m.appOperations[m.entryRole(role)]; client != nil {
+		listed, err := listCipherInstallations(ctx, client, app.AppID)
+		if err != nil {
+			return AppInstallations{}, err
+		}
+		if listed.Slug == "" {
+			if listed.Slug, err = cipherAppSlug(ctx, client, app.AppID); err != nil {
+				return AppInstallations{}, err
+			}
+		}
+		m.holdInstallations(role, standing(listed.Installations))
+		return listed, nil
 	}
 	if app.TokenCommand != "" {
 		return AppInstallations{}, fmt.Errorf("the %s App is on %s and holds no key to list its installations under", role, m.tokenCommandField(role))
@@ -989,7 +1028,8 @@ func (m *Manager) ListInstallations(ctx context.Context, role AppRole) (AppInsta
 // listInstallations is every installation GET /app/installations lists under jwt, every page of
 // it, in GitHub's order, and the App's slug as the first installation that names one lists it
 // (app_slug): every installation of one App names that App's slug, "" where none names one.
-func (m *Manager) listInstallations(ctx context.Context, jwt string) (listed []ListedInstallation, slug string, _ error) {
+func (m *Manager) listInstallations(ctx context.Context, jwt string) ([]ListedInstallation, string, error) {
+	var list AppInstallations
 	for page := 1; ; page++ {
 		endpoint, err := url.Parse(m.baseURL + "/app/installations")
 		if err != nil {
@@ -1015,42 +1055,54 @@ func (m *Manager) listInstallations(ctx context.Context, jwt string) (listed []L
 		if err != nil {
 			return nil, "", err
 		}
-		var payload []struct {
-			ID      json.RawMessage `json:"id"`
-			AppSlug string          `json:"app_slug"`
-			Account struct {
-				Login string `json:"login"`
-			} `json:"account"`
-			Permissions map[string]any `json:"permissions"`
-			SuspendedAt *string        `json:"suspended_at"`
+		count, err := appendInstallations(&list, body, "")
+		if err != nil {
+			return nil, "", err
 		}
-		if err := json.Unmarshal(body, &payload); err != nil {
-			return nil, "", fmt.Errorf("GitHub App installation discovery returned an invalid response")
-		}
-		for _, installation := range payload {
-			id, err := installationID(installation.ID)
-			if installation.SuspendedAt != nil {
-				// A suspended installation serves nothing, so nothing GitHub lists of it fails the
-				// listing, as discovery skipped it before reading it: one with an id is listed,
-				// its account possibly empty, for the rate reading's line, and one with none,
-				// which no line could name, is left out.
-				if err == nil {
-					listed = append(listed, ListedInstallation{ID: id, Owner: installation.Account.Login, Suspended: true, Permissions: accessNamed(installation.Permissions)})
-				}
-				continue
-			}
-			if err != nil || installation.Account.Login == "" {
-				return nil, "", fmt.Errorf("GitHub App installation discovery returned an invalid installation account")
-			}
-			if slug == "" {
-				slug = installation.AppSlug
-			}
-			listed = append(listed, ListedInstallation{ID: id, Owner: installation.Account.Login, Permissions: accessNamed(installation.Permissions)})
-		}
-		if len(payload) < 100 {
-			return listed, slug, nil
+		if count < 100 {
+			return list.Installations, list.Slug, nil
 		}
 	}
+}
+
+func appendInstallations(list *AppInstallations, body []byte, appID string) (int, error) {
+	var payload []struct {
+		ID      json.RawMessage `json:"id"`
+		AppID   json.RawMessage `json:"app_id"`
+		AppSlug string          `json:"app_slug"`
+		Account struct {
+			Login string `json:"login"`
+		} `json:"account"`
+		Permissions map[string]any `json:"permissions"`
+		SuspendedAt *string        `json:"suspended_at"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil || (appID != "" && payload == nil) {
+		return 0, errors.New("GitHub App installation discovery returned an invalid response")
+	}
+	for _, installation := range payload {
+		if appID != "" {
+			listedApp, err := installationID(installation.AppID)
+			if err != nil || listedApp != appID {
+				return 0, fmt.Errorf("GitHub App installation discovery returned an installation not of configured app_id %s", appID)
+			}
+		}
+		id, err := installationID(installation.ID)
+		suspended := installation.SuspendedAt != nil
+		// A suspended installation that has no id cannot be named in a rate reading.
+		if suspended && err != nil {
+			continue
+		}
+		if !suspended && (err != nil || installation.Account.Login == "") {
+			return 0, errors.New("GitHub App installation discovery returned an invalid installation account")
+		}
+		if !suspended && list.Slug == "" {
+			list.Slug = installation.AppSlug
+		}
+		list.Installations = append(list.Installations, ListedInstallation{
+			ID: id, Owner: installation.Account.Login, Suspended: suspended, Permissions: accessNamed(installation.Permissions),
+		})
+	}
+	return len(payload), nil
 }
 
 // accessNamed is each permission of listed whose value is an access GitHub names as text ("read",
