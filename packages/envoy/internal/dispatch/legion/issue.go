@@ -198,18 +198,15 @@ func ChildStartHistory(ctx context.Context, q interface {
 	return started, paused, err
 }
 
-// MergedWorkWaits reports whether project's daemon reports key at PhaseVerifying: its work merged
-// and its close waits until the daemon finds the issue complete. Rows a daemon left after the
-// project's Legion setting was deleted are no daemon's state now (DeleteSettings), so they report
-// nothing.
-func MergedWorkWaits(ctx context.Context, q interface {
+// CloseWaits ignores observations left after the project's daemon setting is removed.
+func CloseWaits(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, project, key string) (bool, error) {
 	var waits bool
 	err := q.QueryRow(ctx, `select exists (
 		select from legion_settings s join legion_current c on c.project = s.project
-		where s.project = $1 and c.issue_key = $2 and c.field = $3 and c.value = to_jsonb($4::text)
-	)`, project, key, FieldPhase, PhaseVerifying).Scan(&waits)
+		where s.project = $1 and c.issue_key = $2 and c.field = $3 and c.value = 'true'::jsonb
+	)`, project, key, FieldCloseWaits).Scan(&waits)
 	return waits, err
 }
 

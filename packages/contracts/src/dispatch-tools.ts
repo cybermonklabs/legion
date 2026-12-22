@@ -1671,11 +1671,14 @@ export const dispatchToolSpecs = [
       "an issue moves each closed issue above it in such a project to in_progress in the same " +
       "write. In a listed Legion tree, a child that has not started or been paused can be moved to todo " +
       "by its managing architect on a proven session. Other agent status changes on those children and " +
-      "agent reopens of closed children are refused with STATUS_WRITE_NOT_PERMITTED. While Legion " +
-      "reports an issue of such a project, root or child, as verifying (its work merged and waits for " +
-      "its checks), only a person or Legion closes it: any agent's done, the controller's too, is " +
-      "refused with STATUS_WRITE_NOT_PERMITTED. Only a person or " +
-      "the project's controller removes the legion label (LEGION_LABEL_NOT_PERMITTED). " +
+      "agent reopens of closed children are refused with STATUS_WRITE_NOT_PERMITTED. In a listed project " +
+      "or below an issue of a listed project, only a person or the issue's proven Legion daemon can close it " +
+      "while that daemon reports the close waits. This includes verification, an open next change with a pull request, the issue's " +
+      "own pull request merged in the current workflow generation, or a person's open request for a next change " +
+      "without a pull request. Dispatch refuses the controller's close too, with STATUS_WRITE_NOT_PERMITTED. " +
+      "A status-only API PATCH with expected_sequence lets the proven daemon undo an earlier close by another " +
+      "agent while the close waits. It can restore only the prior status and cannot override a person's later " +
+      "close of an ancestor. Only a person or the project's controller removes the legion label (LEGION_LABEL_NOT_PERMITTED). " +
       "include_children and unlink_children tell Dispatch what to do with the open issues under " +
       "the issue. Each goes with status alone, with reason when the status is done, and with " +
       "expected_sequence when it is not, and include_children does not go with unlink_children. " +

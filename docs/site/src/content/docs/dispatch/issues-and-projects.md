@@ -78,6 +78,8 @@ it, at any depth and in any project. The deployment lists those projects
   The controller's broker credential must prove its registered session; it does not need `controller_p0` for this write.
   Reopening it also moves each closed ancestor in a listed project to In progress.
   If Legion rolls back its own acceptance close, Dispatch lets that project's daemon restore only the status it closed from.
+  The daemon can also undo another agent's close if Dispatch has since received the daemon's report that the close waits.
+  The undo request names only the prior status and the issue's current event sequence. A person's later close of an ancestor keeps the issue closed.
 
 A parent can stay in Triage, Icebox or Backlog while its children are in work.
 
@@ -88,7 +90,14 @@ Dispatch refuses other agent moves, whether they target one child or include chi
 Only a person or the project's controller can park a Legion child, or move a Legion root to Backlog.
 The controller can do this without permission to set priority P0.
 The daemon still records the work and its completion, but cannot start or resume a child in Triage, Icebox or Backlog.
-While the daemon reports an issue, root or child, as verifying (its work merged and its close waits for its checks), only a person or the daemon closes it: Dispatch refuses Done from anyone else, the controller included.
+Only a person or the issue's proven Legion daemon can close an issue in a listed project or below an issue in a listed project while the daemon reports that its close waits.
+Dispatch refuses the controller's close too. The daemon reports that a close waits in four cases:
+
+- The issue is in verification.
+- The issue's open next change has an open or merged pull request.
+- The issue's own pull request merged in the current workflow generation.
+- A person's request for a next change is open and has no pull request yet.
+
 Removing the `legion` label from any issue also needs a person or the project's controller.
 To see why a Todo child has not started, read `start_wait` in `GET /api/v2/issues/{key}?include=legion`.
 When the daemon reports a hold, `start_hold_reason` gives its reason, such as `design_gate` for a hold on approval.

@@ -202,12 +202,13 @@ type stateChange struct {
 
 // The fields a change event names (packages/contracts' legionStateChange).
 const (
-	changePhase     = "phase"
-	changeTree      = "tree"
-	changeSlot      = "slot"
-	changeWaitingOn = "waitingOn"
-	changeClaim     = "claim"
-	changeStepRole  = "stepRole"
+	changePhase      = "phase"
+	changeCloseWaits = "closeWaits"
+	changeTree       = "tree"
+	changeSlot       = "slot"
+	changeWaitingOn  = "waitingOn"
+	changeClaim      = "claim"
+	changeStepRole   = "stepRole"
 )
 
 // decodeStateMessage decodes one message's envelope, unless keying decoded it already, and its
@@ -359,6 +360,12 @@ func changeObservation(issue string, change stateChange) (observation Observatio
 			stepRole = *role
 		}
 		observation.Field, observation.Value = FieldStepRole, stepRoleValue(stepRole)
+	case changeCloseWaits:
+		var waits bool
+		if err := decodeNew(change.New, &waits); err != nil {
+			return Observation{}, false, err
+		}
+		observation.Field, observation.Value = FieldCloseWaits, closeWaitsValue(waits)
 	default:
 		return Observation{}, false, nil
 	}

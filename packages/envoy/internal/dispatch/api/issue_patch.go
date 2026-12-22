@@ -717,8 +717,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			if err != nil {
 				return issueWriteResult{}, err
 			}
-			// The daemon's undo of its own acceptance close that a person's later close of an
-			// ancestor supersedes writes nothing: it answers the issue as it stands.
+			// The daemon's undo of a close that a person's later close of an ancestor supersedes
+			// writes nothing: it answers the issue as it stands.
 			if reopen == reopenUndoKept {
 				return issueWriteResult{issue: before, previousLastSeq: before.LastSeq}, nil
 			}

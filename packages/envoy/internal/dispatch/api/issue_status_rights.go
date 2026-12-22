@@ -12,16 +12,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 const childStatusRightsText = "In projects the parent-status rule lists, a status change on a child Legion runs " +
 	"needs a person (a person's own credential, not a person's pod token), the child's proven project controller, " +
 	"or (while it is still unstarted and unpaused) a proven architect above it in its Legion tree setting it to todo. " +
 	"The daemon keeps lifecycle writes for children already in Todo or in flight, not moves to backlog, icebox or " +
-	"triage. A move of a Legion root to backlog also needs a person or its proven controller. Done on any issue, " +
-	"root or child, that the project's Legion daemon reports as verifying (its work merged and its close waits " +
-	"for its checks) needs a person or that daemon itself; the controller is refused too. A refusal is " +
-	"403 STATUS_WRITE_NOT_PERMITTED. " +
+	"triage. A move of a Legion root to backlog also needs a person or its proven controller. " +
+	"In a listed project or below an issue of a listed project, Dispatch refuses Done from anyone except a person " +
+	"or the issue's proven Legion daemon while that daemon reports the close waits. The controller is refused too. " +
+	"The daemon reports this during verification, while the issue's open next change has a pull request, after its own pull request " +
+	"merges in the current workflow generation, or while a person's request for a next change is open without a pull request. " +
+	"A refusal is 403 STATUS_WRITE_NOT_PERMITTED. " +
 	"An event for an actual transition by a proven project status controller carries status_role: controller. "
 
 const legionLabelRightsText = "Removing the legion label (case-insensitive) needs a person (a person's own " +
@@ -95,25 +98,53 @@ func readChildStatusScope(ctx context.Context, q queryer, key string, parent *st
 	return scope, nil
 }
 
+var closeWaitsAncestorsSQL = `select ` + refs.IssueAncestorsTerm("$1::text")
+
+// The daemon decides whether the close waits. Refuse it at the source because the reopen gate
+// can prevent the daemon from restoring the child's prior status.
+func (rule ParentStatusRule) refuseMergedWorkClose(ctx context.Context, q queryer, writer issueWriter, step issueWriteStep) error {
+	if !rule.On() || !step.changesStatus() || *step.statusAfter != "done" ||
+		personOrStatusRepair(writer) || writer.provesProjectDaemon(step.project) {
+		return nil
+	}
+	parent := step.parentBefore
+	if step.reparent {
+		parent = step.parentAfter
+	}
+	listed := rule.holds(step.project)
+	if !listed && parent == nil {
+		return nil
+	}
+	waits, err := legion.CloseWaits(ctx, q, step.project, step.key)
+	if err != nil {
+		return fmt.Errorf("read whether the close of %s waits: %w", step.key, err)
+	}
+	if !waits {
+		return nil
+	}
+	if !listed {
+		var ancestors []string
+		if err := q.QueryRow(ctx, closeWaitsAncestorsSQL, *parent).Scan(&ancestors); err != nil {
+			return fmt.Errorf("read the ancestors of %s: %w", step.key, err)
+		}
+		if !rule.holdsAncestor(ancestors) {
+			return nil
+		}
+	}
+	return statusWriteRefusal(fmt.Sprintf("%s stays %s: Legion reports that its close waits. Only the daemon or a person can close it.", step.key, step.statusBefore))
+}
+
 // The cascade preflights without locks on the controller row. The issue write keeps the issue
 // and ancestor locks throughout, and rechecks the controller binding when the write phase starts.
 func (s *server) authorizeChildStatus(ctx context.Context, q queryer, writer issueWriter, step issueWriteStep, labels *[]string, attribute bool) (statusAuthorization, error) {
+	if err := s.deps.ParentStatusRule.refuseMergedWorkClose(ctx, q, writer, step); err != nil {
+		return statusAuthorization{}, err
+	}
 	if !step.changesStatus() || !s.deps.ParentStatusRule.holds(step.project) {
 		return statusAuthorization{}, nil
 	}
 	var authorization statusAuthorization
 	status := *step.statusAfter
-	if status == "done" && !personOrStatusRepair(writer) && !writer.provesProjectDaemon(step.project) {
-		// R22: "Only these four or a person close an issue whose work merged." The daemon judges
-		// the four, and verifying is its phase for merged work that waits for them.
-		waits, err := legion.MergedWorkWaits(ctx, q, step.project, step.key)
-		if err != nil {
-			return statusAuthorization{}, fmt.Errorf("read whether the merged work of %s waits: %w", step.key, err)
-		}
-		if waits {
-			return statusAuthorization{}, statusWriteRefusal(fmt.Sprintf("%s stays %s: its work merged and waits for its checks; only Legion's completion or a person closes it.", step.key, step.statusBefore))
-		}
-	}
 	parent := step.parentBefore
 	if step.reparent {
 		parent = step.parentAfter
