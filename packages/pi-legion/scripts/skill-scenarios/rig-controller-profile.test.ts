@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { linkOmpNatives } from "@legion/pi-shared/test/omp-natives";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fileLimit, spawnWithin, type Wait } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -31,9 +32,11 @@ if (skipProfileOmp)
 
 test.skipIf(skipProfileOmp)(
   "T47: reads the bin directories of a real controller profile before and after disabling Envoy",
-  () => {
+  async () => {
     if (profileOmp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
     const rigWork = controllerProfileWork();
+    // The rig links the profile's native modules to those in its operator home.
+    await linkOmpNatives(profileOmp, operatorHome);
     // rig.sh holds SKILL_SCENARIOS_OMP to bin/omp of the release archive whose sha256 is the
     // worker image's ARG OMP_SHA256; under bazel test it reads that from the declared omp's
     // release row (LEGION_TEST_OMP_ROW, which env passes on) rather than fetching the archive
@@ -57,14 +60,20 @@ test.skipIf(skipProfileOmp)(
       XDG_DATA_HOME: undefined,
       XDG_STATE_HOME: undefined,
       XDG_CONFIG_HOME: undefined,
+      XDG_CACHE_HOME: undefined,
       SKILL_SCENARIOS_WORK: rigWork,
       SKILL_SCENARIOS_OMP: profileOmp,
       SKILL_SCENARIOS_MODEL: "standin",
       SKILL_SCENARIOS_SUPERPOWERS: undefined,
     };
+    const installLog = path.join(rigWork, "maps/profiles", label, "install.log");
     const profileStep = (wait: Wait, argv: string[], cwd: string) => {
-      const { exitCode } = spawnWithin(wait, argv, { cwd, env });
-      if (exitCode !== 0) throw new Error(`${wait.part} failed (exit ${exitCode})`);
+      const { exitCode, stdout, stderr } = spawnWithin(wait, argv, { cwd, env });
+      if (exitCode === 0) return;
+      const log = existsSync(installLog) ? readFileSync(installLog, "utf8") : "(none)";
+      throw new Error(
+        `${wait.part} failed (exit ${exitCode})\nstdout:\n${stdout}\nstderr:\n${stderr}\ninstall.log:\n${log}`
+      );
     };
     profileStep(
       { ...RIG_STEP, part: "rig.sh profile" },

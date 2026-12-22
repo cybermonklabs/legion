@@ -17,6 +17,7 @@ import {
 import { homedir } from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { linkOmpNatives } from "@legion/pi-shared/test/omp-natives";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { fileLimit, spawnWithin } from "@legion/test-fixtures/row-clock";
@@ -2818,12 +2819,14 @@ export default function routeProbe(pi) {
     const out = path.join(dir, "route-rows.json");
     writeFileSync(probe, routeProbe);
     rmSync(out, { force: true });
+    const home = path.join(profile, "home");
+    await linkOmpNatives(bin, home);
     const listing = Bun.spawn(
       [bin, "models", provider, "--json", "--kind", "all", "--no-extensions", "-e", probe],
       {
         cwd: dir,
         env: {
-          HOME: path.join(profile, "home"),
+          HOME: home,
           OMP_PROFILE: "skills-test",
           PATH: "/usr/local/bin:/usr/bin:/bin",
           PI_NOTIFICATIONS: "off",

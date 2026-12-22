@@ -79,10 +79,6 @@
     "packages/pi-envoy/extensions/envoy.test.ts": {
       "category": "outside-process-or-server",
       "reason": "Polls live HTTP registration and NATS relay delivery against external NATS, Envoy listener, and stall proxy processes."
-    },
-    "packages/pi-legion/scripts/skill-scenarios/model-standin.test.ts": {
-      "category": "timing-as-subject",
-      "reason": "Its row tests that the spawned stand-in server still answers 11 s after the request, past Bun's default idle timeout of 10 s: the span is the subject."
     }
   }
 }
