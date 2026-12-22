@@ -27,7 +27,7 @@ import (
 // A claimant whose last registration is past the gone horizon, while the session bucket still
 // holds its record, is granted its role: the claim route takes the claimant's record in any state
 // until the bucket's maximum age would drop it (session.SessionRegistry.Get, and RefreshFromLeader
-// on a cache miss). A Legion pane's claim boot stops its pane on a 404 (claimRoleAtFirstTurn,
+// on a cache miss). A Legion pane's claim boot stops its pane on a 404 (claimReadyRole,
 // packages/pi-shared/src/legion-claim-core.ts, which claude-envoy's Legion pane runs through
 // bootLegionClaim), and a deployed pane cannot change. The record is stored with updated_at two
 // hours back in a new KV entry, so it reads gone (session.StateOf) and stands inside the bucket's

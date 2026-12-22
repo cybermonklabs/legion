@@ -135,8 +135,10 @@ func TestANewerTaskIsTakenAndSettledInTheRunningPaneLive(t *testing.T) {
 		if status, body := deliver(first); status != http.StatusOK {
 			t.Fatalf("start task: operator deliver returned %d %s", status, body)
 		}
-		// The pane can report ready before its plugin has claimed the Envoy role.
-		r.await("the real pane's tool to start and the daemon to confirm its first task", 90*time.Second, func() bool {
+		// The pane's plugin claims the Envoy role as soon as its ready is answered, and the daemon
+		// publishes again within seconds after a publish that met no holder, so the first task's
+		// take is bounded by seconds, not by the sweep.
+		r.await("the real pane's tool to start and the daemon to confirm its first task", 15*time.Second, func() bool {
 			id, err := os.ReadFile(toolStarted)
 			if err != nil && !os.IsNotExist(err) {
 				t.Fatal(err)

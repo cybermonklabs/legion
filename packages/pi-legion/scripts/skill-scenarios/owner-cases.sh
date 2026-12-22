@@ -453,10 +453,8 @@ owner_cases_task() {
 # agent its claim is of (SubOwnerLaunchAnswer `agent`), which it writes to $R/texts/agent, the
 # stand-in's --agent-file (owner_cases_session), and an answer that names none is a rig error, named
 # by the answer's file and its fields.
-# owner_launch takes neither, so its lines from launch_request to the pane's
-# LEGION_CLAIM_FIRST_TURN_BOUND_MS copy owner_launch's body, the jq that adds them put into its
-# pipe and a sub-owner's read of its agent put after the label's launch, and a change to one body
-# is made in both.
+# owner_launch takes neither. Both functions build and save the launch request and append the
+# pane's environment. This one also passes the task and saves the sub-owner's agent.
 # RIG_TEXTS_SKIP_PUBLISH tells the label's launch to compose and record the owner's catch-up
 # without publishing it (rig_launch_test.go's rigSkipPublishVar), so the rig publishes it live once
 # the owner holds its role (owner_cases_session's rpc_notice_publish, owner_cases_publish_notice),
@@ -482,8 +480,6 @@ owner_cases_launch() {
       fail "the sub-owner's launch answer $R/texts/launch-answer.json names no agent (its fields: $(jq -r 'keys | join(", ")' "$R/texts/launch-answer.json"))"
   fi
   launch_env "$R/texts/launch-answer.json" >>"$R/pane.env"
-  [ -z "${SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS:-}" ] ||
-    echo "LEGION_CLAIM_FIRST_TURN_BOUND_MS=$SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS" >>"$R/pane.env"
 }
 
 # owner_cases_publish_notice ANSWER REQUEST BOUND publishes the owner's catch-up on its role topic

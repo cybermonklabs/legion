@@ -45,7 +45,7 @@ import { ROW_TIMEOUT_MS, startReopenServer } from "./reopen-server"
 
 // A session whose stop has begun registers, unsubscribes and claims nothing, and writes no role
 // record (R24 of dispatch://INFRA-3589), whichever path is still running when the stop begins:
-// the Legion claim's first-turn bound, `unfollow`, a role restore whose removal of the old record
+// a Legion claim waiting for ready, `unfollow`, a role restore whose removal of the old record
 // the stop overtakes, and the rest of a start the stop overtakes.
 
 isolatePaneEnvironment()
@@ -60,16 +60,8 @@ function held(): { readonly promise: Promise<void>; readonly resolve: () => void
   return Promise.withResolvers<void>()
 }
 
-/** The Legion claim's first-turn bound in the row below (`LEGION_CLAIM_FIRST_TURN_BOUND_MS`). */
-const BOUND_MS = 300
-
-/**
- * A Legion pane's claim boot, which registers and says ready, then waits for the first turn or its
- * bound (`BOUND_MS`). No turn starts: only the bound can claim here. The session's client records
- * each call on `calls`, and holds the shutdown's DELETE on the wire until `deleting` resolves.
- * `booting` is the server's stop reading, and `claimToken` is the role the daemon registered.
- */
-async function boundClaim() {
+/** Holds the boot's ready response and the shutdown's DELETE until the row releases them. */
+async function claimWithHeldReady() {
   const session = "0b9c2f4e-2d3a-4c55-9a1e-6f7d8e9a0b1c"
   const stateDirectory = scratchState()
   const configDir = scratchState()
@@ -81,10 +73,16 @@ async function boundClaim() {
       "utf8",
     ),
   )
-  const daemonFetch = (async (input: string | URL | Request) =>
-    new URL(input.toString()).pathname.endsWith("/claims/register")
-      ? Response.json(registered)
-      : new Response(null, { status: 204 })) as typeof fetch
+  const readyPosted = held()
+  const readyAnswer = held()
+  const daemonFetch = (async (input: string | URL | Request) => {
+    if (new URL(input.toString()).pathname.endsWith("/claims/register")) {
+      return Response.json(registered)
+    }
+    readyPosted.resolve()
+    await readyAnswer.promise
+    return new Response(null, { status: 204 })
+  }) as typeof fetch
   const booting = new AbortController()
   const deleting = held()
   const calls: string[] = []
@@ -113,8 +111,6 @@ async function boundClaim() {
     signal: booting.signal,
     log: () => undefined,
     stop: () => undefined,
-    onFirstTurn: () => undefined,
-    env: { LEGION_CLAIM_FIRST_TURN_BOUND_MS: String(BOUND_MS) },
     pollMs: 5,
   })
   return {
@@ -122,6 +118,8 @@ async function boundClaim() {
     stateDirectory,
     booting,
     deleting,
+    readyPosted,
+    readyAnswer,
     calls,
     channel,
     claim,
@@ -129,25 +127,25 @@ async function boundClaim() {
   }
 }
 
-// A Legion pane's claim boot registers and says ready, and the claim waits for the first turn or
-// its bound. The server's stop begins before either: it aborts the boot's signal, and its
-// shutdown's DELETE is still on the wire when the bound would have come. The bound does not fire:
-// the claim sends no role claim and writes no role record. The control row after it is the same
-// claim with no stop begun.
-test("the Legion claim's bound firing during shutdown() sends no claim and writes no role record", async () => {
-  jest.useFakeTimers()
-  const { session, stateDirectory, booting, deleting, calls, channel, claim } = await boundClaim()
+test("ready answering during shutdown sends no Legion role claim and writes no role record", async () => {
+  const {
+    session,
+    stateDirectory,
+    booting,
+    deleting,
+    calls,
+    channel,
+    claim,
+    readyPosted,
+    readyAnswer,
+  } = await claimWithHeldReady()
   let stopping: Promise<void> | undefined
   try {
-    await claim.booted
-    // The boot armed the bound on the fake clock before it settled; the server's stop aborts the
-    // boot's signal and holds its shutdown's DELETE on the wire while the clock moves past it.
+    await readyPosted.promise
     booting.abort()
     stopping = channel.shutdown()
     await turnsUntil("the stop's DELETE", () => calls.includes(`unregister ${session}`))
-    // The DELETE is still on the wire when the bound's time comes.
-    jest.advanceTimersByTime(BOUND_MS)
-    // The claim step answers once it ran, or once the stop took it off.
+    readyAnswer.resolve()
     await claim.claimed
     await settled()
 
@@ -156,18 +154,26 @@ test("the Legion claim's bound firing during shutdown() sends no claim and write
   } finally {
     booting.abort()
     deleting.resolve()
+    readyAnswer.resolve()
     await stopping
     await channel.shutdown()
-    jest.useRealTimers()
   }
 })
 
-test("control: the Legion claim's bound firing with no stop begun sends the claim and writes the role record", async () => {
-  const { session, stateDirectory, booting, deleting, calls, channel, claim, claimToken } =
-    await boundClaim()
+test("control: ready answering without a stop sends the Legion role claim and writes its record", async () => {
+  const {
+    session,
+    stateDirectory,
+    booting,
+    deleting,
+    calls,
+    channel,
+    claim,
+    claimToken,
+    readyAnswer,
+  } = await claimWithHeldReady()
   try {
-    await claim.booted
-    // The claim step answers once the bound fired and the claim ran.
+    readyAnswer.resolve()
     await claim.claimed
 
     expect(calls.filter((call) => call.startsWith("setRole"))).toEqual([

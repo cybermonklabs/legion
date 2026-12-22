@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, jest, setDefaultTimeout, spyOn, test } from "bun:test"
+import { afterEach, beforeEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
@@ -11,7 +11,7 @@ import {
 } from "@legion/envoy-client/transport"
 import { createLegionDaemonClient } from "@legion/pi-shared/daemon-client"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
-import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import { settled } from "@legion/test-fixtures/wait"
@@ -44,16 +44,8 @@ beforeEach(() => useRowGuard(HANG_GUARD_MS))
 const SESSION = "0b9c2f4e-2d3a-4c55-9a1e-6f7d8e9a0b1c"
 /** The channel server's client instance, which the pane's claim names as its process. */
 const INSTANCE = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
-/** The first-turn signal a case whose subject is the claim itself passes: the turn is reported
- * the moment the boot registers the signal, so the name is taken as soon as `claims/ready` has
- * answered. It is not the channel server's own wiring, which reports a prompt submitted after
- * that registration and nothing before it (`registeredPane` below). */
-const firstTurnNow = (started: () => void): void => {
-  started()
-}
 const scratch: string[] = []
 afterEach(async () => {
-  jest.useRealTimers()
   for (const dir of scratch.splice(0)) await rm(dir, { recursive: true, force: true })
 })
 
@@ -220,7 +212,6 @@ test("registers once the transcript exists, claims the claim token's role soft, 
     stop: () => {
       stops += 1
     },
-    onFirstTurn: firstTurnNow,
     pollMs: 5,
   })
 
@@ -374,7 +365,6 @@ test.each([
     stop: () => {
       stops++
     },
-    onFirstTurn: firstTurnNow,
     pollMs: 5,
     roleRetryMs: 5,
   })
@@ -442,7 +432,6 @@ test("a claim that landed logs each of the listener's warnings about it on the p
     stop: () => {
       throw new Error("a claim that landed stops no pane")
     },
-    onFirstTurn: firstTurnNow,
     pollMs: 5,
   })
   await claim.claimed
@@ -487,7 +476,6 @@ test("a registration the daemon refuses logs the refusal, stops the pane, and cl
     stop: () => {
       stops += 1
     },
-    onFirstTurn: firstTurnNow,
   })
   await claim.claimed
   expect(lines).toEqual([`claims/register registration failed (409): ${refusal["error"]}`])
@@ -523,7 +511,6 @@ test("a role another live session holds stops the pane after it has said it is r
     stop: () => {
       stops += 1
     },
-    onFirstTurn: firstTurnNow,
   })
   await claim.claimed
   // The role is claimed after `claims/ready`, so the daemon has already been told this pane is
@@ -592,7 +579,6 @@ test("a claim refused by a standing claim under this session's own id is asked a
     pollMs: 5,
     roleRetryMs: 5,
     roleWaitMs: 5_000,
-    onFirstTurn: firstTurnNow,
   })
   await claim.claimed
 
@@ -623,10 +609,9 @@ test("a claim refused by a standing claim under this session's own id is asked a
 test("the wait asks on its own interval until the live window passes, and the grant lands one interval after it", async () => {
   // The worst relaunch: the process this pane replaced renewed its claim at the moment this pane
   // first asked, so the listener holds the claim for a whole live window. `claims/ready` is
-  // answered before the first attempt goes out — the role is claimed last, at the session's
-  // first turn — so the daemon's registration deadline is already met and nothing outside this
-  // pane is counting the wait. What the interval buys is how soon a session that is ready, and
-  // may already have been given a task, becomes addressable once the window passes.
+  // answered before the first attempt goes out, so the daemon's registration deadline is met.
+  // The retry interval limits how long this ready session waits for the role after the old
+  // process stops renewing it.
   //
   // The attempts run here 5 ms apart so the test is instant; each is answered as the listener
   // would answer the attempt at that point of the shipped schedule — `ROLE_CLAIM_RETRY_MS`
@@ -678,7 +663,6 @@ test("the wait asks on its own interval until the live window passes, and the gr
     },
     pollMs: 5,
     roleRetryMs: 5,
-    onFirstTurn: firstTurnNow,
   })
   await claim.claimed
 
@@ -741,7 +725,6 @@ test("a claim under this session's own id that is never granted stops the pane o
     pollMs: 5,
     roleRetryMs: 5,
     roleWaitMs: 40,
-    onFirstTurn: firstTurnNow,
   })
   await claim.claimed
 
@@ -781,7 +764,6 @@ test("a registration the daemon failed (5xx) is logged and leaves the pane to th
     stop: () => {
       stops += 1
     },
-    onFirstTurn: firstTurnNow,
   })
   // A boot that failed before a registration claims nothing, and says so at once rather than
   // leaving a caller waiting for a step that is never coming.
@@ -837,7 +819,6 @@ async function bootOn(
     signal: new AbortController().signal,
     log: () => undefined,
     stop: () => undefined,
-    onFirstTurn: firstTurnNow,
     pollMs: 5,
     ...(delay === undefined ? {} : { delay }),
   })
@@ -880,19 +861,8 @@ test("a pane no launcher keeps registers once the transcript exists, waiting for
   expect(posted[0]?.body["ompSessionFile"]).toBe(transcript)
 })
 
-/** A registered pane whose claim step the case drives itself: `submitPrompt` is the phase hook's
- * `UserPromptSubmit` as the channel server answers it — it runs the step the boot put in the
- * server's slot, and nothing at all before the boot has put one there — `env` is the
- * environment the bound is read from, and the boot is awaited before this answers.
- * `beforeRegistration` runs the moment the claim starts, before its boot has registered: the
- * bridge's seeding `/rename` turn arrives there. `registration` is the daemon's answer to
- * `claims/register`, the golden one unless a case gives its own. */
-async function registeredPane(options: {
-  readonly env: Record<string, string>
-  readonly beforeRegistration?: (submitPrompt: () => void) => void
-  readonly registration?: Record<string, unknown>
-}): Promise<{
-  readonly submitPrompt: () => void
+/** A pane whose boot has reached `claims/ready`, without submitting a prompt. */
+async function registeredPane(registration = registeredClaim): Promise<{
   readonly claim: LegionClaim
   readonly posted: Posted[]
   readonly setRoles: SetRoleInput[]
@@ -905,15 +875,13 @@ async function registeredPane(options: {
   await writeFile(join(configDir, "projects", "p", `${SESSION}.jsonl`), "{}\n")
   const { posted, fetch } = daemonAnswering((path) =>
     path.endsWith("/claims/register")
-      ? Response.json(options.registration ?? registeredClaim)
+      ? Response.json(registration)
       : new Response(null, { status: 204 }),
   )
   const setRoles: SetRoleInput[] = []
   const remembered: string[] = []
   const lines: string[] = []
   let stops = 0
-  let reportFirstTurn: (() => void) | undefined
-  const submitPrompt = (): void => reportFirstTurn?.()
   const claim = startLegionClaim({
     pane: { daemonUrl: "http://daemon.test", bootToken: "boot-1", configDir, launcherSaves: false },
     sessionID: SESSION,
@@ -943,35 +911,19 @@ async function registeredPane(options: {
     stop: () => {
       stops += 1
     },
-    // The server's own wiring: the signal goes in a slot the phase hook's `UserPromptSubmit`
-    // calls, and a prompt that finds it empty reports nothing (`onFirstTurn` in
-    // `src/envoy-channel-server.ts`).
-    onFirstTurn: (started) => {
-      reportFirstTurn = started
-    },
-    env: options.env,
     pollMs: 5,
   })
-  options.beforeRegistration?.(submitPrompt)
   await claim.booted
-  return { submitPrompt, claim, posted, setRoles, remembered, lines, stops: () => stops }
+  return { claim, posted, setRoles, remembered, lines, stops: () => stops }
 }
 
-test("the name is taken at the turn the server signals, not at the boot, and two turns take it once", async () => {
-  // Ten minutes: nothing but the signal can claim the name inside this case.
-  const pane = await registeredPane({ env: { LEGION_CLAIM_FIRST_TURN_BOUND_MS: "600000" } })
+test("a Claude pane claims its Envoy role during boot without submitting a prompt", async () => {
+  const pane = await registeredPane()
 
-  // Ready has answered and the pane is still nameless, so a message the listener kept for this
-  // role is handed over inside a turn rather than ahead of the daemon's task.
   expect(pane.posted.map(({ path }) => path)).toEqual([
     "/legion/v1/claims/register",
     "/legion/v1/claims/ready",
   ])
-  expect(pane.setRoles).toEqual([])
-
-  pane.submitPrompt()
-  pane.submitPrompt()
-  await pane.claim.claimed
 
   const token = String(registeredClaim["claimToken"])
   expect(pane.setRoles).toEqual([
@@ -984,6 +936,7 @@ test("the name is taken at the turn the server signals, not at the boot, and two
       clientInstanceID: INSTANCE,
     },
   ])
+  await pane.claim.claimed
   expect(pane.remembered).toEqual([token])
   expect(pane.stops()).toBe(0)
   expect(pane.lines).toEqual([])
@@ -994,11 +947,7 @@ test("the name is taken at the turn the server signals, not at the boot, and two
 // session whose unread messages it hands to this one. The case above is the control: the golden
 // registration replaces no session, and its claim names none.
 test("a registration that replaces a session has the claim name that session as its predecessor", async () => {
-  const pane = await registeredPane({
-    env: { LEGION_CLAIM_FIRST_TURN_BOUND_MS: "600000" },
-    registration: { ...registeredClaim, replaces: "ses_replaced" },
-  })
-  pane.submitPrompt()
+  const pane = await registeredPane({ ...registeredClaim, replaces: "ses_replaced" })
   await pane.claim.claimed
 
   expect(pane.setRoles).toEqual([
@@ -1013,57 +962,6 @@ test("a registration that replaces a session has the claim name that session as 
     },
   ])
   expect(pane.stops()).toBe(0)
-})
-
-test("a prompt submitted before the boot registered its step takes no name, the next one does", async () => {
-  // The bridge's seeding `/rename`, which every fresh pane's Claude Code submits before any
-  // claim exists: it is what writes the transcript the boot waits for. The server keeps no
-  // signal from before its step is registered, or the name would be taken one microtask after
-  // `claims/ready` answers — ahead of the daemon's task, the order this change exists to end.
-  // The first-turn bound runs on the fake clock; the file's afterEach puts the real clock back.
-  jest.useFakeTimers()
-  const pane = await registeredPane({
-    env: { LEGION_CLAIM_FIRST_TURN_BOUND_MS: "600000" },
-    beforeRegistration: (submitPrompt) => submitPrompt(),
-  })
-
-  // The assertion below is that nothing happened: the clock moves to a millisecond short of the
-  // ten-minute bound, the only other way the name could be taken inside this case, and a turn of
-  // the event loop lets the claim step run had the prompt before the registration been kept.
-  jest.advanceTimersByTime(599_999)
-  await turn()
-  expect(pane.posted.map(({ path }) => path)).toEqual([
-    "/legion/v1/claims/register",
-    "/legion/v1/claims/ready",
-  ])
-  expect(pane.setRoles).toEqual([])
-
-  // The daemon's own task, which reaches Claude Code as a `UserPromptSubmit` of its own: that
-  // turn is already running when the name is taken.
-  pane.submitPrompt()
-  await pane.claim.claimed
-  expect(pane.remembered).toEqual([String(registeredClaim["claimToken"])])
-  expect(pane.stops()).toBe(0)
-})
-
-test("a pane that submits no prompt takes its name at the bound its environment sets", async () => {
-  // A role the daemon brought back with no task of its own starts no turn, and the bound is what
-  // keeps it from staying unaddressable: it claims anyway, and the lane kept for it is handed
-  // over then. This case submits no prompt at all.
-  const pane = await registeredPane({ env: { LEGION_CLAIM_FIRST_TURN_BOUND_MS: "5" } })
-  await pane.claim.claimed
-  expect(pane.remembered).toEqual([String(registeredClaim["claimToken"])])
-  expect(pane.stops()).toBe(0)
-})
-
-test("a bound this pane's environment states badly is warned about on the pane's own log line", async () => {
-  const pane = await registeredPane({ env: { LEGION_CLAIM_FIRST_TURN_BOUND_MS: "soon" } })
-  pane.submitPrompt()
-  await pane.claim.claimed
-  expect(pane.lines).toEqual([
-    'warn: legion: LEGION_CLAIM_FIRST_TURN_BOUND_MS is not an integer of 0 or more; using 30000 {"value":"soon"}',
-  ])
-  expect(pane.remembered).toEqual([String(registeredClaim["claimToken"])])
 })
 
 // dispatch://INFRA-2694: the daemon serves each caller the shape that caller's own contract

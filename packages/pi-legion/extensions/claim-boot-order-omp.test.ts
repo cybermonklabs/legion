@@ -3,11 +3,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile } from "node:fs/promises";
 import * as path from "node:path";
 import { ROLE_TOPIC_PREFIX } from "@legion/contracts";
-import { hasErrnoCode } from "@legion/envoy-client/errors";
 import {
-  type Block,
   type Cleanup,
-  call,
   deleteRelayCapturingStreams,
   deliveryFor,
   messageStream,
@@ -23,11 +20,8 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { completeLines } from "@legion/test-fixtures/transcript-lines";
 import { until } from "@legion/test-fixtures/wait";
 import { connect, headers, StringCodec } from "nats";
-import { z } from "zod";
 
-// INFRA-1573 on the real binary: a phase worker takes its Envoy name once its first turn has
-// started, so a message the listener kept for a role no session held is handed over inside a turn
-// that is already running rather than ahead of the daemon's task.
+// The real pane claims its role during boot, so a waiting role message can start its first turn.
 //
 // The worker is the pinned Oh My Pi in RPC mode, as the daemon launches a phase worker, with both
 // plugin entries from this checkout. One stand-in is the model gateway — each Messages request
@@ -72,10 +66,6 @@ const CLAIM_TOKEN = "legion-claim-boot-order-infra-1573-implementer";
 const REGISTRATION_SECRET = fixtureSecret("reg");
 const BOOT_TOKEN = fixtureSecret("boot");
 
-/** The daemon's assignment, written to the worker as one RPC `prompt`, as the shim writes it
- * (packages/daemon/internal/shimwire `Prompt`). */
-const TASK = "Legion task: implement INFRA-1573 and report.";
-
 // Each case starts a cold Oh My Pi worker (its startup, which loads both extensions before it reads
 // any RPC command, took about 27 s of wall time in a slow but normal pod) and then waits on it, so
 // it needs more than Bun's 5000 ms default in every mode: `bun run test`'s workers declare 300000 ms
@@ -96,73 +86,25 @@ interface Turn {
   readonly request: Request;
   /** Answers it with one text block. */
   reply(text: string): void;
-  /** Answers it with `blocks` (a tool call among them), so the run takes another step. */
-  replyBlocks(blocks: readonly Block[]): void;
 }
-
-/** The fields of a transcript card entry the cases read; the rest is passed through. */
-const CardEntrySchema = z.object({
-  type: z.literal("custom_message"),
-  customType: z.literal("envoy-message"),
-  details: z.object({ handOver: z.string() }),
-});
-
-/** The role claim's transcript entry, which pi-envoy writes once the listener granted the name
- *  (`ROLE_CLAIM_ENTRY`), with the timestamp the host stamped it with. */
-const RoleClaimEntrySchema = z.object({
-  customType: z.literal("envoy-role-claim"),
-  timestamp: z.string(),
-});
-
-/** The claim boot's own record of its deferred step (`ClaimStep`, written to
- *  LEGION_CLAIM_RECORD_FILE): the bound armed, and the path that took the name. */
-const ClaimStepSchema = z.union([
-  z.object({ armed: z.number(), boundMs: z.number() }),
-  z.object({ claimedBy: z.enum(["bound", "first-turn"]), at: z.number() }),
-]);
 
 /** A running worker session, the stand-in it runs against, and the message kept for its role. */
 interface Worker {
   /** Every Messages request so far, in arrival order. */
   readonly turns: readonly Turn[];
-  /** The next Messages request after the ones already taken, once it arrives. */
-  nextTurn(what: string): Promise<Turn>;
-  /**
-   * Writes the daemon's delivery of `message` as the shim writes it to Oh My Pi's stdin: one RPC
-   * `prompt`. Its response is not awaited here, as the daemon's delivery reads only the turn it
-   * starts.
-   */
-  deliver(message: string): void;
-  /**
-   * Oh My Pi's own refusal of that prompt, once it has answered with one, else undefined: a
-   * prompt the host takes is answered only when its turn ends, a prompt it refuses at once.
-   */
-  refusal(): string | undefined;
+  /** The first Messages request, once it arrives. */
+  firstModelRequest(): Promise<Turn>;
+  /** Wait for the message's run to finish. */
+  firstRunEnded(): Promise<void>;
   /** The summary of the message the stand-in listener kept for this worker's role. */
   readonly kept: string;
   /** Resolves once the session has taken that message: the word it answers the relay frame with
    * (`sendRelayFrame`, which refuses a `nak` by name, so this resolves on a take alone). */
   handedOver(what: string): Promise<void>;
-  /** The boot's two daemon-facing events in the order the stand-in took them: the boot's own
-   * `claims/ready` ("ready") and the role claim reaching the listener ("claim"). */
+  /** The order in which the stand-in saw ready, the role claim and the first model request. */
   bootOrder(): readonly string[];
-  /** Whether the claim boot's record already held the bound's arming when the stand-in took the
-   * boot's own `claims/ready`, read before it answered; undefined before that ready came. */
-  armedBeforeReady(): boolean | undefined;
-  /** How many runs of this session have ended: a message read inside a turn that is already
-   * running arrives with none of them over. */
-  runsEnded(): number;
-  /**
-   * How the session's own host handed the card carrying `summary` over, read off the transcript
-   * Oh My Pi wrote rather than any record of the extension's: `run-active` is a card the session
-   * took while a run of its own was running, `startup` one it took while it was idle and still
-   * starting (`CardHandOver`, packages/pi-envoy/src/card-wake.ts).
-   */
-  handOverOf(summary: string): Promise<string>;
-  /** The claim boot's own record of its deferred step, in the order it wrote it. */
-  claimSteps(): Promise<z.infer<typeof ClaimStepSchema>[]>;
-  /** When the host stamped the role claim's transcript entry, in `Date.now()` time. */
-  roleClaimedAt(): Promise<number>;
+  /** Wait for the role claim to appear in the session's transcript. */
+  roleClaimed(): Promise<void>;
   readonly exited: Promise<number>;
   readonly pid: number;
   holder(): string;
@@ -175,16 +117,10 @@ interface Worker {
 }
 
 /**
- * Starts one phase worker against its stand-in: the daemon's claim routes, the Envoy listener
- * that keeps one message for the worker's role, and the model gateway, with `boundMs` as the
- * claim boot's first-turn bound (LEGION_CLAIM_FIRST_TURN_BOUND_MS), so a case drives that bound
- * rather than waiting out the 30 seconds a deployment runs on. `retryFirstDelayMs`, where a case
- * names one, is the first wait before a role claim the listener answered 503 is made again
- * (LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS), so a case that meets a 503 waits less than the 1 s a
- * deployment runs on.
+ * Starts a phase worker against a stand-in daemon, Envoy listener and model gateway.
+ * `retryFirstDelayMs` lets a test shorten the wait after a 503 from the listener.
  */
 async function startWorker(options: {
-  readonly boundMs: number;
   readonly retryFirstDelayMs?: number;
   readonly resetFirst?: boolean;
   readonly takeover?: boolean;
@@ -200,7 +136,6 @@ async function startWorker(options: {
   );
   const state = path.join(root, "state");
   await mkdir(state, { recursive: true, mode: 0o700 });
-  const claimRecord = path.join(state, "claim-record.jsonl");
   // The daemon's golden registration answer (packages/daemon/internal/api), so a field the daemon
   // adds to it reaches this stand-in's `claims/register` too.
   const registered: Record<string, unknown> = JSON.parse(
@@ -255,16 +190,6 @@ async function startWorker(options: {
 
   const turns: Turn[] = [];
   const bootOrder: string[] = [];
-  let armedBeforeReady: boolean | undefined;
-  /** The claim boot's own record of its deferred step as it stands: only its finished lines, since
-   * the pane may still be writing it, and none while the boot has written none. */
-  const readClaimSteps = async (): Promise<z.infer<typeof ClaimStepSchema>[]> => {
-    const text = await readFile(claimRecord, "utf8").catch((error: unknown) => {
-      if (hasErrnoCode(error, "ENOENT")) return "";
-      throw error;
-    });
-    return completeLines(text).map((line) => ClaimStepSchema.parse(JSON.parse(line)));
-  };
   let roleHolder = options.predecessor ?? "";
   let grants = 0;
   let claimCount = 0;
@@ -272,11 +197,11 @@ async function startWorker(options: {
   const { base } = serveStandin(cleanup, async (url, body) => {
     if (url.pathname === "/anthropic/v1/messages") {
       const index = turns.length;
+      if (index === 0) bootOrder.push("turn");
       const answer = Promise.withResolvers<string>();
       turns.push({
         request: { path: url.pathname, body },
         reply: (text) => answer.resolve(messageStream([{ type: "text", text }], `msg_${index}`)),
-        replyBlocks: (blocks) => answer.resolve(messageStream(blocks, `msg_${index}`)),
       });
       return new Response(await answer.promise, {
         headers: { "content-type": "text/event-stream" },
@@ -296,13 +221,7 @@ async function startWorker(options: {
       });
     }
     if (url.pathname === "/legion/v1/claims/ready") {
-      // The boot's own, which the deferred claim's bound is armed after; a capability report
-      // later in the session's life is a ready of its own and moves nothing. The boot awaits this
-      // answer before it arms the bound, so the record holds no arming yet, by no clock.
-      if (!bootOrder.includes("ready")) {
-        bootOrder.push("ready");
-        armedBeforeReady = (await readClaimSteps()).some((step) => "armed" in step);
-      }
+      if (!bootOrder.includes("ready")) bootOrder.push("ready");
       return new Response(null, { status: 204 });
     }
     if (url.pathname === "/legion/v1/grants") {
@@ -387,9 +306,8 @@ async function startWorker(options: {
   });
   await writeStandinProfile(home, base);
 
-  const responses = new Map<string, PromiseWithResolvers<Record<string, unknown>>>();
   const closed: { error?: unknown } = {};
-  let runsEnded = 0;
+  let runEnded = false;
   const rpc = spawnRpc(
     binary,
     {
@@ -406,25 +324,14 @@ async function startWorker(options: {
         LEGION_BOOT_TOKEN: BOOT_TOKEN,
         LEGION_STATE_DIR: state,
         LEGION_WORKSPACE: workspace,
-        LEGION_CLAIM_FIRST_TURN_BOUND_MS: String(options.boundMs),
         ...(options.retryFirstDelayMs === undefined
           ? {}
           : { LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS: String(options.retryFirstDelayMs) }),
-        LEGION_CLAIM_RECORD_FILE: claimRecord,
         ENVOY_URL: base,
         ENVOY_NATS_URL: nats,
       },
       onFrame: (frame) => {
-        if ("type" in frame && frame.type === "response" && "id" in frame) {
-          responses.get(String(frame.id))?.resolve(frame as Record<string, unknown>);
-        }
-        if (
-          "type" in frame &&
-          frame.type === "agent_end" &&
-          !("isTerminal" in frame && frame.isTerminal === false)
-        ) {
-          runsEnded += 1;
-        }
+        if ("type" in frame && frame.type === "agent_end") runEnded = true;
       },
     },
     cleanup
@@ -448,8 +355,6 @@ async function startWorker(options: {
     return answered.value;
   };
 
-  let taken = 0;
-  let prompt: Record<string, unknown> | undefined;
   return {
     turns,
     exited: rpc.exited,
@@ -457,47 +362,19 @@ async function startWorker(options: {
     holder: () => roleHolder,
     claimCount: () => claimCount,
     claimPaths: () => claimPaths,
-    async nextTurn(what) {
-      const turn = await waitFor(what, () => turns[taken]);
-      taken += 1;
-      return turn;
+    firstModelRequest: () => waitFor("the first model request", () => turns[0]),
+    async firstRunEnded() {
+      await waitFor("the first run to end", () => (runEnded ? true : undefined));
     },
-    deliver(message) {
-      const id = randomUUID();
-      const waiting = Promise.withResolvers<Record<string, unknown>>();
-      responses.set(id, waiting);
-      void waiting.promise.then((response) => {
-        prompt = response;
-      });
-      rpc.send({ type: "prompt", id, message });
-    },
-    refusal: () =>
-      prompt === undefined || prompt.success === true ? undefined : JSON.stringify(prompt),
     kept,
     async handedOver(what) {
       const sent = await waitFor(what, () => receipt);
       await sent;
     },
     bootOrder: () => bootOrder,
-    armedBeforeReady: () => armedBeforeReady,
-    runsEnded: () => runsEnded,
-    async handOverOf(summary) {
-      const files = (await readdir(sessions, { recursive: true })).filter((file) =>
-        file.endsWith(".jsonl")
-      );
-      if (files.length !== 1) throw new Error(`want one transcript under ${sessions}: ${files}`);
-      const written = (await readFile(path.join(sessions, files[0] ?? ""), "utf8"))
-        .split("\n")
-        .filter((line) => line.includes('"envoy-message"') && line.includes(summary));
-      if (written.length !== 1) throw new Error(`want one card carrying ${summary}: ${written}`);
-      return CardEntrySchema.parse(JSON.parse(written[0] ?? "")).details.handOver;
-    },
-    claimSteps: readClaimSteps,
-    async roleClaimedAt() {
-      // pi-envoy writes the entry once the listener granted the claim, which can follow the
-      // relay frame the listener hands over then. The pane is still writing its transcript, so
-      // only its finished lines are read (`completeLines`).
-      const entry = await waitFor("the role claim's transcript entry", async () => {
+    async roleClaimed() {
+      // The pane may still be writing its transcript; read only complete entries.
+      await waitFor("the role claim's transcript entry", async () => {
         const files = (await readdir(sessions, { recursive: true })).filter((file) =>
           file.endsWith(".jsonl")
         );
@@ -506,7 +383,6 @@ async function startWorker(options: {
           (line) => line.includes('"envoy-role-claim"')
         );
       });
-      return Date.parse(RoleClaimEntrySchema.parse(JSON.parse(entry)).timestamp);
     },
     async stderrAtExit() {
       await rpc.end();
@@ -521,108 +397,18 @@ function conversation(request: Request): string {
   return JSON.stringify(request.body.messages ?? null);
 }
 
-/**
- * The request of the running turn that carries `text`, the run kept going meanwhile: each
- * request before it is answered with a tool call the host runs to its end, so a message the
- * session took while a request was in flight reaches the model at one of the steps that follow.
- * An aside the host never put into this run reaches none of them, and the search fails.
- */
-async function stepUntilRead(worker: Worker, text: string, steps: number): Promise<Turn> {
-  for (let step = 0; step < steps; step += 1) {
-    const turn = await worker.nextTurn(`the run's model request carrying ${text}`);
-    if (conversation(turn.request).includes(text)) return turn;
-    turn.replyBlocks([call("read", { path: "." })]);
-  }
-  throw new Error(`${text} reached no model request within ${steps} steps of the task's run`);
-}
-
-// The first state the issue's third check names: the stand-in daemon answers `claims/ready` and
-// then sends the task, as the daemon does. The session's first turn is the task's, the task is
-// not refused, and the message kept for the role reaches the session inside that turn, because
-// the name is taken as that turn starts and the lane is handed over then. The case holds the
-// task's model request until the session has acknowledged the kept message, then keeps the run
-// going with tool calls: the aside the host took reaches the model at one of the run's next
-// steps, with no run of this session ended, and the host's own record of the hand-over says the
-// session took it with a run of its own active.
-//
-// At the commit before this change the boot claims the role before it calls ready, so the
-// stand-in listener hands the kept message over inside Oh My Pi's startup, where it is a startup
-// card whose wake starts the session's first turn. **The first assertion, that the session's
-// first model request carries the daemon's task, is the one that fails there**: that request is
-// the wake's, "1 Envoy message above arrived with no turn to read it". The daemon's prompt,
-// written once ready answered and read only when the startup drain is over, is refused with Oh
-// My Pi's own words — "Agent is already processing. Use steer() or followUp() to queue messages,
-// or wait for completion." — which the second assertion would name had the first one held (both
-// measured at 0c803aaa9 on 2026-11-09).
 test.skipIf(skip)(
-  "the daemon's task is the session's first turn, and the message kept for its role arrives inside that turn",
+  "the role is claimed after ready and its waiting message starts the pane's first turn",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    // Past every wait of this case, so only the first turn can take the name.
-    const worker = await startWorker({ boundMs: 120_000 });
-    worker.deliver(TASK);
-
-    const task = await worker.nextTurn("the task's model request");
-    expect(conversation(task.request)).toContain(TASK);
-    expect(worker.refusal()).toBeUndefined();
-
-    await worker.handedOver("the session to take the message kept for its role");
-    task.replyBlocks([call("read", { path: "." })]);
-    const read = await stepUntilRead(worker, worker.kept, 3);
-    // Inside the task's own turn: no run of this session has ended since it started, and the
-    // host wrote the card as one taken while a run was active.
-    expect(worker.runsEnded()).toBe(0);
-    expect(await worker.handOverOf(worker.kept)).toBe("run-active");
-    // The boot's own record: the first turn took the name, not the bound, and the bound was not
-    // armed before the boot's own `claims/ready` reached the stand-in.
-    expect(
-      (await worker.claimSteps()).flatMap((step) => ("claimedBy" in step ? [step.claimedBy] : []))
-    ).toEqual(["first-turn"]);
-    expect(worker.armedBeforeReady()).toBe(false);
-    read.reply("Read the task and the message.");
-  },
-  COLD_PANE_GUARD_MS
-);
-
-// The second state: the stand-in daemon sends no task at all, which is a role brought back with
-// none. No turn starts of its own accord, so the claim boot takes the name at its bound, the
-// stand-in listener hands the kept message over then, and that message starts the session's turn
-// — a worker that is only brought back still hears what waited for it.
-//
-// At the commit before this change the name is taken during the boot, before `claims/ready`, so
-// the first assertion — the claim reached the listener after the ready, in the order the
-// stand-in took the two — fails there (the claim came 4 ms before the ready at 0c803aaa9 on
-// 2026-11-09).
-test.skipIf(skip)(
-  "a role brought back with no task takes its name at the bound, and the message kept for it starts its turn",
-  async () => {
-    useRowGuard(COLD_PANE_GUARD_MS);
-    const boundMs = 5_000;
-    const worker = await startWorker({ boundMs });
-
-    const woken = await worker.nextTurn("the turn the kept message started");
-    expect(worker.bootOrder()).toEqual(["ready", "claim"]);
-    // The bound counts from the boot's own `claims/ready`: when the stand-in took it, the boot's
-    // record held no arming of the bound yet, so it was armed after that ready, by no clock.
-    expect(worker.armedBeforeReady()).toBe(false);
-    // At the bound, by the program's own records of when it acted, never the test's clock: the
-    // boot recorded the moment it armed the bound and that the bound's timer took the name, and
-    // the host stamped the role claim's transcript entry once the listener granted it. A timer
-    // fires no sooner than its delay, and both moments are the pane's own clock, so no load can
-    // bring the two closer than `boundMs`; load only pushes the claim later.
-    const steps = await worker.claimSteps();
-    const armed = steps.flatMap((step) => ("armed" in step ? [step] : []));
-    expect(armed).toEqual([{ armed: expect.any(Number), boundMs }]);
-    expect(steps.flatMap((step) => ("claimedBy" in step ? [step.claimedBy] : []))).toEqual([
-      "bound",
-    ]);
-    expect((await worker.roleClaimedAt()) - (armed[0]?.armed ?? Number.NaN)).toBeGreaterThanOrEqual(
-      boundMs
-    );
-    expect(conversation(woken.request)).toContain(worker.kept);
-    // This session was sent nothing, so the turn it ran is the kept message's own.
+    const worker = await startWorker({});
+    const first = await worker.firstModelRequest();
+    expect(worker.bootOrder()).toEqual(["ready", "claim", "turn"]);
     expect(worker.turns).toHaveLength(1);
-    woken.reply("Read the message.");
+    expect(conversation(first.request)).toContain(worker.kept);
+    await worker.handedOver("the pane to acknowledge the role message");
+    first.reply("Read the message.");
+    await worker.firstRunEnded();
   },
   COLD_PANE_GUARD_MS
 );
@@ -634,10 +420,10 @@ test.skipIf(skip)(
     // The two workers share nothing — each has its own stand-in, scratch root and session — so
     // they start together, and each one's checks read only its own.
     const [recovered, contested] = await Promise.all([
-      startWorker({ boundMs: 0, resetFirst: true }),
-      startWorker({ boundMs: 0, resetFirst: true, takeover: true }),
+      startWorker({ resetFirst: true }),
+      startWorker({ resetFirst: true, takeover: true }),
     ]);
-    await recovered.roleClaimedAt();
+    await recovered.roleClaimed();
     expect(recovered.claimCount()).toBe(3);
     expect(recovered.holder()).not.toBe("");
     process.kill(recovered.pid, 0);
@@ -653,8 +439,8 @@ test.skipIf(skip)(
   "a worker's first hard claim takes the role from its predecessor",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const worker = await startWorker({ boundMs: 0, predecessor: "ses_predecessor" });
-    await worker.roleClaimedAt();
+    const worker = await startWorker({ predecessor: "ses_predecessor" });
+    await worker.roleClaimed();
     expect(worker.claimCount()).toBe(1);
     expect(worker.holder()).not.toBe("ses_predecessor");
     process.kill(worker.pid, 0);
@@ -670,18 +456,16 @@ test.skipIf(skip)(
     // they start together, and each one's checks read only its own.
     const [worker, contested] = await Promise.all([
       startWorker({
-        boundMs: 0,
         predecessor: "ses_predecessor",
         resetBeforeWrite: true,
       }),
       startWorker({
-        boundMs: 0,
         predecessor: "ses_predecessor",
         resetBeforeWrite: true,
         takeover: true,
       }),
     ]);
-    await worker.roleClaimedAt();
+    await worker.roleClaimed();
     expect(worker.claimPaths()).toEqual(["/v1/roles/set", "/v1/roles/set-if-holder"]);
     expect(worker.holder()).not.toBe("");
     expect(worker.holder()).not.toBe("ses_predecessor");
@@ -707,12 +491,11 @@ test.skipIf(skip)(
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const worker = await startWorker({
-      boundMs: 0,
       retryFirstDelayMs: RETRY_FIRST_DELAY_MS,
       resetFirst: true,
       conditional503: true,
     });
-    await worker.roleClaimedAt();
+    await worker.roleClaimed();
     expect(worker.claimCount()).toBe(3);
     expect(worker.claimPaths()).toEqual([
       "/v1/roles/set",

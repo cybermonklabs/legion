@@ -101,8 +101,6 @@ interface Harness {
   readonly answersOwed: (answer: () => Response) => void
   /** Settles the claim's boot, as `startLegionClaim`'s `booted` does. */
   readonly boot: () => void
-  /** How often the endpoint has said a turn of this session started (`firstTurnStarted`). */
-  readonly turnsStarted: () => number
   /** The session's Dispatch state directory, where `update-answered` lives. */
   readonly stateDirectory: string
   readonly lines: readonly string[]
@@ -195,7 +193,6 @@ async function harness(
   const inbox: string[] = []
   const published: PublishInput[] = []
   const reports: ActivityInput[] = []
-  let turnsStarted = 0
   const booted = Promise.withResolvers<void>()
   // The channel server builds the endpoint before the claim registers; a case that holds the claim
   // back until `boot` reads it as production does.
@@ -204,9 +201,6 @@ async function harness(
     stateFile: file,
     claim: () => (claimed ? options.claim : undefined),
     booted: booted.promise,
-    firstTurnStarted: () => {
-      turnsStarted += 1
-    },
     sessionStateDirectory: () => stateDirectory,
     readOwed: (question, signal) => tracked(() => daemon.owed(question, { signal })),
     reportNews: (input, signal) => tracked(() => daemon.waitNews(input, { signal })),
@@ -286,7 +280,6 @@ async function harness(
       claimed = true
       booted.resolve()
     },
-    turnsStarted: () => turnsStarted,
     stateDirectory,
     lines,
     close: async () => {
@@ -1650,42 +1643,6 @@ test("the prompt that carries this endpoint's own reminder does not reset its co
   } finally {
     await close()
   }
-})
-
-test("every prompt submitted says a turn of this session has started, before the phase gate", async () => {
-  // The claim's first-turn signal, which the channel server answers by taking this session's
-  // Envoy name when its claim boot has registered the step by then, and by nothing when it has
-  // not (`onFirstTurn`, `src/envoy-channel-server.ts`). This endpoint draws no such line: it
-  // fires the signal before the gate below, for the bridge's seeding `/rename` turn — which
-  // runs before any claim exists, since it writes the transcript the boot waits for — as for
-  // an architect's turn, and the server decides what each comes to.
-  const seeding = await harness()
-  expect(await seeding.endpoint.handle({ event: "UserPromptSubmit", prompt: "/rename" })).toEqual(
-    {},
-  )
-  expect(seeding.turnsStarted()).toBe(1)
-  await seeding.close()
-
-  const architect = await harness({ claim: { ...implementer, role: "architect" } })
-  await architect.endpoint.handle({ event: "UserPromptSubmit", prompt: "plan it" })
-  expect(architect.turnsStarted()).toBe(1)
-  await architect.close()
-
-  const worker = await harness({ record: recorded("active", 0), claim: implementer })
-  await worker.endpoint.handle({ event: "PostToolUse", toolName: "Bash" })
-  await worker.endpoint.handle({ event: "Stop" })
-  expect(worker.turnsStarted()).toBe(0)
-  await worker.endpoint.handle({ event: "UserPromptSubmit", prompt: "implement it" })
-  await worker.endpoint.handle({ event: "UserPromptSubmit", prompt: "and again" })
-  // Once per prompt: the step behind the signal claims once however often it is run
-  // (`claimRoleAtFirstTurn`, `@legion/pi-shared/legion-claim-core`).
-  expect(worker.turnsStarted()).toBe(2)
-  // A call the model made itself is refused before anything moves, this signal included.
-  expect(await worker.endpoint.handle({ event: "WhateverIsThis" })).toEqual({
-    error: PHASE_HOOK_REFUSAL,
-  })
-  expect(worker.turnsStarted()).toBe(2)
-  await worker.close()
 })
 
 // `UserPromptSubmit` also removes the `ready_for_update` marker the `legion` tool left for the

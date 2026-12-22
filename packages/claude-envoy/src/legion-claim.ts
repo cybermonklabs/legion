@@ -5,14 +5,12 @@ import { daemonContract } from "@legion/contracts/daemon-contract"
 import { messageFor } from "@legion/envoy-client/errors"
 import { readSecretFile } from "@legion/envoy-client/secret-file"
 import type { EnvoyClient } from "@legion/envoy-client/transport"
-import { claimFirstTurnBoundMs } from "@legion/pi-shared/claim-first-turn-bound"
 import { createLegionDaemonClient, type LegionDaemonClient } from "@legion/pi-shared/daemon-client"
 import { bootLegionClaim, type LegionClaimBoot } from "@legion/pi-shared/legion-claim-core"
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops"
 import pkg from "../package.json" with { type: "json" }
 import { configuredValue, findClaudeTranscript } from "./claude-session"
 import type { ChannelSession } from "./envoy-channel-server"
-import { paneReminderLog } from "./legion-phase-hook"
 import { logRoleClaimWarnings } from "./role-claim-warnings"
 
 /**
@@ -162,12 +160,8 @@ function isFile(file: string): Promise<boolean> {
  * How long apart the attempts of {@link startLegionClaim}'s wait on a claim the listener refused
  * naming this very session are.
  *
- * The wait runs after `claims/ready`, not before it: the role is claimed last, at the session's
- * first turn or at the bound (INFRA-1573), so the daemon's registration deadline —
- * `worker_boot_timeout_seconds` × `worker_boot_registration_deadline_intervals`, 120 s × 3 = 360
- * s with the shipped defaults (`packages/daemon/internal/config/config.go`, armed by `register`
- * through `armRegistration` in `packages/daemon/internal/supervise`) — is already met when the
- * first attempt goes out, and no part of this wait is spent against it.
+ * The role claim starts after `claims/ready`, so waiting for the old process does not spend
+ * the daemon's registration deadline.
  *
  * What bounds the wait now is the listener's own live window: the standing claim of the process
  * this pane replaced is granted to nobody until a whole `SESSION_LIVE_WINDOW_MS` has passed with
@@ -214,10 +208,9 @@ export interface LegionClaim {
  * transcript, and in a pod whose launcher keeps it (`launcherSaves`) for the launcher's first save
  * of it too, registers with it as the session file (`agentId` is the session id,
  * `pluginContract` this build's own contract), sends `claims/ready` with no
- * capability report, again each time the heartbeat regains the role, and claims the claim
- * token's Envoy role soft last of all — at this session's first turn (`onFirstTurn`) or at the
- * bound this pane's environment names, whichever comes first — recording it with the channel
- * session, whose heartbeat re-asserts it. A failure the core stops on ends the pane through
+ * capability report, again each time the heartbeat regains the role, and claims the Envoy role
+ * as soon as ready answers. The claim is soft, and the channel session remembers the role so its
+ * heartbeat can re-assert it. A failure the core stops on ends the pane through
  * `stop`; a failure before a registration is logged and leaves the pane to the daemon's
  * registration deadline.
  *
@@ -245,14 +238,6 @@ export function startLegionClaim(deps: {
   readonly log: (line: string) => void
   /** Ends the pane's Claude Code, this server's parent, so the daemon launches the claim again. */
   readonly stop: () => void
-  /** Registers the step that takes this session's Envoy name, to be run once a turn of this
-   * session has started: the channel server holds it in a slot the phase hook's
-   * `UserPromptSubmit` calls, the only sight this process has of a turn beginning
-   * (`./legion-phase-hook`). It is called once the boot has registered, and a prompt submitted
-   * before that — the bridge's seeding `/rename`, which runs before any claim exists — runs
-   * nothing, so the name is never taken ahead of the daemon's task
-   * (`src/envoy-channel-server.ts`). */
-  readonly onFirstTurn: (claim: () => void) => void
   /**
    * How long a claim refused by a standing claim under this very session id keeps asking before
    * it gives up and the pane is stopped: {@link ROLE_CLAIM_WAIT_MS}.
@@ -260,10 +245,6 @@ export function startLegionClaim(deps: {
   readonly roleWaitMs?: number
   /** How long between those attempts: {@link ROLE_CLAIM_RETRY_MS}. */
   readonly roleRetryMs?: number
-  /** The pane's own environment, which the first-turn bound is read from
-   * (`claimFirstTurnBoundMs`): `process.env` for the server, and a case's own map in a test that
-   * will not wait 30 seconds. */
-  readonly env?: NodeJS.ProcessEnv
   readonly pollMs?: number
   /** How each poll for the transcript and for the launcher's save waits `pollMs`:
    * {@link Delay}, a timer of the real clock unless a test holds each poll itself. */
@@ -350,10 +331,6 @@ export function startLegionClaim(deps: {
         }
         await deps.session.rememberRole(role)
       },
-      onFirstTurn: deps.onFirstTurn,
-      // The pane's own bound, read from its environment as the reminder's four numbers are
-      // (`stallLimits` in `./legion-phase-hook`), and warned about on the pane's own log line.
-      firstTurnBoundMs: claimFirstTurnBoundMs(deps.env ?? process.env, paneReminderLog(deps.log)),
       onRoleRegained: (listener) => deps.session.onRoleRegained(listener),
       log: deps.log,
       // The server's shutdown: a claim answered 503 is not made again once it aborts.

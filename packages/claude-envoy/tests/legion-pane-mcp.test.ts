@@ -163,9 +163,6 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
       LEGION_BOOT_TOKEN_FILE: tokenFile,
       LEGION_DAEMON_URL: daemon.url.origin,
       LEGION_CLAUDE_INBOX: inboxPath,
-      // Ten minutes, so the role below can only have been claimed by the turn this case
-      // submits and never by the claim's own bound (INFRA-1573).
-      LEGION_CLAIM_FIRST_TURN_BOUND_MS: "600000",
       ...NO_TRANSPILER_CACHE,
     },
     stderr: "pipe",
@@ -192,8 +189,7 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
     ).rejects.toThrow("this session has no Legion claim yet")
 
     // The bridge's /rename seed, as a fresh pane's Claude Code submits it: a prompt before any
-    // claim exists, since the seed is what writes the transcript the pane registers with. It
-    // says a turn started, and the server has no step to run for it yet (INFRA-1573).
+    // claim exists, because the seed writes the transcript the pane registers with.
     const seed = await client.callTool(
       {
         name: PHASE_HOOK_TOOL_NAME,
@@ -232,23 +228,9 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
         },
       },
     ])
-    // The seed is behind the pane and it holds no name: the registration and its ready have
-    // run, and only a turn after them takes the Envoy name, so a message the listener kept for
-    // the role is handed over inside a running turn rather than ahead of the daemon's task
-    // (INFRA-1573).
-    expect(roles).toEqual([])
-    const turn = await client.callTool(
-      {
-        name: PHASE_HOOK_TOOL_NAME,
-        arguments: { event: "UserPromptSubmit", prompt: "Start implementing" },
-      },
-      undefined,
-      { timeout: untilTheGuard() },
-    )
-    expect(turn.content).toEqual([{ type: "text", text: "{}" }])
     await waitFor(
       async () => roles.length > 0,
-      "the pane to claim its role at its first turn",
+      "the pane to claim its role after ready without another prompt",
       () => stderr,
     )
     // The claim names the process that made it — the one id this server minted and registers
