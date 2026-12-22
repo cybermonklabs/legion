@@ -565,6 +565,10 @@ func (w *workflowRuntime) readBase(ctx context.Context, key string) {
 		part := queries[0]
 		outcome := w.readChunk(ctx, key, repo, base, part)
 		if outcome.unminted || outcome.after > 0 {
+			if !outcome.failed {
+				// The count query was applied. Only the later chunks remain untouched.
+				queries = queries[1:]
+			}
 			w.readStopped(ctx, key, queries, outcome.after)
 			return
 		}
@@ -610,10 +614,8 @@ func (w *workflowRuntime) sendBack(ctx context.Context, key string, r baseReadin
 	w.missed(key, r.pull, &r.pr, r.owed, after, alone, unread)
 }
 
-// chunkOutcome is what one query of a batch came to when it answered nothing: failed, it failed;
-// unminted, it was never sent, since the implement App's token could not be minted for it;
-// timedOut, it ran out of GitHub's time (queryTimedOut); and after, the wait a rate limit asked,
-// zero for none.
+// chunkOutcome says why the batch stopped. failed means the count query answered nothing;
+// a context read can stop later queries without discarding the count query's answers.
 type chunkOutcome struct {
 	failed   bool
 	unminted bool
@@ -643,7 +645,7 @@ func (w *workflowRuntime) readChunk(ctx context.Context, key string, repo ghrepo
 	for i, r := range part {
 		numbers[i] = r.pr.Number
 	}
-	got, err := w.queryChunk(ctx, repo, numbers)
+	got, err := w.queryChunk(ctx, repo, numbers, "")
 	if got.unminted {
 		w.log.Warn("github: mint the implement App token to read the merge state of pull requests on a base; they are read again",
 			"repo", repo.String(), "base", base, "asked", numbers, "error", err)
@@ -655,20 +657,23 @@ func (w *workflowRuntime) readChunk(ctx context.Context, key string, repo ghrepo
 			"repo", repo.String(), "base", base, "asked", numbers, "timedOut", got.timedOut, "retryAfter", after, "error", err)
 		return chunkOutcome{failed: true, timedOut: got.timedOut, after: after}
 	}
+	nextReadAt := got.readAt
+	if got.contextRetryAfter > 0 {
+		nextReadAt = w.ladderClock().Now().UTC()
+	}
 	w.log.Info("github: read the merge state of pull requests on a base by number", "repo", repo.String(), "base", base,
 		"asked", len(numbers), "answered", len(got.answers))
 	for _, r := range part {
 		if !w.owns(key, r.pull) {
 			continue
 		}
-		node, ok := got.answers[r.pr.Number]
+		answer, ok := got.answers[r.pr.Number]
 		if !ok {
 			w.log.Warn("github: GitHub answered nothing for a pull request owed a merge-state read",
 				"issue", r.pr.Issue, "repo", repo.String(), "pullRequest", r.pr.Number, "error", got.unanswered[r.pr.Number])
-			w.sendBack(ctx, key, r, 0, r.owed.alone, false)
+			w.sendBack(ctx, key, r, got.contextRetryAfter, r.owed.alone, false)
 			continue
 		}
-		answer := node.githubPullRequest()
 		if ended, err := w.recordReadEnd(ctx, r.pr, answer, got.readAt); ended {
 			if err != nil {
 				what := "close"
@@ -696,10 +701,10 @@ func (w *workflowRuntime) readChunk(ctx context.Context, key string, repo ghrepo
 				w.log.Warn("github: the record did not take GitHub's merge state for a pull request owed a merge-state read",
 					"issue", r.pr.Issue, "head", r.pr.HeadSHA, "repo", repo.String(), "pullRequest", r.pr.Number, "answered", string(state), "error", err)
 			}
-			w.missed(key, r.pull, &r.pr, r.owed, 0, false, false)
+			w.missed(key, r.pull, &r.pr, r.owed, got.contextRetryAfter, false, false)
 			continue
 		}
-		next := w.nextPlace(r.owed, r.pr.HeadSHA, got.readAt, 0)
+		next := w.nextPlace(r.owed, r.pr.HeadSHA, nextReadAt, got.contextRetryAfter)
 		next.alone = false
 		if !r.owed.climb {
 			w.log.Info(followReadLine, "issue", r.pr.Issue, "head", r.pr.HeadSHA, "attempt", next.attempt, "wait", r.owed.waitBefore(w.mergeStateWait()),
@@ -720,7 +725,7 @@ func (w *workflowRuntime) readChunk(ctx context.Context, key string, repo ghrepo
 			w.setOwed(key, r.pull, r.owed.asked, next)
 		}
 	}
-	return chunkOutcome{}
+	return chunkOutcome{unminted: got.contextMintFailed, after: got.contextRetryAfter}
 }
 
 // waitBefore is the wait the read of place now made on its ladder followed: its ladder's wait, two
