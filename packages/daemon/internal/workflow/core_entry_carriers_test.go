@@ -20,15 +20,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
-	"github.com/sjawhar/legion/daemon/internal/corerun"
-	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The S7 entry carriers (INFRA-3570) in the engine's real fact transaction, over the real record,
@@ -99,19 +94,11 @@ func newEntryRig(t *testing.T) (*retroRig, *recordedEntries, *testlog.Buffer) {
 	return &retroRig{pool: pool, engine: engine, clock: clock, seq: 10, apply: applyFacts(t, pool, engine)}, entries, logged
 }
 
-// coreTasks is the tasks of key as the workflow core loads them now (workflowcore.Core.Load), each
-// at the place the core numbers.
+// coreTasks is the tasks of key as the workflow core loads them now, with what the runner keeps of
+// key (committedCoreState), each at the place the core numbers.
 func coreTasks(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) []coreworkflow.Task {
 	t.Helper()
-	var s coreworkflow.State
-	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), testpg.Counted(pool), func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		s, err = workflowcore.New(adapterStore(engine), engine).Load(ctx, tx, key, coreworkflow.Event{}, corerun.Kept[coreworkflow.Effect]{})
-		return err
-	}); err != nil {
-		t.Fatalf("load %s as the workflow core reads it: %v", key, err)
-	}
-	return s.Tasks
+	return committedCoreState(t, pool, engine, key).Tasks
 }
 
 // coreTaskOf is task of key as the workflow core loads it now.
@@ -205,9 +192,11 @@ func mergerStartsOf(t *testing.T, pool *pgxpool.Pool, key, task string) []record
 // retro place before each merge) where todays, else of the retro beside the merge, with the owner's
 // plan of two tasks on the steps implementer, reviewer and the owner's acceptance: b, which merges
 // by itself, stands at its merge with its merger at work, holding the merger's one agent (D4), and
-// a, which needs b, stands at aAt. a is on the issue's branch with its open pull request #42 at
-// headOne, confirmed conflicting at that head where conflicting; b is on its own branch with #45
-// open. It answers the issue's key.
+// a, which needs b, stands at aAt (its owner's acceptance or its retro). a is on the issue's branch
+// with its open pull request #42 at headOne, confirmed conflicting at that head where conflicting;
+// b is on its own branch with #45 open. The step each task stands at has its run open, as the start
+// that put it there opened it, so no boot pass opens one (OpenUncountedRuns). It answers the
+// issue's key.
 func busyMergeOfTwo(t *testing.T, r *retroRig, todays bool, aAt record.TaskPlace, conflicting bool) string {
 	t.Helper()
 	root := stepRoot(t, r.pool, phase.Merging)
@@ -234,6 +223,27 @@ func busyMergeOfTwo(t *testing.T, r *retroRig, todays bool, aAt record.TaskPlace
 	seedPR(t, r.pool, prA)
 	seedPR(t, r.pool, record.PullRequest{Issue: key, Repo: root.GitHubRepo, Number: 45, Branch: claim.IssueBranch(key) + ".b", HeadSHA: "head-b",
 		Base: "main", State: record.PullRequestOpen, Failing: []string{}})
+	project, err := claim.ProjectToken(root.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	merger, err := claim.NewToken(project, key, claim.RoleMerger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := r.engine.now().Add(-time.Hour)
+	seedRunAt(t, r.pool, key, generation, record.StepPlace{Task: "b", Kind: record.PlaceMerge}, merger, record.RunEntry{Entry: 1}, started, true)
+	switch aAt.Kind {
+	case record.PlaceRetro:
+		seedRunAt(t, r.pool, key, generation, record.StepPlace{Task: "a", Kind: record.PlaceRetro}, agentClaim(t, key, "implementer"),
+			record.RunEntry{Entry: 2}, started, true)
+	default:
+		owner, err := record.OwnerClaim(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seedRunAt(t, r.pool, key, generation, aAt.StepPlace("a"), owner, record.RunEntry{}, started, true)
+	}
 	return key
 }
 
