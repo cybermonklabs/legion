@@ -4,14 +4,14 @@ import Cores.Workflow.Proofs
 /-!
 # Acceptance at 4426a10b6bae: no statement says what a pull request event must do
 
-doc.go rule 17 (lines 532-535): an implementer's completion "where GitHubUnread and it is open at another head than
-r.Commit, T is held: notice (pull-request-missing) to Owner, and a pull request event moves it on"; doc.go:663-669: a
-PullRequest event that is T's own, at p's Head equal to the row's Commit, "T moves on as a report's move does".
+doc.go rule 17: an implementer's completion "where GitHubUnread and it is open at another head than r.Commit, T is held:
+notice (pull-request-missing) to Owner, and a pull request event moves it on"; doc.go "Rules of Step", A PullRequest
+event: a PullRequest event that is T's own, at p's Head equal to the row's Commit, "T moves on as a report's move does".
 R9's `valid_report_advances` asks that a valid passing report open the next step's task; for a held implementation the
-report itself only holds T (`clause_held`, `Stays` with the missing notice), and only the pull request event opens
-the next step. No registered statement reads a pull request event's output: `ValidReportAdvances` reads reports, and
-the fifteen C5-side statements only bound what the step may emit (`OpenOnce`, `CloseOnlyAtOutcome`,
-`MootOnlyAtWithdrawal`) or read other events.
+report itself only holds T (`clause_held`, `Stays` with the missing notice), and only the pull request event opens the
+next step. No registered statement reads a pull request event's output: `ValidReportAdvances` reads reports, and the
+fifteen C5-side statements only bound what the step may emit (`OpenOnce`, `CloseOnlyAtOutcome`, `MootOnlyAtWithdrawal`)
+or read other events.
 
 `silentPR` is `Workflow.step` except that a pull request event changes nothing and emits nothing. At 4426a10b6bae
 `satisfies_all` proved it satisfies `ValidReportAdvances` and all fifteen statements of `AccWf.Transport.AllC5`
@@ -22,10 +22,10 @@ nothing under `silentPR`: the valid passing report never opens its next step (L1
 
 ## Restated at 57f5eba35f98
 
-`PullRequestEventRule` (`Cores/Workflow/PullRequestRules.lean`) states doc.go:667-674 over a step function, with
-the whole output of each case, and the copy meets it (`pull_request_event_rule`). `refutes`, in place of
-`satisfies_all`, proves that `silentPR` does not meet it: at `synced` the rule moves task `a` on, and `silentPR`
-changes nothing (`silent_differs`).
+`PullRequestEventRule` (`Cores/Workflow/PullRequestRules.lean`) states doc.go "Rules of Step", A PullRequest event over
+a step function, with the whole output of each case, and the copy meets it (`pull_request_event_rule`). `refutes`, in
+place of `satisfies_all`, proves that `silentPR` does not meet it: at `synced` the rule moves task `a` on, and
+`silentPR` changes nothing (`silent_differs`).
 
 The import of `Cores.Acceptance.Workflow.Transport` is dropped: its `AllC5` served only `satisfies_all`, which
 `refutes` replaces.
@@ -51,9 +51,9 @@ def implHeld : Report := { implementer with gitHubUnread := true, commit := "h9"
 /-- The state the held implementation leaves. -/
 def held : State := (step (at_ 2) (NewReport 200 implHeld)).1
 
-/-- Task `a`'s own pull request, synchronized to `h9`. -/
+/-- Task `a`'s own pull request, synchronized to `h9`: it has held's Repo and Number. -/
 def synced : Event := NewPullRequest 300
-  { task := "a", own := true, tells := false, pullRequest := { held.pullRequest with head := "h9" } }
+  { task := "a", tells := false, pullRequest := { held.pullRequest with head := "h9" } }
 
 /-- The pass is valid and held (clause 15's case), both steps hold it alike; then at the pull request's event the copy
 moves `a` from implementing (2) to testing (3) and owes the tester, and `silentPR` does nothing. -/
@@ -76,8 +76,8 @@ copy moves `a` on. -/
 theorem silent_differs : silentPR held synced = (held, []) ∧ silentPR held synced ≠ step held synced := by
   decide +kernel
 
-/-- `silentPR` does not meet doc.go:667-674 (`PullRequestEventRule`): the copy meets it, the rule fixes the whole
-output of a pull request event, and the two differ at `synced`. -/
+/-- `silentPR` does not meet doc.go "Rules of Step", A PullRequest event (`PullRequestEventRule`): the copy meets it,
+the rule fixes the whole output of a pull request event, and the two differ at `synced`. -/
 theorem refutes : ¬ PullRequestEventRule silentPR := fun h =>
   silent_differs.2 (rule_determines h pull_request_event_rule held synced rfl)
 
