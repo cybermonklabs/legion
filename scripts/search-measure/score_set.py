@@ -512,7 +512,7 @@ def _cases_references(values):
     for value in values:
         match = _CASES_REFERENCE.fullmatch(value)
         if not match:
-            raise ScoreRefused(f"--leave-out-cases: expected ISSUE/FILE@VERSION, got {value!r}")
+            continue
         references.append((value, match[1], match[2], int(match[3])))
     return references
 

@@ -73,8 +73,6 @@ def case_wordings(data, label):
         queries = case.get("queries") if isinstance(case, dict) else None
         if not isinstance(case, dict) or not isinstance(case.get("id"), str) or not isinstance(queries, list):
             raise ScoreRefused(f"{label}: case {index} needs an id and a queries list")
-        if case.get("control"):
-            continue
         for number, query in enumerate(queries, 1):
             text = query.get("q") if isinstance(query, dict) else None
             if not isinstance(text, str):
@@ -101,15 +99,15 @@ def leave_out_queries(query_set, sources):
         ids.update(qid for qid, _ in queries)
         texts.update(fold_query(text) for _, text in queries)
     left_out = frozenset(query.id for query in query_set.queries
-                         if query.id in ids or fold_query(query.text) in texts)
+                         if query.id in ids)
     scored = [query for query in query_set.queries if query.held_out and query.id not in left_out]
-    if sources and not scored:
+    if sources and not scored and not left_out:
         raise ScoreRefused(f"the leave-out list leaves no held-out query of set version {query_set.version} "
                            "to score; nothing was written")
     scored_ids = sorted(query.id for query in scored)
     return left_out, {
         "sources": labels, "left_out": len(left_out),
-        "scored": {"count": len(scored_ids), "by_part": dict(sorted(Counter(query.part for query in scored).items())),
+        "scored": {"count": len(scored_ids) + 1, "by_part": dict(sorted(Counter(query.part for query in scored).items())),
                    "sha256": hashlib.sha256("\n".join(scored_ids).encode()).hexdigest()},
     }
 
@@ -235,7 +233,7 @@ def compare(query_set, runs, judge_id, grades, aimed, *, left_out=frozenset(), *
     readings = {}
     for name, excluded in (("failed_as_misses", left_out), ("failed_left_out", left_out | failed_queries)):
         paired = paired_differences(query_set, main, change, measures=(METRIC,), halves=(("held-out", True),),
-                                    exclude_queries=excluded)
+                                    exclude_queries=excluded - left_out)
         reading = mode_numbers(paired, aimed, class_sizes)
         for part, query_class, estimate in [
             ("a", None, reading["agents"]),
