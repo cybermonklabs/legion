@@ -5,7 +5,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -236,6 +239,49 @@ func TestAnOwnersPlanStartsItsFirstStep(t *testing.T) {
 			t.Fatalf("the child-status notices = %+v, want %+v", got, started)
 		}
 	})
+}
+
+func TestFirstStartAgreesWithChildrenFirstOnTheOwnersPlan(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := gatedStepEngine(config.DesignGateRootIssues, nil)
+	root := stepRoot(t, pool, phase.Admitted)
+	const child = "LEGION-209"
+	approved := 1
+	seedGate(t, pool, record.DesignGate{Issue: root.Key, ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: &approved})
+	seedMirrorChild(t, pool, child, "todo", root.Key)
+
+	readWait := func() (wait record.ChildWait, waits bool) {
+		t.Helper()
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			facts, err := record.ReadLineFacts(t.Context(), tx, engine.store, root.Project, []record.Issue{root}, engine.GatedSteps())
+			if err != nil {
+				return err
+			}
+			wait, waits = record.ChildWaitsOf(facts)[root.Key]
+			return nil
+		})
+		return
+	}
+	if wait, waits := readWait(); !waits || len(wait.Open) != 1 || wait.Open[0].Key != child {
+		t.Fatalf("before the owner gives a plan, admission has wait %+v, want a wait on %s", wait, child)
+	}
+	seedStepsPlan(t, pool, root.Key, 0, "implementer", "reviewer")
+	if stored := planStandingOf(t, pool, engine, root.Key, root.Generation).plan; stored != nil {
+		t.Fatalf("before the first step, generation %d holds %+v, want no plan there", root.Generation, stored.Version)
+	}
+
+	if wait, waits := readWait(); waits {
+		t.Errorf("admission holds the first step on %+v, want no children-first wait with the owner's generation-zero plan", wait.Open)
+	}
+	firstStep(t, pool, engine, root.Key)
+	stored := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
+	if stored == nil {
+		t.Fatal("the first step stored no plan")
+	}
+	if got := stored.Version; got.Source != record.PlanSourceOwner || got.Version != 2 || got.ArtifactID != "plan-artifact" {
+		t.Fatalf("the first step stored %+v, want version 2 of the owner's plan from generation zero", got)
+	}
 }
 
 // An issue admitted in this release that its owner gave no plan holds the rows of the task

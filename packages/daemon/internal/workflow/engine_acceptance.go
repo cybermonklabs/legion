@@ -84,6 +84,8 @@ func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return waits[issue.Key].Open, err
 }
 
+// completionChildren reads the open children and the work beneath issue that hold its saved retro
+// or merge start, for the reconcile of that wait (terminalChildren).
 func (e *Engine) completionChildren(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.OpenChild, error) {
 	members, err := e.treeMembers(ctx, tx, issue)
 	if err != nil {

@@ -171,6 +171,10 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 					break
 				}
 			}
+			if children := facts.SignOffChildWaits[issue.Key]; len(children) > 0 {
+				why = &api.WhyView{State: api.WhyBlocked, Reason: fmt.Sprintf("Sign-off waits for child work: %s.", englishIssues(children))}
+				break
+			}
 			// The links this pass judged, read once for the two fills that name them: the
 			// children fill names them after the children it waits for, and the link fill is
 			// the whole of them.

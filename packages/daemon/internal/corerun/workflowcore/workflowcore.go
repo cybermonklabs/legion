@@ -115,11 +115,12 @@ type Engine interface {
 	// FactOpen says whether ctx carries one of the engine's facts already, a handler's.
 	FactOpen(ctx context.Context) bool
 	// AwaitChildren holds the start of start at the place the core moved task to on the issue's wait
-	// on its open children, with the task that start would have given, the report of handoff or, for a
-	// group's move, of every row of reports, and the move's reason, telling no notice. cause is what
-	// the held start was for as the core names it ("" names it as the engine's own move would have).
+	// on the children the core selected (open), with the task that start would have given, the report
+	// of handoff or, for a group's move, of every row of reports, and the move's reason, without
+	// repeating its notice. cause is what the held start was for as the core names it ("" names it as
+	// the engine's own move would have).
 	AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, start, from phase.Phase, handoff record.PhaseRow,
-		reports []record.PhaseRow, movedBack bool, reason, cause string) error
+		reports []record.PhaseRow, movedBack bool, reason, cause string, open []record.OpenChild) error
 	// AcceptancePart is the `Pull request:` line of the phase-finished notice that hands the
 	// architect its acceptance of task: each open pull request of the issue's set at its head.
 	AcceptancePart(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (string, error)

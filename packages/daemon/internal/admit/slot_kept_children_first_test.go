@@ -227,6 +227,8 @@ func TestAMirroredChildTakesItsParentsOnlySlotAndTheParentComesBackInLine(t *tes
 	}
 }
 
+// Refusing sign-off on the existing entry must not keep a released child from taking the slot
+// it needs to finish the parent's wait.
 func TestSignOffStillRefusesAnAlreadyAcceptingParentWithAReleasedChild(t *testing.T) {
 	t.Parallel()
 	const parent, child = "LEGION-600", "LEGION-601"
@@ -251,5 +253,8 @@ func TestSignOffStillRefusesAnAlreadyAcceptingParentWithAReleasedChild(t *testin
 	}
 	spPass(t, pool, admission)
 	standsIn(t, pool, parent, phase.Accepting, "the refusal and the next pass leave acceptance in progress")
-	assertSlots(t, pool, []record.Slot{kept})
+	assertRowHolders(t, pool, child)
+	if mark, after := issue(t, pool, parent).ReleasedForWaitAt, openStepOf(t, pool, parent); mark == nil || after != entry {
+		t.Fatalf("parent after the pass has release mark %v and entry %+v; want a release mark and the same entry %+v", mark, after, entry)
+	}
 }

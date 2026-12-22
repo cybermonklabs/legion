@@ -378,14 +378,14 @@ architect, a child at the start of its first phase. An issue holds one of the ca
 stands in a phase that keeps one, from the moment the daemon starts it until it is done or Dispatch
 takes it out of the workflow, except while it waits on another issue there.
 In the default steps, the phases after review are `accepting` and `merging`, and `retro` before `merging` on a run that started before the retro moved beside the merge.
-In those phases an issue keeps its slot while it has a live binding to an effective review approval.
+In those phases an issue needs a live binding to an effective review approval to hold a slot.
 An approval is effective when it approves the current head and moves the issue past its review.
 The daemon records that approval with the issue's tree, generation, task, pull request and head.
 The binding is live while it belongs to the issue's current tree and generation and has not ended.
-An issue that holds no slot when that approval comes, because it gave its slot back for a wait,
-takes one at the approval, before its next start, and that slot counts against the cap, so no new
-issue starts while the count stands at or above the cap.
-A send-back of the same task after the approval starts at once on the slot the issue kept.
+An issue that gave its slot back for a wait normally takes one at approval before its next start.
+That slot counts against the cap, so no new issue starts while the count stands at or above the cap.
+If child work still holds sign-off, the parent waits without a slot.
+A send-back of the same task after the approval starts at once if the issue still holds its slot.
 An issue with no live binding holds no slot in `accepting`, `retro` or `merging`.
 Examples include a task with no review step, an owner's acceptance before review, and work already
 past review when the daemon upgrades to a release that records bindings.
@@ -404,9 +404,9 @@ On a new run, that hold is before both the merge and the retro.
 At release, a parent with a live binding takes its slot before the merger's start can be claimed.
 On an old run, it takes the slot before the retro phase's start can be claimed instead.
 
-A wait on another issue in a phase that keeps a slot is the exception: a started issue that Dispatch shows
-blocked by an issue that is not `done`, or whose own first phase waits on an open child under
-it, holds no admission slot.
+A started issue releases its slot for an unfinished `blocked_by` issue, unless a live approval
+keeps the slot after review. It also releases its slot if an open child holds its first phase or
+child work holds its default task's sign-off. In the sign-off wait, the parent remains in `accepting`.
 The daemon takes its slot back and puts the issue in the waiting line within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first.
 When the daemon sees the wait end, the issue can take a free slot again.
 It waits behind earlier bands and ahead of the new starts in its own band.

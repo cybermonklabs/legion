@@ -156,11 +156,13 @@ func LineWaitsOn(rows map[string]Row, entry record.LineEntry) []string {
 // promotion starts whatever its links say is never reported as waiting on them.
 //
 // The waits on a parent's open Dispatch children are judged outside this package and read from
-// facts, the pass's own judgement (ChildRows): the children-first wait and the wait of a parent in
-// awaiting_children. Each rule reads the mirror's parent column against the daemon's records
-// rather than an issue's blocked-by links, so it cannot be made here, and it must still reach the
-// one list a reader reads. A key both deciders name keeps one row, with each one's issues in it —
-// the deciders are independent, and an issue can wait on a link and on a child at once.
+// facts, the pass's own judgement: the children-first wait and the wait of a parent that holds a
+// saved start (ChildRows), and the child work that holds a started acceptance's sign-off
+// (record.LineFacts.SignOffChildWaits), which names the wait even on a parent that holds no slot or
+// line entry. Each rule reads the mirror's parent column against the daemon's records rather than
+// an issue's blocked-by links, so it cannot be made here, and it must still reach the one list a
+// reader reads. A key both deciders name keeps one row, with each one's issues in it — the
+// deciders are independent, and an issue can wait on a link and on a child at once.
 func Blocked(rows map[string]Row, issues []record.Issue, line []record.LineEntry, facts record.LineFacts) []record.BlockedIssue {
 	more := ChildRows(issues, facts)
 	blocked := make([]record.BlockedIssue, 0, len(line)+len(more))
@@ -186,6 +188,9 @@ func Blocked(rows map[string]Row, issues []record.Issue, line []record.LineEntry
 		if waits := Holds(rows, issue); len(waits) > 0 {
 			add(issue.Key, waits)
 		}
+		if waits := facts.SignOffChildWaits[issue.Key]; len(waits) > 0 {
+			add(issue.Key, waits)
+		}
 	}
 	for _, row := range more {
 		add(row.Issue, row.BlockedBy)
@@ -202,14 +207,13 @@ func Blocked(rows map[string]Row, issues []record.Issue, line []record.LineEntry
 // (record.ChildWaitRows), so a waiting parent names its open children and a cycle among them
 // names the child and the ancestor its link holds it under.
 //
-// Of the started parents only those that hold a wait (record.Issue.WaitsOnChildren) are rows here,
-// whether they stand in awaiting_children or another task's work puts them where it runs. That is
-// where an open child holds a started parent: the admission pass holds the start of the task of
-// every other started parent an open child holds (admit's childrenWaits), and one it leaves where it
-// stands — held, or with its pull request merged — is not waiting on its children. A blocked_by
-// link adds no row to a parent in awaiting_children: such a parent stands in no line
-// (record.Waiting places none, since the phase keeps no slot), so no link of it is judged, and it
-// waits on its children alone until they are finished (R11).
+// Of the started parents only those that hold a saved start (record.Issue.WaitsOnChildren) are
+// rows here, whether they stand in awaiting_children or another task's work puts them where it
+// runs; an acceptance that has already started stays open, and its child-held sign-off is the
+// row Blocked adds from SignOffChildWaits. A blocked_by link adds no row to a parent in
+// awaiting_children: such a parent stands in no line (record.Waiting places none, since the phase
+// keeps no slot), so no link of it is judged, and it waits on its children alone until they are
+// finished.
 func ChildRows(issues []record.Issue, facts record.LineFacts) []record.BlockedIssue {
 	rows := record.ChildWaitRows(facts.ChildWaits)
 	if len(facts.StartedParentWaits) == 0 {
@@ -349,10 +353,13 @@ func startedIssues(issues []record.Issue, slots []record.Slot, facts record.Line
 // An issue that keeps no slot where it stands (record.LineFacts.KeepsSlot, which reads
 // SlotRule.KeepsSlotAt) has no row to give back for a wait, whatever its links say. In accepting,
 // retro and merging, a rule with BindsPastReview keeps a slot only with a live binding of the
-// effective review approval; even a bound issue there gives no row back for any wait. In either
-// case, admit's releaseSlotsForWaits frees no row and marks no release, and the line places the
-// issue in no entry of record.LineWaitingOnIssue. None of that rests on the order the admission
-// pass runs its releases in.
+// effective review approval, and a bound issue there gives no row back for a wait on a link. The
+// one exception is an accepting parent whose sign-off child work holds
+// (record.LineFacts.SignOffChildWaits): it gives its row back, as a worker's declared wait does,
+// so the child can take it without stopping the parent's architect. Where no row is given back,
+// admit's releaseSlotsForWaits frees no row and marks no release, and the line places the issue
+// in no entry of record.LineWaitingOnIssue. None of that rests on the order the admission pass
+// runs its releases in.
 //
 // Three started issues wait on none of them, though a rule names them. A root waiting on a person
 // (awaiting_person, answered or not) is waiting on that person and nothing else, and the slot it
@@ -370,7 +377,13 @@ func startedIssues(issues []record.Issue, slots []record.Slot, facts record.Line
 // carrying a run gives its row back like any other.
 func waitsOf(rows map[string]Row, issue record.Issue, facts record.LineFacts) record.StartedWait {
 	rule := facts.Rule.OrMain()
-	if !facts.KeepsSlot(issue) || (rule.BindsPastReview && record.PastReviewSlotPhase(record.StandsAt(issue))) {
+	if !facts.KeepsSlot(issue) {
+		return record.StartedWait{}
+	}
+	if children := facts.SignOffChildWaits[issue.Key]; len(children) > 0 {
+		return record.StartedWait{Issues: children}
+	}
+	if rule.BindsPastReview && record.PastReviewSlotPhase(record.StandsAt(issue)) {
 		return record.StartedWait{}
 	}
 	if issue.AwaitingPerson() {
