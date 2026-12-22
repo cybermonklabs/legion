@@ -204,7 +204,7 @@ func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 	}
 	if implementerAt == 0 {
 		switch {
-		case len(t.Needs) == 0:
+		case len(t.Needs) == 0 && t.PullRequest.IsZero():
 			found.yet(noImplementer, t.ID, func() string {
 				return fmt.Sprintf("task %s has no step implementer and needs no task, so its steps have no work to read.", t.ID)
 			})

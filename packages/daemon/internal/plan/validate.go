@@ -35,6 +35,90 @@ func Refusals(p Plan, d Deployment, roleFiles ...Refusal) []Refusal {
 	return slices.Concat(Supported(p, d), Validate(p, d), files.refusals())
 }
 
+// PullRequestRefusals is register_plan's refusal of the pull requests p's tasks name that this
+// release cannot run (pullRequestReasons): one of a repository that is neither repo, the issue's,
+// nor rename, repo's configured rename partner, which the issue's pod cannot read, and one that two
+// or more tasks name, since one pull request binds to one task. Its kinds are its own, so
+// register_plan joins its reasons to Refusals' and each kind stays bounded.
+func PullRequestRefusals(p Plan, repo, rename string) []Refusal {
+	var found reasons
+	pullRequestReasons(p.Tasks, repo, rename, &found)
+	return found.refusals()
+}
+
+// pullRequestReasons adds to found each task that names a pull request of a repository that is
+// neither repo nor rename, compared without case, and each pull request that two or more tasks
+// name, with its tasks in plan order.
+func pullRequestReasons(tasks []Task, repo, rename string, found *reasons) {
+	type identity struct {
+		repo   string
+		number int64
+	}
+	type assignment struct {
+		first   int
+		names   []string
+		omitted int
+	}
+	repoKey, renameKey := strings.ToLower(repo), strings.ToLower(rename)
+	var byPull map[identity]assignment
+	var shared []identity
+	firstAt := -1
+	var firstKey identity
+	for at := range tasks {
+		task := &tasks[at]
+		if task.PullRequest.IsZero() {
+			continue
+		}
+		named := strings.ToLower(task.PullRequest.Repo.String())
+		if repoKey != "" && named != repoKey && named != renameKey {
+			found.add(workOutsideRepository, task.ID, func() string {
+				return fmt.Sprintf("task %s names the pull request %s of the repository %s, which is not the issue's, %s: the issue's pod reads only the issue's repositories.",
+					task.ID, quoted(task.PullRequest.String()), quoted(task.PullRequest.Repo.String()), quoted(repo))
+			})
+		}
+		if named == renameKey {
+			named = repoKey
+		}
+		key := identity{repo: named, number: task.PullRequest.Number}
+		if firstAt == -1 {
+			firstAt, firstKey = at, key
+			continue
+		}
+		if byPull == nil {
+			byPull = map[identity]assignment{firstKey: {first: firstAt}}
+		}
+		a, seen := byPull[key]
+		if !seen {
+			byPull[key] = assignment{first: at}
+			continue
+		}
+		switch {
+		case len(a.names) == 0:
+			shared = append(shared, key)
+			a.names = []string{tasks[a.first].ID, task.ID}
+		case len(a.names) < MostReasons:
+			a.names = append(a.names, task.ID)
+		default:
+			a.omitted++
+		}
+		byPull[key] = a
+	}
+	for _, key := range shared {
+		a := byPull[key]
+		first := &tasks[a.first]
+		found.yet(workSharedPullRequest, first.ID, func() string {
+			var names string
+			if a.omitted == 0 {
+				names = wordList(a.names)
+			} else {
+				names = fmt.Sprintf("%s and %d more", strings.Join(a.names, ", "), a.omitted)
+			}
+			return fmt.Sprintf("tasks %s name the pull request %s: one pull request binds to one task, until a release in which several tasks share one branch.",
+				names, quoted(first.PullRequest.String()))
+		})
+	}
+}
+
 // MostReasons is the most causes of one kind that one refusal of a plan names; one more reason
 // counts the rest of that kind (reasons). It bounds a list and a chain as well: a reason lists at
 // most MostReasons task ids and counts the rest (listed), and a cycle's chain names at most
@@ -138,6 +222,8 @@ const (
 	needsItself
 	unattested
 	roleFile
+	workOutsideRepository
+	workSharedPullRequest
 	causes // how many kinds there are
 )
 
@@ -175,6 +261,8 @@ var causeWords = [causes]string{
 	needsItself:            "sets of tasks that need each other",
 	unattested:             "tasks with a step of the type implementation that no step attests",
 	roleFile:               "role files of the issue's repository that define no role",
+	workOutsideRepository:  "tasks that name a pull request outside the issue's repositories",
+	workSharedPullRequest:  "pull requests that more than one task names",
 }
 
 // reasons is the reasons of one refusal of a plan, as Supported and Validate find them: of each

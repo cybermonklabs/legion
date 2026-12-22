@@ -57,6 +57,50 @@ func TestChangedTasksReadsStepsTextAndAttributes(t *testing.T) {
 	}
 }
 
+func TestChangedTasksComparesPullRequestIdentity(t *testing.T) {
+	t.Parallel()
+	withWork := func(version int, pull string) Plan {
+		return planOf(t, version, Block{ID: "a", Type: TaskBlockType, Attributes: map[string]string{
+			"pull_request": pull, "steps": "reviewer acceptance:owner",
+		}})
+	}
+	held := withWork(1, "acme/widgets#41")
+	for _, tc := range []struct {
+		pull    string
+		changed bool
+	}{
+		{"ACME/WIDGETS#41", false},
+		{"acme/widgets#42", true},
+		{"acme/other#41", true},
+	} {
+		t.Run(tc.pull, func(t *testing.T) {
+			next := withWork(2, tc.pull)
+			if got := len(ChangedTasks(held, next)) != 0; got != tc.changed {
+				t.Errorf("ChangedTasks reported a change = %v, want %v", got, tc.changed)
+			}
+			if got := next.Tasks[0].PullRequest.String(); got != tc.pull {
+				t.Errorf("task's pull request = %q, want %q", got, tc.pull)
+			}
+		})
+	}
+}
+
+// An element naming a pull request gives no work and no refusal: Legion carries out no element.
+func TestAnElementNamingAPullRequestIsTaken(t *testing.T) {
+	t.Parallel()
+	p := planOf(t, 1,
+		stepsNeeding("a", "implementer reviewer acceptance:owner"),
+		withParent(Block{ID: "e", Type: TaskBlockType, Attributes: map[string]string{"pull_request": "acme/widgets#41"}}, "a"),
+	)
+	want := []Element{{ID: "e", Of: "a", Under: "a"}}
+	if !reflect.DeepEqual(p.Elements, want) {
+		t.Errorf("elements = %+v, want %+v", p.Elements, want)
+	}
+	if got := Refusals(p, builtin); len(got) != 0 {
+		t.Errorf("element with pull_request = %v, want the plan to be taken", got)
+	}
+}
+
 // A later version that changes a role the plan defines changes each task with a step that names
 // it: its prompt, its model, its type, or the role block taken away. A role added that no step
 // names changes no task. So a version that would give a running agent another prompt or another

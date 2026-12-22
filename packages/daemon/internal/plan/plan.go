@@ -679,6 +679,30 @@ func StepsOf(t Task, defaults []Step) []Step {
 	return nil
 }
 
+// LessImplementation omits implementation steps when a task's work already exists in a pull
+// request (R30). It does not change the project's default steps.
+func LessImplementation(steps []Step, roles map[string]RoleDef) []Step {
+	kept := len(steps)
+	for _, step := range steps {
+		if roles[step.Role].Type == TypeImplementation {
+			kept--
+		}
+	}
+	if kept == len(steps) {
+		return steps
+	}
+	if kept == 0 {
+		return nil
+	}
+	filtered := make([]Step, 0, kept)
+	for _, step := range steps {
+		if roles[step.Role].Type != TypeImplementation {
+			filtered = append(filtered, step)
+		}
+	}
+	return filtered
+}
+
 // WriterOf is the writer of task in p, who alone changes it: "" for a task of the top level,
 // which the owner of the issue writes, else its PartOf, the task whose sub-owner writes it. A
 // task p does not hold answers "".
