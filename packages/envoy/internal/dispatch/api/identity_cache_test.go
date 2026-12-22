@@ -605,7 +605,7 @@ func newRevocationProcess(t *testing.T) *revocationProcess {
 	broker := events.NewBroker()
 	appCtx, err := routes.BuildAppContext(routes.AppContextOptions{
 		SigningKey: cacheSigningKey, People: process.people, Sessions: process.sessions, Identity: person, IdentityCache: process.cache,
-		SignIn: flow, SignInRule: rule, Store: recorded, Docs: documentsFor(t, recorded, broker, person), Events: broker,
+		SignIn: flow, SignInRule: rule, Store: recorded, Listen: storetest.ListenerPool(t, recorded.Pool), Docs: documentsFor(t, recorded, broker, person), Events: broker,
 		InsecureCookie: true, Lifetime: t.Context(),
 	})
 	if err != nil {

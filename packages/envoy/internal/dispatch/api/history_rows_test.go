@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // An edit of a comment or of a message through its own route, to a body longer than its event
@@ -22,7 +22,7 @@ func TestAHistoryRowCommitsWithItsWrite(t *testing.T) {
 	long := paragraphBody(2, 20_000)
 	part, truncated := model.EventBody(long)
 	if !truncated {
-		t.Fatalf("a body of %d units rides whole in an event; the test needs one the event cuts", itemblocks.Units16(long))
+		t.Fatalf("a body of %d units rides whole in an event; the test needs one the event cuts", text.Units16(long))
 	}
 	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "The comment as first written."}, "alice")
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "The message as first written."}, "alice")
@@ -48,7 +48,7 @@ func TestAHistoryRowCommitsWithItsWrite(t *testing.T) {
 			}
 			if body != long || !bodyTruncated || payloadBody != part {
 				t.Errorf("the history row of %s's edit holds a body of %d units (body_truncated %t, payload_body of %d units), want the whole %d units (true, %d units)",
-					post.name, itemblocks.Units16(body), bodyTruncated, itemblocks.Units16(payloadBody), itemblocks.Units16(long), itemblocks.Units16(part))
+					post.name, text.Units16(body), bodyTruncated, text.Units16(payloadBody), text.Units16(long), text.Units16(part))
 			}
 			if replaced != post.replaced {
 				t.Errorf("the history row of %s's edit copies the replaced body %q, want %q", post.name, replaced, post.replaced)
