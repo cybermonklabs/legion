@@ -175,10 +175,9 @@ func TestARoomThatFailsWhileItIsLoadingRecovers(t *testing.T) {
 // which meets the failure. The replacement is loaded before the refusal is handled: with no room
 // resident, a failure by name would have nothing to close, and its eviction would end before the
 // row could see it.
+//
+//nolint:paralleltest // it reads every goroutine's stack in the process (goroutinetest.Traces, in publishWaitsForALoadingRoom) for a publish parked on a loading room, where another test's publish would count as its own.
 func TestAPublishRefusedByAFailedRoomLeavesTheReplacementAlone(t *testing.T) {
-	// Not parallel: it reads every goroutine's stack in the process (goroutinetest.Traces, in
-	// publishWaitsForALoadingRoom) for a publish parked on a loading room, where another test's
-	// publish would count as its own.
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "")
 	persist := &failRoomDuringLoadStore{
