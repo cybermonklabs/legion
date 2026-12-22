@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -320,7 +321,7 @@ func queryOwnerComments(ctx context.Context, q queryer, owner owner, artifactFil
 	}
 	args := append([]any{value, artifactFilter}, extra...)
 	rows, err := q.Query(ctx, `
-		select `+commentColumns+`
+		select `+inboxsql.CommentColumns+`
 		from comments
 		where `+column+` = $1 and ($2 = '' or anchor->>'artifact_id' = $2)`+among+`
 		order by created_at, id
@@ -572,13 +573,13 @@ func (s *server) shapeCommentThread(ctx context.Context, comment model.Comment, 
 // query_plan_test.go explains this exact statement.
 const replyChainQuery = `
 		with recursive replies as (
-			select ` + commentThreadColumns + `
+			select ` + inboxsql.CommentThreadColumns + `
 			from comments c where c.%s = $1
 			union
-			select ` + commentThreadColumns + `
+			select ` + inboxsql.CommentThreadColumns + `
 			from comments c join replies r on c.reply_to = r.id
 		)
-		select ` + commentColumns + `
+		select ` + inboxsql.CommentColumns + `
 		from replies
 		order by created_at, id`
 
@@ -587,31 +588,15 @@ const replyChainQuery = `
 // answers. The reply_to edges also reach older replies without an answers value.
 const focusedReplyChainQuery = `
 		with recursive replies as (
-			select ` + commentThreadColumns + `
+			select ` + inboxsql.CommentThreadColumns + `
 			from comments c where c.answers = $1 or c.reply_to = $1
 			union
-			select ` + commentThreadColumns + `
+			select ` + inboxsql.CommentThreadColumns + `
 			from comments c join replies r on c.answers = r.id or c.reply_to = r.id
 		)
-		select ` + commentColumns + `
+		select ` + inboxsql.CommentColumns + `
 		from replies
 		order by created_at, id`
-
-// inboxAskReplyChainsQuery hydrates every Inbox card's thread in one walk: the same recursion
-// as replyChainQuery, seeded from a set of asks and carrying the ask each row belongs to, so a
-// comment under two asks yields one row per ask. Planned by query_plan_test.go too.
-const inboxAskReplyChainsQuery = `
-		with recursive replies as (
-			select c.ask_id as thread_id, ` + commentThreadColumns + `
-			from comments c
-			where c.ask_id = any($1::uuid[])
-			union
-			select r.thread_id, ` + commentThreadColumns + `
-			from comments c join replies r on c.reply_to = r.id
-		)
-		select ` + commentColumns + `, thread_id::text
-		from replies
-		order by thread_id, created_at, id`
 
 // loadReplyChain returns every comment transitively replying to the row(s)
 // matching "<seedColumn> = seedValue", ordered oldest first, each reply's block read for who.
@@ -663,7 +648,7 @@ func withReply(replies []model.Comment, reply model.Comment) []model.Comment {
 
 func (s *server) loadComment(ctx context.Context, q queryer, id string) (model.Comment, error) {
 	return scanComment(q.QueryRow(ctx, `
-		select `+commentColumns+`
+		select `+inboxsql.CommentColumns+`
 		from comments where id = $1
 	`, id))
 }
@@ -684,17 +669,6 @@ func (s *server) loadOwnedComment(
 	}
 	return comment, nil
 }
-
-// commentColumns is the comments select list scanComment reads, in scan order.
-const commentColumns = `id::text, issue_key, artifact_id::text, author, body, anchor, reply_to::text, ask_id::text, turn, resolved, resolved_by, resolved_at, edited_at, suggestion, created_at, replies_to_block, answers::text, deleted_at, deleted_by`
-
-// commentThreadColumns is commentColumns without the ::text casts, qualified to the comments
-// alias `c`. A recursive walk joins c.reply_to to the visited row's id, so those columns have
-// to stay uuid inside the CTE; and a recursive union cannot take c.* because comments.search
-// is a tsvector, which has no hash operator.
-const commentThreadColumns = `c.id, c.issue_key, c.artifact_id, c.author, c.body, c.anchor, c.reply_to,
-		c.ask_id, c.turn, c.resolved, c.resolved_by, c.resolved_at, c.edited_at, c.suggestion, c.created_at, c.replies_to_block,
-		c.answers, c.deleted_at, c.deleted_by`
 
 func scanComment(row pgx.Row, extra ...any) (model.Comment, error) {
 	var comment model.Comment
@@ -803,7 +777,7 @@ func hydrateCommentSides(ctx context.Context, q queryer, scopeFor *model.Actor, 
 	var rows pgx.Rows
 	var err error
 	if scopeFor == nil {
-		rows, err = q.Query(ctx, commentSideTablesQuery, ids)
+		rows, err = q.Query(ctx, inboxsql.CommentSideTables, ids)
 	} else {
 		rows, err = q.Query(ctx, scopedCommentSideTablesQuery, append([]any{ids, refs.VisibilityArg(*scopeFor)}, refs.CommentScopeArgs(comments)...)...)
 	}
@@ -930,23 +904,6 @@ type commentScopes struct {
 	readerBound bool
 }
 
-// commentSideTablesQuery reads the mentions and the delivery attempts of the comments $1 names, in
-// one statement. Both tables can have rows without a match in the other. Keep them separate so an
-// attempt neither duplicates a mention nor needs one to be returned: an attempt's row selects
-// commentDeliveryColumns and a mention's commentMentionColumns, and each ends with its kind, the
-// column named mention, false for an attempt and true for a mention, which scanCommentSideTables
-// finds by that name.
-const commentSideTablesQuery = `
-	select ` + commentDeliveryColumns + `, false as mention
-	from comment_deliveries
-	where comment_id = any($1::uuid[])
-	union all
-	select ` + commentMentionColumns + `, true
-	from comment_mentions
-	where comment_id = any($1::uuid[])
-	order by comment_id, target, attempt
-`
-
 // commentScopeRowColumns is the select list of scopedCommentSideTablesQuery's arm of scopes, in
 // the places of commentDeliveryColumns: the id of the listed comment, aliased ids, and a typed
 // null in every other place. Like commentMentionColumns, it must list the same columns in the same
@@ -964,11 +921,11 @@ const commentScopeRowColumns = `ids.id::text, null::text, null::integer, null::t
 // (loadInboxAskReplyChains), and refs.CommentScopes answers it once. It is a var, not a const,
 // because refs builds the scope columns.
 var scopedCommentSideTablesQuery = `
-	select ` + commentDeliveryColumns + `, false as mention, null::text as body_scope, null::text as block_scope, null::boolean as reader_bound
+	select ` + inboxsql.CommentDeliveryColumns + `, false as mention, null::text as body_scope, null::text as block_scope, null::boolean as reader_bound
 	from comment_deliveries
 	where comment_id = any($1::uuid[])
 	union all
-	select ` + commentMentionColumns + `, true, null::text, null::text, null::boolean
+	select ` + inboxsql.CommentMentionColumns + `, true, null::text, null::text, null::boolean
 	from comment_mentions
 	where comment_id = any($1::uuid[])
 	union all
@@ -1061,4 +1018,34 @@ func scanCommentSideTables(rows pgx.Rows) (map[string]commentSideRows, error) {
 		}
 	}
 	return sides, rows.Err()
+}
+
+// addCommentSideRow decodes an unscoped side record from the Inbox snapshot.
+func addCommentSideRow(row pgx.Row, kindColumn, fields int, sides map[string]commentSideRows) error {
+	var isMention bool
+	kind := make([]any, fields)
+	kind[kindColumn] = &isMention
+	if err := row.Scan(kind...); err != nil {
+		return err
+	}
+	if isMention {
+		var commentID string
+		var mention model.Mention
+		if err := row.Scan(&commentID, &mention.Target, nil, &mention.Delivery, &mention.SessionID,
+			nil, nil, nil, nil, nil, nil, nil, nil); err != nil {
+			return err
+		}
+		side := sides[commentID]
+		side.mentions = append(side.mentions, mention)
+		sides[commentID] = side
+		return nil
+	}
+	delivery, err := scanCommentDelivery(row, nil)
+	if err != nil {
+		return err
+	}
+	side := sides[delivery.CommentID]
+	side.deliveries = append(side.deliveries, delivery)
+	sides[delivery.CommentID] = side
+	return nil
 }

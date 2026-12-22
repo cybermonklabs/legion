@@ -53,8 +53,24 @@ import (
 // one read for each comment that quotes one (sourceByKind); a block of a comment resolves as that
 // comment's body does here.
 func CommentScopes(first int, param string) string {
-	visible := scopeVisibleAt(param)
 	placeholder := func(offset int) string { return `$` + strconv.Itoa(first+offset) }
+	listed := `select listed_row.id, listed_row.issue_key, listed_row.artifact_id,
+			             jsonb_build_object('artifact_id', listed_row.anchor_artifact_id) as anchor,
+			             listed_row.ask_id, listed_row.reply_to, listed_row.replies_to_block
+			      from unnest(` + placeholder(0) + `::uuid[], ` + placeholder(1) + `::text[], ` + placeholder(2) + `::uuid[], ` +
+		placeholder(3) + `::text[], ` + placeholder(4) + `::uuid[], ` + placeholder(5) + `::uuid[], ` + placeholder(6) + `::text[])
+			           as listed_row (id, issue_key, artifact_id, anchor_artifact_id, ask_id, reply_to, replies_to_block)`
+	return commentScopes(listed, placeholder(4)+`::uuid[]`, param)
+}
+
+// CommentScopesForRows reads the same scopes over distinct comments already held by a statement.
+// rows selects the comment columns that CommentScopes takes; askIDs is an array of their ask IDs.
+func CommentScopesForRows(rows, askIDs, param string) string {
+	return commentScopes(rows, askIDs, param)
+}
+
+func commentScopes(rows, askIDs, param string) string {
+	visible := scopeVisibleAt(param)
 	// reservedOnly is test where the store holds a reserved node of a scoped kind, else true.
 	reservedOnly := func(test string) string {
 		return `case when (select held from scope_reserved) then ` + test + ` else true end`
@@ -71,17 +87,12 @@ func CommentScopes(first int, param string) string {
 		listed_asks as materialized (
 			select k.id, ` + askScope + ` as doc
 			from asks k ` + askScopeJoin + `
-			where k.id = any(` + placeholder(4) + `::uuid[])
+			where k.id = any(` + askIDs + `)
 		),
 		listed as materialized (
 			select c.id, c.issue_key, c.reply_to, c.replies_to_block, ` + commentOwnScopeOf(`listed_ask.doc`) + ` as own_doc,
 			       ` + quotedKind + ` as quoted_kind, ` + quotedID + ` as quoted_id
-			from (select listed_row.id, listed_row.issue_key, listed_row.artifact_id,
-			             jsonb_build_object('artifact_id', listed_row.anchor_artifact_id) as anchor,
-			             listed_row.ask_id, listed_row.reply_to, listed_row.replies_to_block
-			      from unnest(` + placeholder(0) + `::uuid[], ` + placeholder(1) + `::text[], ` + placeholder(2) + `::uuid[], ` +
-		placeholder(3) + `::text[], ` + placeholder(4) + `::uuid[], ` + placeholder(5) + `::uuid[], ` + placeholder(6) + `::text[])
-			           as listed_row (id, issue_key, artifact_id, anchor_artifact_id, ask_id, reply_to, replies_to_block)) c
+			from (` + rows + `) c
 			left join listed_asks listed_ask on listed_ask.id = c.ask_id
 		),
 		fetched (id, issue_key, reply_to, own_doc, path) as (

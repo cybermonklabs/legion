@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -150,7 +151,7 @@ func artifactMissing(err error) bool {
 // in the document $2 and still held by its block index as a block of a type that waits on a
 // person ($4, pmdoc.WaitingTypes), oldest first, each with its scope for the reader bound at $3.
 var specOpenQuestionsQuery = `
-		select ` + askReadColumns + `, ` + askReaderScopeColumn(3) + ` ` + askReadFrom + `
+		select ` + inboxsql.AskReadColumns + `, ` + askReaderScopeColumn(3) + ` ` + inboxsql.AskReadFrom + `
 		where a.issue_key = $1 and a.block_artifact_id = $2::uuid
 		  and exists (
 			select 1 from document_blocks d
