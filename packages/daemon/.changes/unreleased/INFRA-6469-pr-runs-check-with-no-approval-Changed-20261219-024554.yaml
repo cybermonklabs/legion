@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The roles read a pull request whose run checks its head with no approval: it builds the targets the change reaches and runs the reached fast tests, an approval starts no run, and the merge group or train runs the slow tests before the code lands.
+  A check that needs a test's result runs that test at the head with `bazel test` on its label, in the pod or on the deployment's heavy-run route; a check whose `ci_check` names `ci-ok` or a test job is wrong wording that the reviewer sends to the architect.
+  A `ci-ok` posted under a name of its own, such as `ci-ok (not tested: a draft)`, or a failed `ci-ok` whose message starts "Not tested: the merge window holds this pull request", is no red job; any other failed `ci-ok` is, since a job it judges failed.
+time: 2026-12-19T02:45:54Z
+custom:
+    Issue: INFRA-6469

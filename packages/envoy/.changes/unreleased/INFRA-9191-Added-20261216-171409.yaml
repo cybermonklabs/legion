@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  A session's registration may name a machine label (`machine_label` in
+  `POST /v1/interests/subscribe`), the machine a person finds the session under where its launch
+  names one that is neither its `host` nor the listener that routes it, such as one name for every
+  session pod of one owner. The listener stores it, trimmed, on the session's entry and answers it
+  in `GET /v1/sessions` and `GET /v1/registry/<session_id>`; a session whose registration named
+  none carries no such key. `GET /api/v1/agents` and `GET /api/v2/agents` carry it on each row
+  the same way. No delivery reads it: `machine_id` and `host` keep their meaning.
+time: 2026-12-16T17:14:09Z
+custom:
+  Issue: INFRA-9191

@@ -1138,13 +1138,13 @@ test("with the bar, the banner and Pending changes shown, the table's last row s
   }
 });
 
-// End room that moves nothing a float lies over (`web/src/hooks/useFootInset.ts`). From the xl
-// width up, Pending changes sits at the window's lower right, over the issue page's Review margin,
-// a box of the screen's height whose content does not overflow it. End room in the document's
-// own scroller lets none of that content scroll clear, and only lengthens the page past the
-// shell: at the end of its scroll, the shell's Navigation, sticky at the top, slides up off the
-// screen and leaves an empty band at the foot. So with a refused change pending, an issue page
-// scrolled to its end must keep the Navigation's top on the screen.
+// End room that moves nothing a float lies over (`web/src/hooks/useFootInset.ts`). End room in
+// `body` lies below the shell and only lengthens the page past it: at the end of its scroll, the
+// shell's Navigation, sticky at the top, slides up off the screen and leaves an empty band at the
+// foot. From the xl width up Pending changes stands at the right edge of the page's column
+// (`hooks/useColumnEdges.ts`), whose room is `main`'s own padding, inside the shell. So with a
+// refused change pending, an issue page scrolled to its end must keep the Navigation's top on the
+// screen.
 test("with a refused change pending, an issue page scrolled to its end keeps the shell's Navigation on the screen @foot", async ({
   browser,
 }) => {

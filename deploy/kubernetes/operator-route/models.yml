@@ -15,9 +15,8 @@
 # OpenAI Responses endpoint, `/v1` included (Oh My Pi calls <base URL>/responses). An operator whose
 # one provider is Anthropic follows every step of README.md beside this file, "One provider".
 #
-# The models carry the standard names every other agent calls. Each entry gives Oh My Pi the
-# metadata for the model the gateway serves, as the pinned Oh My Pi catalogues it; overlay.yml
-# chooses each role's.
+# The models carry the standard names that overlay.yml uses for its roles. The GPT-6.2 Sol
+# context window is the gateway's 922,000-token input limit.
 #
 # A live harness runs on its own copies of this file and overlay.yml, made as an operator makes
 # theirs: its gateway's Anthropic endpoint (LEGION_E2E_MODEL_GATEWAY_URL) in place of
@@ -88,10 +87,13 @@ providers:
     api: openai-responses
     apiKey: "!cat /var/run/operator/token"
     models:
-      - id: gpt-6.1-sol
-        name: GPT-6.1 Sol
+      - id: gpt-6.2-sol
+        name: GPT-6.2 Sol
         reasoning: true
         input: [text, image]
-        contextWindow: 1050000
+        contextWindow: 922000
         maxTokens: 128000
         cost: {input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5}
+        # Send the system prompt in a developer message on the gateway route.
+        compat:
+          supportsDeveloperRole: true
