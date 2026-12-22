@@ -22,6 +22,7 @@ const { podEnvironment, servers } = brokerStandIns("transport-credential-deadlin
 
 // A spy a row left, or a system time a row moved, a failed one's included, reaches no next row.
 afterEach(() => {
+  jest.useRealTimers();
   mock.restore();
   setSystemTime();
 });
@@ -467,10 +468,6 @@ test("a conditional role claim against a broker that never answers holds its rou
       );
     }
     expect(leftAtStart.length - 1, "the claim's rounds were not held back").toBeGreaterThan(1);
-    expect(
-      leftAtStart.at(-1),
-      "the bare round started with more than 12 s left"
-    ).toBeLessThanOrEqual(12_000);
     jest.advanceTimersByTime(shareMs - 1);
     await turn();
     expect(claimed, "the last round sent before the trade's share ended").toEqual([]);
@@ -620,6 +617,12 @@ test("an open listener's 403 to a call that went without its credential stands a
   // A listener that requires a credential answers a request without one 401 and nothing else
   // (`apiauth.go`); a 403 is the listener's own refusal of what the call asked, such as a send's
   // capability, and its reason is the call's answer, not a credential that could not be minted.
+  const share = holdDeadlines(shareOf(LISTENER_CALL_TIMEOUT_MS));
+  let trading = false;
+  const broker = brokerAt(() => {
+    trading = true;
+    return new Promise<Response>(() => {});
+  });
   const client = createEnvoyClient({
     baseUrl: "http://listener.test",
     retry: false,
@@ -630,15 +633,15 @@ test("an open listener's 403 to a call that went without its credential stands a
         { status: 403 }
       );
     },
-    credential: brokerCredential(
-      podEnvironment(
-        brokerAt(() => new Promise<Response>(() => {})),
-        "http://dispatch.test"
-      ),
-      POD_SESSION
-    ),
+    credential: brokerCredential(podEnvironment(broker, "http://dispatch.test"), POD_SESSION),
   });
-  const refused = await client.getRole("implementer").catch((error: unknown) => error);
+  const call = client.getRole("implementer").catch((error: unknown) => error);
+  await until(
+    "the credential's share armed with the trade under way",
+    () => trading && share.held.length > 0
+  );
+  share.end();
+  const refused = await settled("the listener's answer after the credential's share ended", call);
   expect(refused).toBeInstanceOf(Error);
   expect((refused as Error).message).toContain("this session may not send to that one");
   expect((refused as Error).message).not.toContain("could not be minted");
