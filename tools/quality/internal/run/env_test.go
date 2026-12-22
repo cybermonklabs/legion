@@ -240,7 +240,7 @@ func TestConfigSourceStopsWhenTheReportIsCanceled(t *testing.T) {
 
 // TestNarrowedReadsStopWhenTheNarrowerContextEnds: the report narrows Env's reads to the job's
 // deadline before the tools run. A read that starts after that narrower context ends fails at once,
-// with the narrower context's own cause, although the report's context is still live.
+// although the report's context is still live. (run.Execute names the narrower context's cause.)
 func TestNarrowedReadsStopWhenTheNarrowerContextEnds(t *testing.T) {
 	repo := testgit.Init(t, map[string]string{
 		".gitattributes": "*.sh quality-class=shell\n",
@@ -254,14 +254,14 @@ func TestNarrowedReadsStopWhenTheNarrowerContextEnds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	job, endJob := context.WithCancelCause(report)
+	job, endJob := context.WithCancel(report)
 	env.Narrow(job)
-	endJob(errors.New("the job's deadline passed"))
-	if classes, err := env.Classes("head", []string{"unread.sh"}); err == nil || classes != nil || !strings.Contains(err.Error(), "the job's deadline passed") {
-		t.Fatalf("Classes after the narrower context ended = %v, %v; want the job's deadline as the cause", classes, err)
+	endJob()
+	if classes, err := env.Classes("head", []string{"unread.sh"}); err == nil || len(classes) != 0 || !strings.Contains(err.Error(), context.Canceled.Error()) {
+		t.Fatalf("Classes after the narrower context ended = %v, %v; want a cancellation error", classes, err)
 	}
-	if path, _, err := env.ConfigSource(".unread.json"); err == nil || path != "" || !strings.Contains(err.Error(), "the job's deadline passed") {
-		t.Fatalf("ConfigSource after the narrower context ended = %q, %v; want the job's deadline as the cause", path, err)
+	if path, _, err := env.ConfigSource(".unread.json"); err == nil || path != "" || !strings.Contains(err.Error(), context.Canceled.Error()) {
+		t.Fatalf("ConfigSource after the narrower context ended = %q, %v; want a cancellation error", path, err)
 	}
 	if report.Err() != nil {
 		t.Fatal("the report's own context ended; the test must show the narrower one stops the read")
