@@ -181,9 +181,9 @@ func hiddenIssueNumbers(t *testing.T, handler http.Handler) int {
 // hide. The read reaches the event store as Dispatch's read login, and the viewer's projects reach
 // it in the board's statements alone. TestTheBoardWithoutTheViewersFilterShowsTheHiddenProjectsNumbers
 // is the control.
+//
+//nolint:paralleltest // it starts the event store (telemetrytest.Start), which on the servers the environment names drops the store another test of them holds, and otherwise starts a ClickHouse.
 func TestALimitedMembersBoardShowsNoNumberOfAHiddenProject(t *testing.T) {
-	// Not parallel: it starts the event store (telemetrytest.Start), which on the servers the
-	// environment names drops the store another test of them holds, and otherwise starts a ClickHouse.
 	handler := newBoardNumbersRig(t, true)
 	if hidden := hiddenIssueNumbers(t, handler); hidden != 0 {
 		t.Errorf("INFRA's board shows %s, a restricted member who does not see VAULT, %d rows of VAULT-1's numbers, want none", boardMember, hidden)
@@ -196,9 +196,9 @@ func TestALimitedMembersBoardShowsNoNumberOfAHiddenProject(t *testing.T) {
 // The control of TestALimitedMembersBoardShowsNoNumberOfAHiddenProject: with the viewer's filter
 // cut out of each statement the board sends the event store (withoutViewerFilter), the restricted
 // member's board shows VAULT-1's numbers, so that test's check fails.
+//
+//nolint:paralleltest // it starts the event store (telemetrytest.Start), which on the servers the environment names drops the store another test of them holds, and otherwise starts a ClickHouse.
 func TestTheBoardWithoutTheViewersFilterShowsTheHiddenProjectsNumbers(t *testing.T) {
-	// Not parallel: it starts the event store (telemetrytest.Start), which on the servers the
-	// environment names drops the store another test of them holds, and otherwise starts a ClickHouse.
 	handler := newBoardNumbersRig(t, false)
 	if hidden := hiddenIssueNumbers(t, handler); hidden == 0 {
 		t.Errorf("control: without the viewer's filter, INFRA's board shows %s no row of VAULT-1's numbers, so the check cannot fail", boardMember)
