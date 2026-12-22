@@ -297,48 +297,44 @@ export function OpenedRecord({
     record.kind === "ask"
       ? []
       : [{ depth: 0, post: record.root }, ...placedEntries<Post>(record.root.id, record.replies)]
-  ).flatMap(
-    ({ depth, post }) => {
-      const own =
-        record.kind !== "message" &&
-        !closed &&
-        postDeletion(post) === null &&
-        isViewer(post.author, viewer);
-      const editing = open?.kind === "edit" && open.id === post.id;
-      const drawn = (
-        <RecordEntry
-          author={nameOf(post.author, names)}
-          depth={depth}
-          {...(editing
-            ? {
-                edit: (
-                  <div {...authorText}>
-                    <CommentEditBox
-                      body={post.body}
-                      id={post.id}
-                      inAsk={record.kind === "ask" || ("ask_id" in post && post.ask_id !== null)}
-                      issueKey={issue.key}
-                      onLeave={leave}
-                    />
-                  </div>
-                ),
-              }
-            : {})}
-          {...(focus === post.id ? { focusRef: focused } : {})}
-          key={post.id}
-          kind={record.kind === "message" ? "message" : "comment"}
-          {...(newest.id === post.id ? { markRef } : {})}
-          {...(own ? { onEdit: () => setOpen({ id: post.id, kind: "edit" }) } : {})}
-          onQuote={quoteEntry}
-          onReply={() => setOpen({ id: post.id, kind: "reply" })}
-          post={post}
-        />
-      );
-      return open?.kind === "reply" && open.id === post.id
-        ? [drawn, replyBox(post, depth)]
-        : [drawn];
-    }
-  );
+  ).flatMap(({ depth, post }) => {
+    const own =
+      record.kind !== "message" &&
+      !closed &&
+      postDeletion(post) === null &&
+      isViewer(post.author, viewer);
+    const editing = open?.kind === "edit" && open.id === post.id;
+    const drawn = (
+      <RecordEntry
+        author={nameOf(post.author, names)}
+        depth={depth}
+        {...(editing
+          ? {
+              edit: (
+                <div {...authorText}>
+                  <CommentEditBox
+                    body={post.body}
+                    id={post.id}
+                    inAsk={record.kind === "ask" || ("ask_id" in post && post.ask_id !== null)}
+                    issueKey={issue.key}
+                    onLeave={leave}
+                  />
+                </div>
+              ),
+            }
+          : {})}
+        {...(focus === post.id ? { focusRef: focused } : {})}
+        key={post.id}
+        kind={record.kind === "message" ? "message" : "comment"}
+        {...(newest.id === post.id ? { markRef } : {})}
+        {...(own ? { onEdit: () => setOpen({ id: post.id, kind: "edit" }) } : {})}
+        onQuote={quoteEntry}
+        onReply={() => setOpen({ id: post.id, kind: "reply" })}
+        post={post}
+      />
+    );
+    return open?.kind === "reply" && open.id === post.id ? [drawn, replyBox(post, depth)] : [drawn];
+  });
 
   const foot: ReactNode =
     record.kind === "message" ? (

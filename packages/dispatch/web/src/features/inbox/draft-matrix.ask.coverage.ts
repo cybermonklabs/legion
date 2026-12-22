@@ -120,12 +120,12 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[2],
   }),
   ...answers(
-    "AskCard | AskThread | conditional | (completed !== null) ? …",
+    "AskCard | AskThread | conditional | (readThread && completed !== null) ? …",
     { reason: REASONS[7] },
     cells(`${REPLY} · the card ended, then drawn again`, TYPED)
   ),
   ...answers(
-    "AskCard | AskThread | conditional | (completed === null) ? …",
+    "AskCard | AskThread | conditional | (readThread && completed === null) ? …",
     { reason: REASONS[7] },
     cells(`${REPLY} · the card ended, then drawn again`, TYPED)
   ),
@@ -147,12 +147,12 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[2],
   }),
   ...answers(
-    "AskCard | AskThreadDisclosure | conditional | (completed !== null) ? …",
+    "AskCard | AskThreadDisclosure | conditional | (readThread && completed !== null) ? …",
     { reason: REASONS[7] },
     cells(`${COLLAPSED} · the card ended, then drawn again`, TYPED)
   ),
   ...answers(
-    "AskCard | AskThreadDisclosure | conditional | (completed === null) ? …",
+    "AskCard | AskThreadDisclosure | conditional | (readThread && completed === null) ? …",
     { reason: REASONS[7] },
     cells(`${COLLAPSED} · the card ended, then drawn again`, TYPED)
   ),

@@ -92,7 +92,9 @@ export const coverage: readonly CoverageEntry[] = [
     another("reply")
   ),
   ...answers('OpenedRecord | CommentBox | conditional | !(record.kind === "ask") ? …', oneKind),
-  ...answers("OpenedRecord | CommentBox | conditional | !(foot === null) ? …", { reason: REASONS[2] }),
+  ...answers("OpenedRecord | CommentBox | conditional | !(foot === null) ? …", {
+    reason: REASONS[2],
+  }),
   ...answers(
     "OpenedRecord | CommentBox | address prop | parent={record.root}",
     apart,
@@ -149,8 +151,8 @@ export const coverage: readonly CoverageEntry[] = [
     'if (replyCount === 0 && !takesReply(ask) && unsentReply === "") return …',
     REASONS[9]
   ),
-  ...cardBoxes("AskCard", "conditional", "(completed === null) ? …", REASONS[10]),
-  ...cardBoxes("AskCard", "conditional", "(completed !== null) ? …", REASONS[10]),
+  ...cardBoxes("AskCard", "conditional", "(readThread && completed === null) ? …", REASONS[10]),
+  ...cardBoxes("AskCard", "conditional", "(readThread && completed !== null) ? …", REASONS[10]),
   ...cardBoxes("AskBody", "conditional", "!(thread === undefined) ? …", REASONS[10]),
   ...cardBoxes("AskBody", "early return", "if (completed !== null) return …", REASONS[10]),
   ...cardBoxes("AskBody", "key", '<div key="thread">', REASONS[11]),

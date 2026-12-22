@@ -229,9 +229,11 @@ test("the Decisions filter draws its four parts and quotes the person's answer",
       await expect(answerBody).toHaveCount(1);
       await expect
         .poll(() =>
-          answerBody.locator("p").evaluateAll((paragraphs) =>
-            paragraphs.map((paragraph) => paragraph.textContent ?? "").join("\n\n")
-          )
+          answerBody
+            .locator("p")
+            .evaluateAll((paragraphs) =>
+              paragraphs.map((paragraph) => paragraph.textContent ?? "").join("\n\n")
+            )
         )
         .toBe(paragraphForm(stored?.text ?? ""));
       await expect(answered.locator('[data-selected="true"]')).toHaveCount(1);

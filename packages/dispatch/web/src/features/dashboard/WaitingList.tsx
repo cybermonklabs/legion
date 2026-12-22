@@ -380,13 +380,7 @@ export function WaitingList({
               data-testid={`dashboard-item-${item.kind}-${item.id}`}
               key={`${item.kind}-${item.id}`}
             >
-              <ItemBody
-                issue={issue}
-                item={item}
-                names={names}
-                page={page}
-                viewer={viewer}
-              />
+              <ItemBody issue={issue} item={item} names={names} page={page} viewer={viewer} />
             </li>
           ))}
         </ol>

@@ -216,7 +216,11 @@ test("an open ask in Threads shows nested replies at their depth inside its one 
       [sibling.id, "1"],
     ]);
     // The browser test measures actual positions; this DOM test checks the style that sets them.
-    for (const [id, depth] of [[parent.id, "1"], [child.id, "2"], [sibling.id, "1"]] as const) {
+    for (const [id, depth] of [
+      [parent.id, "1"],
+      [child.id, "2"],
+      [sibling.id, "1"],
+    ] as const) {
       const row = card.querySelector<HTMLElement>(`[data-thread-entry="${id}"]`);
       expect(row).toBeVisible();
       expect(row).toHaveClass(...ENTRY_INDENT.split(" "));
@@ -788,7 +792,9 @@ describe("the boxes and the send (R9, R11)", () => {
       Pick<CommentWithTrees, "edited_at">)[] = [...thread.replies];
     const sent = answerThreads({ asks: () => askPages });
     // The card reads the exact ask again after a write. Both routes reflect the same edit.
-    answerRequests(http.get(`/api/v1/asks/${ask.id}`, () => Response.json({ ask, ...thread, replies })));
+    answerRequests(
+      http.get(`/api/v1/asks/${ask.id}`, () => Response.json({ ask, ...thread, replies }))
+    );
     const user = userEvent.setup();
     const comment = readerReply as unknown as CommentWithTrees;
     const first = Promise.withResolvers<CommentWithTrees[]>();
