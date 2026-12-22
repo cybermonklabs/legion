@@ -188,6 +188,9 @@ func (e Events) SignOff(ctx context.Context, tx pgx.Tx, issue, key, task string)
 	if err != nil {
 		return nil, fmt.Errorf("apply the sign-off of %s: %w", issue, err)
 	}
+	if err := heldApply(result, "apply the sign-off of "+issue); err != nil {
+		return nil, err
+	}
 	for _, effect := range result.Effects {
 		if effect.Part == composed.PartWorkflow && effect.Workflow.Kind == workflow.EffectRefuse {
 			return refusalOf(effect.Workflow.Refuse), nil

@@ -50,7 +50,8 @@ func shutGate(root string) map[record.DesignStep]record.DesignGate {
 // C1 of dispatch://INFRA-3107: every issue of the project the daemon's record holds in the
 // workflow stands in admission.active, in admission.waiting or in admission.held, and no issue
 // stands in held and in one of the other two. The fixture carries one issue for each word of the
-// ladder (record.HeldReasons, which the test walks) — a member of a closed tree, a member of a
+// ladder (record.HeldReasons, which the test walks) — a member of a tree whose root's request for
+// new work waits for its merge read, a member of a closed tree, a member of a
 // parked tree, a root whose label is off, a root whose Dispatch chain reaches another live root,
 // a member of a tree whose root waits on a person, a parent that holds a phase start while a child
 // of it is open (awaiting_children), a member under a shut design gate, a child an unfinished
@@ -141,11 +142,20 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 	waitingRoot := treeRoot("LEGION-185", "todo", phase.Admitted)
 	waitingParent := treeMember("LEGION-186", "LEGION-185", "LEGION-185", "in_progress", phase.AwaitingChildren)
 	waitingParent.ChildrenWait = &record.ChildrenWait{Start: phase.Reviewing, Since: releasedAt}
+	// A root a person closed and then asked new work of, at done with the status todo, under the
+	// linger its close armed, whose request waits for the read of its earlier merge
+	// (record.Issue.MergeReadWaits), and a member of its tree: nothing of that tree opens before the
+	// read's answer places the root, so the member reads root_merge_read. The root itself stands at
+	// done, which the workflow holds no longer, so it takes no row.
+	readingRoot := treeRoot("LEGION-198", "todo", phase.Done)
+	readingRoot.LingerUntil, readingRoot.MergeReadWaits = &releasedAt, true
+	readingMember := treeMember("LEGION-199", "LEGION-198", "LEGION-198", "todo", phase.Admitted)
 
 	store := projectionStore{
 		issues: []record.Issue{closedRoot, closedMember, parkedRoot, parkedMember, unlabelled, queuedRoot, underQueued,
 			askingRoot, askingMember, gatedRoot, gatedMember, openRoot, blockedChild, merging, beneathMerging, unplaced,
-			slotHolder, verifyingMember, linkedRoot, parentOfOpen, answeredRoot, heldParent, childAtWork, stoppedTask, waitingRoot, waitingParent},
+			slotHolder, verifyingMember, linkedRoot, parentOfOpen, answeredRoot, heldParent, childAtWork, stoppedTask, waitingRoot, waitingParent,
+			readingRoot, readingMember},
 		slots: []record.Slot{
 			{Issue: "LEGION-150", Index: 0, AdmittedAt: projectedAt},
 			{Issue: "LEGION-160", Index: 1, AdmittedAt: projectedAt},
@@ -200,6 +210,7 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 		{Issue: "LEGION-186", Reason: record.HeldAwaitingChildren, HeldBy: []string{"LEGION-187"}},
 		{Issue: "LEGION-195", Reason: record.HeldChildrenBeforeRetro, HeldBy: []string{"LEGION-196"}},
 		{Issue: "LEGION-197", Reason: record.HeldTaskStopped},
+		{Issue: "LEGION-199", Reason: record.HeldRootMergeRead, HeldBy: []string{"LEGION-198"}},
 	}
 	if !reflect.DeepEqual(got.Admission.Held, wantHeld) {
 		t.Fatalf("admission.held = %#v, want %#v", got.Admission.Held, wantHeld)
@@ -343,6 +354,32 @@ func TestTheHeldReasonIsTheFirstThatIsTrue(t *testing.T) {
 		issue string
 		want  api.HeldIssue
 	}{
+		{
+			// root_merge_read before tree_closed: the root's linger still runs, which tree_closed
+			// reads, and its request for new work waits for the read of its earlier merge, which
+			// is what ends the hold, not the linger.
+			name: "a root whose request waits for its merge read while its linger runs",
+			store: projectionStore{issues: []record.Issue{func() record.Issue {
+				root := treeRoot("LEGION-1", "todo", phase.Done)
+				root.LingerUntil, root.MergeReadWaits = &lingering, true
+				return root
+			}(), treeMember("LEGION-2", "LEGION-1", "LEGION-1", "todo", phase.Admitted)}},
+			issue: "LEGION-2",
+			want:  api.HeldIssue{Issue: "LEGION-2", Reason: record.HeldRootMergeRead, HeldBy: []string{"LEGION-1"}},
+		},
+		{
+			// The control: a merge read whose request a person withdrew by moving the root to
+			// backlog, while its linger runs, holds nothing the read's answer ends; the linger is
+			// what tree_closed names.
+			name: "a root moved to backlog while its merge read stands",
+			store: projectionStore{issues: []record.Issue{func() record.Issue {
+				root := treeRoot("LEGION-1", "backlog", phase.Done)
+				root.LingerUntil, root.MergeReadWaits = &lingering, true
+				return root
+			}(), treeMember("LEGION-2", "LEGION-1", "LEGION-1", "todo", phase.Admitted)}},
+			issue: "LEGION-2",
+			want:  api.HeldIssue{Issue: "LEGION-2", Reason: record.HeldTreeClosed, HeldBy: []string{"LEGION-1"}},
+		},
 		{
 			// tree_closed before design_gate: the daemon starts no issue of a closed tree, whatever
 			// its gate says.
