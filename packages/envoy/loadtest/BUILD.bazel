@@ -145,6 +145,7 @@ go_test(
         "cloudsqlcpu_test.go",
         "guard_test.go",
         "loopseed_check_test.go",
+        "events_test.go",
         "loopseed_export_test.go",
         "oidcmint_test.go",
         "opendocs_day_test.go",
