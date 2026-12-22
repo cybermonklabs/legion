@@ -34,11 +34,12 @@ namespace Case
 abbrev index (s : State) (r : Report) : Nat := (taskIndex s.tasks (scopeTask s r)).1
 abbrev task (s : State) (r : Report) : Task := s.tasks.getD (index s r) default
 abbrev stands (s : State) (r : Report) : Phase := standing (task s r)
-/-- `place`: where the report is judged on its task, the place of its run at its entry where that run is of the task at
-another place of the report's role, else `rolePlace` (`reportPlace`). -/
+/-- `place`: where the report is judged on its task (`reportPlace`): the step the route resolved for it where that is a
+step place of the task of the report's role (`routePlace`), else the place of its run at its entry where that run is of
+the task at another place of the report's role, else `rolePlace`. -/
 abbrev place (s : State) (r : Report) : Int64 := reportPlace s (task s r) r
-/-- `entry`: the role's run at the task's place, or where the role runs no place of the task
-(`place` is 0), its run of the highest entry on the issue. -/
+/-- `entry`: the role's run at `place`, or where the role runs no place of the task (`place` is 0), its run of the
+highest entry on the issue. -/
 abbrev entryAt (s : State) (r : Report) : Run × Bool := entryRun s.runs (task s r).id (place s r) r.role
 
 abbrev entryOf (s : State) (r : Report) : Run × Bool :=

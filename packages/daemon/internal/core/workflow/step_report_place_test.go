@@ -97,6 +97,45 @@ func TestAReportOfARouteResolvedEarlierStepIsRefusedUnspent(t *testing.T) {
 	}
 }
 
+// The route's step is read only where the report names the task and that place is a step of the task
+// whose role is the report's. A hint of no place, of another role's step, of the retro or the merge
+// (each given the tester's role here, so the role alone does not reject them), or of a place off the
+// line leaves the report at the step of its run at its entry, step 3 of twoTesterSteps, and rule 9a
+// refuses it as it refuses the same report with no hint. A guard that took any hint would read the
+// report at the hinted place, or index the line out of range.
+func TestARouteHintThatIsNoStepOfTheReportsRoleLeavesTheReportAtItsRunsStep(t *testing.T) {
+	t.Parallel()
+	start := with(twoTesterSteps(), func(s *State) {
+		s.Tasks[0].Line[5].Role, s.Tasks[0].Line[6].Role = Tester, Tester
+	})
+	for _, tc := range []struct {
+		name  string
+		place int64
+	}{
+		{"no hint", 0},
+		{"another role's step", 2},
+		{"the retro", 6},
+		{"the merge", 7},
+		{"past the line", 8},
+		{"below the line", -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := testerReport(func(r *Report) { r.Key = "tester-step-3-hinted"; r.Place = tc.place })
+			if site, ok := ReportSiteOf(start, r); !ok || site.Place != 3 || !site.Ran || site.Entry.Entry != 1 {
+				t.Errorf("the report hinted at %d is read at place %d (found %t, ran %t, entry %d), want step 3, its run's, at entry 1",
+					tc.place, site.Place, ok, site.Ran, site.Entry.Entry)
+			}
+			_, effects := Step(start, NewReport(300, r))
+			want := []Effect{refuse(1, 409, "HANDOFF_NOT_CURRENT_STEP", "the tester's completion is not of the run of step 4 of task a of LEG-7, where the task stands; "+
+				"this completion changed nothing: end this turn without completing; the daemon sends you any next task itself")}
+			if !reflect.DeepEqual(effects, want) {
+				t.Errorf("the report hinted at %d emitted\n%s\nwant\n%s", tc.place, encoded(effects), encoded(want))
+			}
+		})
+	}
+}
+
 // The control: a report whose own run is the run of the step the task stands at is that step's, and
 // is taken: the tester's pass of entry 2 moves task a from step 4 to step 5.
 func TestAReportOfTheStepItsTaskStandsAtIsTaken(t *testing.T) {

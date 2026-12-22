@@ -906,8 +906,8 @@ func reportPlaced(s State, t Task, place int64, r Report) bool {
 }
 
 // ReportSite is where a report is read on a state (ReportSiteOf): the index of the task it is read
-// on, its role's place there, the row it completes where the step takes it, and the run of its role
-// that row stands on, with whether the record holds one.
+// on, the place it is judged at there (reportPlace), the row it completes where the step takes it,
+// and the run of its role that row stands on, with whether the record holds one.
 type ReportSite struct {
 	Task  int
 	Place int64

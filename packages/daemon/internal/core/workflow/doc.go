@@ -517,7 +517,8 @@
 //     phase its start recorded, else the phase of its place on its task's line; phase(T) where
 //     r.Claim is "", no run is found, or it records no phase and its place is off the line. current
 //     says place is rolePlace(T, role), so r is no report of a step T left, and reported is
-//     phase(T). 9a: not Placed (below): refuse 409 HANDOFF_NOT_CURRENT_STEP; unspent.
+//     phase(T). 9a: reported is phase(T) and r is not Placed (below): refuse 409
+//     HANDOFF_NOT_CURRENT_STEP; unspent.
 //  10. Not current: the report left its phase where (stoodAt(T) is at') the merger reports at
 //     verifying while MergerOwed, or else at' is not admitted, some role works at' (a running
 //     task's step there, or a step held for its children there) and r.Role is none of them; and in
@@ -997,8 +998,8 @@
 // (runsStep at that place: T waiting for its agent has no current run there), and r's run, where it
 // is of r.Role, is at an active place of T (ReportPlaced, which the owed route reads with rule 7a's
 // Superseded through StepStands, so a claim of a plan's task that either rule refuses owes nothing).
-// So a report of an earlier step of T that the route resolved is refused, though Runs no longer
-// holds the run of its entry and its own run reads as the claim's newest. Every place rule
+// So a report of T's phase of an earlier step of T that the route resolved is refused, though Runs
+// no longer holds the run of its entry and its own run reads as the claim's newest. Every place rule
 // 9a reads goes through ActivePlace(T, task, place), so a task that stands at several places at
 // once widens that one function; T's wait for its agent is the task's (Task.Wait), not its step's.
 // Rule 8 compares r's entry with that place's run of the highest entry only where both are above 0,

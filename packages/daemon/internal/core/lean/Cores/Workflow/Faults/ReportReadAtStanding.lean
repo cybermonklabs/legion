@@ -10,10 +10,10 @@ the tester's pass of entry 1 is of its run of step 3, and the task stands at ste
 `atStanding`'s is 4, so `reportPlace_rule` stated over `atStanding` is false (`refutes`). Read at 4, the pass of entry 1 is
 one entry behind step 4's run, at the head the pull request stands at, and rule 8 takes it as step 4's.
 
-`refutes_without_route`: `withoutRoute` reads every report at the place of its run at its entry, as the copy did before it
-read the step the route resolved (`Report.place`). On `hidden`, `twoTesterSteps` with no run of entry 1 (step 3 entered
-again, and the state keeps each place's run of its highest entry alone), the pass of entry 1 the route resolved to step 3
-finds no run at its entry: `withoutRoute` reads it at 4 and doc.go's place is 3.
+`refutes_without_route`: `withoutRoute` reads every report at the place of its run at its entry, else at `rolePlace`, and
+never at the step the route resolved for it (`Report.place`). On `hidden`, `twoTesterSteps` with no run of entry 1 (step
+3 entered again, and the state keeps each place's run of its highest entry alone), the pass of entry 1 the route resolved
+to step 3 finds no run at its entry: `withoutRoute` reads it at 4 and doc.go's place is 3.
 
 `controls`: the pass of entry 2, of the run of step 4, is read at 4 by both; the copy's step refuses the pass of entry 1
 `HANDOFF_NOT_CURRENT_STEP` (rule 9a: its phase is the task's, its place is not the task's), its key unspent and the state

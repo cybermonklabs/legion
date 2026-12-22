@@ -5,8 +5,9 @@ import Cores.Workflow.Proofs
 
 Rule 9a (doc.go): a report of the phase its task stands at is current only of the task's active place and of the task's
 own current run there; any other is refused `HANDOFF_NOT_CURRENT_STEP`, its key unspent, and nothing moves. `byPhase` is
-the copy's `step` with every report read by `reportByPhase`, the copy's `report` without rule 9a: it reads current by the
-report's phase alone, and at step where any task runs the role.
+the copy's `step` with every report read by `reportByPhase`, the copy's `report` without rule 9a: it judges the report at
+the copy's place (`reportPlace`) and keeps `ofStanding`, but in place of rule 9a it reads current by the report's phase,
+and at step by any task running the role (`runsAt`).
 
 Each fault below plants that reading on a task whose own pull request is open, so the failure is a plain one:
 
@@ -27,8 +28,8 @@ namespace Workflow.Faults.OtherPlaceReport
 
 open Workflow
 
-/-- The copy's `report` without rule 9a: a report of its task's phase is current, at step where some task runs its role,
-whichever place of the task it is of. -/
+/-- The copy's `report` without rule 9a: at the copy's place, a report of the role's place (`ofStanding`) of its task's
+phase is current, at step where some task runs its role (`runsAt`), whatever run of the task it is of. -/
 def reportByPhase (s : State) («at» : Core.Time) (r : Report) : State × List Effect := Id.run do
   let mut st : Stepping := { s, effects := [], «at» }
   if r.returnTo < 0 then
