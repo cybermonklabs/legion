@@ -4,7 +4,7 @@ go_library(
     name = "cievents",
     srcs = [
         "apply.go",
-        "copy_subject.go",
+        "copy_token.go",
         "doc.go",
         "handlers.go",
         "jobs_ack.go",
@@ -26,7 +26,7 @@ go_test(
     name = "cievents_test",
     srcs = [
         "apply_test.go",
-        "copy_subject_test.go",
+        "copy_token_test.go",
         "delivery_repo_test.go",
         "helpers_test.go",
         "lock_test.go",
