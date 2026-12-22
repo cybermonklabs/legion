@@ -4,7 +4,13 @@ import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 type ToolInput = Record<string, unknown>;
-type HookInput = { cwd: string; tool_name: string; tool_use_id: string; tool_input: ToolInput };
+type HookInput = {
+  cwd: string;
+  tool_name: string;
+  tool_use_id: string;
+  tool_input: ToolInput;
+  legion_tools?: string[];
+};
 type Call = { toolName: string; input: ToolInput };
 type GuardDecision = { block?: boolean; reason?: string } | undefined;
 type GuardHandler = (
@@ -75,12 +81,12 @@ async function runGuard(
   guards: string,
   hook: HookInput,
   allowWrite: string | undefined,
-  tools: string[],
   ompSource: string | undefined
 ): Promise<string | undefined> {
   const call = toolCall(hook);
   // The dotfiles checkout and the pinned npm package are both selected at runtime.
   if (guard === "bash-gate") {
+    if (!Array.isArray(hook.legion_tools)) throw new Error("the hook input has no legion_tools");
     const { intercept } = await import(join(guards, "experiments/bash-gate-core.ts"));
     const src = ompSource ?? locateOmpSource(guards);
     // The settings registry uses only these pi-utils exports; it does not need the native addon.
@@ -98,7 +104,7 @@ async function runGuard(
       segments: extractFlatShellCommandSegments,
       leadingCd: extractLeadingCdTarget,
     };
-    return intercept(omp, call.input, DEFAULT_BASH_INTERCEPTOR_RULES, tools, false);
+    return intercept(omp, call.input, DEFAULT_BASH_INTERCEPTOR_RULES, hook.legion_tools, false);
   }
 
   let handler: GuardHandler | undefined;
@@ -152,7 +158,6 @@ const { values, positionals } = parseArgs({
   options: {
     guards: { type: "string" },
     "allow-write": { type: "string" },
-    tools: { type: "string" },
     "resolve-omp": { type: "boolean" },
     "omp-source": { type: "string" },
     sleep: { type: "string" },
@@ -174,7 +179,6 @@ if (values["resolve-omp"]) {
     guards,
     hook,
     values["allow-write"],
-    values.tools?.split(",") ?? [],
     values["omp-source"]
   );
   if (reason !== undefined) {

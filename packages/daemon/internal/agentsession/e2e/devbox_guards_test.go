@@ -40,7 +40,7 @@ func TestDevboxGuards(t *testing.T) {
 		t.Run("path_guard", func(t *testing.T) {
 			outside := t.TempDir()
 			written, patched := filepath.Join(outside, "x"), filepath.Join(outside, "y")
-			r, c, sid := bootDevboxGuards(t, m, guards, nil,
+			r, c, sid := bootDevboxGuards(t, m, guards, nil, nil,
 				guardCall("write", "path", written, "content", "outside"),
 				guardCall("apply_patch", "input", "*** Begin Patch\n*** Add File: "+patched+"\n+outside\n*** End Patch"),
 				guardCall("write", "path", "inside", "content", "inside"))
@@ -64,7 +64,8 @@ func TestDevboxGuards(t *testing.T) {
 			if err != nil {
 				t.Fatalf("resolve the dev-box Oh My Pi pin: %v, stderr: %s", err, stderr.String())
 			}
-			r, c, sid := bootDevboxGuards(t, m, guards, []string{"--omp-source", strings.TrimSpace(string(source))},
+			options := []string{"--omp-source", strings.TrimSpace(string(source))}
+			r, c, sid := bootDevboxGuards(t, m, guards, options, nil,
 				guardCall("bash", "command", "cat notes.txt"),
 				guardCall("bash", "command", "ls && echo x > f"),
 				guardCall("bash", "command", "ps | grep x"))
@@ -74,11 +75,18 @@ func TestDevboxGuards(t *testing.T) {
 			if _, err := os.Stat(filepath.Join(r.workDir, "f")); !os.IsNotExist(err) {
 				t.Fatalf("denied redirection created f or stat failed: %v", err)
 			}
+			t.Run("without_read", func(t *testing.T) {
+				r, c, sid := bootDevboxGuards(t, m, guards, options, []string{"bash"},
+					guardCall("bash", "command", "cat notes.txt"))
+				r.file("work/notes.txt", "read through Bash")
+				runGuardPrompt(t, c, sid)
+				checkGuardCalls(t, r, sid, "")
+			})
 		})
 
 		t.Run("running_script_guard", func(t *testing.T) {
 			const original = "#!/bin/bash\nprintf 'ready\\n' > ready\nread -r _ < go.fifo\n# original\n# patch me\n"
-			r, c, sid := bootDevboxGuards(t, m, guards, nil,
+			r, c, sid := bootDevboxGuards(t, m, guards, nil, nil,
 				guardCall("edit", "path", "victim.sh", "old_string", "# original", "new_string", "# edited"),
 				guardCall("apply_patch", "input", "*** Begin Patch\n*** Update File: victim.sh\n@@\n-# patch me\n+# patched\n*** End Patch"))
 			script := r.file("work/victim.sh", original)
@@ -133,7 +141,7 @@ func TestDevboxGuards(t *testing.T) {
 
 		t.Run("fails_closed", func(t *testing.T) {
 			t.Run("missing_guards", func(t *testing.T) {
-				r, c, sid := bootDevboxGuards(t, m, t.TempDir(), nil,
+				r, c, sid := bootDevboxGuards(t, m, t.TempDir(), nil, nil,
 					guardCall("bash", "command", "echo allowed"),
 					guardCall("write", "path", "outside-never", "content", "not written"),
 					guardCall("edit", "path", "notes.txt", "old_string", "old", "new_string", "new"),
@@ -145,7 +153,7 @@ func TestDevboxGuards(t *testing.T) {
 				checkGuardCalls(t, r, sid, want, want, want, want, want)
 			})
 			t.Run("timeout", func(t *testing.T) {
-				r, c, sid := bootDevboxGuards(t, m, guards, []string{"--sleep", "40"}, guardCall("read", "path", "notes.txt"))
+				r, c, sid := bootDevboxGuards(t, m, guards, []string{"--sleep", "40"}, nil, guardCall("read", "path", "notes.txt"))
 				r.file("work/notes.txt", "old")
 				runGuardPrompt(t, c, sid)
 				checkGuardCalls(t, r, sid, "timed out after 30s")
@@ -157,7 +165,7 @@ func TestDevboxGuards(t *testing.T) {
 				t.Logf("timeout refusal committed after %s", elapsed)
 			})
 			t.Run("malformed_output", func(t *testing.T) {
-				r, c, sid := bootDevboxGuards(t, m, guards, []string{"--print", "{bad"}, guardCall("read", "path", "notes.txt"))
+				r, c, sid := bootDevboxGuards(t, m, guards, []string{"--print", "{bad"}, nil, guardCall("read", "path", "notes.txt"))
 				r.file("work/notes.txt", "old")
 				runGuardPrompt(t, c, sid)
 				checkGuardCalls(t, r, sid, "failed: its stdout starts with { and is no JSON object")
@@ -179,7 +187,7 @@ func guardCall(name string, pairs ...string) devboxCall {
 	return devboxCall{Name: name, Input: input}
 }
 
-func bootDevboxGuards(t *testing.T, m mode, guards string, options []string, calls ...devboxCall) (*rig, *client, uuid.UUID) {
+func bootDevboxGuards(t *testing.T, m mode, guards string, options, tools []string, calls ...devboxCall) (*rig, *client, uuid.UUID) {
 	t.Helper()
 	type step struct {
 		Calls []devboxCall `json:"calls,omitempty"`
@@ -227,6 +235,9 @@ func bootDevboxGuards(t *testing.T, m mode, guards string, options []string, cal
 	}
 	r := newRigWithScenario(t, m, scenario)
 	r.driverArgs = []string{"--config", r.file("devbox.yaml", "harness:\n  extensions:\n    bundles: "+hookJSON(t, []string{bundle})+"\n")}
+	if tools != nil {
+		r.file("agents/worker.md", "---\nname: worker\ndescription: The end-to-end tests' agent.\nmodel: mock/mock-model\ntools: "+hookJSON(t, tools)+"\n---\nYou are the harness's end-to-end test agent. Do what the mock model's scenario says.\n")
+	}
 	r.startAll()
 	c := r.dial()
 	return r, c, r.session(c)

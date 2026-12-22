@@ -39,14 +39,7 @@
           {
             "type": "command",
             "command": "bun",
-            "args": [
-              "${CLAUDE_PLUGIN_ROOT}/bin/omp-guard.ts",
-              "--guards",
-              "@GUARDS@",
-              "bash-gate",
-              "--tools",
-              "bash,read,write,edit"
-            ]
+            "args": ["${CLAUDE_PLUGIN_ROOT}/bin/omp-guard.ts", "--guards", "@GUARDS@", "bash-gate"]
           }
         ]
       }
