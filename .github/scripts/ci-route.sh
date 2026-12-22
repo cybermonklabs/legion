@@ -39,8 +39,12 @@
 #   * any other dispatch off main that names neither a job nor two-builds-previous.
 #
 # The ref and the actor are compared exactly, where GitHub's expressions ignore case: a dispatch of
-# refs/heads/Main, or of refs/heads/Force-March/x, is refused here although a job's `if:` reads it
-# as main or as the train. Such a run starts nothing, since every work job needs `targets`.
+# refs/heads/Main, or of refs/heads/Force-March/x, that names nothing is refused here although a
+# job's `if:` reads it as main or as the train; one that names a job or two-builds-previous takes
+# that route here. A refused run starts nothing, since every work job needs `targets`. On a train
+# actor's dispatch of refs/heads/Force-March/x that takes the named or release route, every test
+# job and ci-ok still start, so its ci-ok (dispatch) can pass; release-tree-check.sh and
+# main-bypass-check.sh, which read that check, compare the branch exactly and count no such run.
 #
 # Inputs, from the runner and from the step's env:
 #   GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_TRIGGERING_ACTOR   as Actions sets them;

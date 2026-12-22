@@ -93,9 +93,11 @@ const apiTestParallelism = 8
 // test's own (brokerstoretest.URL), dropped in that test's cleanup, so no broker harness wraps the
 // run. Before the tests start it sets every route policy's Report to recordRoutePolicyViolation
 // (routePolicyReport). Once the tests end it removes the counted test binary that the walks of the
-// list of terms share (removeCountedWalkBuild), and fails the binary if any request of a test
-// wrote a refusal code its route does not declare, listing each one (leftRoutePolicyViolations): a
-// handler a server recovers, as an httptest.Server does, still fails the run.
+// list of terms share if they built it under go test (removeCountedWalkBuild); under Bazel the
+// tests run the binary their target declares and leave it in place. It then fails the binary if
+// any request of a test wrote a refusal code its route does not declare, listing each one
+// (leftRoutePolicyViolations): a handler a server recovers, as an httptest.Server does, still fails
+// the run.
 func TestMain(m *testing.M) {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
