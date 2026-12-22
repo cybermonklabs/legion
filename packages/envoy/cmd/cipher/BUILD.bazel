@@ -4,7 +4,7 @@ load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 # gazelle:build_tags moto
 # gazelle:build_tags onepasswordlive
 
-# The rows whose bound is on time, which cipher_alone_test runs alone on a runner (exclusive).
+# The rows whose bound is on time, which cipher_alone_test runs alone on a runner (exclusive-if-local).
 # keep
 ALONE = [
     "TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown",
@@ -269,14 +269,12 @@ go_binary(
     srcs = ["backoff_test_hook.go"],
     embed = [":cipher_lib"],
     gotags = ["cipher_test_backoff"],
-    visibility = ["//packages/envoy:__pkg__"],
 )
 
 # keep
 go_binary(
     name = "cipher_test_stamped",
     embed = [":cipher_lib"],
-    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {"github.com/sjawhar/envoy/internal/buildversion.tag": _STAMPED_TAG},
 )
 
@@ -286,10 +284,7 @@ go_binary(
     srcs = ["renew_test_unit.go"],
     embed = [":cipher_lib"],
     gotags = ["cipher_test_time_unit"],
-    visibility = [
-        "//packages/envoy:__pkg__",
-        "//packages/envoy/cmd/cipherd:__pkg__",
-    ],
+    visibility = ["//packages/envoy/cmd/cipherd:__pkg__"],
 )
 
 # The binaries cipher_test and its parts run in place of the builds cmdtest would make with the
@@ -376,6 +371,7 @@ go_test(
         "pod_renew_command_test.go",
         "pod_test.go",
         "pod_token_test.go",
+        "policy_retry_test.go",
         "proofkinds_test.go",
         "proxy_trust_command_test.go",
         "proxy_trust_fifo_linux_test.go",
@@ -440,6 +436,7 @@ go_test(
         "secret_tty_linux_test.go",
         "secret_type_test.go",
         "secret_value_refused_test.go",
+        "session_cancel_linux_test.go",
         "session_key_test.go",
         "session_projects_linux_test.go",
         "session_projects_test.go",
@@ -448,6 +445,7 @@ go_test(
         "signin_renewer_unix_test.go",
         "slowbroker_linux_test.go",
         "source_test.go",
+        "status_requester_test.go",
         "store_printed_test.go",
         "store_read_words_test.go",
         "store_registry_test.go",
@@ -651,7 +649,10 @@ go_test_part(
         "-test.parallel=1",
     ],
     deadline = 600,
-    tags = ["exclusive"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
 )
 
 # After its tests pass, the store-form count over this run's log: each test of BACKEND_COUNT must

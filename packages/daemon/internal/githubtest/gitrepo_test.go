@@ -103,7 +103,8 @@ const capturePrefix = "legion-capture/20261128T185413Z"
 // the message of a refusal, and no body for a 204. The fake makes commits of its own, so a SHA is
 // read as the relation the capture shows: a create names the SHA the request gave, and a merge
 // names the base's new head, whose parents are the base's and the head's heads before it, in that
-// order.
+// order. The World's rows follow, on a World in the state of their own captures
+// (testTheWorldAnswersEachShapeAsGitHubAnswered).
 func TestTheFakeAnswersEachShapeAsGitHubAnswered(t *testing.T) {
 	g := GitRepository(t, "sjawhar", "legion-smoke", "main")
 	api := serveRepo(t, g) + "/repos/sjawhar/legion-smoke"
@@ -231,6 +232,7 @@ func TestTheFakeAnswersEachShapeAsGitHubAnswered(t *testing.T) {
 			}
 		})
 	}
+	t.Run("World", testTheWorldAnswersEachShapeAsGitHubAnswered)
 }
 
 // The fake answers the reads and the create of a ref as GitHub's REST does: the repository names

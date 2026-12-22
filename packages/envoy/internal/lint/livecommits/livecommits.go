@@ -98,7 +98,7 @@ var NonRoomCommitSites = map[string]string{
 	"storedHistoryHolds":         "a document of the stored history it folds",
 	"stateTree":                  "a fresh copy of a read point's encoded state",
 	"refuseUndecodable":          "a fresh copy of the write's fork's encoded state",
-	"refuseRetryPastDecodeCap":   "a placement trial's private copy of the write's fork",
+	"refuseUnwritableRetry":      "a placement trial's private clone of the write's fork",
 	"Service.rebuildFork":        "the write's fork it rebuilds",
 	"lostWithSharedUpdates":      "a scratch document of the write's base and the answers",
 	"Service.mergedSinceRead":    "a scratch document merging the write's fork with the stored state",
