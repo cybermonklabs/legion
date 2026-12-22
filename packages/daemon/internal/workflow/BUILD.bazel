@@ -509,6 +509,7 @@ go_test(
         "run_start_test.go",
         "running_steps_readers_test.go",
         "runs_test.go",
+        "s5_boot_selection_test.go",
         "s5_early_merge_red_test.go",
         "s5_held_row_test.go",
         "s5_merge_red_test.go",
