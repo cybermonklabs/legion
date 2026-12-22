@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -133,69 +134,14 @@ const latestReviewsOrder = `)
 // (docs.ReviewOrder decides which); scanLatestReviews reads its rows.
 const latestReviewsStatement = latestReviewsSelect + `$1::uuid[]` + latestReviewsOrder
 
-// openApprovalAsksSelect is the select list shared by the present and historical
-// request reads, in scanOpenApprovalRequests order.
-const openApprovalAsksSelect = `
-		select a.id::text, a.author, document ->> 'artifact_id', a.approval -> 'documents', ` + waitingOnExpression
-
-// openApprovalAsksStatement reads the open approval requests naming any document in $1, with the
-// turn waitingOnExpression gives each; scanOpenApprovalRequests reads its rows. One row per
-// document of each open request naming one of these documents, so a request that covers a spec
-// and its Verification document is found by either and reported on both. A request is open as the
-// Inbox picks an ask (askOpenOf): the row's state keeps the read on the indexes of open asks, and
-// the node's decides. It is a var, not a const, because askOpenOf builds its read of the ask's
-// node from graphstore.CurrentTupleRead.
-var openApprovalAsksStatement = openApprovalAsksFor(`$1::text[]`)
-
-// openApprovalAsksFor is openApprovalAsksStatement over ids, an SQL array of document ids: $1, or
-// the documents of the gate's issues (gateOpenAsksStatement). It picks the pairs first: each open
-// approval request and each document it names in ids, read from the request's row alone in a
-// derived table that offset 0 fences, so the node's read of the open state (askOpenOf) and the
-// newest reply (lastReplyJoin) run for the matches only, never for every open request. The row's
-// kind and state keep the pick on the indexes of open approval requests; the table answers the
-// request's whole row (a.*) and the document under the names openApprovalAsksSelect,
-// waitingOnExpression, lastReplyJoin and askOpenOf read. A document is compared with = any(ids),
-// not looked up with ?| in the GIN index of the documents' ids: a generic plan, which cannot see
-// the array's length, reads that index and probes it once for every id. With = any, a target id
-// named twice repeats no row, where a join on the ids' unnest would. PostgreSQL hashes a constant
-// array; against a parameter it searches the array once for each document the open requests name.
-func openApprovalAsksFor(ids string) string {
-	return openApprovalAsksSelect + `
-		from (
-			select a.*, named.document
-			from asks a
-			cross join lateral jsonb_array_elements(a.approval -> 'documents') named(document)
-			where a.kind = 'approval' and a.state = '` + asks.StateOpen + `'
-			  and named.document ->> 'artifact_id' = any(` + ids + `)
-			offset 0
-		) a` + lastReplyJoin + `
-		where ` + askOpenOf("a") + `
-	`
-}
-
-// openApprovalAsksAtCutStatement is openApprovalAsksStatement for a read at a cut, where the asks
-// shadow gives the approval of each request as its newest event at the cut wrote it. A request
-// whose newest event at the cut is older than the documents of approval requests (event 186,599)
-// holds no documents there: migration 20261102110100 filled them in the row with no event. Such a
-// request named one document, its approval.artifact_id, and the statement finds the request by
-// that document, with null documents (scanOpenApprovalRequests). Candidate IDs come
-// from matching historical events before the asks shadow reconstructs their state.
-// The fenced lateral keeps that reconstruction per candidate, as issueCandidateChildren
-// does for issues. The shadow's state and membership still decide the answer.
-var openApprovalAsksAtCutStatement = openApprovalAsksAtCutFor(`$1::text[]`)
-
-func openApprovalAsksAtCutFor(ids string) string {
-	return openApprovalAsksSelect + `
-		from (select distinct candidate_id from (` + asof.ApprovalAsksNamingDocuments(ids) + `) matching) candidate
-		cross join lateral (
-			select a.* from asks a where a.id = ` + store.CanonicalUUID("candidate.candidate_id") + ` and a.kind = 'approval' offset 0
-		) a` + lastReplyJoin + `
-		cross join lateral jsonb_array_elements(coalesce(a.approval -> 'documents',
-			jsonb_build_array(jsonb_build_object('artifact_id', a.approval -> 'artifact_id')))) document
-		where a.state = 'open'
-		  and document ->> 'artifact_id' = any(` + ids + `)
-	`
-}
+// openApprovalAsksStatement and openApprovalAsksAtCutStatement read the open approval requests
+// naming any document in $1, at the present and at a cut (inboxsql.OpenApprovalAsksFor,
+// inboxsql.OpenApprovalAsksAtCutFor). They are vars, not consts, because AskOpenOf builds its
+// read of the ask's node from graphstore.CurrentTupleRead.
+var (
+	openApprovalAsksStatement      = inboxsql.OpenApprovalAsksFor(`$1::text[]`)
+	openApprovalAsksAtCutStatement = inboxsql.OpenApprovalAsksAtCutFor(`$1::text[]`)
+)
 
 // openApprovalRequest is one document's open approval request: who asked, whose turn it is, and
 // the documents the request names when it names more than this one. documentsUnknown is set for a
@@ -247,30 +193,40 @@ func scanOpenApprovalRequests(rows pgx.Rows, requests map[string]openApprovalReq
 		return fmt.Errorf("load open approval asks: %w", err)
 	}
 	for rows.Next() {
-		var id, artifactID, waitingOn string
-		var author, documents []byte
-		if err := rows.Scan(&id, &author, &artifactID, &documents, &waitingOn); err != nil {
+		artifactID, request, err := scanOpenApprovalRequest(rows)
+		if err != nil {
 			return err
-		}
-		var actor model.Actor
-		if err := json.Unmarshal(author, &actor); err != nil {
-			return fmt.Errorf("decode approval ask author: %w", err)
-		}
-		request := openApprovalRequest{id: id, author: actor, waitingOn: waitingOn, documentsUnknown: documents == nil}
-		var named []model.AskApprovalDocument
-		if documents != nil {
-			if err := json.Unmarshal(documents, &named); err != nil {
-				return fmt.Errorf("decode approval ask documents: %w", err)
-			}
-		}
-		// One document is the document being read, which the chip already names; two or more are
-		// what it must spell out.
-		if len(named) > 1 {
-			request.documents = named
 		}
 		requests[artifactID] = request
 	}
 	return rows.Err()
+}
+
+// scanOpenApprovalRequest reads one row of an open approval request read: the document it names
+// and the request.
+func scanOpenApprovalRequest(row pgx.Row) (string, openApprovalRequest, error) {
+	var id, artifactID, waitingOn string
+	var author, documents []byte
+	if err := row.Scan(&id, &author, &artifactID, &documents, &waitingOn); err != nil {
+		return "", openApprovalRequest{}, err
+	}
+	var actor model.Actor
+	if err := json.Unmarshal(author, &actor); err != nil {
+		return "", openApprovalRequest{}, fmt.Errorf("decode approval ask author: %w", err)
+	}
+	request := openApprovalRequest{id: id, author: actor, waitingOn: waitingOn, documentsUnknown: documents == nil}
+	var named []model.AskApprovalDocument
+	if documents != nil {
+		if err := json.Unmarshal(documents, &named); err != nil {
+			return "", openApprovalRequest{}, fmt.Errorf("decode approval ask documents: %w", err)
+		}
+	}
+	// One document is the document being read, which the chip already names; two or more are
+	// what it must spell out.
+	if len(named) > 1 {
+		request.documents = named
+	}
+	return artifactID, request, nil
 }
 
 type approvalFacts struct {
@@ -1321,7 +1277,7 @@ func (s *server) handBackApprovalAsk(ledger *docs.Ledger, ask *model.Ask, actor 
 	}
 	if err := queueExec(ledger, `
 		update asks a
-		set approval = $2, handed_back_reply_id = (select lr.id from (`+newestReply+`) lr)
+		set approval = $2, handed_back_reply_id = (select lr.id from (`+inboxsql.NewestReply+`) lr)
 		where a.id = $1
 	`, ask.ID, approval); err != nil {
 		return nil, err

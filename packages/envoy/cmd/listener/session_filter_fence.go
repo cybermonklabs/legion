@@ -421,6 +421,21 @@ const (
 // logs that itself (narrowFormerHolder).
 // Its budget uses the delivery's clock and covers both the lock wait and the fence's passes.
 func (m *sessionDelivery) storedFilterWrite(ctx context.Context, registry *store.Registry, sessions *session.SessionRegistry, sessionID, after string) error {
+	return m.storedFilterWriteMode(ctx, registry, sessions, sessionID, after, false)
+}
+
+// strictFilterWrite is storedFilterWrite for a caller that answers its client by whether the
+// consumer now filters on the bucket's newest row (refollowStrict): it answers every failure the
+// write met, not only an unanswered call - a lock that was not free, a row it could not read or
+// judge, and an update the server refused among them - so the caller can answer a retry rather than
+// an answer that holds only if the filter changed. A consumer the stream does not hold is no
+// failure: no consumer holds an older filter.
+func (m *sessionDelivery) strictFilterWrite(ctx context.Context, registry *store.Registry, sessions *session.SessionRegistry, sessionID, after string) error {
+	return m.storedFilterWriteMode(ctx, registry, sessions, sessionID, after, true)
+}
+
+// storedFilterWriteMode is storedFilterWrite, and strictFilterWrite where strict is set.
+func (m *sessionDelivery) storedFilterWriteMode(ctx context.Context, registry *store.Registry, sessions *session.SessionRegistry, sessionID, after string, strict bool) error {
 	if m == nil || m.consumers == nil {
 		return errNoSessionConsumers
 	}
@@ -467,6 +482,10 @@ func (m *sessionDelivery) storedFilterWrite(ctx context.Context, registry *store
 			last = lostWaitEnded(ctx, lost)
 		}
 		switch {
+		case strict && last != nil && end != nil:
+			return fmt.Errorf("%w: %w", last, end)
+		case strict && last != nil:
+			return last
 		case !unanswered(last):
 			return end
 		case end == nil:

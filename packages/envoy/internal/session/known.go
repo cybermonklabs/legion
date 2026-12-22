@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -117,8 +118,10 @@ const repairAttemptTimeout = 30 * time.Second
 // Beside those it holds the principal the session last registered as (Principal, with
 // PrincipalRecorded), which a role claim that names the session as the one it replaces reads, and
 // the handover passes and successor read that claim's record starts (cmd/listener's handover
-// gate), and nothing else: not the client instance id in particular, which only a role claim's
-// arbitration reads (cmd/listener/role_holder.go), and that reads the live session entry.
+// gate), and the projects that registration's token listed (Scope, read by ScopeRecorded), which a
+// listener that is not an edge one holds a read of and a send to the stopped session to, and
+// nothing else: not the client instance id in particular, which only a role claim's arbitration
+// reads (cmd/listener/role_holder.go), and that reads the live session entry.
 type KnownSession struct {
 	SessionID    string   `json:"session_id"`
 	Title        string   `json:"title"`
@@ -141,6 +144,135 @@ type KnownSession struct {
 	// names none - until the session's next registration through this build, and the handover
 	// gate refuses it.
 	PrincipalRecorded bool `json:"principal_recorded,omitempty"`
+	// Scope is the projects the token the session last registered or claimed a role with listed,
+	// as the live entry's SessionEntry.Projects, and the principal a write of this build recorded
+	// them under; nil for a record no such write recorded one on. A registration writes it
+	// (RecordRegistrationWithin), a broker token's role claim that landed writes its projects
+	// (RecordClaimScopeWithin), and every other write keeps the one the bucket holds, as it keeps
+	// Principal. On the bucket it carries the last_seen of the write that recorded it, and every
+	// write of this build stamps it with its own (MarshalJSON): a record whose scope's stamp is not
+	// its last_seen - an earlier build's write moved last_seen and carried the scope's key over
+	// among those it does not know - is decoded with no scope (UnmarshalJSON). ScopeRecorded says
+	// whether a reader may take its projects as the scope of the session's last registration. A
+	// record the store answers shares its Scope with every record of the same scope (knownRow), and
+	// no caller can change it (KnownScope).
+	Scope *KnownScope `json:"scope,omitempty"`
+}
+
+// KnownScope is the scope a write of this build recorded on a session's known-session record
+// (KnownSession.Scope): the projects its token listed, none included, and the principal the
+// session registered as, none included. Its fields are read through its methods, so records may
+// share one scope and no reader changes another's.
+//
+// Beside them, a scope a clean stop or a claim wrote carries the admission token of the live
+// registration the record stands for then (Registration): the stop's, the token of the live entry
+// it copied onto the record before it deleted that entry (RecordStopScopeWithin), and a claim's,
+// the token of the registration its refresh left (RecordClaimScopeWithin). A claim whose session
+// stopped before its scope was written reads it to tell the registration it refreshed from a
+// newer one. A registration's write records none, so no heartbeat changes the record for it, and
+// a record naming no token is a registration's own. Only a read of the bucket's leader carries it:
+// the store's copy of a record shares its scope with every record of the same projects and
+// principal (knownRow), and every write keeps the scope the leader holds, its token with it
+// (leaderRegistration).
+type KnownScope struct {
+	projects     []string
+	principal    string
+	registration string
+}
+
+// NewKnownScope is a scope listing projects under principal, holding its own copy of projects.
+// A registration's write records it under the principal the registration names
+// (RecordRegistrationWithin), whatever principal it carries.
+func NewKnownScope(principal string, projects []string) *KnownScope {
+	return &KnownScope{projects: slices.Clone(projects), principal: principal}
+}
+
+// Projects is a copy of the projects s lists.
+func (s *KnownScope) Projects() []string { return slices.Clone(s.projects) }
+
+// Principal is the principal s was recorded under.
+func (s *KnownScope) Principal() string { return s.principal }
+
+// Registration is the admission token of the live registration a clean stop or a claim recorded s
+// for, empty where none did (KnownScope).
+func (s *KnownScope) Registration() string { return s.registration }
+
+// knownScopeWire is a scope as the bucket holds it: its projects, its principal, the admission
+// token of the registration a clean stop or a claim recorded it for, and the last_seen of the
+// write that recorded it.
+type knownScopeWire struct {
+	Projects     []string `json:"projects"`
+	Principal    string   `json:"principal"`
+	Registration string   `json:"registration,omitempty"`
+	RecordedAt   int64    `json:"recorded_at"`
+}
+
+// knownSessionFields is KnownSession without its methods, which its codecs encode and decode the
+// fields through.
+type knownSessionFields KnownSession
+
+// MarshalJSON encodes k with its scope stamped with k's last_seen: k is the record this write
+// stores, so the scope it carries is recorded at it.
+func (k KnownSession) MarshalJSON() ([]byte, error) {
+	wire := struct {
+		knownSessionFields
+		Scope *knownScopeWire `json:"scope,omitempty"`
+	}{knownSessionFields: knownSessionFields(k)}
+	if k.Scope != nil {
+		wire.Scope = &knownScopeWire{Projects: k.Scope.projects, Principal: k.Scope.principal, Registration: k.Scope.registration, RecordedAt: k.LastSeen}
+	}
+	return json.Marshal(wire)
+}
+
+// UnmarshalJSON decodes a record, with its scope only where the scope's stamp is the record's
+// last_seen: a scope the write that stored the record did not stamp is no scope this build
+// recorded at that write.
+func (k *KnownSession) UnmarshalJSON(data []byte) error {
+	var wire struct {
+		knownSessionFields
+		Scope *knownScopeWire `json:"scope"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	*k = KnownSession(wire.knownSessionFields)
+	k.Scope = nil
+	if wire.Scope != nil && wire.Scope.RecordedAt == k.LastSeen {
+		k.Scope = &KnownScope{projects: wire.Scope.Projects, principal: wire.Scope.Principal, registration: wire.Scope.Registration}
+	}
+	return nil
+}
+
+// ScopeRecorded reports whether k's scope is that of the registration that recorded k's principal:
+// a write of this build recorded it, at the write that stored the record (UnmarshalJSON), and the
+// principal it recorded it under is still k's, recorded. A record an earlier build wrote holds
+// none; a write of an earlier build moves last_seen and keeps the scope's key among those it does
+// not know, which leaves the scope unstamped by it; and an admission that cleared the principal
+// (AdmitRegistration) leaves it standing for none. Each reads as a record whose scope nobody
+// recorded, never as one whose token listed no project.
+func (k KnownSession) ScopeRecorded() bool {
+	return k.Scope != nil && k.PrincipalRecorded && k.Scope.principal == k.Principal
+}
+
+// ScopeProjects is a copy of the projects k's scope lists, nil for a record that holds none. Only a
+// scope ScopeRecorded answers for is the scope of the session's last registration.
+func (k KnownSession) ScopeProjects() []string {
+	return slices.Clone(k.scopeProjects())
+}
+
+// scopeProjects is the projects k's scope lists, shared with every record of the same scope: the
+// store's own reads, which change none of them.
+func (k KnownSession) scopeProjects() []string {
+	if k.Scope == nil {
+		return nil
+	}
+	return k.Scope.projects
+}
+
+// keepRegistration sets k's principal and scope to registration's: what every write but a
+// registration's keeps of the record the bucket holds (writeWithin).
+func (k *KnownSession) keepRegistration(registration KnownSession) {
+	k.Principal, k.PrincipalRecorded, k.Scope = registration.Principal, registration.PrincipalRecorded, registration.Scope
 }
 
 // knownSessionKeys are KnownSession's JSON keys; any other key of a stored record is kept beside
@@ -928,7 +1060,7 @@ func (s *KnownSessions) Get(sessionID string) (KnownSession, bool) {
 		return KnownSession{}, false
 	}
 	row, ok := s.cached(sessionID)
-	return row.KnownSession, ok
+	return row.session(), ok
 }
 
 // cached is the row the copy holds for sessionID within the retention, whether or not the store
@@ -976,7 +1108,7 @@ func (s *KnownSessions) eachMatch(topic string, visit func(KnownSession)) {
 	defer s.mu.RUnlock()
 	s.topics.Match(topic, func(key string) {
 		if row, ok := s.records.Get(key); ok && row.LastSeen >= cutoff {
-			visit(row.KnownSession)
+			visit(row.session())
 		}
 	})
 }
@@ -994,7 +1126,7 @@ func (s *KnownSessions) eachMatch(topic string, visit func(KnownSession)) {
 // watcher has delivered the others' writes, and a write made before that compares an older copy,
 // which costs at most one write of a record the bucket already holds.
 //
-// RecordWithin ignores the record's Principal and PrincipalRecorded, and writes the ones the
+// RecordWithin ignores the record's Principal, PrincipalRecorded and Scope, and writes the ones the
 // bucket holds: the routes that write here - an interest change, a role claim's narrowing of the
 // session it took the role from - are no registration and know no principal, which is a
 // registration's alone to write, fenced on its admission (RecordRegistrationWithin). A write that
@@ -1045,13 +1177,15 @@ func (s *KnownSessions) RecordWithin(ctx context.Context, record KnownSession, s
 //
 // A write that keeps the stored principal skips an unchanged record on this listener's copy
 // alone, since it changes no principal. A registration's skip is confirmed by its admission,
-// which found the record naming its principal at the bucket's leader (Admission), and by one more
+// which found the record naming its principal, and the projects this registration's token lists
+// recorded under it, at the bucket's leader (Admission), and by one more
 // leader read that finds the record still at the admission's revision (leaderAt): the copy can
-// be behind a registration of the session as another principal through another listener, made
-// before the admission or after it, and skipping on it alone would answer the registration as
-// recorded while that principal stands as the one the session last registered as. That costs each
-// registration the copy throttles one leader read. A skip the leader does not confirm, or does not
-// answer for, is the registration's compare-and-swap write instead.
+// be behind a registration of the session as another principal, or as this one with another
+// token's projects, through another listener, made before the admission or after it, and skipping
+// on it alone would answer the registration as recorded while that registration stands as the
+// session's last. That costs each registration the copy throttles one leader read. A skip the
+// leader does not confirm, or does not answer for, is the registration's compare-and-swap write
+// instead.
 //
 // A registration's write is one compare-and-swap at its admission's revision: a write another one
 // beat writes nothing and is ErrPrincipalUnrecorded and ErrRecordWrittenSince
@@ -1084,7 +1218,7 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 	// throttle below.
 	held, unknown, holds := s.cachedKeeping(record.SessionID)
 	if admission == nil && holds {
-		record.Principal, record.PrincipalRecorded = held.Principal, held.PrincipalRecorded
+		record.keepRegistration(held.session())
 	}
 	record.LastSeen = now.UnixMilli()
 	buf, err := store.EncodeKeeping(record, unknown)
@@ -1097,13 +1231,13 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 		// KnownSession, and the difference between a null and an empty list, are then covered by
 		// the encoding itself. The stored record is stamped with this write's last_seen, the one
 		// field a write of unchanged content would move.
-		unchanged := held.KnownSession
+		unchanged := held.session()
 		unchanged.LastSeen = record.LastSeen
 		stored, err := store.EncodeKeeping(unchanged, unknown)
 		if err != nil {
 			return err
 		}
-		if bytes.Equal(buf, stored) && (admission == nil || (admission.holds && s.leaderAt(ctx, watcher, record.SessionID, admission.revision))) {
+		if bytes.Equal(buf, stored) && (admission == nil || (admission.holds && admission.holdsScope(record.ScopeProjects()) && s.leaderAt(ctx, watcher, record.SessionID, admission.revision))) {
 			return nil
 		}
 	}
@@ -1137,7 +1271,7 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 		if stored.Kind != bus.LeaderPut {
 			return nil
 		}
-		record.Principal, record.PrincipalRecorded = leaderPrincipal(stored)
+		record.keepRegistration(leaderRegistration(stored))
 		if buf, err = store.EncodeKeeping(record, unknown); err != nil {
 			return err
 		}
@@ -1157,6 +1291,186 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 		// Another write of the record landed between the leader read and this write.
 		if attempt == knownKeepAttempts {
 			return fmt.Errorf("session: the known-session record of %s was written by another write before each of %d writes over the revision the bucket's leader held", record.SessionID, knownKeepAttempts)
+		}
+	}
+}
+
+// RecordClaimScopeWithin writes, as sessionID's scope, projects, the projects the broker token of
+// a role claim that landed listed, under the principal the session last registered as, so a
+// stopped session is judged by the credential that last claimed with it, as its live entry was
+// (session.SessionRegistry.ClaimCredentialWithin): a claim that moved the session to a private
+// project leaves no older scope standing for its stop. cmd/listener's roleSetHandler calls it for
+// a broker token's claim alone: a claim with no broker token keeps the session's credential, its
+// record's scope among it.
+//
+// It is fenced to registration, the registration the claim's refresh left (PutClearingGap), and
+// writes only through rewriteScopeWithin's read order: the record first, then the live entry:
+//   - a live entry that holds the claim's registration (ClaimRegistration.Holds) stands, and the
+//     claim writes its scope;
+//   - a live entry that holds another registration, a registration admitted since or another
+//     claim's refresh, has its own scope, and the claim writes nothing;
+//   - no live entry is a session whose stop deleted it. The stop copied the live entry's scope and
+//     admission token onto the record before it deleted the entry (RecordStopScopeWithin), so the
+//     claim writes its scope only where the record names the claim's registration's token: that
+//     stop stopped the claim's own registration, and no registration has written the record since
+//     (each registration writes its own scope, naming no token). A record naming another token,
+//     or none, is another registration's, and is left as it is.
+//
+// The write's scope carries the claim's registration's admission token. sent is the series the
+// caller counts each bucket write of it on, as it is sent (rewriteScopeWithin), nil for none.
+func (s *KnownSessions) RecordClaimScopeWithin(ctx context.Context, sessionID string, projects []string, registration ClaimRegistration, live func(context.Context) (SessionEntry, bool, error), sent kvchunk.Sent) error {
+	return s.rewriteScopeWithin(ctx, sessionID, "the claim's scope", true, live, func(record KnownSession, entry SessionEntry, found bool) (*KnownScope, error) {
+		switch {
+		case found && !registration.Holds(entry):
+			return nil, nil
+		case !found && (registration.AdmissionToken == "" || record.Scope == nil || record.Scope.registration != registration.AdmissionToken):
+			return nil, nil
+		}
+		return &KnownScope{projects: slices.Clone(projects), principal: record.Principal, registration: registration.AdmissionToken}, nil
+	}, sent)
+}
+
+// RecordStopScopeWithin copies the credential of stopping.Entry, the live revision the stop is
+// about to delete - its projects - onto sessionID's known-session record as the record's scope,
+// under the principal the record names, with that entry's admission token. The stop runs it on the
+// very revision it then deletes, fenced on that revision (SessionRegistry.StopWithin), and runs it
+// again on the newer revision a lost delete reads, so the record holds the scope of the
+// registration that stopped, a claim that landed on it included, whatever order the stop's delete
+// and a claim's two writes come in, and the token says which registration that was, for a claim
+// whose scope write comes after the delete (RecordClaimScopeWithin).
+//
+// It writes through rewriteScopeWithin: the record read at the bucket's leader, then the live
+// entry read again at the session bucket's leader (Stopping.Stands), then the record written back
+// by one compare-and-swap at the revision it was read at. A live entry that is no longer the
+// revision the stop read - a newer registration, a claim's credential, or a newer registration
+// that registered and stopped while this stop paused, leaving its own record - writes nothing and
+// answers ErrStopRevisionMoved, which StopWithin reads again from the live entry: the copy never
+// writes an older revision's scope over a newer registration's record. While that revision stands
+// its scope is the session's, and is copied over whatever registration the record names: a
+// registration whose own record write lost to a claim of the registration before it leaves a
+// record naming that older one, and the stop must still end it. A record that moves between the
+// read and the write makes the write lose, and the next attempt reads both again. A value that is
+// no record of sessionID's registration (stopping.Record false), and a live entry whose credential
+// nothing recorded (entryScope's unknown: an earlier build's entry naming no project), write
+// nothing: the stop then deletes no credential the record lacks. A record already holding that
+// scope and token is left as it is. The copy keeps the record's last_seen, which the touch after
+// the delete moves (TouchWithin); the scope is stamped at that time, which the write stores. sent
+// is the series the caller counts each bucket write of the copy on, as it is sent, nil for none.
+func (s *KnownSessions) RecordStopScopeWithin(ctx context.Context, sessionID string, stopping Stopping, sent kvchunk.Sent) error {
+	live := func(ctx context.Context) (SessionEntry, bool, error) {
+		stands, err := stopping.Stands(ctx)
+		switch {
+		case err != nil:
+			return SessionEntry{}, false, err
+		case !stands:
+			return SessionEntry{}, false, ErrStopRevisionMoved
+		}
+		return stopping.Entry, stopping.Record, nil
+	}
+	return s.rewriteScopeWithin(ctx, sessionID, "the stopping registration's scope", false, live, func(held KnownSession, entry SessionEntry, found bool) (*KnownScope, error) {
+		if !found || (len(entry.Projects) == 0 && !entry.CredentialRecorded()) {
+			return nil, nil
+		}
+		return &KnownScope{projects: slices.Clone(entry.Projects), principal: held.Principal, registration: entry.AdmissionToken}, nil
+	}, sent)
+}
+
+// rewriteScopeWithin writes, as sessionID's known-session record's scope, what scope answers for
+// the record and the live entry, or nothing where it answers nil; an error scope or live answers
+// ends it with nothing written, as that error. Each attempt reads the record
+// from the bucket's stream leader first, joined from the leader's chunks (kvchunk.Read) and never
+// from this listener's copy, then asks live for the session's live entry as the session bucket's
+// leader holds it, and only then writes, one compare-and-swap at the revision the record was read
+// at. So a registration that lands while the write is made - its live entry, then its record - is
+// seen either by the live read or by the compare-and-swap, which loses to its record, and the next
+// attempt reads both again and judges afresh.
+//
+// The write changes the scope alone, and last_seen to now where moveSeen is set; every other field
+// and every key this build does not name is written as the leader holds it. An attempt another write
+// beat is made again, up to knownKeepAttempts times, and so is one whose write the bucket did not
+// answer, which may have landed: the next attempt reads the record again and writes nothing over a
+// record that holds the scope already; a write the bucket refused (bus.ErrRefused) is not made
+// again. A key the leader holds no record of, a record
+// whose scope is the one scope answers already, and a record this build cannot decode are left as
+// they are: every reader reads an undecodable record as none, which holds the session as one whose
+// scope nothing recorded, and a write over it would drop what it holds; the last is logged. A store
+// whose bucket is not open writes nothing and answers nil, as RecordWithin does. A read of the record
+// or of the live entry that did not answer, a record whose chunks no read can join, and a write every
+// attempt of which lost are the error, naming what, the scope written. sent is the series each
+// bucket write an attempt sends is counted on as it is sent, a beaten one's included (writeRecord),
+// nil for none.
+func (s *KnownSessions) rewriteScopeWithin(ctx context.Context, sessionID, what string, moveSeen bool, live func(context.Context) (SessionEntry, bool, error), scope func(record KnownSession, entry SessionEntry, found bool) (*KnownScope, error), sent kvchunk.Sent) error {
+	if s == nil {
+		return nil
+	}
+	watcher := s.watch()
+	if watcher == nil {
+		return nil
+	}
+	for attempt := 1; ; attempt++ {
+		kv, epoch := watcher.Handle()
+		stored, err := kv.ReadFromLeader(ctx, sessionID)
+		if err != nil {
+			if knownBucketGone(ctx, kv) {
+				return nil
+			}
+			return fmt.Errorf("session: record %s on the known-session record of %s: %w", what, sessionID, err)
+		}
+		if stored.Kind != bus.LeaderPut {
+			return nil
+		}
+		value, layout, revision, err := kvchunk.Read(ctx, kv, sessionID, stored.Value, stored.Revision)
+		switch {
+		case errors.Is(err, nats.ErrKeyNotFound):
+			return nil
+		case err != nil:
+			return fmt.Errorf("session: record %s on the known-session record of %s: read it whole: %w", what, sessionID, err)
+		}
+		var record KnownSession
+		unknown, err := store.DecodeKeeping(value, &record, knownSessionKeys)
+		if err != nil {
+			s.logger().Warn("the known-session store left a record it cannot decode as it was, and wrote no scope on it",
+				slog.String("session_id", sessionID), slog.String("scope", what), slog.String("error", err.Error()))
+			return nil
+		}
+		entry, found, err := live(ctx)
+		if err != nil {
+			return fmt.Errorf("session: record %s on the known-session record of %s: read the live entry: %w", what, sessionID, err)
+		}
+		next, err := scope(record, entry, found)
+		if err != nil {
+			return err
+		}
+		if next == nil {
+			return nil
+		}
+		if record.Scope != nil && record.Scope.principal == next.principal && record.Scope.registration == next.registration && slices.Equal(record.Scope.projects, next.projects) {
+			return nil
+		}
+		record.Scope = next
+		if moveSeen {
+			record.LastSeen = s.now().UnixMilli()
+		}
+		buf, err := store.EncodeKeeping(record, unknown)
+		if err != nil {
+			return err
+		}
+		written, err := s.writeRecord(ctx, watcher, kv, epoch, sessionID, record, buf, unknown, layout, func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error) {
+			return kv.UpdateWithin(ctx, sessionID, value, revision)
+		}, sent)
+		switch {
+		case errors.Is(err, ErrKnownSessionsUnavailable):
+			return nil
+		case err != nil && attempt < knownKeepAttempts && ctx.Err() == nil && !errors.Is(err, bus.ErrRefused):
+			// A write whose answer did not come may have landed: the next attempt reads the
+			// record again, and one that holds this scope already writes nothing.
+			continue
+		case err != nil:
+			return err
+		case written.Stored:
+			return nil
+		case attempt == knownKeepAttempts:
+			return fmt.Errorf("session: the known-session record of %s was written by another write before each of %d writes of %s", sessionID, knownKeepAttempts, what)
 		}
 	}
 }
@@ -1225,10 +1539,12 @@ func knownBucketGone(ctx context.Context, kv bus.KeyValue) bool {
 
 // TouchWithin moves sessionID's record to now, keeping its content, which is what a clean stop
 // writes: the session stopped, and a publish must still count it as a recipient of the topics it
-// followed. Its principal is the one the bucket holds, as RecordWithin keeps it. A session this
-// listener's copy holds no record of writes nothing, since a stop carries no topics of its own to
-// record, and so does one whose record the bucket's leader no longer holds, whatever the copy
-// holds: as RecordWithin, a clean stop creates no record, which is a registration's alone to create.
+// followed. Its principal and scope are the ones the bucket holds, as RecordWithin keeps them: the
+// stop recorded the stopping registration's scope before it deleted the live entry
+// (RecordStopScopeWithin). A session this listener's copy holds no record of writes nothing, since
+// a stop carries no topics of its own to record, and so does one whose record the bucket's leader
+// no longer holds, whatever the copy holds: as RecordWithin, a clean stop creates no record, which
+// is a registration's alone to create.
 //
 // The write is made whatever the refresh-age throttle would say: a record a full registration
 // wrote less than KnownSessionRefreshAge before the stop would be skipped as unchanged, leaving
@@ -1243,7 +1559,7 @@ func (s *KnownSessions) TouchWithin(ctx context.Context, sessionID string, sent 
 	if !ok {
 		return nil
 	}
-	return s.writeWithin(ctx, held.KnownSession, false, nil, sent)
+	return s.writeWithin(ctx, held.session(), false, nil, sent)
 }
 
 // Rewatch moves the cache's watcher and the handle the store writes through to conn

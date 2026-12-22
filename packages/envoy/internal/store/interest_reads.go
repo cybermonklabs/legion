@@ -113,6 +113,16 @@ func (r *Registry) RefreshAtLeader(ctx context.Context, sessionID string) (Inter
 	return interest, revision, err
 }
 
+// FromLeader is Get read from the bucket stream's leader, never from the cache or a direct get,
+// with the revision the row is stored at: the row as the last write that landed left it, for a
+// caller that decides what to remove from it and must not decide on a copy behind that write
+// (cmd/listener's dropRefusedStored). A record the server wrote, and a record this build cannot
+// decode, are ErrMalformedInterest; a session whose key holds no row, a delete or purge marker
+// included, is nats.ErrKeyNotFound. The row read is cached as Get's own bucket read is.
+func (r *Registry) FromLeader(ctx context.Context, sessionID string) (Interest, uint64, error) {
+	return r.getWithRevision(ctx, sessionID, readLeader)
+}
+
 // ReadInterestFromLeader reads the current writer's row for an authorization decision.
 func (r *Registry) ReadInterestFromLeader(ctx context.Context, sessionID string) (Interest, error) {
 	item, _, err := r.getWithRevision(ctx, sessionID, readLeader)
