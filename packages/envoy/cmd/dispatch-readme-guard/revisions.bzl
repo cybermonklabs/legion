@@ -47,23 +47,15 @@ def _dispatch_readme_revisions_impl(rctx):
     workspace = rctx.path(rctx.attr._workspace).dirname
     rctx.watch(rctx.path(rctx.attr._readme))
     rctx.watch_tree(workspace.get_child("packages/envoy/internal/dispatch/store/migrations"))
+    script = rctx.path(rctx.attr._script)
+    rctx.watch(script)
     # git diff against the working tree only lists tracked paths. Staging a new migration
     # changes the comparison without changing the bytes in the watched migrations directory.
     if environment.get("LEGION_BASE_SHA") and "CI_COMPARISON_KIND" not in environment:
-        index = rctx.execute([
-            "env",
-            "-u", "GIT_DIR",
-            "-u", "GIT_WORK_TREE",
-            "-u", "GIT_INDEX_FILE",
-            "-u", "GIT_COMMON_DIR",
-            "git", "-C", workspace,
-            "rev-parse", "--path-format=absolute", "--git-path", "index",
-        ])
+        index = rctx.execute(["bash", script, "--index-path", workspace])
         if index.return_code != 0:
             fail("dispatch_readme_revisions: could not find the checkout's Git index: %s" % index.stderr.strip())
         rctx.watch(rctx.path(index.stdout.strip()))
-    script = rctx.path(rctx.attr._script)
-    rctx.watch(script)
     result = rctx.execute(
         ["bash", script, workspace, rctx.path(".")],
         environment = environment,

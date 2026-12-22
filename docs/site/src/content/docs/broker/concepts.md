@@ -1133,31 +1133,10 @@ calling GitHub, and gives the command only a placeholder. The private key never 
 proxy's grant cache. This token represents the whole App and accepts neither `github.repositories`
 nor `--target`. An access word never gets this token.
 
-By default, the proxy inserts the App token only on `GET` and `HEAD` to `api.github.com` at `/app` or under `/app/`.
-The kind's and profile's `allow` rules still apply.
-The proxy refuses other uses with `403 APP_TOKEN_REFUSED` before forwarding.
-This includes `POST /app/installations/{id}/access_tokens` and paths or headers that disguise a different path or method.
-
-An App profile can instead set `"operations": "webhook-deliveries"` inside its `github` block.
-This selects only these two operations on the configured GitHub API host:
-
-- `GET /app/hook/deliveries`, with no query keys except `per_page`, `cursor` and `status`.
-- `POST /app/hook/deliveries/<id>/attempts`, with no query or body.
-  The id must be non-empty and contain only ASCII decimal digits.
-
-The kind's and profile's `allow` rules still apply to this pair, so a kind without `POST` can refuse redelivery.
-These paths must match exactly, without trailing slashes, extra segments, ambiguous encodings or method overrides.
-The selector does not add these operations to the default scope.
-It refuses `HEAD`, `/app`, `/app/installations`, single-delivery reads, hook changes, and installation mint or delete calls.
-GitHub lists and redelivers only the signing App's deliveries, not another App's.
-The selector is valid only with `"value": "app"` on a `github-app` source.
-Unknown selectors are refused.
-Omitting `operations`, or setting it to `""`, preserves the default `GET`/`HEAD` scope and refuses redelivery.
-No profile selects these operations automatically.
-Changing the selector changes the profile fingerprint, so stale approval pages and grants cannot reuse the old scope.
-
-For rollback to a broker without selector support, remove every profile entry that sets `github.operations` in the same deployment change.
-Removing only `operations` restores the default `GET`/`HEAD` scope under `/app`.
+The proxy inserts the App token only on `GET` and `HEAD` to `api.github.com` at `/app` or a path
+under `/app/`. The kind's and profile's `allow` rules still apply.
+The proxy refuses other uses with `403 APP_TOKEN_REFUSED` before forwarding. This includes
+`POST /app/installations/{id}/access_tokens` and paths or headers that disguise a different path or method.
 
 The signed token expires nine minutes after signing. Its issuance time is one minute earlier
 than the signing time, for a ten-minute interval between issuance and expiry.
@@ -1614,10 +1593,9 @@ The broker evaluates every name
   person approves holds it and the approval page prints it beside the profile's source,
   permissions, accounts, repositories and proxy hosts, and a Google profile's scopes. For a
   `value: app` profile, whose token has no account, repository, permission or target, the page
-  prints what the profile grants instead.
-  The default is the App's own JSON Web Token for `GET` and `HEAD` under `/app` on the GitHub API host.
-  With `operations: webhook-deliveries`, it prints only the exact list and redelivery routes, their query and body limits, and this App's deliveries.
-  The values answer carries the grant's target back in `locations`, as the request signed it and sorted, and
+  prints in their place what the profile grants: the App's own JSON Web Token, `GET` and `HEAD`
+  under `/app` on the GitHub API host, for every installation of the App. The values
+  answer carries the grant's target back in `locations`, as the request signed it and sorted, and
   leaves the key out for a grant with no target, so a client that signed a target can see that the
   broker applied it. A target
   outside the profile, a target on a name with no `github` block or with `value: app`, and no
@@ -2379,11 +2357,8 @@ brokers; `envoy-broker profiles check <file> [--against <old file> [--config <ne
 [--private-upstream '<host>=<url> ...' [--cluster-ranges <CIDR prefixes>]]` says whether a broker
 would serve a file, and what that file adds and removes against the one in force: the kinds,
 hosts, headers, variables, ways, `max_grant` and `allow` rows of the kinds and of the profiles, and
-the file's `namespaces`.
-It prints each profile's `github` block, including `github.operations`, and its `google` block on separate lines.
-The profile block output is separate from the kind's `allow` rows.
-The `--against` report includes selector changes.
-It refuses, as the load does, a block on a profile
+the file's `namespaces`. It prints each profile's `github` and `google` block on lines of their
+own, apart from the `allow` of the kind, and it refuses, as the load does, a block on a profile
 whose kind's `ways` hold no `mint`, and, for a source whose type it knows (from `--secrets-json`),
 a `github` block on a source that serves no GitHub token, a `github` block whose `value` is `app`
 on a source that is no `github-app` secret, and a `google` block on a source that is no
@@ -2437,9 +2412,8 @@ A command that works as `agent-secrets NAME -- command` works unchanged while it
 `NAME` is behind the airlock, except in these named cases: Bun's `node:https`; the AWS uploads and
 URLs the `aws` kind refuses (a chunk-signed upload and a presigned URL); a private address literal
 from Node, wget or Python's urllib; other names under a suffix a bound host is under; the App token
-request `POST /app/installations/{id}/access_tokens` and calls outside the App profile's selected scope
-(default `GET`/`HEAD` under `/app`, or only the webhook-delivery list and bodyless redelivery pair);
-a call to `/repos/{owner}/{repo}/installation`,
+request `POST /app/installations/{id}/access_tokens` and every other call to `/app` or under `/app/`
+that is not a `GET` or `HEAD`; a call to `/repos/{owner}/{repo}/installation`,
 `/orgs/{org}/installation` or `/users/{username}/installation`, which GitHub answers only for the
 App's JSON Web Token and which the proxy sends with an installation token; a client that signs an
 App's JSON Web Token itself; a request that needs the values of two secrets at once; and a GraphQL
@@ -2506,14 +2480,18 @@ forms it cannot carry out (exit 2).
 
 The client points `HTTPS_PROXY` at the broker's proxy port with that grant's proxy password.
 It appends `GIT_CONFIG_*` pairs after inherited pairs, giving git the run's proxy for bound hosts
-and, for a GitHub grant, a credential helper, without writing git config. The helper's own text
-holds no placeholder: it prints the one in `CIPHER_GIT_PLACEHOLDER`, a variable the run writes
+with `proxyAuthMethod` `basic`, so git sends the proxy password on its first `CONNECT` rather than
+probing without it, and, for a GitHub grant, a credential helper, without writing git config. The
+helper's own text holds no placeholder: it prints the one in `CIPHER_GIT_PLACEHOLDER`, a variable the run writes
 itself and no release or `NAME=VARIABLE` may name, so the placeholder is in none of git's helper
 settings, the helper's command line or git's traces. A nested run with no GitHub name keeps that
 variable, and one with a GitHub name of its own writes its own placeholder there. Three
 configuration entries still win over the run's proxy pair: `http.https://HOST/PATH/.proxy` for a
 URL under `PATH`, `http.https://USER@HOST/.proxy` for a URL that carries `USER`, and
-`remote.<name>.proxy` for that remote, whose empty value means no proxy. Under a GitHub grant, in
+`remote.<name>.proxy` for that remote, whose empty value means no proxy. The run's
+`proxyAuthMethod` `basic` still applies to the proxy each of those entries names, unless that
+entry's own URL or `remote.<name>.proxyAuthMethod` sets a method, since git matches each
+`http.<url>` variable on its own. Under a GitHub grant, in
 each of the three git still sends only the run's placeholder, never a value. An inherited `git -c`
 (`GIT_CONFIG_PARAMETERS`) still wins over the run's helper pairs, as git reads it after them. The
 client writes a trust bundle (every trust file the command's own environment named, and the system

@@ -43,10 +43,11 @@
 # boxes have.
 #
 # Exit codes: 0 done, 1 a read that failed (its reason on stderr), 2 a usage error.
+# revisions.sh --index-path <checkout> prints the index used by the same Git environment.
 set -euo pipefail
 
 if [ "$#" -ne 2 ]; then
-  echo "usage: revisions.sh <checkout> <out>" >&2
+  echo "usage: revisions.sh <checkout> <out> | revisions.sh --index-path <checkout>" >&2
   exit 2
 fi
 checkout=$1 out=$2
@@ -58,8 +59,13 @@ fail() {
   exit 1
 }
 
-# A variable that points git at another store, work tree or index would read another repository.
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+# Remove repository-local variables but keep settings Git passes to commands in another repository.
+unset GIT_DIR GIT_WORK_TREE GIT_IMPLICIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR \
+  GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_GRAFT_FILE GIT_NO_REPLACE_OBJECTS \
+  GIT_REPLACE_REF_BASE GIT_SHALLOW_FILE GIT_PREFIX GIT_CONFIG
+if [ "$checkout" = --index-path ]; then
+  exec git -C "$out" rev-parse --path-format=absolute --git-path index
+fi
 # A fetch that needs a credential fails by name rather than waiting on a prompt no one answers.
 export GIT_TERMINAL_PROMPT=0 LC_ALL=C
 git=(git -C "$checkout" -c core.sparseCheckout=false -c core.sparseCheckoutCone=false)

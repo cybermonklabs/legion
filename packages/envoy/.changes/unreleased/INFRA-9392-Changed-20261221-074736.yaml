@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The bundled Dispatch command help describes the local limit on `dispatch ask` questions and
+  shows selectable choices in the example. The server still accepts the same ask requests.
+time: 2026-12-21T07:47:36Z
+custom:
+  Issue: INFRA-9392

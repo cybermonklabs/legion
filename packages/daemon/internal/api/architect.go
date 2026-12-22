@@ -2400,7 +2400,9 @@ func (s *server) readAndJudge(ctx context.Context, issue string, judge acceptJud
 	var recorded *record.Issue
 	var refusal *intake.Refusal
 	writes := true
-	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+	// One snapshot for the whole judgement, as the plan route's read (plan.go): the request's
+	// fences, the plan's hold and the act's own refusals read the same record.
+	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if recorded, err = s.records.Issue(ctx, tx, issue); err != nil {
 			return err

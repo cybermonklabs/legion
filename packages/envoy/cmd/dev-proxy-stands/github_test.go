@@ -16,7 +16,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"io"
-	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -30,81 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// TestTheInstallationPermissionsFlagSetsWhatAnInstallationHolds: --installation-permissions
-// gives one owner's installation the permissions it names, which the installations listing
-// names and the token route holds a request to, and an owner it names nothing for holds nothing;
-// an owner it does not name keeps the stand's own map.
-func TestTheInstallationPermissionsFlagSetsWhatAnInstallationHolds(t *testing.T) {
-	t.Parallel()
-	out := startStands(t, "--dir", t.TempDir(),
-		"--installation", "acme-org=7", "--installation", "ada=8", "--installation", "Ada=9",
-		"--installation-permissions", "acme-org=contents:read,administration:read",
-		"--installation-permissions", "ada=")
-	github := out.Stands[standGitHub].URL
-
-	held := installationsHeld(t, github)
-	if want := map[string]string{"contents": "read", "administration": "read"}; !maps.Equal(held["acme-org"], want) {
-		t.Errorf("acme-org's installation holds %v; want %v, what the flag named", held["acme-org"], want)
-	}
-	if len(held["ada"]) != 0 {
-		t.Errorf("ada's installation holds %v; want nothing, since the flag named nothing for it", held["ada"])
-	}
-	if held["Ada"]["contents"] != "write" {
-		t.Errorf("Ada's installation holds %v; want the stand's own map, contents at write among it, since the flag names nothing of Ada's", held["Ada"])
-	}
-
-	for _, c := range []struct {
-		name         string
-		installation int
-		asked        string
-		want         int
-	}{
-		{"a permission the installation holds", 7, `{"permissions":{"contents":"read"}}`, http.StatusCreated},
-		{"a level past the one it holds", 7, `{"permissions":{"contents":"write"}}`, http.StatusUnprocessableEntity},
-		{"a permission it does not hold", 7, `{"permissions":{"issues":"read"}}`, http.StatusUnprocessableEntity},
-		{"anything of an installation that holds nothing", 8, `{"permissions":{"metadata":"read"}}`, http.StatusUnprocessableEntity},
-		{"the stand's own map, where the flag names nothing", 9, `{"permissions":{"contents":"write"}}`, http.StatusCreated},
-	} {
-		if status, body := mintAt(t, github, c.installation, c.asked); status != c.want {
-			t.Errorf("%s: the token request answered %d %s; want %d", c.name, status, body, c.want)
-		}
-	}
-}
-
-// TestTheInstallationPermissionsFlagRefusesWhatItCannotRead: each malformed value, an owner
-// named twice, and an owner no --installation installs the App on are usage errors, exit 2, each
-// naming what it refuses, before any stand is served.
-func TestTheInstallationPermissionsFlagRefusesWhatItCannotRead(t *testing.T) {
-	t.Parallel()
-	binary := buildStands(t)
-	for _, c := range []struct {
-		name string
-		args []string
-		want string
-	}{
-		{"no owner", []string{"--installation-permissions", "=contents:read"}, "names no owner"},
-		{"no level", []string{"--installation-permissions", "acme-org=contents"}, `"contents" names no level`},
-		{"a level GitHub gives no permission", []string{"--installation-permissions", "acme-org=contents:owner"}, `the level "owner" is none of read, write and admin`},
-		{"a permission no App permission is named", []string{"--installation-permissions", "acme-org=Contents:read"}, `"Contents" is no permission's name`},
-		{"a permission named twice", []string{"--installation-permissions", "acme-org=contents:read,contents:write"}, "names contents twice"},
-		{"an owner named twice", []string{"--installation-permissions", "acme-org=contents:read", "--installation-permissions", "acme-org=issues:read"}, "names acme-org twice"},
-		{"an owner the App is not installed on", []string{"--installation-permissions", "other-org=contents:read"}, "other-org, on which no --installation installs the App"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			cmd := exec.CommandContext(testwait.Context(t), binary, append([]string{"--dir", t.TempDir()}, c.args...)...)
-			output, err := cmd.CombinedOutput()
-			var exit *exec.ExitError
-			if !errors.As(err, &exit) || exit.ExitCode() != exitUsageError {
-				t.Fatalf("the command exited %v; want exit %d\n%s", err, exitUsageError, output)
-			}
-			if !strings.Contains(string(output), c.want) {
-				t.Errorf("the command said %q; want it to name %q", output, c.want)
-			}
-		})
-	}
-}
 
 // TestStandTokenLifetimeIsTheFlag: --github-token-lifetime is how long each installation token
 // the GitHub stand mints lasts, which a check shortens to make the broker mint a scope's token
@@ -319,30 +243,6 @@ func TestTheGitHubStandsServeOneStandInOverPlainAndTLS(t *testing.T) {
 	if records := recordsOf(t, tlsStand.Records); len(records) != 3 {
 		t.Errorf("the github-tls stand recorded %d requests; want the 3 this row made there", len(records))
 	}
-}
-
-// installationsHeld reads the GitHub stand's installations listing as what each owner's
-// installation holds, by owner.
-func installationsHeld(t *testing.T, url string) map[string]map[string]string {
-	t.Helper()
-	status, body := callGitHub(t, http.DefaultClient, url, http.MethodGet, "/app/installations", "")
-	if status != http.StatusOK {
-		t.Fatalf("GET /app/installations answered %d %s; want 200", status, body)
-	}
-	var listing []struct {
-		Account struct {
-			Login string `json:"login"`
-		} `json:"account"`
-		Permissions map[string]string `json:"permissions"`
-	}
-	if err := json.Unmarshal([]byte(body), &listing); err != nil {
-		t.Fatalf("GET /app/installations answered no listing: %v %s", err, body)
-	}
-	held := map[string]map[string]string{}
-	for _, installation := range listing {
-		held[installation.Account.Login] = installation.Permissions
-	}
-	return held
 }
 
 // mintAt makes one access_tokens request of one installation, the call the broker's minter

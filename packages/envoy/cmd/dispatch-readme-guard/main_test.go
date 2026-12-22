@@ -427,7 +427,7 @@ func gitForTest(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+	cmd.Env = append(withoutRepositoryVariables(cmd.Environ()), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
@@ -566,6 +566,63 @@ func TestFindsREADMEEditInTheWorkingTree(t *testing.T) {
 	gitForTest(t, root, "checkout", "--", readme)
 	f.assertDeclaredRun(root, base, 0, nil, "ok")
 	t.Log("control: an added route and a README edit fail; reverting the edit passes")
+}
+
+// A Git hook's repository variables must not redirect either the index watch or the comparison.
+func TestReadsItsOwnCheckoutUnderEachRepositoryVariable(t *testing.T) {
+	const migration = "999997_readme_guard_staged.up.sql"
+	for _, c := range []struct {
+		variable, foreignPath string
+		edit, stageMigration  bool
+	}{
+		{variable: "GIT_DIR", foreignPath: ".git"},
+		{variable: "GIT_WORK_TREE", edit: true},
+		{variable: "GIT_INDEX_FILE", foreignPath: ".git/index", edit: true, stageMigration: true},
+	} {
+		t.Run(c.variable, func(t *testing.T) {
+			f := newGuardFixture(t)
+			root, base := scratchHistory(t)
+			other := t.TempDir()
+			gitForTest(t, other, "init", "--quiet")
+			original, err := os.ReadFile(filepath.Join(root, readme))
+			if err != nil {
+				t.Fatal(err)
+			}
+			commitScratch(t, other, "different repository", map[string]string{readme: string(original)})
+			if c.edit {
+				if err := os.WriteFile(filepath.Join(root, readme), []byte("Edited README.\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.stageMigration {
+				name := migrationsDir + migration
+				p := filepath.Join(root, name)
+				if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte("SELECT 1;\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				gitForTest(t, root, "add", "--", name)
+			} else {
+				f.addRoute("v1", "get", "/api/v1/new-route", map[string]any{})
+			}
+			t.Setenv(c.variable, filepath.Join(other, c.foreignPath))
+			index, err := exec.Command("bash", f.script, "--index-path", root).CombinedOutput()
+			wantIndex := filepath.Join(root, ".git", "index")
+			if err != nil || strings.TrimSpace(string(index)) != wantIndex {
+				t.Fatalf("index lookup under %s: %q (%v), want %q", c.variable, index, err, wantIndex)
+			}
+			switch {
+			case c.stageMigration:
+				f.assertDeclaredRun(root, base, 1, []string{"base", "head"}, readme, "migration "+migration)
+			case c.edit:
+				f.assertDeclaredRun(root, base, 1, []string{"base", "head"}, readme, "v1 GET /api/v1/new-route")
+			default:
+				f.assertDeclaredRun(root, base, 0, nil, "ok")
+			}
+		})
+	}
 }
 
 // A merge group lands one entry for each pull request, each on the entries ahead

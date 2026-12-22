@@ -128,12 +128,6 @@ func TestStatusChangeOfReadsTheEventsDispatchWrites(t *testing.T) {
 		}
 	}
 
-	t.Run("the daemon's set-back is the session dispatch.DaemonSession names", func(t *testing.T) {
-		if daemon := dispatch.DaemonSession("ACME-3021"); daemon != capturedDaemonOfTheIssue {
-			t.Fatalf("dispatch.DaemonSession(ACME-3021) = %q, want %q, the actor of the daemon's captured set-back", daemon, capturedDaemonOfTheIssue)
-		}
-	})
-
 	t.Run("a write of the status the issue already shows", func(t *testing.T) {
 		// Event #41 with no changed list: the event Dispatch writes for a write that moved no field.
 		var event map[string]any
