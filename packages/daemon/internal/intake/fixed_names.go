@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames/pgstore"
 
 	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -79,6 +80,7 @@ func (f *fixedNaming) info(ctx context.Context, name string) (*jetstream.Consume
 // the refusal of a store found converted, which ends Run. A read that does not answer within
 // markerReadBound is made again at the next look.
 func (f *fixedNaming) watch(ctx context.Context) error {
+	ctx = pg.Worker(ctx, pg.ClassFacts)
 	ticker := time.NewTicker(markerCheckEvery)
 	defer ticker.Stop()
 	for {

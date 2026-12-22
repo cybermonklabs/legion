@@ -1094,6 +1094,7 @@ func (c *Consumers) consumerGone(ctx context.Context, d *durable) bool {
 // stop, and the handle, which JetStream pulls by name, would fetch from the new durable past its
 // gap.
 func (c *Consumers) consumeConsumer(ctx context.Context, d *durable, handlers []Handler) error {
+	ctx = pg.Worker(ctx, pg.ClassFacts)
 	lag := &lagWatch{consumer: d.name, logger: c.spec.Logger, now: c.spec.Clock.Now}
 	names := &issueNames{}
 	refused := NewRecentKeys[string](DroppedSettlementsKept)
