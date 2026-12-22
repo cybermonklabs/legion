@@ -1,4 +1,5 @@
 import { COMMIT_ID_HEX } from "@legion/contracts/commit-id";
+import type { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
 import { PRESS_LIMIT_MS } from "../../web/src/lib/timing-contract";
 import {
   type JournalEvent,
@@ -38,11 +39,15 @@ const ISSUE_COMMENT_PARTS = {
 export const PRESS_SERVER_PARTS = {
   "inbox-open": {
     [ROUTES.ask]: `Server GET ${ROUTES.ask}`,
+    [ROUTES.comment]: `Server GET ${ROUTES.comment}`,
     [ROUTES.issueComments]: `Server GET ${ROUTES.issueComments}`,
     [ROUTES.issueMessages]: `Server GET ${ROUTES.issueMessages}`,
     [ROUTES.artifactComments]: `Server GET ${ROUTES.artifactComments}`,
     [ROUTES.live]: `Server GET ${ROUTES.live}`,
-  },
+  } satisfies Record<
+    (typeof DISPATCH_TIMING_GET_ROUTES)[keyof typeof DISPATCH_TIMING_GET_ROUTES],
+    string
+  >,
   "issue-a-answer": ASK_ANSWER_PARTS,
   "issue-a-comment": ISSUE_COMMENT_PARTS,
   "issue-b-answer": ASK_ANSWER_PARTS,
