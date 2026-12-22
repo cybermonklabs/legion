@@ -207,3 +207,65 @@ func TestBothLinesOfATaskHoldTheSameSteps(t *testing.T) {
 		}
 	}
 }
+
+// The rules a next change carries onto its plan (CarryRunRules) are no start of its run: the
+// change's generation holds no run_retros row after the carry, whose started_at stays not null, and
+// its plan reads the carried rules where it would read none. The run's start (MarkRunStarted) then
+// writes the row with its start and the carried rules, not the column's default; a generation that
+// carried none takes the default; and a row that stands keeps its rules whatever a later carry
+// writes on its plan. Run 1 attests (the default of a run its first phase starts) and is carried to
+// 2; run 3 does not (a run whose retro started with no row) and is carried to 4; 5 carries nothing.
+//
+// The faults it catches are a carry that writes a run row (a start before the run's), a plan read
+// that ignores the carried rules, and a start that takes the default over them.
+func TestCarriedRunRulesAreNoStartAndTheRunsStartTakesThem(t *testing.T) {
+	st := migratedStore(t)
+	records := NewStore()
+	const issue = "LEGION-1"
+	at := time.Date(2026, 12, 21, 18, 0, 0, 0, time.UTC)
+	inTx(t, st, func(tx pgx.Tx) {
+		ctx := t.Context()
+		for generation := 1; generation <= 5; generation++ {
+			if _, err := tx.Exec(ctx, `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+				values ($1, $2, 1, 'owner', 'doc', 'legion-legion-legion-1-architect', $3)`, issue, generation, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+		must(t, records.MarkRunStarted(ctx, tx, issue, 1, issue, at, true))
+		must(t, records.MarkRunStarted(ctx, tx, issue, 3, issue, at, false))
+		must(t, records.CarryRunRules(ctx, tx, issue, 1, 2))
+		must(t, records.CarryRunRules(ctx, tx, issue, 3, 4))
+		run := func(generation uint64) *RunRetro {
+			t.Helper()
+			row, err := records.RunRetro(ctx, tx, issue, generation)
+			must(t, err)
+			return row
+		}
+		for generation, want := range map[uint64]bool{2: true, 4: false, 5: false} {
+			if row := run(generation); row != nil {
+				t.Fatalf("generation %d holds a run row %+v after the carry, want none: a carry starts no run", generation, *row)
+			}
+			if got := readPlan(t, tx, issue, generation).TaskAttestations; got != want {
+				t.Errorf("the plan at generation %d attests %t before its run starts, want %t", generation, got, want)
+			}
+		}
+		start := at.Add(time.Hour)
+		for _, generation := range []uint64{2, 4, 5} {
+			must(t, records.MarkRunStarted(ctx, tx, issue, generation, issue, start, true))
+		}
+		for generation, want := range map[uint64]bool{2: true, 4: false, 5: true} {
+			row := run(generation)
+			if row == nil || !row.StartedAt.Equal(start) || row.TaskAttestations != want || !row.RetroBesideMerge {
+				t.Errorf("the run row at generation %d after its start = %+v, want started at %s, attesting %t, beside the merge", generation, row, start, want)
+			}
+			if got := readPlan(t, tx, issue, generation).TaskAttestations; got != want {
+				t.Errorf("the plan at generation %d attests %t after its run started, want %t", generation, got, want)
+			}
+		}
+		must(t, records.CarryRunRules(ctx, tx, issue, 3, 2))
+		must(t, records.MarkRunStarted(ctx, tx, issue, 2, issue, at, true))
+		if row := run(2); row == nil || !row.TaskAttestations || !row.StartedAt.Equal(at) {
+			t.Errorf("run 2 after a later carry and an earlier start = %+v, want it attesting still, started at %s", row, at)
+		}
+	})
+}

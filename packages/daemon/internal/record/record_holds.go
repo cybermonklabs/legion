@@ -243,12 +243,14 @@ func TaskStanding(at phase.Phase, state TaskState, reason HoldReason, originUnkn
 //   - A task at no act (admitted) of a root that waits on a person before its first step stands in
 //     awaiting_person, and one of an issue parked at done (OwnState done) stands in done.
 //   - A done task whose line holds the merge stands in verifying, with no hold, while its issue's
-//     close waits (OwnState verifying). Line adds the retro and the merge only to the line of the
-//     task that merges (plan.Line), so this case reads that task alone. Verifying is the wait of
-//     that task's merge for its close (workflow's enterVerifying and derivedStanding). Its readers
-//     read that task's standing: the merger's completion owed in verifying (the workflow core's
-//     leftItsPhase, api's handoffPosition) and a pull request opened from its branch after the
-//     merge (workflow's pullRequestOpened).
+//     close waits (OwnState verifying), and so does the done task the record names as the one that
+//     verifying stands over (PlanTask.VerifyingOver), once a version gave the plan another task
+//     that merges. Line adds the retro and the merge only to the line of the task that merges
+//     (plan.Line), so this case reads that task alone. Verifying is the wait of that task's merge
+//     for its close (workflow's enterVerifying and derivedStanding). Its readers read that task's
+//     standing: the merger's completion owed in verifying (the workflow core's leftItsPhase, api's
+//     handoffPosition) and a pull request opened from its branch after the merge (workflow's
+//     pullRequestOpened).
 //
 // A held or stopped task stands in its own hold (TaskStanding). A left task stands in done. A done
 // task stands in done too, except the done task whose line holds the merge while its issue's close
@@ -264,7 +266,7 @@ func StandingOfTask(issue Issue, task PlanTask, line []phase.Phase) (phase.Phase
 		return phase.AwaitingPerson, nil
 	case at == phase.Admitted && issue.OwnState == IssueDone:
 		return phase.Done, nil
-	case task.State == TaskDone && issue.OwnState == IssueVerifying && slices.Contains(line, phase.Merging):
+	case task.State == TaskDone && issue.OwnState == IssueVerifying && (task.VerifyingOver || slices.Contains(line, phase.Merging)):
 		return phase.Verifying, nil
 	}
 	return at, hold
