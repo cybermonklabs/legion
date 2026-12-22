@@ -246,8 +246,9 @@ func rootBesideTesterAddingLostX(t *testing.T, merged bool) (*waitRig, uint64) {
 }
 
 // putVersionAddingLostSink writes version 3 of the root's plan at gen as putVersionAddingSink does,
-// except that x's one step names the checker, a role no deployment of these tests defines, so the
-// boot's stop of lost roles reaches x (Walk.lostStep).
+// except that x's one step names the checker, a role version 3 defines on a model no deployment of
+// these tests lists, so the boot's stop of lost roles reaches x (Walk.lostStep): since roles come
+// only from the plan, a role the plan does not define is no lost role.
 func putVersionAddingLostSink(t *testing.T, tx pgx.Tx, gen uint64) error {
 	t.Helper()
 	ctx, store := t.Context(), record.NewStore()
@@ -268,7 +269,17 @@ func putVersionAddingLostSink(t *testing.T, tx pgx.Tx, gen uint64) error {
 		Needs: []string{"m"}, State: record.TaskWaiting})
 	steps = append(steps, record.PlanStep{Issue: waitRoot, Generation: gen, Task: "x", Position: 1, Role: "checker",
 		Type: plan.TypeTesting, Agent: "check-x"})
-	return store.PutPlan(ctx, tx, version, rows, steps)
+	if err := store.PutPlan(ctx, tx, version, rows, steps); err != nil {
+		return err
+	}
+	roles := make([]record.PlanRole, 0, len(stored.Roles)+1)
+	for _, role := range stored.Roles {
+		role.PlanVersion = version.Version
+		roles = append(roles, role)
+	}
+	roles = append(roles, record.PlanRole{Issue: waitRoot, Generation: gen, Role: "checker", PlanVersion: version.Version,
+		Type: plan.TypeTesting, Model: "unlisted-model"})
+	return store.PutPlanRoles(ctx, tx, waitRoot, gen, version.Version, roles)
 }
 
 // The daemon's boot stops no task while a task of its issue verifies. The root's own pull request

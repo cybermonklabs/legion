@@ -23,7 +23,7 @@
 --       add column ended_at timestamptz, add column outcome text not null default '' check (outcome in ('', 'passed', 'stopped')),
 --       add column ended_by text not null default '' check (ended_by in ('', 'report', 'bound', 'todo', 'return', 'next_change', 'restart', 'merge_moved')),
 --       add check ((opened_at is null) = (bound_at is null)), add check ((opened_at is null) = (agent = '')),
---       add check (opened_at is null or retro_started_at is not null), add check (opened_at is not null or entry = 0),
+--       add check (opened_at is null or retro_started_at is not null), add check (entry = 0 or opened_at is not null),
 --       add check ((ended_at is null) = (outcome = '')), add check ((ended_at is null) = (ended_by = '')),
 --       add check (ended_at is null or opened_at is not null);
 --     with starts as (select issue, generation, min(retro_started_at) as started, count(*) as n
@@ -39,7 +39,6 @@
 --     if not exists (select 1 from task_retros) then drop table task_retros; end if;
 --   end if;
 -- end $$;
--- alter table claims drop column if exists serving_retro_task;
 -- update outbox set payload = payload - 'task' where kind = 'retro_bound' and payload ? 'task';
 -- delete from schema_version where version = 20261222033750;
 -- commit;
@@ -91,8 +90,7 @@ where r.retro_started_at is not null
   and not exists (select 1 from task_retros t where t.issue = r.issue and t.generation = r.generation)
 on conflict do nothing;
 
-alter table claims add column serving_retro_task text not null default '';
-
+-- claims.serving_retro_task is 20261222033749_claims_serving_retro_task's; this fills it.
 update claims c set serving_retro_task = r.task
 from (select issue, generation, agent, min(task) as task
       from task_retros where agent <> '' group by issue, generation, agent having count(*) = 1) r

@@ -420,8 +420,8 @@ func TestRegisterPlanTakesARoleARepositorysFileDefines(t *testing.T) {
 	})
 	t.Run("a cause of the plan's own is answered before any role file is read", func(t *testing.T) {
 		answer, facts, reads, _ := give(t, "tester implementer fuzzer", answering([]plan.PlanRole{fuzzer}, nil, nil))
-		assertPlanRefused(t, answer, PlanReason{Task: "a", Reason: "step 1 of task a names tester, and no step before it names the role implementer, " +
-			"whose pull request tester reads; a role of the issue's plan that reports pass or fail needs none. This release of Legion does not carry it out yet."})
+		assertPlanRefused(t, answer, PlanReason{Task: "a", Reason: "step 1 of task a names tester before step 2 (implementer), " +
+			"its last implementation step; a test or review there must run again at the final head. This release of Legion does not carry it out yet."})
 		if len(facts) != 0 || len(reads) != 0 {
 			t.Fatalf("facts = %#v and reads of the repository's roles %+v, want neither", facts, reads)
 		}
