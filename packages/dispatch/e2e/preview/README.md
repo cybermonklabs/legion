@@ -21,6 +21,55 @@ Two Jobs on the MultiKueue manager, in the namespace `builds`, and one program r
   into the harness itself, reached by `kubectl port-forward`, through the browser suite's client
   (`e2e/api.ts`), as the people and sessions who wrote each item.
 
+## Disposable command-worker image inputs
+
+The [split preview recipe](dispatch://INFRA-1196/artifact/preview-recipe-md@v43) defines a separate
+seeded image. It does not use the copy workflow described on this page.
+
+`command_worker_canary.py` checks the split recipe's seeded receipt against its reviewed checksum
+and selects the exact Cloud Storage object generation. `prepare_build_context` stages only the
+checked runtime archive, the reviewed probe and `agentwire-probe` binary, and `build-inputs.json`.
+It verifies the archive and its v40 file and link manifests on a kernel-sealed snapshot. The
+staging directory is not sealed. Before unpacking or running anything from it, the build must
+check the three digests against the independently reviewed inputs, not `build-inputs.json`.
+That file records the inputs but grants no authority.
+
+`verify_oci_archive` takes the original reviewed receipt and its checksum, the original runtime
+archive, the raw manifest bytes at the receipt's pinned base reference and its selected
+`linux/amd64` manifest (as two files), and the independently reviewed probe and client checksums.
+It checks that the exported image extends the exact ordered base layers. Export one OCI image,
+without an attestation index and with gzip or uncompressed layers. The gate verifies compressed
+blob digests, expanded layer digests and archive bounds before it opens the image filesystem.
+
+The filesystem check requires Linux, `umoci` with `raw unpack --rootless`, GNU `tar`, and
+`bwrap` (Bubblewrap) with user and mount namespaces. It passes the sealed archive on standard
+input in a networkless namespace. `umoci` applies the layers in bounded private
+temporary storage; GNU `tar` streams the resulting files back without following links. The
+validator compares the installed runtime and overlay, including paths through the base's
+merged `/usr` aliases, and both executable proof files to the reviewed inputs. It never executes
+an image command. Missing tooling, bad input, or failed materialization stops the gate.
+
+The returned manifest digest identifies the filesystem checked, not a launch result or a
+publication receipt. In the existing build workflow, require this check **and** the fixture-user
+library checks and actual server and worker launches on that same manifest digest before uploading
+the publisher's input. At each handoff, verify the digest of the archive actually consumed.
+The protected publisher must require the reviewed workflow, invocation and successful checks
+before publishing. It then reads back the registry manifest by that digest and records the full
+seeded receipt plus `command_worker_canary`. This module grants no publishing access and emits
+no receipt.
+
+Run the archive controls from this directory:
+
+```sh
+python3 -B -m unittest -v test_command_worker_canary.CanaryTest
+```
+
+With `umoci` and Bubblewrap available, run both the archive and actual filesystem controls:
+
+```sh
+python3 -B -m unittest -v test_command_worker_canary
+```
+
 ## The copy scope
 
 `scope.json` names the issues and the projects they may come from: INFRA-1196 and INFRA-1253, of
