@@ -22,8 +22,7 @@ The arms of the rest of the main run are [`stale-plugin-background-controls.sh`]
 The unit tests of the telling hold the other mutants of it, each in the focused test that fails it.
 
 Before the first arm the script selects the same pre-repair baseline as the main script through [`lib/stale-plugin-baseline.sh`](./lib/stale-plugin-baseline.md#libstale-plugin-baselinesh).
-With `--old-commit <rev>` it takes exactly that old side instead, refused as the main script's own `--old-commit` is: an unknown revision, `HEAD` itself, an equal contract or a contract below 48; an empty value or any other argument is refused with exit 2 before anything runs.
-A head built on a merge train's base names that base: `main` takes the train's groups as squash commits, so such a head's merge base with `main` predates them, and an old daemon built there cannot boot on the store that `HEAD`'s migrations write.
+With `--old-commit <rev>` it takes exactly that old side instead, refused as the main script's own `--old-commit` is: an unknown revision, `HEAD` itself, an equal contract, a contract below 48 or a commit that already holds the repair's contract entry; an empty value or any other argument is refused with exit 2 before anything runs.
 It validates both numeric contracts and both stamps before any build.
 It takes the selected tree into its own directory once and builds the driver once, with `HEAD`'s stamp, and every arm's run takes both: `--old-commit <baseline> --old-tree <dir>` and `STALE_PLUGIN_BACKGROUND_DRIVER`.
 So the old side is built and packed in that one tree, at one path, and every arm after the first finds Go's build cache and `node_modules` there; each arm builds its own fixed side alone.

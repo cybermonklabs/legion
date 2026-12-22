@@ -1,9 +1,9 @@
 # lib/stale-plugin-baseline.sh
 
-`stale-plugin-background.sh`, `stale-plugin-background-controls.sh` and `stale-plugin-background-limit-controls.sh` source this helper to select the same old commit before building either side.
+`stale-plugin-background.sh`, `stale-plugin-background-controls.sh` and `stale-plugin-background-limit-controls.sh` source this helper to select the same old commit before building either side, and `stale-plugin-no-install-kind.sh` sources it for its refusal of an explicit older commit and for its older commit's store migrations.
 Both control scripts use that commit for their shared old tree, and `stale-plugin-background-controls.sh` also for the unfixed tree onto which it copies `HEAD`'s added contract entries.
-The helper fetches nothing and changes no tree, index, ref or process lifecycle.
-Its callers first fetch the complete history of `HEAD` and main with `fetch_head_and_main` from [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh).
+The helper runs no fetch of its own and changes no tree, index, ref or process lifecycle; a read of a blob the partial clone lacks fetches it, as Git does, and `stale_plugin_migrations` alone writes, into the directory its caller names.
+The selector's callers first fetch the complete history of `HEAD` and main with `fetch_head_and_main` from [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh); `stale-plugin-no-install-kind.sh` fetches the same history itself, and the release-pair mode fetches only the old release's commit.
 
 ```sh
 stale_plugin_baseline ROOT [OLD_REV]
@@ -48,16 +48,34 @@ The built binaries and installed plugin manifests still pass the entry script's 
 
 With `OLD_REV`, the helper resolves exactly that revision and never substitutes a default.
 It refuses a revision that names no commit, `HEAD` itself, a contract below 48 or the same numeric contract as `HEAD`.
-Unlike default selection, the explicit path does not impose the repair boundary or require a lower numeric contract.
+Unlike default selection, the explicit path does not require a lower numeric contract or impose the default's boundary.
+Right after the revision resolves, it refuses one whose tree already holds the stale-plugin-drain entry (`stale_plugin_before_repair`), since the unfixed tree and the old plugin client both stand for code from before the repair.
 Both stamp reads still must succeed.
 
+```sh
+stale_plugin_before_repair ROOT REV
+```
+
+returns 1, writing the same prefixed reason, where `REV`'s tree holds the stale-plugin-drain entry or Git cannot read whether it does; `stale-plugin-no-install-kind.sh` refuses its own `--old-commit` with it.
+
 Published release-pair mode calls no selector.
-It retains the release downloads, integrity checks, main-only run and published-build preflight of [`stale-plugin-background.sh`](../stale-plugin-background.md#stale-plugin-backgroundsh).
+It retains the release downloads, integrity checks, main-only run and published-build preflight of [`stale-plugin-background.sh`](../stale-plugin-background.md#stale-plugin-backgroundsh), and calls `stale_plugin_migrations` alone, on the commit the old release's `legion version` names.
+
+## The old side's store migrations
+
+```sh
+stale_plugin_migrations ROOT REV DIR
+```
+
+takes `REV`'s `packages/daemon/internal/store/migrations` directory into `DIR`, which it makes, with `git archive`, so the partial clone fetches the blobs it lacks.
+Those files, by name, are the migrations a daemon built from `REV` applies at its boot, and the drivers apply them before that daemon boots, with the few `HEAD` migrations their seed needs that change no table (`seedMigrations`, `internal/daemon/older_side_store_test.go`).
+A migration's version names when it was written, not when it merged, so `HEAD` can hold one numbered below `REV`'s newest that `REV`'s tree lacks; the fixed side's boot applies each migration its build embeds that the store does not record.
+It returns 1, naming why, where `REV`'s tree holds no store migration or the archive fails.
 
 ## Regression fixtures
 
 `scripts/e2e/lib/stale-plugin-baseline.test.ts` sources the real helper in scratch Git repositories and runs copies of the actual numeric-contract and stamp scripts.
 Its children use `@legion/test-fixtures`' isolated home, real Git binary and PATH of host programs, without the caller's Git configuration or live workspace environment.
 The cases assert the selected commit, its unrepaired fixture content and the actual stamps, not selector source text.
-They cover main's head, same-contract PRs, retained pre-repair merge bases, later contracts, a two-parent main introduction, numeric fixture counts, exact overrides and named failure boundaries.
+They cover main's head, same-contract PRs, retained pre-repair merge bases, later contracts, a two-parent main introduction, numeric fixture counts, exact overrides, an explicit old side that already holds the repair, the store migrations of a commit against a later one that adds one numbered below its newest, and named failure boundaries.
 No fixture builds a daemon or starts a live proof.

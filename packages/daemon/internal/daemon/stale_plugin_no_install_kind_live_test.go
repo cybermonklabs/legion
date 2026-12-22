@@ -97,6 +97,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -224,14 +225,15 @@ func TestStalePluginNoInstallKindLive(t *testing.T) {
 }
 
 // newNoInstallKind reads the script's environment, starts the stand-ins on the driver's address,
-// creates the stream the daemon's intake consumes, migrates and seeds the store, and puts the
-// project's providers Secret on the cluster.
+// creates the stream the daemon's intake consumes, migrates the store as the older side's
+// (migrateAsTheOlderSide) and seeds it, and puts the project's providers Secret on the
+// cluster.
 func newNoInstallKind(t *testing.T) *noInstallKind {
 	t.Helper()
 	env := map[string]string{}
 	for _, name := range []string{"LEGION_E2E_KUBECONFIG", "LEGION_E2E_KUBE_CONTEXT", "LEGION_E2E_IMAGE", "LEGION_E2E_OLD_IMAGE",
-		"LEGION_E2E_HEAD_CONTRACT", "LEGION_E2E_OLD_CONTRACT", "LEGION_E2E_OLD_LEGION", "LEGION_E2E_STREAM_HOST", "LEGION_E2E_WORK",
-		"LEGION_E2E_STORE_DSN", "LEGION_E2E_SESSION_DSN", "LEGION_E2E_NATS_URL"} {
+		"LEGION_E2E_HEAD_CONTRACT", "LEGION_E2E_OLD_CONTRACT", "LEGION_E2E_OLD_LEGION", "LEGION_E2E_OLD_MIGRATIONS", "LEGION_E2E_STREAM_HOST",
+		"LEGION_E2E_WORK", "LEGION_E2E_STORE_DSN", "LEGION_E2E_SESSION_DSN", "LEGION_E2E_NATS_URL"} {
 		if env[name] = os.Getenv(name); env[name] == "" {
 			t.Fatalf("%s is unset; scripts/e2e/stale-plugin-no-install-kind.sh sets it", name)
 		}
@@ -296,13 +298,11 @@ func newNoInstallKind(t *testing.T) *noInstallKind {
 	r.leakTarball = leakguardtest.GitHubTarball(t, liveLeakCheckMembers())
 
 	testnats.CreateStream(t, workflowJetStream(t, r.natsURL), jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
-	if r.st, err = store.Open(r.ctx, r.storeDSN); err != nil {
+	if r.st, err = testpg.OpenStore(r.ctx, r.storeDSN); err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(r.st.Close)
-	if _, err := r.st.Migrate(r.ctx); err != nil {
-		t.Fatalf("migrate the store: %v", err)
-	}
+	migrateAsTheOlderSide(t, r.st, env["LEGION_E2E_OLD_MIGRATIONS"])
 	cfg := r.config("boot-older-image", r.oldImage)
 	r.leakTarballRoute = "/repos/" + cfg.LeakCheck.Repository.String() + "/tarball/"
 	r.seed(cfg)

@@ -6,17 +6,18 @@
 # for such a claim, and this is the control that says so on a real pod.
 #
 # Boot 1 runs the older commit's own legion start as a separate process in the driver container,
-# under runtime: kubernetes with that commit's worker image and contract. Boot 2 runs HEAD
-# in-process over the same store, configured with HEAD's image, and must keep the older pod.
-# The older claude-envoy's genuine initial ready is held until HEAD serves and then forwarded
+# under runtime: kubernetes with that commit's worker image and contract, on a store the driver
+# migrated with that commit's own store migrations (lib/stale-plugin-baseline.sh's
+# stale_plugin_migrations) and the HEAD migrations its seed needs (seedMigrations). Boot 2 runs
+# HEAD in-process over the same store, which its boot migrates the rest of, as an upgrade does,
+# configured with HEAD's image, and must keep the older
+# pod. The older claude-envoy's genuine initial ready is held until HEAD serves and then forwarded
 # unchanged; no ready is synthesized. The older image is the newest first-parent
 # ancestor of the head's merge base with origin/main whose
 # ghcr.io/cybermonklabs/legion-worker:sha-<12 hex> the registry holds (main's commits do not all
 # publish one), read with an anonymous pull token, or, with --old-commit <rev>, exactly that
-# commit's image, which the registry must hold. A head built on a merge train's base names the
-# train's base, or a commit of main that holds the train's groups and has an image: main takes the
-# groups as squash commits, so such a head's merge base with main predates them, and an older
-# daemon built there cannot boot on the store HEAD's migrations write. Each side's contract is what
+# commit's image, which the registry must hold, of a commit whose tree does not hold the repair
+# yet (stale_plugin_before_repair). Each side's contract is what
 # scripts/daemon-contract.sh prints for its commit, the number a build of that tree speaks. The
 # preflight fails where the two are one, and the driver fails where the head's is not
 # the contract it speaks itself. The chosen commit, its image by digest, the head's and both
@@ -97,6 +98,8 @@ transcript_to "$evidence/transcript.log"
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/nats-image.sh
 . "$root/scripts/e2e/lib/nats-image.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/stale-plugin-baseline.sh
+. "$root/scripts/e2e/lib/stale-plugin-baseline.sh"
 
 # The store's image: the pinned Postgres the repository's CI tests against, as
 # controller-sweep-kind.sh runs it.
@@ -189,6 +192,8 @@ old='' old_image='' old_source="the newest first-parent ancestor of $base with a
 if [ -n "$old_commit" ]; then
   old=$(git -C "$root" rev-parse --verify --end-of-options "$old_commit^{commit}" 2>/dev/null) ||
     fail "--old-commit '$old_commit' names no commit of HEAD's or main's history"
+  stale_plugin_before_repair "$root" "$old" ||
+    fail "--old-commit $old is no older side for this control; see the baseline diagnostic above"
   old_image=$(kind_sandbox_worker_image "$old") ||
     fail "ghcr.io/cybermonklabs/legion-worker has no sha-${old:0:12} for --old-commit $old; run worker-image.yaml on a branch at it, or name a commit that has one"
   old_source="given by --old-commit"
@@ -221,6 +226,10 @@ no_install_old_stamp=$(bash "$root/scripts/daemon-contract-order.sh" --stamp "$o
 mkdir -p "$work/old-tree" "$work/old-bin"
 git -C "$root" archive "$old" | tar -x -C "$work/old-tree" ||
   fail "could not archive the whole older tree $old"
+stale_plugin_migrations "$root" "$old" "$work/old-migrations" ||
+  fail "could not take the store migrations of $old; see the baseline diagnostic above"
+no_install_old_migrations=("$work/old-migrations"/*.up.sql)
+note "the store is migrated with $old's own ${#no_install_old_migrations[@]} migrations, the newest ${no_install_old_migrations[-1]##*/}"
 # The binary is named legion: `legion stop` signals the registered pid only while that process's
 # argv[0] is named legion (registry.Alive), and otherwise drops the entry and signals nothing.
 CGO_ENABLED=0 go -C "$work/old-tree/packages/daemon" build -buildvcs=false \
@@ -307,7 +316,7 @@ driven=0
 kind_sandbox_on_kind driver "$work" \
   -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \
   -e LEGION_E2E_IMAGE="$image" -e LEGION_E2E_OLD_IMAGE="$old_image" \
-  -e LEGION_E2E_OLD_LEGION="$work/old-bin/legion" \
+  -e LEGION_E2E_OLD_LEGION="$work/old-bin/legion" -e LEGION_E2E_OLD_MIGRATIONS="$work/old-migrations" \
   -e LEGION_E2E_BROKER_URL="$kind_broker_url" -e LEGION_E2E_BROKER_TOKEN_FILE="$kind_broker_token_file" -e SSL_CERT_DIR="$kind_broker_ca_dir" \
   -e LEGION_E2E_HEAD_CONTRACT="$head_contract" -e LEGION_E2E_OLD_CONTRACT="$old_contract" -e LEGION_E2E_WORK="$work" \
   --env-file "$work/driver.env" \

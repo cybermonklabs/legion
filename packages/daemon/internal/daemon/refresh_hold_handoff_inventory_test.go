@@ -47,14 +47,14 @@ func callsNamed(node ast.Node, name string) bool {
 		if !ok {
 			return !found
 		}
-		found = found || calleeName(call) == name
+		found = found || calledName(call) == name
 		return !found
 	})
 	return found
 }
 
-// calleeName is the name of the function or method call calls, "" for any other callee.
-func calleeName(call *ast.CallExpr) string {
+// calledName is the bare name of the function or method call calls, "" for any other callee.
+func calledName(call *ast.CallExpr) string {
 	switch fun := call.Fun.(type) {
 	case *ast.Ident:
 		return fun.Name

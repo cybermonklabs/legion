@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // leaveJudged is one claim whose issue's leave a test of LeaveKeeps judges, in the state a rig of
@@ -470,7 +471,7 @@ func doneChildsWaitingCheckWorker(t *testing.T) leaveJudged {
 	engine := New(record.NewStore(), Config{Project: "ACME", Steps: config.DesignGateRootIssues.Steps(),
 		ProductionCheckRole: claim.RoleTester, ProductionCheckBound: checkBound}, nil, testCore)
 	mark := lastOutboxID(t, pool)
-	if result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "stacked", "child-done", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2,
+	if result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "stacked", "child-done", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2,
 		Type: "issue.closed", Status: record.DoneStatus, Title: "child", Parent: root, Rank: "B", ActorSession: "session-" + root}, engine, admissionStub{}); err != nil || result.Refusal != nil {
 		t.Fatalf("the architect's done on %s = %+v, %v; want it taken", child, result.Refusal, err)
 	}

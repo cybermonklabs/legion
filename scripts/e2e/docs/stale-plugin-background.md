@@ -22,7 +22,7 @@ The fixed side is `HEAD`.
 [`lib/stale-plugin-baseline.sh`](./lib/stale-plugin-baseline.md#libstale-plugin-baselinesh) keeps the merge base with `origin/main` only when it is distinct, speaks a supported lower numeric contract and precedes the repair.
 Otherwise it selects the first parent of the stale-plugin-drain entry's introduction on main's first-parent history held by `HEAD`.
 That boundary stays before the repair even after main adds other contract entries.
-`--old-commit <rev>` instead resolves exactly that revision; an invalid revision, `HEAD` itself, an equal contract or a contract below 48 is refused without substitution.
+`--old-commit <rev>` instead resolves exactly that revision; an invalid revision, `HEAD` itself, an equal contract, a contract below 48 or a commit that already holds the repair's contract entry is refused without substitution.
 The script first fetches the history of `HEAD` and of `main` with no blobs (`fetch_head_and_main` of [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)), as [`owner-steps-client.sh`](./owner-steps-client.md#owner-steps-clientsh) does, since each side's stamp reads both.
 Before any build, the selector reads both numeric contracts with `scripts/daemon-contract.sh` and both stamps with `scripts/daemon-contract-order.sh --stamp`.
 Missing history, an unsuitable baseline or a failed contract or stamp read refuses the run.
@@ -41,6 +41,10 @@ Each side is the release's `legion-linux-<arch>.tar.gz`, held to the release's `
 A published release takes no fault overlay, so those flags make the main run alone and print `read-fault: not run on a published build`.
 Release-pair mode bypasses the history selector and retains the published-build preflight below.
 The optional failed-read build path starts empty and is set only when that build is made, so main-only and published-release runs probe no inherited failed-read executable.
+
+Before the old daemon boots, the driver migrates its store with the old side's own store migration files, taken from its commit by name with [`lib/stale-plugin-baseline.sh`](./lib/stale-plugin-baseline.md#libstale-plugin-baselinesh)'s `stale_plugin_migrations`, and then the few `HEAD` migrations its seed needs that change no table and that side lacks (`seedMigrations`, which the driver's output names): a release's commit is the one its `legion version` names, whose trees the script fetches with no blobs.
+`bindings.txt` names their count, the commit and the newest.
+The fixed side's boot applies each migration its build embeds that the store does not record, as an upgrade does, so every other `HEAD` migration the old side lacks, such as one that drops what the old daemon reads or one numbered below the old side's newest, never runs under the old daemon.
 
 ## Preflight
 
@@ -64,7 +68,7 @@ The preflight refuses the run with exit 2, naming the fact, unless all of these 
 
 `TestStalePluginBackgroundLive` and `TestStalePluginActivityReadFaultLive` (`internal/daemon/stale_plugin_background_live_test.go`, `-tags e2e`) are built once for both runs, with `HEAD`'s stamp, or with none where both sides are published releases, and each runs through [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh) with that driver handed over, a `nats-server`, a store database, a state directory and an evidence subdirectory of its own.
 `STALE_PLUGIN_BACKGROUND_DRIVER` names a driver its caller built with `HEAD`'s stamp in place of that build, as [`stale-plugin-background-controls.sh`](./stale-plugin-background-controls.md#stale-plugin-background-controlssh) and [`stale-plugin-background-limit-controls.sh`](./stale-plugin-background-limit-controls.md#stale-plugin-background-limit-controlssh) hand one to every arm.
-The driver seeds each worker through the store as a claim mid-launch holding its start task, as [`busy-relaunch-delivery.sh`](./busy-relaunch-delivery.md#busy-relaunch-deliverysh)'s driver seeds its panes, and boots the old daemon, which launches them and the daemon-launched controller.
+The driver migrates its store as the old side's (above), seeds each worker through the store as a claim mid-launch holding its start task, as [`busy-relaunch-delivery.sh`](./busy-relaunch-delivery.md#busy-relaunch-deliverysh)'s driver seeds its panes, and boots the old daemon, which launches them and the daemon-launched controller.
 The main run's workers launch in the order B, L, W, R, D, H, I, M, and the failed-read run's in the order B, F.
 B is the sweep's beacon in both runs: its child B0 never ends, so B is held background at every pass of the fixed daemon and posted with no credit, and every pass writes its pass line.
 A pass writes that line only where it posts a claim, so without B a wait for more pass lines after the last other stale claim has refreshed would wait for a line no sweep writes.

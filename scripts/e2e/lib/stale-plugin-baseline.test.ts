@@ -1,5 +1,5 @@
 import { beforeAll, expect } from "bun:test";
-import { copyFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
@@ -26,6 +26,8 @@ const programs = [
   "mktemp",
   "rm",
   "dirname",
+  "tar",
+  "mkdir",
 ];
 const found = new Map(programs.map((name) => [name, hostTool(name)] as const));
 const { missing, test } = hostGate({ programs });
@@ -120,6 +122,29 @@ function repository(released = 275) {
     expect(lines).toHaveLength(4);
     return lines;
   }
+  /** The store migration files stale_plugin_migrations takes from rev, by name, with their text. */
+  function migrations(rev: string) {
+    const into = join(dir, `migrations-${rev}`);
+    const result = run("bash", [
+      "-c",
+      'set -euo pipefail; . "$1"; stale_plugin_migrations "$2" "$3" "$4"',
+      "bash",
+      lib,
+      root,
+      rev,
+      into,
+    ]);
+    const files =
+      result.exitCode === 0
+        ? Object.fromEntries(
+            readdirSync(into)
+              .filter((name) => name.endsWith(".up.sql"))
+              .sort()
+              .map((name) => [name, readFileSync(join(into, name), "utf8")])
+          )
+        : {};
+    return { code: result.exitCode, err: result.stderr.toString(), files };
+  }
   git("init", "-q", "-b", "main");
   mkdirSync(join(root, "scripts"));
   for (const script of ["daemon-contract.sh", "daemon-contract-order.sh"]) {
@@ -129,7 +154,7 @@ function repository(released = 275) {
   write("implementation.txt", "unrepaired\n");
   const initial = commit("supported old build");
   main();
-  return { root, git, run, write, commit, entry, main, select, selected, initial };
+  return { root, git, run, write, commit, entry, main, select, selected, migrations, initial };
 }
 
 function repairedMain() {
@@ -238,14 +263,49 @@ test("numeric fixture counts, not different stamps, determine whether contracts 
   expect(lines[3]).toBe("v1:20261222090000");
 });
 
-test("explicit revisions select exactly their commit, without the default's repair substitution", () => {
+test("explicit revisions select exactly their commit, not the default's", () => {
   const repo = repairedMain();
   repo.entry(later);
   repo.commit("newer contract");
   repo.main();
-  repo.git("tag", "named-old", repo.introduction);
-  repo.selected(repo.introduction, "named-old");
-  repo.selected(repo.initial, repo.initial);
+  repo.git("tag", "named-old", repo.initial);
+  repo.selected(repo.initial, "named-old");
+  repo.selected(repo.boundary, repo.boundary);
+});
+
+test("an explicit old side that already holds the stale-plugin-drain entry refuses", () => {
+  const repo = repairedMain();
+  repo.entry(later);
+  repo.commit("newer contract");
+  repo.main();
+  refused(repo, `already holds the stale-plugin-drain contract entry ${api}/contract_${repair}.go`, repo.introduction);
+});
+
+test("the old side's migrations are its own tree's files by name, not a later commit's", () => {
+  const repo = repairedMain();
+  const store = "packages/daemon/internal/store/migrations";
+  repo.write(`${store}/0001_init.up.sql`, "select 1;\n");
+  repo.write(`${store}/20261221215139_step_pull_request.up.sql`, "select 1;\n");
+  repo.write(`${store}/embed.go`, "package migrations\n");
+  const older = repo.commit("the older side's store");
+  repo.write(`${store}/20261222013829_branch_start_mark_removed.up.sql`, "select 2;\n");
+  repo.write(`${store}/20261212082621_tree_locks.up.sql`, "select 2;\n");
+  repo.write(`${store}/20261221215139_step_pull_request.up.sql`, "select 2;\n");
+  const newer = repo.commit("two later migrations, one numbered below the older side's newest");
+  expect(repo.migrations(older)).toEqual({
+    code: 0,
+    err: "",
+    files: { "0001_init.up.sql": "select 1;\n", "20261221215139_step_pull_request.up.sql": "select 1;\n" },
+  });
+  expect(Object.keys(repo.migrations(newer).files)).toEqual([
+    "0001_init.up.sql",
+    "20261212082621_tree_locks.up.sql",
+    "20261221215139_step_pull_request.up.sql",
+    "20261222013829_branch_start_mark_removed.up.sql",
+  ]);
+  const none = repo.migrations(repo.initial);
+  expect({ code: none.code, files: none.files }).toEqual({ code: 1, files: {} });
+  expect(none.err).toContain("holds no store migration");
 });
 
 test("explicit HEAD, equal-contract and invalid inputs refuse instead of falling back", () => {
@@ -253,7 +313,11 @@ test("explicit HEAD, equal-contract and invalid inputs refuse instead of falling
   repo.commit("same-contract head");
   repo.main();
   refused(repo, "is HEAD itself", "HEAD");
-  refused(repo, "both sides speak contract 276", repo.introduction);
+  repo.git("checkout", "-q", "-b", "equal", repo.boundary);
+  repo.entry("20261211000000_other");
+  const equal = repo.commit("a pre-repair commit at HEAD's contract");
+  repo.git("checkout", "-q", "main");
+  refused(repo, "both sides speak contract 276", equal);
   refused(repo, "names no commit", "missing-revision");
   refused(repo, "OLD_REV must not be empty", "");
   refused(repo, "names no commit", "--not-a-revision");
@@ -337,14 +401,11 @@ test("contract and stamp readers' failures are not treated as permission to use 
   refused(stamp, "cannot read the contract stamp");
 
   const oldStamp = repairedMain();
-  oldStamp.entry(`${repairId}_duplicate-id`);
-  const duplicate = oldStamp.commit("old side has an invalid stamp");
-  oldStamp.git(
-    "rm",
-    "-q",
-    `${api}/contract_${repairId}_duplicate-id.go`,
-    `${fixtures}/contracts/${repairId}_duplicate-id.json`
-  );
+  oldStamp.git("checkout", "-q", "-b", "bad-stamp", oldStamp.boundary);
+  oldStamp.entry("20261211000000_one");
+  oldStamp.entry("20261211000000_two");
+  const duplicate = oldStamp.commit("a pre-repair old side whose two entries share an id");
+  oldStamp.git("checkout", "-q", "main");
   oldStamp.entry(later);
   oldStamp.entry("20261211100000_another");
   oldStamp.commit("head has valid entries at a higher contract");

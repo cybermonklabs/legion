@@ -2225,9 +2225,9 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "judge_arm in stale-plugin-background-controls.sh takes its local name from the check-name capture of a checks.txt line (:248-253) and compares it with the driver's order and the arm's expected check (:254, :265, :291, :299); it names a check, not a credential.",
+        why: "judge_arm in stale-plugin-background-controls.sh takes its local name from the check-name capture of a checks.txt line (:269-274) and compares it with the driver's order and the arm's expected check (:275, :286, :312, :320); it names a check, not a credential.",
         refused: [
-          ...[254, 265, 291, 299].map(
+          ...[275, 286, 312, 320].map(
             (line) =>
               "scripts/e2e/stale-plugin-background-controls.sh:" +
               line +
@@ -2236,9 +2236,9 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "stale-plugin-background-limit-controls.sh's judge_arm takes its local name from the check-name capture of a checks.txt line (:196-198) and compares it with the driver's order and the arm's expected check (:199, :210, :219, :227); it names a check, not a credential.",
+        why: "stale-plugin-background-limit-controls.sh's judge_arm takes its local name from the check-name capture of a checks.txt line (:225-229) and compares it with the driver's order and the arm's expected check (:230, :241, :266, :274); it names a check, not a credential.",
         refused: [
-          ...[199, 210, 219, 227].map(
+          ...[230, 241, 266, 274].map(
             (line) =>
               "scripts/e2e/stale-plugin-background-limit-controls.sh:" +
               line +
@@ -2247,40 +2247,40 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "stale-plugin-background.sh's fetch_release reads the two plugin versions from legion version's second line (:284-287), passes them to npm pack/view and checks the tarball's integrity (:289-294). integrity_of's $1 is a tarball path (:299-305). install_tarball receives old/new, the packed plugin's tarball and its unpack directory (:423-426), reads name/version from package.json (:404-405), then installs and checks the profile's enabled name/version and resolved path (:406-417). The old/fixed plugin paths come from pack_from (:338, :367) or the verified release tarballs (:390, :392). The reader reads a function's arguments by their positions and approximates command output by input words, so the two version captures reach the tarballs, their digests, the manifest's name and version and the installed path; install_tarball's profile and unpack directory, which no call takes from them, carry neither. These complete findings concern package metadata and file operands, not secret-named settings.",
+        why: "stale-plugin-background.sh's fetch_release reads the two plugin versions from legion version's second line (:293-296), passes them to npm pack/view and checks the tarball's integrity (:298-303). integrity_of's $1 is a tarball path (:308-315). install_tarball receives old/new, the packed plugin's tarball and its unpack directory (:454-457), reads name/version from package.json (:435-436), then installs and checks the profile's enabled name/version and resolved path (:437-448). The old/fixed plugin paths come from pack_from (:340, :366) or the verified release tarballs (:396, :398). The reader reads a function's arguments by their positions and approximates command output by input words, so the two version captures reach the tarballs, their digests, the manifest's name and version and the installed path; install_tarball's profile and unpack directory, which no call takes from them, carry neither. These complete findings concern package metadata and file operands, not secret-named settings.",
         refused: [
-          'scripts/e2e/stale-plugin-background.sh:414: "$(realpath -m -- \\"$installed\\")": a substitution whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
-          'scripts/e2e/stale-plugin-background.sh:301: "$1": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
-          'scripts/e2e/stale-plugin-background.sh:425: "$fixed_envoy": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
-          'scripts/e2e/stale-plugin-background.sh:426: "$fixed_plugin": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
-          'scripts/e2e/stale-plugin-background.sh:294: "$got": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
-          ...[414, 415].map(
+          'scripts/e2e/stale-plugin-background.sh:445: "$(realpath -m -- \\"$installed\\")": a substitution whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
+          'scripts/e2e/stale-plugin-background.sh:310: "$1": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
+          'scripts/e2e/stale-plugin-background.sh:456: "$fixed_envoy": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
+          'scripts/e2e/stale-plugin-background.sh:457: "$fixed_plugin": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
+          'scripts/e2e/stale-plugin-background.sh:303: "$got": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
+          ...[445, 446].map(
             (line) =>
               "scripts/e2e/stale-plugin-background.sh:" +
               line +
               ': "$installed": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"'
           ),
-          ...[411, 412, 413, 415, 417].map(
+          ...[442, 443, 444, 446, 448].map(
             (line) =>
               "scripts/e2e/stale-plugin-background.sh:" +
               line +
               ': "$name": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"'
           ),
-          'scripts/e2e/stale-plugin-background.sh:423: "$old_envoy": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
-          'scripts/e2e/stale-plugin-background.sh:424: "$old_plugin": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
-          ...[293, 404, 407, 416].map(
+          'scripts/e2e/stale-plugin-background.sh:454: "$old_envoy": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
+          'scripts/e2e/stale-plugin-background.sh:455: "$old_plugin": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
+          ...[302, 435, 438, 447].map(
             (line) =>
               "scripts/e2e/stale-plugin-background.sh:" +
               line +
               ': "$tarball": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"'
           ),
-          ...[291, 292, 294, 411, 412, 417].map(
+          ...[300, 301, 303, 442, 443, 448].map(
             (line) =>
               "scripts/e2e/stale-plugin-background.sh:" +
               line +
               ': "$version": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"'
           ),
-          'scripts/e2e/stale-plugin-background.sh:294: "$want": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
+          'scripts/e2e/stale-plugin-background.sh:303: "$want": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
         ],
       },
       {
@@ -2480,7 +2480,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "Each reason, fail or refuse carries diagnostic text through the shared namespace: a jj version, build-input names and paths, an owner/name repository, a port, a DSN variable's name, and a build's process ID and registry instance. envoy-session-states.sh's check 9 gathers each failed wait's or read's reason into failed and joins them into its one refusal (:2079, :2167), and two of its refusals add to a wait's reason (:2047, :2316): session ids, counts, and the tail of Claude Code's stderr or of the entry watcher's log. judge_arm in stale-plugin-background-controls.sh:248-253 captures a check name in BASH_REMATCH[1] and its detail in BASH_REMATCH[4], then writes both into its global why (:255, :285, :290, :294, :300). The reader propagates that provenance through shared names to other scripts' why and forwarded diagnostic arguments; those scripts do not read judge_arm's runtime value. model_base_url_refusal (lib/model-endpoint.sh:17-25) returns fixed URL-shape messages to claude-backend-tmux.sh:1199-1200, clean-session-stop-tmux.sh:653-654, envoy-session-states.sh:721-722, install-key-file-model-route.sh:127-128 and nats-callout-sessions.sh:266-267, :295-296. The remaining uses of why in nats-callout-sessions.sh test and report the session-channel probe's diagnostics (:953-972); shared-clone-kind.sh:303-312 reports loose-ref counts or a failed listing. forward-count.sh:106-107 reads an operator-dispatch error; the installers read only the key command's preflight stderr (install-key-file-model-route.sh:250-255, install-model-gateway.sh:321-329), not its stdout key. These messages supply no secret-named setting.",
+        why: "Each reason, fail or refuse carries diagnostic text through the shared namespace: a jj version, build-input names and paths, an owner/name repository, a port, a DSN variable's name, and a build's process ID and registry instance. envoy-session-states.sh's check 9 gathers each failed wait's or read's reason into failed and joins them into its one refusal (:2079, :2167), and two of its refusals add to a wait's reason (:2047, :2316): session ids, counts, and the tail of Claude Code's stderr or of the entry watcher's log. judge_arm in stale-plugin-background-controls.sh:269-274 captures a check name in BASH_REMATCH[1] and its detail in BASH_REMATCH[4], then writes both into its global why (:276, :306, :311, :315, :321). The reader propagates that provenance through shared names to other scripts' why and forwarded diagnostic arguments; those scripts do not read judge_arm's runtime value. model_base_url_refusal (lib/model-endpoint.sh:17-25) returns fixed URL-shape messages to claude-backend-tmux.sh:1199-1200, clean-session-stop-tmux.sh:653-654, envoy-session-states.sh:721-722, install-key-file-model-route.sh:127-128 and nats-callout-sessions.sh:266-267, :295-296. The remaining uses of why in nats-callout-sessions.sh test and report the session-channel probe's diagnostics (:953-972); shared-clone-kind.sh:303-312 reports loose-ref counts or a failed listing. forward-count.sh:106-107 reads an operator-dispatch error; the installers read only the key command's preflight stderr (install-key-file-model-route.sh:250-255, install-model-gateway.sh:321-329), not its stdout key. These messages supply no secret-named setting.",
         refused: [
           ...[2047, 2316].map(
             (line) =>

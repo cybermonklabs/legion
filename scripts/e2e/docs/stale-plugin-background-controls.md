@@ -23,8 +23,8 @@ These arms test background-work survival and the service an old plugin receives 
 The unit mutants remove the same parts from production code, and the unit tests must fail each mutant.
 
 Before the first arm the script selects the same pre-repair baseline as the main script through [`lib/stale-plugin-baseline.sh`](./lib/stale-plugin-baseline.md#libstale-plugin-baselinesh).
-With `--old-commit <rev>` it takes exactly that old side instead, refused as the main script's own `--old-commit` is: an unknown revision, `HEAD` itself, an equal contract or a contract below 48; an empty value or any other argument is refused with exit 2 before anything runs.
-A head built on a merge train's base names that base: `main` takes the train's groups as squash commits, so such a head's merge base with `main` predates them, and an old daemon built there cannot boot on the store that `HEAD`'s migrations write.
+With `--old-commit <rev>` it takes exactly that old side instead, refused as the main script's own `--old-commit` is: an unknown revision, `HEAD` itself, an equal contract, a contract below 48 or a commit that already holds the repair's contract entry; an empty value or any other argument is refused with exit 2 before anything runs.
+A head built on a merge train's base names that base: `main` takes the train's groups as squash commits, so such a head's merge base with `main` predates them, and the unfixed tree would take in the groups' contract entries as well as the repair's.
 It validates both numeric contracts and both stamps before any build.
 It takes the selected tree into its own directory once and builds the driver once, with `HEAD`'s stamp, and every arm's run takes both: `--old-commit <baseline> --old-tree <dir>` and `STALE_PLUGIN_BACKGROUND_DRIVER`.
 So the old side is built and packed in that one tree, at one path, and every arm after the first finds Go's build cache and `node_modules` there; each arm builds its own fixed side alone.
@@ -69,10 +69,10 @@ Why the checks before each arm's own still pass:
 
 ## The unfixed tree
 
-The script fetches the history of `HEAD` and of `main` with no blobs, as the main script does, and uses their shared selector, or the revision `--old-commit` names.
-It keeps a distinct supported lower-contract merge base only when it precedes the repair.
+The script fetches the history of `HEAD` and of `main` with no blobs, as the main script does, and uses their shared selector, or the revision `--old-commit` names, which must not hold the repair's contract entry yet.
+The selector keeps a distinct supported lower-contract merge base only when it precedes the repair.
 Otherwise the baseline is the first parent of the stale-plugin-drain entry's introduction on main's first-parent history held by `HEAD`, not the entry's parent on its feature branch and not a later unrelated contract's parent.
-It takes the selected commit's tree with `git archive` into its own directory under `TMPDIR`, and copies in from `HEAD` each daemon API contract entry `HEAD` adds over that baseline, `packages/daemon/internal/api/contract_<id>_<slug>.go`, with its fixture `packages/contracts/fixtures/daemon-api/contracts/<id>_<slug>.json`.
+The script takes the selected commit's tree with `git archive` into its own directory under `TMPDIR`, and copies in from `HEAD` each daemon API contract entry `HEAD` adds over that baseline, `packages/daemon/internal/api/contract_<id>_<slug>.go`, with its fixture `packages/contracts/fixtures/daemon-api/contracts/<id>_<slug>.json`.
 An entry with no fixture at `HEAD`, no entry at all or a failed Git diff fails the `history` check.
 The shared old tree and the unfixed tree use that same selected SHA; no arm selects its own baseline.
 The tree then speaks `HEAD`'s contract (`scripts/daemon-contract.sh` counts the fixtures, and `HEAD`'s stamp names the entries), so the old plugin is stale on it, with the code from before the fix.

@@ -321,7 +321,7 @@ if [ "$releases" = false ]; then
   # both are fetched with no blobs, as owner-steps-client.sh fetches them.
   fetch_head_and_main || fail "fetching the history of HEAD and of main with no blobs failed; the stamps and the old side read both"
   if [ -n "$old_commit" ]; then
-    stale_plugin_baseline "$root" "$old_commit" || refuse "the explicit old side or its contract stamps could not be read; see the baseline diagnostic above"
+    stale_plugin_baseline "$root" "$old_commit" || refuse "the explicit old side was refused, or a contract stamp could not be read; see the baseline diagnostic above"
   else
     stale_plugin_baseline "$root" || refuse "no suitable default old side or contract stamps; see the baseline diagnostic above"
   fi
@@ -398,6 +398,31 @@ else
   fixed_legion=$built fixed_envoy=$packed_envoy fixed_plugin=$packed_legion
   pass
 fi
+
+begin old-migrations
+# The driver migrates its store with the old side's own store migrations, taken from the old side's
+# commit (lib/stale-plugin-baseline.sh's stale_plugin_migrations), and the few the driver's seed
+# needs that change no table (seedMigrations), so the old daemon reads the schema its own release
+# made; the fixed side's boot applies the migrations its build embeds that the store lacks, as an
+# upgrade does. A release's commit is the one its `legion version` names; a run on releases fetched
+# no history, so that commit's trees come first.
+old_rev=${old_sha:-}
+if [ "$releases" = true ]; then
+  old_version=$("$old_legion" version) || fail "$old_release's legion version failed"
+  read -r _ _ old_commit_word old_rev _ <<<"${old_version%%$'\n'*}"
+  [ "$old_commit_word" = commit ] && [[ "$old_rev" =~ ^[0-9a-f]{40}$ ]] ||
+    refuse "$old_release's legion version names no commit on its first line ('${old_version%%$'\n'*}'), so its store migrations cannot be read"
+  git -C "$root" cat-file -e "$old_rev^{tree}" 2>/dev/null ||
+    git -C "$root" fetch --quiet --no-tags --filter=blob:none origin "$old_rev" ||
+    fail "fetching $old_release's commit $old_rev with no blobs failed"
+fi
+old_migrations=$setup_dir/old-migrations
+stale_plugin_migrations "$root" "$old_rev" "$old_migrations" ||
+  fail "the old side's store migrations could not be taken; see the baseline diagnostic above"
+old_migration_files=("$old_migrations"/*.up.sql)
+echo "old side store migrations: ${#old_migration_files[@]} from $old_rev, the newest ${old_migration_files[-1]##*/}" >>"$bindings"
+note "the old side's ${#old_migration_files[@]} store migrations, the newest ${old_migration_files[-1]##*/}"
+pass
 
 begin profiles
 # install_tarball PROFILE TARBALL DEST installs one packed plugin into PROFILE under the run's
@@ -508,7 +533,7 @@ run_proof() {
     export STALE_PLUGIN_OLD_LEGION=$old_legion STALE_PLUGIN_FIXED_LEGION=$legion \
       STALE_PLUGIN_OLD_CONTRACT=$old_contract STALE_PLUGIN_FIXED_CONTRACT=$fixed_contract \
       STALE_PLUGIN_OMP_HOME=$setup_dir/omp-home-$run STALE_PLUGIN_HOST_BUNDLES=$plugins/old \
-      STALE_PLUGIN_BACKGROUND_EVIDENCE_DIR=$dir
+      STALE_PLUGIN_BACKGROUND_EVIDENCE_DIR=$dir STALE_PLUGIN_OLD_MIGRATIONS=$old_migrations
     live_daemon_proof "stale plugin background $run" "stale-plugin-background-$run" "$test" "$dir" "$timeout" "$driver_bin"
   )
   status=$?

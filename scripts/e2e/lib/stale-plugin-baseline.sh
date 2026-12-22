@@ -1,13 +1,53 @@
 # shellcheck shell=bash disable=SC2034 # head_sha, old_sha, stamp and old_stamp are the caller's outputs
-# Sourced by the stale-plugin proof and its controls. No fetch, build or process lifecycle here.
+# Sourced by the stale-plugin proof, its controls and the no-install proof. No fetch, build or
+# process lifecycle here.
 # stale_plugin_baseline ROOT [OLD_REV] sets head_sha, old_sha, stamp and old_stamp on success.
-# An explicit OLD_REV is resolved exactly. Otherwise keep a distinct, supported, lower-contract
-# merge base only when it precedes the repair on main's history held by HEAD; fall back to the
-# first parent of that history's stale-plugin-drain introduction. See docs/lib/stale-plugin-baseline.md.
+# An explicit OLD_REV is resolved exactly, and its tree must not hold the repair yet. Otherwise keep
+# a distinct, supported, lower-contract merge base only when it precedes the repair on main's
+# history held by HEAD; fall back to the first parent of that history's stale-plugin-drain
+# introduction. See docs/lib/stale-plugin-baseline.md.
+
+# The daemon API contract entry the repair adds: a tree that holds it already has the repair.
+stale_plugin_drain_entry=packages/daemon/internal/api/contract_20261222033858_stale-plugin-drain.go
 
 stale_plugin_baseline_error() {
   printf 'stale-plugin baseline: %s\n' "$*" >&2
   return 1
+}
+
+# stale_plugin_before_repair ROOT REV refuses REV, naming why, when its tree already holds the
+# repair's contract entry: the unfixed arm and the old plugin client both stand for code from
+# before the repair.
+stale_plugin_before_repair() {
+  local repair_held
+  repair_held=$(git -C "$1" ls-tree --name-only "$2" -- "$stale_plugin_drain_entry") || {
+    stale_plugin_baseline_error "cannot read whether the old side $2 holds $stale_plugin_drain_entry"
+    return 1
+  }
+  [ -z "$repair_held" ] || {
+    stale_plugin_baseline_error "the old side $2 already holds the stale-plugin-drain contract entry $stale_plugin_drain_entry: name a commit from before the repair"
+    return 1
+  }
+}
+
+# stale_plugin_migrations ROOT REV DIR takes REV's store migrations directory into DIR, which it
+# makes: by name, the migration files a daemon built from REV applies at its boot. A version names
+# when its migration was written, not when it merged, so a newer tree can hold one numbered below
+# REV's newest that REV's tree lacks; the files are the only record of what REV's store holds.
+stale_plugin_migrations() {
+  local migrations_tree=packages/daemon/internal/store/migrations
+  git -C "$1" rev-parse --verify --quiet "$2:$migrations_tree" >/dev/null || {
+    stale_plugin_baseline_error "the tree of $2 holds no store migration"
+    return 1
+  }
+  { mkdir -p "$3" && git -C "$1" archive "$2:$migrations_tree" | tar -x -C "$3"; } || {
+    stale_plugin_baseline_error "cannot take the store migrations of $2 into $3"
+    return 1
+  }
+  compgen -G "$3/*.up.sql" >/dev/null || {
+    stale_plugin_baseline_error "the tree of $2 holds no store migration"
+    return 1
+  }
 }
 
 # Read the same numeric projection as plugin packing, not the stamp's list of entry ids.
@@ -36,7 +76,7 @@ stale_plugin_baseline() {
   local baseline_root=$1 baseline_head baseline_old baseline_head_contract baseline_old_contract
   local baseline_main baseline_merge baseline_line baseline_held='' baseline_commit baseline_status
   local baseline_added baseline_intro baseline_before='' baseline_stamp baseline_old_stamp baseline_shallow
-  local baseline_entry=packages/daemon/internal/api/contract_20261222033858_stale-plugin-drain.go
+  local baseline_entry=$stale_plugin_drain_entry
   baseline_head=$(git -C "$baseline_root" rev-parse --verify --end-of-options 'HEAD^{commit}') || {
     stale_plugin_baseline_error 'HEAD names no commit of this repository'
     return 1
@@ -59,6 +99,7 @@ stale_plugin_baseline() {
       stale_plugin_baseline_error "the old side $baseline_old is HEAD itself: name an older commit with --old-commit"
       return 1
     }
+    stale_plugin_before_repair "$baseline_root" "$baseline_old" || return 1
     baseline_old_contract=$(stale_plugin_baseline_contract "$baseline_root" "$baseline_old") || return 1
   else
     baseline_main=$(git -C "$baseline_root" rev-parse --verify --end-of-options 'refs/remotes/origin/main^{commit}') || {

@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http/httptest"
 	"os"
 	"strconv"
@@ -38,6 +39,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -85,16 +87,22 @@ type liveProof struct {
 	project string
 }
 
-// newLiveProof is newLiveProofOn over the broker liveNATSURLEnv names, which boot refuses to run
-// without. With no broker named, the test skips, naming script, the driver's own script that
-// starts one: a proof whose script owns a nats-server of its own is driven by that script alone.
+// newLiveProof is newLiveProofOn over the broker liveNATSURLEnv names (liveNATSURL).
 func newLiveProof(t *testing.T, script string) liveProof {
+	t.Helper()
+	return newLiveProofOn(t, liveNATSURL(t, script))
+}
+
+// liveNATSURL is the broker liveNATSURLEnv names, which boot refuses to run without. With no
+// broker named, the test skips, naming script, the driver's own script that starts one: a proof
+// whose script owns a nats-server of its own is driven by that script alone.
+func liveNATSURL(t *testing.T, script string) string {
 	t.Helper()
 	natsURL := os.Getenv(liveNATSURLEnv)
 	if natsURL == "" {
 		t.Skipf("%s is unset, so there is no broker to drive the daemon's intake through; %s starts a nats-server and sets it", liveNATSURLEnv, script)
 	}
-	return newLiveProofOn(t, natsURL)
+	return natsURL
 }
 
 // newLiveProofOn readies workflowConfig over natsURL for a driver to seed and boot: Dispatch and
@@ -151,6 +159,34 @@ func newLiveProofWithConfig(t *testing.T, cfg config.Config, createStream, migra
 		t.Fatalf("migrate the store: %v", err)
 	}
 	return p
+}
+
+// applyMigrations takes st through set, in its order, as the store's own migrate applies a
+// migration: its text and its schema_version row in one transaction, with the version column
+// widened to bigint before the first version above MaxInt32. A run that boots an earlier
+// release's daemon, or that starts from a store as main left it, builds that store this way, and a
+// later boot's migrate applies each embedded migration the store does not record.
+func applyMigrations(t *testing.T, st *store.Store, set []migrations.Migration) {
+	t.Helper()
+	ctx := context.Background()
+	widened := false
+	for _, migration := range set {
+		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, migration.SQL); err != nil {
+				return err
+			}
+			if migration.Version > math.MaxInt32 && !widened {
+				if _, err := tx.Exec(ctx, "alter table schema_version alter column version type bigint"); err != nil {
+					return err
+				}
+				widened = true
+			}
+			_, err := tx.Exec(ctx, "insert into schema_version (version) values ($1::bigint)", migration.Version)
+			return err
+		}); err != nil {
+			t.Fatalf("apply %s: %v", migration.Name, err)
+		}
+	}
 }
 
 // log is where the booted daemon writes its own log: the file liveDaemonLogEnv names, appended to

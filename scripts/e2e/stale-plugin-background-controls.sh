@@ -59,8 +59,8 @@
 # It fetches HEAD and main with no blobs, then uses the main script's shared baseline selector, or,
 # with --old-commit <rev>, exactly that old side, refused as the main script's --old-commit is. A
 # head built on a merge train's base names that base: main takes the train's groups as squash
-# commits, so such a head's merge base with main predates them, and an old daemon built there
-# cannot boot on the store HEAD's migrations write.
+# commits, so such a head's merge base with main predates them, and the unfixed tree would take in
+# the groups' contract entries as well as the repair's.
 # Before the first arm it takes the selected pre-repair tree into this run's own directory once
 # and builds the driver once, with HEAD's stamp,
 # and hands both to every arm's run: `--old-commit <baseline> --old-tree <dir>` and
@@ -186,7 +186,7 @@ begin history
 # Selection and both stamps precede every build, using the same rule as the main script.
 fetch_head_and_main || fail "fetching the history of HEAD and of main with no blobs failed; baseline selection and stamps read both"
 if [ -n "$old_commit" ]; then
-  stale_plugin_baseline "$root" "$old_commit" || refuse "the explicit old side or its contract stamps could not be read; see the baseline diagnostic above"
+  stale_plugin_baseline "$root" "$old_commit" || refuse "the explicit old side was refused, or a contract stamp could not be read; see the baseline diagnostic above"
 else
   stale_plugin_baseline "$root" || refuse "no suitable default old side or contract stamps; see the baseline diagnostic above"
 fi

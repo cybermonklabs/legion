@@ -27,9 +27,8 @@ The head's is `LEGION_E2E_IMAGE`, by digest, or, where it is unset, the digest t
 The older one is the newest first-parent ancestor of the head's merge base with `origin/main` whose `sha-<12 hex>` tag the registry holds, read with an anonymous pull token: not every commit of main publishes an image, so the merge base itself may have none.
 The script fetches the head's history and main's without blobs for that, as `worker-image.yaml` does, and asks at most 200 commits, the merge base first.
 A merge-queue group lands each of its pull requests as one first-parent commit and publishes an image only for the last of them, because its newer pushes cancel the release runs of the older ones, so the newest older image can be a whole group back.
-With `--old-commit <rev>` the older one is exactly that commit instead, a commit of the head's or main's history, and the step fails where the registry holds no `sha-<12 hex>` image of it; an empty value or any other argument is refused with exit 2 before anything runs.
+With `--old-commit <rev>` the older one is exactly that commit instead, a commit of the head's or main's history whose tree does not hold the repair's contract entry yet, and the step fails where the registry holds no `sha-<12 hex>` image of it; an empty value or any other argument is refused with exit 2 before anything runs.
 `e2e.yaml` passes no argument, so a run with `--old-commit` is a run by hand.
-A head built on a merge train's base names the train's base, or a commit of main that holds the train's groups and has an image: `main` takes the groups as squash commits, so such a head's merge base with `main` predates them, and an older daemon built there cannot boot on the store that `HEAD`'s migrations write.
 A branch's head gets an image from a dispatch of `worker-image.yaml` on that branch.
 Each side's contract is what `scripts/daemon-contract.sh <commit>` prints for its commit, the number a build of that tree speaks.
 The step fails where the two contracts are one, since the worker would then be no stale claim, and the driver fails where the head's contract is not the one it speaks itself.
@@ -41,7 +40,9 @@ The build fails early unless the binary's `legion version --contracts` reports t
 The driver (`TestStalePluginNoInstallKindLive`, `internal/daemon/stale_plugin_no_install_kind_live_test.go`, `-tags e2e`) runs in a container on the kind network, as `shared-clone-kind.sh`'s does.
 Boot 1 executes the older binary as `legion start --config <path>` in that container.
 Boot 2 boots HEAD in-process through `startDaemonLogging` and its runtime overrides.
-Both use `runtime: kubernetes`, the daemon's own configuration loader, and the store HEAD migrated and seeded before either boot.
+Both use `runtime: kubernetes` and the daemon's own configuration loader.
+Before boot 1 the driver migrates the store with the older commit's own store migration files, which the script took from that commit by name ([`lib/stale-plugin-baseline.sh`](./lib/stale-plugin-baseline.md#libstale-plugin-baselinesh)'s `stale_plugin_migrations`), then the few HEAD migrations its seed needs that change no table and that commit lacks (`seedMigrations`, which the driver's output names), and seeds it, so the older daemon reads the schema its own release made.
+Boot 2's migration applies each of HEAD's migrations the store does not record, as an upgrade does, including any numbered below the older commit's newest that the older commit lacks.
 The generated store and session DSNs reach the driver's environment through the run-owned `driver.env`, written with mode `0600` and passed to Docker with `--env-file`, not as Docker argument values.
 The runtime is the Agent Sandbox runtime on the cluster, built as the kind proofs build theirs (`burstableLiveRuntime`) over the daemon's own worker stream and store, with the runtime's own agent command.
 The issue's implementer runs on Claude Code (`worker_backends: {implementer: claude}`): the pod installs the image's pinned Claude Code from the npm registry at its launch and runs it under the image's `legion claude-bridge`, with the image's claude-envoy as its MCP server.

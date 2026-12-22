@@ -99,6 +99,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
@@ -127,6 +128,9 @@ const (
 	staleOmpHomeEnv       = "STALE_PLUGIN_OMP_HOME"
 	staleHostBundlesEnv   = "STALE_PLUGIN_HOST_BUNDLES"
 	staleEvidenceEnv      = "STALE_PLUGIN_BACKGROUND_EVIDENCE_DIR"
+	// staleOldMigrationsEnv names the directory holding the old side's own store migration files,
+	// which the script took from the old side's commit (migrateAsTheOlderSide).
+	staleOldMigrationsEnv = "STALE_PLUGIN_OLD_MIGRATIONS"
 	// staleFaultFileEnv is the variable the fault overlay
 	// (scripts/e2e/lib/stale-plugin-fault-activity-read.go.txt) reads in the fixed daemon's
 	// environment: the path of the file whose presence makes the machine's activity read fail.
@@ -378,8 +382,9 @@ func TestStalePluginActivityReadFaultLive(t *testing.T) {
 
 // newStaleBackgroundLive readies everything before the old daemon boots: the stand-ins, the
 // Envoy and Dispatch fronts, GitHub over a bare repository of its own, both profiles' models,
-// the overlays, the two Oh My Pi wrappers, each side's legion.yaml, the held API socket, and the
-// seeded claims of specs. fault is the failed-read run, whose fixed daemon is told its fault file.
+// the overlays, the two Oh My Pi wrappers, each side's legion.yaml, the held API socket, a store
+// migrated as the old side's (migrateAsTheOlderSide), and the seeded claims of specs. fault is the
+// failed-read run, whose fixed daemon is told its fault file.
 func newStaleBackgroundLive(t *testing.T, specs []staleWorkerSpec, fault bool) *staleBackgroundLive {
 	t.Helper()
 	omp := os.Getenv(liveOmpPathEnv)
@@ -400,7 +405,7 @@ func newStaleBackgroundLive(t *testing.T, specs []staleWorkerSpec, fault bool) *
 		}
 		return n
 	}
-	proof := newLiveProof(t, "scripts/e2e/stale-plugin-background.sh")
+	proof := newLiveProofWith(t, liveNATSURL(t, "scripts/e2e/stale-plugin-background.sh"), true, false)
 	r := &staleBackgroundLive{
 		liveAgentProof: liveAgentProof{liveProof: proof, omp: omp},
 		root:           proofCheckoutRoot(t),
@@ -481,6 +486,7 @@ func newStaleBackgroundLive(t *testing.T, specs []staleWorkerSpec, fault bool) *
 		r.broker[side] = archivedRefusesTheSharedBearer(t, legion)
 		r.configs[side] = r.writeConfig(overlays, r.broker[side])
 	}
+	migrateAsTheOlderSide(t, r.st, need(staleOldMigrationsEnv))
 	r.seed()
 	t.Cleanup(r.takeDown)
 	return r
@@ -700,6 +706,40 @@ github_apps:
 	path := filepath.Join(r.work, name)
 	writeProofFile(r.t, path, body)
 	return path
+}
+
+// migrateAsTheOlderSide takes st through the store migrations of the older side, by name: the
+// files in dir, which the script took from that side's commit (stale_plugin_migrations,
+// scripts/e2e/lib/stale-plugin-baseline.sh), and then the head's seedMigrations that side does not
+// hold, which the seed needs (olderSideStore). The older daemon then reads the schema its own
+// release made, and the fixed side's boot applies each migration its build embeds that the store
+// does not record, as a deployment's upgrade does: every other head migration the older side
+// lacks, such as one that drops a column the older daemon reads, never runs under it, whatever
+// its version.
+func migrateAsTheOlderSide(t *testing.T, st *store.Store, dir string) {
+	t.Helper()
+	older, err := migrations.Load(os.DirFS(dir))
+	if err != nil {
+		t.Fatalf("read the older side's store migrations in %s: %v", dir, err)
+	}
+	if len(older) == 0 {
+		t.Fatalf("%s holds no store migration of the older side", dir)
+	}
+	head, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	set, added, err := olderSideStore(older, head, seedMigrations)
+	if err != nil {
+		t.Fatalf("the seed's migrations: %v", err)
+	}
+	applyMigrations(t, st, set)
+	seeds := "none of the head's"
+	if len(added) > 0 {
+		seeds = "the head's " + strings.Join(added, ", ")
+	}
+	fmt.Printf("   the store holds the older side's %d migrations, the newest %s, and %s for the seed\n",
+		len(older), older[len(older)-1].Name, seeds)
 }
 
 // seed records each issue as the daemon would hold it at the moment its implementer began, as
