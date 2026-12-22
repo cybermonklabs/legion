@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -558,4 +559,39 @@ func dirEntry(ctx context.Context, tokens Tokens, appRole AppRole, hold dirLease
 		return ghconfig.Rendered{}, err
 	}
 	return ghconfig.Render(lease.Token, string(appRole), lease.ExpiresAt), nil
+}
+
+// LaunchFailure is err, the failure of a launch that minted GitHub tokens for its roles, as the
+// answer the supervisor acts on. GitHub's refusal of a mint for the owner's installation (an answer
+// leaveOutCause reads, or an App installed on no account, runtime.ErrNoGitHubOwner) is
+// runtime.CredentialRefused, which holds the launch. GitHub's own trouble (TransientError), with
+// the wait its rate limit asked for (rateLimitWait), and a token_command that failed without saying
+// which of the two it met (commandFailed) are runtime.CredentialWaits, which waits. Trouble is read
+// first, as leaveOutCause reads it, so an error that carries both waits. Every other failure is err
+// itself, which the launch is charged for. The runtimes mark a launch's failure here (tmux's
+// mintGitHubCredential, the Sandbox runtime's relaunch), since only this package reads its errors.
+func LaunchFailure(err error) error {
+	var trouble *TransientError
+	var failed *commandFailed
+	switch {
+	case err == nil:
+		return nil
+	case errors.As(err, &trouble):
+		return &runtime.CredentialWaits{Err: err, RetryAfter: rateLimitWait(err)}
+	case errors.Is(err, runtime.ErrNoGitHubOwner) || leaveOutReason(err) != "":
+		return &runtime.CredentialRefused{Err: err}
+	case errors.As(err, &failed):
+		return &runtime.CredentialWaits{Err: err}
+	}
+	return err
+}
+
+// rateLimitWait is the wait GitHub's rate limit asked for in the answer err carries (AnswerError),
+// and zero where that answer is no rate limit or err carries none.
+func rateLimitWait(err error) time.Duration {
+	var answered *AnswerError
+	if errors.As(err, &answered) && answered.Answer != nil && answered.Answer.RateLimited {
+		return answered.Answer.RetryAfter
+	}
+	return 0
 }

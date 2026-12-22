@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  A launch whose GitHub token GitHub refuses (the App's installation on the owner is missing or
+  suspended, or a profile the broker cannot serve) is held instead of failed: the claim stays
+  launching, charged no launch failure, with the refusal as its `lastStartFailure`, and the
+  launch is tried again each minute. A launch whose mint meets GitHub's own trouble, or a
+  `token_command` that fails without saying why, waits with the launch backoff or GitHub's
+  `Retry-After`, whichever is longer, and is charged nothing.
+time: 2026-12-22T09:13:37Z
+custom:
+  Issue: mint-holds

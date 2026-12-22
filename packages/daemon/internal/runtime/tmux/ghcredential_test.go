@@ -3,6 +3,7 @@ package tmux
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"os"
@@ -387,7 +388,9 @@ func TestSpawnWritesTheClaimsGhBundleAndNamesItOnThePane(t *testing.T) {
 		}
 	}
 
-	// A mint that fails fails the launch, naming the claim, and nothing reaches tmux.
+	// A mint that fails fails the launch, naming the claim, and nothing reaches tmux. A failure
+	// appauth does not read as GitHub's refusal or its trouble is neither (appauth.LaunchFailure),
+	// so the supervisor charges it.
 	refused := newFakeServerRuntime(t, func(context.Context, string, claim.Role, ghrepo.Repository) (ghconfig.Bundle, error) {
 		return ghconfig.Bundle{}, errors.New("no installation token: GitHub is down")
 	}, nil)
@@ -396,11 +399,32 @@ func TestSpawnWritesTheClaimsGhBundleAndNamesItOnThePane(t *testing.T) {
 	if want := "spawn " + string(spec.Claim) + ": write the github credential: no installation token: GitHub is down"; err == nil || err.Error() != want {
 		t.Fatalf("Spawn with a failing mint = %v, want %q", err, want)
 	}
+	if errors.As(err, new(*runtime.CredentialRefused)) || errors.As(err, new(*runtime.CredentialWaits)) {
+		t.Errorf("Spawn with a failing mint = %v, want neither GitHub's refusal nor its trouble", err)
+	}
 	if len(refused.argvs) != 0 {
 		t.Errorf("the refused launch ran tmux: %q", refused.argvs)
 	}
 	if _, err := os.Stat(runtime.GHConfigDir(refused.stateDir, spec.Claim)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the refused launch left a gh directory (%v)", err)
+	}
+
+	// A mint GitHub refused for the owner's installation fails the launch as that refusal, which
+	// the supervisor holds rather than charges, and a mint under GitHub's trouble as a wait.
+	for _, tc := range []struct {
+		mint           error
+		refused, waits bool
+	}{
+		{mint: fmt.Errorf("mint the implement App lease for implementer on acme: %w", appauth.ErrNotInstalled), refused: true},
+		{mint: &appauth.TransientError{Err: errors.New("GitHub App token exchange failed (502)")}, waits: true},
+	} {
+		failing := newFakeServerRuntime(t, func(context.Context, string, claim.Role, ghrepo.Repository) (ghconfig.Bundle, error) {
+			return ghconfig.Bundle{}, tc.mint
+		}, nil)
+		_, err := failing.Spawn(context.Background(), failing.spec(t, claim.RoleImplementer))
+		if errors.As(err, new(*runtime.CredentialRefused)) != tc.refused || errors.As(err, new(*runtime.CredentialWaits)) != tc.waits {
+			t.Errorf("Spawn with the mint failing %v = %v, want refused %v and waits %v", tc.mint, err, tc.refused, tc.waits)
+		}
 	}
 }
 

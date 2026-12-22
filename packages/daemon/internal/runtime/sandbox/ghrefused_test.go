@@ -158,6 +158,51 @@ func TestAnOwnerEveryLeaseIsRefusedForIsNoDriftForThePodWithoutIt(t *testing.T) 
 	}
 }
 
+// A launch whose issue's own owner GitHub refuses every lease of fails as that refusal, which the
+// supervisor holds rather than charges (appauth.LaunchFailure, runtime.CredentialRefused): its
+// roles would start with no token for the repository they work. A provisioning token under
+// GitHub's trouble fails the launch as a wait (runtime.CredentialWaits), whichever of the launch's
+// mints meets it, and one that failed for a reason appauth does not read is neither, and is charged.
+func TestALaunchWhoseMintGitHubRefusesOrTroublesFailsAsAHoldOrAWait(t *testing.T) {
+	t.Parallel()
+	refuse := &atomic.Bool{}
+	refuse.Store(true)
+	for name, tc := range map[string]struct {
+		option         rigOption
+		refused, waits bool
+	}{
+		"every lease of the issue's owner refused": {option: withRefusedOwner("sjawhar", refuse), refused: true},
+		"a provisioning token under GitHub's trouble": {option: withOptions(func(o *Options) {
+			o.Tokens = failingTokens{err: &appauth.TransientError{Err: errors.New("GitHub App token exchange failed (502)")}}
+		}), waits: true},
+		"a provisioning token that failed otherwise": {option: withOptions(func(o *Options) {
+			o.Tokens = failingTokens{err: errors.New("no installation token")}
+		})},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil, tc.option)
+			spec := rootSpec(t)
+			g.launcher(spec.Claim)
+			err := failedLaunch(t, g, spec)
+			if err == nil {
+				t.Fatal("the launch started, want its mint to fail it")
+			}
+			if got := errors.As(err, new(*runtime.CredentialRefused)); got != tc.refused {
+				t.Errorf("Spawn = %v, refused %v, want refused %v", err, got, tc.refused)
+			}
+			if got := errors.As(err, new(*runtime.CredentialWaits)); got != tc.waits {
+				t.Errorf("Spawn = %v, waits %v, want waits %v", err, got, tc.waits)
+			}
+		})
+	}
+}
+
+// failingTokens fails every provisioning token with err.
+type failingTokens struct{ err error }
+
+func (f failingTokens) Token(context.Context, ghrepo.Repository) (string, error) { return "", f.err }
+
 // The roles of an issue pod run as two GitHub Apps, and each App's installations answer for
 // themselves: one may refuse every lease of an owner the other mints. Each role's gh volume then
 // projects the directories of its own bundle, which its own Secret holds, so the implement App's

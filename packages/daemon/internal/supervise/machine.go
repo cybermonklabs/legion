@@ -2725,6 +2725,11 @@ type Machine struct {
 	// claim while that try runs still finds the pod; that try's outcome then settles it
 	// (launchTries). Memory only, as podRoundWaiting is.
 	awaitsPod *podRoundWait
+	// credentialWaits is how many tries in a row of the launch whose retry relaunchLater has armed
+	// waited on their GitHub token (credentialWait), which sets the backoff of the next such wait.
+	// letGo clears it, so a launch reads it before its let-go (launchNow), and every other way out
+	// of the wait starts the count over. Memory only, as relaunch is.
+	credentialWaits int
 	// registeredPods is the set of pods an agent of the claim registered a session in: what
 	// Claim.RegisteredPods reports (current). NewMachine reads it off the claim it is built over
 	// (bootRegisteredPods), and register adds to it; nothing else writes it, so neither letGo nor a
@@ -3056,7 +3061,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.replaced, m.carried = "", false, "", "", sentences{}
 	m.compacting, m.lostCompaction, m.heldStopBack = nil, nil, ""
 	m.processGone, m.goneDeath = false, runtime.Observation{}
-	m.relaunch, m.podRoundWaiting, m.awaitsPod = nil, false, nil
+	m.relaunch, m.podRoundWaiting, m.awaitsPod, m.credentialWaits = nil, false, nil, 0
 	m.wake, m.pluginRelaunch = nil, nil
 	if !IsStarting(m.claim.State) && m.claim.ProcessEndedAt().IsZero() {
 		m.claim.StartOwedSince, m.claim.StartOwedGeneration = time.Time{}, 0
@@ -5211,8 +5216,10 @@ func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool
 	// next refusal is the same wait and logs nothing more (startWaitsForPodRound). The pod that
 	// wait is for stays the one the claim waits on through this launch's try, which is what the
 	// update round reads of a claim that records no process (Claim.AwaitsPod): a sweep that reads
-	// the claim while the try runs finds the pod, and the try's outcome settles it below.
-	waiting, awaits := m.podRoundWaiting, m.awaitsPod
+	// the claim while the try runs finds the pod, and the try's outcome settles it below. It may
+	// also be the retry of a wait on its GitHub token, whose next such wait backs off further
+	// (credentialWait).
+	waiting, awaits, credentialWaits := m.podRoundWaiting, m.awaitsPod, m.credentialWaits
 	m.awaitRecord(m.letGo(ctx, cause))
 	m.awaitsPod = awaits
 	// The roll edge's mark names the process an earlier release started, which this launch has
@@ -5227,7 +5234,7 @@ func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool
 		m.replaceAgedSession(ctx, exempt)
 	}
 	return m.launchTries(ctx, launchTry{intent: intent, charged: charged, exempt: exempt, requested: requested, waiting: waiting,
-		stopFirst: stopsFirst(cause)}, nil)
+		stopFirst: stopsFirst(cause), credentialWaits: credentialWaits}, nil)
 }
 
 // launchTry is what every try of one launch reads, and what a try parked at its issue pod's gate
@@ -5238,12 +5245,14 @@ func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool
 // gate reads (requested); whether the launch retries a wait for its pod's update round that is
 // logged already, which a charged failure ends (startWaitsForPodRound, waiting); whether the
 // process the launch let go still runs, nothing else having asked it to stop, so the first try
-// that reaches its start stops it there (stopsFirst, stopFirst); and whether a try of it waited
+// that reaches its start stops it there (stopsFirst, stopFirst); whether a try of it waited
 // for its issue's first recorded pull request, which each retry asks the record before it takes a
-// wake of the pacing (review, reviewPullRequestWaits).
+// wake of the pacing (review, reviewPullRequestWaits); and how many of its tries in a row waited on
+// their GitHub token (credentialWaits, credentialWait).
 type launchTry struct {
 	intent                                                 *pluginIntent
 	charged, exempt, requested, waiting, stopFirst, review bool
+	credentialWaits                                        int
 }
 
 // ErrLaunchWaits is a launch whose spec builder (Deps.Specs) read an input that has not caught up
@@ -5505,6 +5514,10 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		if errors.Is(err, runtime.ErrAwaitingPodRound) {
 			return m.startWaitsForPodRound(starting, err, l.charged, l.exempt, l.waiting)
 		}
+		var trouble *runtime.CredentialWaits
+		if errors.As(err, &trouble) {
+			return m.credentialWait(ctx, starting, l, err, trouble.RetryAfter)
+		}
 		var tooLarge *runtime.PromptTooLarge
 		if errors.As(err, &tooLarge) {
 			return m.promptRefused(ctx, starting, err)
@@ -5513,6 +5526,9 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			if _, recordErr := m.deps.RecordStartFailure(starting, m.claim.Token, m.claim.Start.Obligation, m.claim.Generation, err.Error()); recordErr != nil {
 				m.log.Warn("supervise: the start-failure record did not commit", "claim", m.claim.Token)
 			}
+		}
+		if errors.As(err, new(*runtime.CredentialRefused)) {
+			return m.credentialHeld(ctx, starting, l, err)
 		}
 		err = errors.Join(err, m.stopPrevious(starting))
 		spent := m.chargeLaunch(runtime.OutcomeLaunchFailed)
@@ -5888,6 +5904,59 @@ func (m *Machine) startWaitsForPodRound(ctx context.Context, cause error, charge
 type podRoundWait struct {
 	pod   runtime.Locator
 	since time.Time
+}
+
+// credentialHoldRetry is how long a launch held for GitHub's refusal of its GitHub token waits
+// before it is tried again (credentialHeld): the refusal is about the App's installation on the
+// owner, which a person changes, so the launch asks again each minute, as a start waiting on a
+// session store or a pod's round does.
+const credentialHoldRetry = time.Minute
+
+// credentialHeldLine is the line a launch held for GitHub's refusal of its GitHub token logs at
+// each try (credentialHeld).
+const credentialHeldLine = "supervise: GitHub refused this launch's GitHub token; holding the launch, charging nothing, and trying it again after retryAfter"
+
+// credentialHeld holds a launch whose GitHub token GitHub refused (runtime.CredentialRefused): the
+// App's installation on the owner is missing or suspended, or grants nothing the token asks for.
+// No role was given a token and nothing started, and every later try meets the same answer until a
+// person changes the installation, so charging it would fail a claim for a fault only a person
+// fixes. The claim stays launching with the refusal as its last start failure (launchTries), which
+// the state read serves as `lastStartFailure`, and the launch is tried again every
+// credentialHoldRetry until GitHub mints the token. The process the launch let go is stopped, as
+// every refused start's is, so the retry lets none go (noEnd). The retry is an ordinary launch's,
+// WakeLaunch, as a session store's wait is (startWaitsForStore): a hold can last until a person
+// acts, and a refresh credit held that long would stop the stale-plugin lane.
+func (m *Machine) credentialHeld(ctx, starting context.Context, l launchTry, refusal error) error {
+	err := errors.Join(refusal, m.stopPrevious(starting))
+	m.logFarSideError(ctx, slog.LevelWarn, credentialHeldLine, err, "generation", m.claim.Generation, "retryAfter", credentialHoldRetry)
+	m.relaunchLater(credentialHoldRetry, WakeLaunch, func(ctx context.Context) error {
+		return m.launchAfter(ctx, l.charged, l.exempt, false, nil, noEnd)
+	})
+	return errors.Join(err, m.persist(starting))
+}
+
+// credentialWaitLine is the line a launch whose GitHub token waits logs at each try
+// (credentialWait).
+const credentialWaitLine = "supervise: this launch's GitHub token could not be minted yet; trying it again after retryAfter, charging nothing"
+
+// credentialWait is a launch whose GitHub token could not be minted for a reason a later try may
+// not meet (runtime.CredentialWaits): no answer, an outage, a rate limit, a grant that waits on a
+// person, or a token_command failure that does not say which. Nothing started and nothing about
+// the claim refused it, so nothing is charged. The launch is tried again after the launch backoff
+// of the waits in a row (credentialWaits), or after the wait GitHub's rate limit asked for where
+// that is longer, with the failure kept on the claim. Nothing new bounds the wait: what bounds a
+// launch that does not start, the deadline of the work that raised it, bounds it. The process the
+// launch let go is stopped, and the retry is an ordinary launch's, for credentialHeld's reasons.
+func (m *Machine) credentialWait(ctx, starting context.Context, l launchTry, trouble error, retryAfter time.Duration) error {
+	err := errors.Join(trouble, m.stopPrevious(starting))
+	waits := l.credentialWaits + 1
+	delay := max(backoff.Wait(m.deps.Timeouts.LaunchBackoff, waits), retryAfter)
+	m.logFarSideError(ctx, slog.LevelWarn, credentialWaitLine, err, "generation", m.claim.Generation, "retryAfter", delay, "waits", waits)
+	m.relaunchLater(delay, WakeLaunch, func(ctx context.Context) error {
+		return m.launchAfter(ctx, l.charged, l.exempt, false, nil, noEnd)
+	})
+	m.credentialWaits = waits
+	return errors.Join(err, m.persist(starting))
 }
 
 // RegisteredPods is the set of pods in which an agent of a claim registered a session, as its
@@ -7364,7 +7433,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 		m.invalidateWork(fmt.Sprintf("loss:%d:%d:%s", m.claim.TreeEpoch, m.claim.Generation, m.claim.Locator.Incarnation))
 	}
 	m.disarmAll()
-	m.relaunch, m.podRoundWaiting, m.awaitsPod = nil, false, nil
+	m.relaunch, m.podRoundWaiting, m.awaitsPod, m.credentialWaits = nil, false, nil, 0
 	m.wake = nil
 	if m.sendUnproven() {
 		cleared, _ := m.takeBackConfirmation(m.claim.Pending)
@@ -7978,15 +8047,17 @@ func (m *Machine) nextTimer(kind TimerKind, deliveryID string) Timer {
 // runs on a fresh context. A decision that answers only that the launch it ran ended for a start
 // its issue left (startLeft, StartLeftAlone) logs no fault, since startLeft wrote its own line: its
 // answer is written whole at Debug, so a reader of a timer's decisions still finds what it said. A
-// relaunch that waits again (ErrLaunchWaits) is logged at WARN, not as a fault: launchTries armed
-// the next try, and a reviewer waiting for its pull request waits through many of them. The whole
-// error is kept, so a write that failed beside the wait is still read in that line.
+// relaunch that waits again (ErrLaunchWaits, or a GitHub token held or waiting, credentialHeld and
+// credentialWait) is logged at WARN, not as a fault: launchTries armed the next try, and a reviewer
+// waiting for its pull request, or a launch held until a person fixes an App's installation, waits
+// through many of them. The whole error is kept, so a write that failed beside the wait is still
+// read in that line.
 func (m *Machine) fire(ev Timer) {
 	switch err := m.Handle(m.worker(), ev); {
 	case err == nil:
 	case StartLeftAlone(err):
 		m.log.Debug("supervise: a timer's decision ended its launch for a start its issue left", "timer", string(ev.Kind), "error", err)
-	case errors.Is(err, ErrLaunchWaits):
+	case errors.Is(err, ErrLaunchWaits), errors.As(err, new(*runtime.CredentialRefused)), errors.As(err, new(*runtime.CredentialWaits)):
 		m.log.Warn("supervise: a timer's relaunch waits again", "timer", string(ev.Kind), "error", err)
 	default:
 		m.log.Error("supervise: timer", "timer", string(ev.Kind), "error", err)

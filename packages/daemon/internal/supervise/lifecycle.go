@@ -513,10 +513,11 @@ type waitingRelaunch struct {
 //     again under WakeLaunch, as below.
 //   - relaunchAtProbe reads it off the intent of the try's launch, the one its retry restores
 //     (launchFromTop).
-//   - startWaitsForStore, startWaitsForPodRound and waitOutLaunchFailures pass WakeLaunch whatever
-//     launch they retry, and their retries restore no intent: each waits on a fault outside the
-//     daemon, on a pod's round or on the hour of a claim's failed launches, which can take hours or
-//     takes one, and a credit held that long would stop the lane.
+//   - startWaitsForStore, startWaitsForPodRound, credentialHeld, credentialWait and
+//     waitOutLaunchFailures pass WakeLaunch whatever launch they retry, and their retries restore
+//     no intent: each waits on a fault outside the daemon, on a pod's round, on a GitHub token or
+//     on the hour of a claim's failed launches, which can take hours or takes one, and a credit
+//     held that long would stop the lane.
 //   - rebuild and reviveAfterWindow pass WakeLaunch: the rebuild has given back the plugin intent
 //     with everything else the refused decision held (giveBackHeld), and a request's revive
 //     restores none.

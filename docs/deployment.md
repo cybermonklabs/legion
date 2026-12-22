@@ -175,6 +175,8 @@ Its stdout must be the broker's release of a profile whose `value` is `installat
 `{"installations":{"<account login>":{"installation_id":<id>,"token":"ghs_…","expires_at":"<RFC 3339>"}}}`,
 and the daemon takes the owner's entry, matched without regard to case.
 An owner the command releases nothing for is an App not installed there: the broker refuses an account the App has no installation on, and the daemon reads a refusal for an account outside the profile the same way once a release of every account has not named it.
+A launch whose token for the issue's owner is refused that way, or refused for a profile the broker cannot serve, or whose App is installed on no account, is held: the claim stays launching, charged no launch failure, with the refusal as its `lastStartFailure`, and the launch is tried again each minute until the owner mints.
+A command that fails with neither refusal in its stderr cannot be told apart from a broker out of reach, so its launch waits instead, as a launch under GitHub's own trouble does: it is tried again after the launch backoff, which doubles at each wait in a row up to about a minute, or after the `Retry-After` GitHub asked for where that is longer, and is charged nothing.
 With no key, the daemon reads each App's bot login from GraphQL's `viewer` under one of its
 tokens, refuses a token whose `GET /apps/<slug>` names an id other than `app_id`, and reads whether
 the App is installed on a repository from that owner's installation's repository list.

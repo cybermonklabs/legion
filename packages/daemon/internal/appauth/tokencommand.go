@@ -153,6 +153,17 @@ func (e approvalPending) Error() string        { return e.err.Error() }
 func (e approvalPending) Unwrap() error        { return e.err }
 func (e approvalPending) Is(target error) bool { return target == ErrApprovalPending }
 
+// commandFailed is a token_command run that ended in a failure whose stderr no rule of this package
+// reads: not the broker's request waiting on a person (approvalPending), and, once mintFromCommand
+// has read it, not the broker's refusal of an owner or a profile either. Its exit status and its
+// stderr are the command's own, and nothing in them tells a refusal from a broker out of reach, so a
+// launch reads it as trouble a later run may not meet (LaunchFailure): the claim waits rather than
+// spending its launch budget, as long as the work that raised the launch stays owed.
+type commandFailed struct{ err error }
+
+func (e *commandFailed) Error() string { return e.err.Error() }
+func (e *commandFailed) Unwrap() error { return e.err }
+
 // Pending reports a token_command's grant that waits rather than an answer of GitHub's: the
 // command still running past its caller's deadline (ErrCommandPending), or the broker's request
 // waiting on a person (ErrApprovalPending). Each is a TransientError, since a later run may
@@ -333,7 +344,7 @@ func (m *Manager) execTokenCommand(ctx context.Context, app config.GitHubApp, re
 		if end.ExitedWith(exitPending) || (end.ExitedWith(exitRefused) && strings.Contains(stderr.String(), brokerRequestPending)) {
 			return nil, &TransientError{Err: approvalPending{err: failed}}
 		}
-		return nil, failed
+		return nil, &commandFailed{err: failed}
 	}
 	installations, err := parseRelease(stdout.buf.Bytes(), field, m.now())
 	if err != nil {

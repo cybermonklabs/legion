@@ -284,6 +284,10 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // deletes it with its kept volume, it hands the daemon what it took (Options.LaunchTook), which
 // tells the issue's architect. A replacement that keeps the issue's kept volume and its Sandbox
 // takes no disk and is handed nothing.
+//
+// A try that fails on one of its GitHub mints — the provisioning token, a role's gh bundle, the
+// slot credential of a kept pod — fails marked as GitHub's refusal or its trouble
+// (appauth.LaunchFailure), which the supervisor holds or waits out rather than charges.
 func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (locator runtime.Locator, failed error) {
 	ctx = launching(ctx)
 	l, err := r.prepare(spec)
@@ -334,7 +338,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if failed != nil && r.takeLostCreate(l.name) {
 			lostCreateDue = true
 		}
-		failed = tellDue(failed)
+		failed = appauth.LaunchFailure(tellDue(failed))
 	}()
 	fail := func(step string, err error) (runtime.Locator, error) {
 		return runtime.Locator{}, fmt.Errorf("launch %s: %s: %w", spec.Claim, step, boundRanOut(ctx, bounded, tryBound, tellDue(err)))

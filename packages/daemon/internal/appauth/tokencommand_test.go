@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/envlisting"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -145,14 +146,16 @@ func (c *watchedContext) Done() <-chan struct{} {
 // fakeTokenGitHub answers what token mode asks of GitHub under an installation token: GraphQL's
 // viewer, GET /apps/<slug>, GET /users/<login> and GET /installation/repositories. It refuses any
 // JWT-only route (GET /app, the installation listing and exchange), since token mode signs none.
+// A viewerErr with a viewerRetryAfter is GitHub's secondary rate limit, with that Retry-After.
 type fakeTokenGitHub struct {
-	mu        sync.Mutex
-	slug      string
-	appID     string
-	repos     []string
-	asked     []string
-	viewerErr int
-	listErr   int
+	mu               sync.Mutex
+	slug             string
+	appID            string
+	repos            []string
+	asked            []string
+	viewerErr        int
+	viewerRetryAfter string
+	listErr          int
 }
 
 func (g *fakeTokenGitHub) serve(t *testing.T) *httptest.Server {
@@ -167,7 +170,13 @@ func (g *fakeTokenGitHub) serve(t *testing.T) *httptest.Server {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/graphql":
 			if g.viewerErr != 0 {
+				if g.viewerRetryAfter != "" {
+					w.Header().Set("Retry-After", g.viewerRetryAfter)
+				}
 				w.WriteHeader(g.viewerErr)
+				if g.viewerRetryAfter != "" {
+					fmt.Fprint(w, `{"message":"You have exceeded a secondary rate limit."}`)
+				}
 				return
 			}
 			fmt.Fprintf(w, `{"data":{"viewer":{"login":"%s[bot]"}}}`, g.slug)
@@ -362,6 +371,71 @@ func TestTokenModeAnOwnerWithoutAnInstallationIsNotInstalled(t *testing.T) {
 	_, err := tokens.Token(context.Background(), Implement, "sjawhar")
 	if err == nil || errors.Is(err, ErrNotInstalled) || !strings.Contains(err.Error(), "github_apps.implement.token_command failed (exit 3): broker: refused") {
 		t.Fatalf("Token with a failing command = %v, want the command's failure with its stderr", err)
+	}
+}
+
+// A launch reads the failure of its mint (LaunchFailure) as one of the two answers the supervisor
+// acts on. GitHub's refusal about the owner's installation is runtime.CredentialRefused, which
+// holds the launch: the broker's refusal of an owner it holds no installation on, a narrowing it
+// cannot serve, and an App installed on no account. GitHub's own trouble is
+// runtime.CredentialWaits, carrying the wait a rate limit's Retry-After asks for. A token_command
+// that fails without saying which of the two it met (exit 3, "broker: refused") waits too: its
+// answer cannot tell an out-of-reach broker from a refusal. Any other failure, a release of another
+// App's token among them, is neither, and the launch is charged for it as before.
+func TestALaunchHoldsOnGitHubsRefusalOfItsMintAndWaitsOnTrouble(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name       string
+		arrange    func(t *testing.T, broker fakeBroker, github *fakeTokenGitHub)
+		owner      string
+		refused    bool
+		waits      bool
+		retryAfter time.Duration
+	}{
+		{name: "an owner with no installation", owner: "stranger", refused: true},
+		{name: "a narrowing the broker cannot serve", owner: "acme", refused: true,
+			arrange: func(t *testing.T, broker fakeBroker, _ *fakeTokenGitHub) { broker.refusesNarrowing(t, "acme") }},
+		{name: "an App installed on no account", owner: "acme", refused: true,
+			arrange: func(t *testing.T, broker fakeBroker, _ *fakeTokenGitHub) { broker.uninstall(t) }},
+		{name: "GitHub's secondary rate limit", owner: "acme", waits: true, retryAfter: 2 * time.Minute,
+			arrange: func(_ *testing.T, _ fakeBroker, github *fakeTokenGitHub) {
+				github.viewerErr, github.viewerRetryAfter = http.StatusForbidden, "120"
+			}},
+		{name: "a command that fails without saying why", owner: "acme", waits: true,
+			arrange: func(t *testing.T, _ fakeBroker, _ *fakeTokenGitHub) { t.Setenv("FAKE_BROKER_FAIL", "1") }},
+		{name: "another App's token", owner: "acme",
+			arrange: func(_ *testing.T, _ fakeBroker, github *fakeTokenGitHub) { github.appID = "99999" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			broker := newFakeBroker(t, []string{"acme"}, now.Add(time.Hour))
+			github := &fakeTokenGitHub{slug: "legion-implementer", appID: "12345"}
+			if tc.arrange != nil {
+				tc.arrange(t, broker, github)
+			}
+			tokens := tokenModeManager(github.serve(t), broker, &now, &bytes.Buffer{})
+			defer tokens.Close()
+			bundles := GitHubBundles(tokens, servesOneOf("acme/widgets"), ghrepo.Renames{}, NewInstalled(), NewLeftOut(), RoleApps{}, quietBundleLog())
+
+			_, err := bundles().Bundle(context.Background(), "ACME-1", claim.RoleImplementer, ghrepo.MustParse(tc.owner+"/widgets"))
+			if err == nil {
+				t.Fatal("the bundle was built, want its mint to fail")
+			}
+			failure := LaunchFailure(err)
+			var refused *runtime.CredentialRefused
+			var waits *runtime.CredentialWaits
+			if got := errors.As(failure, &refused); got != tc.refused {
+				t.Errorf("LaunchFailure(%v) = %v, refused %v, want refused %v", err, failure, got, tc.refused)
+			}
+			if got := errors.As(failure, &waits); got != tc.waits {
+				t.Fatalf("LaunchFailure(%v) = %v, waits %v, want waits %v", err, failure, got, tc.waits)
+			}
+			if tc.waits && waits.RetryAfter != tc.retryAfter {
+				t.Errorf("the wait asks for %s, want GitHub's Retry-After of %s", waits.RetryAfter, tc.retryAfter)
+			}
+			if failure.Error() != err.Error() || !errors.Is(failure, err) {
+				t.Errorf("LaunchFailure(%v) = %v, want the mint's own failure inside it", err, failure)
+			}
+		})
 	}
 }
 

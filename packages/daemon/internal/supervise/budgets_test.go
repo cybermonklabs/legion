@@ -3,11 +3,14 @@ package supervise
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
@@ -658,6 +661,117 @@ func TestALaunchWhoseSpecWaitsChargesNothingAndIsTriedAgain(t *testing.T) {
 	h.advance(testProbe)
 	h.wantCalls("Spawn", 1)
 	h.wantBudgets(Budgets{})
+}
+
+// A launch whose GitHub token GitHub refused (runtime.CredentialRefused: the App's installation on
+// the owner is missing or suspended) starts nothing and charges nothing, where a refusal of any
+// other kind is charged at every try until the claim fails: the claim stays launching with the
+// refusal as its last start failure, which its start's obligation records too, and the launch is
+// held and tried again each credentialHoldRetry, past the launch budget, until the token is minted.
+func TestALaunchWhoseGitHubTokenIsRefusedIsHeldChargingNothing(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	const refusal = "the implement App's github_apps.implement.token_command released no installation on acme: " +
+		"agent-secrets: github app has no installation on acme"
+	refused := fake.SpawnResult{Err: fmt.Errorf("spawn %s: write the github credential: %w", testToken,
+		&runtime.CredentialRefused{Err: errors.New(refusal)})}
+	h.rt.ScriptSpawn(refused, refused, refused, refused)
+	obligation := StartObligation{Project: "LEGION", Issue: "LEGION-208", Generation: 2, Kind: "step", Subject: "LEGION-208/a/1/tester/1", Episode: 17}
+	var recorded []string
+	h.m.deps.RecordStartFailure = func(_ context.Context, _ claim.Token, got StartObligation, _ uint64, text string) (bool, error) {
+		if got == obligation {
+			recorded = append(recorded, text)
+		}
+		return true, nil
+	}
+
+	if err := h.handle(RequestSpawn{Claim: testToken, Start: StartWork{Phase: phase.Implementing, Generation: 1, Obligation: obligation}}); !strings.Contains(fmt.Sprint(err), refusal) {
+		t.Fatalf("spawn whose GitHub token is refused = %v, want the refusal", err)
+	}
+	for try := 1; ; try++ {
+		h.wantCalls("Spawn", try)
+		h.wantState(StateLaunching)
+		h.wantBudgets(Budgets{})
+		c := h.claim()
+		if !strings.Contains(c.LastStartFailure, refusal) || len(c.LaunchFailureTimes) != 0 {
+			t.Fatalf("try %d: the held claim records start failure %q and failed launches %v, want the refusal and none charged",
+				try, c.LastStartFailure, c.LaunchFailureTimes)
+		}
+		if len(recorded) != try || !strings.Contains(recorded[try-1], refusal) {
+			t.Fatalf("try %d: the start's obligation recorded %q, want the refusal at each try", try, recorded)
+		}
+		if try == 4 {
+			break
+		}
+		h.advance(credentialHoldRetry - time.Millisecond)
+		h.wantCalls("Spawn", try)
+		h.advance(time.Millisecond)
+	}
+
+	h.advance(credentialHoldRetry)
+	h.wantCalls("Spawn", 5)
+	h.wantBudgets(Budgets{})
+	if c := h.claim(); c.State != StateLaunching || c.Locator == nil {
+		t.Fatalf("the claim is %s with locator %v once GitHub minted its token, want launched", c.State, c.Locator)
+	}
+	if held, faults := h.logs.lines(credentialHeldLine), h.logs.lines("supervise: timer"); len(held) != 4 || len(faults) != 0 {
+		t.Errorf("the hold logged %d hold lines and the timer faults %q, want a hold line at each of its 4 tries and no fault", len(held), faults)
+	}
+}
+
+// A launch whose GitHub token could not be minted for a reason a later try may not meet
+// (runtime.CredentialWaits: an outage, a rate limit, a token_command failure that does not say
+// which) starts nothing and charges nothing: the same launch is tried again after the launch
+// backoff, which doubles with each wait in a row, or after the Retry-After GitHub's rate limit asked
+// for where that is longer, past the launch budget, until the token is minted.
+func TestALaunchWhoseGitHubTokenWaitsBacksOffHonouringRetryAfterChargingNothing(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	waits := func(retryAfter time.Duration, why string) fake.SpawnResult {
+		return fake.SpawnResult{Err: fmt.Errorf("spawn %s: write the github credential: %w", testToken,
+			&runtime.CredentialWaits{Err: errors.New(why), RetryAfter: retryAfter})}
+	}
+	const outage = "GitHub App token exchange failed (502)"
+	h.rt.ScriptSpawn(waits(0, outage), waits(0, outage), waits(10*time.Minute, "you have exceeded a secondary rate limit"), waits(0, outage))
+	recorded := 0
+	h.m.deps.RecordStartFailure = func(context.Context, claim.Token, StartObligation, uint64, string) (bool, error) {
+		recorded++
+		return true, nil
+	}
+	obligation := StartObligation{Project: "LEGION", Issue: "LEGION-208", Generation: 2, Kind: "step", Subject: "LEGION-208/a/1/tester/1", Episode: 17}
+
+	if err := h.handle(RequestSpawn{Claim: testToken, Start: StartWork{Phase: phase.Implementing, Generation: 1, Obligation: obligation}}); !strings.Contains(fmt.Sprint(err), outage) {
+		t.Fatalf("spawn whose GitHub token waits = %v, want the outage", err)
+	}
+	if c := h.claim(); !strings.Contains(c.LastStartFailure, outage) {
+		t.Fatalf("the waiting claim records %q as its last start failure, want the outage", c.LastStartFailure)
+	}
+	// Each wait is drawn from between half its step and the whole of it (backoff.Wait), the step
+	// doubling from the launch backoff; the rate limit's 10 minutes outlast its step. A wait runs
+	// from its try, the moment the claim recorded that try's failure.
+	for try, wait := range []struct{ least, most time.Duration }{
+		{testLaunchBackoff / 2, testLaunchBackoff},
+		{testLaunchBackoff, 2 * testLaunchBackoff},
+		{10 * time.Minute, 10 * time.Minute},
+		{4 * testLaunchBackoff, 8 * testLaunchBackoff},
+	} {
+		h.wantCalls("Spawn", try+1)
+		h.wantState(StateLaunching)
+		h.wantBudgets(Budgets{})
+		tried := h.claim().LastStartFailureAt
+		h.advance(tried.Add(wait.least - time.Millisecond).Sub(h.clock.Now()))
+		h.wantCalls("Spawn", try+1)
+		h.advance(tried.Add(wait.most).Sub(h.clock.Now()))
+	}
+	h.wantCalls("Spawn", 5)
+	h.wantBudgets(Budgets{})
+	if c := h.claim(); c.Locator == nil || len(c.LaunchFailureTimes) != 0 || recorded != 0 {
+		t.Fatalf("the claim has locator %v, failed launches %v and %d recorded start failures once its token was minted, want launched with none",
+			c.Locator, c.LaunchFailureTimes, recorded)
+	}
+	if waited, faults := h.logs.lines(credentialWaitLine), h.logs.lines("supervise: timer"); len(waited) != 4 || len(faults) != 0 {
+		t.Errorf("the wait logged %d wait lines and the timer faults %q, want a wait line at each of its 4 tries and no fault", len(waited), faults)
+	}
 }
 
 func TestAResumeTheRuntimeRefusesIsALaunchFailure(t *testing.T) {
