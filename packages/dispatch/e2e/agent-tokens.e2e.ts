@@ -6,8 +6,11 @@ import {
   type CreateAgentTokenInput,
   type CreatedAgentToken,
   DISPATCH_READ_ONLY_TOKEN,
+  DISPATCH_TOKEN_SCOPES,
+  type DispatchTokenScope,
 } from "@legion/contracts";
 
+import * as scopeChoices from "../web/src/features/settings/dispatch-scope-choices";
 import { inlineWarningText } from "../web/src/theme/classes";
 import { baseUrl, createIssue, createProject, e2eAgentToken, getIssue, userHeaders } from "./api";
 import { type CliRun, runDispatch } from "./dispatch-cli";
@@ -459,6 +462,25 @@ test("Settings gives p0 only where its box is ticked, and the command sets P0 on
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+/** Every scope a personal token that writes can hold, in the contract's order: the contract's
+ *  scopes less `read`, which no such token holds. */
+const WRITABLE_SCOPES = DISPATCH_TOKEN_SCOPES.filter((scope) => scope !== "read");
+
+/** The short label the token list draws for each of `WRITABLE_SCOPES`. Keyed by the contract's
+ *  type, so a writable scope the contract adds fails the typecheck until it has its label here. */
+const WRITABLE_SCOPE_LABELS: Readonly<Record<Exclude<DispatchTokenScope, "read">, string>> = {
+  approve: "Approve",
+  "issue-create": "Create issues",
+  p0: "Set P0",
+  person: "Act as you",
+};
+
+/** Every choice of a scope that `dispatch-scope-choices.ts` exports, each with the description
+ *  (`allows`) the dialogs that choose scopes draw under its box. */
+const SCOPE_CHOICES = Object.values(scopeChoices).flatMap((each) =>
+  typeof each === "object" && "allows" in each ? [each] : []
+);
+
 /** Mints a personal token for alice through the API, as a script would: `fields` are the mint's
  *  own, and a mint that names no scopes holds person and approve. */
 async function mintAsAlice(fields: CreateAgentTokenInput): Promise<CreatedAgentToken> {
@@ -467,7 +489,10 @@ async function mintAsAlice(fields: CreateAgentTokenInput): Promise<CreatedAgentT
     headers: { ...(await userHeaders("alice")), "Content-Type": "application/json" },
     method: "POST",
   });
-  expect(response.status, `the mint of ${fields.name}: ${await response.clone().text()}`).toBe(201);
+  // Without the body's closing newline the message stays the one line above the matcher's, which
+  // a negative control's verdict reads (scripts/e2e/docs/dispatch-spec-job.md).
+  const body = (await response.clone().text()).trimEnd();
+  expect(response.status, `the mint of ${fields.name}: ${body}`).toBe(201);
   return (await response.json()) as CreatedAgentToken;
 }
 
@@ -599,9 +624,38 @@ async function nameDrawn(within: Locator, token: AgentToken) {
   return { ...drawn, lines: await drawnLinesOf(name) };
 }
 
+/** The room the first line of `card` leaves its token's name, read off what the line draws, not
+ *  off the name's own box: the line's width less what stands beside the name there, Edit and
+ *  Revoke on a live card, with the gap before each, and less the name button's own sides. */
+function nameRoom(card: Locator): Promise<number> {
+  return card
+    .locator(":scope > div")
+    .first()
+    .evaluate((line) => {
+      const px = (value: string) => Number.parseFloat(value) || 0;
+      const sides = (element: Element) => {
+        const style = getComputedStyle(element);
+        return (
+          px(style.paddingLeft) +
+          px(style.paddingRight) +
+          px(style.borderLeftWidth) +
+          px(style.borderRightWidth)
+        );
+      };
+      const [name, ...beside] = line.children;
+      const gap = px(getComputedStyle(line).columnGap);
+      return (
+        line.getBoundingClientRect().width -
+        sides(line) -
+        (name === undefined ? 0 : sides(name)) -
+        beside.reduce((taken, each) => taken + gap + each.getBoundingClientRect().width, 0)
+      );
+    });
+}
+
 /** The tokens of the two expiry rows below, minted for alice: one that expires in 6 days and one
  *  in 8, one whose expiry is `shortLivedMs` ahead, one revoked, one with a name of 100 characters
- *  and one that holds every scope. Answers each by its name. */
+ *  and one that holds every writable scope. Answers each by its name. */
 async function mintExpiryNoticeTokens(shortLivedMs: number) {
   const now = Date.now();
   // The short-lived token first, so its time runs out while the others are made.
@@ -623,10 +677,7 @@ async function mintExpiryNoticeTokens(shortLivedMs: number) {
     "The token the nightly release jobs on the shared build farm use to file their reports and their asks";
   expect(hundred).toHaveLength(100);
   const longName = await mintAsAlice({ name: hundred });
-  const everyScope = await mintAsAlice({
-    name: "Every scope",
-    scopes: ["person", "approve", "p0", "issue-create"],
-  });
+  const everyScope = await mintAsAlice({ name: "Every scope", scopes: [...WRITABLE_SCOPES] });
   return { everyScope, eightDays, hundred, longName, revoked, shortLived, sixDays };
 }
 
@@ -669,17 +720,17 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
     minted: CreatedAgentToken;
     read: Response;
     run: CliRun;
-    warnings: number;
+    warns: boolean;
   }[] = [];
-  for (const [label, minted, warnings] of [
-    ["Six days left", tokens.sixDays, 1],
-    ["Eight days left", tokens.eightDays, 0],
+  for (const [label, minted, warns] of [
+    ["Six days left", tokens.sixDays, true],
+    ["Eight days left", tokens.eightDays, false],
   ] as const) {
     const read = await whoamiWithToken(minted.token);
     const run = await runDispatch(["api", "--path", "/api/v1/whoami"], home, {
       token: minted.token,
     });
-    reads.push({ label, minted, read, run, warnings });
+    reads.push({ label, minted, read, run, warns });
   }
   writeFileSync(
     testInfo.outputPath("headers-and-stderr.txt"),
@@ -714,15 +765,21 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
     expect(expires, `Dispatch-Token-Expires of ${label}`).toBe(Date.parse(minted.expires_at));
   }
   // The dispatch command built from this tree warns once, on standard error, under the 6-day
-  // token, and not at all under the 8-day token.
-  const warningLine =
-    /^dispatch: warning: this personal token expires at .+; ask its owner for a new token \(Dispatch, Settings, Agent tokens\) before then\.$/;
-  for (const { label, run, warnings } of reads) {
+  // token, with the expiry that token's header names, and not at all under the 8-day token.
+  const warningStart = "dispatch: warning: this personal token expires at ";
+  for (const { label, read, run, warns } of reads) {
     expect(run.code, `dispatch api under ${label}: ${run.stdout}${run.stderr}`).toBe(0);
+    const header = read.headers.get("Dispatch-Token-Expires");
     expect(
-      run.stderr.split("\n").filter((line) => warningLine.test(line)),
-      `the warnings on standard error under ${label}: ${run.stderr}`
-    ).toHaveLength(warnings);
+      run.stderr.split("\n").filter((line) => line.startsWith(warningStart)),
+      `the expiry warnings on standard error under ${label}: ${JSON.stringify(run.stderr)}`
+    ).toEqual(
+      warns
+        ? [
+            `${warningStart}${header}; ask its owner for a new token (Dispatch, Settings, Agent tokens) before then.`,
+          ]
+        : []
+    );
   }
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/settings");
@@ -763,12 +820,9 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
     exact: true,
     name: "Scopes of Every scope",
   });
-  await expect(labels.getByRole("listitem")).toHaveText([
-    "Act as you",
-    "Approve",
-    "Set P0",
-    "Create issues",
-  ]);
+  await expect(labels.getByRole("listitem")).toHaveText(
+    WRITABLE_SCOPES.map((scope) => WRITABLE_SCOPE_LABELS[scope])
+  );
   const cell = await labels.locator("xpath=ancestor::td[1]").boundingBox();
   // The assertion above waited for every label, so this read holds every one.
   for (const label of await labels.getByRole("listitem").all()) {
@@ -778,7 +832,17 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
       "a label inside its cell"
     ).toBe(true);
   }
-  await expect(table).not.toContainText("Reads and writes as you");
+  // No scope's description stands in the table: none of those the dialogs draw, read for each of
+  // the contract's scopes.
+  expect(
+    DISPATCH_TOKEN_SCOPES.filter((scope) => !SCOPE_CHOICES.some(({ id }) => id === scope)),
+    "the contract's scopes with no choice in dispatch-scope-choices.ts"
+  ).toEqual([]);
+  for (const { allows } of SCOPE_CHOICES) {
+    await expect(table, `the table draws no scope's description: ${allows}`).not.toContainText(
+      allows
+    );
+  }
 
   // The 6-day token's expiry is the warning, with the days left; the 8-day token's a plain date.
   const warning = await colourOf(page, inlineWarningText);
@@ -982,6 +1046,14 @@ test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each to
   const warning = await colourOf(page, inlineWarningText);
   const sixDays = tokenCard(page, "Six days left").getByText("in 6d", { exact: true });
   expect(await sixDays.evaluate((time) => getComputedStyle(time).color)).toBe(warning);
+  // A plain date, the 8-day token's expiry, is drawn in another colour: a warning colour that
+  // fell back to the plain one would pass the line above.
+  const eightDays = tokenCard(page, "Eight days left").locator("time").last();
+  await expect(eightDays).toHaveAttribute("datetime", tokens.eightDays.expires_at);
+  expect(
+    await eightDays.evaluate((time) => getComputedStyle(time).color),
+    "the 8-day card's plain date, in a colour other than the warning's"
+  ).not.toBe(warning);
 
   await page.getByRole("button", { name: "Ended tokens (2)" }).click();
   for (const name of ["Short-lived token", "Revoked before the read"]) {
@@ -1089,7 +1161,12 @@ test("c-c-token-layout (1): at 1440 px in an 896 px column each token is a card 
     expect(await drawnLinesOf(card), `the lines of ${token.name}'s card`).toBeLessThanOrEqual(3);
     const name = await nameDrawn(card, token);
     expect(name.lines, `the lines of ${token.name}'s name`).toBe(1);
-    expect(name.whole || name.ellipsis, `${token.name} cut only with an ellipsis`).toBe(true);
+    const room = await nameRoom(card);
+    const fits = name.words <= room + 0.5;
+    expect(
+      { cut: !name.whole && name.ellipsis, whole: name.whole },
+      `${token.name}, drawn ${name.words.toFixed(1)} px wide with ${room.toFixed(1)} px of room on its line, stands whole where it fits and is cut with an ellipsis only where it does not`
+    ).toEqual({ cut: !fits, whole: fits });
     // The name's line holds Edit and Revoke: each stands at its middle, above the second line.
     const first = await card.getByRole("button", { exact: true, name: token.name }).boundingBox();
     // The card's second line is drawn in the same render as its name, which is awaited above.
@@ -1220,12 +1297,12 @@ test("c-c-token-layout (2): at 1440 px with no width set by the test each token 
 });
 
 // The Settings column at 1,072 px, as in (2), with tokens whose table is wider than that: three
-// hold every scope, two of them named with 40 characters, a fourth expires in 6 days, and the
-// page's clock stands 10 minutes after their making and their use, so Created and Last used read
-// "10 minutes ago". Their table cannot hold all the scope labels and names at 1,072 px, so each
-// token is a card, and each 40-character name stands whole on its card. A switch at a fixed
-// width below that need, 1,060 px, draws the table here, whose Name column cuts both names, so
-// the names' check fails.
+// hold every writable scope, two of them named with 40 characters, a fourth expires in 6 days,
+// and the page's clock stands 10 minutes after their making and their use, so Created and Last
+// used read "10 minutes ago". Their table cannot hold all the scope labels and names at 1,072 px,
+// so each token is a card, and each 40-character name stands whole on its card. A switch at a
+// fixed width below that need, 1,060 px, draws the table here, whose Name column cuts both names,
+// so the names' check fails.
 test("c-c-token-layout (2b): in a 1,072 px Settings column that cannot hold these tokens' table, each token is a card and each 40-character name stands whole", async ({
   page,
 }, testInfo) => {
@@ -1234,7 +1311,7 @@ test("c-c-token-layout (2b): in a 1,072 px Settings column that cannot hold thes
   for (const name of forties) expect(name).toHaveLength(40);
   const minted: CreatedAgentToken[] = [];
   for (const name of [...forties, "ci-runner deploy bot"]) {
-    minted.push(await mintAsAlice({ name, scopes: ["person", "approve", "p0", "issue-create"] }));
+    minted.push(await mintAsAlice({ name, scopes: [...WRITABLE_SCOPES] }));
   }
   minted.push(
     await mintAsAlice({ expires_at: new Date(now + 6 * DAY_MS).toISOString(), name: "laptop" })
@@ -1474,11 +1551,13 @@ test("c-c-token-layout (5): at 390 px, Tab and Enter alone copy the made token's
 
 // A card with the room writes the days left in full. The seven tokens of (1) and one more that
 // expires in 6 days: at the 896 px column of (1) that token's card reads "Expires in 6 days", in
-// the warning colour, and not the narrow "in 6d" that a 390 px card takes.
+// the warning colour, and not the narrow "in 6d" that a 390 px card takes; a 90-day token's card
+// draws its date in another colour.
 test("c-c-token-layout (6): at an 896 px column a 6-day token's card writes its days left in full", async ({
   page,
 }, testInfo) => {
-  await mintSevenNames();
+  const laptop = (await mintSevenNames()).find((token) => token.name === "laptop");
+  if (laptop === undefined) throw new Error("the 90-day token laptop is not made");
   await mintAsAlice({
     expires_at: new Date(Date.now() + 6 * DAY_MS).toISOString(),
     name: "Six days left",
@@ -1493,9 +1572,16 @@ test("c-c-token-layout (6): at an 896 px column a 6-day token's card writes its 
   const days = facts.getByText("in 6 days", { exact: true });
   await expect(days).toBeVisible();
   await expect(facts.getByText("in 6d", { exact: true })).toBeHidden();
-  expect(await days.evaluate((words) => getComputedStyle(words).color)).toBe(
-    await colourOf(page, inlineWarningText)
-  );
+  const warning = await colourOf(page, inlineWarningText);
+  expect(await days.evaluate((words) => getComputedStyle(words).color)).toBe(warning);
+  // A plain date, a 90-day token's expiry, is drawn in another colour: a warning colour that fell
+  // back to the plain one would pass the line above.
+  const plain = tokenCard(page, laptop.name).locator("time").last();
+  await expect(plain).toHaveAttribute("datetime", laptop.expires_at);
+  expect(
+    await plain.evaluate((time) => getComputedStyle(time).color),
+    "the 90-day card's plain date, in a colour other than the warning's"
+  ).not.toBe(warning);
   await card.screenshot({ path: testInfo.outputPath("c-c-token-layout-6.png") });
 });
 
