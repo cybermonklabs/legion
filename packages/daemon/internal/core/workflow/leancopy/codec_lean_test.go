@@ -89,7 +89,9 @@ func (g *codecGen) state() workflow.State {
 			return workflow.RoleEntry{Role: g.text(), Entry: g.num()}
 		}), AgentWaiters: codecList(g, (*codecGen).agentWaiter), RunningAgentsKnown: g.flag(),
 		RunningAgents: codecList(g, (*codecGen).agentOccupant), AwaitingPerson: g.flag(), OwnState: g.text(),
-		OpenStep: g.stepEntry(), LostWorkers: codecList(g, (*codecGen).lostWorker)}
+		OpenStep: g.stepEntry(), LostWorkers: codecList(g, (*codecGen).lostWorker), OpenRuns: codecList(g, func(g *codecGen) workflow.OpenRun {
+			return workflow.OpenRun{Task: g.text(), Entry: g.num(), Auxiliary: g.flag()}
+		})}
 }
 
 func (g *codecGen) stepEntry() workflow.StepEntry {
@@ -194,7 +196,14 @@ func (g *codecGen) lineStep() workflow.LineStep {
 func (g *codecGen) run() workflow.Run {
 	return workflow.Run{Task: g.text(), Place: g.num(), Role: g.text(), Claim: g.text(), Entry: g.num(),
 		MovedBack: g.flag(), Given: g.flag(), Reviewed: g.text(), Phase: workflow.Phase(g.text()), ReviewType: g.flag(),
-		BeforeWait: g.flag()}
+		BeforeWait: g.flag(), AuxiliaryRead: g.auxiliaryRead()}
+}
+
+func (g *codecGen) auxiliaryRead() *workflow.AuxiliaryRead {
+	if g.flag() {
+		return nil
+	}
+	return &workflow.AuxiliaryRead{Head: "h" + g.text(), Inputs: codecList(g, (*codecGen).input)}
 }
 
 func (g *codecGen) row() workflow.Row {
@@ -215,7 +224,7 @@ func (g *codecGen) applied() workflow.Applied {
 
 func (g *codecGen) owed() workflow.Owed {
 	return workflow.Owed{Effect: core.EffectID(g.num()), Claim: g.text(), Task: g.text(), Place: g.num(),
-		Role: g.text(), Entry: g.num()}
+		Role: g.text(), Entry: g.num(), Auxiliary: g.flag()}
 }
 
 func (g *codecGen) agentOccupant() workflow.AgentOccupant {
@@ -290,7 +299,7 @@ func (g *codecGen) effect() workflow.Effect {
 func (g *codecGen) stepRecord() workflow.StepRecord {
 	return workflow.StepRecord{Task: g.text(), Place: g.num(), Role: g.text(), Claim: g.text(), Entry: g.num(),
 		Result: g.text(), ReturnedTo: g.num(), Record: g.text(), Commit: g.text(), Rating: g.num(),
-		Reason: g.text()}
+		Reason: g.text(), Generation: g.num(), Auxiliary: g.flag()}
 }
 
 func (g *codecGen) pullRequestKey() workflow.PullRequestKey {
@@ -323,7 +332,7 @@ func (g *codecGen) owe() workflow.Owe {
 	return workflow.Owe{Claim: g.text(), Role: g.text(), Task: g.text(), Place: g.num(),
 		Phase: workflow.Phase(g.text()), Entry: g.num(), MovedBack: g.flag(), Report: g.handoff(),
 		Reason: g.text(), Failed: g.failedInput(), Resent: g.flag(), FromAgentWait: g.flag(), Accepted: g.num(),
-		Fresh: g.flag()}
+		Fresh: g.flag(), AuxiliaryRead: g.auxiliaryRead()}
 }
 
 func (g *codecGen) failedInput() workflow.FailedInput {
@@ -460,6 +469,40 @@ func TestCodecAgreesWithLean(t *testing.T) {
 			}
 		})
 	}
+	t.Run("AuxiliaryRead", func(t *testing.T) {
+		for _, c := range []struct {
+			name string
+			read *workflow.AuxiliaryRead
+		}{
+			{"absent", nil},
+			{"nil inputs", &workflow.AuxiliaryRead{Head: "ht"}},
+			{"empty inputs", &workflow.AuxiliaryRead{Head: "ht", Inputs: []workflow.Input{}}},
+			{"with inputs", &workflow.AuxiliaryRead{Head: "ht", Inputs: []workflow.Input{{Key: "b", Head: "hb"}}}},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				if err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindRun, []workflow.Run{{AuxiliaryRead: c.read}},
+					leancopy.PutRun, leancopy.GetRun, leancopy.MarkRun); err != nil {
+					t.Errorf("Run: %v", err)
+				}
+				if err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindOwe, []workflow.Owe{{AuxiliaryRead: c.read}},
+					leancopy.PutOwe, leancopy.GetOwe, leancopy.MarkOwe); err != nil {
+					t.Errorf("Owe: %v", err)
+				}
+			})
+		}
+		t.Run("empty head is refused", func(t *testing.T) {
+			read := &workflow.AuxiliaryRead{}
+			var run, owe leancodec.Writer
+			leancopy.PutRun(&run, workflow.Run{AuxiliaryRead: read})
+			leancopy.PutOwe(&owe, workflow.Owe{AuxiliaryRead: read})
+			if _, err := leancopy.Copy.RoundTrip(leancopy.KindRun, run.Bytes()); err == nil {
+				t.Error("Run accepted a present auxiliary read with an empty head")
+			}
+			if _, err := leancopy.Copy.RoundTrip(leancopy.KindOwe, owe.Bytes()); err == nil {
+				t.Error("Owe accepted a present auxiliary read with an empty head")
+			}
+		})
+	})
 	t.Run("Load", func(t *testing.T) {
 		t.Parallel()
 		for i, s := range codecValues((*codecGen).state) {
