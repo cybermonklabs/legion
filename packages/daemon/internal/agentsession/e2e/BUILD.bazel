@@ -2,6 +2,8 @@ load("//bazel:controls.bzl", "go_control_run_test", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 load("//packages/daemon/internal/agentsession/credentialtest:defs.bzl", "CREDENTIAL_ENV", "CREDENTIAL_IMAGES")  # keep
 
+# gazelle:exclude compaction_live_test.go
+
 # The long tests, each a part of its own with a deadline of its own.
 # keep
 STEP_TESTS = [
@@ -58,10 +60,10 @@ COMPACTION_TESTS = ["TestCompactionMethods"]
 
 go_test(
     name = "e2e_test",
+    size = "large",
     srcs = [
         "acp_test.go",
         "actors_test.go",
-        "compaction_live_test.go",
         "compaction_test.go",
         "footprint_test.go",
         "model_test.go",
@@ -87,23 +89,19 @@ go_test(
         "//packages/daemon/internal/agentsession/auditcontrols:__pkg__",
     ],  # keep
     deps = [
-        "//packages/daemon/internal/agentsession/agentdef",
         "//packages/daemon/internal/agentsession/e2e/credfixture",
         "//packages/daemon/internal/agentsession/e2e/internal/stepreport",
         "//packages/daemon/internal/agentsession/event",
-        "//packages/daemon/internal/agentsession/reqctx",
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/agentsession/toolwrap",
         "//packages/daemon/internal/leakguard/leakguardtest",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
-        "//packages/envoy/agentloop",
         "//packages/envoy/legionacp",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
 
@@ -172,16 +170,17 @@ go_test_part(
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
 )
 
-# Both process modes took 341 seconds in the review pod; keep that work out of the main test's deadline.
+# The uncached worker took 52.713 seconds; the local real-binary run took 133.815 seconds.
 # keep
 go_test_part(
     name = "e2e_compaction_test",
+    size = "medium",
     of = "e2e_test",
     args = [
         "-test.run",
         anchored(COMPACTION_TESTS),
     ],
-    deadline = 900,
+    deadline = 300,
     services = ["postgres"],
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
 )
@@ -365,7 +364,7 @@ go_control_test(
 # keep
 go_control_run_test(
     name = "control_e2e_authenticate_first_caller_run",
-    size = "enormous",
+    size = "large",
     deadline = 900,
     env = E2E_ENV,
     filter = "TestActorsAcceptance",
@@ -399,12 +398,12 @@ _A18_CONTROLS = [
     ("ignore-fallback-image-tokens", "modelcall", "fallback_uses_its_own_image_token_cost", "^fallback_uses_its_own_image_token_cost$", "image fallback ended context_overflow on \"image-window\""),
 ]
 
-# Build each end-to-end mutant in its own enormous runtime test; compile checks also run separately.
+# Each runtime control uses the full end-to-end test's deadline; compile checks run separately.
 # keep
 [
     go_control_run_test(
         name = "control_e2e_" + patch.replace("-", "_") + "_run",
-        size = "enormous",
+        size = "large",
         deadline = 900,
         env = E2E_ENV,
         filter = "TestAcceptedInputsStaySendable/run/" + witness,

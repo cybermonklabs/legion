@@ -106,6 +106,9 @@ packages/envoy/scripts/dev-airlock-lease.test.sh no job runs it today: a live le
 scripts/daemon-contract-convert.test.sh no job runs it today: a one-off proof of a branch conversion from a worktree of origin/main
 packages/envoy/internal/dispatch/legion/legionbench/*_farm_test.go no job runs it today: the tests of the benchmark farm behind //go:build farm, which r7.sh and r8.sh build with go test -c -tags farm by hand
 packages/envoy/internal/bus/kv_stored_keys_capture_test.go no job runs it today: the program behind //go:build capture that writes testdata/stream-info-*.json of the bus tests from a three-member NATS cluster, which a developer runs by hand with go test -tags capture
+packages/daemon/internal/agentsession/compact/snapcompact_live_test.go a real vision model must recover facts from the image and not the text alone; run packages/daemon/internal/agentsession/e2e/run-live-compaction.sh
+packages/daemon/internal/agentsession/e2e/compaction_live_test.go real providers must accept native replay and recover facts; run packages/daemon/internal/agentsession/e2e/run-live-compaction.sh
+packages/envoy/agentloop/compaction_live_test.go real providers must compact and recall a fact from their own native item; run packages/daemon/internal/agentsession/e2e/run-live-compaction.sh
 '
 
 # The patterns of EXCLUDED, read once: reading the here-string again for each of the ten thousand

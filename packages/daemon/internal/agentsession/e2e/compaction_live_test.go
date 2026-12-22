@@ -1,3 +1,5 @@
+//go:build modellive
+
 package e2e
 
 import (

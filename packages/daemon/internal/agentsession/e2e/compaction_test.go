@@ -85,7 +85,11 @@ func TestCompactionMethods(t *testing.T) {
 		t.Run("handoff_withdraws_tools", func(t *testing.T) { testHandoffWithdrawal(t, m) })
 		t.Run("foreign_provider_item", func(t *testing.T) { testForeignCompactionItem(t, m) })
 		t.Run("repeated_responses", func(t *testing.T) { testRepeatedResponsesCompaction(t, m) })
-		t.Run("native_retry_without_input", func(t *testing.T) { testNativeCompactionRetry(t, m) })
+		t.Run("native_retry_without_input", func(t *testing.T) {
+			for _, api := range []string{"anthropic-messages", "openai-responses"} {
+				t.Run(api, func(t *testing.T) { testNativeCompactionRetry(t, m, api) })
+			}
+		})
 		t.Run("new_window_notes", func(t *testing.T) { testCompactionNotes(t, m) })
 		t.Run("crash_before_checkpoint", func(t *testing.T) { testCompactionCrash(t, m) })
 		t.Run("compaction_failed", func(t *testing.T) { testCompactionFailure(t, m, true) })
@@ -470,8 +474,8 @@ func testRepeatedResponsesCompaction(t *testing.T, m mode) {
 	}
 }
 
-func testNativeCompactionRetry(t *testing.T, m mode) {
-	r, c, sid := startCompactionCase(t, m, "openai-responses", false, []string{"remote"}, []mockFields{
+func testNativeCompactionRetry(t *testing.T, m mode, api string) {
+	r, c, sid := startCompactionCase(t, m, api, false, []string{"remote"}, []mockFields{
 		compactionRule("pressure-tool", "d8 mid-turn pressure", mockFields{"calls": []mockFields{
 			{"name": "bash", "input": mockFields{"command": `head -c 26000 /dev/zero | tr '\0' x`}},
 		}}, mockFields{"text": "continued after pressure tool"}),
@@ -493,9 +497,23 @@ func testNativeCompactionRetry(t *testing.T, m mode) {
 		if request.Rule == "remote" || request.Prompt != "" {
 			continue
 		}
-		var wire struct{ Input []item }
+		var wire struct {
+			Input    []item
+			Messages []struct {
+				Role    string
+				Content []struct{ Type, Signature string }
+			}
+		}
 		if err := json.Unmarshal(request.Request, &wire); err != nil {
 			t.Fatal(err)
+		}
+		if api == "anthropic-messages" {
+			msgs := wire.Messages
+			if len(msgs) != 1 || msgs[0].Role != "assistant" || len(msgs[0].Content) != 1 ||
+				msgs[0].Content[0].Type != "compaction" || msgs[0].Content[0].Signature == "" {
+				t.Fatalf("native retry sent %+v; want only the signed assistant compaction block", msgs)
+			}
+			return
 		}
 		items := slices.DeleteFunc(wire.Input, func(i item) bool {
 			return i.Role == "system" || i.Role == "developer"

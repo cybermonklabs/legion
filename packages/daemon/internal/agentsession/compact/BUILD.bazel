@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:exclude snapcompact_live_test.go
+
 go_library(
     name = "compact",
     srcs = [
@@ -41,6 +43,7 @@ go_library(
 
 go_test(
     name = "compact_test",
+    size = "small",
     srcs = [
         "handoff_test.go",
         "newwindow_test.go",

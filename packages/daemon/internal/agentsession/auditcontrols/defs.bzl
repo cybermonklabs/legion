@@ -17,10 +17,10 @@ _E2E_ENV = {
 
 _TESTS = {
     "agentdef": struct(label = _HARNESS + "agentdef:agentdef_test", attrs = {}),
-    "compact": struct(label = _HARNESS + "compact:compact_test", attrs = {"env": {"LEGION_HARNESS_E2E_MOCKMODEL": _E2E_ENV["LEGION_HARNESS_E2E_MOCKMODEL"]}}),
+    "compact": struct(label = _HARNESS + "compact:compact_test", attrs = {"size": "small", "env": {"LEGION_HARNESS_E2E_MOCKMODEL": _E2E_ENV["LEGION_HARNESS_E2E_MOCKMODEL"]}}),
     "driver": struct(label = _HARNESS + "driver:driver_test", attrs = {"services": ["postgres"], "env": _TOOLWRAP_ENV}),
     "e2e": struct(label = _HARNESS + "e2e:e2e_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
-    "e2e_compaction": struct(label = _HARNESS + "e2e:e2e_compaction_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
+    "e2e_compaction": struct(label = _HARNESS + "e2e:e2e_compaction_test", attrs = {"size": "medium", "deadline": 300, "services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
     "e2e_memory": struct(label = _HARNESS + "e2e:e2e_memory_test", attrs = {"deadline": 2400, "services": ["postgres"], "tags": ["exclusive", "x86_64"], "env": _E2E_ENV}),
     "e2e_steps": struct(label = _HARNESS + "e2e:e2e_steps_test", attrs = {"deadline": 2700, "services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
     "e2e_tooluser": struct(
@@ -40,6 +40,7 @@ _TESTS = {
     "executor_core": struct(label = _HARNESS + "executor:executor_core_test", attrs = {"services": ["postgres"], "env": _TOOLWRAP_ENV}),
     "filetool": struct(label = _HARNESS + "filetool:filetool_test", attrs = {}),
     "gateway": struct(label = _HARNESS + "gateway:gateway_test", attrs = {"services": ["postgres"]}),
+    "gateway_frame": struct(label = _HARNESS + "gateway:gateway_test", attrs = {"size": "small", "services": ["postgres"]}),
     "leancopy": struct(label = "//packages/daemon/internal/core/agentsession/leancopy:leancopy_test", attrs = {}),
     "legion": struct(label = _LEGION + ":legion_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["cpu:2", "no-sandbox", "requires-network", "resources:memory:3000", "x86_64"], "env": _TOOLWRAP_ENV}),
     "sessionlog": struct(label = _HARNESS + "sessionlog:sessionlog_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["x86_64"]}),
@@ -57,7 +58,7 @@ def audit_control(name, library, test, filter, message, patch = None, **kwargs):
         attrs["env_inherit"] = image.env_inherit
         attrs["tags"] = attrs["tags"] + image.tags
     if test.startswith("e2e"):
-        attrs["size"] = "enormous"
+        attrs.setdefault("size", "enormous")
         check = "check_" + patch.removesuffix(".patch").replace("-", "_")
         if not native.existing_rule(check):
             if library:
