@@ -21,7 +21,7 @@
 //
 //	agent-secrets keygen --out <dir>
 //	agent-secrets enroll --helper --runtime-id <id> --thumbprint <tp> [--session-id <id>] [--projects <keys>]
-//	agent-secrets enroll --pod --service <name> [--pod-token-file <file>] [--out <dir>] [--projects <keys>]
+//	agent-secrets enroll --pod [--service <name>] [--pod-token-file <file>] [--out <dir>] [--projects <keys>]
 //	agent-secrets unenroll --helper --enrollment <id>
 //	agent-secrets machine login|login-status|list [--json]|revoke <credential_id>
 //	agent-secrets grant list [--json]|revoke <grant_id>
@@ -143,10 +143,12 @@ type command struct {
 // commands is every form, in the order usage lists them.
 var commands = []command{
 	{"result-grant", "agent-secrets result-grant -- COMMAND [ARGS...]", "Prove a GitHub workflow run and run COMMAND with a results-only proxy placeholder.\nThe broker alone holds the access token and signing key; the command receives neither."},
+	{"github-session", "agent-secrets github-session --runtime-dir DIR --profile NAME --target OWNER/REPO --ready-fd FD",
+		"Serve the read-only GitHub CLI pilot over a private Unix socket until stdin closes.\nWrite ready to FD after the socket, configuration and grant are usable."},
 	{"keygen", "agent-secrets keygen --out <dir>",
 		"Write a new signing key to <dir>/key.pem and print its thumbprint. A box's launcher runs it\ninside the box before enrolling it."},
-	{"enroll", "agent-secrets enroll --helper --runtime-id <id> --thumbprint <tp> [--session-id <id>] [--projects <keys>] | --pod --service <name> [--pod-token-file <file>] [--out <dir>] [--projects <keys>]",
-		"Enroll a session key a launcher holds (a box's) through this machine's agent-secrets-helper,\nor, with --pod, enroll this Kubernetes pod itself, for the broker-side service --service\nnames: a pod proves who it is with the projected service-account token its own kubelet\nmounts (--pod-token-file, default " + defaultPodTokenFile + ").\nEach writes the enrollment id to AGENT_SECRETS_KEY_DIR/enrollment and prints it, alone, on\nstdout. --pod also writes key.pem there, reusing the one already in --out: a re-run keeps\nthat key's enrollment and renews its lease, and runs on one directory take turns. A pod keeps\nits own lease alive with the command --pod prints, which names the key directory because renew\nreads AGENT_SECRETS_KEY_DIR and never --out:\n`AGENT_SECRETS_KEY_DIR=<dir> agent-secrets renew --pod-token-file <file>`.\nWith --projects (default AGENT_SECRETS_PROJECTS), the box's session, or a person's pod, names\nthe Dispatch projects it works on, as register does; a service's pod names none."},
+	{"enroll", "agent-secrets enroll --helper --runtime-id <id> --thumbprint <tp> [--session-id <id>] [--projects <keys>] | --pod [--service <name>] [--pod-token-file <file>] [--out <dir>] [--projects <keys>]",
+		"Enroll a session key a launcher holds (a box's) through this machine's agent-secrets-helper,\nor, with --pod, enroll this Kubernetes pod itself, for the broker-side service --service\nnames, or, with no --service, as a person's pod, which acts for the person its owner label\nnames: a pod proves who it is with the projected service-account token its own kubelet\nmounts (--pod-token-file, default " + defaultPodTokenFile + ").\nEach writes the enrollment id to AGENT_SECRETS_KEY_DIR/enrollment and prints it, alone, on\nstdout. --pod also writes key.pem there, reusing the one already in --out: a re-run keeps\nthat key's enrollment and renews its lease, and runs on one directory take turns. A pod keeps\nits own lease alive with the command --pod prints, which names the key directory because renew\nreads AGENT_SECRETS_KEY_DIR and never --out:\n`AGENT_SECRETS_KEY_DIR=<dir> agent-secrets renew --pod-token-file <file>`.\nWith --projects (default AGENT_SECRETS_PROJECTS), the box's session, or a person's pod, names\nthe Dispatch projects it works on, as register does; a service's pod names none."},
 	{"unenroll", "agent-secrets unenroll --helper --enrollment <id>",
 		"End an enrollment `enroll --helper` made, through this machine's agent-secrets-helper."},
 	{"machine login", "agent-secrets machine login",
@@ -176,9 +178,9 @@ var commands = []command{
 	{"request", "agent-secrets request NAME... [--reason TEXT] [--ttl DURATION] [--json]",
 		"Request secrets and print the request's id, state and source, the broker's own detail when\nit denied them, and who approves it and where while it waits; exit 75 while it waits for\napproval and 77 when it is denied. A name a person must approve needs\n--reason; with none the whole request is denied. The\ngrant lasts --ttl, or 15 minutes when any secret is human tier and 12 hours\notherwise (until this session ends when every secret is tagged\ndefault-grant=session)."},
 	{"status", "agent-secrets status <request_id> [--json]",
-		"Print a request's state, the broker and store it is at, who approves it and where while it\nwaits, its grant once granted, who decided it, and the broker's own detail when it was\ndenied."},
+		"Print a request's state, the broker and store it is at, who approves it and where while it\nwaits, the session that made it, its reason and names, its grant once granted, who decided it,\nand the broker's own detail when it was denied."},
 	{"cancel", "agent-secrets cancel <request_id>",
-		"Cancel one of this session's pending requests."},
+		"Cancel a pending request owned by this person, Legion claim or machine."},
 	{"revoke", "agent-secrets revoke <grant_id>",
 		"End one of this session's grants."},
 	{"self", "agent-secrets self [--json]",
@@ -291,6 +293,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "result-grant":
 		return cmdResultGrant(args[1:], stdout, stderr)
+	case "github-session":
+		return cmdGitHubSession(args[1:], stderr)
 	case "keygen":
 		return cmdKeygen(args[1:], stdout, stderr)
 	case "enroll":
@@ -1174,6 +1178,7 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 	if result.State == "pending" {
 		fmt.Fprintln(stdout, waitingOn(c.baseURL, result.Approver, result.ApproveURL, result.JudgeDeciding))
 	}
+	printRequester(stdout, c.baseURL, result)
 	if result.GrantID != nil {
 		fmt.Fprintf(stdout, "grant_id: %s\n", idWords(c.baseURL, *result.GrantID))
 	}
@@ -1182,6 +1187,32 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 	}
 	printDetail(stdout, c.baseURL, result.Detail)
 	return 0
+}
+
+// printRequester prints the broker's requester information when present.
+func printRequester(stdout io.Writer, addr cipheraddr.Address, result RequestStatus) {
+	if result.SessionID != nil {
+		var whose string
+		switch own := requestSessionID(); {
+		case own == "":
+			whose = "this process names no session id"
+		case own == *result.SessionID:
+			whose = "this session"
+		default:
+			whose = "differs from this process's session id"
+		}
+		fmt.Fprintf(stdout, "session: %s (%s)\n", addr.Words(*result.SessionID), whose)
+	}
+	if result.Reason != "" {
+		fmt.Fprintf(stdout, "reason: %s\n", addr.Words(result.Reason))
+	}
+	if len(result.Secrets) > 0 {
+		names := make([]string, len(result.Secrets))
+		for i, s := range result.Secrets {
+			names[i] = addr.Words(s.Name)
+		}
+		fmt.Fprintf(stdout, "secrets: %s\n", strings.Join(names, ", "))
+	}
 }
 
 // ---------------------------------------------------------------------------

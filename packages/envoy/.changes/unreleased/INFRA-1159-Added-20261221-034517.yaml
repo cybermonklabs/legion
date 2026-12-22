@@ -1,0 +1,5 @@
+kind: Added
+body: The Google Kubernetes Engine component generates and keeps a private key for Dispatch Web Push notifications.
+time: 2026-12-21T03:45:17Z
+custom:
+  Issue: INFRA-1159

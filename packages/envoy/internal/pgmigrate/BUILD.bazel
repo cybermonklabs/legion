@@ -4,6 +4,7 @@ go_library(
     name = "pgmigrate",
     srcs = [
         "concurrent_index_scan.go",
+        "doc.go",
         "edits.go",
         "identity.go",
         "landed.go",
@@ -35,7 +36,6 @@ go_library(
 go_binary(
     name = "pgmigrate_test_trapchild",
     srcs = ["testdata/trapchild/main.go"],
-    visibility = ["//packages/envoy:__pkg__"],
     deps = [":pgmigrate"],
 )
 
@@ -44,6 +44,7 @@ go_test(
     srcs = [
         "concurrent_index_scan_test.go",
         "context_cut_test.go",
+        "earlier_texts_test.go",
         "edits_test.go",
         "identity_test.go",
         "lock_cut_test.go",
@@ -51,7 +52,6 @@ go_test(
         "lock_test.go",
         "nontransactional_restore_test.go",
         "nontransactional_test.go",
-        "operating_limits_test.go",
         "parse_tree_test.go",
         "redaction_differential_test.go",
         "redaction_test.go",
@@ -85,7 +85,6 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
-        "//packages/envoy/oplimit",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",

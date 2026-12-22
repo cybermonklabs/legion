@@ -75,11 +75,17 @@ import (
 // The fold has a revision (issueRoleHolders.Revision), which the /api/v1 and role-holder-set routes
 // answer and which the triggers on issue_role_holders raise by one for each transaction that
 // changes a pair of the fold, the writes of the build before this one included (migration
-// 20261202231036_issue_role_holder_revisions). A write of those two routes may name
-// expected_revision, the revision of the fold it replaces: a stored fold at another revision answers
-// 409 ROLE_HOLDERS_CHANGED and changes nothing (putIssueRoleHoldersFrom). So a writer that reads the
-// set, decides, and writes loses no write made between its read and its write. The daemon names
-// none.
+// 20261202231036_issue_role_holder_revisions); that build's /api/v1 route deletes and inserts every
+// pair at each publication, so its publication of the stored pairs raises it too. A write of those
+// two routes may name expected_revision, the revision of the fold it replaces: a stored fold at
+// another revision answers 409 ROLE_HOLDERS_CHANGED and changes nothing (putIssueRoleHoldersFrom).
+// So a writer that reads the set, decides, and writes loses no change of the fold made between its
+// read and its write. A by-session write that keeps every pair of the fold (such as a change of a
+// claim alone) leaves the revision, so a later write of those two routes that names it replaces
+// that write's set with no refusal. While issue_role_holders has drifted from the by-session fold
+// during a roll (migration 20261203183106_issue_role_holders_by_session), such a write stores the
+// fold again and raises the revision, so that later write is refused (409 ROLE_HOLDERS_CHANGED).
+// The daemon names none.
 //
 // Each write that changes the fold appends one issue event, issue.role_holders_changed
 // (issueRoleHoldersChange), in the transaction that stores the set: the fold before the write and
@@ -138,7 +144,8 @@ type issueRoleHolderRecord struct {
 // Revision is the fold's revision (issue_role_holder_revisions, migration
 // 20261202231036_issue_role_holder_revisions, whose triggers on issue_role_holders keep it): 0 for
 // a fold that no transaction changed since that migration, and one more for each transaction that
-// changed its pairs since, from any build.
+// changed its pairs since, from any build. The release before this one's /api/v1 route deletes and
+// inserts the whole set at each publication, so its publication of the stored pairs raises it too.
 type issueRoleHolders struct {
 	Issue    string                  `json:"issue"`
 	Holders  []issueRoleHolderRecord `json:"holders"`
@@ -312,6 +319,16 @@ func (s *server) isIssueDaemon(r *http.Request, actor model.Actor, key string) b
 	session, proved := s.callerSession(r)
 	named, ok := s.callerProject(r)
 	return proved && session == actor.ID && ok && named == project && s.callerHoldsScope(r, model.ScopeLegionStatus)
+}
+
+// provesIssueDaemon is whether credential is the own broker token of the Legion daemon of the
+// issue key's project: it holds legion-status, which the broker grants to a daemon's token alone,
+// and proves that daemon's session. Such a token's actor is the session it proves. Another
+// project's daemon, which isIssueDaemon takes as a writer of the issue's records, does not prove
+// it, and neither does a credential that acts for no person, which proves no session: its body
+// can name any.
+func provesIssueDaemon(credential *model.Credential, key string) bool {
+	return credential != nil && credential.Holds(model.ScopeLegionStatus) && credential.Session == legionDaemonSessionOf(key)
 }
 
 // heldRole is the role that session holds on issueKey, and "" when it holds none. An empty session
@@ -524,19 +541,21 @@ func foldRoleHolders(records []issueRoleHolderSetRecord) []issueRoleHolderRecord
 // (isIssueDaemon) is refused 403 ROLE_HOLDER_FORBIDDEN (this file's comment).
 //
 // The write reaches both tables, and does every read before its first write, so the transaction
-// takes its transaction id only at that write and holds it across no read: route_xid_window_test.go
+// takes its transaction id only at that write and holds it across no read of its own (a daemon
+// write's fence step reads the fence after the writes, before the COMMIT): route_xid_window_test.go
 // holds every role-holder write route to a window of its writes and the COMMIT. Under the issue's
 // owner lock it reads the issue, the by-session set it replaces and the clock, then computes
 // in Go the set to store and the fold issue_role_holders keeps (roleHoldersToStore). It then clears
 // the by-session table and each pair of the fold the new fold does not hold in one statement,
 // inserts the new set and upserts its fold in one statement, and appends the
-// issue.role_holders_changed event. The fold's write leaves each pair it keeps in its row, so the
-// revision triggers on issue_role_holders (migration 20261202231036) raise the revision only where
-// a pair of the fold changed. It sets legion.role_holders_by_session
-// for its transaction (set local), which the migration's mirror trigger reads and skips, so its own
-// write of issue_role_holders does not fire the trigger over the set it writes to
-// issue_role_session_holders; the release before writes issue_role_holders alone, with no setting, so
-// the trigger keeps the new table in step for it.
+// issue.role_holders_changed event where the fold changed. The fold's write leaves each pair it
+// keeps in its row, so the revision triggers on issue_role_holders (migration 20261202231036)
+// raise the revision only where a pair of the fold changed. It sets legion.role_holders_by_session
+// for its transaction (set local), which the mirror trigger of migration
+// 20261203183106_issue_role_holders_by_session reads on each row of its own write of
+// issue_role_holders and then mirrors nothing, since the write has written the set to
+// issue_role_session_holders itself; a build before the by-session set writes issue_role_holders
+// alone, with no setting, so the trigger keeps the new table in step for it.
 //
 // The body is checked whole before the transaction opens: each role is a role of an issue
 // (legionclaim.IsRole: Legion's six, deployment roles and issue-plan roles); where the shape folds
@@ -552,8 +571,9 @@ func foldRoleHolders(records []issueRoleHolderSetRecord) []issueRoleHolderRecord
 // the stored fold's revision under the issue's owner lock, after its read of the stored set and
 // before its first write, as writeIssue compares expected_sequence: at another revision it answers
 // 409 ROLE_HOLDERS_CHANGED and writes nothing, also where its pairs are the stored ones. So of two
-// writes that read one revision, the one that takes the lock second is refused, where a write that
-// names no revision stores the set of the one that finishes last. The
+// writes that read one revision and each change the pairs, the one that takes the lock second is
+// refused (a first write that keeps the pairs leaves the revision, and the second is stored), where
+// a write that names no revision stores the set of the one that finishes last. The
 // answer's revision is the one the write leaves: the revision it read, one more where its fold's
 // pairs differ from the stored copy of the fold it replaces (issue_role_holders, readLegacyRoleHolders),
 // since the triggers raise it then and only then.
@@ -680,9 +700,9 @@ func putIssueRoleHoldersFrom[A any](
 	}
 	defer tx.Rollback(r.Context())
 	// Mark this transaction as a write of this release, so the migration's mirror trigger over
-	// issue_role_holders does not fire for the fold this write stores there. set local is scoped to
-	// the transaction and takes no transaction id, so it is outside the xid window the first write
-	// below opens.
+	// issue_role_holders, which fires on each row, mirrors nothing of the fold this write stores
+	// there. set local is scoped to the transaction and takes no transaction id, so it is outside
+	// the xid window the first write below opens.
 	if _, err := tx.Exec(r.Context(), `set local legion.role_holders_by_session = 'on'`); err != nil {
 		s.writeHandlerError(w, r, err)
 		return

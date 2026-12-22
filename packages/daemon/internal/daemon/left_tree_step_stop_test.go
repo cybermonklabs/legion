@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -71,7 +72,7 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 	trees := outboxTreeStore(t, pool, rootKey)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Store = trees
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "legion", quietLogger())
 	clock := start
 	runner := &outbox{
@@ -84,6 +85,7 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + childKey}, nil
 		}},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
 	}
 	apply := func(id string, fact intake.Fact) {
 		t.Helper()
@@ -124,9 +126,11 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 		t.Fatalf("the step records queued %d ends of task a's step 1, stopped, %v; want one", ended, err)
 	}
 
-	// Before the outbox runs the stop, the root finishes and lingers, and its hand-over at the
-	// linger's expiry carries the child into a tree of its own.
-	until := start.Add(time.Hour)
+	// Before the outbox runs the stop, the root finishes, its linger runs out, and its hand-over at
+	// the linger's expiry carries the child into a tree of its own. The hand-over row stands only
+	// once the linger has ended (workflow's lingerExpired), so the deadline is the outbox's clock at
+	// start, which the engine's wall clock has passed too.
+	until := start
 	root.Phase, root.Status, root.LingerUntil = phase.Done, "done", &until
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := seedIssueAt(ctx, tx, records, root, root.Phase); err != nil {

@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -174,14 +175,14 @@ func (b *fenceBarrier) arm(t *testing.T) (<-chan struct{}, func()) {
 	return hold.reached, release
 }
 
-// fenceRig is the fence's tests' server: the broker-token rig with DISPATCH_LEGION_STATUS_SCOPE on,
-// FENCEA and FENCEB, each with one issue and its own daemon's broker token (fenceDaemonToken,
-// fenceDaemonTokenOf), the fence's counters on a registry of the rig's own, and the server's three
-// barriers: check in afterFenceCheck, which holds a daemon's write once it has passed the first
-// check, before its handler and so before its first transaction asks for the gate; step in
-// afterFenceGate, which holds a daemon write's transaction once its step holds the gate shared and
-// has passed, before its COMMIT; and raise in afterRaiseGate, which holds a raise once it holds the
-// gate exclusively, before it writes the fence and commits.
+// fenceRig is the fence's tests' server: the broker-token rig, FENCEA and FENCEB, each with one
+// issue and its own daemon's broker token (fenceDaemonToken, fenceDaemonTokenOf), the fence's
+// counters on a registry of the rig's own, and the server's three barriers: check in
+// afterFenceCheck, which holds a daemon's write once it has passed the first check, before its
+// handler and so before its first transaction asks for the gate; step in afterFenceGate, which
+// holds a daemon write's transaction once its step holds the gate shared and has passed, before its
+// COMMIT; and raise in afterRaiseGate, which holds a raise once it holds the gate exclusively,
+// before it writes the fence and commits.
 type fenceRig struct {
 	*brokerTokenRig
 	caller             *brokerCaller
@@ -768,7 +769,8 @@ func TestARaiseAtOrBelowTheFenceAnswersAtOnce(t *testing.T) {
 // its step holds the gate shared, makes a raise to the next epoch wait on the gate (the raise's
 // backend waits for the gate behind the held transaction, and the raise has not answered);
 // once released, the transaction commits, and only then does the raise answer 200 at the new epoch:
-// the write's tester is stored when the raise answers. Second, the same, with the held transaction
+// the write's tester is stored when the raise answers, and the raise's raised_at, by the database's
+// clock, is after the release, since the raise writes it under the gate. Second, the same, with the held transaction
 // rolled back after its step by a fault the rig injects: while it is held, a repeat's take-over of
 // its Idempotency-Key is written as the keyed layer writes one (request_keys' attempt moved on, its
 // lease renewed), so the commit mark, which the transaction takes after the fence's step, finds the
@@ -804,8 +806,15 @@ func TestARaiseWaitsForATransactionThatHoldsTheGate(t *testing.T) {
 	for _, version := range fenceVersions {
 		session := "ses-committed-" + version
 		write, raise, release := held(version, session, "")
+		var released time.Time
+		if err := rig.database.Pool.QueryRow(context.Background(), `select clock_timestamp()`).Scan(&released); err != nil {
+			t.Fatalf("%s: read the database's clock before the release: %v", version, err)
+		}
 		release()
-		requireFenceAnswer(t, version+": the raise once the transaction ends", testwait.Receive(t, version+": the raise", raise), fenceTestProject, epoch+1)
+		answer := requireFenceAnswer(t, version+": the raise once the transaction ends", testwait.Receive(t, version+": the raise", raise), fenceTestProject, epoch+1)
+		if answer.RaisedAt == nil || !answer.RaisedAt.After(released) {
+			t.Fatalf("%s: the raise to %d answered raised_at %v, want a time after the held transaction's release at %v: the raise's write comes after its wait for the gate", version, epoch+1, answer.RaisedAt, released)
+		}
 		if got := rig.tester(t, fenceTestProject); got != session {
 			t.Fatalf("%s: when the raise to %d answered, the tester stored was %q, want %q: the held transaction had not committed", version, epoch+1, got, session)
 		}
@@ -839,10 +848,11 @@ func TestARaiseWaitsForATransactionThatHoldsTheGate(t *testing.T) {
 
 // TestARaiseGivesUpAfterFiveSeconds: an epoch-2 transaction of FENCEA's daemon
 // held at afterFenceGate past the raise's bound makes a raise to 3 wait on the gate and then answer
-// 503 FENCE_BUSY with Retry-After: 1, no sooner than legion.RaiseLockTimeout after it was sent, at
+// 503 FENCE_BUSY with Retry-After: 1, no sooner than 5 s and sooner than 6.5 s after it was sent, at
 // both versions; the fence stays at 2, and the held write commits once released.
+//
+//nolint:paralleltest // it holds the raise's FENCE_BUSY to between 5 s and 6.5 s after its send, a wall-clock bound the parallel tests' load could make it miss.
 func TestARaiseGivesUpAfterFiveSeconds(t *testing.T) {
-	t.Parallel()
 	rig := newFenceRig(t)
 	requireFenceAnswer(t, "the raise to 2", rig.serve(rig.raiseBy(t, "v1", fenceTestProject, 2)), fenceTestProject, 2)
 	stood := rig.fence(t, fenceTestProject)
@@ -858,8 +868,9 @@ func TestARaiseGivesUpAfterFiveSeconds(t *testing.T) {
 		busy := testwait.Receive(t, version+": the raise to 3", raise)
 		waited := time.Since(sent)
 		requireFenceRefusal(t, version+": the raise to 3 past its bound", busy, http.StatusServiceUnavailable, contracts.FenceBusyCode, "1")
-		if waited < legion.RaiseLockTimeout {
-			t.Errorf("%s: the raise answered FENCE_BUSY %v after it was sent, before its lock wait's bound of %v", version, waited, legion.RaiseLockTimeout)
+		// 5 s is the raise's lock wait; the 1.5 s above it is the request's own path around that wait.
+		if waited < 5*time.Second || waited >= 6500*time.Millisecond {
+			t.Errorf("%s: the raise answered FENCE_BUSY %v after it was sent, want no sooner than 5 s, its lock wait's bound, and sooner than 6.5 s", version, waited)
 		}
 		requireSameFence(t, version+": the fence after FENCE_BUSY", answerLegionFence(rig.fence(t, fenceTestProject)), stood)
 		release()
@@ -1292,12 +1303,14 @@ func TestARaiseOfOneProjectLeavesAnother(t *testing.T) {
 // answer, epoch 2, as a replay that counts nothing, and the GET answers 3. A read counts nothing of
 // either counter.
 //
-// The read holds a private project to the callers that see it (access.Resolve, getLegionFence): its
-// owner at a browser and a token of the owner that lists it read its fence; another person at a
-// browser, a token of the owner that lists another project, and another project's daemon are each
-// answered 404 PROJECT_NOT_FOUND, with the body of a key no project holds, as a write's project
-// check answers a private project's object as one that does not exist (project_scope.go) and the
-// going POST answers such a project (createGoingRequestFrom).
+// The read holds a private project to the callers that see it, by the request's one read of what
+// its caller sees (the sight gate, sightPath, and getLegionFence): its owner at a browser and a
+// token of the owner that lists it read its fence; another person at a browser, a token of the
+// owner that lists another project, and another project's daemon are each answered 404
+// PROJECT_NOT_FOUND, with the body of a key no project holds, as a write's project check answers a
+// private project's object as one that does not exist (project_scope.go) and the going POST
+// answers such a project (createGoingRequestFrom), and with the code each of those callers gets
+// from another read of the project, GET /projects/{key}/artifacts.
 func TestTheFenceRead(t *testing.T) {
 	t.Parallel()
 	rig := newFenceRig(t)
@@ -1355,15 +1368,27 @@ func TestTheFenceRead(t *testing.T) {
 		} {
 			requireFenceAnswer(t, version+": "+name+" reading the private project's fence", response, fencePrivateProject, 0)
 		}
-		for name, response := range map[string]*httptest.ResponseRecorder{
-			"another person at a browser": rig.serve(withPerson(brokerRequest(t, http.MethodGet,
-				"/api/"+version+"/projects/"+fencePrivateProject+"/legion/fence", nil, "", ""), "bob")),
-			"a token of its owner listing another project": read(version, fencePrivateProject, listsAnother),
-			"FENCEB's daemon": read(version, fencePrivateProject, fenceDaemonTokenOf(fenceOtherProject)),
+		documents := "/api/" + version + "/projects/" + fencePrivateProject + "/artifacts"
+		for name, as := range map[string]func(path string) *httptest.ResponseRecorder{
+			"another person at a browser": func(path string) *httptest.ResponseRecorder {
+				return rig.serve(withPerson(brokerRequest(t, http.MethodGet, path, nil, "", ""), "bob"))
+			},
+			"a token of its owner listing another project": func(path string) *httptest.ResponseRecorder {
+				return rig.serve(rig.caller.presenting(t, http.MethodGet, path, listsAnother, nil))
+			},
+			"FENCEB's daemon": func(path string) *httptest.ResponseRecorder {
+				return rig.serve(rig.caller.presenting(t, http.MethodGet, path, fenceDaemonTokenOf(fenceOtherProject), nil))
+			},
 		} {
-			hidden := decodeBody[refusalAnswer](t, wantStatus(t, version+": "+name+" reading the private project's fence", response, http.StatusNotFound))
+			hidden := decodeBody[refusalAnswer](t, wantStatus(t, version+": "+name+" reading the private project's fence",
+				as("/api/"+version+"/projects/"+fencePrivateProject+"/legion/fence"), http.StatusNotFound))
 			if hidden != missing {
 				t.Errorf("%s: %s reading the private project's fence answered %+v, want the answer of a project no row holds, %+v", version, name, hidden, missing)
+			}
+			other := decodeBody[refusalAnswer](t, wantStatus(t, version+": "+name+" reading the private project's documents", as(documents), http.StatusNotFound))
+			if other.Code != hidden.Code {
+				t.Errorf("%s: %s reading the private project's fence answered %s, and its documents (GET %s) %s, want the code of the project's other reads",
+					version, name, hidden.Code, documents, other.Code)
 			}
 		}
 	}
@@ -1454,7 +1479,8 @@ type fenceRouteWrite struct {
 	// also describes an extra fixture; empty for a primary fixture in the route census.
 	also string
 	// before stores what the write needs to store something beyond the rig's issue (the claim a
-	// release gives up), before the counters are read; nil for a write that needs nothing more.
+	// release gives up, the delivery or the thread a reply answers), before the counters are read;
+	// nil for a write that needs nothing more.
 	before  func(t *testing.T)
 	request func(t *testing.T) *http.Request
 	// key is the Idempotency-Key to set on the request, or empty to keep the request's own header.
@@ -1467,21 +1493,23 @@ type fenceRouteWrite struct {
 	reads bool
 }
 
-// TestARaiseRefusesEachDaemonRouteBeforeItCommits: for each route the Legion
-// daemon's client calls (daemonClientWriteRoutes, which the table here is held to), a write of
-// FENCEA's daemon at FENCEA/2 that would store something passes the first check under fence 2 and
-// is held there (afterFenceCheck), before its first transaction asks for the gate; FENCEA's fence is
-// raised to 3; released, the write answers 409 STALE_EPOCH and stores nothing of its own: every row
-// of the database is as it stood once the raise had answered (databaseFingerprint). The extra
-// scenarios retain the per-role publication at /api/v1, send an acceptance PATCH at /api/v1, the
-// by-session publication and a message POST at /api/v2 under keys whose rows hold the 409 without a
-// commit mark, and upload a file, which leaves at most its object in the file store, which no row
-// names. The marked status write at /api/v2 also runs under a key, with a fresh write_id and the
-// issue's current sequence, as the daemon sends it. The delivery rank's
-// POST, which the daemon's client sends and which writes nothing, answers 200 once released and
-// stores nothing, its read-only transaction counted nowhere. Each other
-// write moves the request counter's passed and the transaction counter's stale_epoch by one: its
-// one transaction that wrote was refused at its step.
+// TestARaiseRefusesEachDaemonRouteBeforeItCommits: for each route the Legion daemon's client calls
+// (daemonClientWriteRoutes, which the table here is held to), a write of FENCEA's daemon at
+// FENCEA/2 that would store something passes the first check under fence 2 and is held there
+// (afterFenceCheck), before its first transaction asks for the gate; FENCEA's fence is raised to 3;
+// released, the write answers 409 STALE_EPOCH and stores nothing of its own: every row of the
+// database is as it stood once the raise had answered (databaseFingerprint). The extra scenarios
+// retain the per-role publication at /api/v1, reply in a comment's thread (reply_to) beside the
+// primary's reply on an ask (ask_id), send an acceptance PATCH at /api/v1, the by-session
+// publication and a message POST at /api/v2 under keys whose rows hold the 409 without a commit
+// mark, and upload a file, which leaves at most its object in the file store, which no row names.
+// The marked status write at /api/v2 also runs under a key, with a fresh write_id and the issue's
+// current sequence, as the daemon sends it. The outage join and the handoff write also run under an
+// Idempotency-Key, and their key rows hold the 409 without a commit mark. The delivery rank's POST,
+// which the daemon's client sends and which writes nothing, answers 200 once released and stores
+// nothing, its read-only transaction counted nowhere. Each other write moves the request counter's
+// passed and the transaction counter's stale_epoch by one: its one transaction that wrote was
+// refused at its step.
 func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 	t.Parallel()
 	memory := filestest.NewMemory()
@@ -1504,6 +1532,8 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 		"actor": daemon,
 	})
 	file := []byte("the bytes a deposed daemon uploads\n")
+	var message, mention, ask, root string
+	daemonTarget := "session:" + fenceTestDaemon
 	writes := []fenceRouteWrite{
 		{route: "PATCH /api/v1/issues/{key}", request: write(http.MethodPatch, issuePath, map[string]any{"status": "in_progress", "actor": daemon})},
 		{route: "PATCH /api/v1/issues/{key}", also: "under an Idempotency-Key", key: "a-deposed-daemons-keyed-acceptance-status",
@@ -1543,12 +1573,58 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 		{route: "PUT /api/v1/issues/{key}/steps/{id}/commit-set", request: write(http.MethodPut, issuePath+"/steps/"+uuid.NewString()+"/commit-set",
 			withFields(stepIdentity(daemon), map[string]any{"start_commit": headX, "end_commit": headY, "fix_check": "k-ci"}))},
 		{route: "PUT /api/v1/issues/{key}/plans/{id}", request: write(http.MethodPut, issuePath+"/plans/"+uuid.NewString(), defaultPlanBody(daemon, 1))},
+		{route: "PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}", request: write(http.MethodPut,
+			issuePath+"/attestations/1/a/c/1", attestationBody(daemon, uuid.NewString(), "pass"))},
 		{route: "POST /api/v1/issues/{key}/messages", request: write(http.MethodPost, issuePath+"/messages",
 			map[string]any{"body": "A notice of a deposed daemon.", "actor": daemon})},
 		{route: "POST /api/v1/issues/{key}/artifacts", request: write(http.MethodPost, issuePath+"/artifacts",
 			map[string]any{"name": "notes.md", "content": "# Notes\n\nWritten by a deposed daemon.\n", "actor": daemon})},
+		// Each reply names the daemon's own session, the one its seeded delivery went to: a broker
+		// token's body actor must be the session the token proves (bearerSessionActor).
+		{route: "POST /api/v1/messages/{id}/reply", before: func(t *testing.T) {
+			message = createIssueMessage(t, rig.handler, issue.Key, map[string]any{"body": "A question for the daemon's session."}, brokerTestPerson).ID
+			seedExec(t, rig.database, "the message's attempt to the daemon's session", `
+				insert into message_deliveries (message_id, attempt, delivery, session_id, state)
+				values ($1, 1, 'steer', $2, 'pending')`, message, fenceTestDaemon)
+		}, request: func(t *testing.T) *http.Request {
+			return rig.daemonWrite(t, http.MethodPost, "/api/v1/messages/"+message+"/reply", 2,
+				map[string]any{"actor": daemon, "attempt": 1, "body": "The answer of a deposed daemon."})
+		}},
+		{route: "POST /api/v1/comments/{id}/reply", before: func(t *testing.T) {
+			mention = createThreadComment(t, rig.handler, issue.Key, map[string]any{"body": "A mention of the daemon's session."}, brokerTestPerson).ID
+			seedExec(t, rig.database, "the comment's mention of the daemon's session and its attempt", `
+				with mention as (
+					insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+					values ($1, $2, 'steer', $3)
+				)
+				insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+				values ($1, $2, 1, 'steer', $3, 'pending')`, mention, daemonTarget, fenceTestDaemon)
+		}, request: func(t *testing.T) *http.Request {
+			return rig.daemonWrite(t, http.MethodPost, "/api/v1/comments/"+mention+"/reply", 2,
+				map[string]any{"actor": daemon, "target": daemonTarget, "attempt": 1, "body": "The answer of a deposed daemon."})
+		}},
+		{route: "POST /api/v1/issues/{key}/comments", before: func(t *testing.T) {
+			ask = createSessionAsk(t, rig.handler, issue.Key, "Which branch does the work land on?")
+		}, request: func(t *testing.T) *http.Request {
+			return rig.daemonWrite(t, http.MethodPost, issuePath+"/comments", 2,
+				map[string]any{"actor": daemon, "body": "A reply of a deposed daemon on the ask.", "ask_id": ask})
+		}},
+		{route: "POST /api/v1/issues/{key}/comments", also: "a reply in a comment's thread", before: func(t *testing.T) {
+			root = createThreadComment(t, rig.handler, issue.Key, map[string]any{"body": "Who owns the rollback?"}, brokerTestPerson).ID
+		}, request: func(t *testing.T) *http.Request {
+			return rig.daemonWrite(t, http.MethodPost, issuePath+"/comments", 2,
+				map[string]any{"actor": daemon, "body": "A reply of a deposed daemon in the thread.", "reply_to": root})
+		}},
 		{route: "POST /api/v1/projects/{key}/delivery-rank", reads: true, request: write(http.MethodPost, "/api/v1/projects/"+fenceTestProject+"/delivery-rank",
 			map[string]any{"returned": []string{}, "starting": []string{issue.Key}})},
+		{route: "POST /api/v2/projects/{key}/legion-outages", key: "a-deposed-daemons-outage-join",
+			request: write(http.MethodPost, "/api/v2/projects/"+fenceTestProject+"/legion-outages", map[string]any{
+				"action": "join", "item": 1, "effect": 1, "kind": "step", "subject": issue.Key + "/task", "episode": 1, "last_error": "launch refused",
+			})},
+		{route: "POST /api/v1/issues/{key}/handoffs/{phase}", key: "a-deposed-daemons-handoff",
+			request: write(http.MethodPost, issuePath+"/handoffs/implement", map[string]any{
+				"body": `{"head":"abc"}`, "step_session": "ses-a-deposed-implementer",
+			})},
 		{route: "POST /api/v2/issues/{key}/messages", also: "under an Idempotency-Key", key: "a-deposed-daemons-keyed-message",
 			request: write(http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{"body": "A keyed notice of a deposed daemon."})},
 		{route: "PUT /api/v2/issues/{key}/role-holder-session-set", also: "under an Idempotency-Key", key: "a-deposed-daemons-keyed-role-holder-set",
@@ -1673,13 +1749,37 @@ func TestAWriteQueuedBehindARaiseReadsTheRaisedFence(t *testing.T) {
 	rig.requireChecksCounted(t, "the queued write", checks, map[string]int64{"request/passed": 1, "transaction/stale_epoch": 1})
 }
 
+// TestTheFirstRaiseCutsAnUnfencedWrite: a write of FENCEA's daemon that names no epoch while the
+// fence stands at 0 passes the first check unfenced and is held there (afterFenceCheck). The
+// project's first raise, to 1, is taken; released, the write's transaction, whose step runs at
+// epoch 0, is refused at that step: the write answers 409 STALE_EPOCH and stores nothing.
+func TestTheFirstRaiseCutsAnUnfencedWrite(t *testing.T) {
+	t.Parallel()
+	rig := newFenceRig(t)
+	checks := rig.checkCounts(t)
+	request := rig.publishRequest(t, fenceTestProject, 0, "ses-unfenced-before-the-first-raise", "")
+	request.Header.Del(contracts.LegionEpochHeader)
+	reached, release := rig.check.arm(t)
+	write := rig.sent(request)
+	testwait.Receive(t, "the unfenced write to pass the first check", reached)
+	requireFenceAnswer(t, "the project's first raise, to 1", rig.serve(rig.raiseBy(t, "v1", fenceTestProject, 1)), fenceTestProject, 1)
+	release()
+	requireFenceRefusal(t, "the unfenced write once the fence stands at 1", testwait.Receive(t, "the held write", write),
+		http.StatusConflict, contracts.StaleEpochCode, "")
+	if got := rig.tester(t, fenceTestProject); got != "" {
+		t.Errorf("the refused unfenced write stored the tester %q, want none", got)
+	}
+	rig.requireChecksCounted(t, "the unfenced write", checks, map[string]int64{"request/unfenced": 1, "transaction/stale_epoch": 1})
+}
+
 // TestAStepsRefusalIsLoggedWithTheProjectTheEpochAndTheFence: an epoch-2 write of FENCEA's daemon
 // passes the first check at fence 2 and is held there (afterFenceCheck); FENCEA's fence is raised
 // to 3, and released, the write's transaction is refused at its step. That refusal writes one line
 // of legionFenceRefusedMessage naming the route, the project, epoch 2, fence 3, STALE_EPOCH and
 // check="transaction", as the first check's refusal names its own.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAStepsRefusalIsLoggedWithTheProjectTheEpochAndTheFence(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	rig := newFenceRig(t)
 	requireFenceAnswer(t, "the raise to 2", rig.serve(rig.raiseBy(t, "v1", fenceTestProject, 2)), fenceTestProject, 2)
 	logged := &logtest.Buffer{}
@@ -1740,11 +1840,12 @@ func TestAWriteWhoseBrokerTokenDidNotResolveCountsNoCheck(t *testing.T) {
 // TestARaiseBetweenTwoTransactionsKeepsTheFirst: a close of an issue whose
 // spec owes a settlement (an ask block; the settle delay is an hour, so only the close settles it),
 // sent by FENCEA's daemon at FENCEA/2, settles the spec in a transaction of its own
-// (settleIssueBeforeClose), which passes its step and commits: the block's ask opened, and the spec
-// settled at its version (its pending settlement's row gone; the settled text is the stored one, so
-// no version is added). The close is held there (afterCloseSettlement), before its own transaction
-// opens. FENCEA's fence is raised to 3; released, the close's transaction is refused at its step:
-// the close answers 409 STALE_EPOCH, the issue stays open, and what the settlement committed stays.
+// (settleIssueBeforeClose), which passes its step and commits: the block's ask opened, and a live
+// edit made before the close, which no version holds yet, saved at a new version of the spec (its
+// pending settlement's row gone). The close is held there (afterCloseSettlement), before its own
+// transaction opens. FENCEA's fence is raised to 3; released, the close's transaction is refused at
+// its step: the close answers 409 STALE_EPOCH, the issue stays open, and what the settlement
+// committed stays, the new version with the edit included.
 func TestARaiseBetweenTwoTransactionsKeepsTheFirst(t *testing.T) {
 	t.Parallel()
 	rig := newFenceRigOn(t, testServerOptions{settle: time.Hour})
@@ -1766,9 +1867,23 @@ func TestARaiseBetweenTwoTransactionsKeepsTheFirst(t *testing.T) {
 		t.Helper()
 		return countRows(t, rig.database, `select count(*) from doc_settlements_pending where artifact_id = $1`, spec)
 	}
+	const edited = "A line only the settlement saves."
+	if err := insertLiveBlocks(rig.database, rig.deps.Docs, spec, edited+"\n", model.Actor{Kind: "user", ID: brokerTestPerson}); err != nil {
+		t.Fatalf("edit the spec live: %v", err)
+	}
+	// savedEdit reports whether the spec's newest version holds the live edit.
+	savedEdit := func() bool {
+		t.Helper()
+		var markdown string
+		if err := rig.database.Pool.QueryRow(context.Background(), `
+			select coalesce(markdown, '') from artifact_versions where artifact_id = $1 order by number desc limit 1`, spec).Scan(&markdown); err != nil {
+			t.Fatalf("read the spec's newest version: %v", err)
+		}
+		return strings.Contains(markdown, edited)
+	}
 	asks := asksOf()
-	if rows := owed(); rows != 1 {
-		t.Fatalf("the spec owes %d settlements before the close, want the one its create left", rows)
+	if rows, at := owed(), versionsOf(); rows != 1 || at != versions || savedEdit() {
+		t.Fatalf("before the close the spec owes %d settlements at %d versions (edit saved: %t), want one owed at %d versions with the edit unsaved", rows, at, savedEdit(), versions)
 	}
 	reached := make(chan struct{})
 	released, release := heldUntilReleased(t)
@@ -1786,9 +1901,9 @@ func TestARaiseBetweenTwoTransactionsKeepsTheFirst(t *testing.T) {
 	}))
 	testwait.Receive(t, "the close to settle the spec", reached)
 	settledAsks := asksOf()
-	if settledAsks != asks+1 || owed() != 0 || versionsOf() != versions {
-		t.Fatalf("the close's settlement left the issue with %d asks and the spec owing %d settlements at %d versions, want %d asks, none owed, %d versions",
-			settledAsks, owed(), versionsOf(), asks+1, versions)
+	if settledAsks != asks+1 || owed() != 0 || versionsOf() != versions+1 || !savedEdit() {
+		t.Fatalf("the close's settlement left the issue with %d asks and the spec owing %d settlements at %d versions (edit saved: %t), want %d asks, none owed, %d versions, the newest holding the edit",
+			settledAsks, owed(), versionsOf(), savedEdit(), asks+1, versions+1)
 	}
 	requireFenceAnswer(t, "the raise to 3 between the settlement and the close", rig.serve(rig.raiseBy(t, "v1", fenceTestProject, 3)), fenceTestProject, 3)
 	release()
@@ -1801,9 +1916,9 @@ func TestARaiseBetweenTwoTransactionsKeepsTheFirst(t *testing.T) {
 	if status == "done" || closedAt != nil {
 		t.Errorf("the refused close left %s %s, closed at %v, want it open", issue.Key, status, closedAt)
 	}
-	if afterAsks, afterOwed, after := asksOf(), owed(), versionsOf(); afterAsks != settledAsks || afterOwed != 0 || after != versions {
-		t.Errorf("after the refused close the issue holds %d asks and the spec owes %d settlements at %d versions, want the settlement's %d asks, none owed, %d versions",
-			afterAsks, afterOwed, after, settledAsks, versions)
+	if afterAsks, afterOwed, after := asksOf(), owed(), versionsOf(); afterAsks != settledAsks || afterOwed != 0 || after != versions+1 || !savedEdit() {
+		t.Errorf("after the refused close the issue holds %d asks and the spec owes %d settlements at %d versions (edit saved: %t), want the settlement's %d asks, none owed, %d versions, the newest holding the edit",
+			afterAsks, afterOwed, after, savedEdit(), settledAsks, versions+1)
 	}
 	rig.requireChecksCounted(t, "the close", checks, map[string]int64{"request/passed": 1, "transaction/passed": 1, "transaction/stale_epoch": 1})
 }
@@ -1816,12 +1931,19 @@ func TestARaiseBetweenTwoTransactionsKeepsTheFirst(t *testing.T) {
 //     after the first check, the fence raised from 2 to 3, the admission's transaction is refused
 //     at its step, so the edit answers 409 STALE_EPOCH, the document is as it was and the queue
 //     holds no row of it.
-//   - writeNearCopyCheckApart's and insertRelatedChecks', the records of the near-copy gate and of
-//     the related-item check that an issue create writes once its own transaction has committed,
-//     POST /api/v1/issues by FENCEA's daemon: the create's transaction held at afterFenceGate makes
-//     a raise from 3 to 4 wait on the gate, which it takes the moment the create commits, so each
-//     record's transaction, which asks for the gate after, reads 4 and is refused at its step: the
-//     issue is created, and no near_copy_checks row and no related_checks row records its checks.
+//   - writeNearCopyCheckApart's, insertRelatedChecks' and persistSuggestions', the records of the
+//     near-copy gate, of the related-item check and of the issues the check offered, that an issue
+//     create writes once its own transaction has committed, POST /api/v1/issues by FENCEA's daemon:
+//     the create's transaction held at afterFenceGate makes a raise from 3 to 4 wait on the gate,
+//     which it takes the moment the create commits, so each record's transaction, which asks for
+//     the gate after, reads 4 and is refused at its step: the issue is created with the related
+//     issues it offered, and no near_copy_checks, related_checks or write_suggestions row records
+//     its checks.
+//     Then a create whose records' first attempts wait at the gate behind a raise from 4 to 5 held
+//     once it holds the gate (afterRaiseGate), past their bound, so each is retried in the
+//     background (retryRecord); released, the raise commits 5, and each retry, which takes the
+//     create's fence step over, reads 5 and is refused: no row of either commits after the raise
+//     returned.
 //
 // A control of each at the fence's own epoch, with no raise, stores the edit and the records, so
 // each refusal is the fence's.
@@ -1880,6 +2002,10 @@ func TestTheFenceStepOutlivesWithoutBeforeCommit(t *testing.T) {
 		t.Helper()
 		return countRows(t, rig.database, `select count(*) from near_copy_checks where issue_key = $1`, key)
 	}
+	suggested := func(key string) int64 {
+		t.Helper()
+		return countRows(t, rig.database, `select count(*) from write_suggestions where source_issue_key = $1`, key)
+	}
 	awaitBackgroundWrites(t, rig.served)
 	checks = rig.checkCounts(t)
 	control := createdIssue(t, "the daemon's create at the fence", rig.serve(create(t, "A create whose check is recorded", 3)))
@@ -1899,16 +2025,56 @@ func TestTheFenceStepOutlivesWithoutBeforeCommit(t *testing.T) {
 	raise := sentThrough(raiseServer, rig.raiseBy(t, "v1", fenceTestProject, 4))
 	awaitFenceLockWait(t, rig.database, raisePID, legion.FenceGateNamespace, "the raise to 4 while the create's transaction holds the gate", raise)
 	release()
-	overtaken := createdIssue(t, "the create a raise overtakes", testwait.Receive(t, "the create", created))
+	answered := testwait.Receive(t, "the create", created)
+	var offered struct {
+		Advice struct {
+			Suggestions struct {
+				Related []json.RawMessage `json:"related"`
+			} `json:"suggestions"`
+		} `json:"advice"`
+	}
+	if err := json.Unmarshal(answered.Body.Bytes(), &offered); err != nil || len(offered.Advice.Suggestions.Related) == 0 {
+		t.Fatalf("the create a raise overtakes answered %s, want the related issues it offered, whose record the raise must refuse", answered.Body.String())
+	}
+	overtaken := createdIssue(t, "the create a raise overtakes", answered)
 	requireFenceAnswer(t, "the raise to 4", testwait.Receive(t, "the raise to 4", raise), fenceTestProject, 4)
 	if rows := recorded(overtaken.Key); rows != 0 {
 		t.Errorf("the record of %s's check committed %d related_checks rows after the raise to 4 returned, want none", overtaken.Key, rows)
+	}
+	if rows := suggested(overtaken.Key); rows != 0 {
+		t.Errorf("the record of what %s's create offered committed %d write_suggestions rows after the raise to 4 returned, want none", overtaken.Key, rows)
 	}
 	if rows := gated(overtaken.Key); rows != 0 {
 		t.Errorf("the near-copy gate's record of %s committed %d near_copy_checks rows after the raise to 4 returned, want none", overtaken.Key, rows)
 	}
 	awaitBackgroundWrites(t, rig.served)
 	rig.requireChecksCounted(t, "the create a raise overtakes", checks,
+		map[string]int64{"request/passed": 1, "transaction/passed": 1, "transaction/stale_epoch": 3})
+
+	checks = rig.checkCounts(t)
+	raiseServer, raisePID = rig.oneConnectionServer(t)
+	reached, release = rig.step.arm(t)
+	created = rig.sent(create(t, "A create whose records are retried behind a raise", 4))
+	testwait.Receive(t, "the create's transaction to hold the gate", reached)
+	raiseHolds, commitRaise := rig.raise.arm(t)
+	raise = sentThrough(raiseServer, rig.raiseBy(t, "v1", fenceTestProject, 5))
+	awaitFenceLockWait(t, rig.database, raisePID, legion.FenceGateNamespace, "the raise to 5 while the create's transaction holds the gate", raise)
+	release()
+	testwait.Receive(t, "the raise to 5 to hold the gate", raiseHolds)
+	retried := createdIssue(t, "the create whose records are retried", testwait.Receive(t, "the create", created))
+	commitRaise()
+	requireFenceAnswer(t, "the raise to 5", testwait.Receive(t, "the raise to 5", raise), fenceTestProject, 5)
+	awaitBackgroundWrites(t, rig.served)
+	if rows := recorded(retried.Key); rows != 0 {
+		t.Errorf("the retried record of %s's check committed %d related_checks rows after the raise to 5 returned, want none", retried.Key, rows)
+	}
+	if rows := gated(retried.Key); rows != 0 {
+		t.Errorf("the near-copy gate's retried record of %s committed %d near_copy_checks rows after the raise to 5 returned, want none", retried.Key, rows)
+	}
+	if rows := suggested(retried.Key); rows != 0 {
+		t.Errorf("the record of what %s's create offered committed %d write_suggestions rows after the raise to 5 returned, want none", retried.Key, rows)
+	}
+	rig.requireChecksCounted(t, "the create whose records are retried", checks,
 		map[string]int64{"request/passed": 1, "transaction/passed": 1, "transaction/stale_epoch": 2})
 }
 

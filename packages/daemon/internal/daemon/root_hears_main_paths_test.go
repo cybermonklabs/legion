@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -115,7 +116,7 @@ func newMainPathRig(t *testing.T, wired bool) *mainPathRig {
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: mainPathProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: mainPathProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 1, mainPathProject, quietLogger())
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	// The hold of what a root architect's task names is the claim store's own write
@@ -147,6 +148,7 @@ func newMainPathRig(t *testing.T, wired bool) *mainPathRig {
 			acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + mainPathRoot}, nil
 			}},
+			owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 		},
 	}
 }
@@ -309,7 +311,7 @@ func (r *mainPathRig) machine() *supervise.Machine {
 // session that goes on running across the root's waits and parks.
 func (r *mainPathRig) launchArchitect() {
 	r.t.Helper()
-	machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: r.key, Issue: r.key,
+	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: r.key, Issue: r.key,
 		Role: claim.RoleArchitect, State: supervise.StateQueued}, "")
 	if err != nil {
 		r.t.Fatalf("create the architect claim: %v", err)

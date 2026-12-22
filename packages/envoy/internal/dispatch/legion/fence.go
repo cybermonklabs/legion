@@ -17,8 +17,8 @@ import (
 
 // The Legion fence (migration 20261202165325_legion_fences): each Legion daemon project has one,
 // the highest epoch a daemon leader of the project raised it to, 0 until a raise sets it. A write
-// of the project's daemon names its epoch (Legion-Epoch), and Dispatch
-// refuses an epoch below the fence (409 STALE_EPOCH) before the write has any effect, and again
+// of the project's daemon names its epoch (Legion-Epoch), or none while the fence is 0, and
+// Dispatch refuses an epoch below the fence (409 STALE_EPOCH) before the write has any effect, and again
 // before each transaction of the write that wrote commits (TransactionStep). A new leader raises
 // the fence before its first write (RaiseFence), and the raise returns only once no transaction
 // that passed its check under an older epoch can still commit. This file holds the fence's SQL:
@@ -28,8 +28,8 @@ import (
 type Fence struct {
 	Project string
 	Epoch   int64
-	// RaisedAt is when the raise that set the fence committed its transaction, by the database's
-	// clock, and RaisedBy the session that raised it.
+	// RaisedAt is when the raise that set the fence wrote it, holding the gate, just before its
+	// commit, by the database's clock, and RaisedBy the session that raised it.
 	RaisedAt *time.Time
 	RaisedBy *string
 }
@@ -54,14 +54,14 @@ const (
 	// take shared through priority_members_lock_shared() (migration
 	// 20261206010100_priority_members_fields), or exclusive in a transaction that also queued an
 	// exclusive recompute; each batch of the background fills takes it exclusive too. The trigger
-	// projects_made_private_reached takes store.SessionOwnerLock locks and writes
+	// projects_made_private_reached takes accessrule.SessionOwnerLock locks and writes
 	// session_reached_projects as request statements do, but it fires only on a project made private
 	// (access.SetVisibility), which no route writes. A writer waiting at the gate and a raise hold
 	// none of them, nor any lock that conflicts with one, so a raise waits for none of them, and no
 	// wait closes a cycle with a writer; a raise can wait behind a writer that holds the gate while
 	// that writer waits for one of them, held by a fill's batch or another writer's commit, up to
-	// RaiseLockTimeout. Two projects whose keys hash to one value share a gate, and wait only on each
-	// other's raise.
+	// RaiseLockTimeout. Two projects whose keys hash to one value share a gate: their writers never
+	// wait on each other, and a raise of either waits for the writers of both.
 	FenceGateNamespace int32 = 0x46454E43
 	// FenceActivationNamespace and FenceActivationKey are the two keys of the fence's activation
 	// lock ("FENA", 0): a raise takes it shared before it reads the registry for a process of a
@@ -147,8 +147,8 @@ func (e *FenceNotCheckedError) Error() string {
 }
 
 // ErrFenceBusy is a raise whose wait for one of its locks outlasted RaiseLockTimeout: a daemon
-// write's transaction held the gate, or a registration held the activation lock, for longer. The
-// raise changed nothing. The API answers it 503 FENCE_BUSY.
+// write's transaction or another raise held the gate, or a registration held the activation lock,
+// for longer. The raise changed nothing. The API answers it 503 FENCE_BUSY.
 var ErrFenceBusy = errors.New("the raise of the Legion fence waited longer than its bound for a lock")
 
 // selectFence is ReadFence's statement: the one row of the project's fence, by its primary key.
@@ -223,8 +223,9 @@ func RaiseAnswersAtOnce(epoch, fence int64) bool {
 // A refusal rolls the transaction back before its COMMIT (store.RolledBackBeforeCommit). "Wrote"
 // is txid_current_if_assigned() alone, so a transaction that only took a row lock (SELECT ... FOR
 // UPDATE) counts as one that wrote: a read-only snapshot cannot take one. count, which may be nil,
-// is called once for each transaction that wrote, with its outcome and, for OutcomeStaleEpoch
-// alone, the refusal.
+// is called once for each transaction that wrote and whose step read the fence, with its outcome
+// and, for OutcomeStaleEpoch alone, the refusal; a step that fails at the gate or the read (its
+// context ended, the database refused it) returns that error and counts nothing.
 func TransactionStep(project string, epoch int64, count func(outcome string, stale *StaleEpochError), testAfterGate func()) store.BeforeCommit {
 	counted := func(outcome string, stale *StaleEpochError) {
 		if count != nil {
@@ -285,10 +286,12 @@ const (
 	raiseGate        = `select pg_advisory_xact_lock($1, hashtext($2::text))`
 	// raiseWrite writes the raised epoch, and changes nothing where the stored fence is at or
 	// above it already: the raise reads the fence under the gate first, so it writes only above it.
+	// Its time is clock_timestamp(), the time of the write under the gate; now() is the start of
+	// the raise's transaction, before its wait for the gate.
 	raiseWrite = `
-		insert into legion_fences (project_key, epoch, raised_by) values ($1, $2, $3)
+		insert into legion_fences (project_key, epoch, raised_at, raised_by) values ($1, $2, clock_timestamp(), $3)
 		on conflict (project_key) do update
-			set epoch = excluded.epoch, raised_at = now(), raised_by = excluded.raised_by
+			set epoch = excluded.epoch, raised_at = excluded.raised_at, raised_by = excluded.raised_by
 			where legion_fences.epoch < excluded.epoch
 		returning epoch, raised_at, raised_by`
 )
@@ -312,8 +315,8 @@ const (
 //
 // A wait that outlasts its bound (55P03 lock_not_available) answers ErrFenceBusy, and the raise
 // changes nothing. A raise of one project takes no lock of another's, but a gate two projects'
-// keys share. RaiseFence is the one writer of legion_fences outside the migrations
-// (TestOnlyTheRaiseWritesTheFence).
+// keys share. RaiseFence is the one writer of legion_fences outside the migrations (the
+// fencewriter analyzer, under internal/lint).
 func RaiseFence(ctx context.Context, pool *store.Pool, project string, epoch int64, by string, testAfterGate func()) (RaiseResult, error) {
 	// failed is the raise's answer to err, which names the step that failed: ErrFenceBusy beside
 	// it where that step's lock wait outlasted RaiseLockTimeout.

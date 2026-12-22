@@ -166,8 +166,8 @@ type searchRecordsQuery struct {
 
 // searchRecordRead is one item of the read: one search's record, every column of its row as the
 // record holds it (search_record.go), with what the read adds beside them: less_embed_us, the
-// search's time less its query embedding's step; real_caller (realCallerSQL); the ranked results,
-// and the hits a person opened from it, oldest first.
+// search's time less the time it waited for its query embedding (read); real_caller
+// (realCallerSQL); the ranked results, and the hits a person opened from it, oldest first.
 type searchRecordRead struct {
 	ID              string                `json:"id"`
 	SearchedAt      time.Time             `json:"searched_at"`
@@ -292,7 +292,7 @@ func positionRefusalCode(r *http.Request) apicode.Code {
 // records the window and the filters keep and the caller may see, by position
 // (pageOfSearchRecords), each with its results and opened hits as the caller may see them
 // (readSearchRecordItems), and the exact total of those records, whatever the position. What the
-// caller sees is resolved once, from its credential (access.Resolve), for all three steps: the
+// caller sees is the request's one read of it (viewerAt), for all three steps: the
 // check of after, the page, and its items. An after above the newest record the caller may see
 // (searchRecordsReach, under searchRecordSeenSQL) is refused, as every log refuses one above the
 // last position it has written.
@@ -317,7 +317,7 @@ func (s *server) listSearchRecords(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	viewer, err := access.Resolve(r.Context(), s.deps.Store.Pool, caller)
+	viewer, err := s.viewerAt(r.Context(), caller)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -476,7 +476,10 @@ func (row *searchRecordRow) targets() []any {
 }
 
 // read is the record a row of a record holds, its results by rank and no opened hit yet; each
-// column the table holds not null is read as it is, and the read adds less_embed_us.
+// column the table holds not null is read as it is, and the read adds less_embed_us: total_us less
+// the time the search waited on its query embedding, which is embed_us where the search embedded
+// before its statement, and its embed_wait step where it embedded beside its BM25 read
+// (queryEmbedding), whose embedding's own time overlaps the read's.
 func (row *searchRecordRow) read() (searchRecordRead, error) {
 	record := searchRecordRead{
 		ID: *row.id, SearchedAt: *row.searchedAt, Source: *row.source, CallerKind: *row.callerKind,
@@ -487,14 +490,16 @@ func (row *searchRecordRow) read() (searchRecordRead, error) {
 		HTTPStatus: row.httpStatus, PipelineVersion: *row.pipeline, RealCaller: *row.realCaller,
 		Results: make([]searchRecordResult, len(row.kinds)), OpenedHits: []searchRecordOpening{},
 	}
-	if row.embedUS != nil {
-		record.LessEmbedUS -= *row.embedUS
-	}
 	if err := json.Unmarshal(row.filters, &record.Filters); err != nil {
 		return searchRecordRead{}, fmt.Errorf("decode the filters of search record %s: %w", record.ID, err)
 	}
 	if err := json.Unmarshal(row.steps, &record.Steps); err != nil {
 		return searchRecordRead{}, fmt.Errorf("decode the steps of search record %s: %w", record.ID, err)
+	}
+	if wait := slices.IndexFunc(record.Steps, func(step searchStep) bool { return step.Name == searchStepEmbedWait }); wait >= 0 {
+		record.LessEmbedUS -= record.Steps[wait].US
+	} else if row.embedUS != nil {
+		record.LessEmbedUS -= *row.embedUS
 	}
 	for index := range row.kinds {
 		record.Results[index] = searchRecordResult{Rank: record.PageOffset + index + 1,

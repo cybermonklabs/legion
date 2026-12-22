@@ -121,6 +121,9 @@ type Term struct {
 	Name, Definition, Where  string
 	NameHeld, DefinitionHeld Held
 	DefinitionNotes          []*Footnote
+	// Issue is the issue whose document holds the definition, which a finding that names this
+	// term's place carries (Finding.Issue); empty where the caller names none.
+	Issue string `json:"-"`
 }
 
 type Context struct {
@@ -150,7 +153,10 @@ type Input struct {
 
 // Finding is one break of the form: the text, by its node, kind and place, the rule it breaks,
 // the detail of the break and the start of the text. The detail is the rule's words at the place
-// of the break, which a refusal writes as the finding.
+// of the break, which a refusal writes as the finding. Issue is the issue of the other document
+// the finding names beside its own, which a reader's hold judges it by: the issue of a definition
+// it says already defines the term, or of an approved version it says Dispatch cannot read; empty
+// for a finding that names no other document.
 type Finding struct {
 	Node    string `json:"node"`
 	Kind    Kind   `json:"kind"`
@@ -158,6 +164,7 @@ type Finding struct {
 	Rule    Rule   `json:"rule"`
 	Detail  string `json:"detail"`
 	Excerpt string `json:"excerpt"`
+	Issue   string `json:"-"`
 }
 
 const excerptRunes = 160
@@ -192,7 +199,7 @@ func Check(ctx context.Context, c Context, in Input) ([]Finding, error) {
 		for _, broken := range found {
 			findings = append(findings, Finding{
 				Node: text.Node, Kind: text.Kind, Where: text.Where,
-				Rule: broken.rule, Detail: broken.detail, Excerpt: excerpt(text.Body),
+				Rule: broken.rule, Detail: broken.detail, Excerpt: excerpt(text.Body), Issue: broken.issue,
 			})
 		}
 	}

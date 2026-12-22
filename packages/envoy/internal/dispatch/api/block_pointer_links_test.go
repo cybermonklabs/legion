@@ -21,8 +21,8 @@ import (
 // does not hold - claim - writes these so the store holds what the swapped-in schema declares:
 // graph_edges' tuple arm reads a pointer's allowed targets from that attribute node
 // (block_pointer_targets), and a stamped pointer row is answered by that arm, so without the node
-// the arm finds no limit at all. It is docs' helper of the same name: graphstore's
-// TestEveryStoreWriteCallSiteIsListed refuses a raw write of the store outside a test file, so
+// the arm finds no limit at all. It is docs' helper of the same name: the code-rule analyzer
+// storewriters (internal/lint/storewriters) refuses a raw write of the store outside a test file, so
 // the two packages cannot share it through pmdoctest.
 func seedPointerAttribute(t *testing.T, database *store.Store, typeName, attrName string, targets []string) {
 	t.Helper()
@@ -138,8 +138,9 @@ func testASavedBlockPointerIsALinkNamedByItsAttribute(t *testing.T) {
 // A pointer and a prose citation of one target are separate edges, each from the block holding
 // it: the claim's serves and supports edges from the claim, and the mention from the claim's
 // paragraph. Dropping the prose keeps the pointer's edge as it was first written.
+//
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process (pmdoctest.UseBlockSchema).
 func TestAPointerAndAProseCitationOfOneTargetAreTwoEdges(t *testing.T) {
-	// Not parallel: it swaps pmdoc's block schema for the whole process (pmdoctest.UseBlockSchema).
 	pmdoctest.UseBlockSchema(t, pmdoctest.BlockPointerSchema(pmdoc.BlockAttributes{
 		{Name: "serves", BlockAttributeSchema: pmdoc.BlockAttributeSchema{Kind: pmdoc.BlockAttributeBlockList, Targets: []string{"requirement"}}},
 		{Name: "supports", BlockAttributeSchema: pmdoc.BlockAttributeSchema{Kind: pmdoc.BlockAttributeBlockList}},

@@ -14,13 +14,13 @@ import (
 // package reaches it: a missing issue's comments are 404 ISSUE_NOT_FOUND; the route tour's
 // missing-objects subtest covers every route whose path names an object Dispatch stores; a raise
 // of a missing project's Legion fence, whose {key} that subtest leaves out, is 403 to every
-// caller and never 404; a route whose path names a session, and the app-installation read, answer
-// as /api/v1 does; and a parent loop and a dependency loop are declared with one code and answer
-// it, each sent to PATCH /api/v2/issues/{key}. The document's code list equalling the declared
-// codes is TestTheV2DocumentListsEveryCodeItCanAnswer (openapi_test.go), which leaves out every
-// code only /api/v1 answers; one condition with one code is TestOneConditionOneCode; the unknown
-// path, /auth/callback and the origin guard are TestAuthAndOriginRefusalsCarryACode in the routes
-// package.
+// caller and never 404 while no project is private; a route whose path names a session, and the
+// app-installation read, answer as /api/v1 does; and a parent loop and a dependency loop are
+// declared with one code and answer it, each sent to PATCH /api/v2/issues/{key}. The document's
+// code list equalling the declared codes is TestTheV2DocumentListsEveryCodeItCanAnswer
+// (openapi_test.go), which leaves out every code only /api/v1 answers; one condition with one
+// code is TestOneConditionOneCode; the unknown path, /auth/callback and the origin guard are
+// TestAuthAndOriginRefusalsCarryACode in the routes package.
 func TestV2Refusals(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -61,7 +61,10 @@ func TestV2Refusals(t *testing.T) {
 		// resolves to nothing (withinProjectScope), and the raise's caller check answers every
 		// other caller 403 FENCE_WRITER before anything reads the project
 		// (refuseFenceRaiseByAnother), so no caller is answered a 404. The daemon's token here is
-		// the missing project's own, the one caller the raise of an existing project admits.
+		// the missing project's own, the one caller the raise of an existing project admits. That
+		// holds while no project is private, as in this tour: once one is, the sight gate answers
+		// a person, who no longer sees every row, the 404 PROJECT_NOT_FOUND of a project nobody
+		// holds before either check (sightPath), and leaves the daemon's token to the project check.
 		const missing = "NOPE"
 		route := tour.requireMounted(t, http.MethodPut, "/projects/{key}/legion/fence")
 		person := tourRequest{Path: map[string]string{"key": missing}, Body: map[string]any{"epoch": 1}, As: tourPerson("alice")}
@@ -158,13 +161,15 @@ func TestV2Refusals(t *testing.T) {
 // {session_id} (ruling A), the {owner}/{repo} of the app-installation and forward-merge reads
 // (ruling A), of the snippet read and of a PUT that creates the repository row, the {id} of a
 // plan's PUT, which creates the plan whatever id it names (a plan write names its whole identity,
-// so no plan is missing to it), a mark's {kind}, and the {key} of a raise of the Legion fence
-// (routeRow.RaisesFence), which answers no caller a 404: a missing project is the project check's
-// 403 PROJECT_SCOPE to the daemon's token, which names one project, and the raise's caller check's
-// 403 FENCE_WRITER to every other caller, as the subtest "a raise of a missing project's fence is
-// 403 to every caller" holds. The snippet read answers a repository no project of the reader's
-// names 200 with no snippet, as it answers every link it draws no lines of, so that no answer tells
-// a reader which repositories Dispatch's projects name (github_snippet.go).
+// so no plan is missing to it), the key below the issue of an attestation's PUT, which creates the
+// attestation whatever key it names for the same reason, a mark's {kind}, and the {key} of a raise
+// of the Legion fence (routeRow.RaisesFence), which answers no caller a 404: a missing project is
+// the project check's 403 PROJECT_SCOPE to the daemon's token, which names one project, and the
+// raise's caller check's 403 FENCE_WRITER to every other caller, as the subtest "a raise of a
+// missing project's fence is 403 to every caller" holds. The snippet read answers a repository no
+// project of the reader's names 200 with no snippet, as it answers every link it draws no lines
+// of, so that no answer tells a reader which repositories Dispatch's projects name
+// (github_snippet.go).
 // The {id} of a deploy run names a run Dispatch mirrors from the deployment's deploy repository,
 // which answers DEPLOY_RUN_NOT_FOUND where Dispatch holds none (R7).
 func namesAStoredObject(route apiRoute, wildcard string) bool {
@@ -176,6 +181,8 @@ func namesAStoredObject(route apiRoute, wildcard string) bool {
 		route.Method == http.MethodPut):
 		return false
 	case wildcard == "id" && route.Method == http.MethodPut && strings.HasSuffix(route.Pattern, "/plans/{id}"):
+		return false
+	case wildcard != "key" && route.Method == http.MethodPut && strings.Contains(route.Pattern, "/attestations/{generation}/"):
 		return false
 	case wildcard == "kind" && strings.Contains(route.Pattern, "/marks/{kind}/{id}"):
 		return false

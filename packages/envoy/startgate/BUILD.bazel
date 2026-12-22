@@ -1,0 +1,41 @@
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+
+# gazelle:build_tags natslive
+
+go_library(
+    name = "startgate",
+    srcs = ["startgate.go"],
+    importpath = "github.com/sjawhar/envoy/startgate",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "startgate_test",
+    srcs = [
+        "startgate_live_test.go",
+        "startgate_test.go",
+    ],
+    embed = [":startgate"],
+    deps = [
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "@com_github_docker_docker//api/types/container",
+        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
+    ],
+)
+
+# The tests of startgate_test's //go:build natslive file, in its build with that tag. They start
+# containers of testnats.HubImage through testcontainers (startgate_live_test.go).
+# keep
+go_tagged_test(
+    name = "startgate_natslive_test",
+    of = "startgate_test",
+    deadline = 600,
+    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    tag = "natslive",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)

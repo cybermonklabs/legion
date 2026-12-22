@@ -1,3 +1,4 @@
+import { TradeUnansweredError } from "@legion/cipher-client/token-errors";
 import {
   BUS_UNANSWERED_PREFIX,
   DELIVERY_DUPLICATE_WINDOW_HOURS,
@@ -10,6 +11,7 @@ import {
   LISTENER_CALL_TIMEOUT_MS,
   MESSAGE_NOT_SENT_PREFIX,
   MINTED_DEDUPE_KEY_PATTERN,
+  normalizeSubscriptionTopic,
 } from "@legion/contracts";
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
@@ -19,7 +21,7 @@ import { z } from "zod";
 import { credentialDeadline, type RequestCredential } from "./bearer";
 import { messageFor, reachedNothing } from "./errors";
 import { bodyForText, redirectOrigin, SentTokens, type Tokens } from "./excerpt";
-import { machineID } from "./machine";
+import { machineID, machineLabel } from "./machine";
 import type { TmuxPlace } from "./tmux-place";
 
 /** What names the listener's URL in a text where the URL does not parse (`requestForText`). The
@@ -120,6 +122,9 @@ const SessionWireSchema = z.object({
   // Optional here only for a listener predating the field — the live listener always fills it in,
   // falling back to machine_id itself (session.SessionEntry.HostOrMachine).
   host: z.string().optional(),
+  // The machine a person finds the session under, as its registration named it (machineLabel());
+  // absent for a session whose launch named none, and from a listener predating the field.
+  machine_label: z.string().optional(),
   dir: z.string(),
   port: z.number().int(),
   title: z.string(),
@@ -363,7 +368,9 @@ export type EnvoyClientConfig = {
   readonly timeoutMs?: number;
   /** Whether a request that failed with a network error or a 5xx is sent once more, after a
    * uniform draw from 125 to 250 ms. Default true; false for a best-effort read that must not
-   * hold its caller past one timeout. */
+   * hold its caller past one timeout; with it off, the one attempt is the call's last, and a trade
+   * still unanswered then goes without the credential unless the caller makes the call again
+   * itself (`RequestOptions.lastWord`). */
   readonly retry?: boolean;
   /** The retry wait's draw from 0 to 1, Math.random unless a test supplies its own. */
   readonly retryDraw?: () => number;
@@ -395,7 +402,8 @@ export type EnvoyClientConfig = {
   /**
    * Asked, as an attempt is about to go to the listener with no credential, for the notice of
    * that attempt, and told why: the credential could not be minted in the attempt's time (a broker
-   * trade that failed, or one still waiting when its share ended), or there is none
+   * trade that failed, a registration still pending when its share ended, or, on its caller's
+   * last word, a trade still unanswered then), or there is none
    * (`noCredential`). It is given the session the call acts for where the call names one
    * (`RequestOptions.actingSession`), and fixes the session it counts the attempt to then, before
    * the request leaves. The notice it answers is given once the request may have reached the
@@ -614,6 +622,8 @@ export type SubscribeInput = {
   readonly sessionID: string;
   readonly directory: string;
   readonly topics: readonly string[];
+  /** The caller already expanded its topics and removed individual entries it no longer follows. */
+  readonly exactTopics?: boolean;
   /** Always 0: the listener refuses a registration whose port is above 0, naming the field. */
   readonly port: number;
   readonly title: string;
@@ -661,6 +671,12 @@ export function newClientInstanceID(): string {
 export type UnsubscribeInput = {
   readonly sessionID: string;
   readonly topics: readonly string[];
+  /** The caller already expanded the topics and removed entries another subscriber still uses. */
+  readonly exactTopics?: boolean;
+  /** Canonical names and their exact short keys from this session's registry row. */
+  readonly shortRegistryKeys?: ReadonlyMap<string, string> | undefined;
+  /** Verbatim registry keys to remove without adding their full names. */
+  readonly exactShortKeys?: Iterable<string> | undefined;
   /**
    * The client instance handing these interests back: the same id its registration carries
    * ({@link SubscribeInput.clientInstanceID}). The listener frees only the role claims that
@@ -679,17 +695,24 @@ export type UnsubscribeInput = {
 };
 
 /**
- * The concrete subjects a registration carries for each topic: a `<base>.>` wildcard, and its
- * base as a subject of its own, since `<base>.>` matches nothing published on the base itself.
+ * The concrete subjects a registration carries for each topic, using the listener's canonical
+ * spelling: a `<base>.>` wildcard and its base, since `<base>.>` matches nothing on the base.
  * The base is carried whether or not the stream subjects this build was compiled with capture it:
  * the listener judges that on a fresh read of the deployed stream's subjects, which a newer build
  * may have widened, and keeps a base nothing captures yet in the session's row and consumer filter
  * with a warning (`registrationTopics` in `stream-topics.ts`).
+ * Configuration readers may keep the user's spelling; validation still checks the wire subject.
  */
-export function expandSubscriptionTopics(topics: readonly string[]): readonly string[] {
+export function expandSubscriptionTopics(
+  topics: readonly string[],
+  options?: { readonly preserveSpelling?: boolean }
+): readonly string[] {
+  const preserveSpelling = options?.preserveSpelling === true;
   const expanded = new Set<string>();
-  for (const topic of topics) {
-    const base = topic.endsWith(".>") ? topic.slice(0, -2) : undefined;
+  for (const supplied of topics) {
+    const wireTopic = normalizeSubscriptionTopic(supplied);
+    const topic = preserveSpelling ? supplied : wireTopic;
+    const base = wireTopic.endsWith(".>") ? wireTopic.slice(0, -2) : undefined;
     if (base === undefined || base.includes("*") || base.includes(">")) {
       expanded.add(topic);
       continue;
@@ -700,7 +723,7 @@ export function expandSubscriptionTopics(topics: readonly string[]): readonly st
         `cannot expand Envoy wildcard topic "${topic}": its concrete base must have at least two non-empty segments`
       );
     }
-    expanded.add(base);
+    expanded.add(preserveSpelling ? supplied.slice(0, -2) : base);
     expanded.add(topic);
   }
   return [...expanded];
@@ -1284,6 +1307,13 @@ type RequestOptions = {
   /** Whether the call names the key-taken answer as one it reads (`READS_HEADER`): a send or a
    *  publish that names its source session. */
   readonly readsKeyTaken?: boolean;
+  /**
+   * Whether the call's last attempt is its caller's last word: `false` for a caller that makes
+   * the call again itself while its own budget fits another round (`setRole`'s conditional
+   * rounds), so a trade still unanswered holds that attempt back too (`attemptOnce`). Unset, the
+   * call's last attempt is the last word.
+   */
+  readonly lastWord?: boolean;
 };
 
 /** One attempt's outcome: the listener's status and body; no answer, and why; nothing that
@@ -1353,7 +1383,8 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     init: RequestInit,
     deadlineMs: number,
     actingSession: string | undefined,
-    refusedByStop: () => boolean
+    refusedByStop: () => boolean,
+    lastWord: boolean
   ): Promise<AttemptOutcome> => {
     // The stop gate, read before the attempt starts and again after its credential's wait, the
     // last wait before the request is sent. Both reads are synchronous, so the request still
@@ -1374,9 +1405,9 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     // One deadline for the whole attempt, `deadlineMs` (the listener's 5 s), and the credential
     // waits on all of it but the request's reserve (`credentialDeadline`: 4 s of 5, the request
     // 1 s). A broker credential that hands over its live token when its wait ends leaves the
-    // request that second to be sent and answered; one still waiting then (a pod's missing
-    // registration, a broker that does not answer) stops, and the request goes without it in that
-    // second, as a credential that could not mint at all does.
+    // request that second to be sent and answered; one still waiting then stops. A pod's missing
+    // registration goes without it in that second, as a credential that could not mint at all does;
+    // a trade the broker has not answered yet does so only on its caller's last word (below).
     const deadline = AbortSignal.timeout(deadlineMs);
     const waited = credentialDeadline(deadline, deadlineMs);
     try {
@@ -1391,10 +1422,19 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       } catch (error) {
         unminted = error;
       }
-      // Only the attempt's own deadline leaves nothing to send: the attempt sent nothing, and
-      // fails in the credential's own words (a pending registration names its session).
+      // The attempt's own deadline leaves nothing to send: the attempt sent nothing, and fails in
+      // the credential's own words (a pending registration names its session).
       if (unminted !== undefined && deadline.aborted) return { notSent: unminted };
       if (refusedByStop()) return { stopping: true };
+      // A trade still under way when the credential's share ended is a credential on its way,
+      // not one this machine lacks or the broker refused: a process's first trade, or the first
+      // after its token lapsed, can take a little over a share (a person's trade renews their
+      // identity token at the issuer before the broker answers). So the attempt sends nothing,
+      // and the next one waits on the same trade. The attempt that is its caller's last word (the
+      // call's last, unless the caller makes the call again itself: `RequestOptions.lastWord`)
+      // goes without it, so a broker that never answers still leaves a listener that asks for no
+      // credential its calls.
+      if (unminted instanceof TradeUnansweredError && !lastWord) return { notSent: unminted };
       sent.note(presented);
       for (const [name, value] of Object.entries(presented ?? {})) headers.set(name, value);
       if (presented === undefined) {
@@ -1475,12 +1515,14 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     let lastEnd: (() => unknown) | undefined;
     for (let attempt = 0; attempt < tries; attempt += 1) {
       options.onAttempt?.();
+      const lastAttempt = attempt + 1 >= tries;
       const outcome = await attemptOnce(
         url,
         init,
         options.timeoutMs ?? timeoutMs,
         options.actingSession,
-        refusedByStop
+        refusedByStop,
+        lastAttempt && options.lastWord !== false
       );
       if ("stopping" in outcome) {
         // A retry the gate refused after an attempt was sent ends the call as its retries running
@@ -1542,7 +1584,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         end = () => (error.reason === undefined ? (busUnanswered ?? error) : error);
       }
       lastEnd = end;
-      if (attempt + 1 < tries) {
+      if (!lastAttempt) {
         await waitForRetry(Math.round(retryDelayMs / 2 + (retryDraw() * retryDelayMs) / 2));
         continue;
       }
@@ -1570,7 +1612,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
   const subscribeBody = (input: SubscribeInput) => ({
     session_id: input.sessionID,
     dir: input.directory,
-    topics: expandSubscriptionTopics(input.topics),
+    topics: input.exactTopics ? input.topics : expandSubscriptionTopics(input.topics),
     port: input.port,
     title: input.title,
     ...(input.capabilities === undefined ? {} : { capabilities: input.capabilities }),
@@ -1589,6 +1631,8 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     // subscription names, else the one it registered through; only the owner relays the
     // session's consumer, and any other listener leaves inbox messages to it silently.
     host: machineID(),
+    // JSON.stringify drops an undefined member, so a launch that names no label sends no key.
+    machine_label: machineLabel(),
     // The pane this session sits in (`readTmuxPlace`), beside the machine holding it. Omitted
     // when the caller reports none, which clears the place the listener holds for this session
     // rather than keeping it: the listener's entry is built fresh from this body, so a session
@@ -1605,12 +1649,25 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     call: "unsubscribe" | "handBack",
     input: UnsubscribeInput
   ): Promise<void> => {
+    const topics = input.exactTopics ? input.topics : expandSubscriptionTopics(input.topics);
+    let shortKeys = input.exactShortKeys === undefined ? undefined : new Set(input.exactShortKeys);
+    // An empty exact-only removal must not become a deregistration.
+    if (topics.length === 0 && shortKeys?.size === 0) return;
+    if (input.shortRegistryKeys !== undefined) {
+      for (const topic of topics) {
+        const key = input.shortRegistryKeys.get(topic);
+        if (key !== undefined) {
+          shortKeys ??= new Set();
+          shortKeys.add(key);
+        }
+      }
+    }
     await post(
       call,
       "/v1/interests/unsubscribe",
       {
         session_id: input.sessionID,
-        topics: expandSubscriptionTopics(input.topics),
+        topics: shortKeys === undefined ? topics : [...topics, ...shortKeys],
         // The process handing the interests back, omitted when the caller names none so an
         // older listener sees an unchanged body. The listener frees the role claims naming
         // this process and no others, and forces none.
@@ -1839,6 +1896,8 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         } else {
           // Thirty seconds covers a short listener restart. Each attempt has at most five
           // seconds; the doubling wait is capped at two seconds and at the remaining budget.
+          const ROUND_MS = 5_000;
+          const ROUND_WAIT_MAX_MS = 2_000;
           const deadline = performance.now() + 30_000;
           let wait = 250;
           for (;;) {
@@ -1854,7 +1913,10 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
                   actingSession: input.sessionID,
                   retry: false,
                   afterUnanswered: conditioned,
-                  timeoutMs: Math.min(timeoutMs, remaining, 5_000),
+                  timeoutMs: Math.min(timeoutMs, remaining, ROUND_MS),
+                  // A round held for a trade still unanswered is not sent and is made again, so
+                  // it is held while the budget fits two more rounds and their longest wait.
+                  lastWord: remaining <= 2 * ROUND_MS + ROUND_WAIT_MAX_MS,
                   onUnanswered: () => {
                     unanswered = true;
                   },
@@ -1890,7 +1952,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
               if (left <= 0) throw error;
               await waitForRetry(Math.min(wait, left));
               if (performance.now() >= deadline) throw error;
-              wait = Math.min(wait * 2, 2_000);
+              wait = Math.min(wait * 2, ROUND_WAIT_MAX_MS);
             }
           }
         }

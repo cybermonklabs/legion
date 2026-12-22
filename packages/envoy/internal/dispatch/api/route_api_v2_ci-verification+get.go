@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -10,9 +11,11 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/ci-verification", Auth: authAny,
 		Read: readNoHistory,
+		// Its one statement over the issue binds the caller's viewer (ciVerificationIssueVisible).
+		Sight: sightFiltered,
 		Description: "Read one pull-request head's CI verification stamp from the listener's CI record bucket. " +
 			"issue, owner, repo, number and sha are required: a visible issue, a GitHub repository, a positive " +
-			"pull-request number and a 40-character lowercase hex head commit. The caller's current project " +
+			"pull-request number and a head commit of " + commitid.Words + ". The caller's current project " +
 			"visibility must include the issue, whose effective repository (its own, its nearest ancestor's or " +
 			"its project's default) must match owner/repo before any CI record is read. " +
 			"The match ignores case; the record is read under owner/repo as written, since record keys keep " +

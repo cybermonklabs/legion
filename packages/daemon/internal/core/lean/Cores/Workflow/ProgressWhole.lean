@@ -1,0 +1,123 @@
+import Cores.Workflow.Progress
+
+/-!
+# The invariant over a fact's acts and its close, for any step function
+
+The parts of guarantee 1 (`ProgressStated.lean`) that read no `Kept`: every event keeps the invariant within a fact
+(`AllEventsKeep`, and `allEventsKeep_step` for the copy's `step` from each kind it reads), so with every write of the
+engine (`WriteKeeps`) a fact's acts keep it (`acts_keep`), and so does its close (`close_inv`): the `Settle`, the
+engine's acts at the end of its apply and every hand-off they queued (`mid`), `AgentAvailable` with no start owed, then
+the engine's acts after it (`post`; `closeFact`, `Fact.lean`), whose acts meet the same contract as a fact's.
+`CloseProgress` is the close's next move without `Kept`, which `ProgressCloseCx` refutes; the guarantee's close part is
+`Close.CloseProgressKept` (`ProgressCloseWhole.lean`), and `ProgressFact.lean` puts the parts together.
+-/
+
+namespace Workflow
+namespace Progress
+
+/-- Every event keeps the invariant within a fact, wherever its contract holds. -/
+def AllEventsKeep (stepFn : State → Event → State × List Effect) : Prop :=
+  ∀ (e : Event) (s : State) (P : List (String × Int64)), InvAt P s → EventOK s e →
+    IdsPositive (stepFn s e).2 → InvAt (pendAfter P e) (stepFn s e).1
+
+/-- The close leaves a next move for each open task of an issue that wants agents, from a state that keeps the
+invariant to one that keeps it, where the state its `AgentAvailable` reads keeps it too (`close_inv_mid`). -/
+def CloseProgress (stepFn : State → Event → State × List Effect) : Prop :=
+  ∀ (reaches : Notice → Prop) (s : State) («at» : Core.Time) (mid post : List Act), Inv s →
+    Inv (runActs stepFn (stepFn s (NewSettle «at»)).1 mid) →
+    Inv (closeFact stepFn s «at» mid post) → CloseOK stepFn «at» mid post s →
+    (∀ t n, NoticeOwed (closeFact stepFn s «at» mid post) t n → reaches n) →
+    Progressing reaches (closeFact stepFn s «at» mid post)
+
+theorem inv_iff_invAt (s : State) : Inv s ↔ InvAt [] s := Iff.rfl
+
+theorem eventOK_settle (s : State) («at» : Core.Time) : EventOK s (NewSettle «at») := by
+  unfold EventOK
+  simp [NewSettle, EventSettle, EventAwaitAgent, EventDelivered, EventReport, EventPullRequest]
+
+theorem eventOK_agentAvailable (s : State) («at» : Core.Time) (g : Int64) : EventOK s (NewAgentAvailable «at» g) := by
+  unfold EventOK
+  simp [NewAgentAvailable, EventAgentAvailable, EventAwaitAgent, EventDelivered, EventReport, EventPullRequest]
+
+theorem pendAfter_settle («at» : Core.Time) : pendAfter [] (NewSettle «at») = [] := by
+  simp [pendAfter, NewSettle, EventSettle, EventAwaitAgent, EventSettleStart]
+
+theorem pendAfter_agentAvailable (P : List (String × Int64)) («at» : Core.Time) (g : Int64) :
+    pendAfter P (NewAgentAvailable «at» g) = P := by
+  simp [pendAfter, NewAgentAvailable, EventAgentAvailable, EventAwaitAgent, EventSettleStart]
+
+/-- Acts that meet the contract on acts keep the invariant, and end with no start owed and `final` of their result. -/
+theorem acts_keep {stepFn : State → Event → State × List Effect} (hE : AllEventsKeep stepFn) (hW : WriteKeeps)
+    {guard : State → Act → Prop} {final : State → Prop} :
+    ∀ (acts : List Act) (s : State) (P : List (String × Int64)), InvAt P s → ActsOK stepFn guard final s P acts →
+      Inv (runActs stepFn s acts) ∧ final (runActs stepFn s acts)
+  | [], s, P, h, hF => by
+    obtain ⟨hP, hf⟩ := hF
+    subst hP
+    exact ⟨h, hf⟩
+  | .event e :: acts, s, P, h, hF => by
+    obtain ⟨-, hok, hid, hF⟩ := hF
+    exact acts_keep hE hW acts (stepFn s e).1 (pendAfter P e) (hE e s P h hok hid) hF
+  | .write s' :: acts, s, P, h, hF => by
+    obtain ⟨-, Q, R, hw, hc, hn, ho, hF⟩ := hF
+    exact acts_keep hE hW acts s' ((P ++ Q).filter fun p => p ∉ R) (hW s s' P Q R h hw hc hn ho) hF
+
+/-- The state the close's `AgentAvailable` reads keeps the invariant: the `Settle`, then the engine's acts before it,
+which give every start they owe. -/
+theorem close_inv_mid {stepFn : State → Event → State × List Effect} (hE : AllEventsKeep stepFn) (hW : WriteKeeps)
+    (s : State) («at» : Core.Time) (mid post : List Act) (h : Inv s) (hC : CloseOK stepFn «at» mid post s) :
+    Inv (runActs stepFn (stepFn s (NewSettle «at»)).1 mid) := by
+  obtain ⟨h1, hM⟩ := hC
+  have a1 := hE (NewSettle «at») s [] h (eventOK_settle s «at») h1
+  rw [pendAfter_settle] at a1
+  exact (acts_keep hE hW mid _ [] a1 hM).1
+
+/-- The close keeps the invariant: its `Settle`, the engine's acts before its `AgentAvailable`, which give every start they
+owe (`InvAt` between them, `Inv` at their end), the `AgentAvailable`, and the engine's acts after it. -/
+theorem close_inv {stepFn : State → Event → State × List Effect} (hE : AllEventsKeep stepFn) (hW : WriteKeeps)
+    (s : State) («at» : Core.Time) (mid post : List Act) (h : Inv s) (hC : CloseOK stepFn «at» mid post s) :
+    Inv (closeFact stepFn s «at» mid post) := by
+  obtain ⟨h1, hM⟩ := hC
+  have a1 := hE (NewSettle «at») s [] h (eventOK_settle s «at») h1
+  rw [pendAfter_settle] at a1
+  obtain ⟨a2, h2, hpost⟩ := acts_keep hE hW mid _ [] a1 hM
+  have a3 := hE (NewAgentAvailable «at» (stepFn s (NewSettle «at»)).1.generation) _ [] a2
+    (eventOK_agentAvailable _ _ _) h2
+  rw [pendAfter_agentAvailable] at a3
+  exact (acts_keep hE hW post _ [] a3 hpost).1
+
+/-- The copy's `step` keeps the invariant at every event where it keeps it at each kind the step reads; any other event
+changes nothing (`Step.lean:1024-1035`). -/
+theorem allEventsKeep_step (hR : EventKeeps step EventReport) (hD : EventKeeps step EventDelivered)
+    (hP : EventKeeps step EventPullRequest) (hA : EventKeeps step EventAgentAvailable)
+    (hW : EventKeeps step EventAwaitAgent) (hS : EventKeeps step EventSettle)
+    (hT : EventKeeps step EventSettleStart) (hO : EventKeeps step EventWorkPoint) : AllEventsKeep step := by
+  intro e s P h hok hid
+  by_cases k1 : e.kind = EventReport
+  · exact hR e s P k1 h hok hid
+  by_cases k2 : e.kind = EventDelivered
+  · exact hD e s P k2 h hok hid
+  by_cases k3 : e.kind = EventPullRequest
+  · exact hP e s P k3 h hok hid
+  by_cases k4 : e.kind = EventAgentAvailable
+  · exact hA e s P k4 h hok hid
+  by_cases k5 : e.kind = EventAwaitAgent
+  · exact hW e s P k5 h hok hid
+  by_cases k6 : e.kind = EventSettle
+  · exact hS e s P k6 h hok hid
+  by_cases k7 : e.kind = EventSettleStart
+  · exact hT e s P k7 h hok hid
+  by_cases k8 : e.kind = EventWorkPoint
+  · exact hO e s P k8 h hok hid
+  have hstep : step s e = (s, []) := by
+    unfold step
+    simp [k1, k2, k3, k4, k5, k6, k7, k8]
+  have hpend : pendAfter P e = P := by simp [pendAfter, k5, k7]
+  rw [hstep, hpend]
+  exact h
+
+end Progress
+end Workflow
+
+/-- info: 'Workflow.Progress.allEventsKeep_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.Progress.allEventsKeep_step

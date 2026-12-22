@@ -118,10 +118,9 @@ func preconditionBody(r *http.Request, currentDocument string, mismatches []mode
 }
 
 // editLostError is the 409 EDIT_LOST_TO_CONCURRENT_CHANGE body a document write answers when a
-// concurrent browser change removed its text before it could be versioned. A write refused for
-// an accepted comment names that comment in Suggestion and no operation index; any other names
-// the operations in LostOps. Both are pointers, so the body carries exactly the one that
-// applies, as the two map literals behind it did.
+// concurrent browser change removed its text before it could be versioned. An accept or a reject
+// of a suggestion names that suggestion in Suggestion and no operation index; any other write
+// names the operations in LostOps.
 type editLostError struct {
 	Code         string        `json:"code"`
 	Error        string        `json:"error"`
@@ -141,12 +140,15 @@ func deletedPostError(kind refs.ItemKind) *apiError {
 }
 
 func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err error) {
+	// The refusal of an upload past what Dispatch takes says what to do with the file.
+	err = s.uploadRefusal(err)
 	// Only what the operator reads changes for a request its own client closed: its line says
 	// 499 and no ERROR line calls it a server fault (accesslog.ClosedByClient).
 	closed := accesslog.ClosedByClient(w, err)
 	// A refusal of the form of The Spec carries every finding beside its words, so it is written
 	// whole, at 409 SPEC_FORM (spec_form.go), under the name and the status r's version answers it
-	// with.
+	// with. refuseSpecForm held it to what r's caller sees (specFormRefusal.heldTo) on the
+	// request's own transaction, which stands open while this writes it.
 	var formRefusal *specFormRefusal
 	if errors.As(err, &formRefusal) {
 		code, status := refusalPair(r, apicode.SpecForm)
@@ -158,8 +160,9 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	// (store.RolledBackBeforeCommit, which errors.As sees through), so the write answers 409
 	// STALE_EPOCH as the fence's first check answers one of an older epoch. One that wrote at
 	// another isolation level than read committed, where the step cannot hold, is the server's own
-	// fault: 500. The step logs its own refusal (legion.TransactionStep), so nothing read out of
-	// err, whose text a caller's input can reach, is logged here.
+	// fault: 500. The step logs each refusal, the stale epoch through the count the API hands it
+	// (legion.TransactionStep, judgedTransaction), so nothing read out of err, whose text a
+	// caller's input can reach, is logged here.
 	var staleEpoch *legion.StaleEpochError
 	if errors.As(err, &staleEpoch) {
 		writeError(w, r, apicode.StaleEpoch, staleEpoch.Error()+"; this write's transaction rolled back")
@@ -259,9 +262,6 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteJSON(w, status, body)
 		return
 	}
-	// A write whose text a concurrent browser change removed before the write could be versioned
-	// (LEGION-269). Nothing was written, so this reads like PRECONDITION_FAILED: re-read the
-	// document and decide again.
 	var lostEdit *docs.ErrEditLost
 	if errors.As(err, &lostEdit) {
 		code, status := refusalPair(r, apicode.EditLostToConcurrentChange)

@@ -358,12 +358,11 @@ happy_page() {
 }
 
 # outer_page: one attempt of a run in which ci.yaml is itself a called workflow, as the jobs API
-# named run 46163941895's when the approval job of the Large PR lanes workflow called ci.yaml, so
+# named run 46163941895's when the approval job of another workflow called ci.yaml, so
 # every job of the run was named under `approval / `, ci.yaml's own as `approval / <job>` or
 # `approval / <job> / <its job>` and this workflow's as `approval / <caller> / <job>`. Beside this
-# lane's jobs it holds sibling callers' legs and the pull-request lane's ask-card job under the
-# same outer name. Those jobs hold the filter to the caller's whole segment even when another
-# caller's name starts with this lane's.
+# lane's jobs it holds sibling callers' legs under the same outer name. Those jobs hold the filter
+# to the caller's whole segment even when another caller's name starts with this lane's.
 # One leg has two outer names, deeper than the filter reads, as a separate isolation control.
 outer_page() {
   page "31|approval / dispatch-browser / shard-share (1)|success" \
@@ -379,7 +378,6 @@ outer_page() {
     "39|approval / dispatch-multiprocess / dispatch-multiprocess|success" \
     "40|approval / dispatch-browser-pr / shard-share (1)|failure" \
     "41|approval / dispatch-browser-pr / merge|null" \
-    "46|approval / dispatch-browser-pr / ask-card|failure" \
     "42|approval / dispatch-references / shard-share (1)|failure" \
     "43|approval / dispatch-references / merge|null" \
     "44|approval / ci-ok|null" \
@@ -491,6 +489,21 @@ check "and so are the other caller's" \
 check "prints no ::error:: line" "$(is "$(errors)" 0)"
 immediate_jobs=$(job_records)
 
+echo "case: the layout job is a blob leg under its target's project name, under any caller depth"
+fixture 0
+page "51|dispatch-browser / layout|failure" \
+  "52|approval / dispatch-browser / layout|cancelled" \
+  "53|dispatch-browser-pr / layout|failure" \
+  "54|dispatch-browser / layout extra|failure"
+drive jobs "$work/out.json" "$caller"
+check "exits 0" "$(is "$status" 0)"
+check "keeps this caller's two layout jobs and no other" \
+  "$(is "$(jq -c 'map(.id) | sort' "$work/out.json")" '[51,52]')"
+check "the layout job reads alone-chromium-layout and keeps its failed conclusion" \
+  "$(is "$(field 51 '"\(.leg) \(.conclusion)"')" 'alone-chromium-layout failure')"
+check "and under an outer caller keeps its cancelled conclusion" \
+  "$(is "$(field 52 '"\(.leg) \(.conclusion)"')" 'alone-chromium-layout cancelled')"
+
 echo "case: the route is this run's attempt endpoint"
 # The same drive: what the stand-in recorded is what the script asked GitHub for.
 check "names this run's attempt" "$(contains "$(args)" "/attempts/$run_attempt/jobs")"
@@ -527,16 +540,16 @@ check "and the merge job on page 5 is in it" "$(is "$(field 122 .name)" 'dispatc
 check "prints no ::error:: line" "$(is "$(errors)" 0)"
 
 echo "case: the other caller's merge job reads its own jobs alone"
-# This fixture holds both caller names together. The pull-request caller's merge job must
-# read its own legs and none of the full caller's, or it would name that caller's red leg
-# as its own. The shared prefix does not make them the same caller.
+# This fixture holds both caller names together. dispatch-browser-pr's merge job must read its
+# own legs and none of dispatch-browser's, or it would name that caller's red leg as its own. The
+# shared prefix does not make them the same caller.
 fixture 0
 drive jobs "$work/out.json" dispatch-browser-pr
 check "exits 0" "$(is "$status" 0)"
 check "writes that caller's two jobs and no other" "$(is "$(entries)" 2)"
 check "its shard leg reads shard-1" "$(is "$(field 19 .leg)" shard-1)"
 check "with its own conclusion" "$(is "$(field 19 .conclusion)" failure)"
-check "and the full lane's shard-share (1) is not in it" "$(is "$(jq -r '[.[] | select(.id == 11)] | length' "$work/out.json")" 0)"
+check "and dispatch-browser's shard-share (1) is not in it" "$(is "$(jq -r '[.[] | select(.id == 11)] | length' "$work/out.json")" 0)"
 
 echo "case: under an outer job's name, the caller's legs are found, each with its leg"
 # Run 46163941895's merge job, job 141044122226, failed on 2026-11-28 and took ci-ok with it,
@@ -566,24 +579,22 @@ check "the merge job is kept, with a null leg" "$(is "$(field 37 .leg)" null)"
 check "ci.yaml's own jobs under the outer name are dropped" \
   "$(is "$(jq -r '[.[] | select(.id == 38 or .id == 39 or .id == 44)] | length' "$work/out.json")" 0)"
 check "and so are the other two callers' jobs under the same outer name" \
-  "$(is "$(jq -r '[.[] | select((.id >= 40 and .id <= 43) or .id == 46)] | length' "$work/out.json")" 0)"
+  "$(is "$(jq -r '[.[] | select(.id >= 40 and .id <= 43)] | length' "$work/out.json")" 0)"
 check "and a leg named under two outer names" \
   "$(is "$(jq -r '[.[] | select(.id == 45)] | length' "$work/out.json")" 0)"
 check "prints no ::error:: line" "$(is "$(errors)" 0)"
 
 echo "case: under the same outer name, the other caller's merge job reads its own jobs alone"
 # The other side of the same page: dispatch-browser-pr's legs are found under `approval / ` too,
-# and none of the full lane's, whose segment `dispatch-browser` only starts that caller's id.
+# and none of dispatch-browser's, whose segment `dispatch-browser` only starts that caller's id.
 fixture 0
 outer_page
 drive jobs "$work/out.json" dispatch-browser-pr
 check "exits 0" "$(is "$status" 0)"
-check "writes that caller's three jobs and no other" "$(is "$(entries)" 3)"
+check "writes that caller's two jobs and no other" "$(is "$(entries)" 2)"
 check "its shard leg reads shard-1" "$(is "$(field 40 .leg)" shard-1)"
 check "its merge job carries a null leg" "$(is "$(field 41 .leg)" null)"
-check "its ask-card job is kept, with a null leg and its conclusion" \
-  "$(is "$(field 46 '"\(.leg) \(.conclusion)"')" 'null failure')"
-check "and the full lane's shard-share (1) is not in it" \
+check "and dispatch-browser's shard-share (1) is not in it" \
   "$(is "$(jq -r '[.[] | select(.id == 31)] | length' "$work/out.json")" 0)"
 
 echo "case: a project name holding a digit, a capital and a space is one leg"

@@ -55,58 +55,17 @@ func rowWait(t *testing.T) time.Duration {
 }
 
 // fleetProcess writes the server_processes row of another server process straight into the
-// registry: one that reads schema version, creates up to creatable and registers owner lock
-// protocol ownerLockProtocol, whose last heartbeat is age before the database's now(). A version
-// of 0 is the row of a build that predates the fleet columns.
-//
-// The owner lock protocol is the row's build's, as it registers it: store.OwnerLockProtocol for
-// this build and every build after it (processes.admit), and 0, the column's default, for a build
-// before that protocol. A row at 0 is an earlier build's arrival, whose insert takes the owner lock
-// gate exclusively and so waits for every transaction of this build that holds it - a settlement of
-// the document a test seeded among them - for at most 5 seconds, and then fails with 55P03
-// (migration 20261115200014_owner_lock_legacy_gate). A row of a later build at 0 would make that
-// wait in a test where no such build waits.
-func fleetProcess(t *testing.T, service *Service, version, creatable, ownerLockProtocol int, age time.Duration) {
+// registry: one that reads schema version and creates up to creatable, whose last heartbeat is age
+// before the database's now(). A version of 0 models a build that predates the fleet columns.
+// Every row names the supported owner lock protocol, regardless of schema version.
+func fleetProcess(t *testing.T, service *Service, version, creatable int, age time.Duration) {
 	t.Helper()
 	if _, err := service.store.Pool.Exec(context.Background(), `
 		insert into server_processes (instance, signing_keys, schema_version, schema_creatable, owner_lock_protocol, heartbeat_at)
 		values (gen_random_uuid(), '{fingerprint}', $1, $2, $3, now() - make_interval(secs => $4))`,
-		version, creatable, ownerLockProtocol, age.Seconds()); err != nil {
+		version, creatable, store.OwnerLockProtocol, age.Seconds()); err != nil {
 		t.Fatalf("add a server process reading schema version %d: %v", version, err)
 	}
-}
-
-// The row of the build after this one goes in while a transaction of this build holds an owner
-// lock, and with it the owner lock gate, as a settlement of the document a test seeded does while
-// that test's page joins (TestARevokeWaitsForTheMessageTheServerHasInFlight): that build's
-// registration takes no gate. The gate is read held first, so a row that took it would wait here
-// for the registration's 5 seconds and fail.
-func TestTheNextBuildsFleetProcessWaitsForNoOwnerLock(t *testing.T) {
-	t.Parallel()
-	service, _ := newTestService(t)
-	ctx := context.Background()
-	tx, err := service.store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the owner lock's transaction: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	if err := store.LockOwner(ctx, tx, store.IssueOwner("DOC-1")); err != nil {
-		t.Fatalf("lock the document's issue: %v", err)
-	}
-	var held bool
-	if err := tx.QueryRow(ctx, `
-		select exists (
-			select from pg_locks
-			where locktype = 'advisory' and classid::bigint = $1 and objid::bigint = $2 and objsubid = 2
-				and pid = pg_backend_pid() and mode = 'ShareLock' and granted)`,
-		store.OwnerLockGateNamespace, store.OwnerLockGateKey).Scan(&held); err != nil {
-		t.Fatalf("read the owner lock gate: %v", err)
-	}
-	if !held {
-		t.Fatal("the owner lock's transaction holds no owner lock gate, so this cannot tell a row that waits for it from one that does not")
-	}
-	version := pmdoc.SchemaVersion()
-	fleetProcess(t, service, version+1, version, store.OwnerLockProtocol, 0)
 }
 
 // page is the query a page presents on its document socket: schema_version, and schema_creatable
@@ -329,25 +288,22 @@ func newAdmissionServer(t *testing.T, future bool) (*Service, string, *httptest.
 // above the shipped version, and creates up to creates, the shipped creatable version. A page one
 // version older is the shipped build's page, and a live process of the build after this one reads
 // one version above current and creates up to current.
+//
+//nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest in newAdmissionServer).
 func TestSchemaAdmissionFollowsTheLiveFleet(t *testing.T) {
-	// Not parallel: it stages a block in pmdoc's schema manifest for the whole process
-	// (pmdoc.UseStagedBlockForTest in newAdmissionServer).
 	v, r := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()
 	if r < 1 || r > v {
 		t.Fatalf("this build reads schema version %d and creates up to %d; the cases below need it to create at least 1, what a page from before the manifest creates, and at most what it reads, so a page one version older than the process they run against, which reads %d and creates up to %d (newAdmissionServer), represents everything that process creates",
 			v, r, v+1, r)
 	}
 	type process struct {
-		version, creatable, ownerLockProtocol int
-		age                                   time.Duration
+		version, creatable int
+		age                time.Duration
 	}
 	current, creates := v+1, r
 	older, newer := current-1, current+1
-	// The build after this one registers this build's owner lock protocol; the first version's
-	// build, and one that predates the fleet columns, came before that protocol and register none
-	// (fleetProcess).
-	nextBuild := process{version: newer, creatable: current, ownerLockProtocol: store.OwnerLockProtocol}
-	lapsedNextBuild := process{version: newer, creatable: current, ownerLockProtocol: store.OwnerLockProtocol, age: time.Hour}
+	nextBuild := process{version: newer, creatable: current}
+	lapsedNextBuild := process{version: newer, creatable: current, age: time.Hour}
 	firstVersion := process{version: 1, creatable: 1}
 	predatesFleetColumns := process{}
 	for _, c := range []struct {
@@ -379,7 +335,7 @@ func TestSchemaAdmissionFollowsTheLiveFleet(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			service, artifactID, server := newAdmissionServer(t, c.future)
 			for _, p := range c.fleet {
-				fleetProcess(t, service, p.version, p.creatable, p.ownerLockProtocol, p.age)
+				fleetProcess(t, service, p.version, p.creatable, p.age)
 			}
 			token := c.query.Get("schema_version")
 			socket, authenticated := admission(t, server.URL, artifactID, c.query, token)
@@ -392,9 +348,9 @@ func TestSchemaAdmissionFollowsTheLiveFleet(t *testing.T) {
 }
 
 // A closed issue's document is read-only to every page, by the socket and by its token alike.
+//
+//nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest in newAdmissionServer).
 func TestSchemaAdmissionOfAClosedIssueIsReadOnly(t *testing.T) {
-	// Not parallel: it stages a block in pmdoc's schema manifest for the whole process
-	// (pmdoc.UseStagedBlockForTest in newAdmissionServer).
 	service, artifactID, server := newAdmissionServer(t, false)
 	if _, err := service.store.Pool.Exec(context.Background(), `update issues set closed_at = now() where key = 'DOC-1'`); err != nil {
 		t.Fatalf("close the document's issue: %v", err)
@@ -409,9 +365,9 @@ func TestSchemaAdmissionOfAClosedIssueIsReadOnly(t *testing.T) {
 // request context carries (authorizeSchemaVersion). A context carrying no admission is read-only;
 // a socket's own token is answered with that socket's admission, as often as it asks; and a token
 // its page never presented is read-only.
+//
+//nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest in newAdmissionServer).
 func TestATokenIsAnsweredFromTheAdmissionItsSocketCarries(t *testing.T) {
-	// Not parallel: it stages a block in pmdoc's schema manifest for the whole process
-	// (pmdoc.UseStagedBlockForTest in newAdmissionServer).
 	service, artifactID, server := newAdmissionServer(t, false)
 	version := strconv.Itoa(pmdoc.SchemaVersion())
 	if config, err := service.authorizeSchemaVersion(context.Background(), artifactID, version); err != nil || !config.ReadOnly {
@@ -438,9 +394,9 @@ func TestATokenIsAnsweredFromTheAdmissionItsSocketCarries(t *testing.T) {
 // creates up to creatable (newAdmissionServer), so the older page is one version below it, and
 // the process that joins is of the build after this one: it reads one version above version and
 // creates up to version.
+//
+//nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest in newAdmissionServer).
 func TestAdmissionRecheckClosesASocketTheFleetNoLongerAdmits(t *testing.T) {
-	// Not parallel: it stages a block in pmdoc's schema manifest for the whole process
-	// (pmdoc.UseStagedBlockForTest in newAdmissionServer).
 	service, artifactID, server := newAdmissionServer(t, false)
 	version, creatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()
 	olderPage := page(version-1, creatable)
@@ -453,10 +409,11 @@ func TestAdmissionRecheckClosesASocketTheFleetNoLongerAdmits(t *testing.T) {
 		t.Fatal("a current page was authenticated read-only")
 	}
 
-	fleetProcess(t, service, version+1, version, store.OwnerLockProtocol, 0)
-	if closed, err := service.recheckSchemaAdmissions(context.Background()); err != nil || closed != 1 {
-		t.Fatalf("re-check the sockets' admission: closed %d, %v; want the older page's socket alone", closed, err)
+	fleetProcess(t, service, version+1, version, 0)
+	if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
+		t.Fatalf("re-check the sockets' admission: %v", err)
 	}
+	requireRecheckCounts(t, service, "after the pass that closed the older page's socket", 1, 1)
 
 	requireRevokedClose(t, older, "the older page's socket")
 	if socket, authenticated := admission(t, server.URL, artifactID, olderPage, olderPage.Get("schema_version")); socket || authenticated {
@@ -472,12 +429,12 @@ func TestAdmissionRecheckClosesASocketTheFleetNoLongerAdmits(t *testing.T) {
 // page's socket stays open and writable. This process reads version and creates up to creatable
 // (newAdmissionServer), and the newer page is of the build after this one, beside a live process
 // of that build: both read one version above version and create up to version.
+//
+//nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest in newAdmissionServer).
 func TestAdmissionRecheckClosesANewerPageOnceNoLiveProcessCreatesWhatItCreates(t *testing.T) {
-	// Not parallel: it stages a block in pmdoc's schema manifest for the whole process
-	// (pmdoc.UseStagedBlockForTest in newAdmissionServer).
 	service, artifactID, server := newAdmissionServer(t, false)
 	version, creatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()
-	fleetProcess(t, service, version+1, version, store.OwnerLockProtocol, 0)
+	fleetProcess(t, service, version+1, version, 0)
 	newerPage := page(version+1, version)
 	newer := mustDialPage(t, server.URL, artifactID, newerPage)
 	if !tokenWritable(t, newer, artifactID, newerPage.Get("schema_version")) {
@@ -492,9 +449,10 @@ func TestAdmissionRecheckClosesANewerPageOnceNoLiveProcessCreatesWhatItCreates(t
 	if _, err := service.store.Pool.Exec(context.Background(), `delete from server_processes`); err != nil {
 		t.Fatalf("stop the newer build's process: %v", err)
 	}
-	if closed, err := service.recheckSchemaAdmissions(context.Background()); err != nil || closed != 1 {
-		t.Fatalf("re-check the sockets' admission: closed %d, %v; want the newer page's socket alone", closed, err)
+	if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
+		t.Fatalf("re-check the sockets' admission: %v", err)
 	}
+	requireRecheckCounts(t, service, "after the pass that closed the newer page's socket", 1, 1)
 
 	requireRevokedClose(t, newer, "the newer page's socket")
 	if socket, authenticated := admission(t, server.URL, artifactID, newerPage, newerPage.Get("schema_version")); socket || authenticated {
@@ -505,20 +463,15 @@ func TestAdmissionRecheckClosesANewerPageOnceNoLiveProcessCreatesWhatItCreates(t
 	}
 }
 
-// The schema-admission re-check's test hook (Service.RecheckSchemaAdmission) runs one pass now, as
-// the ticker does every live window, and answers how many sockets it closed: none without the
-// test hooks, which refuse it; the older page's socket once a process of the next build joins;
-// and none on a second pass, which finds the older page's socket closing and the current page's
-// still admitted. The fleet is the one TestAdmissionRecheckClosesASocketTheFleetNoLongerAdmits
-// builds.
-func TestTheSchemaRecheckHookRunsOnePassAndCountsTheSocketsItClosed(t *testing.T) {
-	// Not parallel: it stages a block in pmdoc's schema manifest for the whole process
-	// (pmdoc.UseStagedBlockForTest in newAdmissionServer).
+// Each pass of the re-check is counted with the sockets that pass closed: none on a pass over a
+// fleet that admits both pages; the older page's socket on the pass after a process of the next
+// build joins; and none on a pass after that, which finds the older page's socket closing and the
+// current page's still admitted. The fleet is the one
+// TestAdmissionRecheckClosesASocketTheFleetNoLongerAdmits builds.
+//
+//nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest in newAdmissionServer).
+func TestAdmissionRecheckCountsEachPassAndTheSocketsItClosed(t *testing.T) {
 	service, artifactID, server := newAdmissionServer(t, false)
-	if closed, err := service.RecheckSchemaAdmission(context.Background()); !errors.Is(err, ErrTestHooksOff) || closed != 0 {
-		t.Fatalf("the hook without the test hooks answered %d, %v; want 0, ErrTestHooksOff", closed, err)
-	}
-	service.hooks = newTestHooks()
 	version, creatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()
 	olderPage := page(version-1, creatable)
 	older := mustDialPage(t, server.URL, artifactID, olderPage)
@@ -529,33 +482,35 @@ func TestTheSchemaRecheckHookRunsOnePassAndCountsTheSocketsItClosed(t *testing.T
 	if !tokenWritable(t, current, artifactID, strconv.Itoa(version)) {
 		t.Fatal("a current page was authenticated read-only")
 	}
-	if closed, err := service.RecheckSchemaAdmission(context.Background()); err != nil || closed != 0 {
-		t.Fatalf("a pass over a fleet that admits both pages closed %d, %v; want 0, nil", closed, err)
+	if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
+		t.Fatalf("a pass over a fleet that admits both pages: %v", err)
 	}
+	requireRecheckCounts(t, service, "after a pass over a fleet that admits both pages", 1, 0)
 
-	fleetProcess(t, service, version+1, version, store.OwnerLockProtocol, 0)
-	if closed, err := service.RecheckSchemaAdmission(context.Background()); err != nil || closed != 1 {
-		t.Fatalf("the pass after the next build joined closed %d, %v; want the older page's socket alone", closed, err)
+	fleetProcess(t, service, version+1, version, 0)
+	if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
+		t.Fatalf("the pass after the next build joined: %v", err)
 	}
+	requireRecheckCounts(t, service, "after the pass that followed the next build's join", 2, 1)
 	requireRevokedClose(t, older, "the older page's socket")
-	if closed, err := service.RecheckSchemaAdmission(context.Background()); err != nil || closed != 0 {
-		t.Fatalf("a second pass closed %d, %v; want none: the older page's socket is closed and the current page's admitted", closed, err)
+	if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
+		t.Fatalf("a second pass after the next build joined: %v", err)
 	}
+	requireRecheckCounts(t, service, "after a second pass, the older page's socket closed and the current page's admitted", 3, 1)
 	if !probeWritable(t, current, artifactID) {
 		t.Error("the current page's socket no longer applies its updates after the passes")
 	}
 }
 
-// A pass of the hook runs on the caller's context: with that context already ended it cannot
-// read the live processes, answers that error and 0, and closes nothing, so a socket the fleet
-// no longer admits stays writable; a pass on a live context then closes that socket alone, the
-// one the failed pass left. The fleet is the one
+// A pass runs on its caller's context: with that context already ended it cannot read the live
+// processes, answers that error, closes nothing and is not counted, so a socket the fleet no
+// longer admits stays writable; a pass on a live context then closes that socket alone, the one
+// the failed pass left. The fleet is the one
 // TestAdmissionRecheckClosesASocketTheFleetNoLongerAdmits builds.
-func TestTheSchemaRecheckHookOnAnEndedContextClosesNothingAndSaysSo(t *testing.T) {
-	// Not parallel: it stages a block in pmdoc's schema manifest for the whole process
-	// (pmdoc.UseStagedBlockForTest in newAdmissionServer).
+//
+//nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest in newAdmissionServer).
+func TestAdmissionRecheckOnAnEndedContextClosesNothingAndSaysSo(t *testing.T) {
 	service, artifactID, server := newAdmissionServer(t, false)
-	service.hooks = newTestHooks()
 	version, creatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()
 	olderPage := page(version-1, creatable)
 	older := mustDialPage(t, server.URL, artifactID, olderPage)
@@ -566,20 +521,22 @@ func TestTheSchemaRecheckHookOnAnEndedContextClosesNothingAndSaysSo(t *testing.T
 	if !tokenWritable(t, current, artifactID, strconv.Itoa(version)) {
 		t.Fatal("a current page was authenticated read-only")
 	}
-	fleetProcess(t, service, version+1, version, store.OwnerLockProtocol, 0)
+	fleetProcess(t, service, version+1, version, 0)
 
 	ended, cancel := context.WithCancel(context.Background())
 	cancel()
-	if closed, err := service.RecheckSchemaAdmission(ended); !errors.Is(err, context.Canceled) || closed != 0 {
-		t.Fatalf("the pass on an ended context answered %d, %v; want 0, the context's cancellation", closed, err)
+	if err := service.recheckSchemaAdmissions(ended); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the pass on an ended context answered %v; want the context's cancellation", err)
 	}
+	requireRecheckCounts(t, service, "after the pass that could not read the fleet", 0, 0)
 	if !probeWritable(t, older, artifactID) {
 		t.Fatal("the older page's socket no longer applies its updates after the pass that could not read the fleet")
 	}
 
-	if closed, err := service.RecheckSchemaAdmission(context.Background()); err != nil || closed != 1 {
-		t.Fatalf("the pass on a live context closed %d, %v; want the older page's socket alone", closed, err)
+	if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
+		t.Fatalf("the pass on a live context: %v", err)
 	}
+	requireRecheckCounts(t, service, "after the pass on a live context", 1, 1)
 	requireRevokedClose(t, older, "the older page's socket")
 	if !probeWritable(t, current, artifactID) {
 		t.Error("the current page's socket no longer applies its updates after the passes")
@@ -594,10 +551,9 @@ func TestTheSchemaRecheckHookOnAnEndedContextClosesNothingAndSaysSo(t *testing.T
 // admitting. The first pass once that process joins closes the two and counts 2; the second
 // finds the two revoked and the third admitted, closes nothing and counts 0; and the third's
 // socket is writable throughout.
-func TestTheSchemaRecheckHookCountsOnlyTheSocketsThatPassClosed(t *testing.T) {
+func TestAdmissionRecheckCountsOnlyTheSocketsThatPassClosed(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.hooks = newTestHooks()
 	version, creatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()
 	token := strconv.Itoa(version)
 	losing := schemaPage{version: version, creatable: creatable, valid: true}
@@ -611,21 +567,24 @@ func TestTheSchemaRecheckHookCountsOnlyTheSocketsThatPassClosed(t *testing.T) {
 	secondCtx, second := admitSchemaSocket(t, service, artifactID, token, losing, true)
 	controlCtx, control := admitSchemaSocket(t, service, artifactID, strconv.Itoa(version+1), staying, true)
 
-	if closed, err := service.RecheckSchemaAdmission(context.Background()); err != nil || closed != 0 {
-		t.Fatalf("a pass under this process alone closed %d, %v; want 0, nil", closed, err)
+	if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
+		t.Fatalf("a pass under this process alone: %v", err)
 	}
-	fleetProcess(t, service, version+2, version+1, store.OwnerLockProtocol, 0)
-	if closed, err := service.RecheckSchemaAdmission(context.Background()); err != nil || closed != 2 {
-		t.Fatalf("the pass after a process creating version %d joined closed %d, %v; want the two pages reading version %d", version+1, closed, err, version)
+	requireRecheckCounts(t, service, "after a pass under this process alone", 1, 0)
+	fleetProcess(t, service, version+2, version+1, 0)
+	if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
+		t.Fatalf("the pass after a process creating version %d joined: %v", version+1, err)
 	}
+	requireRecheckCounts(t, service, fmt.Sprintf("after the pass that closed the two pages reading version %d", version), 2, 2)
 	for what, ctx := range map[string]context.Context{"the first": firstCtx, "the second": secondCtx} {
 		if cause := context.Cause(ctx); !errors.Is(cause, errSchemaRevoked) {
 			t.Errorf("%s socket reading version %d ended with %v, want the revoke's cause", what, version, cause)
 		}
 	}
-	if closed, err := service.RecheckSchemaAdmission(context.Background()); err != nil || closed != 0 {
-		t.Fatalf("a second pass over the same registered admissions closed %d, %v; want 0: the two are closing already and the third is admitted", closed, err)
+	if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
+		t.Fatalf("a second pass over the same registered admissions: %v", err)
 	}
+	requireRecheckCounts(t, service, "after a second pass over the same registered admissions, the two closing already and the third admitted", 3, 2)
 	service.schemaAdmissions.mu.Lock()
 	registered := len(service.schemaAdmissions.sockets)
 	_, firstHeld := service.schemaAdmissions.sockets[first]
@@ -637,6 +596,15 @@ func TestTheSchemaRecheckHookCountsOnlyTheSocketsThatPassClosed(t *testing.T) {
 	}
 	if controlCtx.Err() != nil || !service.schemaAdmissions.writable(control, artifactID, strconv.Itoa(version+1)) {
 		t.Errorf("the page reading version %d, which the fleet admits throughout, was closed (%v) or is no longer writable", version+1, controlCtx.Err())
+	}
+}
+
+// requireRecheckCounts fails the test unless service's re-check has counted passes passes and
+// closed closed sockets since it started; when names the moment the counts are read.
+func requireRecheckCounts(t *testing.T, service *Service, when string, passes, closed int64) {
+	t.Helper()
+	if gotPasses, gotClosed := service.schemaRechecks.passes.Load(), service.schemaRechecks.closed.Load(); gotPasses != passes || gotClosed != closed {
+		t.Fatalf("%s the re-check counted %d passes and %d closed sockets, want %d and %d", when, gotPasses, gotClosed, passes, closed)
 	}
 }
 
@@ -755,7 +723,7 @@ func waitForAStalledDocumentWrite(t *testing.T, socket *serverSocket, dialed tim
 
 // A revoke ends the socket with a close frame of ygo's own, which gorilla's WriteControl puts on
 // the connection between two of ygo's frames: it waits up to a second for the frame already going
-// out and never cuts into one (cmd/dispatch/README.md, "Two builds at once"). ygo sends a page the
+// out and never cuts into one (docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once"). ygo sends a page the
 // document in frames of at most 64 KiB, so here the document is sized past what the server's send
 // buffer and the page's receive buffer hold together, and the page reads nothing until the
 // re-check has revoked its socket: the server's writer stops inside a frame of the document, and
@@ -772,10 +740,9 @@ func waitForAStalledDocumentWrite(t *testing.T, socket *serverSocket, dialed tim
 // to the database, 618 ms before the revoke. So the database work is done before the stall is
 // waited for, the revoke is taken the moment the stall is seen, and the write in flight at the
 // revoke is read off the record afterwards rather than taken to be the one seen stalled.
+//
+//nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest). Both buffers are read back before anything is seeded, and the document is sized from them.
 func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
-	// Not parallel: it stages a block in pmdoc's schema manifest for the whole process
-	// (pmdoc.UseStagedBlockForTest).
-	// Both buffers are read back before anything is seeded, and the document is sized from them.
 	sendGrant := sendBufferGrant(t)
 	receiveGrant := receiveBufferGrant(t, inFlightPageReceiveBuffer)
 	size := inFlightDocumentSize(sendGrant, receiveGrant)
@@ -805,7 +772,7 @@ func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
 	// represent, joins, and the re-check's read of the live fleet sees it. Both are database work,
 	// done while the server's writer runs into the page's buffers, so none of it stands between
 	// the stall and the revoke.
-	fleetProcess(t, service, version+1, version, store.OwnerLockProtocol, 0)
+	fleetProcess(t, service, version+1, version, 0)
 	fleet, err := readSchemaFleet(context.Background(), service.store.Pool)
 	if err != nil {
 		t.Fatalf("read the live fleet: %v", err)
@@ -909,7 +876,7 @@ func spanningParagraph() string {
 
 // A page on a slow link takes nothing from its socket for longer than the revoked close waits, so
 // it reads the connection's end as 1006 rather than 4412 and loses nothing by it; the rule is in
-// packages/envoy/cmd/dispatch/README.md, "Two builds at once". This pins what the revoke promises
+// docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once". This pins what the revoke promises
 // a page owed a document far bigger than its buffers, on real sockets, and nothing else. The
 // server accepts every socket with the send buffer serverSendBufferRequest asks for, and the
 // document is seeded at a size that grant holds whole (slowPageDocumentSize): past 64 KB, so ygo
@@ -958,12 +925,9 @@ func spanningParagraph() string {
 // hundred kilobytes still needs many seconds to reach the FIN, and timing that would measure the
 // runner's TCP pacing and nothing of the revoke. TCP delivers the server's bytes in order and
 // then that FIN, so the stream checked here is exactly what the page reads.
+//
+//nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest). The document is cut to the send buffer this host's kernel grants, read back before anything is seeded: the server's writes of it have to return with every byte queued, since a write that blocked would have put nothing in the record below.
 func TestARevokedSlowPageEndsOnACodeItReconnectsOnAndSyncsWhole(t *testing.T) {
-	// Not parallel: it stages a block in pmdoc's schema manifest for the whole process
-	// (pmdoc.UseStagedBlockForTest).
-	// The document is cut to the send buffer this host's kernel grants, read back before anything
-	// is seeded: the server's writes of it have to return with every byte queued, since a write
-	// that blocked would have put nothing in the record below.
 	grant := sendBufferGrant(t)
 	size := slowPageDocumentSize(t, grant)
 	markdown := sizedMarkdown(size)
@@ -1022,7 +986,7 @@ func TestARevokedSlowPageEndsOnACodeItReconnectsOnAndSyncsWhole(t *testing.T) {
 	waitForTheServerToReadThePage(t, serverConn, pageConn)
 	// A process of the build after this one joins: it creates up to version, which the slow page
 	// cannot represent, and reads one version above it.
-	fleetProcess(t, service, version+1, version, store.OwnerLockProtocol, 0)
+	fleetProcess(t, service, version+1, version, 0)
 	fleet, err := readSchemaFleet(context.Background(), service.store.Pool)
 	if err != nil {
 		t.Fatalf("read the live fleet: %v", err)

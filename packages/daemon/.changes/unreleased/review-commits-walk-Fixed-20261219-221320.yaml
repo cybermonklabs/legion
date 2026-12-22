@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+    Review role initialization checks the recorded commits' snapshots without walking their full
+    object history. The preparation logs how long the verified merge-base calculation took.
+time: 2026-12-19T22:13:20Z
+custom:
+    Issue: review-commits-walk

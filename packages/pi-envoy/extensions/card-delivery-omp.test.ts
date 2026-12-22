@@ -277,6 +277,7 @@ interface CardSession {
   nextTurn(what: string, which?: (turn: Turn) => boolean): Promise<Turn>;
   /** Publishes a card and resolves once the session's subscription has taken its frame. */
   card(label: string): Promise<string>;
+  topicCard(topic: string, label: string): Promise<void>;
   /** Publishes a person's Send, `message` or one minted from `label`, in `mode` (a Send, `steer`,
    *  by default), stored by the listener at `storedAt` (now by default), and resolves with its body
    *  once the session asked Dispatch to accept it. The accept answers the body and the mode. */
@@ -388,6 +389,7 @@ async function startSession(
     readonly mainRecords?: boolean;
     readonly silentCommand?: boolean;
     readonly heldCommand?: boolean;
+    readonly answerNonToolCalls?: boolean;
   } = {}
 ): Promise<CardSession> {
   const {
@@ -424,6 +426,11 @@ async function startSession(
   const sends = new Map<string, { readonly body: string; readonly mode: "aside" | "steer" }>();
   const { requests, base } = serveStandin(cleanup, async (url, body, request) => {
     if (url.pathname === "/anthropic/v1/messages") {
+      if (options.answerNonToolCalls && (!Array.isArray(body.tools) || body.tools.length === 0)) {
+        return new Response(messageStream([text("Watcher")], "msg_auxiliary"), {
+          headers: { "content-type": "text/event-stream" },
+        });
+      }
       endStartup(
         "a model turn reached the stand-in while it still held the startup's registration: a " +
           "turn started inside the host's startup, or the host ended its startup at its " +
@@ -649,7 +656,12 @@ async function startSession(
   // start (the helper's own default); `timeLeft()` reads a fraction of a millisecond, and the
   // helper's refusal names the bound it kept, so it is floored.
   let streamSeq = 0;
-  const relayFrame = async (what: string, envelope: string, storedAt?: string): Promise<void> => {
+  const relayFrame = async (
+    what: string,
+    envelope: string,
+    storedAt?: string,
+    subject = stored()
+  ): Promise<void> => {
     streamSeq += 1;
     const within = Math.floor(timeLeft());
     try {
@@ -657,7 +669,7 @@ async function startSession(
         connection,
         newHeaders: headers,
         sessionID: currentSid(),
-        subject: stored(),
+        subject,
         payload: codec.encode(envelope),
         seq: streamSeq,
         ...(storedAt === undefined ? {} : { storedAt }),
@@ -697,6 +709,23 @@ async function startSession(
         forwardedRoleEnvelope(summary, `${label}-${randomUUID()}`)
       );
       return summary;
+    },
+    async topicCard(topic, label) {
+      await relayFrame(
+        `the session to take topic card ${label}`,
+        JSON.stringify({
+          event_id: `evt-${label}`,
+          source: "github",
+          source_event_id: label,
+          topic,
+          dedupe_key: `github.${label}`,
+          issued_at: Date.now(),
+          payload_summary: label,
+          trace_id: `trace-${label}`,
+        }),
+        undefined,
+        topic
+      );
     },
     async send(label, message = personMessage("SEND", label), sendOptions = {}) {
       const { mode = "steer", storedAt } = sendOptions;
@@ -892,6 +921,65 @@ async function probe(session: CardSession, expected: number): Promise<Request> {
   return turn.request;
 }
 
+test.skipIf(skip)(
+  "a task subagent reads a GitHub check from the parent's relay, not the parent",
+  async () => {
+    const session = await startSession({ answerNonToolCalls: true });
+    const topic = "notifications.github.acme.widgets.pr.42.checks";
+    const update = "Subscription fixture: checks passed.";
+    const assignment = "Subscribe to the GitHub check.";
+    const childTurn = (turn: Turn) =>
+      conversation(turn.request).includes(assignment) &&
+      !conversation(turn.request).includes("Start the check watcher.");
+    await session.command({ type: "prompt", message: "Start the check watcher." });
+    const first = await session.nextTurn("the parent's first model request");
+    first.reply([
+      call("task", {
+        i: "Starting check watcher",
+        context: "This task has its own conversation.",
+        tasks: [
+          { name: "Watcher", task: assignment, solutionSpace: "Call the subscription tool." },
+        ],
+      }),
+    ]);
+    const child = await session.nextTurn(
+      "the watcher starts with the write tool",
+      (turn) => childTurn(turn) && JSON.stringify(turn.request.body.tools ?? []).includes('"write"')
+    );
+    child.reply([
+      call("write", { path: "xd://envoy_subscribe", content: JSON.stringify({ topics: [topic] }) }),
+    ]);
+    const followed = await session.nextTurn(
+      "the watcher receives the subscription result",
+      (turn) => childTurn(turn) && conversation(turn.request).includes('"tool_result"')
+    );
+    const result = conversation(followed.request);
+    if (!result.includes(`Subscribed: ${topic}`)) {
+      throw new Error(`watcher did not subscribe: ${result.slice(-1600)}`);
+    }
+    const registration = session.requests.find(
+      ({ path, body }) =>
+        path === "/v1/interests/subscribe" &&
+        Array.isArray(body.topics) &&
+        body.topics.includes(topic)
+    );
+    expect(registration?.body.session_id).toBe(session.sid);
+
+    await session.topicCard(topic, update);
+    followed.reply([text("I subscribed.")]);
+    const delivery = await session.nextTurn("the watcher reads the check card", childTurn);
+    expect(conversation(delivery.request)).toContain(update);
+    delivery.reply([text("I received the check.")]);
+    const parent = await session.nextTurn(
+      "the parent sees the task result",
+      (turn) => !childTurn(turn)
+    );
+    expect(conversation(parent.request)).not.toContain(update);
+    parent.reply([text("Done.")]);
+    expect(await session.cardEntries()).not.toContainEqual(expect.stringContaining(update));
+  }
+);
+
 // A card queued while a turn runs used to be a steer, and the host drains its steering queue one
 // message per step, first in first out: five cards ahead of a person's Send held the Send back
 // five steps. As asides, the cards wait behind the Send, which reaches the model at the first step
@@ -989,13 +1077,12 @@ for (const abort of ["abort", "abort_and_restore_queue"] as const) {
 // the plugin sends no fold wake for it). The prompt marks the host busy, and its run's
 // `agent_start` comes only after the `before_agent_start` handlers, envoy.ts's open-asks read among
 // them, which the stand-in holds here. A card sent then is queued as an aside. RPC `abort` cancels
-// the setup with no loop running, and abort's `finally` drains the queued card. The pinned build
-// folds it with no turn, because the interrupt came after its send (agent-session.ts
-// `#strandedRecordWakes`): that is the host's own hold, which the fork's release removes, after
-// which this card starts a turn. The hold is released after the abort, inside the read's 3 s
-// timeout, which would otherwise let the prompt run.
+// the setup with no loop running, and the host then drains the queued card. The pinned build
+// starts the turn the card's `triggerTurn` asks for, though the interrupt came after its send
+// (agent-session.ts `#strandedRecordWakes`). The hold is released after the abort, inside the
+// read's 3 s timeout, which would otherwise let the prompt run.
 test.skipIf(skip)(
-  "the pinned host folds a card sent while a prompt is set up when an interrupt follows, and the plugin adds no wake",
+  "a card sent while a prompt is set up gets the host's own turn when an interrupt follows, and the plugin adds no wake",
   async () => {
     const session = await startSession({ holdSetup: true });
     await session.command({ type: "prompt", message: "Start case e." });
@@ -1009,12 +1096,17 @@ test.skipIf(skip)(
     await session.command({ type: "abort" });
     session.releaseSetup();
 
-    // No turn after the interrupt: the card is folded, and no wake follows it.
-    const request = await probe(session, 0);
+    // The interrupt folds no card: the first model request is the card's own turn, which the host
+    // starts with no wake, and no wake follows that turn.
+    const woken = await session.nextTurn("the turn the card starts after the interrupt");
+    expect(woken.index).toBe(0);
+    expect(conversation(woken.request)).toContain(card);
+    expect(conversation(woken.request)).not.toMatch(WAKE_TEXT);
+    woken.reply([text("Read the card.")]);
+    const request = await probe(session, woken.index + 1);
+    expect(conversation(request)).not.toMatch(WAKE_TEXT);
     const entries = await session.cardEntries();
     expect(entries.filter((entry) => entry.includes(card))).toHaveLength(1);
-    expect(conversation(request)).toContain(card);
-    expect(conversation(request)).not.toMatch(WAKE_TEXT);
   }
 );
 
@@ -1083,12 +1175,12 @@ test.skipIf(skip)(
   }
 );
 
-// Plan mode is the host's other fold with no turn, and no case here reaches it: the pinned build's
-// `/plan` is a TUI-only built-in (a `handleTui` and no `handle` in slash-commands/builtin-modes.ts),
-// which RPC's builtin dispatch (`executeAcpBuiltinSlashCommand`) skips, so over RPC the text is an
-// ordinary prompt and no RPC surface reaches plan mode. A plan-mode fold reaches pi-envoy as the
-// same card `message_end` with no interrupt, so its wake runs the fold path the compaction case
-// above proves, and src/card-wake.test.ts's fold cases cover the rules.
+// Plan mode folds no card: the pinned build starts the turn a card's `triggerTurn` asks for in plan
+// mode too (agent-session.ts `#dispatchCustomMessage`'s `turnRequested` and
+// `#strandedRecordWakes`). No case here reaches plan mode in any event: the pinned build's `/plan`
+// is a TUI-only built-in (a `handleTui` and no `handle` in slash-commands/builtin-modes.ts), which
+// RPC's builtin dispatch (`executeAcpBuiltinSlashCommand`) skips, so over RPC the text is an
+// ordinary prompt and no RPC surface reaches plan mode.
 
 /** What of a persisted `envoy-message` entry the hand-over assertions read: the host keeps the
  *  card's `details` (src/card-wake.ts, `EnvoyCardMarker`) on the entry it writes to the file. */
@@ -1220,7 +1312,7 @@ test.skipIf(skip)(
 // A card that reaches pi-envoy while Oh My Pi starts holds none of the host's RPC input. The
 // stand-in holds the registration envoy.ts's `session_start` awaits, with the relay subject
 // already open (it is opened before the registration that asks for the consumer), so both cards
-// reach pi-envoy inside the host's startup. The pinned build (18.18.6-sami.20261216-034156) reads
+// reach pi-envoy inside the host's startup. The pinned build (18.18.6-sami.20261219-064046) reads
 // RPC input while its startup runs (`rpc-mode.ts` `runRpcMode`): it answers at once a command
 // that starts no turn, as `get_state`, holds one that starts a turn or changes the session
 // (`waitsForStartup`) until its startup is over, and calls `initializeExtensions` with
@@ -1285,8 +1377,8 @@ test.skipIf(skip)("a card that arrives while the session starts holds no RPC inp
 // Send once the command ended, which its item's outcome shows where it reads `ran`, `refused` or
 // `not_sent`, and the session's own take record shows where it reads `not_known`. A list that held
 // such a message sooner would tell the model of a message the host still holds, or show it beside
-// the turn that brings it. Nothing else of the list changes: each case's list is main's list of the
-// same response, block for block, with only those messages' blocks left out (`expectedListBlock`).
+// the turn that brings it. The first list holds the eligible items under the read's cut, and
+// later updates add newly eligible items without repeating those already shown.
 // The stand-in Dispatch serves each response as the route gives it and filters nothing; the cases
 // read only what the host sends the model, each list being a user message whose first text starts
 // with SESSION_ANSWERS_MARKER, and what the host wrote to the session file.
@@ -1512,16 +1604,18 @@ test.skipIf(skip)(
 
     const fourth = await session.nextTurn("the request after the session's reply to the Send");
     expect(carriesAsNewInput(fourth.request, send.body)).toBe(false);
-    const newest = lists
-      .record(fourth, gatedAt(fourth, rest.untaken), "the request after both takes")
-      .at(-1);
+    const carried = lists.record(
+      fourth,
+      gatedAt(fourth, rest.untaken),
+      "the request after both takes"
+    );
     fourth.reply([text("Read the Send and the Aside.")]);
     await session.settled();
     // Every stage's list against main's first, the requests before each take among them, so a
     // list that is wrong while the Send waits fails there before any check of a later one.
     lists.settle();
-    expect(newest, "the newest list after both takes").toContain(`Direct message ${send.id}`);
-    expect(newest, "the newest list after both takes").toContain(aside.body);
+    expect(carried.join("\n"), "the lists after both takes").toContain(`Direct message ${send.id}`);
+    expect(carried.join("\n"), "the lists after both takes").toContain(aside.body);
 
     // The host's own record: each take is the typed turn it wrote with the message's tag, and no
     // list the session recorded sending (`envoy-answers-sent`) before that turn names the message,
@@ -1649,14 +1743,16 @@ test.skipIf(skip)(
     taking.reply([call("read", { path: "." })]);
 
     const after = await session.nextTurn("the request after the session's reply to the card");
-    const newest = lists
-      .record(after, gatedAt(after, rest.untaken), "the request after both takes")
-      .at(-1);
+    const carried = lists.record(
+      after,
+      gatedAt(after, rest.untaken),
+      "the request after both takes"
+    );
     after.reply([text("Read the Send and the message on the issue.")]);
     await session.settled();
     lists.settle();
-    expect(newest, "the newest list after both takes").toContain(`Direct message ${send.id}`);
-    expect(newest, "the newest list after both takes").toContain(`/message/${onIssue.id}`);
+    expect(carried.join("\n"), "the lists after both takes").toContain(`Direct message ${send.id}`);
+    expect(carried.join("\n"), "the lists after both takes").toContain(`/message/${onIssue.id}`);
 
     // The takes as the host wrote them, in the file of the resumed session, which is named by the
     // session's id: the Send's typed turn, tagged with its id, and the card whose details name the
@@ -2060,13 +2156,14 @@ test.skipIf(skip)(
     await session.settled();
     await session.command({ type: "prompt", message: "Later." });
     const later = await session.nextTurn("a later request");
-    const newest =
-      lists.record(later, gatedAt(later, rest.untaken), "a later request").at(-1) ?? "";
+    const carried = lists.record(later, gatedAt(later, rest.untaken), "a later request");
     later.reply([text("Read them.")]);
     await session.settled();
     lists.settle();
     for (const { id } of [shell, refused, ended]) {
-      expect(newest, "the newest list after the commands ended").toContain(`Command history ${id}`);
+      expect(carried.join("\n"), "the lists after the commands ended").toContain(
+        `Command history ${id}`
+      );
     }
 
     const journal = await session.journal();

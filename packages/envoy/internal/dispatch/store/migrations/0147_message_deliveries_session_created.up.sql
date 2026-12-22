@@ -1,5 +1,6 @@
 -- 0147_message_deliveries_session_created.up.sql
--- GET /api/v1/agents/{session_id}/answers (sessionanswers.List) reads one session's sent message
+-- replaces: 0147_message_deliveries_session_created.up.sql sha256:02f7e58f80076a409e4233216f0a26747723d35643c905867faee4366f212596
+-- GET /api/v1/agents/{session_id}/answers (sessionanswers.List) then read one session's sent message
 -- deliveries created since an hour before its window. message_deliveries_session (0051) keys
 -- session_id alone, so through it that read fetches the session's whole delivery history and
 -- filters it by time: a long-lived session that receives every broadcast copy reads tens of
@@ -11,9 +12,23 @@
 -- plain (session_id, created_at desc) index within a percent of 0051 and keeps 0051, while an
 -- index-only scan costs a fraction of either. message_deliveries_session stays: the conversation
 -- window (api/messages.go) reads every delivery a session ever received, at any time, through it.
--- session_id is not null, so no sent row is left out. A plain `create index`, as every migration's
--- is (the runner applies each inside one transaction, where `concurrently` cannot run): the build
--- holds `SHARE` on message_deliveries, which blocks writes and not reads, while it reads the table.
+-- session_id is not null, so no sent row is left out. A plain `create index`: this file carries no
+-- `pgmigrate:non-transactional` marker, so the runner applies it inside one transaction, where
+-- `concurrently` cannot run, and the build holds `SHARE` on message_deliveries, which blocks writes
+-- and not reads, while it reads the table.
+--
+-- `0147_message_deliveries_session_created` created `message_deliveries_session_created` on
+-- `message_deliveries (session_id, created_at desc) include (message_id)` where `state` is `sent`.
+-- `20261114081436_drop_message_deliveries_session_created` dropped it, and from then on the answers
+-- route read queued deliveries too and used `message_deliveries_session_taken` (`20261114081435`).
+--
+-- On the local Postgres 17 seed used for `0145` and `0146`, one session had 60,003 sent deliveries,
+-- 1,019 since an hour before its window. In custom and generic plans alike the read went from
+-- fetching and discarding 58,984 rows (798 buffers, 20–22 ms) to an index-only scan of the 1,019
+-- (11 buffers, 0.3–0.4 ms). The index built in 0.34–0.52 s over three runs on 110,003 deliveries.
+-- replaces: 0147_message_deliveries_session_created.up.sql sha256:66ee13bc351c5481b45e6e6c2d37e0900d8e11e42ae63bed9604c729bbf769a8
+-- replaces: 0147_message_deliveries_session_created.up.sql sha256:e1f0f83814edc6049da0675cc08be9ec26e1c0eadc2320c6407fc093d6eb8f09
+-- replaces: 0147_message_deliveries_session_created.up.sql sha256:682548f7474465961f8d790ae19ea34d9b0e90aa31fb8f7895d44fffa3140f6e
 create index message_deliveries_session_created on message_deliveries (session_id, created_at desc)
   include (message_id)
   where state = 'sent';

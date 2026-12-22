@@ -10,12 +10,13 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/merge-bot/shadow", Auth: authAny, Versions: onlyV2,
+		Sight:    sightOpenOnly,
 		Resource: "shadow", Kind: kindReport, Read: readNoHistory,
 		Description: "The merge bot's print-only report for repo (owner/name) on day (YYYY-MM-DD, UTC), beside GitHub's merge-group runs. " +
 			"The report includes the day's recorded groups, queue reads and outcomes of pull-request heads, oldest first. " +
 			"Each group records the fixed maximum size N for its pass from DISPATCH_MERGE_BOT_GROUP_SIZES. " +
 			"Runs are merge-group runs of .github/workflows/ci.yaml created on the day, oldest first, read from GitHub on every call. " +
-			"Each run's members come from the first queue read that holds its merge group, on that day or a neighbouring day. " +
+			"Each run's members come from the first queue read that holds its merge group and whose entry positions neither repeat nor skip, on that day or a neighbouring day. " +
 			"Without such a read, membership is null and unknown. Each member includes its recorded outcome. " +
 			"The compared proposal is the newest eligible judgement at or before the earliest current queue entry of the run's members. " +
 			"An entry begins at the first holding read after the latest complete queue read that lacks that member's number at its head. " +

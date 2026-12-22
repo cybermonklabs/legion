@@ -54,7 +54,7 @@ export interface IssueAddress {
   /** The ask or comment the document the address opens lands on, marked in its text: the one
    *  `?ask=` or `?comment=` names beside a version the address pins (`?v=`), since the item's
    *  quote as it stood at that version is content only the document at that version shows
-   *  (R20), and the ask or comment `?mark=` names, which is the address "View in document"
+   *  (R20), and the ask or comment `?mark=` names, which is the address "Open in document"
    *  builds (`refs/routes.ts`'s `openDocumentPath`). `?mark=` names it by its id alone, so its
    *  kind is `mark` until the issue's comments tell which it is (`IssuePage`). Undefined for
    *  every other address. */
@@ -180,7 +180,7 @@ export function issueAddress(
   // - the spec's, `/spec`, or any other's - and wherever the item is anchored (R20). Two
   // addresses of a document name an item the document lands on instead: one that also pins a
   // version (`?v=`), whose quote as it stood then only that version of the document shows, and
-  // `?mark=`, the address "View in document" builds. Otherwise a `/spec` address naming a block
+  // `?mark=`, the address "Open in document" builds. Otherwise a `/spec` address naming a block
   // of the spec (`#b-`) named content the old page opened the spec at, so it opens the spec, as
   // the spec's own address with the same fragment does; plain `/spec` is the Spec filter, and
   // which block opens the outline instead is the page's to say (`IssuePage.tsx`'s

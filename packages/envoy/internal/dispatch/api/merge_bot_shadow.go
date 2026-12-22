@@ -12,7 +12,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -78,7 +77,8 @@ type mergeBotRunV2 struct {
 }
 
 // mergeBotShadowRunV2 compares a GitHub run with the proposal at its members' queue entry,
-// including an entry on an earlier day. Membership is cumulative, null where no read holds it.
+// including an entry on an earlier day. Membership is cumulative, null where no read that
+// mergebot.QueueOrder orders holds it.
 // Differences contain only pull-request numbers, heads and codes, never private issue details.
 // BotVerdict is not_tested unless the proposal has the run's base and ordered members and heads.
 // The actual run's conclusion and cause always describe its own group.
@@ -145,8 +145,8 @@ var mergeBotShadowAnswers = []routeAnswer{
 
 // getMergeBotShadow answers GET /api/v2/merge-bot/shadow: the bot's print-only day of a
 // repository beside GitHub's merge-group runs of it (mergeBotShadow), its groups answered to the
-// projects the caller sees, resolved once from its credential (access.Resolve, as the search
-// records' read resolves them). A Dispatch whose Deps hold no merge bot records is 404
+// projects the caller sees, the request's one read of them (viewerAt, as the search records' read
+// takes it). A Dispatch whose Deps hold no merge bot records is 404
 // FEATURE_OFF, as a credential route on a Dispatch with no broker is; one with no GitHub App key
 // 503 GITHUB_APP_UNCONFIGURED; and a GitHub read that fails, or a window GitHub lists short, 502
 // GITHUB_UNREADABLE naming the read.
@@ -168,12 +168,11 @@ func (s *server) getMergeBotShadow(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.NotFound, repo+" is not a repository the merge window serves in this process")
 		return
 	}
-	pool, err := s.readyPool()
-	if err != nil {
+	if _, err := s.readyPool(); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	viewer, err := access.Resolve(r.Context(), pool, caller)
+	viewer, err := s.viewerAt(r.Context(), caller)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -492,17 +491,20 @@ func mergeGroupMembers(reads []mergebot.QueueRead) mergeGroupReads {
 	return members
 }
 
-// add keeps each cumulative merge group at its earliest queue read. Each commit holds the
-// entries of its own group and every group ahead of it in that read.
+// add keeps each merge group at the earliest queue read that holds it and that mergebot.QueueOrder
+// orders: the entries up to and including its last one in queue order, and the read's groups up to it.
 func (m mergeGroupReads) add(reads []mergebot.QueueRead) {
 	for _, read := range reads {
-		cumulative := mergebot.CumulativeMembers(read.Groups)
+		entries, ends, disorder := mergebot.QueueOrder(read.Groups)
+		if disorder != "" {
+			continue
+		}
 		for i, group := range read.Groups {
 			if group.GroupSHA == "" {
 				continue
 			}
 			if kept, ok := m.first[group.GroupSHA]; !ok || read.ReadAt.Before(kept.at) {
-				m.first[group.GroupSHA] = mergeGroupRead{at: read.ReadAt, entries: cumulative[i], groups: read.Groups[: i+1 : i+1]}
+				m.first[group.GroupSHA] = mergeGroupRead{at: read.ReadAt, entries: entries[:ends[i]:ends[i]], groups: read.Groups[: i+1 : i+1]}
 			}
 		}
 	}

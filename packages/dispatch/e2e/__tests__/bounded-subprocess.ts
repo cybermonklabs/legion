@@ -105,9 +105,9 @@
  * 9 minutes.
  * A row's limit is what `rowLimit` reads from the bounds of what the row waits for, plus 30 s for
  * its own work, so the child's bound fires before the row's limit and the failure names the child.
- * In CI the lane is //packages/dispatch:bun_test_harness, whose targets :bun_test_harness_cached
- * and :bun_test_harness_blackhole run in ci.yaml's test-arm64 legs, each under Bazel's `long`
- * timeout of 900 s. The edge check's host-name row, which
+ * In CI the lane is //packages/dispatch:bun_test_harness. The three network-drop rows run in
+ * :bun_test_harness_blackhole with a 300 s Bazel timeout, which can fire before a row's own guard.
+ * In :bun_test_harness_cached, the edge check's host-name row, which
  * runs the check twice, states 1 110 000 ms; a hung run of it fails at its own 540 s bound, and
  * the row's limit fires only when the row itself stalls outside its children. Each row that runs
  * the edge check once states 570 000 ms, and the two rows that start seven `short` children one
@@ -418,13 +418,26 @@ async function listedAtYielding(entry: string): Promise<Listed | undefined> {
  *  seconds (`processTableYielding`). Only the exit and signal listeners read it so (`stopAll`),
  *  since nothing may wait there; `runBounded` reads `processTableYielding`.
  *
+ *  Each name the read of `/proc` gives is read once, here and in `processTableYielding`. gVisor's
+ *  `/proc` gives one pid name several times when a read of it takes several `getdents64` calls
+ *  and the pids have gaps (google/gvisor#15504, closed upstream on 2026-10-13), so a reader
+ *  repeats names once the listing outgrows its buffer. Measured in gVisor pods of 7 CPUs
+ *  (`4.19.0-gvisor`) on 2026-12-18, one read each: Bun 1.4.4's `readdirSync` repeated names
+ *  between 307 and 407 processes, Node 22's `readdirSync` and coreutils' `ls -f` between about
+ *  1 200 and 1 400. With Bun the worst of five reads listed 2 235 pid names for 407 processes,
+ *  2 767 for 507, 3 506 for 707 and 4 558 for 1 007, and each of 50 reads in a row with 1 007
+ *  processes repeated names. A table read from such a listing holds a process several times: a
+ *  stuck child's failure counted one process five times ("it had 5 processes still running",
+ *  every line the same pid), and each process's files were read as many times over, on the path
+ *  of every bounded child's end (`runBounded`).
+ *
  *  Without `/proc`, one `ps` lists them, run by `Bun.spawnSync` with no bound: a `ps` that never
  *  ends is never stopped, and the kill that read it waits with it. That is a stated edge, not a
  *  bounded child; Linux lists its processes under `/proc` and never runs it. */
 function processTable(): Listed[] | undefined {
   if (procfs) {
     const table: Listed[] = [];
-    for (const entry of readdirSync("/proc")) {
+    for (const entry of new Set(readdirSync("/proc"))) {
       const listed = listedAt(entry);
       if (listed !== undefined) table.push(listed);
     }
@@ -479,7 +492,7 @@ const entriesAtOnce = 16;
  *  3.7 s at a stretch. A read that waits off the loop delays the kill alone. */
 async function processTableYielding(): Promise<Listed[] | undefined> {
   if (!procfs) return processTable();
-  const entries = await readdir("/proc");
+  const entries = [...new Set(await readdir("/proc"))];
   const listed: (Listed | undefined)[] = [];
   let next = 0;
   await Promise.all(
@@ -747,8 +760,7 @@ for (const name of ["SIGINT", "SIGTERM"] as const) {
   });
 }
 
-/** The directory a file's name in a cost line is read against, so a line names
- *  `e2e/__tests__/pull-request-lane.test.ts` and not an absolute path. */
+/** The directory a file's name in a cost line is read against. */
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 
 interface Child {

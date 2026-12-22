@@ -1,6 +1,7 @@
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
+  memo,
   type ReactNode,
   type RefObject,
   Suspense,
@@ -71,6 +72,7 @@ import { DEFAULT_MARGIN_WIDTH } from "./features/margin/margin-width";
 import { AgentRegistryPoller } from "./features/refs/agent-registry";
 import { setGitHubSnippetReader } from "./features/refs/github-snippets";
 import { TextAskCard } from "./features/refs/markdown-cards";
+import * as markdownEngine from "./features/refs/markdown-engine";
 import {
   buildPersonPath,
   buildProjectPath,
@@ -123,11 +125,13 @@ import { SendStoppedError, stoppedWriteNote } from "./features/writes/keyed-writ
 import { PendingWritesIndicator } from "./features/writes/PendingWritesIndicator";
 import { useKeyedWrite, useRefusalOfSubject } from "./features/writes/useKeyedWrite";
 import { type Write, writesOf } from "./features/writes/write-store";
+import { useColumnEdges, useFloatEdges } from "./hooks/useColumnEdges";
 import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
 import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./lib/browser-timings";
+import { addressPath, copyAddress } from "./lib/page-address";
 import { rumTracking } from "./lib/rum";
 import { ROUTES } from "./route-data";
-import { ROUTE_COMPONENTS } from "./route-table";
+import { ROUTE_COMPONENTS, routeAt } from "./route-table";
 import { pagePaperBg } from "./theme/classes";
 import {
   backdrop50,
@@ -185,6 +189,16 @@ export const DASHBOARD_ROUTES = createRoutesFromElements(
     ));
   })
 );
+
+/**
+ * The page the address names, out of `DASHBOARD_ROUTES`. A component of its own, memoized with no
+ * props, so that a render of the shell draws no page again: each render of `useRoutes` hands the
+ * route context a new `matches`, and every link and every reader of the route under it, a long
+ * thread's among them, draws again for it.
+ */
+const ShellRoutes = memo(function ShellRoutes(): ReactNode {
+  return useRoutes(DASHBOARD_ROUTES);
+});
 
 function IssuePageFallback(): ReactNode {
   usePageReadsPending(true);
@@ -286,6 +300,9 @@ function ShellMessagePage({ children, title }: { children?: ReactNode; title: st
  *  write resumes (`Writes.leavingToSignIn`). */
 function SignInPage(): ReactNode {
   const queryClient = useQueryClient();
+  const { pathname, search } = useLocation();
+  const query = copyAddress();
+  query.set("next", pathname + search);
   return (
     <ShellMessagePage title="Make the next decision clear.">
       <p className={`mt-3 ${textSecondaryOnSurface}`}>
@@ -293,7 +310,7 @@ function SignInPage(): ReactNode {
       </p>
       <a
         className={`mt-8 inline-flex rounded-lg px-4 py-2 font-semibold ${primaryButtonBg} ${primaryButtonHoverBg}`}
-        href="/auth/start"
+        href={addressPath("/auth/start", query)}
         onClick={(event) => {
           // A press that opens the link elsewhere leaves this page in place.
           if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -712,7 +729,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       ? shellMainInset
       : `${shellMainInset} pb-32 xl:pb-6`;
   const { pathname } = location;
-  const dashboardPage = useRoutes(DASHBOARD_ROUTES);
   const replaced = useNavigationType() === NavigationType.Replace;
   useLayoutEffect(() => {
     if (!rumTracking()) return;
@@ -727,6 +743,15 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       replaced
     );
   }, [pathname, replaced]);
+  // A move inside the app to a route whose first screen draws Markdown starts the Markdown
+  // engine's load after its first paint, in parallel with its reads, as `main.tsx` starts it for
+  // the first route; a route that draws none downloads none of the engine. The load keeps its one
+  // promise (`loadEngine`), so a timer left by a move away starts nothing new and needs no
+  // clearing.
+  useEffect(() => {
+    if (!routeAt(pathname)?.markdown) return;
+    setTimeout(() => void markdownEngine.warmMarkdownRenderer().catch(() => undefined), 0);
+  }, [pathname]);
   // The pins were this browser's until INFRA-812 made them the person's. At the first load
   // after the change each id the old key holds is written as a pin, so this runs once per
   // browser and Dispatch ends up holding the union of what each of the person's browsers had
@@ -759,6 +784,10 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
 
   const mainRef = useRef<HTMLElement | null>(null);
   useKeyboardFit(mainRef, fillsViewport);
+  // `<main>` is the page's column. Its edges go to the floats of the page and the shell's own
+  // beside it (`useColumnEdges`), so they keep clear of the Navigation, the margin and the rails
+  // beside the page.
+  useColumnEdges(mainRef, true);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   // The status corner is the one float of the foot's status layer (`hooks/useFootInset.ts` lists
   // the foot's layers and the elements in each). The hook holds its height and its floor, so the
@@ -766,6 +795,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // indicator or the connection pill. An empty corner has no box, so it counts nothing.
   const statusCornerRef = useRef<HTMLDivElement>(null);
   useFootInset(statusCornerRef, true, "status");
+  useFloatEdges(statusCornerRef);
   // In the frame the navigation's sheet is what the rail's foot control and the header's `☰`
   // open over the page at every width, as the Menu control opens it below `xl` on every page.
   const drawer = useDialog<HTMLElement>({
@@ -1082,14 +1112,20 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         {/* The shell's status corner: the pending-writes indicator and the word on drafts the tab
             cannot keep for a reload above the connection pill. It is a float of the foot's status
             layer (`hooks/useFootInset.ts` lists the foot's layers and the elements in each): it
-            stands 1rem above the banner layer's property, which the hook chooses so the corner
-            lies over nothing else fixed or stuck at the foot of the screen, and never lower than
-            its floor (`--foot-floor`, which its classes set per breakpoint). Only what it shows
-            takes the pointer. A socket Dispatch refuses carries no status the page can read, so
-            nothing in the pill is terminal: once reconnecting has gone on for two minutes it
-            offers a reload, and the page keeps trying underneath. */}
+            uses the `--foot-layer-inset` the hook writes on the corner to clear elements fixed or
+            stuck at the foot, without dropping below its breakpoint floor (`--foot-floor`).
+            Only what it shows takes the pointer. A socket Dispatch refuses carries no status the
+            page can read, so nothing in the pill is terminal: after two minutes of reconnecting it
+            offers a reload, and the page keeps trying underneath. The corner keeps 1rem from the
+            edges of the page's region (`--page-start`, `--page-end`: `hooks/useColumnEdges.ts`),
+            which are the window's where nothing stands beside the page, and stands beside the
+            margin, its collapsed rail or Details rather than over them. Its width is the region's
+            less those two rems: a corner narrower than that wraps its words onto more lines, and
+            one taller than the room between the update banner and an element stuck at the foot
+            - the Agents page's broadcast composer on a phone - is lifted above that element,
+            over content no end room can bring out from under it. */}
         <div
-          className="pointer-events-none fixed right-4 bottom-[max(var(--foot-floor),calc(var(--foot-banner-inset,0px)_+_1rem))] z-50 flex w-[min(28rem,calc(100vw-2rem))] flex-col items-end gap-2 [--foot-floor:5rem] xl:[--foot-floor:0px] *:pointer-events-auto"
+          className="pointer-events-none fixed right-[calc(var(--page-end,0px)_+_1rem)] bottom-[max(var(--foot-floor),calc(var(--foot-layer-inset,0px)_+_1rem))] z-50 flex w-[min(28rem,calc(100%_-_var(--page-start,0px)_-_var(--page-end,0px)_-_2rem))] flex-col items-end gap-2 [--foot-floor:5rem] xl:[--foot-floor:0px] *:pointer-events-auto"
           ref={statusCornerRef}
         >
           <PendingWritesIndicator />
@@ -1175,15 +1211,20 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         ) : null}
         {(isCompactViewport || issueFrame) && navigationOpen ? (
           <>
+            {/* A modal drawer stands with its backdrop over the page, so nothing of the page can
+                be pressed while it is open. It comes before `<main>` in the document, so at an
+                equal layer what `<main>` holds would be drawn over it: `z-50` is above Details
+                (`z-40`) and the selection bar (`z-30`). The status corner takes `z-50` too, and
+                comes before the drawer, so the drawer is drawn over it. */}
             <div
               aria-hidden="true"
-              className={`fixed inset-0 z-20 ${backdrop50}`}
+              className={`fixed inset-0 z-50 ${backdrop50}`}
               onClick={() => setNavigationOpen(false)}
             />
             <aside
               aria-label="Navigation"
               aria-modal="true"
-              className={`fixed inset-y-0 left-0 z-30 flex w-80 max-w-[calc(100vw-2rem)] flex-col overflow-y-auto border-b p-5 shadow-2xl ${railBorder} ${railBg} ${railText}`}
+              className={`fixed inset-y-0 left-0 z-50 flex w-80 max-w-[calc(100vw-2rem)] flex-col overflow-y-auto border-b p-5 shadow-2xl ${railBorder} ${railBg} ${railText}`}
               ref={drawer.containerRef}
               role="dialog"
             >
@@ -1271,7 +1312,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             <ChoiceSwapRange entry={location.key} frame={issueFrame} main={mainRef} />
             <ErrorBoundary region="this page" resetKey={location.pathname}>
               <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}>
-                {dashboardPage}
+                <ShellRoutes />
               </Suspense>
             </ErrorBoundary>
             {/* The live views the person has open, inside `<main>` so each takes the layout and

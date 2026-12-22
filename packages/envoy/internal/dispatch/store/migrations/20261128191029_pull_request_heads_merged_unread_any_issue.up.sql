@@ -1,20 +1,25 @@
 -- 20261128191029_pull_request_heads_merged_unread_any_issue.up.sql
+-- replaces: 20261128191029_pull_request_heads_merged_unread_any_issue.up.sql sha256:278bf008137d87518e6169665555fa14f58ce7ee93210b3064cec5389e031c4c
 --
 -- The index behind the unread term of the reconcile's merged arm, which now takes a merged row no
 -- read has reached whatever its issue (delivery.ListStalePullRequestHeads): an incomplete write
--- of a head row (a `pull_request` envelope naming no head repository or carrying a cut body, or a
--- commit read GitHub refused or rate-limited) keeps the row's issue and leaves the row unread
+-- of a head row (a `pull_request` envelope naming no head repository, carrying a cut body of a
+-- head in the pull request's own repository, or whose commit messages were wanted and could not
+-- be had; a read-through whose commit read GitHub refused; or a reconcile refresh whose commit
+-- list GitHub failed to return now) keeps the row's issue and leaves the row unread
 -- (delivery.UpsertPullRequestHead), and such a merged row is offered again so a read of the whole
--- pull request decides its issue. 20261111060005 made the index partial on `state = 'merged' and
+-- pull request decides its issue. Only the refresh stamps a commit list GitHub refused for good as
+-- read, keeping its issue (commitReadRefusedForGood), so such a row is not offered again.
+-- 20261111060005 made the index partial on `state = 'merged' and
 -- issue_key is null and checked_at is null`, so a merged row that kept an issue was in no index of
 -- the arm; this one leaves it partial on `state = 'merged' and checked_at is null`.
 --
 -- Replacing an index leaves the release before this one working, which is what the expand-then-
--- contract rule asks of a drop (cmd/dispatch/README.md, "Database migrations"). That release's
--- unread term is `state = 'merged' and issue_key is null and checked_at is null`, which implies
--- this predicate, so every row it wants is in the new index, with the test on issue_key left to
--- the recheck. And an index decides a plan, never an answer: that release would answer the same
--- rows from a sequential scan if the planner chose one.
+-- contract rule asks of a drop (`internal/dispatch/store/README.md`).
+-- That release's unread term is `state = 'merged' and issue_key is null and checked_at is null`,
+-- which implies this predicate, so every row it wants is in the new index, with the test on
+-- issue_key left to the recheck. And an index decides a plan, never an answer: that release would
+-- answer the same rows from a sequential scan if the planner chose one.
 --
 -- Every lock a statement here takes is held until the runner's one transaction commits. `drop
 -- index` takes ACCESS EXCLUSIVE on pull_request_heads first, so every read and write of the table,
@@ -29,7 +34,13 @@
 -- behind that ROW SHARE. Postgres aborts one of the two, and a migration aborted with 40P01 fails
 -- the boot, since the runner retries a lock timeout alone. Dropping first takes the strongest lock
 -- at once, with nothing to upgrade from, so the migration only waits.
--- The census answers 0: this migration refuses and rewrites no row.
+-- This migration refuses and rewrites no row.
+-- replaces: 20261128191029_pull_request_heads_merged_unread_any_issue.up.sql sha256:f7434d5fce11b09845898f76de1413d9295524be75a384a21cb6a964d1e7d06b
+-- replaces: 20261128191029_pull_request_heads_merged_unread_any_issue.up.sql sha256:f32e8cb4941c61846e2f60f1d23ffbcd8fa2b691f7cb5f162bb4002c0e52b3c4
+-- replaces: 20261128191029_pull_request_heads_merged_unread_any_issue.up.sql sha256:150d8de698117ade67781809da7d62f06262cfaf480c7eb3bdd2f2557f8ce1e7
+--
+-- Before this repair, an incomplete merge envelope could keep both the earlier issue and the
+-- time of that earlier read, so the unread arm never offered the merged row again.
 drop index pull_request_heads_merged_unread;
 create index pull_request_heads_merged_unread on pull_request_heads (repo, number)
   where state = 'merged' and checked_at is null;

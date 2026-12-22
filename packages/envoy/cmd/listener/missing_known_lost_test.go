@@ -50,7 +50,7 @@ func TestAKnownSessionBucketLostUnderARunningListenerIsNamedOnceAndFailsNoTick(t
 				t.Fatal("control: the store never opened its bucket, so this test says nothing about a bucket lost under an open store")
 			}
 			operator := testnats.Connect(t, uri)
-			js, err := operator.JetStream()
+			js, err := operator.JetStream(testnats.MaxWait(t))
 			if err != nil {
 				t.Fatalf("jetstream: %v", err)
 			}
@@ -84,14 +84,14 @@ func TestAKnownSessionBucketLostUnderARunningListenerIsNamedOnceAndFailsNoTick(t
 				Principal: "principal-a",
 				Topics:    []string{"notifications.team.lost"},
 			}
-			admission, err := known.AdmitRegistration(ctx, record.SessionID, record.Principal)
+			admission, err := known.AdmitRegistration(ctx, record.SessionID, record.Principal, nil, nil)
 			if !errors.Is(err, session.ErrKnownSessionsUnavailable) {
 				t.Fatalf("a registration's admission over the lost bucket = %v, want %v", err, session.ErrKnownSessionsUnavailable)
 			}
-			if err := known.RecordRegistrationWithin(ctx, admission, record); !errors.Is(err, session.ErrKnownSessionsUnavailable) {
+			if err := known.RecordRegistrationWithin(ctx, admission, record, nil); !errors.Is(err, session.ErrKnownSessionsUnavailable) {
 				t.Fatalf("a registration's write over the lost bucket = %v, want %v", err, session.ErrKnownSessionsUnavailable)
 			}
-			if err := known.RecordWithin(ctx, session.KnownSession{SessionID: record.SessionID, Topics: record.Topics}); err != nil {
+			if err := known.RecordWithin(ctx, session.KnownSession{SessionID: record.SessionID, Topics: record.Topics}, nil); err != nil {
 				t.Fatalf("an interest change's write over the lost bucket = %v, want nil: the store writes nothing and its caller is answered", err)
 			}
 			if _, err := js.StreamInfo("KV_" + bus.KnownSessionBucket); !errors.Is(err, natsgo.ErrStreamNotFound) {
