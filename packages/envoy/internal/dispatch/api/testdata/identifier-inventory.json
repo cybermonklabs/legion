@@ -1239,7 +1239,7 @@
       "pattern": "/api/v2/projects/{key}/legion-outages",
       "version": 2,
       "field": "actor.id",
-      "reason": "New at 7e7470c1 (#10082). No request's actor.id reaches bearerSessionActor, so B neither refuses nor stores a lone-CR body actor.id: the body declares no actor member (legion_outage.go:17-25 at B e8e1d26b and at H), the decoder ignores an undeclared member (decode_v2.go:1015-1017,1057 at both), and the one actor the handler hands requestWriter is the one it builds from {key} (legion_outage.go:56 and :123-124, through issue_create.go:106, at both), past callerIsProjectDaemon, for a caller whose project the project check resolved. The process family after-w-outages sends B and H a project daemon's join with each lone-CR form of a body actor.id, and each answers it as the ordinary join, storing the same rows and no CR; W, which does not mount the route, refuses every form 404 with no effect. No row and no list entry.",
+      "reason": "New at 7e7470c1 (#10082). No request's actor.id reaches bearerSessionActor, so B neither refuses nor stores a lone-CR body actor.id: the body declares no actor member (legion_outage.go:17-25 at B da72fb0f and at H), the decoder ignores an undeclared member (decode_v2.go:1015-1017,1057 at both), and the one actor the handler hands requestWriter is the one it builds from {key} (legion_outage.go:56 and :123-124, through issue_create.go:106, at both), past callerIsProjectDaemon, for a caller whose project the project check resolved. The process family after-w-outages sends B and H a project daemon's join with each lone-CR form of a body actor.id, and each answers it as the ordinary join, storing the same rows and no CR; W, which does not mount the route, refuses every form 404 with no effect. No row and no list entry.",
       "source": "legion_outage.go:17-25 (the body declares no actor and no labels; decode_v2.go:1012-1016,1057 ignore an undeclared member), :45-52 and :69 (callerIsProjectDaemon refuses every caller whose credential does not name this project's daemon session and the path's project), :123-124 (outageJoin builds the actor legion-daemon:<key>) through issue_create.go:106; project_scope.go:489-511 and :268-269 (for a caller whose credential names a project, the project check resolves {key} and refuses a key that names no project 404); contracts/generated.go:200 (ProjectKeyPattern ^[A-Z][A-Z0-9]{1,9}$, which holds no CR)"
     },
     {
@@ -1247,7 +1247,7 @@
       "pattern": "/api/v2/projects/{key}/legion-outages",
       "version": 2,
       "field": "labels",
-      "reason": "New at 7e7470c1 (#10082). loneCRLabelsRefusal (issue_create.go:258 at H; B has no such check) reads the Labels of the createIssueInput literal outageJoin builds (legion_outage.go:124 at B e8e1d26b and at H), which sets none; the body declares no labels member, and the decoder ignores an undeclared one (decode_v2.go:1015-1017,1057 at both). The process family after-w-outages sends B and H a project daemon's join with each lone-CR form of a body label, and each answers it as the ordinary join, storing the same rows and no CR; W refuses every form 404 with no effect.",
+      "reason": "New at 7e7470c1 (#10082). loneCRLabelsRefusal (issue_create.go:258 at H; B has no such check) reads the Labels of the createIssueInput literal outageJoin builds (legion_outage.go:124 at B da72fb0f and at H), which sets none; the body declares no labels member, and the decoder ignores an undeclared one (decode_v2.go:1015-1017,1057 at both). The process family after-w-outages sends B and H a project daemon's join with each lone-CR form of a body label, and each answers it as the ordinary join, storing the same rows and no CR; W refuses every form 404 with no effect.",
       "source": "legion_outage.go:17-25 (the body declares no actor and no labels; decode_v2.go:1012-1016,1057 ignore an undeclared member), :45-52 and :69 (callerIsProjectDaemon refuses every caller whose credential does not name this project's daemon session and the path's project), :123-124 (outageJoin builds the actor legion-daemon:<key>) through issue_create.go:106; project_scope.go:489-511 and :268-269 (for a caller whose credential names a project, the project check resolves {key} and refuses a key that names no project 404); contracts/generated.go:200 (ProjectKeyPattern ^[A-Z][A-Z0-9]{1,9}$, which holds no CR)"
     }
   ],
@@ -8191,7 +8191,7 @@
         "recordedActor",
         "bearerSessionActor"
       ],
-      "notes": "New at 9bc7b53328d (#6519): renameArtifactInput.Actor (artifact_rename.go:25-27). correctionActor (comment_actions.go:82-95) takes requireActor unless the credential proves no session, the body names no writer and the credential holds the person scope."
+      "notes": "New at 9bc7b53328d (#6519): renameArtifactInput.Actor (artifact_rename.go:22-24). correctionActor (comment_actions.go:82-95) takes requireActor unless the credential proves no session, the body names no writer and the credential holds the person scope."
     },
     {
       "id": "r01-post-api-v1-artifacts-id-restores-actor-id",
@@ -8257,7 +8257,7 @@
       "warningSince": "b91375c6c8c00437b5c97197a4d59422545fd1d7",
       "effects": ["artifacts", "artifact_versions", "artifact_version_counts", "doc_updates", "document_search", "meaning_vectors_owner_repairs", "events:artifact.removed"],
       "control": null,
-      "noControl": "At B (b53a7a8d) removeArtifact's first act is actingPerson (artifact_removal.go:226-227, main a1356b078d): no branch reads the body's actor, and the route takes the person scope alone, so any other credential is 403 OAUTH_SCOPE_REQUIRED. B and H answer each lone-CR form of actor.id as they answer the ordinary form and ignore the actor, so no build refuses it and no control exists; W's answer is compared with B's.",
+      "noControl": "At B (da72fb0f) removeArtifact's first act is actingPerson (artifact_removal.go:226-227, main a1356b078d): no branch reads the body's actor, and the route takes the person scope alone, so any other credential is 403 OAUTH_SCOPE_REQUIRED. B and H answer each lone-CR form of actor.id as they answer the ordinary form and ignore the actor, so no build refuses it and no control exists; W's answer is compared with B's.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [],
@@ -8309,7 +8309,7 @@
         "recordedActor",
         "bearerSessionActor"
       ],
-      "notes": "New at 9bc7b53328d (#6519): renameArtifactInput.Actor (artifact_rename.go:25-27). correctionActor (comment_actions.go:82-95) takes requireActor unless the credential proves no session, the body names no writer and the credential holds the person scope."
+      "notes": "New at 9bc7b53328d (#6519): renameArtifactInput.Actor (artifact_rename.go:22-24). correctionActor (comment_actions.go:82-95) takes requireActor unless the credential proves no session, the body names no writer and the credential holds the person scope."
     },
     {
       "id": "r01-post-api-v2-artifacts-id-restores-actor-id",
@@ -8384,7 +8384,7 @@
         "request_keys"
       ],
       "control": null,
-      "noControl": "At B (b53a7a8d) removeArtifact's first act is actingPerson (artifact_removal.go:226-227, main a1356b078d): no branch reads the body's actor, and the route takes the person scope alone, so any other credential is 403 OAUTH_SCOPE_REQUIRED. B and H answer each lone-CR form of actor.id as they answer the ordinary form and ignore the actor, so no build refuses it and no control exists; W's answer is compared with B's.",
+      "noControl": "At B (da72fb0f) removeArtifact's first act is actingPerson (artifact_removal.go:226-227, main a1356b078d): no branch reads the body's actor, and the route takes the person scope alone, so any other credential is 403 OAUTH_SCOPE_REQUIRED. B and H answer each lone-CR form of actor.id as they answer the ordinary form and ignore the actor, so no build refuses it and no control exists; W's answer is compared with B's.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [],
