@@ -221,10 +221,17 @@ func (w *retroWaitWalk) timeComes(wait api.WaitView) {
 	if ahead := wait.WakeAt.Sub(w.clock.Now()); ahead >= 0 {
 		w.clock.pass(ahead + time.Second)
 	}
-	tag, err := w.r.st.Pool().Exec(context.Background(), `update outbox set next_at = now() where issue = $1 and kind = $2 and payload->>'id' = $3 and next_at = $4`,
+	pool := w.r.st.Pool()
+	tag, err := pool.Exec(context.Background(), `update outbox set next_at = now() where issue = $1 and kind = $2 and payload->>'id' = $3 and next_at = $4`,
 		w.r.key, string(record.OutboxKindWaitDue), wait.ID, wait.WakeAt)
 	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("bring the wait_due row of wait %s, due at its time %s, due now: %d rows, %v", wait.ID, wait.WakeAt.Format(time.RFC3339), tag.RowsAffected(), err)
+		var queued []time.Time
+		if rows, err := pool.Query(context.Background(), `select next_at from outbox where issue = $1 and kind = $2 and payload->>'id' = $3`,
+			w.r.key, string(record.OutboxKindWaitDue), wait.ID); err == nil {
+			queued, _ = pgx.CollectRows(rows, pgx.RowTo[time.Time])
+		}
+		t.Fatalf("bring the wait_due row of wait %s, due at its time %s, due now: %d rows, %v; the queued rows of the wait are due at %v",
+			wait.ID, wait.WakeAt.Format(time.RFC3339), tag.RowsAffected(), err, queued)
 	}
 }
 
