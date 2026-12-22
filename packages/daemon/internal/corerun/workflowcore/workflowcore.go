@@ -84,7 +84,8 @@ type Engine interface {
 	// step, a step of role.
 	StartReady(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role) error
 	// RecordPass counts a move of task back from one phase to another as the engine counts one, its
-	// pair among it, and fires the deployment's hooks that count it, unless its start waits.
+	// pair among it, and fires the deployment's hooks that count it, unless its start waits; a move
+	// back out of merging first ends the open retro beside the merge, as the engine's own does.
 	RecordPass(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, from, to phase.Phase, waiting bool) error
 	// JudgeClose judges again the close of an issue in verifying.
 	JudgeClose(ctx context.Context, tx pgx.Tx, issue record.Issue) error
