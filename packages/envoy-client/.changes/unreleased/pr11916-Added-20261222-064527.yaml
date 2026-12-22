@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `dispatch login --device --scope` takes `settings`, for a session or tool that changes Dispatch
+  settings with `dispatch config set` and `unset`. A client of an earlier build refuses a login
+  file whose approved scopes name `settings`, and says to sign in again.
+time: 2026-12-22T06:45:27Z
+custom:
+  Issue: pr11916

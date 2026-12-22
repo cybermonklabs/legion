@@ -560,6 +560,7 @@ var CheckCICasesNotEnded = []string{
 var DispatchSignInScopes = []string{
 	"person",
 	"p0",
+	"settings",
 	"issue-create",
 }
 

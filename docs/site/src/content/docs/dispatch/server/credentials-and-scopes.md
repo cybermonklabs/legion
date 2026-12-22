@@ -74,8 +74,8 @@ A program writes a document through `POST /api/v1/artifacts/{id}/edits`, the one
 A sign-in's socket is writable where the document service's own conditions let it: an open issue and a fleet that admits the page ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)).
 
 A broker-issued token acting for its person holds `person`, plus `approve` for a confirmed box sign-in (`brokerTokenActor`).
-A Dispatch sign-in holds the scopes its person approved: `person`, `p0` and `issue-create`, each only if requested and approved, possibly none.
-Of the broker-issued tokens, only a Dispatch sign-in's may hold `p0`; it may also hold `issue-create`, and may request either without `person`.
+A Dispatch sign-in holds the scopes its person approved: `person`, `p0`, `settings` and `issue-create`, each only if requested and approved, possibly none.
+Of the broker-issued tokens, only a Dispatch sign-in's may hold `p0` or `settings`; it may also hold `issue-create`, and may request any of them without `person`.
 A [Legion daemon token](#legion-status-scope) holds `legion-status` alone.
 With it, and only for its own project, the daemon opens and ends that project's one outage issue through `POST /api/v2/projects/{key}/legion-outages`; that route is not a form of issue creation, so `DISPATCH_ISSUE_CREATE_SCOPE` does not govern it and grants nothing else.
 The pod the broker's `BROKER_EXCHANGE_ISSUE_CREATE_PODS` names for its account, such as a project's controller pod, gets `issue-create` alone when its trade proves the key bound to its live registration and does not ask for `read`.

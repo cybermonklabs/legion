@@ -290,17 +290,6 @@ func TestADispatchSignInRefusesScopesOutsideItsConsent(t *testing.T) {
 		refusedWithoutLogin(t, rig)
 	})
 
-	// The verifiers read settings on a consented token before any broker grants it at sign-in, so
-	// this broker refuses a sign-in that asks for it.
-	t.Run("a requested settings scope", func(t *testing.T) {
-		rig := ciphertest.NewRig(t)
-		m := newDeviceMachine(t, rig)
-		m.config.Scopes = []string{oauthwire.ScopeDispatch}
-		_, err := m.authorize(m.dispatchSignInRequest(t, []string{oauthwire.ScopePerson, oauthwire.ScopeSettings}), m.thumbprint(t))
-		requestRefused(t, err, "invalid_scope", "SCOPE_NOT_CONSENTABLE")
-		refusedWithoutLogin(t, rig)
-	})
-
 	// D6: a machine login carries no actions member at all, not even the empty list.
 	for name, request := range map[string]func(m *deviceMachine) string{
 		"a machine login asking a scope":             func(m *deviceMachine) string { return m.dispatchSignInRequest(t, []string{oauthwire.ScopePerson}) },
@@ -716,27 +705,33 @@ func TestADispatchSignInAskingP0TradesForTheScopesItsPersonTicked(t *testing.T) 
 	}
 }
 
-func TestADispatchSignInGrantsOnlyApprovedIssueCreateScopes(t *testing.T) {
+// TestADispatchSignInGrantsOnlyApprovedIssueCreateAndSettingsScopes: issue-create and settings are
+// each a scope a person may tick for a Dispatch sign-in, asked alone or beside person, and the
+// device grant's answer and the token traded from it hold exactly the scopes ticked, sorted.
+func TestADispatchSignInGrantsOnlyApprovedIssueCreateAndSettingsScopes(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name            string
-		asked, approved []string
-	}{
-		{"issue-create alone", []string{oauthwire.ScopeIssueCreate}, []string{oauthwire.ScopeIssueCreate}},
-		{"with person", []string{oauthwire.ScopeIssueCreate, oauthwire.ScopePerson}, []string{oauthwire.ScopePerson, oauthwire.ScopeIssueCreate}},
-		{"person left unticked", []string{oauthwire.ScopeIssueCreate, oauthwire.ScopePerson}, []string{oauthwire.ScopeIssueCreate}},
-		{"issue-create left unticked", []string{oauthwire.ScopeIssueCreate, oauthwire.ScopePerson}, []string{oauthwire.ScopePerson}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			rig := ciphertest.NewRig(t)
-			m, tok, _ := approvedDispatchSignIn(t, rig, row.asked, row.approved)
-			want := slices.Sorted(slices.Values(row.approved))
-			if got := dispatchScopes(t, tok); !slices.Equal(got, want) {
-				t.Fatalf("dispatch_scopes = %v, want %v", got, want)
-			}
-			_, answer := m.traded(t, tok.AccessToken)
-			requireConsented(t, "the traded token", rig, answer, strings.Join(want, " "))
-		})
+	for _, scope := range []string{oauthwire.ScopeIssueCreate, oauthwire.ScopeSettings} {
+		withPerson := slices.Sorted(slices.Values([]string{scope, oauthwire.ScopePerson}))
+		for _, row := range []struct {
+			name            string
+			asked, approved []string
+		}{
+			{scope + " alone", []string{scope}, []string{scope}},
+			{scope + " with person", withPerson, []string{oauthwire.ScopePerson, scope}},
+			{scope + " with person left unticked", withPerson, []string{scope}},
+			{scope + " left unticked", withPerson, []string{oauthwire.ScopePerson}},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				rig := ciphertest.NewRig(t)
+				m, tok, _ := approvedDispatchSignIn(t, rig, row.asked, row.approved)
+				want := slices.Sorted(slices.Values(row.approved))
+				if got := dispatchScopes(t, tok); !slices.Equal(got, want) {
+					t.Fatalf("dispatch_scopes = %v, want %v", got, want)
+				}
+				_, answer := m.traded(t, tok.AccessToken)
+				requireConsented(t, "the traded token", rig, answer, strings.Join(want, " "))
+			})
+		}
 	}
 }
 

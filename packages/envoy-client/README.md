@@ -2049,16 +2049,17 @@ the save holds, so of two logins made at once the one kept second names the othe
 whose `AGENT_SECRETS_MACHINE_IDENTITY` is not `device-login`, it says to set that variable.
 
 With `--scope`, a comma-separated list of the scopes a Dispatch sign-in may hold (contracts'
-`DISPATCH_SIGN_IN_SCOPES`: `person`, `p0` and `issue-create`) or `none`, the login is a Dispatch sign-in: the
+`DISPATCH_SIGN_IN_SCOPES`: `person`, `p0`, `settings` and `issue-create`) or `none`, the login is a Dispatch sign-in: the
 device request asks for the scope `dispatch` and names those scopes, sorted and distinct, as the
 actions of its `launcher_credential` detail, beside `--reason` as the request's reason. A scope no
 sign-in may ask for, or a reason over `BROKER_REQUEST_REASON_MAX` (400) characters, is a usage
 error before any request (`startDeviceLogin`'s `RangeError`). The person ticks some or all of the
 scopes on Dispatch's machine-login page, which offers only the requested scopes and starts
-`person` and `issue-create` ticked and `p0` unticked. Whatever is ticked, the session writes in
+`person` and `issue-create` ticked and `p0` and `settings` unticked. Whatever is ticked, the session writes in
 Dispatch and works on Envoy as its own session within its person's projects. `person` adds
-acting as the person, and `p0` adds making work P0: setting P0, or moving, clearing or filing work
-under a P0 issue. `--scope issue-create` asks only for issue creation within existing project
+acting as the person, `p0` adds making work P0: setting P0, or moving, clearing or filing work
+under a P0 issue, and `settings` adds changing Dispatch settings (`dispatch config set` and
+`unset`). `--scope issue-create` asks only for issue creation within existing project
 access, without acting as the person on other routes. The machine-login page and personal-token
 APIs can grant `issue-create` whether `DISPATCH_ISSUE_CREATE_SCOPE` is on or off.
 The setting controls enforcement, not grants, and is off by default.

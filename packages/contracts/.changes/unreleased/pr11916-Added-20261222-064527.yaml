@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `DISPATCH_SIGN_IN_SCOPES` names `settings`, between `p0` and `issue-create`, so a Dispatch
+  sign-in may ask for it and its person may approve it. Generated Go's
+  `contracts.DispatchSignInScopes` names it too.
+time: 2026-12-22T06:45:27Z
+custom:
+  Issue: pr11916

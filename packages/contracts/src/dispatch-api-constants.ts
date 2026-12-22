@@ -52,22 +52,21 @@ import { outage } from "./http-status";
  *  A move that sets no parent, and a status change's `unlink_children`, need no `p0`.
  *  `settings` permits writing Dispatch settings. The controller that binding names writes its own
  *  project's four project settings without it (`default-assignee`, `proven-sessions`, and its
- *  architecture and spec sources), and no deployment setting. Readers accept it on a Dispatch
- *  sign-in's token before the sign-in can grant it.
+ *  architecture and spec sources), and no deployment setting.
  *  `issue-create` permits issue creation when `DISPATCH_ISSUE_CREATE_SCOPE` is on; `person` also
  *  permits it, and every existing access, P0 and parent rule still applies.
  *  A browser sign-in holds them all. A personal token holds `p0`, `settings` or `issue-create`
  *  only where its maker explicitly gives it (`DISPATCH_EXPLICIT_ONLY_SCOPES`), and may hold any
  *  of them alone: no mint gives them by default. A credential holding `approve` holds `person`
- *  too. Of the broker-issued tokens, only a Dispatch sign-in's holds `p0`, where its person
- *  approved it (`DISPATCH_SIGN_IN_SCOPES`). A Dispatch sign-in's holds `issue-create` where its
- *  person approved it too, and so does the token of the pod the broker's
+ *  too. Of the broker-issued tokens, only a Dispatch sign-in's holds `p0` or `settings`, each
+ *  where its person approved it (`DISPATCH_SIGN_IN_SCOPES`). A Dispatch sign-in's holds
+ *  `issue-create` where its person approved it too, and so does the token of the pod the broker's
  *  `BROKER_EXCHANGE_ISSUE_CREATE_PODS` names for its account, such as a project's controller pod,
- *  when that pod proves its registered key and does not ask for `read`. None holds `settings`.
- *  The consent page starts `p0` unticked. A confirmed box sign-in's token holds `approve` but
- *  creates and approves no credential. The approve-only token calls the approve list's routes and
- *  caller-introspection routes. The broker's proxy spends it and never gives it to the box.
- *  No shared or service-account token holds `p0`. */
+ *  when that pod proves its registered key and does not ask for `read`.
+ *  The consent page starts `p0` and `settings` unticked. A confirmed box sign-in's token holds
+ *  `approve` but creates and approves no credential. The approve-only token calls the approve
+ *  list's routes and caller-introspection routes. The broker's proxy spends it and never gives it
+ *  to the box. No shared or service-account token holds `p0`. */
 export const DISPATCH_SCOPES = ["person", "approve", "p0", "settings", "issue-create"] as const;
 
 /** Scopes a personal token receives only when its maker explicitly selects them: a mint that
@@ -88,17 +87,18 @@ export function isExplicitOnlyScope(
 /** The scopes of `DISPATCH_SCOPES` a person may approve for a Dispatch sign-in (a device login
  *  its person approves for Dispatch alone), in the order a page lists them: `person`, which lets
  *  the sign-in act as its person on the routes a person's own credential reaches; `p0`, which
- *  lets it make work P0 as `DISPATCH_SCOPES` says; and `issue-create`, which lets it create issues
- *  within its existing project access when `DISPATCH_ISSUE_CREATE_SCOPE` is on. Either narrow
- *  scope may be requested without `person`. The consent page starts `p0` unticked, so the
- *  sign-in holds it only where its person ticks it. `approve` is never among them, since it
- *  settles what only the person settles. The broker (`oauthwire.ConsentableScopes`), the clients
- *  and the machine-login page each read this list; `scripts/gen-go.ts` emits it as
- *  `contracts.DispatchSignInScopes`. Token readers also retain `settings`, so they can deploy
- *  before a flow that grants it. */
+ *  lets it make work P0 as `DISPATCH_SCOPES` says; `settings`, which lets it write Dispatch
+ *  settings; and `issue-create`, which lets it create issues within its existing project access
+ *  when `DISPATCH_ISSUE_CREATE_SCOPE` is on. Each scope but `person` may be requested without
+ *  `person`. The consent page starts `p0` and `settings` unticked, so the sign-in holds each only
+ *  where its person ticks it. `approve` is never among them, since it settles what only the person
+ *  settles. The broker (`oauthwire.ConsentableScopes`), the token readers, the clients and the
+ *  machine-login page each read this list; `scripts/gen-go.ts` emits it as
+ *  `contracts.DispatchSignInScopes`. */
 export const DISPATCH_SIGN_IN_SCOPES = [
   "person",
   "p0",
+  "settings",
   "issue-create",
 ] as const satisfies readonly DispatchScope[];
 export type DispatchSignInScope = (typeof DISPATCH_SIGN_IN_SCOPES)[number];

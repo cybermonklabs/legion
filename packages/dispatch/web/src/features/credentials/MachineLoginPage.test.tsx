@@ -304,6 +304,58 @@ test("a Dispatch sign-in requesting only issue-create offers and approves only C
   }
 });
 
+// settings, like p0, starts unticked, though the sign-in asked for it, beside person ticked: an
+// Approve press that ticks nothing more sends no settings, and one after the person ticks it sends
+// it.
+test.each([
+  { tick: false, sent: ["person"] },
+  { tick: true, sent: ["person", "settings"] },
+])(
+  "a Dispatch sign-in asking for settings draws Change settings unticked; ticked $tick, Approve sends $sent",
+  async ({ tick, sent }) => {
+    const user = userEvent.setup();
+    const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(
+      machineRecord({ dispatch_scopes: ["person", "settings"] })
+    );
+    const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+    const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockResolvedValue({
+      credential_id: "cred-9",
+      state: "approved",
+    });
+
+    try {
+      renderPage();
+      await user.click(screen.getByLabelText("Code shown on the machine"));
+      await user.paste("abcd1234");
+      await user.click(screen.getByRole("button", { name: "Look up" }));
+
+      const settings = await screen.findByRole<HTMLInputElement>("checkbox", {
+        name: "Change settings",
+      });
+      expect(settings.checked).toBe(false);
+      expect(screen.getByText("Changes Dispatch settings.")).toBeDefined();
+      expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Act as you" }).checked).toBe(
+        true
+      );
+      if (tick) await user.click(settings);
+
+      await user.click(screen.getByRole("button", { name: "Approve" }));
+      await waitFor(() =>
+        expect(approveCredentialRecord).toHaveBeenCalledWith(
+          "req-2",
+          { code: "ABCD-1234", scopes: sent },
+          keyedAttempt
+        )
+      );
+    } finally {
+      cleanup();
+      lookupMachineCredential.mockRestore();
+      getMachineLogins.mockRestore();
+      approveCredentialRecord.mockRestore();
+    }
+  }
+);
+
 test("an approved Dispatch sign-in names the scopes Approve sent, not the ones it asked", async () => {
   const user = userEvent.setup();
   const record = machineRecord({ dispatch_scopes: ["person"] });

@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  A Dispatch sign-in may ask for the `settings` scope, alone or beside `person`, `p0` and
+  `issue-create`, and the token traded from it holds `settings` where its person ticked
+  **Change settings** on the machine-login page, which starts it unticked, as it does **Set P0**.
+  Such a token writes Dispatch settings. The broker refuses no such request any longer
+  (`SCOPE_NOT_CONSENTABLE` now lists `person, p0, settings, issue-create`), and the token
+  verifiers read the one sign-in list, with no separate list of words read before the broker grants
+  them. Every Dispatch server, Envoy listener and secrets broker must run a build that reads
+  `settings` on a sign-in's token before a broker of this build grants it: an older one refuses
+  such a token whole.
+time: 2026-12-22T06:45:27Z
+custom:
+  Issue: pr11916
