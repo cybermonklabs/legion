@@ -1375,7 +1375,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	for i := len(routeLayerTable) - 1; i >= 0; i-- {
 		layer := routeLayerTable[i]
 		if layer.applies(&route) {
-			handler = layer.wrap(s, route, handler)
+			handler = layer.wrap(s, apiRoute{}, handler)
 		}
 	}
 	return handler

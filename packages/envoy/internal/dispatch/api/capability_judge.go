@@ -258,10 +258,10 @@ func (s *server) judgeStep(ctx context.Context, q queryer, r *http.Request, call
 	}
 	unread := false
 	for _, layer := range routeLayerTable {
-		if !layer.applies(route) {
+		if !layer.applies(&apiRoute{}) {
 			continue
 		}
-		judged, err := layer.judge(s, ctx, q, caller, &step, planned.body)
+		judged, err := layer.judge(s, ctx, q, caller, &ruleStep{route: route}, planned.body)
 		switch {
 		case errors.Is(err, errStepTargetUnreadable):
 			return unreadableTargetStep(), nil
