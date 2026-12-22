@@ -984,11 +984,12 @@ func scrapeMetric(t *testing.T, addr, metric string) map[string]float64 {
 }
 
 // AwaitListening waits for the broker's "broker listening" line and records the address it names
-// in Addr and the log up to it in Boot, and then for the broker to have published a policy head
-// (its first policy.PolicyRevisionMessage line), so a test that reads the head, the broker's
-// adoption or its gauges next reads what the broker serves. A broker publishes before it binds,
-// except one staged at a profile generation higher than the head's, which binds first and publishes
-// once it activates (policy.Current.Activate); a broker that exits first is answered at its exit,
+// in Addr and the log up to it in Boot, and then for the broker's first
+// policy.PolicyRevisionMessage line, written as it publishes the head it committed or adopted, so
+// the head a test reads next is one the broker has adopted; its gauges may take that head a moment
+// later. A broker publishes before it binds, except one staged at a profile generation higher than
+// the head's, which binds first and publishes once it activates (policy.Current.Activate); a broker
+// that exits first is answered at its exit,
 // for the caller to judge. It fails t when the broker exits without ever logging the listening
 // line.
 func (p *brokerProcess) AwaitListening(t *testing.T) {
