@@ -8,15 +8,17 @@
  * the tokens it read.
  */
 
-import { type ItemRange, itemKey } from "./item-ranges";
+import { type ItemId, type ItemRange, itemKey } from "./item-ranges";
 import { type LoggedPlace, ownGap, unmatchedSpan } from "./structural-carry-place";
 import type { Member, Refusal, UnitOrder } from "./structural-carry-types";
 
 /**
  * The key of a target character that arrived as a collected tombstone (`ContentDeleted`): its
- * content is gone, so it matches any character. No character's key is empty. A tombstone stands
- * inside a text, so it never held an inline node: an inline node's key, `<name attributes>`, is
- * longer than any character's, and a wildcard does not match it.
+ * content is gone, so it can match any character the replacer had, and the alignment pairs it
+ * only with one the delete set of the frame that brought it names, where the planner knows that
+ * set (`alignTokens`). No character's key is empty. A tombstone stands inside a text, so it never
+ * held an inline node: an inline node's key, `<name attributes>`, is longer than any character's,
+ * and a wildcard does not match it.
  */
 export const WILDCARD = "";
 
@@ -759,24 +761,27 @@ const SCALE = 2 ** 24;
 
 /**
  * The longest common subsequence of `unit` and `target` by content, a wildcard matching any
- * character, scored in this order: the most matched characters; then the most matched
- * characters of other clients than the page's; then the fewest matched characters in other marks,
- * each compared as its writer wrote it (`wroteLook`, `pairingLook`), since y-prosemirror's diff sets
- * looks by place on either side; then the page's own characters matched with the lowest clocks;
- * then the fewest characters matched to a wildcard; then the replacer's characters matched with
- * the lowest clocks. Among equal alignments it matches each character as early in the unit as it
- * can. Answers, for each unit token, the index of the target token it is matched to, or -1. It
- * computes every cell of the table: the planner hands it an element whose
- * `(unit.length + 1) * (target.length + 1)` entries are within `ALIGNMENT_BOUND`.
+ * character that `frameDeleted`, where given, names, scored in this order: the most matched
+ * characters; then the most matched characters of other clients than the page's; then the fewest
+ * matched characters in other marks, each compared as its writer wrote it (`wroteLook`,
+ * `pairingLook`), since y-prosemirror's diff sets looks by place on either side; then the page's
+ * own characters matched with the lowest clocks; then the fewest characters matched to a
+ * wildcard; then the replacer's characters matched with the lowest clocks. Among equal
+ * alignments it matches each character as early in the unit as it can. Answers, for each unit
+ * token, the index of the target token it is matched to, or -1. It computes every cell of the
+ * table: the planner hands it an element whose `(unit.length + 1) * (target.length + 1)` entries
+ * are within `ALIGNMENT_BOUND`.
  */
 export function alignTokens(
   unit: readonly UnitToken[],
   target: readonly TargetToken[],
-  replacer: number | undefined
+  replacer: number | undefined,
+  frameDeleted?: (id: ItemId) => boolean
 ): Int32Array {
   const { length: m } = unit;
   const { length: n } = target;
-  return alignBand(unit, target, replacer, marksOf(unit, target), -m, n, m * n).matches;
+  const marks = marksOf(unit, target);
+  return alignBand(unit, target, replacer, frameDeleted, marks, -m, n, m * n).matches;
 }
 
 /** Each token's marks as a number, equal for equal marks, the unit's and the target's. */
@@ -835,7 +840,8 @@ export function alignTokensBanded(
   unit: readonly UnitToken[],
   target: readonly TargetToken[],
   replacer: number | undefined,
-  limit: number
+  limit: number,
+  frameDeleted?: (id: ItemId) => boolean
 ): Int32Array | undefined {
   const { length: m } = unit;
   const { length: n } = target;
@@ -847,7 +853,16 @@ export function alignTokensBanded(
     if (computed + cells > limit) return undefined;
     computed += cells;
     marks ??= marksOf(unit, target);
-    const { matches, unmatched } = alignBand(unit, target, replacer, marks, low, high, cells);
+    const { matches, unmatched } = alignBand(
+      unit,
+      target,
+      replacer,
+      frameDeleted,
+      marks,
+      low,
+      high,
+      cells
+    );
     // Only a band whose best path leaves at most `width` unmatched certainly holds the whole
     // table's best path, the match count ranking first in `outscores`: another band's matches can
     // differ from the whole table's, so they are dropped.
@@ -898,6 +913,7 @@ function alignBand(
   unit: readonly UnitToken[],
   target: readonly TargetToken[],
   replacer: number | undefined,
+  frameDeleted: ((id: ItemId) => boolean) | undefined,
   marks: MarkIds,
   low: number,
   high: number,
@@ -921,6 +937,9 @@ function alignBand(
   for (let i = 1; i <= m; i++) {
     const token = unit[i - 1];
     const tokenMarks = marks.unit[i - 1];
+    // Whether a wildcard matches `token`, asked at the row's first wildcard alone: `frameDeleted`
+    // reads a frame's delete set.
+    let wildcardMatches: boolean | undefined;
     const first = Math.max(1, i + low);
     const last = Math.min(n, i + high);
     let k = first - i - low;
@@ -981,7 +1000,8 @@ function alignBand(
       }
       const matched = target[j - 1];
       const wildcard = matched.key === WILDCARD;
-      if ((wildcard && !isInlineKey(token.key)) || matched.key === token.key) {
+      if (wildcard) wildcardMatches ??= !isInlineKey(token.key) && frameDeleted?.(token) !== false;
+      if (wildcard ? wildcardMatches : matched.key === token.key) {
         const c = diagCount + (token.own ? SCALE : SCALE + 1);
         const other = !wildcard && marks.target[j - 1] !== tokenMarks;
         const a = diagUnlike + (other ? 1 : 0);

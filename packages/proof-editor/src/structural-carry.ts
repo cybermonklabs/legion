@@ -107,7 +107,12 @@ const NONE_ABSENT: ReadonlyMap<number, number> = new Map();
  * `transaction` applies a frame that a join window with no marker held, the SyncStep2 that ended
  * it, or a frame its socket brought after the bound until its marker or SyncStep2, read alone
  * where the page may lack what that frame was built on (`AnswerSeriesReader.suppresses`): the
- * plan carries nothing for an element it deletes.
+ * plan carries nothing for an element it deletes. `frameDeleted` answers, where given, whether
+ * the delete set of the frame `transaction` applies, as the connection read it from the frame,
+ * names an item (`AnswerSeriesReader.frameDeleted`): a token of the copy that came in collected
+ * stands only for a page token it names (`alignTokens`). `transaction.deleteSet` cannot tell
+ * that: Yjs adds to it every child of an element the transaction deletes, so it names a letter
+ * the replacer never had as it names one she deleted with her element.
  */
 export function planCarry(
   transaction: Y.Transaction,
@@ -117,7 +122,8 @@ export function planCarry(
   unwritten: Iterable<ItemRange> = NOTHING_UNWRITTEN,
   parksMore?: () => boolean,
   earlierCopy?: (id: ItemId) => boolean,
-  suppressed = false
+  suppressed = false,
+  frameDeleted?: (id: ItemId) => boolean
 ): CarryPlan | undefined {
   if (transaction.local) return undefined;
   let deletesOwn = false;
@@ -138,7 +144,8 @@ export function planCarry(
     unwrittenItems,
     parksMore,
     earlierCopy,
-    suppressed
+    suppressed,
+    frameDeleted
   ).plan();
 }
 
@@ -216,7 +223,8 @@ class Carry {
     unwritten: ItemRangeSet,
     private readonly parks: (() => boolean) | undefined,
     earlierCopy: ((id: ItemId) => boolean) | undefined,
-    suppressed: boolean
+    suppressed: boolean,
+    private readonly frameDeleted: ((id: ItemId) => boolean) | undefined
   ) {
     this.reading = { transaction, unwritten };
     this.units = new ReplacedUnits(this.reading, own, log, pending, earlierCopy, suppressed);
@@ -303,9 +311,15 @@ class Carry {
       } else if (aligned.length === 0 || targetLength === 0) {
         matches = new Int32Array(aligned.length).fill(-1);
       } else if ((aligned.length + 1) * (targetLength + 1) <= ALIGNMENT_BOUND) {
-        matches = alignTokens(aligned, targetTokens, replacer);
+        matches = alignTokens(aligned, targetTokens, replacer, this.frameDeleted);
       } else {
-        matches = alignTokensBanded(aligned, targetTokens, replacer, ALIGNMENT_BOUND);
+        matches = alignTokensBanded(
+          aligned,
+          targetTokens,
+          replacer,
+          ALIGNMENT_BOUND,
+          this.frameDeleted
+        );
       }
     } catch (error) {
       // Only the platform's refusal to allocate the table or the band takes the fallback.
