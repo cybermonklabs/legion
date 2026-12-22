@@ -364,8 +364,10 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// answer is the whole of it, and it says who reports here and who has nothing to
 	// (doneNotServed). It reads the issue's own record (completionPosition.issue), never where
 	// the completing task stands: a done task of an issue that runs its other tasks is refused
-	// below.
-	if issue.Phase == phase.Done {
+	// below. The merger's completion of the run its task's merge still owes goes on to the workflow,
+	// since the close of the last merge waits for no merger (R22): the workflow answers it as already
+	// recorded where the tree lingers, and takes it otherwise (completionPosition.lateMerger).
+	if issue.Phase == phase.Done && !position.lateMerger() {
 		message := doneNotServed(grant.Issue, position.newestOpenCheck, position.openRetros, position.retro, unratedAfterReport)
 		s.writeFailure(w, r, http.StatusConflict, "CHECK_LOOK_NOT_SERVED", message)
 		return
