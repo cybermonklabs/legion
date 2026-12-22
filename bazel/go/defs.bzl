@@ -110,7 +110,7 @@ load(
 )
 load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "service_data", "service_env", "service_test_tags", "with_job_urls")
+load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "external_job_env_inherit", "service_data", "service_env", "service_test_tags")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "deadline_test", "docker_images_check", "service_deadline_test", "step_test", "test_tags", "without_docker")
 load("//bazel/tools:defs.bzl", "image_attributes", "merge_data", "race_memory_attributes", "tool_attributes", "with_tools_test")
@@ -434,12 +434,7 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
             fail(given.error)
         env, env_inherit = given.env, given.env_inherit
     elif not services and "external" in test_tags(tags, cacheable = cacheable):
-        # A target's fixed value wins over a job URL, including an empty value that selects a
-        # private fixture instead of a partially configured job service.
-        env_inherit = with_job_urls(
-            [key for key in env_inherit if key not in env],
-            [key for key in JOB_URLS if key not in env],
-        )
+        env_inherit = external_job_env_inherit(env_inherit, env)
     attrs["env"] = env
     attrs["env_inherit"] = env_inherit
     if deadline == None and check == None and tagged == None and not tools and not services and not images and not shards and race_memory_limit_kb == None:
@@ -768,10 +763,7 @@ def _shared_part(name, of, public, build, args, data, deadline, check, tools, ca
     of_services = _service_inheritance(public)
     given_services = part_services(services, tags, of_services)
     if not given_services and "external" in test_tags(tags, cacheable = cacheable):
-        env_inherit = with_job_urls(
-            [key for key in env_inherit if key not in env],
-            [key for key in JOB_URLS if key not in env],
-        )
+        env_inherit = external_job_env_inherit(env_inherit, env)
     part_data = build["data"] if data == None else merge_data(data, build["data"])
     if given_services:
         part_data = service_data(given_services, part_data)
