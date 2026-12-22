@@ -79,10 +79,12 @@ func TestADeferredReturnKeepsAMixedSettleFromTellingTheArchitectWorkFinished(t *
 				); err != nil {
 					return err
 				}
-				if err := standTask(ctx, tx, "a", contractStep(2), record.TaskPassed); err != nil {
-					return err
-				}
-				if err := records.SetPassedHead(ctx, tx, issueKey, 7, "a", "head-a"); err != nil {
+				// Both inputs passed before merge finished. Return b to its tester below.
+				if err := putContractTasks(ctx, tx,
+					record.PlanTask{Task: "a", Place: contractStep(2), State: record.TaskPassed, PassedHead: "head-a"},
+					record.PlanTask{Task: "b", Place: contractStep(2), State: record.TaskPassed, PassedHead: "head-b"},
+					record.PlanTask{Task: "merge", Place: contractMerge, State: record.TaskDone, PassedHead: "head-merge"},
+				); err != nil {
 					return err
 				}
 				read := record.ReadAnswered(map[string]string{record.HeadReadKey("a"): "head-a"}, "a", nil)
@@ -90,9 +92,6 @@ func TestADeferredReturnKeepsAMixedSettleFromTellingTheArchitectWorkFinished(t *
 					return err
 				}
 				if err := standTask(ctx, tx, "b", contractStep(2), record.TaskRunning); err != nil {
-					return err
-				}
-				if err := standTask(ctx, tx, "merge", contractMerge, record.TaskDone); err != nil {
 					return err
 				}
 				_, err := tx.Exec(ctx, `update issues set next_change = generation where key = $1`, issueKey)

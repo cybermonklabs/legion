@@ -92,10 +92,10 @@ func TestTheReleaseReadCountsTheSessionsOfEveryClaimOfTheIssue(t *testing.T) {
 // by, and the issue's merge is the pull request of the task that merges, the one task of its plan
 // that no task needs (releasingStore.PullRequestMerged, record.Store.MergePullRequestRow).
 // LEGION-208's plan holds task a, done at its one step, and task b, which needs a and so merges,
-// at its merge. Task a starts first and takes the issue's branch legion/LEGION-208. Task b
-// starts after a and takes legion/LEGION-208.b. Their pull requests are #43 and #45. With b's #45
-// merged and a's #43 open the read carries merged; with
-// a's #43 merged and b's #45 open it carries not merged.
+// at its merge. Task a starts first and takes the issue's branch; task b starts after a and
+// takes legion/LEGION-208.b. Their pull requests are #43 and #45. Only #43 merged leaves the
+// issue's merge open; only #45 merged closes it. Each case starts with fresh pull-request rows
+// because a merged pull request cannot reopen.
 //
 // The fault it catches is another task's pull request read as the issue's merge (its control: the
 // read of the issue's own pull request, the row of its branch, which is a's #43).
@@ -142,8 +142,8 @@ func TestTheReleaseReadsAnIssuesMergeFromTheTaskThatMerges(t *testing.T) {
 		merged int
 		want   bool
 	}{
-		{name: "the merging task's pull request merged", merged: 45, want: true},
 		{name: "only the other task's pull request merged", merged: 43, want: false},
+		{name: "the merging task's pull request merged", merged: 45, want: true},
 	} {
 		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 			// These are two independent snapshots. A merged pull request cannot reopen.

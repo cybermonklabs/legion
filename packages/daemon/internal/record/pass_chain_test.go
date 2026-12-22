@@ -35,10 +35,10 @@ func TestOnePassWalksOneChain(t *testing.T) {
 			slices.Sorted(maps.Keys(chain)), slices.Sorted(maps.Keys(want)))
 	}
 	descendant := DispatchIssueRow{Key: "LEGION-904", Blockers: []string{merging.Key}}
-	if blocker := CycleAncestor(descendant, child, chain); blocker != merging.Key {
+	if blocker := CycleAncestor(descendant, child, chain, nil); blocker != merging.Key {
 		t.Fatalf("the cycle through %s names %s, want %s past the done parent %s", child.Key, blocker, merging.Key, doneParent.Key)
 	}
-	if blocker := CycleAncestor(descendant, child, byKey(issues)); blocker != "" {
+	if blocker := CycleAncestor(descendant, child, byKey(issues), nil); blocker != "" {
 		t.Fatalf("the cycle with no record of %s names %s, want none", doneParent.Key, blocker)
 	}
 }

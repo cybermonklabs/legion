@@ -76,14 +76,23 @@ func seedSinks(t *testing.T, pool *pgxpool.Pool, tc sinksCase) (*Engine, *locked
 	logged := &lockedLog{}
 	engine.log = slog.New(slog.NewTextHandler(logged, nil))
 	root := stepRoot(t, pool, phase.Implementing)
+	needs := tc.bNeeds
+	if tc.attests {
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			return record.NewStore().MarkRunStarted(t.Context(), tx, root.Key, root.Generation, root.Key, stepClock, true)
+		})
+		if len(needs) == 0 {
+			needs = []string{"a"}
+		}
+	}
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: tc.passed, place: stepPlace(1)},
-		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, needs: tc.bNeeds,
+		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, needs: needs,
 			state: record.TaskRunning, place: stepPlace(1)})
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		records := record.NewStore()
-		if tc.attests {
-			if err := records.MarkRunStarted(t.Context(), tx, root.Key, root.Generation, root.Key, stepClock, true); err != nil {
+		if tc.attests && len(tc.bNeeds) == 0 {
+			if err := forgetFixtureNeeds(t.Context(), tx, root, "b"); err != nil {
 				return err
 			}
 		}
@@ -105,6 +114,16 @@ func seedSinks(t *testing.T, pool *pgxpool.Pool, tc sinksCase) (*Engine, *locked
 	implemented := completedBy(t, root.Key, claim.RoleImplementer, "implementer-2", "b", "")
 	implemented.Entry = 1
 	return engine, logged, root, implemented
+}
+
+// forgetFixtureNeeds reproduces a stored plan whose needs were lost after the tasks started.
+func forgetFixtureNeeds(ctx context.Context, tx pgx.Tx, root record.Issue, task string) error {
+	tag, err := tx.Exec(ctx, `update plan_tasks set needs = '{}' where issue = $1 and generation = $2 and task = $3
+		and cardinality(needs) > 0`, root.Key, root.Generation, task)
+	if err == nil && tag.RowsAffected() != 1 {
+		return fmt.Errorf("lost the needs of %d rows for task %s of %s, want 1", tag.RowsAffected(), task, root.Key)
+	}
+	return err
 }
 
 // sinksSeen is what the tests below read of key once a fact applied, for a failure's message: where
@@ -450,11 +469,16 @@ func seedMergeShape(t *testing.T, shape mergeShape) (*pgxpool.Pool, *Engine, rec
 	}
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Merging)
+	if shape.attests {
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			return record.NewStore().MarkRunStarted(t.Context(), tx, root.Key, root.Generation, root.Key, stepClock, true)
+		})
+	}
 	seedTasks(t, pool, root.Key, root.Generation, shape.tasks...)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		records := record.NewStore()
 		if shape.attests {
-			if err := records.MarkRunStarted(t.Context(), tx, root.Key, root.Generation, root.Key, stepClock, true); err != nil {
+			if err := forgetFixtureNeeds(t.Context(), tx, root, "b"); err != nil {
 				return err
 			}
 		}
@@ -531,7 +555,7 @@ func TestTwoTasksThatNoTaskNeedsAtTheirMergesStartNoMerger(t *testing.T) {
 // Before, it stood at merging unheld.
 func TestOneTaskAtItsMergeWhileAnotherHasWorkStartsNoMerger(t *testing.T) {
 	t.Parallel()
-	pool, engine, root, _ := seedMergeShape(t, mergeShape{attests: true, tasks: []planTask{atStep("a", record.TaskPassed), atMerge("b", record.TaskRunning)}})
+	pool, engine, root, _ := seedMergeShape(t, mergeShape{attests: true, tasks: []planTask{atStep("a", record.TaskPassed), atMerge("b", record.TaskRunning, "a")}})
 	heldForSinks(t, pool, engine, root.Key, "after the boot", phase.Merging)
 }
 
@@ -552,7 +576,7 @@ func TestAPersonsMergeOfAHeldTasksPullRequestMovesThatTaskOn(t *testing.T) {
 	}{
 		{name: "two at their merges", shape: mergeShape{tasks: []planTask{atMerge("a", record.TaskRunning), atMerge("b", record.TaskRunning)}}},
 		{name: "one at its merge while another has passed its steps", shape: mergeShape{attests: true,
-			tasks: []planTask{atStep("a", record.TaskPassed), atMerge("b", record.TaskRunning)}}},
+			tasks: []planTask{atStep("a", record.TaskPassed), atMerge("b", record.TaskRunning, "a")}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

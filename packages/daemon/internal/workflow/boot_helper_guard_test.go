@@ -79,6 +79,19 @@ func TestTheBootPassBeforeAFactRefusesARunAFactLeftUncounted(t *testing.T) {
 // (record.HoldPlanSinks): a plan of two such tasks is held, and the boot opens no run of it.
 func seedsPlanIn(t *testing.T, tx pgx.Tx, words ...string) {
 	t.Helper()
+	ctx, records := t.Context(), record.NewStore()
+	old, err := records.Plan(ctx, tx, "LEGION-208", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prior, ok := old.TaskOf(defaultTask)
+	priorSteps := old.Steps[defaultTask]
+	if !ok || len(priorSteps) == 0 {
+		t.Fatal("the default task has no last step")
+	}
+	if err := records.MoveTask(ctx, tx, prior.ID, stepPlace(priorSteps[len(priorSteps)-1].Position), record.TaskDone); err != nil {
+		t.Fatal(err)
+	}
 	v := record.PlanVersion{Issue: "LEGION-208", Generation: 1, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 		GivenBy: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect)), GivenAt: stepClock}
 	task := record.PlanTask{Issue: "LEGION-208", Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskRunning,
@@ -88,7 +101,7 @@ func seedsPlanIn(t *testing.T, tx pgx.Tx, words ...string) {
 	for i, role := range words {
 		steps = append(steps, record.PlanStep{Issue: "LEGION-208", Generation: 1, Task: "a", Position: i + 1, Role: role, Type: roles[role].Type})
 	}
-	if err := recordtest.PutPlan(t.Context(), tx, record.NewStore(), v, []record.PlanTask{task}, steps); err != nil {
+	if err := recordtest.PutPlan(ctx, tx, records, v, []record.PlanTask{task}, steps); err != nil {
 		t.Fatalf("write the plan of LEGION-208: %v", err)
 	}
 }

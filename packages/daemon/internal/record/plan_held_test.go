@@ -460,12 +460,19 @@ func TestTheRunningStepsComeInByteOrderOfTheirTasks(t *testing.T) {
 		var tasks []PlanTask
 		var steps []PlanStep
 		for _, id := range []string{"ab", "a-c"} {
-			tasks = append(tasks, PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: id, PlanVersion: 1, BlockText: "Do " + id + ".",
-				State: TaskRunning, Place: TaskPlace{Kind: PlaceStep, Position: 1}})
+			tasks = append(tasks, PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: id, PlanVersion: 1, BlockText: "Do " + id + ".", State: TaskWaiting})
 			steps = append(steps, PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: id, Position: 1, Role: "implementer",
 				Type: "implementation", AgentKey: "k" + id, Agent: claim.Agent("k" + id)})
 		}
 		putPlan(t, tx, v, tasks, steps)
+		for _, task := range tasks {
+			id := taskOf(t, tx, issue.Key, issue.Generation, task.Task).ID
+			attempt, err := records.StartTask(ctx, tx, id, atFirstStep, planGivenAt)
+			must(t, err)
+			if attempt > 0 {
+				must(t, records.EndJoin(ctx, tx, issue.Key, issue.Generation, task.Task, JoinEnd{}))
+			}
+		}
 		seedAt(t, tx, issue, phase.Implementing)
 	})
 	inTx(t, st, func(tx pgx.Tx) {
