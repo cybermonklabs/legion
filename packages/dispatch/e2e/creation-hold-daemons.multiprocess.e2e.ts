@@ -627,6 +627,10 @@ test("8m a guarded part stored while D1 is at N+1 lands after D1 declares below 
   const mark = landingLines("a").length;
   const beforeBelow = Date.now();
   await d1.request(N - 1);
+  // D1's change makes the client's word held, so a re-check closes its socket; the predecessor
+  // goes on the socket admitted after it, and the part stored before lands while held.
+  await client.revoked();
+  await client.connect();
   expect((await client.send(predecessor)).status, "the predecessor").toBe(1);
   await expect
     .poll(() => landingLines("a").slice(mark), { timeout: 30_000 })
