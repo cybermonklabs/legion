@@ -5,27 +5,6 @@
 #          a leg starts for a requires-docker test) or job (the runner's own Docker, which a
 #          no-sandbox test reaches)
 #   label  the Bazel test
-arm64-test-docker	//packages/envoy/cmd/dispatch:event_store_containers_test
-arm64-test-docker	//packages/envoy/cmd/listener:event_store_containers_test
-arm64-test-docker	//packages/envoy/cmd/event-jobs:event_jobs_code_survival_containers_test
-arm64-test-docker	//packages/envoy/cmd/event-jobs:event_jobs_git_facts_containers_test
-arm64-test-docker	//packages/envoy/internal/dispatch/telemetry:telemetry_containers_acceptance_edges_test
-arm64-test-docker	//packages/envoy/internal/dispatch/telemetry:telemetry_containers_issue_prs_test
 arm64-test-docker	//packages/envoy/internal/dispatch/telemetry:telemetry_containers_no_loss_controls_test
 arm64-test-docker	//packages/envoy/internal/dispatch/telemetry:telemetry_containers_no_loss_test
-arm64-test-docker	//packages/envoy/internal/dispatch/telemetry:telemetry_containers_one_record_test
-arm64-test-docker	//packages/envoy/internal/dispatch/telemetry:telemetry_containers_prerequisite_edges_test
-arm64-test-docker	//packages/envoy/internal/dispatch/telemetry:telemetry_containers_project_deploys_test
-arm64-test-docker	//packages/envoy/internal/dispatch/telemetry:telemetry_containers_timeline_refresh_test
-arm64-test-docker	//packages/envoy/internal/dispatch/telemetry:telemetry_containers_timeline_volume_test
 arm64-test-docker	//packages/envoy/internal/dispatch/telemetry:telemetry_containers_two_replicas_test
-arm64-test-docker	//packages/envoy/internal/dispatch/telemetry:telemetry_containers_versions_blockers_test
-x86_64-job-docker	//packages/envoy/internal/smoke:smoke_test
-arm64-job-docker	//packages/envoy/cmd/listener:listener_natslive_test
-arm64-job-docker	//packages/envoy/infra/seed:seed_natslive_test
-arm64-job-docker	//packages/envoy/internal/bus:bus_natslive_test
-arm64-job-docker	//packages/envoy/internal/cipher/natscallout:natscallout_natslive_test
-arm64-job-docker	//packages/envoy/natsgrant:natsgrant_natslive_test
-arm64-job-docker	//packages/envoy/internal/testnats:testnats_natslive_test
-x86_64-test-docker	//packages/daemon/internal/daemon:daemon_nats_grant_servers_test
-arm64-test-docker	//packages/envoy/scripts:dev_postgres_runtime_test

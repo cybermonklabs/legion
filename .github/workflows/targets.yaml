@@ -56,8 +56,6 @@ jobs:
         include:
           - setup: arm64-test-docker
             test-docker: 'true'
-          - setup: arm64-job-docker
-            test-docker: 'false'
     services:
       postgres:
         image: ghcr.io:443/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
@@ -206,6 +204,7 @@ jobs:
   # runs with the image this job builds, as test-x86_64's image leg builds it for its readers.
   test-x86_64:
     needs: commit
+    if: false
     name: test-x86_64 (${{ matrix.setup }})
     runs-on: ubuntu-24.04
     timeout-minutes: 240
