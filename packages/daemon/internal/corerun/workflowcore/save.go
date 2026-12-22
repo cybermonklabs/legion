@@ -82,6 +82,13 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 			return err
 		}
 	}
+	for _, old := range was.Tasks {
+		if now, ok := taskIn(next.Tasks, old.ID); ok && old.Wait == workflow.WaitAttestation && now.Wait != workflow.WaitAttestation {
+			if err := c.flow.DropDismissedDecisions(ctx, tx, *issue, old.ID); err != nil {
+				return err
+			}
+		}
+	}
 	completed := was.MergerOwed && !next.MergerOwed
 	if completed {
 		issue.MergerCompletionOwed = false

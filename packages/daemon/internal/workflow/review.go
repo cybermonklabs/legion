@@ -1219,18 +1219,11 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	}
 	head := e.reviewHead(fact)
 	order := fact.Order()
-	// While the step waits for its attestation, a request for changes that sent its inputs back stays
-	// for the reviewer's handoff (dismissReview), so a dismissed submission writes no decision: it
-	// only moves the marks that order later submissions.
-	if dismissed && s.walk.Wait == record.StepWaitAttestation {
-		_, err := e.decideEach(ctx, tx, &pulls, pr, head, order, nil, false)
-		return intake.Result{}, err
-	}
 	var decision *record.ReviewDecision
 	if !dismissed {
 		decision = &record.ReviewDecision{State: state, Body: fact.Body, Head: head, Person: !byApp, ReviewID: order.ID}
 	}
-	ownDecided, err := e.decideEach(ctx, tx, &pulls, pr, head, order, decision, true)
+	ownDecided, err := e.decideEach(ctx, tx, &pulls, pr, head, order, decision)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -1256,34 +1249,35 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 }
 
 // decideEach writes or clears the decision on each pull request the deciding submission covers, and
-// moves the marks that order later submissions against it: ReviewSeen on pr, and ReviewApplied with
-// ReviewAppliedHead on each pull request it decides. It says whether the caller must also update
-// the reviewer's row for the issue's own pull request. A head shared by round members is one review
-// of each; an excluded draft must not decide the round through another member's shared head.
+// moves the marks that order later submissions against it: ReviewSeen and DirectReview on pr, and
+// ReviewApplied with ReviewAppliedHead on each eligible target. It says whether the caller must also
+// update the reviewer's row for the issue's own pull request. A head shared by round members is one
+// review of each; an excluded draft must not decide the round through another member's shared head.
 // Each pull request gets a decision of its own, so a told mark written on one later is no other's.
-func (e *Engine) decideEach(ctx context.Context, tx pgx.Tx, pulls *roundPulls, pr *record.PullRequest, head string, order record.ReviewOrder, decision *record.ReviewDecision, decides bool) (bool, error) {
+func (e *Engine) decideEach(ctx context.Context, tx pgx.Tx, pulls *roundPulls, pr *record.PullRequest, head string, order record.ReviewOrder, decision *record.ReviewDecision) (bool, error) {
 	inRound := mergesInRound(*pr, e.roundsOwn(pulls.own, *pr))
 	shares := func(other record.PullRequest) bool {
 		return e.samePullRequest(other, *pr) || inRound && head != "" && other.HeadSHA == head
 	}
-	// A review of pr orders every later review of pr, whatever its head, as ReviewSeen does; one that
-	// decides another pull request through a shared head holds back that pull request's older reviews
-	// only while it stands at that head. A review with no id is ordered by when it is processed
-	// (reviewFresh), so it is never fenced and moves no mark.
-	appliedHead := func(target record.PullRequest) string {
-		if e.samePullRequest(target, *pr) {
-			return ""
-		}
-		return head
-	}
+	// A review of pr orders every later review of pr, whatever its head, as ReviewSeen does. One that
+	// decides another pull request through a shared head (ReviewAppliedHead) holds back that pull
+	// request's older reviews, but not one of the head it has since moved to; one of a head it has
+	// not moved to yet stays on it (DirectReview) for the push that brings it there
+	// (applyDirectReview). A review with no id is ordered by when it is processed (reviewFresh), so it
+	// is never fenced and moves no mark.
 	newer := func(target *record.PullRequest) bool {
 		prior := target.ReviewApplied
-		left := target.ReviewAppliedHead != "" && target.ReviewAppliedHead != target.HeadSHA
+		left := target.ReviewAppliedHead != "" && target.ReviewAppliedHead != target.HeadSHA && head == target.HeadSHA
 		return order.ID == 0 || left || prior.ID == 0 && prior.SubmittedAt.IsZero() || order.After(prior)
 	}
 	sourceChanged := order.ID != 0
 	if sourceChanged {
 		pr.ReviewSeen = order
+		pr.DirectReview = &record.DirectReview{Order: order, Head: head}
+		if decision != nil {
+			of := *decision
+			pr.DirectReview.Decision = &of
+		}
 	}
 	ownDecided := pulls.own != nil && shares(*pulls.own) && newer(pulls.own)
 	if ownDecided && order.ID != 0 {
@@ -1295,7 +1289,7 @@ func (e *Engine) decideEach(ctx context.Context, tx pgx.Tx, pulls *roundPulls, p
 			if own == nil {
 				return false, fmt.Errorf("review target %s is not recorded", prName(pulls.own.Repo, pulls.own.Number))
 			}
-			own.ReviewApplied, own.ReviewAppliedHead = order, appliedHead(*own)
+			own.ReviewApplied, own.ReviewAppliedHead = order, head
 			if err := e.putPullRequest(ctx, tx, *own); err != nil {
 				return false, err
 			}
@@ -1310,7 +1304,7 @@ func (e *Engine) decideEach(ctx context.Context, tx pgx.Tx, pulls *roundPulls, p
 		if !shares(*other) || !newer(other) {
 			continue
 		}
-		whole := pr
+		whole, copied := pr, ""
 		if !e.samePullRequest(*other, *pr) {
 			var err error
 			whole, err = e.pullRequest(ctx, tx, other.Repo, other.Number)
@@ -1320,16 +1314,15 @@ func (e *Engine) decideEach(ctx context.Context, tx pgx.Tx, pulls *roundPulls, p
 			if whole == nil {
 				continue
 			}
+			copied = head
 		}
 		if order.ID != 0 {
-			whole.ReviewApplied, whole.ReviewAppliedHead = order, appliedHead(*whole)
+			whole.ReviewApplied, whole.ReviewAppliedHead = order, copied
 		}
-		if decides {
-			whole.ReviewDecision = nil
-			if decision != nil {
-				of := *decision
-				whole.ReviewDecision = &of
-			}
+		whole.ReviewDecision = nil
+		if decision != nil {
+			of := *decision
+			whole.ReviewDecision = &of
 		}
 		if whole == pr {
 			sourceChanged = true
@@ -1343,7 +1336,7 @@ func (e *Engine) decideEach(ctx context.Context, tx pgx.Tx, pulls *roundPulls, p
 			return false, err
 		}
 	}
-	return ownDecided && decides, nil
+	return ownDecided, nil
 }
 
 func (e *Engine) dismissReview(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, reviewer record.PhaseRow, pulls roundPulls, fact intake.PullRequestReview) error {
@@ -1357,9 +1350,9 @@ func (e *Engine) dismissReview(ctx context.Context, tx pgx.Tx, s TaskScope, pr *
 		}
 	}
 	// While the step waits for its attestation the reviewer can still hand off the request for changes
-	// that sent the inputs back, so a dismissed request for changes stays until the step's join ends
-	// (dropDismissedDecisions); a dismissed approval goes at once, so no later move, the merge's gate's
-	// included, takes it.
+	// that sent the inputs back, so a dismissed request for changes stays until the step leaves that
+	// wait (dropDismissedDecisions); a dismissed approval goes at once, so no later move, the merge's
+	// gate's included, takes it.
 	waiting := s.walk.Wait == record.StepWaitAttestation
 	if worksLinks(s) && !s.reviewRoundStands() {
 		linked, err := e.issuePullRequests(ctx, tx, s.issue, pulls.own)
@@ -1408,8 +1401,9 @@ func (e *Engine) dismissReview(ctx context.Context, tx pgx.Tx, s TaskScope, pr *
 }
 
 // dropDismissedDecisions clears each decision of the round whose review GitHub dismissed while the
-// step waited for its attestation (dismissReview keeps a request for changes for that wait), before
-// the step starts again.
+// step waited for its attestation (dismissReview keeps a request for changes for that wait), once
+// the step leaves that wait: at its join's end (taskJoined), at a stop (stopTask), and at any move
+// of the core's out of it (workflowcore's Save, through DropDismissedDecisions).
 func (e *Engine) dropDismissedDecisions(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 	own, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil || own == nil {
@@ -1453,6 +1447,57 @@ func takeBackPushedDecision(pr *record.PullRequest) {
 	if d := pr.ReviewDecision; d != nil && !classify.ApprovalStands(*pr, d.Head) {
 		pr.ReviewDecision = nil
 	}
+}
+
+// applyDirectReview applies pr's newest review of its own (record.PullRequest.DirectReview) once a
+// push brings pr to the head that review is of, where all that held the review back is a review
+// copied from another pull request at a head pr has now left (decideEach): nothing applied since is
+// of this head, so GitHub counts the review for pr. It writes the review's decision, none for one
+// GitHub dismissed, and orders later reviews of pr after it, as the review's submission would have
+// on arrival. A review submitted before the reviewer's entry was raised (earlierRound's clock), and
+// one reaching a round that does not stand, apply nothing. It says whether it applied the review.
+func (e *Engine) applyDirectReview(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) (bool, error) {
+	kept := pr.DirectReview
+	if kept == nil || kept.Head != pr.HeadSHA || pr.ReviewAppliedHead == "" || pr.ReviewAppliedHead == pr.HeadSHA ||
+		!s.reviewRoundStands() || s.walk.Wait == record.StepWaitVerifying {
+		return false, nil
+	}
+	entry, err := e.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
+	if err != nil {
+		return false, err
+	}
+	if raised := entry.StartedAt; !kept.Order.SubmittedAt.IsZero() && !raised.IsZero() && kept.Order.SubmittedAt.Before(raised.Add(-answerSkew)) {
+		return false, nil
+	}
+	own, err := e.scopePullRequestRow(ctx, tx, s)
+	if err != nil {
+		return false, err
+	}
+	var decision *record.ReviewDecision
+	if kept.Decision != nil && !slices.Contains(pr.DismissedReviewIDs, kept.Order.ID) {
+		of := *kept.Decision
+		decision = &of
+	}
+	switch {
+	case e.roundsOwn(own, *pr):
+		reviewer, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
+		if err != nil {
+			return false, err
+		}
+		if decision != nil {
+			decision.PullRequest = &record.StepPullRequest{Repo: pr.Repo, Number: pr.Number}
+		}
+		reviewer.Decision = decision
+		if err := e.store.PutPhase(ctx, tx, reviewer); err != nil {
+			return false, err
+		}
+	case worksLinks(s) && pr.Linked:
+		pr.ReviewDecision = decision
+	default:
+		return false, nil
+	}
+	pr.ReviewApplied, pr.ReviewAppliedHead = kept.Order, ""
+	return true, e.putPullRequest(ctx, tx, *pr)
 }
 
 // reviewedCommitStays is why review, a deciding review of the reviewer's own (byReviewer) that its

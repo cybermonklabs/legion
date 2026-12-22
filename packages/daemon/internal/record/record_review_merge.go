@@ -129,6 +129,15 @@ func (o ReviewOrder) After(other ReviewOrder) bool {
 	return o.ID > other.ID
 }
 
+// DirectReview is the newest review submitted on a pull request itself (PullRequest.DirectReview):
+// its order, the head it is of, and the decision it writes, nil where GitHub dismissed it before
+// its submission arrived.
+type DirectReview struct {
+	Order    ReviewOrder     `json:"order"`
+	Head     string          `json:"head"`
+	Decision *ReviewDecision `json:"decision,omitempty"`
+}
+
 // A wait lives on the merged pull request, not on its issue. Base can differ from the pull
 // request's base because a merge can move the wait to another branch.
 type StackedCheckWait struct {

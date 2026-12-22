@@ -411,6 +411,16 @@ func (e *Engine) PutLinkedDecision(ctx context.Context, tx pgx.Tx, repo string, 
 	return e.putPullRequest(ctx, tx, *pr)
 }
 
+// DropDismissedDecisions clears the decisions of task's review round whose review GitHub dismissed
+// (dropDismissedDecisions), when the core moves the task's step out of its attestation wait.
+func (e *Engine) DropDismissedDecisions(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error {
+	s, err := e.scopeOf(ctx, tx, issue, task)
+	if err != nil {
+		return err
+	}
+	return e.dropDismissedDecisions(ctx, tx, s)
+}
+
 // HeadChecks is the line of each check run GitHub reported on pr's head (headChecks).
 func (e *Engine) HeadChecks(pr record.PullRequest) string { return headChecks(pr) }
 

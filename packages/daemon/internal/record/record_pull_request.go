@@ -150,9 +150,15 @@ type PullRequest struct {
 	// ReviewApplied is the latest review applied to this target, including one from a pull request
 	// sharing its head. It outlives the decision so a late submission cannot revive an older verdict.
 	ReviewApplied ReviewOrder
-	// ReviewAppliedHead is the head of the review ReviewApplied names; a review of another head
-	// is not ordered against it, since the pull request may have left that head.
+	// ReviewAppliedHead is the shared head of ReviewApplied where that review was copied from
+	// another pull request at that head, and empty for a review submitted on this one: a copied
+	// review holds back no review of the head this pull request has moved to.
 	ReviewAppliedHead string
+	// DirectReview is the newest review submitted on this pull request itself. A copied review
+	// (ReviewAppliedHead) can hold it back while this pull request stands at another head; a push
+	// that then brings this pull request to the head the review is of applies it (workflow's
+	// applyDirectReview). A new generation clears it (Store.ClearGeneration).
+	DirectReview *DirectReview
 	// ReviewDecision is the newest deciding review of the review round for this pull request, at
 	// its head, in the shape of the reviewer's decision (PhaseRow.Decision), nil while none decided:
 	// a round over several open pull requests judges each of them by its own. The store keeps it as

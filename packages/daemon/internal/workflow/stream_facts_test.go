@@ -96,12 +96,15 @@ func TestStreamFactsApplyNothingYet(t *testing.T) {
 // event id, the id ApplyFact marks a fact of a source other than a webhook delivery under.
 func streamPublisher(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(subject, source string, payload map[string]any) string {
 	t.Helper()
-	return streamPublisherWith(t, pool, engine, intake.ConsumerSpec{
+	return streamPublisherWith(t, pool, engine, nil, intake.ConsumerSpec{
 		Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion")},
 	})
 }
 
-func streamPublisherWith(t *testing.T, pool *pgxpool.Pool, engine *Engine, spec intake.ConsumerSpec) func(subject, source string, payload map[string]any) string {
+// streamPublisherWith is streamPublisher for the consumers spec opens, whose index of linked pull
+// requests holds linked, so the events of those pull requests decode as the daemon's would once it
+// loaded them.
+func streamPublisherWith(t *testing.T, pool *pgxpool.Pool, engine *Engine, linked []intake.LinkedPullRequest, spec intake.ConsumerSpec) func(subject, source string, payload map[string]any) string {
 	t.Helper()
 	js := testJetStream(t)
 	spec.AckWait, spec.Logger = testwait.Remaining(t), slog.Default()
@@ -111,6 +114,7 @@ func streamPublisherWith(t *testing.T, pool *pgxpool.Pool, engine *Engine, spec 
 	if err != nil {
 		t.Fatal(err)
 	}
+	consumers.LoadLinks(linked)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- consumers.Run(ctx, engine, admissionStub{}) }()
