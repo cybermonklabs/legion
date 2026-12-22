@@ -7,7 +7,7 @@ if compiled SMLeanMissingControl; then
   printf 'missing-module control unexpectedly passed\n' >&2
   exit 1
 fi
-for module in Types Codec Stepping Merger Attest Step; do
+for module in Types Codec Stepping Merger Attest Step Faults/SeveralMerges; do
   if ! compiled "$module"; then
     printf 'missing executable module output: %s\n' "$module" >&2
     exit 1

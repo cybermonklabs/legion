@@ -58,5 +58,5 @@ harness_test(
 harness_test(
     name = "smlean_runtime_check",
     src = "smlean-runtime-check.sh",
-    data = [":Cores.Workflow.Codec", ":Cores.Workflow.Step"],
+    data = [":Cores.Workflow.Codec", ":Cores.Workflow.Faults.SeveralMerges"],
 )
