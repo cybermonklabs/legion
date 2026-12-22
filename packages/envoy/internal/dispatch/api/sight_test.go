@@ -397,6 +397,10 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 	row := func(method, pattern string, auth routeAuth, scope writeScope, sight sightClass) apiRoute {
 		return mountRow(routeRow{Method: method, Pattern: pattern, Auth: auth, Scope: scope, Sight: sight, Versions: onlyV2})[0]
 	}
+	reach := func(pattern string, admins bool) apiRoute {
+		return mountRow(routeRow{Method: http.MethodGet, Pattern: pattern, Auth: authAny, Sight: sightPath,
+			AdminsReach: admins, AccessAccountsReach: !admins, Versions: onlyV2})[0]
+	}
 	for _, rule := range []struct {
 		name          string
 		breaks, keeps apiRoute
@@ -418,6 +422,10 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 			row(http.MethodPost, "/agents/{session_id}/artifacts", authAny, scopeSession, sightPath), "which sightOpenOnly serves"},
 		{"a filtered row names no row", row(http.MethodGet, "/comments/{id}/widgets", authAny, "", sightFiltered),
 			row(http.MethodGet, "/comments/{id}/widgets", authAny, "", sightPath), "which sightFiltered serves"},
+		{"an administrator reaches a project's access record alone", reach("/projects/{key}/issues", true),
+			reach("/projects/{key}/access", true), "this route is not a project's access record"},
+		{"an access account reaches a project's membership answer alone", reach("/projects/{key}/issues", false),
+			reach("/projects/{key}/membership", false), "this route is not a project's membership answer"},
 	} {
 		if refused := sightClassRefusals([]apiRoute{rule.breaks}); len(refused) != 1 || !strings.Contains(refused[0], rule.says) {
 			t.Errorf("%s: the row that breaks it was refused %q, want one refusal saying %q", rule.name, refused, rule.says)
