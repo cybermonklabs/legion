@@ -33,7 +33,8 @@ The three share one module, which pins their dependency versions, and one image;
   A logical-replication apply into a database a server serves fires no statement trigger, so it leaves its writes to ten of the twelve counted tables unmarked, and a schema change made outside Dispatch's migrations to a counted table (a child table attached, a column swapped) or to a function the count calls marks nothing either: after either, the operator inserts `('everything', '')` into `backlink_pending`.
   A migration that changes a counted table's inheritance or columns, or a function the count calls, inserts that row in its last statement.
 
-- An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
+- An index no statement reads any longer is dropped by the store in the release after the one that stopped reading it (`internal/dispatch/store/README.md`, "Retired indexes").
+  The release that stops reading it keeps it, since a process of the build before may still serve beside it and read it.
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
   A rebuild of the database's indexes must read the store's retired-index list (`store.RetiredIndexes`) and rebuild no index on it, since no statement reads such an index and an index build on its table holds the store's drop of it back.
 

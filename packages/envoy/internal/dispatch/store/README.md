@@ -264,7 +264,7 @@ Under a cut `Pool` refuses each connection that its own methods hand out and eac
 The separate pools that `Rooms`, `RoomAppends`, `Compaction` and `Horizon` hand out check no cut: a statement sent through one of them is sent as the caller wrote it, under a cut too.
 The lease pool, which `Leases` hands out only by reservation (`LeasePool.Acquire`, `LeaseCallers.ForAll`), checks no cut either.
 Under a context with no cut, the pool sends each statement as the caller wrote it.
-A table read without a shadow is listed with its reason in `asof.MachineryTables` or `asof.CutReadTables`.
+A statement that the store binds at a cut reads a table outside the shadows only where a shadow reads that table too, as the shadows read `schema_migrations`, or where `asof.MachineryTables` or `asof.CutReadTables` lists it with its reason (`TestAPastTimeStatementReadsNoShadowedTableDirectly`, `../api/as_of_relations_test.go`).
 The machinery tables are read as they stand now.
 For a `CutReadTables` entry, content must be restricted to the cut.
 Access predicates use current grants so an earlier cut cannot restore access the caller has lost.
@@ -493,7 +493,7 @@ Rolled back past the release that added them, the triggers stay and write marks 
 **The search indexes are built after the migrations, not by one.**
 The eleven indexes a search of the present reads on `search_items`, the nine `bm25` indexes, the GIN index `search_items_search` and the btree index `search_items_kind_written_at`, are a list in Go (`search_indexes.go`, `searchIndexes`), each with its `create index concurrently if not exists` statement, and `store.BuildSearchIndexes` builds them.
 Built by the migration runner they would hold the boot:
-at production's volume, 3.84 GB of text in 696,000 rows, through `store.Migrate` with its 1 GB `maintenance_work_mem` and no parallel maintenance worker, the ten builds of the `bm25` and GIN indexes took 18 min 22 s on a fast host (the `bm25` index over every kind 498.6 s, the documents' 350.0 s, the comments' 105.6 s, the GIN index 98.6 s, the issues' 36.5 s, the rest seconds), past the 10 minutes pulumi-kubernetes waits for the app Deployment's rollout.
+at production's volume, 3.84 GB of text in 696,000 rows, through `store.Migrate` with its 1 GB `maintenance_work_mem` and no parallel maintenance worker, the ten builds of the `bm25` and GIN indexes took 18 min 22 s on a fast host (the `bm25` index over every kind 498.6 s, the documents' 350.0 s, the comments' 105.6 s, the GIN index 98.6 s, the issues' 36.5 s, the rest seconds), and a process serves nothing until its migrations end.
 And pg_textsearch 1.5.1 builds a `bm25` index serially under one LWLock it holds for the whole scan of the table (`src/access/build.c`), so Postgres holds every interrupt until the scan ends:
 `pg_cancel_backend` and `pg_terminate_backend` stop it only once the scan is over, when the backend aborts and leaves the index `INVALID`.
 A pod that stops or is killed in mid-build sends neither, and its backend finishes the build (below).

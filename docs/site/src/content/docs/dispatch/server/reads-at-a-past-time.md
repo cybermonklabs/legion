@@ -52,8 +52,10 @@ On a route of kind answers it reads the database's `now()` once, and refuses a c
 It resolves the caller before it puts the cut on the context, because a resolution can write the caller's own bookkeeping.
 The route then runs its present statements under the cut (`asof.WithCut`), and the store binds each statement to the cut (`store.Pool` and `asof.Bind`, `internal/dispatch/store/README.md`).
 So a read at a cut applies the filters, the joins, the order and the pages of the read at the present, and the `person` scope holds it in the same way.
-Each statement that the shared pool binds at a cut must be a read: `asof.Bind` refuses any other statement, and the pool refuses at a cut each connection that it hands out and each copy (`RefusedAtCutError`).
-The database holds each of them to reading too: the shared pool runs every statement at a cut in a read-only transaction, so PostgreSQL refuses a read that calls a function that writes, such as `nextval`, which `asof.Bind` passes.
+Each statement that the shared pool binds at a cut must be a read, or a `set`, `show`, `savepoint`, `release` or `rollback` to a savepoint, which reads and sets no table.
+`asof.Bind` refuses any other statement, and any of those that could take the read out of its read-only transaction, such as `set transaction read write`.
+The pool refuses at a cut each connection that it hands out and each copy (`RefusedAtCutError`).
+The database holds each statement bound at a cut to reading too: the shared pool runs every statement at a cut in a read-only transaction, so PostgreSQL refuses a read that calls a function that writes, such as `nextval`, which `asof.Bind` passes.
 That costs a statement of `Query`, `QueryRow` or `Exec` two round trips more: the begin and the rollback of its transaction.
 A batch takes one round trip for each of its statements, where pgx sends a whole batch in one, and a batch that the pool sends takes two more for its own transaction (`internal/dispatch/store/pool_cut.go`).
 The separate pools `Rooms`, `RoomAppends`, `Compaction` and `Horizon` check no cut, and send their SQL as the caller wrote it (`internal/dispatch/store/README.md`).
@@ -136,7 +138,7 @@ Every meaning leg tests whether the reader may see a window's item before it rea
 Each candidate limit counts only windows that pass its tests, with no separate cap on windows rejected before it.
 A post deleted after the cut gives no hit and no snippet.
 If a wording restore [left no event](#fields-left-out-at-a-cut), the keyword leg finds the ask by the wording of its newest event at the cut.
-Its hit leaves out its `snippet`, and its `snippet_tree` for a request that sends `Dispatch-Trees: 1`, and names them in `Dispatch-As-Of-Absent`.
+Its hit leaves out its `snippet`, and, for a request that sends `Dispatch-Trees: 1`, its `snippet_tree` and `snippet_tree_task_comments`, and names them in `Dispatch-As-Of-Absent`.
 The meaning leg keeps the window of an ask only where the ask's text at the cut is its present text, so it does not find such an ask while its present text is the wording that the restore gave back.
 Its keyword statement has the same 15 s bound as a search of the present, and its meaning statement 9 s of it.
 A meaning statement that runs out falls back to the keyword statement at the cut under the other 6 s (`searchBoundsAtACut`, `search.go`), so its two statements together run within the 15 s.

@@ -3,7 +3,8 @@ title: Running more than one process
 ---
 ## Running more than one process
 
-Two `envoy-dispatch` processes serve one Postgres and one NATS, so a release rolls instead of taking Dispatch away from everyone while it deploys.
+More than one `envoy-dispatch` process can serve one Postgres and one NATS, so a release can roll instead of taking Dispatch away from everyone while it deploys.
+`envoy-infra:gcp:Dispatch` runs one replica by default and recreates it on a release; it rolls only with `replicas` above 1.
 A rolling update is supported, under two preconditions; the server checks the first itself.
 
 **Every process is given the same `DISPATCH_SIGNING_KEY`.**
@@ -668,7 +669,9 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The session plugins parse the envelope and the Dispatch event with schemas that drop or carry through every other member (`packages/envoy-client/src/delivery.ts`, `renderInbound`;
   `DispatchEventSchema` in `packages/contracts/src/dispatch-api.ts`).
   The Legion daemon decodes each envelope and payload into the members it declares (`packages/daemon/internal/intake/decode.go`, `decodeMessage`).
-  The intakes decode an envelope into the members it declares, read a payload's string members and skip every other member (`internal/dispatch/delivery/intake.go`, `flatPayload`; `jobs.go`, `receive`).
+  The intakes decode an envelope into the members it declares and read a payload's string members (`internal/dispatch/delivery/intake.go`, `flatPayload`; `jobs.go`, `receive`).
+  For a repository of the merge window they also read the members of a checks settlement that the window declares (`window_facts.go`, `decodeWindowSettlement`).
+  They skip every other member.
   A consumer ignores a Dispatch event type or a GitHub `kind` it does not know, and acks it:
   the daemon decodes it to no fact and acks it (`decodeDispatchEvent`, `decodeProjectUpdate`, `decodeGitHubFact`;
   `consume.go`, `consumeMessage`), and the intakes ack it with no write and no GitHub call (`route`, `receive`).

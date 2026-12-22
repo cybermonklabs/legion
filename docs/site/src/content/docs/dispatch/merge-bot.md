@@ -246,7 +246,7 @@ Where the answer names such a head, or a check whose `ci_repo` Dispatch cannot r
 `asked_head`, or `unreadable_ci_repo` as the check's id and its value, since the group's record
 keeps reason codes alone.
 The gate uses the bot's issue assignment in the judged repository, even when no check names branches: its read at the head and its read of the pull request's stored head both take that repository's open heads from the issue's explicit claims.
-An unread claim does not remove a possible open pull request from those heads, whether its earlier claim or the broader attribution proposed it. Only a current claim of another issue removes it. The ordinary results routes do not use the bot's issue assignment.
+A possible open pull request stays among those heads, whether its earlier claim or the broader attribution proposed it, while Dispatch has not read its head or owes it a link read. After that, its issue is the one an external link to its URL names, else the one its current claim names. It is removed where that is another issue, or where it has no such link and its current claim is a read of its body that found no `Dispatch:` line. It stays where it has neither such a link nor a current claim. The ordinary results routes do not use the bot's issue assignment.
 A fork's claim decides the fork's own issue, rank and readiness, and an unlinked fork is no pull request of another pull request's checks.
 For branch applicability, the results route, the check-state settler and the gate use the claim's record first, then the merge window's record if there is no claim record.
 If neither supplies a fact, the stored branch stays eligible.

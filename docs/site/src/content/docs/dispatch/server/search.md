@@ -363,12 +363,15 @@ The scope check reads at most one more qualifying row than the walk returned, wi
 The exact sort computes each row's vector distance once.
 The candidate limit is 100 issues or 1,000 ask or message windows, before each window arm keeps an item's nearest window.
 A short walk does not reduce those arms' candidate count below the exact sort's count.
-Meaning statements inline the one-row query-parameter CTE and use a custom plan for each execution, so costing can see the bound project and inactive filters even after the connection caches the prepared statement.
+Search's meaning statements inline `q`, the one-row query-parameter CTE, and use a custom plan for each execution, so costing can see the bound project and inactive filters even after the connection caches the prepared statement.
+The related-item check's meaning statements run under the same custom-plan setting, but open with a `q` of their own (`relatedQOpener`) that they do not mark `not materialized`.
 Window arms that join an owner before the candidate limit use a primary-key lookup, so a join does not compare every window with every owner.
 This changes no candidate limit or ranking.
 Keyword statements keep `q`, the one-row query-parameter CTE, materialized, save the one a search at a past time of comments, documents or both sends without `keywords_only`, which inlines `q` (above; `searchParameters.keywordStatement`).
-In a keyword transaction they run at the default plan-cache policy; a meaning search whose embedding fails answers with a keyword statement in its own transaction, under `force_custom_plan`.
-The related-item check's cross-project ask read uses the same fallback.
+In a keyword transaction they run at the default plan-cache policy.
+A search of the present whose embedding fails answers with a keyword statement inside its meaning transaction, under `force_custom_plan`; a search at a past time whose embedding fails runs its keyword statement in a keyword transaction, at the default policy.
+The related-item check's cross-project ask read makes the same walk check as the issue, ask and message arms above (`searchMeaningCandidates`): it reuses a short walk that covers the qualifying rows, and makes an exact sort otherwise.
+It reads by meaning alone and has no keyword fallback.
 `?kind=`, repeated once per kind wanted (`issue`, `document`, `comment`, `ask`, `message`), ranks, counts and pages those kinds alone, so `results`, `total`, `reachable`, `limit` and `offset` are the named kinds' rows, in the keyword path and in the meaning one alike;
 a request naming no kind searches every kind, as the route always has.
 The filter runs before anything is ranked, counted or paged, so a kind left out takes no place in a page and is in no count.

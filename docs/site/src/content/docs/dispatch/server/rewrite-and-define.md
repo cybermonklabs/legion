@@ -12,9 +12,9 @@ The [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/referen
 `internal/dispatch/api/ask_rewrite.go` and `definitions.go` describe their writes and side questions.
 `internal/dispatch/reviewer/preserve.go` holds the rules for what a rewrite keeps, and `internal/dispatch/api/text_rewrites.go` describes a stopped run's state.
 
-Every read of an ask carries `rewrite {state, by, at, original, reason?}` where a rewrite touched it: `rewriting`, `rewritten` or `failed`, and `original` the wording before it.
+Every read of an ask at the present carries `rewrite` (`model.TextRewrite`) where a rewrite touched it: its state (`model.RewriteStates`), whose rewrite it is, when it started, was written or failed, `original`, the wording before it, and why a failed one failed; a read at a past time leaves it out.
 It comes from the ask's newest `ask.edited` that is a rewrite, or from a person's Rewrite that runs or failed after the wording was last written (`text_rewrites.go`).
-The payloads of `ask.rewriting` and `ask.rewrite_failed` carry it (`model.AskRewriteEventPayload`), and a read at a past time leaves it out.
+The payloads of `ask.rewriting` and `ask.rewrite_failed` carry it (`model.AskRewriteEventPayload`).
 No other event payload carries it: a rewrite's `ask.edited` names its rewrite in a `rewrite` member of another shape (`model.AskRewriteEdit`).
 
 The latest Rewrite run of each ask, where that run started today, with why a failed one failed (`ask_rewrites` keeps one row for each ask, which the ask's next run replaces):

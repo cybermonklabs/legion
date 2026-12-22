@@ -257,10 +257,10 @@ var (
 	// BrokerTokenRateLimited means too many access tokens were checked from the caller's address.
 	// Retry-After tells the caller when to try again.
 	BrokerTokenRateLimited = both("BROKER_TOKEN_RATE_LIMITED", http.StatusTooManyRequests)
-	// BrokerUnavailable means no usable broker answer was obtained, or Dispatch's own check of the
-	// proof could not run: a replay-store error, which can come after the broker judged the token
-	// live. A refused proof is [BrokerTokenProofInvalid]. brokerTokenActor carries
-	// a broker-provided wait in Retry-After, rounded up to whole seconds; otherwise none.
+	// BrokerUnavailable means no usable broker answer was obtained (ciphertoken.ErrBrokerUnreachable).
+	// A failure of Dispatch's own proof store to record the proof is [ProofStoreUnavailable], and a
+	// refused proof is [BrokerTokenProofInvalid]. brokerTokenActor carries a broker-provided wait in
+	// Retry-After, rounded up to whole seconds; otherwise none.
 	BrokerUnavailable   = both("BROKER_UNAVAILABLE", http.StatusServiceUnavailable)
 	CheckAmbiguous      = both("CHECK_AMBIGUOUS", http.StatusConflict)
 	CheckContended      = both("CHECK_CONTENDED", http.StatusConflict)
@@ -817,7 +817,9 @@ var (
 	LoginChanged   = both(contracts.DispatchLoginChanged, http.StatusConflict)
 	// ReadOnlyToken is a read-only token's call, outside the caller-introspection routes, of a
 	// route outside the read class, of a read that refuses read-only tokens (Read.RefuseReadOnly,
-	// a live conversation read) or of GET /ws/live (refuseLimitedToken).
+	// a live conversation read), or of GET /ws/live or GET /ws/doc/{room} (refuseLimitedToken). A
+	// token that carries a cut is [AsOfTokenNotServed] instead on either socket and on a read that
+	// holds no history.
 	ReadOnlyToken = both(contracts.DispatchReadOnlyToken, http.StatusForbidden)
 	// ApproveOnlyToken is an approve-only token's call outside the approve list and
 	// caller-introspection routes (refuseLimitedToken), its send of a state of a route that takes

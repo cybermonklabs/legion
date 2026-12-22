@@ -144,7 +144,9 @@ The retry rule does not apply if a local slot wait ends before the query is sent
 The retry rule does not apply to a rate limit, cancellation, GraphQL field error or unreadable response.
 From that list, it reads and records each pull request with an approval at any commit or reviews beyond the first page.
 In a repository whose merge bot mode is not `off`, it records every pull request the list answers (`WindowReconcile.WithEveryPullRequest`).
-For a pull request whose reviews end on the list's page, that read asks GitHub nothing beyond the list's pages unless no open head row holds the pull request or its head row differs from the read: then the window reads the pull request to write or repair that row (`WindowReconcile.headRow`, below).
+For a pull request whose reviews end on the list's page, that read asks GitHub nothing beyond the list's pages unless the pull request's head row needs a write or a repair (`WindowReconcile.headRow`, below).
+It needs one where no open head row holds the pull request, where the row's head, head branch or base differs from the read, or, in a repository whose merge bot mode is not `off`, where no issue has an exact external link to the pull request and the row's body claim is not current at the read's update time.
+The window then reads the pull request to write that row, or to repair it unless an issue link already owes that read or an event newer than the read fenced the read's write off.
 `readPull` reads further review pages, at most `windowReviewPages` pages in all with the first, subject to the failure rules below.
 It reads directly each pull request absent from what the list recorded that Dispatch holds approved, queued or with its reviews unread, and, in a repository whose merge bot mode is not `off`, each one whose head row is open.
 For an unchanged, complete short page of branch rules, Dispatch reuses the decoded rules only after an authenticated `304 Not Modified` for the same repository, branch and installation.
@@ -282,7 +284,7 @@ Each process queues calls for the same installation and slot before taking a dat
 Each lane uses up to four connections per process.
 At that limit, another installation can wait for a connection.
 A call that cannot take its slot within 20 seconds, or within the caller's earlier deadline, returns a slot-wait error without sending a query.
-The merge window does not sleep after a query.
+The merge window adds no pause after a query, except before it asks a failed query again under the retry rule above.
 The pass and refresh log slot acquisition time as `wait` and the HTTP request time as `github_time`.
 On an explicit secondary refusal from GitHub, Dispatch records the installation's backoff and pauses installation GraphQL across the App for GitHub's indicated wait as a precaution.
 A process's first [CI-reconcile rollup queries](/legion/dispatch/server/ci-reconcile/) also keep their own share, [`cireconcile.RollupGraphQLTimePerMinute`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/cireconcile/start.go).
@@ -307,8 +309,8 @@ Before the list replaced the search, complete passes measured on 2026-11-29 with
 | The deployment repository | 99 | 6 | 6 | 9.2 s | 18.4 s | 28.8 s |
 
 Those two passes took about 72 seconds together.
-`TestAHeavyCompletePassStaysWithinItsBound` uses a historical fake-clock calibration of 11.1 seconds per 9 queries from an earlier search-page measurement.
-Its 55-query scenario stays within 204 seconds.
+`TestAHeavyCompletePassWaitsForNoShareOfItsOwn` runs a complete pass against a fake GitHub that takes 2.7 seconds per query (`windowHeavyTook`, `internal/dispatch/delivery/window_pace_test.go`).
+Its 55 queries take exactly 148.5 seconds (55 × 2.7 s) of the reconcile's clock, the queries' own time, with no pause after a query.
 That assertion is not a latency guarantee for current GitHub reads.
 
 The list replaces the search, rather than adding a second enumeration.
@@ -408,8 +410,8 @@ It does not change which standing reviews count for the pull request's own check
 Outside the merge queue, a pull request with `CONFLICTING` at its current head and base is not ready.
 Its approvals do not make it a holder.
 A pull request whose read queue place matches its head stays ready and retains its hold.
-A pull request's issue is the one its attribution names.
-Only when a read decided that attribution names none, and no link read is owed, can an external link supply the issue.
+Where the repository's merge bot mode is `off`, a pull request's issue is the one its attribution names; where it is not `off`, it is the issue an external link to its URL names, else the one its current body claim names (its `Dispatch: KEY` line).
+Where the mode is `off`, an external link can supply the issue only when a read decided that attribution names none and no link read is owed.
 The link must name the pull request's own URL.
 Dispatch compares URLs without case.
 If several issues link it, the first issue key in byte order supplies the rank.

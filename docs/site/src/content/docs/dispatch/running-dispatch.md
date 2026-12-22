@@ -850,8 +850,10 @@ charged to no installation, so neither own count holds it: the line's `app_jwt_o
 calls instead, every one GitHub answered since the server started, by the part of Dispatch that
 made them. `/metrics` counts them with every other call (`envoy_dispatch_github_requests_total`,
 under the installation `app-<id>`), a call GitHub did not answer among them, with the status class
-`error`. No count holds a call to GitHub's `GET /rate_limit` endpoint, nor an answer of
-`304 Not Modified`, which GitHub does not charge. A read of a repository that is named
+`error`. Neither own count, nor `app_jwt_own`, nor a GitHub call series on `/metrics` holds a
+call to GitHub's `GET /rate_limit` endpoint or an answer of `304 Not Modified`, which GitHub does
+not charge; the access log's `github_calls` counts both, and so do the native receipts' REST
+request units (below). A read of a repository that is named
 `rate_limit` is counted.
 
 ### Native cost receipts
@@ -1242,7 +1244,11 @@ Dispatch applies each migration at start under a lock timeout, with retries.
 Each transactional migration also runs under a five-minute statement timeout, which it can change
 with `SET LOCAL statement_timeout`. A concurrent index build or drop gets no runner-set statement
 timeout. A migration that exceeds its timeout fails that start.
-Dispatch repairs rows it already holds in code, at start, rather than in a migration.
+Dispatch fills some rows it already holds in code when it starts, some before it serves and some
+in the background (`packages/envoy/cmd/dispatch/startup_database.go` and
+`startup_store_loops.go`). It fills or rewrites others in a migration, such as
+`20261210180602_asks_fill_approved_carries_version` and
+`20261212234345_merge_bot_pending_halves`.
 
 Above one replica, a new version rolls into the running one: a migration is written to leave the
 version before it able to read and write the database, so both can run against it while the roll

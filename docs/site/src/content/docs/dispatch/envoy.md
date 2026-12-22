@@ -507,7 +507,8 @@ naming the session that took the message, the role, the message's event id, its 
 Envoy kept it or stored it for that session, and when the session took it. The daemon's dead
 letters go to that subject too; every other sender's dead letter stays on its agent subject. A
 shared listener may publish every project's report subject and an edge listener only those of the
-projects it serves; no session may publish one, and the publish route refuses it. The
+projects it serves. No session's own grant may publish one, though the host user that a host's
+sessions share can, and the listener's publish route refuses it to every caller. The
 stream storing the message for the holder is no receipt: a holder that loses the role before its
 session answers the message sends none, and on a shared listener the message goes on to the role's
 next holder or to its dead letter. An edge listener cannot move a message on, so it sends a former

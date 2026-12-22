@@ -59,7 +59,8 @@ That check spends nothing of the source address's introspection bucket, so a str
 Without `DISPATCH_AGENT_SECRETS_URL` there is no such credential, and a `DPoP` presentation is the `401 UNAUTHORIZED` `invalid bearer token` any Authorization header that is not a bearer has always been.
 
 The document socket (`GET /ws/doc/{room}`) takes two credentials: a person's sign-in, and an access token the secrets broker issued, presented under DPoP as on the API (`internal/dispatch/api/document_socket.go`).
-A broker token is decided there as the API decides it, with the same refusals (above), and each limited broker token is answered as on `GET /ws/live`, each before the upgrade: `403 AS_OF_TOKEN_NOT_SERVED` for a read-only token that carries a cut, naming the socket, `403 READ_ONLY_TOKEN` for every other read-only token, `403 RESULTS_ONLY_TOKEN` for a results token and `403 APPROVE_ONLY_TOKEN` for an approve-only token (below).
+A broker token is decided there as the API decides it, with the same refusals (above).
+Before the upgrade, the socket refuses a read-only, results, approve-only (below) or delegated broker token with a `403` code of that kind, as `GET /ws/live` does (`refuseLimitedToken` in `internal/dispatch/api/server.go`, which names each code).
 A cookie beside a broker token is not read.
 The socket reads no bearer: it looks up no personal token, verifies no Kubernetes service-account token and compares no shared token, with or without `X-Dispatch-Actor`.
 A request whose sign-in resolves is admitted as that person, whatever bearer it carries beside it.
@@ -248,8 +249,8 @@ The revocation bound for resolving a read-only broker token is documented at `ci
 
 The document socket answers a read-only broker token as `GET /ws/live` does: `403 READ_ONLY_TOKEN`, or `403 AS_OF_TOKEN_NOT_SERVED` naming the socket for one that carries a cut.
 It reads no personal token, so a read-only personal token with no sign-in beside it is `401 DOC_SOCKET_CREDENTIAL_REFUSED`, as every personal token is there (above).
-The other mounts outside the table, `/auth/*`, `/api/github/rest/*`, `/healthz`, `/livez` and `/metrics`, take no broker token at all.
-`/healthz`, `/livez` and `/metrics` take no credential (`dispatchHandler`), so they answer a request that carries a read-only token as they answer any other caller, and none of the five makes a write for it.
+The other mounts outside the table take no broker token at all: those that `internal/dispatch/routes/mounted_paths.go` declares, such as `/auth/*`, `/api/github/rest/*` and the dashboard's `/`, and the probes `/healthz`, `/livez` and `/metrics` (`cmd/dispatch/mounted_paths.go`).
+The probes take no credential (`dispatchHandler`), so they answer a request that carries a read-only token as they answer any other caller, and none of these mounts makes a write for it.
 The document socket's check, once a second, asks again only of the credential that opened it (`api.documentSocketStillResolves`).
 A socket that a broker token opened asks the broker, as the live socket does, within the same bound (`ciphertoken.AffirmativeCacheTTL`), and a socket that a sign-in opened checks only that sign-in again, the sign-in cookie or, under `DISPATCH_IDENTITY=iap`, the IAP assertion its upgrade carried ([browser credentials](/legion/dispatch/server/identity/)), and nothing the request carries beside it.
 So a bearer sent beside a cookie, a read-only personal token among them, cannot keep that socket open once the cookie ends.
