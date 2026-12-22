@@ -46,9 +46,15 @@ body: |-
   whether or not the ask exists, where Dispatch answered `404 ASK_NOT_FOUND` first for an ask it
   does not see. A project's delivery rank (`POST /api/v1` and `/api/v2/projects/{key}/delivery-rank`)
   refuses a token scoped to another project in the project check, a public project's included,
-  with the same `403 PROJECT_SCOPE`. On a keyed write, a caller the rule refuses gets its
-  Idempotency-Key named back as before, and claims no key: a repeat under that key is judged again
-  rather than answered the stored refusal.
+  with the same `403 PROJECT_SCOPE`. On a keyed write, the router first reads what the refused
+  caller's Idempotency-Key holds: a key whose write landed (a commit mark, a recovery point or a
+  stored success) is answered `409 KEY_COMMITTED`, and one whose first request still runs
+  `409 KEY_IN_FLIGHT`, each naming the key back and replaying no stored body; any other key gets
+  the rule's refusal with the key named back, and the refusal stores nothing under it, so a repeat
+  is judged again. The router reads no body to judge the key, so a different request under a key
+  whose write landed is told `409 KEY_COMMITTED`, not `422 KEY_REUSED`. A caller refused before the
+  sight check gets its key named back whether or not the row its path names exists, where
+  Dispatch's `404` named none.
 time: 2026-12-18T17:55:00Z
 custom:
   Issue: INFRA-7328

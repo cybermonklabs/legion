@@ -145,10 +145,11 @@ func (s callerSend) rekeyed() callerSend {
 // for a person acts for alice, who owns every project, and each broker token that lists projects
 // lists the projects of the request's rows (callerTarget), or names the one project its shape
 // names, so a caller the route admits reaches the handler with sight of the request's target. A
-// personal token lists no project, so it sees no private project, every project of a world being
-// private; the shared token, the service-account tokens, an approve-only token, a machine nobody
-// signed in on and an account entry naming no project, which list nothing, and the other project's
-// daemon and the issue creator, which name the other project, see none of the request's rows either.
+// personal token lists no project, so it sees no private project of a world whose projects are
+// private, every world's but the public one's (callerServer.public); the shared token, the
+// service-account tokens, an approve-only token, a machine nobody signed in on and an account entry
+// naming no project, which list nothing, and the other project's daemon and the issue creator,
+// which name the other project, see none of the request's rows there either.
 type capturedCaller struct {
 	// id names the kind in a row of the table, and what says what its credential is.
 	id, what string
@@ -537,10 +538,11 @@ func (run *callerRun) answers(t *testing.T, w *callerWorld, mount callerMount, b
 }
 
 // take keeps got for the table in capture. Otherwise it holds got to its row of the table: the
-// status, the code, the WWW-Authenticate header and the Connection header, each or its absence
-// (pass (a)), or, where a decision changes the row (callerRuleCheck.decided), to the answer the
-// decision gives in its place, whatever got is. It answers the answer it held got to, and false
-// where the table holds no row for it or in capture.
+// status, the code, the WWW-Authenticate, Connection and Cache-Control headers, each or its
+// absence, and whether it names the request's Idempotency-Key back (pass (a)), or, where a decision
+// changes the row (callerRuleCheck.decided), to the answer the decision gives in its place,
+// whatever got is. It answers the answer it held got to, and false where the table holds no row for
+// it or in capture.
 func (run *callerRun) take(got callerAnswer, mount callerMount, kind capturedCaller) (callerReply, bool) {
 	run.mu.Lock()
 	if run.capture {
@@ -610,11 +612,12 @@ func (w *callerWorld) send(t *testing.T, mount callerMount, request *http.Reques
 // each kind of caller. The mounts are read from the code (callerMounts): each row of the route
 // table, the test hooks among them, and the two sockets. Each is sent its valid request
 // (callerRequests) as each kind of caller (capturedCallers), on a server that mounts it: a test
-// hook on one with the test hooks on, and every other mount on one with them off; the two
-// issue-create mounts also on one with Deps.IssueCreateScope on. Once every mount has been sent,
-// each pass is a subtest of its own:
+// hook on one with the test hooks on, and every other mount on one with them off, and again on one
+// whose world leaves its projects public; the two issue-create mounts also on one with
+// Deps.IssueCreateScope on. Once every mount has been sent, each pass is a subtest of its own:
 //
-//   - (a) Each answer's status, code, WWW-Authenticate and Connection must be its row's of
+//   - (a) Each answer's status, code, WWW-Authenticate, Connection and Cache-Control, and whether
+//     it names the request's Idempotency-Key back, must be its row's of
 //     testdata/caller_answers_base.json, or, where a decision changes the row, the answer the
 //     decision gives in its place (callerRuleCheck.decided); a mount or a caller with no row
 //     fails, and so does a row no answer was held to. The mounts no caller is answered below 400

@@ -125,6 +125,7 @@ var Unmodelled = map[string]map[string]string{
 		"Sight":                   "what a caller that does not see a row the route names reaches, which the sight gate holds and register checks (sightClassRefusals)",
 		"ProjectScopedCallers":    "that every caller holds a project-scoped credential, which the route tour reads",
 		"OwnProjectOnly":          "that a project-scoped credential reaches it on its own project alone, which the project check reads",
+		"CacheControl":            "the Cache-Control its handler sets before its checks, which the caller gate writes on a refusal in the handler's place",
 	},
 }
 

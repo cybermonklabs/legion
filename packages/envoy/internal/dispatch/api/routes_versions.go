@@ -549,10 +549,9 @@ type routeRow struct {
 	// AnswerHoldsSecret is a route whose answer carries a credential, which an Idempotency-Key
 	// never keeps (keyedWrites).
 	AnswerHoldsSecret bool
-	// CacheControl is the Cache-Control the route's handler sets before its first check, so that
-	// a refusal of the route's caller rule, which the caller gate writes in the handler's place,
-	// carries it as the handler's own refusal did (refusedInTheHandlersPlace); "" for a route
-	// whose handler sets none before its checks.
+	// CacheControl is the Cache-Control the route's handler sets before its first check, which a
+	// refusal of the route's caller rule carries too, since the caller gate writes it in the
+	// handler's place (handlersPlace); "" for a route whose handler sets none before its checks.
 	CacheControl string
 	// DocumentOwner is whose documents the path looks a document up among by slug
 	// (loadArtifactForRequest); zero for a route that looks up none.

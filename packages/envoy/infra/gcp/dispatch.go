@@ -499,10 +499,10 @@ type DispatchArgs struct {
 	// refused.
 	//
 	// Turning this on with one issuer URL opens Dispatch to every workload that can get a token for
-	// that audience under that issuer. Such a caller is a service actor that names no person, holds no
-	// scope and proves no session (serviceTokenActor, internal/dispatch/api/server.go), so it reaches
-	// every route whose caller rule admits a credential that names no person: callerNone and
-	// callerSignedIn, which admit every caller that resolves, the writes among them (an issue's
+	// that audience under that issuer. Such a caller is a service actor that names no person, holds
+	// no scope and proves no session (serviceTokenActor, internal/dispatch/api/server.go), so it
+	// reaches every route whose caller rule admits a credential that names no person: callerNone
+	// and callerSignedIn, which admit every caller that resolves, the writes among them (an issue's
 	// status, a message); callerIssueCreator, an issue's create, which admits every caller with
 	// DISPATCH_ISSUE_CREATE_SCOPE off, and with it on only a credential that holds person or
 	// issue-create, which such a token never holds; callerUnscoped, which refuses only a credential
@@ -513,9 +513,10 @@ type DispatchArgs struct {
 	// names the daemon session of the issue's project; callerServiceAlone, the read of the covered
 	// repositories; and callerProjectRepositoryReader, where an entry of
 	// DISPATCH_PROJECT_REPOSITORY_READERS names its subject and issuer. While no subject list names
-	// any entry, Dispatch admits whatever subject the token names, and only the audience bounds it. Beside named entries Dispatch admits a token only
-	// as an entry of a subject list (servesServiceToken). Pick an audience no other workload of the
-	// cluster asks the kubelet for, and leave it unset where no caller needs it.
+	// any entry, Dispatch admits whatever subject the token names, and only the audience bounds it.
+	// Beside named entries Dispatch admits a token only as an entry of a subject list
+	// (servesServiceToken). Pick an audience no other workload of the cluster asks the kubelet for,
+	// and leave it unset where no caller needs it.
 	OidcAudience string `pulumi:"oidcAudience,optional"`
 	OidcIssuer   string `pulumi:"oidcIssuer,optional"`
 

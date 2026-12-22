@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -234,6 +235,9 @@ func TestEveryKindStatesTheFactsTheRouterReadsOfIt(t *testing.T) {
 	}
 }
 
+// callerCaseKey is the Idempotency-Key each case of a keyed write carries.
+const callerCaseKey = "caller-gate-case-0001"
+
 // callerCase is one request a caller gate judges: the caller the gate reads (on the request's
 // context, as decideBrokerToken and the limited-token gate leave it), whether a DPoP-bound token
 // presents it, which is what makes its session a proved one, the path values and body the request
@@ -241,9 +245,6 @@ func TestEveryKindStatesTheFactsTheRouterReadsOfIt(t *testing.T) {
 // route's decoder reads the body between the early and the late part, as routeHandler mounts it
 // (decode), and the answer the gate gives: admitted to the layer behind it, or refused with code,
 // under the challenge challenge and in the words message where it names either.
-// callerCaseKey is the Idempotency-Key each case of a keyed write carries.
-const callerCaseKey = "caller-gate-case-0001"
-
 type callerCase struct {
 	why    string
 	caller resolvedCaller
@@ -261,21 +262,20 @@ type callerCase struct {
 	message   string
 }
 
-// TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit sends each kind of caller rule a caller
-// it admits and each kind of caller it refuses, through the gate the router mounts for it: the
-// early gate (gateCallerScopes, gateCallerRule) on every rule, and the late gate
-// (gateCallerRuleLate) behind it on the rules whose refusal waits for the body or the project
-// check. Each rule is read from a route of the table that states it, so the test holds the rule
-// the routes declare, not a copy; the issue create's on a server with DISPATCH_ISSUE_CREATE_SCOPE
-// off and on. A refused caller never reaches the layer behind the gate; an admitted one reaches it
-// once, with the body it sent whole, a JSON upload longer than the bound of a JSON body among them,
-// which the late part of the own-session rule leaves unread for the handler (uploadActor). Of each
-// caller the scope part admits, the rule's own parts answer the test's question
-// (callerRuleAdmits) as the whole gate answered it. Each request of a keyed write carries an
-// Idempotency-Key: a refusal the rule's early or late part writes, in the handler's place, names it
-// back, as the keyed layer around the handler did, and carries the route's Cache-Control; the
-// scope part's refusal and the session check's carry neither, and nor does a request the gate
-// passes on (refusedInTheHandlersPlace).
+// TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit sends each kind of caller rule a caller it
+// admits and each kind of caller it refuses, through the gate the router mounts for it: the early
+// gate (gateCallerScopes, gateCallerRule) on every rule, and the late gate (gateCallerRuleLate)
+// behind it on the rules whose refusal waits for the body, the sight gate or the project check.
+// Each rule is read from a route of the table that states it, so the test holds the rule the routes
+// declare, not a copy; the issue create's on a server with DISPATCH_ISSUE_CREATE_SCOPE off and on.
+// A refused caller never reaches the layer behind the gate; an admitted one reaches it once, with
+// the body it sent whole, a JSON upload longer than the bound of a JSON body among them, which the
+// late part of the own-session rule leaves unread for the handler (uploadActor). Of each caller the
+// scope part admits, the rule's own parts answer the test's question (callerRuleAdmits) as the
+// whole gate answered it. Each request of a keyed write carries an Idempotency-Key, which holds
+// nothing: a refusal the rule's early or late part writes, in the handler's place, names it back
+// and carries the route's Cache-Control; the scope part's refusal and the session check's carry
+// neither, and nor does a request the gate passes on (handlersPlace).
 func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	t.Parallel()
 	routes := map[string]apiRoute{}
@@ -528,14 +528,17 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		route  string
 		cases  []callerCase
 	}
-	readers := &server{deps: Deps{ProjectRepositoryReaders: []ServiceSubject{{Subject: listedReader}},
+	// A refused keyed write's key is read before its refusal (answerRefusedKey); this database
+	// holds no key, so each is refused.
+	database := storetest.Open(t)
+	readers := &server{deps: Deps{Store: database, ProjectRepositoryReaders: []ServiceSubject{{Subject: listedReader}},
 		ExclusionRosterReaders: map[string]string{"ACME": listedRosterReader}}}
 	var gated []gatedRoute
 	for _, rule := range rules {
 		gated = append(gated, gatedRoute{readers, rule.route, rule.cases})
 	}
 	for _, rule := range issueCreatorRules {
-		gated = append(gated, gatedRoute{&server{deps: Deps{IssueCreateScope: rule.on}}, rule.route, rule.cases})
+		gated = append(gated, gatedRoute{&server{deps: Deps{Store: database, IssueCreateScope: rule.on}}, rule.route, rule.cases})
 	}
 	for _, rule := range gated {
 		route, ok := routes[rule.route]
@@ -587,9 +590,12 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 				if named := response.Header().Get(contracts.IdempotencyKeyHeader) == callerCaseKey; named != (inHandlersPlace && keyedMethod(route)) {
 					t.Fatalf("the answer %d %s names the request's Idempotency-Key back: %t", response.Code, response.Body.String(), named)
 				}
-				if cacheControl := response.Header().Get("Cache-Control"); cacheControl != "" && (!inHandlersPlace || cacheControl != route.CacheControl) ||
-					cacheControl == "" && inHandlersPlace && route.CacheControl != "" {
-					t.Fatalf("the answer %d %s carries Cache-Control %q, and the route's handler sets %q", response.Code, response.Body.String(), cacheControl, route.CacheControl)
+				wantCacheControl := ""
+				if inHandlersPlace {
+					wantCacheControl = route.CacheControl
+				}
+				if cacheControl := response.Header().Get("Cache-Control"); cacheControl != wantCacheControl {
+					t.Fatalf("the answer %d %s carries Cache-Control %q, want %q", response.Code, response.Body.String(), cacheControl, wantCacheControl)
 				}
 				if scoped && !c.decode {
 					admits, lateRefusal := served.callerRuleAdmits(route, build(), c.caller.actor, c.caller.human)
@@ -667,16 +673,16 @@ func (s *server) callerRuleAdmits(route apiRoute, r *http.Request, actor model.A
 // refusalIsLate is whether the rule gives its own refusal (refusalCode) of a caller in the late
 // part of the gate (gateCallerRuleLate) rather than the early part (gateCallerRule), for a caller
 // whose credential holds person or not, as its kind's facts mount the two parts
-// (callerKindFacts.refuses, lateGate): the late part for a kind that states a late gate and no
-// early test, the results token's rule, the follower rule, the subscription remover's rule, the
-// project controller's rule and the project daemon's rule, since the project check, and for an
-// issue's removal the check of the issue the caller sees, answers first, the exclusion roster's
-// reader's rule, since the sight gate answers first, and the step writer's
-// rule, which judges every writer but a person by the writer its body names; for the two Legion
-// daemon rules, which state both, the
-// early part for a credential that holds person and the late part for every other, which is judged
-// by the writer its body names; and the early part for every other kind.
+// (callerKindFacts.refuses, lateRefuses, lateGate): the late part for a kind that states a late
+// test or a late gate and no early test, the results token's rule, the follower rule, the
+// subscription remover's rule, the project controller's rule and the project daemon's rule, since
+// the project check, and for an issue's removal the check of the issue the caller sees, answers
+// first, the exclusion roster's reader's rule, since the sight gate answers first, and the step
+// writer's rule, which judges every writer but a person by the writer its body names; for the two
+// Legion daemon rules, which state both, the early part for a credential that holds person and the
+// late part for every other, which is judged by the writer its body names; and the early part for
+// every other kind.
 func (rule callerRule) refusalIsLate(holdsPerson bool) bool {
 	facts := rule.Kind.facts()
-	return facts.lateGate != nil && (facts.refuses == nil || !holdsPerson)
+	return (facts.lateRefuses != nil || facts.lateGate != nil) && (facts.refuses == nil || !holdsPerson)
 }

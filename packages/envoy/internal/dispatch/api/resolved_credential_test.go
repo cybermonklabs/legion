@@ -61,7 +61,7 @@ func TestARefusedCallerIsNeitherReadOnlyNorApproveOnly(t *testing.T) {
 // route's caller gate that reads a limited credential, to hold it to less than its route (among
 // them a delegation-only token's write, gateDelegatedWrite, and a person's pod's token's decision,
 // refusePersonPodDecision) or to admit a CI job's results token alone (callerResultsToken's late
-// part, lateTest), that admits a credential that holds person past the step writer's late part
+// part, refusingGate), that admits a credential that holds person past the step writer's late part
 // (gateDaemonWriter) or a
 // project's own daemon alone (gateProjectDaemon), or that decides on the project or the service a
 // broker token names (withinProjectScope, writeNeedsASignedInPerson, holdToSight's write branch),

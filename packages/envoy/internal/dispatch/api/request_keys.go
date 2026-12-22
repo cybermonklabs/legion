@@ -1480,6 +1480,43 @@ func (s *server) writeUnjudgedKeyInFlight(w http.ResponseWriter, r *http.Request
 	s.writeKeyInFlight(w, r, route, key, recovery)
 }
 
+// answerRefusedKey answers, from what login's key holds, a keyed write to route that the caller
+// gate refuses its caller in the place of the handler, before the refusal, and reports that it did:
+// a refusal that named the key back would be read as the key's verdict, and the write a retry
+// repeats may already have landed. Where the key holds a write whose first request still runs,
+// inside its lease, it is 409 KEY_IN_FLIGHT; where it holds a write that landed - a commit mark, a
+// recovery point or a stored success - 409 KEY_COMMITTED, with no stored body, which the refused
+// caller may not read. Every other key - none, one past its window, a stored refusal with no mark,
+// a holder gone with nothing committed - answers nothing: the refusal follows, and nothing is
+// stored. The key is read under the login the keyed layer claims it by (requestKeyLogin, of the
+// caller the gate admitted), and nothing of the request is read but its header; so a different
+// request under a key that landed is told KEY_COMMITTED, never KEY_REUSED, which needs its body.
+func (s *server) answerRefusedKey(w http.ResponseWriter, r *http.Request, route keyedRoute, key string) bool {
+	caller, human, ok := admittedCallerOf(r)
+	if !ok {
+		return false
+	}
+	ctx, cancel := s.clock().WithTimeout(context.WithoutCancel(r.Context()), keyedBookkeeping)
+	defer cancel()
+	held, found, err := s.readHeldRequestKey(ctx, requestKeyLogin(caller, human), key)
+	switch {
+	case err != nil:
+		w.Header().Set(contracts.IdempotencyKeyHeader, key)
+		s.refuseKeyed(w, r, route, err, nil)
+	case !found || held.expired:
+		return false
+	case held.status == nil && !held.lapsed:
+		w.Header().Set(contracts.IdempotencyKeyHeader, key)
+		s.writeKeyInFlight(w, r, route, key, nil)
+	case held.committed || held.recovery != nil || held.status != nil && *held.status >= 200 && *held.status <= 299:
+		w.Header().Set(contracts.IdempotencyKeyHeader, key)
+		s.writeKeyCommitted(w, r, route, key, held)
+	default:
+		return false
+	}
+	return true
+}
+
 // writeKeyCommitted answers a repeat whose first request committed its write and lost its answer:
 // Dispatch does not run the request again, and has nothing to replay (Google AIP-155's lost
 // answer; a route that commits a recovery point answers the resource instead). It names no point:

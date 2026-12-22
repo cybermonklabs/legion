@@ -51,12 +51,15 @@ const projectExclusionRosterSQL = `
 		) roster order by email collate "C"
 	) from projects p where p.key = $1`
 
+// exclusionRosterPath is the path value that names the project whose roster the route reads.
+const exclusionRosterPath = "key"
+
 // readsExclusionRoster is whether caller is reader, the read-only broker service
 // Deps.ExclusionRosterReaders names for a project, on that service's own token: a credential that
 // names no person, is no service-account token, is read-only, names no project and proves the
 // session reader. An empty reader, a project no entry names, admits nobody.
 // callerExclusionRosterReader's test, which the late part of the route's caller gate asks
-// (lateTest).
+// (callerKindFacts.lateRefuses) of the project its path names (exclusionRosterPath).
 func readsExclusionRoster(caller model.Actor, reader string) bool {
 	credential := caller.Credential
 	return reader != "" && caller.Owner == nil && caller.Service != nil && *caller.Service == reader &&

@@ -1,12 +1,13 @@
 --- a/packages/envoy/internal/dispatch/api/issue_create_scope.go
 +++ b/packages/envoy/internal/dispatch/api/issue_create_scope.go
-@@ -29,9 +29,6 @@
- 	case !writer.credential.Holds(model.ScopeIssueCreate):
- 		message = "issue creation needs a credential that holds the " + model.ScopePerson +
- 			" scope or the " + model.ScopeIssueCreate + " scope, and this request's holds neither"
--	case writer.callerProject != "" && writer.callerProject != project:
--		message = "this credential's " + model.ScopeIssueCreate + " scope is bound to project " +
--			writer.callerProject + " and cannot create issues in another project"
- 	default:
- 		return nil
- 	}
+@@ -48,9 +48,5 @@ func refuseIssueCreateWithNeitherScope(s *server, w http.ResponseWriter, r *http
+ // that holds no person the caller rule admits, and names one project creates in that project
+ // alone.
+ func refuseIssueCreateWithoutScope(on bool, writer issueWriter, project string) error {
+-	if !on || writer.credential.Holds(model.ScopePerson) || writer.callerProject == "" || writer.callerProject == project {
+-		return nil
+-	}
+-	return issueCreateScopeRefusal("this credential's " + model.ScopeIssueCreate + " scope is bound to project " +
+-		writer.callerProject + " and cannot create issues in another project")
++	return nil
+ }
