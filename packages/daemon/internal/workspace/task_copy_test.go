@@ -71,6 +71,65 @@ func TestATasksWorkingCopyIsAWorkspaceOfTheIssuesClone(t *testing.T) {
 	}
 }
 
+func TestProvisionTaskUsesGitToValidateImportedRefsBeforeFetching(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	run := newLocalRunner(t)
+	req := provisionRequest(t)
+	issue, err := Provision(ctx, run, req)
+	if err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	const branch, validRef = "legion/WIDGETS-42.d", "imported"
+	head := pushRemoteBranch(t, run.remote, validRef, "imported.txt")
+	for _, tc := range []struct {
+		name, ref string
+		valid     bool
+	}{
+		{name: "invalid grammar", ref: "deps/x.lock"},
+		{name: "valid branch", ref: validRef, valid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := len(run.Calls())
+			task, err := ProvisionTask(ctx, ctx, run, issue.Dir, branch, tc.ref, req.Log)
+			checkAt, fetchAt := -1, -1
+			for i, call := range run.Calls()[before:] {
+				if commandWith(call.Argv, "git", "check-ref-format") {
+					want := []string{"git", "check-ref-format", "--branch", tc.ref}
+					if !slices.Equal(call.Argv, want) {
+						t.Errorf("native ref check = %q, want %q", call.Argv, want)
+					}
+					if checkAt != -1 {
+						t.Error("ProvisionTask checked the ref with native Git more than once")
+					}
+					checkAt = i
+				}
+				if fetchAt == -1 && (commandWith(call.Argv, "jj", "git", "fetch") || commandWith(call.Argv, "git", "fetch")) {
+					fetchAt = i
+				}
+			}
+			if checkAt == -1 {
+				t.Errorf("ProvisionTask did not run git check-ref-format --branch %s", tc.ref)
+			}
+			if !tc.valid {
+				if err == nil || fetchAt != -1 {
+					t.Errorf("invalid ref %q: ProvisionTask error = %v, fetch attempted = %t; want refusal before fetch", tc.ref, err, fetchAt != -1)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ProvisionTask(%q): %v", tc.ref, err)
+			}
+			if fetchAt == -1 || fetchAt < checkAt {
+				t.Errorf("valid ref %q: native check at %d, fetch at %d; want fetch after the check", tc.ref, checkAt, fetchAt)
+			}
+			if parent := commitOf(t, task.Dir, "@-"); parent != head {
+				t.Errorf("the imported copy starts at %s, want origin's %s", parent, head)
+			}
+		})
+	}
+}
+
 // ProvisionTask matches Provision's checkout-marker contract: once `jj sparse reset` succeeds it
 // removes `.jj/legion-checkout`, a retry after a stopped checkout that left the marker resets the
 // unfinished workspace and re-provisions it cleanly (recording its creation and leaving no partial

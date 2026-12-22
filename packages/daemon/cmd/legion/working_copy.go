@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"time"
@@ -42,7 +43,7 @@ func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command
 				return usageError{fmt.Errorf("--base and --merged-head name the merge a next change starts from, and go together")}
 			}
 			if cmd.Flags().Changed("ref") {
-				if !legionclaim.ValidImportedRef(ref) {
+				if !legionclaim.LiteralImportedRef(ref) {
 					return usageError{fmt.Errorf("--ref %q is not a literal Git branch name", ref)}
 				}
 				if base != "" {
@@ -69,6 +70,9 @@ func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command
 				return fmt.Errorf("--base starts the working copy of the issue's own branch for a next change, and %s is a task's branch: run this command with --branch %s alone", branch, branch)
 			case copyDir != dir:
 				if copyDir, err = makeTaskCopy(cmd, ws, jj, dir, branch, ref); err != nil {
+					if errors.Is(err, workspace.ErrInvalidImportedRef) {
+						return usageError{fmt.Errorf("--ref %q is not a literal Git branch name", ref)}
+					}
 					return err
 				}
 				if ws.getenv(shimwire.WarmCodegraphEnv) == "1" {

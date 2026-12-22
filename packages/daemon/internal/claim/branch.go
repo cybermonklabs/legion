@@ -137,21 +137,11 @@ func BranchName(branch string) (issue, name string, ok bool) {
 	return issue, strings.TrimPrefix(branch, issueBranchPrefix), true
 }
 
-// ValidImportedRef accepts a literal Git branch name, not a qualified ref or revision expression.
-func ValidImportedRef(ref string) bool {
-	if ref == "" || ref == "HEAD" || ref[0] == '-' || strings.HasPrefix(ref, "refs/") ||
-		strings.HasSuffix(ref, ".") || strings.Contains(ref, "..") || strings.Contains(ref, "@{") {
-		return false
-	}
-	if strings.ContainsAny(ref, "~^:?*[\\\x7f") || strings.IndexFunc(ref, func(r rune) bool { return r <= ' ' }) >= 0 {
-		return false
-	}
-	for part := range strings.SplitSeq(ref, "/") {
-		if part == "" || part[0] == '.' || strings.HasSuffix(part, ".lock") {
-			return false
-		}
-	}
-	return true
+// LiteralImportedRef rules out special names, checkout shorthand and values that cannot be
+// sent as a branch on one line. Git checks the branch syntax at checkout.
+func LiteralImportedRef(ref string) bool {
+	return ref != "" && ref != "HEAD" && ref[0] != '-' && !strings.HasPrefix(ref, "refs/") &&
+		!strings.HasPrefix(ref, "@{-") && !strings.ContainsAny(ref, "\x00\r\n")
 }
 
 // isTaskPart reports whether part, a task's branch after legion/<KEY>., is a slug (IsTaskSlug) or

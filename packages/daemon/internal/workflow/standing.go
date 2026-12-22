@@ -113,12 +113,13 @@ func walkWorkingCopy(issue record.Issue, at phase.Phase, w Walk, dir WorkspaceDi
 	}
 	branch := w.copyBranch(issue.Key)
 	name, ok := workingCopyName(issue.Key, branch)
-	if !ok || !claim.ValidImportedRef(w.Branch) {
+	if !ok || !claim.LiteralImportedRef(w.Branch) {
 		return Standing{}, fmt.Errorf("task %s of %s cannot check out pull request head branch %q", w.Task, issue.Key, w.Branch)
 	}
 	standing := workingCopyOf(issue, at, name, dir)
-	standing.workingCopy = workingCopyLineOfRef(w.Branch, standing.where)
-	standing.offer = "`legion working-copy --branch " + branch + " --ref " + shellprefix.Word(w.Branch) +
+	ref := shellprefix.Word(w.Branch)
+	standing.workingCopy = workingCopyLineOfRef(ref, standing.where)
+	standing.offer = "`legion working-copy --branch " + branch + " --ref " + ref +
 		"` checks out the pull request's head in this task's working copy without tracking the branch." + workingCopyEnd
 	return standing, nil
 }
@@ -824,9 +825,6 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 	at, err := walkWorkingCopy(issue, works, w, dir)
 	if err != nil {
 		return Standing{}, fmt.Errorf("the task of a start of %s in %s: task %s: %w", issue.Key, works, w.Task, err)
-	}
-	if w.PullRequestWork {
-		at.workingCopy = workingCopyLineOfRef(w.Branch, at.where)
 	}
 	at.own = pullRequestPart(works, pr, scopedPulls{})
 	if at.pullNotes, err = pullRequestNotes(issue, works, pr); err != nil {

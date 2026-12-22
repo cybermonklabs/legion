@@ -661,8 +661,8 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 	if task.Dir == issue.Dir {
 		return Workspace{}, fmt.Errorf("branch %s is the issue's own, whose working copy %s is provisioned with the issue", branch, issue.Dir)
 	}
-	if ref != "" && !claim.ValidImportedRef(ref) {
-		return Workspace{}, fmt.Errorf("ref %q is not a literal Git branch name", ref)
+	if ref != "" && !claim.LiteralImportedRef(ref) {
+		return Workspace{}, fmt.Errorf("%w: %q", ErrInvalidImportedRef, ref)
 	}
 	if log == nil {
 		return Workspace{}, errors.New("the provision of a task's working copy names no log")
@@ -763,7 +763,24 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 	return task, nil
 }
 
+// ErrInvalidImportedRef means the argument does not name a literal Git branch.
+var ErrInvalidImportedRef = errors.New("not a literal Git branch name")
+
 func importedTaskHead(ctx context.Context, run Runner, task Workspace, ref string) (string, error) {
+	argv := []string{"git", "check-ref-format", "--branch", ref}
+	result, err := runCommand(ctx, run, argv, nil, task.Clone)
+	if err := answered(argv, result, err); err != nil {
+		return "", err
+	}
+	if result.ExitCode == gitFatalExit {
+		return "", fmt.Errorf("%w: %q", ErrInvalidImportedRef, ref)
+	}
+	if result.ExitCode != 0 {
+		return "", commandFailure(argv, result)
+	}
+	if checked, ok := strings.CutSuffix(result.Stdout, "\n"); !ok || checked != ref {
+		return "", fmt.Errorf("%w: %q", ErrInvalidImportedRef, ref)
+	}
 	// A force-push must not abandon a parent that another working copy still uses.
 	if _, err := runCheckedOnClone(ctx, run, task.Clone, "git", "fetch", "--remote", "origin", "--branch", exactName(ref),
 		"--config", "git.abandon-unreachable-commits=false",

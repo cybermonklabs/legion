@@ -152,15 +152,15 @@ func TestAJoinBranchIsMergedIntoTheBranchItWasMadeOf(t *testing.T) {
 	}
 }
 
-func TestImportedRefUsesLiteralGitBranchRules(t *testing.T) {
-	for _, valid := range []string{"main", "deps/x", "legion/INFRA-1.d", "topic/日本語#3", "@", "deps/-x", "deps/x./y"} {
-		if !ValidImportedRef(valid) {
-			t.Errorf("ValidImportedRef(%q) = false", valid)
+func TestImportedRefRejectsNonliteralBranchNames(t *testing.T) {
+	for _, ref := range []string{"main", "deps/x", "@", "topic/日本語#3", "deps/x.lock"} {
+		if !LiteralImportedRef(ref) {
+			t.Errorf("LiteralImportedRef(%q) = false; the name must reach Git's syntax check", ref)
 		}
 	}
-	for _, invalid := range []string{"", "refs/heads/deps/x", "refs/pull/41/head", "../x", "deps//x", "deps/x/", "deps/.x", "deps/x.lock/y", "deps/x.", "-deps/x", "HEAD", "@{-1}", "x:y", "x y", "x\\y", "x\x7fy", "x\x00y"} {
-		if ValidImportedRef(invalid) {
-			t.Errorf("ValidImportedRef(%q) = true", invalid)
+	for _, ref := range []string{"", "refs/heads/deps/x", "refs/pull/41/head", "-deps/x", "HEAD", "@{-1}", "x\x00y", "x\ny", "x\ry"} {
+		if LiteralImportedRef(ref) {
+			t.Errorf("LiteralImportedRef(%q) = true", ref)
 		}
 	}
 }
