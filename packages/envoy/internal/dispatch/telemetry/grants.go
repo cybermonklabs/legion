@@ -10,14 +10,17 @@ type Grant struct {
 
 // SchemaGrants are what the schema login (DISPATCH_CLICKHOUSE_SCHEMA_USER) holds, and no more:
 // SELECT and INSERT with the grant option and every CREATE, ALTER and DROP of tables and views on
-// events.*, so it can make the tables and views and grant the roles their reads; CREATE ROLE; and
-// CLUSTER, which each ON CLUSTER statement needs. It holds no CREATE SETTINGS PROFILE: the
+// events.*, so it can make the tables and views and grant the roles their reads; CREATE ROLE; ALTER
+// ROLE on RoleReader and on RoleDispatchReader, one grant each, so a migration can change those
+// roles' settings and no other role's; and CLUSTER, which each ON CLUSTER statement needs. It holds no CREATE SETTINGS PROFILE: the
 // migrations put the readers' limits on their roles, and that grant alone lets its holder make
 // every login read-only. A deployment gives its schema login these, and telemetrytest gives its
 // own the same, so a migration that needs another grant fails a test before it fails a deployment.
 var SchemaGrants = []Grant{
 	{Privileges: "SELECT, INSERT, CREATE TABLE, CREATE VIEW, ALTER TABLE, ALTER VIEW, DROP TABLE, DROP VIEW", On: "events.*", GrantOption: true},
 	{Privileges: "CREATE ROLE, CLUSTER", On: "*.*"},
+	{Privileges: "ALTER ROLE", On: RoleReader},
+	{Privileges: "ALTER ROLE", On: RoleDispatchReader},
 }
 
 // BusWriterGrants are what the migrations grant RoleBusWriter: an insert into events.bus_in, and a
