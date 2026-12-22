@@ -1158,7 +1158,9 @@ func githubSummary(event string, body map[string]any) string {
 // githubPayload encodes, as one JSON object, the fields a consumer reads of an event the listener
 // normalizes. Every event githubEventKinds names has a case here but check_suite, and a check run
 // has one only as a finished Actions job: a pull request's CI folds into the CI store instead. An
-// authority event has one only for the actions it is published for (githubAuthorityPayload).
+// authority event has one only for the actions it is published for (githubAuthorityPayload). Each
+// payload of a delivery that names its repository carries the repository's ids beside its name
+// (repository_id and repository_node_id).
 func githubPayload(event string, body map[string]any) string {
 	repo := nestedString(body, "repository", "full_name")
 	if repo == "" {
@@ -1407,6 +1409,14 @@ func githubPayload(event string, body map[string]any) string {
 	default:
 		return ""
 	}
+	// repo, the repository's owner/name, names a repository only at the time of the delivery: a
+	// renamed repository's deliveries carry its new name, and a repository made later under the old
+	// name, after the rename or a delete, carries that name too. GitHub's numeric id and its GraphQL
+	// node id stay with the one repository, so a reader tells the two apart by them (INFRA-979 row
+	// 76). payloadJSON drops each that GitHub did not send, as it does in an installation's event,
+	// which names no single repository.
+	data["repository_id"] = githubAuthorityID(nested(body, "repository", "id"))
+	data["repository_node_id"] = nestedString(body, "repository", "node_id")
 	return payloadJSON(data)
 }
 
