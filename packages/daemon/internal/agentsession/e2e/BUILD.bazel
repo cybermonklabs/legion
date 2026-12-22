@@ -197,6 +197,22 @@ go_control_test(
 
 # keep
 go_control_test(
+    name = "control_e2e_bash_interceptor_allows_denials",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/hooks/bashintercept",
+    patch = "controls/bash-interceptor-allows-denials.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_bash_interceptor_checks_piped_stdin",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/hooks/bashintercept",
+    patch = "controls/bash-interceptor-checks-piped-stdin.patch",
+)
+
+# keep
+go_control_test(
     name = "control_e2e_driver_resends_mcp_executor",
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/driver",

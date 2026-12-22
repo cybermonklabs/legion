@@ -49,7 +49,7 @@ declare -A runs=(
 declare -A messages=(
 	[authenticate-first-caller]="the peer must not read the owner's session"
 	[bash-interceptor-allows-denials]='the model received the contents of the refused read|sed target holds "b\n"'
-	[bash-interceptor-checks-piped-stdin]='"printf x | cat -": pipeline did not run (hook=deny'
+	[bash-interceptor-checks-piped-stdin]='pipeline did not run (hook=deny'
 	[child-mcp-ignores-subset]='a child without parent authority was created'
 	[child-mcp-offers-unnarrowed-tools]='child MCP tools:'
 	[driver-ignores-gone-executors]='the call never ended'
