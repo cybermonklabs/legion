@@ -386,7 +386,7 @@ func (p *Pool) admitBegin(ctx context.Context, options pgx.TxOptions) ([]Stateme
 	if err := p.admitWrite(options); err != nil {
 		return nil, err
 	}
-	return first, admitFirst(first)
+	return first, admitFirst(first, p.lockObserver != nil, p.gate.Project != "")
 }
 
 // BeginRaw opens a transaction with options and marks the caller as holding a connection. The

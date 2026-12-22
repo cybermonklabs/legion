@@ -9,6 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/sjawhar/legion/daemon/internal/lockobserve"
 )
 
 // Tx is the typed transaction: each statement it sends is a Statement of one class, and a
@@ -23,6 +25,7 @@ type Tx interface {
 	// QueryRow sends s and returns its first row. A refusal is returned from Scan.
 	QueryRow(ctx context.Context, s Statement) Row
 	// SendBatch sends b in one round trip. A refusal is returned from each read of the results.
+	// With a lock observer, b may contain at most one lock statement (ErrBatchLockLimit).
 	SendBatch(ctx context.Context, b *Batch) BatchResults
 	// CopyFrom copies src into table's columns: a statement of class Copy.
 	CopyFrom(ctx context.Context, table Identifier, columns []string, src CopyFromSource) (int64, error)
@@ -215,27 +218,28 @@ func (t *typedTx) QueryRow(ctx context.Context, s Statement) Row {
 }
 
 func (t *typedTx) SendBatch(ctx context.Context, b *Batch) BatchResults {
-	if err := t.admit(b.Kind(), b.err, "a batch that holds a write"); err != nil {
+	refused := b.err
+	if refused == nil && len(b.locks) > 1 && t.raw != nil && t.raw.locks != nil {
+		refused = ErrBatchLockLimit
+	}
+	if err := t.admit(b.Kind(), refused, "a batch that holds a write"); err != nil {
 		return errBatch{err: err}
 	}
-	var waits batchWaits
+	var wait lockobserve.Wait
 	if scope := t.raw.locks; len(b.locks) != 0 && scope != nil && !t.raw.ended && !t.raw.Conn().PgConn().IsBusy() {
-		for i, queued := range b.locks {
-			waits.start(scope, queued.statement, i, len(b.locks))
-		}
+		wait = b.locks[0].statement.startBatchWait(scope)
 	}
 	results := t.raw.SendBatch(ctx, &b.queued)
 	// An early send failure leaves no results in flight. Let pgx return its
 	// error on read or Close as usual, but do not leave the waits live.
-	if waits != nil && !t.raw.Conn().PgConn().IsBusy() {
-		waits.discard()
-		waits = nil
+	if wait.Active() && !t.raw.Conn().PgConn().IsBusy() {
+		takeLockWait(&wait).Finish(nil, lockobserve.Ignored)
 	}
-	if waits == nil && !b.projectsIssue {
+	if !wait.Active() && !b.projectsIssue {
 		return typedResults{results}
 	}
-	observed := &lockBatchResults{BatchResults: results, locks: b.locks, waits: waits}
-	if waits != nil {
+	observed := &lockBatchResults{BatchResults: results, locks: b.locks, wait: wait}
+	if wait.Active() {
 		t.raw.lockBatch.discard()
 		observed.owner = t.raw
 		t.raw.lockBatch = observed

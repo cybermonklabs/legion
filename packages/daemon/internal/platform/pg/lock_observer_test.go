@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -159,6 +160,74 @@ func TestLockWaitsStartAtBatchSend(t *testing.T) {
 			if pending := observer.pending.Load(); pending != 0 || !slices.Equal(observer.takes, []string{"give_up_notice"}) || !slices.Equal(observer.holds, observer.takes) {
 				t.Fatalf("after commit: pending = %d, takes = %v, holds = %v; want no pending and one take and hold", pending, observer.takes, observer.holds)
 			}
+		})
+	}
+}
+
+func TestObservedBatchRefusesMultipleTimedLocksBeforeSend(t *testing.T) {
+	for _, name := range []string{"TypedBatch", "WithFirst", "WithFirstAndLeaderGate"} {
+		t.Run(name, func(t *testing.T) {
+			ctx := Track(testwait.Context(t), ClassAPI)
+			trips := &roundTrips{}
+			observer := &liveTestLockObserver{}
+			gated := name == "WithFirstAndLeaderGate"
+			options := []Option{WithTracer(trips), WithLockObserver(observer)}
+			var dsn string
+			if gated {
+				dsn = leaderDatabase(t, "batch_two_locks_gate")
+				options = append(options, WithGate(Gate{Project: "LEGION"}))
+			} else {
+				dsn = testdb.Database(t, "batch_two_locks")
+			}
+			pool, err := Open(ctx, dsn, options...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(pool.Close)
+			if gated {
+				if _, err := pool.TakeEpoch(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			first := Lock(KeyIntakeGiveUpNotice, "multi-lock")
+			second := Lock(KeyOutboxLifecycle, "multi-lock")
+			takes := len(observer.takes)
+			check := func(err error) {
+				t.Helper()
+				if err == nil || !strings.Contains(err.Error(), "at most one timed lock per batch") {
+					t.Errorf("error = %v, want a refusal naming the one-lock limit", err)
+				}
+				if sent := trips.take(); len(sent) != 0 {
+					t.Errorf("sent SQL despite two timed locks: %v", sent)
+				}
+				if pending := observer.pending.Load(); pending != 0 || len(observer.takes) != takes {
+					t.Errorf("refused batch left %d pending waits and recorded %d takes, want neither", pending, len(observer.takes)-takes)
+				}
+			}
+			if name == "TypedBatch" {
+				if err := pool.Write(ctx, func(ctx context.Context, tx Tx) error {
+					trips.take() // BEGIN belongs to this transaction, not to its typed batch.
+					var batch Batch
+					batch.Queue(first)
+					batch.Queue(second)
+					check(tx.SendBatch(ctx, &batch).Close())
+					_, err := tx.Exec(ctx, first)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			trips.take() // Ignore setup and the exclusive leader take on the gated pool.
+			if gated {
+				ctx = WithFirst(ctx, first) // The opening batch supplies the second timed lock.
+			} else {
+				ctx = WithFirst(ctx, first, second)
+			}
+			check(pool.Write(ctx, func(context.Context, Tx) error {
+				t.Error("write callback ran despite two timed locks in the opening batch")
+				return nil
+			}))
 		})
 	}
 }

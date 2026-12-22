@@ -50,23 +50,23 @@ func (p *Pool) beginOn(ctx context.Context, conn *pgxpool.Conn, options pgx.TxOp
 	}
 	batch.Queue(currentXid)
 	storableBatch(&batch)
-	// SendBatch can wait before readOpening can read any result. Start the
-	// leader and declared lock clocks before sending the opening batch.
+	// SendBatch can wait before readOpening reads any result. Start the
+	// opening batch's one timed lock before sending it.
 	var leaderWait lockobserve.Wait
-	if project != "" {
+	var firstWait lockobserve.Wait
+	if gated {
 		leaderWait = locks.Wait(KeyLeader.Label())
-	}
-	var firstWaits batchWaits
-	if locks != nil {
-		for i, s := range first {
+	} else if locks != nil {
+		for _, s := range first {
 			if s.take.key != (Key{}) {
-				firstWaits.start(locks, s, i, len(first))
+				firstWait = s.startBatchWait(locks)
+				break
 			}
 		}
 	}
 	results := conn.SendBatch(ctx, &batch)
-	read := readOpening(results, project, first, firstWaits, leaderWait)
-	firstWaits.discard()
+	read := readOpening(results, project, first, &firstWait, leaderWait)
+	firstWait.Finish(nil, lockobserve.Ignored)
 	ended := results.Close()
 	tx := results.Tx()
 	// A later statement can fail after the gate has already shown that this pool lost leadership.
@@ -98,7 +98,7 @@ type opening struct {
 
 // readOpening reads an opening batch's results in the order beginOn queued them, and stops at the
 // first that failed.
-func readOpening(results pgx.BatchResults, project string, first []Statement, waits batchWaits, leaderWait lockobserve.Wait) (read opening) {
+func readOpening(results pgx.BatchResults, project string, first []Statement, firstWait *lockobserve.Wait, leaderWait lockobserve.Wait) (read opening) {
 	if _, read.err = results.Exec(); read.err != nil {
 		leaderWait.Finish(nil, lockobserve.Failed)
 		return read
@@ -124,7 +124,8 @@ func readOpening(results pgx.BatchResults, project string, first []Statement, wa
 		read.opened = make([]CommandTag, len(first))
 		for i := range read.opened {
 			s := first[i]
-			if observed := waits.take(i); observed.Active() {
+			if firstWait.Active() && s.take.key != (Key{}) {
+				observed := takeLockWait(firstWait)
 				if s.take.each {
 					rows, err := results.Query()
 					read.opened[i], read.err = s.take.finishEach(observed, rows, err)

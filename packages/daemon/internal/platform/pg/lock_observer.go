@@ -14,6 +14,10 @@ import (
 
 type LockObserver = lockobserve.Observer
 
+// ErrBatchLockLimit refuses a second registry lock in an observed batch. The
+// shared leader lock counts in an opening batch.
+var ErrBatchLockLimit = errors.New("platform/pg: at most one timed lock per batch; send additional locks separately")
+
 func WithLockObserver(observer LockObserver) Option {
 	return func(o *options) { o.lockObserver = observer }
 }
@@ -126,46 +130,25 @@ type queuedLock struct {
 	statement Statement
 }
 
-// batchWaits holds live observations in result order, without changing the queued SQL
-// or the reusable Batch. A batch with no new observed locks needs no wait storage.
-type batchWaits []lockobserve.Wait
-
-func (w *batchWaits) start(scope *lockobserve.Scope, s Statement, index, count int) {
-	var wait lockobserve.Wait
+func (s Statement) startBatchWait(scope *lockobserve.Scope) lockobserve.Wait {
 	if s.take.each {
-		wait = scope.Wait(s.take.key.Label())
-	} else {
-		wait = scope.WaitFirst(s.take.key.Label(), s.take.identity(s.args))
+		return scope.Wait(s.take.key.Label())
 	}
-	if wait.Active() {
-		if *w == nil {
-			*w = make(batchWaits, count)
-		}
-		(*w)[index] = wait
-	}
+	return scope.WaitFirst(s.take.key.Label(), s.take.identity(s.args))
 }
 
-func (w batchWaits) take(index int) lockobserve.Wait {
-	if len(w) == 0 {
-		return lockobserve.Wait{}
-	}
-	wait := w[index]
-	w[index] = lockobserve.Wait{}
+func takeLockWait(entry *lockobserve.Wait) lockobserve.Wait {
+	wait := *entry
+	*entry = lockobserve.Wait{}
 	return wait
 }
 
-func (w batchWaits) discard() {
-	for i := range w {
-		w.take(i).Finish(nil, lockobserve.Ignored)
-	}
-}
-
 // lockBatchResults reads the original results in order, including unread locks on Close.
-// It retains observations handed to Row or Rows so Close and transaction end can discard them.
+// It retains the wait handed to Row or Rows so Close and transaction end can discard it.
 type lockBatchResults struct {
 	pgx.BatchResults
 	locks []queuedLock
-	waits batchWaits
+	wait  lockobserve.Wait
 	owner *storeTx
 	index int
 	next  int
@@ -173,38 +156,35 @@ type lockBatchResults struct {
 
 func (b *lockBatchResults) discard() {
 	if b != nil && b.owner != nil {
-		b.waits.discard()
+		takeLockWait(&b.wait).Finish(nil, lockobserve.Ignored)
 		b.owner.lockBatch = nil
 		b.owner = nil
 	}
 }
 
 func (b *lockBatchResults) discardUnreadResult() {
-	if b.owner != nil && b.next != 0 {
-		b.waits.take(b.next-1).Finish(nil, lockobserve.Ignored)
+	if b != nil && b.next != 0 {
+		b.discard()
 	}
 }
 
-// lockResultWait uses the batch's slot when a batch owns the wait, and its own
-// slot for an individual statement. Failing a result discards the unread tail.
+// lockResultWait uses the batch's slot for its lock result, and its own slot
+// for an individual statement. A batch result error discards the pending wait.
 type lockResultWait struct {
 	single lockobserve.Wait
 	batch  *lockBatchResults
-	slot   int
+	lock   bool
 }
 
 func (w *lockResultWait) entry() *lockobserve.Wait {
-	if w.batch != nil && w.slot >= 0 {
-		return &w.batch.waits[w.slot]
+	if w.batch != nil && w.lock {
+		return &w.batch.wait
 	}
 	return &w.single
 }
 
 func (w *lockResultWait) take() lockobserve.Wait {
-	entry := w.entry()
-	wait := *entry
-	*entry = lockobserve.Wait{}
-	return wait
+	return takeLockWait(w.entry())
 }
 
 func (w *lockResultWait) abort(err error) {
@@ -217,14 +197,14 @@ func (b *lockBatchResults) nextLock() (Statement, lockResultWait) {
 	b.discardUnreadResult()
 	var wait lockResultWait
 	if b.owner != nil {
-		wait.batch, wait.slot = b, -1
+		wait.batch = b
 	}
 	index := b.index
 	b.index++
 	if b.next == len(b.locks) || b.locks[b.next].position != index {
 		return Statement{}, wait
 	}
-	wait.slot = b.next
+	wait.lock = true
 	s := b.locks[b.next].statement
 	b.next++
 	return s, wait
@@ -265,7 +245,7 @@ func (b *lockBatchResults) QueryRow() pgx.Row {
 func (b *lockBatchResults) Close() error {
 	b.discardUnreadResult()
 	defer b.discard()
-	if b.waits != nil {
+	if b.owner != nil {
 		for b.next < len(b.locks) {
 			if _, err := b.Exec(); err != nil {
 				return errors.Join(err, b.BatchResults.Close())

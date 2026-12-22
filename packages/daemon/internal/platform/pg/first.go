@@ -29,6 +29,8 @@ type firstState struct {
 // declaration, so a transaction the body opens or joins does not send them again; it carries what
 // they gave instead (Opened). A declaration on a read-only transaction, a join, a different
 // transaction layer, or the scoped barrier runner is refused before anything is sent (ErrFirstUnsent).
+// On an observed pool, an opening batch may contain at most one lock. The
+// shared leader lock counts toward that limit (ErrBatchLockLimit).
 func WithFirst(ctx context.Context, statements ...Statement) context.Context {
 	return context.WithValue(ctx, firstKey{}, &firstState{statements: statements})
 }
@@ -77,13 +79,20 @@ func withoutFirst(ctx context.Context) context.Context {
 	return context.WithValue(ctx, firstKey{}, (*firstState)(nil))
 }
 
-func admitFirst(statements []Statement) error {
+func admitFirst(statements []Statement, observeLocks, gated bool) error {
+	hasLock := gated
 	for _, s := range statements {
 		if err := s.refusal(); err != nil {
 			return err
 		}
 		if s.kind != KindWrite && s.kind != KindLock {
 			return fmt.Errorf("platform/pg: a declared first statement is a %s or a %s, not a %s", KindWrite, KindLock, s.kind)
+		}
+		if observeLocks && s.take.key != (Key{}) {
+			if hasLock {
+				return ErrBatchLockLimit
+			}
+			hasLock = true
 		}
 	}
 	return nil
