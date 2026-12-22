@@ -199,7 +199,21 @@ const LEGION_HOOKS: readonly {
   },
   {
     event: "PostToolUse",
-    input: { event: "PostToolUse", toolName: "${tool_name}", agentId: "${agent_id}" },
+    input: {
+      event: "PostToolUse",
+      toolName: "${tool_name}",
+      agentId: "${agent_id}",
+      // The background task a call started or stopped, which Claude Code finds by path in the
+      // call's response and substitutes as "" where the response holds none: a backgrounded
+      // `Bash` call's `backgroundTaskId`, a background `Agent` call's `agentId` beside its
+      // `async_launched` status, and a `TaskStop` call's `task_id`. A task that ends inside the
+      // turn that started it is gone from that turn's `Stop` `${background_tasks}`, and its result
+      // starts a turn of its own afterwards, so the endpoint keeps what it is still owed.
+      backgroundTaskId: "${tool_response.backgroundTaskId}",
+      launchedAgentId: "${tool_response.agentId}",
+      launchStatus: "${tool_response.status}",
+      stoppedTaskId: "${tool_response.task_id}",
+    },
     timeout: 10,
   },
   {

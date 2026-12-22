@@ -535,6 +535,13 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	},
 	"agent_read_tokens.scopes": {meets: "agent_read_tokens_scopes_check", literal: "'{read}'"},
 	"artifact_reviews.state":   {meets: "artifact_reviews_state_check", literal: "'approved'"},
+	"artifact_version_forms": {
+		meets: "artifact_version_forms_shape, a whole version's row, which records its schema version, and a delta row",
+		rows: []map[string]string{
+			{"text_form": "null", "delta_base": "null", "delta": "null", "text_sha256": "null", "text_length": "null", "schema_version": "1"},
+			{"text_form": "2", "delta_base": "2", "delta": "'[[0, 1]]'", "text_sha256": "sha256(''::bytea)", "text_length": "1", "schema_version": "1"},
+		},
+	},
 	"artifacts": {
 		meets: "artifacts_kind_check; artifacts_one_owner, a project's document with no session; artifacts_role_check and " +
 			"artifacts_role_is_an_issue_document, an issue's plan; the second row's project named here since the seed leaves its nullable columns null",
@@ -600,7 +607,8 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"artifact_id": "(select id from artifacts order by id limit 1)"},
 		},
 	},
-	"core_outage_effects.operation": {meets: "core_outage_effects_operation_check", literal: "'join'"},
+	"core_outage_effects.operation":        {meets: "core_outage_effects_operation_check", literal: "'join'"},
+	"dashboard_builds.owner_lock_protocol": {meets: "dashboard_builds_owner_lock_legacy_arrival, which refuses protocol 0 from 20261221082654_owner_lock_gate_retired", literal: "1"},
 	"definitions": {
 		meets: "definitions_one_subject, document subjects; the second row's artifact named here since the seed leaves nullable columns null",
 		rows: []map[string]string{
@@ -666,9 +674,12 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "legion_reads_check, a read that succeeded with no error and one that failed with its error",
 		rows:  []map[string]string{{"error": "null"}, {"error": "'seed error'"}},
 	},
-	"merge_bot_merges.action":        {meets: "merge_bot_merges_action_check", literal: "'merge'"},
-	"merge_bot_merges.refused_kind":  {meets: "merge_bot_merges_refused_kind_check", literal: "'github_refused'"},
-	"merge_bot_outcomes.kind":        {meets: "merge_bot_outcomes_kind_check", literal: "'landed'"},
+	"merge_bot_merges.action":       {meets: "merge_bot_merges_action_check", literal: "'merge'"},
+	"merge_bot_merges.refused_kind": {meets: "merge_bot_merges_refused_kind_check", literal: "'github_refused'"},
+	"merge_bot_outcomes.kind":       {meets: "merge_bot_outcomes_kind_check", literal: "'landed'"},
+
+	"merge_bot_pull_request_claims.body_issue_key": {meets: "merge_bot_pull_request_claims_body_issue_key_check", literal: "'ACME-1'"},
+
 	"merge_bot_queue_actions.action": {meets: "merge_bot_queue_actions_action_check", literal: "'enqueue'"},
 	"merge_bot_run_causes.verdict":   {meets: "merge_bot_run_causes_verdict_check", literal: "'leaves'"},
 	"merge_bot_stagings.members":     {meets: "merge_bot_index_staging_prefixes, whose trigger reads the members as an array", literal: `'[{"number": 1, "head": "0123456789abcdef0123456789abcdef01234567"}]'`},
@@ -800,6 +811,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"search_text_versions.body_from":        {meets: "search_text_versions_body_from_check", literal: "'row'"},
 	"search_text_versions.kind":             {meets: "search_text_versions_kind_check", literal: "'issue'"},
 	"search_text_versions_spec.spec_vector": {meets: "search_text_versions_spec_spec_vector_check", literal: "'row'"},
+	"server_processes.owner_lock_protocol":  {meets: "server_processes_owner_lock_legacy_arrival, which refuses protocol 0 from 20261221082654_owner_lock_gate_retired", literal: "1"},
 	"spec_check_results.commit_sha":         {meets: "spec_check_results_commit_sha_check", literal: seedCommitSHA},
 	"spec_check_results.verdict":            {meets: "spec_check_results_verdict_check", literal: "'pass'"},
 	"spec_check_run_reads": {
@@ -811,7 +823,10 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		},
 	},
 	"spec_check_run_reads.head_sha": {meets: "spec_check_run_reads_head_sha_check", literal: seedCommitSHA},
-	"user_threads.kind":             {meets: "user_threads_kind_check", literal: "'comment'"},
+	"text_trees.version": {meets: "text_trees' partitions, of which only text_trees_legacy covers a version on a database no boot ensured, every version below its bound H, " +
+		"which is 1 on a database whose text_trees and text_tree_builds held no row when 20261221081300 ran", literal: "0"},
+	"text_trees_legacy.version": {meets: "text_trees_legacy_versions, version below H, and text_trees_legacy's bound as a partition", literal: "0"},
+	"user_threads.kind":         {meets: "user_threads_kind_check", literal: "'comment'"},
 	"word_questions": {
 		meets: "word_questions_source_check, word_questions_verdict_check, word_questions_event and word_questions_verdict, a done event record and a pending Define record",
 		rows: []map[string]string{

@@ -608,7 +608,7 @@ func (r *stepRecordsRig) rollBackStepKey() {
 // (inFlightPlanMigration) as an operator runs it with the daemon stopped: the transaction that
 // ends its header (migrations.WayBack), with <PROJECT> the run's project. A rollback of the
 // release whose owner's plan picks the steps to any release before it takes that way back too
-// (docs/kubernetes.md, "Rolling back the release whose owner's plan picks the steps"), which drops
+// (docs/rollbacks/20261117034837_issue_plans.md, "Rolling back the release whose owner's plan picks the steps"), which drops
 // the plan's tables and columns, so the roll forward creates them again empty. The way back of the
 // key of a phases row by its step runs before it (rollBackStepKey,
 // the last paragraph of its migration's header), since this one drops step_task and step_place,

@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  A kept lane's handover no longer holds the role's keep guard while it waits for the listener's
+  main NATS connection to come back. A walk's forward of a kept copy is now made under the
+  handover's context, which marks its calls as made under the guard, and
+  `bus.Client.StartRequestStoredWithin` admits a marked forward as it admits every marked
+  request: with the connection down, the forward sends nothing and answers
+  `bus.ErrRequestLostWithConnection` at once, unsent. The walk gives its claim of the copy up,
+  naming no forward of it unconfirmed, and the handover lets the guard go while it waits for the
+  connection, as it does after every other call of the walk. Before, the forward waited for the
+  connection with the guard held, up to the forward's bound (2 s in production).
+
+  The delivery_failed exception the walk publishes for a kept copy whose delivery mode the role's
+  holder does not take now runs off the guard too, in the order of the copies, and the handover
+  waits for it only once it has let the guard go. Before, that publish waited for a connection
+  that was down within the publish's own bound, with the guard held.
+time: 2026-12-20T16:32:50Z
+custom:
+    Issue: INFRA-8447

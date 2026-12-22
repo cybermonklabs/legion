@@ -32,7 +32,7 @@ import (
 // watches (dispatch.Client.SetStatusMarked, POST /api/v2/issues/{key}/status-writes), which it
 // answers as the test chose (markedReply). It keeps each status write of that issue, marked or on
 // PATCH, in the order it was sent (writesOf).
-// It serves at a loopback address of its own (testport.ListenLoopback, docs/testing.md) with
+// It serves at a loopback address of its own (testport.ListenLoopback, docs/testing/the-fixtures-a-test-takes-rather-than-copies.md) with
 // keep-alives off, so the daemon's client sends every request on a connection of its own:
 // net/http's transport sends a request that carries an Idempotency-Key again, unasked, when a
 // connection it reused breaks before the answer, and that second send would hide the break from the
@@ -368,7 +368,7 @@ func (h *heldStatusRow) free() { h.once.Do(func() { close(h.freed) }) }
 // inside the transaction that applies it, until the test lets it through, and drops nothing: the
 // event then applies as every other does. A test names the event by its issue (hold): the next
 // event of that issue that a marked status write made (intake.DispatchIssue.WriteID). That
-// transaction holds the lock every fact applies under (intake.SerializeFacts), so no other fact
+// transaction holds the lock every fact applies under (the project barrier), so no other fact
 // applies while the event waits, and the outbox runs its rows beside it. Its end (open) lets the
 // event through.
 type consumedEventHold struct {

@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  An agent-stream message frame can carry `supersedes`, the ids of messages it takes the place
+  of, such as a response a restore drew under its transcript key before the session knew it was a
+  step's. A viewer removes those messages in the update that applies the frame, unless it holds
+  one at a higher `seq`, and a replay no longer holds them. A viewer that does not read the field
+  shows both, as before.
+time: 2026-12-18T22:35:20Z
+custom:
+  Issue: INFRA-7852
