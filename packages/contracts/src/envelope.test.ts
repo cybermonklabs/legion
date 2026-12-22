@@ -211,6 +211,12 @@ describe("EnvelopeSchema", () => {
     expect(item.source).toBe("dispatch");
   });
 
+  test("accepts dispatch-repair source", () => {
+    const item = EnvelopeSchema.parse(buildEnvelope({ source: "dispatch-repair" }));
+
+    expect(item.source).toBe("dispatch-repair");
+  });
+
   test("accepts envoy source for delivery exceptions", () => {
     const item = EnvelopeSchema.parse(
       buildEnvelope({
