@@ -64,6 +64,7 @@ func TestALegacyCarryNeverRerunsAnOwnerAcceptance(t *testing.T) {
 				notices[0].Task != "a" || notices[0].Place != mergeAt || notices[0].Why == "" {
 				t.Errorf("notices=%+v; want one notice to the architect for a's held merge", notices)
 			}
+			next.PullRequestBefore = PullRequestSnapshot{Head: next.PullRequest.Head, State: next.PullRequest.State}
 			if _, repeated := Step(next, event); len(repeated) != 0 {
 				t.Errorf("reobserving the same head repeated effects: %v", effectKinds(repeated))
 			}

@@ -187,7 +187,11 @@ func TestSettleWithdrawsATechnicalReadWhoseRowWasCleared(t *testing.T) {
 
 func openedTechnicalRead(t *testing.T) (*rig, composed.ID) {
 	t.Helper()
-	r, report := reviewingRig(t, &record.PullRequest{Number: 42, State: record.PullRequestOpen, HeadSHA: "c3", ConflictingHead: "c3"})
+	r, report := reviewingRig(t, &record.PullRequest{
+		Number: 42, State: record.PullRequestOpen, HeadSHA: "c3", ConflictingHead: "c3",
+		MergeState: record.MergeStateDirty, Mergeability: record.MergeabilityConflicting, CheckedHead: "c3",
+		CheckRuns: []record.AttemptRun{{Name: "unit", ID: 1, Head: "c3", Conclusion: record.RunSucceeded}},
+	})
 	const key = "handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:1:c3:pass"
 	applyReviewCompletion(r, key, report(key))
 	select {

@@ -474,12 +474,10 @@ func takeMergeHead(t *testing.T, r *tasksRig, merger *stepClaimant, step taskSte
 	subject := fmt.Sprintf("%s.pr.%d", intake.GitHubRepositoryPrefix(r.issueRepo()), number)
 	r.waitProcessed(r.publish(subject, "github", fmt.Sprintf("pr-%d-merged", number), string(payload)))
 	got := readIssue(t, r.st.Pool(), r.key)
-	if got.MergerCompletionOwed || !got.Merge.Merged() {
+	if got.MergerCompletionOwed || !got.Merge.Merged() || got.Merge.SHA != merge.SHA {
 		t.Fatalf("GitHub merged %s after the merger reported; the merge is not recorded or still owes a report: %+v", merge.SHA, got)
 	}
 	merger.endTurn()
-	r.waitPhase(phase.Done)
-	r.done = true
 }
 
 func assertMergeHeadParents(t *testing.T, r *tasksRig, head string, parents []string) {

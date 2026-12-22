@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestApprovalCommitGraphLive(t *testing.T) {
@@ -155,13 +156,17 @@ func TestApprovalCommitGraphLive(t *testing.T) {
 			var merged struct{ SHA string }
 			r.attemptMerge(number, head, http.StatusOK, &merged)
 			r.publishPull(number, "closed", a.branch, "", head, merged.SHA)
-			if base == "main" {
-				r.waitPhase(phase.Done)
-			}
+			testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the daemon to record the pull request's merge", func() bool {
+				pr := r.approvalCommitPull(number)
+				return pr.State == record.PullRequestMerged && pr.HeadSHA == head && pr.MergeSHA == merged.SHA
+			})
 			if tip := r.repo.Head(t, base); tip == baseBeforeMerge || tip != merged.SHA || !r.ancestor(head, tip) {
 				t.Fatalf("the merger took %s to %s, want a merge of exactly %s after %s", base, tip, head, baseBeforeMerge)
 			}
 			after := r.runsOfA()
+			if base == "main" {
+				r.awaitPasses(after, head, 0)
+			}
 			for place, run := range before {
 				if tc.stale && place.Kind == record.PlaceStep && place.Place >= 2 {
 					continue // renewA verified these new passes at this head.
