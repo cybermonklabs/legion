@@ -14,8 +14,7 @@ alias(
 
 go_test(
     name = "realhub_test",
-    # The route-reload case forces a real placement outage and may need a fresh cluster if the first reload misses.
-    timeout = "long",  # keep
+    size = "medium",  # keep
     srcs = [
         "commands_test.go",
         "fixture_test.go",
@@ -35,7 +34,7 @@ go_test(
         "//packages/envoy/infra/cmd/envoy-infra",
         "//packages/envoy/internal/testnats/cmd/calloutd",
     ],  # keep
-    deadline = 600,  # keep
+    deadline = 300,  # keep
     # Three servers and calloutd listen on the sandbox's own loopback (testport.LoopbackPorts).
     # Run these clusters without other local test targets competing for the same machine.
     tags = [
