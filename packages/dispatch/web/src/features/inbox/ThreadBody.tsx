@@ -88,6 +88,7 @@ import { answerDraft } from "./answer-drafts";
 import { useInboxAskRead, useInboxOpenRead, useInboxOpenResult } from "./inbox-open-timing";
 import { INBOX_THREAD_SEND } from "./inbox-row";
 import { threadDocument, threadOwner } from "./list-row";
+import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { replyDraft } from "./reply-drafts";
 import { ThreadOn } from "./ThreadOn";
 
@@ -196,7 +197,7 @@ function ThreadEarlierReplies({
 }): ReactNode {
   const [drawn, setDrawn] = useState<number | null>(null);
   const [list, setList] = useState<HTMLDivElement | null>(null);
-  const cards = useNearCards(list, "data-inbox-reply");
+  const cards = useNearCards(list, "data-inbox-reply", PANE_SCROLLER_SELECTOR);
   const total = folded.length;
   useEffect(() => {
     if (drawn === null || drawn >= total) return;
