@@ -91,6 +91,13 @@ func Backoff(attempt int) time.Duration {
 	return time.Second << min(max(attempt, 0), backoffDoublings)
 }
 
+// BackoffUpTo is Backoff with most as its cap in place of BackoffMost: one second doubled at each
+// attempt, up to most. The shift stops at 32 doublings, past any cap a caller gives, so a large
+// attempt cannot overflow the duration.
+func BackoffUpTo(attempt int, most time.Duration) time.Duration {
+	return min(time.Second<<min(max(attempt, 0), 32), most)
+}
+
 // Recipient names who receives a permanent failure of an operation.
 type Recipient string
 

@@ -235,7 +235,7 @@ step_test(
 )
 
 # Job test-arm64: the module's darwin vet, its e2e-tagged live proofs included (bazel/go/defs.bzl,
-# go_vet_darwin). exclusive: its go vet compiles the module's packages for darwin several at once,
+# go_vet_darwin). exclusive-if-local: its go vet compiles the module's packages for darwin several at once,
 # the daemon package's 913 files (5.1 GB alone) among them, so it runs alone, as
 # //packages/envoy/infra:go_vet_darwin does.
 # keep
@@ -243,17 +243,22 @@ go_vet_darwin(
     name = "go_vet_darwin",
     data = ["//packages/envoy:tree"],
     deadline = 1800,
-    tags = ["exclusive"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
 )
 
 # The module's Go files for gofmt: every *.go file of :tree, test files and testdata among them,
 # the files gofmt -l reads (bazel/tree_files.bzl), so an edit to any other file of the module
-# leaves the check cached.
+# leaves the check cached. The check that every TestMain runs its tests through testwait.Run
+# (//packages/envoy/testwait:testwait_test) reads them too.
 # keep
 tree_files(
     name = "gofmt_files",
     srcs = [":tree"],
     name_suffixes = [".go"],
+    visibility = ["//packages/envoy/testwait:__pkg__"],
 )
 
 # Job test-arm64: the gofmt check of this module: gofmt -l packages/daemon,
@@ -423,7 +428,6 @@ go_srcs(
     visibility = [
         "//.github/scripts:__pkg__",
         "//packages/daemon/internal/leakguard:__pkg__",
-        "//packages/daemon/internal/runtime/sandbox:__pkg__",
         "//packages/daemon/internal/stream:__pkg__",
     ],
     deps = ["//packages/daemon/cmd/legion"],

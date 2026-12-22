@@ -27,7 +27,7 @@
 //		mkdir "$source/tree"
 //		git -C ../.. archive --format=tar "$BASELINE_SHA" > "$source/source.tar"
 //		tar -xf "$source/source.tar" -C "$source/tree"
-//		(cd "$source/tree/packages/envoy" && GOWORK="$source/tree/go.work" GOTOOLCHAIN=auto go build -ldflags "-X main.buildCommit=$BASELINE_SHA" -o "$TMPDIR/base-dispatch" ./cmd/dispatch)
+//		(cd "$source/tree/packages/envoy" && GOWORK="$source/tree/go.work" GOTOOLCHAIN=auto go build -tags testhooks -ldflags "-X main.buildCommit=$BASELINE_SHA" -o "$TMPDIR/base-dispatch" ./cmd/dispatch)
 //		log="$TMPDIR/<Test>.log"
 //		DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" EVIDENCE_DIR="$TMPDIR/evidence" go test -tags basebuild -timeout 30m ./cmd/dispatch -run '^<Test>$' -count=1 -v 2>&1 | tee "$log" &&
 //			grep -q '^--- PASS: <Test> ' "$log" &&
@@ -227,7 +227,7 @@ func prepareNamedBuilds(t *testing.T, also ...buildRole) *namedBuildRun {
 	t.Cleanup(func() { run.keep(t) })
 
 	checkout.requireTree(t, commits[headBuild.name], "before the head's build")
-	binaries[headBuild.name] = cmdtest.BuildStamped(t, "envoy-dispatch", commits[headBuild.name])
+	binaries[headBuild.name] = cmdtest.BuildStamped(t, "envoy-dispatch", commits[headBuild.name], serverTag)
 	checkout.requireTree(t, commits[headBuild.name], "after the head's build")
 	for _, role := range roles {
 		run.recordBuild(t, checkout, role, commits[role.name], binaries[role.name])
@@ -363,7 +363,7 @@ func prepareRestoreBuilds(t *testing.T) *namedBuildRun {
 			}
 		}()
 		defer func() { run.testedHead.BuildStamp = head.BuildStamp }()
-		head.Binary = cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp)
+		head.Binary = cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp, serverTag)
 		run.testedHead.Binary = head.Binary
 		var err error
 		if head.BinarySHA256, err = fileSHA256(head.Binary); err != nil {

@@ -10,10 +10,10 @@ it keeps. The reviewer proved (`accepts`) that it satisfied `AwaitAgentHoldsStar
 held start to the emitted owe, and the emitted owe to the start's task, place, role, claim and phase alone, so a
 payload of the step's own passed.
 
-CLOSED: the clause now says both are the event's own `AgentStart` (`handedStart`: the hand-off clears only Entry,
-Resent and FromAgentWait, `doc.go:238-241`), so the forged payload is refused (`refutes`). `control` is the reviewer's
-own: on the same input the copy keeps "original" in the held start, `broken` keeps "forged", and the two leave the
-same tasks and owed tasks.
+CLOSED: the clause now says both are the event's own `AgentStart` (`handedStart`: the hand-off clears only Entry, Resent
+and FromAgentWait, doc.go "Events", AwaitAgent), so the forged payload is refused (`refutes`). `control` is the
+reviewer's own: on the same input the copy keeps "original" in the held start, `broken` keeps "forged", and the two
+leave the same tasks and owed tasks.
 -/
 
 namespace AccWf.AwaitPayloadForged

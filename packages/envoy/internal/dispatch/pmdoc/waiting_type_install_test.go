@@ -23,12 +23,21 @@ func TestTheWaitingTypeContractInstallsTheStoresOfTheReleasesBesideIt(t *testing
 		t.Fatalf("after the store of the release before, waiting types = %v; want none", WaitingTypes())
 	}
 
+	// The later release's store adds poll, a type that waits on a person, and so lists it among
+	// the parents of reading. This build drops poll (asOfVersion) and must drop it from those
+	// parents too, or the manifest it installs is one compileManifest refuses, and a rollback to
+	// this build would fail at boot.
 	later := embedded.schema
 	newer := later.Version + 1
 	later.Version = newer
 	later.Types = slices.Clone(later.Types)
-	found := false
+	found, listed := false, false
 	for i := range later.Types {
+		if later.Types[i].Name == "reading" {
+			later.Types[i].Parents = append(slices.Clone(later.Types[i].Parents), "poll")
+			listed = true
+			continue
+		}
 		if later.Types[i].Name != "ask" {
 			continue
 		}
@@ -53,8 +62,11 @@ func TestTheWaitingTypeContractInstallsTheStoresOfTheReleasesBesideIt(t *testing
 	if !found {
 		t.Fatal("the embedded ask has no state attribute")
 	}
+	if !listed {
+		t.Fatal("the embedded manifest has no reading type")
+	}
 	later.Types = append(later.Types, BlockTypeSchema{
-		Name: "poll", Content: BlockContentParagraphsOptionalBulletList, Render: "host",
+		Name: "poll", Content: BlockContentParagraphsOptionalBulletList, Render: "host", WaitsOnPerson: true,
 		Since: newer, CreatableSince: newer,
 	})
 	if err := Install(later); err != nil {
