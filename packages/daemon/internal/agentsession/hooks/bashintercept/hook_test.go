@@ -107,11 +107,18 @@ func TestUnsafeRegexDialectIsRefused(t *testing.T) {
 		{Pattern: `^\k<n>$`},
 		{Pattern: `^(a)\1$`},
 		{Pattern: `^a{0,9999999999}$`},
+		{Pattern: `x|a{65536}`},
+		{Pattern: `x|a{0,65536}`},
+		{Pattern: `(?!(a|)+?z)`, Flags: "y"},
 	} {
 		rule.Tool = "read"
 		if err := Configure([]Rule{rule}); err == nil || !strings.Contains(err.Error(), `rule 1 for "read"`) {
 			t.Errorf("Configure(%q, %q) = %v, want a dialect error naming the rule", rule.Pattern, rule.Flags, err)
 		}
+	}
+	long := Rule{Pattern: strings.Repeat("é", 32769), Tool: "read"}
+	if err := Configure([]Rule{long}); err == nil || !strings.Contains(err.Error(), `rule 1 for "read": regex pattern exceeds 64 KiB`) {
+		t.Fatalf("oversized rule: want a rule-specific size error, got %v", err)
 	}
 	t.Cleanup(func() { Configure(nil) })
 }

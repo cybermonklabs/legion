@@ -2,6 +2,8 @@
 import { mock } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { configuredRefusal } from "./configured-refusal";
+import { type ConfiguredCase, configuredSample } from "./configured-sample";
 
 const pin = "18.18.6";
 function locate(subpath: string): string {
@@ -60,10 +62,11 @@ if (commands.length === 0 || new Set(commands).size !== commands.length)
 
 console.log(JSON.stringify({ version }));
 if (Bun.argv.includes("--configured")) {
-  for (const row of readFileSync(join(import.meta.dir, "configured-corpus.jsonl"), "utf8")
+  const curated = readFileSync(join(import.meta.dir, "configured-corpus.jsonl"), "utf8")
     .trimEnd()
-    .split("\n")) {
-    const [pattern, flags, command] = JSON.parse(row) as [string, string, string];
+    .split("\n")
+    .map((row) => JSON.parse(row) as ConfiguredCase);
+  for (const [pattern, flags, command] of [...curated, ...configuredSample()]) {
     let compiles = true;
     try {
       new RegExp(pattern, flags);
@@ -75,7 +78,8 @@ if (Bun.argv.includes("--configured")) {
       ["read"],
       [{ pattern, flags, tool: "read", message: "Read instead." }]
     );
-    console.log(JSON.stringify({ pattern, flags, command, compiles, block }));
+    const refusal = configuredRefusal(pattern, flags, compiles);
+    console.log(JSON.stringify({ pattern, flags, command, compiles, block, refusal }));
   }
   process.exit(0);
 }

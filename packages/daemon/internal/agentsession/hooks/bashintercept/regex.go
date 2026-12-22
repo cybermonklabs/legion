@@ -2,6 +2,7 @@ package bashintercept
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -210,7 +211,20 @@ func classSetRange(tokens []regexToken, i int) bool {
 	return left.kind == rxClassSet || right.kind == rxClassSet
 }
 
+func lazyGroupRepetition(tokens []regexToken, i int) bool {
+	if i < 2 || tokens[i].kind != rxQuantifier || tokens[i].char != '?' ||
+		tokens[i-1].kind != rxQuantifier || tokens[i-2].kind != rxGroupClose {
+		return false
+	}
+	repetition := tokens[i-1]
+	return repetition.char == '*' || repetition.char == '+' ||
+		(repetition.char == '{' && strings.ContainsRune(repetition.text, ','))
+}
+
 func translateRegex(rule Rule) (string, error) {
+	if len(rule.Pattern) > 64*1024 {
+		return "", fmt.Errorf("regex pattern exceeds 64 KiB")
+	}
 	if strings.ContainsAny(rule.Flags, "uv") {
 		return "", fmt.Errorf("flags %q use JavaScript Unicode regex syntax that regexp2 cannot reproduce", rule.Flags)
 	}
@@ -236,6 +250,10 @@ func translateRegex(rule Rule) (string, error) {
 		if assertion && tok.kind == rxQuantifier {
 			return "", fmt.Errorf("quantified assertion")
 		}
+		// regexp2 can panic or loop on lazy repetitions of groups that match empty.
+		if lazyGroupRepetition(tokens, i) {
+			return "", fmt.Errorf("a lazy repetition directly after ')' is not supported")
+		}
 		assertion = tok.kind == rxAssertion
 		switch tok.kind {
 		case rxClassOpen:
@@ -248,7 +266,7 @@ func translateRegex(rule Rule) (string, error) {
 			return "", fmt.Errorf("inline regex flags are not supported")
 		case rxDecimalEscape:
 			if hasCaptures {
-				return "", fmt.Errorf("numbered references beside capturing groups are not supported")
+				return "", fmt.Errorf(`\1–\9 in a pattern with a capturing group is not supported`)
 			}
 		case rxCaptureOpen, rxGroupOpen, rxLookbehindOpen:
 			groups = append(groups, tok.kind)
@@ -259,7 +277,18 @@ func translateRegex(rule Rule) (string, error) {
 			}
 		case rxDash:
 			if classSetRange(tokens, i) {
-				return "", fmt.Errorf("character class escapes cannot be used as range endpoints")
+				return "", fmt.Errorf("a dash next to a character class escape inside a class is not supported")
+			}
+		case rxQuantifier:
+			if tok.char == '{' {
+				for bound := range strings.SplitSeq(tok.text[1:len(tok.text)-1], ",") {
+					if bound == "" {
+						continue
+					}
+					if _, err := strconv.ParseUint(bound, 10, 16); err != nil {
+						return "", fmt.Errorf("regex repetition bound exceeds 65,535")
+					}
+				}
 			}
 		case rxLiteral:
 			if inClass && tok.char == '[' {

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -130,28 +129,34 @@ func TestConfiguredRulesMatchOmp(t *testing.T) {
 	t.Cleanup(func() { Configure(nil) })
 	spec := hooks.Spec{Event: hooks.PreToolUse, Type: hooks.TypeLegion, GoName: "bash-interceptor"}
 	tools := []string{"read"}
-	for i, input := range inputs {
-		var key [3]string
+	const sampleRows = 2048
+	for i := range len(inputs) + sampleRows {
 		var row struct {
 			Pattern, Flags, Command string
 			Compiles, Block         bool
+			Refusal                 *string
 		}
 		if !scan.Scan() {
 			t.Fatalf("missing golden row %d", i+1)
 		}
-		if err := json.Unmarshal([]byte(input), &key); err != nil {
-			t.Fatal(err)
-		}
 		if err := json.Unmarshal(scan.Bytes(), &row); err != nil {
 			t.Fatal(err)
 		}
-		if key != [3]string{row.Pattern, row.Flags, row.Command} {
-			t.Fatalf("configured golden row %d does not match its corpus", i+1)
+		if row.Refusal == nil {
+			t.Fatalf("configured golden row %d has no refusal class", i+1)
+		}
+		if i < len(inputs) {
+			var key [3]string
+			if err := json.Unmarshal([]byte(inputs[i]), &key); err != nil {
+				t.Fatal(err)
+			}
+			if key != [3]string{row.Pattern, row.Flags, row.Command} {
+				t.Fatalf("configured golden row %d does not match its corpus", i+1)
+			}
 		}
 		rules := []Rule{{Pattern: row.Pattern, Flags: row.Flags, Tool: "read", Message: "Read instead."}}
 		if err := Configure(rules); err != nil {
-			if !strings.Contains(err.Error(), `rule 1 for "read"`) ||
-				(row.Compiles && !allowedRegexRefusal(row.Pattern, row.Flags)) {
+			if !strings.Contains(err.Error(), `rule 1 for "read"`) || *row.Refusal == "" {
 				t.Errorf("Configure(%q, %q): unexpected refusal %v", row.Pattern, row.Flags, err)
 			}
 			if block, _, _ := Check(row.Command, tools, rules); block {
@@ -168,41 +173,4 @@ func TestConfiguredRulesMatchOmp(t *testing.T) {
 	if scan.Scan() || scan.Err() != nil {
 		t.Fatalf("unexpected configured golden data after corpus: %v", scan.Err())
 	}
-}
-
-func allowedRegexRefusal(pattern, flags string) bool {
-	if strings.ContainsAny(flags, "iuv") {
-		return true
-	}
-	tokens, err := lexRegex(pattern)
-	if err != nil {
-		return false
-	}
-	hasCaptures := hasCapturingGroup(tokens)
-	for i, tok := range tokens {
-		switch tok.kind {
-		case rxNamedOpen, rxNamedReference, rxModifiersOpen:
-			return true
-		case rxDecimalEscape:
-			if hasCaptures {
-				return true
-			}
-		case rxDash:
-			if classSetRange(tokens, i) {
-				return true
-			}
-		case rxQuantifier:
-			if len(tok.text) > 2 {
-				for bound := range strings.SplitSeq(tok.text[1:len(tok.text)-1], ",") {
-					if bound != "" {
-						// regexp2 stores explicit repetition bounds in a signed 32-bit integer.
-						if _, err := strconv.ParseUint(bound, 10, 31); err != nil {
-							return true
-						}
-					}
-				}
-			}
-		}
-	}
-	return false
 }
