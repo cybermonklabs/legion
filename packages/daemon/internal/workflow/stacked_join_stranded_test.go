@@ -182,13 +182,19 @@ func TestAMergeIntoAnotherIssuesJoinBranchIsStrandedThere(t *testing.T) {
 // saw next.
 func assertWaitOf(t *testing.T, pool *pgxpool.Pool, issue, wantBase string, wantAfter time.Time) {
 	t.Helper()
+	assertWaitOfNumber(t, pool, issue, 43, wantBase, wantAfter)
+}
+
+// assertWaitOfNumber is assertWaitOf for issue's pull request number.
+func assertWaitOfNumber(t *testing.T, pool *pgxpool.Pool, issue string, number int, wantBase string, wantAfter time.Time) {
+	t.Helper()
 	var base string
 	var after *time.Time
-	if err := pool.QueryRow(t.Context(), `select stacked_check_base, stacked_check_after from pull_requests where issue = $1 and number = 43`, issue).Scan(&base, &after); err != nil {
+	if err := pool.QueryRow(t.Context(), `select stacked_check_base, stacked_check_after from pull_requests where issue = $1 and number = $2`, issue, number).Scan(&base, &after); err != nil {
 		t.Fatalf("read %s's wait: %v", issue, err)
 	}
 	if (after == nil && wantAfter.IsZero() || after != nil && !wantAfter.IsZero() && after.Equal(wantAfter)) && base == wantBase {
 		return
 	}
-	t.Errorf("%s's recorded wait = %q after %v, want %q after %s (zero means no wait)", issue, base, after, wantBase, wantAfter)
+	t.Errorf("%s's recorded wait on #%d = %q after %v, want %q after %s (zero means no wait)", issue, number, base, after, wantBase, wantAfter)
 }
