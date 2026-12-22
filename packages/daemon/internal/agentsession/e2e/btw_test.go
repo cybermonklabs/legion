@@ -15,9 +15,11 @@ import (
 	"github.com/sjawhar/envoy/legionacp"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type btwWireRequest struct {
+	System   json.RawMessage   `json:"system"`
 	Tools    json.RawMessage   `json:"tools"`
 	Choice   json.RawMessage   `json:"tool_choice"`
 	Messages []json.RawMessage `json:"messages"`
@@ -52,8 +54,19 @@ func checkBTWPrefix(t *testing.T, base, changed btwWireRequest, responses bool) 
 		t.Fatalf("the BTW request changed tools bytes:\nsource: %s\nfork: %s", base.Tools, changed.Tools)
 	}
 	a, b := base.Messages, changed.Messages
+	sourceHead, forkHead := base.System, changed.System
 	if responses {
 		a, b = base.Input, changed.Input
+		sourceHead, forkHead = nil, nil
+		if len(a) != 0 {
+			sourceHead = a[0]
+		}
+		if len(b) != 0 {
+			forkHead = b[0]
+		}
+	}
+	if len(sourceHead) == 0 || bytes.Equal(sourceHead, []byte("null")) || !bytes.Equal(sourceHead, forkHead) {
+		t.Fatalf("the BTW request changed system bytes:\nsource: %s\nfork: %s", sourceHead, forkHead)
 	}
 	normalized := func(items []json.RawMessage) []map[string]any {
 		raw, err := json.Marshal(items)
@@ -259,7 +272,11 @@ func checkBTWBasic(r *rig, c *client, sid uuid.UUID, base btwWireRequest, provid
 		t.Fatal(err)
 	}
 	r.trackSession(fid)
-	requests := r.model.forRule(t, "btw-read")
+	var requests []modelRequest
+	testwait.WithinPolling(t, forkTestBound, testwait.Poll, "both btw-read replies to be recorded", func() bool {
+		requests = r.model.forRule(t, "btw-read")
+		return len(requests) >= 2
+	})
 	if len(requests) != 2 {
 		t.Fatalf("keeping read made %d model requests, want a tool call and its follow-up", len(requests))
 	}

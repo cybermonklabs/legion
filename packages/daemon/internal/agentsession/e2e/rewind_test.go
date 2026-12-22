@@ -240,7 +240,7 @@ func (r *rig) requireHistory(c *client, sid uuid.UUID, abandoned bool, events ..
 }
 
 // The child-end wake is itself a retained turn until the second cut abandons it.
-func (r *rig) cutParentTurn(c *client, sid uuid.UUID, kill bool) (*client, event.Event, []event.Event) {
+func (r *rig) cutParentTurn(c *client, sid uuid.UUID, kill bool) (*client, event.Event, []event.Event, []string) {
 	t := r.t
 	t.Helper()
 	if end := c.prompt(sid, "g10-first", "keep").wait(t, forkTestBound); end.Code != string(event.CodeDone) {
@@ -296,13 +296,24 @@ func (r *rig) cutParentTurn(c *client, sid uuid.UUID, kill bool) (*client, event
 		}
 	}
 	childNotice := fmt.Sprintf("The subagent %s", child)
-	r.requireModelLine(child.String(), []string{"g10-first", childNotice}, []string{"g10-rewind-delete"})
+	turnTwoTools := r.withCallIDs(abandoned, "rewind-delete.marks", "g10-rewind-child")
+	r.requireModelLine(child.String(), []string{"g10-first", childNotice}, append(turnTwoTools, "g10-rewind-delete"))
 	r.requireHistory(c, sid, true, abandoned...)
 	requireDeliveries(r, sid, "keep", "delete", delivery)
 	requireUniqueStarts(r, sid)
 	requireUniqueStarts(r, child)
 	r.requireMarker("rewind-delete.marks")
-	return c, open, side
+	return c, open, side, turnTwoTools
+}
+
+func (r *rig) withCallIDs(events []event.Event, exclude ...string) []string {
+	r.t.Helper()
+	for _, ev := range events {
+		if ev.Kind == event.KindToolPlanned {
+			exclude = append(exclude, decode[event.ToolPlanned](r.t, ev).CallID)
+		}
+	}
+	return exclude
 }
 
 func TestRewindAndContinue(t *testing.T) {
@@ -313,11 +324,12 @@ func TestRewindAndContinue(t *testing.T) {
 				r.startAll()
 				c := r.dial()
 				sid := r.session(c)
-				c, _, side := r.cutParentTurn(c, sid, name == "kill")
+				c, _, side, turnTwoTools := r.cutParentTurn(c, sid, name == "kill")
 				wake := decode[event.Input](t, side[0])
 				promptDone(t, c, sid, "g10-continue", "continue")
 				childNotice := "The subagent " + wake.ChildEnd.Child.String()
-				r.requireModelLine("g10-continue", []string{"g10-first", childNotice, "The mock model read: " + childNotice, "g10-continue"}, []string{"g10-rewind-delete"})
+				r.requireModelLine("g10-continue", []string{"g10-first", childNotice, "The mock model read: " + childNotice, "g10-continue"},
+					append(turnTwoTools, "g10-rewind-delete"))
 				reader := r.dial()
 				reader.load(t, sid, r.workDir)
 				reader.mu.Lock()
@@ -342,7 +354,7 @@ func TestRewindToAbandonedBranch(t *testing.T) {
 				r.startAll()
 				c := r.dial()
 				sid := r.session(c)
-				c, oldInput, side := r.cutParentTurn(c, sid, false)
+				c, oldInput, side, turnTwoTools := r.cutParentTurn(c, sid, false)
 				ack := c.submit(t, sid, "g10-rewind-abandon", "abandon")
 				start := r.waitRewindTool(sid, side[len(side)-1].Seq, "rewind-abandon.marks")
 				c, cp := r.rewindRunning(c, sid, oldInput.Seq, start, name == "kill")
@@ -353,7 +365,8 @@ func TestRewindToAbandonedBranch(t *testing.T) {
 				}
 				c.prompt(sid, "g10-restored", "restored").wait(t, forkTestBound)
 				child := decode[event.Input](t, side[0]).ChildEnd.Child
-				r.requireModelLine("g10-restored", []string{"g10-first", "g10-rewind-delete", "g10-restored"}, []string{"g10-rewind-abandon", child.String()})
+				excluded := r.withCallIDs(side, "g10-rewind-abandon", "rewind-abandon.marks", child.String())
+				r.requireModelLine("g10-restored", []string{"g10-first", "g10-rewind-delete", "g10-restored"}, append(excluded, turnTwoTools...))
 				r.requireHistory(c, sid, true, side...)
 				r.requireHistory(c, sid, false, oldInput)
 				requireDeliveries(r, sid, "keep", "delete", "abandon", "restored")
