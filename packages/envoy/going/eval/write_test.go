@@ -3,6 +3,7 @@ package eval
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -426,6 +428,75 @@ func TestASeededClaimNamesItsHolderByTitle(t *testing.T) {
 	}
 	if claims == 0 {
 		t.Fatal("the seed holds no claim to read")
+	}
+}
+
+// Each history row the seed's events write holds its event's own number, which is the number a
+// server that wrote the events one by one would have given it, so a read at a cut answers alike
+// from an entity's typed history and from its payload derivation: at 2026-11-16T11:02Z, between
+// DEMO-23's events, the issues shadow gives every seeded issue the same last_seq either way.
+func TestTheSeededHistoriesHoldTheirEventsNumbers(t *testing.T) {
+	ctx := context.Background()
+	seed, err := LoadSeed(Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	database := storetest.Open(t)
+	if written, err := WriteSeed(ctx, database, seed); err != nil || !written {
+		t.Fatalf("WriteSeed on an empty database = %v, %v; want the seed written", written, err)
+	}
+	for _, entity := range store.HistoryEntities {
+		var rows, renumbered int
+		if err := database.Pool.QueryRow(ctx, `
+			select count(*), count(*) filter (where h.event_seq <> e.seq)
+			  from public.`+entity+`_history h join public.events e on e.id = h.event_id
+		`).Scan(&rows, &renumbered); err != nil {
+			t.Fatalf("read %s_history: %v", entity, err)
+		}
+		if renumbered != 0 {
+			t.Errorf("%d of the %d rows of %s_history hold another number than their event's", renumbered, rows, entity)
+		}
+		if entity == "issues" && rows == 0 {
+			t.Fatal("the seed's events wrote no issues_history row")
+		}
+	}
+
+	cut := asof.CutAt(time.Date(2026, 11, 16, 11, 2, 0, 0, time.UTC))
+	lastSeqs := func(histories store.HistoryDone) map[string]int {
+		t.Helper()
+		bound, err := asof.BindWith(`select key, last_seq from issues`, cut, histories)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := database.Pool.Query(ctx, bound)
+		if err != nil {
+			t.Fatalf("read the issues at %s: %v", cut, err)
+		}
+		read := map[string]int{}
+		for rows.Next() {
+			var key string
+			var lastSeq int
+			if err := rows.Scan(&key, &lastSeq); err != nil {
+				t.Fatal(err)
+			}
+			read[key] = lastSeq
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("read the issues at %s: %v", cut, err)
+		}
+		return read
+	}
+	byPayload, byHistory := lastSeqs(0), lastSeqs(store.AllHistoriesDone)
+	if _, ok := byHistory["DEMO-23"]; !ok {
+		t.Fatalf("the issues at %s hold no DEMO-23: %v", cut, byHistory)
+	}
+	for _, key := range slices.Sorted(maps.Keys(byPayload)) {
+		if payload, history := byPayload[key], byHistory[key]; payload != history {
+			t.Errorf("%s's last_seq at %s is %d by its payloads and %d by its history", key, cut, payload, history)
+		}
+	}
+	if len(byHistory) != len(byPayload) {
+		t.Errorf("%d issues exist at %s by their payloads and %d by their history", len(byPayload), cut, len(byHistory))
 	}
 }
 

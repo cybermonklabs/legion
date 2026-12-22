@@ -60,7 +60,7 @@ func WriteSeed(ctx context.Context, database *store.Store, seed *Seed) (bool, er
 	if err != nil || seeded {
 		return false, err
 	}
-	w := &seedWriter{tx: tx, seed: seed, sessions: map[string]string{}, seqs: map[string]int{}}
+	w := &seedWriter{tx: tx, seed: seed, sessions: map[string]string{}}
 	for _, session := range seed.Sessions {
 		w.sessions[session.ID] = session.Title
 	}
@@ -76,7 +76,7 @@ func WriteSeed(ctx context.Context, database *store.Store, seed *Seed) (bool, er
 		{"asks", w.writeEvalAsks},
 		{"comments", w.writeComments},
 		{"messages", w.writeMessages},
-		{"event order", w.orderEvents},
+		{"events", w.writeEvents},
 		{"counters", w.settleCounters},
 	}
 	for _, step := range steps {
@@ -168,14 +168,24 @@ func holdsTheSeed(ctx context.Context, q store.Queryer, seed *Seed) (bool, error
 }
 
 // seedWriter is one run of WriteSeed: its transaction, the seed, which of the seed's names are
-// sessions, each with its title, the last event sequence written under each event owner, and each
-// document written, whose live state WriteSeed seeds once every row is written.
+// sessions, each with its title, each event the writers queued (queueEvent), which writeEvents
+// numbers and writes, and each document written, whose live state WriteSeed seeds once every row
+// is written.
 type seedWriter struct {
 	tx        pgx.Tx
 	seed      *Seed
 	sessions  map[string]string
-	seqs      map[string]int
+	events    []seedEvent
 	documents []seededDocument
+}
+
+// seedEvent is one event a writer queued: its owner, its type, its actor and payload as JSON, and
+// when it happened.
+type seedEvent struct {
+	where          owner
+	kind           string
+	actor, payload string
+	at             time.Time
 }
 
 // seededDocument is a document WriteSeed wrote: its id and the seed's markdown of it.
@@ -607,9 +617,7 @@ func (w *seedWriter) writeEvalAsks(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if err := w.writeEvent(ctx, where, "ask.opened", authorJSON, string(payload), ask.CreatedAt); err != nil {
-			return fmt.Errorf("the opening event of ask %s: %w", ask.ID, err)
-		}
+		w.queueEvent(where, "ask.opened", authorJSON, string(payload), ask.CreatedAt)
 		if answer == nil {
 			continue
 		}
@@ -623,28 +631,15 @@ func (w *seedWriter) writeEvalAsks(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if err := w.writeEvent(ctx, where, "ask.answered", answerer, string(answered), answer.At); err != nil {
-			return fmt.Errorf("the answer event of ask %s: %w", ask.ID, err)
-		}
+		w.queueEvent(where, "ask.answered", answerer, string(answered), answer.At)
 	}
 	return nil
 }
 
-// writeEvent appends one published event under owner's next sequence, as a server that wrote it
-// and published it would leave it.
-func (w *seedWriter) writeEvent(ctx context.Context, where owner, kind, actor, payload string, at time.Time) error {
-	key := "artifact:"
-	if where.issue != nil {
-		key = "issue:" + *where.issue
-	} else {
-		key += *where.artifact
-	}
-	w.seqs[key]++
-	_, err := w.tx.Exec(ctx, `
-		insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, published_at, created_at)
-		values ($1, $2, $3, $4, $5::jsonb, $6::jsonb, false, $7, $7)
-	`, where.issue, where.artifact, w.seqs[key], kind, actor, payload, at)
-	return err
+// queueEvent queues one published event under owner, which writeEvents numbers and writes once
+// every writer has queued its events.
+func (w *seedWriter) queueEvent(where owner, kind, actor, payload string, at time.Time) {
+	w.events = append(w.events, seedEvent{where: where, kind: kind, actor: actor, payload: payload, at: at})
 }
 
 // writeComments writes each comment of the seed (writeComment).
@@ -731,9 +726,7 @@ func (w *seedWriter) writeComment(ctx context.Context, comment Comment) error {
 	if err != nil {
 		return err
 	}
-	if err := w.writeEvent(ctx, where, "comment.created", author, string(payload), comment.CreatedAt); err != nil {
-		return fmt.Errorf("its event: %w", err)
-	}
+	w.queueEvent(where, "comment.created", author, string(payload), comment.CreatedAt)
 	return nil
 }
 
@@ -769,9 +762,7 @@ func (w *seedWriter) writeMessages(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if err := w.writeEvent(ctx, owner{issue: &issue}, "message.created", author, string(payload), message.CreatedAt); err != nil {
-			return fmt.Errorf("message %s's event: %w", message.ID, err)
-		}
+		w.queueEvent(owner{issue: &issue}, "message.created", author, string(payload), message.CreatedAt)
 	}
 	return nil
 }
@@ -794,7 +785,8 @@ func (w *seedWriter) writeItemEvents(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		return w.writeEvent(ctx, where, kind, actor, string(encoded), at)
+		w.queueEvent(where, kind, actor, string(encoded), at)
+		return nil
 	}
 	for _, issue := range w.seed.Issues {
 		where := owner{issue: &issue.Key}
@@ -865,23 +857,45 @@ func (w *seedWriter) writeItemEvents(ctx context.Context) error {
 	return nil
 }
 
-// orderEvents numbers each owner's events in the order they happened, as a server that wrote them
-// one by one would have: the writers above go kind by kind (issues, asks, comments, messages), so
-// a comment can be numbered before an earlier message. The first statement moves every number out
-// of the way of the unique (owner, seq) indexes, and the second numbers them by time. The third
-// writes into each issue event's payload the issue's last_seq as that event left it, its own
-// number, as the server's append does (model.IssueEventPayload.WithOwnerLastSeq).
-func (w *seedWriter) orderEvents(ctx context.Context) error {
-	for _, statement := range []string{
-		`update events set seq = -seq`,
-		`update events e set seq = o.number
-		from (select id, row_number() over (partition by issue_key, artifact_id order by created_at, seq desc) as number from events) o
-		where e.id = o.id`,
-		`update events set payload = jsonb_set(payload, '{last_seq}', to_jsonb(seq))
-		where issue_key is not null and type in ('issue.created', 'issue.updated', 'issue.closed')`,
-	} {
-		if _, err := w.tx.Exec(ctx, statement); err != nil {
-			return err
+// writeEvents writes the queued events, each owner's numbered in the order they happened, as a
+// server that wrote them one by one would have numbered them: the writers above go kind by kind
+// (issues, asks, comments, messages), so a comment can be queued before an earlier message. Events
+// of one owner at the same time are numbered latest queued first. Each event is inserted with its
+// final number, in the order it was queued, since each history trigger copies the number the
+// insert writes. An issue event that carries the issue's state also carries the issue's last_seq as
+// that event left it, its own number, as the server's append does
+// (model.IssueEventPayload.WithOwnerLastSeq).
+func (w *seedWriter) writeEvents(ctx context.Context) error {
+	order := make([]int, len(w.events))
+	for i := range order {
+		order[i] = i
+	}
+	// Postgres keeps a time to the microsecond, so two events it stores at one time are ordered as
+	// one time here.
+	slices.SortFunc(order, func(a, b int) int {
+		return cmp.Or(w.events[a].at.Round(time.Microsecond).Compare(w.events[b].at.Round(time.Microsecond)), cmp.Compare(b, a))
+	})
+	seqs := make([]int, len(w.events))
+	last := map[string]int{}
+	for _, i := range order {
+		key := "artifact:"
+		if where := w.events[i].where; where.issue != nil {
+			key = "issue:" + *where.issue
+		} else {
+			key += *where.artifact
+		}
+		last[key]++
+		seqs[i] = last[key]
+	}
+	for i, event := range w.events {
+		if _, err := w.tx.Exec(ctx, `
+			insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, published_at, created_at)
+			values ($1, $2, $3, $4, $5::jsonb,
+			        case when $1::text is not null and $4 in ('issue.created', 'issue.updated', 'issue.closed')
+			             then jsonb_set($6::jsonb, '{last_seq}', to_jsonb($3::int)) else $6::jsonb end,
+			        false, $7, $7)
+		`, event.where.issue, event.where.artifact, seqs[i], event.kind, event.actor, event.payload, event.at); err != nil {
+			return fmt.Errorf("the %s event at %s: %w", event.kind, event.at, err)
 		}
 	}
 	return nil

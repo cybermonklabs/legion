@@ -53,6 +53,7 @@ go_test(
     services = ["postgres"],
     deps = [
         "//packages/envoy/going/chips",
+        "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/events",
