@@ -8,7 +8,7 @@ _BUILT = "//bazel/images/testdata/built:probe_built_load"
 
 
 def loader_contract():
-    """Refuse a test that requests a loader it does not have, and require cacheable Docker tags."""
+    """Refuse a test that requests a loader it does not have, and keep Docker tests out of external."""
     tags = [REQUIRES_DOCKER]
     built_tag = built_image_tag(_BUILT)
     pinned_tag = IMAGE_TAGS[_PINNED]
@@ -27,9 +27,9 @@ def loader_contract():
         reason = docker_refusal(tags, images, env = env)
         if diagnostic not in reason:
             fail("expected %r for %s %s, got %r" % (diagnostic, images, env, reason))
-    if sorted(test_tag_list(tags)) != ["cacheable", REQUIRES_DOCKER, "requires-network"]:
-        fail("declared Docker tests must keep network access and be cacheable")
-    if sorted(test_tag_list(tags + ["external"])) != ["external", REQUIRES_DOCKER, "requires-network"]:
-        fail("an explicitly external Docker test must not claim cacheability")
+    if sorted(test_tag_list(tags)) != sorted([REQUIRES_DOCKER, "requires-network"]):
+        fail("declared Docker tests must keep network access and not be made external")
+    if sorted(test_tag_list(tags + ["external"])) != sorted(["external", REQUIRES_DOCKER, "requires-network"]):
+        fail("an explicitly external Docker test must stay external")
     if "external" not in test_tag_list(["requires-network"]):
         fail("unrelated network tests must not claim cacheability")

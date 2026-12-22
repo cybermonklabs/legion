@@ -129,14 +129,14 @@ def without_docker(tags):
     """Remove the Docker contract from a part that starts none of its base's images."""
     if REQUIRES_DOCKER not in tags:
         return tags
-    return without(tags, [REQUIRES_DOCKER, "requires-network", "cacheable"])
+    return without(tags, [REQUIRES_DOCKER, "requires-network"])
 
 def test_tags(tags, cacheable = False):
     """tags, with external added to a target that reads the network or runs outside the sandbox.
 
-    requires-docker keeps requires-network for the runner's Docker ports and gains cacheable
-    unless explicitly external. Its loaders are inputs of its key. Other requires-network
-    tests stay external; cacheable lifts only the external added for no-sandbox or local.
+    requires-docker keeps requires-network for the runner's Docker ports and is never made
+    external; its loaders are inputs of its key. Other requires-network tests stay external;
+    cacheable lifts only the external added for no-sandbox or local.
     """
     tags = list(tags or [])
     if REQUIRES_DOCKER in tags:
@@ -144,8 +144,6 @@ def test_tags(tags, cacheable = False):
         if reason:
             fail("tags %r: %s" % (tags, reason))
         tags = without(tags, ["requires-network"]) + ["requires-network"]
-        if "external" not in tags and "cacheable" not in tags:
-            tags.append("cacheable")
         return tags
     if "external" in tags:
         return tags
