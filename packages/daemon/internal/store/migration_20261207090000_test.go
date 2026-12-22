@@ -44,7 +44,7 @@ const ownWriteAskersRows = `select row(issue, reading_seq, status, requester, pe
 // fails nothing, prints the first and the third list empty and the kept requests again, which it
 // keeps, and the server's notices that the table and the column are gone. The store then matches
 // the schema without the request-asker migration, its dependent tree fence, and the blocker merge
-// tables whose triggers call the fence.
+// tables, whose acceptances' triggers call the fence.
 //
 // The negative controls are the migration absent, where the check's refusals are taken and the
 // test fails there, the way back without its delete of the merge reads, where the outbox still

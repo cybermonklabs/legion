@@ -171,7 +171,7 @@ func TestTheStepCommitsMigrationKeepsEachRowAndItsWayBackTakesTheCommitsOff(t *t
 // main's, before 20261207052831_step_runs reached it, so the daemon that merges the two applies the
 // step runs, out of the order of their stamps, over rows that hold their commits, and then the
 // migrations above them that were never on main (notOnMainVersions), including the tree fence
-// that protects step_sign_offs and the blocker merge tables its triggers guard. The step-run
+// that protects step_sign_offs and the blocker merge acceptances its triggers guard. The step-run
 // migration changes step_starts in place, so each old row keeps its start and end commits, and
 // record.Run reads them. A rollback to main first removes the blocker merge tables and the fence,
 // then rolls back the other migrations in reverse order. When the step-run way back folds

@@ -1,14 +1,20 @@
--- blocker_merge_reads caches evidence.
+-- blocker_merge_reads caches evidence: what a blocker's Dispatch and GitHub reads answered, by
+-- project and blocker. Like dispatch_issues it holds readings, not one tree's state, so the write
+-- fence leaves it open: a fence keyed by the blocker would make every tick's evidence write of a
+-- blocker in another tree or project run again as exclusive.
 -- blocker_merge_acceptances stores provisional and merge acceptances, and when the daemon first
--- saw a blocker reopen with incomplete evidence.
+-- saw a blocker reopen with incomplete evidence; each row is its dependent's state, fenced by it.
+--
+-- A database that ran an earlier build of this release already holds the tables, so the migration
+-- creates each table only where it is absent and replaces its triggers.
 --
 -- Run the way back below only when every daemon sharing the database rolls back past this release,
--- before the way back of 20261222035058_tree_fence, whose function these tables' triggers call.
+-- before the way back of 20261222035058_tree_fence, whose function the acceptances' triggers call.
 -- A daemon that stays on this release still needs both tables.
 -- Clean each rolling-back project's state outbox as docs/rollbacks/20261222161319_blocker_merge_reads.md says.
 --
--- Dropping these tables removes their fence triggers and loses cached evidence and both kinds of
--- acceptance, but leaves the issue, plan and step records intact.
+-- Dropping these tables removes the acceptances' fence triggers and loses cached evidence and both
+-- kinds of acceptance, but leaves the issue, plan and step records intact.
 -- The earlier daemon judges a started dependent's wait by the blocker's done status alone.
 -- It can hold that dependent again rather than let it proceed on a merge the earlier daemon does not judge.
 -- The roll forward recreates empty tables.
@@ -20,7 +26,7 @@
 -- delete from schema_version where version = 20261222161319;
 -- commit;
 
-create table blocker_merge_reads (
+create table if not exists blocker_merge_reads (
     project text not null,
     issue text not null,
     dispatch_seq bigint not null,
@@ -29,12 +35,10 @@ create table blocker_merge_reads (
     primary key (project, issue)
 );
 
-create trigger blocker_merge_reads_tree_fence after insert or update or delete on blocker_merge_reads
-    for each row execute function legion_tree_fence('issue', 'issue');
-create trigger blocker_merge_reads_truncate_fence before truncate on blocker_merge_reads
-    for each statement execute function legion_tree_fence();
+drop trigger if exists blocker_merge_reads_tree_fence on blocker_merge_reads;
+drop trigger if exists blocker_merge_reads_truncate_fence on blocker_merge_reads;
 
-create table blocker_merge_acceptances (
+create table if not exists blocker_merge_acceptances (
     dependent text not null,
     blocker text not null,
     generation bigint not null,
@@ -43,7 +47,9 @@ create table blocker_merge_acceptances (
     primary key (dependent, blocker)
 );
 
+drop trigger if exists blocker_merge_acceptances_tree_fence on blocker_merge_acceptances;
 create trigger blocker_merge_acceptances_tree_fence after insert or update or delete on blocker_merge_acceptances
     for each row execute function legion_tree_fence('issue', 'dependent');
+drop trigger if exists blocker_merge_acceptances_truncate_fence on blocker_merge_acceptances;
 create trigger blocker_merge_acceptances_truncate_fence before truncate on blocker_merge_acceptances
     for each statement execute function legion_tree_fence();
