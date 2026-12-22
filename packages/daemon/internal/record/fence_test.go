@@ -399,6 +399,7 @@ var openTables = map[string]string{
 	"processed_events":            "the intake's mark of each event it applied, by source and event id",
 	"dispatch_issues":             "the copy of Dispatch's issues and their blockers that a Dispatch read writes; the daemon's own record of an issue is issues'",
 	"dispatch_claims":             "the copy of Dispatch's claims, by issue key, that a Dispatch read writes",
+	"blocker_merge_reads":         "the evidence a blocker's Dispatch and GitHub reads write, by project and blocker; the daemon's own record of an issue is issues'",
 	"intake_failures":             "a consumer's messages that failed, by consumer and stream sequence",
 	"state_publication":           "the project's last published state event, one row a project",
 	"admission_rank":              "admission's rank decision, one row a project, which each write keeps by its version (M6)",
