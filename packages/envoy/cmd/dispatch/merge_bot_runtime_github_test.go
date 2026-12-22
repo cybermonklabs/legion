@@ -45,6 +45,7 @@ func (h *mergeBotRuntime) runJSON(run runtimeRun, attemptOne bool) map[string]an
 const runtimeFailedLeg = "test-x86_64 (2)"
 
 const runtimeBEPFailedLabel = "//tools/tagged-tests:ci_acceptance_failure"
+const runtimeBEPMixedTestLabel = "//tools/tagged-tests:interrupted_test"
 
 // jobID is the id GitHub gives run's job name, which is also its check run's id (check_run_url):
 // one per job of jobs.json, by its place there.
@@ -140,20 +141,27 @@ func (h *mergeBotRuntime) artifact(run runtimeRun) (int64, string, []byte) {
 			return 0, "", nil
 		}
 		var completion string
+		var testEvents string
 		switch h.scenario.Failure {
-		case "failed-build":
+		case "failed-build", "failed-build-test-killed", "failed-build-test-killed-no-summary":
 			completion = `{"failureDetail":{"message":"compiler: missing semicolon","spawn":{"code":"NON_ZERO_EXIT","spawnExitCode":1}}}`
 		case "build-killed":
 			completion = `{"failureDetail":{"message":"compiler was killed","spawn":{"code":"NON_ZERO_EXIT","spawnExitCode":137}}}`
 		case "build-no-detail":
 			completion = `{"success":false}`
 		}
+		if h.scenario.Failure == "failed-build-test-killed" || h.scenario.Failure == "failed-build-test-killed-no-summary" {
+			testEvents = fmt.Sprintf(`{"id":{"testResult":{"label":%q}},"testResult":{"status":"FAILED","executionInfo":{"exitCode":137}}}`+"\n", runtimeBEPMixedTestLabel)
+			if h.scenario.Failure == "failed-build-test-killed" {
+				testEvents += fmt.Sprintf(`{"id":{"testSummary":{"label":%q}},"testSummary":{"overallStatus":"FAILED"}}`+"\n", runtimeBEPMixedTestLabel)
+			}
+		}
 		if completion != "" {
 			evidence := fmt.Sprintf(`{"id":{"started":{}},"started":{"command":"test"}}
 {"id":{"targetConfigured":{"label":%[1]q}},"children":[{"targetCompleted":{"label":%[1]q,"configuration":{"id":"compile"}}}],"configured":{"testSize":"SMALL"}}
 {"id":{"targetCompleted":{"label":%[1]q,"configuration":{"id":"compile"}}},"completed":%[2]s}
-{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}},"lastMessage":true}
-`, runtimeBEPFailedLabel, completion)
+%[3]s{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}},"lastMessage":true}
+`, runtimeBEPFailedLabel, completion, testEvents)
 			return run.ID * 100, "bazel-bep", h.bazelArtifact(evidence)
 		}
 		label := runtimeBEPFailedLabel

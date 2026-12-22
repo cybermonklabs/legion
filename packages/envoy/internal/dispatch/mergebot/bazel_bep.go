@@ -229,23 +229,35 @@ func FailedTargetsFromBEP(r io.Reader) (*FailedTargetsFile, error) {
 		return nil, ErrIncompleteBazelBEP
 	}
 	file := &FailedTargetsFile{Version: FailedTargetsVersion, TargetsOnly: true}
-	switch {
-	case run.Command == "test" && run.ExitCode == 3:
+	failedToBuild := run.ExitCode == 1 && buildFailure
+	if failedToBuild && (run.Command == "build" || run.Command == "test") {
+		for _, target := range failedBuilds {
+			file.Targets = append(file.Targets, target)
+		}
+	}
+	// A compile error can determine the invocation's exit code even when a test also failed.
+	if run.Command == "test" && (run.ExitCode == 3 || failedToBuild) {
 		for label, status := range summaries {
 			switch status {
 			case "FAILED", "FLAKY", "TIMEOUT":
 				file.Targets = append(file.Targets, FailedTarget{Label: label, Status: status, Exit: testSignals[label]})
+				delete(testSignals, label)
 			}
 		}
-	case (run.Command == "test" || run.Command == "build") && run.ExitCode == 1 && buildFailure:
-		for _, target := range failedBuilds {
-			file.Targets = append(file.Targets, target)
+		// A signal can stop a test before Bazel writes its summary.
+		for label, exit := range testSignals {
+			file.Targets = append(file.Targets, FailedTarget{Label: label, Status: "FAILED", Exit: exit})
 		}
 	}
 	if len(file.Targets) == 0 {
 		return nil, nil
 	}
-	slices.SortFunc(file.Targets, func(a, b FailedTarget) int { return strings.Compare(a.Label, b.Label) })
+	slices.SortFunc(file.Targets, func(a, b FailedTarget) int {
+		if byLabel := strings.Compare(a.Label, b.Label); byLabel != 0 {
+			return byLabel
+		}
+		return strings.Compare(a.Status, b.Status)
+	})
 	return file, nil
 }
 

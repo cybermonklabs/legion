@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func stagingFile(t *testing.T, name string) []byte {
@@ -108,11 +107,10 @@ func TestMergeBotRedGroupDoesNotDependOnUnusedFailureTimestamp(t *testing.T) {
 		r.b.StagingGitHub = noFailureTimestamp{r.g}
 		requireNoRetry(t, r, mergebot.StagingLeaves)
 	})
-	t.Run("database has no timestamp column", func(t *testing.T) {
+	t.Run("database refuses the timestamp write", func(t *testing.T) {
 		r := retryRig(t)
-		_, err := r.p.Exec(t.Context(), `select first_failure from merge_bot_stagings limit 0`)
-		if !store.ReadSQLState(err).Is("42703") {
-			t.Fatalf("the database must refuse the old column as undefined: %v", err)
+		if _, err := r.p.Exec(t.Context(), `alter table merge_bot_stagings add constraint no_unused_failure_timestamp check(first_failure is null)`); err != nil {
+			t.Fatal(err)
 		}
 		requireNoRetry(t, r, mergebot.StagingLeaves)
 	})

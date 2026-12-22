@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -35,6 +36,8 @@ func TestMergeBotOneJobLandRead(t *testing.T) {
 		{"singleton_test_oom_count_rose", "one", rise, runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
 		{"singleton_test_without_oom_counts", "one", "", runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
 		{"singleton_failed_build", "failed-build", unchanged, runtimeBEPFailedLabel, "splits", 1, mergebot.StagingLeaves},
+		{"singleton_mixed_build_and_killed_test", "failed-build-test-killed", unchanged, runtimeBEPFailedLabel + " " + runtimeBEPMixedTestLabel, "unknown", 1, mergebot.StagingUnknown},
+		{"singleton_mixed_build_and_killed_test_without_summary", "failed-build-test-killed-no-summary", unchanged, runtimeBEPFailedLabel + " " + runtimeBEPMixedTestLabel, "unknown", 1, mergebot.StagingUnknown},
 		{"singleton_build_killed", "build-killed", unchanged, runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
 		{"singleton_build_oom_count_rose", "failed-build", rise, runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
 		{"singleton_build_without_oom_counts", "failed-build", "", runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
@@ -67,10 +70,7 @@ func TestMergeBotOneJobLandRead(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var labels []string
-			if row.label != "" {
-				labels = []string{row.label}
-			}
+			labels := strings.Fields(row.label)
 			if !slices.ContainsFunc(causes, func(c mergebot.RunCause) bool {
 				return c.Run == s.Pushes[0].Run && c.Attempt == 1 && c.GroupSHA == s.SHA &&
 					c.Verdict == row.cause && len(c.Named) == 0 && slices.Equal(c.Tests, labels)
