@@ -748,7 +748,7 @@ func registerProcess(t *testing.T, database *store.Store, commit string) func() 
 		SigningKeys:     signingKeyFingerprints(t),
 		SchemaVersion:   pmdoc.SchemaVersion(),
 		SchemaCreatable: pmdoc.SchemaCreatable(),
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("register a process serving commit %q: %v", commit, err)
 	}

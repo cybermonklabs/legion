@@ -1,23 +1,39 @@
 package main
 
 import (
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestDispatchBootMovesTheChangesACrashLeftPendingBeforeItServes: two change rows a Legion facts
 // write and a Legion filings write recorded in the change log's outbox, their process killed
 // between its commit and its drain while no other process was alive, are moved into
-// delivery_changes by the next server's boot before it serves: the boot logs that it moved both
-// before it logs that it listens, and the log holds each stamped at the drain's own time
-// (migration 20261127133240), nothing left pending. Its drain's notification wakes every hub
+// delivery_changes by the next server's boot before it serves an application request. The
+// log holds each change stamped at the drain's own time (migration 20261127133240), with
+// nothing left pending. The drain's notification wakes every hub
 // (TestAChangeACrashLeftPendingWakesASubscribedViewOnceTheBootDrains holds a hub to the wake).
 func TestDispatchBootMovesTheChangesACrashLeftPendingBeforeItServes(t *testing.T) {
-	t.Parallel()
+	for _, mode := range []string{"off", "on"} {
+		t.Run(mode, func(t *testing.T) {
+			checkChangeOutboxBootDrain(t, mode)
+		})
+	}
+}
+
+func checkChangeOutboxBootDrain(t *testing.T, mode string) {
+	t.Helper()
 	database := storetest.Open(t)
+	env := stepEnvironment(t, database)
+	env["DISPATCH_MIGRATE_STEP"] = mode
+	if mode == "on" {
+		releaseResult(t, env, 0, "", "migrate")
+	}
 	ctx := t.Context()
 	recorded := time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond)
 	if _, err := database.Pool.Exec(ctx, `
@@ -32,15 +48,24 @@ func TestDispatchBootMovesTheChangesACrashLeftPendingBeforeItServes(t *testing.T
 		t.Fatal(err)
 	}
 	started := time.Now()
-	process := startDispatchProcess(t, database.Pool.Config().ConnString())
-	process.waitHealthy(t)
+	process := stepProcess(t, database, env)
+	waitReadyz(t, process)
+	const applicationPath = "/api/v1/projects"
+	process.call(t, http.MethodGet, applicationPath, "", http.StatusOK)
 	served := time.Since(started)
-	output := process.Output.String()
-	drained := strings.Index(output, `msg="dispatch: moved the delivery changes left pending into the change log" moved=2`)
-	listening := strings.Index(output, process.listeningLine())
-	if drained < 0 || listening < 0 || drained > listening {
-		t.Errorf("the boot's output holds its drain of both pending changes at %d and its listening line at %d, want the drain first:\n%s", drained, listening, output)
-	}
+	testwait.Until(t, "the first application request to appear after the boot drain in the log", func() (string, bool) {
+		output := process.Output.String()
+		drained := strings.Index(output, `msg="dispatch: moved the delivery changes left pending into the change log" moved=2`)
+		for line := range strings.Lines(output) {
+			if strings.Contains(line, `msg="`+accesslog.Message+`"`) && strings.Contains(line, `path=`+applicationPath) {
+				if drained < 0 || drained >= strings.Index(output, line) {
+					t.Fatalf("the first application response was logged before the boot drain:\n%s", output)
+				}
+				return "", true
+			}
+		}
+		return output, false
+	})
 	var moved int
 	if err := database.Pool.QueryRow(ctx, `
 		select count(*) from delivery_changes
