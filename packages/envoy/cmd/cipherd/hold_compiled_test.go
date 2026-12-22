@@ -106,6 +106,8 @@ type holdPerson struct {
 	proxyPassword string
 	sessionToken  string
 	browser       *ciphertest.Browser
+	// spareDeviceCode is approved before a hold, then offered to the redemption probe while held.
+	spareDeviceCode approvedHoldDeviceCode
 }
 
 // local is the part of the person's login before the @, which every name this test makes for them
@@ -368,15 +370,29 @@ func (r *holdRig) tradeTheMachineToken(t *testing.T, p *holdPerson) holdAnswer {
 	return holdAnswer{answeredNeither, said}
 }
 
-// redeemADeviceCode is a new machine login of p's: its device authorization, p's approval as
-// Dispatch relays it, and the redemption of its device code. Neither of the first two asks the
-// hold; the redemption does.
-func (r *holdRig) redeemADeviceCode(t *testing.T, p *holdPerson) holdAnswer {
+type approvedHoldDeviceCode struct {
+	key           *ecdsa.PrivateKey
+	authorization *oauth2.DeviceAuthResponse
+}
+
+func (r *holdRig) approveDeviceCode(t *testing.T, p *holdPerson) approvedHoldDeviceCode {
 	t.Helper()
 	key := ciphertest.NewSigningKey(t)
 	authorization := r.client.DeviceLogin(t, key, p.login, r.name(p, "box"))
 	r.client.ApproveMachineLogin(t, p.login, authorization.UserCode)
-	token, err := r.client.DeviceToken(t, key, authorization)
+	return approvedHoldDeviceCode{key: key, authorization: authorization}
+}
+
+// redeemADeviceCode uses an already approved code when testing redemption under a hold:
+// the broker now also refuses an approval sent after the hold starts.
+func (r *holdRig) redeemADeviceCode(t *testing.T, p *holdPerson) holdAnswer {
+	t.Helper()
+	code := p.spareDeviceCode
+	if code.authorization == nil {
+		code = r.approveDeviceCode(t, p)
+	}
+	p.spareDeviceCode = approvedHoldDeviceCode{}
+	token, err := r.client.DeviceToken(t, code.key, code.authorization)
 	if err == nil && token.AccessToken != "" {
 		return holdAnswer{answeredServed, "the redemption answered a token pair"}
 	}
@@ -521,6 +537,7 @@ func TestTheCompiledBrokerHoldsAHeldPerson(t *testing.T) {
 		t.Fatal("a place did not serve a person Dispatch does not hold, so what the next boot refuses would not be the hold's refusal")
 	}
 
+	heldAda.spareDeviceCode = r.approveDeviceCode(t, heldAda)
 	r.dispatch.SetHeld(ada, true)
 	r.boot(t, true)
 	r.expectAtEachPlace(t, "with Dispatch holding ada", heldAda, true)
