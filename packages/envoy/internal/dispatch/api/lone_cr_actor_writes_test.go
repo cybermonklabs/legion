@@ -150,8 +150,8 @@ var loneCRRow1Cases = []loneCRFieldCase{
 			}
 		},
 	},
-	loneCRClaimReleaseCase(1, "issue_claim.go:849", "r01-delete-api-v1-issues-key-claim-actor-id", false),
-	loneCRClaimReleaseCase(2, "v2_issues.go:875", "r01-delete-api-v2-issues-key-claim-actor-id", true),
+	loneCRClaimReleaseCase(1, "issue_claim.go:831", "r01-delete-api-v1-issues-key-claim-actor-id", false),
+	loneCRClaimReleaseCase(2, "v2_issues.go:918", "r01-delete-api-v2-issues-key-claim-actor-id", true),
 	{
 		name: "POST /api/v1/issues/{key}/messages actor.id", entryID: "r01-post-api-v1-issues-key-messages-actor-id",
 		row12:      loneCRTriples("1", "default", "messages.go:99", "bearerSessionActor"),
@@ -169,7 +169,7 @@ var loneCRRow1Cases = []loneCRFieldCase{
 	},
 	{
 		name: "POST /api/v1/issues/{key}/handoffs/{phase} actor.id", entryID: "r01-post-api-v1-issues-key-handoffs-phase-actor-id",
-		row12:      loneCRTriples("1", "default", "handoffs.go:86", "bearerSessionActor"),
+		row12:      loneCRTriples("1", "default", "handoffs.go:91", "bearerSessionActor"),
 		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND", keyed: true, ordinaryStatus: http.StatusCreated,
 		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("ACTOR_KIND"), base: "SIDEAAA-WRITER",
 		arrange: func(t *testing.T, rig *loneCRFieldRig, _, sent string) loneCRFieldAttempt {
@@ -410,9 +410,9 @@ func loneCRClaimReleaseCase(version int, symbol, entry string, keyed bool) loneC
 // The delivery retries run on a server whose listener holds session s1 live.
 var loneCRRow1DeliveryCases = []loneCRFieldCase{
 	loneCRMessageRetryCase(1, "message_delivery.go:51", "r01-post-api-v1-messages-id-deliveries-actor-id"),
-	loneCRMessageRetryCase(2, "v2_threads.go:803", "r01-post-api-v2-messages-id-deliveries-actor-id"),
-	loneCRCommentRetryCase(1, "comment_delivery.go:1669", "r01-post-api-v1-comments-id-deliveries-actor-id"),
-	loneCRCommentRetryCase(2, "v2_threads.go:497", "r01-post-api-v2-comments-id-deliveries-actor-id"),
+	loneCRMessageRetryCase(2, "v2_threads.go:806", "r01-post-api-v2-messages-id-deliveries-actor-id"),
+	loneCRCommentRetryCase(1, "comment_delivery.go:1711", "r01-post-api-v1-comments-id-deliveries-actor-id"),
+	loneCRCommentRetryCase(2, "v2_threads.go:498", "r01-post-api-v2-comments-id-deliveries-actor-id"),
 }
 
 func loneCRMessageRetryCase(version int, symbol, entry string) loneCRFieldCase {
@@ -470,7 +470,7 @@ func loneCRCommentRetryCase(version int, symbol, entry string) loneCRFieldCase {
 var loneCRRow1SubscriberCases = []loneCRFieldCase{
 	{
 		name: "DELETE /api/v1/issues/{key}/subscribers/{session_id} actor.id own-session", entryID: "r01-delete-api-v1-issues-key-subscribers-session-id-actor-id-own-session",
-		row12:      loneCRTriples("1", "own-session", "subscriptionRemover", "subscribers.go:392", "bearerSessionActor"),
+		row12:      loneCRTriples("1", "own-session", "subscriptionRemover", "subscribers.go:413", "bearerSessionActor"),
 		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND", ordinaryStatus: http.StatusNoContent,
 		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("ACTOR_KIND"), base: "SIDEAAA-SUBSCRIBER",
 		arrange: func(t *testing.T, rig *loneCRFieldRig, form, sent string) loneCRFieldAttempt {

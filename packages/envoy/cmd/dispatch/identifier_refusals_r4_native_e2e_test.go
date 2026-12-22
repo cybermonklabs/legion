@@ -3497,7 +3497,7 @@ func r4NativeSlotDPublishForm(t *testing.T, h *identifierRefusalsHarness, form r
 	hDisp, hEnvoy, hObs, hLogs := probe(head)
 	r4NativeLogCompare(t, raw, "r4/native/slot-d/publish/"+form.name, wLogs, bLogs, hLogs, nil)
 	if hDisp.status != http.StatusBadRequest {
-		t.Errorf("H slot-d/publish: expected source:dispatch keep:false to refuse 400 first (cmd/listener/api.go:1788), got %d", hDisp.status)
+		t.Errorf("H slot-d/publish: expected source:dispatch keep:false to refuse 400 first (cmd/listener/api.go:1799), got %d", hDisp.status)
 	}
 	if hEnvoy.status != http.StatusNotFound {
 		t.Fatalf("H slot-d/publish source:envoy status=%d, want 404", hEnvoy.status)

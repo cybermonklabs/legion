@@ -26,31 +26,31 @@
     "statuses": "Every status, code and effect list is the source expectation at main 9e78cb990a2efe948a5a6f99921e11fcb0d1f243; the process test observes each entry on the warning build before it compares.",
     "basisByRow": {
       "1": [
-        "source: bearerSessionActor unbound branch server.go:1879-1883; body-actor-route-inventory v1 + inventory-drift.md",
-        "source: bearerSessionActor unbound branch server.go:1879-1883; body-actor-route-inventory v1 + inventory-drift.md; subscribers.go:382-414 (9bc7b53328d)",
-        "source: bearerSessionActor unbound branch server.go:1879-1883; body-actor-route-inventory v1 + inventory-drift.md; subscribers.go:388-395 (9bc7b53328d)"
+        "source: bearerSessionActor unbound branch server.go:2103-2107; body-actor-route-inventory v1 + inventory-drift.md",
+        "source: bearerSessionActor unbound branch server.go:2103-2107; body-actor-route-inventory v1 + inventory-drift.md; subscribers.go:382-414 (9bc7b53328d)",
+        "source: bearerSessionActor unbound branch server.go:2103-2107; body-actor-route-inventory v1 + inventory-drift.md; subscribers.go:388-395 (9bc7b53328d)"
       ],
       "2": [
-        "source: actingPerson server.go:2408-2420, actSessionFromBody server.go:2455-2475; act-session-route-inventory v1 + inventory-drift.md"
+        "source: actingPerson server.go:2645-2657, actSessionFromBody server.go:2693-2713; act-session-route-inventory v1 + inventory-drift.md"
       ],
       "3": [
         "warning-field-inventory v1 row 3; warning test TestAFollowerPathSessionWithALoneCRWarnsAndKeepsItsTrim; ask_followers.go:129-138"
       ],
-      "4": ["warning-field-inventory v1 row 4; issue_create.go:244"],
+      "4": ["warning-field-inventory v1 row 4; issue_create.go:258"],
       "5": [
-        "warning-field-inventory v1 row 5; issue_patch.go:104-106; apirows/research.md finding 3 (normalizeLabels refuses blank)",
-        "warning-field-inventory v1 row 5; issue_patch.go:107-109; apirows/research.md finding 3 (normalizeLabels refuses blank)"
+        "warning-field-inventory v1 row 5; issue_patch.go:112-114; apirows/research.md finding 3 (normalizeLabels refuses blank)",
+        "warning-field-inventory v1 row 5; issue_patch.go:115-117; apirows/research.md finding 3 (normalizeLabels refuses blank)"
       ],
       "6": [
-        "warning-field-inventory v1 row 6; issue_queries.go:1334, v2_issues.go:639; apirows/research.md finding 3"
+        "warning-field-inventory v1 row 6; issue_queries.go:1386, v2_issues.go:650; apirows/research.md finding 3"
       ],
       "7": [
-        "warning-field-inventory v1 row 7; issue_patch.go:110-112; apirows/research.md finding 7"
+        "warning-field-inventory v1 row 7; issue_patch.go:118-120; apirows/research.md finding 7"
       ],
-      "8": ["warning-field-inventory v1 row 8; steps.go:294 (after requireIssueDaemon)"],
+      "8": ["warning-field-inventory v1 row 8; steps.go:339 (after requireIssueDaemon)"],
       "9": [
         "warning-field-inventory v1 row 9; apirows/research.md finding 6",
-        "warning-field-inventory v1 row 9; artifacts.go:478,595; v2_documents.go:1192"
+        "warning-field-inventory v1 row 9; artifacts.go:510,627; v2_documents.go:1245"
       ],
       "10": ["warning-field-inventory v1 row 10; artifact_rename.go:83"],
       "11": [
@@ -59,8 +59,8 @@
       ],
       "12": ["warning-field-inventory v1 row 12; delivery_session_groups.go:198"],
       "13": [
-        "warning-field-inventory v1 row 13; results_deploys.go:159",
-        "warning-field-inventory v1 row 13; results_deploys.go:161"
+        "warning-field-inventory v1 row 13; results_deploys.go:160",
+        "warning-field-inventory v1 row 13; results_deploys.go:162"
       ],
       "14": [
         "warning-field-inventory v1 row 14; settings_delivery.go:156,84-91 (required)",
@@ -68,21 +68,21 @@
         "warning-field-inventory v1 row 14; settings_delivery.go:167,174-189; apirows/research.md finding 2",
         "warning-field-inventory v1 row 14; settings_delivery.go:167; stored as sent"
       ],
-      "15": ["warning-field-inventory v1 row 15; broadcasts.go:189"],
+      "15": ["warning-field-inventory v1 row 15; broadcasts.go:190"],
       "16": ["warning-field-inventory v1 row 16; state.go:112-113"],
-      "17": ["warning-field-inventory v1 row 17; v2_me.go:1100-1101"],
+      "17": ["warning-field-inventory v1 row 17; v2_me.go:1143-1144"],
       "18": [
-        "warning-field-inventory v1 row 18; agent_interrupts.go:113-117 (ValidTurnID admits a CR)"
+        "warning-field-inventory v1 row 18; agent_interrupts.go:114-118 (ValidTurnID admits a CR)"
       ],
       "19": [
-        "warning-field-inventory v1 row 19; issue_design_gates.go:198 (empty check does not trim)"
+        "warning-field-inventory v1 row 19; issue_design_gates.go:220 (empty check does not trim)"
       ],
       "20": [
         "warning-field-inventory v1 row 20",
-        "warning-field-inventory v1 row 20; project_controller.go:109"
+        "warning-field-inventory v1 row 20; project_controller.go:108"
       ],
       "21": [
-        "warning-field-inventory v1 row 21; results.go:386; refuseResultScreenshots results.go:1455-1477; apirows/research.md finding 7",
+        "warning-field-inventory v1 row 21; results.go:382; refuseResultScreenshots results.go:1438-1460; apirows/research.md finding 7",
         "warning-field-inventory v1 row 21; the dry run runs no screenshot check (Decision 5)"
       ]
     }
@@ -291,62 +291,62 @@
   },
   "boundaries": {
     "warnOfALoneCR": "line_feeds.go:35-52",
-    "bearerSessionActor": "server.go:1833-1896 (unbound branch 1879-1895; warning 1882; accesslog.Note 1883; bound branch 1838-1877)",
-    "actorFrom": "server.go:1768-1774",
-    "recordedActor": "server.go:1779-1787",
-    "requireActor": "server.go:1941-1948",
+    "bearerSessionActor": "server.go:1833-1896 (unbound branch 2103-2119; warning 2106; accesslog.Note 2107; bound branch 1838-1877)",
+    "actorFrom": "server.go:1987-1993",
+    "recordedActor": "server.go:1998-2006",
+    "requireActor": "server.go:2165-2172",
     "requestWriter": "parent_status_rule.go:86-96",
-    "requireIssueDaemon": "steps.go:381",
+    "requireIssueDaemon": "steps.go:444",
     "directBearerSessionActorCallers": [
       "ask_followers.go:154",
-      "comment_delivery.go:1669",
-      "handoffs.go:86",
-      "issue_claim.go:849",
+      "comment_delivery.go:1711",
+      "handoffs.go:91",
+      "issue_claim.go:831",
       "message_delivery.go:51",
       "messages.go:99",
-      "subscribers.go:392",
-      "v2_issues.go:875",
-      "v2_threads.go:497",
-      "v2_threads.go:803"
+      "subscribers.go:413",
+      "v2_issues.go:918",
+      "v2_threads.go:498",
+      "v2_threads.go:806"
     ],
     "correctionActor": "comment_actions.go:82-96",
     "askFollowerActor": "ask_followers.go:146-179",
-    "subscriptionRemover": "subscribers.go:382-414 (subscriptionRemoverV1 420-426)",
-    "actingPerson": "server.go:2389-2434 (warning 2410; mismatch 2414-2417)",
-    "actSessionFromBody": "server.go:2455-2475 (warnLoneCRActSession call 2456)",
-    "warnLoneCRActSession": "server.go:2480-2484; also v2_asks.go:859,912 before the no-op compare",
+    "subscriptionRemover": "subscribers.go:403-435 (subscriptionRemoverV1 420-426)",
+    "actingPerson": "server.go:2626-2671 (warning 2647; mismatch 2651-2654)",
+    "actSessionFromBody": "server.go:2693-2713 (warnLoneCRActSession call 2694)",
+    "warnLoneCRActSession": "server.go:2718-2722; also v2_asks.go:888,946 before the no-op compare",
     "noteActingAgent": "credential_requests.go:43",
     "followerPathSession": "ask_followers.go:129-138 (warning 131)",
-    "labelFilter": ["issue_queries.go:1334 (listIssues)", "v2_issues.go:639 (answerIssueListV2)"],
+    "labelFilter": ["issue_queries.go:1386 (listIssues)", "v2_issues.go:650 (answerIssueListV2)"],
     "warnDeliverySettingsLoneCR": "settings_delivery.go:143-169 (called at 73)",
     "fieldWarningSites": {
-      "turn_id": "agent_interrupts.go:117",
+      "turn_id": "agent_interrupts.go:118",
       "name(rename)": "artifact_rename.go:83",
-      "name(v1 json)": "artifacts.go:478",
-      "name(v1 multipart)": "artifacts.go:595",
+      "name(v1 json)": "artifacts.go:510",
+      "name(v1 multipart)": "artifacts.go:627",
       "session_id(path)": "ask_followers.go:131",
-      "session_ids": "broadcasts.go:189",
+      "session_ids": "broadcasts.go:190",
       "name(group create)": "delivery_session_groups.go:47",
       "name(group update)": "delivery_session_groups.go:112",
       "sessions/add/remove": "delivery_session_groups.go:198",
-      "labels(create)": "issue_create.go:244",
-      "artifact_id": "issue_design_gates.go:198",
-      "labels(patch)": "issue_patch.go:105",
-      "labels_add": "issue_patch.go:108",
-      "external_links.url": "issue_patch.go:112",
-      "session(controller)": "project_controller.go:109",
-      "screenshots": "results.go:386",
-      "url": "results_deploys.go:159",
-      "config_fingerprint": "results_deploys.go:161",
+      "labels(create)": "issue_create.go:258",
+      "artifact_id": "issue_design_gates.go:220",
+      "labels(patch)": "issue_patch.go:113",
+      "labels_add": "issue_patch.go:116",
+      "external_links.url": "issue_patch.go:120",
+      "session(controller)": "project_controller.go:108",
+      "screenshots": "results.go:382",
+      "url": "results_deploys.go:160",
+      "config_fingerprint": "results_deploys.go:162",
       "settings scalars": "settings_delivery.go:156",
       "settings lists": "settings_delivery.go:167",
       "dismissed": "state.go:113",
-      "fix_check": "steps.go:294",
-      "name(v2 upload)": "v2_documents.go:1192",
-      "pinned_items": "v2_me.go:1101"
+      "fix_check": "steps.go:339",
+      "name(v2 upload)": "v2_documents.go:1245",
+      "pinned_items": "v2_me.go:1144"
     },
-    "keyedMethod": "request_keys.go:365-376 (v2Bound decode_v2.go:294-307; applied at server.go:1181-1183)",
-    "testHookMount": "routes_table.go:672-678; routes_versions.go:141-145,670-676"
+    "keyedMethod": "request_keys.go:365-376 (v2Bound decode_v2.go:295-308; applied at server.go:1388-1390)",
+    "testHookMount": "routes_table.go:714-720; routes_versions.go:141-145,696-702"
   },
   "policy": {
     "ruling": "dispatch://LINUX-3242/comment/2ba33c3c-cde2-4cf6-9735-b5da801d55ce",
@@ -367,8 +367,8 @@
       "field": "?session",
       "branch": "same-session-early-return",
       "expected": "preserved-ordinary-acceptance",
-      "reason": "subscriptionRemover returns the caller's own resolved session at subscribers.go:394-395 before actingPerson; a lone CR in ?session is never read on this branch and must not be refused (plan v27).",
-      "source": "subscribers.go:392-395"
+      "reason": "subscriptionRemover returns the caller's own resolved session at subscribers.go:415-416 before actingPerson; a lone CR in ?session is never read on this branch and must not be refused (plan v27).",
+      "source": "subscribers.go:413-416"
     },
     {
       "method": "DELETE",
@@ -377,8 +377,8 @@
       "field": "?session",
       "branch": "same-session-early-return",
       "expected": "preserved-ordinary-acceptance",
-      "reason": "subscriptionRemover returns the caller's own resolved session at subscribers.go:394-395 before actingPerson; a lone CR in ?session is never read on this branch and must not be refused (plan v27).",
-      "source": "subscribers.go:392-395"
+      "reason": "subscriptionRemover returns the caller's own resolved session at subscribers.go:415-416 before actingPerson; a lone CR in ?session is never read on this branch and must not be refused (plan v27).",
+      "source": "subscribers.go:413-416"
     },
     {
       "method": "DELETE",
@@ -387,8 +387,8 @@
       "field": "?session",
       "branch": "same-session-early-return",
       "expected": "preserved-ordinary-acceptance",
-      "reason": "subscriptionRemover returns the caller's own resolved session at subscribers.go:394-395 before actingPerson; a lone CR in ?session is never read on this branch and must not be refused (plan v27).",
-      "source": "subscribers.go:392-395"
+      "reason": "subscriptionRemover returns the caller's own resolved session at subscribers.go:415-416 before actingPerson; a lone CR in ?session is never read on this branch and must not be refused (plan v27).",
+      "source": "subscribers.go:413-416"
     },
     {
       "method": "DELETE",
@@ -397,8 +397,8 @@
       "field": "?session",
       "branch": "same-session-early-return",
       "expected": "preserved-ordinary-acceptance",
-      "reason": "subscriptionRemover returns the caller's own resolved session at subscribers.go:394-395 before actingPerson; a lone CR in ?session is never read on this branch and must not be refused (plan v27).",
-      "source": "subscribers.go:392-395"
+      "reason": "subscriptionRemover returns the caller's own resolved session at subscribers.go:415-416 before actingPerson; a lone CR in ?session is never read on this branch and must not be refused (plan v27).",
+      "source": "subscribers.go:413-416"
     },
     {
       "method": "PUT",
@@ -788,7 +788,7 @@
       "branch": "state:open/broker-token-with-person-scope",
       "expected": "preserved-ordinary-acceptance",
       "reason": "correctionActor takes requireActor for a broker token or a body naming a writer; ?session is unconsumed.",
-      "source": "v2_threads.go:576-578; comment_actions.go:92-95"
+      "source": "v2_threads.go:577-579; comment_actions.go:92-95"
     },
     {
       "method": "PUT",
@@ -798,7 +798,7 @@
       "branch": "state:open/person-token-with-body-writer",
       "expected": "preserved-ordinary-acceptance",
       "reason": "correctionActor takes requireActor for a broker token or a body naming a writer; ?session is unconsumed.",
-      "source": "v2_threads.go:576-578; comment_actions.go:92-95"
+      "source": "v2_threads.go:577-579; comment_actions.go:92-95"
     },
     {
       "method": "PUT",
@@ -808,7 +808,7 @@
       "branch": "state:accepted/broker-token-with-person-scope",
       "expected": "preserved-ordinary-acceptance",
       "reason": "correctionActor takes requireActor for a broker token or a body naming a writer; ?session is unconsumed.",
-      "source": "v2_threads.go:576-578; comment_actions.go:92-95"
+      "source": "v2_threads.go:577-579; comment_actions.go:92-95"
     },
     {
       "method": "PUT",
@@ -818,7 +818,7 @@
       "branch": "state:accepted/person-token-with-body-writer",
       "expected": "preserved-ordinary-acceptance",
       "reason": "correctionActor takes requireActor for a broker token or a body naming a writer; ?session is unconsumed.",
-      "source": "v2_threads.go:576-578; comment_actions.go:92-95"
+      "source": "v2_threads.go:577-579; comment_actions.go:92-95"
     },
     {
       "method": "PUT",
@@ -828,7 +828,7 @@
       "branch": "state:rejected/broker-token-with-person-scope",
       "expected": "preserved-ordinary-acceptance",
       "reason": "correctionActor takes requireActor for a broker token or a body naming a writer; ?session is unconsumed.",
-      "source": "v2_threads.go:576-578; comment_actions.go:92-95"
+      "source": "v2_threads.go:577-579; comment_actions.go:92-95"
     },
     {
       "method": "PUT",
@@ -838,7 +838,7 @@
       "branch": "state:rejected/person-token-with-body-writer",
       "expected": "preserved-ordinary-acceptance",
       "reason": "correctionActor takes requireActor for a broker token or a body naming a writer; ?session is unconsumed.",
-      "source": "v2_threads.go:576-578; comment_actions.go:92-95"
+      "source": "v2_threads.go:577-579; comment_actions.go:92-95"
     },
     {
       "method": "PUT",
@@ -847,8 +847,8 @@
       "field": "?session",
       "branch": "state:resolved",
       "expected": "preserved-ordinary-acceptance",
-      "reason": "The resolved arm calls requireActor alone (v2_threads.go:568-570); ?session is unconsumed.",
-      "source": "v2_threads.go:568-570"
+      "reason": "The resolved arm calls requireActor alone (v2_threads.go:569-571); ?session is unconsumed.",
+      "source": "v2_threads.go:569-571"
     },
     {
       "method": "PUT",
@@ -857,8 +857,8 @@
       "field": "?session",
       "branch": "state:resolved-or-retracted",
       "expected": "preserved-ordinary-acceptance",
-      "reason": "The resolved and retracted arms call requireActor alone (v2_asks.go:888); ?session is unconsumed.",
-      "source": "v2_asks.go:888"
+      "reason": "The resolved and retracted arms call requireActor alone (v2_asks.go:922); ?session is unconsumed.",
+      "source": "v2_asks.go:922"
     },
     {
       "method": "PATCH",
@@ -868,7 +868,7 @@
       "branch": "default-no-person-field",
       "expected": "preserved-ordinary-acceptance",
       "reason": "When default_assignee is absent and proven_sessions is not false, patchProjectV2 calls requireActor alone.",
-      "source": "v2_projects.go:244-248"
+      "source": "v2_projects.go:240-244"
     },
     {
       "method": "PATCH",
@@ -897,8 +897,8 @@
       "field": "?session",
       "branch": "no-person-credential",
       "expected": "preserved-ordinary-acceptance",
-      "reason": "writeNodeStateAs calls requireActor when the credential holds no person scope (node_state.go:307-311).",
-      "source": "node_state.go:307-311"
+      "reason": "writeNodeStateAs calls requireActor when the credential holds no person scope (node_state.go:317-321).",
+      "source": "node_state.go:317-321"
     },
     {
       "method": "POST",
@@ -907,8 +907,8 @@
       "field": "?session",
       "branch": "no-person-credential",
       "expected": "preserved-ordinary-acceptance",
-      "reason": "writeNodeStateAs calls requireActor when the credential holds no person scope (node_state.go:307-311).",
-      "source": "node_state.go:307-311"
+      "reason": "writeNodeStateAs calls requireActor when the credential holds no person scope (node_state.go:317-321).",
+      "source": "node_state.go:317-321"
     },
     {
       "method": "ANY-ROW-1",
@@ -1207,7 +1207,7 @@
       "pattern": "/api/v1/issues/{key}/subscribers/{session_id}",
       "version": 1,
       "field": "path:session_id",
-      "reason": "the raw path session id reaches the listener Interest call (subscribers.go:599-600) with no warning site and no text.IsSessionID check (scopeProject row); outside the warning-stage inventory, recorded for the parent",
+      "reason": "the raw path session id reaches the listener Interest call (subscribers.go:620-621) with no warning site and no text.IsSessionID check (scopeProject row); outside the warning-stage inventory, recorded for the parent",
       "source": "subscribers.go unsubscribeSession"
     },
     {
@@ -1215,7 +1215,7 @@
       "pattern": "/api/v2/issues/{key}/subscribers/{session_id}",
       "version": 2,
       "field": "path:session_id",
-      "reason": "the raw path session id reaches the listener Interest call (subscribers.go:599-600) with no warning site and no text.IsSessionID check (scopeProject row); outside the warning-stage inventory, recorded for the parent",
+      "reason": "the raw path session id reaches the listener Interest call (subscribers.go:620-621) with no warning site and no text.IsSessionID check (scopeProject row); outside the warning-stage inventory, recorded for the parent",
       "source": "subscribers.go unsubscribeSession"
     },
     {
@@ -1223,7 +1223,7 @@
       "pattern": "/api/v1/artifacts/{id}/subscribers/{session_id}",
       "version": 1,
       "field": "path:session_id",
-      "reason": "the raw path session id reaches the listener Interest call (subscribers.go:599-600) with no warning site and no text.IsSessionID check (scopeProject row); outside the warning-stage inventory, recorded for the parent",
+      "reason": "the raw path session id reaches the listener Interest call (subscribers.go:620-621) with no warning site and no text.IsSessionID check (scopeProject row); outside the warning-stage inventory, recorded for the parent",
       "source": "subscribers.go unsubscribeSession"
     },
     {
@@ -1231,7 +1231,7 @@
       "pattern": "/api/v2/artifacts/{id}/subscribers/{session_id}",
       "version": 2,
       "field": "path:session_id",
-      "reason": "the raw path session id reaches the listener Interest call (subscribers.go:599-600) with no warning site and no text.IsSessionID check (scopeProject row); outside the warning-stage inventory, recorded for the parent",
+      "reason": "the raw path session id reaches the listener Interest call (subscribers.go:620-621) with no warning site and no text.IsSessionID check (scopeProject row); outside the warning-stage inventory, recorded for the parent",
       "source": "subscribers.go unsubscribeSession"
     },
     {
@@ -1365,7 +1365,7 @@
       "ordinary": { "status": 201 },
       "boundary": "artifacts.go storeUpload",
       "via": ["requireActor", "actorFrom", "recordedActor", "bearerSessionActor"],
-      "notes": "v1 reads actor with r.FormValue (artifacts.go:523,580-583): a query value wins over the multipart part; an empty query value is its own case."
+      "notes": "v1 reads actor with r.FormValue (artifacts.go:555,612-615): a query value wins over the multipart part; an empty query value is its own case."
     },
     {
       "id": "r01-post-api-v2-issues-key-artifacts-actor-id-json",
@@ -1556,7 +1556,7 @@
       "ordinary": { "status": 201 },
       "boundary": "artifacts.go storeUpload",
       "via": ["requireActor", "actorFrom", "recordedActor", "bearerSessionActor"],
-      "notes": "v1 reads actor with r.FormValue (artifacts.go:523,580-583): a query value wins over the multipart part; an empty query value is its own case."
+      "notes": "v1 reads actor with r.FormValue (artifacts.go:555,612-615): a query value wins over the multipart part; an empty query value is its own case."
     },
     {
       "id": "r01-post-api-v2-projects-key-artifacts-actor-id-json",
@@ -1651,7 +1651,7 @@
       "warningSince": "",
       "effects": ["artifacts", "artifact_versions", "artifact_version_counts", "blobs", "request_keys"],
       "control": null,
-      "noControl": "An agent conversation's JSON upload is a markdown document, which storeUpload refuses 400 ARTIFACT_INPUT after resolving the actor (artifacts.go:395,418); the warning build accepts no body actor form on this transport. Compat under plan v27 Decision 5: the refusal reads only the request (its kind) and the target path; every lone-CR form is refused on this branch.",
+      "noControl": "An agent conversation's JSON upload is a markdown document, which storeUpload refuses 400 ARTIFACT_INPUT after resolving the actor (artifacts.go:427,450); the warning build accepts no body actor form on this transport. Compat under plan v27 Decision 5: the refusal reads only the request (its kind) and the target path; every lone-CR form is refused on this branch.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -1764,7 +1764,7 @@
       "ordinary": { "status": 201 },
       "boundary": "artifacts.go storeUpload",
       "via": ["requireActor", "actorFrom", "recordedActor", "bearerSessionActor"],
-      "notes": "v1 reads actor with r.FormValue (artifacts.go:523,580-583): a query value wins over the multipart part; an empty query value is its own case. The control and ordinary twin use a file or image part; a markdown part answers ARTIFACT_INPUT."
+      "notes": "v1 reads actor with r.FormValue (artifacts.go:555,612-615): a query value wins over the multipart part; an empty query value is its own case. The control and ordinary twin use a file or image part; a markdown part answers ARTIFACT_INPUT."
     },
     {
       "id": "r01-post-api-v2-agents-session-id-artifacts-actor-id-json",
@@ -1783,7 +1783,7 @@
       "warningSince": "",
       "effects": ["artifacts", "artifact_versions", "artifact_version_counts", "blobs", "request_keys"],
       "control": null,
-      "noControl": "An agent conversation's JSON upload is a markdown document, which storeUpload refuses 400 ARTIFACT_INPUT after resolving the actor (artifacts.go:395,418); the warning build accepts no body actor form on this transport. Compat under plan v27 Decision 5: the refusal reads only the request (its kind) and the target path; every lone-CR form is refused on this branch.",
+      "noControl": "An agent conversation's JSON upload is a markdown document, which storeUpload refuses 400 ARTIFACT_INPUT after resolving the actor (artifacts.go:427,450); the warning build accepts no body actor form on this transport. Compat under plan v27 Decision 5: the refusal reads only the request (its kind) and the target path; every lone-CR form is refused on this branch.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -3646,7 +3646,7 @@
         "warningStatus": 403,
         "warningCode": "REPLY_FORBIDDEN"
       },
-      "noControl": "answerCommentDelivery answers 403 REPLY_FORBIDDEN unless comment_deliveries.session_id is actor.ID or the listener names actor.ID the live holder of the attempt's role or a successor of its session (comment_delivery.go:2058-2060, :1663-1665 at 6cece6d2; role_route_reply.go:106-136); a session it pins is that live role holder (keptRoleReplier.takes, comment_delivery.go:436-438). Every message target and delivery session passes model.ParseRoute and text.IsSessionID (events/broker.go:410; text/refs.go:91-94), and every session the listener names (a role's live holder, a session's successor) is a broker exchange name held to exchange.ValidSession (cipher/exchange/exchange.go:708-718); both refuse whitespace and control characters, so no delivery belongs to a lone-CR session. bearerSessionActor still warns first (server.go:1882) and the key is claimed before the handler. No warning-build or base-build form is accepted, so no accepted-and-stored negative control exists: W and B answer every control.forms value control.warningStatus control.warningCode.",
+      "noControl": "answerCommentDelivery answers 403 REPLY_FORBIDDEN unless comment_deliveries.session_id is actor.ID or the listener names actor.ID the live holder of the attempt's role or a successor of its session (comment_delivery.go:2100-2102, :1663-1665 at 6cece6d2; role_route_reply.go:106-136); a session it pins is that live role holder (keptRoleReplier.takes, comment_delivery.go:466-468). Every message target and delivery session passes model.ParseRoute and text.IsSessionID (events/broker.go:446; text/refs.go:106-109), and every session the listener names (a role's live holder, a session's successor) is a broker exchange name held to exchange.ValidSession (cipher/exchange/exchange.go:748,761-770); both refuse whitespace and control characters, so no delivery belongs to a lone-CR session. bearerSessionActor still warns first (server.go:2106) and the key is claimed before the handler. No warning-build or base-build form is accepted, so no accepted-and-stored negative control exists: W and B answer every control.forms value control.warningStatus control.warningCode.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -3690,7 +3690,7 @@
         "warningStatus": 403,
         "warningCode": "REPLY_FORBIDDEN"
       },
-      "noControl": "answerCommentDelivery answers 403 REPLY_FORBIDDEN unless comment_deliveries.session_id is actor.ID or the listener names actor.ID the live holder of the attempt's role or a successor of its session (comment_delivery.go:2058-2060, :1663-1665 at 6cece6d2; role_route_reply.go:106-136); a session it pins is that live role holder (keptRoleReplier.takes, comment_delivery.go:436-438). Every message target and delivery session passes model.ParseRoute and text.IsSessionID (events/broker.go:410; text/refs.go:91-94), and every session the listener names (a role's live holder, a session's successor) is a broker exchange name held to exchange.ValidSession (cipher/exchange/exchange.go:708-718); both refuse whitespace and control characters, so no delivery belongs to a lone-CR session. bearerSessionActor still warns first (server.go:1882) and the key is claimed before the handler. No warning-build or base-build form is accepted, so no accepted-and-stored negative control exists: W and B answer every control.forms value control.warningStatus control.warningCode.",
+      "noControl": "answerCommentDelivery answers 403 REPLY_FORBIDDEN unless comment_deliveries.session_id is actor.ID or the listener names actor.ID the live holder of the attempt's role or a successor of its session (comment_delivery.go:2100-2102, :1663-1665 at 6cece6d2; role_route_reply.go:106-136); a session it pins is that live role holder (keptRoleReplier.takes, comment_delivery.go:466-468). Every message target and delivery session passes model.ParseRoute and text.IsSessionID (events/broker.go:446; text/refs.go:106-109), and every session the listener names (a role's live holder, a session's successor) is a broker exchange name held to exchange.ValidSession (cipher/exchange/exchange.go:748,761-770); both refuse whitespace and control characters, so no delivery belongs to a lone-CR session. bearerSessionActor still warns first (server.go:2106) and the key is claimed before the handler. No warning-build or base-build form is accepted, so no accepted-and-stored negative control exists: W and B answer every control.forms value control.warningStatus control.warningCode.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -3742,7 +3742,7 @@
       ],
       "ordinary": { "status": 201 },
       "boundary": "comment_delivery.go createCommentDelivery",
-      "via": ["comment_delivery.go:1669", "bearerSessionActor"]
+      "via": ["comment_delivery.go:1711", "bearerSessionActor"]
     },
     {
       "id": "r01-post-api-v2-comments-id-deliveries-actor-id",
@@ -3780,7 +3780,7 @@
       ],
       "ordinary": { "status": 201 },
       "boundary": "v2_threads.go createCommentDeliveryV2",
-      "via": ["v2_threads.go:497", "bearerSessionActor"]
+      "via": ["v2_threads.go:498", "bearerSessionActor"]
     },
     {
       "id": "r01-post-api-v1-delivery-session-groups-actor-id",
@@ -4122,7 +4122,7 @@
       ],
       "ordinary": { "status": 200 },
       "boundary": "issue_claim.go releaseIssueClaim",
-      "via": ["issue_claim.go:849", "bearerSessionActor"]
+      "via": ["issue_claim.go:831", "bearerSessionActor"]
     },
     {
       "id": "r01-delete-api-v2-issues-key-claim-actor-id",
@@ -4160,7 +4160,7 @@
       ],
       "ordinary": { "status": 200 },
       "boundary": "v2_issues.go releaseIssueClaimV2",
-      "via": ["v2_issues.go:875", "bearerSessionActor"]
+      "via": ["v2_issues.go:918", "bearerSessionActor"]
     },
     {
       "id": "r01-post-api-v1-issues-actor-id",
@@ -4525,7 +4525,7 @@
         "events:issue.role_holders_changed"
       ],
       "control": null,
-      "noControl": "Only a Legion daemon publishes an issue's role holders: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:273-294) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so putIssueRoleHoldersFrom refuses every lone-CR spelling 403 ROLE_HOLDER_FORBIDDEN after the warning and before any write (issue_role_holders.go:546-553); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
+      "noControl": "Only a Legion daemon publishes an issue's role holders: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:276-297) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so putIssueRoleHoldersFrom refuses every lone-CR spelling 403 ROLE_HOLDER_FORBIDDEN after the warning and before any write (issue_role_holders.go:544-551); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -4584,7 +4584,7 @@
         "request_keys"
       ],
       "control": null,
-      "noControl": "Only a Legion daemon publishes an issue's role holders: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:273-294) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so putIssueRoleHoldersFrom refuses every lone-CR spelling 403 ROLE_HOLDER_FORBIDDEN after the warning and before any write (issue_role_holders.go:546-553); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
+      "noControl": "Only a Legion daemon publishes an issue's role holders: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:276-297) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so putIssueRoleHoldersFrom refuses every lone-CR spelling 403 ROLE_HOLDER_FORBIDDEN after the warning and before any write (issue_role_holders.go:544-551); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -4643,7 +4643,7 @@
         "request_keys"
       ],
       "control": null,
-      "noControl": "Only a Legion daemon publishes an issue's role holders: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:273-294) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so putIssueRoleHoldersFrom refuses every lone-CR spelling 403 ROLE_HOLDER_FORBIDDEN after the warning and before any write (issue_role_holders.go:546-553); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
+      "noControl": "Only a Legion daemon publishes an issue's role holders: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:276-297) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so putIssueRoleHoldersFrom refuses every lone-CR spelling 403 ROLE_HOLDER_FORBIDDEN after the warning and before any write (issue_role_holders.go:544-551); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -4754,7 +4754,7 @@
       ],
       "ordinary": { "status": 201 },
       "boundary": "v2_threads.go createMessageDeliveryV2",
-      "via": ["v2_threads.go:803", "bearerSessionActor"]
+      "via": ["v2_threads.go:806", "bearerSessionActor"]
     },
     {
       "id": "r01-post-api-v1-messages-id-deliveries-attempt-accept-actor-id",
@@ -4778,7 +4778,7 @@
         "warningStatus": 403,
         "warningCode": "ACCEPT_FORBIDDEN"
       },
-      "noControl": "acceptDelivery answers 403 ACCEPT_FORBIDDEN when message_deliveries.session_id is not actor.ID (message_delivery.go:285; :281 at 6cece6d2), and its direct-message check needs root.target = 'session:' || actor.ID (acceptDirect, :123-128; :119-124 at 6cece6d2). Every message target and delivery session passes model.ParseRoute and text.IsSessionID (events/broker.go:410; text/refs.go:91-94), and every session the listener names (a role's live holder, a session's successor) is a broker exchange name held to exchange.ValidSession (cipher/exchange/exchange.go:708-718); both refuse whitespace and control characters, so no delivery belongs to a lone-CR session. A session_id forced into the table by SQL still fails the direct check (403 ACCEPT_NOT_DIRECT) or appendEvent's ParseRoute (500, :343-347). bearerSessionActor still warns first (server.go:1882) and the key is claimed before the handler. No warning-build or base-build form is accepted, so no accepted-and-stored negative control exists: W and B answer every control.forms value control.warningStatus control.warningCode.",
+      "noControl": "acceptDelivery answers 403 ACCEPT_FORBIDDEN when message_deliveries.session_id is not actor.ID (message_delivery.go:285; :281 at 6cece6d2), and its direct-message check needs root.target = 'session:' || actor.ID (acceptDirect, :123-128; :119-124 at 6cece6d2). Every message target and delivery session passes model.ParseRoute and text.IsSessionID (events/broker.go:446; text/refs.go:106-109), and every session the listener names (a role's live holder, a session's successor) is a broker exchange name held to exchange.ValidSession (cipher/exchange/exchange.go:748,761-770); both refuse whitespace and control characters, so no delivery belongs to a lone-CR session. A session_id forced into the table by SQL still fails the direct check (403 ACCEPT_NOT_DIRECT) or appendEvent's ParseRoute (500, :343-347). bearerSessionActor still warns first (server.go:2106) and the key is claimed before the handler. No warning-build or base-build form is accepted, so no accepted-and-stored negative control exists: W and B answer every control.forms value control.warningStatus control.warningCode.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -4816,7 +4816,7 @@
         "warningStatus": 403,
         "warningCode": "ACCEPT_FORBIDDEN"
       },
-      "noControl": "acceptDelivery answers 403 ACCEPT_FORBIDDEN when message_deliveries.session_id is not actor.ID (message_delivery.go:285; :281 at 6cece6d2), and its direct-message check needs root.target = 'session:' || actor.ID (acceptDirect, :123-128; :119-124 at 6cece6d2). Every message target and delivery session passes model.ParseRoute and text.IsSessionID (events/broker.go:410; text/refs.go:91-94), and every session the listener names (a role's live holder, a session's successor) is a broker exchange name held to exchange.ValidSession (cipher/exchange/exchange.go:708-718); both refuse whitespace and control characters, so no delivery belongs to a lone-CR session. A session_id forced into the table by SQL still fails the direct check (403 ACCEPT_NOT_DIRECT) or appendEvent's ParseRoute (500, :343-347). bearerSessionActor still warns first (server.go:1882) and the key is claimed before the handler. No warning-build or base-build form is accepted, so no accepted-and-stored negative control exists: W and B answer every control.forms value control.warningStatus control.warningCode.",
+      "noControl": "acceptDelivery answers 403 ACCEPT_FORBIDDEN when message_deliveries.session_id is not actor.ID (message_delivery.go:285; :281 at 6cece6d2), and its direct-message check needs root.target = 'session:' || actor.ID (acceptDirect, :123-128; :119-124 at 6cece6d2). Every message target and delivery session passes model.ParseRoute and text.IsSessionID (events/broker.go:446; text/refs.go:106-109), and every session the listener names (a role's live holder, a session's successor) is a broker exchange name held to exchange.ValidSession (cipher/exchange/exchange.go:748,761-770); both refuse whitespace and control characters, so no delivery belongs to a lone-CR session. A session_id forced into the table by SQL still fails the direct check (403 ACCEPT_NOT_DIRECT) or appendEvent's ParseRoute (500, :343-347). bearerSessionActor still warns first (server.go:2106) and the key is claimed before the handler. No warning-build or base-build form is accepted, so no accepted-and-stored negative control exists: W and B answer every control.forms value control.warningStatus control.warningCode.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -4854,7 +4854,7 @@
         "warningStatus": 403,
         "warningCode": "REPLY_FORBIDDEN"
       },
-      "noControl": "answerMessageDelivery answers 403 REPLY_FORBIDDEN unless message_deliveries.session_id is actor.ID or the listener names actor.ID the live holder of the attempt's role or a successor of its session (message_delivery.go:1444-1446, :1363-1365 at 6cece6d2; role_route_reply.go:106-136); a session it pins is that live role holder (keptRoleReplier.takes, comment_delivery.go:436-438), and a definition's side question is answered only by its writer, a live listener session (definitions.go:1136; rewrite_define.go:49-63). Every message target and delivery session passes model.ParseRoute and text.IsSessionID (events/broker.go:410; text/refs.go:91-94), and every session the listener names (a role's live holder, a session's successor) is a broker exchange name held to exchange.ValidSession (cipher/exchange/exchange.go:708-718); both refuse whitespace and control characters, so no delivery belongs to a lone-CR session. bearerSessionActor still warns first (server.go:1882) and the key is claimed before the handler. No warning-build or base-build form is accepted, so no accepted-and-stored negative control exists: W and B answer every control.forms value control.warningStatus control.warningCode.",
+      "noControl": "answerMessageDelivery answers 403 REPLY_FORBIDDEN unless message_deliveries.session_id is actor.ID or the listener names actor.ID the live holder of the attempt's role or a successor of its session (message_delivery.go:1444-1446, :1363-1365 at 6cece6d2; role_route_reply.go:106-136); a session it pins is that live role holder (keptRoleReplier.takes, comment_delivery.go:466-468), and a definition's side question is answered only by its writer, a live listener session (definitions.go:1165; rewrite_define.go:49-63). Every message target and delivery session passes model.ParseRoute and text.IsSessionID (events/broker.go:446; text/refs.go:106-109), and every session the listener names (a role's live holder, a session's successor) is a broker exchange name held to exchange.ValidSession (cipher/exchange/exchange.go:748,761-770); both refuse whitespace and control characters, so no delivery belongs to a lone-CR session. bearerSessionActor still warns first (server.go:2106) and the key is claimed before the handler. No warning-build or base-build form is accepted, so no accepted-and-stored negative control exists: W and B answer every control.forms value control.warningStatus control.warningCode.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -4892,7 +4892,7 @@
         "warningStatus": 403,
         "warningCode": "REPLY_FORBIDDEN"
       },
-      "noControl": "answerMessageDelivery answers 403 REPLY_FORBIDDEN unless message_deliveries.session_id is actor.ID or the listener names actor.ID the live holder of the attempt's role or a successor of its session (message_delivery.go:1444-1446, :1363-1365 at 6cece6d2; role_route_reply.go:106-136); a session it pins is that live role holder (keptRoleReplier.takes, comment_delivery.go:436-438), and a definition's side question is answered only by its writer, a live listener session (definitions.go:1136; rewrite_define.go:49-63). Every message target and delivery session passes model.ParseRoute and text.IsSessionID (events/broker.go:410; text/refs.go:91-94), and every session the listener names (a role's live holder, a session's successor) is a broker exchange name held to exchange.ValidSession (cipher/exchange/exchange.go:708-718); both refuse whitespace and control characters, so no delivery belongs to a lone-CR session. bearerSessionActor still warns first (server.go:1882) and the key is claimed before the handler. No warning-build or base-build form is accepted, so no accepted-and-stored negative control exists: W and B answer every control.forms value control.warningStatus control.warningCode.",
+      "noControl": "answerMessageDelivery answers 403 REPLY_FORBIDDEN unless message_deliveries.session_id is actor.ID or the listener names actor.ID the live holder of the attempt's role or a successor of its session (message_delivery.go:1444-1446, :1363-1365 at 6cece6d2; role_route_reply.go:106-136); a session it pins is that live role holder (keptRoleReplier.takes, comment_delivery.go:466-468), and a definition's side question is answered only by its writer, a live listener session (definitions.go:1165; rewrite_define.go:49-63). Every message target and delivery session passes model.ParseRoute and text.IsSessionID (events/broker.go:446; text/refs.go:106-109), and every session the listener names (a role's live holder, a session's successor) is a broker exchange name held to exchange.ValidSession (cipher/exchange/exchange.go:748,761-770); both refuse whitespace and control characters, so no delivery belongs to a lone-CR session. bearerSessionActor still warns first (server.go:2106) and the key is claimed before the handler. No warning-build or base-build form is accepted, so no accepted-and-stored negative control exists: W and B answer every control.forms value control.warningStatus control.warningCode.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -5034,7 +5034,7 @@
       ],
       "ordinary": { "status": 201 },
       "boundary": "handoffs.go recordHandoffInput",
-      "via": ["handoffs.go:86", "bearerSessionActor"]
+      "via": ["handoffs.go:91", "bearerSessionActor"]
     },
     {
       "id": "r01-post-api-v2-issues-key-handoffs-actor-id",
@@ -5072,7 +5072,7 @@
       ],
       "ordinary": { "status": 201 },
       "boundary": "handoffs.go recordHandoffInput",
-      "via": ["handoffs.go:86", "bearerSessionActor"]
+      "via": ["handoffs.go:91", "bearerSessionActor"]
     },
     {
       "id": "r01-post-api-v1-issues-key-nodes-id-state-actor-id-no-person-credential",
@@ -5167,7 +5167,7 @@
       "warningSince": "",
       "effects": ["workflow_nodes", "workflow_tuples"],
       "control": null,
-      "noControl": "Only the issue's Legion daemon writes its records: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:273-294) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon refuses every lone-CR spelling 403 STEP_WRITER after the warning and before any write (steps.go:381-391); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
+      "noControl": "Only the issue's Legion daemon writes its records: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:276-297) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon refuses every lone-CR spelling 403 STEP_WRITER after the warning and before any write (steps.go:381-391); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -5227,7 +5227,7 @@
       "warningSince": "",
       "effects": ["workflow_nodes", "workflow_tuples"],
       "control": null,
-      "noControl": "Only the issue's Legion daemon writes its records: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:273-294) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon refuses every lone-CR spelling 403 STEP_WRITER after the warning and before any write (steps.go:381-391); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
+      "noControl": "Only the issue's Legion daemon writes its records: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:276-297) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon refuses every lone-CR spelling 403 STEP_WRITER after the warning and before any write (steps.go:381-391); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -5287,7 +5287,7 @@
       "warningSince": "",
       "effects": ["workflow_nodes", "workflow_tuples"],
       "control": null,
-      "noControl": "Only the issue's Legion daemon writes its records: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:273-294) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon refuses every lone-CR spelling 403 STEP_WRITER after the warning and before any write (steps.go:381-391); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
+      "noControl": "Only the issue's Legion daemon writes its records: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:276-297) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon refuses every lone-CR spelling 403 STEP_WRITER after the warning and before any write (steps.go:381-391); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -5347,7 +5347,7 @@
       "warningSince": "",
       "effects": ["workflow_nodes", "workflow_tuples"],
       "control": null,
-      "noControl": "Only the issue's Legion daemon writes its records: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:273-294) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon refuses every lone-CR spelling 403 STEP_WRITER after the warning and before any write (steps.go:381-391); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
+      "noControl": "Only the issue's Legion daemon writes its records: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:276-297) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon refuses every lone-CR spelling 403 STEP_WRITER after the warning and before any write (steps.go:381-391); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -5407,7 +5407,7 @@
       "warningSince": "",
       "effects": ["workflow_nodes", "workflow_tuples"],
       "control": null,
-      "noControl": "Only the issue's Legion daemon writes its records: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:273-294) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon refuses every lone-CR spelling 403 STEP_WRITER after the warning and before any write (steps.go:381-391); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
+      "noControl": "Only the issue's Legion daemon writes its records: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:276-297) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon refuses every lone-CR spelling 403 STEP_WRITER after the warning and before any write (steps.go:381-391); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -5575,7 +5575,7 @@
       "ordinary": { "status": 200 },
       "boundary": "project_controller.go putProjectController",
       "via": ["requestWriter", "recordedActor", "bearerSessionActor"],
-      "notes": "An unbound body actor can never be the daemon (project_controller.go:117-119 needs a credential-proven session), so a non-null session answers 403 ROLE_HOLDER_FORBIDDEN on W; the control and ordinary twin send session null, the manual clear (:120,136-142)."
+      "notes": "An unbound body actor can never be the daemon (project_controller.go:116-118 needs a credential-proven session), so a non-null session answers 403 ROLE_HOLDER_FORBIDDEN on W; the control and ordinary twin send session null, the manual clear (:119,143-149)."
     },
     {
       "id": "r01-post-api-v1-projects-actor-id",
@@ -5899,7 +5899,7 @@
       "warningSince": "",
       "effects": ["workflow_nodes", "workflow_tuples", "request_keys"],
       "control": null,
-      "noControl": "Only the issue's Legion daemon writes its records: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:273-294) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon refuses every lone-CR spelling 403 STEP_WRITER after the warning and before any write (steps.go:381-391); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
+      "noControl": "Only the issue's Legion daemon writes its records: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:276-297) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon refuses every lone-CR spelling 403 STEP_WRITER after the warning and before any write (steps.go:381-391); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -5959,7 +5959,7 @@
       "warningSince": "",
       "effects": ["workflow_nodes", "workflow_tuples", "request_keys"],
       "control": null,
-      "noControl": "Only the issue's Legion daemon writes its records: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:273-294) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon refuses every lone-CR spelling 403 STEP_WRITER after the warning and before any write (steps.go:381-391); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
+      "noControl": "Only the issue's Legion daemon writes its records: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:276-297) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon refuses every lone-CR spelling 403 STEP_WRITER after the warning and before any write (steps.go:381-391); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -6019,7 +6019,7 @@
       "warningSince": "",
       "effects": ["workflow_nodes", "workflow_tuples", "request_keys"],
       "control": null,
-      "noControl": "Only the issue's Legion daemon writes its records: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:273-294) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon refuses every lone-CR spelling 403 STEP_WRITER after the warning and before any write (steps.go:381-391); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
+      "noControl": "Only the issue's Legion daemon writes its records: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:276-297) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon refuses every lone-CR spelling 403 STEP_WRITER after the warning and before any write (steps.go:381-391); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -6079,7 +6079,7 @@
       "warningSince": "",
       "effects": ["workflow_nodes", "workflow_tuples", "request_keys"],
       "control": null,
-      "noControl": "Only the issue's Legion daemon writes its records: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:273-294) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon refuses every lone-CR spelling 403 STEP_WRITER after the warning and before any write (steps.go:381-391); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
+      "noControl": "Only the issue's Legion daemon writes its records: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:276-297) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon refuses every lone-CR spelling 403 STEP_WRITER after the warning and before any write (steps.go:381-391); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -6139,7 +6139,7 @@
       "warningSince": "",
       "effects": ["workflow_nodes", "workflow_tuples", "request_keys"],
       "control": null,
-      "noControl": "Only the issue's Legion daemon writes its records: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:273-294) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon refuses every lone-CR spelling 403 STEP_WRITER after the warning and before any write (steps.go:381-391); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
+      "noControl": "Only the issue's Legion daemon writes its records: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:276-297) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon refuses every lone-CR spelling 403 STEP_WRITER after the warning and before any write (steps.go:381-391); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -6307,7 +6307,7 @@
       "ordinary": { "status": 200 },
       "boundary": "project_controller.go putProjectController",
       "via": ["requestWriter", "recordedActor", "bearerSessionActor"],
-      "notes": "An unbound body actor can never be the daemon (project_controller.go:117-119 needs a credential-proven session), so a non-null session answers 403 ROLE_HOLDER_FORBIDDEN on W; the control and ordinary twin send session null, the manual clear (:120,136-142)."
+      "notes": "An unbound body actor can never be the daemon (project_controller.go:116-118 needs a credential-proven session), so a non-null session answers 403 ROLE_HOLDER_FORBIDDEN on W; the control and ordinary twin send session null, the manual clear (:119,143-149)."
     },
     {
       "id": "r01-post-api-v2-projects-actor-id",
@@ -6852,7 +6852,7 @@
       "ordinary": { "status": 200 },
       "boundary": "v2_projects.go patchProjectV2",
       "via": ["requireActor", "actorFrom", "recordedActor", "bearerSessionActor"],
-      "notes": "Only when the body names no default_assignee and does not set proven_sessions false (v2_projects.go:244-248)."
+      "notes": "Only when the body names no default_assignee and does not set proven_sessions false (v2_projects.go:240-244)."
     },
     {
       "id": "r01-post-api-v1-issues-key-nodes-id-findings-actor-id",
@@ -7751,9 +7751,9 @@
         "warningStatus": 404,
         "warningCode": "SUBSCRIBER_NOT_FOUND",
         "needsCapture": false,
-        "dependency": "The branch is reached only when the resolved body session equals the raw path session_id (subscribers.go:391-395, no trim), so the control sends the same lone-CR value in the path and the body. unsubscribeSession then sends that raw path value to the listener's Interest call (subscribers.go:599-600; ErrNotFound -> finishPendingRemoval, other listener errors -> writeEnvoyError). Captures decide whether W accepts it; if W's actual answer refuses, the entry becomes noControl with that evidence, never a pass."
+        "dependency": "The branch is reached only when the resolved body session equals the raw path session_id (subscribers.go:412-416, no trim), so the control sends the same lone-CR value in the path and the body. unsubscribeSession then sends that raw path value to the listener's Interest call (subscribers.go:620-621; ErrNotFound -> finishPendingRemoval, other listener errors -> writeEnvoyError). Captures decide whether W accepts it; if W's actual answer refuses, the entry becomes noControl with that evidence, never a pass."
       },
-      "noControl": "No accepted control exists. W 6cece6d2 has no admission arm for this credential: unsubscribeIssueSession requires actingPerson (subscribers.go:188-195 at W), which refuses a credential without the person scope 403 OAUTH_SCOPE_REQUIRED (server.go:2379-2381 at W); that 403 is historical evidence, not accepted W success. B admits the own-session branch (subscribers.go:394), then the listener's Interest read refuses the lone-CR key with 400 (cmd/listener/api.go:2578,2589-2590,259-260), which the client maps to ErrNotFound (envoy/client.go:824-826); with no removal pending, finishPendingRemoval answers 404 SUBSCRIBER_NOT_FOUND (subscribers.go:567-575), observed in the cold, no-pending state on a directly built B 9e78cb99 (run 20261213T235933Z-bca6fc2ee721-2bef, manifest sha256 b6f16e27d2b0ef457c98cde4c6fc095ccc8b25f90163686e183f6291cdeacf57). No fresh request reaches a pending-removal 204: a pending removal needs a listener interest under the lone-CR key, which the listener cannot store. The listener-answered and pending-removal states are not constructed. No control is claimed (dispatch://LINUX-3242/comment/c4afae50-8d3c-4497-b59a-03c764343ab7).",
+      "noControl": "No accepted control exists. W 6cece6d2 has no admission arm for this credential: unsubscribeIssueSession requires actingPerson (subscribers.go:188-195 at W), which refuses a credential without the person scope 403 OAUTH_SCOPE_REQUIRED (server.go:2379-2381 at W); that 403 is historical evidence, not accepted W success. B admits the own-session branch (subscribers.go:415), then the listener's Interest read refuses the lone-CR key with 400 (cmd/listener/api.go:2622,2633-2634,270-271), which the client maps to ErrNotFound (envoy/client.go:841-843); with no removal pending, finishPendingRemoval answers 404 SUBSCRIBER_NOT_FOUND (subscribers.go:588-596), observed in the cold, no-pending state on a directly built B 9e78cb99 (run 20261213T235933Z-bca6fc2ee721-2bef, manifest sha256 b6f16e27d2b0ef457c98cde4c6fc095ccc8b25f90163686e183f6291cdeacf57). No fresh request reaches a pending-removal 204: a pending removal needs a listener interest under the lone-CR key, which the listener cannot store. The listener-answered and pending-removal states are not constructed. No control is claimed (dispatch://LINUX-3242/comment/c4afae50-8d3c-4497-b59a-03c764343ab7).",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -7767,7 +7767,7 @@
       ],
       "ordinary": { "status": 204 },
       "boundary": "subscribers.go subscriptionRemover",
-      "via": ["subscriptionRemover", "subscribers.go:392", "bearerSessionActor"],
+      "via": ["subscriptionRemover", "subscribers.go:413", "bearerSessionActor"],
       "notes": "New at 9bc7b53328d (#6519)."
     },
     {
@@ -7792,7 +7792,7 @@
         "listener:unsubscribe"
       ],
       "control": null,
-      "noControl": "A credential without the person scope whose resolved session differs from the path is refused 403 OAUTH_SCOPE_REQUIRED after the warning (subscribers.go:408-412); the warning build accepts no form. Compat under plan v27 Decision 5: the refusal reads only the credential's scope and the request's path and body sessions, and refuses every lone-CR form on this branch.",
+      "noControl": "A credential without the person scope whose resolved session differs from the path is refused 403 OAUTH_SCOPE_REQUIRED after the warning (subscribers.go:429-433); the warning build accepts no form. Compat under plan v27 Decision 5: the refusal reads only the credential's scope and the request's path and body sessions, and refuses every lone-CR form on this branch.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -7827,7 +7827,7 @@
       ],
       "ordinary": { "status": 403 },
       "boundary": "subscribers.go subscriptionRemover",
-      "via": ["subscriptionRemover", "subscribers.go:392", "bearerSessionActor"]
+      "via": ["subscriptionRemover", "subscribers.go:413", "bearerSessionActor"]
     },
     {
       "id": "r01-delete-api-v2-issues-key-subscribers-session-id-actor-id-own-session",
@@ -7857,9 +7857,9 @@
         "warningStatus": 404,
         "warningCode": "SUBSCRIBER_NOT_FOUND",
         "needsCapture": false,
-        "dependency": "The branch is reached only when the resolved body session equals the raw path session_id (subscribers.go:391-395, no trim), so the control sends the same lone-CR value in the path and the body. unsubscribeSession then sends that raw path value to the listener's Interest call (subscribers.go:599-600; ErrNotFound -> finishPendingRemoval, other listener errors -> writeEnvoyError). Captures decide whether W accepts it; if W's actual answer refuses, the entry becomes noControl with that evidence, never a pass."
+        "dependency": "The branch is reached only when the resolved body session equals the raw path session_id (subscribers.go:412-416, no trim), so the control sends the same lone-CR value in the path and the body. unsubscribeSession then sends that raw path value to the listener's Interest call (subscribers.go:620-621; ErrNotFound -> finishPendingRemoval, other listener errors -> writeEnvoyError). Captures decide whether W accepts it; if W's actual answer refuses, the entry becomes noControl with that evidence, never a pass."
       },
-      "noControl": "No accepted control exists. W 6cece6d2 has no admission arm for this credential: unsubscribeIssueSessionV2 requires actingPerson (v2_issues.go:1162-1166 at W), which refuses a credential without the person scope 403 OAUTH_SCOPE_REQUIRED (server.go:2379-2381 at W); that 403 is historical evidence, not accepted W success. B admits the own-session branch (subscribers.go:394), then the listener's Interest read refuses the lone-CR key with 400 (cmd/listener/api.go:2578,2589-2590,259-260), which the client maps to ErrNotFound (envoy/client.go:824-826); with no removal pending, finishPendingRemoval answers 404 SUBSCRIBER_NOT_FOUND (subscribers.go:567-575), observed in the cold, no-pending state on a directly built B 9e78cb99 (run 20261213T235933Z-bca6fc2ee721-2bef, manifest sha256 b6f16e27d2b0ef457c98cde4c6fc095ccc8b25f90163686e183f6291cdeacf57). The observed cases sent no Idempotency-Key; a keyed request can store that 404 after the key claim. No fresh request reaches a pending-removal 204: a pending removal needs a listener interest under the lone-CR key, which the listener cannot store. The listener-answered and pending-removal states are not constructed. No control is claimed (dispatch://LINUX-3242/comment/c4afae50-8d3c-4497-b59a-03c764343ab7).",
+      "noControl": "No accepted control exists. W 6cece6d2 has no admission arm for this credential: unsubscribeIssueSessionV2 requires actingPerson (v2_issues.go:1162-1166 at W), which refuses a credential without the person scope 403 OAUTH_SCOPE_REQUIRED (server.go:2379-2381 at W); that 403 is historical evidence, not accepted W success. B admits the own-session branch (subscribers.go:415), then the listener's Interest read refuses the lone-CR key with 400 (cmd/listener/api.go:2622,2633-2634,270-271), which the client maps to ErrNotFound (envoy/client.go:841-843); with no removal pending, finishPendingRemoval answers 404 SUBSCRIBER_NOT_FOUND (subscribers.go:588-596), observed in the cold, no-pending state on a directly built B 9e78cb99 (run 20261213T235933Z-bca6fc2ee721-2bef, manifest sha256 b6f16e27d2b0ef457c98cde4c6fc095ccc8b25f90163686e183f6291cdeacf57). The observed cases sent no Idempotency-Key; a keyed request can store that 404 after the key claim. No fresh request reaches a pending-removal 204: a pending removal needs a listener interest under the lone-CR key, which the listener cannot store. The listener-answered and pending-removal states are not constructed. No control is claimed (dispatch://LINUX-3242/comment/c4afae50-8d3c-4497-b59a-03c764343ab7).",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -7873,7 +7873,7 @@
       ],
       "ordinary": { "status": 204 },
       "boundary": "subscribers.go subscriptionRemover",
-      "via": ["subscriptionRemover", "subscribers.go:392", "bearerSessionActor"],
+      "via": ["subscriptionRemover", "subscribers.go:413", "bearerSessionActor"],
       "notes": "New at 9bc7b53328d (#6519)."
     },
     {
@@ -7899,7 +7899,7 @@
         "request_keys"
       ],
       "control": null,
-      "noControl": "A credential without the person scope whose resolved session differs from the path is refused 403 OAUTH_SCOPE_REQUIRED after the warning (subscribers.go:408-412); the warning build accepts no form. Compat under plan v27 Decision 5: the refusal reads only the credential's scope and the request's path and body sessions, and refuses every lone-CR form on this branch.",
+      "noControl": "A credential without the person scope whose resolved session differs from the path is refused 403 OAUTH_SCOPE_REQUIRED after the warning (subscribers.go:429-433); the warning build accepts no form. Compat under plan v27 Decision 5: the refusal reads only the credential's scope and the request's path and body sessions, and refuses every lone-CR form on this branch.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -7934,7 +7934,7 @@
       ],
       "ordinary": { "status": 403 },
       "boundary": "subscribers.go subscriptionRemover",
-      "via": ["subscriptionRemover", "subscribers.go:392", "bearerSessionActor"]
+      "via": ["subscriptionRemover", "subscribers.go:413", "bearerSessionActor"]
     },
     {
       "id": "r01-delete-api-v1-artifacts-id-subscribers-session-id-actor-id-own-session",
@@ -7963,9 +7963,9 @@
         "warningStatus": 404,
         "warningCode": "SUBSCRIBER_NOT_FOUND",
         "needsCapture": false,
-        "dependency": "The branch is reached only when the resolved body session equals the raw path session_id (subscribers.go:391-395, no trim), so the control sends the same lone-CR value in the path and the body. unsubscribeSession then sends that raw path value to the listener's Interest call (subscribers.go:599-600; ErrNotFound -> finishPendingRemoval, other listener errors -> writeEnvoyError). Captures decide whether W accepts it; if W's actual answer refuses, the entry becomes noControl with that evidence, never a pass."
+        "dependency": "The branch is reached only when the resolved body session equals the raw path session_id (subscribers.go:412-416, no trim), so the control sends the same lone-CR value in the path and the body. unsubscribeSession then sends that raw path value to the listener's Interest call (subscribers.go:620-621; ErrNotFound -> finishPendingRemoval, other listener errors -> writeEnvoyError). Captures decide whether W accepts it; if W's actual answer refuses, the entry becomes noControl with that evidence, never a pass."
       },
-      "noControl": "No accepted control exists. W 6cece6d2 has no admission arm for this credential: unsubscribeArtifactSession requires actingPerson (subscribers.go:197-208 at W), which refuses a credential without the person scope 403 OAUTH_SCOPE_REQUIRED (server.go:2379-2381 at W); that 403 is historical evidence, not accepted W success. B admits the own-session branch (subscribers.go:394), then the listener's Interest read refuses the lone-CR key with 400 (cmd/listener/api.go:2578,2589-2590,259-260), which the client maps to ErrNotFound (envoy/client.go:824-826); with no removal pending, finishPendingRemoval answers 404 SUBSCRIBER_NOT_FOUND (subscribers.go:567-575), observed in the cold, no-pending state on a directly built B 9e78cb99 (run 20261213T235933Z-bca6fc2ee721-2bef, manifest sha256 b6f16e27d2b0ef457c98cde4c6fc095ccc8b25f90163686e183f6291cdeacf57). No fresh request reaches a pending-removal 204: a pending removal needs a listener interest under the lone-CR key, which the listener cannot store. The listener-answered and pending-removal states are not constructed. No control is claimed (dispatch://LINUX-3242/comment/c4afae50-8d3c-4497-b59a-03c764343ab7).",
+      "noControl": "No accepted control exists. W 6cece6d2 has no admission arm for this credential: unsubscribeArtifactSession requires actingPerson (subscribers.go:197-208 at W), which refuses a credential without the person scope 403 OAUTH_SCOPE_REQUIRED (server.go:2379-2381 at W); that 403 is historical evidence, not accepted W success. B admits the own-session branch (subscribers.go:415), then the listener's Interest read refuses the lone-CR key with 400 (cmd/listener/api.go:2622,2633-2634,270-271), which the client maps to ErrNotFound (envoy/client.go:841-843); with no removal pending, finishPendingRemoval answers 404 SUBSCRIBER_NOT_FOUND (subscribers.go:588-596), observed in the cold, no-pending state on a directly built B 9e78cb99 (run 20261213T235933Z-bca6fc2ee721-2bef, manifest sha256 b6f16e27d2b0ef457c98cde4c6fc095ccc8b25f90163686e183f6291cdeacf57). No fresh request reaches a pending-removal 204: a pending removal needs a listener interest under the lone-CR key, which the listener cannot store. The listener-answered and pending-removal states are not constructed. No control is claimed (dispatch://LINUX-3242/comment/c4afae50-8d3c-4497-b59a-03c764343ab7).",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -7979,7 +7979,7 @@
       ],
       "ordinary": { "status": 204 },
       "boundary": "subscribers.go subscriptionRemover",
-      "via": ["subscriptionRemover", "subscribers.go:392", "bearerSessionActor"],
+      "via": ["subscriptionRemover", "subscribers.go:413", "bearerSessionActor"],
       "notes": "New at 9bc7b53328d (#6519)."
     },
     {
@@ -8004,7 +8004,7 @@
         "listener:unsubscribe"
       ],
       "control": null,
-      "noControl": "A credential without the person scope whose resolved session differs from the path is refused 403 OAUTH_SCOPE_REQUIRED after the warning (subscribers.go:408-412); the warning build accepts no form. Compat under plan v27 Decision 5: the refusal reads only the credential's scope and the request's path and body sessions, and refuses every lone-CR form on this branch.",
+      "noControl": "A credential without the person scope whose resolved session differs from the path is refused 403 OAUTH_SCOPE_REQUIRED after the warning (subscribers.go:429-433); the warning build accepts no form. Compat under plan v27 Decision 5: the refusal reads only the credential's scope and the request's path and body sessions, and refuses every lone-CR form on this branch.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -8039,7 +8039,7 @@
       ],
       "ordinary": { "status": 403 },
       "boundary": "subscribers.go subscriptionRemover",
-      "via": ["subscriptionRemover", "subscribers.go:392", "bearerSessionActor"]
+      "via": ["subscriptionRemover", "subscribers.go:413", "bearerSessionActor"]
     },
     {
       "id": "r01-delete-api-v2-artifacts-id-subscribers-session-id-actor-id-own-session",
@@ -8069,9 +8069,9 @@
         "warningStatus": 404,
         "warningCode": "SUBSCRIBER_NOT_FOUND",
         "needsCapture": false,
-        "dependency": "The branch is reached only when the resolved body session equals the raw path session_id (subscribers.go:391-395, no trim), so the control sends the same lone-CR value in the path and the body. unsubscribeSession then sends that raw path value to the listener's Interest call (subscribers.go:599-600; ErrNotFound -> finishPendingRemoval, other listener errors -> writeEnvoyError). Captures decide whether W accepts it; if W's actual answer refuses, the entry becomes noControl with that evidence, never a pass."
+        "dependency": "The branch is reached only when the resolved body session equals the raw path session_id (subscribers.go:412-416, no trim), so the control sends the same lone-CR value in the path and the body. unsubscribeSession then sends that raw path value to the listener's Interest call (subscribers.go:620-621; ErrNotFound -> finishPendingRemoval, other listener errors -> writeEnvoyError). Captures decide whether W accepts it; if W's actual answer refuses, the entry becomes noControl with that evidence, never a pass."
       },
-      "noControl": "No accepted control exists. W 6cece6d2 has no admission arm for this credential: its v2 route runs unsubscribeArtifactSession, which requires actingPerson (subscribers.go:197-208 at W) and refuses a credential without the person scope 403 OAUTH_SCOPE_REQUIRED (server.go:2379-2381 at W); that 403 is historical evidence, not accepted W success. B admits the own-session branch (subscribers.go:394), then the listener's Interest read refuses the lone-CR key with 400 (cmd/listener/api.go:2578,2589-2590,259-260), which the client maps to ErrNotFound (envoy/client.go:824-826); with no removal pending, finishPendingRemoval answers 404 SUBSCRIBER_NOT_FOUND (subscribers.go:567-575), observed in the cold, no-pending state on a directly built B 9e78cb99 (run 20261213T235933Z-bca6fc2ee721-2bef, manifest sha256 b6f16e27d2b0ef457c98cde4c6fc095ccc8b25f90163686e183f6291cdeacf57). The observed cases sent no Idempotency-Key; a keyed request can store that 404 after the key claim. No fresh request reaches a pending-removal 204: a pending removal needs a listener interest under the lone-CR key, which the listener cannot store. The listener-answered and pending-removal states are not constructed. No control is claimed (dispatch://LINUX-3242/comment/c4afae50-8d3c-4497-b59a-03c764343ab7).",
+      "noControl": "No accepted control exists. W 6cece6d2 has no admission arm for this credential: its v2 route runs unsubscribeArtifactSession, which requires actingPerson (subscribers.go:197-208 at W) and refuses a credential without the person scope 403 OAUTH_SCOPE_REQUIRED (server.go:2379-2381 at W); that 403 is historical evidence, not accepted W success. B admits the own-session branch (subscribers.go:415), then the listener's Interest read refuses the lone-CR key with 400 (cmd/listener/api.go:2622,2633-2634,270-271), which the client maps to ErrNotFound (envoy/client.go:841-843); with no removal pending, finishPendingRemoval answers 404 SUBSCRIBER_NOT_FOUND (subscribers.go:588-596), observed in the cold, no-pending state on a directly built B 9e78cb99 (run 20261213T235933Z-bca6fc2ee721-2bef, manifest sha256 b6f16e27d2b0ef457c98cde4c6fc095ccc8b25f90163686e183f6291cdeacf57). The observed cases sent no Idempotency-Key; a keyed request can store that 404 after the key claim. No fresh request reaches a pending-removal 204: a pending removal needs a listener interest under the lone-CR key, which the listener cannot store. The listener-answered and pending-removal states are not constructed. No control is claimed (dispatch://LINUX-3242/comment/c4afae50-8d3c-4497-b59a-03c764343ab7).",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -8085,7 +8085,7 @@
       ],
       "ordinary": { "status": 204 },
       "boundary": "subscribers.go subscriptionRemover",
-      "via": ["subscriptionRemover", "subscribers.go:392", "bearerSessionActor"],
+      "via": ["subscriptionRemover", "subscribers.go:413", "bearerSessionActor"],
       "notes": "New at 9bc7b53328d (#6519)."
     },
     {
@@ -8111,7 +8111,7 @@
         "request_keys"
       ],
       "control": null,
-      "noControl": "A credential without the person scope whose resolved session differs from the path is refused 403 OAUTH_SCOPE_REQUIRED after the warning (subscribers.go:408-412); the warning build accepts no form. Compat under plan v27 Decision 5: the refusal reads only the credential's scope and the request's path and body sessions, and refuses every lone-CR form on this branch.",
+      "noControl": "A credential without the person scope whose resolved session differs from the path is refused 403 OAUTH_SCOPE_REQUIRED after the warning (subscribers.go:429-433); the warning build accepts no form. Compat under plan v27 Decision 5: the refusal reads only the credential's scope and the request's path and body sessions, and refuses every lone-CR form on this branch.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -8146,7 +8146,7 @@
       ],
       "ordinary": { "status": 403 },
       "boundary": "subscribers.go subscriptionRemover",
-      "via": ["subscriptionRemover", "subscribers.go:392", "bearerSessionActor"]
+      "via": ["subscriptionRemover", "subscribers.go:413", "bearerSessionActor"]
     },
     {
       "id": "r01-patch-api-v1-artifacts-id-actor-id",
@@ -8576,7 +8576,7 @@
       "warningSince": "",
       "effects": ["agent_tokens", "request_keys"],
       "control": null,
-      "noControl": "No broker-issued token reaches this branch's ?session read: POST /api/v1/me/agent-tokens needs person and approve, route_api_v1_me_agent-tokens+post.go:16,19 (CreatesCredential; OAuthScopes person+approve; no ApproveOnly). An ordinary person-scoped broker token holds person alone and a consented token never holds approve (broker_token.go:90,315-325), so gateRouteScopes refuses both (server.go:1998-2011); an approve-only token is refused 403 APPROVE_ONLY_TOKEN on a route that is not ApproveOnly (refuseLimitedToken, server.go:2090; approveList stamps only the /api/v1 ApproveOnly declarations and their successors, approve_policy.go:79-87,136-178); a confirmed box sign-in token is refused 403 BROWSER_SIGN_IN_REQUIRED on a CreatesCredential route (server.go:2094). The runtime guard still applies to the branch.",
+      "noControl": "No broker-issued token reaches this branch's ?session read: POST /api/v1/me/agent-tokens needs person and approve, route_api_v1_me_agent-tokens+post.go:16,19 (CreatesCredential; OAuthScopes person+approve; no ApproveOnly). An ordinary person-scoped broker token holds person alone and a consented token never holds approve (broker_token.go:90,318-328), so gateRouteScopes refuses both (server.go:2222-2235); an approve-only token is refused 403 APPROVE_ONLY_TOKEN on a route that is not ApproveOnly (refuseLimitedToken, server.go:2090; approveList stamps only the /api/v1 ApproveOnly declarations and their successors, approve_policy.go:79-87,136-178); a confirmed box sign-in token is refused 403 BROWSER_SIGN_IN_REQUIRED on a CreatesCredential route (server.go:2094). The runtime guard still applies to the branch.",
       "answeredBy": {},
       "unreachable": true,
       "compat": [
@@ -8610,7 +8610,7 @@
       "warningSince": "",
       "effects": ["agent_tokens", "request_keys"],
       "control": null,
-      "noControl": "No broker-issued token reaches this branch's ?session read: POST /api/v1/me/agent-tokens needs person and approve, route_api_v1_me_agent-tokens+post.go:16,19 (CreatesCredential; OAuthScopes person+approve; no ApproveOnly). An ordinary person-scoped broker token holds person alone and a consented token never holds approve (broker_token.go:90,315-325), so gateRouteScopes refuses both (server.go:1998-2011); an approve-only token is refused 403 APPROVE_ONLY_TOKEN on a route that is not ApproveOnly (refuseLimitedToken, server.go:2090; approveList stamps only the /api/v1 ApproveOnly declarations and their successors, approve_policy.go:79-87,136-178); a confirmed box sign-in token is refused 403 BROWSER_SIGN_IN_REQUIRED on a CreatesCredential route (server.go:2094). The runtime guard still applies to the branch.",
+      "noControl": "No broker-issued token reaches this branch's ?session read: POST /api/v1/me/agent-tokens needs person and approve, route_api_v1_me_agent-tokens+post.go:16,19 (CreatesCredential; OAuthScopes person+approve; no ApproveOnly). An ordinary person-scoped broker token holds person alone and a consented token never holds approve (broker_token.go:90,318-328), so gateRouteScopes refuses both (server.go:2222-2235); an approve-only token is refused 403 APPROVE_ONLY_TOKEN on a route that is not ApproveOnly (refuseLimitedToken, server.go:2090; approveList stamps only the /api/v1 ApproveOnly declarations and their successors, approve_policy.go:79-87,136-178); a confirmed box sign-in token is refused 403 BROWSER_SIGN_IN_REQUIRED on a CreatesCredential route (server.go:2094). The runtime guard still applies to the branch.",
       "answeredBy": {},
       "unreachable": true,
       "compat": [
@@ -8688,7 +8688,7 @@
       "warningSince": "",
       "effects": ["agent_tokens", "request_keys"],
       "control": null,
-      "noControl": "No broker-issued token reaches this branch's ?session read: PATCH /api/v1/me/agent-tokens/{id} needs person and approve, route_api_v1_me_agent-tokens_{id}+patch.go:16,20 (CreatesCredential; OAuthScopes person+approve; no ApproveOnly). An ordinary person-scoped broker token holds person alone and a consented token never holds approve (broker_token.go:90,315-325), so gateRouteScopes refuses both (server.go:1998-2011); an approve-only token is refused 403 APPROVE_ONLY_TOKEN on a route that is not ApproveOnly (refuseLimitedToken, server.go:2090; approveList stamps only the /api/v1 ApproveOnly declarations and their successors, approve_policy.go:79-87,136-178); a confirmed box sign-in token is refused 403 BROWSER_SIGN_IN_REQUIRED on a CreatesCredential route (server.go:2094). The runtime guard still applies to the branch.",
+      "noControl": "No broker-issued token reaches this branch's ?session read: PATCH /api/v1/me/agent-tokens/{id} needs person and approve, route_api_v1_me_agent-tokens_{id}+patch.go:16,20 (CreatesCredential; OAuthScopes person+approve; no ApproveOnly). An ordinary person-scoped broker token holds person alone and a consented token never holds approve (broker_token.go:90,318-328), so gateRouteScopes refuses both (server.go:2222-2235); an approve-only token is refused 403 APPROVE_ONLY_TOKEN on a route that is not ApproveOnly (refuseLimitedToken, server.go:2090; approveList stamps only the /api/v1 ApproveOnly declarations and their successors, approve_policy.go:79-87,136-178); a confirmed box sign-in token is refused 403 BROWSER_SIGN_IN_REQUIRED on a CreatesCredential route (server.go:2094). The runtime guard still applies to the branch.",
       "answeredBy": {},
       "unreachable": true,
       "compat": [
@@ -8722,7 +8722,7 @@
       "warningSince": "",
       "effects": ["agent_tokens", "request_keys"],
       "control": null,
-      "noControl": "No broker-issued token reaches this branch's ?session read: PATCH /api/v1/me/agent-tokens/{id} needs person and approve, route_api_v1_me_agent-tokens_{id}+patch.go:16,20 (CreatesCredential; OAuthScopes person+approve; no ApproveOnly). An ordinary person-scoped broker token holds person alone and a consented token never holds approve (broker_token.go:90,315-325), so gateRouteScopes refuses both (server.go:1998-2011); an approve-only token is refused 403 APPROVE_ONLY_TOKEN on a route that is not ApproveOnly (refuseLimitedToken, server.go:2090; approveList stamps only the /api/v1 ApproveOnly declarations and their successors, approve_policy.go:79-87,136-178); a confirmed box sign-in token is refused 403 BROWSER_SIGN_IN_REQUIRED on a CreatesCredential route (server.go:2094). The runtime guard still applies to the branch.",
+      "noControl": "No broker-issued token reaches this branch's ?session read: PATCH /api/v1/me/agent-tokens/{id} needs person and approve, route_api_v1_me_agent-tokens_{id}+patch.go:16,20 (CreatesCredential; OAuthScopes person+approve; no ApproveOnly). An ordinary person-scoped broker token holds person alone and a consented token never holds approve (broker_token.go:90,318-328), so gateRouteScopes refuses both (server.go:2222-2235); an approve-only token is refused 403 APPROVE_ONLY_TOKEN on a route that is not ApproveOnly (refuseLimitedToken, server.go:2090; approveList stamps only the /api/v1 ApproveOnly declarations and their successors, approve_policy.go:79-87,136-178); a confirmed box sign-in token is refused 403 BROWSER_SIGN_IN_REQUIRED on a CreatesCredential route (server.go:2094). The runtime guard still applies to the branch.",
       "answeredBy": {},
       "unreachable": true,
       "compat": [
@@ -9568,7 +9568,7 @@
       "warningSince": "",
       "effects": ["agent_tokens", "request_keys"],
       "control": null,
-      "noControl": "No broker-issued token reaches this branch's ?session read: POST /api/v2/me/agent-tokens needs person and approve, route_api_v2_me_agent-tokens+post.go:12,26 (CreatesCredential; OAuthScopes v2SettlesScope = person+approve, routes_table.go:203; its /api/v1 predecessor is not ApproveOnly, so approveList stamps nothing on it). An ordinary person-scoped broker token holds person alone and a consented token never holds approve (broker_token.go:90,315-325), so gateRouteScopes refuses both (server.go:1998-2011); an approve-only token is refused 403 APPROVE_ONLY_TOKEN on a route that is not ApproveOnly (refuseLimitedToken, server.go:2090; approveList stamps only the /api/v1 ApproveOnly declarations and their successors, approve_policy.go:79-87,136-178); a confirmed box sign-in token is refused 403 BROWSER_SIGN_IN_REQUIRED on a CreatesCredential route (server.go:2094). The runtime guard still applies to the branch.",
+      "noControl": "No broker-issued token reaches this branch's ?session read: POST /api/v2/me/agent-tokens needs person and approve, route_api_v2_me_agent-tokens+post.go:12,26 (CreatesCredential; OAuthScopes v2SettlesScope = person+approve, routes_table.go:210; its /api/v1 predecessor is not ApproveOnly, so approveList stamps nothing on it). An ordinary person-scoped broker token holds person alone and a consented token never holds approve (broker_token.go:90,318-328), so gateRouteScopes refuses both (server.go:2222-2235); an approve-only token is refused 403 APPROVE_ONLY_TOKEN on a route that is not ApproveOnly (refuseLimitedToken, server.go:2090; approveList stamps only the /api/v1 ApproveOnly declarations and their successors, approve_policy.go:79-87,136-178); a confirmed box sign-in token is refused 403 BROWSER_SIGN_IN_REQUIRED on a CreatesCredential route (server.go:2094). The runtime guard still applies to the branch.",
       "answeredBy": {},
       "unreachable": true,
       "compat": [
@@ -9602,7 +9602,7 @@
       "warningSince": "",
       "effects": ["agent_tokens", "request_keys"],
       "control": null,
-      "noControl": "No broker-issued token reaches this branch's ?session read: POST /api/v2/me/agent-tokens needs person and approve, route_api_v2_me_agent-tokens+post.go:12,26 (CreatesCredential; OAuthScopes v2SettlesScope = person+approve, routes_table.go:203; its /api/v1 predecessor is not ApproveOnly, so approveList stamps nothing on it). An ordinary person-scoped broker token holds person alone and a consented token never holds approve (broker_token.go:90,315-325), so gateRouteScopes refuses both (server.go:1998-2011); an approve-only token is refused 403 APPROVE_ONLY_TOKEN on a route that is not ApproveOnly (refuseLimitedToken, server.go:2090; approveList stamps only the /api/v1 ApproveOnly declarations and their successors, approve_policy.go:79-87,136-178); a confirmed box sign-in token is refused 403 BROWSER_SIGN_IN_REQUIRED on a CreatesCredential route (server.go:2094). The runtime guard still applies to the branch.",
+      "noControl": "No broker-issued token reaches this branch's ?session read: POST /api/v2/me/agent-tokens needs person and approve, route_api_v2_me_agent-tokens+post.go:12,26 (CreatesCredential; OAuthScopes v2SettlesScope = person+approve, routes_table.go:210; its /api/v1 predecessor is not ApproveOnly, so approveList stamps nothing on it). An ordinary person-scoped broker token holds person alone and a consented token never holds approve (broker_token.go:90,318-328), so gateRouteScopes refuses both (server.go:2222-2235); an approve-only token is refused 403 APPROVE_ONLY_TOKEN on a route that is not ApproveOnly (refuseLimitedToken, server.go:2090; approveList stamps only the /api/v1 ApproveOnly declarations and their successors, approve_policy.go:79-87,136-178); a confirmed box sign-in token is refused 403 BROWSER_SIGN_IN_REQUIRED on a CreatesCredential route (server.go:2094). The runtime guard still applies to the branch.",
       "answeredBy": {},
       "unreachable": true,
       "compat": [
@@ -9680,7 +9680,7 @@
       "warningSince": "",
       "effects": ["agent_tokens", "request_keys"],
       "control": null,
-      "noControl": "No broker-issued token reaches this branch's ?session read: PATCH /api/v2/me/agent-tokens/{id} needs person and approve, route_api_v2_me_agent-tokens_{id}+patch.go:13,26 (CreatesCredential; OAuthScopes v2SettlesScope = person+approve, routes_table.go:203; its /api/v1 predecessor is not ApproveOnly, so approveList stamps nothing on it). An ordinary person-scoped broker token holds person alone and a consented token never holds approve (broker_token.go:90,315-325), so gateRouteScopes refuses both (server.go:1998-2011); an approve-only token is refused 403 APPROVE_ONLY_TOKEN on a route that is not ApproveOnly (refuseLimitedToken, server.go:2090; approveList stamps only the /api/v1 ApproveOnly declarations and their successors, approve_policy.go:79-87,136-178); a confirmed box sign-in token is refused 403 BROWSER_SIGN_IN_REQUIRED on a CreatesCredential route (server.go:2094). The runtime guard still applies to the branch.",
+      "noControl": "No broker-issued token reaches this branch's ?session read: PATCH /api/v2/me/agent-tokens/{id} needs person and approve, route_api_v2_me_agent-tokens_{id}+patch.go:13,26 (CreatesCredential; OAuthScopes v2SettlesScope = person+approve, routes_table.go:210; its /api/v1 predecessor is not ApproveOnly, so approveList stamps nothing on it). An ordinary person-scoped broker token holds person alone and a consented token never holds approve (broker_token.go:90,318-328), so gateRouteScopes refuses both (server.go:2222-2235); an approve-only token is refused 403 APPROVE_ONLY_TOKEN on a route that is not ApproveOnly (refuseLimitedToken, server.go:2090; approveList stamps only the /api/v1 ApproveOnly declarations and their successors, approve_policy.go:79-87,136-178); a confirmed box sign-in token is refused 403 BROWSER_SIGN_IN_REQUIRED on a CreatesCredential route (server.go:2094). The runtime guard still applies to the branch.",
       "answeredBy": {},
       "unreachable": true,
       "compat": [
@@ -9714,7 +9714,7 @@
       "warningSince": "",
       "effects": ["agent_tokens", "request_keys"],
       "control": null,
-      "noControl": "No broker-issued token reaches this branch's ?session read: PATCH /api/v2/me/agent-tokens/{id} needs person and approve, route_api_v2_me_agent-tokens_{id}+patch.go:13,26 (CreatesCredential; OAuthScopes v2SettlesScope = person+approve, routes_table.go:203; its /api/v1 predecessor is not ApproveOnly, so approveList stamps nothing on it). An ordinary person-scoped broker token holds person alone and a consented token never holds approve (broker_token.go:90,315-325), so gateRouteScopes refuses both (server.go:1998-2011); an approve-only token is refused 403 APPROVE_ONLY_TOKEN on a route that is not ApproveOnly (refuseLimitedToken, server.go:2090; approveList stamps only the /api/v1 ApproveOnly declarations and their successors, approve_policy.go:79-87,136-178); a confirmed box sign-in token is refused 403 BROWSER_SIGN_IN_REQUIRED on a CreatesCredential route (server.go:2094). The runtime guard still applies to the branch.",
+      "noControl": "No broker-issued token reaches this branch's ?session read: PATCH /api/v2/me/agent-tokens/{id} needs person and approve, route_api_v2_me_agent-tokens_{id}+patch.go:13,26 (CreatesCredential; OAuthScopes v2SettlesScope = person+approve, routes_table.go:210; its /api/v1 predecessor is not ApproveOnly, so approveList stamps nothing on it). An ordinary person-scoped broker token holds person alone and a consented token never holds approve (broker_token.go:90,318-328), so gateRouteScopes refuses both (server.go:2222-2235); an approve-only token is refused 403 APPROVE_ONLY_TOKEN on a route that is not ApproveOnly (refuseLimitedToken, server.go:2090; approveList stamps only the /api/v1 ApproveOnly declarations and their successors, approve_policy.go:79-87,136-178); a confirmed box sign-in token is refused 403 BROWSER_SIGN_IN_REQUIRED on a CreatesCredential route (server.go:2094). The runtime guard still applies to the branch.",
       "answeredBy": {},
       "unreachable": true,
       "compat": [
@@ -11576,7 +11576,7 @@
       "ordinary": { "status": 200 },
       "boundary": "asks.go rewordAsk",
       "via": ["actingPerson"],
-      "notes": "A personal token holding the person scope. rewordAsk resolves the body actor with requireActor first (asks.go:520), so this branch always carries a body session, and actSessionFromBody refuses 403 ACTOR_SESSION_MISMATCH a body session other than the trimmed value (server.go:2464-2466). A CR before or after the value trims away, so leading and trailing pair with a body session that holds no CR; a lone CR alone trims to empty and the act takes the body's session (server.go:2461). interior: an interior CR survives the trim, so the body session that matches it holds the CR too, and row 1's actor.id refusal answers that request first: entry r01-patch-api-v2-asks-id-actor-id-reword-session-writer. interior has no independent control (plan v27 Decision 6)."
+      "notes": "A personal token holding the person scope. rewordAsk resolves the body actor with requireActor first (asks.go:520), so this branch always carries a body session, and actSessionFromBody refuses 403 ACTOR_SESSION_MISMATCH a body session other than the trimmed value (server.go:2702-2704). A CR before or after the value trims away, so leading and trailing pair with a body session that holds no CR; a lone CR alone trims to empty and the act takes the body's session (server.go:2699). interior: an interior CR survives the trim, so the body session that matches it holds the CR too, and row 1's actor.id refusal answers that request first: entry r01-patch-api-v2-asks-id-actor-id-reword-session-writer. interior has no independent control (plan v27 Decision 6)."
     },
     {
       "id": "r02-patch-api-v2-asks-id-q-session-reword-broker-own-session",
@@ -11681,7 +11681,7 @@
       "warningSince": "",
       "effects": ["asks", "events:ask.edited", "request_keys"],
       "control": null,
-      "noControl": "rewordAsk resolves the body actor with requireActor (asks.go:520) before actingPerson and actSessionFromBody (:553-562). A personal token proves no session, so requireActor takes bearerSessionActor's unbound branch (server.go:1879-1882): a lone CR alone is 400 ACTOR_KIND there, and every other lone-CR spelling passes row 1's actor.id check before it reaches the act-session boundary, so row 1's refusal answers that request first: entry r01-patch-api-v2-asks-id-actor-id-reword-session-writer. No independent negative control exists (plan v27 Decision 6).",
+      "noControl": "rewordAsk resolves the body actor with requireActor (asks.go:520) before actingPerson and actSessionFromBody (:553-562). A personal token proves no session, so requireActor takes bearerSessionActor's unbound branch (server.go:2103-2106): a lone CR alone is 400 ACTOR_KIND there, and every other lone-CR spelling passes row 1's actor.id check before it reaches the act-session boundary, so row 1's refusal answers that request first: entry r01-patch-api-v2-asks-id-actor-id-reword-session-writer. No independent negative control exists (plan v27 Decision 6).",
       "answeredBy": {
         "leading": "r01-patch-api-v2-asks-id-actor-id-reword-session-writer",
         "interior": "r01-patch-api-v2-asks-id-actor-id-reword-session-writer",
@@ -11746,7 +11746,7 @@
       "ordinary": { "status": 200 },
       "boundary": "asks.go rewordAsk",
       "via": ["actSessionFromBody", "warnLoneCRActSession"],
-      "notes": "A broker-issued token holding the person scope. rewordAsk resolves the body actor with requireActor (asks.go:520) before actSessionFromBody (:558), so bearerSessionActor's bound branch answers first (server.go:1838-1845): a body actor that names a writer must equal the proven session after TrimSpace. A CR before or after the proven session trims to it and reaches actSessionFromBody, which accepts it; an interior CR, and a lone CR alone (which trims to empty), name another writer and are 403 ACTOR_SESSION_MISMATCH. rewordAsk swaps to asThePerson inside the transaction only when actor is not ask.Author (asks.go:610-621)."
+      "notes": "A broker-issued token holding the person scope. rewordAsk resolves the body actor with requireActor (asks.go:520) before actSessionFromBody (:558), so bearerSessionActor's bound branch answers first (server.go:2058-2065): a body actor that names a writer must equal the proven session after TrimSpace. A CR before or after the proven session trims to it and reaches actSessionFromBody, which accepts it; an interior CR, and a lone CR alone (which trims to empty), name another writer and are 403 ACTOR_SESSION_MISMATCH. rewordAsk swaps to asThePerson inside the transaction only when actor is not ask.Author (asks.go:610-621)."
     },
     {
       "id": "r02-patch-api-v2-asks-id-actor-id-reword-broker-other-session",
@@ -11824,7 +11824,7 @@
       "ordinary": { "status": 200 },
       "boundary": "asks.go rewordAsk",
       "via": ["actingPerson"],
-      "notes": "A personal token holding the person scope. rewordAsk resolves the body actor with requireActor first (asks.go:520), so this branch always carries a body session, and actSessionFromBody refuses 403 ACTOR_SESSION_MISMATCH a body session other than the trimmed value (server.go:2464-2466). A CR before or after the value trims away, so leading and trailing pair with a body session that holds no CR; a lone CR alone trims to empty and the act takes the body's session (server.go:2461). interior: an interior CR survives the trim, so the body session that matches it holds the CR too, and row 1's actor.id refusal answers that request first: entry r01-patch-api-v1-asks-id-actor-id-session-writer. interior has no independent control (plan v27 Decision 6)."
+      "notes": "A personal token holding the person scope. rewordAsk resolves the body actor with requireActor first (asks.go:520), so this branch always carries a body session, and actSessionFromBody refuses 403 ACTOR_SESSION_MISMATCH a body session other than the trimmed value (server.go:2702-2704). A CR before or after the value trims away, so leading and trailing pair with a body session that holds no CR; a lone CR alone trims to empty and the act takes the body's session (server.go:2699). interior: an interior CR survives the trim, so the body session that matches it holds the CR too, and row 1's actor.id refusal answers that request first: entry r01-patch-api-v1-asks-id-actor-id-session-writer. interior has no independent control (plan v27 Decision 6)."
     },
     {
       "id": "r02-patch-api-v1-asks-id-q-session-reword-broker-own-session",
@@ -11929,7 +11929,7 @@
       "warningSince": "",
       "effects": ["asks", "events:ask.edited", "request_keys"],
       "control": null,
-      "noControl": "rewordAsk resolves the body actor with requireActor (asks.go:520) before actingPerson and actSessionFromBody (:553-562). A personal token proves no session, so requireActor takes bearerSessionActor's unbound branch (server.go:1879-1882): a lone CR alone is 400 ACTOR_KIND there, and every other lone-CR spelling passes row 1's actor.id check before it reaches the act-session boundary, so row 1's refusal answers that request first: entry r01-patch-api-v1-asks-id-actor-id-session-writer. No independent negative control exists (plan v27 Decision 6).",
+      "noControl": "rewordAsk resolves the body actor with requireActor (asks.go:520) before actingPerson and actSessionFromBody (:553-562). A personal token proves no session, so requireActor takes bearerSessionActor's unbound branch (server.go:2103-2106): a lone CR alone is 400 ACTOR_KIND there, and every other lone-CR spelling passes row 1's actor.id check before it reaches the act-session boundary, so row 1's refusal answers that request first: entry r01-patch-api-v1-asks-id-actor-id-session-writer. No independent negative control exists (plan v27 Decision 6).",
       "answeredBy": {
         "leading": "r01-patch-api-v1-asks-id-actor-id-session-writer",
         "interior": "r01-patch-api-v1-asks-id-actor-id-session-writer",
@@ -11994,7 +11994,7 @@
       "ordinary": { "status": 200 },
       "boundary": "asks.go rewordAsk",
       "via": ["actSessionFromBody", "warnLoneCRActSession"],
-      "notes": "A broker-issued token holding the person scope. rewordAsk resolves the body actor with requireActor (asks.go:520) before actSessionFromBody (:558), so bearerSessionActor's bound branch answers first (server.go:1838-1845): a body actor that names a writer must equal the proven session after TrimSpace. A CR before or after the proven session trims to it and reaches actSessionFromBody, which accepts it; an interior CR, and a lone CR alone (which trims to empty), name another writer and are 403 ACTOR_SESSION_MISMATCH. rewordAsk swaps to asThePerson inside the transaction only when actor is not ask.Author (asks.go:610-621)."
+      "notes": "A broker-issued token holding the person scope. rewordAsk resolves the body actor with requireActor (asks.go:520) before actSessionFromBody (:558), so bearerSessionActor's bound branch answers first (server.go:2058-2065): a body actor that names a writer must equal the proven session after TrimSpace. A CR before or after the proven session trims to it and reaches actSessionFromBody, which accepts it; an interior CR, and a lone CR alone (which trims to empty), name another writer and are 403 ACTOR_SESSION_MISMATCH. rewordAsk swaps to asThePerson inside the transaction only when actor is not ask.Author (asks.go:610-621)."
     },
     {
       "id": "r02-patch-api-v1-asks-id-actor-id-reword-broker-other-session",
@@ -12951,7 +12951,7 @@
       "ordinary": { "status": 200 },
       "boundary": "v2_asks.go putAskStateV2",
       "via": ["actingPerson"],
-      "notes": "A personal token holding the person scope; the warning build stores TrimSpace of the value, '' for a lone CR alone. An equal PUT is a no-op at the warning build; the refusal comes before the no-op compare (v2_asks.go:859,912)."
+      "notes": "A personal token holding the person scope; the warning build stores TrimSpace of the value, '' for a lone CR alone. An equal PUT is a no-op at the warning build; the refusal comes before the no-op compare (v2_asks.go:888,946)."
     },
     {
       "id": "r02-put-api-v2-asks-id-state-q-session-state-answered-broker-own-session",
@@ -12996,7 +12996,7 @@
       "ordinary": { "status": 200 },
       "boundary": "v2_asks.go putAskStateV2",
       "via": ["actingPerson"],
-      "notes": "A broker-issued token holding the person scope. A CR before or after its own session trims to that session and is accepted; a lone CR alone trims to empty and keeps the proven session; an interior CR names another session (403). An equal PUT is a no-op at the warning build; the refusal comes before the no-op compare (v2_asks.go:859,912)."
+      "notes": "A broker-issued token holding the person scope. A CR before or after its own session trims to that session and is accepted; a lone CR alone trims to empty and keeps the proven session; an interior CR names another session (403). An equal PUT is a no-op at the warning build; the refusal comes before the no-op compare (v2_asks.go:888,946)."
     },
     {
       "id": "r02-put-api-v2-asks-id-state-q-session-state-answered-broker-other-session",
@@ -13086,7 +13086,7 @@
       "ordinary": { "status": 200 },
       "boundary": "v2_asks.go putAskStateV2",
       "via": ["actSessionFromBody", "warnLoneCRActSession"],
-      "notes": "A personal token holding the person scope; the warning build stores TrimSpace of the value, '' for a lone CR alone. warnLoneCRActSession runs before the no-op compare (v2_asks.go:859,912)."
+      "notes": "A personal token holding the person scope; the warning build stores TrimSpace of the value, '' for a lone CR alone. warnLoneCRActSession runs before the no-op compare (v2_asks.go:888,946)."
     },
     {
       "id": "r02-put-api-v2-asks-id-state-actor-id-state-answered-broker-own-session",
@@ -13131,7 +13131,7 @@
       "ordinary": { "status": 200 },
       "boundary": "v2_asks.go putAskStateV2",
       "via": ["actSessionFromBody", "warnLoneCRActSession"],
-      "notes": "A broker-issued token holding the person scope. A CR before or after its own session trims to that session and is accepted; a lone CR alone trims to empty and keeps the proven session; an interior CR names another session (403). warnLoneCRActSession runs before the no-op compare (v2_asks.go:859,912)."
+      "notes": "A broker-issued token holding the person scope. A CR before or after its own session trims to that session and is accepted; a lone CR alone trims to empty and keeps the proven session; an interior CR names another session (403). warnLoneCRActSession runs before the no-op compare (v2_asks.go:888,946)."
     },
     {
       "id": "r02-put-api-v2-asks-id-state-actor-id-state-answered-broker-other-session",
@@ -13215,7 +13215,7 @@
       "ordinary": { "status": 200 },
       "boundary": "v2_asks.go putAskStateV2",
       "via": ["warnLoneCRActSession"],
-      "notes": "A personal token holding the person scope. Equal-PUT no-op path (v2_asks.go:859, :879): when the ask is already answered by the same person with the same fields, putAskStateV2 calls warnLoneCRActSession on body.Actor and returns 200 writeUnchanged before actSessionFromBody runs, so no ACTOR_SESSION_MISMATCH compare runs on body actor.id. The new act-session guard stays ahead of putChangesNothing (plan refusal-runtime Step 2)."
+      "notes": "A personal token holding the person scope. Equal-PUT no-op path (v2_asks.go:888, :913): when the ask is already answered by the same person with the same fields, putAskStateV2 calls warnLoneCRActSession on body.Actor and returns 200 writeUnchanged before actSessionFromBody runs, so no ACTOR_SESSION_MISMATCH compare runs on body actor.id. The new act-session guard stays ahead of putChangesNothing (plan refusal-runtime Step 2)."
     },
     {
       "id": "r02-put-api-v2-asks-id-state-actor-id-state-answered-unchanged-broker-own-session",
@@ -13246,7 +13246,7 @@
       "ordinary": { "status": 200 },
       "boundary": "v2_asks.go putAskStateV2",
       "via": ["warnLoneCRActSession"],
-      "notes": "A broker-issued token holding the person scope; because actSessionFromBody is bypassed on the equal-PUT no-op path, interior is accepted with 200 and one warning on W instead of 403 ACTOR_SESSION_MISMATCH. Equal-PUT no-op path (v2_asks.go:859, :879): when the ask is already answered by the same person with the same fields, putAskStateV2 calls warnLoneCRActSession on body.Actor and returns 200 writeUnchanged before actSessionFromBody runs, so no ACTOR_SESSION_MISMATCH compare runs on body actor.id. The new act-session guard stays ahead of putChangesNothing (plan refusal-runtime Step 2)."
+      "notes": "A broker-issued token holding the person scope; because actSessionFromBody is bypassed on the equal-PUT no-op path, interior is accepted with 200 and one warning on W instead of 403 ACTOR_SESSION_MISMATCH. Equal-PUT no-op path (v2_asks.go:888, :913): when the ask is already answered by the same person with the same fields, putAskStateV2 calls warnLoneCRActSession on body.Actor and returns 200 writeUnchanged before actSessionFromBody runs, so no ACTOR_SESSION_MISMATCH compare runs on body actor.id. The new act-session guard stays ahead of putChangesNothing (plan refusal-runtime Step 2)."
     },
     {
       "id": "r02-put-api-v2-asks-id-state-actor-id-state-answered-unchanged-broker-other-session",
@@ -13277,7 +13277,7 @@
       "ordinary": { "status": 200 },
       "boundary": "v2_asks.go putAskStateV2",
       "via": ["warnLoneCRActSession"],
-      "notes": "A broker-issued token holding the person scope whose body actor names another session; because actSessionFromBody is bypassed on the equal-PUT no-op path, W accepts every lone-CR form with 200 and one warning instead of 403 ACTOR_SESSION_MISMATCH. Equal-PUT no-op path (v2_asks.go:859, :879): when the ask is already answered by the same person with the same fields, putAskStateV2 calls warnLoneCRActSession on body.Actor and returns 200 writeUnchanged before actSessionFromBody runs, so no ACTOR_SESSION_MISMATCH compare runs on body actor.id. The new act-session guard stays ahead of putChangesNothing (plan refusal-runtime Step 2)."
+      "notes": "A broker-issued token holding the person scope whose body actor names another session; because actSessionFromBody is bypassed on the equal-PUT no-op path, W accepts every lone-CR form with 200 and one warning instead of 403 ACTOR_SESSION_MISMATCH. Equal-PUT no-op path (v2_asks.go:888, :913): when the ask is already answered by the same person with the same fields, putAskStateV2 calls warnLoneCRActSession on body.Actor and returns 200 writeUnchanged before actSessionFromBody runs, so no ACTOR_SESSION_MISMATCH compare runs on body actor.id. The new act-session guard stays ahead of putChangesNothing (plan refusal-runtime Step 2)."
     },
     {
       "id": "r02-put-api-v2-asks-id-state-q-session-state-declined-person-token",
@@ -13314,7 +13314,7 @@
       "ordinary": { "status": 200 },
       "boundary": "v2_asks.go putAskStateV2",
       "via": ["actingPerson"],
-      "notes": "A personal token holding the person scope; the warning build stores TrimSpace of the value, '' for a lone CR alone. An equal PUT is a no-op at the warning build; the refusal comes before the no-op compare (v2_asks.go:859,912)."
+      "notes": "A personal token holding the person scope; the warning build stores TrimSpace of the value, '' for a lone CR alone. An equal PUT is a no-op at the warning build; the refusal comes before the no-op compare (v2_asks.go:888,946)."
     },
     {
       "id": "r02-put-api-v2-asks-id-state-q-session-state-declined-broker-own-session",
@@ -13359,7 +13359,7 @@
       "ordinary": { "status": 200 },
       "boundary": "v2_asks.go putAskStateV2",
       "via": ["actingPerson"],
-      "notes": "A broker-issued token holding the person scope. A CR before or after its own session trims to that session and is accepted; a lone CR alone trims to empty and keeps the proven session; an interior CR names another session (403). An equal PUT is a no-op at the warning build; the refusal comes before the no-op compare (v2_asks.go:859,912)."
+      "notes": "A broker-issued token holding the person scope. A CR before or after its own session trims to that session and is accepted; a lone CR alone trims to empty and keeps the proven session; an interior CR names another session (403). An equal PUT is a no-op at the warning build; the refusal comes before the no-op compare (v2_asks.go:888,946)."
     },
     {
       "id": "r02-put-api-v2-asks-id-state-q-session-state-declined-broker-other-session",
@@ -13449,7 +13449,7 @@
       "ordinary": { "status": 200 },
       "boundary": "v2_asks.go putAskStateV2",
       "via": ["actSessionFromBody", "warnLoneCRActSession"],
-      "notes": "A personal token holding the person scope; the warning build stores TrimSpace of the value, '' for a lone CR alone. warnLoneCRActSession runs before the no-op compare (v2_asks.go:859,912)."
+      "notes": "A personal token holding the person scope; the warning build stores TrimSpace of the value, '' for a lone CR alone. warnLoneCRActSession runs before the no-op compare (v2_asks.go:888,946)."
     },
     {
       "id": "r02-put-api-v2-asks-id-state-actor-id-state-declined-broker-own-session",
@@ -13494,7 +13494,7 @@
       "ordinary": { "status": 200 },
       "boundary": "v2_asks.go putAskStateV2",
       "via": ["actSessionFromBody", "warnLoneCRActSession"],
-      "notes": "A broker-issued token holding the person scope. A CR before or after its own session trims to that session and is accepted; a lone CR alone trims to empty and keeps the proven session; an interior CR names another session (403). warnLoneCRActSession runs before the no-op compare (v2_asks.go:859,912)."
+      "notes": "A broker-issued token holding the person scope. A CR before or after its own session trims to that session and is accepted; a lone CR alone trims to empty and keeps the proven session; an interior CR names another session (403). warnLoneCRActSession runs before the no-op compare (v2_asks.go:888,946)."
     },
     {
       "id": "r02-put-api-v2-asks-id-state-actor-id-state-declined-broker-other-session",
@@ -13578,7 +13578,7 @@
       "ordinary": { "status": 200 },
       "boundary": "v2_asks.go putAskStateV2",
       "via": ["warnLoneCRActSession"],
-      "notes": "A personal token holding the person scope. Equal-PUT no-op path (v2_asks.go:912, :923): when the ask is already declined by the same person with the same fields, putAskStateV2 calls warnLoneCRActSession on body.Actor and returns 200 writeUnchanged before actSessionFromBody runs, so no ACTOR_SESSION_MISMATCH compare runs on body actor.id. The new act-session guard stays ahead of putChangesNothing (plan refusal-runtime Step 2)."
+      "notes": "A personal token holding the person scope. Equal-PUT no-op path (v2_asks.go:946, :962): when the ask is already declined by the same person with the same fields, putAskStateV2 calls warnLoneCRActSession on body.Actor and returns 200 writeUnchanged before actSessionFromBody runs, so no ACTOR_SESSION_MISMATCH compare runs on body actor.id. The new act-session guard stays ahead of putChangesNothing (plan refusal-runtime Step 2)."
     },
     {
       "id": "r02-put-api-v2-asks-id-state-actor-id-state-declined-unchanged-broker-own-session",
@@ -13609,7 +13609,7 @@
       "ordinary": { "status": 200 },
       "boundary": "v2_asks.go putAskStateV2",
       "via": ["warnLoneCRActSession"],
-      "notes": "A broker-issued token holding the person scope; because actSessionFromBody is bypassed on the equal-PUT no-op path, interior is accepted with 200 and one warning on W instead of 403 ACTOR_SESSION_MISMATCH. Equal-PUT no-op path (v2_asks.go:912, :923): when the ask is already declined by the same person with the same fields, putAskStateV2 calls warnLoneCRActSession on body.Actor and returns 200 writeUnchanged before actSessionFromBody runs, so no ACTOR_SESSION_MISMATCH compare runs on body actor.id. The new act-session guard stays ahead of putChangesNothing (plan refusal-runtime Step 2)."
+      "notes": "A broker-issued token holding the person scope; because actSessionFromBody is bypassed on the equal-PUT no-op path, interior is accepted with 200 and one warning on W instead of 403 ACTOR_SESSION_MISMATCH. Equal-PUT no-op path (v2_asks.go:946, :962): when the ask is already declined by the same person with the same fields, putAskStateV2 calls warnLoneCRActSession on body.Actor and returns 200 writeUnchanged before actSessionFromBody runs, so no ACTOR_SESSION_MISMATCH compare runs on body actor.id. The new act-session guard stays ahead of putChangesNothing (plan refusal-runtime Step 2)."
     },
     {
       "id": "r02-put-api-v2-asks-id-state-actor-id-state-declined-unchanged-broker-other-session",
@@ -13640,7 +13640,7 @@
       "ordinary": { "status": 200 },
       "boundary": "v2_asks.go putAskStateV2",
       "via": ["warnLoneCRActSession"],
-      "notes": "A broker-issued token holding the person scope whose body actor names another session; because actSessionFromBody is bypassed on the equal-PUT no-op path, W accepts every lone-CR form with 200 and one warning instead of 403 ACTOR_SESSION_MISMATCH. Equal-PUT no-op path (v2_asks.go:912, :923): when the ask is already declined by the same person with the same fields, putAskStateV2 calls warnLoneCRActSession on body.Actor and returns 200 writeUnchanged before actSessionFromBody runs, so no ACTOR_SESSION_MISMATCH compare runs on body actor.id. The new act-session guard stays ahead of putChangesNothing (plan refusal-runtime Step 2)."
+      "notes": "A broker-issued token holding the person scope whose body actor names another session; because actSessionFromBody is bypassed on the equal-PUT no-op path, W accepts every lone-CR form with 200 and one warning instead of 403 ACTOR_SESSION_MISMATCH. Equal-PUT no-op path (v2_asks.go:946, :962): when the ask is already declined by the same person with the same fields, putAskStateV2 calls warnLoneCRActSession on body.Actor and returns 200 writeUnchanged before actSessionFromBody runs, so no ACTOR_SESSION_MISMATCH compare runs on body actor.id. The new act-session guard stays ahead of putChangesNothing (plan refusal-runtime Step 2)."
     },
     {
       "id": "r02-patch-api-v1-comments-id-q-session-person-token",
@@ -13850,7 +13850,7 @@
       "ordinary": { "status": 204 },
       "boundary": "artifact_removal.go removeArtifact",
       "via": ["actingPerson"],
-      "notes": "A personal token holding the person scope; the warning build stores TrimSpace of the value, '' for a lone CR alone. Narrowed at b91375c6c8c (#6573). Since main a1356b078d removeArtifact reads ?session through actingPerson as its first act, whatever the body names (artifact_removal.go:226-227, server.go:2601-2602)."
+      "notes": "A personal token holding the person scope; the warning build stores TrimSpace of the value, '' for a lone CR alone. Narrowed at b91375c6c8c (#6573). Since main a1356b078d removeArtifact reads ?session through actingPerson as its first act, whatever the body names (artifact_removal.go:226-227, server.go:2646-2647)."
     },
     {
       "id": "r02-delete-api-v1-artifacts-id-q-session-broker-own-session",
@@ -14190,7 +14190,7 @@
       "ordinary": { "status": 204 },
       "boundary": "artifact_removal.go removeArtifact",
       "via": ["actingPerson"],
-      "notes": "A personal token holding the person scope; the warning build stores TrimSpace of the value, '' for a lone CR alone. Narrowed at b91375c6c8c (#6573). Since main a1356b078d removeArtifact reads ?session through actingPerson as its first act, whatever the body names (artifact_removal.go:226-227, server.go:2601-2602); H refuses it before the key claim (LoneCRs: loneCRActQueryRule)."
+      "notes": "A personal token holding the person scope; the warning build stores TrimSpace of the value, '' for a lone CR alone. Narrowed at b91375c6c8c (#6573). Since main a1356b078d removeArtifact reads ?session through actingPerson as its first act, whatever the body names (artifact_removal.go:226-227, server.go:2646-2647); H refuses it before the key claim (LoneCRs: loneCRActQueryRule)."
     },
     {
       "id": "r02-delete-api-v2-artifacts-id-q-session-broker-own-session",
@@ -15538,7 +15538,7 @@
       "ordinary": { "status": 200 },
       "boundary": "credential_requests.go noteActingAgent",
       "via": ["actingPerson", "noteActingAgent"],
-      "notes": "A broker-issued token holding the person scope. A CR before or after its own session trims to that session and is accepted; a lone CR alone trims to empty and keeps the proven session; an interior CR names another session (403). Deciding needs person and approve (route_api_v2_credential-requests_{id}_state+put.go:63-68). Only an approve-only broker token reaches this branch: route_api_v1_credential-requests_{id}_approve+post.go:16,20-21 and _deny+post.go:16,20-21 declare ApproveOnly and ApproveState with this route as Successor, and approveList with applyApprovePolicy stamp ApproveOnly and ApproveStates [approved, denied] on it when the table is built (approve_policy.go:79-87,136-178), so refuseLimitedToken admits the token (server.go:2090); it holds person and approve and proves its session (broker_token.go:315-316,346-350), so actingPerson reads ?session (TestAnApproveOnlyTokenDecidesACredentialRequestAndDismissesNone, approve_only_state_routes_test.go:92-127). An ordinary person-scoped or consented broker token holds no approve (broker_token.go:90,319-325; ciphertoken/consented.go:21-24), and a confirmed box sign-in token is refused these states 403 BROWSER_SIGN_IN_REQUIRED (gateCredentialCreationStates, approve_policy.go:247-266)."
+      "notes": "A broker-issued token holding the person scope. A CR before or after its own session trims to that session and is accepted; a lone CR alone trims to empty and keeps the proven session; an interior CR names another session (403). Deciding needs person and approve (route_api_v2_credential-requests_{id}_state+put.go:63-68). Only an approve-only broker token reaches this branch: route_api_v1_credential-requests_{id}_approve+post.go:16,20-21 and _deny+post.go:16,20-21 declare ApproveOnly and ApproveState with this route as Successor, and approveList with applyApprovePolicy stamp ApproveOnly and ApproveStates [approved, denied] on it when the table is built (approve_policy.go:79-87,136-178), so refuseLimitedToken admits the token (server.go:2090); it holds person and approve and proves its session (broker_token.go:318-319,349-353), so actingPerson reads ?session (TestAnApproveOnlyTokenDecidesACredentialRequestAndDismissesNone, approve_only_state_routes_test.go:92-127). An ordinary person-scoped or consented broker token holds no approve (broker_token.go:90,322-328; ciphertoken/consented.go:21-24), and a confirmed box sign-in token is refused these states 403 BROWSER_SIGN_IN_REQUIRED (gateCredentialCreationStates, approve_policy.go:247-266)."
     },
     {
       "id": "r02-put-api-v2-credential-requests-id-state-q-session-state-approved-broker-other-session",
@@ -15655,7 +15655,7 @@
       "ordinary": { "status": 200 },
       "boundary": "credential_requests.go noteActingAgent",
       "via": ["actingPerson", "noteActingAgent"],
-      "notes": "A broker-issued token holding the person scope. A CR before or after its own session trims to that session and is accepted; a lone CR alone trims to empty and keeps the proven session; an interior CR names another session (403). Deciding needs person and approve (route_api_v2_credential-requests_{id}_state+put.go:63-68). Only an approve-only broker token reaches this branch: route_api_v1_credential-requests_{id}_approve+post.go:16,20-21 and _deny+post.go:16,20-21 declare ApproveOnly and ApproveState with this route as Successor, and approveList with applyApprovePolicy stamp ApproveOnly and ApproveStates [approved, denied] on it when the table is built (approve_policy.go:79-87,136-178), so refuseLimitedToken admits the token (server.go:2090); it holds person and approve and proves its session (broker_token.go:315-316,346-350), so actingPerson reads ?session (TestAnApproveOnlyTokenDecidesACredentialRequestAndDismissesNone, approve_only_state_routes_test.go:92-127). An ordinary person-scoped or consented broker token holds no approve (broker_token.go:90,319-325; ciphertoken/consented.go:21-24), and a confirmed box sign-in token is refused these states 403 BROWSER_SIGN_IN_REQUIRED (gateCredentialCreationStates, approve_policy.go:247-266)."
+      "notes": "A broker-issued token holding the person scope. A CR before or after its own session trims to that session and is accepted; a lone CR alone trims to empty and keeps the proven session; an interior CR names another session (403). Deciding needs person and approve (route_api_v2_credential-requests_{id}_state+put.go:63-68). Only an approve-only broker token reaches this branch: route_api_v1_credential-requests_{id}_approve+post.go:16,20-21 and _deny+post.go:16,20-21 declare ApproveOnly and ApproveState with this route as Successor, and approveList with applyApprovePolicy stamp ApproveOnly and ApproveStates [approved, denied] on it when the table is built (approve_policy.go:79-87,136-178), so refuseLimitedToken admits the token (server.go:2090); it holds person and approve and proves its session (broker_token.go:318-319,349-353), so actingPerson reads ?session (TestAnApproveOnlyTokenDecidesACredentialRequestAndDismissesNone, approve_only_state_routes_test.go:92-127). An ordinary person-scoped or consented broker token holds no approve (broker_token.go:90,322-328; ciphertoken/consented.go:21-24), and a confirmed box sign-in token is refused these states 403 BROWSER_SIGN_IN_REQUIRED (gateCredentialCreationStates, approve_policy.go:247-266)."
     },
     {
       "id": "r02-put-api-v2-credential-requests-id-state-q-session-state-denied-broker-other-session",
@@ -17443,7 +17443,7 @@
       "ordinary": { "status": 200 },
       "boundary": "v2_projects.go patchProjectV2",
       "via": ["actingPerson"],
-      "notes": "A personal token holding the person scope; the warning build stores TrimSpace of the value, '' for a lone CR alone. v2_projects.go:244-248: default_assignee named, or proven_sessions false."
+      "notes": "A personal token holding the person scope; the warning build stores TrimSpace of the value, '' for a lone CR alone. v2_projects.go:240-244: default_assignee named, or proven_sessions false."
     },
     {
       "id": "r02-patch-api-v2-projects-key-q-session-default-assignee-broker-own-session",
@@ -17482,7 +17482,7 @@
       "ordinary": { "status": 200 },
       "boundary": "v2_projects.go patchProjectV2",
       "via": ["actingPerson"],
-      "notes": "A broker-issued token holding the person scope. A CR before or after its own session trims to that session and is accepted; a lone CR alone trims to empty and keeps the proven session; an interior CR names another session (403). v2_projects.go:244-248: default_assignee named, or proven_sessions false."
+      "notes": "A broker-issued token holding the person scope. A CR before or after its own session trims to that session and is accepted; a lone CR alone trims to empty and keeps the proven session; an interior CR names another session (403). v2_projects.go:240-244: default_assignee named, or proven_sessions false."
     },
     {
       "id": "r02-patch-api-v2-projects-key-q-session-default-assignee-broker-other-session",
@@ -17560,7 +17560,7 @@
       "ordinary": { "status": 200 },
       "boundary": "v2_projects.go patchProjectV2",
       "via": ["actingPerson"],
-      "notes": "A personal token holding the person scope; the warning build stores TrimSpace of the value, '' for a lone CR alone. v2_projects.go:244-248: default_assignee named, or proven_sessions false."
+      "notes": "A personal token holding the person scope; the warning build stores TrimSpace of the value, '' for a lone CR alone. v2_projects.go:240-244: default_assignee named, or proven_sessions false."
     },
     {
       "id": "r02-patch-api-v2-projects-key-q-session-proven-sessions-broker-own-session",
@@ -17599,7 +17599,7 @@
       "ordinary": { "status": 200 },
       "boundary": "v2_projects.go patchProjectV2",
       "via": ["actingPerson"],
-      "notes": "A broker-issued token holding the person scope. A CR before or after its own session trims to that session and is accepted; a lone CR alone trims to empty and keeps the proven session; an interior CR names another session (403). v2_projects.go:244-248: default_assignee named, or proven_sessions false."
+      "notes": "A broker-issued token holding the person scope. A CR before or after its own session trims to that session and is accepted; a lone CR alone trims to empty and keeps the proven session; an interior CR names another session (403). v2_projects.go:240-244: default_assignee named, or proven_sessions false."
     },
     {
       "id": "r02-patch-api-v2-projects-key-q-session-proven-sessions-broker-other-session",
@@ -22345,7 +22345,7 @@
       "ordinary": { "status": 200 },
       "boundary": "agent_stream.go publishAgentStreamFrame",
       "via": ["actingPerson"],
-      "notes": "A personal token holding the person scope; the warning build stores TrimSpace of the value, '' for a lone CR alone. Test hook, mounted only with DISPATCH_TEST_HOOKS=1 (routes_table.go:672-678); keyedMethod binds the POST."
+      "notes": "A personal token holding the person scope; the warning build stores TrimSpace of the value, '' for a lone CR alone. Test hook, mounted only with DISPATCH_TEST_HOOKS=1 (routes_table.go:714-720); keyedMethod binds the POST."
     },
     {
       "id": "r02-post-api-v1-agents-session-id-stream-test-publish-q-session-broker-own-session",
@@ -22384,7 +22384,7 @@
       "ordinary": { "status": 200 },
       "boundary": "agent_stream.go publishAgentStreamFrame",
       "via": ["actingPerson"],
-      "notes": "A broker-issued token holding the person scope. A CR before or after its own session trims to that session and is accepted; a lone CR alone trims to empty and keeps the proven session; an interior CR names another session (403). Test hook, mounted only with DISPATCH_TEST_HOOKS=1 (routes_table.go:672-678); keyedMethod binds the POST."
+      "notes": "A broker-issued token holding the person scope. A CR before or after its own session trims to that session and is accepted; a lone CR alone trims to empty and keeps the proven session; an interior CR names another session (403). Test hook, mounted only with DISPATCH_TEST_HOOKS=1 (routes_table.go:714-720); keyedMethod binds the POST."
     },
     {
       "id": "r02-post-api-v1-agents-session-id-stream-test-publish-q-session-broker-other-session",
@@ -22462,7 +22462,7 @@
       "ordinary": { "status": 200 },
       "boundary": "agent_stream.go publishAgentStreamFrame",
       "via": ["actingPerson"],
-      "notes": "A personal token holding the person scope; the warning build stores TrimSpace of the value, '' for a lone CR alone. Test hook, mounted only with DISPATCH_TEST_HOOKS=1 (routes_table.go:672-678); keyedMethod binds the POST."
+      "notes": "A personal token holding the person scope; the warning build stores TrimSpace of the value, '' for a lone CR alone. Test hook, mounted only with DISPATCH_TEST_HOOKS=1 (routes_table.go:714-720); keyedMethod binds the POST."
     },
     {
       "id": "r02-post-api-v2-test-agents-session-id-stream-publish-q-session-broker-own-session",
@@ -22501,7 +22501,7 @@
       "ordinary": { "status": 200 },
       "boundary": "agent_stream.go publishAgentStreamFrame",
       "via": ["actingPerson"],
-      "notes": "A broker-issued token holding the person scope. A CR before or after its own session trims to that session and is accepted; a lone CR alone trims to empty and keeps the proven session; an interior CR names another session (403). Test hook, mounted only with DISPATCH_TEST_HOOKS=1 (routes_table.go:672-678); keyedMethod binds the POST."
+      "notes": "A broker-issued token holding the person scope. A CR before or after its own session trims to that session and is accepted; a lone CR alone trims to empty and keeps the proven session; an interior CR names another session (403). Test hook, mounted only with DISPATCH_TEST_HOOKS=1 (routes_table.go:714-720); keyedMethod binds the POST."
     },
     {
       "id": "r02-post-api-v2-test-agents-session-id-stream-publish-q-session-broker-other-session",
@@ -29802,7 +29802,7 @@
       "ordinary": { "status": 403 },
       "boundary": "inbox_counts.go getSessionAskCounts",
       "via": ["actingPerson"],
-      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2412 at 9e78cb99), skips the mismatch check (server.go:2413-2418) and keeps the token's own session (server.go:2411), so it answers the no-session-named 200 that reads/<entry>/only observes."
+      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2412 at 9e78cb99), skips the mismatch check (server.go:2650-2655) and keeps the token's own session (server.go:2648), so it answers the no-session-named 200 that reads/<entry>/only observes."
     },
     {
       "id": "r02-head-api-v1-me-asks-by-session-q-session-person-token",
@@ -29880,7 +29880,7 @@
       "ordinary": { "status": 403 },
       "boundary": "inbox_counts.go getSessionAskCounts",
       "via": ["actingPerson"],
-      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2412 at 9e78cb99), skips the mismatch check (server.go:2413-2418) and keeps the token's own session (server.go:2411), so it answers the no-session-named 200 that reads/<entry>/only observes."
+      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2412 at 9e78cb99), skips the mismatch check (server.go:2650-2655) and keeps the token's own session (server.go:2648), so it answers the no-session-named 200 that reads/<entry>/only observes."
     },
     {
       "id": "r02-get-api-v1-me-agreements-q-session-person-token",
@@ -30114,7 +30114,7 @@
       "ordinary": { "status": 403 },
       "boundary": "inbox_counts.go getSessionAskCounts",
       "via": ["actingPerson"],
-      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2412 at 9e78cb99), skips the mismatch check (server.go:2413-2418) and keeps the token's own session (server.go:2411), so it answers the no-session-named 200 that reads/<entry>/only observes."
+      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2412 at 9e78cb99), skips the mismatch check (server.go:2650-2655) and keeps the token's own session (server.go:2648), so it answers the no-session-named 200 that reads/<entry>/only observes."
     },
     {
       "id": "r02-head-api-v2-me-asks-by-session-q-session-person-token",
@@ -30192,7 +30192,7 @@
       "ordinary": { "status": 403 },
       "boundary": "inbox_counts.go getSessionAskCounts",
       "via": ["actingPerson"],
-      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2412 at 9e78cb99), skips the mismatch check (server.go:2413-2418) and keeps the token's own session (server.go:2411), so it answers the no-session-named 200 that reads/<entry>/only observes."
+      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2412 at 9e78cb99), skips the mismatch check (server.go:2650-2655) and keeps the token's own session (server.go:2648), so it answers the no-session-named 200 that reads/<entry>/only observes."
     },
     {
       "id": "r02-get-api-v1-me-asks-waiting-count-q-session-person-token",
@@ -30270,7 +30270,7 @@
       "ordinary": { "status": 403 },
       "boundary": "inbox_counts.go getAsksWaitingCount",
       "via": ["actingPerson"],
-      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2412 at 9e78cb99), skips the mismatch check (server.go:2413-2418) and keeps the token's own session (server.go:2411), so it answers the no-session-named 200 that reads/<entry>/only observes."
+      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2412 at 9e78cb99), skips the mismatch check (server.go:2650-2655) and keeps the token's own session (server.go:2648), so it answers the no-session-named 200 that reads/<entry>/only observes."
     },
     {
       "id": "r02-head-api-v1-me-asks-waiting-count-q-session-person-token",
@@ -30348,7 +30348,7 @@
       "ordinary": { "status": 403 },
       "boundary": "inbox_counts.go getAsksWaitingCount",
       "via": ["actingPerson"],
-      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2412 at 9e78cb99), skips the mismatch check (server.go:2413-2418) and keeps the token's own session (server.go:2411), so it answers the no-session-named 200 that reads/<entry>/only observes."
+      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2412 at 9e78cb99), skips the mismatch check (server.go:2650-2655) and keeps the token's own session (server.go:2648), so it answers the no-session-named 200 that reads/<entry>/only observes."
     },
     {
       "id": "r02-get-api-v2-me-asks-waiting-count-q-session-person-token",
@@ -30426,7 +30426,7 @@
       "ordinary": { "status": 403 },
       "boundary": "inbox_counts.go getAsksWaitingCount",
       "via": ["actingPerson"],
-      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2412 at 9e78cb99), skips the mismatch check (server.go:2413-2418) and keeps the token's own session (server.go:2411), so it answers the no-session-named 200 that reads/<entry>/only observes."
+      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2412 at 9e78cb99), skips the mismatch check (server.go:2650-2655) and keeps the token's own session (server.go:2648), so it answers the no-session-named 200 that reads/<entry>/only observes."
     },
     {
       "id": "r02-head-api-v2-me-asks-waiting-count-q-session-person-token",
@@ -30504,7 +30504,7 @@
       "ordinary": { "status": 403 },
       "boundary": "inbox_counts.go getAsksWaitingCount",
       "via": ["actingPerson"],
-      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2412 at 9e78cb99), skips the mismatch check (server.go:2413-2418) and keeps the token's own session (server.go:2411), so it answers the no-session-named 200 that reads/<entry>/only observes."
+      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2412 at 9e78cb99), skips the mismatch check (server.go:2650-2655) and keeps the token's own session (server.go:2648), so it answers the no-session-named 200 that reads/<entry>/only observes."
     },
     {
       "id": "r02-get-api-v1-projects-key-asks-waiting-count-q-session-person-token",
@@ -30582,7 +30582,7 @@
       "ordinary": { "status": 403 },
       "boundary": "inbox_counts.go getProjectAsksWaitingCount",
       "via": ["actingPerson"],
-      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2412 at 9e78cb99), skips the mismatch check (server.go:2413-2418) and keeps the token's own session (server.go:2411), so it answers the no-session-named 200 that reads/<entry>/only observes."
+      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2412 at 9e78cb99), skips the mismatch check (server.go:2650-2655) and keeps the token's own session (server.go:2648), so it answers the no-session-named 200 that reads/<entry>/only observes."
     },
     {
       "id": "r02-head-api-v1-projects-key-asks-waiting-count-q-session-person-token",
@@ -30660,7 +30660,7 @@
       "ordinary": { "status": 403 },
       "boundary": "inbox_counts.go getProjectAsksWaitingCount",
       "via": ["actingPerson"],
-      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2412 at 9e78cb99), skips the mismatch check (server.go:2413-2418) and keeps the token's own session (server.go:2411), so it answers the no-session-named 200 that reads/<entry>/only observes."
+      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2412 at 9e78cb99), skips the mismatch check (server.go:2650-2655) and keeps the token's own session (server.go:2648), so it answers the no-session-named 200 that reads/<entry>/only observes."
     },
     {
       "id": "r02-get-api-v2-projects-key-asks-waiting-count-q-session-person-token",
@@ -30738,7 +30738,7 @@
       "ordinary": { "status": 403 },
       "boundary": "inbox_counts.go getProjectAsksWaitingCount",
       "via": ["actingPerson"],
-      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2412 at 9e78cb99), skips the mismatch check (server.go:2413-2418) and keeps the token's own session (server.go:2411), so it answers the no-session-named 200 that reads/<entry>/only observes."
+      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2412 at 9e78cb99), skips the mismatch check (server.go:2650-2655) and keeps the token's own session (server.go:2648), so it answers the no-session-named 200 that reads/<entry>/only observes."
     },
     {
       "id": "r02-head-api-v2-projects-key-asks-waiting-count-q-session-person-token",
@@ -30816,7 +30816,7 @@
       "ordinary": { "status": 403 },
       "boundary": "inbox_counts.go getProjectAsksWaitingCount",
       "via": ["actingPerson"],
-      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2412 at 9e78cb99), skips the mismatch check (server.go:2413-2418) and keeps the token's own session (server.go:2411), so it answers the no-session-named 200 that reads/<entry>/only observes."
+      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2412 at 9e78cb99), skips the mismatch check (server.go:2650-2655) and keeps the token's own session (server.go:2648), so it answers the no-session-named 200 that reads/<entry>/only observes."
     },
     {
       "id": "r03-put-api-v1-asks-id-followers-session-id-path-session-id",
@@ -31626,7 +31626,7 @@
       "ordinary": { "status": 201 },
       "boundary": "artifacts.go multipartArtifactUpload",
       "via": [],
-      "notes": "v1 reads name with r.FormValue (artifacts.go:594): a query value wins over the multipart part; an empty query value is its own case. Real clients send CR LF in multipart names (Decision 8)."
+      "notes": "v1 reads name with r.FormValue (artifacts.go:626): a query value wins over the multipart part; an empty query value is its own case. Real clients send CR LF in multipart names (Decision 8)."
     },
     {
       "id": "r09-post-api-v2-issues-key-artifacts-name-json",
@@ -31703,7 +31703,7 @@
       "ordinary": { "status": 201 },
       "boundary": "v2_documents.go uploadArtifactV2",
       "via": [],
-      "notes": "Real web/CLI multipart clients send CR LF (Decision 8). v2 refuses a repeated form field 400 INVALID_BODY inside the keyed layer (decode_v2.go:1201-1206)."
+      "notes": "Real web/CLI multipart clients send CR LF (Decision 8). v2 refuses a repeated form field 400 INVALID_BODY inside the keyed layer (decode_v2.go:1240-1245)."
     },
     {
       "id": "r09-post-api-v1-projects-key-artifacts-name-json",
@@ -31819,7 +31819,7 @@
       "ordinary": { "status": 201 },
       "boundary": "artifacts.go multipartArtifactUpload",
       "via": [],
-      "notes": "v1 reads name with r.FormValue (artifacts.go:594): a query value wins over the multipart part; an empty query value is its own case. Real clients send CR LF in multipart names (Decision 8)."
+      "notes": "v1 reads name with r.FormValue (artifacts.go:626): a query value wins over the multipart part; an empty query value is its own case. Real clients send CR LF in multipart names (Decision 8)."
     },
     {
       "id": "r09-post-api-v2-projects-key-artifacts-name-json",
@@ -31896,7 +31896,7 @@
       "ordinary": { "status": 201 },
       "boundary": "v2_documents.go uploadArtifactV2",
       "via": [],
-      "notes": "Real web/CLI multipart clients send CR LF (Decision 8). v2 refuses a repeated form field 400 INVALID_BODY inside the keyed layer (decode_v2.go:1201-1206)."
+      "notes": "Real web/CLI multipart clients send CR LF (Decision 8). v2 refuses a repeated form field 400 INVALID_BODY inside the keyed layer (decode_v2.go:1240-1245)."
     },
     {
       "id": "r09-post-api-v1-agents-session-id-artifacts-name-agent-json-document",
@@ -31915,7 +31915,7 @@
       "warningSince": "",
       "effects": ["artifacts", "artifact_versions", "artifact_version_counts", "blobs", "request_keys"],
       "control": null,
-      "noControl": "An agent conversation's JSON upload is a markdown document: every nonblank name answers 400 ARTIFACT_INPUT (artifacts.go:418); a lone CR alone trims empty and answers 400 INVALID_ARTIFACT first (artifacts.go:404). No accepted warning-build form exists.",
+      "noControl": "An agent conversation's JSON upload is a markdown document: every nonblank name answers 400 ARTIFACT_INPUT (artifacts.go:450); a lone CR alone trims empty and answers 400 INVALID_ARTIFACT first (artifacts.go:436). No accepted warning-build form exists.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -32028,7 +32028,7 @@
       "ordinary": { "status": 201 },
       "boundary": "artifacts.go multipartArtifactUpload",
       "via": [],
-      "notes": "v1 reads name with r.FormValue (artifacts.go:594): a query value wins over the multipart part; an empty query value is its own case. Real clients send CR LF in multipart names (Decision 8). The control and ordinary twin use a file or image part."
+      "notes": "v1 reads name with r.FormValue (artifacts.go:626): a query value wins over the multipart part; an empty query value is its own case. Real clients send CR LF in multipart names (Decision 8). The control and ordinary twin use a file or image part."
     },
     {
       "id": "r09-post-api-v2-agents-session-id-artifacts-name-agent-json-document",
@@ -32047,7 +32047,7 @@
       "warningSince": "",
       "effects": ["artifacts", "artifact_versions", "artifact_version_counts", "blobs", "request_keys"],
       "control": null,
-      "noControl": "An agent conversation's JSON upload is a markdown document: every nonblank name answers 400 ARTIFACT_INPUT (artifacts.go:418); a lone CR alone trims empty and answers 400 INVALID_ARTIFACT first (artifacts.go:404). No accepted warning-build form exists.",
+      "noControl": "An agent conversation's JSON upload is a markdown document: every nonblank name answers 400 ARTIFACT_INPUT (artifacts.go:450); a lone CR alone trims empty and answers 400 INVALID_ARTIFACT first (artifacts.go:436). No accepted warning-build form exists.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -32121,7 +32121,7 @@
       "ordinary": { "status": 201 },
       "boundary": "v2_documents.go uploadArtifactV2",
       "via": [],
-      "notes": "Real web/CLI multipart clients send CR LF (Decision 8). v2 refuses a repeated form field 400 INVALID_BODY inside the keyed layer (decode_v2.go:1201-1206). The control and ordinary twin use a file or image part."
+      "notes": "Real web/CLI multipart clients send CR LF (Decision 8). v2 refuses a repeated form field 400 INVALID_BODY inside the keyed layer (decode_v2.go:1240-1245). The control and ordinary twin use a file or image part."
     },
     {
       "id": "r10-patch-api-v1-artifacts-id-name",
@@ -32751,7 +32751,7 @@
       "ordinary": { "status": 201 },
       "boundary": "broadcasts.go sendBroadcast",
       "via": [],
-      "notes": "The warning build skips a lone CR alone (broadcasts.go:290-293) and still sends."
+      "notes": "The warning build skips a lone CR alone (broadcasts.go:294-297) and still sends."
     },
     {
       "id": "r18-post-api-v1-agents-session-id-interrupts-turn-id",
@@ -32892,7 +32892,7 @@
         }
       ],
       "ordinary": { "status": 403 },
-      "boundary": "project_controller.go putProjectController: the daemon predicate (:117-119) reads only the resolved credential (Proven, credential-proven session id == legion-daemon:<path key>, the broker credential's project == path key, legion-status scope) and the path key; no stored project or daemon state is read before the 403 (:120-123)",
+      "boundary": "project_controller.go putProjectController: the daemon predicate (:116-118) reads only the resolved credential (Proven, credential-proven session id == legion-daemon:<path key>, the broker credential's project == path key, legion-status scope) and the path key; no stored project or daemon state is read before the 403 (:119-122)",
       "via": []
     },
     {
@@ -33636,7 +33636,7 @@
       "ordinary": { "status": 201 },
       "boundary": "broadcasts.go sendBroadcast",
       "via": [],
-      "notes": "The warning build skips a lone CR alone (broadcasts.go:290-293) and still sends."
+      "notes": "The warning build skips a lone CR alone (broadcasts.go:294-297) and still sends."
     },
     {
       "id": "r18-post-api-v2-agents-session-id-interrupts-turn-id",
@@ -33777,7 +33777,7 @@
         }
       ],
       "ordinary": { "status": 403 },
-      "boundary": "project_controller.go putProjectController: the daemon predicate (:117-119) reads only the resolved credential (Proven, credential-proven session id == legion-daemon:<path key>, the broker credential's project == path key, legion-status scope) and the path key; no stored project or daemon state is read before the 403 (:120-123)",
+      "boundary": "project_controller.go putProjectController: the daemon predicate (:116-118) reads only the resolved credential (Proven, credential-proven session id == legion-daemon:<path key>, the broker credential's project == path key, legion-status scope) and the path key; no stored project or daemon state is read before the 403 (:119-122)",
       "via": []
     },
     {

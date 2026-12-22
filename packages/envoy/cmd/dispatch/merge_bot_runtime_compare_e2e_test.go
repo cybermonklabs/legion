@@ -745,7 +745,7 @@ func runtimeComparisonConfig(left, right runtimeComparisonProjection, control bo
 		cfg.TableTimestamps["runtime_decided_events."+column] = identifierTimestampBinding{SourceColumn: "merge_window_events." + column}
 	}
 	cfg.TableTimestamps["duty_passes.boundary"] = identifierTimestampBinding{
-		SourceColumn: "duty.periodBoundary of the pass's due time (duty/exclusive.go:194)",
+		SourceColumn: "duty.periodBoundary of the pass's due time (duty/exclusive.go:193)",
 		Derived:      runtimePeriodBoundary(delivery.WindowReconcileInterval, left.Side.Dump, right.Side.Dump),
 	}
 	for _, table := range []string{"merge_bot_staging_claims", "merge_bot_outcome_claims"} {
@@ -787,11 +787,11 @@ var runtimeGenerated = []identifierTreeGenerated{
 	{Column: "priority_members_fields_fill.completed_at", Kind: identifierTreeGeneratedTime, Source: "now() of the fill's last batch (store/cursor_fill.go:227)"},
 	{Column: "priority_members_order_fill.completed_at", Kind: identifierTreeGeneratedTime, Source: "now() of the fill's last batch (store/cursor_fill.go:227)"},
 	{Column: "issue_resolved_fill.completed_at", Kind: identifierTreeGeneratedTime, Source: "now() of the fill's last batch (store/cursor_fill.go:227)"},
-	{Column: "merge_window_repositories.read_at", Kind: identifierTreeGeneratedTime, Source: "the reconcile's read of the repository (delivery/window_reconcile.go:873)"},
+	{Column: "merge_window_repositories.read_at", Kind: identifierTreeGeneratedTime, Source: "the reconcile's read of the repository (delivery/window_reconcile.go:876)"},
 	{Column: "merge_window_queues.read_at", Kind: identifierTreeGeneratedTime, Source: "the queue read's start (delivery/window_queue.go:342)"},
 	{Column: "merge_bot_queue_reads.read_at", Kind: identifierTreeGeneratedTime, Source: "the queue read's start (delivery/window_queue.go:391)"},
 	{Column: "issue_facts_cursor.at", Kind: identifierTreeGeneratedTime, Source: "the time of the last Legion fact the cursor reached (legionfacts/feeds.go:988)"},
-	{Column: "event_horizon.safe_at", Kind: identifierTreeGeneratedTime, Source: "created_at of the horizon's event (events/horizon.go:184)"},
+	{Column: "event_horizon.safe_at", Kind: identifierTreeGeneratedTime, Source: "created_at of the horizon's event (events/horizon.go:194)"},
 	{Column: "merge_window_stack_lending.pass_at", Kind: identifierTreeGeneratedTime, Source: "the evaluator pass's moment (mergewindow/evaluator_state.go:141)"},
 	{Column: "merge_bot_stagings.id", Kind: identifierTreeGeneratedID, Source: "uuid.NewV7 of a staging's start (mergebot/staging.go:245)"},
 	{Column: "merge_bot_merges.posted_at", Kind: identifierTreeGeneratedTime, Source: "clock_timestamp() of the success post's record (mergebot/mergebotstore/landing.go)"},
@@ -816,7 +816,7 @@ func runtimePeriodBoundary(period time.Duration, left, right storetest.DatabaseD
 				return
 			}
 		}
-		res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "period-boundary", Source: "duty/exclusive.go:194"})
+		res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "period-boundary", Source: "duty/exclusive.go:193"})
 	}
 }
 
