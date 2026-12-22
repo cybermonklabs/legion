@@ -106,6 +106,7 @@ func checkpointHistoryMemory(t *testing.T, m mode) {
 		release   chan struct{}
 	}
 	var current atomic.Pointer[hold]
+	// Three 130-second settlements and the history fixtures take about eight and a half minutes.
 	r := newRigWithModel(t, m, func(upstream string) string {
 		target, err := url.Parse(upstream)
 		if err != nil {
@@ -153,7 +154,7 @@ func checkpointHistoryMemory(t *testing.T, m mode) {
 		server := httptest.NewServer(proxy)
 		t.Cleanup(server.Close)
 		return server.URL
-	})
+	}, testwait.Span(10*time.Minute))
 	r.startAll()
 	driver := r.proc(r.driverRole())
 	client := r.dial()
