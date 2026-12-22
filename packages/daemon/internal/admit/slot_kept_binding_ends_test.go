@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/checkstatetest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -141,6 +142,9 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 		accepted(t, pool, "changed-implemented", intake.HandoffComplete{Issue: work, Role: claim.RoleImplementer,
 			Generation: 1, Claim: roleToken(t, work, claim.RoleImplementer), Commit: pwHead,
 			Summary: "Implemented task a.", HandoffRecord: "implement-a", HandoffVersion: 1}, admission.engine, admission)
+		// This fixture has no Verification checks. Publish the known empty set.
+		state, id := checkstatetest.Decoded(t, work, "acme/widgets", pwHead, intake.DispatchCheckState{Serial: 1})
+		pwApplied(t, pool, admission, "dispatch", id, state)
 		accepted(t, pool, "changed-tested", intake.HandoffComplete{Issue: work, Role: claim.RoleTester,
 			Generation: 1, Claim: roleToken(t, work, claim.RoleTester), Commit: pwHead, Verdict: "pass",
 			Summary: "Tested task a.", HandoffRecord: "test-a", HandoffVersion: 1}, admission.engine, admission)

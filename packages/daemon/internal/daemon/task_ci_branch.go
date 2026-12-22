@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 func (w *workflowRuntime) recoverTaskCIRef(ctx context.Context, recorded issueRecords) error {
@@ -80,7 +81,7 @@ func (w *workflowRuntime) recoverBranchCIRef(ctx context.Context, task record.Ta
 	if !move.Confirms(branch, head) {
 		return fmt.Errorf("latest activity for task branch %s on %s did not confirm its current ref", branch, repo)
 	}
-	return serializedTx(ctx, w.pool, "recover task branch CI", func(ctx context.Context, tx pgx.Tx) error {
+	return store.TransactScoped(ctx, w.pool, "recover task branch CI", treelock.ForIssues(task.Issue()), func(ctx context.Context, tx pgx.Tx) error {
 		ctx, settle := intake.OpenSettlers(ctx, w.handlers...)
 		if err := w.engine.RecoverTaskCIRef(ctx, tx, task, repository, branch, prior, head, move.Timestamp); err != nil {
 			return err
