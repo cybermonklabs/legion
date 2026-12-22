@@ -10,10 +10,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/go-jose/go-jose/v4"
 
@@ -56,9 +59,54 @@ const (
 // /v1/oauth/introspect answers what it minted for a token, presented with scratchBrokerAccount, as
 // the introspection fake of delivery_rank_scope_live_test.go answers, and a token it never minted
 // is not live. A test mints a token of its own (mint) to present one Dispatch must refuse.
+//
+// It serves a tmux pane's own identity as the broker does (handlers_pane_sessions.go): POST
+// /v1/oauth/exchange/pane-sessions and its /release, which the tmux runtime's client writes under
+// the box's machine identity (cipher.Client.RegisterPaneSession, ReleasePaneSession), keep a row
+// per registrar and session (registerPane, releasePane). It verifies no machine token: any bearer
+// presented beside a subject token type is its one machine, scratchPaneRegistrar, so no session
+// name is ever held by another registrar. A trade under scratchPaneSessionTokenType is admitted
+// only on a live, unreleased row of the subject token, the session and the key of the proof, and
+// mints that session's token, which names no project and no scope; any other is 400
+// invalid_grant.
 type scratchBroker struct {
 	url, accountFile, machineTokenFile string
 	tokens                             sync.Map // access token -> ciphertest.Introspection
+
+	panesMu sync.Mutex
+	panes   map[scratchPaneKey]scratchPaneRow
+}
+
+// scratchPaneSessionTokenType is the subject_token_type of a tmux pane's trade (the broker's
+// oauthwire.SubjectTokenTypePaneSession), whose subject_token is the registrar its registration
+// answered, no token; scratchPaneRegistrar is the principal of the broker's one machine identity,
+// which registers every pane; and scratchPaneRetention is how long a registration is honoured past
+// its last write, as the broker keeps a pod session (oauthstore.PodSessionRetention).
+const (
+	scratchPaneSessionTokenType = "urn:envoy:params:oauth:token-type:pane-session"
+	scratchPaneRegistrar        = "account:scratch-daemon"
+	scratchPaneRetention        = 24 * time.Hour
+)
+
+// scratchThumbprintShape is a key's RFC 7638 SHA-256 thumbprint: 43 base64url characters,
+// unpadded, the only thumbprint a pane registration takes.
+var scratchThumbprintShape = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
+
+// scratchPaneKey keys a pane registration: its registrar and the session it admits.
+type scratchPaneKey struct{ registrar, session string }
+
+// scratchPaneRow is a pane registration as the broker holds it after its last write.
+type scratchPaneRow struct {
+	thumbprint string
+	generation int64
+	expiresAt  time.Time
+	released   bool
+}
+
+// live reports whether the row admits a trade at now: written within its retention and not
+// released.
+func (row scratchPaneRow) live(now time.Time) bool {
+	return !row.released && now.Before(row.expiresAt)
 }
 
 var (
@@ -76,7 +124,7 @@ func sharedScratchBroker() *scratchBroker {
 		if err != nil {
 			panic(err)
 		}
-		b := &scratchBroker{accountFile: filepath.Join(dir, "account-token"), machineTokenFile: filepath.Join(dir, "machine-token")}
+		b := &scratchBroker{accountFile: filepath.Join(dir, "account-token"), machineTokenFile: filepath.Join(dir, "machine-token"), panes: map[scratchPaneKey]scratchPaneRow{}}
 		for path, value := range map[string]string{b.accountFile: scratchBrokerAccount, b.machineTokenFile: "scratch-daemon-subject-token"} {
 			if err := os.WriteFile(path, []byte(value+"\n"), 0o600); err != nil {
 				panic(err)
@@ -95,6 +143,10 @@ func (b *scratchBroker) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/oauth/introspect" && r.Header.Get("Authorization") == "Bearer "+scratchBrokerAccount && r.ParseForm() == nil:
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(b.answer(r.PostForm.Get("token")))
+	case r.Method == http.MethodPost && r.URL.Path == "/v1/oauth/exchange/pane-sessions":
+		b.registerPane(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/v1/oauth/exchange/pane-sessions/release":
+		b.releasePane(w, r)
 	default:
 		http.Error(w, "unexpected broker request", http.StatusBadRequest)
 	}
@@ -102,13 +154,19 @@ func (b *scratchBroker) serve(w http.ResponseWriter, r *http.Request) {
 
 // trade answers a token exchange as cipherclient reads the answer: an access token of the DPoP
 // type and a positive expires_in. A trade with no proof of a key, or naming no session, is refused
-// 400, as the broker refuses it.
+// 400, as the broker refuses it, and so is a pane's trade (scratchPaneSessionTokenType) that no
+// live registration of its subject token, its session and its key admits (paneAdmits).
 func (b *scratchBroker) trade(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	jkt, session := proofThumbprint(r.Header.Get("DPoP")), r.PostForm.Get("session")
 	if jkt == "" || session == "" {
 		w.WriteHeader(http.StatusBadRequest)
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid_request", "error_description": "the trade needs a DPoP proof of a key and a session"})
+		return
+	}
+	if r.PostForm.Get("subject_token_type") == scratchPaneSessionTokenType && !b.paneAdmits(r.PostForm.Get("subject_token"), session, jkt) {
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid_grant", "error_description": "no live pane session registration admits this trade's session for this machine and the key this trade proved"})
 		return
 	}
 	project, daemon := strings.CutPrefix(session, dispatch.DaemonSession(""))
@@ -119,6 +177,134 @@ func (b *scratchBroker) trade(w http.ResponseWriter, r *http.Request) {
 		"access_token": b.mint(session, project, daemon, jkt), "token_type": "DPoP", "expires_in": 3600,
 		"issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
 	})
+}
+
+// registerPane is POST /v1/oauth/exchange/pane-sessions as the broker answers it: the body exactly
+// {"session", "thumbprint", "generation"}, refused 400 INVALID_REQUEST otherwise, then 400
+// THUMBPRINT_INVALID for a thumbprint that is no key's RFC 7638 thumbprint, 400 GENERATION_INVALID
+// for a negative generation and 400 SESSION_INVALID for a session no trade could name
+// (scratchPaneSession). A write of a lower generation than the live row's changes nothing; any
+// other sets the row whole, unreleased, honoured scratchPaneRetention from now. The answer is the
+// row as stored, under the registrar as its machine.
+func (b *scratchBroker) registerPane(w http.ResponseWriter, r *http.Request) {
+	registrar, ok := paneRegistrar(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Session    string `json:"session"`
+		Thumbprint string `json:"thumbprint"`
+		Generation int64  `json:"generation"`
+	}
+	switch {
+	case !readPaneBody(w, r, &body):
+		return
+	case !scratchThumbprintShape.MatchString(body.Thumbprint):
+		refusePane(w, http.StatusBadRequest, "THUMBPRINT_INVALID", "the thumbprint is required and must be a key's RFC 7638 SHA-256 thumbprint: 43 base64url characters, unpadded")
+		return
+	case body.Generation < 0:
+		refusePane(w, http.StatusBadRequest, "GENERATION_INVALID", "the generation must be 0 or more")
+		return
+	case !scratchPaneSession(body.Session):
+		refusePane(w, http.StatusBadRequest, "SESSION_INVALID", "the session is no name a pane may trade under")
+		return
+	}
+	now, key := time.Now(), scratchPaneKey{registrar: registrar, session: body.Session}
+	b.panesMu.Lock()
+	row, found := b.panes[key]
+	if !found || !row.live(now) || body.Generation >= row.generation {
+		row = scratchPaneRow{thumbprint: body.Thumbprint, generation: body.Generation, expiresAt: now.Add(scratchPaneRetention).UTC()}
+		b.panes[key] = row
+	}
+	b.panesMu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"machine": registrar, "session": body.Session, "thumbprint": row.thumbprint, "generation": row.generation, "expires_at": row.expiresAt,
+	})
+}
+
+// releasePane is POST /v1/oauth/exchange/pane-sessions/release as the broker answers it: the body
+// exactly {"session", "generation"}, a negative generation 400 GENERATION_INVALID. It marks the
+// registrar's row of the session released when the row's generation is at most the body's and
+// its retention has not passed, and answers {"session", "released"}: 1 for such a row, released
+// by this call or an earlier one, and 0 otherwise, a later launch's row staying live.
+func (b *scratchBroker) releasePane(w http.ResponseWriter, r *http.Request) {
+	registrar, ok := paneRegistrar(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Session    string `json:"session"`
+		Generation int64  `json:"generation"`
+	}
+	if !readPaneBody(w, r, &body) {
+		return
+	}
+	if body.Generation < 0 {
+		refusePane(w, http.StatusBadRequest, "GENERATION_INVALID", "the generation must be 0 or more")
+		return
+	}
+	released, key := 0, scratchPaneKey{registrar: registrar, session: body.Session}
+	b.panesMu.Lock()
+	if row, found := b.panes[key]; found && row.generation <= body.Generation && time.Now().Before(row.expiresAt) {
+		row.released, released = true, 1
+		b.panes[key] = row
+	}
+	b.panesMu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"session": body.Session, "released": released})
+}
+
+// paneAdmits reports whether registrar's registration of session is live and bound to the key
+// whose thumbprint is jkt: the one pane trade the broker admits.
+func (b *scratchBroker) paneAdmits(registrar, session, jkt string) bool {
+	b.panesMu.Lock()
+	defer b.panesMu.Unlock()
+	row, found := b.panes[scratchPaneKey{registrar: registrar, session: session}]
+	return found && row.live(time.Now()) && row.thumbprint == jkt
+}
+
+// paneRegistrar is the registrar of a pane-session call: scratchPaneRegistrar for a call that
+// presents a bearer beside its subject token type (X-Subject-Token-Type), as the box's machine
+// identity is presented, and otherwise a 401 MACHINE_TOKEN_INVALID it answers itself.
+func paneRegistrar(w http.ResponseWriter, r *http.Request) (string, bool) {
+	token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !bearer || token == "" || r.Header.Get("X-Subject-Token-Type") == "" {
+		refusePane(w, http.StatusUnauthorized, "MACHINE_TOKEN_INVALID", "a pane-session call presents the box's machine subject token as its bearer beside X-Subject-Token-Type")
+		return "", false
+	}
+	return scratchPaneRegistrar, true
+}
+
+// readPaneBody decodes r's body as exactly one JSON value into v, no field v does not declare and
+// nothing after it, and otherwise answers 400 INVALID_REQUEST itself.
+func readPaneBody(w http.ResponseWriter, r *http.Request, v any) bool {
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(v); err != nil || decoder.More() {
+		refusePane(w, http.StatusBadRequest, "INVALID_REQUEST", "the body must be one JSON object of the route's exact shape")
+		return false
+	}
+	return true
+}
+
+// refusePane answers a pane-session call's refusal as the broker does: status and
+// {"code", "error"}.
+func refusePane(w http.ResponseWriter, status int, code, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"code": code, "error": message})
+}
+
+// scratchPaneSession reports whether a pane may be registered under name, as the broker holds it
+// to the pod-session registration's rule (exchange.ValidSession): at most 200 bytes of printable
+// UTF-8 with no space, '*' or '>', opening neither a person's pod's prefix nor a Legion daemon's.
+func scratchPaneSession(name string) bool {
+	if name == "" || len(name) > 200 || !utf8.ValidString(name) || strings.ContainsAny(name, "*>") ||
+		strings.HasPrefix(name, "pod/") || strings.HasPrefix(name, dispatch.DaemonSessionPrefix) {
+		return false
+	}
+	return !strings.ContainsFunc(name, func(c rune) bool { return unicode.IsSpace(c) || !unicode.IsPrint(c) })
 }
 
 // mint stores and answers a live token of session, bound to the key whose thumbprint is jkt,
