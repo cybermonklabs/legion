@@ -6,7 +6,7 @@
 # the runner of every tagged or checked Go wrapper.
 #
 #   dispatch-build-test.sh [--build <VARIABLE>=<build>]... [--declare <VARIABLE>=<runfile>]... [--base-build <runfile>]
-#                          [--tool <runfile>]... --wrapper <wrapper.sh>
+#                          [--tool <runfile>]... [--tool-dir <runfile>]... --wrapper <wrapper.sh>
 #                          (--tagged <tagged-tests> <tag> <package> | --check <check> --test <Test>)
 #                          <inner> [<argument>...]
 #
@@ -22,6 +22,9 @@
 #   baseRelease (previous_build_answer_test.go) reads it.
 # --tool puts <runfile>, an executable the target holds, first on the inner's PATH under its own
 #   name: the Bun the rows run each build's `dispatch` command with.
+# --tool-dir puts the directory of <runfile>, a tool the target holds (dispatch_build_test's
+#   tools), first on the inner's PATH, so each program beside it answers its name: the PostgreSQL
+#   tree's pg_dump and pg_restore beside its psql.
 # --tagged runs the tests of <package>'s files constrained by //go:build <tag> alone, the names
 #   <tagged-tests> prints (wrapper.sh --tagged).
 # --test runs the one top-level test <Test> (-test.run ^<Test>$), and wrapper.sh runs <check>
@@ -38,13 +41,14 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: dispatch-build-test.sh [--build <VARIABLE>=<build>]... [--declare <VARIABLE>=<runfile>]... [--base-build <runfile>] [--tool <runfile>]... --wrapper <wrapper.sh> (--tagged <tagged-tests> <tag> <package> | --check <check> --test <Test>) <inner> [<argument>...]" >&2
+  echo "usage: dispatch-build-test.sh [--build <VARIABLE>=<build>]... [--declare <VARIABLE>=<runfile>]... [--base-build <runfile>] [--tool <runfile>]... [--tool-dir <runfile>]... --wrapper <wrapper.sh> (--tagged <tagged-tests> <tag> <package> | --check <check> --test <Test>) <inner> [<argument>...]" >&2
   exit 2
 }
 
 builds=()
 declared=()
 tools=()
+tool_dirs=()
 base_build=
 wrapper=
 wrapper_args=()
@@ -69,6 +73,11 @@ while (($# > 0)); do
   --tool)
     (($# >= 2)) && [[ -n "$2" ]] || usage
     tools+=("$2")
+    shift 2
+    ;;
+  --tool-dir)
+    (($# >= 2)) && [[ -n "$2" ]] || usage
+    tool_dirs+=("$2")
     shift 2
     ;;
   --wrapper)
@@ -120,6 +129,19 @@ if ((${#tools[@]} > 0)); then
     ln -sfn "$TEST_SRCDIR/$tool" "$TEST_TMPDIR/bin/$(basename "$tool")"
   done
   export PATH="$TEST_TMPDIR/bin:$PATH"
+fi
+
+if ((${#tool_dirs[@]} > 0)); then
+  first=
+  for tool in "${tool_dirs[@]}"; do
+    path=$TEST_SRCDIR/$tool
+    [[ -e "$path" ]] || {
+      echo "dispatch-build-test.sh: the tool $tool is no runfile" >&2
+      exit 2
+    }
+    first+="${path%/*}:"
+  done
+  export PATH="$first$PATH"
 fi
 
 if [[ -n "$base_build" ]]; then

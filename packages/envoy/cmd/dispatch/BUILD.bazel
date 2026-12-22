@@ -63,12 +63,19 @@ MERGE_BOT_RUNTIME = [
 # keep
 TEXTSEARCH_REFUSALS = ["TestABootOnAServerThatCannotLoadPgTextsearchSaysWhatItNeeds"]
 
-# The fill-length check's start of the server at scale, on the copy of the coverage corpus that
-# packages/envoy/scripts/coverage-scale.sh makes and DISPATCH_COVERAGE_FILL_URL names, which no CI
-# configuration gives: dispatch_test skips it and dispatch_measurements_test, tagged manual and
-# ci-excluded, runs it by hand, so no CI run reports its skip as a pass.
+# The measurements CI does not run, each run by hand: the fill-length check's start of the server at
+# scale, on the copy of the coverage corpus that packages/envoy/scripts/coverage-scale.sh makes and
+# DISPATCH_COVERAGE_FILL_URL names, which no CI configuration gives; the version size test, a
+# hundred uploads of a megabyte at the head and at the merge base; and the repack check's run of the
+# real binary, which needs PostgreSQL 18's own binaries with pgvector and pg_textsearch to start a
+# cluster of its own. dispatch_test skips them and dispatch_measurements_test, tagged manual and
+# ci-excluded, runs them by hand, so no CI run reports a skip as a pass.
 # keep
-MEASUREMENTS = ["TestTheServerFillsTheCoverageCountsAtScale"]
+MEASUREMENTS = [
+    "TestTheServerFillsTheCoverageCountsAtScale",
+    "TestHundredSmallEditsAddATenthOfTheVersionTextBytes",
+    "TestTheRepackCheckRepacksACopyAndPrintsNoText",
+]
 
 # The event store's tests in this package (event_store_boot_test.go, event_store_repositories_test.go):
 # Dispatch, or its Postgres, on the store's ClickHouse, NATS server and reader, each in a container
@@ -662,6 +669,9 @@ go_test_part(
     env_inherit = [
         "DISPATCH_COVERAGE_FILL_URL",
         "DISPATCH_TEST_COVERAGE_FILL_TIMEOUT",
+        "VERSION_SIZE_BYTES",
+        "VERSION_SIZE_EDITS",
+        "VERSION_SIZE_RUN",
     ],
     tags = [
         "ci-excluded",
@@ -980,14 +990,18 @@ go_source_tree(
     ],
 )
 
-# The previous release: every test the twobuild tag adds, this tree beside the release
-# PREVIOUS_RELEASE_COMMIT pins, with the protocol-0 first-rollout build for the owner lock refusal
-# rows (twobuild_owner_lock_test.go), the keyed-write rollback build (RETRY_ROLLBACK_COMMIT) for
-# TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback and the rank-first build
-# (RANK_FIRST_COMMIT) for the rows of twobuild_ranks_across_projects_test.go.
+# The previous release: every test the twobuild tag adds but the version pass's two, which the
+# targets below run, this tree beside the release PREVIOUS_RELEASE_COMMIT pins, with the protocol-0
+# first-rollout build for the owner lock refusal rows (twobuild_owner_lock_test.go), the keyed-write
+# rollback build (RETRY_ROLLBACK_COMMIT) for TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback
+# and the rank-first build (RANK_FIRST_COMMIT) for the rows of twobuild_ranks_across_projects_test.go.
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_previous_test",
+    args = [
+        "-test.skip",
+        "^(TestTheReadingBuildReadsEveryDeltaRowThisBuildWrites|TestARollbackBuildReadsEveryDeltaRowThisBuildWrote)$",
+    ],
     builds = {
         "DISPATCH_FIRST_ROLLOUT_BUILD": "//packages/envoy/scripts:dispatch_first_rollout_release",
         "DISPATCH_INCLUDE_PARENT_BUILD": "//packages/envoy/scripts:dispatch_include_parent_release",
@@ -1006,6 +1020,7 @@ dispatch_build_test(
     services = ["postgres"],
     tag = "twobuild",
     tags = ["x86_64"],
+    tools = ["postgresql"],
 )
 
 # The newest release: every test the twobuild tag adds, this tree beside the newest
@@ -1042,6 +1057,7 @@ dispatch_build_test(
         "resources:memory:5600",
         "x86_64",
     ],
+    tools = ["postgresql"],
 )
 
 # The stamp of this tree's server beside the base release: headBuildStamp of
@@ -1095,19 +1111,80 @@ dispatch_build_test(
     test = "TestNoReadReachesTheDecisionsDocument",
 )
 
-# The same-build pairing: the twobuild tests again, with this tree's own build as the previous
-# build, so an assertion that holds only across a version boundary fails in the change that breaks
-# it rather than once a release carries that change. The owner lock refusal rows skip here, since
-# DISPATCH_FIRST_ROLLOUT_BUILD is unset, and so do the rank-first rows, since
+# The same-build pairing: the twobuild tests again but the version pass's two, with this tree's own
+# build as the previous build, so an assertion that holds only across a version boundary fails in
+# the change that breaks it rather than once a release carries that change. The owner lock refusal
+# rows skip here, since DISPATCH_FIRST_ROLLOUT_BUILD is unset, and so do the rank-first rows, since
 # DISPATCH_RANK_FIRST_BUILD is unset.
 # Its builds held 3,362 MB at once (run 50592398535's test-x86_64 (13), 06:57:24Z),
 # so it reserves 3,700 MB and two CPUs.
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_same_test",
+    args = [
+        "-test.skip",
+        "^(TestTheReadingBuildReadsEveryDeltaRowThisBuildWrites|TestARollbackBuildReadsEveryDeltaRowThisBuildWrote)$",
+    ],
     builds = {"DISPATCH_PREVIOUS_BUILD": ":dispatch_current_build"},
     data = _CURRENT_DATA,
     deadline = 1800,
+    declare = _CURRENT_DECLARE,
+    env = dict(
+        _CURRENT_ENV,
+        DISPATCH_TEST_LAZY_TEMPLATES = "1",
+    ),
+    inner = ":dispatch_twobuild_inner",
+    services = ["postgres"],
+    tag = "twobuild",
+    tags = [
+        "cpu:2",
+        "resources:memory:3700",
+        "x86_64",
+    ],
+    tools = ["postgresql"],
+)
+
+# The version pass beside the reading build and after a rollback
+# (TestTheReadingBuildReadsEveryDeltaRowThisBuildWrites and
+# TestARollbackBuildReadsEveryDeltaRowThisBuildWrote), this tree beside the release
+# PREVIOUS_RELEASE_COMMIT pins, the one earlier build the two tests read. They run in this target
+# and the next alone: dispatch_twobuild_previous_test and dispatch_twobuild_same_test skip them,
+# which keeps those targets' time within their deadline. A tag target does not check that a test
+# ran, so a run of either is read for both tests' --- PASS lines.
+# keep
+dispatch_build_test(
+    name = "dispatch_twobuild_version_pass_previous_test",
+    args = [
+        "-test.run",
+        "^(TestTheReadingBuildReadsEveryDeltaRowThisBuildWrites|TestARollbackBuildReadsEveryDeltaRowThisBuildWrote)$",
+    ],
+    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release"},
+    data = _CURRENT_DATA,
+    deadline = 900,
+    declare = _CURRENT_DECLARE,
+    env = dict(
+        _CURRENT_ENV,
+        DISPATCH_TEST_LAZY_TEMPLATES = "1",
+    ),
+    inner = ":dispatch_twobuild_inner",
+    services = ["postgres"],
+    tag = "twobuild",
+    tags = ["x86_64"],
+)
+
+# The same two tests with this tree's own build as the reading build, as
+# dispatch_twobuild_same_test pairs it, so a change that breaks them fails before a release carries
+# it.
+# keep
+dispatch_build_test(
+    name = "dispatch_twobuild_version_pass_same_test",
+    args = [
+        "-test.run",
+        "^(TestTheReadingBuildReadsEveryDeltaRowThisBuildWrites|TestARollbackBuildReadsEveryDeltaRowThisBuildWrote)$",
+    ],
+    builds = {"DISPATCH_PREVIOUS_BUILD": ":dispatch_current_build"},
+    data = _CURRENT_DATA,
+    deadline = 900,
     declare = _CURRENT_DECLARE,
     env = dict(
         _CURRENT_ENV,

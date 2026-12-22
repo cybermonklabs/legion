@@ -74,6 +74,7 @@ build the same app twice on every change to it.
 """
 
 load("//bazel/sh:defs.bzl", "deadline_test", "job_url_inherit", "service_runner_test", "test_tags")
+load("//bazel/tools:defs.bzl", "TOOLS")
 
 # The one build a scenario prepares from git history (dispatch-build-prepare.sh): the newest release
 # in main's history, which no pin names.
@@ -107,6 +108,7 @@ def dispatch_build_test(
         args = [],
         env_inherit = [],
         services = [],
+        tools = [],
         tags = [],
         **kwargs):
     """A two-build scenario.
@@ -138,6 +140,10 @@ def dispatch_build_test(
         build from git history reads (LEGION_BASE_SHA, DISPATCH_BUILD_CACHE, and
         TWO_BUILDS_PREVIOUS for the previous release).
       services: the servers the target starts before the tests (bazel/go/services.bzl).
+      tools: names of the tools of bazel/tools/defs.bzl (TOOLS) the tests run. The target holds
+        each one's path labels, with the files beside them, and the runner puts the directory of
+        each first on the inner's PATH: postgresql's is the PostgreSQL tree's bin/, whose pg_dump
+        and pg_restore a restore runs.
       tags: the target's tags; no-sandbox among them where the runner prepares a build.
       **kwargs: passed to sh_test (timeout, size and env among them).
     """
@@ -176,6 +182,16 @@ def dispatch_build_test(
         runner_args += ["--base-build", "$(rlocationpath %s)" % base]
     runner_args += ["--tool", "$(rlocationpath %s)" % _BUN, "--wrapper", "$(rootpath %s)" % _WRAPPER]
     runner_tools = [_WRAPPER, _BUN]
+    for tool in tools:
+        definition = TOOLS.get(tool)
+        if definition == None:
+            fail("%s: no tool %s: choose from %s" % (name, tool, ", ".join(sorted(TOOLS.keys()))))
+        paths = getattr(definition, "path", [])
+        if not paths:
+            fail("%s: the tool %s puts no directory on PATH" % (name, tool))
+        for label in paths:
+            runner_args += ["--tool-dir", "$(rlocationpath %s)" % label]
+        runner_tools += paths + getattr(definition, "data", [])
     inner_args = []
     if tag:
         runner_args += ["--tagged", "$(rootpath %s)" % _TAGGED_TESTS, tag, native.package_name()]

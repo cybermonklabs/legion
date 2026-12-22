@@ -2091,9 +2091,8 @@ The copy stays in the Job.
 For its own tests, it can also restore a local directory that holds a dump of a seeded database.
 It prints the restored database's `DATABASE_URL`.
 It restores each table that `corpus-copy-tables.txt` lists.
-A table marked `optional` there is restored where the night holds its file, and a night without that file is still whole.
-`artifact_version_forms` is optional, so a restore from an export without it writes each document version with no form row, which reads as a whole version that records no schema version.
-This release writes whole versions only, so such a restore reads each version's text as written; a delta row restored without its form row would read as a file and lose its text.
+A night that lacks the file of a listed table is partial: the restore names the missing table and takes the newest whole night, and it fails where `--night` names a partial night or no night is whole.
+So no night without `artifact_version_forms` is restored: a delta row restored without its form row would read as a file and lose its text.
 
 Run `search-smoke.sh` inside the same Job with `--no-snippets`.
 For each query in `--queries` (for example, `search-smoke-queries.txt`), it prints totals, a `took_ms` line, and one `pos kind owner id` line per hit.
@@ -2413,18 +2412,30 @@ compiled with the scenario's build tag) through `bazel/go/wrapper.sh`: over the 
 one named test, which `require-one-go-test-pass.sh` (the target `:require_one_go_test_pass`, which
 holds the Go SDK's `test2json`, `//bazel/go:test2json`) then requires to have passed alone, from the
 test2json events it writes to `$TEST_UNDECLARED_OUTPUTS_DIR/go-test-events.jsonl`. With `services`,
-the target starts its own servers first (`bazel/go/services.bzl`).
+the target starts its own servers first (`bazel/go/services.bzl`). With `tools`, names of
+`bazel/tools/defs.bzl`'s tools, the target holds each tool's files and the runner puts each one's
+directory first on the inner test's `PATH` (`--tool-dir`), as `postgresql` gives the read-back test
+the `pg_dump` and `pg_restore` of the test server's PostgreSQL.
 
-`//packages/envoy/cmd/dispatch` holds four. `dispatch_twobuild_previous_test` pairs this tree with
+`//packages/envoy/cmd/dispatch` holds six. `dispatch_twobuild_previous_test` pairs this tree with
 the pinned previous release and includes the protocol-0 refusal rows against the pinned
 first-rollout build. It, `dispatch_twobuild_same_test` (this tree beside its own build) and
 `dispatch_basebuild_test` (`TestNoReadReachesTheDecisionsDocument` beside the pinned base release,
 which `--base-build` links as `$TMPDIR/base-dispatch`) hold every build, run in the sandbox with
 a Postgres server of their own, and are cacheable.
+`dispatch_twobuild_version_pass_previous_test` and `dispatch_twobuild_version_pass_same_test` run
+the version pass's two tests (the reading build beside this one while the pass writes delta rows,
+and the reading build alone after a rollback) beside the pinned previous release and beside this
+tree's own build; the first two targets skip them.
 `dispatch_twobuild_newest_release_test` pairs this tree with the newest release in its history (or
 the one a release dispatch names) and runs in the schedule and the release route. The two builders
 (`dispatch_previous_build`, `dispatch_first_rollout_build`) prepare a build no merge-group target
 reads, so they run there too.
+
+`version-pass-beside.sh <commit> <test pattern>` runs the named tests of `twobuild_versions_test.go`
+outside Bazel beside a build of `<commit>`, which `dispatch-build-prepare.sh prepare previous`
+builds: the read-back test beside a build of the merge base, and a control beside a release before
+the reading build. Its header names the memory and disk it needs on the remote route.
 
 A target that prepares a build reads the checkout: the runner resolves the declared `.bazelversion`
 runfile to the checkout and verifies that it is the git root, so such a target runs outside the

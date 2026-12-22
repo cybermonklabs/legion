@@ -4,11 +4,12 @@
 // version that declares a newer schema version is admitted by that declaration before any parse.
 //
 // The test reaches each read only through a seam the base commit has - a route and a database
-// write - so the same file runs at the base, which records the answers each fixture is held to
-// (-update-stored-formats), and fails there only on the declared version, which the base parses
-// as the known content it holds. It calls no function of the package beside the routes. It makes
-// the table of the versions' forms itself (addVersionFormTable), which changes nothing at the head
-// and at the base gives the declaration a table to stand in.
+// write - and runs the version pass through its test hook route, which the base answers 404, so
+// there every row fails on that status. Under -update-stored-formats it runs no pass, so the same
+// file runs at the base and records the answers each fixture is held to. It calls no function of
+// the package beside the routes. It makes the table of the versions' forms itself
+// (addVersionFormTable), which changes nothing at the head and at the base gives the declaration a
+// table to stand in.
 package api
 
 import (
@@ -225,7 +226,7 @@ type storedFormatDocument struct {
 // document a settlement to owe, so every version is one these steps wrote.
 func writeStoredFormat(t *testing.T, rows [3]storedFormatRow) *storedFormatDocument {
 	t.Helper()
-	handler, database, _ := newTestServer(t, testServerOptions{})
+	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
 	// The table a declaration stands in: at the head the statement changes nothing, and at the
 	// base it makes the table, which no reader there reads.
 	addVersionFormTable(t, database)
@@ -254,6 +255,29 @@ func writeStoredFormat(t *testing.T, rows [3]storedFormatRow) *storedFormatDocum
 	storeCapturedRow(t, database, d.id, 2, rows[1])
 	storeCapturedRow(t, database, d.id, 3, rows[2])
 	return d
+}
+
+// runVersionPass runs the version pass over d's database to its end through the test hook route
+// (POST /api/v1/artifacts/_test/version-pass), and fails t unless it answers 200. Under
+// -update-stored-formats it runs nothing: that run records the answers of a base commit, which has
+// neither the pass nor its hook.
+func (d *storedFormatDocument) runVersionPass(t *testing.T) {
+	t.Helper()
+	if *updateStoredFormats {
+		return
+	}
+	const hook = "/api/v1/artifacts/_test/version-pass"
+	if response := dispatchRequest(t, d.handler, http.MethodPost, hook, nil, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("POST %s answered %d %s, want 200: the version pass run to its end", hook, response.Code, response.Body.String())
+	}
+}
+
+// storedFormatNumber is a nullable integer column as a failure says it: its number, or "null".
+func storedFormatNumber(value *int) string {
+	if value == nil {
+		return "null"
+	}
+	return fmt.Sprint(*value)
 }
 
 // upload uploads the captured text of version number as the issue's document
@@ -498,28 +522,32 @@ func storedFormatDifference(recorded, answered []byte) string {
 
 // TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase writes each storedFormatFixtures document
 // into a database of its own (writeStoredFormat), its three versions each the row a release of
-// that format captured. It reads them through the raw download, the version JSON without and
-// with its blocks and its tree, the text at a cut between two versions, the changes, the issue's
-// decisions read, the spec-form read and an upload that restores the approved text (answers).
-// Each fixture's answers, each id and time the server makes placed and every other member held
-// whole (stableStoredFormatAnswers), equal its answers.json, which this file wrote at that fixture's
-// base commit under -update-stored-formats: so each format is admitted and reads back as at its base.
-// No captured row records a schema version, as no row before the record does, so each is
-// admitted by its parse, as at its base.
+// that format captured, and runs the version pass over them to its end (runVersionPass), which
+// stores each older version as a delta. It reads them through the raw download, the version JSON
+// without and with its blocks and its tree, the text at a cut between two versions, the changes,
+// the issue's decisions read, the spec-form read and an upload that restores the approved text
+// (answers). Each fixture's answers, each id and time the server makes placed and every other
+// member held whole (stableStoredFormatAnswers), equal its answers.json, which this file wrote at
+// that fixture's base commit under -update-stored-formats: so each format is admitted and reads
+// back as at its base, once the pass rewrote it. No captured row records a schema version, as no
+// row before the record does, so each is admitted by its parse, as at its base.
 //
 // Beside them, the last fixture, the newest stored format, with its version 1 respelled in its
 // lists, as a build of another renderer version could store it,
 // stamped with that renderer version, and declaring the schema version after this build's
-// (pmdoc.SchemaVersion()+1) over text this build reads, which the declaration alone refuses: its
-// blocks and the changes from it answer 409 DOC_NEWER_CONTENT, and the raw download and the
-// version JSON without blocks give its stored bytes. The base parses it as the known content it
-// holds and answers its blocks and changes 200, so there this row fails.
+// (pmdoc.SchemaVersion()+1) over text this build reads, which the declaration alone refuses. The
+// pass runs once that row is stored, since the row's own write is an update that marks nothing
+// owed: version 1 then holds the delta form (text_form 2) and keeps its declared schema version,
+// its blocks and the changes from it answer 409 DOC_NEWER_CONTENT, and the raw download and the
+// version JSON without blocks give its stored bytes. The base has no pass and answers its hook
+// route 404, so there every row fails on that status.
 func TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase(t *testing.T) {
 	t.Parallel()
 	for _, fixture := range storedFormatFixtures {
 		t.Run(fixture, func(t *testing.T) {
 			t.Parallel()
 			d := writeStoredFormat(t, readStoredFormatRows(t, fixture))
+			d.runVersionPass(t)
 			holdStoredFormatAnswers(t, fixture, d.answers(t))
 		})
 	}
@@ -549,6 +577,18 @@ func TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase(t *testing.T) {
 		}
 		storeCapturedRow(t, d.database, d.id, 1, declared)
 		d.rows[0] = declared
+		d.runVersionPass(t)
+		var form, schemaVersion *int
+		if err := d.database.Pool.QueryRow(t.Context(), `
+			select f.text_form, f.schema_version
+			  from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
+			 where v.artifact_id = $1::uuid and v.number = 1`, d.id).Scan(&form, &schemaVersion); err != nil {
+			t.Fatalf("read the form row of the declared version 1: %v", err)
+		}
+		if form == nil || *form != 2 || schemaVersion == nil || *schemaVersion != pmdoc.SchemaVersion()+1 {
+			t.Errorf("once the version pass ran, the declared version 1's form row holds text_form %s and schema_version %s, want the delta form 2 and its declared %d",
+				storedFormatNumber(form), storedFormatNumber(schemaVersion), pmdoc.SchemaVersion()+1)
+		}
 
 		document := "/api/v1/artifacts/" + d.id
 		for _, target := range []string{document + "/versions/1?blocks=true", document + "/changes?from=1&to=2"} {
