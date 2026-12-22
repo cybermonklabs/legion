@@ -17,7 +17,7 @@ bash scripts/e2e/guest-power-loss.sh --cases create-or-replace
 ```
 
 `--cases` takes a comma-separated list and defaults to all five.
-A whole run took under 2 minutes in a container of 7 CPUs, about 30 s of it in the emulated guest.
+In a container of 6 CPUs the emulated guest ran all five cases in 56 s, and the handed-save case alone in 42 s.
 
 ## What it fetches
 
@@ -127,7 +127,7 @@ Each control is the same command at a head with one change.
 `handed-save` runs none of the daemon's code, so no change above reaches it.
 
 - No fsync in the plugin's save: `writeDurableStateFile`, in `packages/claude-envoy/src/session-state.ts`, writes and renames as `writeAtomicStateFile` does, with no fsync.
-  `handed-save` fails: after the loss the turn file holds the record `reserved`.
+  `handed-save` fails after the loss, not in its write phase: the turn file holds the record `reserved`.
 
 - No directory fsync in the plugin's save: `writeDurableStateFile` skips the fsync of the file's directory after the rename.
-  `handed-save` fails: the rename never reached the device, so the directory still names the reserved file.
+  `handed-save` fails after the loss, not in its write phase: the rename never reached the device, so the directory still names the reserved file.
