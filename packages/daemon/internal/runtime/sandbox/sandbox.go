@@ -86,6 +86,11 @@ type Runtime struct {
 	dispatchProject string
 
 	retireProjectRulesConfigMap string
+	retireProjectRulesApply     bool
+	// Only one preview pass advances the cursor. Concurrent sweeps do not wait for it.
+	rulesPreviewMu    sync.Mutex
+	rulesPreviewAfter string
+
 	// probeRun tells this runtime's image probe Sandbox from every other creator's (probeName): ""
 	// for the daemon's runtime, whose probe is one per project and image, and a suffix drawn for
 	// each run by a Prober (newProber), so a probe-boot and a booting daemon never take each other's
@@ -404,6 +409,7 @@ func configure(opts Options) (*Runtime, error) {
 		return nil, err
 	}
 	r.retireProjectRulesConfigMap = opts.RetireProjectRulesConfigMap
+	r.retireProjectRulesApply = opts.RetireProjectRulesApply
 	return r, nil
 }
 
