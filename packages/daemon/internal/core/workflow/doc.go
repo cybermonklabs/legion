@@ -649,9 +649,13 @@
 // no read can send merged work back.
 // To return: where Attests, T implements nothing and its step attests inputs, the work goes back to
 // the inputs instead (below). Otherwise to place
-// ReturnTo; else to the first step place before T's whose step Implements; else, where no such step
-// stands before it, to T's place itself: the step runs again. A failed fix, or a failed first step,
-// with no step of the type implementation before it so runs again. A return to another place than
+// ReturnTo; else to the first step place before T's whose step Implements; else, where Attests, T
+// implements and T's step Attests, T goes on to its next place (goesOn, R7 and R24): T's owed tasks
+// at its place are mooted as no longer wanted, the next place is entered with the fail's report and
+// reason, not moved back, no Pass is counted, and the failed run ends failed, returning nowhere;
+// else, where no such step stands before it, to T's place itself: the step runs again. A failed
+// fix, or a failed first step that attests no task of its own, with no step of the type
+// implementation before it so runs again. A return to another place than
 // T's own moots every task still owed to T at T's place as no longer wanted, as a move on does; a
 // return to T's own place leaves nothing, and its entry moots as any entry does. T stands at the
 // place, Pass rises by one, the place is entered moved back with the move's reason, and notice
@@ -740,7 +744,9 @@
 //     run is BeforeWait; await_children names the start, and notice (awaiting-children) tells Owner
 //     in place of the move's phase-finished.
 //
-// To settle the attestations, where Attests and the tree does not linger: each task whose
+// To settle the attestations, where Attests, the tree does not linger and the issue takes agents
+// (not OutOfWorkflow: no Dispatch backlog of it or above it, R36; the settle of the todo that ends
+// the backlog does what was held): each task whose
 // attestation is complete is made done; then each task whose join is ready (each input it joins
 // passed at a recorded head) is settled, where a step's work stands once its row completed, or on a
 // reviewer's own approval. One that implements nothing goes back to its first attesting place,

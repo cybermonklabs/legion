@@ -86,6 +86,13 @@ type supervision struct {
 	// passed (kubernetes), so the image rows of the capability report read present.
 	imageReport bootprobe.ImageReport
 	probed      bool
+	// lostLaunch hands the start of the step a relaunched claim works to the workflow core where
+	// the deployment no longer defines that step's role or model, and answers whether it did
+	// (workflowRuntime.handLostLaunch, workflow's HandLostLaunch): the boot's relaunch asks it of
+	// each launch before it posts it (skipLostLaunches), so a lost role or model is refused once
+	// whether the workflow's boot or this relaunch comes first. Nil, without a workflow or in a
+	// supervision a test builds by hand, hands nothing.
+	lostLaunch func(ctx context.Context, issue string, role claim.Role, token claim.Token) (bool, error)
 	// cacheStatuses is the runtime's repository caches, each with its last health read, which the
 	// tick's capability report reads their room from (caches) and the state route reads once a
 	// request (source.caches): repositoryCachesOf(runtime), nil under any runtime but the Sandbox

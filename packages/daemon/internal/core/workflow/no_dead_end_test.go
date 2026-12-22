@@ -42,6 +42,71 @@ func TestNoDeadEnd(t *testing.T) {
 	}
 }
 
+// A failed step that attests its own task, with no step of the type implementation before it,
+// returns nothing (R24), and the task goes on (R7): where the plan attests, task a's reviewer at its
+// first step, before its implementer, requests changes, and its tester twin fails. a goes to step
+// 2, entered not moved back with the fail's report and reason, its implementer's task owed there,
+// no pass counted, and the failed run ends failed, returning nowhere; nothing is owed to the
+// failed step's role again. The control is TestNoDeadEnd's "a review's request for changes with no
+// step of the type implementation before the reviewer runs the review again", where the plan
+// attests nothing. The fault it catches is returnWork without its goesOn branch, under which a
+// stands at step 1 with Pass 1 and the reviewer's task owed again, moved back.
+func TestAFailedStepThatAttestsItsOwnTaskWithNoImplementationBeforeItGoesOn(t *testing.T) {
+	t.Parallel()
+	testingFirst := with(atTesting(), func(s *State) {
+		s.Tasks[0].Line = []LineStep{
+			{Phase: Testing, Role: Tester, Claim: cTester, Type: TypeTesting},
+			{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true},
+		}
+		s.Tasks[0].At = 1
+		s.Runs = []Run{run(1, Tester, cTester, 1)}
+		s.Rows = nil
+	})
+	testerFails := testerReport(func(r *Report) {
+		r.Key, r.Verdict, r.Summary, r.Body = "tester-fail", VerdictFail, "tests fail", failBody
+	})
+	for _, c := range []struct {
+		name   string
+		start  State
+		report Report
+		role   string
+		want   Handoff
+		reason string
+	}{
+		{name: "a reviewer's request for changes", start: reviewingFirst(), report: reviewerReport(), role: Reviewer,
+			want: reviewHandoff(), reason: "fix it"},
+		{name: "a tester's fail", start: testingFirst, report: testerFails, role: Tester,
+			want: testHandoff(VerdictFail, "tests fail", failBody)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			start := with(c.start, func(s *State) { s.Attests, s.Tasks[0].Line[0].Attests = true, true })
+			got, effects := Step(start, NewReport(200, c.report))
+			if a := got.Tasks[0]; a.At != 2 || a.Pass != 0 || a.Wait != "" || a.State != TaskRunning {
+				t.Fatalf("task a after its %s's fail = at %d, pass %d, wait %q, %s; want it running at step 2 with no pass counted",
+					c.role, a.At, a.Pass, a.Wait, a.State)
+			}
+			var owes, ends []Effect
+			for _, e := range effects {
+				switch e.Kind {
+				case EffectOweTask:
+					owes = append(owes, e)
+				case EffectEndStep:
+					ends = append(ends, e)
+				}
+			}
+			if len(owes) != 1 || owes[0].Owe.Role != Implementer || owes[0].Owe.Place != 2 || owes[0].Owe.Entry != 1 || owes[0].Owe.MovedBack ||
+				!reflect.DeepEqual(owes[0].Owe.Report, c.want) || owes[0].Owe.Reason != c.reason {
+				t.Fatalf("the %s's fail owed %s, want the implementer's one task at step 2, entry 1, not moved back, carrying %+v and reason %q",
+					c.role, encoded(owes), c.want, c.reason)
+			}
+			if len(ends) != 1 || ends[0].Step.Role != c.role || ends[0].Step.Place != 1 || ends[0].Step.Result != ResultFailed || ends[0].Step.ReturnedTo != 0 {
+				t.Fatalf("the %s's fail ended %s, want its run of step 1 ended failed, returning nowhere", c.role, encoded(ends))
+			}
+		})
+	}
+}
+
 // firstStep is task b of LEG-7 whose first step, before its implementer, runs as step with role on
 // claim, of the type typ ("" for none).
 func firstStep(role, claim, typ string) State {

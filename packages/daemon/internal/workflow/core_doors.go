@@ -310,12 +310,19 @@ func coreTrigger(handoff record.PhaseRow, movedBack bool) TriggerKind {
 }
 
 // SendOwedEntryOfStep sends run's original entry with the exact obligation
-// identity and opening generation, then applies the engine's sent-worker hold.
+// identity and opening generation, then applies the engine's sent-worker hold. A step whose role
+// or model the deployment no longer defines is sent nothing, as every door that sends a step's work
+// again (handLostStart): its start is handed to the workflow core, whose settle of it ends the
+// step's open run, and with it the owe of this entry, and whose door refuses the start, so no
+// agent is sent work, the controller is told once and nothing is held.
 func (e *Engine) SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep, run record.Run,
 	owed record.ObligationRef, obligationGeneration uint64,
 ) error {
 	s, err := e.ScopeOfStep(ctx, tx, issue, step)
 	if err != nil {
+		return err
+	}
+	if lost, err := e.handLostStart(ctx, tx, s.of(step.Role), step.Role, s.workPhase(), taskPull{}); err != nil || lost {
 		return err
 	}
 	marks := owedStartMarks(owed, obligationGeneration)

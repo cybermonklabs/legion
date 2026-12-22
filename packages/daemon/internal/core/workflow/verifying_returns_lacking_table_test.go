@@ -109,3 +109,41 @@ func TestVerifyingReturnsLackingTable(t *testing.T) {
 		})
 	}
 }
+
+// An issue that takes no agents (OutOfWorkflow: Dispatch backlog of it or of an issue above it, R36)
+// stays in the workflow and its settle moves no task: a person's todo restores the same run at the
+// same entry, and that todo's settle does the moves held meanwhile. Each row is a settle that moves
+// a task where the issue takes agents (its control, named), here of the issue in backlog: the
+// subject stands as it stood and the settle emits nothing. The faults it catches are the
+// attestation settle without its backlog guard (settlePass), which takes m's merge at its gate,
+// and the last pass without it (returnLacking, returnsLacking, rejoinsUnread), which returns c and
+// rejoins t.
+func TestABackloggedIssuesSettleMovesNothing(t *testing.T) {
+	t.Parallel()
+	backlogged := func(s State) State { return with(s, func(s *State) { s.OutOfWorkflow = true }) }
+	for _, c := range []struct {
+		name, control string
+		start         State
+		task          int // the subject's index in Tasks
+	}{
+		{name: "read_lacking_in_backlog_stays_passed", control: "TestVerifyingReturnsLackingTable/read_lacking_returns",
+			start: backlogged(ownHeadReadPlan(ownHeadLacking, PullRequestOpen)), task: 1},
+		{name: "unreadable_attester_in_backlog_is_not_rejoined", control: "TestVerifyingReturnsLackingTable/unreadable_attester_rejoins",
+			start: backlogged(unreadAttester(false)), task: 1},
+		{name: "merged_gate_in_backlog_takes_nothing", control: "TestMergedGateTable/merged_lacking_moves",
+			start: backlogged(mergedGateAt(mergedGateLacking, PullRequestMerged, false, mergedGatePull(PullRequestMerged, false))), task: 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			got, effects := Step(c.start, NewSettle(100))
+			if len(effects) != 0 {
+				t.Fatalf("the settle of the issue in backlog emitted %v (%+v), want nothing: it moves no task (control %s)",
+					effectKindsOf(effects), effects, c.control)
+			}
+			if task := got.Tasks[c.task]; !reflect.DeepEqual(task, c.start.Tasks[c.task]) {
+				t.Fatalf("%s after the settle of the issue in backlog is %+v, want it as it stood, %+v (control %s)",
+					task.ID, task, c.start.Tasks[c.task], c.control)
+			}
+		})
+	}
+}

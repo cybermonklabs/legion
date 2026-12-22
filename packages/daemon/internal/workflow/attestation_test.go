@@ -506,36 +506,107 @@ func TestAnImplementingDependentContinuesItsOwnStepsDuringAnInputRepair(t *testi
 
 // A failed step that attests its own task, with no step of the type implementation before it,
 // returns nothing (R24), and the task goes on (R7): in a run of task attestations, task a's plan is
-// `tester implementer`, so its tester at step 1 attests a, a task with an implementation step, and
-// no step before it can take the work. The tester's fail moves a to step 2, where its implementer
-// starts, and that start tells the tester's report; no return is counted and the tester is not
-// started again.
+// `tester implementer tester`, so its tester at step 1 attests a, a task with an implementation
+// step, and no step before it can take the work. The tester's fail moves a to step 2, where its
+// implementer starts, and that start tells the tester's report; no return is counted, the tester
+// is not started again, and the tester's run of step 1 ends failed, returning nowhere.
 //
 // The fault it catches is a fail of such a step read as a step that runs again itself (its control:
-// transitionReporting without its go-on branch, agents-b-red-r7-attesting-goes-on.patch), under
-// which a stands at step 1 with its pass raised and the tester started again. The run of
+// the workflow core's returnWork without its goesOn branch, agents-b-red-tip-goes-on-core.patch),
+// under which a stands at step 1 with its pass raised and the tester started again. The run of
 // TestAStepWithNoImplementationBeforeItRunsAgainAtItsPlace, which predates task attestations, is
 // the other side.
 func TestAFailedStepThatAttestsItsOwnTaskWithNoImplementationBeforeItGoesOn(t *testing.T) {
 	t.Parallel()
-	f := newAttestationFixture(t,
-		planTask{id: "a", steps: []string{"tester", "implementer"}, agents: []claim.Agent{"test-a", "impl-a"}, state: record.TaskRunning, place: stepPlace(1)})
+	f := newAttestationFixture(t, goesOnTask())
 	deliverStart(t, f.pool, f.issue.Key, "a", claim.RoleTester)
 	before := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]
 
 	mustTake(t, "a's tester failing before a's implementation", f.complete("a", claim.RoleTester, "test-a", "fail", "tested-before-build"))
 
-	a := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]
-	if a.State != record.TaskRunning || a.Place != stepPlace(2) || !sameReturnCounts(a.Counts, before.Counts) {
-		t.Fatalf("task a after its tester's fail = %s at %+v with counts %+v (before %+v), want running at step 2, its implementer's, with no return counted: a step that attests its own task with no implementation step before it returns nothing, and the task goes on",
-			a.State, a.Place, a.Counts, before.Counts)
-	}
+	assertWentOn(t, f, before)
 	starts := taskStarts(t, f.pool, f.issue.Key, "a")
 	if len(starts) != 1 || starts[0].Role != claim.RoleImplementer || starts[0].Phase != phase.Implementing {
 		t.Fatalf("a's starts after its tester's fail = %+v, want the implementer's one, of implementing", starts)
 	}
 	if want := " " + testerVerdictLabel + ": fail."; !strings.Contains(starts[0].Task, want) {
 		t.Fatalf("the implementer's start = %q, want it to tell the tester's report %q", starts[0].Task, want)
+	}
+}
+
+// The engine's own move of TestAFailedStepThatAttestsItsOwnTaskWithNoImplementationBeforeItGoesOn's
+// fail (transition, engine_transition.go's goesOn) ends the tester's run as the workflow core does:
+// failed, returning nowhere (endOfTransition), with a at step 2 and no return counted. The fault it
+// catches is an end that reads every fail as a return (endOfTransition without goesOnFrom,
+// agents-b-red-tip-goes-on-engine.patch), which names step 2 as the place the fail returned to.
+func TestTheEnginesMoveOfAFailThatGoesOnReturnsNowhere(t *testing.T) {
+	t.Parallel()
+	f := newAttestationFixture(t, goesOnTask())
+	before := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]
+
+	taskMoves(t, f.pool, f.engine, f.issue.Key, "a", TriggerTesterFailed, "")
+
+	assertWentOn(t, f, before)
+}
+
+// goesOnTask is task a of `tester implementer tester`, running at its tester's step 1.
+func goesOnTask() planTask {
+	return planTask{id: "a", steps: []string{"tester", "implementer", "tester"}, agents: []claim.Agent{"test-a", "impl-a", "test-a2"},
+		state: record.TaskRunning, place: stepPlace(1)}
+}
+
+// assertWentOn fails the test unless task a of f went on from its tester's fail at step 1: running
+// at step 2 with the return counts it had before, and the run of step 1 ended failed, returning
+// nowhere.
+func assertWentOn(t *testing.T, f *attestationFixture, before record.PlanTask) {
+	t.Helper()
+	a := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]
+	if a.State != record.TaskRunning || a.Place != stepPlace(2) || !sameReturnCounts(a.Counts, before.Counts) {
+		t.Fatalf("task a after its tester's fail = %s at %+v with counts %+v (before %+v), want running at step 2, its implementer's, with no return counted: a step that attests its own task with no implementation step before it returns nothing, and the task goes on",
+			a.State, a.Place, a.Counts, before.Counts)
+	}
+	if end := lastEndOfStep(t, f.pool, f.issue.Key, 1); resultOf(end) != "failed" || end.ReturnedTo != nil {
+		t.Fatalf("the end of step 1 = %+v, want failed, returning nowhere", end)
+	}
+}
+
+// An issue in Dispatch backlog stays in the workflow, and its settle moves no task (R36): task a
+// passed and waits for c, a tester of a, to attest it. A person moves the issue to backlog; c's
+// pass of a, which the route records, finishes nothing, and a stays passed. The person's todo, once
+// the backlog stop has ended the issue's processes, returns the issue (ReturnFromBacklog), and
+// that todo's settle finishes a: it is done. The fault it catches is the attestation settle without
+// its backlog guard (the workflow core's settlePass, agents-b-red-tip-backlog-settle-pass.patch),
+// which finishes a while the issue is in backlog.
+func TestADispatchBacklogHoldsTheAttestationSettleUntilATodo(t *testing.T) {
+	t.Parallel()
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
+		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+	apply := applyFacts(t, f.pool, f.engine)
+	mustTake(t, "the person's backlog", apply("backlog", intake.DispatchIssue{Key: f.issue.Key, Seq: 2, Type: "issue.updated", Status: "backlog",
+		Title: "root", Rank: "U"}))
+
+	mustTake(t, "c's pass of a while the issue is in backlog", f.complete("c", claim.RoleTester, "test-c", "pass", "tested-a"))
+	if a := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]; a.State != record.TaskPassed {
+		t.Fatalf("task a after c's pass while %s is in backlog = %s at %+v, want passed: the settle of an issue in backlog moves no task",
+			f.issue.Key, a.State, a.Place)
+	}
+
+	// The daemon's backlog stop has ended the issue's processes (internal/daemon's stopForBacklog),
+	// and the person moves the issue back to todo.
+	if _, err := f.pool.Exec(t.Context(), `update issues set backlog_stopped = true where key = $1`, f.issue.Key); err != nil {
+		t.Fatalf("record the end of the backlog stop: %v", err)
+	}
+	mustTake(t, "the person's todo", apply("todo", intake.DispatchIssue{Key: f.issue.Key, Seq: 3, Type: "issue.updated", Status: "todo",
+		Title: "root", Rank: "U"}))
+	if returning := issueOf(t, f.pool, f.engine, f.issue.Key); returning.ReturnsFromBacklog() {
+		applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+			return f.engine.ReturnFromBacklog(ctx, tx, returning)
+		})
+	}
+	if a := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]; a.State != record.TaskDone {
+		t.Fatalf("task a after the person's todo on %s = %s at %+v, want done: the todo's settle finishes the attestation held in backlog",
+			f.issue.Key, a.State, a.Place)
 	}
 }
 

@@ -120,6 +120,33 @@ func (w *workflowRuntime) bootRelaunches(token claim.Token) bool {
 	return ok && machine.BootRelaunchOwed()
 }
 
+// handLostLaunch is supervision.lostLaunch: in a transaction of its own, under the fact lock and
+// with the settle every fact gives (intake.OpenSettlers), the workflow hands the start of the step
+// token's claim of issue's role works to its core where the deployment no longer defines that
+// step's role or model (workflow.Engine.HandLostLaunch), and it answers whether it did. The core
+// refuses that start once (refuseLostStart), so the boot's relaunch, which asks this before it
+// launches, and the boot's start of a queued owner (startQueuedOwners) refuse it together once,
+// whichever runs first.
+func (w *workflowRuntime) handLostLaunch(ctx context.Context, issue string, role claim.Role, token claim.Token) (bool, error) {
+	turn, err := w.pool.FactTurn(ctx)
+	if err != nil {
+		return false, fmt.Errorf("wait for the fact turn of the relaunch of %s: %w", token, err)
+	}
+	defer turn()
+	var lost bool
+	err = store.Transact(pg.InClass(ctx, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		ctx, settle := intake.OpenSettlers(ctx, w.handlers...)
+		if err := intake.SerializeFacts(ctx, tx); err != nil {
+			return fmt.Errorf("serialize the relaunch of %s with every fact: %w", token, err)
+		}
+		if lost, err = w.engine.HandLostLaunch(ctx, tx, issue, role, token); err != nil {
+			return err
+		}
+		return settle(ctx, tx)
+	})
+	return lost, err
+}
+
 // terminal applies a claim's ready or failure as it happens, on a context the daemon's stop does
 // not end: the fact is the supervisor's observation of a claim that has already reached that
 // state, so it is worth landing even while the daemon is going down, and nothing of the stop can

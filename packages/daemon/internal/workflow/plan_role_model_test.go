@@ -1,11 +1,14 @@
 package workflow
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -142,6 +145,99 @@ func TestABootUnderSettingsThatNoLongerListAPlanRolesModelStopsNoTask(t *testing
 	}
 	if notices := coreObligationControllerNotices(t, pool, root.Key); len(notices) != 0 {
 		t.Fatalf("the boot told the controller %+v, want nothing: no start of the prober is due", notices)
+	}
+}
+
+// The boot's relaunch of a claim whose step's plan role names a model the deployment no longer
+// lists hands that step's start to the workflow core first (HandLostLaunch, which the daemon's
+// skipLostLaunches asks before it launches), and launches nothing where it answers true. The start
+// is refused once whichever comes first, that ask or the boot's own start of the queued owner the
+// relaunch takes up (startQueuedOwners under Config.BootRelaunches): the prober running at step 2
+// on m-b, its claim queued for the boot's relaunch, restarts under settings that list m-a alone.
+// In either order no prober start is queued, task a runs at step 2, nothing is held, the refusal
+// is recorded once and the controller is told once. The control is the same relaunch under
+// settings that still list m-b, which hands nothing.
+//
+// The fault it catches is a relaunch that reads no deployment (HandLostLaunch answering false,
+// agents-b-red-tip-lost-launch-workflow.patch), under which the claim is relaunched on a model the
+// deployment no longer lists.
+func TestABootRelaunchOfALostModelIsRefusedOnceWhicheverComesFirst(t *testing.T) {
+	t.Parallel()
+	const refused = "step 2 names the role prober, whose model m-b the deployment no longer lists; it lists m-a; no agent starts for it " +
+		"until the deployment's `models` setting lists the model again, or the owner gives the step another role"
+	project, err := claim.ProjectToken("LEGION")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name          string
+		listed        []string
+		relaunchFirst bool
+	}{
+		{name: "the relaunch first", listed: []string{"m-a"}, relaunchFirst: true},
+		{name: "the boot first", listed: []string{"m-a"}},
+		{name: "control: the model still listed", listed: []string{"m-a", "m-b"}, relaunchFirst: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			root := proberAtStep2(t, pool, "m-b")
+			seedTreeLifecycle(t, pool, root.Key)
+			seedRuleSuspendedOwner(t, pool, project, root.Key, "prober")
+			owner, err := claim.NewToken(project, root.Key, "prober")
+			if err != nil {
+				t.Fatal(err)
+			}
+			starts := len(roleStartsOf(t, pool, root.Key, "prober"))
+			after := listingModels(tc.listed...)
+			after.cfg.BootRelaunches = func(token claim.Token) bool { return token == owner }
+			lost := !slices.Contains(tc.listed, "m-b")
+			relaunch := func() {
+				t.Helper()
+				var handed bool
+				factTx(t, pool, after, func(ctx context.Context, tx pgx.Tx) error {
+					var err error
+					handed, err = after.HandLostLaunch(ctx, tx, root.Key, "prober", owner)
+					return err
+				})
+				if handed != lost {
+					t.Fatalf("the relaunch of %s's prober read its step as lost = %t, want %t", root.Key, handed, lost)
+				}
+			}
+			boot := func() {
+				t.Helper()
+				applyRefusingNothing(t, pool, after, intake.DaemonBooted{Boot: 1})
+			}
+			if tc.relaunchFirst {
+				relaunch()
+				boot()
+			} else {
+				boot()
+				relaunch()
+			}
+
+			if !lost {
+				if errors := startErrorsOf(t, pool, root.Key); len(errors) != 0 {
+					t.Fatalf("the relaunch of a listed model recorded the start errors %q, want none", errors)
+				}
+				return
+			}
+			if got := roleStartsOf(t, pool, root.Key, "prober"); len(got) != starts {
+				t.Fatalf("the relaunch and the boot queued the prober starts %+v, want none: the deployment no longer lists m-b", got[starts:])
+			}
+			if task := taskOf(t, pool, after, root.Key); task.State != record.TaskRunning || task.Place != stepPlace(2) {
+				t.Fatalf("task a = %s at %+v, want it running at step 2", task.State, task.Place)
+			}
+			if issue := issueOf(t, pool, after, root.Key); issue.Phase == phase.Held || issue.Hold != nil {
+				t.Fatalf("%s stands in %s with hold %+v, want it not held: a lost model holds nothing", root.Key, issue.Phase, issue.Hold)
+			}
+			if errors := startErrorsOf(t, pool, root.Key); !slices.Equal(errors, []string{refused}) {
+				t.Fatalf("the start errors of %s = %q, want the one refusal %q", root.Key, errors, refused)
+			}
+			if notices := coreObligationControllerNotices(t, pool, root.Key); len(notices) != 1 || notices[0].Reason != refused {
+				t.Fatalf("the controller notices of %s = %+v, want exactly one, of the refusal", root.Key, notices)
+			}
+		})
 	}
 }
 
