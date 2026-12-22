@@ -29,7 +29,7 @@ import {
 import { seedFakeGithub } from "./fake-github-helpers";
 import { missEntryChunk, pageAssetPath, tabReloads } from "./shell";
 import { stubbed } from "./stub/stub-test";
-import { expectLoadSettled, watchApiRequests } from "./traffic";
+import { expectNothingLater, watchLoad } from "./traffic";
 
 declare global {
   interface Window {
@@ -426,12 +426,13 @@ test("a route with no margin reserves no gutter for a margin rail, and fetches n
 
   await test.step("a route with no margin and no Markdown fetches neither the margin's chunks nor the Markdown engine's", async () => {
     const sent = requestsOf(page);
-    const traffic = watchApiRequests(page);
+    const traffic = await watchLoad(page);
     await page.goto("/settings");
     // The page and the shell around it drew, so the margin had its chance to mount: an absence
     // read off a page that never drew would pass for any build.
-    await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
-    await expectLoadSettled(traffic);
+    await expectNothingLater(page, traffic, () =>
+      expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible()
+    );
     expect
       .soft(
         sent
@@ -448,11 +449,18 @@ test("a route with no margin reserves no gutter for a margin rail, and fetches n
   // engine is fetched once and answers 200: a second import under another URL would fetch it
   // again.
   await test.step("on a Markdown route the engine's chunk is requested before the issue read", async () => {
-    const traffic = watchApiRequests(page);
-    const sent = await expectEngineBefore(page, `/api/v1/issues/${scene.markdown}`, () =>
+    const traffic = await watchLoad(page);
+    const issueRead = `/api/v1/issues/${scene.markdown}`;
+    const sent = await expectEngineBefore(page, issueRead, () =>
       page.goto(`/issues/${scene.markdown}/spec`)
     );
-    await expectLoadSettled(traffic);
+    await expectNothingLater(page, traffic, async () => {
+      const read = sent.find(
+        (request) => request.method() === "GET" && new URL(request.url()).pathname === issueRead
+      );
+      if (!read) throw new Error(`no issue read for ${issueRead}`);
+      await read.response();
+    });
     const engineRequests = sent.filter((request) =>
       ENGINE_FILES.test(new URL(request.url()).pathname)
     );
