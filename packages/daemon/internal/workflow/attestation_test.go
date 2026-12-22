@@ -520,6 +520,74 @@ func TestReviewerChangesRevokesBothLinkedPassesEvenWhenOneLinkWasNotReadAgain(t 
 	assertWalksAt(t, f.pool, f.engine, key, phase.Implementing, stepPlace(1))
 }
 
+func TestOwnerAcceptanceDoesNotChangeAttestations(t *testing.T) {
+	t.Parallel()
+	for _, reject := range []bool{true, false} {
+		name := "sign off"
+		if reject {
+			name = "send back"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			const task = "c"
+			f := newAttestationFixture(t, planTask{id: task, steps: []string{"implementer", "reviewer", "acceptance:owner"},
+				agents: []claim.Agent{"impl-c", "rev-c", "owner"}, state: record.TaskRunning, place: stepPlace(1)})
+			key, own := f.issue.Key, f.pulls[task]
+			linked := intake.PullRequestLink{Repo: "acme/widgets", Number: 51}
+			apply := applyFactsRaw(t, f.pool, f.engine)
+			mustTake(t, "link the pull request", apply("link", linkEvent(t, f.pool, key, "", 2, linked)))
+			read := linkRead(key, linked.Repo, linked.Number, record.PullRequestOpen, "fix/widgets")
+			read.HeadSHA, read.UpdatedAt = headOne, stepClock.Add(-time.Second)
+			mustTake(t, "read the linked pull request", apply("linked-read", read))
+			cleanMergeState(t, f.pool, linked.Repo, linked.Number)
+			deliverStart(t, f.pool, key, task, claim.RoleImplementer)
+			mustTake(t, "complete implementation", f.complete(task, claim.RoleImplementer, "impl-c", "", "implemented"))
+			deliverStart(t, f.pool, key, task, claim.RoleReviewer)
+			mustTake(t, "approve the work", f.complete(task, claim.RoleReviewer, "rev-c", "pass", "approved"))
+			assertWalksAt(t, f.pool, f.engine, key, phase.Accepting, stepPlace(3))
+
+			assertOnlyReviewPass := func() {
+				t.Helper()
+				var evidence []record.Attestation
+				seedRecord(t, f.pool, func(tx pgx.Tx) (err error) {
+					evidence, err = f.engine.store.Attestations(t.Context(), tx, key, f.issue.Generation)
+					return err
+				})
+				if len(evidence) != 1 || evidence[0].Position != 2 || evidence[0].Verdict != "pass" || evidence[0].Report != "approved" {
+					t.Fatalf("stored attestations = %+v, want only the reviewer's pass", evidence)
+				}
+				var pulls []record.AttestationPull
+				for _, row := range issueOutboxOf(t, f.pool, key, string(record.OutboxKindAttestationRecord)) {
+					var a record.AttestationRecord
+					if err := json.Unmarshal(row.payload, &a); err != nil {
+						t.Fatal(err)
+					}
+					if a.Place != 2 || a.Verdict != "pass" || a.Report != "approved" {
+						t.Fatalf("queued attestation = %+v, want only passes from the reviewer", a)
+					}
+					pulls = append(pulls, record.AttestationPull{Repo: a.Repo, Number: a.PullRequest, Head: a.ReadHead})
+				}
+				ownPass := record.AttestationPull{Repo: own.Repo, Number: own.Number, Head: own.HeadSHA}
+				linkedPass := record.AttestationPull{Repo: linked.Repo, Number: linked.Number, Head: headOne}
+				if len(pulls) != 2 || !slices.Contains(pulls, ownPass) || !slices.Contains(pulls, linkedPass) {
+					t.Fatalf("queued passes for %+v, want one each for %+v and %+v", pulls, ownPass, linkedPass)
+				}
+			}
+			assertOnlyReviewPass()
+			if reject {
+				back := rootsMoveBack(t, f.pool, f.engine, key, phase.Implementing, "The change misses a case.")
+				mustTake(t, "send the work back", apply("owner-return", back))
+				assertWalksAt(t, f.pool, f.engine, key, phase.Implementing, stepPlace(1))
+			} else {
+				mustTake(t, "sign off", apply("owner-sign-off", rootsSignOff(t, f.pool, f.engine, key)))
+				proveTaskHead(t, f.pool, f.engine, key, task)
+				assertWalksAt(t, f.pool, f.engine, key, phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
+			}
+			assertOnlyReviewPass()
+		})
+	}
+}
+
 func TestFailedAttestedInputReturnsOnceToItsLastImplementationAndRejoins(t *testing.T) {
 	t.Parallel()
 	pool, engine := attestationPool(t), returnEngine()
