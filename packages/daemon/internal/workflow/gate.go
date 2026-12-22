@@ -926,10 +926,12 @@ func (e *Engine) gateRequestFound(ctx context.Context, tx pgx.Tx, fact intake.Ga
 // recorded nowhere, and a step of a root waiting on that ancestor's request opens or ends on it
 // whichever it is.
 //
-// An artifact event comes to one of three outcomes as the handover of its root (personHandover).
-// A person's approval of the primary document of a labelled root parked on the backlog or the
-// icebox, whose tree is not live, is that person's handover of the root: it queues the root
-// (handoverQueued), or a change of the root's status after it refuses it (handoverRefused, below).
+// An artifact event comes to one of four outcomes as the handover of its root (personHandover).
+// A person's approval of the primary document of a labelled root parked in the icebox, whose tree
+// is not live, is that person's handover of the root: it queues the root (handoverQueued), or a
+// change of the root's status after it refuses it (handoverRefused, below). The same approval of a
+// root Dispatch stops in backlog is recorded and queues nothing (handoverStopped): only an
+// authorized todo ends that stop, and the root it admits has the approval in place.
 // Every other event is no handover (handoverNone), and its gates take it as above. For a queued
 // handover the daemon queues the root's todo itself, as admission does for a person's legion label
 // on a root in triage (admit's queuePersonHandover): a dispatch_status row observed at the status
@@ -1001,6 +1003,9 @@ func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.Di
 		}
 	}
 	switch handover.kind {
+	case handoverStopped:
+		e.logOnCommit(ctx, "workflow: a person's approval of a root Dispatch stops in backlog is recorded; the root stays stopped until an authorized todo",
+			"issue", fact.Key, "artifact", fact.ArtifactID, "version", fact.Version, "actor", fact.Actor.Name())
 	case handoverRefused:
 		return intake.Result{}, e.refuseHandover(ctx, tx, fact, handover, step)
 	case handoverQueued:
@@ -1218,6 +1223,13 @@ func (e *Engine) personHandover(ctx context.Context, tx pgx.Tx, fact intake.Disp
 			return handoverDecision{}, err
 		}
 	}
+	if fact.Issue.Status == "backlog" || fact.Issue.AncestorInBacklog != nil && *fact.Issue.AncestorInBacklog {
+		// Dispatch stops the root in backlog, itself or through an ancestor, which only a person or
+		// the project's controller ends (R36 of dispatch://INFRA-3570/spec), and Dispatch refuses the
+		// daemon's todo over it: the approval is recorded and queues nothing, and the authorized
+		// todo that ends the stop admits the root with the approval in place.
+		return handoverDecision{kind: handoverStopped, root: stored}, nil
+	}
 	if fact.StatusChangedSeq > 0 {
 		return handoverDecision{kind: handoverRefused, root: stored}, nil
 	}
@@ -1249,6 +1261,11 @@ const (
 	// (intake.DispatchArtifact.StatusChangedSeq): the root's own gate takes it as quietly
 	// (recordHandover), the root is not queued, and the controller is told (refuseHandover).
 	handoverRefused
+	// handoverStopped is a person's approval of a parked labelled root's primary document, whose
+	// tree is not live, while Dispatch holds the root in backlog (itself or through an ancestor):
+	// the root's own gate takes it as quietly (recordHandover), and nothing is queued, since only an
+	// authorized todo ends a backlog stop.
+	handoverStopped
 )
 
 // copyTakes says whether a carried copy of another root's gate takes an event of that root's
