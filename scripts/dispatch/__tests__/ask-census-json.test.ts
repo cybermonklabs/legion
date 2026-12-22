@@ -172,7 +172,7 @@ describe("ask census --json", () => {
         },
         {
           sessionId: "session-writer",
-          machine: "devbox",
+          machine: "agent-box",
           title: "Spec",
           firstAsk: recordedAt(5),
           lastAsk: recordedAt(5),
