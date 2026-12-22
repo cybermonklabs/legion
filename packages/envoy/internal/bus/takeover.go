@@ -22,6 +22,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/eventline"
 )
 
 // TakeoverSubjectPrefix begins the listener's takeover lane (TakeoverSubject).
@@ -115,6 +117,7 @@ func (c *Client) HandoverSuccessors(ctx context.Context, previous string) ([]str
 		info, err := RequestOnConnection(ctx, c, func(ctx context.Context) (*nats.StreamInfo, error) {
 			return c.JS().StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: filter}, nats.Context(ctx))
 		})
+		eventline.APIError("Client.HandoverSuccessors", "STREAM.INFO", err)
 		if err != nil {
 			return nil, fmt.Errorf("bus: read %s's handover records of %s: %w", Stream, previous, err)
 		}
@@ -328,6 +331,7 @@ func (c *Client) TakeoverRecords(ctx context.Context, role string) ([]StoredTake
 	info, err := RequestOnConnection(ctx, c, func(ctx context.Context) (*nats.StreamInfo, error) {
 		return c.JS().StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: filter}, nats.Context(ctx))
 	})
+	eventline.APIError("Client.TakeoverRecords", "STREAM.INFO", err)
 	if err != nil {
 		return nil, fmt.Errorf("bus: read %s's takeover records: %w", Stream, err)
 	}

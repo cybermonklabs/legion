@@ -20,6 +20,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -4364,11 +4365,14 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, conditional bool
 	willNotTake := func(ctx context.Context) bool {
 		return streamWillNotTake(ctx, msg.Subject, c,
 			func() (*nats.StreamInfo, error) {
-				return c.JS().StreamInfo(expected, nats.Context(ctx))
+				info, err := c.JS().StreamInfo(expected, nats.Context(ctx))
+				eventline.APIError("Client.sendStored", "STREAM.INFO", err)
+				return info, err
 			},
 			func(readCtx context.Context) (bool, error) {
 				return refusedBy(c, []string{jsAPI("STREAM.NAMES")}, func() (bool, error) {
 					name, err := c.JS().StreamNameBySubject(msg.Subject, nats.Context(readCtx))
+					eventline.APIError("Client.sendStored", "STREAM.NAMES", err)
 					if err != nil {
 						return false, err
 					}

@@ -12,6 +12,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/eventline"
 )
 
 // refusedOn is call, a request kv makes once in a while of its bucket's stream (a read of the
@@ -206,6 +208,7 @@ func sentAgainOn[T any](kv KeyValue, span context.Context, value T, err error, s
 		return streamGone(ctx, kv.owner,
 			func() error {
 				_, err := kv.streams.Stream(ctx, stream)
+				eventline.APIError("sentAgainOn", "STREAM.INFO", err)
 				return err
 			},
 			func(readCtx context.Context) (bool, error) {

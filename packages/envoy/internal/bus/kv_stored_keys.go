@@ -19,6 +19,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
@@ -103,6 +104,7 @@ func (kv KeyValue) HeldEntries(ctx context.Context, keys string) (StreamState, [
 		defer cancel()
 	}
 	state, err := kv.ReadStreamState(ctx)
+	eventline.APIError("KeyValue.HeldEntries", "STREAM.INFO", err)
 	if err != nil {
 		return StreamState{}, nil, err
 	}

@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/eventline"
 )
 
 // The defaults nats-server v2.15.1 gives a consumer's create where it leaves a setting unset
@@ -176,6 +177,7 @@ func (c *Client) ConsumerAdoptable(ctx context.Context, name string, create jets
 		return err
 	}
 	if response.Error != nil {
+		eventline.APIErrorCode("Client.ConsumerAdoptable", "CONSUMER.INFO", int(response.Error.ErrorCode))
 		return fmt.Errorf("bus: read consumer %s: %w", name, response.Error)
 	}
 	why, err := adoptionRefusals(response.Config, create, c.replyInboxPrefix())

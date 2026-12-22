@@ -17,6 +17,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/eventline"
 )
 
 // namedRequest is err, a JetStream request's answer, with request, the request that drew it, in
@@ -217,6 +219,7 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 	// still reads nats.ErrBucketNotFound.
 	lookUpBucket := func() (nats.KeyValue, error) {
 		kv, err := readAgain(ctx, logger, lookup, readLimitOf(ctx), func() (nats.KeyValue, error) { return js.KeyValue(config.Bucket) })
+		eventline.APIError("openKeyValue", "STREAM.INFO", err)
 		return kv, namedRequest(lookup, err)
 	}
 	kv, err := lookUpBucket()
@@ -335,6 +338,7 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 		}
 		var info *nats.StreamInfo
 		info, err = readAgain(ctx, logger, lookup, readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(stream) })
+		eventline.APIError("openKeyValue", "STREAM.INFO", err)
 		if err != nil {
 			err = fmt.Errorf("%s %s: %w", step, stream, namedRequest(lookup, err))
 			break
@@ -367,6 +371,7 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 		return KeyValue{}, err
 	}
 	handle, err := wrapKeyValue(ctx, conn, kv, created, startSendsAgain)
+	eventline.APIError("openKeyValue", "STREAM.INFO", err)
 	if err == nil && created && (config.Replicas > 1 || createdElsewhere) {
 		// A create of more than one copy can be answered before the bucket's stream has a leader:
 		// the first send of it is answered at the stream's first leader election, but a send made
@@ -434,6 +439,7 @@ func streamNotFound(err error) bool {
 func readBucketStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, bucket string) (*nats.StreamInfo, error) {
 	stream := "KV_" + bucket
 	info, err := readAgain(ctx, logger, stream+" STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(stream) })
+	eventline.APIError("readBucketStream", "STREAM.INFO", err)
 	if err != nil {
 		return nil, fmt.Errorf("raise %s: %w", stream, err)
 	}
@@ -556,6 +562,7 @@ func SetKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamCo
 	stream := "KV_" + bucket
 	read := stream + " STREAM.INFO"
 	info, err := readAgain(ctx, logger, read, readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(stream) })
+	eventline.APIError("SetKeyValueMaxAge", "STREAM.INFO", err)
 	if err != nil {
 		return 0, fmt.Errorf("set %s max age: %w", stream, namedRequest(read, err))
 	}

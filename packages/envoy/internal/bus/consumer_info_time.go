@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/eventline"
 )
 
 // ConsumerInfoWithTime is c.JS().ConsumerInfo(stream, consumer, opts...), the read of a durable
@@ -26,7 +28,9 @@ import (
 // (StreamInfoTime), never its own clock. A successful answer with no "ts" returns the zero time.
 func (c *Client) ConsumerInfoWithTime(stream, consumer string, opts ...nats.JSOpt) (*nats.ConsumerInfo, time.Time, error) {
 	return stampedRead(c, func(js nats.JetStreamContext) (*nats.ConsumerInfo, error) {
-		return js.ConsumerInfo(stream, consumer, opts...)
+		info, err := js.ConsumerInfo(stream, consumer, opts...)
+		eventline.APIError("Client.ConsumerInfoWithTime", "CONSUMER.INFO", err)
+		return info, err
 	})
 }
 
@@ -39,7 +43,9 @@ func (c *Client) ConsumerInfoWithTime(stream, consumer string, opts ...nats.JSOp
 // successful answer with no "ts" returns the zero time.
 func (c *Client) StreamInfoTime(stream string, opts ...nats.JSOpt) (time.Time, error) {
 	_, at, err := stampedRead(c, func(js nats.JetStreamContext) (*nats.StreamInfo, error) {
-		return js.StreamInfo(stream, opts...)
+		info, err := js.StreamInfo(stream, opts...)
+		eventline.APIError("Client.StreamInfoTime", "STREAM.INFO", err)
+		return info, err
 	})
 	return at, err
 }

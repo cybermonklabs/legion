@@ -10,6 +10,8 @@ import (
 	"strconv"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/eventline"
 )
 
 // jsAPI is the subject a JetStream API request of the given kind and names is sent on, under the
@@ -400,6 +402,7 @@ func (c *Client) UpdateExistingConsumer(ctx context.Context, stream string, conf
 		return nil, fmt.Errorf("bus: update consumer %s of %s: %w", name, stream, err)
 	}
 	info, err := consumerActionAnswer(reply.Data)
+	eventline.APIError("Client.UpdateExistingConsumer", "CONSUMER.CREATE", err)
 	if err != nil {
 		return nil, fmt.Errorf("bus: update consumer %s of %s: %w", name, stream, err)
 	}

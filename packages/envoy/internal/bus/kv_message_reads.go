@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/eventline"
 )
 
 // streamMessageReads is a legacy bucket handle whose reads are stream message gets
@@ -125,8 +127,10 @@ func (kv streamMessageReads) read(key string, revision uint64) (nats.KeyValueEnt
 	)
 	if revision == 0 {
 		message, err = kv.js.GetLastMsg(stream, subject)
+		eventline.APIError("streamMessageReads.read", "STREAM.MSG.GET", err)
 	} else {
 		message, err = kv.js.GetMsg(stream, revision)
+		eventline.APIError("streamMessageReads.read", "STREAM.MSG.GET", err)
 		if err == nil && message.Subject != subject {
 			return nil, 0, nats.ErrKeyNotFound
 		}

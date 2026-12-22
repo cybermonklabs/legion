@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
@@ -166,7 +167,9 @@ func (c *Client) readStreamState(ctx context.Context) (sessionStreamState, error
 	if err != nil {
 		return sessionStreamState{}, err
 	}
-	return decodeStreamState(reply.Data)
+	state, err := decodeStreamState(reply.Data)
+	eventline.APIError("Client.readStreamState", "STREAM.INFO", err)
+	return state, err
 }
 
 // decodeStreamState is what readStreamState reads of a stream info answer, data: the stream's

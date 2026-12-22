@@ -7,6 +7,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/eventline"
 )
 
 // StreamExists reads the notification stream's info once. A stream with no leader still exists.
@@ -85,6 +87,7 @@ func (c *Client) streamReadWatch(ctx context.Context, conn *nats.Conn, js nats.J
 	read := func(ctx context.Context) error {
 		// The client's context reads its own publish refusals (readsOwnRefusals).
 		_, err := js.StreamInfo(Stream, nats.Context(ctx))
+		eventline.APIError("Client.streamReadWatch", "STREAM.INFO", err)
 		return err
 	}
 	reports := conn.StatusChanged(nats.RECONNECTING, nats.DISCONNECTED, nats.CLOSED)
