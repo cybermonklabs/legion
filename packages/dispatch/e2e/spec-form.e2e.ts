@@ -675,6 +675,27 @@ test("the person's Approve on the Needs you card of the issue page shows Dispatc
   await withHome(async (home) => {
     const tree = await seedTree(home);
     await page.setViewportSize({ height: 900, width: 1440 });
+    await page.addInitScript(() => {
+      const events: string[] = [];
+      Object.assign(window, { refusalFocusEvents: events });
+      for (const name of ["pointerdown", "focusin", "focusout", "submit"]) {
+        document.addEventListener(
+          name,
+          (event) => {
+            const labels = [
+              event.target,
+              event instanceof FocusEvent ? event.relatedTarget : document.activeElement,
+            ].map((element) => {
+              if (!(element instanceof HTMLElement)) return "-";
+              const place = element.closest("[data-margin-item], [data-issue-sidebar]");
+              return `${element.tagName}:${element.getAttribute("aria-label") ?? element.getAttribute("type") ?? ""}:${place?.tagName ?? "-"}`;
+            });
+            events.push(`${name} ${labels.join(" → ")}`);
+          },
+          true
+        );
+      }
+    });
     await page.goto(`/issues/${tree.card.key}`);
     const card = page
       .locator(`[data-margin-item="${tree.asks.card}"]`)
@@ -692,7 +713,15 @@ test("the person's Approve on the Needs you card of the issue page shows Dispatc
     );
     await expect(card.getByRole("radio", { name: /^Request changes / })).toBeChecked();
     await expect(card.getByLabel("Reason (required)")).toHaveValue(changesReason);
-    await expect(answer).toBeFocused();
+    try {
+      await expect(answer).toBeFocused();
+    } catch (error) {
+      const trace = await page.evaluate(() => ({
+        active: document.activeElement?.outerHTML.split(">")[0],
+        events: (window as Window & { refusalFocusEvents?: string[] }).refusalFocusEvents,
+      }));
+      throw new Error(`Refused approval focus: ${JSON.stringify(trace)}`, { cause: error });
+    }
 
     await answer.click();
     await expect.poll(async () => (await getAsk(tree.asks.card)).ask.state).toBe("answered");
