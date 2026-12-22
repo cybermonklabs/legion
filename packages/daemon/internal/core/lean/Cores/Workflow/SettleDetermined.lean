@@ -160,8 +160,8 @@ def OldMovedStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
 def OldSettleStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
   let T := st.s.tasks.getD k default
   (Rejoins st.s T →
-    ((stepAt T (firstAttesting T)).2 = true → Y = rejoinedFrom X k (decide (RejoinsUnjoined st.s T))) ∧
-    ((stepAt T (firstAttesting T)).2 = false → Y = X)) ∧
+    ((stepAt T (rejoinPlace T)).2 = true → Y = rejoinedFrom X k (decide (RejoinsUnjoined st.s T))) ∧
+    ((stepAt T (rejoinPlace T)).2 = false → Y = X)) ∧
   (SettleAttest.MovesOn st.s T → OldMovedStep st k X Y) ∧
   (¬ Rejoins st.s T → ¬ SettleAttest.MovesOn st.s T → Y = X)
 
@@ -171,7 +171,7 @@ def OldAttestRule (st : Stepping) (j : Nat) (outT : Task) (m : List Effect) : Pr
   let s := st.s
   let T := st.s.tasks.getD j default
   (T.state = TaskPassed → AttestationComplete s T → outT = { T with state := TaskDone, wait := "" }) ∧
-  (Rejoins s T → (stepAt T (firstAttesting T)).2 = true →
+  (Rejoins s T → (stepAt T (rejoinPlace T)).2 = true →
     (aTaskVerifies (settleAt st j).s.tasks = false → outT = Rejoined T ∧ AsksJoin T m) ∧
     (aTaskVerifies (settleAt st j).s.tasks = true → DoneOrSame (verifyingHeld T) outT)) ∧
   (SettleAttest.MovesOn s T → (¬ GateRead T ∨ GateOpensAt (settleAt st j) j) →
