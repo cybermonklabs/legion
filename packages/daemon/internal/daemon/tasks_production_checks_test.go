@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// With production checking off, the same walk fails at the first merge's missing check.
+// With production checking off, the same walk takes both merges and fails for both missing checks.
 func TestTwoMergingTasksEachGetACheckBeforeTheIssueCloses(t *testing.T) {
 	t.Parallel()
 	proof := newLiveProofOn(t, workflowNATS(t))
@@ -83,6 +83,10 @@ func TestTwoMergingTasksEachGetACheckBeforeTheIssueCloses(t *testing.T) {
 				break
 			}
 		}
+		if found.Number == 0 {
+			t.Errorf("no production check at %s's merge #%d (%s); checks: %+v", task, number, sha, rows)
+			return record.ProductionCheck{}
+		}
 		if found.Number != number || found.MergeSHA != sha || found.Repo != liveRepo || !found.LookOpen || found.Looks != 1 {
 			t.Fatalf("production check at %s's merge #%d (%s) = %+v; want its first look open on that merge", task, number, sha, rows)
 		}
@@ -122,7 +126,13 @@ func TestTwoMergingTasksEachGetACheckBeforeTheIssueCloses(t *testing.T) {
 	}
 	bTester, bPR, bSHA := merge("b")
 	bCheck := look("b", bTester, bPR, bSHA)
-	if aPR == bPR || aSHA == bSHA || aCheck.OpenedAt.Equal(bCheck.OpenedAt) || aCheck.CurrentLookID() == bCheck.CurrentLookID() {
+	if aPR == bPR || aSHA == bSHA {
+		t.Fatalf("the two merges share a pull request or commit")
+	}
+	if aCheck.Number == 0 || bCheck.Number == 0 {
+		return // The missing check is already reported; only existing looks can be completed.
+	}
+	if aCheck.OpenedAt.Equal(bCheck.OpenedAt) || aCheck.CurrentLookID() == bCheck.CurrentLookID() {
 		t.Fatalf("the two merges or their production looks share an identity")
 	}
 	r.waitPhase(phase.Verifying)
