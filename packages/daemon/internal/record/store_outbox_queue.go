@@ -161,8 +161,8 @@ func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int
 }
 
 // supersedeTaskBranchHeads takes the kept heads (TaskBranch.Heads) off every task_branch row
-// already queued for the issue, task and generation of row, a task_branch row about to be
-// inserted. The new row joins the needs as they stand when it runs and applies what that join
+// already queued for the same issue, task, generation and allocation as row, a task_branch row
+// about to be inserted. The new row joins the needs as they stand when it runs and applies what that join
 // found (intake.TaskJoined), so an older row that runs after it must join them as they stand too:
 // heads it read before the new row was queued would write a stale join's conflicts over the new
 // one's. Each such row is updated whether it keeps heads or not, so tx holds every one's row lock
@@ -170,7 +170,8 @@ func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int
 // waits for the lock, then reads row and keeps nothing.
 func supersedeTaskBranchHeads(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
 	if _, err := tx.Exec(ctx, `update outbox set payload = payload - 'heads'
-		where kind = $1 and issue = $2 and payload->'task' = $3::jsonb->'task' and payload->'generation' = $3::jsonb->'generation'`,
+		where kind = $1 and issue = $2 and payload->'task' = $3::jsonb->'task' and payload->'generation' = $3::jsonb->'generation'
+			and coalesce(payload->>'allocation', '0') = coalesce($3::jsonb->>'allocation', '0')`,
 		string(OutboxKindTaskBranch), row.Issue, string(row.Payload)); err != nil {
 		return fmt.Errorf("enqueue %s for %s: take the kept heads off its task's older rows: %w", row.Kind, row.Issue, err)
 	}

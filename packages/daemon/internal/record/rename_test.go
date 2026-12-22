@@ -461,7 +461,7 @@ func TestARenameKeepsTheDeletedIssuesMerge(t *testing.T) {
 // new name already holds a row of the same number, the issue's row under the old name is merged
 // into it: the merged row keeps the later clock and the later clear of the two, and names the
 // issue whose row moved. So the clock under the new name is the later of the two
-// (ClearedPullRequestClock), none is left under the old name, and a second write writes nothing.
+// (PullRequestOpening), none is left under the old name, and a second write writes nothing.
 // Control: with the row's repository written in place rather than merged, the write fails on the
 // table's key, and the issue's whole write with it.
 func TestRenameIssueRepositoryMergesAClearedPullRequestIntoTheRowTheNewNameHolds(t *testing.T) {
@@ -537,10 +537,10 @@ func TestRenameIssueRepositoryMergesAClearedPullRequestIntoTheRowTheNewNameHolds
 			t.Fatalf("cleared pull requests after the write = %+v, want the one row %+v", got, merged)
 		}
 		for repo, want := range map[string]time.Time{to: merged.clock, from: {}} {
-			clock, err := records.ClearedPullRequestClock(ctx, tx, repo, 42)
+			clear, _, err := records.PullRequestOpening(ctx, tx, repo, "", 42, "", "")
 			must(t, err)
-			if !clock.Equal(want) {
-				t.Fatalf("the clock of %s#42 = %s, want %s", repo, clock, want)
+			if !clear.Clock.Equal(want) {
+				t.Fatalf("the clock of %s#42 = %s, want %s", repo, clear.Clock, want)
 			}
 		}
 		again, err := RenameIssueRepository(ctx, tx, "LEGION-1", from, to)

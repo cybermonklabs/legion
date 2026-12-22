@@ -335,7 +335,7 @@ func (w issueWork) earlierEvidence(id string, add func(string)) {
 			if pr.State != record.PullRequestOpen {
 				continue
 			}
-			if name, ok := prior.TaskOfBranch(*w.issue, pr.Repo, pr.Branch); ok && name == id {
+			if name, ok := prior.PullRequestTask(*w.issue, pr.Repo, pr.Branch); ok && name == id {
 				add(fmt.Sprintf("pull request #%d", pr.Number))
 			}
 		}

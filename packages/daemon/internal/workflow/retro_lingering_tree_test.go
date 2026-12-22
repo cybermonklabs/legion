@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -48,7 +49,7 @@ func memberHeldForChildren(t *testing.T, r *retroRig, oldLine bool) {
 	t.Helper()
 	r.root(t, phase.Implementing)
 	r.member(t, returnedMember, "LEGION-208", phase.Admitted, 43)
-	seedStepsPlan(t, r.pool, returnedMember, 3, "implementer", "reviewer")
+	r.engine.cfg.DefaultSteps = []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}
 	firstStep(t, r.pool, r.engine, returnedMember)
 	from := phase.Merging
 	if oldLine {

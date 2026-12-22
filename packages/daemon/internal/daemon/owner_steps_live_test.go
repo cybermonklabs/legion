@@ -712,11 +712,9 @@ func (l *ownerStepsLive) oneCallImplementer(steps []string) *stepClaimant {
 	l.t.Helper()
 	l.givePlan(steps...)
 	l.openGate(phase.Implementing)
-	if !l.github.opened(l.number) {
-		l.github.open(claim.IssueBranch(l.key), l.number)
-	}
 	c := l.worker(claim.RoleImplementer)
 	c.take()
+	l.openImplementerPullRequest(c.token)
 	return c
 }
 

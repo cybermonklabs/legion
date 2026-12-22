@@ -119,7 +119,7 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 				// else the plan's one task that merges, as every read of a pull request's task reads it
 				// (pullRequestScopeIn). A run with no plan rows has no sibling task.
 				if stored != nil {
-					task, held := stored.TaskOfBranch(*issue, pr.Repo, pr.Branch)
+					task, held := stored.PullRequestTask(*issue, pr.Repo, pr.Branch)
 					if merging := stored.MergingTasks(); !held && len(merging) == 1 {
 						task = merging[0]
 					}
@@ -351,7 +351,7 @@ func pullRequestNews(before, after record.PullRequest) bool {
 // issue's tasks derive: the implementer's completion it moves on is the task's.
 //
 // It is recorded only on the issue's own branch (claim.IssueBranch) or on a branch that a task of
-// the issue's plan at its generation holds (record.StoredPlan.TaskOfBranch). A branch of a task's
+// the issue's plan at its generation holds (record.StoredPlan.PullRequestTask). A branch of a task's
 // shape that no task holds is still the issue's (issueForBranch), but a pull request on it is no
 // task's: recorded, every later event of it would find the row by its number and act on the issue
 // with it, a merge closing an issue of one task while its own pull request is open. So it is
@@ -397,22 +397,21 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 	if recorded != nil && classify.LateLifecycle(fact.UpdatedAt, recorded.HeadUpdatedAt) {
 		return intake.Result{}, nil
 	}
-	// A new generation deletes a pull request that is not open and keeps its clock
-	// (record.Store.ClearedPullRequestClock), so an opened or reopened of it no newer than that
-	// clock - late, or replayed from a message the intake gave up on, however late - finds no row
-	// for the fence above and would bring it back open at the head it had then. It records nothing.
-	if recorded == nil {
-		cleared, err := ghrepo.Under(e.cfg.RepositoryRenames, fact.Repo, func(name string) (time.Time, error) {
-			return e.store.ClearedPullRequestClock(ctx, tx, name, fact.Number)
-		})
-		if err != nil {
-			return intake.Result{}, err
-		}
-		if !fact.UpdatedAt.IsZero() && !cleared.IsZero() && !fact.UpdatedAt.After(cleared) {
-			e.logOnCommit(ctx, "workflow: a late opened of a pull request a new generation cleared records nothing",
-				"issue", issue.Key, "repo", fact.Repo, "pull_request", fact.Number, "updated_at", fact.UpdatedAt, "cleared_clock", cleared)
-			return intake.Result{}, nil
-		}
+	var otherRepo string
+	if partner, paired := e.cfg.RepositoryRenames.Partner(fact.Repo); paired {
+		otherRepo = partner.String()
+	}
+	cleared, preparing, err := e.store.PullRequestOpening(ctx, tx, fact.Repo, otherRepo, fact.Number, issue.Key, fact.Branch)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if cleared.RetiredTask || recorded == nil && !fact.UpdatedAt.IsZero() && !cleared.Clock.IsZero() && !fact.UpdatedAt.After(cleared.Clock) {
+		e.logOnCommit(ctx, "workflow: an opened event of a cleared pull request records nothing",
+			"issue", issue.Key, "repo", fact.Repo, "pull_request", fact.Number, "updated_at", fact.UpdatedAt, "cleared_clock", cleared.Clock)
+		return intake.Result{}, nil
+	}
+	if !linked && preparing {
+		return intake.Result{Unspent: true}, nil
 	}
 	reopened := false
 	if recorded != nil {
@@ -443,7 +442,7 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 	}
 	if s.plan != nil {
 		// Queued reads need the same branch-derived task that the store's scanner assigns.
-		pr.Task, _ = s.plan.TaskOfBranch(*issue, pr.Repo, pr.Branch)
+		pr.Task, _ = s.plan.PullRequestTask(*issue, pr.Repo, pr.Branch)
 	}
 	if recorded != nil {
 		e.holdPrior(ctx, *recorded)

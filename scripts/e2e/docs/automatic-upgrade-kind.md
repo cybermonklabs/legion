@@ -19,7 +19,7 @@ The driver is `packages/daemon/internal/daemon/automatic_upgrade_live_test.go` (
 It runs on a throwaway kind cluster with Agent Sandbox v1.0.3 and gVisor from [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh), `legion-upgrade-<pid>`, as [`role-profile-kind.sh`](./role-profile-kind.md#role-profile-kindsh) does.
 The whole daemon boots its own Sandbox runtime and runs one task of a scratch project: one root in implementing, whose implementer runs on Oh My Pi in an issue pod.
 The seed stores version 1 of the owner's plan before `startRoles` starts the worker: task `a`, running its `implementer` step, and task `b`, which needs `a` and so is the one task that merges, waiting with a `reviewer` step.
-Task `a` takes its branch as a task's first start gives it (`record.Store.AssignTaskBranch`): the issue's own branch, which the pull request is on and every push of the run goes to.
+Task `a` is seeded as already running on the issue's branch, which it keeps; its pull request and every push of the run use that branch.
 The project's controller is the operator's (`controller: operator`), and the run starts none, so no controller can agree a minute or forward an approval.
 
 The script builds a static listener and `fixturebuckets` in the driver's binary directory and passes that directory through `LEGION_E2E_PREBUILT_ENVOY`.

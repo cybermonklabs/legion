@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -44,10 +45,9 @@ type Result struct {
 // merge of the run in the issue's own repository), and mergedHead is the final head of that
 // merge's pull request. It reads the branch's ref, and moves it only where its tip is
 // mergedHead, or a commit mergedHead holds (GitHub's compare of the two answers `ahead`): the head
-// of another task's branch that the task that merges joined, as the issue's branch holds where the
-// first task to start was not the one that merges. Either tip holds nothing the merge left out. The
-// move is made with force, since a squash merge leaves the base on a commit that does not descend
-// from the merged head. A branch GitHub does not have is created at the base's head (Made). A
+// of another task's branch that the task that merges joined. Either tip holds nothing the merge
+// left out. The move is made with force, since a squash merge leaves the base on a commit that does
+// not descend from the merged head. A branch GitHub does not have is created at the base's head (Made). A
 // branch that already stands at the base's head, or at a commit that holds it (GitHub's compare of
 // the two answers `ahead`), is left as it stands (Stands), so a second call for the same change
 // writes nothing. Any other tip is left too (Left): it holds commits after the merge, which are
@@ -100,29 +100,13 @@ func Reset(ctx context.Context, github, graphql githubrest.Client, repo ghrepo.R
 	}
 	result.Head = head
 
-	tip, found, err := refCommit(ctx, github, repo, branch)
+	tip, created, err := startRef(ctx, github, repo, branch, head)
 	if err != nil {
 		return Result{}, err
 	}
-	if !found {
-		made := github.Post(ctx, "/git/refs", map[string]string{"ref": ref, "sha": head}, nil)
-		if made == nil {
-			result.Outcome = Made
-			return result, nil
-		}
-		// A branch another party made after the read is no refusal: GitHub refuses the create of
-		// a ref that exists, as Create reads it (alreadyExists), and the branch is read again and
-		// judged below as any other.
-		var answer *githubrest.Answer
-		if !errors.As(made, &answer) || answer.Status != http.StatusUnprocessableEntity || !alreadyExists(answer.Body) {
-			return Result{}, fmt.Errorf("create %s on %s at %s: %w", ref, repo, head, made)
-		}
-		if tip, found, err = refCommit(ctx, github, repo, branch); err != nil {
-			return Result{}, err
-		}
-		if !found {
-			return Result{}, fmt.Errorf("create %s on %s at %s: GitHub answered that it exists, and the branch is gone", ref, repo, head)
-		}
+	if created {
+		result.Outcome = Made
+		return result, nil
 	}
 	if tip != head && tip != mergedHead {
 		held, err := Holds(ctx, github, repo, tip, head)
@@ -144,7 +128,7 @@ func Reset(ctx context.Context, github, graphql githubrest.Client, repo ghrepo.R
 		}
 	}
 	if tip != head {
-		moved, now, err := moveFrom(ctx, github, graphql, repo, branch, tip, head)
+		moved, now, err := moveFrom(ctx, github, graphql, repo, branch, tip, head, false)
 		if err != nil {
 			return Result{}, err
 		}
@@ -171,6 +155,112 @@ func Reset(ctx context.Context, github, graphql githubrest.Client, repo ghrepo.R
 	return result, nil
 }
 
+type RefStart struct {
+	// Head is the immutable start commit, not the branch that supplied it.
+	Head string
+	// MergedHeads are recorded pull request heads, not the squash commits made on the base.
+	MergedHeads []string
+	// CanDiscard is an optional proof for the exact tip when neither the start nor a merged head holds it.
+	CanDiscard func(ctx context.Context, tip string) (bool, error)
+	// BeforeKnown binds the move to the registration read. An empty Before means the ref was absent.
+	BeforeKnown bool
+	Before      string
+	BeforeKept  bool
+}
+
+// StartAt advances a retired ref only if the new start or a recorded merged head holds the tip,
+// or CanDiscard proves that the extra commits can be replaced.
+// BeforeKnown leaves a ref that appeared or changed since registration as found. A ref already at the start needs no move.
+func StartAt(ctx context.Context, github, graphql githubrest.Client, repo ghrepo.Repository, branch string, start RefStart, rules *leakguard.RuleSet) (_ Result, err error) {
+	defer func() { err = withRefusal(err) }()
+	if _, err := refOf(ctx, repo, branch, rules); err != nil {
+		return Result{}, err
+	}
+	head, tip := start.Head, ""
+	for {
+		if tip == "" {
+			var created bool
+			tip, created, err = startRef(ctx, github, repo, branch, head)
+			if err != nil {
+				return Result{}, err
+			}
+			if created {
+				return Result{Head: head, Outcome: Made}, nil
+			}
+		}
+		result := Result{Tip: tip, Head: head, Outcome: Left}
+		if tip == head {
+			result.Outcome = Stands
+			return result, nil
+		}
+		if start.BeforeKnown && tip != start.Before {
+			return result, nil
+		}
+		if !(start.BeforeKnown && start.BeforeKept && tip == start.Before) {
+			kept, err := TaskStartKeeps(ctx, github, repo, head, tip, start.MergedHeads)
+			if err != nil {
+				return result, err
+			}
+			if !kept && start.CanDiscard != nil {
+				kept, err = start.CanDiscard(ctx, tip)
+			}
+			if err != nil || !kept {
+				return result, err
+			}
+		}
+		moved, now, err := moveFrom(ctx, github, graphql, repo, branch, tip, head, true)
+		switch {
+		case err != nil:
+			return Result{}, err
+		case now == head:
+			result.Tip, result.Outcome = now, Stands
+			return result, nil
+		case moved:
+			result.Outcome = Moved
+			return result, nil
+		case start.BeforeKnown && now != "":
+			result.Tip = now
+			return result, nil
+		default:
+			tip = now
+		}
+	}
+}
+
+func TaskStartKeeps(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, start, tip string, mergedHeads []string) (bool, error) {
+	if tip == start || slices.Contains(mergedHeads, tip) {
+		return true, nil
+	}
+	kept, err := Holds(ctx, github, repo, start, tip)
+	for _, merged := range mergedHeads {
+		if kept || err != nil {
+			break
+		}
+		kept, err = Holds(ctx, github, repo, merged, tip)
+	}
+	return kept, err
+}
+
+func startRef(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, branch, head string) (tip string, created bool, err error) {
+	tip, found, err := refCommit(ctx, github, repo, branch)
+	if err != nil || found {
+		return tip, false, err
+	}
+	ref := "refs/heads/" + branch
+	created, err = createRef(ctx, github, repo, ref, head)
+	if err != nil || created {
+		return "", created, err
+	}
+	tip, found, err = refCommit(ctx, github, repo, branch)
+	if err != nil {
+		return "", false, err
+	}
+	if !found {
+		return "", false, fmt.Errorf("create %s on %s at %s: GitHub answered that it exists, and the branch is gone", ref, repo, head)
+	}
+	return tip, false, nil
+}
+
 // updateRefsMutation is GitHub's GraphQL mutation updateRefs over one ref: its update to afterOid
 // is made only while the ref points at beforeOid, and force allows an update that is no
 // fast-forward (GitHub's GraphQL reference, the Git category: updateRefs and RefUpdate).
@@ -191,7 +281,7 @@ const updateRefsMutation = `mutation($repositoryId: ID!, $name: GitRefname!, $be
 // nothing GitHub says it moved, so it is judged by the branch the same way, and a branch that
 // points at to is the move: no answer that updated nothing is reported as a move. A rate limit or
 // any other failure is an error.
-func moveFrom(ctx context.Context, github, graphql githubrest.Client, repo ghrepo.Repository, branch, from, to string) (bool, string, error) {
+func moveFrom(ctx context.Context, github, graphql githubrest.Client, repo ghrepo.Repository, branch, from, to string, allowMissing bool) (bool, string, error) {
 	ref := "refs/heads/" + branch
 	var repository struct {
 		NodeID string `json:"node_id"`
@@ -221,6 +311,9 @@ func moveFrom(ctx context.Context, github, graphql githubrest.Client, repo ghrep
 	now, found, readErr := refCommit(ctx, github, repo, branch)
 	if readErr != nil {
 		return false, "", readErr
+	}
+	if !found && allowMissing {
+		return false, "", nil
 	}
 	if !wasRefused {
 		switch {

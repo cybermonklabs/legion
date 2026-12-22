@@ -82,26 +82,11 @@ func TestATaskBranchNamesItsIssueAndSlug(t *testing.T) {
 	}
 }
 
-// The first give of a slug in a generation is the slug's own branch, and each later give carries
-// its number after a second dot. A slug holds no dot, so no first give of any slug, `d-2` among
-// them, is a later give of another, and BranchTask reads each give back as the part TaskBranch
-// writes.
-func TestALaterGiveOfASlugIsANameNoFirstGiveHas(t *testing.T) {
-	if got := TaskBranchOfGive("ACME-1", "d", 1); got != "legion/ACME-1.d" {
-		t.Fatalf("TaskBranchOfGive(d, 1) = %q, want the slug's own branch", got)
-	}
-	later := TaskBranchOfGive("ACME-1", "d", 2)
-	if later != "legion/ACME-1.d.2" {
-		t.Fatalf("TaskBranchOfGive(d, 2) = %q", later)
-	}
-	if first := TaskBranchOfGive("ACME-1", "d-2", 1); first == later {
-		t.Fatalf("the first give of slug d-2 and the second of d are both %q", first)
-	}
-	for _, give := range []int{1, 2, 3, 12} {
-		branch := TaskBranchOfGive("ACME-1", "d", give)
+func TestStoredNumberedTaskBranchesRemainReadable(t *testing.T) {
+	for _, branch := range []string{"legion/ACME-1.d", "legion/ACME-1.d.2", "legion/ACME-1.d.3", "legion/ACME-1.d.12", "legion/ACME-1.d-2"} {
 		issue, part, ok := BranchTask(branch)
 		if !ok || issue != "ACME-1" || TaskBranch(issue, part) != branch {
-			t.Errorf("BranchTask(%q) = %q, %q, %v; want the give read back", branch, issue, part, ok)
+			t.Errorf("BranchTask(%q) = %q, %q, %v; want the stored branch read back", branch, issue, part, ok)
 		}
 	}
 }
@@ -115,10 +100,10 @@ func TestEveryBranchLegionMakesForAnIssueNamesIt(t *testing.T) {
 	for _, branch := range []string{
 		IssueBranch("ACME-1"),
 		TaskBranch("ACME-1", "d"),
-		TaskBranchOfGive("ACME-1", "d", 2),
+		"legion/ACME-1.d.2",
 		IssueBranch("ACME-1") + JoinBranchSuffix,
 		TaskBranch("ACME-1", "d") + JoinBranchSuffix,
-		TaskBranchOfGive("ACME-1", "d", 2) + JoinBranchSuffix,
+		"legion/ACME-1.d.2" + JoinBranchSuffix,
 	} {
 		if got, ok := MadeBranchIssue(branch); !ok || got != "ACME-1" {
 			t.Errorf("MadeBranchIssue(%q) = %q, %t; want ACME-1, true", branch, got, ok)
@@ -137,7 +122,7 @@ func TestEveryBranchLegionMakesForAnIssueNamesIt(t *testing.T) {
 // A join branch names the branch it was made of (JoinedBranch), which the task_branch row merges it
 // into; every other branch, a join suffix on no Legion branch among them, is itself.
 func TestAJoinBranchIsMergedIntoTheBranchItWasMadeOf(t *testing.T) {
-	for _, branch := range []string{IssueBranch("ACME-1"), TaskBranch("ACME-1", "d"), TaskBranchOfGive("ACME-1", "d", 2)} {
+	for _, branch := range []string{IssueBranch("ACME-1"), TaskBranch("ACME-1", "d"), "legion/ACME-1.d.2"} {
 		if got := JoinedBranch(branch + JoinBranchSuffix); got != branch {
 			t.Errorf("JoinedBranch(%q) = %q, want %q", branch+JoinBranchSuffix, got, branch)
 		}

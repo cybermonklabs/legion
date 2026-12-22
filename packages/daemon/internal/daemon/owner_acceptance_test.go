@@ -18,9 +18,7 @@ import (
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -672,7 +670,8 @@ const ownerPlanSelectionMigration = 20261221115720
 // one issue at accepting on the default steps and another at retro, each with its open run that
 // an earlier release started with no agent. It boots on this release (Store.Migrate applies the
 // told migration, the step runs' migration, 20261207052831, which names each run's claim, and
-// 20261210084214 and 20261215102522 after it), and each issue goes on: the silent pass queues the accepting issue's owner-step;
+// 20261210084214, 20261215102522 and the later migrations withheld with them, including fixed task
+// branches, after it), and each issue goes on: the silent pass queues the accepting issue's owner-step;
 // the test then marks it told on the new columns, as the outbox does at a publish
 // (record.Store.MarkOwnerStepTold), and the root architect's sign_off takes the accepting issue to its retro;
 // the other issue's implementer moves it back to implementing, a new start that resets the told columns.
@@ -681,24 +680,10 @@ const ownerPlanSelectionMigration = 20261221115720
 func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	st, err := store.Open(ctx, testdb.Database(t, "legion_owner_told_upgrade"))
-	if err != nil {
-		t.Fatalf("open the database of the release before: %v", err)
-	}
-	t.Cleanup(st.Close)
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
-	// The task retros and the merger debts read the step runs' columns as the owner-plan selections
-	// do, so they too wait for the boot (linked_pull_requests_live_test.go's constants).
-	applyMigrationsByHand(t, st, slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool {
-		return migration.Version == ownerToldMigration || migration.Version == stepRunsMigration ||
-			migration.Version == legacyReviewerRunsMigration || migration.Version == generationBoundsMigration ||
-			migration.Version == signOffTimeMigration || migration.Version == noRoundCountMigration ||
-			migration.Version == ownerPlanSelectionMigration || migration.Version == taskRetrosMigration ||
-			migration.Version == taskMergerDebtsMigration
-	}))
+	// The task retros and merger debts depend on columns from the step runs, like owner-plan selections.
+	st, _ := storeWithholding(t, "legion_owner_told_upgrade", ownerToldMigration, stepRunsMigration,
+		legacyReviewerRunsMigration, generationBoundsMigration, signOffTimeMigration, noRoundCountMigration,
+		fixedTaskBranchesMigration, ownerPlanSelectionMigration, taskRetrosMigration, taskMergerDebtsMigration)
 	pool := st.Pool()
 	records := record.NewStore()
 	// The two issues in the release before's columns, as that release writes them: it names no

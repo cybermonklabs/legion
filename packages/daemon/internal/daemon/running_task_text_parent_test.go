@@ -48,7 +48,7 @@ func TestALaterVersionChangesTheTextOfAHeldParentTestingTask(t *testing.T) {
 	implementer := r.worker(claim.RoleImplementer)
 	holdsText(t, "implementer", takeText(implementer), one, two)
 
-	r.github.open("legion/"+r.key, r.number)
+	r.openImplementerPullRequest(implementer.token)
 	if status, body := r.complete(implementer, api.HandoffCompleteRequest{
 		Summary: "implemented", Commit: stepRecordsHead, Report: r.report(implementer.session, "implement"),
 	}); status != http.StatusOK {

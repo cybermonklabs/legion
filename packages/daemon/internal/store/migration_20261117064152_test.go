@@ -220,18 +220,21 @@ func (s rollBackStore) recordID(place string) string {
 }
 
 // wayBack runs the way back an operator runs with the daemon stopped. A rollback past the release
-// that records each step first undoes the round counts' drop, which adds back the round columns of
-// phases and plan_tasks the earlier releases write and the step runs copy, then the generation
-// bounds, which put back the check the step runs wrote on step_starts, then the later run-row
-// conversion, which folds runs to each place's latest row, and the phase step key, which restores
-// the earlier (issue, role) key. This fixture selects only the round counts', generation bounds',
-// legacy reviewer runs, step runs, phase step key and step-record roll-forward ways back, newest
-// first. Its consumers read issues, phases, step_starts, step_starts_rollback and queued step
-// records; it does not model a full deployment rollback. The roll forward re-applies those six
-// migrations. The tree-run way back is not selected, so the witness kept here and the witness the
-// roll forward reads both use the tree-run definition.
+// that records each step first undoes the fixed task branches, which restores plan_branches.one_task
+// for the step-run replay, then the round counts' drop, which adds back the round columns of phases
+// and plan_tasks the earlier releases write and the step runs copy, then the generation bounds,
+// which put back the check the step runs wrote on step_starts. The legacy reviewer runs' way back
+// deletes its version row alone; the later run-row conversion folds runs to each place's latest row;
+// the phase step key restores the earlier (issue, role) key. This fixture selects only the fixed
+// task branches', round counts', generation bounds', legacy reviewer runs', step runs', phase step
+// key and step-record roll-forward ways back, newest first. Its consumers read issues, phases,
+// step_starts, step_starts_rollback and queued step records; it does not model a full deployment
+// rollback. The roll forward re-applies those seven migrations. The tree-run way back is not
+// selected, so the witness kept here and the witness the roll forward reads both use the tree-run
+// definition.
 func (s rollBackStore) wayBack() {
 	s.t.Helper()
+	s.exec(wayBackOf(s.t, fixedTaskBranchesVersion, fixedTaskBranchesRelease))
 	s.exec(wayBackOf(s.t, noRoundCountVersion, noRoundCountRelease))
 	s.exec(wayBackOf(s.t, generationBoundsVersion, generationBoundsRelease))
 	s.exec(wayBackOf(s.t, legacyReviewerRunsVersion, legacyReviewerRunsRelease))
@@ -240,13 +243,10 @@ func (s rollBackStore) wayBack() {
 	s.exec(wayBackOf(s.t, migrations.StepRecordsRollForward, stepRecordsRelease))
 }
 
-// rollForward is the newer image's Migrate, which applies the six migrations the way back
-// re-armed: the roll forward, the key of a phases row by its step, one row for each run of a step,
-// the ended run of an earlier reviewer's decision, the generation bounds and the round counts' drop.
 func (s rollBackStore) rollForward() {
 	s.t.Helper()
-	if applied, err := s.store.Migrate(s.t.Context()); err != nil || applied != 6 {
-		s.t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the six the way back re-armed", applied, err)
+	if applied, err := s.store.Migrate(s.t.Context()); err != nil || applied != 7 {
+		s.t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the seven the ways back re-armed", applied, err)
 	}
 }
 

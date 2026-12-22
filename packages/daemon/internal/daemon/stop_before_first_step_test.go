@@ -71,6 +71,7 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 			records := record.NewStore()
 			engine := startedAgainEngine(cfg)
 			admission := admit.New(records, engine, cfg.AdmissionCap, cfg.Project, quietLogger())
+			branch := claim.TaskBranch(key, tc.task)
 			var kept supervise.Claim
 			if tc.readyClaim {
 				implementer, err := claim.NewToken(project, key, claim.RoleImplementer)
@@ -109,8 +110,7 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 				}); err != nil {
 					t.Fatalf("open the spec gate of %s at generation %d: %v", key, generation, err)
 				}
-				// Admission's first-phase transition settles the plan and starts its first step.
-				// The canonical merge fixture then stands that task at its merge.
+				// Admission's first-phase transition settles the plan and queues the join for its first step.
 				if err := store.Transact(pg.InClass(engine.OpenFact(ctx), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 					if err := intake.SerializeFacts(ctx, tx); err != nil {
 						return err
@@ -126,6 +126,8 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 				}); err != nil {
 					t.Fatalf("start the earlier run of %s at generation %d: %v", key, generation, err)
 				}
+				finishFixtureTaskJoin(t, pool, key, generation, tc.task, branch, engine)
+				// The canonical merge fixture then stands that task at its merge.
 				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 					task := storedTaskID(t, tx, records, key, generation, tc.task)
 					return records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning)
@@ -136,13 +138,21 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 			mergeRun := func(generation uint64) {
 				t.Helper()
 				standAtMerge(generation)
+				number := 41 + int(generation)
+				// Give the merger's run the pull request of its named task before it starts.
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key,
+						Repo: startedAgainRepo, Number: number, Branch: branch,
+						Base: "main", HeadSHA: "head", Failing: []string{}})
+				}); err != nil {
+					t.Fatalf("record the pull request of task %s at generation %d: %v", tc.task, generation, err)
+				}
 				mergingPhase(t, pool, key)
-				seedMergeablePullRequest(t, pool, key)
 				applyFact(t, pool, "api", fmt.Sprintf("old-merge:%s:%d", key, generation),
-					intake.PullRequestMerged{Repo: startedAgainRepo, Number: 42, HeadSHA: "head", Base: "main",
+					intake.PullRequestMerged{Repo: startedAgainRepo, Number: number, HeadSHA: "head", Base: "main",
 						MergeSHA: "0bada55e0bada55e0bada55e0bada55e0bada55e", MergedAt: time.Now()}, engine, admission)
-				if issue := readIssue(t, pool, key); issue.Generation != generation || issue.Phase != phase.Verifying || issue.Merge.Number != 42 {
-					t.Fatalf("the earlier run after its merge = %+v, want generation %d verifying at merge 42", issue, generation)
+				if issue := readIssue(t, pool, key); issue.Generation != generation || issue.Phase != phase.Verifying || issue.Merge.Number != number {
+					t.Fatalf("the earlier run after its merge = %+v, want generation %d verifying at merge %d", issue, generation, number)
 				}
 				if held := slotHolders(t, pool); len(held) != 0 {
 					t.Fatalf("the admission slots are held by %v after %s merged, want none", held, key)

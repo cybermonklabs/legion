@@ -399,3 +399,112 @@ func TestMergeHistoryReturnsOneRowPerIssueWithMultiplePullRequests(t *testing.T)
 		}
 	})
 }
+
+func TestMergeHistoryReadsTheNamedMergingTasksPullRequest(t *testing.T) {
+	ctx := t.Context()
+	st := migratedStore(t)
+	records := NewStore()
+	issue := closedIssueFixture("ACME-10", 1)
+	issue.DefaultBranch = "main"
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
+		v := PlanVersion{Issue: issue.Key, Generation: 1, Version: 1, ArtifactID: "plan", Source: PlanSourceOwner, GivenAt: time.Now()}
+		putPlan(t, tx, v, []PlanTask{
+			{Issue: issue.Key, Generation: 1, Task: "default", PlanVersion: 1, BlockText: "Build.", State: TaskWaiting},
+			{Issue: issue.Key, Generation: 1, Task: "finish", PlanVersion: 1, BlockText: "Finish.", State: TaskWaiting, Needs: []string{"default"}},
+		}, nil)
+		for i, branch := range []string{"legion/ACME-10", "legion/ACME-10.finish"} {
+			task := []string{"default", "finish"}[i]
+			id, err := recordtest.TaskOf(ctx, tx, records, issue.Key, 1, task)
+			must(t, err)
+			got, err := records.AssignTaskBranch(ctx, tx, id)
+			must(t, err)
+			if got != branch {
+				t.Fatalf("task %s took branch %q, want %q", task, got, branch)
+			}
+			must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: issue.Key, Repo: "acme/widgets", Number: 20 + i,
+				Branch: branch, Base: "main", HeadSHA: strings.Repeat("a", 40), MergeSHA: strings.Repeat("b", 40), State: PullRequestMerged}))
+		}
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		row, err := records.MergeHistoryOf(ctx, tx, issue.Key)
+		must(t, err)
+		if row.Class != MergeHistoryAnswered || row.Evidence.PullRequest == nil || row.Evidence.PullRequest.Number != 21 {
+			t.Errorf("merge history = %+v, want the named merging task's #21, not default's #20", row)
+		}
+		_, err = tx.Exec(ctx, `alter table cleared_pull_requests drop column retired_task;
+			alter table plan_tasks drop column branch_allocation;
+			drop table task_ref_starts;
+			drop table task_ref_merges`)
+		must(t, err)
+		legacy, err := records.MergeHistoryOf(ctx, tx, issue.Key)
+		must(t, err)
+		if !reflect.DeepEqual(legacy, row) {
+			t.Errorf("merge history without ref preparation columns = %+v, want the same named task's merge as before: %+v", legacy, row)
+		}
+	})
+}
+
+func TestMergeHistoryExcludesUnownedPullRequests(t *testing.T) {
+	ctx := t.Context()
+	st := migratedStore(t)
+	records := NewStore()
+	issue := closedIssueFixture("ACME-10", 1)
+	issue.DefaultBranch = "main"
+	const branch, allocation = "legion/ACME-10.finish", 42
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
+		putPlan(t, tx, PlanVersion{Issue: issue.Key, Generation: 1, Version: 1, ArtifactID: "plan", Source: PlanSourceOwner, GivenAt: time.Now()}, []PlanTask{
+			{Issue: issue.Key, Generation: 1, Task: "finish", PlanVersion: 1, BlockText: "Finish.", State: TaskStopped},
+		}, nil)
+		_, err := tx.Exec(ctx, `update plan_tasks set branch = $1, branch_allocation = $2 where issue = $3 and generation = 1 and task = 'finish'`,
+			branch, allocation, issue.Key)
+		must(t, err)
+		for _, number := range []int{21, 22} {
+			must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: number, Branch: branch,
+				Base: "main", HeadSHA: "head", MergeSHA: "merge", State: PullRequestMerged, MergedAsOwn: number == 21}))
+		}
+		must(t, RetireTaskRefPullRequests(ctx, tx, issue.Key, strings.ToUpper(issue.Repo), []int{21}))
+		_, err = KeepTaskRefStart(ctx, tx, allocation, branch, "start")
+		must(t, err)
+		must(t, CheckTaskRefStart(ctx, tx, allocation, branch))
+		clear, preparing, err := records.PullRequestOpening(ctx, tx, issue.Repo, "", 22, issue.Key, branch)
+		must(t, err)
+		if clear.RetiredTask || !preparing {
+			t.Errorf("open of known #22 before the ref write = (clear %+v, preparing %t), want the stopped task's ref still preparing", clear, preparing)
+		}
+
+		row, err := records.MergeHistoryOf(ctx, tx, issue.Key)
+		must(t, err)
+		if row.Class != MergeHistoryPartial || row.Evidence.PullRequest != nil || row.Evidence.Merge.Merged() {
+			t.Errorf("merge history before the ref write = %+v, want only partial evidence from the cleared clock", row)
+		}
+		own, err := records.PullRequestOnBranch(ctx, tx, issue.Key, branch)
+		must(t, err)
+		if own != nil {
+			t.Errorf("own pull request before the ref write = %+v, want none even though the task is stopped", own)
+		}
+		candidates, err := records.PullRequestsOf(ctx, tx, []string{issue.Key})
+		must(t, err)
+		if pr, ok := candidates[issue.Key]; ok {
+			t.Errorf("merge candidate before the ref write = %+v, want none", pr)
+		}
+
+		must(t, FinishTaskRefStart(ctx, tx, allocation, branch))
+		clear, preparing, err = records.PullRequestOpening(ctx, tx, "acme/widgets-renamed", issue.Repo, 21, issue.Key, branch)
+		must(t, err)
+		if !clear.RetiredTask || preparing {
+			t.Errorf("open of known #21 after the ref write = (clear %+v, preparing %t), want the retirement under the old name", clear, preparing)
+		}
+		row, err = records.MergeHistoryOf(ctx, tx, issue.Key)
+		must(t, err)
+		if row.Class != MergeHistoryAnswered || row.Evidence.PullRequest == nil || row.Evidence.PullRequest.Number != 22 {
+			t.Errorf("merge history after the ref write = %+v, want #22, not the retired #21", row)
+		}
+		candidates, err = records.PullRequestsOf(ctx, tx, []string{issue.Key})
+		must(t, err)
+		if pr := candidates[issue.Key]; pr.Number != 22 || pr.Task != "finish" {
+			t.Errorf("merge candidate after the ref write = %+v, want the named task's #22", pr)
+		}
+	})
+}

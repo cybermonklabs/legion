@@ -344,3 +344,29 @@ func TestTheMergeOfAnIssueOfOneTaskQueuesNoCloseOfPullRequests(t *testing.T) {
 		t.Fatalf("the rows that close pull requests after the merge of a plan of one task = %d, want none", closes)
 	}
 }
+
+func TestClosingARetiredPullRequestDoesNotCloseAnotherOnItsBranch(t *testing.T) {
+	t.Parallel()
+	rig := newTaskBranchRig(t, plannedTask{id: "b"})
+	branch := rig.branch(t, "b")
+	rig.pullRequestsOnGitHub(t, &closingGitHub{}, branch)
+	closeOld := mustOutboxRow(t, taskBranchIssue.Key, record.TaskPullRequestsClose{
+		Generation: taskBranchIssue.Generation, Numbers: []int{1}, Comment: "Task b was removed from the plan.",
+	}, time.Now())
+	if err := rig.runner.execute(t.Context(), closeOld); err != nil {
+		t.Fatal(err)
+	}
+	client := githubrest.Client{API: githubrest.RepositoryAPI(rig.runner.githubAPI, ghrepo.MustParse("acme/widgets"))}
+	if err := client.Post(t.Context(), "/pulls", map[string]string{
+		"title": "LEGION-208: new task", "head": branch, "base": "main",
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	// A retry of the old number runs after the new pull request opens on that ref.
+	if err := rig.runner.execute(t.Context(), closeOld); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := rig.pullRequestStates(), (map[int]string{1: "closed", 2: "open"}); !reflect.DeepEqual(got, want) {
+		t.Fatalf("pull requests after closing the retired number = %v, want %v", got, want)
+	}
+}
