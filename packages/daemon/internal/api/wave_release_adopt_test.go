@@ -1307,7 +1307,7 @@ func TestAPlanGivenBeforeAReleaseWaitsWhereTheReleaseRunsAFirstStep(t *testing.T
 	t.Run("an earlier owner's version at generation 0 is set aside, and the first step runs the release's plan", func(t *testing.T) {
 		a := newAdoptionHarness(t, 2)
 		parkedTree(t, a, phase.Planning, 2, "in_progress", "in_progress")
-		a.statuses.givePlan(doc, 2, taskBlock(plan.DefaultTask, "planner implementer"))
+		a.statuses.givePlan(doc, 2, taskBlock(plan.DefaultTask, "planner implementer reviewer"))
 		parkedArchitect, err := claim.NewToken(project, parked, claim.RoleArchitect)
 		if err != nil {
 			t.Fatal(err)
