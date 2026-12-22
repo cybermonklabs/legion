@@ -444,8 +444,9 @@
 #       state.json records it (stub_embed) and each pod's stop; --background-base FILE (a run at
 #       multiple 1's background-start.json, for M above 1) goes into <step>/background-base.json,
 #       each loop's base. Each run writes
-#       <step>/layout.json, and logs, as the window starts, `kubectl get deployments,pods,endpoints
-#       -l dispatch-loadtest/run=RUN -L dispatch-loadtest/deployment,dispatch-loadtest/api -o wide`;
+#       <step>/layout.json, and logs, as the window starts, `kubectl get deployments,pods
+#       -l dispatch-loadtest/run=RUN -L dispatch-loadtest/deployment,dispatch-loadtest/api -o wide`
+#       and, apart, Service dispatch's EndpointSlices with each endpoint's pod;
 #       under --layout split it refuses --fleet and --rollback-after-ddl, which run a build as one
 #       Deployment of every role.
 #   cluster.sh replay-prepare --namespace NS [--manifest FILE] [--from-dir DIR]
@@ -7908,13 +7909,16 @@ replay_pods_json() {
   printf '%s\n' "$records" >"$dir/pods.json"
 }
 
-# replay_pods_listing NAME DIR WHEN: every pod of the run as kubectl lists it (-o json), into
+# replay_pods_listing NAME DIR WHEN: every pod of the run as the API lists it, into
 # DIR/pods-window-WHEN.json and the runner's step directory, where judge-input reads each pod's
-# restarts and last termination between the window's start and end listings. A listing that fails is
+# restarts and last termination between the window's start and end listings, and the deleted-pod
+# watch starts from the start listing's resourceVersion. The read is the API's PodList (get --raw):
+# kubectl get's own -o json List always holds an empty resourceVersion. A listing that fails is
 # noted and no file is written, which the judge reads as unmeasured.
 replay_pods_listing() {
-  local name=$1 file=$2/pods-window-$3.json
-  if ! kube get pods -l "$RUN_LABEL=$RUN" -o json >"$file"; then
+  local name=$1 file=$2/pods-window-$3.json selector
+  selector=$(jq -rn --arg s "$RUN_LABEL=$RUN" '$s | @uri')
+  if ! kube get --raw "/api/v1/namespaces/$NS/pods?labelSelector=$selector" >"$file"; then
     rm -f -- "$file"
     note "replay-mix $name: kubectl could not list the run's pods for ${file##*/}, so the window's restarts are unmeasured"
     return 0
@@ -8108,14 +8112,19 @@ replay_layout_json() {
 }
 
 # replay_listing NAME: the copy's Deployments, pods (with each pod's Deployment and whether it serves
-# api) and the Services' endpoints as step NAME's window starts, in the run's log: a run in a Job
-# deletes them at its end, so the log is where they can be read after it. A failed read is noted and
-# the step goes on.
+# api) and the endpoints of Service dispatch (its EndpointSlices, each endpoint's pod) as step
+# NAME's window starts, in the run's log: a run in a Job deletes them at its end, so the log is where
+# they can be read after it. The slices are a read of their own, so a Role without it loses only
+# that read. A failed read is noted and the step goes on.
 replay_listing() {
-  local listing
-  listing=$(kube_read get deployments,pods,endpoints -l "$RUN_LABEL=$RUN" -L "$DEPLOYMENT_LABEL,$API_LABEL" -o wide 2>&1) ||
-    listing="kubectl get deployments,pods,endpoints failed: $listing"
-  note "replay-mix $1: the copy's Deployments, pods and Service endpoints at the window's start:"$'\n'"$listing"
+  local listing slices
+  listing=$(kube_read get deployments,pods -l "$RUN_LABEL=$RUN" -L "$DEPLOYMENT_LABEL,$API_LABEL" -o wide 2>&1) ||
+    listing="kubectl get deployments,pods failed: $listing"
+  note "replay-mix $1: the copy's Deployments and pods at the window's start:"$'\n'"$listing"
+  slices=$(kube_read get endpointslices.discovery.k8s.io -l kubernetes.io/service-name=dispatch \
+    -o 'custom-columns=SLICE:.metadata.name,POD:.endpoints[*].targetRef.name,READY:.endpoints[*].conditions.ready' 2>&1) ||
+    slices="the Service's endpoints were not read: $slices"
+  note "replay-mix $1: the endpoints of Service dispatch at the window's start:"$'\n'"$slices"
 }
 
 # replay_collect NAME DIR: the step's files gathered where judge-input and job-files, which run in

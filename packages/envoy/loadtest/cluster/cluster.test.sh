@@ -595,6 +595,11 @@ case $verb in
         trap 'exit 0' TERM
         while [ -d "$FAKE_DIR" ]; do read -r -t 1 || :; done <>"$FAKE_DIR/sample-hold"
         ;;
+      # The API's PodList of a label selector (get --raw), with the list's resourceVersion where the
+      # fake's pods.json holds one, as the API gives it and kubectl get -o json does not.
+      *" get --raw /api/v1/namespaces/"*"/pods?labelSelector="*)
+        jq '. + {kind: "PodList", apiVersion: "v1"}' "$FAKE_DIR/pods.json"
+        ;;
       *" get job migrate-"*" -o json")
         name=$(awk '{ for (i = 1; i < NF; i++) if ($i == "job") { print $(i + 1); exit } }' <<<"$*")
         if [ ! -f "$FAKE_DIR/job.$name.yaml" ]; then
@@ -618,10 +623,20 @@ case $verb in
           status: (if $e == "running" then {active: 1} else {conditions: [{type: $e, status: "True"}]} end
             + (if $e == "Complete" then {completionTime: "2026-12-20T10:00:00Z"} else {} end))}'
         ;;
-      *" get deployments,pods,endpoints -l "*)
+      *" get deployments,pods -l "*)
         # replay_listing's read: a table of the fake's pods with their Deployment and api columns.
         printf 'NAME READY STATUS DEPLOYMENT API\n'
         jq -r '.items[] | "pod/\(.metadata.name) 2/2 Running \(.metadata.labels["dispatch-loadtest/deployment"] // "") \(.metadata.labels["dispatch-loadtest/api"] // "")"' "$FAKE_DIR/pods.json"
+        ;;
+      # replay_listing's read of Service dispatch's EndpointSlices: one slice of the fake's api pods.
+      # FAKE_SLICES_FORBIDDEN: the Role refuses the read, as one without the EndpointSlices rule does.
+      *" get endpointslices.discovery.k8s.io -l kubernetes.io/service-name=dispatch "*)
+        if [ -n "${FAKE_SLICES_FORBIDDEN:-}" ]; then
+          echo 'Error from server (Forbidden): endpointslices.discovery.k8s.io is forbidden' >&2
+          exit 1
+        fi
+        printf 'SLICE POD READY\n'
+        jq -r '[.items[] | select(.metadata.labels["dispatch-loadtest/api"] == "true") | .metadata.name] | "dispatch-x1y2 \(join(",")) \(map("true") | join(","))"' "$FAKE_DIR/pods.json"
         ;;
       *" get pods,deployments,statefulsets,jobs -l "*" -o json")
         # disturbed_pods_json's listing of the run's pods and the objects that own them:
@@ -744,7 +759,8 @@ case $verb in
             fi
           fi
         fi
-        print_json_file "$file"
+        # kubectl get's own -o json List holds an empty resourceVersion, whatever the API's list held.
+        jq '.metadata.resourceVersion = ""' "$file"
         ;;
       # up's wait for the hub's claims (hub_claims_wait): the claim the StatefulSet makes for each
       # pod FAKE_HUB_PVCS names (space-separated; unset, every hub pod; empty, none).
@@ -9702,20 +9718,31 @@ grep -qF '"pod":"dispatch-worker-w1","container":"envoy-dispatch","usage_usec":1
   fail "the run's cgroup samples did not reach the runner's step directory"
 put=$(rline ':/work/steps/lj/layout.json'); judge=$(rline 'loadgen judge-input')
 { [ -n "$put" ] && [ -n "$judge" ] && ((put < judge)); } || fail "layout.json reached the runner after judge-input ran (put $put, judge-input $judge)"
-# The listing in the run's log, read before the window's run: the Deployments, pods and endpoints of
-# the run, each pod with its Deployment and api columns.
-list=$(rline "get deployments,pods,endpoints -l dispatch-loadtest/run=$run -L dispatch-loadtest/deployment,dispatch-loadtest/api -o wide")
+# The listings in the run's log, read before the window's run: the Deployments and pods of the run,
+# each pod with its Deployment and api columns, and apart, Service dispatch's EndpointSlices, whose
+# endpoints are the api pods alone.
+list=$(rline "get deployments,pods -l dispatch-loadtest/run=$run -L dispatch-loadtest/deployment,dispatch-loadtest/api -o wide")
+slices=$(rline "get endpointslices.discovery.k8s.io -l kubernetes.io/service-name=dispatch -o custom-columns=")
 runat=$(rline 'run -source mix')
-{ [ -n "$list" ] && [ -n "$runat" ] && ((list < runat)) &&
-  grep -qxF "cluster.sh: replay-mix lj: the copy's Deployments, pods and Service endpoints at the window's start:" "$tmp/out" &&
-  grep -qxF 'pod/dispatch-worker-w1 2/2 Running dispatch-worker false' "$tmp/out"; } ||
-  fail "replay-mix did not log the copy's Deployments, pods and endpoints before the window's run (listing $list, run $runat): $(cat "$tmp/out")"
+{ [ -n "$list" ] && [ -n "$slices" ] && [ -n "$runat" ] && ((list < runat && slices < runat)) &&
+  grep -qxF "cluster.sh: replay-mix lj: the copy's Deployments and pods at the window's start:" "$tmp/out" &&
+  grep -qxF 'pod/dispatch-worker-w1 2/2 Running dispatch-worker false' "$tmp/out" &&
+  grep -qxF "cluster.sh: replay-mix lj: the endpoints of Service dispatch at the window's start:" "$tmp/out" &&
+  grep -q '^dispatch-x1y2 dispatch' "$tmp/out" && ! grep -q '^dispatch-x1y2 .*dispatch-worker' "$tmp/out"; } ||
+  fail "replay-mix did not log the copy's Deployments and pods, and Service dispatch's endpoints of its api pods alone, before the window's run (listing $list, slices $slices, run $runat): $(cat "$tmp/out")"
 # The final stop scales each Deployment to 0 and waits on its own pods.
 for dep in dispatch dispatch-worker; do
   { grep -q -- "scale deployment $dep --replicas 0" "$fake/kubectl.log" &&
     grep -qF -- "dispatch-loadtest/run=$run,dispatch-loadtest/deployment=$dep -o name" "$fake/kubectl.log"; } ||
     fail "replay-mix's final stop did not scale $dep to 0 and wait on its pods"
 done
+# A Role without the EndpointSlices read loses that read alone: the Deployments and pods are still
+# logged, the log says the Service's endpoints were not read, and the step goes on.
+FAKE_SLICES_FORBIDDEN=1 run_cluster replay-mix --namespace "$ns" lk --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
+{ ((RC == 0)) && grep -qxF "cluster.sh: replay-mix lk: the copy's Deployments and pods at the window's start:" "$tmp/out" &&
+  grep -qxF 'pod/dispatch-worker-w1 2/2 Running dispatch-worker false' "$tmp/out" &&
+  grep -q "^the Service's endpoints were not read: .*forbidden" "$tmp/out"; } ||
+  fail "a refused EndpointSlices read did not leave the Deployments and pods logged and say the Service's endpoints were not read (exit $RC): $(cat "$tmp/out")"
 # --fleet runs builds as one Deployment of every role, so a split run refuses it.
 run_cluster replay-mix --namespace "$ns" lf --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}" \
   --fleet "$commit_ok:1,dddddddddddddddddddddddddddddddddddddddd:1"
@@ -10300,7 +10327,7 @@ sdir=$run_dir/steps/wp
 # The two listings of every pod of the run: the start one before loadgen run starts, holding the
 # Dispatch pod the kill then deletes, the end one after the window and before Dispatch is scaled to
 # 0, without it; each in the step and in the runner's step directory.
-listing="get pods -l dispatch-loadtest/run=$run -o json"
+listing="get --raw /api/v1/namespaces/$ns/pods?labelSelector=dispatch-loadtest%2Frun%3D$run"
 start_at=$(awk -v b="$base" -v p="$listing" 'NR > b && substr($0, length($0) - length(p) + 1) == p { print NR; exit }' "$fake/kubectl.log")
 end_at=$(awk -v b="$base" -v p="$listing" 'NR > b && substr($0, length($0) - length(p) + 1) == p { n = NR } END { print n }' "$fake/kubectl.log")
 run_at=$(rline 'run -source mix')
@@ -10421,7 +10448,7 @@ cmp -s "$rec" "$fake/runner/work/steps/dp/disturbed-pods.json" || fail "replay-m
 rec_at=$(rline 'get pods,deployments,statefulsets,jobs -l dispatch-loadtest/run=')
 ev_at=$(rline 'get events --field-selector involvedObject.kind=Pod -o json')
 stop_at=$(rline 'scale deployment dispatch --replicas 0')
-end_at=$(awk -v b="$base" -v s="${stop_at:-0}" -v p="get pods -l dispatch-loadtest/run=$run -o json" \
+end_at=$(awk -v b="$base" -v s="${stop_at:-0}" -v p="get --raw /api/v1/namespaces/$ns/pods?labelSelector=dispatch-loadtest%2Frun%3D$run" \
   'NR > b && NR < s && substr($0, length($0) - length(p) + 1) == p { n = NR } END { print n }' "$fake/kubectl.log")
 put=$(rline ':/work/steps/dp/disturbed-pods.json')
 judge=$(rline 'loadgen judge-input')

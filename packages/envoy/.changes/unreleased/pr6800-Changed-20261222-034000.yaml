@@ -9,7 +9,10 @@ body: |-
   theorem-labs/agent-infra, so the merges driver starts there; a seed's `-seed-repos` must name
   that repository, and the report's `hub.views` line says the copy was given settings that are
   not production's. The pre-window phase's setup wait gives the compaction sweep's documents the
-  server's own hold before it judges that a loop drains nothing.
+  server's own hold before it judges that a loop drains nothing. The window's pod listings read
+  the API's PodList, whose resourceVersion the deleted-pod watch starts from, and the run's log
+  holds Service dispatch's EndpointSlices, each endpoint's pod, read apart from the Deployments and
+  pods.
 time: 2026-12-22T03:40:00Z
 custom:
     Issue: pr6800
