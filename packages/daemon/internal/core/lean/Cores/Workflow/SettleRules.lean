@@ -4,9 +4,9 @@ import Cores.Workflow.AgentWaitRules
 /-!
 # The run end of a `Settle`, and a `SettleStart`, read from doc.go
 
-doc.go's "A Settle at time t" settles in the passes `SettlePasses.settle_passes` states, in that order; "A SettleStart
-at time t" runs its run-end pass alone. This module states the run-end pass (`RunsEnded`) from the rule, proves the
-copy's `endOverRuns` meets it, and states the `SettleStart` with it. The planted fault
+doc.go's "A Settle at time t" settles in the passes `Workflow.settle_passes` (SettlePasses.lean) states, in that
+order; "A SettleStart at time t" runs its run-end pass alone. This module states the run-end pass (`RunsEnded`) from
+the rule, proves the copy's `endOverRuns` meets it, and states the `SettleStart` with it. The planted fault
 [Faults/RunEndOwnEnds.lean](Faults/RunEndOwnEnds.lean) puts back the reading that took the pass's own stopped
 `end_step`s for a move's.
 -/
