@@ -5524,19 +5524,19 @@ Every update is a compare-and-set on the object's Cloud Storage generation, whic
 A 412 means another writer changed the object since: `advance` reads it again and decides again, until a write lands, the object's `recovery_id` is `--recovery-id`, or the command is interrupted.
 A create is a write with `ifGenerationMatch=0`.
 Neither command writes a lower generation.
-`advance` refuses, with exit 1 and before any upload, a write whose body would be over 64 KiB, such as one with a recovery id that long, so no write stores a body the commands then refuse to read.
+`advance` refuses, with exit 1 and before any upload, a write whose body would be over 64 KiB, such as one with a recovery id that long, so no write stores a body the commands then refuse to read; its error identifies a refused write and the encoded size, not an unreadable object.
 
 Both commands read the body whole and refuse, with exit 1, a body that is not exactly this, and neither writes over it: anything but valid UTF-8 holding one JSON object with exactly the five keys, each once, then only white space; a `generation` that is not an integer literal of digits alone from 1 to 9007199254740991; a `from` that is neither null nor such a literal from 0 to 9007199254740991; an empty `recovery_id`; a `state` other than `moving` or `serving`; a `stamp` that is neither null nor a string; and a body over 64 KiB.
 
 ### How the commands are proved
 
 `rolegeneration`'s tests run against `rolegeneration/rolegenerationtest`, a fake of the two Cloud Storage JSON API calls the package makes, a media read and a multipart upload under `ifGenerationMatch`, which applies the condition as Cloud Storage does and logs each request.
-They check the body's rules and bounds, that an advance is idempotent on its recovery id, that concurrent advances with one id make one step and with two ids two, that a stale update makes an advance read again, that `CreateAt` only creates, that an unreadable body is refused and never written over, and that a body exactly 64 KiB long is written and read back while one a byte longer is never sent.
-CI runs them under the race detector in `envoy-go-race / envoy-go-race (packages share 2)`.
+They check the body's rules and bounds, that an advance is idempotent on its recovery id, that concurrent advances with one id make one step and with two ids two, that a stale update makes an advance read again, that `CreateAt` only creates, that an unreadable body is refused and never written over, and that a body exactly 64 KiB long is written and read back while one a byte longer is refused as a refused write and never sent.
+CI's build graph selects them as `//packages/envoy/rolegeneration:rolegeneration_test`, which runs under the race detector.
 
 The command lives in package `roles`, beside `seed`, `render`, `buckets`, `routes` and `topology`.
-Its tests, `cmd/envoy-infra/generation_test.go`, run in `envoy-infra-build / envoy-infra-build-share` against the same fake, through `STORAGE_EMULATOR_HOST`.
-They check the usage errors of a missing or malformed flag, made before any request; that `show` prints its six keys with an `object_generation` above 2^53 exactly, and that `advance` stores no `object_generation`; that `go list -deps` of package `roles` names no `github.com/nats-io/` package, so neither command can open a NATS connection, and that the built binary creates, advances and shows the object with no `NATS_URL` or `NATS_URLS`; and that both commands exit 1 on a credentials file the client cannot use, naming its type and printing no part of it.
+Its tests, `cmd/envoy-infra/generation_test.go`, are part of `//packages/envoy/infra/cmd/envoy-infra:envoy-infra_test`, which CI's build graph selects and which runs under the race detector, against the same fake, through `STORAGE_EMULATOR_HOST`.
+They check the usage errors of a missing or malformed flag, made before any request; that `show` prints its six keys with an `object_generation` above 2^53 exactly, and that `advance` stores no `object_generation`; that `go list -deps` of package `roles` names no `github.com/nats-io/` package, so neither command can open a NATS connection, and that the built binary creates, advances and shows the object with no `NATS_URL` or `NATS_URLS`; and that both commands exit 1 on a credentials file the client cannot use, naming its type and printing no part of it, and exit 2 on an `--object` that is not `gs://<bucket>/<name>` before the client reads that file.
 
 `TestGenerationObjectOnARealBucket` runs the package against real Cloud Storage.
 It skips unless `GENERATION_TEST_OBJECT` names an object, so it skips in CI.
@@ -5549,7 +5549,7 @@ GENERATION_TEST_OBJECT=gs://<bucket>/<name> go -C packages/envoy test -count=1 -
 
 It creates the object at generation 1 with `CreateAt`, then lands another writer's update between `Advance`'s read and its write.
 It checks that `Advance` made exactly a read, an upload with `ifGenerationMatch` set to the created object generation that Cloud Storage answered 412, a second read, and an upload matching the other writer's object generation answered 200, and that the object then holds generation 3, which the package and an independent client read alike.
-Then it writes a `serving` body at generation 7 with the independent client, and checks that `Create` on it fails with a 412, that `CreateAt` sends one upload with `ifGenerationMatch=0`, answered 412, and one read, and answers 7, and that neither changed the object's bytes or object generation.
+Then it writes a `serving` body at generation 7 with the independent client, and checks that `Create` on it sends one upload with `ifGenerationMatch=0`, which Cloud Storage answers 412, and fails with that 412; that `CreateAt` sends one upload with `ifGenerationMatch=0`, answered 412, and one read, and answers 7; and that neither changed the object's bytes or object generation.
 It logs the object, the bytes and object generation it ends with, and any answer the client retried by itself.
 
 ### The released command
@@ -5563,6 +5563,8 @@ Before it extracts anything, it fetches the tag's history without trees, with no
 It downloads this machine's archive and `SHA256SUMS` with `gh release download`, and checks the archive's SHA-256 against its one line of `SHA256SUMS`.
 Then it verifies the archive's provenance with the constraints of [The command](#the-command), plus `--source-digest` set to the tag's commit.
 `gh attestation verify` fetches attestations only with a token, so the script fetches the archive's attestation bundles itself, with no token, from the public endpoint `https://api.github.com/repos/cybermonklabs/legion/attestations/sha256:<digest>`, and verifies the archive against them with `--bundle`.
+Each attestation of that answer holds its bundle inline or names a `bundle_url` in its place; for the latter the script downloads the bundle with no token, at most 16 MiB of raw Snappy, and decodes it with `python3`, which only that form needs.
+A failed download, bytes that do not decode, or a decoded bundle that is not one JSON object fails the check before anything is extracted; the downloaded bundle is verified like an inline one.
 It extracts the binary alone, requires `--version` to print the tag's version, and builds nothing from source.
 
 The object must not exist yet.

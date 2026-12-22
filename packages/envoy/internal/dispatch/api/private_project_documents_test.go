@@ -37,6 +37,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -113,9 +114,9 @@ type privateDocumentRig struct {
 	private, public documentPlace
 }
 
-func newPrivateDocumentRig(t *testing.T, serving testServerOptions) *privateDocumentRig {
+func newPrivateDocumentRig(t *testing.T, serving testServerOptions, options ...func(*ciphertoken.Options)) *privateDocumentRig {
 	t.Helper()
-	rig := &privateDocumentRig{privateProjectRig: newPrivateProjectRig(t, serving)}
+	rig := &privateDocumentRig{privateProjectRig: newPrivateProjectRig(t, serving, options...)}
 	rig.public = rig.place(t, brokerTestProject)
 	rig.private = rig.place(t, privateTestProject)
 	seedMember(t, rig.database, rig.deps, unlistedPerson, "full", "")

@@ -11,8 +11,6 @@ import type {
   CheckResult,
   ResultCommitStands,
 } from "../../api/types";
-import { dangerText, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
-import { NO_PULL_REQUEST_ON_BRANCHES_REASON, NOT_YET_DUE_REASON } from "../issue-page/check-facts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { VerificationTab } from "./VerificationTab";
 
@@ -441,13 +439,13 @@ test("a check names what the server compared its results with", async () => {
   expect(compared[1]).toBe("This issue holds no pull request and no branch.");
 });
 
-test("a deferred check reads as not yet due, and a scoped check names its branches", async () => {
+test("a check no pull request applies to says why, and a scoped check names its branches", async () => {
   const branches = ["legion/ACME-1-p1", "legion/ACME-1-p2"];
   const { getIssueResults, view } = renderTab(verification, [
-    check("c-deferred", [], {
-      compared_nothing: "not_yet_due",
+    check("c-unscoped", [], {
+      compared_nothing: "no_pull_request_on_branches",
       compared_with: [],
-      pass_stands: { answer: "no", reason: "not_yet_due" },
+      pass_stands: { answer: "no", reason: "no_pull_request_on_branches" },
     }),
     check("c-missing-head", [], {
       branches,
@@ -455,36 +453,26 @@ test("a deferred check reads as not yet due, and a scoped check names its branch
       compared_with: [],
       pass_stands: { answer: "no", reason: "no_pull_request_on_branches" },
     }),
-    check("c-no-result", [], { pass_stands: { answer: "no" } }),
   ]);
   restore = () => {
     getIssueResults.mockRestore();
     view.unmount();
   };
   await screen.findByTestId("verification-checks");
-  const [deferred, missingHead, noResult] = screen
+  const [unscoped, scoped] = screen
     .getAllByTestId("verification-check")
     .map((card) => within(card));
-  if (deferred === undefined || missingHead === undefined || noResult === undefined) {
-    throw new Error("Expected all three verification checks to render");
+  if (unscoped === undefined || scoped === undefined) {
+    throw new Error("Expected both verification checks to render");
   }
-  const deferredPill = deferred.getByTestId("verification-check-pass-stands");
-  const controlPill = noResult.getByTestId("verification-check-pass-stands");
-  expect(deferredPill.className).toContain(textMutedOnSurfaceMuted);
-  expect(deferredPill.className).not.toContain(dangerText);
-  expect(deferredPill.textContent).not.toBe(controlPill.textContent);
-  expect(controlPill.className).toContain(dangerText);
-  expect(deferred.getByTestId("verification-check-compared-with").textContent).toBe(
-    NOT_YET_DUE_REASON
+  expect(unscoped.getByTestId("verification-check-compared-with").textContent).toBe(
+    "No pull request of the issue is on a branch the check applies to."
   );
-  expect(deferred.queryByTestId("verification-check-branches")).toBeNull();
-  const branchesFact = missingHead.getByTestId("verification-check-branches").textContent;
+  expect(unscoped.queryByTestId("verification-check-branches")).toBeNull();
+  const branchesFact = scoped.getByTestId("verification-check-branches").textContent;
   for (const branch of branches) {
     expect(branchesFact).toContain(branch);
   }
-  expect(missingHead.getByTestId("verification-check-compared-with").textContent).toBe(
-    NO_PULL_REQUEST_ON_BRANCHES_REASON
-  );
 });
 
 test("a check whose work has not merged says so", async () => {

@@ -10,8 +10,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -76,17 +79,25 @@ func newPrincipalDatabase(t *testing.T) principalDatabase {
 // code flow armed with the test's give-up as signInRouter's is.
 func (d principalDatabase) process(t *testing.T, pool *oidctest.Issuer, keys auth.SigningKeys) http.Handler {
 	t.Helper()
+	return d.processOn(t, pool, keys, nil)
+}
+
+// processOn is process whose identity and router keep their entries in cache, a row's own on a
+// clock it moves (signInRouterOn); nil is one on the real clock, as main builds it.
+func (d principalDatabase) processOn(t *testing.T, pool *oidctest.Issuer, keys auth.SigningKeys, cache *identity.Cache) http.Handler {
+	t.Helper()
 	boot := resolveWith(t, githubLinkSettings(map[string]string{
 		"DISPATCH_SIGNIN_ISSUER": pool.URL(),
 		"DISPATCH_SIGNIN_GROUP":  "dispatch-members",
 	}))
 	return routerFor(t, boot, routes.AppContextOptions{
-		People:     peoplestore.NewPgPeopleStore(d.database.Pool, keys, nil),
-		ServerURL:  principalOrigin,
-		Sessions:   d.sessions,
-		SignIn:     signInFlow(boot, oidc.WithWaitArm(testwait.BoundArm(t))),
-		SigningKey: keys,
-		Store:      d.database,
+		People:        peoplestore.NewPgPeopleStore(d.database.Pool, keys, nil),
+		ServerURL:     principalOrigin,
+		Sessions:      d.sessions,
+		SignIn:        signInFlow(boot, oidc.WithWaitArm(testwait.BoundArm(t))),
+		SigningKey:    keys,
+		Store:         d.database,
+		IdentityCache: cache,
 	})
 }
 
@@ -447,8 +458,9 @@ func TestAPrincipalCookieOfAnotherPurposeOrValueIsRefused(t *testing.T) {
 }
 
 // Sign-out clears both cookies and ends the principal; a sign-out an older build makes (the
-// session generation advanced alone) ends it too, and a legacy session minted afterwards does not
-// revive the old principal cookie.
+// session generation advanced alone) ends it too, once the entry this process's identity cache
+// keeps of the session ends (identity.IdentityCacheTTL), since an older build drops no entry of
+// this process, and a legacy session minted afterwards does not revive the old principal cookie.
 func TestSignOutEndsThePrincipalOnEveryBuild(t *testing.T) {
 	t.Parallel()
 	t.Run("this build", func(t *testing.T) {
@@ -482,12 +494,14 @@ func TestSignOutEndsThePrincipalOnEveryBuild(t *testing.T) {
 		t.Parallel()
 		d := newPrincipalDatabase(t)
 		pool := signInPool(t, "dispatch-client", "client-secret")
-		handler := d.process(t, pool, testSigningKey)
+		entries := clocktest.New(time.Now())
+		handler := d.processOn(t, pool, testSigningKey, identity.NewCache(entries))
 		verified := verifiedSignIn(t, handler, pool, poolPerson(principalEmail, "subject-a"))
 		principals := principalCookies(t, handler, verified)
 		if err := d.sessions.RevokeSessions(context.Background(), principalEmail); err != nil {
 			t.Fatal(err)
 		}
+		entries.Advance(identity.IdentityCacheTTL)
 		requireNoPrincipal(t, "the cookies of a session an older build signed out", handler, verified, sessionEnded)
 		revived := append(browser{legacySession(t, d, principalEmail, testSigningKey)}, principals...)
 		requireSignedIn(t, "a legacy session minted after the older build's sign-out", handler, revived, principalEmail)
