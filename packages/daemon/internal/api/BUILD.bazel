@@ -437,6 +437,7 @@ go_test(
         "updatestate_test.go",
         "url_credential_test.go",
         "version_test.go",
+        "wait_fact_id_test.go",
         "wait_test.go",
         "waiting_line_parts_test.go",
         "waiting_line_test.go",
