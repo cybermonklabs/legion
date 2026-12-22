@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Capture the failed synthetic D7 run after Dispatch and its load writers stop.
-# PGDATABASE is supplied by repair.sh; never record it or any connection environment.
+# Read the runner's local URI from the environment. Do not put it in argv or the artifacts.
 set -euo pipefail
 set +o posix # bash ulimit -f uses KiB outside POSIX mode.
 
@@ -16,10 +16,14 @@ state() {
 }
 abort() { state "$1" "$2"; exit 1; }
 state started capture-started
-[[ $db =~ ^ci_repair_[0-9]+$ && $original_rc =~ ^[1-9][0-9]*$ && -n ${PGDATABASE:-} ]] || abort missing not-a-failed-synthetic-run
-for cmd in psql pg_dump pg_restore timeout; do
+[[ $db =~ ^ci_repair_[0-9]+$ && $original_rc =~ ^[1-9][0-9]*$ ]] || abort missing not-a-failed-synthetic-run
+for cmd in psql pg_dump pg_restore timeout python3; do
   command -v "$cmd" > /dev/null || abort missing "$cmd-not-installed"
 done
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+source "$here/d7-replay-libpq.sh"
+d7_replay_libpq "$db" || abort missing invalid-synthetic-database-uri
+unset D7_REPLAY_PG_URL
 # The allowlist contains the frontier's facts, receipt/position evidence and replay state.
 # It excludes all account, token, and application data. Match every named relation strictly.
 tables=(ci_check_runs ci_check_suites ci_workflow_runs ci_workflow_jobs ci_commit_statuses
@@ -68,7 +72,7 @@ select json_build_object(
   'mark_limit', 200000, 'picked_marks', (select count(*) from picked),
   'picked_distinct_heads', (select count(distinct (repo_lower, head_sha)) from picked),
   'first_mark_id', (select min(id) from picked), 'last_mark_id', (select max(id) from picked),
-  'stored_waits', (select row_to_json(w) from ci_repair_frontier_waits w),
+  'stored_waits', (select row_to_json(wait_config) from ci_repair_frontier_waits wait_config),
   'snapshot_scope', 'terminal committed rows, not the canceled pass transaction');
 \endif
 commit;
