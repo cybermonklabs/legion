@@ -256,6 +256,51 @@ func TestANewReviewOnTheReplacementNamesTheReplacement(t *testing.T) {
 	}
 }
 
+// A rejection on the replacement that ends the review in the apply that decides it names the
+// replacement (#11049): the end of a step a review decision ended names the pull request of the
+// decision that apply wrote. A person approves LEGION-208's #42 at headOne, and #43 replaces #42 at
+// the same head, so the reviewer's row, as the next apply loads it, still holds the approval of #42
+// at headOne. The same person then requests changes on #43 at headOne, which is review 2: the
+// workflow core writes its decision, sends the task back to its implementer and ends the reviewer's
+// run, all in that apply. The run's end names #43 at headOne. The control is
+// TestAReviewReturnedToItsOwnPlaceKeepsTheDecisionPullRequest: where the apply that ends the step
+// clears the decision, the end names the pull request of the decision the load read.
+func TestARejectionOnTheReplacementEndsTheReviewOnTheReplacement(t *testing.T) {
+	t.Parallel()
+	pool, engine := reviewingRun(t)
+	const repo = "sjawhar/legion"
+	branch := claim.IssueBranch("LEGION-208")
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: repo, Number: 42,
+		Branch: branch, HeadSHA: headOne, Failing: []string{}, Cancelled: []string{}})
+	first := personApprovalAt(headOne, stepClock)
+	applyRefusingNothing(t, pool, engine, first,
+		intake.PullRequestClosed{Repo: repo, Number: 42, HeadSHA: headOne},
+		intake.PullRequestOpened{Repo: repo, Number: 43, Branch: branch, Base: "main", HeadSHA: headOne},
+		intake.PullRequestMergeability{Repo: repo, Number: 43, Base: "main", HeadSHA: headOne,
+			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
+	if got := reviewerDecision(t, pool); got == nil || got.State != "approved" || got.Head != headOne || got.PullRequest == nil ||
+		*got.PullRequest != (record.StepPullRequest{Repo: repo, Number: 42}) {
+		t.Fatalf("the decision after the replacement = %+v, want the approval of #42 at %s kept: the case's premise", got, headOne)
+	}
+	if _, end := runRecords(t, pool, 3, 1); end != nil {
+		t.Fatalf("the reviewer's run ended %+v before the rejection, want it open: the case's premise", end)
+	}
+	rejection := first
+	rejection.Number, rejection.ID, rejection.State, rejection.Body = 43, 2, "changes_requested", "Rename the widget."
+	rejection.SubmittedAt = stepClock.Add(time.Minute)
+	applyRefusingNothing(t, pool, engine, rejection)
+	if got := issueOf(t, pool, engine, "LEGION-208").Phase; got != phase.Implementing {
+		t.Fatalf("after the rejection LEGION-208 stands in %s, want implementing: the rejection ends the review in its apply", got)
+	}
+	_, end := runRecords(t, pool, 3, 1)
+	if end == nil {
+		t.Fatal("the rejection ended no run of the reviewer's")
+	}
+	if got, commit := pullRequestOfWrite(end), commitOf(end.EndCommit); got != repo+"#43" || commit != headOne {
+		t.Fatalf("the reviewer's end names %q at %q, want %s#43 at %s, the pull request of the rejection that ended it", got, commit, repo, headOne)
+	}
+}
+
 func TestAReviewReturnedToItsOwnPlaceKeepsTheDecisionPullRequest(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
