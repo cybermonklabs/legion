@@ -463,12 +463,19 @@ register_plan_and_gate() {
   note "issue $key: plan $opened_plan, spec $opened_spec, architect session $session"
 }
 # task_block ID TEXT [NEEDS...]: a plan_task block of one implementer step; each need is a block of
-# the issue's own plan.md, by reference.
+# the issue's own plan.md, by reference. Command substitution strips a block's trailing newlines,
+# so plan_of puts the blank line between blocks.
 task_block() {
   local id=$1 text=$2 need refs=''
   shift 2
   for need in "$@"; do refs+="${refs:+ }dispatch://@KEY@/artifact/plan-md#b-$need"; done
-  printf ':::plan_task{#%s%s steps="implementer"}\n%s\n:::\n\n' "$id" "${refs:+ needs=\"$refs\"}" "$text"
+  printf ':::plan_task{#%s%s steps="implementer"}\n%s\n:::\n' "$id" "${refs:+ needs=\"$refs\"}" "$text"
+}
+# plan_of BLOCK...: a plan.md of the blocks, a blank line between each two.
+plan_of() {
+  local block text="# Plan"
+  for block in "$@"; do text+=$'\n\n'"$block"; done
+  printf '%s\n' "$text"
 }
 launched() { [ -n "$(claim_of "$1" "$2")" ] && [ -n "$(session_of "$(claim_of "$1" "$2")")" ]; }
 write_faults() { jq -n "$1" >"$work/faults.json.tmp" && mv "$work/faults.json.tmp" "$work/faults.json"; note "faults: $(jq -c . "$work/faults.json")"; }
@@ -492,8 +499,10 @@ cp "$(build "$b0_tree" testhooks packages/envoy ./cmd/dispatch envoy-dispatch)" 
 cp "$(build "$b0_tree" "" packages/envoy ./cmd/dev-oidc-issuer dev-oidc-issuer)" "$svc/dev-oidc-issuer"
 cp "$(build "$b0_tree" "" packages/daemon ./internal/githubtest/cmd/standin standin)" "$svc/standin"
 cp "$(build "$b0_tree" "" packages/daemon ./internal/githubtest/cmd/ghshim ghshim)" "$svc/ghshim"
-legion_b0=$(build "$b0_tree" legion_stagefault packages/daemon ./cmd/legion legion)
-legion_b2=$(build "$b2_tree" legion_stagefault packages/daemon ./cmd/legion legion)
+# Both daemons carry the seam (legion_stagefault) and the e2e build of their tree, as the PR heads'
+# own staging builds are made.
+legion_b0=$(build "$b0_tree" e2e,legion_stagefault packages/daemon ./cmd/legion legion)
+legion_b2=$(build "$b2_tree" e2e,legion_stagefault packages/daemon ./cmd/legion legion)
 b0_commit=$(git -C "$b0_tree" rev-parse HEAD) b2_commit=$(git -C "$b2_tree" rev-parse HEAD)
 note "B0 $b0_commit ($legion_b0), B2 $b2_commit ($legion_b2), Oh My Pi $omp_bin, run $run_id, project $project"
 silence_minutes=6
@@ -516,7 +525,8 @@ start_standin
 #             its task unsolicited, so case B's no-unsolicited-delivery assertion fails on B0.
 begin control-b0
 daemon_start daemon_b0 "$legion_b0" b0
-plan_x="# Plan"$'\n\n'"$(task_block x-wrong 'Reply with one line that says TASK-RECEIVED x-wrong, and call no tool.')$(task_block x-noask 'Reply with one line that says TASK-RECEIVED x-noask, and call no tool.')$(task_block x-join 'Join.' x-wrong x-noask)"
+plan_x=$(plan_of "$(task_block x-wrong 'Reply with one line that says TASK-RECEIVED x-wrong, and call no tool.')" \
+  "$(task_block x-noask 'Reply with one line that says TASK-RECEIVED x-noask, and call no tool.')" "$(task_block x-join 'Join.' x-wrong x-noask)")
 create_issue "single-node controls" "$plan_x"
 issue_x=$opened_key
 write_faults "{drop_first_task:[{issue:\"$issue_x\",plan_task:\"x-ghost\"},{issue:\"$issue_x\",plan_task:\"x-noask\"}],
@@ -539,7 +549,11 @@ daemon_stop
 silence_minutes=30
 export LEGION_STALL_RESUME_MS=1200000
 daemon_start daemon_b0_y "$legion_b0" b0
-plan_y="# Plan"$'\n\n'"$(task_block y-wait "Call the legion tool with {\"op\":\"declare_wait\",\"waiting_on\":\"single-node wait check\",\"wake_at\":\"<the output of: date -u -d '+$wait_minutes minutes' +%Y-%m-%dT%H:%M:%SZ>\"}. Then end your turn.")$(task_block y-drop 'Reply with one line that says TASK-RECEIVED y-drop, and call no tool.')$(task_block y-old 'Reply with one line that says TASK-RECEIVED y-old, and call no tool.')$(task_block y-noask 'Reply with one line that says TASK-RECEIVED y-noask, and call no tool.')$(task_block y-join 'Join.' y-wait y-drop y-old y-noask)"
+plan_y=$(plan_of "$(task_block y-wait "Call the legion tool with {\"op\":\"declare_wait\",\"waiting_on\":\"single-node wait check\",\"wake_at\":\"<the output of: date -u -d '+$wait_minutes minutes' +%Y-%m-%dT%H:%M:%SZ>\"}. Then end your turn.")" \
+  "$(task_block y-drop 'Reply with one line that says TASK-RECEIVED y-drop, and call no tool.')" \
+  "$(task_block y-old 'Reply with one line that says TASK-RECEIVED y-old, and call no tool.')" \
+  "$(task_block y-noask 'Reply with one line that says TASK-RECEIVED y-noask, and call no tool.')" \
+  "$(task_block y-join 'Join.' y-wait y-drop y-old y-noask)")
 create_issue "single-node plugin ask" "$plan_y"
 issue_y=$opened_key
 write_faults "{drop_first_task:[{issue:\"$issue_x\",plan_task:\"x-noask\"},{issue:\"$issue_y\",plan_task:\"y-drop\"},{issue:\"$issue_y\",plan_task:\"y-old\"},{issue:\"$issue_y\",plan_task:\"y-noask\"}],
