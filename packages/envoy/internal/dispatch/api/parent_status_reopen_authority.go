@@ -6,13 +6,12 @@ import (
 	"slices"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // childReopenRuleText describes requests for new work, not the daemon's rollback of a close.
 const childReopenRuleText = "In a listed project or below an issue of a listed project, only a person " +
-	"or the child's project controller can request new work by reopening a closed child. Other requests receive 409 ISSUE_CLOSED. "
+	"or the child's project controller can request new work by reopening a closed child. Other requests receive 403 STATUS_WRITE_NOT_PERMITTED. "
 
 // acceptanceUndoRuleText applies only to plain PATCH. An undo may not undo a person's later close.
 const acceptanceUndoRuleText = "The issue's proven Legion daemon can use a status-only PATCH with expected_sequence " +
@@ -79,7 +78,7 @@ const (
 //     person's close stays, the daemon's undo is settled, and nothing that reads the issue or the
 //     ancestor starts work again.
 //   - reopenAsController: every other reopen of a closed child in a listed tree. The writer must be
-//     the project's published status controller (409 ISSUE_CLOSED otherwise), and recheck holds
+//     the project's published status controller (403 STATUS_WRITE_NOT_PERMITTED otherwise), and recheck holds
 //     that binding until the write commits.
 //
 // The undo is transitional: it goes once Dispatch alone decides the close, and the daemon takes
@@ -171,14 +170,12 @@ func (rule ParentStatusRule) requireChildReopenAuthority(ctx context.Context, q 
 	}
 	return requireChildReopenController(projectStatusControllerMatches(ctx, q, writer, issue.Project))
 }
-
-// requireChildReopenController preserves the closed-issue refusal for an unbound writer.
 func requireChildReopenController(matches bool, err error) error {
 	if err != nil {
 		return err
 	}
 	if !matches {
-		return errorf(apicode.IssueClosed, "only a person or the project's controller can reopen a closed child issue")
+		return statusWriteRefusal("The child stays done: only a person or the project's controller can reopen a closed child.")
 	}
 	return nil
 }
