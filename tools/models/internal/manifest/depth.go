@@ -25,6 +25,16 @@ func ParseSeed(seed string) (uint64, error) {
 	return strconv.ParseUint(seed, base, 64)
 }
 
+// WitnessShardSeed separates the initial Quint RNG states instead of starting in an adjacent
+// part of the same sampled stream. It reports false rather than wrapping a shard's seed.
+func WitnessShardSeed(base, index uint64) (uint64, bool) {
+	const stride uint64 = 1 << 40
+	if index > (^uint64(0)-base)/stride {
+		return 0, false
+	}
+	return base + index*stride, true
+}
+
 // tlcKinds are the bounds an exhaustive depth can override. `transpile` bounds the one
 // `quint compile --target=tlaplus` of an entry; the others bound one TLC run each.
 var tlcKinds = []string{"hold", "violate", "temporal", "witness", "fault", "transpile"}
@@ -313,8 +323,12 @@ func (v validator) stage(value any, facts modelFacts, depth, stage, field string
 			if countErr != nil || shards < 1 || shards > int64(HostedRunner.CPUs) || sampleErr != nil || shards > samples {
 				return v.error(field+".witness_shards", fmt.Sprintf("expected 1–%d shards and no more shards than samples", HostedRunner.CPUs))
 			}
-			if _, err := ParseSeed(bounds.text("seed")); err != nil {
+			base, err := ParseSeed(bounds.text("seed"))
+			if err != nil {
 				return v.error(field+".seed", "a sharded search needs an unsigned 64-bit seed")
+			}
+			if _, ok := WitnessShardSeed(base, uint64(shards-1)); !ok {
+				return v.error(field+".seed", "the last witness shard seed would overflow uint64")
 			}
 		}
 		ints = []string{"samples", "steps"}

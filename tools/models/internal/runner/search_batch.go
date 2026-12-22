@@ -118,7 +118,8 @@ func (q *search) witnessShards(ctx context.Context, tree string, props []manifes
 				part++
 			}
 			sub.bounds.Samples = json.Number(strconv.FormatUint(part, 10))
-			sub.bounds.Seed = fmt.Sprintf("0x%x", base+uint64(i))
+			seedValue, _ := manifest.WitnessShardSeed(base, uint64(i)) // Checked for the final shard by the manifest.
+			sub.bounds.Seed = fmt.Sprintf("0x%x", seedValue)
 			sub.args = sub.simulateArgs()
 			out, seed := sub.run(ctx, tree, check{flags: flags}, "witness", "")
 			shards[i] = shard{out, seed, part}
@@ -166,7 +167,11 @@ func (q *search) witnessShards(ctx context.Context, tree string, props []manifes
 		case problem != "":
 			v = noResult(problem)
 		case seed == "":
-			v = verdict.Verdict{Status: verdict.Fail, Detail: "no shard reached " + p.Name}
+			if p.Stage == "simulate" {
+				v = verdict.Verdict{Status: verdict.Fail, Detail: "no shard reached " + p.Name}
+			} else {
+				v = sampledMiss("sampling found no deciding trace")
+			}
 		}
 		v.Exploration = verdict.Exploration{Unit: "samples", Explored: &completed}
 		row := q.row(p.Name, "witness", "", v)

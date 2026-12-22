@@ -189,6 +189,7 @@ func TestWitnessShardsRequireAllSamplesAndUnionOfWitnesses(t *testing.T) {
 	}{
 		{"complete", "second was observed in 1 trace(s) out of 50 explored\n", 0, verdict.Pass},
 		{"missing", "second was observed in 0 trace(s) out of 50 explored\n", 0, verdict.Fail},
+		{"unstaged-miss", "second was observed in 0 trace(s) out of 50 explored\n", 0, verdict.NotRun},
 		{"short", "second was observed in 1 trace(s) out of 49 explored\n", 0, verdict.NoResult},
 		{"unreported-count", "", 0, verdict.NoResult},
 		{"checker-failed", "second was observed in 1 trace(s) out of 50 explored\n", 2, verdict.NoResult},
@@ -201,6 +202,9 @@ func TestWitnessShardsRequireAllSamplesAndUnionOfWitnesses(t *testing.T) {
 				{Name: "first", Kind: "witness", Stage: "simulate"},
 				{Name: "second", Kind: "witness", Stage: "simulate"},
 			}
+			if tc.name == "unstaged-miss" {
+				m.Properties[1].Stage = ""
+			}
 			var counts sync.Map
 			s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
 				if !slices.Contains(c.Args, "--witnesses") {
@@ -210,7 +214,7 @@ func TestWitnessShardsRequireAllSamplesAndUnionOfWitnesses(t *testing.T) {
 				if !slices.Contains(c.Args, "--max-samples=50") {
 					t.Errorf("each shard must request exactly 50 samples: %v", c.Args)
 				}
-				for _, seed := range []string{"--seed=0x51a7", "--seed=0x51a8"} {
+				for _, seed := range []string{"--seed=0x51a7", "--seed=0x100000051a7"} {
 					if slices.Contains(c.Args, seed) {
 						if _, repeated := counts.LoadOrStore(seed, true); repeated {
 							t.Errorf("repeated seed %s", seed)
@@ -255,14 +259,14 @@ func TestWitnessShardsKeepInvariantViolations(t *testing.T) {
 		if i < 0 || i+1 >= len(c.Args) || c.Args[i+1] != "mutex" {
 			t.Errorf("shard does not check the inductive invariant: %v", c.Args)
 		}
-		if slices.Contains(c.Args, "--seed=0x51a8") {
+		if slices.Contains(c.Args, "--seed=0x100000051a7") {
 			return checker.Output{Text: "[violation] Found an issue (3ms).\n  ❌ mutex\n", Code: 1}
 		}
 		return checker.Output{Text: simOK + "seen was observed in 1 trace(s) out of 50 explored\n"}
 	}
 	rows := q.witnessBatch(t.Context(), s.Root, []manifest.Property{{Name: "seen", Kind: "witness"}}).rows
 	if len(rows) != 2 || rows[0].Property != "mutex" || rows[0].Verdict.Status != verdict.Fail ||
-		!rows[0].Verdict.Counterexample || rows[0].Seed != "0x51a8" || rows[1].Verdict.Status != verdict.NoResult {
+		!rows[0].Verdict.Counterexample || rows[0].Seed != "0x100000051a7" || rows[1].Verdict.Status != verdict.NoResult {
 		t.Fatalf("witness batch hid a shard's invariant violation: %+v", rows)
 	}
 }

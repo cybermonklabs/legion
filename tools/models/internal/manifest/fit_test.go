@@ -76,6 +76,25 @@ func TestFitChargesEachWitnessShardASeparateSlot(t *testing.T) {
 	}
 }
 
+func TestWitnessShardSeedSpacingAndBounds(t *testing.T) {
+	for i, want := range []uint64{0x51a7, 0x100000051a7, 0x200000051a7, 0x300000051a7} {
+		if got, ok := WitnessShardSeed(0x51a7, uint64(i)); !ok || got != want {
+			t.Errorf("shard %d seed = %#x, %t; want %#x", i, got, ok, want)
+		}
+	}
+	const last = ^uint64(0)
+	if got, ok := WitnessShardSeed(last-(1<<40), 1); !ok || got != last {
+		t.Fatalf("largest valid result = %#x, %t; want %#x", got, ok, last)
+	}
+	if _, ok := WitnessShardSeed(last-(1<<40)+1, 1); ok {
+		t.Fatal("witness shard seed overflow was accepted")
+	}
+	f := newFixture(t)
+	sim := f.depth("ci")["simulate"].(fields)
+	sim["samples"], sim["witness_shards"], sim["seed"] = 10000, 4, "0xffffffffffffffff"
+	f.refused("depths.ci.simulate.seed", "would overflow uint64")
+}
+
 // The checked-in agent-session entry is too large to run serially. Its model of four
 // slots, including setup, fits the hosted job.
 func TestFitReplacesSerialCap(t *testing.T) {

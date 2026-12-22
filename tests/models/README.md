@@ -214,10 +214,12 @@ It prints one line per build, `models: built <module> <package> in <seconds>s`, 
 
 Simulation checks non-temporal `hold` invariants together and checks witnesses in a separate batch.
 The CI-only `simulate.witness_shards` divides the same sample budget among separate Quint
-processes. Seeds start at `simulate.seed` and increase by one per shard. Each process checks the
-same invariants and takes one slot from `--jobs`. The batch requires the reported sample count
-of every shard and each witness in at least one shard. An incomplete shard cannot produce a
-passing batch; an invariant violation still fails that invariant.
+processes. Seeds start at `simulate.seed` and increase by `2^40` per shard to avoid overlapping
+nearby sample streams. The manifest refuses a range that overflows 64 bits. Each process checks
+the same invariants and takes one slot from `--jobs`. The batch requires the reported sample
+count of every shard. An incomplete shard cannot produce a passing batch; an invariant violation
+still fails that invariant. An unstaged witness that no shard reaches stays undecided so an
+exhaustive stage can find it.
 If the invariant run stops at a violation, it fails only the invariants it names.
 TLC decides the others, or simulation checks each alone if `exhaustive` does not follow.
 Simulation checks each `violate` property in its own run.
