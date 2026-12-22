@@ -1159,6 +1159,12 @@ func (e *Engine) unfinishedHandOvers(ctx context.Context, tx pgx.Tx, root record
 		if member.Key == root.Key || record.OutOfWorkflow(member.Status) {
 			continue
 		}
+		if member.WantsBacklogStop() {
+			// Dispatch stops this member, itself or through an ancestor, in backlog: a person's stop
+			// wins (R36 of dispatch://INFRA-3570/spec), so the close writes it no todo and no label,
+			// which Dispatch refuses from the daemon anyway, and the member keeps its recorded run.
+			continue
+		}
 		if !done {
 			// The phase gate is this clause's own: a member held from merging keeps its merge open
 			// in the tree while that merge can land (mergeCanLand), and this clause does not hand it
