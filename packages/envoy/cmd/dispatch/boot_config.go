@@ -175,6 +175,9 @@ type bootConfig struct {
 	// before its edit notice goes, zero for the document service's own 30 s; only
 	// DISPATCH_TEST_EDIT_NOTICE_QUIET, under the test hooks, sets it.
 	EditNoticeQuiet time.Duration
+	// MigrateTestRetryBudget lets a test reach a real lock failure without the production retry
+	// pauses. Zero keeps the production retry policy.
+	MigrateTestRetryBudget time.Duration
 	// CIReconcileInterval is how often the CI reconcile pass runs, zero for cireconcile.Interval's
 	// five minutes; only DISPATCH_TEST_CI_RECONCILE_INTERVAL, under the test hooks, sets it, since
 	// no process-level test can wait five minutes for a pass.

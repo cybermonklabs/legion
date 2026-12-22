@@ -96,6 +96,8 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "How long a document stays quiet after a person's last settled version before its `artifact.human_edited` notice goes, for an end-to-end test process; a positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_BLOCK_INDEX_WAKE", Required: "no",
 			Description: "Set to `1` to let a test wake the real block-index pass when it releases a held worker lease. Set only with `DISPATCH_TEST_HOOKS=1`."},
+		{Name: migrateTestRetryBudgetSetting, Required: "no",
+			Description: "Set the retry budget for a test of `envoy-dispatch migrate` giving up on a held lock. The production lock timeout is unchanged. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_ROSTER_UNCACHED", Required: "no",
 			Description: "Set to `1` so every read of the listener's session list (an issue's `route_status`, `GET /api/v1/agents`) asks the listener rather than Dispatch's five-second copy, for an end-to-end test process whose fake listener changes between reads. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_EMBEDDER_OFF", Required: "no",

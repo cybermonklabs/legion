@@ -427,7 +427,7 @@ type laneMigrate struct { //nolint:unused,nolintlint // used by the twobuild and
 	file *twoBuildFile
 }
 
-func startLaneMigrate(t *testing.T, binary twoBuildExecutable, dsn, webDist string) *laneMigrate { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
+func startLaneMigrate(t *testing.T, binary twoBuildExecutable, dsn, webDist string, fixtureEnv ...string) *laneMigrate { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
 	t.Helper()
 	cmd := exec.CommandContext(testwait.Context(t), binary.path, "migrate")
 	cmd.Dir = t.TempDir()
@@ -437,6 +437,7 @@ func startLaneMigrate(t *testing.T, binary twoBuildExecutable, dsn, webDist stri
 		"DISPATCH_AGENT_TOKEN=" + dispatchTestAgentToken, "DISPATCH_IDENTITY=header:X-Dispatch-User",
 		"DISPATCH_IDENTITY_HEADER_TRUSTED=1", "DISPATCH_NATS_DISABLED=1",
 	}
+	cmd.Env = append(cmd.Env, fixtureEnv...)
 	step := &laneMigrate{binary: binary}
 	if binary.input != (twoBuildInput{}) {
 		step.file = openTwoBuildCommand(t, binary, cmd)
