@@ -320,9 +320,10 @@ describe("Codex dispatch tool subcommand classification", () => {
     // change who the call acts as. A new one fails this test until it is classified.
     const identityFlagPattern = /token|credential|session|actor|bearer|identity|author|impersonat/i
     const reviewed: Readonly<Record<string, readonly string[]>> = {
-      // Names the recipient session; the call still acts as the calling thread (end-to-end row
-      // "result --project is refused and session-naming flags ...").
+      // Each names the session the post goes to; the call still acts as the calling thread
+      // (end-to-end row "result --project is refused and session-naming flags ...").
       "send-to-agent": ["--session", "--session-file"],
+      comment: ["--session", "--session-file"],
       // A project's proven-sessions setting, which Dispatch authorizes for the calling session.
       "project-update": ["--proven-sessions", "--proven-sessions-file"],
     }
@@ -684,6 +685,17 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
               created_at: "2026-10-01T00:00:00Z",
               deliveries: [{ delivery: "aside", state: "delivered" }],
               id: "agent-msg-1",
+            },
+            writeInit,
+          )
+        }
+        if (request.method === "POST" && /^\/api\/v1\/agents\/[^/]+\/comments$/.test(pathname)) {
+          return Response.json(
+            {
+              body: "note",
+              created_at: "2026-10-01T00:00:00Z",
+              deliveries: [{ delivery: "aside", state: "delivered" }],
+              id: "agent-cmt-1",
             },
             writeInit,
           )
@@ -1094,6 +1106,25 @@ CODEX_THREAD_ID=${OTHER_THREAD} ${JSON.stringify(process.execPath)} ${JSON.strin
     ])
     expect(sentToOther.isError).toBe(false)
     expect(sentToOther.text).toContain("[exit 0]")
+
+    // `comment --session` names the session a direct post goes to; the acting credential stays
+    // CALLING_THREAD.
+    const postedToOther = await dispatchAnswer(server?.client, [
+      "comment",
+      "--session",
+      OTHER_THREAD,
+      "--delivery",
+      "aside",
+      "--body",
+      "hello",
+    ])
+    expect(postedToOther.isError).toBe(false)
+    expect(postedToOther.text).toContain("[exit 0]")
+    expect(
+      dispatchRequests.filter(
+        (req) => req.method === "POST" && req.path === `/api/v1/agents/${OTHER_THREAD}/comments`,
+      ),
+    ).toMatchObject([{ sessionFromToken: CALLING_THREAD }])
 
     expect([...new Set(brokerTrades.map((trade) => trade.session))]).toEqual([CALLING_THREAD])
     expect([...new Set(dispatchRequests.map((req) => req.sessionFromToken))]).toEqual([

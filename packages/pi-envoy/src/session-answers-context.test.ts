@@ -2432,7 +2432,7 @@ test("a direct post the session has not taken leaves the list as a targeted mess
     ask,
     listOf(listText(takenSend, threadComment)),
     answer,
-    listOf(listText(waitingPost, takenSend, threadComment)),
+    deltaOf(listText(waitingPost)),
   ]);
 });
 
