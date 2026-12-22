@@ -584,10 +584,8 @@ func secondClosesAtItsProductionPass(r *doneByChecksRig, second string) {
 
 // fifthSetBack is the fifth issue, a child a person files under the third once the third waits in
 // verifying, walked from its first phase to its merge, its pull request approved and signed off by
-// the tree's architect. The daemon starts an architect of the child's own, which each notice of
-// the child reaches while it holds its role: the close-waits of the child's entry into verifying
-// among them. Then the tree's architect writes done on the child, while its check after the merge
-// has no pass: Dispatch takes the done of an architect of an issue above the child, the daemon
+// the tree's architect. Then the tree's architect writes done on the child while its check after
+// the merge has no pass. Dispatch takes the done of an architect of an issue above the child, the daemon
 // sets it back, and the child stays in verifying with the status testing. The architect that wrote
 // the done, the third's, is told why. It answers the fifth issue's key.
 func fifthSetBack(r *doneByChecksRig, third string) string {
@@ -614,8 +612,6 @@ func fifthSetBack(r *doneByChecksRig, third string) string {
 		}
 		return count
 	}
-	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the close-waits notice of "+fifth+"'s entry into verifying to its own architect",
-		func() bool { return toldOn(fifth) > 0 })
 	before := toldOn(third)
 	architect := r.worker(claim.RoleArchitect)
 	seq := r.sessionStatus(fifth, architect, record.DoneStatus)
@@ -629,6 +625,9 @@ func fifthSetBack(r *doneByChecksRig, third string) string {
 		status, err = r.dispatchStatus(fifth)
 		return err == nil && status == "testing"
 	})
+	if got := toldOn(fifth); got != 0 {
+		t.Errorf("%s's own architect got %d close-waits notices, want none", fifth, got)
+	}
 	t.Logf("%s's done on %s set back: Dispatch shows it %s, %s holds %d close-waits notices naming it, and %s's own architect %d",
 		architect.token, fifth, status, architect.token, toldOn(third), fifth, toldOn(fifth))
 	return fifth
