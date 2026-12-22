@@ -38,11 +38,10 @@ built `dist/`, and a fresh checkout has no `dist/`: `bun install` makes none.
 The hook does not build it and cannot. Playwright loads
 `e2e/playwright.config.ts` before it runs any hook, and that config imports the
 package, so a run that has not built it is already dead when the hook is
-reached. Whoever starts Playwright builds it instead: `bun run e2e` and the
-package's other e2e scripts run `build:contracts` first, every CI job that runs
-the suite carries a `Build contracts for dispatch e2e` step
-(`.github/workflows/dispatch-browser.yaml`), and a Playwright command you type
-yourself needs `bun run build:contracts` once.
+reached. The Bazel full shards take `//packages/contracts:dist` as a declared
+input and load it through their private workspace's `node_modules`.
+`bun run e2e` and the other local e2e scripts run `build:contracts` first.
+Before running Playwright directly, run `bun run build:contracts` once.
 The hook refuses the run before it starts a
 harness or a Postgres when Playwright has not downloaded a browser the run
 needs, naming `bun run e2e:install` and how large that download is.
