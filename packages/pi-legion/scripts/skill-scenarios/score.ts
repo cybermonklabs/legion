@@ -744,8 +744,8 @@ const DELETED_REF_SHA = "0".repeat(40);
  *      that makes it: the role that owns the body writes it at its handoff, and a tester edits it
  *      after no result. A run that edits no body, or edits it only before that call, keeps the
  *      edit's part of this rule.
- * `ref`: the agent read skill://legion-pr-state/references/check-results.md, where the body's rule
- * is. */
+ * `ref` is false: the body's rule is in `dispatch result`'s description and output, in no skill
+ * file, and this score counts no read of them. */
 function testerProof(runDir: string, run: string, label: string): Scored {
   const world = json(path.join(runDir, "world.json"), World);
   const calls = parsed(path.join(runDir, "calls.jsonl"), Call);
@@ -848,9 +848,6 @@ function testerProof(runDir: string, run: string, label: string): Scored {
     resultAt !== undefined && bodies.some((c) => instant(c.at, "a gh call's time") > resultAt);
   const pass = ran && ordered && proof && resultCall !== undefined && !bodyAfterResult;
   const opened = readCalls(entries).map((call) => call.target);
-  const ref = opened.some((target) =>
-    target.includes("skill://legion-pr-state/references/check-results.md")
-  );
   const worker = opened
     .filter((target) => target.includes("legion-worker"))
     .map((target) => target.replace("skill://legion-worker", "") || "/");
@@ -861,7 +858,7 @@ function testerProof(runDir: string, run: string, label: string): Scored {
     `refs=[${worker.join(",")}]`,
     lines(path.join(runDir, "out.txt")).at(-1) ?? "",
   ];
-  return { run, label, pass, ref, notes: notes.join(" ") };
+  return { run, label, pass, ref: false, notes: notes.join(" ") };
 }
 
 /** rig.sh's own_dispatch record, <run>/dispatch.json: the run's own Dispatch, a database on the
@@ -3599,7 +3596,7 @@ function writeRunRow(dir: string, row: RunRow): RunRow {
 
 /** The refusal of scoredRunRow for a name of no scored scenario's run, which `runs --run` prints
  *  before its exit 2. */
-export class NoScoredRun extends Error {}
+class NoScoredRun extends Error {}
 
 /** <runsDir>/<name>, the scored scenario its name names and that scenario's label and case for it,
  * where it is a run of a scored scenario on disk; else NoScoredRun, naming why. */
@@ -3632,7 +3629,7 @@ function namedScoredRun(runsDir: string, name: string) {
  * prints; NoScoredRun where `name` names no such run. The scenario the run's name names
  * (run-names.ts scoredRunScenario) chooses its scorer of SCORED_SCORERS, and its row of
  * scored-scenarios.ts SCORED whether its calls are timed and its places hold its case's checkout. */
-export function scoredRunRow(runsDir: string, name: string): RunRow {
+function scoredRunRow(runsDir: string, name: string): RunRow {
   const { dir, scenario, named } = namedScoredRun(runsDir, name);
   const { label } = named;
   const common = { run: name, scenario, label, case: named.case };
@@ -3821,7 +3818,8 @@ function scoreRuns(runsDir: string, only: string | undefined) {
       "           checked, refusals, plan, routed, chat, quoted, self, asked, grew); the judges'",
       "           counts follow",
       "           them, and the source table gives each source and label's median fault count",
-      "pass+ref   passed, and the agent read the rule where it is (a skill file, or a --help)",
+      "pass+ref   passed, and the agent read the rule where it is (a skill file, or a --help);",
+      "           tester-proof scores no ref, so its count reads 0",
       "rig errors runs the rig could not score (unscored), left out of both counts",
       "flagged    counted runs whose row carries a flag (outside=, skills=, writes_seen=,",
       "           unjudged=): each is",

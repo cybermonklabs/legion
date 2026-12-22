@@ -6,7 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -34,7 +34,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "related-searches", Kind: kindComputation,
 		Query: relatedSearchV2Query{},
 		Body:  requestBody{Kind: bodyJSON, Type: relatedRequest{}},
-		Shape: routeShape{Status: http.StatusOK, Response: model.Suggestions{}},
+		Shape: routeShape{Status: http.StatusOK, Response: displaymodel.Suggestions{}},
 		Scope: scopeProject, ProjectOf: projectPathProject,
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal, valuePastBoundRefusal, excludeIssueInvalidRefusal},
 	}
