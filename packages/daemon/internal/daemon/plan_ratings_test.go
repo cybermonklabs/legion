@@ -14,13 +14,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -55,11 +53,11 @@ func TestTheReadOfAProjectHoldsEachRetrosRating(t *testing.T) {
 	})
 }
 
-// A plugin of the release before PlanRatingContract completes its retro with no rating, and the
-// daemon takes it and writes no rating. The case is the one a deploy meets: the implementer is in
-// its retro's turn when the daemon of the release before stops, and the daemon of this release
-// boots on the store it left, where the claim records the contract its plugin registered,
-// PlanRatingContract-1. The run is one of that release, whose sign-off moves the issue into its
+// A plugin of the release before the rating (contract 167, below 168, the entry that added it)
+// completes its retro with no rating, and the daemon takes it and writes no rating. The case is the
+// one a deploy meets: the implementer is in its retro's turn when the daemon of the release before
+// stops, and the daemon of this release boots on the store it left, where the claim records the
+// contract its plugin registered, 167. The run is one of that release, whose sign-off moves the issue into its
 // retro (walkTodaysLine). That release wrote no plan: this one writes the run's plan at the move out
 // of admitted (workflow's defaultPlan), so the walk to the retro, which this daemon makes, writes
 // one, and the deploy deletes it from Dispatch's store, its node and its tuples, once the outbox
@@ -73,10 +71,6 @@ func TestTheReadOfAProjectHoldsEachRetrosRating(t *testing.T) {
 // an issue's records one at a time in the order they are due (outbox_lanes.go), so a plan or a
 // rating the daemon had written after the boot would have run before the read holds the seven
 // records.
-//
-// Before the deploy, the same completion from the same claim at this release's contract is
-// refused PLAN_RATING_REQUIRED, so the contract the claim records is what decides, and the
-// daemon's own view of the claim after the boot must read the old contract.
 func TestAnOldPluginsRetroCompletesWithNoRatingAcrossTheDeploy(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)
@@ -84,13 +78,12 @@ func TestAnOldPluginsRetroCompletesWithNoRatingAcrossTheDeploy(t *testing.T) {
 	r.walkToRetro()
 	implementer := r.worker(claim.RoleImplementer)
 	implementer.take()
-	r.unratedRetroRefused(implementer)
 
 	plan := workflow.PlanID(r.key, r.d.state().Issues[r.key].Generation)
 	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "Dispatch's take of the plan "+plan+" of "+r.key, func() bool {
 		return r.unfinishedRows(record.OutboxKindPlanRecord) == 0
 	})
-	old := api.PlanRatingContract - 1
+	const old = 167
 	r.restartWith(func() {
 		tag, err := r.st.Pool().Exec(context.Background(), "update claims set plugin_contract = $1 where token = $2", old, string(implementer.token))
 		if err != nil || tag.RowsAffected() != 1 {
@@ -344,25 +337,6 @@ func (r *stepRecordsRig) walkToRetro() {
 	r.test()
 	r.review("APPROVED", phase.Accepting)
 	r.accept()
-}
-
-// unratedRetroRefused is c's completion of the retro with no rating, refused 400
-// PLAN_RATING_REQUIRED, and answers the refusal's body. It fails first when c's claim records a
-// plugin contract below api.PlanRatingContract, whose retro the daemon takes unrated, so a pass
-// says the refusal is the contract's.
-func (r *stepRecordsRig) unratedRetroRefused(c *stepClaimant) string {
-	t := r.t
-	t.Helper()
-	contract := r.d.claim(c.token).PluginContract
-	if contract < api.PlanRatingContract {
-		t.Fatalf("the %s of %s registered plugin contract %d, below PlanRatingContract %d: this check proves nothing", c.role, r.key, contract, api.PlanRatingContract)
-	}
-	status, body := r.complete(c, r.retroCompletion(nil))
-	if status != http.StatusBadRequest || !strings.Contains(body, "PLAN_RATING_REQUIRED") {
-		t.Fatalf("the retro's completion of %s with no rating from the %s at plugin contract %d = %d %s, want 400 PLAN_RATING_REQUIRED",
-			r.key, c.role, contract, status, body)
-	}
-	return body
 }
 
 // ownerStepsDefault is the default steps of a project that names none as the run's plan record

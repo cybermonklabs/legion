@@ -169,13 +169,9 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if !takes && r.Body != "" {
 		return st.refuse(400, "HANDOFF_REPORT_UNEXPECTED", reportUnexpectedWords(r.Role, reported, s.Issue))
 	}
+	// A rating refuses nothing: the completion that ends the retro records the rating it gives and
+	// is taken without one, and any other completion's rating is taken and dropped (doc.go rule 16).
 	endsRetro := current && stands == Retro
-	if endsRetro && r.Rating == 0 && r.MustRate {
-		return st.refuse(400, "PLAN_RATING_REQUIRED", ratingRequiredWords(completionOfWords(reported, s.Issue)))
-	}
-	if !endsRetro && r.Rating != 0 {
-		return st.refuse(400, "PLAN_RATING_UNEXPECTED", ratingUnexpectedWords(completionOfWords(reported, s.Issue)))
-	}
 
 	before := reviewRound(s, t, row, at)
 	row.Reviews = reviewHistory(s, t, row, r.Role)

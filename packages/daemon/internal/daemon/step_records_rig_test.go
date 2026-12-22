@@ -644,11 +644,9 @@ func (r *stepRecordsRig) retro() {
 }
 
 // rate is the implementer's retro, whose completion (retroCompletion) gives the rating of the plan
-// with its reason, which a pane at api.PlanRatingContract or later must give
-// (PLAN_RATING_REQUIRED), and leaves the issue in merging: on the line of the release before
+// with its reason, and leaves the issue in merging: on the line of the release before
 // (walkIssue.retroBefore) the retro's completion moves it there, and the retro beside the merge,
-// a task of no phase, moves it nowhere. A nil rating is a retro with none, a pane's of the plugin
-// before that contract.
+// a task of no phase, moves it nowhere. A nil rating is a retro that gives none, which is taken.
 func (r *stepRecordsRig) rate(rating *record.PlanRating) {
 	r.t.Helper()
 	r.work(claim.RoleImplementer, "", r.retroCompletion(rating), phase.Merging)

@@ -83,6 +83,23 @@ func retroReportBy(grant string) HandoffCompleteRequest {
 	return HandoffCompleteRequest{GrantID: grant, Summary: "the retro of the closed run", PlanRating: &rating, PlanReason: &reason}
 }
 
+// ratedReport is the fact of the report of retroReportBy by agent, of key's run.
+func ratedReport(key string, agent claim.Token, run uint64) intake.RetroReport {
+	return intake.RetroReport{Issue: key, Claim: agent, Generation: run, PlanRating: &record.PlanRating{Rating: retroRating, Reason: retroReason}}
+}
+
+// oneRetroReport says whether got holds exactly the one fact want, the report of a retro, with the
+// rating compared by its value: intake.RetroReport.PlanRating is a pointer, nil for a report that
+// gives none.
+func oneRetroReport(got []intake.Fact, want intake.RetroReport) bool {
+	if len(got) != 1 {
+		return false
+	}
+	report, ok := got[0].(intake.RetroReport)
+	return ok && report.Issue == want.Issue && report.Claim == want.Claim && report.Generation == want.Generation &&
+		(report.PlanRating == nil) == (want.PlanRating == nil) && (want.PlanRating == nil || *report.PlanRating == *want.PlanRating)
+}
+
 // newRetroAfterCloseClaim records LEGION-208 done with its retro after the close open on its run,
 // the implementer's (the agent of the retro on main), and answers the implementer's live claim
 // working that retro's task, and the run.
@@ -129,9 +146,9 @@ func newClosedInRetroClaim(t *testing.T, h *harness, served, kept int64) (liveCl
 //
 // Each other shape is refused before the fact is applied, with nothing recorded, so the same
 // report sent again in its right shape is then taken under the key the refused one would have
-// taken: one with no rating (PLAN_RATING_REQUIRED, since the report of a retro rates the plan),
-// and one that carries what no retro's report carries: a verdict, a commit, or the wake of a
-// production check's pending report. Each refusal names the field.
+// taken: one that carries what no retro's report carries, a verdict or the wake of a production
+// check's pending report. Each refusal names the field. A report with no rating, or with the
+// commit the plugin's step path attaches, is taken (TestARetroReportWithNoRatingIsTaken).
 func TestACompletionOfADoneIssuesRetroAfterItsCloseIsTakenWithItsRating(t *testing.T) {
 	t.Run("a rating and its reason, and no verdict", func(t *testing.T) {
 		github := newHandoffGitHub(t)
@@ -139,9 +156,8 @@ func TestACompletionOfADoneIssuesRetroAfterItsCloseIsTakenWithItsRating(t *testi
 		implementer, run := newRetroAfterCloseClaim(t, h)
 
 		completion(t, h.complete(retroReportBy(implementer.grant(t))))
-		want := intake.RetroReport{Issue: "LEGION-208", Claim: implementer.token, Generation: run,
-			PlanRating: record.PlanRating{Rating: retroRating, Reason: retroReason}}
-		if got := facts.recorded(); len(got) != 1 || got[0] != want {
+		want := ratedReport("LEGION-208", implementer.token, run)
+		if got := facts.recorded(); !oneRetroReport(got, want) {
 			t.Fatalf("facts = %#v, want the one report %#v", got, want)
 		}
 		if got := h.handoffs.writes; len(got) != 0 {
@@ -167,12 +183,8 @@ func TestACompletionOfADoneIssuesRetroAfterItsCloseIsTakenWithItsRating(t *testi
 		code   string
 		field  string
 	}{
-		{name: "no rating", change: func(req *HandoffCompleteRequest) { req.PlanRating, req.PlanReason = nil, nil },
-			status: http.StatusBadRequest, code: "PLAN_RATING_REQUIRED", field: "planRating"},
 		{name: "a verdict", change: func(req *HandoffCompleteRequest) { req.Verdict = "pass" },
 			status: http.StatusBadRequest, code: "RETRO_VERDICT_UNEXPECTED", field: "verdict"},
-		{name: "a commit", change: func(req *HandoffCompleteRequest) { req.Commit = headSHA },
-			status: http.StatusBadRequest, code: "RETRO_COMMIT_UNEXPECTED", field: "commit"},
 		{name: "a wake", change: func(req *HandoffCompleteRequest) { req.WakeAt = &checkWakeAt },
 			status: http.StatusBadRequest, code: "CHECK_WAKE_UNEXPECTED", field: "wakeAt"},
 	} {
@@ -233,9 +245,8 @@ func TestTheRetrosOwnTurnRunningAtTheCloseReportsTheRetroTheCloseKept(t *testing
 				return
 			}
 			completion(t, answer)
-			want := intake.RetroReport{Issue: "LEGION-208", Claim: implementer.token, Generation: run,
-				PlanRating: record.PlanRating{Rating: retroRating, Reason: retroReason}}
-			if got := facts.recorded(); len(got) != 1 || got[0] != want {
+			want := ratedReport("LEGION-208", implementer.token, run)
+			if got := facts.recorded(); !oneRetroReport(got, want) {
 				t.Fatalf("facts = %#v, want the one report %#v", got, want)
 			}
 			if got := h.handoffs.writes; len(got) != 0 {
@@ -283,14 +294,12 @@ func TestClaimOwedIsTheRetroAfterTheCloseItsAgentWorks(t *testing.T) {
 //  3. Once the queued task's turn starts, the same completion is taken as generation 2's one
 //     completion: step 1 spent no key of it.
 //
-// An open retro, one beside the merge, answers as before, in the one order a single retro allows,
-// since its rated report ends it:
+// An open retro, one beside the merge, answers as before:
 //
-//  4. Its report with no rating is refused PLAN_RATING_REQUIRED, with nothing recorded and the
-//     retro left open.
-//  5. Its rated report, carrying a commit, a handoffId and a handoffVersion, fields the contract
+//  4. Its rated report, carrying a commit, a handoffId and a handoffVersion, fields the contract
 //     of the retro beside the merge takes and ignores, is taken as one RetroReport, and no phase
-//     completion is recorded.
+//     completion is recorded. Its report with no rating is taken as well
+//     (TestARetroReportWithNoRatingIsTaken).
 func TestAnUnratedCompletionAfterItsRetrosReportIsAPhaseCompletion(t *testing.T) {
 	const key = "LEGION-208"
 	t.Run("a retro already reported, with the next run's task queued", func(t *testing.T) {
@@ -359,26 +368,16 @@ func TestAnUnratedCompletionAfterItsRetrosReportIsAPhaseCompletion(t *testing.T)
 	t.Run("an open retro beside the merge", func(t *testing.T) {
 		h, _, facts := newEntryHarness(t)
 		implementer, run := newRetroBesideMergeClaim(t, h)
-
-		unrated := retroReportBy(implementer.grant(t))
-		unrated.PlanRating, unrated.PlanReason = nil, nil
-		if message := refused(t, h.complete(unrated), http.StatusBadRequest, "PLAN_RATING_REQUIRED"); !strings.Contains(message, "planRating") {
-			t.Fatalf("step 4: the PLAN_RATING_REQUIRED refusal is %q, want it to name planRating", message)
-		}
-		if got := facts.recorded(); len(got) != 0 {
-			t.Fatalf("step 4: facts = %#v, want none: the refusal is written before any fact is applied", got)
-		}
 		if retro := runRetroRow(t, h, key, run); !retro.Open() {
-			t.Fatalf("step 4: the record of %s run %d after the refusal = %+v, want the retro beside the merge still open", key, run, retro)
+			t.Fatalf("step 4: the record of %s run %d = %+v, want the retro beside the merge open", key, run, retro)
 		}
 
 		rated := retroReportBy(implementer.grant(t))
 		rated.Commit = headSHA
 		completion(t, h.complete(rated))
-		want := intake.RetroReport{Issue: key, Claim: implementer.token, Generation: run,
-			PlanRating: record.PlanRating{Rating: retroRating, Reason: retroReason}}
-		if got := facts.recorded(); len(got) != 1 || got[0] != want {
-			t.Fatalf("step 5: facts = %#v, want the one report %#v and no phase completion", got, want)
+		want := ratedReport(key, implementer.token, run)
+		if got := facts.recorded(); !oneRetroReport(got, want) {
+			t.Fatalf("step 4: facts = %#v, want the one report %#v and no phase completion", got, want)
 		}
 	})
 }
@@ -405,9 +404,8 @@ func TestAnUnratedCompletionAfterARetroReportWaitsForTheSameRunsReturnedPhaseTas
 	if retro := runRetroRow(t, h, key, run); retro.EndedAt == nil || retro.EndedBy != record.RetroEndReport {
 		t.Fatalf("the record of %s run %d after the report = %+v, want the retro ended by its report", key, run, retro)
 	}
-	wantReport := intake.RetroReport{Issue: key, Claim: implementer.token, Generation: run,
-		PlanRating: record.PlanRating{Rating: retroRating, Reason: retroReason}}
-	if got := facts.recorded(); len(got) != 1 || got[0] != wantReport {
+	wantReport := ratedReport(key, implementer.token, run)
+	if got := facts.recorded(); !oneRetroReport(got, wantReport) {
 		t.Fatalf("facts after the rated report = %#v, want the one report %#v", got, wantReport)
 	}
 	assertIssuePhase(t, h, phase.Merging)
@@ -439,7 +437,7 @@ func TestAnUnratedCompletionAfterARetroReportWaitsForTheSameRunsReturnedPhaseTas
 	unrated := completionOf(t, implementer, "implement", headSHA, 1)
 	recorder := h.complete(unrated)
 	if recorder.Code != http.StatusConflict {
-		t.Errorf("the unrated implementing completion = %d %s, want 409 HANDOFF_STALE_ENTRY, not PLAN_RATING_REQUIRED",
+		t.Errorf("the unrated implementing completion = %d %s, want 409 HANDOFF_STALE_ENTRY, not a refusal of its rating",
 			recorder.Code, recorder.Body)
 	} else {
 		var failure Failure
