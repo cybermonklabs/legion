@@ -222,7 +222,8 @@ theorem attestationNamed_agree {a b : List Task} (h : ViewsAgree a b) (e : Attes
     attestationNamed b e = attestationNamed a e := by
   obtain ⟨hfound, hv⟩ := h.find e.attester
   apply attestationNamed_congr e hfound hv.1 hv.2.1
-  rw [implementationInputs_agree h, implementationInputs_congr_needs hv.2.2.1]
+  exact integrationAttestationTargets_congr h.ids hv.1 hv.targets
+    (fun id => implements_of_view (h.find id).2)
 
 /-- `containsAttestationHeads` reads of the tasks only their views. -/
 theorem containsAttestationHeads_agree {a b : State} (h : ViewsAgree a.tasks b.tasks) (he : b.evidence = a.evidence)

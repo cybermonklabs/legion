@@ -225,7 +225,8 @@ theorem visitReads_view {a b : List Task} (h : a.map view = b.map view) («to» 
 theorem reads_view {a b : List Task} (h : a.map view = b.map view) («from» «to» : String) :
     reads a «from» «to» = reads b «from» «to» := by
   have hneeds : a.map (fun u => u.needs.length) = b.map (fun u => u.needs.length) := by
-    have := congrArg (List.map (fun v : String × List String × List LineStep × String × String × Bool =>
+    have := congrArg (List.map (fun v : String × List String × List LineStep × String × String × Bool ×
+      Option (List String) =>
       v.2.1.length)) h
     simpa [List.map_map, Function.comp_def, view] using this
   unfold reads

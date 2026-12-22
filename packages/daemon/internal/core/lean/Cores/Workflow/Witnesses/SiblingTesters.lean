@@ -61,7 +61,7 @@ def wTask : Task := { (default : Task) with
 
 /-- A tester of `w`: needs `w`, runs its test at place 1, its join at `j` holding `w` at `hw`. -/
 def tester (id j : String) : Task := { (default : Task) with
-  id := id, line := [testStep], «at» := 1, state := TaskRunning, needs := ["w"], joinedHead := j,
+  id := id, line := [testStep], «at» := 1, state := TaskRunning, needs := ["w"], attestationTargets := some ["w"], joinedHead := j,
   joinedInputs := [{ key := "w", head := "hw" }], joinAttempt := 1 }
 
 /-- `m` needs `t` and `v`, and merges; it has not started. -/
@@ -140,6 +140,24 @@ theorem route_finishes :
     (p3.tasks.getD 3 default).state = "" ∧ inputsDone p3.tasks (p3.tasks.getD 3 default) = true := by
   decide +kernel
 
+/-- A sibling tester that does not name `w` as a target does not add its attestation. -/
+example :
+    let t := { tester "t" "jt" with attestationTargets := none }
+    let s := { p0 with tasks := [wTask, t, tester "v" "jv", mTask] }
+    (step s (NewReport 200 (testerReport "t" 2 "rt"))).1.evidence = [] := by
+  decide +kernel
+
+/-- A saved pass remains named exactly while the attesting step still names that input. -/
+example :
+    let t := tester "t" "jt"
+    let unnamed := { t with attestationTargets := none }
+    let renamedHead := { t with joinedHead := "next" }
+    let a : Attestation := { (default : Attestation) with task := "w", attester := "t", position := 1 }
+    implementationInputs [wTask, t] t = implementationInputs [wTask, unnamed] unnamed ∧
+      attestationNamed [wTask, t] a = true ∧ attestationNamed [wTask, unnamed] a = false ∧
+      attestationNamed [wTask, renamedHead] a = true := by
+  decide +kernel
+
 /-! ## The sheet's state `sD` -/
 
 /-- `w` implements and is done at `hw`. -/
@@ -149,13 +167,15 @@ def wDone : Task := { (default : Task) with
 
 /-- `v` tests `w`, does not read `t`, and is done. -/
 def vDone : Task := { (default : Task) with
-  id := "v", line := [testStep], «at» := 1, state := TaskDone, needs := ["w"], passedHead := "hv", joinedHead := "hv",
+  id := "v", line := [testStep], «at» := 1, state := TaskDone, needs := ["w"], attestationTargets := some ["w"],
+  passedHead := "hv", joinedHead := "hv",
   joinedInputs := [{ key := "head:v", head := "hv" }, { key := "w", head := "hw" }] }
 
 /-- `t` tests `w`, implements nothing, and passed; its join holds `w` at `hw` and its own head, and no
 `attestation:w:v:1`. -/
 def tD0 : Task := { (default : Task) with
-  id := "t", line := [testStep], «at» := 1, state := TaskPassed, needs := ["w"], passedHead := "h", joinedHead := "h",
+  id := "t", line := [testStep], «at» := 1, state := TaskPassed, needs := ["w"], attestationTargets := some ["w"],
+  passedHead := "h", joinedHead := "h",
   joinedInputs := [{ key := "head:t", head := "h" }, { key := "w", head := "hw" }] }
 
 /-- The sheet's `sD` as the sheet wrote it: `t` and `v` each attested `w` at `hw` passing; `v` read at `r`. -/

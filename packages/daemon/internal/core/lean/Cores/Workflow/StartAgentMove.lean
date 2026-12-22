@@ -748,25 +748,24 @@ end StartAgentMove
 each failed input that is revocable returns. -/
 theorem returnAttested_keeps (st : Stepping) (ti : Nat) (carried : Handoff) (hti : ti < st.s.tasks.length)
     (h : AgentInv st.s) : AgentInv (returnAttested st ti carried).2.s := by
-  have hA := returnAttested_answers st ti carried
-  by_cases hg : st.s.attests = false ∨ implements (st.s.tasks.getD ti default) = true ∨
-      attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» = []
-  · rw [hA.1 hg]; exact h
-  simp only [not_or, Bool.not_eq_false, Bool.not_eq_true] at hg
-  obtain ⟨ha, himp, hin⟩ := hg
   by_cases hf : failedFor st ti = []
-  · rw [hA.2.2 ha himp hin hf]; exact h
-  have hW : AgentInv (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti)).s := by
-    unfold failedTells
-    refine C5Reach.forIn_keep (fun q : Stepping => AgentInv q.s) (waitAttestation_keeps st ti hti h) ?_
+  · rw [returnAttested_no_external_failure st ti carried (Or.inl hf)]; exact h
+  have hw : AgentInv (waitingAfterFailure st ti).s := by
+    unfold waitingAfterFailure
+    split
+    · exact waitAttestation_keeps st ti hti h
+    · exact h
+  have hW : AgentInv (afterFailureTells st ti).s := by
+    unfold afterFailureTells failedTells
+    refine C5Reach.forIn_keep (fun q : Stepping => AgentInv q.s) hw ?_
     intro _ _ q hq
     exact (fixed_tellInputHead _ _ _ _ _).keeps hq
-  rcases Bool.eq_false_or_eq_true (aTaskVerifies st.s.tasks) with hv | hv
-  -- while a task verifies the failed inputs are held, each hold starting nothing
-  · rw [returnAttested_held_trace st ti carried ha himp hin hf hv]
+  by_cases hv : aTaskVerifies st.s.tasks = true
+  · rw [returnAttested_of_failed st ti carried hf]
+    simp only [hv, ↓reduceIte]
     exact holdInputs_inv (fun q : Stepping => AgentInv q.s)
       (fun x ti' hx => calm_keeps (StartAgentMove.waitVerifying_calm x ti') hx) _ _ hW
-  rw [returnAttested_input_trace st ti carried ha himp hin hf hv, returnInputTrace_loop]
+  rw [returnAttested_external_trace st ti carried hf (Bool.of_not_eq_true hv), returnInputTrace_loop]
   refine C5Reach.forIn_keep (fun q : Stepping => AgentInv q.s) hW ?_
   intro id _ q hq
   show AgentInv (returnInputStep q _ _ carried id).s
@@ -782,22 +781,24 @@ theorem returnWork_keeps (st : Stepping) (ti : Nat) (returnTo : Int64) (carried 
     (ended : Notice) (worked : StepRecord) (hti : ti < st.s.tasks.length) (h : AgentInv st.s) :
     AgentInv (returnWork st ti returnTo carried reason ended worked).s := by
   have hR := returnAttested_keeps st ti carried hti h
-  have hF := C5Reach.returnAttested_false (st := st) (ti := ti) (c := carried)
+  have hids := C5Reach.ids_returnAttested st ti carried h.2.2
   unfold returnWork
   dsimp only [Id.run, pure, bind]
-  generalize hra : returnAttested st ti carried = p at hR hF ⊢
+  generalize returnAttested st ti carried = p at hR hids ⊢
   obtain ⟨returned, P⟩ := p
   cases returned
-  · have hP : P = st := hF rfl
-    subst hP
+  · have htiP : ti < P.s.tasks.length := by
+      have hlen := congrArg List.length hids
+      simp only [C5Reach.ids, List.length_map] at hlen
+      rwa [hlen]
     simp only [Bool.false_eq_true, ↓reduceIte]
     split
-    · exact h
+    · exact hR
     · refine keeps_emit _ (move_entry_inv _ ti _ ?_ ?_ ?_ true carried reason ended)
-      · rw [C5Reach.leftFrom_tasks]; exact hti
+      · rw [C5Reach.leftFrom_tasks]; exact htiP
       · rw [C5Reach.leftFrom_tasks]
         try rfl
-      · exact (calm_keeps (StartAgentMove.leftFrom_calm _ _ _) h).but _
+      · exact (calm_keeps (StartAgentMove.leftFrom_calm _ _ _) hR).but _
   · simp only [↓reduceIte]
     split
     · exact keeps_emit _ hR

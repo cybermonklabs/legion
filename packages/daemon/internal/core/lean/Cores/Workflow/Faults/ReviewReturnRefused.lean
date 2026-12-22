@@ -18,7 +18,7 @@ theorem wrong_starts_refused : ¬ ReturnWhole wrongReturnStarts := by
   intro h
   have := (h.2 fixing 0 0 default "" default default (by decide) (by decide) (by decide)
     (by decide) (by decide) (by unfold ImplementsAtSteps; decide) (by unfold Working; decide)
-    (fun h => absurd h (by decide))).2.1
+    (fun h => absurd h (by decide)) (by decide +kernel)).2.1
   exact absurd this (by decide)
 
 /-- The start owed twice. -/
@@ -26,7 +26,7 @@ theorem duplicate_starts_refused : ¬ ReturnWhole duplicateReturnStarts := by
   intro h
   have := (h.2 fixing 0 0 default "" default default (by decide) (by decide) (by decide)
     (by decide) (by decide) (by unfold ImplementsAtSteps; decide) (by unfold Working; decide)
-    (fun h => absurd h (by decide))).1 "b"
+    (fun h => absurd h (by decide)) (by decide +kernel)).1 "b"
   exact absurd this (by decide)
 
 /-- info: 'Workflow.Faults.ReviewReturnRefused.wrong_starts_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/

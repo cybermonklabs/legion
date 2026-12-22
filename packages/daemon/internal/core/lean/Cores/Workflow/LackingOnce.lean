@@ -509,15 +509,16 @@ theorem _root_.Workflow.SettleKeeps.Kept.returnLacking {a st : Stepping} (h : Se
 
 /-! ## Lowered tasks -/
 
-/-- `Y` is `X` lowered: the same id, needs, line and passed head, and its steps not passed. -/
+/-- `Y` keeps the task's shape and passed head, but its steps no longer stand passed. -/
 def Lowered (X Y : Task) : Prop :=
-  Y.id = X.id ∧ Y.needs = X.needs ∧ Y.line = X.line ∧ Y.passedHead = X.passedHead ∧ stepsPassed Y = false
+  Y.id = X.id ∧ Y.needs = X.needs ∧ Y.line = X.line ∧ Y.passedHead = X.passedHead ∧
+    stepsPassed Y = false ∧ Y.attestationTargets = X.attestationTargets
 
 theorem lowered_implements {X Y : Task} (h : Lowered X Y) : implements Y = implements X := by
   unfold implements; rw [h.2.2.1]
 
 theorem lowered_inputDone {X Y : Task} (h : Lowered X Y) : inputDone Y = false := by
-  have hs := h.2.2.2.2
+  have hs := h.2.2.2.2.1
   have hd : isDone Y = false := by
     unfold stepsPassed at hs
     unfold isDone
@@ -551,8 +552,8 @@ theorem LowerLe.map {α : Type} {a b : List Task} (h : LowerLe a b) (f : Task �
     have hs : stepsPassed Y = false := by
       change (TaskRunning == TaskPassed || TaskRunning == TaskVerifying || TaskRunning == TaskDone) = false
       decide
-    have hX : Lowered X Y := ⟨rfl, rfl, rfl, rfl, hs⟩
-    have hW : Lowered (Waited X) Y := ⟨rfl, rfl, rfl, rfl, hs⟩
+    have hX : Lowered X Y := ⟨rfl, rfl, rfl, rfl, hs, rfl⟩
+    have hW : Lowered (Waited X) Y := ⟨rfl, rfl, rfl, rfl, hs, rfl⟩
     exact (hf (Waited X) Y hW).symm.trans (hf X Y hX)
 
 theorem LowerLe.ids {a b : List Task} (h : LowerLe a b) : b.map (·.id) = a.map (·.id) :=
@@ -579,7 +580,7 @@ theorem LowerLe.taskOf_passed {a b : List Task} (h : LowerLe a b) (id : String)
   obtain ⟨hok, hv⟩ := h.taskOf id
   rcases hv with hv | hv | hv
   · exact ⟨hok, Or.inl hv⟩
-  · rw [hv.2.2.2.2] at hp
+  · rw [hv.2.2.2.2.1] at hp
     exact absurd hp (by decide)
   · exact ⟨hok, Or.inr hv⟩
 
@@ -694,16 +695,20 @@ theorem attestationNamed_low {a b : List Task} (h : LowerLe a b) (e : Attestatio
     attestationNamed b e = attestationNamed a e := by
   obtain ⟨hfound, hv⟩ := h.taskOf e.attester
   have hv' : (taskOf b e.attester).1.id = (taskOf a e.attester).1.id ∧
-      (taskOf b e.attester).1.needs = (taskOf a e.attester).1.needs ∧
+      (taskOf b e.attester).1.attestationTargets = (taskOf a e.attester).1.attestationTargets ∧
       (taskOf b e.attester).1.line = (taskOf a e.attester).1.line := by
     rcases hv with he | he | he
     · rw [he]
       exact ⟨rfl, rfl, rfl⟩
-    · exact ⟨he.1, he.2.1, he.2.2.1⟩
+    · exact ⟨he.1, he.2.2.2.2.2, he.2.2.1⟩
     · rw [he]
       exact ⟨rfl, rfl, rfl⟩
   apply attestationNamed_congr e hfound hv'.1 hv'.2.2
-  rw [implementationInputs_low h, implementationInputs_congr_needs hv'.2.1]
+  exact integrationAttestationTargets_congr h.ids hv'.1 hv'.2.1 fun id => by
+    obtain ⟨-, he | he | he⟩ := h.taskOf id
+    · rw [he]
+    · exact lowered_implements he
+    · rw [he]; rfl
 
 theorem containsAttestationHeads_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks)
     (he : sb.evidence = sa.evidence) (t : Task) : containsAttestationHeads sb t = containsAttestationHeads sa t := by
@@ -951,7 +956,8 @@ theorem lacking_task (st : Stepping) (hc : Contract st.s) (j : Nat) :
       have hpass : Y.pass = X.pass + 1 := by
         have := congrArg (fun k : String × Int64 × Int64 × List LineStep => k.2.2.1) hret
         simpa [Rows.key] using this
-      refine Or.inr (Or.inl ⟨⟨hid, hneeds, hline, hpH, stepsPassed_of_state hst⟩, fun he => ?_, fun s => no_case ?_ ?_⟩)
+      refine Or.inr (Or.inl ⟨⟨hid, hneeds, hline, hpH, stepsPassed_of_state hst, DoneOnly.shape_targets hsh⟩,
+        fun he => ?_, fun s => no_case ?_ ?_⟩)
       · rw [he] at hpass; exact int64_succ_ne' _ hpass.symm
       · rcases hst with h | h <;> rw [h] <;> decide
       · intro hrun
@@ -960,7 +966,8 @@ theorem lacking_task (st : Stepping) (hc : Contract st.s) (j : Nat) :
       · by_cases hok : (stepAt X (firstAttesting X)).2 = true
         · have hYr := (hJ hq hv).1 hok
           subst hYr
-          refine Or.inr (Or.inl ⟨⟨rfl, rfl, rfl, rfl, rejoined_stepsPassed X⟩, fun he => ?_, fun s => no_case ?_ ?_⟩)
+          refine Or.inr (Or.inl ⟨⟨rfl, rfl, rfl, rfl, rejoined_stepsPassed X, rfl⟩,
+            fun he => ?_, fun s => no_case ?_ ?_⟩)
           · have := congrArg Task.pass he
             exact int64_succ_ne' _ this
           · show TaskRunning ≠ TaskPassed; decide

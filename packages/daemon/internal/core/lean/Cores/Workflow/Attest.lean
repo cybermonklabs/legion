@@ -133,18 +133,23 @@ def lastImplementation (t : Task) : Int64 := Id.run do
     p := p - 1
   return 0
 
-def stepAttestationInputs (tasks : List Task) (t : Task) (place : Int64)
-    (filterInputs : List String → List String) : List String :=
+def addIntegrationTarget (tasks : List Task) (self : String) (targets : List String) (id : String) : List String :=
+  let input := taskOf tasks id
+  if id != self && !targets.contains id && input.2 && implements input.1 then targets ++ [id] else targets
+
+def integrationAttestationTargets (tasks : List Task) (t : Task) : List String :=
+  (t.attestationTargets.getD []).foldl (addIntegrationTarget tasks t.id) []
+
+def attestationTargets (tasks : List Task) (t : Task) : List String :=
+  let listed := integrationAttestationTargets tasks t
+  if implements t then t.id :: listed else listed
+
+/-- The planned inputs that the attestation writer and the old-pass check both use. -/
+def plannedAttestedInputs (tasks : List Task) (t : Task) (place : Int64) : List String :=
   let (step, ok) := stepAt t place
   if !ok || !step.attests then []
-  else if implements t then
-    if place < lastImplementation t then [] else [t.id]
-  else filterInputs (implementationInputs tasks t)
-
-/-- Go's `plannedAttestedInputs` (`packages/daemon/internal/core/workflow/attest.go:336` at 6f857d22)
-is the input selection read by `currentAttestationPass` at line 349. -/
-def plannedAttestedInputs (tasks : List Task) (t : Task) (place : Int64) : List String :=
-  stepAttestationInputs tasks t place id
+  else if implements t && place < lastImplementation t then integrationAttestationTargets tasks t
+  else attestationTargets tasks t
 
 def attestedInputs (s : State) (t : Task) (place : Int64) : List String :=
   if !s.attests then [] else plannedAttestedInputs s.tasks t place
@@ -154,9 +159,8 @@ theorem attestedInputs_eq (s : State) (t : Task) (place : Int64) :
       (if !s.attests then [] else
         let (step, ok) := stepAt t place
         if !ok || !step.attests then []
-        else if implements t then
-          if place < lastImplementation t then [] else [t.id]
-        else implementationInputs s.tasks t) := rfl
+        else if implements t && place < lastImplementation t then integrationAttestationTargets s.tasks t
+        else attestationTargets s.tasks t) := rfl
 
 def putInput (inputs : List Input) («in» : Input) : List Input :=
   put inputs «in» fun x y => compare x.key y.key
@@ -213,6 +217,11 @@ def failedInputs (s : State) (t : Task) (place entry : Int64) : List String := I
     if ok && a.verdict == VerdictFail && a.entry == entry && a.attempt == t.joinAttempt then
       failed := failed ++ [id]
   return failed
+
+def retriesListedInput (s : State) (t : Task) (role : String) : Bool :=
+  let (entry, _) := entryRun s.runs t.id t.«at» role
+  !(t.attestationTargets.getD []).isEmpty && implements t && !onMain t &&
+    (failedInputs s t t.«at» entry.entry).any (fun id => id != t.id)
 
 def putAttestation (evidence : List Attestation) (a : Attestation) : List Attestation :=
   let (old, ok) := evidenceOf evidence a.task a.attester a.position
@@ -796,9 +805,7 @@ def attestedPass (s : State) (required : List String) : Option (List String × B
   for attester in s.tasks do
     if !attester.line.any (fun step => step.attests) then
       continue
-    let mut inputs := [attester.id]
-    if !implements attester then
-      inputs := implementationInputs s.tasks attester
+    let inputs := attestationTargets s.tasks attester
     if !inputs.any (fun id => required.contains id) then
       continue
     if !attesterCovered s attester then
@@ -845,13 +852,13 @@ theorem implementationInputs_congr_needs {tasks : List Task} {t u : Task} (h : t
   unfold implementationInputs needsFuel
   rw [h]
 
-/-- The predicate depends only on the attesting task's identity, line, and resolved inputs. -/
+/-- Old-pass revalidation reads the attester's identity, line and resolved explicit targets. -/
 theorem attestationNamed_congr {tasks tasks' : List Task} (a : Attestation)
     (hfound : (taskOf tasks a.attester).2 = (taskOf tasks' a.attester).2)
     (hid : (taskOf tasks a.attester).1.id = (taskOf tasks' a.attester).1.id)
     (hline : (taskOf tasks a.attester).1.line = (taskOf tasks' a.attester).1.line)
-    (hinputs : implementationInputs tasks (taskOf tasks a.attester).1 =
-      implementationInputs tasks' (taskOf tasks' a.attester).1) :
+    (hinputs : integrationAttestationTargets tasks (taskOf tasks a.attester).1 =
+      integrationAttestationTargets tasks' (taskOf tasks' a.attester).1) :
     attestationNamed tasks a = attestationNamed tasks' a := by
   rcases ht : taskOf tasks a.attester with ⟨t, found⟩
   rcases hu : taskOf tasks' a.attester with ⟨u, found'⟩
@@ -860,7 +867,7 @@ theorem attestationNamed_congr {tasks tasks' : List Task} (a : Attestation)
   have himpl : implements t = implements u := by unfold implements; rw [hline]
   have hlast : lastImplementation t = lastImplementation u := by unfold lastImplementation; rw [hline]
   have hread : plannedAttestedInputs tasks t a.position = plannedAttestedInputs tasks' u a.position := by
-    unfold plannedAttestedInputs stepAttestationInputs
+    unfold plannedAttestedInputs attestationTargets
     rw [hstep, himpl, hlast, hid, hinputs]
   simp only [attestationNamed, ht, hu, hfound, hread]
 

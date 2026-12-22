@@ -81,7 +81,7 @@ theorem doneTask_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P
       { st with
         s.tasks := putTask st.s.tasks i { st.s.tasks.getD i default with state := TaskDone, wait := "" } } := by
   have hTm : st.s.tasks.getD i default ∈ st.s.tasks := getD_mem hi
-  refine putTask_keeps h hi _ rfl rfl rfl ?_ ?_ ?_ (fun x hx _ => hx) (Or.inr fun _ => carried_doneTask _ _ rfl rfl)
+  refine putTask_keeps h hi _ rfl rfl rfl rfl ?_ ?_ ?_ (fun x hx _ => hx) (Or.inr fun _ => carried_doneTask _ _ rfl rfl)
   · intro hI
     exact ⟨by dsimp only; decide, by dsimp only; decide, by dsimp only; decide,
       ((invAt_iff.mp hI).1.noHolds.2.2.2.2.1 _ hTm).2.2.2⟩
@@ -206,10 +206,10 @@ theorem grows_waitAttestation (st : Stepping) (ti : Nat) : Grows st (waitAttesta
   · exact (grows_mootOwed _ _ _).trans ((grows_forgetRunningAgent _ _).trans (grows_putTask _ _ _))
   · exact Grows.refl _
 
-/-- A running task at a step that waits for its attestation, on a plan that attests, merging if it implements,
-carries all `Carried` asks. -/
-theorem carried_waitAttestation (s : State) (u : Task) (hs : u.state = TaskRunning) (hw : u.wait = WaitAttestation)
-    (hstep : (stepAt u u.«at»).2 = true) (hatt : s.attests = true) (hmer : implements u = true → merges u = true) :
+/-- A running task at an attestation wait either merges or still has the listed failure at that step. -/
+theorem carried_listedWaitAttestation (s : State) (u : Task) (hs : u.state = TaskRunning) (hw : u.wait = WaitAttestation)
+    (hstep : (stepAt u u.«at»).2 = true) (hatt : s.attests = true)
+    (hmer : implements u = true → merges u = true ∨ PendingListedAttestation s u) :
     Carried s u := by
   refine ⟨Or.inl hs, Or.inr (Or.inl ⟨hs, Or.inr (Or.inr hw)⟩), fun _ => Or.inl hstep, fun _ => hatt, fun h => ?_,
     fun _ => hmer,
@@ -218,6 +218,11 @@ theorem carried_waitAttestation (s : State) (u : Task) (hs : u.state = TaskRunni
   · exact absurd (hw.symm.trans h.2) (by decide)
   · exact absurd (hw.symm.trans h.2) (by decide)
   · exact absurd (hw.symm.trans h) (by decide)
+
+theorem carried_waitAttestation (s : State) (u : Task) (hs : u.state = TaskRunning) (hw : u.wait = WaitAttestation)
+    (hstep : (stepAt u u.«at»).2 = true) (hatt : s.attests = true) (hmer : implements u = true → merges u = true) :
+    Carried s u :=
+  carried_listedWaitAttestation s u hs hw hstep hatt fun hi => Or.inl (hmer hi)
 
 theorem waitAttestation_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) {ti : Nat}
     (hi : ti < st.s.tasks.length) (hrun : (st.s.tasks.getD ti default).state = TaskRunning)
@@ -259,7 +264,8 @@ theorem waitAttestation_keeps {P : List (String × Int64)} {st : Stepping} (h : 
         o.role == (stepAt T T.«at»).1.role) Core.EntrySuperseded).s.runningAgents.Pairwise
         (fun a b => a.task < b.task) := by
       rw [mootOwed_eq]; exact hc.occupants.1
-    refine putTask_keeps h2 (by rw [hmt]; exact hi) _ (by rw [hmt, hT]) (by rw [hmt, hT]) (by rw [hmt, hT]) ?_ ?_ ?_
+    refine putTask_keeps h2 (by rw [hmt]; exact hi) _ (by rw [hmt, hT]) (by rw [hmt, hT]) (by rw [hmt, hT])
+      (by rw [hmt, hT]) ?_ ?_ ?_
       ?_ ?_
     · intro _
       refine ⟨?_, ?_, ?_, (hc.noHolds.2.2.2.2.1 T hTm).2.2.2⟩ <;> (dsimp only; rw [hrun]; decide)
@@ -389,7 +395,8 @@ theorem passAttested_keeps {P : List (String × Int64)} {st : Stepping} (h : Kee
       · -- not held, its wait cleared: idle at its place, its pair exempt
         refine ⟨?_, fun hb => Bool.noConfusion hb⟩
         rw [hMt]
-        refine putTask_keeps (hKM _ hQ) hiM { t with wait := "" } (by rw [hMt]) (by rw [hMt]) (by rw [hMt]) ?_ ?_
+        refine putTask_keeps (hKM _ hQ) hiM { t with wait := "" } (by rw [hMt]) (by rw [hMt]) (by rw [hMt])
+          (by rw [hMt]) ?_ ?_
           ?_ (fun x hx _ => hx) (Or.inl ?_)
         · intro hI
           have hn := (invAt_iff.mp hI).1.noHolds.2.2.2.2.1 _ (getD_mem hiM)
@@ -408,7 +415,8 @@ theorem passAttested_keeps {P : List (String × Int64)} {st : Stepping} (h : Kee
     · -- not held, its wait cleared: idle (or passed) at its place, its pair exempt
       refine ⟨?_, fun hb => Bool.noConfusion hb⟩
       refine putTask_keeps hQ hi { t with wait := "" } (by rw [hT0]; exact hid) (by rw [hT0]; exact hline)
-        (by rw [hT0]; exact hneeds) ?_ ?_ ?_ (fun x hx _ => hx) (Or.inl ?_)
+        (by rw [hT0]; exact hneeds) (by rw [hT0]; exact congrArg View.attestationTargets hv)
+        ?_ ?_ ?_ (fun x hx _ => hx) (Or.inl ?_)
       · intro hI
         have hn := (invAt_iff.mp hI).1.noHolds.2.2.2.2.1 _ hTm
         dsimp only

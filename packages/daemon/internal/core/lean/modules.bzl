@@ -1501,6 +1501,7 @@ MODULES = {
         "Cores.Workflow.GateRules",
         "Cores.Workflow.ProgressAttestPass",
         "Cores.Workflow.ProgressClose",
+        "Cores.Workflow.ProgressCloseAvail",
         "Cores.Workflow.ProgressSettle",
         "Cores.Workflow.ProofsReturn",
         "Cores.Workflow.ProofsSettle",
@@ -1542,6 +1543,7 @@ MODULES = {
     "Cores.Workflow.ProgressEntry": [
         "Cores.Workflow.C5Frames",
         "Cores.Workflow.C5Queue",
+        "Cores.Workflow.DoneOnly",
         "Cores.Workflow.Progress",
         "Cores.Workflow.Proofs",
         "Cores.Workflow.ProofsSettle",
@@ -1774,6 +1776,7 @@ MODULES = {
         "Cores.Workflow.Rows.Frame",
     ],
     "Cores.Workflow.Rows.ReturnRule": [
+        "Cores.Workflow.ProofsReturn",
         "Cores.Workflow.Rows.InputsOf",
     ],
     "Cores.Workflow.Rows.ReturnWhole": [

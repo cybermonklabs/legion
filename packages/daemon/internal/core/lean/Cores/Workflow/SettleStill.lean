@@ -36,7 +36,7 @@ def NoMove (x : Stepping) : Prop :=
 that moves no task makes none verify, so the guard of `rejoinAttester` reads `x` alike at each task). -/
 def RuleRejoins (x : Stepping) (j : Nat) : Prop :=
   Rejoins x.s (x.s.tasks.getD j default) ∧
-    (stepAt (x.s.tasks.getD j default) (firstAttesting (x.s.tasks.getD j default))).2 = true ∧
+    (stepAt (x.s.tasks.getD j default) (rejoinPlace (x.s.tasks.getD j default))).2 = true ∧
     aTaskVerifies x.s.tasks = false
 
 instance (x : Stepping) (j : Nat) : Decidable (RuleRejoins x j) := by unfold RuleRejoins; infer_instance
@@ -46,7 +46,7 @@ re-attests while a task verifies, so the rejoin holds it waiting for that verify
 and waits for its attestation (`waitVerifying`). -/
 def RuleHeld (x : Stepping) (j : Nat) : Prop :=
   Rejoins x.s (x.s.tasks.getD j default) ∧
-    (stepAt (x.s.tasks.getD j default) (firstAttesting (x.s.tasks.getD j default))).2 = true ∧
+    (stepAt (x.s.tasks.getD j default) (rejoinPlace (x.s.tasks.getD j default))).2 = true ∧
     aTaskVerifies x.s.tasks = true
 
 instance (x : Stepping) (j : Nat) : Decidable (RuleHeld x j) := by unfold RuleHeld; infer_instance
@@ -113,31 +113,34 @@ theorem RowsKept.told3 {x c c' : Stepping} {k : Nat} (h : RowsKept x k c) (h3 : 
 theorem rule_finish {x : Stepping} {k : Nat} (hk : k < x.s.tasks.length)
     (hr : Rejoins x.s (x.s.tasks.getD k default)) :
     (finishAttested x).s.tasks.getD k default = x.s.tasks.getD k default := by
-  rcases hr with hr | hr | hr
+  rcases hr with hr | hr | hr | hr
   · exact finishAttested_keeps x hk hr.2.2.1
   · exact ((whole_finishAttested x).2 k).of_ne (by rw [hr.2.1.1]; decide)
   · exact ((whole_finishAttested x).2 k).of_ne (by rw [hr.2.2.1]; decide)
+  · exact ((whole_finishAttested x).2 k).of_ne (by rw [hr.1]; decide)
 
 theorem moves_finish {x : Stepping} {k : Nat} (hm : SettleAttest.MovesOn x.s (x.s.tasks.getD k default)) :
     (finishAttested x).s.tasks.getD k default = x.s.tasks.getD k default :=
   ((whole_finishAttested x).2 k).of_ne (by rw [hm.1.1]; decide)
 
 theorem moves_not_rule {s : State} {t : Task} (hm : SettleAttest.MovesOn s t) : ¬ Rejoins s t := by
-  rintro (h | h | h)
+  rintro (h | h | h | h)
   · rcases h.2.2.2.1 with hp | ⟨-, hw, -⟩
     · rw [hm.1.1] at hp; exact absurd hp (by decide)
     · rw [hm.1.2.1] at hw; exact absurd hw (by decide)
-  · exact hm.2.1 ⟨h.1, h.2.2⟩
+  · exact hm.2.1.1 ⟨h.1, h.2.2⟩
   · exact h.2.2.2.2.2.2.1 hm.1.2.2.2.2
+  · exact hm.2.1.2 h.2.2.2.2.1
 
 theorem rule_implements {s : State} {t : Task} (hr : Rejoins s t) : implements t = false := by
   rcases hr with h | h | h <;> exact h.1
 
 theorem rule_not_done {s : State} {t : Task} (hr : Rejoins s t) : isDone t = false := by
-  rcases hr with h | h | h
+  rcases hr with h | h | h | h
   · rcases h.2.2.2.1 with hp | ⟨hp, -⟩ <;> (unfold isDone; rw [hp]; decide)
   · unfold isDone; rw [h.2.1.1]; decide
   · unfold isDone; rw [h.2.2.1]; decide
+  · unfold isDone; rw [h.1]; decide
 
 theorem not_rule_done {s : State} {t : Task} (hd : t.state = TaskDone) : ¬ Rejoins s t :=
   fun h => absurd (rule_not_done h) (by simp [isDone, hd])
@@ -271,7 +274,7 @@ theorem claim_step {x c c' : Stepping} {k : Nat} (hk : k < x.s.tasks.length) (hm
     have hi : implements (c.s.tasks.getD k default) = false := by
       rw [hck, hFT]
       exact rule_implements hr
-    by_cases hok : (stepAt (x.s.tasks.getD k default) (firstAttesting (x.s.tasks.getD k default))).2 = true
+    by_cases hok : (stepAt (x.s.tasks.getD k default) (rejoinPlace (x.s.tasks.getD k default))).2 = true
     · let carried := decide (RejoinsUnjoined x.s (x.s.tasks.getD k default))
       have hc' : c' = rejoinedFrom c k carried := (hs.1 hr).1 hok
       subst hc'
@@ -476,7 +479,7 @@ theorem moves_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Task}
     (h : SettleAttest.MovesOn y.s t) : SettleAttest.MovesOn x.s t := by
   have hr := h.1.2.2.1
   have hrow := stepRow_back hy t hid
-  refine ⟨settled_back hy hid h.1, fun ⟨h1, h3⟩ => h.2.1 ⟨h1, ?_⟩, ?_⟩
+  refine ⟨settled_back hy hid h.1, ⟨fun ⟨h1, h3⟩ => h.2.1.1 ⟨h1, ?_⟩, ?_⟩, ?_⟩
   · rcases h3 with h3 | h3 | h3
     · left
       unfold WorkRejected at h3 ⊢
@@ -489,6 +492,15 @@ theorem moves_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Task}
     · right; right
       rw [joinedCurrent_back hy t hr]
       exact h3
+  · intro hrx
+    apply h.2.1.2
+    have hF : Claim x 0 (finishAttested x) := by rw [← settleAt_zero]; exact claim_zero x
+    have hre := listedRetry_rej (keeps_rej hF hy) t (stepAt t t.«at»).1.role
+      (by rw [hy.2.2.2.1.runs, hF.2.2.2.1.runs])
+    have hrf := finishAttested_retriesListedInput x t (stepAt t t.«at»).1.role
+    unfold ListedRetry at hrx ⊢
+    rw [hre, hrf]
+    exact hrx
   · intro h1 h2
     have := h.2.2 h1 h2
     rw [hrow] at this
@@ -496,12 +508,13 @@ theorem moves_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Task}
 
 theorem no_rule_rejoined {s : State} {t : Task} (h : Rejoins s (Rejoined t)) :
     False := by
-  rcases h with h | h | h
+  rcases h with h | h | h | h
   · rcases h.2.2.2.1 with hp | ⟨-, hw, -⟩
     · exact absurd (show TaskRunning = TaskPassed from hp) (by decide)
     · exact absurd (show WaitJoin = "" from hw) (by decide)
   · exact absurd (show WaitJoin = WaitAttestation from h.2.1.2.1) (by decide)
   · exact absurd (show WaitJoin = WaitAttestation from h.2.2.2.1) (by decide)
+  · exact absurd (show WaitJoin = WaitAttestation from h.2.1) (by decide)
 
 /-- Only task `k` holds `x`'s task `k`'s id, which the rule does not rejoin. -/
 theorem not_rejoined_id {x : Stepping} {k : Nat} (hN : (x.s.tasks.map (·.id)).Nodup) (hk : k < x.s.tasks.length)

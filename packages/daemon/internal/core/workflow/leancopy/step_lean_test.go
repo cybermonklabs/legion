@@ -5198,7 +5198,8 @@ func settleFixpointPre(joined string, t workflow.Task, rows []workflow.Row, evid
 				PassedHead: "hw", JoinedHead: "hw", JoinedInputs: []workflow.Input{{Key: "head:w", Head: "hw"}},
 				PullState: workflow.PullRequestMerged, PullHead: "hw"},
 			{ID: "u", Line: []workflow.LineStep{settleFixpointTest()}, At: 1, State: workflow.TaskRunning,
-				Wait: workflow.WaitAttestation, Needs: []string{"w"}, PassedHead: "hu", JoinedHead: joined,
+				Wait: workflow.WaitAttestation, Needs: []string{"w"}, AttestationTargets: []string{"w"},
+				PassedHead: "hu", JoinedHead: joined,
 				JoinedInputs: []workflow.Input{{Key: "w", Head: "hw"}}, PullState: workflow.PullRequestMerged, PullHead: joined},
 			t},
 		Rows: append([]workflow.Row{
@@ -5494,7 +5495,7 @@ const (
 func siblingTestersSheet(kind int) workflow.State {
 	test := workflow.LineStep{Phase: workflow.Testing, Role: workflow.Tester, Claim: "q", Attests: true}
 	tester := workflow.Task{ID: "t", Line: []workflow.LineStep{test}, At: 1, State: workflow.TaskPassed,
-		Needs: []string{"w"}, PassedHead: "h", JoinedHead: "h",
+		Needs: []string{"w"}, AttestationTargets: []string{"w"}, PassedHead: "h", JoinedHead: "h",
 		JoinedInputs:      []workflow.Input{{Key: "head:t", Head: "h"}, {Key: "w", Head: "hw"}},
 		ReadCompared:      []workflow.Input{{Key: "attestation:w:v:1", Head: "r"}, {Key: "w", Head: "hw"}},
 		ReadComparedKnown: true}
@@ -5513,7 +5514,8 @@ func siblingTestersSheet(kind int) workflow.State {
 				Implements: true}}, At: 1, State: workflow.TaskDone, PassedHead: "hw", JoinedHead: "hw",
 				JoinedInputs: []workflow.Input{{Key: "head:w", Head: "hw"}}},
 			{ID: "v", Line: []workflow.LineStep{test}, At: 1, State: workflow.TaskDone, Needs: []string{"w"},
-				PassedHead: "hv", JoinedHead: "hv",
+				AttestationTargets: []string{"w"},
+				PassedHead:         "hv", JoinedHead: "hv",
 				JoinedInputs: []workflow.Input{{Key: "head:v", Head: "hv"}, {Key: "w", Head: "hw"}}},
 			tester,
 		},
