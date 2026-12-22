@@ -114,7 +114,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, input.Project,
-		outage != nil && s.outageIssueGranted(input.Project)); err != nil {
+		outage != nil, outage != nil && s.outageIssueGranted(input.Project)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
