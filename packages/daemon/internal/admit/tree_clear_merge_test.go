@@ -2,6 +2,7 @@ package admit
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -99,10 +100,12 @@ func TestAMemberAtItsMergeWhoseOwnPullRequestClosedHasANextMoveAfterItsRootsRese
 
 			// The reviewer's row of tcMember waits on a deferred round, completed before the reset.
 			// The workflow core's technical read waits on that row's deferral (its decision's
-			// deferredStuck); the premise shows the seeded row holds it.
+			// deferredStuck); the premise reads the seeded deferral back by its identity.
 			treeClearSeedDeferredReview(t, pool)
-			if _, none := treeClearRowState(t, pool, claim.RoleReviewer); none {
-				t.Fatalf("premise: %s's reviewer row holds no decision; want its deferred round", tcMember)
+			if got, want := treeClearDeferredStuck(t, pool), treeClearDeferral.DeferredStuck; got == nil ||
+				got.Repo != want.Repo || got.Number != want.Number || got.Head != want.Head ||
+				got.HandoffRecord != want.HandoffRecord || got.HandoffVersion != want.HandoffVersion {
+				t.Fatalf("premise: %s's reviewer row holds the deferral %+v; want %+v", tcMember, got, want)
 			}
 			applyFact(t, pool, admission, "root-backlog", intake.DispatchIssue{Key: tcRoot, ResolvedRepo: "acme/widgets", Seq: 2,
 				Type: "issue.updated", Status: "backlog", Title: "root", Rank: "B", HandedOver: handed})
@@ -560,6 +563,25 @@ func treeClearRowState(t *testing.T, pool *pgxpool.Pool, role claim.Role) (time.
 		t.Fatalf("read the %s row of %s: %v", role, tcMember, err)
 	}
 	return at.UTC(), none
+}
+
+// treeClearDeferredStuck is the deferred round tcMember's reviewer row holds (its decision's
+// deferredStuck), or nil where the row holds none.
+func treeClearDeferredStuck(t *testing.T, pool *pgxpool.Pool) *record.DeferredReviewStuck {
+	t.Helper()
+	var raw []byte
+	if err := pool.QueryRow(context.Background(), `select decision->'deferredStuck' from phases where issue = $1 and role = $2`,
+		tcMember, string(claim.RoleReviewer)).Scan(&raw); err != nil {
+		t.Fatalf("read the deferral of %s's reviewer row: %v", tcMember, err)
+	}
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var stuck record.DeferredReviewStuck
+	if err := json.Unmarshal(raw, &stuck); err != nil {
+		t.Fatalf("decode the deferral of %s's reviewer row: %v", tcMember, err)
+	}
+	return &stuck
 }
 
 // treeClearHandoffClearedState is the completion and whether the decision is null of a phases row
