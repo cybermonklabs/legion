@@ -364,7 +364,10 @@ github_relay() {
           delivered=
           continue
         }
-        IFS=$'\t' read -r state head merged < <(jq -r '[.state, .head.sha, (.merged_at != null)] | @tsv' "$dir/pull.json")
+        # The fields are checked before the split: read merges empty tab-separated fields, so an
+        # empty state or head would shift the rest into its place.
+        IFS=$'\t' read -r state head merged < <(jq -r 'select((.state | type) == "string" and .state != "" and (.head.sha | type) == "string" and .head.sha != "")
+          | [.state, .head.sha, (.merged_at != null)] | @tsv' "$dir/pull.json")
         [ -n "$state" ] && [ -n "$head" ] || {
           delivered=
           continue
@@ -973,14 +976,15 @@ c2_done() {
 
 # p-done-once: once C1 and C2 closed, the daemon wrote P `done` once, after both, and since P's own
 # merge run started wrote P no status but `testing` after its last child closed and that `done`.
-# The merge run's start is read from Dispatch's steps of P here, not from p-own-task-ends, which
-# keeps it only where P's own task merged while C2 stood in backlog.
+# The merge run's start is read from Dispatch's steps of P here, not from the fact p-own-task-ends
+# keeps, since that check can fail before it keeps the start.
 p_done_once() {
   local changes started closed key last dones
   until_true 1800 "P to stand done" issue_done "$issue_p"
   started=$(dispatch_steps "$issue_p" | keep p-done-once steps.json |
     jq -r '[.tasks[] | select(.task == "own") | .steps[] | select(.kind == "merge" and .result == "passed")] | first | .started_at // empty') ||
     fail "P's steps could not be read"
+  [ -n "$started" ] || fail "P stands done, and Dispatch's steps of P hold no merge run of its own task that passed"
   changes=$(dispatch_events "$issue_p" | keep p-done-once events.json | status_changes | keep p-done-once status-changes.json) ||
     fail "P's event log could not be read"
   dones=$(jq -c --arg daemon "$(daemon_actor)" '[.[] | select(.status == "done" and .actor.id == $daemon)]' <<<"$changes")
@@ -994,10 +998,10 @@ p_done_once() {
   done
   jq -e --arg closed "$closed" "$jq_time"' .[0].at | t > ($closed | t)' <<<"$dones" >/dev/null ||
     fail "the daemon wrote P done at $(jq -r '.[0].at' <<<"$dones"), before its last child closed at $closed"
-  [ -z "$started" ] || jq -e --arg started "$started" --arg closed "$closed" --arg daemon "$(daemon_actor)" "$jq_time"'
+  jq -e --arg started "$started" --arg closed "$closed" --arg daemon "$(daemon_actor)" "$jq_time"'
     all(.[] | select(.actor.id == $daemon and (.at | t) >= ($started | t)); .status == "done" or (.status == "testing" and (.at | t) > ($closed | t)))' <<<"$changes" >/dev/null ||
     fail "since P's merge run started at $started the daemon wrote P statuses other than done and a testing after its last child closed at $closed: $(jq -c --arg daemon "$(daemon_actor)" '[.[] | select(.actor.id == $daemon)]' <<<"$changes")"
-  note "the daemon wrote P done once, at $(jq -r '.[0].at' <<<"$dones"), after its last child closed at $closed"
+  note "the daemon wrote P done once, at $(jq -r '.[0].at' <<<"$dones"), after its last child closed at $closed, and since P's merge run started at $started wrote P no other status but a testing after that close"
 }
 
 # p-tree-closes-at-once: P's done closed its tree at once: the daemon's record of P has no linger

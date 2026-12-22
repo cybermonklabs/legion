@@ -73,6 +73,9 @@ function run(statuses: number[]) {
   writeFileSync(join(work, "github-webhook-secret"), "row-secret\n");
   const got: Delivery[] = [];
   let lists = 0;
+  // unchanged counts the reads of the list the stand-in answered 304: the relay asked with the
+  // list's current ETag.
+  let unchanged = 0;
   const waiters: (() => void)[] = [];
   const changed = () => {
     for (const wake of waiters.splice(0)) wake();
@@ -82,8 +85,10 @@ function run(statuses: number[]) {
     port: 0,
     hostname: "127.0.0.1",
     async fetch(request) {
-      if (new URL(request.url).pathname === "/list") {
+      const url = new URL(request.url);
+      if (url.pathname === "/list") {
         lists++;
+        if (url.searchParams.has("unchanged")) unchanged++;
         changed();
         return new Response(null, { status: 204 });
       }
@@ -110,9 +115,12 @@ function run(statuses: number[]) {
     `#!/bin/sh
 case "$*" in
 *"pulls?"*)
-  curl -s -o /dev/null -X POST "http://127.0.0.1:${listener.port}/list"
   etag=$(cat "${pulls}/etag")
-  case "$*" in *"If-None-Match: $etag"*) printf 'HTTP/2.0 304 Not Modified\\r\\n\\r\\n'; exit 1 ;; esac
+  case "$*" in *"If-None-Match: $etag"*)
+    curl -s -o /dev/null -X POST "http://127.0.0.1:${listener.port}/list?unchanged=1"
+    printf 'HTTP/2.0 304 Not Modified\\r\\n\\r\\n'; exit 1 ;;
+  esac
+  curl -s -o /dev/null -X POST "http://127.0.0.1:${listener.port}/list"
   printf 'HTTP/2.0 200 OK\\r\\nEtag: %s\\r\\n\\r\\n' "$etag"
   jq -c '[.]' "${pulls}/list.json" ;;
 *"pulls/7"*) cat "${pulls}/7.json" ;;
@@ -168,7 +176,17 @@ github_relay`,
     const read = lists;
     await when(() => lists >= read + 2);
   };
-  return { got, show, showDetail, showList, start, touch, when, settled };
+  return {
+    got,
+    unchanged: () => unchanged,
+    show,
+    showDetail,
+    showList,
+    start,
+    touch,
+    when,
+    settled,
+  };
 }
 
 test("a change the listener does not answer 2xx is sent again under the same delivery id, and then marked seen", async () => {
@@ -264,12 +282,38 @@ test("a change the list shows before the single read answers it is sent once the
   await r.settled();
   // The single read catches up; the list, and so its ETag, stays as it was.
   r.showDetail({ state: "closed", merged: true, head: "c3" });
+  await r.when(() => r.got.length >= 2);
+  // Both reads agree now, so the relay asks with the list's ETag again.
+  const before = r.unchanged();
   await r.settled();
+  expect(r.unchanged()).toBeGreaterThan(before);
   expect(r.got.map((each) => [each.action, each.merged, each.head])).toEqual([
     ["opened", false, "a1"],
     ["closed", true, "c3"],
   ]);
 }, 90_000);
+
+for (const [field, broken] of [
+  ["state", { state: "", merged: false, head: "c3" }],
+  ["head", { state: "closed", merged: false, head: "" }],
+] as const) {
+  test(`a single read with an empty ${field} is not sent, and the change is sent once a read answers it`, async () => {
+    const r = run([]);
+    r.show({ state: "open", merged: false, head: "a1" });
+    r.start();
+    await r.when(() => r.got.length >= 1);
+    r.showDetail(broken);
+    r.showList({ state: "closed", merged: false, head: "c3" });
+    await r.settled();
+    r.showDetail({ state: "closed", merged: false, head: "c3" });
+    await r.when(() => r.got.length >= 2);
+    await r.settled();
+    expect(r.got.map((each) => [each.action, each.head])).toEqual([
+      ["opened", "a1"],
+      ["closed", "c3"],
+    ]);
+  }, 90_000);
+}
 
 test("a list ahead of a single read at a middle state sends the middle state and then the list's", async () => {
   const r = run([]);
