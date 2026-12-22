@@ -1628,9 +1628,9 @@ const (
 		"(internal/store/interest_cache.go:76). So the bound rests on writers: every native Envoy bucket write and read runs KeyValue.check, whose validSubject refuses \" \\t\\r\\n\" " +
 		"(internal/bus/kv.go:516-523 at B, :365-372 at W; internal/bus/nats.go:3766-3768 at B, :3538-3540 at W); every cache write other than a watcher delivery follows such a successful " +
 		"bucket call, and a watcher delivery carries only keys a write stored, so no native writer stores a key holding a CR, and on a miss the bucket read is refused and the listener " +
-		"answers 400. Subscribe trims a leading or trailing CR (cmd/listener/api.go:4234 at B, :3968 at W), so the interest is stored under the trimmed id, and a lookup of the CR-bearing id " +
+		"answers 400. Subscribe trims a leading or trailing CR (cmd/listener/api.go:4485 at B, :3968 at W), so the interest is stored under the trimmed id, and a lookup of the CR-bearing id " +
 		"never reads it because the cache matches the exact key (internal/kvwatch/copy.go:76 at B, :73 at W); an interior CR is refused at registration admission (503, " +
-		"cmd/listener/api.go:4298-4304 at B) or at the interest plan read (400), so nothing reaches the bucket or the cache. Excluded: a key a direct bucket write stored, the case " +
+		"cmd/listener/api.go:4563-4571 at B) or at the interest plan read (400), so nothing reaches the bucket or the cache. Excluded: a key a direct bucket write stored, the case " +
 		"internal/dispatch/envoy/client.go:827-832 names, which v9 forbids manufacturing (\"Do not manufacture native acceptance with synthetic SQL, cache or pending-removal rows.\")."
 	actorOwnSessPendingBound = "the only writer of subscription.remove_requested is unsubscribeSession (internal/dispatch/api/subscribers.go:665 at B, :426 at W), which writes it only after " +
 		"Envoy.Interest returned topics matching this owner, under any base its route passes (at B an issue's are issueSubscriberBases; subscribers.go:621-658 at B, :381-419 at W), " +
