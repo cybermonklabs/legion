@@ -209,10 +209,7 @@ func TestAPullRequestUpsertWithNewContentLogsOneChange(t *testing.T) {
 	}
 }
 
-// TestAReconcileReupsertOfTheSameFactsLogsNothing: what a reconcile pass that finds nothing new
-// writes -- the merged-PR search's partial re-upsert of a complete row and of a partial one, the
-// attribution pass over rows whose issue did not change, and a run and its jobs written again with
-// the same facts -- logs no change.
+// Rewriting the same pull request, its attribution, or the run and its jobs logs no change.
 func TestAReconcileReupsertOfTheSameFactsLogsNothing(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

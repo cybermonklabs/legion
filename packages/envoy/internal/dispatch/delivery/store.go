@@ -238,24 +238,6 @@ func AdvanceBackfillProgress(ctx context.Context, pool *store.Pool, step, scope 
 	return err
 }
 
-// PruneMergedPullRequestProgress deletes the merged-PR search progress of every installation
-// outside keep -- an App installation that was removed, or one whose repositories moved to
-// another. Its row would otherwise sit in delivery_reconcile_progress for good: nothing else
-// deletes a step's row, and the step name carries an installation id no listing answers any
-// more. keep empty deletes every installation's row, which is what an App with no installations
-// means.
-func PruneMergedPullRequestProgress(ctx context.Context, pool *store.Pool, keep []int64) error {
-	steps := make([]string, 0, len(keep))
-	for _, installationID := range keep {
-		steps = append(steps, mergedPullRequestsStep(installationID))
-	}
-	_, err := pool.Exec(ctx, `
-		delete from delivery_reconcile_progress
-		where starts_with(step, $1) and not (step = any($2))
-	`, mergedPullRequestsStepPrefix, steps)
-	return err
-}
-
 // PullRequestColumns is the delivery_pull_requests select list ScanPullRequest reads, in scan
 // order.
 const PullRequestColumns = `repo, number, title, url, author, created_at, merged_at, first_commit_at, merge_commit_sha, additions, deletions, rework, issue_key, sessions, partial, unfetchable_at, unfetchable_reason, updated_at, attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_head_repo`
@@ -287,31 +269,18 @@ func scanPullRequest(row pgx.Row, extra ...any) (DeliveryPullRequest, error) {
 }
 
 // UpsertPullRequest writes pr, keyed on (repo, number). Every field pr carries overwrites the
-// stored row's EXCEPT when doing so would regress a complete row (Partial: false, real attribution
-// already resolved) to a partial one: the WHERE clause on the UPDATE refuses that specific case,
-// leaving the existing complete row untouched instead. This matters because reconcile's merged-PR
-// search re-finds every PR merged in roughly the last hour on every five-minute pass (its own
-// overlap window), including ones intake's live NATS path already completed moments earlier with
-// real session/issue attribution the search result can't carry -- without this guard, reconcile
-// would silently wipe that attribution back to empty within one pass of every merge, deterministic
-// and immediate, not a race. A live intake write that knows only the envelope's fields passes nil
-// for the rest and Partial true the first time a PR is seen; a later completing fetch or reconcile
-// pass overwrites that same row with the complete fields and Partial false, which the WHERE clause
-// always allows (excluded.partial = false never regresses anything). The one shared upsert both
-// paths call, so "the reconcile catches a missed event" and "the completing fetch completes a
-// partial row" are the same code path, never two implementations that can drift. Every call also
-// clears unfetchable_at/unfetchable_reason to null: a successful write is itself the "it is
-// fetchable after all" signal, whichever path (a webhook retry, a later reconcile pass) made it.
+// stored row, except that a partial write never replaces a complete row. A successful write
+// clears any mark that the pull request could not be fetched.
 func UpsertPullRequest(ctx context.Context, pool *store.Pool, pr DeliveryPullRequest) error {
 	return appliedOnce(ctx, pool, effectPullRequest, func(q dbWriter) error {
-		return upsertPullRequestRow(ctx, q, pr, false)
+		return upsertPullRequestRow(ctx, q, pr, false, nil)
 	})
 }
 
 // upsertPullRequestRow is UpsertPullRequest's one statement, on q, and also marks the row's stored
 // inputs stale where stale is set (storeCompletedPullRequest). A write that carries inputs read
 // GitHub, so it ends any back-off a gone answer set (attributionGoneBackOff).
-func upsertPullRequestRow(ctx context.Context, q dbWriter, pr DeliveryPullRequest, stale bool) error {
+func upsertPullRequestRow(ctx context.Context, q dbWriter, pr DeliveryPullRequest, stale bool, mergeEventAt *time.Time) error {
 	sessions := pr.Sessions
 	if sessions == nil {
 		// pgx sends a nil slice as SQL NULL, not the column default: an explicit insert value
@@ -319,12 +288,9 @@ func upsertPullRequestRow(ctx context.Context, q dbWriter, pr DeliveryPullReques
 		// constraint instead of quietly becoming '{}'.
 		sessions = []string{}
 	}
-	// A write that carries no attribution inputs (a search result, a partial envelope row) keeps
-	// the ones stored, which only a read of the pull request's text replaces. A write that carries
-	// them stores all six, never a nil slice (SQL NULL), and the head repository where its read
-	// named one (AttributionInputs.HeadRepo), keeping the stored one where it carries none. No
-	// write here ends an edit's stale mark (ForgetAttributionInputs): this write does not say when
-	// its read began, so only the backfill's store, which does, ends it (StoreAttributionInputs).
+	// A write with attribution inputs stores all six arrays and preserves an existing head
+	// repository if the read did not name one.
+	// Only the backfill's store ends an edit's stale mark: it knows when its read began.
 	var inputs [6][]string
 	var headRepo *string
 	if a := pr.Attribution; a != nil {
@@ -337,15 +303,17 @@ func upsertPullRequestRow(ctx context.Context, q dbWriter, pr DeliveryPullReques
 			repo, number, title, url, author, created_at, merged_at, first_commit_at,
 			merge_commit_sha, additions, deletions, rework, issue_key, sessions, partial,
 			attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
-			attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_head_repo, attribution_inputs_stale
+			attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_head_repo, attribution_inputs_stale,
+			merge_event_at
 		)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)
 		on conflict (repo, number) do update set
 			title = excluded.title,
 			url = excluded.url,
 			author = excluded.author,
 			created_at = excluded.created_at,
 			merged_at = excluded.merged_at,
+			merge_event_at = greatest(excluded.merge_event_at, delivery_pull_requests.merge_event_at),
 			first_commit_at = excluded.first_commit_at,
 			merge_commit_sha = excluded.merge_commit_sha,
 			additions = excluded.additions,
@@ -371,7 +339,7 @@ func upsertPullRequestRow(ctx context.Context, q dbWriter, pr DeliveryPullReques
 	`,
 		pr.Repo, pr.Number, pr.Title, pr.URL, pr.Author, pr.CreatedAt, pr.MergedAt, pr.FirstCommitAt,
 		pr.MergeCommitSHA, pr.Additions, pr.Deletions, pr.Rework, pr.IssueKey, sessions, pr.Partial,
-		inputs[0], inputs[1], inputs[2], inputs[3], inputs[4], inputs[5], headRepo, stale,
+		inputs[0], inputs[1], inputs[2], inputs[3], inputs[4], inputs[5], headRepo, stale, mergeEventAt,
 	)
 	return err
 }

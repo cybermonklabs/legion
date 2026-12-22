@@ -251,12 +251,9 @@ func TestBackfillRunsKeepsItsFailuresOutOfTheHealthState(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	github := newFakeGitHub(t)
-	github.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, searchResponseJSON(0, nil, false, ""))
-	})
 	// The regular step lists from 28 days ago in one window the fake answers empty; every one of
 	// the backfill's one-hour windows is refused.
-	github.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fdeploy.yml/runs", func(w http.ResponseWriter, r *http.Request) {
+	github.handle(prChecksRunsRoute, func(w http.ResponseWriter, r *http.Request) {
 		since, until, err := parseCreatedWindow(r.URL.Query().Get("created"))
 		if err != nil {
 			refuseRequest(t, w, "%v", err)
@@ -269,9 +266,6 @@ func TestBackfillRunsKeepsItsFailuresOutOfTheHealthState(t *testing.T) {
 			_, _ = w.Write([]byte(`{"message":"API rate limit exceeded"}`))
 			return
 		}
-		mustEncode(t, w, map[string]any{"total_count": 0, "workflow_runs": []any{}})
-	})
-	github.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fpr-checks.yml/runs", func(w http.ResponseWriter, r *http.Request) {
 		mustEncode(t, w, map[string]any{"total_count": 0, "workflow_runs": []any{}})
 	})
 	reconcile := NewReconcile(pool, github.newTestClient(), events.NewBroker(), NewAttributor())
@@ -292,13 +286,9 @@ func TestBackfillRunsKeepsItsFailuresOutOfTheHealthState(t *testing.T) {
 	if settings.LastReconcileAt == nil || !settings.LastReconcileAt.Equal(pass) {
 		t.Fatalf("last_reconcile_at = %v, want this pass's moment %v", settings.LastReconcileAt, pass)
 	}
-	through, beganAt, found := deployBackfill(t, reconcile)
-	if !found || through.Before(pass.Add(-BackfillWindow)) || !beganAt.Equal(pass) {
-		t.Fatalf("backfill row = {%v, %v, %t}, want began at this pass, %v, and through 28 days before it", through, beganAt, found, pass)
-	}
-	created, err := readBackfillProgress(ctx, pool, createdAtBackfillStep, runsProgressScope("acme/widgets", backfillWorkflow))
-	if err != nil || !created.found || !created.beganAt.Equal(pass) {
-		t.Fatalf("created_at backfill row = %+v, %v, want one begun at this pass, %v", created, err, pass)
+	row, err := readBackfillProgress(ctx, pool, backfillStep(DeliveryRunKindPRChecks), runsProgressScope("acme/widgets", ".github/workflows/pr-checks.yml"))
+	if err != nil || !row.found || !row.through.Equal(pass.Add(-BackfillWindow)) || !row.beganAt.Equal(pass) {
+		t.Fatalf("failed backfill row = %+v, %v, want begun at %v without progress", row, err, pass)
 	}
 }
 
@@ -580,59 +570,5 @@ func TestBackfillRunsLeavesTheRegularStepAlone(t *testing.T) {
 	}
 	if got := fake.jobCalls(); !slices.Equal(slices.Sorted(slices.Values(got)), []int64{400, 401}) {
 		t.Fatalf("the regular step listed jobs for %v, want every concluded run, 400 and 401", got)
-	}
-}
-
-// TestCreatedAtBackfillFillsDeployRunsAfterTheRunsBackfillFinished: a database whose head_branch and
-// event backfill finished before created_at was stored still walks the window under the created_at
-// step, and stores GitHub's created_at on a row that had none: here a re-run's, whose started_at
-// is the re-run's start, 40 minutes after its creation.
-func TestCreatedAtBackfillFillsDeployRunsAfterTheRunsBackfillFinished(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
-	hourA := time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)
-	created, rerun := hourA.Add(5*time.Minute), hourA.Add(45*time.Minute)
-	served := backfillRun(100, created)
-	served["run_started_at"] = rerun.Format(time.RFC3339)
-	completed := rerun.Add(10 * time.Minute)
-	if err := UpsertRun(ctx, pool, DeliveryRun{
-		Repo: "acme/widgets", RunID: 100, Kind: DeliveryRunKindDeploy, HeadSHA: "sha100",
-		HeadCommitAt: created, StartedAt: rerun, CompletedAt: &completed,
-		Conclusion: new(DeliveryRunConclusionSuccess), URL: "https://github.com/acme/widgets/actions/runs/100",
-		HeadBranch: new("main"), Event: new("push"),
-	}); err != nil {
-		t.Fatalf("seed a run stored before created_at: %v", err)
-	}
-	scope := runsProgressScope("acme/widgets", backfillWorkflow)
-	if err := StartBackfillProgress(ctx, pool, backfillStep(DeliveryRunKindDeploy), scope, hourA.Add(time.Hour), hourA.Add(time.Hour)); err != nil {
-		t.Fatalf("finish the runs backfill: %v", err)
-	}
-	if err := StartBackfillProgress(ctx, pool, createdAtBackfillStep, scope, hourA, hourA.Add(time.Hour)); err != nil {
-		t.Fatalf("start the created_at backfill: %v", err)
-	}
-	fake, github := newBackfillFake(t, []map[string]any{served}, 10)
-	reconcile := NewReconcile(pool, github.newTestClient(), events.NewBroker(), NewAttributor())
-
-	reconcile.backfillDeploys(t, hourA.Add(time.Hour))
-	if calls := fake.listingCalls(); len(calls) != 0 {
-		t.Fatalf("the finished runs backfill listed %v, want nothing", calls)
-	}
-	before, err := ScanRun(pool.QueryRow(ctx, `select `+RunColumns+` from delivery_runs where repo = 'acme/widgets' and run_id = 100`))
-	if err != nil || before.CreatedAt != nil || !before.Created().Equal(rerun) {
-		t.Fatalf("run before the created_at backfill = %+v, %v: want no created_at, read as its started_at", before, err)
-	}
-
-	reconcile.backfillRuns(ctx, createdAtBackfillStep, "acme", "widgets", "acme/widgets", backfillWorkflow, DeliveryRunKindDeploy, Production{}, hourA.Add(time.Hour))
-	if calls := fake.listingCalls(); !slices.Equal(calls, []string{hourWindow(hourA) + " page 1"}) {
-		t.Fatalf("the created_at backfill listed %v, want hour A once", calls)
-	}
-	after, err := ScanRun(pool.QueryRow(ctx, `select `+RunColumns+` from delivery_runs where repo = 'acme/widgets' and run_id = 100`))
-	if err != nil || after.CreatedAt == nil || !after.CreatedAt.Equal(created) || !after.StartedAt.Equal(rerun) {
-		t.Fatalf("run after the created_at backfill = %+v, %v: want created_at %v beside started_at %v", after, err, created, rerun)
-	}
-	row, err := readBackfillProgress(ctx, pool, createdAtBackfillStep, scope)
-	if err != nil || !row.found || row.through.Before(row.beganAt) {
-		t.Fatalf("created_at backfill progress = %+v, %v, want finished", row, err)
 	}
 }

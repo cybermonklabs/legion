@@ -29,7 +29,7 @@ import (
 
 // heldPullRequests is a fake GitHub pull request read that records each fetch's start and end by
 // number and holds the first fetch of each number it was given until that number is released.
-// Every fetch answers 500, which the intake logs and acknowledges.
+// Every fetch answers a terminal 404 so these tests exercise delivery order, not timeline retries.
 type heldPullRequests struct {
 	mu     sync.Mutex
 	events []string
@@ -65,7 +65,7 @@ func holdPullRequestOne(fake *fakeGitHub, also ...string) *heldPullRequests {
 			<-hold.held
 		}
 		held.record("end " + number)
-		w.WriteHeader(http.StatusInternalServerError)
+		w.WriteHeader(http.StatusNotFound)
 	})
 	return held
 }
@@ -356,7 +356,7 @@ func holdPullRequestOneUntilAbandoned(fake *fakeGitHub) *heldPullRequests {
 			}
 		}
 		held.record("end " + number)
-		w.WriteHeader(http.StatusInternalServerError)
+		w.WriteHeader(http.StatusNotFound)
 	})
 	return held
 }
@@ -1272,9 +1272,8 @@ func TestTheCopyUnderARepositorysFormerNameRunsNoSecondHandler(t *testing.T) {
 	var fetches atomic.Int64
 	fake.handle("GET /repos/cybermonklabs/legion/pulls/{number}", func(w http.ResponseWriter, r *http.Request) {
 		fetches.Add(1)
-		// The fetch's answer decides nothing here; what is counted is that it happened once. A
-		// 500 is logged and acknowledged, as every failed fetch of a merged pull request is.
-		w.WriteHeader(http.StatusInternalServerError)
+		// Count the fetch without triggering a retry of the delivery.
+		w.WriteHeader(http.StatusNotFound)
 	})
 	natsClient := intakeTestClient(t)
 	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))

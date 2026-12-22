@@ -272,8 +272,8 @@ const (
 // writingGitHub is a fake GitHub of one process's own that answers acme/widgets'
 // handlerFinishedNumber whole -- merged, labelled, with one commit -- so the handler reading it
 // writes the pull request's row and, with a shipping deploy stored, its issue.deployed event.
-// The counting fakes of this file's other rows answer 500, which writes nothing and so says
-// nothing about what a person sees. It counts every fetch of that pull request and, when hold is
+// The counting fakes in the other rows return 404, so nothing is written. This fake counts
+// every fetch of the pull request and, when hold is
 // set, holds the first one until the row releases it or the handler making it is abandoned. Its
 // client holds its calls to the test's give-up (newHoldingClient), so the client's own bound is not
 // what abandons the held fetch while the row stages its next step.
@@ -964,15 +964,14 @@ func deliverSubjectSubscribers(t *testing.T, server *testnats.Server, subject st
 }
 
 // countingGitHub is a fake GitHub of one process's own, counting the pull request fetches that
-// process makes and answering every one of them 500, which the intake logs and acknowledges
-// (holdPullRequestOne). One per process is what lets a row say which process handled an envelope.
+// process makes. A terminal 404 lets those tests measure which process handles the envelope.
 func countingGitHub(t *testing.T) (*atomic.Int64, *githubapp.Client) {
 	t.Helper()
 	fetches := &atomic.Int64{}
 	fake := newFakeGitHub(t)
 	fake.handle("GET /repos/acme/widgets/pulls/{number}", func(w http.ResponseWriter, _ *http.Request) {
 		fetches.Add(1)
-		w.WriteHeader(http.StatusInternalServerError)
+		w.WriteHeader(http.StatusNotFound)
 	})
 	return fetches, fake.newTestClient()
 }

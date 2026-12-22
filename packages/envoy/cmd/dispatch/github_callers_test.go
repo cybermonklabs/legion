@@ -58,12 +58,10 @@ import (
 //
 //	git grep -n -E '\b(client|github|GitHub)\.(AppIdentity|ArtifactZip|Branch|BranchRuleChecks|CheckRun|CheckRunAnnotationMessages|CheckRunsAt|CheckSource|ClosePullRequest|CommitCheckRuns|CommitCheckSuites|CommitOnBranch|CommitStatuses|CommitTree|CompleteCheckRun|CreateCheckRun|CreateIssueComment|DeliveryPage|DeliveryPermissions|Dir|DirFiles|File|FileAtRefs|ForceCancel|GitCommit|GraphQL|HasCommit|Installation|Installed|ListCommitPullRequests|ListInstallationRepositoriesByID|ListInstallations|ListIssueCommentsSince|ListPullRequestFiles|ListRepositoryArtifacts|ListWorkflowRunArtifacts|ListWorkflowRunAttemptJobs|ListWorkflowRunJobs|ListWorkflowRuns|ListWorkflowRunsAtHead|MergePullRequestAsync|MergeRequestStatus|NewestIssueCloseEventSince|PullRequestCommitMessages|Read|ReadConditionalWithin|ReadInstallations|ReadListPages|ReadPastHold|ReadToken|ReadWithin|Redeliver|Ref|Repository|RepositoryAuthority|RepositoryAuthorityREST|RepositoryChecksToken|RepositoryContentsToken|RepositoryInstallation|RepositoryPullRequestsToken|RepositoryToken|RepositoryTokenWithStatuses|ScanCommitCheckRuns|SquashMergePullRequest|Token|UpdateCheckRunOutput|WriteToken)\b' -- 'packages/envoy/internal/dispatch/*.go' 'packages/envoy/cmd/dispatch/*.go' ':!*_test.go' ':!packages/envoy/internal/dispatch/githubapp/*'
 //
-// finds them, and a path of the server reaches every call site it finds but one: the token mint
-// of delivery.SearchMergedPullRequests (github_prs.go), which only tests call.
-// Four of the call sites are method values: the token mints the merge window evaluator hands its
+// finds them. Four of the call sites are method values: the token mints the merge window evaluator hands its
 // token cache (mergewindow/evaluator.go), and the cancel client's ReadToken and WriteToken, which
 // the cancel worker's pass hands takeToken (mergewindow/cancel/modes.go, readToken and
-// writeToken). Two matching lines are comments (delivery/github_prs.go and redeliver/doc.go), and
+// writeToken). A matching line is a comment in redeliver/doc.go, and
 // nine name go-github's type github.CheckRun, which shares the CheckRun method's name
 // (api/results_ci.go, cireconcile/heads.go and cireconcile/verify.go). The
 // methods include every exported githubapp.Client method that sends a request: each

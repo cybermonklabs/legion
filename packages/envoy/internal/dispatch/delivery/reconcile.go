@@ -1,9 +1,5 @@
-// Reconcile (LEGION-567): the five-minute GitHub-App pass that backfills 28 days on first run and
-// catches whatever intake's NATS consumer missed, through the same upserts intake uses -- so
-// "reconcile catches a missed event" is provable as "reconcile and intake write through the same
-// store functions", never two implementations that can drift. Shares its jittered-ticker loop
-// with architecture.Run via duty.RunJittered (idle without GitHub App credentials, same shape as
-// architecture.Importer and Intake).
+// Reconcile refreshes stored delivery facts and imports pull-request check runs whose webhooks
+// are not relayed. The webhook redelivery sweep recovers missed merge and deploy-run deliveries.
 package delivery
 
 import (
@@ -11,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -27,19 +22,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ReconcileInterval is the longest reconcile waits after a pass before it re-imports GitHub facts
-// again: each wait is more than 0.9 of it and at most it (duty.RunJittered). The Delivery page's
-// freshness row promises a missed event appears "by the next five-minute reconcile".
+// ReconcileInterval bounds the wait between delivery reconcile passes.
 const ReconcileInterval = 5 * time.Minute
 
-// BackfillWindow is how far back the first reconcile pass imports, per the issue's "28-day
-// backfill on first run".
+// BackfillWindow bounds the history a pull-request checks listing imports.
 const BackfillWindow = 28 * 24 * time.Hour
 
-// reconcileOverlap extends every pass but the first back past its own last run, so a merge or run
-// GitHub's search/listing index was still catching up on at the previous pass's boundary is not
-// permanently missed. The shared upsert makes re-reading anything in the overlap a no-op, not a
-// duplicate.
+// reconcileOverlap covers runs GitHub had not indexed at the previous listing's boundary.
 const reconcileOverlap = time.Hour
 
 // PullRequestCloses is the close of stale pull requests (package prclose), which a pass runs after its head refresh.
@@ -73,9 +62,6 @@ type Reconcile struct {
 	// on which a page GitHub answered its own timeout is asked again only once the test moves the
 	// fake past the wait before it.
 	clock reconcileClock
-	// log is where the pass writes each recovered_by_search line (logRecovered): slog.Default
-	// where nil, as NewReconcile leaves it, and a test's logger where it reads those lines.
-	log *slog.Logger
 }
 
 // reconcileClock is the part of a clock a reconcile pass reads: its moment (Now), and the waits of
@@ -299,8 +285,6 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 		return
 	}
 
-	searchScope := searchProgressScope(settings)
-
 	var failures []string
 	record := func(step string, err error) {
 		if err == nil {
@@ -321,26 +305,16 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 		record(step, err)
 	}
 
-	recordRead("reconcile merged pull requests", r.reconcileMergedPullRequests(ctx, settings, searchScope, now))
 	recordRead("reconcile partial pull requests", r.reconcilePartialPullRequests(ctx))
 	// The refresh and any close step ran before the settings were read. Record their failures
 	// here so last_error names the steps in this list's order.
 	recordRead("reconcile pull request heads", headErr)
 	recordRead("close pull requests", closeErr)
-	recordRead("reconcile deploy workflow runs", r.reconcileWorkflow(ctx, owner, repo, settings.DeployRepo, settings.DeployWorkflowPath, DeliveryRunKindDeploy, production, now))
 	if settings.PRChecksWorkflowPath != settings.DeployWorkflowPath {
 		recordRead("reconcile PR-checks workflow runs", r.reconcileWorkflow(ctx, owner, repo, settings.DeployRepo, settings.PRChecksWorkflowPath, DeliveryRunKindPRChecks, production, now))
-	}
-	// The runs backfills log and resume their own failures and never reach record(): a rate limit
-	// one meets must not hold last_reconcile_at or set last_error while every regular step
-	// succeeded. Each walks at most backfillWindowsPerPass hours a pass. The created_at backfill
-	// reads deploy runs alone, since only the reads of deploy runs (a window's apply runs and their
-	// bound, firstShipCompletion) read a run's creation.
-	r.backfillRuns(ctx, backfillStep(DeliveryRunKindDeploy), owner, repo, settings.DeployRepo, settings.DeployWorkflowPath, DeliveryRunKindDeploy, production, now)
-	if settings.PRChecksWorkflowPath != settings.DeployWorkflowPath {
+		// A historical backfill must not hold last_reconcile_at or set last_error.
 		r.backfillRuns(ctx, backfillStep(DeliveryRunKindPRChecks), owner, repo, settings.DeployRepo, settings.PRChecksWorkflowPath, DeliveryRunKindPRChecks, production, now)
 	}
-	r.backfillRuns(ctx, createdAtBackfillStep, owner, repo, settings.DeployRepo, settings.DeployWorkflowPath, DeliveryRunKindDeploy, production, now)
 	// The attribution backfill runs last, within its own call budget: it is the one step whose
 	// work can wait a pass, so the timeline's own facts take the rate limit first.
 	recordRead("read attribution inputs of stored pull requests", r.reconcileAttributionInputs(ctx))
@@ -349,9 +323,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	} else if changed > 0 {
 		slog.Info("dispatch delivery: attributed stored pull requests", "changed", changed)
 	}
-	// The production deploys this pass's runs reached, then the attribution of merged pull
-	// requests to the deploys whose commits hold their merges, within its own allowance of calls,
-	// so a deploy recorded here can be attributed in the same pass.
+	// Record deploy facts already stored by intake before attributing merges to production.
 	if _, err := RecordProductionDeploys(ctx, r.pool, settings); err != nil {
 		record("record production deploys", err)
 	}
@@ -398,15 +370,6 @@ func (r *Reconcile) fail(ctx context.Context, cause error) {
 	}
 }
 
-// searchProgressScope names what the merged-PR search's recorded progress was measured against:
-// a change to the population, the exclusions or the deploy repository (which decides how a
-// result is classified) makes a window imported under the old settings say nothing about the new
-// ones, so the step backfills afresh rather than resuming it.
-func searchProgressScope(settings DeliverySettings) string {
-	return fmt.Sprintf("authors=%s excluded=%s deploy=%s",
-		strings.Join(settings.PopulationAuthors, ","), strings.Join(settings.ExcludedRepos, ","), settings.DeployRepo)
-}
-
 // runsProgressScope names what a run listing's recorded progress was measured against.
 func runsProgressScope(repoFull, workflowPath string) string {
 	return repoFull + " " + workflowPath
@@ -433,156 +396,6 @@ func (r *Reconcile) stepSince(ctx context.Context, step, scope string, now time.
 	return floor, nil
 }
 
-// mergedPullRequestsStep names one installation's merged-PR search progress. Per installation
-// rather than one step for the whole search: the installations are searched concurrently and
-// fail independently, so one that cannot be searched must not make every other one redo what it
-// already imported.
-func mergedPullRequestsStep(installationID int64) string {
-	return mergedPullRequestsStepPrefix + strconv.FormatInt(installationID, 10)
-}
-
-// mergedPullRequestsStepPrefix is what every installation's merged-PR step name starts with, and
-// so the one place that names the family: PruneMergedPullRequestProgress selects the family with
-// starts_with rather than LIKE, since the prefix's own underscores are LIKE wildcards.
-const mergedPullRequestsStepPrefix = "merged_pull_requests/installation/"
-
-// reconcileMergedPullRequests searches every population pull request merged since each
-// installation's own recorded progress across every installation the App has (LEGION-294's
-// population spans any repository the three authors merge into, not just the deploy
-// repository), classifies each with the labels the search result already carries, and upserts
-// the ones that belong -- complete, except for MergeCommitSHA, Additions, Deletions and
-// FirstCommitAt, which the search response never carries.
-//
-// Each completed search window records that installation's progress, but only while every
-// window before it in this pass succeeded: a pull request this pass could not classify (a
-// deploy-repo PR GitHub's own classifier workflow has not labelled yet, IsTaskPR's "neither
-// label") must be reachable again on a later pass, so progress stops at the window holding it
-// while every later window is still imported. The search's own error and every per-PR
-// classify/upsert failure are errors.Joined into one returned error -- not stringified into a
-// plain errors.New, so a *githubapp.RateLimitError among them still answers errors.As for a
-// caller that needs to tell it apart from an ordinary failure, the same reason
-// reconcileWorkflow's own per-run aggregation keeps its typed error with %w.
-func (r *Reconcile) reconcileMergedPullRequests(ctx context.Context, settings DeliverySettings, scope string, until time.Time) error {
-	var mu sync.Mutex
-	var failures []error
-	blocked := map[int64]bool{}
-
-	since := func(installationID int64) (time.Time, error) {
-		return r.stepSince(ctx, mergedPullRequestsStep(installationID), scope, until)
-	}
-
-	// The listing this search already makes is the only answer to which installations still
-	// exist, so the rows of the ones that no longer do are dropped here rather than by a sweep
-	// of its own.
-	listed := func(installations []githubapp.Installation) {
-		keep := make([]int64, 0, len(installations))
-		for _, installation := range installations {
-			keep = append(keep, installation.ID)
-		}
-		if err := PruneMergedPullRequestProgress(ctx, r.pool, keep); err != nil {
-			mu.Lock()
-			failures = append(failures, fmt.Errorf("prune installation progress: %w", err))
-			mu.Unlock()
-		}
-	}
-
-	visit := func(installation githubapp.Installation, windowUntil time.Time, prs []FetchedPullRequest) error {
-		var windowFailures []error
-		for _, pr := range prs {
-			if pr.MergedAt == nil {
-				continue
-			}
-			repoFull, err := r.searchResultRepo(pr)
-			if err != nil {
-				slog.Warn("dispatch delivery: merged-PR search result", "number", pr.Number, "error", err)
-				windowFailures = append(windowFailures, fmt.Errorf("pull request #%d: %w", pr.Number, err))
-				continue
-			}
-			if err := r.reconcilePullRequest(ctx, settings, repoFull, pr, until); err != nil {
-				slog.Warn("dispatch delivery: reconcile pull request", "repo", repoFull, "number", pr.Number, "error", err)
-				windowFailures = append(windowFailures, fmt.Errorf("%s#%d: %w", repoFull, pr.Number, err))
-			}
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		failures = append(failures, windowFailures...)
-		if len(windowFailures) > 0 {
-			blocked[installation.ID] = true
-		}
-		if blocked[installation.ID] {
-			return nil
-		}
-		if err := RecordReconcileProgress(ctx, r.pool, mergedPullRequestsStep(installation.ID), scope, windowUntil); err != nil {
-			failures = append(failures, fmt.Errorf("record installation %d progress: %w", installation.ID, err))
-			blocked[installation.ID] = true
-		}
-		return nil
-	}
-
-	if err := SearchMergedPullRequestsAcrossInstallation(ctx, r.clock, r.github, settings.PopulationAuthors, since, until, listed, visit); err != nil {
-		mu.Lock()
-		failures = append(failures, fmt.Errorf("search merged pull requests: %w", err))
-		mu.Unlock()
-	}
-	return errors.Join(failures...)
-}
-
-// searchResultRepo recovers "owner/repo" from a search result's HTML URL
-// (https://github.com/<owner>/<repo>/pull/<n>): GitHub's search-issues response does not carry a
-// separate repository field, only the issue/PR's own URL. It cuts the URL itself rather than
-// through refs.SplitGitHubRepo, whose name rule refuses the "repo/pull/N" the URL's tail is; the
-// name it answers meets that rule again where any read splits it into a GitHub path.
-func (r *Reconcile) searchResultRepo(pr FetchedPullRequest) (string, error) {
-	const prefix = "https://github.com/"
-	if len(pr.URL) <= len(prefix) || pr.URL[:len(prefix)] != prefix {
-		return "", fmt.Errorf("pull request URL %q does not start with %s", pr.URL, prefix)
-	}
-	// The tail is "owner/repo/pull/N"; keep only the owner and repo segments.
-	owner, repoTail, _ := strings.Cut(pr.URL[len(prefix):], "/")
-	repoName, _, found := strings.Cut(repoTail, "/")
-	if owner == "" || repoName == "" {
-		return "", fmt.Errorf("pull request URL %q: no owner/repo", pr.URL)
-	}
-	if !found {
-		return "", fmt.Errorf("pull request URL %q: no /pull/ segment", pr.URL)
-	}
-	return owner + "/" + repoName, nil
-}
-
-// reconcilePullRequest classifies and upserts one merged pull request the search found, the same
-// decision handlePullRequestEnvelope makes: population membership from author (already true,
-// since the search itself filtered on it)/repository/task-label, then the row. A deploy-repo PR
-// the label rule cannot classify yet (IsTaskPR's "neither label" error) is logged and left for a
-// later pass, exactly as intake does. now is the pass's moment (runOnce, on r.clock): the window
-// the classification reads ends an hour past it. A pull request of the population that no row
-// held before the upsert is one whose delivery never stored it, and is logged
-// (logRecoveredPullRequest).
-func (r *Reconcile) reconcilePullRequest(ctx context.Context, settings DeliverySettings, repoFull string, pr FetchedPullRequest, now time.Time) error {
-	raw := RawPullRequest{Repo: repoFull, Number: pr.Number, Title: pr.Title, Author: pr.Author, Labels: pr.Labels, MergedAt: *pr.MergedAt}
-	isPopulation, err := IsPopulationPR(raw, settings, TimeWindow{Start: time.Unix(0, 0), End: now.Add(time.Hour)})
-	if err != nil {
-		return fmt.Errorf("classify: %w", err)
-	}
-	if !isPopulation {
-		return DeletePullRequest(ctx, r.pool, repoFull, pr.Number)
-	}
-	stored, err := pullRequestStored(ctx, r.pool, repoFull, pr.Number)
-	if err != nil {
-		return fmt.Errorf("read whether it is stored: %w", err)
-	}
-	if err := UpsertPullRequest(ctx, r.pool, DeliveryPullRequest{
-		Repo: repoFull, Number: pr.Number, Title: pr.Title, URL: pr.URL, Author: pr.Author,
-		CreatedAt: &pr.CreatedAt, MergedAt: pr.MergedAt, Rework: IsRework(pr.Title),
-		Partial: true, // the search response never carries MergeCommitSHA/Additions/Deletions/FirstCommitAt
-	}); err != nil {
-		return err
-	}
-	if !stored {
-		r.logRecoveredPullRequest(repoFull, pr.Number, *pr.MergedAt, now)
-	}
-	return nil
-}
-
 // boundedFanOut runs fn(ctx, item) for every item in items, up to concurrency goroutines at
 // once, via errgroup.WithContext(ctx) + SetLimit: the first goroutine to return a non-nil error
 // cancels the shared context, and the loop checks it before starting each further item, so
@@ -591,12 +404,7 @@ func (r *Reconcile) reconcilePullRequest(ctx context.Context, settings DeliveryS
 // (there is no cheap way to cancel one already sent otherwise) can itself be aborted before
 // GitHub ever answers it -- it does not reliably run to completion the way an item started
 // before the cancellation and already past its own HTTP call does. fn decides for itself which
-// errors are the batch's own stop signal (returned) versus one item's own problem (logged and
-// swallowed inside fn, nil returned) -- this helper only runs the fan-out, never interprets fn's
-// result. reconcilePartialPullRequests and SearchMergedPullRequestsAcrossInstallation's own
-// searchOneInstallation loop each hand-rolled this identical
-// errgroup.WithContext+SetLimit+groupCtx.Err()-before-each-Go shape separately before this
-// helper existed.
+// errors are the batch's stop signal; the helper does not interpret them.
 func boundedFanOut[T any](ctx context.Context, concurrency int, items []T, fn func(ctx context.Context, item T) error) error {
 	group, groupCtx := errgroup.WithContext(ctx)
 	group.SetLimit(concurrency)
@@ -624,18 +432,10 @@ func boundedFanOut[T any](ctx context.Context, concurrency int, items []T, fn fu
 // against running too hot, not this number.
 const reconcilePartialConcurrency = 8
 
-// reconcilePartialPullRequests completes every stored partial row (written by intake when its
-// completing fetch failed, or by this reconcile's own merged-PR search, which never carries the
-// completing fields) with a single-pull-request fetch, via boundedFanOut
-// (SetLimit(reconcilePartialConcurrency)) -- see boundedFanOut's own doc comment for the shared
-// fan-out/cancellation mechanics. Each partial row is a distinct (repo, number) key, so
-// concurrent upserts never race each other. completePartialPullRequest below returns non-nil
-// only for a *githubapp.RateLimitError, which stops the batch and is boundedFanOut's own
-// returned error here, so the pass is reported failed and last_reconcile_at does not advance
-// past rows this pass never got to -- the next pass's overlap re-reads them rather than losing
-// them for good. Any other per-row error (a 404, a deleted repository, a malformed answer) is
-// still only logged and skipped inside completePartialPullRequest, never returned: it is that
-// one row's own problem, not a reason to stop the rest of the batch.
+// reconcilePartialPullRequests completes partial rows still stored from an earlier build.
+// Each row has a distinct repository and number, so completions do not race each other.
+// A rate limit stops the batch and makes the pass fail without advancing last_reconcile_at.
+// Other errors affect only their row, so the remaining completions can proceed.
 func (r *Reconcile) reconcilePartialPullRequests(ctx context.Context) error {
 	partials, err := ListPartialPullRequests(ctx, r.pool)
 	if err != nil {
@@ -685,9 +485,7 @@ func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time
 // attributionBackfillCalls bounds the GitHub calls reconcileAttributionInputs makes in one pass. A
 // row costs one call for the pull request and one per page of 100 commits
 // (fetchAttributionFacts): two for a pull request under 100 commits, at most maxAttributionCalls.
-// At twelve passes an hour that is at most 1,440 calls an hour, under a third of an
-// installation's 5,000, and the rest of each pass (the merged-PR search, partial rows, the
-// workflow runs and their jobs) keeps the remainder. How many passes a backlog takes depends on
+// At twelve passes an hour that is at most 1,440 calls an hour. How many passes a backlog takes depends on
 // its pull requests' commit counts: about 58 rows a pass while nearly all are under 100 commits
 // (~4,000 rows in about 70 passes, six hours), down to 20 a pass when every one needs all
 // maxCommitPages pages (about 207 passes, 17 hours).
@@ -885,7 +683,7 @@ func (r *Reconcile) completePartialPullRequest(ctx context.Context, pr DeliveryP
 	if fetched.MergedAt == nil {
 		return nil
 	}
-	if err := r.attributor.completePullRequest(ctx, r.clock, r.pool, r.github, owner, repo, pr.Repo, pr.Number, fetched, nil); err != nil {
+	if _, err := r.attributor.completePullRequest(ctx, r.clock, r.pool, r.github, owner, repo, pr.Repo, pr.Number, fetched, nil, nil); err != nil {
 		if limited, ok := githubapp.AsRateLimit(err); ok {
 			slog.Warn("dispatch delivery: stopped completing partial pull requests: rate limit", "repo", pr.Repo, "number", pr.Number, "error", err)
 			return limited
@@ -951,23 +749,9 @@ func (r *Reconcile) reconcileWorkflow(ctx context.Context, owner, repo, repoFull
 			blocked = true
 			return fmt.Errorf("list unfetchable %s run jobs: %w", kind, err)
 		}
-		// The deploy-run listing judges what its writes recovered (logRecoveredRuns), from the
-		// window's rows as they were before it wrote them, including on a rate limit's early return.
-		var before map[int64]storedRunState
-		var written []FetchedRun
-		if kind == DeliveryRunKindDeploy {
-			if before, err = readStoredRunStates(ctx, r.pool, repoFull, fetchedRunIDs(runs)); err != nil {
-				blocked = true
-				return fmt.Errorf("read the stored %s runs: %w", kind, err)
-			}
-			defer func() { r.logRecoveredRuns(ctx, repoFull, written, before, until) }()
-		}
 		windowFailed := false
-		for i, run := range runs {
+		for _, run := range runs {
 			attempted++
-			if kind == DeliveryRunKindDeploy {
-				written = runs[:i+1]
-			}
 			err := r.reconcileRun(ctx, owner, repo, repoFull, kind, production, run, jobsUnfetchable)
 			if err == nil {
 				continue

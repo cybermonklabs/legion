@@ -50,7 +50,7 @@ func attemptJobs(attempt int) []DeliveryRunJob {
 	}
 }
 
-// attemptGitHub is a fake GitHub whose deploy workflow lists the run at the attempt the row sets,
+// attemptGitHub is a fake GitHub whose checks workflow lists the run at the attempt the row sets,
 // concluded, and answers that attempt's jobs, counting the reads of the run's jobs.
 type attemptGitHub struct {
 	*fakeGitHub
@@ -63,7 +63,7 @@ func newAttemptGitHub(t *testing.T, attempt int) *attemptGitHub {
 	fake := &attemptGitHub{fakeGitHub: newFakeGitHub(t)}
 	fake.attempt.Store(int32(attempt))
 	answerGitHub(t, fake.fakeGitHub, map[string]http.HandlerFunc{
-		deployRunsRoute: func(w http.ResponseWriter, _ *http.Request) {
+		prChecksRunsRoute: func(w http.ResponseWriter, _ *http.Request) {
 			attempt := int(fake.attempt.Load())
 			run := attemptRun(attempt, true)
 			mustEncode(t, w, map[string]any{"total_count": 1, "workflow_runs": []map[string]any{{

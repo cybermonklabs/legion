@@ -577,7 +577,15 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	}
 	// The last statement before the commit: the delivery row's change trigger takes the change
 	// log's lock, which a writer takes only in its last statement (lockChangesStatement).
-	if applied && head.AttributionComplete {
+	if head.Reopened && head.EventAt != nil {
+		if _, err := tx.Exec(ctx, `
+			delete from delivery_pull_requests
+			where lower(repo) = lower($1) and number = $2
+				and coalesce(merge_event_at, merged_at) < $3
+		`, head.Repo, head.Number, head.EventAt); err != nil {
+			return headWritten{}, markHeadNotStored(err)
+		}
+	} else if applied && head.AttributionComplete {
 		if _, err := tx.Exec(ctx, followHeadIssue, head.Repo, head.Number, head.IssueKey); err != nil {
 			return headWritten{}, markHeadNotStored(err)
 		}
@@ -655,7 +663,10 @@ const endHeadLifetime = `
 				else h.closed_at end,
 			opened_at = case when $4::boolean
 				then greatest(coalesce(h.opened_at, '-infinity'::timestamptz), coalesce($5::timestamptz, now()))
-				else h.opened_at end
+				else h.opened_at end,
+			reopen_event_at = case when $4::boolean
+				then greatest(h.reopen_event_at, $5::timestamptz)
+				else h.reopen_event_at end
 		where h.repo = $1 and h.number = $2
 		returning greatest(h.closed_at, h.opened_at) as cutoff
 	)

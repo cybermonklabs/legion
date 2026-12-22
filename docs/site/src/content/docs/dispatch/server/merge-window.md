@@ -254,7 +254,7 @@ A rate limit, the pass's deadline or a cancellation stops the list or the direct
 One repository's failed read, a rate limit's included, does not stop the next one's: GitHub budgets each installation of the App apart, its GraphQL points as well as its REST calls, so a limit met on one repository's installation leaves another installation's repository to be read, and a repository on the limited installation has its reads held by the [shared ledger](/legion/dispatch/server/processes/#running-more-than-one-process) before any is sent (`github_rate_limits`).
 The pass's error names each repository whose read failed, and only the pass's deadline or a cancellation ends the repositories' reads; the file reads after them run until the later of that deadline and 35 seconds after their choosing (above).
 
-Window queries and a process's first [CI-reconcile rollup queries](/legion/dispatch/server/ci-reconcile/) share the App's GraphQL processing allowance with delivery's search and other reads.
+Window queries and a process's first [CI-reconcile rollup queries](/legion/dispatch/server/ci-reconcile/) share the App's GraphQL processing allowance with other reads.
 `delivery.WindowGraphQLTimePerMinute` and [`cireconcile.RollupGraphQLTimePerMinute`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/cireconcile/start.go) own their separate pacing shares; `githubapp.GraphQLWait` spaces the queries.
 A query without a mutation costs one point of GitHub's secondary limit of 2,000 a minute.
 The live driver observed one primary point per queue query and per list query without the approval check's selection.

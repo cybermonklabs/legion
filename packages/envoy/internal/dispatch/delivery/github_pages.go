@@ -67,15 +67,6 @@ func readGitHubPage(ctx context.Context, waits pageClock, client *githubapp.Clie
 	})
 }
 
-// queryGitHubPage is readGitHubPage for one GraphQL search page: the same bounded retry on the same
-// clock, each try held the same way. A GraphQL query is a read however GitHub spells it, so
-// retrying one repeats nothing.
-func queryGitHubPage(ctx context.Context, waits pageClock, client *githubapp.Client, token, query string, variables map[string]any) ([]byte, int, http.Header, error) {
-	return askGitHubPage(ctx, waits, func(asked context.Context) ([]byte, int, http.Header, error) {
-		return client.GraphQL(asked, token, query, variables)
-	})
-}
-
 func pageRetry(waits pageClock) githubapp.PageRetry {
 	return func(ctx context.Context, ask func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error) {
 		return askGitHubPage(ctx, waits, ask)

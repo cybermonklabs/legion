@@ -210,9 +210,6 @@ func TestTheAttributionBackfillStaysWithinItsCallBudget(t *testing.T) {
 	var callsBeforeRuns atomic.Int32
 	callsBeforeRuns.Store(-1)
 	fake := newFakeGitHub(t)
-	fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, searchResponseJSON(0, nil, false, ""))
-	})
 	fake.handle("GET /repos/acme/widgets/pulls/{number}", func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		number, _ := strconv.Atoi(r.PathValue("number"))

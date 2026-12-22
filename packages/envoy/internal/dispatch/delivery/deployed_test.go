@@ -243,10 +243,8 @@ func TestDeployedEventIsWrittenOncePerPullRequest(t *testing.T) {
 	}
 }
 
-// TestReconcileWritesTheDeployedEvent: a deploy run the reconcile catches (the deploy workflow's
-// run listing, as TestReconcileCatchesAMissedDeployRun) is recorded as a deploy, the same pass
-// attributes to it a pull request stored earlier, whose merge its commit holds (GitHub's compare
-// answers behind), and writes the issue's event.
+// TestReconcileWritesTheDeployedEvent starts with the run and merge already stored. The pass
+// records the deploy, attributes the merge to it, and writes the issue's event.
 func TestReconcileWritesTheDeployedEvent(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -254,19 +252,10 @@ func TestReconcileWritesTheDeployedEvent(t *testing.T) {
 	seedDeployedIssues(t, ctx, pool)
 	seedMergedPullRequest(t, ctx, pool, "acme/widgets", 501, time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC), deployedIssue)
 
+	seedDeployRun(t, ctx, pool, 900, time.Date(2024, 1, 1, 2, 0, 0, 0, time.UTC),
+		time.Date(2024, 1, 1, 2, 10, 0, 0, time.UTC), DeliveryJobConclusionSuccess)
 	fake := newFakeGitHub(t)
-	fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, searchResponseJSON(0, nil, false, ""))
-	})
-	fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fdeploy.yml/runs", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, map[string]any{"total_count": 1, "workflow_runs": []map[string]any{shippedRun(900)}})
-	})
-	fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fpr-checks.yml/runs", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, map[string]any{"total_count": 0, "workflow_runs": []any{}})
-	})
-	fake.handle("GET /repos/acme/widgets/actions/runs/900/jobs", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, shippedRunJobs())
-	})
+	answerGitHub(t, fake, nil)
 	fake.handle("GET /repos/acme/widgets/compare/{spec}", func(w http.ResponseWriter, r *http.Request) {
 		if want := fmt.Sprintf("%040d...%040x", 900, 501); r.PathValue("spec") != want {
 			t.Errorf("the attribution compared %s, want %s", r.PathValue("spec"), want)

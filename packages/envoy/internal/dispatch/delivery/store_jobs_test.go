@@ -517,9 +517,6 @@ func TestReconcilePrunesChangesOlderThanADay(t *testing.T) {
 	}
 
 	fake := newFakeGitHub(t)
-	fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, searchResponseJSON(0, nil, false, ""))
-	})
 	for _, workflow := range []string{"deploy.yml", "pr-checks.yml"} {
 		fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2F"+workflow+"/runs", func(w http.ResponseWriter, r *http.Request) {
 			mustEncode(t, w, map[string]any{"total_count": 0, "workflow_runs": []any{}})

@@ -522,9 +522,9 @@ period. `github` holds one entry for each loop, in this order:
 - `architecture_import`: the import of the enabled architecture sources, every 5 minutes. While a
   server runs the delivery intake, a pass leaves out a source whose latest sync succeeded within
   the hour (below).
-- `delivery_reconcile`: the read of the pull requests and workflow runs that the
-  [Delivery](/legion/dispatch/delivery/) page shows, and of the pull request heads that results
-  are compared with, every 5 minutes.
+- `delivery_reconcile`: the read of pull-request check runs, missing details of stored pull requests,
+  and pull request heads, every 5 minutes. The webhook redelivery sweep recovers missed merge and
+  deploy-run deliveries instead of this pass searching or listing them.
 - `ci_reconcile`: the read of each open pull request's checks, and of its head's commit statuses
   where the App's token for the repository holds Commit statuses, every 5 minutes.
 

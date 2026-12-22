@@ -432,7 +432,8 @@ func (in *Intake) routeWorkflowEnvelope(ctx context.Context, settings *DeliveryS
 	}
 	switch payload["path"] {
 	case settings.DeployWorkflowPath:
-		return in.handleWorkflowEnvelope(ctx, *settings, DeliveryRunKindDeploy, payload)
+		wrote, err := in.handleWorkflowEnvelope(ctx, *settings, DeliveryRunKindDeploy, payload)
+		return wrote, timelineRetry(err)
 	case settings.PRChecksWorkflowPath:
 		// A pr_checks run records no deploy (RecordProductionDeploys reads deploy runs alone), so
 		// storing one can ship nothing: the envelope ends with no deployed pass.
@@ -441,6 +442,21 @@ func (in *Intake) routeWorkflowEnvelope(ctx context.Context, settings *DeliveryS
 	default:
 		return false, nil
 	}
+}
+
+var (
+	errTimelineNotStored = errors.New("delivery timeline row not stored")
+	errWorkflowRunID     = errors.New("workflow envelope: malformed run_id")
+)
+
+// GitHub's sweep only retries failed HTTP deliveries. If intake already received the envelope,
+// its durable consumer must retry failures that prevented it from storing the timeline row.
+func timelineRetry(err error) error {
+	if err == nil || errors.Is(err, errWorkflowRunID) || errors.Is(err, githubapp.ErrNoInstallation) ||
+		errors.Is(err, ErrPullRequestNotFound) || errors.Is(err, ErrRunNotFound) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", errTimelineNotStored, err)
 }
 
 // readCIResultsRun reads the run a workflow envelope names with the reader of CI-results runs
@@ -456,9 +472,8 @@ func (in *Intake) routeWorkflowEnvelope(ctx context.Context, settings *DeliveryS
 // a repository two projects default to, naming them. A read that is pending, an attempt GitHub has
 // not completed or names no such attempt of yet, a read that failed, and an envelope whose run_id
 // or run_attempt is malformed are answered as an error, which deliver logs at WARN
-// (`process event`) and acknowledges, as it does a failed read of a deploy run: the CI reconcile
-// pass lists every completed run no read is recorded of and reads it. A recorded and a refused read
-// are logged at INFO. A run_attempt past the int32 range is malformed: an attempt is a small
+// (`process event`) and acknowledges. A recorded and a refused read are logged at INFO.
+// A run_attempt past the int32 range is malformed: an attempt is a small
 // number, spec_check_run_reads keeps it in an integer (int4) column, and the reader converts it to
 // int, which is 32 bits wide on a 32-bit platform.
 // This hand-off ships with its CI reconcile recovery: the next watermark-based listing reads
@@ -683,9 +698,7 @@ func consumerGenerationMetadata() map[string]string {
 // population, then pages the pull request's commits itself, once, where the first delivery's head
 // write would have handed it the messages. A redelivery of a settlement marks its issues again.
 // Either then folds the record into the kept runs again, which writes nothing they hold already
-// (RecordMergedHeadCI). The keep runs before the merge's completion, so a merge acknowledged at the
-// bound writes no delivery row; the reconcile's merged-PR search writes it later
-// (Reconcile.reconcileMergedPullRequests).
+// (RecordMergedHeadCI). The keep runs before the merge's completion.
 //
 // A merge group event of a repository the merge-group cancel acts on whose record could not be
 // written (errMergeGroupNotRecorded, recordMergeGroupCancel) is handed back the same way, under the
@@ -787,8 +800,13 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		return
 	case errors.Is(err, errMergedHeadCINotKept):
 		notStored = in.notStoredHandBack(msg, err,
-			"dispatch delivery: the CI runs of a merged pull request's final head could not be kept in the deliveries allowed; acknowledging the envelope, whose head's kept runs lack its record until a later settlement of the head folds it in, and whose merge's delivery row waits for the reconcile's merged-PR search",
+			"dispatch delivery: the CI runs of a merged pull request's final head could not be kept in the deliveries allowed; acknowledging the envelope",
 			mergedHeadHandBackLine)
+		return
+	case errors.Is(err, errTimelineNotStored):
+		notStored = in.notStoredHandBack(msg, err,
+			"dispatch delivery: the timeline row could not be stored in the deliveries allowed; acknowledging the envelope",
+			"dispatch delivery: the timeline row was not stored; handing the envelope back")
 		return
 	case err != nil:
 		in.tuning.log.Warn("dispatch delivery: process event", "subject", msg.Subject, "error", err)
@@ -1080,11 +1098,7 @@ func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *Deliv
 
 	fetched, fetchErr := FetchPullRequest(ctx, in.clock, in.github, owner, repo, number)
 	if fetchErr != nil {
-		// The population/task-label decision needs the fetch (labels aren't in the webhook
-		// payload); without it we cannot tell whether this PR belongs in the population at all,
-		// so nothing is written here. The reconcile's merged-PR search will find and complete
-		// this PR on its own within five minutes.
-		return false, fmt.Errorf("complete merged PR %s#%d: %w", repoFull, number, fetchErr)
+		return false, timelineRetry(fmt.Errorf("complete merged PR %s#%d: %w", repoFull, number, fetchErr))
 	}
 	if fetched.MergedAt == nil {
 		return false, fmt.Errorf("merged-PR envelope for %s#%d, but GitHub reports it unmerged", repoFull, number)
@@ -1093,19 +1107,15 @@ func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *Deliv
 	raw := RawPullRequest{Repo: repoFull, Number: number, Title: fetched.Title, Author: fetched.Author, Labels: fetched.Labels, MergedAt: *fetched.MergedAt}
 	isPopulation, err := IsPopulationPR(raw, *settings, liveIntakeWindow())
 	if err != nil {
-		// IsTaskPR's "neither label" error: a deploy-repo PR GitHub's own classifier workflow has
-		// not labelled yet. Surfaced, not guessed; the reconcile retries this PR's label on its
-		// next pass.
-		return false, fmt.Errorf("classify %s#%d: %w", repoFull, number, err)
+		// The classifier may label the pull request after its closed delivery.
+		return false, timelineRetry(fmt.Errorf("classify %s#%d: %w", repoFull, number, err))
 	}
 	if !isPopulation {
-		return false, DeletePullRequest(ctx, in.pool, repoFull, number)
+		return false, timelineRetry(DeletePullRequest(ctx, in.pool, repoFull, number))
 	}
 
-	if err := in.attributor.completePullRequest(ctx, in.clock, in.pool, in.github, owner, repo, repoFull, number, fetched, messages); err != nil {
-		return false, err
-	}
-	return true, nil
+	wrote, err = in.attributor.completePullRequest(ctx, in.clock, in.pool, in.github, owner, repo, repoFull, number, fetched, messages, envelopeTime(payload["updated_at"]))
+	return wrote, timelineRetry(err)
 }
 
 // envelopeHeadMove is what a `pull_request` envelope's payload says of how the pull request
@@ -1134,24 +1144,21 @@ func envelopeHeadMove(payload map[string]string) (before string, reopened bool) 
 // completes a PR" and "reconcile completes a partial row" write through the exact same last
 // steps, never two copies that can drift from each other. A commit fetch that fails, for any
 // reason, returns its error without writing anything: completing the row from what was read
-// would record its sessions and commit-message keys short for good. The row stays as it was
-// (still partial, for reconcile's own caller; unwritten, for intake's, whose merged-PR search then
-// finds it), so the next pass retries the whole completion. A rate limit comes back as the
-// *githubapp.RateLimitError, which stops reconcile's batch.
+// would record its sessions and commit-message keys short for good. The caller retries.
 //
 // read is the pull request's commit messages when the caller has already paged them — intake's
 // head write does where no source above commit trailers names an issue — and nil when it has
 // not. A non-nil read spares this the same paginated call a second time. Its commit pages wait
 // between their tries on waits, the caller's clock (readGitHubPage).
-func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, pool *store.Pool, github *githubapp.Client, owner, repo, repoFull string, number int, fetched FetchedPullRequest, read []string) error {
+func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, pool *store.Pool, github *githubapp.Client, owner, repo, repoFull string, number int, fetched FetchedPullRequest, read []string, mergeEventAt *time.Time) (bool, error) {
 	messages := read
 	if messages == nil {
 		paged, err := fetchCommitMessages(ctx, waits, github, owner, repo, number)
 		if err != nil {
 			if limited, ok := githubapp.AsRateLimit(err); ok {
-				return limited
+				return false, limited
 			}
-			return fmt.Errorf("complete %s#%d: %w", repoFull, number, err)
+			return false, fmt.Errorf("complete %s#%d: %w", repoFull, number, err)
 		}
 		messages = paged
 	}
@@ -1166,27 +1173,18 @@ func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, p
 		MergeCommitSHA: fetched.MergeCommitSHA, Additions: fetched.Additions, Deletions: fetched.Deletions,
 		Rework: IsRework(fetched.Title), Sessions: sessionTrailers(messages),
 		Attribution: &inputs, Partial: false,
-	})
+	}, mergeEventAt)
 }
 
-// liveIntakeWindow is the window IsPopulationPR is checked against for a live merge event. The
-// 28-day rolling window is the reconcile backfill's concern (which historical PRs to import), not
-// a live event's: a merge event is, by construction, happening now, so this window is wide enough
-// to always contain it and exists only to satisfy IsPopulationPR's signature.
+// The intake does not restrict a redelivered merge to the window the Delivery page shows.
 func liveIntakeWindow() TimeWindow {
 	return TimeWindow{Start: time.Unix(0, 0), End: time.Now().Add(time.Hour)}
 }
 
 // handleWorkflowEnvelope processes one `kind:"workflow"` envelope for the workflow bound to kind
 // (the deploy workflow or the PR-checks workflow, whichever subject this consumer was bound to).
-// The envelope's repo/run_id are used only to know which run to ask GitHub about: every stored
-// field (head SHA, timing, conclusion, URL, PR number) comes from FetchWorkflowRun's own answer,
-// never trusted from the envelope directly -- an Envoy /v1 bearer (any agent session) can publish
-// an arbitrary envelope naming any repo/run_id/conclusion/timing, and this is the one place a
-// forged value could otherwise rewrite a real run's stored facts. A run row is written whatever
-// its current state (so an in-progress run appears before it concludes, per CONTRACT.md); jobs
-// are fetched and written only once GitHub reports the run concluded. It reports whether it stored
-// the run, with or without its jobs.
+// The envelope identifies the run; FetchWorkflowRun supplies the timeline facts. A run can
+// appear before it concludes, but jobs are fetched here only once GitHub reports it concluded.
 func (in *Intake) handleWorkflowEnvelope(ctx context.Context, settings DeliverySettings, kind DeliveryRunKind, payload map[string]string) (wrote bool, err error) {
 	if payload["kind"] != "workflow" {
 		return false, nil
@@ -1198,12 +1196,25 @@ func (in *Intake) handleWorkflowEnvelope(ctx context.Context, settings DeliveryS
 	}
 	runID, err := strconv.ParseInt(payload["run_id"], 10, 64)
 	if err != nil {
-		return false, fmt.Errorf("workflow envelope: malformed run_id %q: %w", payload["run_id"], err)
+		return false, fmt.Errorf("%w %q: %w", errWorkflowRunID, payload["run_id"], err)
 	}
 
 	fetched, err := FetchWorkflowRun(ctx, in.clock, in.github, owner, repo, runID)
 	if err != nil {
 		return false, fmt.Errorf("verify run %d against GitHub: %w", runID, err)
+	}
+
+	if kind == DeliveryRunKindDeploy && payload["action"] == "completed" {
+		// The run read can lag a delivery. Do not claim its write on an earlier attempt or an
+		// in-progress copy of the completed attempt: the same delivery must be able to finish it.
+		eventAttempt, _ := strconv.Atoi(payload["run_attempt"])
+		readAttempt := 0
+		if fetched.RunAttempt != nil {
+			readAttempt = *fetched.RunAttempt
+		}
+		if readAttempt < eventAttempt || (fetched.CompletedAt == nil && (eventAttempt == 0 || readAttempt == eventAttempt)) {
+			return false, fmt.Errorf("deploy run %d attempt %d has not reported its completion", runID, eventAttempt)
+		}
 	}
 
 	if err := UpsertRun(ctx, in.pool, StoredRun(repoFull, kind, fetched)); err != nil {
@@ -1215,8 +1226,7 @@ func (in *Intake) handleWorkflowEnvelope(ctx context.Context, settings DeliveryS
 	}
 	fetchedJobs, err := ListWorkflowRunJobs(ctx, in.clock, in.github, owner, repo, runID)
 	if err != nil {
-		// The run row is already written; the reconcile's own run listing fetches this run's
-		// jobs too and will complete them.
+		// The run is stored, but the caller must still handle a failure to store its jobs.
 		return true, fmt.Errorf("fetch jobs of run %d: %w", runID, err)
 	}
 	jobs := RunJobs(repoFull, runID, fetchedJobs, settings.Production())
