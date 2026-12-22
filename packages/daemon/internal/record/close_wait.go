@@ -1,8 +1,10 @@
 package record
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -31,9 +33,12 @@ type CloseFacts struct {
 	// Scoped checks select their repository's newest merge independently of Merge.
 	Merges  []Merge
 	Renames ghrepo.Renames
-	// Entered is the issue's newest entry into verifying, the stored wait's `entered`: a read
-	// counts only where it began after it. Zero before the issue's first entry.
+	// Entered is the issue's newest entry into verifying or into its generation, the stored wait's
+	// `entered`: a read counts only where it began after it. Zero where none was stamped.
 	Entered time.Time
+	// EnteredGeneration is the generation Entered was stamped in, the stored wait's
+	// `enteredGeneration`: a read counts only where it is the issue's own.
+	EnteredGeneration uint64
 	// Beneath is each recorded issue beneath this one that is still in the workflow (OpenBeneath).
 	Beneath []string
 	// OpenChildren is each child the read lists (CheckReadAnswer.Children) that ChildOpen reads
@@ -47,7 +52,8 @@ type CloseFacts struct {
 	Read *CheckRead
 	// Generation is the issue's generation, which each production check must carry.
 	Generation uint64
-	// Production holds every production check of the generation.
+	// Production holds every production check of the generation, a replaced assessment among
+	// them, which the production term itself leaves out (replacedAssessment).
 	Production []ProductionCheck
 	// ProductionOn says that the issue's project runs a production check
 	// (Config.ProductionCheckRole != "").
@@ -58,6 +64,17 @@ type CloseFacts struct {
 	// OpenChange says that a next change of the issue has started and has neither merged nor
 	// ended.
 	OpenChange bool
+	// NextChangeFollows and NextChangeFollowsRepo are the issue's (Issue.NextChangeFollows): the
+	// merge its newest next change follows, which names an assessment that a corrective merge
+	// replaced (replacedAssessment).
+	NextChangeFollows     int
+	NextChangeFollowsRepo string
+	// Told is the stored wait's told mark (StoredWait.UnlistedTold): each approved check the
+	// answer did not list that the owner was already told of.
+	Told []string
+	// Unmerged is each task of the plan in force whose passed head is an ancestor of no merged
+	// head of the issue's set, in plan order, as the loader reads it (workflow's closeWaitFrom).
+	Unmerged []UnmergedHead
 }
 
 // CloseCheckFacts reads the repository-specific merges used by close and look decisions.
@@ -134,6 +151,9 @@ type CloseWait struct {
 	// Checks is each check whose counted state for the recorded merge is not a pass, with its
 	// state and Dispatch's reason, in the order of the Verification document.
 	Checks []CheckWait
+	// Unlisted is the id of each check block of the approved version, still in the current
+	// version, for which Dispatch's answer lists no check. An agreed check with no answer holds the close.
+	Unlisted []string
 	// Unapproved says that a check was removed or reworded since the Verification document's
 	// approved version. A block may gain subject and/or program where it lacked that mark at
 	// approval. Its text, other attributes and each mark held at approval must stay unchanged.
@@ -152,6 +172,19 @@ type CloseWait struct {
 	Requests []string
 	// OpenChange says that an open next change of the issue holds the close.
 	OpenChange bool
+	// Tell is each id of Unlisted the owner is to be told of now, one not in the facts' told
+	// mark; Told is the told mark the wait stores: each id of Unlisted, told now or before. Where
+	// the read does not count, nothing is told and the mark stays.
+	Tell, Told []string
+	// Unmerged is each task's passed head that no merge contains. The next change carries it.
+	Unmerged []UnmergedHead
+}
+
+// UnmergedHead is a task of the issue's plan in force whose passed head no merged head of the
+// issue's set holds: the task's id and that head (Close.Rules.UnmergedHead).
+type UnmergedHead struct {
+	Task string `json:"task"`
+	Head string `json:"head"`
 }
 
 // HeldPullRequest is a pull request of an issue's set that holds its close (workflow's setHolds,
@@ -232,13 +265,18 @@ type CheckWait struct {
 // lists it (dispatch.Client.IssueChildren). Approval is the Verification document's newest
 // approval and what it approved, nil where the issue has no Verification document. MergeAncestry
 // is positive directed evidence collected by the daemon, bound to the recorded merge and the
-// selected after_merge basis.
+// selected after_merge basis. Unmerged is each passed or carried head that no merged head of
+// the issue's set holds, once per commit, by GitHub's compare (daemon's readUnmergedHeads).
+// HeldCarriedHeads is the carried heads the same read found in a merge. Only a read that counts
+// can make a missing head a reason for a change or retire a carried reason it proved.
 type CheckReadAnswer struct {
-	Results       dispatch.IssueResults  `json:"results"`
-	AtMergeHead   *dispatch.IssueResults `json:"at_merge_head,omitempty"`
-	Children      []dispatch.IssueChild  `json:"children,omitempty"`
-	Approval      *CheckApproval         `json:"approval,omitempty"`
-	MergeAncestry []MergeAncestry        `json:"merge_ancestry,omitempty"`
+	Results          dispatch.IssueResults  `json:"results"`
+	AtMergeHead      *dispatch.IssueResults `json:"at_merge_head,omitempty"`
+	Children         []dispatch.IssueChild  `json:"children,omitempty"`
+	Approval         *CheckApproval         `json:"approval,omitempty"`
+	MergeAncestry    []MergeAncestry        `json:"merge_ancestry,omitempty"`
+	Unmerged         []UnmergedHead         `json:"unmerged,omitempty"`
+	HeldCarriedHeads []string               `json:"held_carried_heads,omitempty"`
 }
 
 // MergeAncestry proves that BasisMerge contains RecordedMerge in Repo on the recorded Base.
@@ -253,7 +291,7 @@ type MergeAncestry struct {
 // CheckApproval is the Verification document's newest approval as the close read takes it: the
 // version a person approved, 0 for none, and the blocks of that version (Approved) and of the
 // document's latest version (Current), each as Dispatch reads it from that version's own text
-// (dispatch.HTTPClient.PlanDocument). The close compares their check blocks alone. Where Version
+// (dispatch.HTTPClient.VersionBlocks). The close compares their check blocks alone. Where Version
 // is 0 no approved set exists to weaken, and Approved is empty.
 type CheckApproval struct {
 	Version  int                      `json:"version"`
@@ -274,29 +312,39 @@ const (
 )
 
 // CloseWaitOf is the one predicate of an issue's close: what the close waits for, from the facts
-// the workflow read. Each term is read as follows.
+// the workflow read. It is the close core's ruled judge (Cores/Close/Rules.lean,
+// Close.Rules.closeWaitOf), over which guarantee 7b is proved. Each term is read as follows.
 //
 //   - Beneath, OpenChildren and PullRequests are taken as the facts give them.
-//   - The read counts only where it answered and began after the issue's newest entry into
-//     verifying. Each check's basis must count for the recorded merge under its class's rule
-//     (checkAtNewestMerge). A before_merge check that names branches and has no subject at the
-//     final head of the merge it proves (CheckMerge) counts by its state at the final head of the
-//     pull request on its branches that merged last, once every pull request on its branches has
-//     merged, and where it carries ci_repo only if that head is in the merge's repository
-//     (checkAtMergeHead). A check that does not count makes the read Unread and is not
-//     listed, since its state is of another merge, or work on its branches is still open.
+//   - The read counts only where it answered, its answer decodes and is no JSON null, an
+//     entry was stamped in the issue's generation, the read is of that generation, and it began
+//     after the entry (freshAnswer). Each check's basis must count for the recorded
+//     merge under its class's rule (checkAtNewestMerge). A before_merge check that names branches
+//     and has no subject at the final head of the merge it proves (CheckMerge) counts by its state
+//     at the final head of the pull request on its branches that merged last, once every pull
+//     request on its branches has merged, and where it carries ci_repo only if that head is in the
+//     merge's repository (checkAtMergeHead). A check that does not count makes the read Unread and
+//     is not listed, since its state is of another merge, or work on its branches is still open.
 //     Each check that counts and does not pass is listed with its state (CloseCheckOf).
+//   - Unlisted is each check block of the approved version, still in the current version, that
+//     the answer lists no check of: the close holds on every agreed check,
+//     not only on those Dispatch lists. Tell is each of them not in the facts' told mark, which the
+//     owner is told of once, and Told the mark the wait keeps: the ids missing now. Where the read
+//     does not count, nothing is known missing, nothing is told, and the mark stays.
 //   - Unapproved compares the approved version's check blocks with the current ones
 //     (unapprovedSince).
-//   - The production term reads every check of the issue's generation (productionTerm).
-//     It waits for a check of the newest merge to open and for each check to close as recorded.
-//   - Defects is each open defect that is no check's reason, no production check's reason and no
-//     request: the read answers a check's reason, and the production term a production reason, so
-//     neither holds the close as a defect. Requests is each open request for new work, listed
-//     apart, since it is no defect of the change.
+//   - The production term reads every check of the issue's generation but an assessment a
+//     corrective merge replaced. It waits for a check of the newest merge to open and for
+//     each check to close as recorded.
+//   - An open defect holds unless a counted read shows its check passed or an approved version
+//     removed the check, or production checking is on and its term answers the production defect.
+//     Open requests for new work are listed separately.
 //   - OpenChange is taken as the facts give it.
+//   - Unmerged is taken as the facts give it, whether or not the read counts: the close never
+//     closes over a task's passed head that no merge contains.
 func CloseWaitOf(f CloseFacts) CloseWait {
-	wait := CloseWait{Production: productionTerm(f), OpenChange: f.OpenChange}
+	production := productionTerm(f)
+	wait := CloseWait{Production: production, OpenChange: f.OpenChange, Told: f.Told}
 	if len(f.Beneath) > 0 {
 		wait.Beneath = f.Beneath
 	}
@@ -306,16 +354,21 @@ func CloseWaitOf(f CloseFacts) CloseWait {
 	if len(f.PullRequests) > 0 {
 		wait.PullRequests = f.PullRequests
 	}
+	if len(f.Unmerged) > 0 {
+		wait.Unmerged = f.Unmerged
+	}
+	answer, counts := f.freshAnswer()
 	for _, defect := range f.Defects {
 		switch {
-		case !defect.Open() || defect.Kind == DefectKindCheck || defect.Kind == DefectKindProduction:
+		case !defect.Open():
 		case defect.Kind == DefectKindRequest:
 			wait.Requests = append(wait.Requests, strconv.FormatInt(defect.ID, 10))
+		case defect.Kind == DefectKindCheck && counts && (f.passesAll(answer, defect.Check) || approvedCheckRemoved(answer.Approval, defect.Check)),
+			defect.Kind == DefectKindProduction && f.ProductionOn && production == "":
 		default:
 			wait.Defects = append(wait.Defects, strconv.FormatInt(defect.ID, 10))
 		}
 	}
-	answer, counts := f.freshAnswer()
 	if !counts {
 		wait.Unread = true
 		return wait
@@ -329,14 +382,70 @@ func CloseWaitOf(f CloseFacts) CloseWait {
 			wait.Checks = append(wait.Checks, state)
 		}
 	}
+	wait.Unlisted = unlistedChecks(answer)
+	wait.Tell, wait.Told = nil, wait.Unlisted
+	for _, id := range wait.Unlisted {
+		if !slices.Contains(f.Told, id) {
+			wait.Tell = append(wait.Tell, id)
+		}
+	}
 	wait.Unapproved = unapprovedSince(answer.Approval)
 	return wait
 }
 
 // Done says that the close waits for nothing: no term is listed and the read is not unread.
 func (w CloseWait) Done() bool {
-	return len(w.Beneath) == 0 && len(w.OpenChildren) == 0 && len(w.PullRequests) == 0 && len(w.Checks) == 0 && !w.Unapproved && !w.Unread &&
-		w.Production == "" && len(w.Defects) == 0 && len(w.Requests) == 0 && !w.OpenChange
+	return len(w.Beneath) == 0 && len(w.OpenChildren) == 0 && len(w.PullRequests) == 0 && len(w.Checks) == 0 && len(w.Unlisted) == 0 &&
+		!w.Unapproved && !w.Unread && w.Production == "" && len(w.Defects) == 0 && len(w.Requests) == 0 && !w.OpenChange &&
+		len(w.Unmerged) == 0
+}
+
+// passesAll says whether answer lists a check of block id, and every check of that id it lists
+// counts for the recorded merge and passes.
+func (f CloseFacts) passesAll(answer CheckReadAnswer, id string) bool {
+	listed := false
+	for _, check := range answer.Results.Checks {
+		if check.BlockID != id {
+			continue
+		}
+		state, fresh := f.checkAtNewestMerge(check, answer)
+		if !fresh || state.State != CheckStatePass {
+			return false
+		}
+		listed = true
+	}
+	return listed
+}
+
+func approvedCheckRemoved(approval *CheckApproval, id string) bool {
+	return approval != nil && approval.Version > 0 && !slices.ContainsFunc(approval.Approved, func(block dispatch.DocumentBlock) bool {
+		return block.Type == CheckBlockType && block.ID == id
+	})
+}
+
+// unlistedChecks is the id of each check block of answer's approved version, where one is
+// approved, that the current version still holds as a check and the answer does not list,
+// in the approved version's order.
+func unlistedChecks(answer CheckReadAnswer) []string {
+	approval := answer.Approval
+	if approval == nil || approval.Version == 0 {
+		return nil
+	}
+	current := map[string]bool{}
+	for _, block := range approval.Current {
+		if block.Type == CheckBlockType {
+			current[block.ID] = true
+		}
+	}
+	var unlisted []string
+	for _, approved := range approval.Approved {
+		if approved.Type != CheckBlockType || !current[approved.ID] ||
+			slices.ContainsFunc(answer.Results.Checks, func(check dispatch.CheckBlock) bool { return check.BlockID == approved.ID }) {
+			continue
+		}
+		unlisted = append(unlisted, approved.ID)
+	}
+	return unlisted
 }
 
 // CloseCheckOf is the one mapping of Dispatch's computed answer for a check to the close's state
@@ -386,16 +495,36 @@ func liveWaitsForResult(reason string) bool {
 	return false
 }
 
-// freshAnswer is the newest read's answer where it counts for the close: the read answered, it
-// began after the issue's newest entry into verifying, so a read in flight across an entry is not
-// fresh, and its answer decodes. It answers false for every other read and for none.
+// freshAnswer is the newest read's answer where it counts for the close: the read answered, an
+// entry was stamped in the issue's generation (Entered not zero, EnteredGeneration the issue's),
+// the read is of that generation and began after that entry, so a read in flight across an entry
+// or of an earlier run is not fresh, and its answer decodes.
+// It answers false for every other read and for none.
 func (f CloseFacts) freshAnswer() (CheckReadAnswer, bool) {
 	read := f.Read
-	if read == nil || read.Failure != "" || len(read.Answer) == 0 || !read.ReadAt.After(f.Entered) {
+	if read == nil || read.Failure != "" || f.Entered.IsZero() || f.EnteredGeneration != f.Generation || read.Generation != f.Generation ||
+		!read.ReadAt.After(f.Entered) {
+		return CheckReadAnswer{}, false
+	}
+	return DecodeCheckAnswer(read.Answer)
+}
+
+// ReadCounts says whether the newest read counts for the close (freshAnswer), whatever each of its
+// checks' bases holds.
+func (f CloseFacts) ReadCounts() bool {
+	_, counts := f.freshAnswer()
+	return counts
+}
+
+// DecodeCheckAnswer is a stored read's answer (CheckRead.Answer) as the close reads it, and false
+// where it holds none: it is empty, it does not decode, or it is JSON null, which json.Unmarshal
+// would otherwise read as an answer listing no checks.
+func DecodeCheckAnswer(raw json.RawMessage) (CheckReadAnswer, bool) {
+	if len(raw) == 0 || string(bytes.TrimSpace(raw)) == "null" {
 		return CheckReadAnswer{}, false
 	}
 	var answer CheckReadAnswer
-	if err := json.Unmarshal(read.Answer, &answer); err != nil {
+	if err := json.Unmarshal(raw, &answer); err != nil {
 		return CheckReadAnswer{}, false
 	}
 	return answer, true
@@ -612,7 +741,8 @@ func (f CloseFacts) subjectAtHead(check dispatch.CheckBlock, merge Merge) (dispa
 }
 
 // productionTerm requires a check of the newest merge and a recorded pass from every check of
-// the generation when production checking is on. Generation zero binds no generation, so
+// the generation when production checking is on. It leaves out an assessment a corrective merge
+// replaced, and nothing else. Generation zero binds no generation, so
 // neither it nor a check of an earlier generation meets the term, even after a recorded pass.
 // Before the newest check opens the term is awaiting_change if a next change is open, opening
 // otherwise. Once it opens, an open check, a not_run and a defect each still hold the close.
@@ -626,7 +756,7 @@ func productionTerm(f CloseFacts) string {
 	var holds string
 	var newest bool
 	for _, check := range f.Production {
-		if check.Generation == 0 || check.Generation != f.Generation {
+		if check.Generation == 0 || check.Generation != f.Generation || replacedAssessment(check, f.Generation, f.Merge, f.NextChangeFollows, f.NextChangeFollowsRepo) {
 			continue
 		}
 		newest = newest || check.CountsFor(f.Generation, f.Merge)

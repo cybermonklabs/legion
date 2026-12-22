@@ -1,5 +1,5 @@
-# default-image: ghcr.io/cybermonklabs/legion-worker@sha256:b1db184f54768d5d1839ba2789978312ef6fd7c0530c62038eef655fa6948d45
-# Worker image release: 30.18.0
+# default-image: ghcr.io/cybermonklabs/legion-worker@sha256:c9d5d67bc87299644ba26e40a5353bf85643e15437de120f9c2852298e01d6b9
+# Worker image release: 32.0.0
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -53,6 +53,12 @@ spec:
         - name: scratch
           emptyDir:
             sizeLimit: ${SCRATCH}
+        # CI's Postgres service runs with --shm-size=1g: Postgres keeps its dynamic shared memory in
+        # /dev/shm, and a container's own is 64 MiB (.github/scripts/postgres-service-settings.sh).
+        - name: shm
+          emptyDir: {medium: Memory, sizeLimit: 1Gi}
+        - name: shm-pg-stat
+          emptyDir: {medium: Memory, sizeLimit: 1Gi}
         # The worker image's /var/run/legion/private is a root-owned, empty mount point that an
         # issue pod binds each role's own private directory over (packages/daemon/docker's
         # worker.Dockerfile). The leak guard of `legion gh`, of the relay and of the push step makes
@@ -61,6 +67,79 @@ spec:
         # does, which this container's user can write (fsGroup).
         - name: role-private
           emptyDir: {sizeLimit: 1Gi}
+      initContainers:
+        # CI's Postgres service (.github/workflows/ci.yaml's services.postgres), beside the tests as
+        # a sidecar: the image that service pins (.github/ci-images.yaml's pgvector-textsearch row),
+        # whose entrypoint makes an en_US.utf8 database as CI's does; its password; and the command
+        # line every CI service runs, which the client reads from
+        # .github/scripts/postgres-service-settings.sh --command. The test container starts once
+        # the server answers on 127.0.0.1:5432, and the runner reads each setting back.
+        - name: postgres
+          image: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+          restartPolicy: Always
+          args: ${PG_ARGS}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          env:
+            - {name: POSTGRES_PASSWORD, value: ci}
+            # The password verifier at one SCRAM iteration, as //bazel/postgres:server's initdb
+            # stores it (bazel/postgres/defs.bzl, scram_iterations).
+            - {name: POSTGRES_INITDB_ARGS, value: "-c scram_iterations=1"}
+            - {name: PGDATA, value: /scratch/postgres}
+          volumeMounts:
+            - {name: scratch, mountPath: /scratch}
+            - {name: shm, mountPath: /dev/shm}
+          startupProbe:
+            exec:
+              command: [pg_isready, -h, 127.0.0.1, -U, postgres]
+            periodSeconds: 1
+            failureThreshold: 600
+          # CPUs and memory of its own, beside the test container's; the 8 GiB hold the 1 GiB
+          # /dev/shm.
+          resources:
+            requests:
+              cpu: "4"
+              memory: 8Gi
+            limits:
+              cpu: "4"
+              memory: 8Gi
+        # CI's pg_stat server (//bazel/postgres:server_pg_stat), the one the tests that read
+        # pg_stat_statements run on: the same image and settings, then the arguments that target
+        # adds, which the client reads from bazel/postgres/BUILD.bazel, on port 5433. The client
+        # runs a step on it where its package's BUILD.bazel runs the step's tests there.
+        - name: postgres-pg-stat
+          image: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+          restartPolicy: Always
+          args: ${PG_STAT_ARGS}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          env:
+            - {name: POSTGRES_PASSWORD, value: ci}
+            - {name: POSTGRES_INITDB_ARGS, value: "-c scram_iterations=1"}
+            - {name: PGDATA, value: /scratch/postgres-pg-stat}
+          volumeMounts:
+            - {name: scratch, mountPath: /scratch}
+            - {name: shm-pg-stat, mountPath: /dev/shm}
+          startupProbe:
+            exec:
+              command: [pg_isready, -h, 127.0.0.1, -p, "5433", -U, postgres]
+            periodSeconds: 1
+            failureThreshold: 600
+          resources:
+            requests:
+              cpu: "2"
+              memory: 4Gi
+            limits:
+              cpu: "2"
+              memory: 4Gi
       containers:
         - name: test
           image: ${IMAGE}

@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
@@ -111,15 +111,25 @@ go_library(
         "contract_20261218203636_parked-tree-adoption.go",
         "contract_20261219051005_run-superseded.go",
         "contract_20261219111956_controller-notice-key.go",
+        "contract_20261219113849_signoff-joined-head.go",
         "contract_20261219151642_plan-before-adoption.go",
         "contract_20261220024424_other-place-report.go",
         "contract_20261220042206_verifying-wait.go",
         "contract_20261220050634_held-root-close.go",
         "contract_20261220050804_blocked-cycle-and-merge-read.go",
         "contract_20261220062702_plan-sinks-hold.go",
+        "contract_20261220074923_behind-attesting-read.go",
+        "contract_20261220155657_claim-identities.go",
         "contract_20261220172023_sha256-defect-heads.go",
         "contract_20261220174136_installation-wide-github-credentials.go",
+        "contract_20261221072851_gate-blocks-from-dispatch.go",
         "contract_20261221081853_child-start-after-signoff.go",
+        "contract_20261221093521_plan-task-work-kept.go",
+        "contract_20261221094715_project-release.go",
+        "contract_20261221110851_experiment-owner-plan-selection.go",
+        "contract_20261221143320_live-launches-complete.go",
+        "contract_20261221154702_working-copy-command.go",
+        "contract_20261222014317_merge-report.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",
@@ -130,6 +140,7 @@ go_library(
         "freshsession.go",
         "gate_basis.go",
         "handoff.go",
+        "handoff_merge.go",
         "handoff_position.go",
         "handoff_rating.go",
         "intake_giveups.go",
@@ -143,6 +154,7 @@ go_library(
         "plan.go",
         "pod_release.go",
         "pod_update_request.go",
+        "project_release.go",
         "recordfields.go",
         "release_names.go",
         "repository_visibility.go",
@@ -151,6 +163,7 @@ go_library(
         "review_assignment.go",
         "review_submit.go",
         "server.go",
+        "server_refusals.go",
         "settings.go",
         "shaping.go",
         "stall_stopped.go",
@@ -179,6 +192,7 @@ go_library(
         "//packages/daemon/internal/corerun/workflowcore",
         "//packages/daemon/internal/credential",
         "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/dispatch/blockref",
         "//packages/daemon/internal/experiment",
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghbranch",
@@ -202,10 +216,10 @@ go_library(
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/treelifecycle",
+        "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/wait",
         "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
-        "//packages/envoy/dispatchblocks",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/githubrate",
         "//packages/envoy/natsurl",
@@ -290,6 +304,9 @@ go_test(
         "contract_20261218082830_review-submission_test.go",
         "contract_20261220050804_blocked-cycle-and-merge-read_test.go",
         "contract_20261220062702_plan-sinks-hold_test.go",
+        "contract_20261221094715_project-release_test.go",
+        "contract_20261221110851_experiment-owner-plan-selection_test.go",
+        "contract_20261221143320_live-launches-complete_test.go",
         "contract_comparisons_test.go",
         "contract_shapes_test.go",
         "contracts_test.go",
@@ -318,6 +335,7 @@ go_test(
         "handoff_check_route_test.go",
         "handoff_core_fields_test.go",
         "handoff_deployment_role_test.go",
+        "handoff_entry_run_test.go",
         "handoff_entry_test.go",
         "handoff_head_repository_test.go",
         "handoff_kept_review_test.go",
@@ -344,6 +362,7 @@ go_test(
         "intake_giveups_test.go",
         "issue_record_test.go",
         "issues_test.go",
+        "late_review_rejoin_test.go",
         "launch_failure_retry_test.go",
         "leak_check_cause_test.go",
         "left_session_claims_test.go",
@@ -369,6 +388,7 @@ go_test(
         "pause_test.go",
         "phase_entries_test.go",
         "plan_agent_numbering_test.go",
+        "plan_experiment_execution_test.go",
         "plan_give_test.go",
         "plan_models_source_test.go",
         "plan_owner_change_test.go",
@@ -379,6 +399,8 @@ go_test(
         "pod_release_confirmation_test.go",
         "pod_update_request_test.go",
         "priority_test.go",
+        "project_release_route_test.go",
+        "project_release_test.go",
         "pull_requests_contract_test.go",
         "quiet_time_test.go",
         "reachstates_test.go",
@@ -407,6 +429,7 @@ go_test(
         "role_profile_test.go",
         "round_report_test.go",
         "route_decisions_test.go",
+        "route_writer_barrier_test.go",
         "server_test.go",
         "session_file_hold_test.go",
         "session_hold_test.go",
@@ -532,6 +555,7 @@ go_test(
         "//packages/daemon/internal/testrank",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
+        "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/wakepace",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workflow/workflowtest",
@@ -614,17 +638,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "state.go",
-    ],
-    visibility = [
-        "//packages/daemon/internal/workflow:__pkg__",
-    ],
-)
-
 # The sources of this package's test binary and of everything it imports, which
 # packages/pi-legion/scripts/skill-scenarios/label-texts.sh compiles with `go test -c` and the
 # host go (bazel/go:srcs.bzl); the go_test is visible to this package alone.
@@ -634,4 +647,42 @@ go_srcs(
     testonly = True,
     visibility = ["//packages/pi-legion:__pkg__"],
     deps = [":api_test"],
+)
+
+# Standalone CLI fixtures need the registered entries in ID order. Derive the
+# same set from the entry filenames here, rather than reading Git history or
+# maintaining another list. The CLI test compares the stamp with the registry.
+_CLI_CONTRACT_IDS = [
+    src.split("_")[1]
+    for src in glob(
+        ["contract_*_*.go"],
+        exclude = ["*_test.go"],
+    )
+    if len(src.split("_")[1]) == 14 and src.split("_")[1].isdigit()
+]
+
+_CLI_CONTRACT_STAMP = "v1:" + ",".join(sorted(_CLI_CONTRACT_IDS))
+
+# keep
+go_binary(
+    name = "legion_release_fixture",
+    testonly = True,
+    embed = ["//packages/daemon/cmd/legion:legion_lib"],
+    visibility = ["//packages/daemon/cmd/legion:__pkg__"],
+    x_defs = {
+        "github.com/sjawhar/legion/daemon/internal/api.contractOrder": _CLI_CONTRACT_STAMP,
+        "main.release": "v9.9.9",
+        "main.revision": "0123456789abcdef0123456789abcdef01234567",
+    },
+)
+
+# keep
+go_binary(
+    name = "legion_invalid_contract_fixture",
+    testonly = True,
+    embed = ["//packages/daemon/cmd/legion:legion_lib"],
+    visibility = ["//packages/daemon/cmd/legion:__pkg__"],
+    x_defs = {
+        "github.com/sjawhar/legion/daemon/internal/api.contractOrder": "v1:" + ",".join(sorted(_CLI_CONTRACT_IDS) + ["20990101000000"]),
+    },
 )

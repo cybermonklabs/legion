@@ -250,7 +250,7 @@ var progressModProgressCloseCx = leanlink.NewTheorems("../../lean", "Cores.Workf
 	"Workflow.Progress.Close.Cx.closeCx_static",
 	"Workflow.Progress.Close.Cx.cx_mergeAtClosedPull",
 	"Workflow.Progress.Close.Cx.factKeepsProgress_false",
-	"Workflow.Progress.Close.Cx.pullMoved_answer_refused",
+	"Workflow.Progress.Close.Cx.pullMoved_answer_taken",
 	"Workflow.Progress.Close.Cx.cx_finishedAttesterOnMain",
 	"Workflow.Progress.Close.Cx.cx_ownAttestationStale",
 	"Workflow.Progress.Close.Cx.gate_cycle",
@@ -275,8 +275,8 @@ func TestLean_Progress_Close_Cx_factKeepsProgress_false(t *testing.T) {
 	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.factKeepsProgress_false")
 }
 
-func TestLean_Progress_Close_Cx_pullMoved_answer_refused(t *testing.T) {
-	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.pullMoved_answer_refused")
+func TestLean_Progress_Close_Cx_pullMoved_answer_taken(t *testing.T) {
+	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.pullMoved_answer_taken")
 }
 
 func TestLean_Progress_Close_Cx_cx_finishedAttesterOnMain(t *testing.T) {
@@ -1458,7 +1458,6 @@ var progressModProgressStalls = leanlink.NewTheorems("../../lean", "Cores.Workfl
 	"Workflow.Progress.Stalls.finishedAttester_stalls",
 	"Workflow.Progress.Stalls.pullMoved_stalls",
 	"Workflow.Progress.Stalls.approvalNotAtHead_stalls",
-	"Workflow.Progress.Stalls.attestHeadScope_stalls",
 	"Workflow.Progress.Stalls.mergeMissingHead_stalls",
 	"Workflow.Progress.Stalls.workNotStanding_stalls",
 	"Workflow.Progress.Stalls.headsUnrecorded_stalls",
@@ -1492,10 +1491,6 @@ func TestLean_Progress_Stalls_pullMoved_stalls(t *testing.T) {
 
 func TestLean_Progress_Stalls_approvalNotAtHead_stalls(t *testing.T) {
 	progressModProgressStalls.Check(t, "Workflow.Progress.Stalls.approvalNotAtHead_stalls")
-}
-
-func TestLean_Progress_Stalls_attestHeadScope_stalls(t *testing.T) {
-	progressModProgressStalls.Check(t, "Workflow.Progress.Stalls.attestHeadScope_stalls")
 }
 
 func TestLean_Progress_Stalls_mergeMissingHead_stalls(t *testing.T) {

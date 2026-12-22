@@ -29,8 +29,9 @@ const testBoundMargin = 30 * time.Second
 // boundByTheDeadline gives every bound legion registers with programbound, each beside its
 // declaration, what is left of deadline less 30 s when its wait starts, in this process and in
 // each run of this binary as `legion` whose environment is this process's own (testDeadlineEnv),
-// which legionBuild also links into the `legion` it builds. TestMain passes it this binary's own
-// deadline (testwait.BinaryDeadline). Each product bound fits the real program or service, and
+// and the standalone fixture, which reads the same deadline from its sidecar file.
+// TestMain supplies this binary's deadline (testwait.BinaryDeadline).
+// Each product bound fits the real program or service, and
 // none is what a test here reads: each is all the time a stand-in has to start and answer, and a
 // loaded machine makes starts slow. At a box load of about 1,100 a git behind a one-line script
 // ran out ghroute.GitReadBound's 30 s in TestGhRepoGitConfigRefusalWithNoGitOrAnOldGit, and at a

@@ -78,8 +78,9 @@ go_test(
 # it in their data, so a change to an input of the image reaches them). ci-shared-image: as with
 # //packages/envoy:smoke_image, no route selects it as a test of its own, so that leg builds it
 # once, where a part that held it would build it again in its ordinary run. Its data are the
-# Dockerfile, its .dockerignore, its one COPY source (packages/envoy, by its tree) and the smoke
-# image it builds on.
+# Dockerfile, its .dockerignore, its one COPY source (packages/envoy as the context keeps it, by its
+# context_tree: every file but the Go test files and testdata, which the .dockerignore drops too)
+# and the smoke image it builds on.
 # keep
 step_test(
     name = "heldport_image",
@@ -101,8 +102,8 @@ step_test(
     data = [
         "Dockerfile",
         "Dockerfile.dockerignore",
+        "//packages/envoy:context_tree",
         "//packages/envoy:smoke_image",
-        "//packages/envoy:tree",
     ],
     deadline = 900,
     env = {"BUILDX_METADATA_PROVENANCE": "disabled"},

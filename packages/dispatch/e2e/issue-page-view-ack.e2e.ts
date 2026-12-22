@@ -10,7 +10,7 @@ import { gotoIssue, presetChooser, presetMenuItem, presetToggle } from "./issue-
 import { withIssuePage } from "./issue-page-option";
 import { TIMED_VIEWS, viewRows, watchViewAcknowledgment } from "./issue-page-view-ack";
 import { expect, test } from "./test";
-import { expectLoadSettled, watchApiRequests } from "./traffic";
+import { expectQueriesSettled, watchApiRequests } from "./traffic";
 import { asUser } from "./users";
 
 const TIMING_VARIANTS = [
@@ -69,9 +69,10 @@ async function checkViewSwitch(
         const target = page.locator(`[data-${preset}-body]`);
         const rows = target.locator("[data-node-row]");
         const traffic = watchApiRequests(page);
-        await gotoIssue(page, presetPath(seeded.key, preset));
-        await expectLoadSettled(traffic);
-        await expect.poll(() => rows.count()).toBeGreaterThan(0);
+        await expectQueriesSettled(page, traffic, async () => {
+          await gotoIssue(page, presetPath(seeded.key, preset));
+          await expect.poll(() => rows.count()).toBeGreaterThan(0);
+        });
         // A phone choice returns the focus to its chooser. Read the initial view in that same
         // state, so rows that close their body on focus leaving are compared like for like.
         if (phone) {
@@ -85,9 +86,10 @@ async function checkViewSwitch(
         expect(expected.filter((row) => row.stop === 0)).toHaveLength(1);
 
         const planTraffic = watchApiRequests(page);
-        await gotoIssue(page, presetPath(seeded.key, "plan"));
-        await expectLoadSettled(planTraffic);
-        await expect(page.locator("[data-plan-body] [data-node-row]").first()).toBeVisible();
+        await expectQueriesSettled(page, planTraffic, async () => {
+          await gotoIssue(page, presetPath(seeded.key, "plan"));
+          await expect(page.locator("[data-plan-body] [data-node-row]").first()).toBeVisible();
+        });
         await expect(page.locator('[data-plan-body] [data-node-row][tabindex="0"]')).toBeFocused();
         if (phone) await presetChooser(page).click();
         const control = phone ? presetMenuItem(page, preset) : presetToggle(page, preset);

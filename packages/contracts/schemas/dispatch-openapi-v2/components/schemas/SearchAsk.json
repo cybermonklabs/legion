@@ -5,7 +5,7 @@
       "$ref": "#/components/schemas/AskAnswerWithTrees"
     },
     "resolution": {
-      "$ref": "#/components/schemas/AskResolution"
+      "$ref": "#/components/schemas/AskResolutionWithTrees"
     },
     "state": {
       "enum": [
