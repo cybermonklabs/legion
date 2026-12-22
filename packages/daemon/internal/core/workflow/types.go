@@ -69,7 +69,6 @@ type State struct {
 	Generation  int64
 	Owner       string
 	Lingers     bool
-	MergerOwed  bool
 	Receipts    []MergerReceipt
 	Attests     bool
 	Evidence    []Attestation
@@ -103,6 +102,7 @@ type State struct {
 	OpenRuns        []OpenRun
 	TreeWaits       bool
 	MergeCannotLand bool
+	MergerOwed      []MergerDebt
 
 	// AwaitingPerson says the issue's root waits on a person before its first step
 	// (record.Issue.Awaiting), and OwnState is the issue's own state (record.Issue.OwnState: "",

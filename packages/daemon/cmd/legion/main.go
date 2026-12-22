@@ -274,13 +274,14 @@ func pluginsLine(cfg config.Config) string {
 // NATS_DAEMON_SERVICE_TOKEN_FILE in its place, is set, never the token.
 // Right after it comes one line per loader warning (config.Config.Warnings) — a key the file
 // still sets that this daemon no longer reads, whether a project sets it or the file does at its
-// top level — in the words boot logs it with: what the key would have been refused for, and what
-// to change. A deprecation is the first thing an operator reads that way, and the exit stays 0,
-// since such a key is ignored and never refused. Then one line per warning boot logs of what the
-// file configures that the daemon takes and warns of (daemon.CheckStart): under kubernetes, an
-// operator pod volume named as the slot volume of an agent an issue's plan can name beside its
-// role's own, such as `state-implementer-2` (sandbox.PodVolumeWarnings), so the exit stays 0
-// there too.
+// top level, and a project's `default_steps` that leave the work of its task with no step that
+// attests it — in the words boot logs it with: what the key or the steps would have been refused
+// for, and what to change. A deprecation is the first thing an operator reads that way, and the
+// exit stays 0, since such a key is ignored and such steps taken, never refused. Then one line per
+// warning boot logs of what the file configures that the daemon takes and warns of
+// (daemon.CheckStart): under kubernetes, an operator pod volume named as the slot volume of an
+// agent an issue's plan can name beside its role's own, such as `state-implementer-2`
+// (sandbox.PodVolumeWarnings), so the exit stays 0 there too.
 // Then per project, in key order: one line naming its `production_check` and what the word
 // decides (productionCheckLine), so an operator reads back which projects open a production
 // check at a merge, one naming its `default_steps` (defaultStepsLine), so an operator reads back
@@ -836,7 +837,10 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 // issue nobody has finished for (api.Admission.Blocked), the ones it has still to start and the
 // ones it started that gave their slot back for the wait: how many, and each by
 // issue with what it waits on, in the state's own key order. Nothing here is the daemon's to
-// clear — a blocker is finished in Dispatch by a person — so the line names them and stops.
+// clear — a blocker is finished in Dispatch by a person — so the line names them and stops. An
+// issue in a blocked_by cycle (api.BlockedIssue.Cycle) is named with ` cycle <issue>` after what
+// it waits on, as the plugin's `read_state` summary names it: no wait of the two ends such a
+// cycle by itself, only a person's act.
 func blockedSummary(blocked []api.BlockedIssue) string {
 	if len(blocked) == 0 {
 		return "blocked on Dispatch links: none"
@@ -844,6 +848,9 @@ func blockedSummary(blocked []api.BlockedIssue) string {
 	waits := make([]string, len(blocked))
 	for i, issue := range blocked {
 		waits[i] = issue.Issue + " waits on " + strings.Join(issue.BlockedBy, ", ")
+		if issue.Cycle != "" {
+			waits[i] += " cycle " + issue.Cycle
+		}
 	}
 	return fmt.Sprintf("blocked on Dispatch links: %d — %s", len(blocked), strings.Join(waits, "; "))
 }

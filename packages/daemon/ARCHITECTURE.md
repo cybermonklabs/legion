@@ -98,6 +98,11 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   An unnamed return from a non-attesting step goes to the first.
   The last implementation step's agent does the retro.
   For a task with no implementation step, the owner does it.
+  Each implementation task needs attestation: a testing or review step after its last implementation step, or such a step in a non-implementing task that needs it directly or through other non-implementing tasks.
+  The owner's sign-off does not attest the work.
+  The engine moves an implementation task to done only after its attesting steps pass, so the workflow refuses new or newly unattested tasks when it records a plan version under the fact lock.
+  The workflow logs a refusal as `plan_refused_unattested` and takes an unchanged task that the plan in force already left unattested with a `plan_would_refuse` warning.
+  The engine and the plan check share `plan.StepAttests`.
 
 - The tasks of an issue each keep their own state, and independent tasks run at the same time, each in a working copy of its own; the issue's phase sums up where its tasks stand rather than naming one task its only work.
   A task that needs others joins their work before its first step starts.

@@ -567,7 +567,7 @@ func verifying() State {
 	return with(atRetro(), func(s *State) {
 		s.Tasks[0].At = 6
 		s.Tasks[0].State = TaskVerifying
-		s.MergerOwed = true
+		s.MergerOwed = []MergerDebt{{Task: "a", Entry: 1}}
 		s.PullRequest.State = PullRequestMerged
 		s.Runs = append(s.Runs, run(6, Merger, cMerger, 1))
 	})
@@ -656,7 +656,7 @@ func sequences() []sequence {
 	mergerWithBody.Key, mergerWithBody.Body = "merger-body", "{}"
 	mergingTask := with(verifying(), func(s *State) {
 		s.Tasks[0].State = TaskRunning
-		s.MergerOwed = false
+		s.MergerOwed = nil
 		s.PullRequest.State = PullRequestOpen
 	})
 	leftReviewer := with(atReviewing("", ""), func(s *State) {
@@ -1604,7 +1604,7 @@ func sequences() []sequence {
 						Completed: 300, Rating: 4, Reason: "fit"})
 					s.MovedAt = 300
 					s.Tasks[0].At, s.Tasks[0].State = 6, TaskVerifying
-					s.MergerOwed = true
+					s.MergerOwed = []MergerDebt{{Task: "a", Entry: 1}}
 					s.LastEffect = 4
 				}), []Effect{finished(1, "a", 5, Implementer, Retro, "retro", ""),
 					{ID: 2, Kind: EffectTakeMerge, Step: StepRecord{Task: "a", Place: 6, Role: Merger, Claim: cMerger}, Merge: PullRequestKey{Repo: "acme/widgets", Number: 12}},
