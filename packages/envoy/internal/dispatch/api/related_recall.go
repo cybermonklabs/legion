@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -307,7 +308,7 @@ func recallOldKeywordSearch(ctx context.Context, srv *server, project, text stri
 	if nodes == 0 {
 		return nil, nil
 	}
-	response, err := srv.runKeywordSearch(ctx, searchParameters{text: query, project: project, limit: suggestionSearchDepth, viewer: everyProjectViewer}, searchStatementBound)
+	response, err := srv.runKeywordSearch(ctx, searchParameters{text: query, project: project, limit: suggestionSearchDepth, viewer: *model.ServerViewer}, searchStatementBound)
 	return response.Results, err
 }
 
@@ -323,7 +324,7 @@ func recallNewSearch(ctx context.Context, srv *server, project string, picked re
 	if picked.NoLexemes || len(picked.Terms) == 0 {
 		return nil, nil
 	}
-	response, err := srv.relatedSearch(ctx, srv.deps.Store.Pool, relatedKeywordStatement, project, everyProjectViewer, picked, nil, false)
+	response, err := srv.relatedSearch(ctx, srv.deps.Store.Pool, relatedKeywordStatement, project, *model.ServerViewer, picked, nil, false)
 	return response.Results, err
 }
 

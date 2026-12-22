@@ -2,9 +2,16 @@ load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//packages/envoy/internal/dispatch:measurement.bzl", "measurement_library")
 load(":counted-walk.bzl", "counted_walk_binary")  # keep
 
 # gazelle:build_tags basebuild
+# gazelle:build_tags testhooks
+
+# These sources are owned by the explicitly declared operator library below.
+# gazelle:exclude related_terms_refresh_measurement.go
+# gazelle:exclude search_split_measure.go
+# gazelle:exclude statement_measurement.go
 
 _MEASUREMENT_ONLY_SRCS = [
     "related_terms_refresh_measurement.go",
@@ -145,7 +152,7 @@ go_library(
 # Only the operator command enables testhooks and the SQL measurement runner. Ordinary API tests
 # continue to share the frozen statements and non-measurement fixture helpers through :api.
 # keep
-go_library(
+measurement_library(
     name = "api_measurement",
     srcs = _MEASUREMENT_ONLY_SRCS,
     embed = [":api"],

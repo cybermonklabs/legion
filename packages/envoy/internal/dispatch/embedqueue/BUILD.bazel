@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//packages/envoy/internal/dispatch:measurement.bzl", "measurement_library")
 
 # These sources are compiled only for the operator command and the test fixtures.
 # gazelle:exclude coverage_comparison.go
@@ -47,7 +48,7 @@ go_library(
 # Compiles the live package and the measurement entry points together, so a measurement can
 # call the same private statements as Dispatch without adding an API to the production target.
 # keep
-go_library(
+measurement_library(
     name = "coverage_measure_lib",
     srcs = [
         "coverage_comparison.go",
@@ -82,10 +83,10 @@ go_test(
         "active_test.go",
         "call_bound_test.go",
         "commit_chunks_test.go",
-        "coverage_counts_test.go",
         "coverage_comparison.go",  # keep
         "coverage_corpus.go",  # keep
         "coverage_corpus_test.go",
+        "coverage_counts_test.go",
         "coverage_embedder_change_test.go",
         "coverage_foreign_rows_test.go",
         "coverage_oracle_test.go",
@@ -136,7 +137,6 @@ go_test(
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/pglisten",
-        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",

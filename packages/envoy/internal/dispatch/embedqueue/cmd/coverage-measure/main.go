@@ -29,7 +29,10 @@ func run(args []string) error {
 		fmt.Println(usage)
 		return nil
 	}
-	if len(args) == 0 || (args[0] != "scale" && args[0] != "reads") {
+	if len(args) == 0 {
+		return errors.New("--database-url is required; " + usage)
+	}
+	if args[0] != "scale" && args[0] != "reads" {
 		return errors.New(usage)
 	}
 	mode := args[0]

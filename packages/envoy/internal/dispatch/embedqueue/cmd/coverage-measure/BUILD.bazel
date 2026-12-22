@@ -1,10 +1,20 @@
-load("//bazel/go:defs.bzl", "go_binary")
+load("//bazel/go:defs.bzl", "go_binary", "go_library")
+
+# gazelle:resolve go github.com/sjawhar/envoy/internal/dispatch/embedqueue //packages/envoy/internal/dispatch/embedqueue:coverage_measure_lib
+
+go_library(
+    name = "coverage-measure_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/embedqueue/cmd/coverage-measure",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/dispatch/embedqueue:coverage_measure_lib",
+        "//packages/envoy/pgdsn",
+    ],
+)
 
 go_binary(
     name = "coverage-measure",
-    srcs = ["main.go"],
-    deps = [
-        "//packages/envoy/internal/dispatch/embedqueue:coverage_measure_lib",  # keep
-        "//packages/envoy/pgdsn",
-    ],
+    embed = [":coverage-measure_lib"],
+    visibility = ["//packages/envoy:__subpackages__"],
 )

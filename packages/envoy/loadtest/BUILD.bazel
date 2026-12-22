@@ -1,6 +1,11 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 
+# The dedicated PostgreSQL target below owns these test sources.
+# gazelle:exclude loopseed_db_test.go
+# gazelle:exclude replay_seed_db_test.go
+# gazelle:exclude seed_db_fixture_test.go
+
 go_library(
     name = "loadtest_lib",
     srcs = [
@@ -186,6 +191,7 @@ go_test(
     ],
 )
 
+# keep
 go_test(
     name = "loadtest_seed_db_test",
     srcs = [

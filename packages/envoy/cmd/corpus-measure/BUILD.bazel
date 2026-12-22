@@ -1,15 +1,18 @@
-load("//bazel/go:defs.bzl", "go_binary")
+load("//bazel/go:defs.bzl", "go_binary", "go_library")
 
-go_binary(
-    name = "corpus-measure",
+# gazelle:build_tags testhooks
+# gazelle:resolve go github.com/sjawhar/envoy/internal/dispatch/api //packages/envoy/internal/dispatch/api:api_measurement
+
+go_library(
+    name = "corpus-measure_lib",
     srcs = [
         "main.go",
         "search_latency.go",
     ],
-    gotags = ["testhooks"],  # keep
     importpath = "github.com/sjawhar/envoy/cmd/corpus-measure",
+    visibility = ["//visibility:private"],
     deps = [
-        "//packages/envoy/internal/dispatch/api:api_measurement",  # keep
+        "//packages/envoy/internal/dispatch/api:api_measurement",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/events",
@@ -19,4 +22,11 @@ go_binary(
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/pgdsn",
     ],
+)
+
+go_binary(
+    name = "corpus-measure",
+    embed = [":corpus-measure_lib"],
+    gotags = ["testhooks"],  # keep
+    visibility = ["//visibility:public"],
 )
