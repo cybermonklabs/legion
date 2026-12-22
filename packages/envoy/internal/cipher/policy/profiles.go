@@ -1008,7 +1008,7 @@ func (p Profiles) proxyRules(secrets map[string]Secret) proxyrules.Rules {
 	bindings = append(bindings, rules.Names...)
 	for _, name := range names {
 		secret := secrets[name]
-		bindings = append(bindings, proxyrules.Binding{Name: name, Kind: secret.Proxy, Way: secret.Way, Allow: secret.ProxyAllow()})
+		bindings = append(bindings, proxyrules.Binding{Name: name, Kind: secret.Proxy, Way: secret.Way})
 	}
 	rules.Names = bindings
 	return rules
