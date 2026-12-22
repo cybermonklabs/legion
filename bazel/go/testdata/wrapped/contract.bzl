@@ -92,7 +92,7 @@ def wrapper_contract_tests():
     )
     go_test_part(name = "part_test", of = "pipeline_test", args = _run("TestNoTools"))
     go_test_part(name = "part_tools_test", of = "pipeline_test", args = _run("TestTools"), check = ":check", tools = ["go"])
-    go_test_part(name = "full_deadline_test", of = "pipeline_test", args = _run("TestFullDeadline"), deadline = 480)
+    go_test_part(name = "full_deadline_test", of = "pipeline_test", size = "large", args = _run("TestFullDeadline"), deadline = 480)
     go_test_part(name = "no_deadline_part_test", of = "pipeline_test", args = _run("TestNoDeadline"), deadline = 0)
     go_test(name = "plain_test", size = "small", srcs = ["pipeline_test.go"], args = _run("TestNoDeadline"), env = _USER_ENV)
     go_test(name = "no_deadline_test", size = "small", srcs = ["pipeline_test.go"], args = _run("TestTools"), check = ":check", env = _USER_ENV, target_compatible_with = _LINUX, tools = ["go"])
