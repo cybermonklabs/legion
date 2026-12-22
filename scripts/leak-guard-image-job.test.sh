@@ -70,6 +70,21 @@ if ! command -v python3 > /dev/null 2>&1; then
   exit 1
 fi
 
+# Plant the byte-forwarding regression only for the split-line case. Mutate a disposable copy;
+# the e2e entry point and its probe in the checkout remain unchanged.
+readonly split_harness="$temporary_dir/leak-guard-image-job.sh"
+cp "$(dirname "$harness")/leak-guard-image-probe.sh" "$temporary_dir/"
+python3 - "$harness" "$split_harness" <<'PY'
+from pathlib import Path
+import sys
+
+text = Path(sys.argv[1]).read_text()
+buffered = r'''while IFS= read -r line; do printf "%s\n" "$line"; done'''
+if text.count(buffered) != 1:
+    sys.exit("control: expected exactly one watch line buffer")
+Path(sys.argv[2]).write_text(text.replace(buffered, "cat"))
+PY
+
 mkdir -p "${temporary_dir}/bin"
 cat > "$stand_in" << 'STAND_IN'
 #!/usr/bin/env python3
@@ -807,12 +822,14 @@ run_case() {
   printf '%s\n' "$scenario" > "$dir/state/scenario.json"
   touch "$dir/state/calls" "$dir/state/created" "$dir/state/deleted" "$dir/state/refused"
   status=0
+  local chosen=$harness
+  [[ "$scenario" != *'"split_lines": true'* ]] || chosen=$split_harness
   (
     cd "$dir"
     unset LEAK_GUARD_NODE_SELECTOR
     export KUBECONFIG="$kubeconfig" LEAK_GUARD_TEST_STATE="$dir/state" TMPDIR="$dir/tmp"
     export PATH="${temporary_dir}/bin:$PATH"
-    exec timeout -k 10 120 bash "$harness" --namespace builds --node-selector example.com/class=stand-in "$@"
+    exec timeout -k 10 120 bash "$chosen" --namespace builds --node-selector example.com/class=stand-in "$@"
   ) > "$dir/out" 2>&1 < /dev/null || status=$?
 }
 
