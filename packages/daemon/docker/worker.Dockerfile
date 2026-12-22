@@ -2950,3 +2950,22 @@ USER 1000:1000
 # --claude-root /opt/legion/claude-envoy --claude-code-pin /opt/legion/claude-code
 # --skip-agent-models` work.
 ENTRYPOINT ["legion"]
+
+# This release artifact overlays Legion's tooling on the Linux host's Lean environment.
+# Keep the paths and ownership in sync with the worker and the Linux host's image probe.
+FROM scratch AS linux-host-tooling
+LABEL org.opencontainers.image.source="https://github.com/cybermonklabs/legion"
+COPY --from=runtime --parents \
+    /usr/local/bin /opt/omp /opt/codegraph /opt/node /opt/language-servers /opt/go \
+    /opt/bazelisk /opt/aws-cli /opt/legion/bin /opt/legion/lib/kubectl-incluster \
+    /opt/legion/githooks /usr/share/doc/legion /
+COPY --from=runtime --parents --chown=0:0 \
+    /opt/legion/pi-envoy /opt/legion/pi-legion /opt/legion/claude-envoy /opt/legion/claude-code /
+COPY --from=runtime --chown=1000:1000 /home/legion /home/legion
+COPY --from=runtime --parents --chown=0:0 --chmod=0644 \
+    /usr/lib/postgresql/18/lib/pg_textsearch.so \
+    /usr/share/postgresql/18/extension/pg_textsearch.control \
+    /usr/share/postgresql/18/extension/pg_textsearch--*.sql /
+
+# Keep the unqualified build on the worker image, not the tooling artifact.
+FROM runtime AS worker

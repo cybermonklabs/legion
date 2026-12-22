@@ -708,6 +708,14 @@ PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
         "but gh's three for attestations none of which passes the terms, or on a failed labels "
         "read, so a read it cannot make never reads as an image to keep.",
     ),
+    (
+        ".github/workflows/worker-image.yaml",
+        "build",
+        "steps.kept_tooling.outputs.digest == ''",
+        "the Linux host tooling target uses the same worker-image-keep-tag.sh verification "
+        "as the worker, on its separate sha-<commit>-linux-host-tooling tag. Reuse of the worker "
+        "never skips building missing tooling. A probe reads neither tag and still builds both.",
+    ),
 ]
 gate_excusals: list[str] = []
 gate_matches: dict[tuple[str, str, str, str], set[str]] = {}
@@ -1776,6 +1784,7 @@ BUILD_PLUMBING_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
             'echo "version_label=$version_label"',
             'echo "release_version=$release_version"',
             'echo "tags=${IMAGE}:sha-${short}"',
+            'echo "tooling_tag=${IMAGE}:sha-${short}-linux-host-tooling"',
             '} >> "$GITHUB_OUTPUT"',
         ),
         "computes the image's tags and labels from the built commit and the caller's "
@@ -1787,11 +1796,13 @@ BUILD_PLUMBING_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
         ".github/workflows/worker-image.yaml", "build", "record",
         (
             'test -n "$DIGEST"',
+            'test -n "$TOOLING_DIGEST"',
             'REF="${IMAGE}@${DIGEST}"',
             '{',
             'echo "image=$IMAGE"',
             'echo "digest=$DIGEST"',
             'echo "ref=$REF"',
+            'echo "tooling_digest=$TOOLING_DIGEST"',
             '} >> "$GITHUB_OUTPUT"',
             '{',
             'echo "### Worker image"',
@@ -1801,6 +1812,8 @@ BUILD_PLUMBING_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
             'echo "Tag: \\`$TAG\\`"',
             'echo',
             'echo "Pin \\`runtime.kubernetes.image\\` to the digest reference above; the daemon refuses a tag."',
+            'echo',
+            'printf \'Linux host tooling: `%s@%s`\\n\' "$IMAGE" "$TOOLING_DIGEST"',
             '} >> "$GITHUB_STEP_SUMMARY"',
         ),
         "publishes the digest the build step pushed, or the one the kept step read under the "
