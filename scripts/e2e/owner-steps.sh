@@ -35,7 +35,7 @@
 #     The row check passes before plan_steps, plan_tasks and issue_plans are deleted from that issue.
 #     The same check then fails, naming its issue_plans rows as [].
 #   - control-refused: a plan whose task a names `implementer checker` is refused 409 PLAN_REFUSED
-#     with the reason that no deployment and no plan defines the role checker, naming task a;
+#     because neither Legion, the plan nor the repository's .legion/roles defines checker;
 #   - control-no-plan-rows: the fourth issue is given the plan `implementer reviewer`, and its rows
 #     are deleted before its gate opens; it starts a planner, and the check of
 #     walk-implementer-reviewer fails on it;

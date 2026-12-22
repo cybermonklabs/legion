@@ -56,7 +56,7 @@ Each package below belongs to one part or is shared by several; its line names t
   Those points run as `core_point` outbox rows on a lane of their own, on the core's clock, so no start or notice delays them.
   Each core has an exact Lean copy (`internal/core/lean`) in which its theorems are proved, and a `leancopy` build compares the Go step with the copy after each event.
 
-- `packages/envoy/ARCHITECTURE.md`: the Go module of the Envoy listener, the Dispatch server and the secrets broker, three servers released in one image, with the Pulumi components that deploy them in its separate `infra/` module.
+- `packages/envoy/ARCHITECTURE.md`: the Go module of the Envoy listener, the Dispatch server and the secrets broker, three servers released in one image, with the Pulumi components that deploy them in its separate `infra/` module and its pinned AWS provider build.
 
 - `packages/dispatch/ARCHITECTURE.md`: Dispatch's web app, in React, which the Dispatch server serves.
 
