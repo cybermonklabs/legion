@@ -201,45 +201,32 @@ func TestAnActivationWhoseTopicKeyReadAnswersNoMessageIsUnavailable(t *testing.T
 // the session's head keys. A read of that filter that answers "no message" below a head the bucket
 // still holds proves no head absent: the second context's registration, whose read of the heads
 // misses the first context's activation, answers unavailable and writes nothing, rather than
-// activating the transfer again, and is ordinary once the heads read again.
+// activating the transfer again, and is ordinary once the heads read again. That holds when the
+// read of the session's newest head answers "no message" too: only the subject listing of the
+// session's heads could then end the read, and it lists them.
 func TestARegistrationWhoseSessionHeadsReadAnswersNoMessageIsUnavailable(t *testing.T) {
-	sessionHeadsMissed(t, false)
-}
-
-// The miss holds when the read's bounded re-read, the session's newest head, answers "no message"
-// too: only the subject listing of the session's heads could end the read, and it lists them.
-func TestARegistrationWhoseSessionHeadsAndNewestHeadReadsAnswerNoMessageIsUnavailable(t *testing.T) {
-	sessionHeadsMissed(t, true)
-}
-
-// sessionHeadsMissed registers a second context while every read of the session's heads from a
-// sequence answers "no message", and, with newest, the read of the session's newest head too.
-func sessionHeadsMissed(t *testing.T, newest bool) {
-	t.Helper()
-	const sid = "ses_absent_session_head"
-	r := newRig(t, rigConfig{sessions: []string{sid}})
-	a, histories, _ := startGate(r)
-	g := &gate{t: t, r: r, a: a, histories: histories, sid: sid, keyState: native.TransferOpen}
-	transferID := id.New()
-	histories.Set(sid, moved(t, transferID))
-	key := g.put(g.key(native.TransferOpen, transferID, ""))
-	first, answer := g.register(0, nil)
-	g.activation(first, answer, key)
-	heads := "$KV." + native.ContextRecordsBucket + "." + native.ContextHeadKeyToken + "." + sid + ".*"
-	newestMissed := &atomic.Int64{}
-	missed, restore := missPinnedReads(t, a, func(read bus.StreamRead) bool {
-		return read.Stream == catchuptest.ContextRecordsStream && read.Subject == heads && missedRead(read, 0, newest, newestMissed)
+	eachMiss(t, func(t *testing.T, newest bool) {
+		const sid = "ses_absent_session_head"
+		r := newRig(t, rigConfig{sessions: []string{sid}})
+		a, histories, _ := startGate(r)
+		g := &gate{t: t, r: r, a: a, histories: histories, sid: sid, keyState: native.TransferOpen}
+		transferID := id.New()
+		histories.Set(sid, moved(t, transferID))
+		key := g.put(g.key(native.TransferOpen, transferID, ""))
+		first, answer := g.register(0, nil)
+		g.activation(first, answer, key)
+		heads := "$KV." + native.ContextRecordsBucket + "." + native.ContextHeadKeyToken + "." + sid + ".*"
+		missed, restore := missPinnedReads(t, a, subjectMisses(t, catchuptest.ContextRecordsStream, heads, 0, newest))
+		second, answer := g.register(1, nil)
+		if missed.Load() == 0 {
+			t.Fatalf("the second registration, answered %+v, read none of the session's heads", answer)
+		}
+		g.refused(second, answer, listenerwire.CatchupRefusalUnavailable)
+		restore()
+		second, answer = g.register(1, nil)
+		ordinaryRegistration(t, r, second, "the second registration once the heads read again", answer)
+		if activated := activationsOf(r, transferID, first, second); len(activated) != 1 || activated[0] != first.ctx {
+			t.Fatalf("the contexts %v hold the activation of transfer %s, want the first, %s, alone", activated, transferID, first.ctx)
+		}
 	})
-	second, answer := g.register(1, nil)
-	if missed.Load() == 0 {
-		t.Fatalf("the second registration, answered %+v, read none of the session's heads", answer)
-	}
-	requireNewestMissed(t, newest, newestMissed, "the session's heads")
-	g.refused(second, answer, listenerwire.CatchupRefusalUnavailable)
-	restore()
-	second, answer = g.register(1, nil)
-	ordinaryRegistration(t, r, second, "the second registration once the heads read again", answer)
-	if activated := activationsOf(r, transferID, first, second); len(activated) != 1 || activated[0] != first.ctx {
-		t.Fatalf("the contexts %v hold the activation of transfer %s, want the first, %s, alone", activated, transferID, first.ctx)
-	}
 }
