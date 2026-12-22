@@ -641,7 +641,7 @@ test("a keyboard move into a collapsed rail that the server refuses gives the fo
   }
 });
 
-// Another tab's Hide Icebox & Done draws Icebox as a rail while the focus stays here, on a card
+// Another tab's Hide Icebox and Done draws Icebox as a rail while the focus stays here, on a card
 // a keyboard move put in Icebox and whose answer is still out. The card's node goes away and
 // the focus goes to the rail, as it does for a card moved into a collapsed rail.
 test("Icebox hidden while a keyboard move's card stands in it gives the focus to its rail", async () => {
@@ -677,33 +677,46 @@ test("a keyboard move refused under the rule keeps its focus through the questio
   const user = userEvent.setup();
   const statusChanges = answerTheQuestion(async () => fixtureAnswer("changed"));
   const patchIssue = answerIssuePatches()
-    .mockRejectedValueOnce(fixtureRefusal("conflict"))
-    .mockResolvedValue({ ...patched, key: "CORE-2", status: "in_progress" });
-  const { cleanup, listIssues } = renderBoard({}, undefined, parentIssues);
+    .mockRejectedValueOnce(
+      new ApiError(409, {
+        code: "PARENT_STATUS_CONFLICT",
+        error: "A closed issue has no open issue below it.",
+        issues: [
+          { key: "CORE-5", relation: "descendant", status: "backlog", title: "Open grandchild" },
+        ],
+      })
+    )
+    .mockResolvedValue({ ...patched, key: "CORE-2", status: "done" });
+  const { cleanup, listIssues } = renderBoard({}, true, parentIssues);
   try {
     const board = await screen.findByRole("region", { name: "Project board" });
-    const todo = within(board).getByRole("region", { name: "Todo" });
-    act(() => within(todo).getByRole("article", { name: "CORE-2 Bravo" }).focus());
+    const retro = within(board).getByRole("region", { name: "Retro" });
+    act(() => within(retro).getByRole("article", { name: "CORE-2 Bravo" }).focus());
     await user.keyboard("{Shift>}L{/Shift}");
-    // The refusal puts the card back in Todo, with its focus, and the question opens.
     await waitFor(() =>
-      expect(within(todo).getByRole("article", { name: "CORE-2 Bravo" })).toBeTruthy()
+      expect(within(retro).getByRole("article", { name: "CORE-2 Bravo" })).toBeTruthy()
     );
-    const question = await screen.findByRole("dialog");
+    const question = await screen.findByRole("dialog", { name: "Move CORE-2 to Done?" });
+    expect(
+      within(question).getByRole("list", { name: "Issues that stop this change" })
+    ).toHaveTextContent("CORE-5 Open grandchild (below CORE-2, Backlog)");
+    expect(within(question).queryByRole("button", { name: "Unlink them" })).not.toBeInTheDocument();
     // The read that follows the choice answers the status Dispatch wrote, so the card is drawn
     // again in its new column after the choice has placed it there.
     listIssues.mockImplementation(async () =>
       parentIssues.map((entry) =>
-        entry.key === "CORE-2" ? { ...entry, status: "in_progress" as const } : entry
+        entry.key === "CORE-2" ? { ...entry, status: "done" as const } : entry
       )
     );
-    await user.click(within(question).getByRole("button", { name: /Move them with it/ }));
-    const inProgress = within(board).getByRole("region", { name: "In progress" });
+    const moveThem = within(question).getByRole("button", { name: /Move them with it/ });
+    await waitFor(() => expect(moveThem).toBeEnabled());
+    await user.click(moveThem);
+    const done = within(board).getByRole("region", { name: "Done" });
     await waitFor(() =>
-      expect(within(inProgress).getByRole("article", { name: "CORE-2 Bravo" })).toHaveFocus()
+      expect(within(done).getByRole("article", { name: "CORE-2 Bravo" })).toHaveFocus()
     );
     await afterFrameAndTasks();
-    expect(within(inProgress).getByRole("article", { name: "CORE-2 Bravo" })).toHaveFocus();
+    expect(within(done).getByRole("article", { name: "CORE-2 Bravo" })).toHaveFocus();
   } finally {
     cleanup();
     patchIssue.mockRestore();
@@ -850,21 +863,26 @@ test("a refused checked keyboard move's claim ends with its read, so a later dra
   );
   const refusal = Promise.withResolvers<Issue>();
   const patchIssue = answerIssuePatches().mockImplementation(() => refusal.promise);
-  const { cleanup, listIssues, queryClient } = renderBoard({}, undefined, parentIssues);
+  const { cleanup, listIssues, queryClient } = renderBoard({}, true, parentIssues);
   try {
     const board = await screen.findByRole("region", { name: "Project board" });
     act(() => within(board).getByRole("article", { name: "CORE-1 Parent" }).focus());
     await user.keyboard("{Shift>}L{/Shift}");
-    const inProgress = within(board).getByRole("region", { name: "In progress" });
+    expect(statusChanges).toHaveBeenCalledWith(
+      "CORE-1",
+      { dry_run: true, status: "done" },
+      keyedAttempt
+    );
+    const done = within(board).getByRole("region", { name: "Done" });
     await waitFor(() =>
-      expect(within(inProgress).getByRole("article", { name: "CORE-1 Parent" })).toHaveFocus()
+      expect(within(done).getByRole("article", { name: "CORE-1 Parent" })).toHaveFocus()
     );
     await act(async () => {
       refusal.reject(new ApiError(403, { code: "FORBIDDEN", error: "not your project" }));
     });
-    const todo = within(board).getByRole("region", { name: "Todo" });
+    const retro = within(board).getByRole("region", { name: "Retro" });
     const back = await waitFor(() => {
-      const card = within(todo).getByRole("article", { name: "CORE-1 Parent" });
+      const card = within(retro).getByRole("article", { name: "CORE-1 Parent" });
       expect(card).toHaveFocus();
       return card;
     });
@@ -874,10 +892,10 @@ test("a refused checked keyboard move's claim ends with its read, so a later dra
     });
     act(() => back.blur());
     expect(document.body).toHaveFocus();
-    // Someone else moves the card to In progress, and the board reads it.
+    // A later close redraws the card but must not revive the completed move's focus claim.
     listIssues.mockImplementation(async () =>
       parentIssues.map((entry) =>
-        entry.key === "CORE-1" ? { ...entry, status: "in_progress" as const } : entry
+        entry.key === "CORE-1" ? { ...entry, status: "done" as const } : entry
       )
     );
     await act(async () => {
@@ -885,7 +903,7 @@ test("a refused checked keyboard move's claim ends with its read, so a later dra
       await afterFrameAndTasks();
     });
     await waitFor(() =>
-      expect(within(inProgress).getByRole("article", { name: "CORE-1 Parent" })).toBeTruthy()
+      expect(within(done).getByRole("article", { name: "CORE-1 Parent" })).toBeTruthy()
     );
     await afterFrameAndTasks();
     expect(document.body).toHaveFocus();
@@ -1116,11 +1134,11 @@ test("a rank PATCH refused after a choice of the question leaves the focus on th
   const statusChanges = answerTheQuestion(async () => fixtureAnswer("changed"));
   const refusal = Promise.withResolvers<Issue>();
   const patchIssue = answerIssuePatches().mockImplementation(() => refusal.promise);
-  const { cleanup, listIssues } = renderBoard({}, undefined, parentIssues);
+  const { cleanup, listIssues } = renderBoard({}, true, parentIssues);
   try {
     const board = await screen.findByRole("region", { name: "Project board" });
-    const todo = within(board).getByRole("region", { name: "Todo" });
-    act(() => within(todo).getByRole("article", { name: "CORE-1 Parent" }).focus());
+    const retro = within(board).getByRole("region", { name: "Retro" });
+    act(() => within(retro).getByRole("article", { name: "CORE-1 Parent" }).focus());
     await user.keyboard("{Shift>}L{/Shift}");
     const question = await screen.findByRole("dialog");
     // Dispatch wrote the status the choice sent, so the read that follows answers it - held here
@@ -1129,21 +1147,23 @@ test("a rank PATCH refused after a choice of the question leaves the focus on th
     listIssues.mockImplementation(async () => {
       await read.promise;
       return parentIssues.map((entry) =>
-        entry.key === "CORE-1" ? { ...entry, status: "in_progress" as const } : entry
+        entry.key === "CORE-1" ? { ...entry, status: "done" as const } : entry
       );
     });
-    await user.click(within(question).getByRole("button", { name: /Move them with it/ }));
-    const inProgress = within(board).getByRole("region", { name: "In progress" });
+    const moveThem = within(question).getByRole("button", { name: /Move them with it/ });
+    await waitFor(() => expect(moveThem).toBeEnabled());
+    await user.click(moveThem);
+    const done = within(board).getByRole("region", { name: "Done" });
     // The choice placed the card, and the focus went with it.
     await waitFor(() =>
-      expect(within(inProgress).getByRole("article", { name: "CORE-1 Parent" })).toHaveFocus()
+      expect(within(done).getByRole("article", { name: "CORE-1 Parent" })).toHaveFocus()
     );
-    // The rank PATCH is refused: the card goes back to Todo while the read is still out.
+    // The rank PATCH is refused: the card goes back to Retro while the read is still out.
     await act(async () => {
       refusal.reject(new ApiError(400, { code: "RANK_INPUT", error: "rank neighbors" }));
     });
     await waitFor(() =>
-      expect(within(todo).getByRole("article", { name: "CORE-1 Parent" })).toHaveFocus()
+      expect(within(retro).getByRole("article", { name: "CORE-1 Parent" })).toHaveFocus()
     );
     // Then the read answers the status Dispatch wrote, and the focus goes with the card again.
     await act(async () => {
@@ -1151,7 +1171,7 @@ test("a rank PATCH refused after a choice of the question leaves the focus on th
       await afterFrameAndTasks();
     });
     await waitFor(() =>
-      expect(within(inProgress).getByRole("article", { name: "CORE-1 Parent" })).toHaveFocus()
+      expect(within(done).getByRole("article", { name: "CORE-1 Parent" })).toHaveFocus()
     );
   } finally {
     cleanup();
@@ -2091,7 +2111,7 @@ function LocationSearch(): ReactNode {
  *  only while a narrowing is on. */
 async function openFilters(): Promise<void> {
   const user = userEvent.setup();
-  const disclosure = await screen.findByRole("button", { name: /^Filters( · \d+)?$/ });
+  const disclosure = await screen.findByRole("button", { name: /^Filter( · \d+)?$/ });
   if (disclosure.getAttribute("aria-expanded") === "false") {
     await user.click(disclosure);
   }
@@ -2208,7 +2228,7 @@ test("Roots only keeps only issues with no parent, counts on the trigger, and li
     expect(screen.getByText("Root")).toBeTruthy();
     expect(screen.queryByText("Child")).not.toBeInTheDocument();
     expect(screen.getByTestId("location-search").textContent).toBe("?roots=1");
-    expect(screen.getByRole("button", { name: "Filters · 1" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Filter · 1" })).toBeTruthy();
 
     await user.click(roots());
     expect(screen.getByTestId("location-search").textContent).toBe("");
@@ -2367,6 +2387,24 @@ test("a ?q= over the cap from a link is cut on a code point, never leaving half 
   }
 });
 
+// The Board's search matches an issue's key and title alone (`issue-filters.ts`), where the
+// List's matches more fields, so its placeholder says what it matches.
+test("the Board's search box says it matches a key or a title", async () => {
+  const { getMyState, listIssues, view } = renderControlRow([issue({ title: "Core work" })]);
+  try {
+    await screen.findByText("Core work");
+    expect(screen.getByRole("searchbox", { name: "Search issues" })).toHaveAttribute(
+      "placeholder",
+      "Search by key or title"
+    );
+  } finally {
+    view.unmount();
+    getMyState.mockRestore();
+    listIssues.mockRestore();
+    window.localStorage.clear();
+  }
+});
+
 test("collapses filter controls by default and retains the disclosure preference per login", async () => {
   const user = userEvent.setup();
   window.localStorage.clear();
@@ -2374,20 +2412,20 @@ test("collapses filter controls by default and retains the disclosure preference
 
   try {
     await screen.findByText("Core work");
-    const disclosure = screen.getByRole("button", { name: "Filters" });
+    const disclosure = screen.getByRole("button", { name: "Filter" });
     expect(disclosure).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByRole("button", { name: "Labels" })).not.toBeInTheDocument();
 
     await user.click(disclosure);
     await user.click(screen.getByRole("button", { name: "Needs you" }));
-    expect(screen.getByRole("button", { name: "Filters · 1" })).toHaveAttribute(
+    expect(screen.getByRole("button", { name: "Filter · 1" })).toHaveAttribute(
       "aria-expanded",
       "true"
     );
 
-    await user.click(screen.getByRole("button", { name: "Filters · 1" }));
+    await user.click(screen.getByRole("button", { name: "Filter · 1" }));
     await user.click(within(bar()).getByRole("button", { name: "Remove Needs you filter" }));
-    expect(screen.getByRole("button", { name: "Filters" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Filter" })).toBeTruthy();
     expect(
       window.localStorage.getItem(userPreferenceStorageKey("alice", "project.issue-filters"))
     ).toBe("collapsed");
@@ -2409,7 +2447,7 @@ test("collapses a saved filter disclosure when no filters are active", async () 
   try {
     await screen.findByText("Core work");
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Filters" })).toHaveAttribute(
+      expect(screen.getByRole("button", { name: "Filter" })).toHaveAttribute(
         "aria-expanded",
         "false"
       )
@@ -2444,7 +2482,7 @@ test("a pending viewer keeps a URL-only filter disclosure collapsed without pers
   );
 
   try {
-    const disclosure = await screen.findByRole("button", { name: "Filters · 1" });
+    const disclosure = await screen.findByRole("button", { name: "Filter · 1" });
     expect(disclosure).toHaveAttribute("aria-expanded", "false");
     expect(window.localStorage.getItem(pendingKey)).toBeNull();
   } finally {
@@ -2464,7 +2502,7 @@ test("a ?status= in the URL is neither counted nor chipped by the control row", 
   );
 
   try {
-    await screen.findByRole("button", { name: "Filters · 1" });
+    await screen.findByRole("button", { name: "Filter · 1" });
     expect(screen.queryByRole("button", { name: "Status" })).not.toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "Remove Status: Done filter" })
@@ -2494,10 +2532,10 @@ test("a panel the stored choice opens as the Board loads takes no focus, and a p
 
   try {
     await screen.findByText("Core work");
-    const trigger = screen.getByRole("button", { name: "Filters · 1" });
+    const trigger = screen.getByRole("button", { name: "Filter · 1" });
     // Nothing is stored and a filter is on: the panel stands open, as the stored choice says.
     expect(trigger).toHaveAttribute("aria-expanded", "true");
-    const panel = screen.getByRole("dialog", { name: "Filters" });
+    const panel = screen.getByRole("dialog", { name: "Filter" });
     // The focus starts where the page starts, not on the panel's first control.
     expect(within(panel).getByRole("button", { name: "Labels · 1" })).not.toHaveFocus();
     expect(document.activeElement).toBe(document.body);
@@ -2510,7 +2548,7 @@ test("a panel the stored choice opens as the Board loads takes no focus, and a p
     await user.click(trigger);
     expect(window.localStorage.getItem(PANEL_CHOICE)).toBe("expanded");
     expect(
-      within(screen.getByRole("dialog", { name: "Filters" })).getByRole("button", {
+      within(screen.getByRole("dialog", { name: "Filter" })).getByRole("button", {
         name: "Remove Label: bug filter",
       })
     ).toHaveFocus();
@@ -2529,7 +2567,7 @@ test("the trigger's press either way, Escape and a press outside that closes the
 
   try {
     await screen.findByText("Core work");
-    const trigger = screen.getByRole("button", { name: "Filters" });
+    const trigger = screen.getByRole("button", { name: "Filter" });
     await user.click(trigger);
     expect(window.localStorage.getItem(PANEL_CHOICE)).toBe("expanded");
     await user.click(trigger);
@@ -2565,14 +2603,14 @@ test("nothing but the reader's open and close writes the stored choice: not a pr
   );
 
   try {
-    await screen.findByRole("button", { name: "Filters · 2" });
-    const trigger = screen.getByRole("button", { name: "Filters · 2" });
+    await screen.findByRole("button", { name: "Filter · 2" });
+    const trigger = screen.getByRole("button", { name: "Filter · 2" });
     expect(trigger).toHaveAttribute("aria-expanded", "false");
     // A press while the panel is shut.
     await user.click(screen.getByRole("searchbox", { name: "Search issues" }));
     // A chip's removal.
     await user.click(screen.getByRole("button", { name: "Remove Needs you filter" }));
-    expect(screen.getByRole("button", { name: "Filters · 1" })).toBe(trigger);
+    expect(screen.getByRole("button", { name: "Filter · 1" })).toBe(trigger);
     expect(storage.writes.filter(([key]) => key === PANEL_CHOICE)).toEqual([]);
 
     // One open, one close, and between them a pick in the Labels list and the Escape that
@@ -2630,24 +2668,25 @@ test("a move the reader stopped says it may have been made, not that it failed",
 });
 
 // The board's rows of the parent-status question's state table (INFRA-4731's plan, "Lists named
-// before code"). A card with a parent or an open child (`progress.children`) moves to another
-// status only after the rule's dry run; the route's answers are the real server's
-// (`status-change-fixtures.ts`).
+// before code"). Only a close can be refused, so a card with an open child (`progress.children`)
+// moves to Done only after the rule's dry run, and to any other status at once; the route's answers
+// are the real server's (`status-change-fixtures.ts`).
 
-/** CORE-1 in Todo, a card with one open child. */
+/** CORE-1 in Retro, the column before Done, a card with one open child. */
 const parentCard = issue({
   key: "CORE-1",
   progress: { children: { done: 0, total: 1 }, tasks: null },
   rank: "a",
-  status: "todo",
+  status: "retro",
   title: "Parent",
 });
 
-/** CORE-1 with a child in work, then two cards with neither a parent nor a child. */
+/** CORE-1 with an open child, then two cards with neither a parent nor a child: Bravo beside it in
+ *  Retro, and Charlie in Done. */
 const parentIssues: IssueSummary[] = [
   parentCard,
-  issue({ key: "CORE-2", rank: "b", status: "todo", title: "Bravo" }),
-  issue({ key: "CORE-3", rank: "c", status: "in_progress", title: "Charlie" }),
+  issue({ key: "CORE-2", rank: "b", status: "retro", title: "Bravo" }),
+  issue({ key: "CORE-3", rank: "c", status: "done", title: "Charlie" }),
 ];
 
 /** Which request of the route `input` is: a dry run or a write, with `include_children` or not. */
@@ -2656,7 +2695,7 @@ function statusChangeOf(input: { dry_run?: boolean; include_children?: boolean }
   return `${input.dry_run === true ? "dry run" : "write"} with ${option}`;
 }
 
-/** A move that asks: its own dry run is refused by the rule (ACME-4's child in work), once `held`
+/** A move that asks: its own dry run is refused by the rule (ACME-4's open child), once `held`
  *  settles where a row holds it, `include_children`'s dry run answers, `unlink_children`'s is held,
  *  and `write` answers the status change with the option. */
 function answerTheQuestion(write: () => Promise<StatusChangeAnswer>, held?: Promise<void>) {
@@ -2681,8 +2720,8 @@ test("board: checking - a second drop while the first is checking waits behind i
     let first: Promise<void> = Promise.resolve();
     let second: Promise<void> = Promise.resolve();
     await act(async () => {
-      first = hook.result.current.moveCard("CORE-1", "in_progress", 0);
-      second = hook.result.current.moveCard("CORE-2", "in_progress", 0);
+      first = hook.result.current.moveCard("CORE-1", "done", 0);
+      second = hook.result.current.moveCard("CORE-2", "done", 0);
       await settle();
     });
     expect(statusChanges).toHaveBeenCalledTimes(1);
@@ -2690,8 +2729,8 @@ test("board: checking - a second drop while the first is checking waits behind i
     const statusOf = (key: string) =>
       queryClient.getQueryData<IssueSummary[]>(queryKey)?.find((entry) => entry.key === key)
         ?.status;
-    expect(statusOf("CORE-1")).toBe("todo");
-    expect(statusOf("CORE-2")).toBe("in_progress");
+    expect(statusOf("CORE-1")).toBe("retro");
+    expect(statusOf("CORE-2")).toBe("done");
     expect(patchIssue).not.toHaveBeenCalled();
 
     await act(async () => {
@@ -2700,8 +2739,8 @@ test("board: checking - a second drop while the first is checking waits behind i
       await second;
     });
     expect(patchIssue.mock.calls.map(([key, input]) => [key, input.status])).toEqual([
-      ["CORE-1", "in_progress"],
-      ["CORE-2", "in_progress"],
+      ["CORE-1", "done"],
+      ["CORE-2", "done"],
     ]);
     expect(hook.result.current.error).toBeUndefined();
   } finally {
@@ -2745,7 +2784,7 @@ for (const reader of [
     const dryRun = Promise.withResolvers<StatusChangeAnswer>();
     const statusChanges = answerStatusChanges().mockImplementation(() => dryRun.promise);
     const patchIssue = patchInFlight();
-    const { cleanup } = renderBoard({}, undefined, parentIssues);
+    const { cleanup } = renderBoard({}, true, parentIssues);
     let closeAnother: (() => void) | undefined;
     try {
       const board = await screen.findByRole("region", { name: "Project board" });
@@ -2777,9 +2816,9 @@ for (const reader of [
         dryRun.resolve(fixtureAnswer("dry-run"));
         await settle();
       });
-      const inProgress = within(board).getByRole("region", { name: "In progress" });
+      const doneColumn = within(board).getByRole("region", { name: "Done" });
       await waitFor(() =>
-        expect(within(inProgress).getByRole("article", { name: "CORE-1 Parent" })).toBeDefined()
+        expect(within(doneColumn).getByRole("article", { name: "CORE-1 Parent" })).toBeDefined()
       );
       expect(pressed).not.toBeInTheDocument();
       await afterFrameAndTasks();
@@ -2787,10 +2826,10 @@ for (const reader of [
         "moved on": bravo,
         "opened another dialog and put the focus on the body": document.body,
         "put the focus on the body": document.body,
-        "put the focus on the card's own link": within(inProgress).getByRole("article", {
+        "put the focus on the card's own link": within(doneColumn).getByRole("article", {
           name: "CORE-1 Parent",
         }),
-        stayed: within(inProgress).getByRole("article", { name: "CORE-1 Parent" }),
+        stayed: within(doneColumn).getByRole("article", { name: "CORE-1 Parent" }),
       };
       expect(kept[reader]).toHaveFocus();
     } finally {
@@ -2813,14 +2852,14 @@ for (const second of ["the same card", "another card"] as const) {
       .mockImplementationOnce(() => dryRun.promise)
       .mockImplementation(async () => fixtureAnswer("dry-run"));
     const patchIssue = answerIssuePatches();
-    const { cleanup, listIssues, queryClient } = renderBoard({}, undefined, parentIssues);
+    const { cleanup, listIssues, queryClient } = renderBoard({}, true, parentIssues);
     try {
       const board = await screen.findByRole("region", { name: "Project board" });
       // The reads after the moves answer each moved card where its move put it.
       listIssues.mockImplementation(async () =>
         parentIssues.map((entry) =>
           entry.key === "CORE-1" || (second === "another card" && entry.key === "CORE-2")
-            ? { ...entry, status: "in_progress" as const }
+            ? { ...entry, status: "done" as const }
             : entry
         )
       );
@@ -2833,13 +2872,13 @@ for (const second of ["the same card", "another card"] as const) {
         dryRun.resolve(fixtureAnswer("dry-run"));
         await settle();
       });
-      const inProgress = within(board).getByRole("region", { name: "In progress" });
+      const done = within(board).getByRole("region", { name: "Done" });
       await waitFor(() =>
-        expect(within(inProgress).getByRole("article", { name: "CORE-1 Parent" })).toBeDefined()
+        expect(within(done).getByRole("article", { name: "CORE-1 Parent" })).toBeDefined()
       );
       await afterFrameAndTasks();
       const pressedLast =
-        second === "the same card" ? "CORE-1 Parent in in_progress" : "CORE-2 Bravo in in_progress";
+        second === "the same card" ? "CORE-1 Parent in done" : "CORE-2 Bravo in done";
       expect(boardFocus()).toBe(pressedLast);
       // Both moves end, and the reads after them: the focus stays.
       await waitFor(() => expect(queryClient.isMutating() + queryClient.isFetching()).toBe(0));
@@ -2916,7 +2955,7 @@ async function pressFor100ms(
 /** A keyboard move the rule's dry run checks first, as the reader's act is handed it while that
  *  dry run is out. */
 interface CheckedMove {
-  /** CORE-1's card, which the move takes from Todo to In progress. */
+  /** CORE-1's card, which the move takes from Retro to Done. */
   readonly pressed: HTMLElement;
   /** What the case puts back as it ends, beside the move's own. */
   readonly restores: (() => void)[];
@@ -2942,14 +2981,14 @@ function outsideTheBoard(move: CheckedMove): { button: HTMLElement; unmount: () 
 describe("the Board's hand-off after a checked keyboard move, for each kind of the reader's act", () => {
   /** Shift+L on CORE-1 of `parentIssues`, whose open child sends the move to the rule's dry run
    *  first, held while the reader does `reader`. The dry run then answers, which places the card:
-   *  the board draws it in In progress and takes its node in Todo away. Answers where the focus
+   *  the board draws it in Done and takes its node in Retro away. Answers where the focus
    *  rests a frame and two tasks after that draw (`boardFocus`). */
   async function afterCheckedMove(reader: BoardReader): Promise<string> {
     const user = userEvent.setup();
     const dryRun = Promise.withResolvers<StatusChangeAnswer>();
     const statusChanges = answerStatusChanges().mockImplementation(() => dryRun.promise);
     const patchIssue = patchInFlight();
-    const { cleanup } = renderBoard({}, undefined, parentIssues);
+    const { cleanup } = renderBoard({}, true, parentIssues);
     const restores: (() => void)[] = [];
     try {
       const board = await screen.findByRole("region", { name: "Project board" });
@@ -2962,9 +3001,9 @@ describe("the Board's hand-off after a checked keyboard move, for each kind of t
         dryRun.resolve(fixtureAnswer("dry-run"));
         await settle();
       });
-      const inProgress = within(board).getByRole("region", { name: "In progress" });
+      const doneColumn = within(board).getByRole("region", { name: "Done" });
       await waitFor(() =>
-        expect(within(inProgress).getByRole("article", { name: "CORE-1 Parent" })).toBeDefined()
+        expect(within(doneColumn).getByRole("article", { name: "CORE-1 Parent" })).toBeDefined()
       );
       expect(pressed).not.toBeInTheDocument();
       await afterFrameAndTasks();
@@ -3020,7 +3059,7 @@ describe("the Board's hand-off after a checked keyboard move, for each kind of t
   ];
   for (const [what, reader] of followed) {
     test(`the body the card's own going leaves counts as the place the press left, so the focus follows the card (the reader: ${what})`, async () => {
-      expect(await afterCheckedMove(reader)).toBe("CORE-1 Parent in in_progress");
+      expect(await afterCheckedMove(reader)).toBe("CORE-1 Parent in done");
     });
   }
 
@@ -3059,7 +3098,7 @@ describe("the Board's hand-off after a checked keyboard move, for each kind of t
             scroll(pressed);
           });
         });
-        expect(landed).toBe("CORE-1 Parent in in_progress");
+        expect(landed).toBe("CORE-1 Parent in done");
         const followed = moves.focused.filter(
           ({ target }) => target !== pressedCard && target.dataset.boardCard === "CORE-1"
         );
@@ -3102,7 +3141,7 @@ describe("the Board's hand-off after a checked keyboard move, for each kind of t
       async ({ user }) => {
         await user.keyboard("j");
       },
-      "CORE-2 Bravo in todo",
+      "CORE-2 Bravo in retro",
     ],
     [
       "a press held 100 ms on a control outside the board, then its click",
@@ -3160,7 +3199,7 @@ for (const opener of ["the pressed card", "the pressed card's own link", "the bo
     const refusal = Promise.withResolvers<void>();
     const statusChanges = answerTheQuestion(async () => fixtureAnswer("changed"), refusal.promise);
     const patchIssue = patchInFlight();
-    const { cleanup } = renderBoard({}, undefined, parentIssues);
+    const { cleanup } = renderBoard({}, true, parentIssues);
     try {
       const board = await screen.findByRole("region", { name: "Project board" });
       const pressed = within(board).getByRole("article", { name: "CORE-1 Parent" });
@@ -3175,20 +3214,20 @@ for (const opener of ["the pressed card", "the pressed card's own link", "the bo
         expect(focusTitleLink(pressed, "CORE-1")).toHaveFocus();
       }
       refusal.resolve();
-      const question = await screen.findByRole("dialog", { name: "Move CORE-1 to In progress?" });
+      const question = await screen.findByRole("dialog", { name: "Move CORE-1 to Done?" });
       const moveThem = within(question).getByRole("button", { name: "Move them with it" });
       await waitFor(() => expect(moveThem).toBeEnabled());
       await user.click(moveThem);
-      const inProgress = within(board).getByRole("region", { name: "In progress" });
+      const doneColumn = within(board).getByRole("region", { name: "Done" });
       await waitFor(() =>
-        expect(within(inProgress).getByRole("article", { name: "CORE-1 Parent" })).toBeDefined()
+        expect(within(doneColumn).getByRole("article", { name: "CORE-1 Parent" })).toBeDefined()
       );
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       await afterFrameAndTasks();
       expect(
         opener === "the body"
           ? document.body
-          : within(inProgress).getByRole("article", { name: "CORE-1 Parent" })
+          : within(doneColumn).getByRole("article", { name: "CORE-1 Parent" })
       ).toHaveFocus();
     } finally {
       cleanup();
@@ -3206,15 +3245,15 @@ test("board: checking - the dry run answers 200, and the move goes as today", as
   const patchIssue = answerIssuePatches().mockResolvedValue(patched);
   const hook = renderMoves(queryClient);
   try {
-    await act(() => hook.result.current.moveCard("CORE-1", "in_progress", 1));
+    await act(() => hook.result.current.moveCard("CORE-1", "done", 1));
     expect(statusChanges).toHaveBeenCalledWith(
       "CORE-1",
-      { dry_run: true, status: "in_progress" },
+      { dry_run: true, status: "done" },
       keyedAttempt
     );
     expect(patchIssue).toHaveBeenCalledWith(
       "CORE-1",
-      { rank: { after: "CORE-3" }, status: "in_progress" },
+      { rank: { after: "CORE-3" }, status: "done" },
       keyedAttempt
     );
     expect(statusChanges.mock.invocationCallOrder[0]).toBeLessThan(
@@ -3228,17 +3267,40 @@ test("board: checking - the dry run answers 200, and the move goes as today", as
   }
 });
 
+// Only a close can be refused, so a move of a card with an open child to any other status sends
+// no dry run: its PATCH goes at once, as a move of a card with no child does.
+test("board: a move of a card with an open child to another status than Done sends no dry run", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryKey = ["issues", "project", "CORE"] as const;
+  queryClient.setQueryData(queryKey, parentIssues);
+  const statusChanges = answerStatusChanges();
+  const patchIssue = answerIssuePatches().mockResolvedValue(patched);
+  const hook = renderMoves(queryClient);
+  try {
+    await act(() => hook.result.current.moveCard("CORE-1", "backlog", 0));
+    expect(patchIssue.mock.calls.map(([key, input]) => [key, input.status])).toEqual([
+      ["CORE-1", "backlog"],
+    ]);
+    expect(statusChanges).not.toHaveBeenCalled();
+    expect(hook.result.current.question).toBeUndefined();
+  } finally {
+    hook.unmount();
+    patchIssue.mockRestore();
+    statusChanges.mockRestore();
+  }
+});
+
 test("board: writing - a choice that lands sends the status change, then the card's rank PATCH, and the card moves", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const queryKey = ["issues", "project", "CORE"] as const;
   queryClient.setQueryData(queryKey, parentIssues);
   const statusChanges = answerTheQuestion(async () => fixtureAnswer("changed"));
-  const patchIssue = answerIssuePatches().mockResolvedValue({ ...patched, status: "in_progress" });
+  const patchIssue = answerIssuePatches().mockResolvedValue({ ...patched, status: "done" });
   const hook = renderMoves(queryClient);
   try {
     let moved: Promise<void> = Promise.resolve();
     await act(async () => {
-      moved = hook.result.current.moveCard("CORE-1", "in_progress", 1);
+      moved = hook.result.current.moveCard("CORE-1", "done", 1);
       await settle();
     });
     // Asking: the card has not moved, and nothing is written.
@@ -3246,7 +3308,7 @@ test("board: writing - a choice that lands sends the status change, then the car
     expect(
       queryClient.getQueryData<IssueSummary[]>(queryKey)?.find((entry) => entry.key === "CORE-1")
         ?.status
-    ).toBe("todo");
+    ).toBe("retro");
     expect(patchIssue).not.toHaveBeenCalled();
 
     await act(async () => {
@@ -3265,7 +3327,7 @@ test("board: writing - a choice that lands sends the status change, then the car
     expect(
       queryClient.getQueryData<IssueSummary[]>(queryKey)?.find((entry) => entry.key === "CORE-1")
         ?.status
-    ).toBe("in_progress");
+    ).toBe("done");
     expect(hook.result.current.question).toBeUndefined();
     expect(hook.result.current.error).toBeUndefined();
   } finally {
@@ -3287,7 +3349,7 @@ test("board: writing - the rank PATCH answered RANK_INPUT leaves the status stan
   try {
     let moved: Promise<void> = Promise.resolve();
     await act(async () => {
-      moved = hook.result.current.moveCard("CORE-1", "in_progress", 1);
+      moved = hook.result.current.moveCard("CORE-1", "done", 1);
       await settle();
     });
     await act(async () => {
@@ -3326,7 +3388,7 @@ test("board: a PATCH of a card with no parent and no open child, refused by the 
     expect(
       queryClient.getQueryData<IssueSummary[]>(queryKey)?.find((entry) => entry.key === "CORE-2")
         ?.status
-    ).toBe("todo");
+    ).toBe("retro");
     expect(hook.result.current.error).toBeUndefined();
     expect(statusChanges.mock.calls.map(([key, input]) => [key, statusChangeOf(input)])).toEqual([
       ["CORE-2", "dry run with include_children"],
@@ -3357,7 +3419,7 @@ test("board: asking - the board going away ends the move, leaves no board move p
   try {
     let moved: Promise<void> = Promise.resolve();
     await act(async () => {
-      moved = hook.result.current.moveCard("CORE-1", "in_progress", 1);
+      moved = hook.result.current.moveCard("CORE-1", "done", 1);
       await settle();
     });
     expect(hook.result.current.question).toBeDefined();
@@ -3372,7 +3434,7 @@ test("board: asking - the board going away ends the move, leaves no board move p
     expect(
       queryClient.getQueryData<IssueSummary[]>(queryKey)?.find((entry) => entry.key === "CORE-1")
         ?.status
-    ).toBe("todo");
+    ).toBe("retro");
   } finally {
     hook.unmount();
     patchIssue.mockRestore();
@@ -3388,7 +3450,7 @@ test("board: asking - a list read that fails while the question is open leaves t
   const user = userEvent.setup();
   const statusChanges = answerTheQuestion(() => new Promise<StatusChangeAnswer>(() => {}));
   const patchIssue = patchInFlight();
-  const { cleanup, listIssues, queryClient } = renderBoard({}, undefined, parentIssues);
+  const { cleanup, listIssues, queryClient } = renderBoard({}, true, parentIssues);
   try {
     const shown = await screen.findByRole("region", { name: "Project board" });
     const inFlight = Promise.withResolvers<IssueSummary[]>();
@@ -3399,14 +3461,14 @@ test("board: asking - a list read that fails while the question is open leaves t
     await waitFor(() => expect(listIssues).toHaveBeenCalledTimes(2));
     act(() => within(shown).getByRole("article", { name: "CORE-1 Parent" }).focus());
     await user.keyboard("{Shift>}L{/Shift}");
-    const question = await screen.findByRole("dialog", { name: "Move CORE-1 to In progress?" });
+    const question = await screen.findByRole("dialog", { name: "Move CORE-1 to Done?" });
     expect(boardMovesPending(queryClient)).toBe(1);
 
     await act(async () => {
       inFlight.reject(new ApiError(500, { code: "INTERNAL", error: "the list failed" }));
     });
     await screen.findByText("Could not load board.");
-    expect(screen.getByRole("dialog", { name: "Move CORE-1 to In progress?" })).toBe(question);
+    expect(screen.getByRole("dialog", { name: "Move CORE-1 to Done?" })).toBe(question);
 
     await user.click(within(question).getByRole("button", { name: "Keep as it is" }));
     await waitFor(() => expect(boardMovesPending(queryClient)).toBe(0));
@@ -3434,7 +3496,7 @@ test("board: checking - a dry run answered 200 once the board has gone still sen
   try {
     let moved: Promise<void> = Promise.resolve();
     await act(async () => {
-      moved = hook.result.current.moveCard("CORE-1", "in_progress", 1);
+      moved = hook.result.current.moveCard("CORE-1", "done", 1);
       await settle();
     });
     expect(boardMovesPending(queryClient)).toBe(1);
@@ -3445,7 +3507,7 @@ test("board: checking - a dry run answered 200 once the board has gone still sen
     await moved;
     expect(patchIssue).toHaveBeenCalledWith(
       "CORE-1",
-      { rank: { after: "CORE-3" }, status: "in_progress" },
+      { rank: { after: "CORE-3" }, status: "done" },
       keyedAttempt
     );
     expect(statusChanges).toHaveBeenCalledTimes(1);
@@ -3470,7 +3532,7 @@ test("board: checking - a dry run answered 409 once the board has gone ends the 
   try {
     let moved: Promise<void> = Promise.resolve();
     await act(async () => {
-      moved = hook.result.current.moveCard("CORE-1", "in_progress", 1);
+      moved = hook.result.current.moveCard("CORE-1", "done", 1);
       await settle();
     });
     expect(boardMovesPending(queryClient)).toBe(1);
@@ -3489,9 +3551,9 @@ test("board: checking - a dry run answered 409 once the board has gone ends the 
   }
 });
 
-// A keyboard move of a card with a parent or an open child places nothing before its dry run
-// answers, so the board says the move once the card lands, with its place in its cell then, in
-// the words of every other keyboard move. On a board in swimlanes the cell is the card's lane.
+// A keyboard close of a card with an open child places nothing before its dry run answers, so the
+// board says the move once the card lands, in the words of every other keyboard move to Done. On a
+// board in swimlanes the card stays in its lane.
 for (const [board, lanes] of [
   ["the board", false],
   ["a board in swimlanes", true],
@@ -3501,7 +3563,7 @@ for (const [board, lanes] of [
     const dryRun = Promise.withResolvers<StatusChangeAnswer>();
     const statusChanges = answerStatusChanges().mockImplementation(() => dryRun.promise);
     const patchIssue = patchInFlight();
-    const { cleanup } = renderBoard({}, undefined, parentIssues, undefined, lanes);
+    const { cleanup } = renderBoard({}, true, parentIssues, undefined, lanes);
     try {
       const shown = await screen.findByRole("region", { name: "Project board" });
       const status = within(shown).getByRole("status", { name: "Board announcements" });
@@ -3518,10 +3580,10 @@ for (const [board, lanes] of [
       });
       expect(patchIssue).toHaveBeenCalledWith(
         "CORE-1",
-        { rank: { before: "CORE-3" }, status: "in_progress" },
+        { rank: { before: "CORE-3" }, status: "done" },
         keyedAttempt
       );
-      expect(status.textContent).toBe("CORE-1 → In progress, position 1 of 2");
+      expect(status.textContent).toBe("CORE-1 → Done, closed");
     } finally {
       cleanup();
       patchIssue.mockRestore();
@@ -3530,19 +3592,19 @@ for (const [board, lanes] of [
   });
 }
 
-// A keyboard move of a card with a parent or an open child places nothing before its dry run, so
+// A keyboard close of a card with an open child places nothing before its dry run, so
 // focus follows the card only once the move places it. A move that ends without placing it takes no
 // focus later: the next change of the board's columns leaves focus where the reader put it.
 test("Shift+L of a card with an open child, its question cancelled, leaves focus where the reader puts it when the board next changes", async () => {
   const user = userEvent.setup();
   const statusChanges = answerTheQuestion(() => new Promise<StatusChangeAnswer>(() => {}));
   const patchIssue = patchInFlight();
-  const { cleanup, listIssues, queryClient } = renderBoard({}, undefined, parentIssues);
+  const { cleanup, listIssues, queryClient } = renderBoard({}, true, parentIssues);
   try {
     const shown = await screen.findByRole("region", { name: "Project board" });
     act(() => within(shown).getByRole("article", { name: "CORE-1 Parent" }).focus());
     await user.keyboard("{Shift>}L{/Shift}");
-    const question = await screen.findByRole("dialog", { name: "Move CORE-1 to In progress?" });
+    const question = await screen.findByRole("dialog", { name: "Move CORE-1 to Done?" });
     await user.click(within(question).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     // The reader goes on to another card.
@@ -3570,42 +3632,42 @@ test("Shift+L of a card with an open child, its question cancelled, leaves focus
   }
 });
 
-/** CORE-1 with its open child CORE-2 in work under it, both in Todo. */
+/** CORE-1 with its open child CORE-2 under it, both in Retro. */
 const childIssues: IssueSummary[] = [
   parentCard,
-  issue({ key: "CORE-2", parent: "CORE-1", rank: "b", status: "todo", title: "Child" }),
+  issue({ key: "CORE-2", parent: "CORE-1", rank: "b", status: "retro", title: "Child" }),
 ];
 
-// A keyboard move whose question's Move them with it lands moves the card's open child with it.
-// The board says the card's place once the card lands, and the child is in the cell by then: the
-// count holds it, and the card's rank PATCH names it as the card's neighbour there.
-test("Shift+H of a card with an open child, its question's Move them with it landed, announces the count with the child in the cell", async () => {
+// A keyboard close whose question's Move them with it lands closes the card's open child with it.
+// The board says the card's move once the card lands, and the child is in the cell by then: the
+// card's rank PATCH names it as the card's neighbour there.
+test("Shift+L of a card with an open child, its question's Move them with it landed, places the card beside the child in its cell", async () => {
   const user = userEvent.setup();
   const statusChanges = answerTheQuestion(async () => ({
     changed: [
-      { key: "CORE-2", parent: "CORE-1", previous_last_seq: 1, status: "backlog" },
-      { key: "CORE-1", parent: null, previous_last_seq: 1, status: "backlog" },
+      { key: "CORE-2", parent: "CORE-1", previous_last_seq: 1, status: "done" },
+      { key: "CORE-1", parent: null, previous_last_seq: 1, status: "done" },
     ],
-    issue: { ...patched, status: "backlog" },
+    issue: { ...patched, status: "done" },
   }));
   const patchIssue = patchInFlight();
-  const { cleanup } = renderBoard({}, undefined, childIssues);
+  const { cleanup } = renderBoard({}, true, childIssues);
   try {
     const shown = await screen.findByRole("region", { name: "Project board" });
     const status = within(shown).getByRole("status", { name: "Board announcements" });
     act(() => within(shown).getByRole("article", { name: "CORE-1 Parent" }).focus());
-    await user.keyboard("{Shift>}H{/Shift}");
-    const question = await screen.findByRole("dialog", { name: "Move CORE-1 to Backlog?" });
+    await user.keyboard("{Shift>}L{/Shift}");
+    const question = await screen.findByRole("dialog", { name: "Move CORE-1 to Done?" });
     const moveThem = within(question).getByRole("button", { name: "Move them with it" });
     await waitFor(() => expect(moveThem).toBeEnabled());
     // Asking: the card has not moved, so nothing is said of it yet.
     expect(status.textContent).toBe("");
 
     await user.click(moveThem);
-    await waitFor(() => expect(status.textContent).toBe("CORE-1 → Backlog, position 1 of 2"));
+    await waitFor(() => expect(status.textContent).toBe("CORE-1 → Done, closed"));
     expect(patchIssue).toHaveBeenCalledWith("CORE-1", { rank: { before: "CORE-2" } }, keyedAttempt);
     expect(
-      within(within(shown).getByRole("region", { name: "Backlog" }))
+      within(within(shown).getByRole("region", { name: "Done" }))
         .getAllByRole("article")
         .map((node) => node.textContent)
     ).toEqual([expect.stringContaining("Parent"), expect.stringContaining("Child")]);

@@ -23,6 +23,7 @@ go_test(
     deadline = 900,  # keep
     embed = [":runs"],
     deps = [
+        "//packages/envoy/testwait",
         "//tools/quality/internal/textout",
     ] + select({
         "@rules_go//go/platform:android": [

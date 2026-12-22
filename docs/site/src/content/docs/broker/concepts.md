@@ -1047,8 +1047,8 @@ and then retires the key; any other value, and no tag, leaves the profile refuse
 a block behind a kind with no `mint` way), `profile-looser` (looser than the
 source in tier, `requesters` or `maxGrant`), `profile-source-not-proxied` (a stored-token,
 `google-login`, `azure-login` or `anthropic-federation` source with no `proxy` tag and no `proxy`
-string, refused with its source, or a profile whose `github.value` is `app` behind no kind, refused
-alone), one of the airlock's refusals ([The airlock](#the-airlock)), or
+string, refused with its source, or a profile whose `github.value` is `app` behind no kind,
+refused alone), one of the airlock's refusals ([The airlock](#the-airlock)), or
 a tag rule its own tags over its source's break,
 such as `admin-tier` for an agent-tier profile of an `admin` source.
 An uppercase `github-app` secret, or a dotted one whose first label is not `github`, needs a
@@ -1133,31 +1133,10 @@ calling GitHub, and gives the command only a placeholder. The private key never 
 proxy's grant cache. This token represents the whole App and accepts neither `github.repositories`
 nor `--target`. An access word never gets this token.
 
-By default, the proxy inserts the App token only on `GET` and `HEAD` to `api.github.com` at `/app` or under `/app/`.
-The kind's and profile's `allow` rules still apply.
-The proxy refuses other uses with `403 APP_TOKEN_REFUSED` before forwarding.
-This includes `POST /app/installations/{id}/access_tokens` and paths or headers that disguise a different path or method.
-
-An App profile can instead set `"operations": "webhook-deliveries"` inside its `github` block.
-This selects only these two operations on the configured GitHub API host:
-
-- `GET /app/hook/deliveries`, with no query keys except `per_page`, `cursor` and `status`.
-- `POST /app/hook/deliveries/<id>/attempts`, with no query or body.
-  The id must be non-empty and contain only ASCII decimal digits.
-
-The kind's and profile's `allow` rules still apply to this pair, so a kind without `POST` can refuse redelivery.
-These paths must match exactly, without trailing slashes, extra segments, ambiguous encodings or method overrides.
-The selector does not add these operations to the default scope.
-It refuses `HEAD`, `/app`, `/app/installations`, single-delivery reads, hook changes, and installation mint or delete calls.
-GitHub lists and redelivers only the signing App's deliveries, not another App's.
-The selector is valid only with `"value": "app"` on a `github-app` source.
-Unknown selectors are refused.
-Omitting `operations`, or setting it to `""`, preserves the default `GET`/`HEAD` scope and refuses redelivery.
-No profile selects these operations automatically.
-Changing the selector changes the profile fingerprint, so stale approval pages and grants cannot reuse the old scope.
-
-For rollback to a broker without selector support, remove every profile entry that sets `github.operations` in the same deployment change.
-Removing only `operations` restores the default `GET`/`HEAD` scope under `/app`.
+The proxy inserts the App token only on `GET` and `HEAD` to `api.github.com` at `/app` or a path
+under `/app/`. The kind's and profile's `allow` rules still apply.
+The proxy refuses other uses with `403 APP_TOKEN_REFUSED` before forwarding. This includes
+`POST /app/installations/{id}/access_tokens` and paths or headers that disguise a different path or method.
 
 The signed token expires nine minutes after signing. Its issuance time is one minute earlier
 than the signing time, for a ten-minute interval between issuance and expiry.
@@ -1205,29 +1184,6 @@ Where Cloud KMS does not give the public key within ten seconds, the pod logs `b
 A `github-app-kms` source serves installation tokens as a `github-app` source does.
 It serves no profile whose `github.value` is `app` (`profile-block-mismatch`), since no App JSON Web Token leaves the broker.
 A broker of a release before this type refuses such a secret as `type-unknown`.
-
-### A GitHub profile held to its project's repositories
-
-A profile of a `github-app` or `github-app-kms` source can set `"repositories": "project"` in its `github` block, the string in place of a list.
-Such a profile names no repository of its own: each request names the repositories it wants with `--target ACCOUNT/REPOSITORY`, once for each repository of one of the profile's accounts.
-Each repository must be one the issues of a project the requesting credential names resolve to, as Dispatch answers it (`BROKER_PROJECT_REPOSITORIES_URL`, [Operate](/legion/broker/operate/#what-it-depends-on)), compared without regard to case.
-The credential's projects are the ones a session's enrollment names, the one a pod's or a machine's exchange entry maps it to, or a job entry's list.
-
-The broker asks Dispatch afresh, and keeps no answer, at each request, before anybody is asked and before the check mint; at each approval, before it grants; and at each release, before it mints.
-It refuses, `400 TARGET_REFUSED`, before anybody is asked and with nothing written:
-
-- a request with no target, or with the account form `--target ACCOUNT`, which would reach every repository the installation does;
-- a request of a credential that names no project;
-- a target naming a repository no issue of those projects resolves to, which the refusal names.
-
-An approval given once Dispatch has stopped listing a repository of the request's target is refused the same way and grants nothing.
-A release of a grant whose target names such a repository answers `400 TARGET_REFUSED` (`403 TARGET_REFUSED` at the airlock's proxy) and mints nothing; the grant stays live and releases again once Dispatch lists the repository.
-While Dispatch cannot answer, and on a broker with no `BROKER_PROJECT_REPOSITORIES_URL`, each request, approval and release of such a profile is refused `503 PROJECT_ACCESS_UNAVAILABLE`, deciding and releasing nothing.
-The token the release asks GitHub for names exactly the target's repositories, and one GitHub answers wider than that is revoked and released to nobody (`502 MINT_FAILED`).
-
-Any other string in `github.repositories` is refused, by the boot and by `profiles check` alike.
-The form is refused beside `"value": "app"`, and on a profile of a `github-installations` source (`profile-block-mismatch`), whose tokens were minted ahead of any request and cannot be cut to the repositories one names.
-Adding or removing the form changes the profile's fingerprint, which ends the grants made under the other entry; a profile of a list, or of no repositories, keeps the fingerprint it had.
 
 ### GitHub App operations
 
@@ -1637,10 +1593,9 @@ The broker evaluates every name
   person approves holds it and the approval page prints it beside the profile's source,
   permissions, accounts, repositories and proxy hosts, and a Google profile's scopes. For a
   `value: app` profile, whose token has no account, repository, permission or target, the page
-  prints what the profile grants instead.
-  The default is the App's own JSON Web Token for `GET` and `HEAD` under `/app` on the GitHub API host.
-  With `operations: webhook-deliveries`, it prints only the exact list and redelivery routes, their query and body limits, and this App's deliveries.
-  The values answer carries the grant's target back in `locations`, as the request signed it and sorted, and
+  prints in their place what the profile grants: the App's own JSON Web Token, `GET` and `HEAD`
+  under `/app` on the GitHub API host, for every installation of the App. The values
+  answer carries the grant's target back in `locations`, as the request signed it and sorted, and
   leaves the key out for a grant with no target, so a client that signed a target can see that the
   broker applied it. A target
   outside the profile, a target on a name with no `github` block or with `value: app`, and no
@@ -1880,16 +1835,19 @@ The broker evaluates every name
 - When every name is automatic, the request is granted at once.
 - Otherwise it is **pending**: the request carries a reason, and the broker writes a
   credential-request record for the approver to
-  decide. A session has at most one pending request for each secret: an identical request from the
-  same session while one is pending (the same names and the same lifetime, or none) joins it
-  rather than asking twice, and any other request naming one of its secrets, with or without
-  `--ttl`, is refused `REQUEST_PENDING`, naming the pending request. The session waits for that
-  request to be decided, or cancels it (`agent-secrets cancel`) and asks again. The use form
-  (`agent-secrets NAME -- <command>`) does that wait itself, asking nothing while the request
-  waits: its decision is the command's where this machine's note of it says it asks for the same
-  names and target, made by any session of the same sign-in, and otherwise the command asks once
-  it is decided. The one exception
-  is a pending request whose record is signed for another broker address, another
+  decide. A broker enrollment has at most one pending request for each secret, and every session
+  that signs as one person's sign-in shares that person's one enrollment. A request for the same
+  names, target and lifetime joins the pending request rather than asking twice. A request that
+  overlaps on any name but differs in its names, target or lifetime is refused `REQUEST_PENDING`.
+  The refusal names the pending request, its session id and its reason. `this_session` is true
+  only when the broker knows the session ids match.
+  The diagnostic does not change who may cancel the request. Before asking, the use form
+  (`agent-secrets NAME -- <command>`) checks this machine's notes for pending requests under
+  the same sign-in. If the broker instead refuses the ask with `REQUEST_PENDING`, the use form
+  reads the request named in the refusal. In either case, it sends no new ask while it waits.
+  It uses the decision if the note says the request asks for the same names and target.
+  Otherwise it waits without joining the request and asks again after the decision.
+  The one exception is a pending request whose record is signed for another broker address, another
   `BROKER_PUBLIC_URL`, such as a broker the session's box asked before it moved to this one: no
   person and no judge here can decide it, so when its session asks this broker again for one of
   its names, the broker ends it, cancelled by the broker with a detail that says the broker moved,
@@ -1922,9 +1880,12 @@ not the box the request came from.
 Any other value of `default-grant` is refused
 (`default-grant-malformed`). A secret with `max-grant` requires that shorter
 lifetime and bounds it. The approver sees the lifetime the request asked for before deciding it.
-While a grant lives, a new request from the same session for exactly the same names and the same
-lifetime gets the same grant back, without asking anyone again, as long as the current policy still
-allows it.
+When current policy allows it, a new request from the same session for exactly the same names
+and lifetime reuses a live grant. For an ordinary request without `replaces`, an automatic grant
+qualifies only if its remaining lifetime exceeds the time allowed for the value read (25 seconds),
+capped at half the requested lifetime. If no grant qualifies, Cipher decides the request again.
+The old grant keeps its original expiry. A grant that required approval can still be reused until
+it expires.
 `GET /v1/enrollments/self` lists only grants whose enrollment is also live, under the same
 lease-outage rule as a release. One statement judges both, and checks each grant's expiry
 against the clock after the statement's snapshot, so an expired grant is not listed beside
@@ -1968,10 +1929,16 @@ Three things take nothing.
 A session name another principal holds is refused, unless that principal is a service account
 paired with the enrolling pod's (below): the enrollment is refused `SESSION_HELD`, naming the
 session and no holder, and writes nothing (`enroll.go`, `bindSessionName`).
-A token exchange under that name is also refused, unless its entry fixes the name or an account
-pair or declared handover admits it (below).
+A token exchange under that name is also refused, unless its entry fixes the name, an account
+pair or declared handover admits it, it proves the key the holder enrolled under the name, or it
+is a person's sign-in admitted under its machine account's name (below).
 Without such a take, the name stays its principal's for 90 days past the last lease or token under it
 (`packages/envoy/internal/cipher/oauthstore/session_bindings.go`, `ErrSessionHeld` and `SessionRetention`).
+The refusal of a token exchange names the holder by its kind alone (the configuration, another
+person, a machine's own Google identity, a Kubernetes service account's pods, a GitHub Actions
+workflow), names the person only where the holder is the trading person's own other identity,
+and says what to do; it never names another person, an account or a credential id
+(`packages/envoy/internal/cipher/oauth/exchange.go`, `heldNameHint`).
 A pod's name is held under its service account alone, though, so a pod another daemon enrolled
 under the name, running as the same account, is not refused it: its grants follow another pair,
 so it is admitted under the name and takes none of what the session holds (`enroll.go`, `adopt`).
@@ -1980,6 +1947,32 @@ revoked credential does not authenticate, and an enrollment already under way fi
 revoked and is refused `LAUNCHER_INVALID`.
 A session enrolling under a name of its own has no earlier enrollment of that pair, so it starts with
 nothing but the grants it asks for.
+
+A session that traded as its machine before its person ran `agent-secrets login` there keeps
+writing under its name once it trades as the person.
+A person's sign-in is admitted under a live name the machine account its actor token proves holds,
+where that machine's own trade under the name would be granted now: its entry, the session its
+entry fixes, the hold of the person its entry names and that person's sight of its project
+(`packages/envoy/internal/cipher/oauth/exchange.go`, `actingMachine`).
+The admission takes nothing: the machine account keeps holding the name, each admitted token
+carries that hold forward as the machine's own token would, the machine's own trades under it go on
+passing, and no token minted under it before is revoked or narrowed.
+The machine's authorization is read at each trade and not again until the next, so what a trade
+admitted this way mints under the name, its token or its approve grant and the tokens minted for
+that grant, ends within five minutes of that read, and no later than the moment Dispatch serves the
+person the machine's entry names until: a hold of that person, or their loss of the project,
+reaches the session at its next trade.
+That bound is not on the person's own launcher credential, which every ordinary sign-in trade
+mints to the sign-in's expiry, admitted or not, and a read trade reads without minting: it is
+theirs, and it enrols nothing under the machine's name, since an enrollment's claim of a name
+carries no machine and is refused one another principal holds.
+Where that person's hold or project cannot be decided, as when Dispatch cannot be asked and the
+broker cannot read the standing it kept, the trade is refused `temporarily_unavailable`, and the
+client trades again; only a failed read of the name's holder is `server_error`.
+It is account-wide, not one person's or one machine's: every person whose sign-in proves a machine
+of that account, at a trade where that machine's own trade would be granted, is admitted the same
+way, and none of them can exclude another or the machine.
+It reaches no name the configuration fixes or reserves, and an enrollment gets none.
 
 Two Kubernetes service accounts can be paired so that either takes a session name the other holds:
 `BROKER_SESSION_ACCOUNT_PAIRS`, which an operator sets before moving a deployment's pods from one
@@ -2027,6 +2020,66 @@ A later pod of the same account trades normally after its own registration, and 
 declaration after a swap does not return the name.
 A refused handover's mismatched holder is logged for operators alone, not returned in `invalid_grant`.
 
+A machine's own trade (a Google identity token as the subject) whose token names no person and no
+project, the person project scope, writes under a name another principal holds when its DPoP proof
+is signed with the key of the holder's own live session enrollment of that name, and the name stays
+the holder's (`oauthstore/session_bindings.go`, `ExchangeClaim.Key`).
+That is how a person's agent box presents its session's token: the person's launcher enrols the
+session's key under the session's name, which binds the name to the person, and the box trades its
+machine's Google identity under that name with a DPoP proof of that key.
+The key alone is the credential: any listed machine whose entry names no person qualifies with it,
+not only the box's own; a fleet account that every developer's box shares is one such machine.
+Every process that cannot read the key is refused the name, as is a key enrolled under another
+name and one whose enrollment has ended or lapsed.
+On the box's host, every process of the user that launched the box can read the key.
+No other trade is offered the rule: a token that acts for a person, the holder included, a job
+entry's machine, which writes to its projects, and a token of another kind of credential are
+refused the name as before.
+The token names the machine's fleet as its service and no person, and it is not limited to the
+Envoy hub: the hub and the Envoy listener take it as the session, and Dispatch reads as the session
+and refuses every write it makes (`SIGN_IN_REQUIRED`).
+The listener records such a session's principal as the fleet's service, which every box of that
+fleet shares, and its handover and successor-reply fences compare that principal.
+The holder's Dispatch hold is enforced at the trade, at the Envoy hub and at the broker's session
+routes, not at Dispatch.
+While Dispatch holds the name's holder, the trade is refused (the broker asks Dispatch about the
+holder only once the trade's key matches, so a trade without the key gets the plain refusal of a
+held name, whether or not Dispatch can be asked); every token the rule minted under that holder's
+name answers held at introspection, which the NATS auth service and the Envoy listener refuse as
+they refuse the person's own tokens; and the enrollment's own session routes refuse the held
+person.
+Dispatch reads no hold on any broker token yet, so a token minted before the hold can still read
+Dispatch as the session until it expires, `BROKER_ACCESS_TOKEN_SECONDS` (900 s by default), as a
+person's own token minted before a hold can; it writes nothing there.
+The holder's enrollment renews as every session's does, through a hold and an outage of Dispatch
+alike, so a hold that ends finds the box still enrolled; what the key admits is held at each use
+instead, and each use refuses a held person, and one the hold cannot decide.
+The rule changes no holder, and takes no name the configuration fixes; fixed names, account pairs
+and declared handovers keep the rules above.
+A name whose holder's hold has run out while that holder's enrollment of it is still live is
+renewed for the holder by such a trade, not taken by the trader, until the sweep deletes the
+lapsed row (`oauthstore/store.go`); after that the name is unheld, and its next claim takes it.
+Ending the enrollment refuses the next such trade; a token already minted lives out its own
+lifetime, `BROKER_ACCESS_TOKEN_SECONDS` (900 s by default).
+Nothing ties such a token to a sign-in either: a revoke of the person's sign-in, which ends
+everything that sign-in gave, ends none of these tokens, since the sign-in gave none of them.
+The broker logs each such trade at INFO once it has committed:
+`broker: the token exchange wrote under a session name with the key of its holder's own enrollment
+of it`, naming the session, the holder, the trade's principal and the enrollment.
+
+The order on a new box matters.
+The launcher starts the box before it enrols the session's key, and marks that window with
+`enrollment.pending` in the box's key directory: it copies `key.pem` in first, and writes
+`enrollment` once the broker has made the enrollment, which binds the session's name to its person.
+While that marker is fresh and either file is missing, the box's client waits, for
+`AGENT_SECRETS_ENROLL_WAIT` at most (20 s by default), as the Go `agent-secrets` does, and fails the
+call rather than trade too early, so its next call asks again.
+A trade made before the enrollment, by a client of an older release, one that started before the
+launcher wrote the marker, or one after the marker went stale, claims the unheld name for the
+machine's fleet, as any first claim of a name does, and the launcher, refused that name, enrols the
+box under its own name and no session name instead; so a launcher writes the marker before it
+starts the box.
+
 A grant that moves still ends, three ways.
 It ends when its own lifetime runs out, whichever box holds it by then.
 It ends when the carry window closes: an enrollment the box's end left dormant holds what it holds
@@ -2054,22 +2107,25 @@ Every project's daemon logs in as the same service under an account of its own, 
 pod states another project's claim token is another owner and takes nothing of that claim's.
 A pod that states no claim is its own pod's, and each slot of it, one claim's process of an issue
 pod, is its own slot's, so the claims of one pod read none of each other's requests.
-Any enrollment of the same owner reads the request (`agent-secrets status`) and cancels it
-(`agent-secrets cancel`), and every other one is refused `NOT_YOURS`
-(`packages/envoy/internal/cipher/requests/machine_read.go`, `OwnerAndState` and `Machine.owner`):
-a person reads their request from another box, the next pod of a claim cancels what the pod before
-it asked for, and a second machine of the same fleet, or another role of the same issue, reads
-neither.
-A request of a private Dispatch project, by a secret's project tag, a project a credential it has
-had names, or an issue key its reason names, is read and cancelled, apart from the enrollment it
-hangs off, only by an enrollment whose own credential names that project for a person still on the
-project's list. Every other enrollment, of the same owner or not, is answered `404 NOT_FOUND`, as
-for an id no request has (`hide.go`, `HideRequestFromSession`), so `NOT_YOURS` never says
-that a private project's request exists. A person reads such a request from another box only when
-that box's session named the project, and the next pod of a claim cancels it only when its account
-maps to the project.
-An enrollment that records no owner, every one made before the broker recorded owners, reads and
-cancels its own requests alone.
+Any enrollment of the same owner reads the request (`agent-secrets status`), which names the
+session that made it, its reason, its names and when it was made, and every other one is refused
+`NOT_YOURS` (`packages/envoy/internal/cipher/requests/machine_read.go`, `OwnerAndState` and
+`Machine.owner`): a person reads their request from another box, the next pod of a claim reads
+what the pod before it asked for, and a second machine of the same fleet, or another claim of the
+same issue, reads neither.
+Any enrollment of the same owner may also cancel the pending request (`agent-secrets cancel`).
+For example, a later pod of the same claim may cancel while the first pod is still running.
+A request that is no longer pending answers `REQUEST_TERMINAL` to its owner. For diagnostics,
+the broker uses the enrollment's session id, or the id the request body supplied if the
+enrollment has none. The session id does not authorize cancellation.
+A request touches a private Dispatch project if a secret's tag, a credential the request has had,
+or an issue key in its reason names the project. For an enrollment other than the one holding
+the request, the broker checks project visibility before ownership. The caller's credential must
+name that project for a person still on its list; otherwise the broker answers `404 NOT_FOUND`,
+as for an unknown id (`hide.go`, `HideRequestFromSession`). A person may act on such a request from
+another box only when that box's session names the project. The next pod of a claim may act on
+it only when its account maps to the project.
+If the request's enrollment records no owner, only that enrollment may read or cancel it.
 [A person's pod](#a-persons-pod) records its person as its owner, as the person's box does.
 The broker asks each time it compares owners whether the pod still acts for that person: whether
 `BROKER_POD_OPERATORS` still maps its account to them or, for a pod of a role namespace, whether the
@@ -2077,9 +2133,8 @@ namespace's roster group lists them.
 Once it does not, the pod reads and cancels its own requests alone, and the person's sessions read
 and cancel none of them.
 
-Reading and cancelling is all the owner adds for a person and for a machine: their grants still
-follow the session that asked, so a person's other session sees the request but never takes its
-grant, and a session that resumes on another box gets its own grant back even after another
+A person or machine's other session can read and cancel a pending request, but a grant still
+follows the session that asked. A session that resumes on another box gets its own grant back even after another
 session of that person enrolled first.
 A claim is the one owner a grant follows.
 A role's next pod resumes the claim's session, and the carry follows it there.
@@ -2195,7 +2250,14 @@ credential of it may go and how it goes in, for every secret of the kind:
 - `allow` (optional): rows of a method and a `pathPrefix`. A prefix holds a path that equals it or
   continues it at a `/`, so `/storage-limit` holds `/storage-limit/7` and not
   `/storage-limitX`. With no `allow`, any method and path on the kind's hosts; an empty list
-  allows nothing. A kind's row names no host.
+  allows nothing. A kind's row names no host. A row of `POST` may name `"operation": "query"`, as
+  `{"method": "POST", "pathPrefix": "/graphql", "operation": "query"}` does: where a request's
+  rows admit it by such rows alone, the proxy reads its body and forwards it only when it is a
+  GraphQL document of one operation, a query, and refuses a mutation, a second operation, a
+  subscription and a body it cannot read `403 REQUEST_NOT_ALLOWED`. So a read-only GitHub profile
+  of `GET` and `HEAD` rows carries `gh`'s GraphQL reads (`gh repo view`, `gh pr list`, `gh pr
+  view`, `gh issue view`) and no write. The load refuses another operation, and one on a method
+  but `POST`.
 - `ways` (at least one): how a credential of the kind goes into a call: `swap` (a stored value
   swapped in), `mint` (a token the broker mints and swaps in), `sign` (an AWS key pair, signed
   with again), `exchange` (an Entra identity, exchanged at Microsoft's token endpoint) or `dpop`.
@@ -2224,8 +2286,9 @@ A profile may narrow its one source further with an `allow` of its own: the prox
 request only when the kind's `allow` and the profile's `allow` both allow it, so a profile narrows
 its kind and never widens it. A profile's row may name a `host`, which must be one of its kind's
 hosts, and then allows the request on that host alone. Each policy load refuses a profile row that
-no row of its kind covers (same method, no host or the same host, and a prefix that the kind's
-prefix holds at a `/`: `profile-allow-outside-kind`) and a row whose host the kind does not bind
+no row of its kind covers (same method, no host or the same host, no operation or the same
+operation, and a prefix that the kind's prefix holds at a `/`: `profile-allow-outside-kind`) and a
+row whose host the kind does not bind
 (`profile-allow-host`). The narrowing must also be in the store: a profile with an `allow` whose
 source does not carry the tag `proxy-narrowed=true` is refused (`profile-allow-not-narrowed`), and
 a secret tagged `proxy-narrowed=true` is served through exactly one profile, which has an `allow`.
@@ -2341,11 +2404,8 @@ brokers; `envoy-broker profiles check <file> [--against <old file> [--config <ne
 [--private-upstream '<host>=<url> ...' [--cluster-ranges <CIDR prefixes>]]` says whether a broker
 would serve a file, and what that file adds and removes against the one in force: the kinds,
 hosts, headers, variables, ways, `max_grant` and `allow` rows of the kinds and of the profiles, and
-the file's `namespaces`.
-It prints each profile's `github` block, including `github.operations`, and its `google` block on separate lines.
-The profile block output is separate from the kind's `allow` rows.
-The `--against` report includes selector changes.
-It refuses, as the load does, a block on a profile
+the file's `namespaces`. It prints each profile's `github` and `google` block on lines of their
+own, apart from the `allow` of the kind, and it refuses, as the load does, a block on a profile
 whose kind's `ways` hold no `mint`, and, for a source whose type it knows (from `--secrets-json`),
 a `github` block on a source that serves no GitHub token, a `github` block whose `value` is `app`
 on a source that is no `github-app` secret, and a `google` block on a source that is no
@@ -2399,9 +2459,8 @@ A command that works as `agent-secrets NAME -- command` works unchanged while it
 `NAME` is behind the airlock, except in these named cases: Bun's `node:https`; the AWS uploads and
 URLs the `aws` kind refuses (a chunk-signed upload and a presigned URL); a private address literal
 from Node, wget or Python's urllib; other names under a suffix a bound host is under; the App token
-request `POST /app/installations/{id}/access_tokens` and calls outside the App profile's selected scope
-(default `GET`/`HEAD` under `/app`, or only the webhook-delivery list and bodyless redelivery pair);
-a call to `/repos/{owner}/{repo}/installation`,
+request `POST /app/installations/{id}/access_tokens` and every other call to `/app` or under `/app/`
+that is not a `GET` or `HEAD`; a call to `/repos/{owner}/{repo}/installation`,
 `/orgs/{org}/installation` or `/users/{username}/installation`, which GitHub answers only for the
 App's JSON Web Token and which the proxy sends with an installation token; a client that signs an
 App's JSON Web Token itself; a request that needs the values of two secrets at once; and a GraphQL
@@ -2468,14 +2527,18 @@ forms it cannot carry out (exit 2).
 
 The client points `HTTPS_PROXY` at the broker's proxy port with that grant's proxy password.
 It appends `GIT_CONFIG_*` pairs after inherited pairs, giving git the run's proxy for bound hosts
-and, for a GitHub grant, a credential helper, without writing git config. The helper's own text
-holds no placeholder: it prints the one in `CIPHER_GIT_PLACEHOLDER`, a variable the run writes
+with `proxyAuthMethod` `basic`, so git sends the proxy password on its first `CONNECT` rather than
+probing without it, and, for a GitHub grant, a credential helper, without writing git config. The
+helper's own text holds no placeholder: it prints the one in `CIPHER_GIT_PLACEHOLDER`, a variable the run writes
 itself and no release or `NAME=VARIABLE` may name, so the placeholder is in none of git's helper
 settings, the helper's command line or git's traces. A nested run with no GitHub name keeps that
 variable, and one with a GitHub name of its own writes its own placeholder there. Three
 configuration entries still win over the run's proxy pair: `http.https://HOST/PATH/.proxy` for a
 URL under `PATH`, `http.https://USER@HOST/.proxy` for a URL that carries `USER`, and
-`remote.<name>.proxy` for that remote, whose empty value means no proxy. Under a GitHub grant, in
+`remote.<name>.proxy` for that remote, whose empty value means no proxy. The run's
+`proxyAuthMethod` `basic` still applies to the proxy each of those entries names, unless that
+entry's own URL or `remote.<name>.proxyAuthMethod` sets a method, since git matches each
+`http.<url>` variable on its own. Under a GitHub grant, in
 each of the three git still sends only the run's placeholder, never a value. An inherited `git -c`
 (`GIT_CONFIG_PARAMETERS`) still wins over the run's helper pairs, as git reads it after them. The
 client writes a trust bundle (every trust file the command's own environment named, and the system
@@ -2527,11 +2590,32 @@ A request is handled for one name of one grant: the password's own grant when th
 one of its placeholders, and otherwise the first other live grant of the enrollment, in grant ID
 order, that binds the host and whose placeholder the request carries. A placeholder of another
 grant of the session is therefore swapped on the same connection. A `github-app`, `github-app-kms` or
-`github-installations` name holds one placeholder for each account its App is installed on, and
-the proxy swaps the token of the account the request's path names when the grant holds it:
-`/repos/{owner}/…`, `/orgs/{owner}` and `/users/{owner}` on an API host, and git's
-`/{owner}/{repo}` on `github.com`. GraphQL, search and `/user` get the token of the account whose
-placeholder the request carries. A decrypted
+`github-installations` name holds one placeholder per installation account granted. On GitHub
+hosts, a request carrying one of those placeholders can use another installation of **the same
+bound App**, never a different App or a stored token. The proxy reads the account from the
+repository header (`Cipher-Repository`, removed before forwarding), REST path, GraphQL document
+and its used variables, or search qualifiers. It reads GraphQL bodies once, up to 1 MiB. It
+resolves numeric repository IDs and repository-scoped GraphQL node IDs using only the bound App's
+granted installation tokens. A successful ID lookup is cached for the token that read it, for
+up to one hour. A legacy repository node ID can name its repository; legacy issue and pull
+request IDs do not contain one.
+
+The proxy refuses missing account context or more than eight repository IDs
+(`400 GITHUB_ACCOUNT_UNNAMED`), mixed accounts (`400 GITHUB_ACCOUNTS_MIXED`), repository IDs the
+App's installations cannot read (`400 GITHUB_REPOSITORY_UNKNOWN`), and accounts with no slot in
+the grant (`403 GITHUB_REPOSITORY_NOT_SERVED`). A failed upstream lookup is not proof that a
+repository is unknown. Repository and permission limits still come from the authorized
+installation token and the profile's `allow` rows. The GitHub App operations API has its own
+caller bindings and repository restrictions; Airlock does not use it for repository requests.
+
+An Event Streams create (`POST /event-subscriptions`) records the repository of the pull
+request in `resource_url`, even when the request also supplies a repository hint.
+Later requests by subscription ID use the recorded slot only if it still has the recorded
+installation of the already bound App. A conflicting repository hint or a changed installation
+is refused. If there is no record, an explicit repository hint or the App's only installation
+can bind the request; otherwise the proxy refuses it (`400 GITHUB_SUBSCRIPTION_UNKNOWN`).
+A list without repository context also needs one installation (`400 GITHUB_ACCOUNT_UNNAMED`
+otherwise). A decrypted
 connection speaks HTTP/1.1 to a client that offers it, and HTTP/2 to a client that offers nothing
 else, which is how every gRPC client connects. Each HTTP/2 stream is decided on its own, as one
 request, with its `:authority` as its `Host`, so one connection carries no request for another

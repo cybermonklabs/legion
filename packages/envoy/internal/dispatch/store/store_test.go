@@ -19,6 +19,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -305,6 +306,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"issue_external_links",
 		"artifacts",
 		"artifact_versions",
+		"artifact_version_forms",
 		"doc_updates",
 		"doc_snapshots",
 		"doc_checkpoints",
@@ -315,6 +317,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"refs",
 		"reference_excerpt_freshness",
 		"reference_excerpt_owed",
+		"server_process_version_forms",
 		"server_process_excerpts_owed_by_document",
 		"server_process_keyword_spec_vectors",
 		"server_process_rank_lock_order",
@@ -1081,8 +1084,9 @@ func TestMigrateClearsThePgxStatementCacheItReset(t *testing.T) {
 // limit: the wait for the runner's first pause gives up at the test binary's deadline less
 // testwait's margin, naming it. Remove the retry, and the third row fails on the first attempt's
 // timeout, and the first two find no pause armed.
+//
+//nolint:paralleltest // it holds prepareVersionTable's give-up to a bound on the database's clock, every attempt's lock_timeout and 5 s more, which the package's tests beside it could stretch; its three rows, each idle in a lock wait, run beside each other.
 func TestMigratePrepareVersionTableBoundsItsAlterLock(t *testing.T) {
-	// Not parallel: it holds prepareVersionTable's give-up to a bound on the database's clock, every attempt's lock_timeout and 5 s more, which the package's tests beside it could stretch; its three rows, each idle in a lock wait, run beside each other.
 	attempts := time.Duration(threeAttemptCount)
 	// Every attempt waits out the lock timeout, which the server counts from the moment that
 	// attempt's wait began; the pauses between them run on the store's fake clock.
@@ -1142,9 +1146,8 @@ func TestMigratePrepareVersionTableBoundsItsAlterLock(t *testing.T) {
 			movePastEveryPause(t, fake)
 			err := testwait.Receive(t, "prepareVersionTable to give up after its last attempt", prepared)
 			waited := waitedSince(t, store, began)
-			var pgErr *pgconn.PgError
-			if !errors.As(err, &pgErr) || pgErr.Code != "55P03" || !strings.Contains(err.Error(), fmt.Sprintf("after %d attempts", threeAttemptCount)) {
-				t.Fatalf("prepareVersionTable returned %v %v after its first wait for the lock began, on the database's clock; want a lock-timeout error (SQLSTATE 55P03) after %d attempts: the alter was not bounded", err, waited, threeAttemptCount)
+			if !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) || !strings.Contains(err.Error(), fmt.Sprintf("after %d attempts", threeAttemptCount)) {
+				t.Fatalf("prepareVersionTable returned %v %v after its first wait for the lock began, on the database's clock; want a lock-timeout error (SQLSTATE %s) after %d attempts: the alter was not bounded", err, waited, pgerrcode.LockNotAvailable, threeAttemptCount)
 			}
 			if pgmigrate.IsRefusal(err) {
 				t.Errorf("prepareVersionTable = %v; a lock timeout reads as a refusal of the recorded rows", err)
@@ -1585,7 +1588,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	started := time.Now()
-	code := m.Run()
+	code := testwait.Run(m)
 	if admin, err := url.Parse(os.Getenv("DISPATCH_TEST_DATABASE_URL")); err == nil {
 		admin.Path = "/postgres"
 		// Each template the drop failed on is a line of its own.
@@ -2025,9 +2028,9 @@ func TestMigrate0053RefusesAnApprovalOnAnyAskButAnApprovalAsk(t *testing.T) {
 				}
 				return
 			}
-			var refusal *pgconn.PgError
-			if !errors.As(err, &refusal) || refusal.Code != "23514" || refusal.ConstraintName != "asks_approval_kind_check" {
-				t.Fatalf("insert error = %v, want SQLSTATE 23514 naming asks_approval_kind_check", err)
+			state := ReadSQLState(err)
+			if !state.Is(pgerrcode.CheckViolation) || state.PgError().ConstraintName != "asks_approval_kind_check" {
+				t.Fatalf("insert error = %v, want SQLSTATE %s naming asks_approval_kind_check", err, pgerrcode.CheckViolation)
 			}
 		})
 	}

@@ -3,10 +3,8 @@ package routes
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -32,6 +30,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -180,6 +179,10 @@ type AppContextOptions struct {
 	// machine's identity token every listener call presents in EnvoyToken's place instead
 	// (cmd/dispatch); empty presents none.
 	EnvoyGoogleAudience string
+	// EnvoyCallDeadline is DISPATCH_TEST_ENVOY_CALL_DEADLINE, the moment every Envoy listener call
+	// ends at in place of its window (cmd/dispatch); the zero value keeps the window. See
+	// api.DepsInput.
+	EnvoyCallDeadline clock.Deadline
 	// Docs is the document service, which BuildAppContext requires (api.NewDeps refuses none):
 	// its caller builds it and shuts it down once the router is done with it. See api.DepsInput.
 	Docs docs.API
@@ -188,6 +191,9 @@ type AppContextOptions struct {
 	// Answerer answers a going request's question (INFRA-1279); nil means no model is configured.
 	// cmd/dispatch builds it (newAnswerer). See api.DepsInput.
 	Answerer api.Answerer
+	// AnswerModel is the model the Answerer asks (cmd/dispatch: DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT).
+	// See api.Deps.AnswerModel.
+	AnswerModel string
 	// RewriteDefine is a person's Rewrite and Define (cmd/dispatch:
 	// DISPATCH_REWRITE_DEFINE_MODEL_*); nil where their model group is unset. See
 	// api.Deps.RewriteDefine.
@@ -233,6 +239,7 @@ type AppContextOptions struct {
 	// ProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS. See
 	// api.Deps.ProjectRepositoryReaders.
 	ProjectRepositoryReaders []api.ServiceSubject
+	ExclusionRosterReaders   map[string]string
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See api.Deps.SearchHedgeAfter.
 	SearchHedgeAfter time.Duration
 	// SearchItemsWorkerRuns says the process runs the search items worker. See
@@ -291,8 +298,8 @@ type AppContextOptions struct {
 	// While it is ahead each /api/v1 answer carries a Sunset header naming it, and once it has
 	// passed every path under /api/v1 answers 410 API_V1_ENDED (endAPIV1).
 	APIV1End time.Time
-	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE as the boot read it; the zero value is off.
-	// See api.Deps.ParentStatusRule.
+	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE_PROJECTS as the boot read it
+	// (api.NewParentStatusRule); the zero value holds in no project. See api.Deps.ParentStatusRule.
 	ParentStatusRule api.ParentStatusRule
 	// TrustedProxyRanges are the proxies whose X-Forwarded-For Dispatch trusts (cmd/dispatch:
 	// DISPATCH_TRUSTED_PROXY_RANGES): the caller address every request is keyed and logged by is
@@ -376,9 +383,11 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		EnvoyToken:               opts.EnvoyToken,
 		EnvoyAccountTokenFile:    opts.EnvoyAccountTokenFile,
 		EnvoyGoogleAudience:      opts.EnvoyGoogleAudience,
+		EnvoyCallDeadline:        opts.EnvoyCallDeadline,
 		Docs:                     opts.Docs,
 		Embedder:                 opts.Embedder,
 		Answerer:                 opts.Answerer,
+		AnswerModel:              opts.AnswerModel,
 		RewriteDefine:            opts.RewriteDefine,
 		TestModels:               opts.TestModels,
 		Events:                   opts.Events,
@@ -399,6 +408,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		AgentSecretsTokenFile:    opts.AgentSecretsTokenFile,
 		IssueCreateScope:         opts.IssueCreateScope,
 		ProjectRepositoryReaders: opts.ProjectRepositoryReaders,
+		ExclusionRosterReaders:   opts.ExclusionRosterReaders,
 		SearchHedgeAfter:         opts.SearchHedgeAfter,
 		SearchItemsWorkerRuns:    opts.SearchItemsWorkerRuns,
 		Files:                    opts.Files,
@@ -645,16 +655,10 @@ func (r *router) authStart(w http.ResponseWriter, req *http.Request) {
 		signInUnconfigured(w)
 		return
 	}
-	state, err := randomToken()
-	if err != nil {
-		writeCodeError(w, http.StatusInternalServerError, "state", codeSigninStartFailed)
-		return
-	}
-	nonce, err := randomToken()
-	if err != nil {
-		writeCodeError(w, http.StatusInternalServerError, "state", codeSigninStartFailed)
-		return
-	}
+	// Two separate draws of 24 bytes: 192 bits make a state or a nonce nobody can guess, and
+	// nothing reads their length (verifyOAuthState checks only that each is not empty).
+	state := auth.RandomToken("", 24)
+	nonce := auth.RandomToken("", 24)
 	authURL, err := r.ctx.SignIn.AuthURL(req.Context(), r.ctx.hosts.callbackURL(req), state, nonce)
 	if err != nil {
 		// AuthURL fails only while the issuer is not discovered (oidc.ErrIssuerUnavailable).
@@ -731,7 +735,7 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 	email, err := r.ctx.SignInRule.Person(session.Claims)
 	if err != nil {
 		slog.Warn("dispatch: sign-in refused", append(r.ctx.SignInRule.RefusalLogFields(session.Claims), "reason", err)...)
-		writeSignInRefusedPage(w, email, err)
+		writeSignInRefusedPage(w, email, pending.Next, err)
 		return
 	}
 	subject := r.ctx.SignInRule.Subject(session.Claims)
@@ -1401,6 +1405,8 @@ func contentType(path string) string {
 		return "image/png"
 	case ".json":
 		return "application/json; charset=utf-8"
+	case ".webmanifest":
+		return "application/manifest+json"
 	case ".woff2":
 		// The typeface the dashboard ships (packages/dispatch/web/src/fonts/inter).
 		return "font/woff2"
@@ -1453,16 +1459,18 @@ func (r *router) googleSignInHere(next http.HandlerFunc) http.HandlerFunc {
 // former address's host, at any port, every such request is refused, whatever its Origin and
 // Sec-Fetch-Site say (hostOrigins.atFormer): the server no longer serves that address, and a page
 // there writes as no one. A document socket (opensDocumentSocket) is such a write there too, though
-// its upgrade is a GET: it carries the person's edits on the cookie alone, and it reads no
-// Authorization header, so one beside the cookie makes it no agent's. Everywhere else it is left
-// to the socket's own upgrade, which holds it to the page's origin. The RUM forward, the GitHub
-// link start (authGitHubStart) and the link's completion (authGitHubComplete) likewise read only
-// person identity, so an Authorization header there never skips this guard, and a link start or
-// completion another site's page, or a page at another of the server's addresses, posts is
-// refused here. A POST /api/csp-reports passes whatever cookie, Origin or Sec-Fetch-Site it
-// carries, at a former address's host too: a browser sends a page's CSP report with or without
-// the reader's cookie and with an Origin of its own choice, and the route reads no credential and
-// writes nothing as anyone (takeCSPReports).
+// its upgrade is a GET: it can carry the person's edits on the cookie, and an Authorization
+// header beside the cookie does not make it an agent's here. This check refuses every such socket
+// at a former address, whatever Authorization header it carries, though a broker-issued token
+// beside the cookie would decide the socket in place of the cookie (api's
+// refuseDocumentSocketCredential). Everywhere else it is left to the socket's own upgrade, which
+// holds it to the page's origin. The RUM forward, the GitHub link start (authGitHubStart) and the
+// link's completion (authGitHubComplete) likewise read only person identity, so an Authorization
+// header there never skips this guard, and a link start or completion another site's page, or a
+// page at another of the server's addresses, posts is refused here. A POST /api/csp-reports passes
+// whatever cookie, Origin or Sec-Fetch-Site it carries, at a former address's host too: a browser
+// sends a page's CSP report with or without the reader's cookie and with an Origin of its own
+// choice, and the route reads no credential and writes nothing as anyone (takeCSPReports).
 func (r *router) enforceCookieOrigin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		// The method and the headers are read before any cookie is parsed, as most requests are
@@ -1509,8 +1517,6 @@ func unsafeMethod(method string) bool {
 	}
 }
 
-// opensDocumentSocket reports whether req opens a document room's socket (api's GET /ws/doc/{room}),
-// which writes a document as the person whose session cookie opened it.
 func opensDocumentSocket(req *http.Request) bool {
 	return req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/ws/doc/")
 }
@@ -1549,8 +1555,8 @@ func oauthStateCookieFor(value string, maxAge int, secure bool) *http.Cookie {
 // /api/csp-reports. They are this package's own and not apicode's, as SIGNIN_UNCONFIGURED,
 // SIGNIN_SUPERSEDED, EVENT_HEAD_UNAVAILABLE and the dev sign-in's codes are.
 const (
-	// codeSigninStartFailed is a sign-in /auth/start could not open: no random state or nonce,
-	// or a state cookie that could not be signed.
+	// codeSigninStartFailed is a sign-in /auth/start could not open: a state cookie that could
+	// not be signed.
 	codeSigninStartFailed = "SIGNIN_START_FAILED"
 	// codeAuthParamsInvalid is an /auth/callback that carries the issuer's error, lacks a code or
 	// a state, or carries a code longer than oidc.MaxCallbackCode.
@@ -1746,7 +1752,7 @@ func underAPIV1(path string) bool {
 // verified, each named by email; a Google sign-in that carries no email; or a sign-in that names
 // nobody by email. The page carries the page headers (setPageHeaders): it holds no script, so its
 // report-only policy names no hash source (unscriptedPagePolicy), and no site may frame it.
-func writeSignInRefusedPage(w http.ResponseWriter, email string, reason error) {
+func writeSignInRefusedPage(w http.ResponseWriter, email, next string, reason error) {
 	message := "This sign-in does not name a person by email. Sign in again, or with a different account."
 	switch {
 	case errors.Is(reason, identity.ErrNotMember):
@@ -1767,15 +1773,7 @@ func writeSignInRefusedPage(w http.ResponseWriter, email string, reason error) {
 <body style="font-family:system-ui,sans-serif;max-width:40rem;margin:4rem auto;padding:0 1rem">
 <h1>Sign-in refused</h1>
 <p>%s</p>
-<p><a href="/auth/start">Sign in with a different account</a></p>
+<p><a href="%s">Sign in with a different account</a></p>
 </body></html>
-`, message)
-}
-
-func randomToken() (string, error) {
-	buf := make([]byte, 24)
-	if _, err := rand.Read(buf); err != nil {
-		return "", err
-	}
-	return base64.RawURLEncoding.EncodeToString(buf), nil
+`, message, html.EscapeString("/auth/start?next="+url.QueryEscape(next)))
 }

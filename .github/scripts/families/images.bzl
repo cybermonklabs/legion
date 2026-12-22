@@ -3,7 +3,7 @@ lock, the Go workspace sums, the testcontainers links, the worker image and the 
 
 Each is a target of //.github/scripts: its BUILD.bazel calls images_targets()."""
 
-load("//bazel/sh:defs.bzl", "harness_test", "step_test")
+load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 # The targets whose run reads YAML with PyYAML (a check, or the harness of a script that does) run
@@ -20,14 +20,15 @@ _PYYAML = ["pyyaml"]
 _CI_IMAGES_REACH = [
     "dispatch-browser-visual-suite.sh",
     "dispatch-e2e-prepare.sh",
+    "//:.github/ci-tools/ci-tools.Dockerfile",
     "//:MODULE.bazel",
     "//packages/daemon:docker/worker.Dockerfile",
-    "//packages/daemon/internal/ompsessions:searchpath_test.go",
     "//packages/dispatch:e2e/visual-run.sh",
     "//packages/envoy:docker/Dockerfile",
     "//packages/envoy:docker/merge-window.Dockerfile",
     "//packages/envoy-client:test/nats-server.ts",
     "//packages/envoy/deploy/scripts:compose-2.12.2_test.sh",
+    "//packages/envoy/infra:frontdoor-tailscale/frontdoor-tailscale.Dockerfile",
     "//packages/envoy/infra/host/heldportwrapper:Dockerfile",
     "//packages/envoy/internal/eventstoreimage:main.go",
     "//packages/envoy/internal/testnats:nats.go",
@@ -131,8 +132,7 @@ def images_targets():
         ],
     )
 
-    # Job test-arm64: the image trigger path check. Its fixtures link the two files the check reads
-    # its context trees from, bazel/tree-aggregates.sh and bazel/go/defs.bzl.
+    # Job test-arm64: the image trigger path check.
     tool_harness_test(
         name = "check_image_trigger_paths_test",
         src = "check-image-trigger-paths.test.sh",
@@ -141,8 +141,6 @@ def images_targets():
             "test-lib.sh",
             "workflow_paths.py",
             "//bazel:bazel_patterns.py",
-            "//bazel:tree-aggregates.sh",
-            "//bazel/go:defs.bzl",
         ],
         tools = _PYYAML,
     )
@@ -401,13 +399,19 @@ def images_targets():
     # of that row's Dockerfile directory (.github/docker for the browser image,
     # .github/pgvector-textsearch for the pgvector-textsearch image, .github/tar-build for the
     # tar-build image) and .github/workflows/ci-image-build.yaml, the build workflow. Every
-    # workflow, action and file of REACH is in its data, so a change to any pin selects it. The
-    # copies into the package run outside Bazel, in .github/workflows/image-publish.yaml.
+    # workflow, action and file of REACH is in its data, so a change to any pin selects it. Rule 10
+    # admits a row only main builds at the digest the change base pins, which it reads from
+    # @ci_images_base (MODULE.bazel), keyed on LEGION_BASE_SHA. The copies into the package run
+    # outside Bazel, in .github/workflows/image-publish.yaml.
     tool_harness_test(
         name = "check_ci_images_package",
         src = "check-ci-images.sh",
         args = ["package"],
-        data = _CI_IMAGES_PACKAGE_DATA,
+        data = _CI_IMAGES_PACKAGE_DATA + ["@ci_images_base//:base"],
+        env = {"CI_IMAGES_BASE_STATE": "$(rlocationpath @ci_images_base//:base)"},
+        # Its subject is the package's state, which changes under a run that changes none of its
+        # data (a row deleted or never copied there): requires-network, so it runs on every run
+        # and its result is never reused from the cache.
         tags = ["requires-network"],
         tools = _PYYAML,
     )
@@ -433,22 +437,24 @@ def images_targets():
     )
 
     # The cold and warm frozen installs, with only the community skill packages seeded, behind the
-    # proxy that refuses the proof SDK's old GitHub route. Both installs and the proxy-log verdict
-    # are part of this test; its workspace and cache are private.
-    step_test(
+    # proxy that refuses the proof SDK's old GitHub route (proof-sdk-offline.sh says how). The cold
+    # install that fills the cache from the package registry is a build action's,
+    # @proof_sdk_offline_fetch (proof_sdk_offline.bzl), keyed on the install's inputs; this test
+    # reads that install's exit and proxy log, then installs cold and warm again from a copy of its
+    # cache, in the sandbox with no network, so a package the cache lacks fails the install. Its
+    # workspace and cache are private. It runs in about 9 s on the build cluster, so it keeps the
+    # default moderate timeout, and a pull request's run (short and moderate tests) runs it.
+    tool_harness_test(
         name = "proof_sdk_offline",
-        timeout = "long",
-        command = [
-            "bash",
-            ".github/scripts/proof-sdk-offline.sh",
+        src = "proof-sdk-offline.sh",
+        args = [
+            "check",
+            "$(rlocationpath @proof_sdk_offline_fetch//:fetch)",
         ],
         data = [
             "ci-fault-proxy.py",
-            "proof-sdk-offline.sh",
+            "@proof_sdk_offline_fetch//:fetch",
             "//:bun_install_inputs",
         ],
-        tags = [
-            "no-sandbox",
-            "requires-network",
-        ],
+        tools = ["bun"],
     )

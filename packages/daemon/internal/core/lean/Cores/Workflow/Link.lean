@@ -1,5 +1,6 @@
 import Cores.Workflow.Codec
 import Cores.Workflow.Step
+import Cores.Workflow.Fact
 import Cores.Workflow.Faults.Compare
 
 /-!
@@ -36,7 +37,28 @@ def stepMovedAtBytes (s : State) (b : ByteArray) : Option (State × ByteArray) :
 def stepMovedBackBytes (s : State) (b : ByteArray) : Option (State × ByteArray) :=
   answer Faults.Compare.stepMovedBack s b
 
-/-- The type numbers of `leancopy`'s `KindState` to `KindAgentWaitIdentity`. -/
+/-- The copy's models of a read, by `kind`, from the encoding of the state and a task's id, then:
+- kind 0, the answer's inputs, the digest and the compared inputs' value: the task the engine's write of a read's
+  answer leaves (`answeredTask`, `Fact.lean`);
+- kind 1 or 2, nothing more: the task as the loader leaves a digest-only read of it (`loadedDigestOnly`), the digest
+  of its found inputs being the read's (1) or not (2).
+Each answers the task encoded; none where the bytes are no such encoding or the state holds no task of that id. The
+export has the round trip's shape, so Go calls it through `leanlink.Module.RoundTrip`. -/
+@[export cores_workflow_read_answer]
+def readAnswerBytes (kind : UInt32) (b : ByteArray) : Option ByteArray := do
+  let (s, bs) ← Wire.get (α := State) b.data.toList
+  let (id, bs) ← Wire.get (α := String) bs
+  let t ← s.tasks.find? (·.id == id)
+  if kind == 1 || kind == 2 then
+    guard bs.isEmpty
+    return encode (Progress.loadedDigestOnly t (kind == 1))
+  let (inputs, bs) ← Wire.get (α := List Input) bs
+  let (digest, bs) ← Wire.get (α := String) bs
+  let (compared, bs) ← Wire.get (α := String) bs
+  guard bs.isEmpty
+  pure (encode (Progress.answeredTask s t inputs digest compared))
+
+/-- The type numbers of `leancopy`'s `KindState` to `KindReadForward`. -/
 @[export cores_workflow_roundtrip]
 def roundtrip (kind : UInt32) (b : ByteArray) : Option ByteArray :=
   match kind with
@@ -83,6 +105,8 @@ def roundtrip (kind : UInt32) (b : ByteArray) : Option ByteArray :=
   | 40 => marked AgentOccupant b
   | 41 => marked AgentWaiter b
   | 42 => marked AgentWaitIdentity b
+  | 43 => marked Forward b
+  | 44 => marked ReadForward b
   | _ => none
 
 end Workflow.Link

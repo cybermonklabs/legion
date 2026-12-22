@@ -9,12 +9,11 @@ name: Private names
 on:
   pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review, edited]
-    branches: [main]
 
 # No run cancels one in progress: a cancelled check run of a required name is no pass. The pull
 # request's number is the whole key.
 concurrency:
-  group: private-names-${{ github.event.pull_request.number }}
+  group: private-names-${{ github.event.pull_request.number }}${{ github.event.action == 'edited' && !(github.event.changes.title || github.event.changes.body || github.event.changes.base) && '-none' || '' }}
   cancel-in-progress: false
 
 # The job declares what it needs; nothing runs under this default.
@@ -25,8 +24,8 @@ jobs:
   # pull_request_target, and the verdict would let a fork's author probe the list one guess at a
   # time. A skipped run posts the name expression's text, not private-names.
   private-names:
-    name: ${{ github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && 'private-names' || 'private-names (fork)' }}
-    if: github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id
+    name: ${{ github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && (github.event.action != 'edited' || github.event.changes.title || github.event.changes.body || github.event.changes.base) && 'private-names' || 'private-names (not run)' }}
+    if: github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && (github.event.action != 'edited' || github.event.changes.title || github.event.changes.body || github.event.changes.base)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # The Environment holds PRIVATE_NAME_TERMS and admits main alone; deployment: false reads its
@@ -36,7 +35,9 @@ jobs:
       deployment: false
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-    # check-pr-text.sh reads the pull request's commits, reviews and issue comments; nothing is written.
+    # check-pr-text.sh reads the pull request's commits, reviews and issue comments, and
+    # private-names-text-rules.sh GitHub's compare of main with the head and the pull request's
+    # mergeable state; nothing is written.
     permissions:
       contents: read
       issues: read
@@ -63,10 +64,21 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/trusted/.github/scripts/check-private-names.sh"
 
+      # why: .github/ci-notes/private-names.md#what-is-checked-when
+      - name: Choose the rules the text step applies to this edit
+        id: text-rules
+        if: ${{ !cancelled() && (github.event.changes.title || github.event.changes.body) }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          "$GITHUB_WORKSPACE/trusted/.github/scripts/private-names-text-rules.sh" "$GITHUB_WORKSPACE/candidate"
+
+      # why: .github/ci-notes/private-names.md#what-is-checked-when
       - name: Check the title, body, branch name, commits, comments and reviews
         if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
           PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
+          PR_TEXT_LIST_ONLY: ${{ steps.text-rules.outputs.list_only == 'yes' && 'yes' || 'no' }}
         run: |
           "$GITHUB_WORKSPACE/trusted/.github/scripts/check-pr-text.sh"

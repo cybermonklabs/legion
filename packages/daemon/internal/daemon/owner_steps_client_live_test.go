@@ -44,6 +44,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/hosttool"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -62,13 +64,14 @@ import (
 var clientPlan = []string{"implementer", "tester"}
 
 // ownerStepsClientLive is one run: the rig over its issues, the person's CLI over the same rig
-// (reads), the checkout the client runs from, the tree and contract of the release before, which
-// older-client-tree builds, and the home, the git and jj runner and, by issue, the working copy of
-// the clones each completion reports from.
+// (reads), the checkout the client runs from and the bun that runs it, the tree and contract of
+// the release before, which older-client-tree builds, and the home, the git and jj runner and, by
+// issue, the working copy of the clones each completion reports from.
 type ownerStepsClientLive struct {
 	*ownerStepsRig
 	reads       *stepRecordsLive
 	root        string
+	bun         string
 	oldTree     string
 	oldContract int
 	home        string
@@ -140,8 +143,22 @@ func heldOlder(outcome clientOutcome, contract int) error {
 	return nil
 }
 
+// stoppedReportRefused is nil when outcome is the refusal of a report of a task its owner stopped:
+// the stop holds issue, and the workflow core keeps no stopped state and reads a held task as a
+// phase no role works, so the report is refused 409 HANDOFF_NOT_CURRENT_PHASE naming the phase
+// held of issue (api's OwnerPlanContract entry).
+func stoppedReportRefused(outcome clientOutcome, issue string) error {
+	if err := refused(outcome, http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE"); err != nil {
+		return err
+	}
+	if want := fmt.Sprintf("does not run phase %s of %s", phase.Held, issue); !strings.Contains(outcome.Message, want) {
+		return fmt.Errorf("the client %s, want the refusal to say it %s", outcome, want)
+	}
+	return nil
+}
+
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestOwnerStepsClientLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	steps, err := planwords.ParseSteps(strings.Join(ownerStepsDefault, " "))
 	if err != nil {
@@ -311,12 +328,12 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		// A plugin below the one-call completion names the record its worker wrote, which this
 		// daemon refuses before it reads the task; from that entry on, the report goes in the call.
 		late := l.client(l.oldTree, tester, "complete", map[string]any{"summary": "every criterion holds", "verdict": "pass"}, l.olderReport(tester))
-		lateStatus, lateCode := http.StatusConflict, "TASK_STOPPED"
+		lateErr := stoppedReportRefused(late, older)
 		if l.oldContract < api.DaemonAPIOneCallCompletion() {
-			lateStatus, lateCode = http.StatusBadRequest, "HANDOFF_RECORD_RETIRED"
+			lateErr = refused(late, http.StatusBadRequest, "HANDOFF_RECORD_RETIRED")
 		}
-		if err := refused(late, lateStatus, lateCode); err != nil {
-			t.Fatalf("the older tester's report of its stopped task: %v", err)
+		if lateErr != nil {
+			t.Fatalf("the older tester's report of its stopped task: %v", lateErr)
 		}
 		l.note("contract %d client handoffComplete after the owner's stop: %s", l.oldContract, late)
 		head := l.client(l.root, tester, "state", map[string]any{"issue": older, "project": l.cfg.Project}, nil)
@@ -339,7 +356,8 @@ func TestOwnerStepsClientLive(t *testing.T) {
 	})
 
 	// stop_task with the architect's grant, its control (a task the plan does not hold), and the
-	// stopped task's report refused TASK_STOPPED, whose control is the pass just taken.
+	// stopped task's report refused as a report of the phase held, whose control is the pass just
+	// taken.
 	l.check("client-stop-task", func() {
 		l.on(stopped)
 		l.givePlan(clientPlan...)
@@ -362,12 +380,12 @@ func TestOwnerStepsClientLive(t *testing.T) {
 	l.check("client-stopped-report-refused", func() {
 		tester := l.worker(claim.RoleTester)
 		outcome := l.client(l.root, tester, "handoff_complete", map[string]any{"summary": "every criterion holds", "verdict": "pass", "report": l.report(tester)}, nil)
-		if err := refused(outcome, http.StatusConflict, "TASK_STOPPED"); err != nil {
+		if err := stoppedReportRefused(outcome, stopped); err != nil {
 			t.Fatalf("the stopped task's report: %v", err)
 		}
 		l.note("executePhaseOp handoff_complete of the stopped task's tester: %s", outcome)
-		if err := refused(taken, http.StatusConflict, "TASK_STOPPED"); err == nil {
-			t.Fatalf("control: the check of TASK_STOPPED passed on a report of a task nobody stopped, %s", taken)
+		if err := stoppedReportRefused(taken, returnRefused); err == nil {
+			t.Fatalf("control: the check of the stopped task's report passed on a report of a task nobody stopped, %s", taken)
 		} else {
 			l.note("control: the same check on %s's taken pass fails: %v", returnRefused, err)
 		}
@@ -390,8 +408,12 @@ func newOwnerStepsClientLive(t *testing.T, proof liveProof, issues int, project 
 	owner, name, _ := strings.Cut(liveRepo, "/")
 	home := t.TempDir()
 	origin := githubtest.GitRepository(t, owner, name, "main")
+	bun, err := hosttool.Path("bun")
+	if err != nil {
+		t.Fatal(err)
+	}
 	l := &ownerStepsClientLive{
-		root: root, home: home, fixture: fixturegit.Isolated(t, home),
+		root: root, bun: bun, home: home, fixture: fixturegit.Isolated(t, home),
 		workspaces: map[string]string{},
 	}
 	rig := seededOwnerStepsRig(t, proof, startHandoffDispatch(t, root).scratchDispatch, issues, project, newStepRecordsGitHub(t))
@@ -745,7 +767,7 @@ func (l *ownerStepsClientLive) client(tree string, c *stepClaimant, call string,
 	}
 	ctx, cancel := replyContext(t)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "bun", filepath.Join(l.root, "scripts/e2e/owner-steps-client.ts"))
+	cmd := exec.CommandContext(ctx, l.bun, filepath.Join(l.root, "scripts/e2e/owner-steps-client.ts"))
 	cmd.Dir = l.workspaces[c.issue]
 	cmd.Env = append(slices.Clone(l.fixture.Env),
 		"ENVOY_CONFIG_FILE="+filepath.Join(l.home, "envoy.json"),

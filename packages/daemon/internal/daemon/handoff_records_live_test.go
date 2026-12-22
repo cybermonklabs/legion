@@ -55,6 +55,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/hosttool"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -110,8 +111,9 @@ type handoffRecordsLive struct {
 // TestHandoffRecordsLive drives the proof's steps against one booted daemon and one Dispatch.
 // A10 runs after the others, since it stops Dispatch under the daemon, and the retry of its
 // completion last.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestHandoffRecordsLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newHandoffRecordsLive(t)
 	r.step("a6-a-40kb-handoff-reads-back-byte-identical-two-writes-are-versions-1-and-2", r.a6RoundTrip)
@@ -412,9 +414,7 @@ func (r *handoffRecordsLive) a7ReportReachesTheReviewer() {
 	}
 	r.note("POST /legion/v1/handoff/complete as %s with its report (verdict pass): %d", tester.session, status)
 	written := r.recorded(r.a7, "test", 1, tester.session, report)
-	// The tester's turn ends with its completion, as a worker's does. Main's supervision holds a
-	// phase task while another role of the issue is in a turn, since the two would share the
-	// working copy (supervise's sendPending), so the reviewer is prompted only once it has.
+	// The tester's turn ends with its completion, as a worker's does.
 	tester.endTurn()
 	got := r.waitPhase(r.a7, phase.Reviewing)
 	r.note("read back: %s is in %s", r.a7, got.Phase)
@@ -446,8 +446,7 @@ func (r *handoffRecordsLive) rounds() {
 	t := r.t
 	implementer := r.claimant(claim.RoleImplementer, r.renew, "ses_renew_implementer")
 	// Each round completes inside the turn of its own task: the shim holds a prompt until the step
-	// reads it, so a round that read no task would end the earlier turn and leave its own running,
-	// and the tester's next task would wait behind it (supervise's sendPending).
+	// reads it, so a round that read no task would end the earlier turn and leave its own running.
 	task := implementer.awaitPrompt()
 	r.note("the implementer's shim was prompted: %q", task.Message)
 	first := string(r.smallBody(r.renew, "implement", "round 1"))
@@ -458,8 +457,7 @@ func (r *handoffRecordsLive) rounds() {
 	}
 	r.note("POST /legion/v1/handoff/complete as %s with its round-1 report: %d", implementer.session, status)
 	r.recorded(r.renew, "implement", 1, implementer.session, first)
-	// The implementer's turn ends with its completion, as the tester's does below: the tester's
-	// task is held while another role of the issue is in a turn (supervise's sendPending).
+	// The implementer's turn ends with its completion, as the tester's does below.
 	implementer.endTurn()
 	r.waitPhase(r.renew, phase.Testing)
 	r.note("read back: %s is in testing", r.renew)
@@ -834,7 +832,11 @@ type cliShell struct {
 // answers both streams and the exit code.
 func (s cliShell) bun(extra []string, program string, args ...string) (cliOutput, int) {
 	s.t.Helper()
-	return s.run(extra, "bun", append([]string{program}, args...)...)
+	bun, err := hosttool.Path("bun")
+	if err != nil {
+		s.t.Fatalf("the shell runs %s under bun: %v", program, err)
+	}
+	return s.run(extra, bun, append([]string{program}, args...)...)
 }
 
 // run runs `name args...` in the shell, with extra after the shell's own variables, where a

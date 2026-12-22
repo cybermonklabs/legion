@@ -1,7 +1,6 @@
 # Each calling line that a head of pull request #4183 named and that runs the comparison of the spec
 # files, as a test row, a review, a red team or a tester wrote it: the lines, from 1, that the guard
-# names, a tab, and the text as a Go string literal. TestCIFilesThatCompareNamesEachCallThatAHeadNamed
-# reads it. The Bash tests' generated scripts are not here: those two tests run them.
+# names, a tab, and the text as a Go string literal.
 4	"          changes: ${{ inputs.ci-ok-changes }}\n          job-status: ${{ job.status }}\n      - name: Planted\n        run: spec-check compare --dir .dispatch/spec --approved a.json\n\n"
 4	"          job-status: ${{ job.status }}\n      - name: Planted\n        run: |\n          spec-check \\\n            compare --dir .dispatch/spec --approved a.json\n\n"
 4	"          job: envoy-go-checks\n          changes: ${{ inputs.ci-ok-changes }}\n          job-status: ${{ job.status }}\n      - run: $RUNNER_TEMP/envoy-spec-check/spec-check compare --dir .dispatch/spec --approved a.json\n\n"

@@ -2,17 +2,17 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -192,7 +192,7 @@ func searchItemsFillRecord(t *testing.T, store *Store) (kind, id string, done, c
 func drainSearchItems(t *testing.T, store *Store) {
 	t.Helper()
 	for range 100 {
-		taken, err := store.DrainSearchItemsQueue(context.Background())
+		taken, err := store.DrainSearchItemsQueue(context.Background(), versions.HeadForm)
 		if err != nil {
 			t.Fatalf("drain the search items queue: %v", err)
 		}
@@ -480,8 +480,9 @@ func seedSearchItemsToWalk(t *testing.T, store *Store) searchItemsFixture {
 // whatever the cursor says (afterQuery replaced by firstQuery) fails on the bound of batches
 // below, since such a fill never leaves the issue kind. A pass that begins at its most logs a
 // first batch of SearchItemsFillBatch and fails the began line's check; seen failing so.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the line the resumed fill logs as it begins.
 func TestSearchTableFillResumesFromItsKey(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the line the resumed fill logs as it begins.
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
 	seedSearchItemsToWalk(t, store)
@@ -876,9 +877,8 @@ func TestSearchTableReadsTextAsTodaysVectors(t *testing.T) {
 	store := openMigratedTestStore(t, latestVersion)
 	f := seedSearchItems(t, store)
 	long := searchtest.DistinctWords(120_000, "\n")
-	var pgErr *pgconn.PgError
-	if _, err := store.Pool.Exec(ctx, `select to_tsvector('english', $1)`, long); !errors.As(err, &pgErr) || pgErr.Code != "54000" {
-		t.Fatalf("to_tsvector of the long text = %v, want 54000 string is too long for tsvector: the text must pass the limit", err)
+	if _, err := store.Pool.Exec(ctx, `select to_tsvector('english', $1)`, long); !ReadSQLState(err).Is(pgerrcode.ProgramLimitExceeded) {
+		t.Fatalf("to_tsvector of the long text = %v, want %s string is too long for tsvector: the text must pass the limit", err, pgerrcode.ProgramLimitExceeded)
 	}
 	longComment := seedSearchItemsRow(t, store, "a comment past the vector limit",
 		`insert into comments (issue_key, author, body) values ('SRCH-1', $1, $2) returning id::text`, searchItemsAlice, long)
