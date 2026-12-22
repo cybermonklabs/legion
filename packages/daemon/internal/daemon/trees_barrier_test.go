@@ -75,6 +75,7 @@ func TestTheExclusiveBarrierBlocksAnUnrelatedTree(t *testing.T) {
 	r := newTreesRig(t, 2, phase.Implementing)
 	c := r.roots[1]
 	adoption := newTreesTakeHold(marked("adoption"))
+	defer adoption.let()
 	useTakeHolds(t, nil, adoption)
 	r.boot(nil)
 
@@ -136,6 +137,7 @@ func TestAWaitingExclusiveGoesBeforeALaterShared(t *testing.T) {
 				return nil
 			})
 			first := newTreesFactHold(checksOf(a))
+			defer first.let()
 			r.boot(func(o *overrides) { o.afterFactHandlers = afterFactHolds(t, first) })
 
 			held := r.publishChecks(a, 1)
