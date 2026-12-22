@@ -63,7 +63,7 @@ type workflowRuntime struct {
 	// route, never to the controller; without a topic they are logged as undelivered.
 	alerts *alertline.Route
 	// Nil for a workflow that authenticates with dispatch_token_file.
-	putProjectController func(context.Context, string, *string, int64) (dispatch.ProjectControllerRecord, error)
+	putProjectController func(context.Context, string, dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error)
 	// controllerP0 is `controller_p0`, which each outbox's controller publication reads.
 	controllerP0 bool
 	// recordStore is the Postgres store openWorkflow builds records over (projectRecords), kept so

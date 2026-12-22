@@ -71,9 +71,11 @@ func (p *Provider) approveGrantLifetime() time.Duration {
 // grant holds the session the exchange decided for the sign-in - its subject, principal and extra
 // claims, the person and the project scope person - less any projects, with the scope approve
 // alone, the sign-in's credential, which ends it when revoked, and the capability's entry digest.
-// Nobody approves it: the person's sign-in is its authority. It sets the session's access-token
-// expiry to the grant's end, which the claim holds the session name oauthstore.SessionRetention
-// past (claimSession). The body is the
+// Nobody approves it: the person's sign-in is its authority. Its end is the approve grant lifetime
+// from now, held to what the session holds an access token to (oauthstore.ExchangeSession's
+// SetExpiresAt, such as an admission's AdmittedUntil), so a grant never outlives a token the same
+// trade could mint. It sets the session's access-token expiry to that end, which the claim holds the
+// session name oauthstore.SessionRetention past (claimSession). The body is the
 // placeholder as access_token, its type as issued_token_type, the token_type N_A of a token that
 // is no access token (RFC 8693 Section 2.2.1), the seconds the grant lasts, the grant's id and the
 // proxy release a session runs with. The library mints nothing, and no approve-capable token ever
@@ -86,8 +88,10 @@ func (p *Provider) grantApprove(ctx context.Context, session *oauthstore.Exchang
 	if err != nil {
 		return nil, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
-	lifetime := p.approveGrantLifetime()
-	expires := time.Now().UTC().Add(lifetime).Truncate(time.Microsecond)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	session.SetExpiresAt(oauth2.AccessToken, now.Add(p.approveGrantLifetime()))
+	expires := session.GetExpiresAt(oauth2.AccessToken).Truncate(time.Microsecond)
+	session.SetExpiresAt(oauth2.AccessToken, expires)
 	extra := maps.Clone(session.Extra)
 	delete(extra, ClaimProjects)
 	sessionName, _ := extra[ClaimSession].(string)
@@ -98,14 +102,11 @@ func (p *Provider) grantApprove(ctx context.Context, session *oauthstore.Exchang
 	if err != nil {
 		return nil, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
-	// The session name is held oauthstore.SessionRetention past the grant's end, as a token's
-	// claim holds it past the token's end (claimSession reads the session's access-token expiry).
-	session.SetExpiresAt(oauth2.AccessToken, expires)
 	return map[string]any{
 		"access_token":         held,
 		"issued_token_type":    oauthwire.TokenTypeProxyPlaceholder,
 		"token_type":           "N_A",
-		"expires_in":           int64(lifetime / time.Second),
+		"expires_in":           int64(max(0, expires.Sub(now)) / time.Second),
 		oauthwire.ExtraGrantID: ApproveWord + ":" + grant.ID,
 		oauthwire.ExtraProxy: oauthwire.AirlockRelease{
 			ProxyURL: p.approve.ProxyURL, CACertificate: p.approve.proxyRoots(), ProxyPassword: held,

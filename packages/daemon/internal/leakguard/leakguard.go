@@ -216,15 +216,15 @@ type Guard struct {
 	// it is written (Guard.readOutput) and what that child's Wait answered. This package's own
 	// tests set it, to see which error a child's exit gave the read's end (readEndDelay).
 	onWait func(argv []string, waitErr error)
-	// heldReadBound, ghReadBound, curlReserve and lsRemoteBound, where one is not 0, stand in for
-	// the package's bound of the same name in this guard's reads alone (ownBound, and
-	// Guard.ghReadContext for curlReserve). processTempDir, where it is not empty, stands in for
-	// os.TempDir() as the directory of the fork parent's scratch repository when Env names no
-	// TMPDIR (Guard.parentScratch). This package's own tests set them, so that a test that shortens
-	// a bound or moves the process's temporary directory does so for its own guard and not for the
-	// tests that run beside it.
-	heldReadBound, ghReadBound, curlReserve, lsRemoteBound time.Duration
-	processTempDir                                         string
+	// heldReadBound, ghReadBound, curlReserve, lsRemoteBound and pushReadStallBound, where one is
+	// not 0, stand in for the package's bound of the same name in this guard's reads alone
+	// (ownBound, and Guard.ghReadContext for curlReserve). processTempDir, where it is not empty,
+	// stands in for os.TempDir() as the directory of the fork parent's scratch repository when Env
+	// names no TMPDIR (Guard.parentScratch). This package's own tests set them, so that a test that
+	// shortens a bound or moves the process's temporary directory does so for its own guard and not
+	// for the tests that run beside it.
+	heldReadBound, ghReadBound, curlReserve, lsRemoteBound, pushReadStallBound time.Duration
+	processTempDir                                                             string
 	// ghReadDeadline, where it is not nil, makes the guard's own bound on gh's REST read in place
 	// of context.WithTimeout (Guard.withGhReadBound), from the caller's context and the bound
 	// ghReadContext chose. This package's own tests set it to a testwait.StandInDeadline, so that
