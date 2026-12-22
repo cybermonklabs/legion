@@ -170,7 +170,7 @@ func (e *Engine) readTakeInCensus(ctx context.Context, tx pgx.Tx, f intake.TakeI
 				return key + " is already managed in the taking tree", nil
 			}
 			if !c.walked[key] {
-				members, err := e.takeInMembers(ctx, tx, issue)
+				members, _, err := e.takeInMembers(ctx, tx, issue)
 				if err != nil {
 					return "", err
 				}
@@ -205,12 +205,12 @@ func (e *Engine) readTakeInCensus(ctx context.Context, tx pgx.Tx, f intake.TakeI
 	return "", nil
 }
 
-func (e *Engine) takeInMembers(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.Issue, error) {
+func (e *Engine) takeInMembers(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.Issue, bool, error) {
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
-		return e.store.TreeIssues(ctx, tx, issue.Key)
+		members, err := e.store.TreeIssues(ctx, tx, issue.Key)
+		return members, false, err
 	}
-	members, _, err := e.Moving(ctx, tx, issue)
-	return members, err
+	return e.Moving(ctx, tx, issue)
 }
 
 func (e *Engine) takeInHolders(ctx context.Context, tx pgx.Tx, project string, issue record.Issue, shown dispatch.Issue, c *takeInCensus, r *core.AcquireRequest) error {
@@ -388,22 +388,22 @@ func (e *Engine) AdoptTakenIn(ctx context.Context, tx pgx.Tx, root record.Issue,
 			moved[key] = issue.Generation
 			continue
 		}
-		members, err := e.takeInMembers(ctx, tx, *issue)
+		members, parked, err := e.takeInMembers(ctx, tx, *issue)
 		if err != nil {
 			return nil, nil, err
 		}
 		// A member can join the reserved tree before Dispatch answers; it leaves with that tree.
-		for _, member := range members {
-			if slotted[member.Key] {
-				if err := e.store.ReleaseSlot(ctx, tx, member.Key); err != nil {
+		for i := range members {
+			member := members[i].Key
+			if slotted[member] {
+				if err := e.store.ReleaseSlot(ctx, tx, member); err != nil {
 					return nil, nil, err
 				}
-				released = append(released, member.Key)
+				released = append(released, member)
 			}
-			if err := e.store.DropStatusWrites(ctx, tx, member.Key); err != nil {
+			if err := e.store.DropStatusWrites(ctx, tx, member); err != nil {
 				return nil, nil, err
 			}
-			moved[member.Key] = member.Generation + 1
 		}
 		child := intake.AdoptedChild{Issue: key, Parent: intake.ParentKey(issue.Parent), TakenIn: true}
 		if read && reading.Seq >= issue.LastDispatchSeq {
@@ -412,14 +412,14 @@ func (e *Engine) AdoptTakenIn(ctx context.Context, tx pgx.Tx, root record.Issue,
 		if key == take.Issue {
 			child.Parent = take.Parent
 		}
-		join := e.AdoptMember
 		if claim.IsTreeRoot(issue.Key, issue.Tree) {
 			if err := treelifecycle.SupersedeUnstarted(ctx, tx, project, issue.Tree); err != nil {
 				return nil, nil, err
 			}
-			join = e.Adopt
-		}
-		if err := join(ctx, tx, *issue, root, child); err != nil {
+			if err := e.adoptRoot(ctx, tx, *issue, root, child, members, moved); err != nil {
+				return nil, nil, err
+			}
+		} else if err := e.adoptMember(ctx, tx, *issue, root, child, members, parked, moved); err != nil {
 			return nil, nil, err
 		}
 		notified = notified || key == take.Issue

@@ -379,10 +379,13 @@ func (e *Engine) Adopt(ctx context.Context, tx pgx.Tx, issue, root record.Issue,
 	if err != nil {
 		return err
 	}
-	for _, member := range members {
-		if err := e.moveIntoTree(ctx, tx, member, root, child); err != nil {
-			return err
-		}
+	return e.adoptRoot(ctx, tx, issue, root, child, members, nil)
+}
+
+func (e *Engine) adoptRoot(ctx context.Context, tx pgx.Tx, issue, root record.Issue, child intake.AdoptedChild, members []record.Issue, moved map[string]uint64) error {
+	generation, err := e.moveMembersIntoTree(ctx, tx, issue.Key, root, child, members, moved)
+	if err != nil {
+		return err
 	}
 	if err := e.catchUpOnWhatTheTreeIsOwed(ctx, tx, root); err != nil {
 		return err
@@ -390,8 +393,25 @@ func (e *Engine) Adopt(ctx context.Context, tx pgx.Tx, issue, root record.Issue,
 	if err := e.notice(ctx, tx, issue.Key, joinedTheTree(issue.Key, root.Key, "the admission queue")); err != nil {
 		return err
 	}
-	e.logOnCommit(ctx, "workflow: a queued root joined a live tree", "issue", issue.Key, "tree", root.Tree, "generation", issue.Generation+1)
+	e.logOnCommit(ctx, "workflow: a queued root joined a live tree", "issue", issue.Key, "tree", root.Tree, "generation", generation)
 	return nil
+}
+
+func (e *Engine) moveMembersIntoTree(ctx context.Context, tx pgx.Tx, key string, root record.Issue, child intake.AdoptedChild, members []record.Issue, moved map[string]uint64) (uint64, error) {
+	var generation uint64
+	for i := range members {
+		written, err := e.moveIntoTree(ctx, tx, members[i], root, child)
+		if err != nil {
+			return 0, err
+		}
+		if members[i].Key == key {
+			generation = written
+		}
+		if moved != nil {
+			moved[members[i].Key] = written
+		}
+	}
+	return generation, nil
 }
 
 // moveIntoTree writes one member into root's tree, which is the whole of what either adoption
@@ -419,9 +439,9 @@ func (e *Engine) Adopt(ctx context.Context, tx pgx.Tx, issue, root record.Issue,
 // not through enterChild, which reads no blocker. Every other member keeps the parent its own
 // record carries and the mirror's row alone. Everything is written in the caller's transaction;
 // the notice, the catch-up and the log line are each route's own.
-func (e *Engine) moveIntoTree(ctx context.Context, tx pgx.Tx, member, root record.Issue, child intake.AdoptedChild) error {
+func (e *Engine) moveIntoTree(ctx context.Context, tx pgx.Tx, member, root record.Issue, child intake.AdoptedChild) (uint64, error) {
 	if member.Generation == ^uint64(0) {
-		return fmt.Errorf("adopt %s into %s: generation overflows", member.Key, root.Tree)
+		return 0, fmt.Errorf("adopt %s into %s: generation overflows", member.Key, root.Tree)
 	}
 	if child.Issue == member.Key {
 		member.Parent = record.ParentOf(child.Parent)
@@ -436,22 +456,25 @@ func (e *Engine) moveIntoTree(ctx context.Context, tx pgx.Tx, member, root recor
 	next := member.Generation + 1
 	if member.Tree != root.Tree {
 		if err := e.StopLeftTree(ctx, tx, member); err != nil {
-			return err
+			return 0, err
 		}
 	}
 	// Each branch below writes the member's next generation with no hold, and moves no task of the
 	// run it leaves, so a task held with the member runs again where it stands (ReleaseHeldTasks).
 	if err := e.ReleaseHeldTasks(ctx, tx, member); err != nil {
-		return err
+		return 0, err
 	}
 	if err := e.store.DeleteHandover(ctx, tx, member.Key); err != nil {
-		return err
+		return 0, err
 	}
 	if err := e.ClearGeneration(ctx, tx, member, e.now()); err != nil {
-		return err
+		return 0, err
 	}
 	if member.Status == "todo" || child.TakenIn && !record.OutOfWorkflow(member.Status) {
-		return e.enterChild(ctx, tx, root, fact, next, false, recordedResolution(member))
+		if err := e.enterChild(ctx, tx, root, fact, next, false, recordedResolution(member)); err != nil {
+			return 0, err
+		}
+		return next, nil
 	}
 	// The member is parked at done at its next run, and no task moves (moveTask): the write takes it
 	// out of the workflow without ending a task, its own state done (record.IssueDone), which the
@@ -464,7 +487,10 @@ func (e *Engine) moveIntoTree(ctx context.Context, tx pgx.Tx, member, root recor
 	member.Tree, member.Project, member.Generation, member.OwnState = root.Tree, root.Project, next, record.IssueDone
 	member.LingerUntil, member.Ancestry = nil, nil
 	member.SetChildrenWait(nil)
-	return e.WriteIssue(ctx, tx, member)
+	if err := e.WriteIssue(ctx, tx, member); err != nil {
+		return 0, err
+	}
+	return member.Generation, nil
 }
 
 // StopLeftTree queues the old tree's suspend of every role left can hold. Every request names
@@ -535,10 +561,13 @@ func (e *Engine) AdoptMember(ctx context.Context, tx pgx.Tx, member record.Issue
 	if err != nil {
 		return err
 	}
-	for _, issue := range moving {
-		if err := e.moveIntoTree(ctx, tx, issue, root, child); err != nil {
-			return err
-		}
+	return e.adoptMember(ctx, tx, member, root, child, moving, parked, nil)
+}
+
+func (e *Engine) adoptMember(ctx context.Context, tx pgx.Tx, member, root record.Issue, child intake.AdoptedChild, moving []record.Issue, parked bool, moved map[string]uint64) error {
+	generation, err := e.moveMembersIntoTree(ctx, tx, member.Key, root, child, moving, moved)
+	if err != nil {
+		return err
 	}
 	if err := e.catchUpOnWhatTheTreeIsOwed(ctx, tx, root); err != nil {
 		return err
@@ -551,6 +580,6 @@ func (e *Engine) AdoptMember(ctx context.Context, tx pgx.Tx, member record.Issue
 		return err
 	}
 	e.logOnCommit(ctx, logged, "issue", member.Key, "tree", root.Tree, "from", member.Tree, "moved", len(moving),
-		"generation", member.Generation+1)
+		"generation", generation)
 	return nil
 }

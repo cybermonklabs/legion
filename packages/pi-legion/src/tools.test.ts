@@ -1969,7 +1969,8 @@ test("register_plan passes on the daemon's refusal of a plan with its code and e
 });
 
 test("stop_task stops the task its block names, and is the architect's alone", async () => {
-  const { calls, daemon } = recordingDaemon({});
+  const stopped: { message?: string } = {};
+  const { calls, daemon } = recordingDaemon({ answers: { taskStop: stopped } });
   const run = (session: LegionToolSession, parameters: Record<string, unknown>) =>
     createLegionTool({
       pi,
@@ -2012,6 +2013,12 @@ test("stop_task stops the task its block names, and is the architect's alone", a
     });
   }
   expect(calls).toHaveLength(2);
+
+  stopped.message = "Nothing was stopped. This issue has no task until its tree registers a plan.";
+  await expect(run(architect, { issue: "LEGION-209", task: "default" })).resolves.toEqual({
+    content: [{ type: "text", text: JSON.stringify({ message: stopped.message }) }],
+    details: { message: stopped.message },
+  });
 });
 
 /** The pane a completion runs in: its workspace and issue. */

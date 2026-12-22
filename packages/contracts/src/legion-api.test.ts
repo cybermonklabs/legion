@@ -7,6 +7,7 @@ import {
   type ContractRecords,
   composeEntries,
   daemonApiRecords,
+  EntryFixture,
   entryFixtures,
 } from "./daemon-api-records";
 import { DISPATCH_HANDOFF_BODY_MAX } from "./dispatch-tools";
@@ -91,6 +92,7 @@ import {
   LegionTakeInRequest,
   LegionTakeInResponse,
   LegionTaskStopRequest,
+  LegionTaskStopResponse,
   LegionTurnOutcomeResponse,
   LegionWaitNewsResponse,
   LegionWaitResponse,
@@ -400,9 +402,10 @@ const schemas: Record<string, z.ZodType> = {
   "root-close.json": LegionEmptyResponse,
   "child-rerun.json": LegionEmptyResponse,
   "review-assign.json": LegionEmptyResponse,
-  // The owner's plan (contract 219): what register_plan took, and stop_task's empty answer.
+  // The owner's plan and the stop results with and without a message.
   "plan-register.json": LegionPlanRegisterResponse,
-  "task-stop.json": LegionEmptyResponse,
+  "task-stop.json": LegionTaskStopResponse,
+  "task-stop-awaiting-plan.json": LegionTaskStopResponse,
   // The project pause (contract 178), each written from what the route itself answers
   // (internal/api's TestPauseRouteGoldens): the pause a pause began, the pause a resume ended
   // with how many held rows it let out, and every refusal. A blank reason is the plain refusal;
@@ -880,6 +883,7 @@ const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
   "project-pause": [LegionProjectPauseResponse],
   "project-resume": [LegionProjectResumeResponse],
   "plan-register": [LegionPlanRegisterResponse],
+  "task-stop": [LegionTaskStopResponse],
   "intake-discard": [LegionIntakeDiscardResponse],
   "p0-bound": [LegionP0BoundResponse],
   "pod-update": [LegionPodUpdateResponse],
@@ -1209,6 +1213,43 @@ test("the example entry fixtures compose the one record expected of them", () =>
   expect(() => composeEntries(base, reversed)).toThrow(
     `entry ${reversed[0]?.name} (contract ${base.contract + 1}) removes the note answer, and the record before it holds no such answer`
   );
+});
+
+test("an entry can move an answer route without changing the frozen row", () => {
+  const route = "POST /legion/v1/tasks/stop";
+  const other = "POST /legion/v1/signoff";
+  const base: ContractRecords = {
+    contract: 275,
+    records: [],
+    requests: [],
+    answers: [{ id: "empty-object", routes: [route, other], since: 46, noBody: false }],
+    enumeratedFields: [],
+  };
+  const entry = {
+    name: "20261222003251_task-stop-result",
+    number: 276,
+    fixture: {
+      answers: [],
+      routes: [],
+      answerRows: [
+        { id: "task-stop", routes: [route], noBody: false },
+        { id: "empty-object", routes: [], removeRoutes: [route], noBody: false },
+      ],
+      enumeratedRows: [],
+    },
+  };
+  expect(() =>
+    composeEntries(base, [
+      { ...entry, fixture: { ...entry.fixture, answerRows: entry.fixture.answerRows.slice(0, 1) } },
+    ])
+  ).toThrow(`${route} belongs to both the empty-object and task-stop answers`);
+  expect(
+    composeEntries(base, [{ ...entry, fixture: EntryFixture.parse(entry.fixture) }]).at(-1)?.answers
+  ).toEqual([
+    { id: "empty-object", routes: [other], since: 46, noBody: false },
+    { id: "task-stop", routes: [route], since: 276, noBody: false },
+  ]);
+  expect(base.answers[0]?.routes).toEqual([route, other]);
 });
 
 // A row an entry adds to `enumerated-fields.json` names each of its values once. The daemon's gate

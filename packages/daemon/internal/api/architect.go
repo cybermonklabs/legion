@@ -433,26 +433,28 @@ func (s *server) applyFact(w http.ResponseWriter, r *http.Request, eventID strin
 	}
 }
 
-// factTaken applies one fact of a fact route and says whether the workflow took it, or writes the
-// failure of the apply or the refusal the workflow committed and answers false. A route whose
-// answer is not the empty object, register_plan's (AnswerPlanRegister), reads what it answers once
-// the fact is taken and writes that itself.
+// factTaken applies a route's fact and writes its failure or refusal, if any.
 func (s *server) factTaken(w http.ResponseWriter, r *http.Request, eventID string, fact intake.Fact) bool {
+	_, ok := s.takeFact(w, r, eventID, fact)
+	return ok
+}
+
+func (s *server) takeFact(w http.ResponseWriter, r *http.Request, eventID string, fact intake.Fact) (intake.Result, bool) {
 	if s.pool == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACTS_UNAVAILABLE", "fact intake is unavailable")
-		return false
+		return intake.Result{}, false
 	}
 	result, err := s.apply(r.Context(), "api", eventID, fact)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: apply the fact of a fact route", "event", eventID)
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply fact")
-		return false
+		return intake.Result{}, false
 	}
 	if result.Refusal != nil {
 		s.writeRefusal(w, r, result.Refusal)
-		return false
+		return intake.Result{}, false
 	}
-	return true
+	return result, true
 }
 
 func (s *server) gateRegister(w http.ResponseWriter, r *http.Request) {

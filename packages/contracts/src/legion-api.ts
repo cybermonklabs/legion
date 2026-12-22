@@ -3199,6 +3199,11 @@ export type LegionGrant = z.output<typeof LegionGrantResponse>;
  * the daemon adds to a fact route is caught by the golden drift test in `legion-api.test.ts`,
  * where each fact-route golden is `{}`, not at runtime. */
 export const LegionEmptyResponse = z.object({});
+
+/** `api.TaskStopResponse`: a message explains an accepted stop that had no task to change. */
+export const LegionTaskStopResponse = z.object({
+  message: nonEmptyString.optional(),
+});
 /** `api.HandoffCompleteResponse`: an empty object. The merger merges and the daemon merges
  * nothing, so no completion has anything to answer with. */
 export const LegionHandoffCompleteResponse = z.object({});
@@ -4006,11 +4011,11 @@ export const LegionPlanRegisterRequest = z.strictObject({
  * person has answered, every task of an issue whose experiment's group runs the project's
  * default steps, since its owner stops none of its tasks (`PLAN_NOT_TAKEN`, contract 220), and,
  * since entry 20261125161152 (gate-basis), a stop of a parent that waits in `awaiting_children` on its open Dispatch
- * children (`WAITING_ON_CHILDREN`, naming them and what the architect can do about each), and, since
- * entry 20261221135801 (take-in), a stop of an issue an architect took in whose new tree has not yet
- * selected its plan (`AWAITING_PLAN`). A stop on an issue that both runs the default steps for its
- * group and waits in `awaiting_children` is answered `PLAN_NOT_TAKEN`, since the daemon reads the issue's
- * group before anything of its plan. Each refusal writes nothing. */
+ * children (`WAITING_ON_CHILDREN`, naming them and what the architect can do about each). A stop
+ * on an issue that meets both is answered `PLAN_NOT_TAKEN`, since the daemon reads the issue's
+ * group before anything of its plan. Each refusal writes nothing. Since entry 20261221135801
+ * (take-in), a stop on an issue an architect took in whose new tree has not yet selected its plan
+ * succeeds and writes nothing: no task of that issue has started. */
 export const LegionTaskStopRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,

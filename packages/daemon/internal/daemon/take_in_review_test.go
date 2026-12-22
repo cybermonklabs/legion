@@ -404,16 +404,117 @@ func TestRefusedTakeInNotifiesTheTakingArchitect(t *testing.T) {
 	})
 }
 
-func TestStopTaskRefusesATakenInIssueStillAwaitingItsPlan(t *testing.T) {
+func TestStopTaskDoesNotChangeATakenInIssueAwaitingItsPlan(t *testing.T) {
 	r := newTakeInRig(t, 1, nil)
-	child := newTakeInChild(r)
-	r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]string{"status": "todo"}, http.StatusOK, nil)
+	root, child := r.key, newTakeInChild(r)
+	r.openGate(phase.Planning)
 	awaitTakeInOutcome(r, takeInOperation(r, child, false), "taken")
-	owner := r.worker(claim.RoleArchitect)
-	status, body := r.d.request(http.MethodPost, "/legion/v1/tasks/stop", map[string]string{
-		"grantId": owner.grant(), "issue": child, "task": "default",
-	}, false)
-	if status != http.StatusConflict || !strings.Contains(string(body), "AWAITING_PLAN") || !strings.Contains(string(body), child) {
-		t.Fatalf("stop_task = %d %s, want 409 AWAITING_PLAN naming %s", status, body, child)
+	var shown createdIssue
+	path := "/api/v1/issues/" + child
+	r.person(http.MethodPatch, path, map[string]string{"status": "todo"}, http.StatusOK, &shown)
+	awaitTakeInObservation(r, child, shown.LastSeq)
+	assertAwaitingPlan := func() {
+		t.Helper()
+		state := r.d.state()
+		issue := state.Issues[child]
+		if issue.Tree != root || issue.Phase != phase.Admitted || issue.HoldReason != "" ||
+			!slices.ContainsFunc(state.Admission.Held, func(row api.HeldIssue) bool {
+				return row.Issue == child && row.Reason == "awaiting_plan"
+			}) {
+			t.Fatalf("%s is not awaiting its plan with no stop hold: %+v, held=%v", child, issue, state.Admission.Held)
+		}
+		if launches := r.issueLaunches(child); len(launches) != 0 {
+			t.Fatalf("%s launched work before a plan was selected: %v", child, launches)
+		}
+	}
+	assertAwaitingPlan()
+	pool := r.st.Pool()
+	// Keep evidence of rows even when the runner delivers and deletes them before the response.
+	if _, err := pool.Exec(t.Context(), `
+		create table stop_task_outbox_writes (issue text not null);
+		create function track_stop_task_outbox_write() returns trigger language plpgsql as $$
+		begin insert into stop_task_outbox_writes values (new.issue); return new; end $$;
+		create trigger track_stop_task_outbox_write after insert on outbox for each row
+		execute function track_stop_task_outbox_write()`); err != nil {
+		t.Fatal(err)
+	}
+	req := api.TaskStopRequest{GrantID: r.worker(claim.RoleArchitect).grant(), Issue: child, Task: "default"}
+	status, body := r.d.request(http.MethodPost, "/legion/v1/tasks/stop", req, false)
+	var answer struct{ Message string }
+	if status != http.StatusOK || json.Unmarshal(body, &answer) != nil ||
+		answer.Message != "Nothing was stopped. This issue has no task until its tree registers a plan." {
+		t.Fatalf("stop_task = %d %s, want 200 explaining that there is no task to stop", status, body)
+	}
+	assertAwaitingPlan()
+	var plans, tasks, outbox, processed int
+	if err := pool.QueryRow(t.Context(), `select
+		(select count(*) from issue_plans where issue = $1),
+		(select count(*) from plan_tasks where issue = $1),
+		(select count(*) from stop_task_outbox_writes where issue = $1),
+		(select count(*) from processed_events where source = 'api' and event_id like 'api:tasks/stop:%')`,
+		child).Scan(&plans, &tasks, &outbox, &processed); err != nil {
+		t.Fatal(err)
+	}
+	if plans != 0 || tasks != 0 || outbox != 0 || processed != 0 {
+		t.Fatalf("stop_task recorded %d plans, %d tasks, %d outbox rows and %d fact receipts", plans, tasks, outbox, processed)
+	}
+
+	artifact := r.documentOf(child, "plan.md", planOf("implementer", "acceptance:owner"))
+	if status, body := r.registerPlanOf(child, artifact, 1); status != http.StatusOK {
+		t.Fatalf("register_plan = %d %s, want 200", status, body)
+	}
+	r.key = child
+	worker, step := r.nextStep("the selected implementer's work")
+	if worker.issue != child || worker.tree != root || worker.role != claim.RoleImplementer ||
+		step.task != "a" || step.place != 1 || step.phase != string(phase.Implementing) {
+		t.Fatalf("first work was %+v on %s in %s as %s", step, worker.issue, worker.tree, worker.role)
+	}
+	r.workStep(worker, step)
+	r.waitPhase(phase.Accepting)
+	r.signOff(child)
+	retroWorker, retro := r.stepWhere("the selected task's retro", func(step taskStep) bool {
+		return step.task == "a" && step.phase == string(phase.Retro)
+	})
+	r.workStep(retroWorker, retro)
+	merger, merge := r.stepWhere("the selected task's merge", func(step taskStep) bool {
+		return step.task == "a" && step.phase == string(phase.Merging)
+	})
+	r.workStep(merger, merge)
+
+	r.waitStepsOf(child, "one passing acceptance of the selected task", func(read stepRecordsRead) error {
+		if len(read.Tasks) != 1 || read.Tasks[0].Task != "a" {
+			return fmt.Errorf("Dispatch holds the tasks %v, want only a", read.Tasks)
+		}
+		var acceptances []stepRecordRead
+		for _, step := range read.records() {
+			if step.Role == "acceptance" {
+				acceptances = append(acceptances, step)
+			}
+		}
+		if len(acceptances) != 1 || acceptances[0].Step != 2 || acceptances[0].Attempt != 1 ||
+			acceptances[0].EndedAt == nil || acceptances[0].Result != "passed" {
+			return fmt.Errorf("Dispatch holds the acceptance records %+v, want one passing attempt of step 2", acceptances)
+		}
+		return nil
+	})
+	var closed int
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, child+" to close in Dispatch", func() bool {
+		var events []doneByChecksEvent
+		if err := r.personRead(path+"/events?limit=200", &events); err != nil {
+			t.Fatal(err)
+		}
+		closed = 0
+		for _, event := range events {
+			if event.Type == "issue.closed" {
+				closed++
+			}
+		}
+		return closed > 0
+	})
+	if closed != 1 {
+		t.Fatalf("Dispatch closed %s %d times, want one", child, closed)
+	}
+	if err := pool.QueryRow(t.Context(), `select count(*) from stop_task_outbox_writes where issue = $1`, child).Scan(&outbox); err != nil || outbox == 0 {
+		t.Fatalf("the outbox observer missed the selected work of %s: count=%d, %v", child, outbox, err)
 	}
 }

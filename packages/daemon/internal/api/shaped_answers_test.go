@@ -1498,6 +1498,15 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 				if shaped, _ := shapeAnswer(AnswerOwed, owed, entryNumber(stepRunWaitsContract), entryNumber(stepRunWaitsContract)); !reflect.DeepEqual(shaped, any(owed)) {
 					t.Errorf("the owed answer was shaped to %+v at the step-run waits entry's number, want the body it was given", shaped)
 				}
+			case AnswerTaskStop:
+				answer := TaskStopResponse{Message: taskStopNoPlanMessage}
+				at := entryNumber(taskStopResultContract)
+				if shaped, _ := shapeAnswer(AnswerTaskStop, answer, at-1, at-1); shaped != any(TaskStopResponse{}) {
+					t.Errorf("stop_task's answer below its entry = %+v, want the empty object", shaped)
+				}
+				if shaped, _ := shapeAnswer(AnswerTaskStop, answer, at, at); shaped != any(answer) {
+					t.Errorf("stop_task's answer at its entry = %+v, want %+v", shaped, answer)
+				}
 			default:
 				body := map[string]string{"shape": "unmoved"}
 				if shaped, _ := shapeAnswer(answer.ID, body, ServingFloor, ServingFloor); !reflectEqualBody(shaped, body) {
@@ -1508,11 +1517,11 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 	}
 }
 
-// The eight rows that shape a body of their own panic on a body of another type, as a row that
+// Rows that shape a body of their own panic on a body of another type, as a row that
 // does not exist panics: a route that wrote a State under AnswerIssueRecord would otherwise
 // have it served unshaped and in silence.
 func TestShapeAnswerPanicsOnABodyItsRowCannotShape(t *testing.T) {
-	for _, id := range []AnswerID{AnswerState, AnswerIssueRecord, AnswerReleaseRecords, AnswerRefusal, AnswerRegister, AnswerRegisterController, AnswerAgentAction, AnswerOwed} {
+	for _, id := range []AnswerID{AnswerState, AnswerIssueRecord, AnswerReleaseRecords, AnswerRefusal, AnswerRegister, AnswerRegisterController, AnswerAgentAction, AnswerOwed, AnswerTaskStop} {
 		t.Run(string(id), func(t *testing.T) {
 			defer func() {
 				if recover() == nil {
