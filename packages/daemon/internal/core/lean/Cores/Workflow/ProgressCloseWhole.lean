@@ -28,18 +28,20 @@ From an input that keeps the invariant the run end and the release keep every ta
 joins write only a task's `joinUnqueued` (`settleInput_fix`). The last pass returns, rejoins or keeps each task (it
 keeps a task of its rejoin case that stalls at its merge's gate, and tells the stall), keeps the generation, and
 writes the rows of the tasks it returns alone (`returnLacking_tasks`); each act of the engine inside the close keeps
-each task or moves a running one to a state
-that is neither passed nor waiting for its attestation, of the same view, and writes the rows of no attesting task
-(`closeAct_keeps`: a run's end or start, a `SettleStart`, the snapshot and the move time write no task; the start of a
-task that has not started puts it at place 1, waiting for nothing or for its join; the clear of a handoff writes the rows
-of a running task alone; a merge forward writes a running task's pull request; a hand-off (`awaitAgent`), whose task
-waits for nothing or its agent (`StartMatches`), changes nothing, enters the task from its held start, or holds it in a
-wait for its agent; the two holds leave no state the contract on acts admits); the release keeps each task or releases
-it from its wait for its agent, and writes that task's rows alone (`agentAvailable_midKeeps`). All keep the fields the
-attestation's readers read, whether the issue is out of the workflow, and every run (`returnLacking_keeps`,
-`MidKeeps`). So the close's result stands to the last pass's input as `CloseRel` says (`closeRel`) and to the settle's
-stepping as `FixRel` says (`fixRel`), its attesting tasks are settled (`attestSettled_of_rel`), and every open task has a
-next move (`progressing_of_settled`).
+each task, moves a running one to a state that is neither passed nor waiting for its attestation, of the same view, or
+writes the gate snapshot of a task waiting for its join (`MidMoved`), and writes the rows of no attesting task
+(`closeAct_keeps`: a run's end or start, a `SettleStart`, the snapshot and the move time write no task; the join
+carrier's capture of the gate's inputs writes a waiting task's gate snapshot and the joined head it captures; the start
+of a task that has not started puts it at place 1, waiting for nothing or for its join; the clear of a handoff writes
+the rows of a running task alone; a merge forward writes a running task's pull request; a hand-off (`awaitAgent`), whose
+task waits for nothing or its agent (`StartMatches`), changes nothing, enters the task from its held start, or holds it
+in a wait for its agent; the two holds leave no state the contract on acts admits); the release keeps each task or
+releases it from its wait for its agent, and writes that task's rows alone (`agentAvailable_midKeeps`). All keep the
+fields the attestation's readers read, whether the issue is out of the workflow, and every run (`returnLacking_keeps`,
+`MidKeeps`). A task waiting for its join runs on the close's result (`Carried`), so a capture is a move the close makes
+(`MidMoved.close`). So the close's result stands to the last pass's input as `CloseRel` says (`closeRel`) and to the
+settle's stepping as `FixRel` says (`fixRel`), its attesting tasks are settled (`attestSettled_of_rel`), and every open
+task has a next move (`progressing_of_settled`).
 
 `ProgressCloseActs.lean` is the control that the acts before the `AgentAvailable` change the release: the same state and
 time give a held start released with no acts (`no_acts_release`); with Go's acts (LEGION's fix of the held start, main's
@@ -145,14 +147,85 @@ theorem CloseMoved.trans {x y z : Task} (h1 : CloseMoved x y) (h2 : CloseMoved y
     · exact Or.inr ⟨hv1, hx1, hs1⟩
     · exact Or.inr ⟨hv1.trans hv2, hx1, hs2⟩
 
+/-- What an act inside the close leaves of a task: moved as the close moves it (`CloseMoved`), or, where the join
+carrier captures the gate's inputs of a task that waits for its join (`CloseAct.captureGateJoin`), of the same view and
+state, still waiting for its join, with the gate snapshot it captured. A task that waits for its join runs (`Carried`),
+so on a state that keeps the invariant that is a move the close makes too (`MidMoved.close`). -/
+def MidMoved (x y : Task) : Prop :=
+  CloseMoved x y ∨ (SameView x y ∧ y.state = x.state ∧ y.wait = WaitJoin)
+
+theorem MidMoved.refl (x : Task) : MidMoved x x := Or.inl (Or.inl rfl)
+
+theorem MidMoved.view {x y : Task} (h : MidMoved x y) : SameView x y := by
+  rcases h with h | ⟨v, -, -⟩
+  · exact h.view
+  · exact v
+
+/-- An attesting task an act leaves was attesting: a capture keeps the task's state and leaves it waiting for its join. -/
+theorem MidMoved.attesting {x y : Task} (h : MidMoved x y) (ha : Attesting y) : Attesting x := by
+  rcases h with h | ⟨-, hs, hw⟩
+  · rw [← closeMoved_attesting h ha]; exact ha
+  · rcases ha with hp | ⟨-, hw'⟩
+    · exact Or.inl (hs.symm.trans hp)
+    · rw [hw] at hw'; exact absurd hw' waitJoin_ne_attestation
+
+/-- `MidMoved` composes: a capture after a move leaves the moved state, now waiting for a join; a move after a capture
+moves from the captured task's state, which is the task's. -/
+theorem MidMoved.trans {x y z : Task} (h1 : MidMoved x y) (h2 : MidMoved y z) : MidMoved x z := by
+  rcases h1 with h1 | ⟨v1, s1, w1⟩
+  · rcases h2 with h2 | ⟨v2, s2, w2⟩
+    · exact Or.inl (h1.trans h2)
+    · rcases h1 with rfl | ⟨v1, hx1, hs1⟩
+      · exact Or.inr ⟨v2, s2, w2⟩
+      · refine Or.inl (Or.inr ⟨v1.trans v2, hx1, ?_⟩)
+        rcases hs1 with ⟨hr, -⟩ | ha | ⟨hv, hm⟩
+        · exact Or.inl ⟨s2.trans hr, by rw [w2]; exact waitJoin_ne_attestation⟩
+        · exact Or.inr (Or.inl (s2.trans ha))
+        · refine Or.inr (Or.inr ⟨s2.trans hv, ?_⟩)
+          unfold merges at hm ⊢
+          rw [v2.2.1]
+          exact hm
+  · rcases h2 with h2 | ⟨v2, s2, w2⟩
+    · rcases h2 with rfl | ⟨v2, hx2, hs2⟩
+      · exact Or.inr ⟨v1, s1, w1⟩
+      · refine Or.inl (Or.inr ⟨v1.trans v2, ?_, hs2⟩)
+        rw [← s1]
+        exact hx2
+    · exact Or.inr ⟨v1.trans v2, s2.trans s1, w2⟩
+
+/-- Where a task waiting for its join runs, what an act leaves of a task is a move the close makes. -/
+theorem MidMoved.close {x y : Task} (h : MidMoved x y) (hr : y.wait = WaitJoin → y.state = TaskRunning) :
+    CloseMoved x y := by
+  rcases h with h | ⟨v, hs, hw⟩
+  · exact h
+  · have hy := hr hw
+    exact Or.inr ⟨v, Or.inl (hs.symm.trans hy), Or.inl ⟨hy, by rw [hw]; exact waitJoin_ne_attestation⟩⟩
+
+/-- The tasks of a write of one index with a task an act leaves of the one there. -/
+theorem midMoved_set {l : List Task} {k : Nat} {T : Task} (h : MidMoved (l.getD k default) T) :
+    (l.set k T).length = l.length ∧ ∀ j, MidMoved (l.getD j default) ((l.set k T).getD j default) := by
+  refine ⟨List.length_set .., fun j => ?_⟩
+  by_cases hj : k = j
+  · subst hj
+    by_cases hk : k < l.length
+    · rw [show (l.set k T).getD k default = T by simp [List.getD_eq_getElem?_getD, hk]]
+      exact h
+    · rw [show (l.set k T).getD k default = l.getD k default by
+        simp [List.getD_eq_getElem?_getD, hk]]
+      exact MidMoved.refl _
+  · rw [show (l.set k T).getD j default = l.getD j default by
+      simp [List.getD_eq_getElem?_getD, List.getElem?_set_ne hj]]
+    exact MidMoved.refl _
+
 /-! ## The engine's acts inside the close -/
 
-/-- What the engine's acts inside the close keep: the number of tasks, each task as it was or moved (`CloseMoved`), the
-fields the attestation's readers read, whether the issue is out of the workflow, every run, the rows of an id that
-only attesting tasks bear, the tree's holds, and the generation. -/
+/-- What the engine's acts inside the close keep: the number of tasks, each task as it was, moved, or with its gate's
+inputs captured while it waits for its join (`MidMoved`), the fields the attestation's readers read, whether the issue
+is out of the workflow, every run, the rows of an id that only attesting tasks bear, the tree's holds, and the
+generation. -/
 structure MidKeeps (x y : State) : Prop where
   length : y.tasks.length = x.tasks.length
-  moved : ∀ j, CloseMoved (x.tasks.getD j default) (y.tasks.getD j default)
+  moved : ∀ j, MidMoved (x.tasks.getD j default) (y.tasks.getD j default)
   evidence : y.evidence = x.evidence
   attests : y.attests = x.attests
   lingers : y.lingers = x.lingers
@@ -165,7 +238,7 @@ structure MidKeeps (x y : State) : Prop where
   generation : y.generation = x.generation
 
 theorem MidKeeps.refl (x : State) : MidKeeps x x :=
-  ⟨rfl, fun _ => Or.inl rfl, rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl, rfl, rfl, rfl, rfl⟩
+  ⟨rfl, fun _ => MidMoved.refl _, rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl, rfl, rfl, rfl, rfl⟩
 
 theorem MidKeeps.trans {x y z : State} (h1 : MidKeeps x y) (h2 : MidKeeps y z) : MidKeeps x z := by
   refine ⟨h2.length.trans h1.length, fun j => (h1.moved j).trans (h2.moved j), h2.evidence.trans h1.evidence,
@@ -180,8 +253,7 @@ theorem MidKeeps.trans {x y z : State} (h1 : MidKeeps x y) (h2 : MidKeeps y z) :
   rw [hyj] at hmv
   have hza : Attesting (z.tasks.getD j default) :=
     hid _ (Rows.getD_mem hzj) (by rw [hmv.view.1]; exact he)
-  rw [← closeMoved_attesting hmv hza]
-  exact hza
+  exact hmv.attesting hza
 
 theorem MidKeeps.ids {x y : State} (h : MidKeeps x y) : y.tasks.map (·.id) = x.tasks.map (·.id) :=
   Rows.ids_of_getD h.length fun j _ => (h.moved j).view.1
@@ -208,8 +280,8 @@ theorem midKeeps_of_fields {x : State} {at_ : Core.Time} {y : Stepping} (hF : Fi
     (ht : ∀ j, CloseMoved (x.tasks.getD j default) (y.s.tasks.getD j default))
     (hr : ∀ id, (∀ u ∈ y.s.tasks, u.id = id → Attesting u) → ∀ p r, rowOf y.s.rows id p r = rowOf x.rows id p r) :
     MidKeeps x y.s :=
-  ⟨hl, ht, hF.2.2.1, hF.1, hF.2.1, hF.2.2.2.2.2.2.2.2.1, hF.2.2.2.2.2.2.2.2.2.2, hr, hF.2.2.2.1, hF.2.2.2.2.1,
-    hF.2.2.2.2.2.1, hF.2.2.2.2.2.2.1⟩
+  ⟨hl, fun j => Or.inl (ht j), hF.2.2.1, hF.1, hF.2.1, hF.2.2.2.2.2.2.2.2.1, hF.2.2.2.2.2.2.2.2.2.2, hr, hF.2.2.2.1,
+    hF.2.2.2.2.1, hF.2.2.2.2.2.1, hF.2.2.2.2.2.2.1⟩
 
 /-- Two lists of rows that agree at each index, but where neither row is of the task `id`, give the same row of `id`. -/
 theorem rowOf_pointwise {id : String} (p : Int64) (r : String) :
@@ -296,45 +368,55 @@ theorem enterAgent_keeps {y : State} {at_ : Core.Time} {ti : Nat} {T : Task} {st
     exact midKeeps_of_fields hF hl hm (hrows _ hl hm hre)
 
 /-- **What an act inside the close keeps**: a run's end or start, a `SettleStart` (`endOverRuns`: open runs, owes and
-the effect counter alone), the snapshot and the move time write no task; the start of a task that has not started puts
-it at its first step, running, waiting for nothing or for its join; the clear of a handoff writes the rows of a running
-task that does not attest alone; a merge forward writes a running task's pull request; a hand-off (`awaitAgent`) changes
-nothing, enters the task from its held start (verifying where the step takes the merge), or holds it in a wait for its
-agent. A hand-off's task runs (`AwaitAgentRepeat.Takes`) and waits for nothing or for its agent, at a step that is no
-merge (`StartMatches`, the event's contract), so it does not attest, and the rows it writes are its own. The stop of a
-lost role and the hold of a start on the issue's children leave a hold, which the contract on acts refuses (`hn`). -/
+the effect counter alone), the snapshot and the move time write no task; the join carrier's capture of the gate's
+inputs (`CloseAct.captureGateJoin`) writes the gate snapshot of a task that waits for its join and its joined head,
+which it captures as it stands, so the task keeps its view, its state and its wait (`MidMoved`); the start of a task
+that has not started puts it at its first step, running, waiting for nothing or for its join; the clear of a handoff
+writes the rows of a running task that does not attest alone; a merge forward writes a running task's pull request; a
+hand-off (`awaitAgent`) changes nothing, enters the task from its held start (verifying where the step takes the
+merge), or holds it in a wait for its agent. A hand-off's task runs (`AwaitAgentRepeat.Takes`) and waits for nothing or
+for its agent, at a step that is no merge (`StartMatches`, the event's contract), so it does not attest, and the rows it
+writes are its own. The stop of a lost role and the hold of a start on the issue's children leave a hold, which the
+contract on acts refuses (`hn`). -/
 theorem closeAct_keeps {x : State} {a : Act} (h : CloseAct x a) (hok : ∀ e, a = .event e → EventOK x e)
     (hn : ∀ s', a = .write s' → NoHolds s') : MidKeeps x (applyAct step x a) := by
   cases h with
   | runEnd r =>
-    exact ⟨rfl, fun _ => Or.inl rfl, rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl, rfl, rfl, rfl, rfl⟩
+    exact ⟨rfl, fun _ => MidMoved.refl _, rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl, rfl, rfl, rfl, rfl⟩
   | startRun r =>
-    exact ⟨rfl, fun _ => Or.inl rfl, rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl, rfl, rfl, rfl, rfl⟩
+    exact ⟨rfl, fun _ => MidMoved.refl _, rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl, rfl, rfl, rfl, rfl⟩
   | snapshot ra =>
-    exact ⟨rfl, fun _ => Or.inl rfl, rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl, rfl, rfl, rfl, rfl⟩
+    exact ⟨rfl, fun _ => MidMoved.refl _, rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl, rfl, rfl, rfl, rfl⟩
+  | captureGateJoin i head snapshot hw hh _ _ =>
+    -- the capture writes the gate snapshot and the joined head it reads, of a task that waits for its join
+    have hm : MidMoved (x.tasks.getD i default) (capturedGateTask (x.tasks.getD i default) head snapshot) :=
+      Or.inr ⟨⟨rfl, rfl, rfl, rfl, hh.symm, rfl, rfl, rfl, rfl, rfl⟩, rfl, hw⟩
+    obtain ⟨h1, h2⟩ := midMoved_set hm
+    exact ⟨h1, h2, rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl, rfl, rfl, rfl, rfl⟩
   | moved m =>
-    exact ⟨rfl, fun _ => Or.inl rfl, rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl, rfl, rfl, rfl, rfl⟩
+    exact ⟨rfl, fun _ => MidMoved.refl _, rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl, rfl, rfl, rfl, rfl⟩
   | settleStart at_ p =>
     show MidKeeps x (step x (NewSettleStartAgain at_ p.task p.place p.entry p.role)).1
     rw [ProgressSettle.step_settleStart (rfl : (NewSettleStartAgain at_ p.task p.place p.entry p.role).kind =
       EventSettleStart)]
     show MidKeeps x (endOverRuns { s := x, effects := [], «at» := _ } (some _)).s
     rw [ProgressSettle.endOverRuns_eq]
-    exact ⟨rfl, fun _ => Or.inl rfl, rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl, rfl, rfl, rfl, rfl⟩
+    exact ⟨rfl, fun _ => MidMoved.refl _, rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl, rfl, rfl, rfl, rfl⟩
   | readyMove i hi hu _ =>
     have hm : CloseMoved (x.tasks.getD i default) { x.tasks.getD i default with «at» := 1 } :=
       Or.inr ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, Or.inl hu.1,
         Or.inl ⟨hu.1, fun h => empty_ne_attestation (hu.2.1.symm.trans h)⟩⟩
     obtain ⟨h1, h2⟩ := moved_set hm
-    exact ⟨h1, h2, rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl, rfl, rfl, rfl, rfl⟩
+    exact ⟨h1, fun j => Or.inl (h2 j), rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl, rfl, rfl, rfl, rfl⟩
   | readyJoin i hi hu _ _ =>
     have hm : CloseMoved (x.tasks.getD i default) (joinWaiting (x.tasks.getD i default)) :=
       Or.inr ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, Or.inl hu.1,
         Or.inl ⟨hu.1, waitJoin_ne_attestation⟩⟩
     obtain ⟨h1, h2⟩ := moved_set hm
-    exact ⟨h1, h2, rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl, rfl, rfl, rfl, rfl⟩
+    exact ⟨h1, fun j => Or.inl (h2 j), rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl, rfl, rfl, rfl, rfl⟩
   | clearHandoff i rows linked hi hr hw hc =>
-    refine ⟨rfl, fun _ => Or.inl rfl, rfl, rfl, rfl, rfl, RunsHeld.refl _, fun id hid p r => ?_, rfl, rfl, rfl, rfl⟩
+    refine ⟨rfl, fun _ => MidMoved.refl _, rfl, rfl, rfl, rfl, RunsHeld.refl _, fun id hid p r => ?_, rfl, rfl, rfl,
+      rfl⟩
     show rowOf rows id p r = rowOf x.rows id p r
     have hne : (x.tasks.getD i default).id ≠ id := fun he =>
       not_attesting_of_running hr hw (hid _ (Rows.getD_mem hi) he)
@@ -349,7 +431,7 @@ theorem closeAct_keeps {x : State} {a : Act} (h : CloseAct x a) (hok : ∀ e, a 
     have hm : CloseMoved (x.tasks.getD i default) { (x.tasks.getD i default) with pullMergeForward := tm } :=
       Or.inr ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, Or.inl hr, Or.inl ⟨hr, hw⟩⟩
     obtain ⟨h1, h2⟩ := moved_set hm
-    exact ⟨h1, h2, rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl, rfl, rfl, rfl, rfl⟩
+    exact ⟨h1, fun j => Or.inl (h2 j), rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl, rfl, rfl, rfl, rfl⟩
   | stop i hi _ => exact absurd (hn _ rfl) (Writes.not_noHolds_of_mem (Writes.mem_withTask hi) (Or.inl rfl))
   | childrenHold i cw since mf hi _ =>
     exact absurd (hn _ rfl) (Writes.not_noHolds_of_mem (s := childrenHeld x i cw since mf) (Writes.mem_withTask hi)
@@ -448,8 +530,8 @@ theorem agentAvailable_midKeeps (X : State) (at_ : Core.Time) (g : Int64) (hN : 
   refine ⟨hlen, fun j => ?_, hev, hat, hli, hoo, hrun, fun id hid p r => hrow id (fun u hu he => ?_) p r, hbe, hre,
     hoc, hgen⟩
   · rcases hall j with h | h
-    · rw [h]; exact Or.inl rfl
-    · exact closeMoved_of_released h
+    · rw [h]; exact MidMoved.refl _
+    · exact Or.inl (closeMoved_of_released h)
   · obtain ⟨k, hk, hku⟩ := List.getElem_of_mem hu
     have hXk : X.tasks.getD k default = u := by simp [List.getD_eq_getElem?_getD, hk, hku]
     have hkY : k < (agentAvailable X at_ g none).1.tasks.length := by rw [hlen]; exact hk
@@ -559,7 +641,20 @@ theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : In
   -- the engine's acts, the release and the acts after it, as one `MidKeeps` from the last pass's result
   have hM6 := hMid.trans ((agentAvailable_midKeeps X «at» A6.generation hNX hb hr hc).trans hPost)
   generalize runActs step (agentAvailable X «at» A6.generation none).1 post = S at hS hM6 ⊢
-  have hXS : ∀ j, CloseMoved (A6.tasks.getD j default) (S.tasks.getD j default) := hM6.moved
+  -- a task the join carrier's capture left waiting for its join runs on the close's result (`Carried`), so the capture
+  -- moved it as the close moves a task (`MidMoved.close`)
+  have hJR : ∀ j, (S.tasks.getD j default).wait = WaitJoin → (S.tasks.getD j default).state = TaskRunning := by
+    intro j hw
+    by_cases hj : j < S.tasks.length
+    · obtain ⟨-, hwt, -⟩ := carried_of_inv hS (Rows.getD_mem hj)
+      rcases hwt with h | ⟨h, -⟩
+      · rw [hw] at h; exact absurd h (by decide)
+      · exact h
+    · rw [show S.tasks.getD j default = default by
+        simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hj), Option.getD_none]] at hw
+      exact absurd hw (by decide)
+  have hXS : ∀ j, CloseMoved (A6.tasks.getD j default) (S.tasks.getD j default) := fun j =>
+    (hM6.moved j).close (hJR j)
   have hNS : (S.tasks.map (·.id)).Nodup := by rw [hM6.ids, hids6]; exact hc5.1
   refine ⟨⟨hM6.length.trans hlen6, fun j => (closeMoved_of_lastPass (hlp j).1).trans (hXS j),
     fun j ha => ?_, hM6.evidence.trans hev6, hM6.attests.trans hat6,
