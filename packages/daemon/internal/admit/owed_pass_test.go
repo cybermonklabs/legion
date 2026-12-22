@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -551,7 +552,7 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 		intake.PullRequestMergeability{}, intake.PullRequestMergeStateUnread{}, intake.PullRequestReviewRequests{}, intake.PullRequestDraft{}, intake.PullRequestMerged{},
 		intake.PullRequestClosed{}, intake.PullRequestDequeued{}, intake.MergeQueueReadDone{}, intake.CloseChecksRead{}, intake.MergeSnapshotRead{},
 		intake.MergeUnread{}, intake.ConflictConfirmDone{}, intake.ForwardMergeComputed{}, intake.PullRequestMissing{}, intake.PullRequestLinkReadDone{},
-		intake.PullRequestBranchReadDone{}, intake.PullRequestConflictSeen{}, intake.PullRequestUnwatched{}, intake.PullRequestStreamRead{},
+		intake.PullRequestBranchReadDone{}, intake.StackedCarryReadDone{}, intake.PullRequestConflictSeen{}, intake.PullRequestUnwatched{}, intake.PullRequestStreamRead{},
 		intake.Push{}, intake.BasePush{},
 		intake.HandoffComplete{}, intake.BackwardMove{}, intake.RetryOrEscalate{}, intake.RestartPhase{}, intake.SignOff{}, intake.GateRegistered{},
 		intake.PlanGiven{}, intake.TaskStopped{}, intake.CloseRoot{}, intake.ClaimFailed{}, intake.SessionLost{}, intake.SessionStoreFault{},
@@ -1041,10 +1042,17 @@ func TestAPassLineCountsItsOwnFactsReadsWhileTheStateAndTheSweepsGateRead(t *tes
 			asked.Add(1)
 		}
 	})
-	stop := sync.OnceFunc(func() {
+	// stop runs on the test goroutine only (the defer and the call after the ticks), and not
+	// through sync.OnceFunc: Returns' t.FailNow inside a OnceFunc would panic the binary.
+	stopped := false
+	stop := func() {
+		if stopped {
+			return
+		}
+		stopped = true
 		close(done)
-		readers.Wait()
-	})
+		testwait.Returns(t, "the reader beside the facts to end", readers.Wait)
+	}
 	defer stop()
 
 	own := make([]int64, ticks)
