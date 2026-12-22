@@ -23,6 +23,13 @@ func CreateStagedForTest() (restore func()) {
 	return func() { createStaged.Store(previous) }
 }
 
+// ForgetDisplayTreesForTest empties this process's cache of display trees (displayCache), so the
+// next read of each text looks for its tree as a process that holds no tree does. The cache is the
+// whole process's, so a test calls it only where no other test of its process runs beside it.
+func ForgetDisplayTreesForTest() {
+	displayCache().DeleteFunc(func(displayCacheKey) bool { return true })
+}
+
 // UseManifestForTest makes manifest, a schema manifest in blocks.json's format, the one this
 // package reads and writes by, in place of the installed one, until restore is called. A test
 // uses it to act as a build whose manifest declares an element the embedded one does not, or

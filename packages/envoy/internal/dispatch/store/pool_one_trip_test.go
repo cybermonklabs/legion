@@ -31,8 +31,8 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
+//nolint:paralleltest // it replaces the default logger (logtest.SetDefault) to read the access-log row.
 func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
-	// Not parallel: the access-log row replaces the default logger.
 	ctx := testwait.Context(t)
 	// The store package has its own TestMain, not storetest.Main.
 	dsn := os.Getenv(storetest.DatabaseURLEnv)

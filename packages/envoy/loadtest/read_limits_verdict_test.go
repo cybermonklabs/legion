@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -132,6 +133,7 @@ func (v *verdictWitness) run(mode string) (int, string) {
 }
 
 func TestTheReadLimitsVerdictNeedsTheDeliveredLoad(t *testing.T) {
+	t.Parallel()
 	ask := func(v *verdictWitness, n int, status, ms int) {
 		for range n {
 			v.request(askMixName, askPattern, status, ms, false, true)
@@ -228,6 +230,7 @@ func TestTheReadLimitsVerdictNeedsTheDeliveredLoad(t *testing.T) {
 }
 
 func TestTheVerdictRoutesEachLineAsTheServerDoes(t *testing.T) {
+	t.Parallel()
 	mux, err := readVerdictMux(filepath.Join("testdata", "routes-v1.json"), filepath.Join("testdata", "routes-v2.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -261,6 +264,7 @@ func TestTheVerdictRoutesEachLineAsTheServerDoes(t *testing.T) {
 // and GET /api/v1/comments/{id} at 4,800 a day, which gives 1,000: the first is driven at 1
 // request/s and named with both rates, and the second keeps its ten-times rate.
 func TestTheReadLimitsVerdictNamesEachRouteAtTheFloor(t *testing.T) {
+	t.Parallel()
 	const (
 		openProject, openSession = "agent GET /api/v1/asks/open?project={project}", "person GET /api/v1/asks/open?author_session=ses-ask-seed"
 		comment                  = "agent GET /api/v1/comments/{comment_id}"
@@ -300,4 +304,12 @@ func TestTheReadLimitsVerdictNamesEachRouteAtTheFloor(t *testing.T) {
 			t.Errorf("Mix line lacks %q: %s", want, mix)
 		}
 	}
+}
+
+func writeLatencyInput(t *testing.T, path, text string) string {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }

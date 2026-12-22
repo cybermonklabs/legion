@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -447,8 +448,9 @@ type commentThreadOptions struct {
 // editor never read. GET /api/v2/comments/{id}/body reads its body the same way
 // (readCommentBody). The answer is shaped once the transaction has ended, since the shaping reads
 // the pool, which a request that holds a transaction may not (poolguard.ErrNestedAcquire), and the
-// document service.
-func (s *server) readCommentThread(ctx context.Context, who model.Actor, id string, opts commentThreadOptions) (commentRead, *model.ItemBlocks, error) {
+// document service. The blocks' texts are registered with the thread's own reader, so one read of
+// the stored trees answers the comment, its replies and its blocks.
+func (s *server) readCommentThread(ctx context.Context, who model.Actor, id string, opts commentThreadOptions) (commentRead, *displaymodel.ItemBlocks, error) {
 	var first pgx.Batch
 	comments := make([]model.Comment, 1)
 	first.Queue(commentRowQuery, id).QueryRow(func(row pgx.Row) error {
@@ -514,6 +516,9 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 	read := commentRead{Replies: shapedComments(comments[1:], reader)}
 	read.Comment.Comment = *root
 	read.Comment.shape(reader)
+	if blocks != nil {
+		shapeItemBlocks(blocks, reader)
+	}
 	reader.resolve()
 	return read, blocks, nil
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // Document approval: a human review pinned to a document version. Approve, or
@@ -71,28 +73,25 @@ func settledVersionNumber(ctx context.Context, q queryer, artifactID string) (in
 }
 
 // versionOfText is the version a read of a document's text names beside markdown, the text it
-// answers: the newest version whose stored markdown is markdown, with unsettled false, so a review
-// naming it approves the text the reader got. The read renders its text first and asks this after,
-// and a version another session writes in between stores other text, so it is not named over the
-// text read before it, however late this runs. Where no version stores markdown - a room holding
-// edits no version holds yet - it is the newest version, with unsettled true: the text holds edits
-// after it; nil, unsettled true, for a document with no version. The match is the markdown alone:
-// the document token is no part of it, since the token covers inline marks the markdown leaves
-// out, and a comment anchored after a version changes the document's token and writes no version,
-// which would leave that version's own text matching no version. Postgres compares two texts'
-// lengths before it reads them, so a version of another length costs the match no read of its
-// markdown. One statement, so the newest version and the match are of one snapshot.
+// answers: the newest version whose stored text is markdown (versions.Match), with unsettled false,
+// so a review naming it approves the text the reader got. The read renders its text first and asks
+// this after, and a version another session writes in between stores other text, so it is not
+// named over the text read before it, however late this runs. Where no version stores markdown - a
+// room holding edits no version holds yet - it is the newest version, with unsettled true: the text
+// holds edits after it; nil, unsettled true, for a document with no version. The match is the
+// markdown alone: the document token is no part of it, since the token covers inline marks the
+// markdown leaves out, and a comment anchored after a version changes the document's token and
+// writes no version, which would leave that version's own text matching no version. A version of
+// another length costs the match no read of its text. One statement (versions.Match), so the
+// newest version and the match are of one snapshot.
 func versionOfText(ctx context.Context, q queryer, artifactID, markdown string) (version *int, unsettled bool, err error) {
 	return scanVersionOfText(q.QueryRow(ctx, versionOfTextStatement, artifactID, markdown))
 }
 
 // versionOfTextStatement is the read versionOfText sends of document $1 by the markdown $2 its
-// read answers: the newest version that stores $2, and the newest version.
-const versionOfTextStatement = `
-		select
-			(select number from artifact_versions where artifact_id = $1 and markdown = $2 order by number desc limit 1),
-			(select max(number) from artifact_versions where artifact_id = $1)
-	`
+// read answers: the newest version whose stored text is $2, and the newest version
+// (versions.MatchStatement).
+const versionOfTextStatement = versions.MatchStatement
 
 // scanVersionOfText reads row, the answer of versionOfTextStatement, as versionOfText answers it.
 func scanVersionOfText(row pgx.Row) (version *int, unsettled bool, err error) {
@@ -710,10 +709,10 @@ type approvalRequestInput struct {
 // shape (approvalRequestV2), all but the ask, which that route answers as an /api/v2 ask read on
 // the write's transaction (writtenAskV2).
 type approvalRequestResponse struct {
-	Ask        *shapedAsk           `json:"ask"`
-	ArtifactID string               `json:"artifact_id"`
-	Version    int                  `json:"version"`
-	Approval   artifactApprovalRead `json:"approval"`
+	Ask        *shapedAsk                            `json:"ask"`
+	ArtifactID string                                `json:"artifact_id"`
+	Version    int                                   `json:"version"`
+	Approval   displaymodel.ArtifactApprovalWithTree `json:"approval"`
 	// Coverage is one line per requirement of the spec with no check, as the approver reads
 	// them (coverage.go); never a missing plan task, even where the issue already has a plan,
 	// and empty for any document that is not an issue's spec. A gap refuses nothing: the

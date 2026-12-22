@@ -338,7 +338,7 @@ func (s *server) scanMyAgentRows(rows pgx.Rows, counted bool) ([]displaymodel.My
 	read := []displaymodel.MyReplyRow{}
 	total := 0
 	for rows.Next() {
-		row := displaymodel.MyReplyRow{Kind: myReplyKindAgent, Reply: model.MyReplyReply{Kind: "reply"}}
+		row := displaymodel.MyReplyRow{Kind: myReplyKindAgent, Reply: displaymodel.MyReplyReply{Kind: "reply"}}
 		var session, subject, body string
 		var author []byte
 		var repliedAt time.Time

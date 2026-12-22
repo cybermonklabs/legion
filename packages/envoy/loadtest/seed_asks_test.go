@@ -26,6 +26,7 @@ func readCommittedAsksCensus(t *testing.T) (asksCensus, []byte) {
 }
 
 func TestTheAsksCensusReadsItsOneShape(t *testing.T) {
+	t.Parallel()
 	c, body := readCommittedAsksCensus(t)
 	if c.Date != "2026-12-03" || c.Populations["ask_replies"].Max != 299 || c.Populations["issue_asks"].Members != 17663 || c.Populations["thread_body_bytes"].Max != 354018 || c.Open.Total != 162 || c.Open.Agent != 9 || c.Largest.Issue != 1261786 {
 		t.Fatalf("wrong census values: %+v", c)
@@ -94,6 +95,7 @@ func TestTheAsksCensusReadsItsOneShape(t *testing.T) {
 }
 
 func TestTheSeedFollowsEachCensusDistribution(t *testing.T) {
+	t.Parallel()
 	d := censusDistribution{Members: 1000, WithNone: 30, P10: 2, P25: 4, P50: 8, P75: 16, P90: 24, P99: 52, Max: 100}
 	for _, n := range []int{200, 1000} {
 		t.Run(fmt.Sprintf("synthetic/%d", n), func(t *testing.T) {
@@ -207,6 +209,7 @@ func TestTheSeedFollowsEachCensusDistribution(t *testing.T) {
 }
 
 func TestTheReadBackFailsForAShortLargestObject(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/asks/ask-largest" {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL)
@@ -238,6 +241,7 @@ func TestTheReadBackFailsForAShortLargestObject(t *testing.T) {
 }
 
 func TestTheReadBackCountsLargestReferenceKinds(t *testing.T) {
+	t.Parallel()
 	const ref = "dispatch://LGA/artifact/notes"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/references" || r.URL.Query().Get("to") != ref {

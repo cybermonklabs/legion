@@ -8,6 +8,7 @@ import (
 )
 
 func TestTheRouteCountsKeepTheirReaders(t *testing.T) {
+	t.Parallel()
 	const name = "browser GET /api/v1/asks/{ask_id}"
 	const legacy = `{
 		"requests": {

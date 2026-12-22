@@ -11,6 +11,7 @@ import (
 )
 
 func TestTheDriverDrawsEveryReaderOfTheSeed(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "readers.txt")
 	seeded := make(map[string]bool)
 	var lines strings.Builder

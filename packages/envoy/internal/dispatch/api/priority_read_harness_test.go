@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -76,12 +78,15 @@ const prioritiesReadWarmReads = 10
 // every statement under plan: store is that pool, which every read of handler runs on, and trace
 // sees what a counted request sends. The connection also runs with
 // pg_stat_statements.track_planning on, so the database's time of a read counts the planning a
-// plan made for its values pays on every run.
+// plan made for its values pays on every run. calls is pg_stat_statements' count of each query id
+// on the database when warm began (prioritiesReadCalls), from which requireUnnamedPlansRun counts
+// this server's runs alone.
 type prioritiesReadServer struct {
 	plan    prioritiesReadPlan
 	handler http.Handler
 	store   *store.Store
 	trace   *speedTrace
+	calls   map[int64]int64
 }
 
 // newPrioritiesReadServer opens that server over database, whose connections run with JIT off
@@ -112,17 +117,19 @@ func newPrioritiesReadServer(t *testing.T, database *store.Store, plan prioritie
 		t.Fatalf("the connection of %s runs plan_cache_mode = %s, want %s", plan.called, mode, plan.mode)
 	}
 	requirePriorityMembersRead(t, server, true, true, "the corpus under "+plan.called)
-	return prioritiesReadServer{plan: plan, handler: handler, store: served, trace: trace}
+	return prioritiesReadServer{plan: plan, handler: handler, store: served, trace: trace, calls: map[int64]int64{}}
 }
 
 // counted makes one GET of target as alice on a context the trace counts, holds it to 200 OK,
 // and answers the response, every statement the server sent for it, in the order it sent them,
 // each with the arguments it was sent with, and the round trips it sent them in, as the trace of
-// TestPrioritiesReadSpeed counts them (speedTrace).
+// TestPrioritiesReadSpeed counts them (speedTrace). Every read of the harness sends
+// `Dispatch-Trees: 1`, as the dashboard sends every read of the priorities, so each gives every
+// description its display tree and its references (readPriorityTrees, readPriorityReferences).
 func (s prioritiesReadServer) counted(t *testing.T, target string) (*httptest.ResponseRecorder, []speedStatement, int) {
 	t.Helper()
 	s.trace.take()
-	response := listRead(t, s.handler, target, listReadOptions{counted: true})
+	response := listRead(t, s.handler, target, listReadOptions{counted: true, trees: true})
 	if response.Code != http.StatusOK {
 		t.Fatalf("read %s under %s: status=%d body=%.300s", target, s.plan.called, response.Code, response.Body.String())
 	}
@@ -133,12 +140,13 @@ func (s prioritiesReadServer) counted(t *testing.T, target string) (*httptest.Re
 	return response, sent, roundTrips
 }
 
-// read is one GET of target as alice, held to 200 OK, and the time the server took to answer it,
-// from the request's start to the last byte the recorder took.
+// read is one GET of target as alice, as the dashboard sends it (counted), held to 200 OK, and
+// the time the server took to answer it, from the request's start to the last byte the recorder
+// took.
 func (s prioritiesReadServer) read(t *testing.T, target string) time.Duration {
 	t.Helper()
 	began := time.Now()
-	response := dispatchRequest(t, s.handler, http.MethodGet, target, nil, "alice")
+	response := listRead(t, s.handler, target, listReadOptions{trees: true})
 	took := time.Since(began)
 	if response.Code != http.StatusOK {
 		t.Fatalf("read %s under %s: status=%d body=%.300s", target, s.plan.called, response.Code, response.Body.String())
@@ -146,11 +154,18 @@ func (s prioritiesReadServer) read(t *testing.T, target string) time.Duration {
 	return took
 }
 
-// warm makes the first, counted read of target and the reads after it, prioritiesReadWarmReads
-// in all, and answers the first's response, the statements it sent, named
-// (prioritiesReadStatements), and the round trips it sent them in.
+// warm takes pg_stat_statements' counts into calls, then makes one read of target, which reads
+// every description's display tree into the process (displayTreeReader.resolve), as a
+// deployment's first read after it starts does, then the counted read and the reads after it,
+// prioritiesReadWarmReads in all, and answers the counted read's response, the statements it
+// sent, named (prioritiesReadStatements), and the round trips it sent them in.
 func (s prioritiesReadServer) warm(t *testing.T, target string) (*httptest.ResponseRecorder, []prioritiesReadStatement, int) {
 	t.Helper()
+	clear(s.calls)
+	for id, calls := range prioritiesReadCalls(t, s.store) {
+		s.calls[id] = calls
+	}
+	s.read(t, target)
 	response, sent, roundTrips := s.counted(t, target)
 	for range prioritiesReadWarmReads - 1 {
 		s.read(t, target)
@@ -186,16 +201,26 @@ func prioritiesReadStatements(sent []speedStatement) []prioritiesReadStatement {
 // requirePlansRun stops the test unless the connection ran each statement at least runs times,
 // every time under the plan it forces: a reading of a run under another plan is no reading of
 // this one. Every statement of the read takes a parameter, so plan_cache_mode decides each of
-// its plans.
+// its plans. A statement the store sent in a one-trip batch (store.Pool.SendBatchInOneTrip, the
+// description references' node loads) is unnamed, so pg_prepared_statements holds no row of it.
+// PostgreSQL plans an unnamed statement under the session's plan_cache_mode at each run, so such
+// a statement is held to the values the read bound for it, to the connection's mode, and to its
+// runs since warm began as pg_stat_statements counts them on this database. A test's servers
+// read one after another, so those runs are this server's, on its one connection.
 func (s prioritiesReadServer) requirePlansRun(t *testing.T, statements []prioritiesReadStatement, runs int) {
 	t.Helper()
 	ctx := context.Background()
 	for _, statement := range statements {
 		var generic, custom int64
 		var parameters int
-		if err := s.store.Pool.QueryRow(ctx,
+		err := s.store.Pool.QueryRow(ctx,
 			`select generic_plans, custom_plans, cardinality(parameter_types) from pg_prepared_statements where statement = $1`,
-			statement.sql).Scan(&generic, &custom, &parameters); err != nil {
+			statement.sql).Scan(&generic, &custom, &parameters)
+		if errors.Is(err, pgx.ErrNoRows) {
+			s.requireUnnamedPlansRun(t, statement, runs)
+			continue
+		}
+		if err != nil {
 			t.Fatalf("read how the connection of %s planned %s: %v", s.plan.called, statement.name, err)
 		}
 		ran, other := custom, generic
@@ -206,6 +231,24 @@ func (s prioritiesReadServer) requirePlansRun(t *testing.T, statements []priorit
 			t.Fatalf("the connection of %s ran %s (%d parameters) under %d generic and %d custom plans, want all of at least %d runs under %s: the reads were not all on that connection under that plan",
 				s.plan.called, statement.name, parameters, generic, custom, runs, s.plan.called)
 		}
+	}
+}
+
+// requireUnnamedPlansRun holds a statement the connection holds no prepared statement of, which
+// requirePlansRun takes for one the store sent unnamed, to what it can read of its runs: values
+// bound for it, the connection's plan_cache_mode, and at least runs calls of it since warm began.
+func (s prioritiesReadServer) requireUnnamedPlansRun(t *testing.T, statement prioritiesReadStatement, runs int) {
+	t.Helper()
+	if len(statement.arguments) == 0 {
+		t.Fatalf("the connection of %s holds no prepared statement of %s, which the read sent with no value bound, so plan_cache_mode does not decide its plan", s.plan.called, statement.name)
+	}
+	var mode string
+	if err := s.store.Pool.QueryRow(context.Background(), "show plan_cache_mode").Scan(&mode); err != nil || mode != s.plan.mode {
+		t.Fatalf("the connection of %s ran %s unnamed under plan_cache_mode %q (%v), want %s", s.plan.called, statement.name, mode, err, s.plan.mode)
+	}
+	ids := prioritiesReadQueryIDs(t, s.store, []prioritiesReadStatement{statement})
+	if calls := prioritiesReadStatementTimes(t, s.store, ids)[ids[0]].calls - s.calls[ids[0]]; calls < int64(runs) {
+		t.Fatalf("the connection of %s ran %s unnamed %d times since its first read, want at least %d: the read did not send it every time, or its runs count under another query id than EXPLAIN names", s.plan.called, statement.name, calls, runs)
 	}
 }
 
@@ -439,11 +482,9 @@ type prioritiesStatementTime struct {
 	executing, planned float64
 }
 
-// prioritiesReadQueryIDs is each statement's query id, the key pg_stat_statements counts it
-// under, read as EXPLAIN (GENERIC_PLAN, VERBOSE) names it for the statement's own text. It stops
-// the test where the server does not preload pg_stat_statements or EXPLAIN names no id, since the
-// database's time of a read could then not be read.
-func prioritiesReadQueryIDs(t *testing.T, database *store.Store, statements []prioritiesReadStatement) []int64 {
+// requirePgStatStatements stops the test unless the server preloads pg_stat_statements, and
+// creates the extension in database's database, where the counts the harness reads are kept.
+func requirePgStatStatements(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
 	var libraries string
@@ -451,11 +492,49 @@ func prioritiesReadQueryIDs(t *testing.T, database *store.Store, statements []pr
 		t.Fatalf("read shared_preload_libraries: %v", err)
 	}
 	if !strings.Contains(libraries, "pg_stat_statements") {
-		t.Fatalf("cannot read the database's time of the read: the server does not preload pg_stat_statements (shared_preload_libraries = %q)", libraries)
+		t.Fatalf("cannot read pg_stat_statements: the server does not preload it (shared_preload_libraries = %q)", libraries)
 	}
 	if _, err := database.Pool.Exec(ctx, "create extension if not exists pg_stat_statements"); err != nil {
-		t.Fatalf("cannot read the database's time of the read: create pg_stat_statements, which the server preloads: %v", err)
+		t.Fatalf("cannot read pg_stat_statements: create the extension, which the server preloads: %v", err)
 	}
+}
+
+// prioritiesReadCalls is pg_stat_statements' count of every query id on database's database, its
+// top-level calls alone.
+func prioritiesReadCalls(t *testing.T, database *store.Store) map[int64]int64 {
+	t.Helper()
+	requirePgStatStatements(t, database)
+	rows, err := database.Pool.Query(context.Background(), `
+		select queryid, sum(calls)::bigint
+		from pg_stat_statements
+		where dbid = (select oid from pg_database where datname = current_database()) and toplevel and queryid is not null
+		group by queryid`)
+	if err != nil {
+		t.Fatalf("read pg_stat_statements: %v", err)
+	}
+	defer rows.Close()
+	calls := map[int64]int64{}
+	for rows.Next() {
+		var id, counted int64
+		if err := rows.Scan(&id, &counted); err != nil {
+			t.Fatalf("read a row of pg_stat_statements: %v", err)
+		}
+		calls[id] = counted
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read pg_stat_statements: %v", err)
+	}
+	return calls
+}
+
+// prioritiesReadQueryIDs is each statement's query id, the key pg_stat_statements counts it
+// under, read as EXPLAIN (GENERIC_PLAN, VERBOSE) names it for the statement's own text. It stops
+// the test where the server does not preload pg_stat_statements or EXPLAIN names no id, since the
+// database's time of a read could then not be read.
+func prioritiesReadQueryIDs(t *testing.T, database *store.Store, statements []prioritiesReadStatement) []int64 {
+	t.Helper()
+	ctx := context.Background()
+	requirePgStatStatements(t, database)
 	// The EXPLAIN is sent by the simple protocol, which carries the statement's text and its
 	// placeholders as they are, where a prepared EXPLAIN would take them for its own parameters.
 	connection, err := database.Pool.Acquire(ctx)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
@@ -53,7 +54,25 @@ type pendingEvent struct {
 	// event has no destinations: it is backed off, and holds back no other event.
 	failure    error
 	failureLog string
+	// record is the issue a Legion record row (model.RecordEventTypes) is about, nil for every
+	// other row and for a record whose issue is gone. The row is one no issue owns, so the event
+	// keeps no issue key and no project, and every path that reads those sees an ownerless row;
+	// only its owner (recordLanePrefix) and its envelope read this.
+	record *recordIssue
 }
+
+// recordIssue is the issue a record row names in its payload (`issue`), as readBatchSQL joins it:
+// its key and its project, which the record's subject names (contracts.DispatchRecordSubject) and
+// the event it carries states as issue_key and project.
+type recordIssue struct {
+	key     string
+	project string
+}
+
+// recordLanePrefix is the prefix of a record row's lane key, "record-event:" + the event's id
+// (readRows): each record is a chain of its own, which one batch holds in flight at a time, and
+// readBatchSQL leaves a row another batch holds alone by this key ($4).
+const recordLanePrefix = "record-event:"
 
 // routing is what the batch read off the event's issue when it publishes, not what it was when the
 // event was written: the owner's route (the issue's, or the issue's whose document the event is
@@ -73,7 +92,8 @@ type routing struct {
 // later ones back from its unreached destinations. An event with no owner has no destination and
 // forms no chain, and is read alone. It reads no event of an owner $2 names, the owners the
 // batches running beside this one hold in flight (lanes), so no two batches ever take one owner
-// and an owner waiting on a send holds back only its own events. A pending subscription command
+// and an owner waiting on a send holds back only its own events; nor a record row whose lane key
+// ($4, recordLanePrefix, and its id) $2 names. A pending subscription command
 // (api/subscribers.go) is in no index this reads, and neither is a backed-off event of an owner
 // the batch does not choose. Every predicate on pending is spelled as the indexes spell it
 // (migration 20261101143203_outbox_claim), which is what lets Postgres prove the indexes' predicates from the query's.
@@ -90,6 +110,10 @@ type routing struct {
 // Postgres does not flatten into a join, so each is one lookup of events_pkey: as a join, the
 // planner, which expects many more kept rows than a batch keeps, merges them with a walk of every
 // event's id.
+//
+// A Legion record row (a type of $3, model.RecordEventTypes) has no owner column, so it is read
+// as every ownerless row is; its last two columns are the key and project of the issue its
+// payload names (recordIssue), null for every other row and for a record whose issue is gone.
 const readBatchSQL = `
 	with fresh as (
 		select id, coalesce(issue_key, artifact_id::text, project_key) as owner, next_attempt_at
@@ -97,6 +121,7 @@ const readBatchSQL = `
 		where published_at is null and next_attempt_at is null
 		  and (payload ->> 'pending') is distinct from 'true'
 		  and coalesce(issue_key, artifact_id::text, project_key, '') <> all($2::text[])
+		  and ($4 || id::text) <> all($2::text[])
 		order by id
 		limit $1
 	), retried as (
@@ -105,6 +130,7 @@ const readBatchSQL = `
 		where published_at is null and next_attempt_at is not null
 		  and (payload ->> 'pending') is distinct from 'true'
 		  and coalesce(issue_key, artifact_id::text, project_key, '') <> all($2::text[])
+		  and ($4 || id::text) <> all($2::text[])
 		  and next_attempt_at <= now()
 		order by next_attempt_at, id
 		limit $1
@@ -149,13 +175,15 @@ const readBatchSQL = `
 	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 	       ` + threadreach.IssueSessionClaimantSQL + `,
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
-	       r.window_size
+	       r.window_size, ri.key, ri.project_key
 	from ranked r
 	cross join lateral (select * from events where id = r.id limit 1) e
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id
 	left join issues ai on ai.key = ar.issue_key
 	left join projects p on p.key = e.project_key
+	left join issues ri on e.issue_key is null and e.artifact_id is null and e.project_key is null
+	  and e.type = any($3::text[]) and ri.key = e.payload ->> 'issue'
 	where r.sendable - r.due::int < $1
 	order by r.first, r.id
 `
@@ -179,7 +207,7 @@ func readBatch(ctx context.Context, deps Deps) (pending []pendingEvent, stopped,
 func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pendingEvent, stopped bool, err error) {
 	deps.lanes.lock()
 	defer deps.lanes.unlock()
-	rows, err := deps.Store.Pool.Query(ctx, readBatchSQL, batchSize, inFlight)
+	rows, err := deps.Store.Pool.Query(ctx, readBatchSQL, batchSize, inFlight, model.RecordEventTypes, recordLanePrefix)
 	if err != nil {
 		return nil, false, fmt.Errorf("read the outbox's batch: %w", err)
 	}
@@ -188,7 +216,7 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 		var item pendingEvent
 		var actor, payload, refused []byte
 		var destinations []pgtype.Text
-		var owner *string
+		var owner, recordKey, recordProject *string
 		if err := rows.Scan(
 			&item.event.ID,
 			&item.ownerSeq,
@@ -212,6 +240,8 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 			&item.nextAttempt,
 			&item.candidates,
 			&item.windowSize,
+			&recordKey,
+			&recordProject,
 		); err != nil {
 			// pgx scans positionally and treats a failure as fatal to the cursor, so this row ends
 			// the batch and rows.Err() below repeats the same error. e.id and the owner's last_seq
@@ -228,6 +258,10 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 		}
 		if owner != nil {
 			item.owner = *owner
+		}
+		if recordKey != nil && recordProject != nil {
+			item.record = &recordIssue{key: *recordKey, project: *recordProject}
+			item.owner = recordLanePrefix + strconv.FormatInt(item.event.ID, 10)
 		}
 		for _, destination := range destinations {
 			if !destination.Valid {

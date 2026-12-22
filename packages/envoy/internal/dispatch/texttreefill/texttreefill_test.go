@@ -198,6 +198,7 @@ func TestTheFillStoresTheTreeOfEveryKindOfStoredText(t *testing.T) {
 // column and no other: the options whole, since a half-decoded list is no part of what a reader is
 // shown, the answer's text, or the resolution's reason, with the question still taken.
 func TestTheFillTakesAnAsksTextsPastAFieldThatHoldsNone(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database, fill := openFill(t)
 	const author = `{"kind":"user","id":"alice"}`
