@@ -114,6 +114,7 @@ func wantNumbered(t *testing.T, want ...NumberedEntry) {
 // L+2, and the build's own contract is L+2. An id the registry holds no entry for is numbered
 // above every contract the build serves, which is where code naming an entry that this registry
 // lacks finds it.
+//
 //nolint:paralleltest // Replaces the package's contract registry.
 func TestAnEntrysNumberIsLPlusItsRank(t *testing.T) {
 	for _, registered := range [][]contractEntry{{laterEntry(), earlierEntry()}, {earlierEntry(), laterEntry()}} {
@@ -132,6 +133,7 @@ func TestAnEntrysNumberIsLPlusItsRank(t *testing.T) {
 
 // A stamped build numbers its entries in the stamp's order and in no other: stamped A then B, A
 // is L+1 and B is L+2 though B's id is the earlier, and stamped B then A, the other way round.
+//
 //nolint:paralleltest // Replaces the package's contract registry.
 func TestAStampNumbersTheEntriesInItsOrder(t *testing.T) {
 	installContractRegistry(t, testRegistry(t, stampOf(laterTestContract, earlierTestContract), earlierEntry(), laterEntry()))
@@ -151,6 +153,7 @@ func TestAStampNumbersTheEntriesInItsOrder(t *testing.T) {
 // The stamp `v1:` names no entry and is a stamp all the same: a build of no entries that carries
 // it is stamped, and one that carries none is not, which is what `legion version --contracts`
 // tells apart (`order stamped`, `order id`). Either declares L as its own contract.
+//
 //nolint:paralleltest // Replaces the package's contract registry.
 func TestAnEmptyStampIsStamped(t *testing.T) {
 	installContractRegistry(t, testRegistry(t, contractOrderForm))
@@ -216,6 +219,7 @@ func TestAStampOfAnotherSetOfEntriesIsRefused(t *testing.T) {
 // give that number to B, and serve the caller B's key in place of A's. A caller at the daemon's
 // own number is served both keys, and one at L neither, and each body's mark names the contract
 // it was shaped to beside the daemon's own.
+//
 //nolint:paralleltest // Replaces the package's contract registry.
 func TestACallerOfAnOlderBuildIsServedTheEntriesItsBuildCarries(t *testing.T) {
 	installContractRegistry(t, testRegistry(t, stampOf(laterTestContract, earlierTestContract), laterEntry(), earlierEntry()))
@@ -299,6 +303,7 @@ func answerAt(answers []Answer, id AnswerID) (Answer, bool) {
 // both its key paths, and in the arrivals its value strip reads), an older field opened (at both
 // its key paths), a typed setting (on the state's row of Answers too), a removed route and a
 // field accepted by name. The frozen tables are left as they were.
+//
 //nolint:paralleltest // Replaces the package's contract registry.
 func TestEveryTableHoldsTheRowsOfARegisteredEntry(t *testing.T) {
 	frozenEmptyRoutes := len(frozenAnswers[slices.IndexFunc(frozenAnswers, func(a Answer) bool { return a.ID == AnswerEmptyObject })].Routes)

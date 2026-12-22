@@ -134,8 +134,21 @@ func TestTheOperatorClaimsRouteAnswersOneTokenOrOneIssue(t *testing.T) {
 	}
 	// LEGION-2000's retired claims sort after the 500 PoisonClaims poisons (LEGION-1000 to 1099).
 	issue := listClaims(t, h, "?issue=LEGION-2000")
-	if len(issue.Claims) != 5 {
-		t.Errorf("issue= of LEGION-2000 answered %d claims, want its five retired ones", len(issue.Claims))
+	wantIssue := []claim.Token{
+		"legion-legion-legion-2000-architect",
+		"legion-legion-legion-2000-implementer",
+		"legion-legion-legion-2000-planner",
+		"legion-legion-legion-2000-reviewer",
+		"legion-legion-legion-2000-tester",
+	}
+	if got := operatorTokens(issue); !slices.Equal(got, wantIssue) {
+		t.Errorf("issue=LEGION-2000 answered %v, want %v", got, wantIssue)
+	}
+	for _, c := range issue.Claims {
+		if c.Issue != "LEGION-2000" || c.State != string(supervise.StateRetired) {
+			t.Errorf("issue=LEGION-2000 answered %s in issue %s, state %s; want issue LEGION-2000 and state retired",
+				c.Token, c.Issue, c.State)
+		}
 	}
 	// A page reads one claim past its limit to say whether more follow, and decodes it: five claims
 	// of LEGION-1 and the first of LEGION-10 sort before the poisoned LEGION-1000.

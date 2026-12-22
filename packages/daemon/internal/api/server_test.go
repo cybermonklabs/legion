@@ -350,6 +350,7 @@ func TestUnknownPathIsARefusedRoute(t *testing.T) {
 }
 
 func TestServerBindsTheConfiguredAddressOnly(t *testing.T) {
+	t.Parallel()
 	server := NewServer("127.0.0.1", 8437, Options{State: fakeSource{}, Steps: config.DesignGateRootIssues.Steps()})
 	if server.Addr != "127.0.0.1:8437" {
 		t.Fatalf("addr = %q, want 127.0.0.1:8437", server.Addr)
