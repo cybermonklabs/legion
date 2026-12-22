@@ -3012,9 +3012,9 @@ names it. If the completion's commit is newer and GitHub still shows the pull re
 head, the implementer carries it with an empty commit of its own, pushes it and completes at that
 new commit. If GitHub already shows the completion's commit, the daemon moves the issue on once
 its record reaches that head.
-If a read fails while the completion is held, the daemon tries it again. It doubles the wait
-between failed reads from one second up to an hour and stops retrying when the read succeeds
-or the completion no longer waits.
+The daemon queues the held report's pull request read in its outbox, so a restart does not lose it.
+It doubles the wait between failed reads from one second up to an hour and stops retrying when
+the read succeeds or the completion no longer waits.
 
 The notice comes when the daemon holds the completion and each time the pull request opens,
 reopens or moves to another head while the completion is held. A pull request the daemon records

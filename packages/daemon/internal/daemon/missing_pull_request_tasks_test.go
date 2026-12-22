@@ -235,6 +235,10 @@ func TestTheStartReadReadsTheOpenPullRequestOfEachTask(t *testing.T) {
 	w := readRuntime(pool, github.URL, quietLogger())
 
 	w.readIssuesAtStart(context.Background())
+	if got := github.count("/repos/acme/widgets/pulls/87"); got != 0 {
+		t.Fatalf("startup read b's held pull request inline %d times, want none", got)
+	}
+	runHeldPullRequestReads(t, w)
 	if a, b := github.count("/repos/acme/widgets/pulls/86"), github.count("/repos/acme/widgets/pulls/87"); a != 1 || b != 1 {
 		t.Fatalf("the start read a's #86 %d times and b's #87 %d times, want each once: GitHub was read %v", a, b, github.counts())
 	}
@@ -249,13 +253,9 @@ func TestTheStartReadReadsTheOpenPullRequestOfEachTask(t *testing.T) {
 	}
 }
 
-// The daemon's start looks up the branch of a task whose implementer handed off with no pull request
-// recorded on it, though another task of the issue has its pull request open: what the start reads
-// is chosen for each task (record.Store.HandedOffWithoutOpenOrMergedPullRequest), not for the
-// issue. CAPTURE-1's task a has its pull request #86 open on legion/CAPTURE-1, and its task b's
-// implementer completed at handoff-b with none recorded on legion/CAPTURE-1.b, where GitHub lists
-// none either. The start reads #86 once, lists b's branch once, and tells the architect
-// pull-request-missing for b.
+// Startup queues a durable branch read for task b's held report and reads task a's
+// open pull request directly. The outbox lists b's branch and tells the architect
+// that the pull request for handoff-b is missing.
 //
 // The fault it catches is an issue left out of the start's look-up because one of its tasks has a
 // pull request open, so another task's completion waits for one with nobody told.
@@ -287,6 +287,13 @@ func TestTheStartReadLooksUpTheBranchOfEachTaskWhoseImplementerHandedOff(t *test
 	w := readRuntime(pool, server.URL, quietLogger())
 
 	w.readIssuesAtStart(context.Background())
+	mu.Lock()
+	inline := len(listed)
+	mu.Unlock()
+	if inline != 0 {
+		t.Fatalf("startup listed b's held branch inline %d times, want none", inline)
+	}
+	runHeldPullRequestReads(t, w)
 	mu.Lock()
 	got, a := append([]string(nil), listed...), read
 	mu.Unlock()
@@ -433,6 +440,7 @@ func TestTheStartReadUsesTheStoredTaskDespiteStaleStandingCopies(t *testing.T) {
 			w := readRuntime(pool, server.URL, quietLogger())
 
 			w.readIssuesAtStart(context.Background())
+			runHeldPullRequestReads(t, w)
 
 			if got := listed(); len(got) != 1 || got[0] != "acme:"+tc.branch {
 				t.Fatalf("the start listed %v, want only the stored task's branch %s once", got, tc.branch)

@@ -107,6 +107,9 @@ func TestAMissingPullRequestIsToldAtItsOwnTasksImplementerWhileAnotherTasksRowIs
 			w := readRuntime(pool, server.URL, quietLogger())
 
 			err := tc.read(w)
+			if tc.name == "the start read" {
+				runHeldPullRequestReads(t, w)
+			}
 			if got := listed(); err != nil || strings.Join(got, " ") != strings.Join(tc.listed, " ") {
 				t.Fatalf("the read listed the open pull requests on %v, %v; want %v, no error", got, err, tc.listed)
 			}

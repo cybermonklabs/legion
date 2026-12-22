@@ -301,6 +301,7 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		// The read a clear of the issue's generation queues carries its mark.
 		PullRequestLinkRead{Repo: "acme/gadgets", Number: 7, Cleared: true},
 		PullRequestBranchRead{Generation: 1, Repo: "acme/gadgets", Number: 7, Branches: []string{"legion/LEGION-208"}},
+		HeldPullRequestRead{Task: "backend", Generation: 3, Commit: "c0de", Record: "s-1", Version: 7},
 		AgentMessage{Role: claim.RoleImplementer, Session: "ses_implementer", Text: "user:person@example.com sent you, in a Dispatch message on LEGION-208:\nThanks, that settles it."},
 		// A message that carries the person's decision on the agent's ask names it.
 		AgentMessage{Role: claim.RoleImplementer, Session: "ses_implementer", Text: "user:person@example.com sent you, in the answer to your ask:\nSelected: B",
@@ -518,6 +519,139 @@ func TestPersonHandoverPendingCountsOnlyMarkedStatusRows(t *testing.T) {
 	}
 }
 
+func TestHeldPullRequestReadQueuedMatchesTheWholeReport(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	now := time.Unix(100, 0).UTC()
+	const issue = "LEGION-208"
+	payload := HeldPullRequestRead{Task: "backend", Generation: 3, Commit: "c0de", Record: "s-1", Version: 7}
+	rowOf := func(key string, read HeldPullRequestRead) OutboxRow {
+		t.Helper()
+		row, err := NewOutboxRow(key, read, now)
+		must(t, err)
+		return row
+	}
+	row := rowOf(issue, payload)
+	check := func(tx pgx.Tx, candidate OutboxRow, want bool) {
+		t.Helper()
+		got, err := records.HeldPullRequestReadQueued(ctx, tx, candidate)
+		must(t, err)
+		if got != want {
+			t.Fatalf("HeldPullRequestReadQueued(%s, %s, %s) = %t, want %t", candidate.Issue, candidate.Kind, candidate.Payload, got, want)
+		}
+	}
+
+	inTx(t, st, func(tx pgx.Tx) {
+		check(tx, row, false)
+		must(t, records.Enqueue(ctx, tx, row))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		rows, err := records.DueRows(ctx, tx, "LEGION", issue, []OutboxKind{OutboxKindHeldPullRequestRead}, now)
+		must(t, err)
+		if len(rows) != 1 {
+			t.Fatalf("DueRows = %#v, want one held pull request read", rows)
+		}
+		claimed, ok, err := records.ClaimRow(ctx, tx, rows[0].ID, now, time.Minute)
+		must(t, err)
+		if !ok {
+			t.Fatal("ClaimRow did not claim the queued read")
+		}
+		check(tx, row, true)
+		for _, other := range []HeldPullRequestRead{
+			{Task: "frontend", Generation: 3, Commit: "c0de", Record: "s-1", Version: 7},
+			{Task: "backend", Generation: 4, Commit: "c0de", Record: "s-1", Version: 7},
+			{Task: "backend", Generation: 3, Commit: "d00d", Record: "s-1", Version: 7},
+			{Task: "backend", Generation: 3, Commit: "c0de", Record: "s-2", Version: 7},
+			{Task: "backend", Generation: 3, Commit: "c0de", Record: "s-1", Version: 8},
+		} {
+			check(tx, rowOf(issue, other), false)
+		}
+		check(tx, rowOf("LEGION-209", payload), false)
+		otherKind := row
+		otherKind.Kind = OutboxKindPullRequestBranchRead
+		check(tx, otherKind, false)
+		must(t, records.FinishOutbox(ctx, tx, claimed.ID, claimed.LeaseToken))
+		check(tx, row, false)
+	})
+}
+
+func TestHeldPullRequestReadDecodesWithAndWithoutReportIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		payload string
+		want    HeldPullRequestRead
+	}{
+		{`{"task":"backend","generation":3,"commit":"c0de","record":"s-1","version":7}`,
+			HeldPullRequestRead{Task: "backend", Generation: 3, Commit: "c0de", Record: "s-1", Version: 7}},
+		{`{"generation":3,"commit":"c0de"}`, HeldPullRequestRead{Generation: 3, Commit: "c0de"}},
+	} {
+		row := OutboxRow{Kind: "pull_request_handoff_read", Issue: "LEGION-208", Payload: json.RawMessage(tc.payload)}
+		if got, err := DecodeOutboxPayload(row); err != nil || got != tc.want {
+			t.Fatalf("DecodeOutboxPayload(%s) = %#v, %v, want %#v", tc.payload, got, err, tc.want)
+		}
+	}
+}
+
+func TestHandedOffImplementationsIncludesTheRunsPullRequest(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	issue := issueFixture("LEGION-208")
+	const branch = "legion/LEGION-208"
+	const head = "c0de"
+	inTx(t, st, func(tx pgx.Tx) {
+		seeded := seedAt(t, tx, issue, phase.Implementing)
+		steps := seeded.RunningAt(phase.Implementing)
+		if len(steps) != 1 {
+			t.Fatalf("%s has %d running implementations, want one", issue.Key, len(steps))
+		}
+		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "implement-claim",
+			StepTask: steps[0].Task, StepPlace: steps[0].Place.Position, HandoffCommit: head}))
+		check := func(want *RunPullRequest) StepRef {
+			t.Helper()
+			got, err := records.HandedOffImplementations(ctx, tx, issue.Project)
+			must(t, err)
+			if len(got) != 1 {
+				t.Fatalf("HandedOffImplementations returned %d handoffs, want one", len(got))
+			}
+			handoff := got[0]
+			if handoff.Run.Issue() != issue.Key || handoff.Run.Generation() != issue.Generation ||
+				handoff.Run.Task().String() != steps[0].Task || handoff.Commit != head ||
+				handoff.Branch != branch || !reflect.DeepEqual(handoff.PullRequest, want) {
+				t.Fatalf("HandedOffImplementations returned run %v, commit %q, branch %q and pull request %+v, want %s task %q at %q on %q with %+v",
+					handoff.Run, handoff.Commit, handoff.Branch, handoff.PullRequest, issue.Key, steps[0].Task, head, branch, want)
+			}
+			return handoff.Run
+		}
+		check(nil)
+		pr := PullRequest{Issue: issue.Key, Repo: "acme/widgets", Number: 42, Branch: branch, Base: issue.DefaultBranch,
+			HeadSHA: head, Failing: []string{}, State: PullRequestOpen}
+		must(t, records.PutPullRequest(ctx, tx, pr))
+		run := check(&RunPullRequest{Repo: "acme/widgets", Number: 42})
+
+		legacy, err := records.HandedOffWithoutOpenOrMergedPullRequest(ctx, tx, issue.Project)
+		must(t, err)
+		if len(legacy) != 0 {
+			t.Fatalf("legacy read returned %d handoffs with an open pull request, want none", len(legacy))
+		}
+		pr.State = PullRequestClosed
+		must(t, records.PutPullRequest(ctx, tx, pr))
+		_, ended, err := records.EndRun(ctx, tx, run, head)
+		must(t, err)
+		if !ended {
+			t.Fatal("the implementation run was not open before ending it")
+		}
+		pr.Number, pr.State, pr.HeadSHA = 43, PullRequestOpen, "d00d"
+		must(t, records.PutPullRequest(ctx, tx, pr))
+		check(&RunPullRequest{Repo: "acme/widgets", Number: 42})
+		legacy, err = records.HandedOffWithoutOpenOrMergedPullRequest(ctx, tx, issue.Project)
+		must(t, err)
+		if len(legacy) != 1 || legacy[0].Commit != head || legacy[0].Branch != "" || legacy[0].PullRequest != nil {
+			t.Fatalf("legacy read returned %+v, want one handoff at %s without branch or pull request identity", legacy, head)
+		}
+	})
+}
+
 // Every kind the outbox stores runs on exactly one lane, and LaneOf names the lane whose kinds
 // list it: a kind on neither lane would be queued and never run, one on both would run twice over.
 // The kinds and the lanes named here are this test's own, the oracle, and the kinds are read from
@@ -531,7 +665,7 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
 		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
 		OutboxKindConflictConfirm, OutboxKindMergeForward,
-		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead,
+		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindHeldPullRequestRead,
 		OutboxKindAgentMessage, OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue, OutboxKindCoreOutage,
 		OutboxKindCorePoint, OutboxKindGatewayClass)
@@ -559,6 +693,9 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 	}
 	if got := LaneKinds(LaneRecord); !slices.Equal(got, records) {
 		t.Errorf("LaneKinds(%s) = %v, want %v", LaneRecord, got, records)
+	}
+	if got := LaneOf(OutboxKindHeldPullRequestRead); got != LaneRoleMessage {
+		t.Errorf("LaneOf(%s) = %q, want %q", OutboxKindHeldPullRequestRead, got, LaneRoleMessage)
 	}
 	// A retro's bound ends a retro in order with the starts and stops of its issue, as a production
 	// check's rows do, so it runs on the lifecycle lane.
@@ -655,6 +792,8 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		// fact, as the read of a linked pull request does, and starts no turn; the notice its fact
 		// writes is held (dispatch://INFRA-5910 D5).
 		OutboxKindPullRequestBranchRead: "",
+		// The held handoff read starts no turn. A start queued from its result still waits.
+		OutboxKindHeldPullRequestRead: "",
 		// The role-holders publication writes Dispatch the sessions that hold an issue's roles and
 		// the project is paused changes those holders, which Dispatch should show. The pause's own
 		// stops suspend as released, which keeps each holder, so they queue none.
@@ -967,6 +1106,8 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 			reason: "a branch read names the generation, the pull request that closed and each branch it reads"},
 		{name: "a branch read of an empty branch", payload: PullRequestBranchRead{Generation: 1, Repo: "acme/deploy", Number: 3955, Branches: []string{""}},
 			reason: "a branch read names the generation, the pull request that closed and each branch it reads"},
+		{name: "a held pull request read of no generation", payload: HeldPullRequestRead{Commit: "c0de"}, reason: "a held pull request read names its generation and commit"},
+		{name: "a held pull request read of no commit", payload: HeldPullRequestRead{Generation: 1}, reason: "a held pull request read names its generation and commit"},
 		{name: "a merge-queue read of a negative pull request", payload: MergeQueueRead{Number: -42, Head: "c0de"}, reason: "a merge-queue read names the pull request it reads and the head"},
 		{name: "a merge-queue removal of no pull request", payload: MergeQueueRemoval{Head: "c0de"}, reason: "a merge-queue removal names the pull request that left the queue and the head"},
 		{name: "a merge-queue removal with no head", payload: MergeQueueRemoval{Number: 42, Unread: true}, reason: "a merge-queue removal names the pull request that left the queue and the head"},
@@ -1261,6 +1402,10 @@ func TestDecodeOutboxPayloadRefusesInvalidRows(t *testing.T) {
 			reason: "a branch read names the generation, the pull request that closed and each branch it reads"},
 		{name: "a branch read with an unknown field", row: OutboxRow{ID: 62, Kind: OutboxKindPullRequestBranchRead,
 			Payload: json.RawMessage(`{"generation":1,"repo":"acme/deploy","number":3955,"branches":["legion/LEGION-1276"],"phase":"reviewing"}`)}, reason: "unknown field"},
+		{name: "a stored held pull request read of no commit", row: OutboxRow{ID: 68, Kind: OutboxKindHeldPullRequestRead,
+			Payload: json.RawMessage(`{"generation":3}`)}, reason: "a held pull request read names its generation and commit"},
+		{name: "a held pull request read with an unknown field", row: OutboxRow{ID: 69, Kind: OutboxKindHeldPullRequestRead,
+			Payload: json.RawMessage(`{"generation":3,"commit":"c0de","head":"d00d"}`)}, reason: "unknown field"},
 		{name: "a merge-queue removal of no pull request", row: OutboxRow{ID: 60, Kind: OutboxKindMergeQueueRemoval, Payload: json.RawMessage(`{"head":"c0de"}`)}, reason: "a merge-queue removal names the pull request that left the queue and the head"},
 		{name: "a conflict confirm with no head", row: OutboxRow{ID: 62, Kind: OutboxKindConflictConfirm, Payload: json.RawMessage(`{"number":42,"firstReadAt":"2026-09-23T00:59:00Z"}`)}, reason: "a conflict confirm names the pull request it reads again and the head"},
 		{name: "a conflict confirm with no time of the first read", row: OutboxRow{ID: 66, Kind: OutboxKindConflictConfirm, Payload: json.RawMessage(`{"number":42,"head":"c0de"}`)}, reason: "a conflict confirm names when the first read it reads again was made"},

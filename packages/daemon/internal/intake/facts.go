@@ -3339,6 +3339,9 @@ type Result struct {
 	WaitEnded  bool
 	Started    []claim.Role
 	OutdatedBy int64
+
+	// HeldPullRequestReadQueued means the report's read is durable, so the API needs no hook.
+	HeldPullRequestReadQueued bool
 }
 
 // Refusal is a committed API response or JetStream log record, never a transaction failure.
@@ -4167,6 +4170,7 @@ func ApplyHandlers(ctx context.Context, tx pgx.Tx, fact Fact, handlers []Handler
 		if len(result.Started) == 0 {
 			result.Started = applied.Started
 		}
+		result.HeldPullRequestReadQueued = result.HeldPullRequestReadQueued || applied.HeldPullRequestReadQueued
 		result.Unspent = result.Unspent || applied.Unspent
 	}
 	return result, nil

@@ -140,6 +140,9 @@ const (
 	// task of the issue holds, before the close of the last open pull request of the issue's set
 	// that held its close is decided (PullRequestBranchRead).
 	OutboxKindPullRequestBranchRead OutboxKind = "pull_request_branch_read"
+	// OutboxKindHeldPullRequestRead reads the pull request for a held implementation handoff
+	// (HeldPullRequestRead).
+	OutboxKindHeldPullRequestRead OutboxKind = "pull_request_handoff_read"
 	// OutboxKindAgentMessage is for giving an agent of the issue whose claim the daemon released
 	// a message its answer loop does not answer for it, waking the claim for it (AgentMessage).
 	OutboxKindAgentMessage OutboxKind = "agent_message"
@@ -174,11 +177,12 @@ const (
 // role asked to merge and to the worker of the phase the issue stays in
 // (merge_forward), an update round's ask, which goes to any role whose process runs in the
 // issue's pod, its architect included (update_ask), and a message for an agent whose claim the
-// daemon released that the answer loop does not answer for it (agent_message). It also runs the
-// two reads of GitHub that come before a message: the read before a merge-queue removal's message
-// (merge_queue_read), and the second read of a head a first read found conflicting, whose
-// confirmation is what writes a merge forward's messages (conflict_confirm). It is a lane of its
-// own because the board lane's architect notices are ordered among themselves and one of them
+// daemon released that the answer loop does not answer for it (agent_message). It also runs reads
+// of GitHub: the read before a merge-queue removal's message (merge_queue_read), the second read
+// that confirms a conflict (conflict_confirm), and reads of linked pull requests
+// (pull_request_link_read), task branches (pull_request_branch_read) and held implementation
+// handoffs (pull_request_handoff_read). It is a lane of its own because the board lane's
+// architect notices are ordered among themselves and one of them
 // waits for as long as its architect holds no role (the daemon's errNoticeWaits): a worker told
 // that its open children ended its phase, a role given the words a hook fired on a move back or
 // the cap's prompt, told that its pull request left the merge queue, asked to merge the base
@@ -255,7 +259,7 @@ const (
 var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneLifecycle:    {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
 	LaneBoard:        {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish, OutboxKindCoreOutage},
-	LaneRoleMessage:  {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindAgentMessage},
+	LaneRoleMessage:  {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindHeldPullRequestRead, OutboxKindAgentMessage},
 	LaneClaim:        {OutboxKindClaimRelease},
 	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead},
 	LaneRecord:       {OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord},
@@ -1168,6 +1172,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		payload = value
 	case OutboxKindPullRequestBranchRead:
 		value := PullRequestBranchRead{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
+	case OutboxKindHeldPullRequestRead:
+		value := HeldPullRequestRead{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}

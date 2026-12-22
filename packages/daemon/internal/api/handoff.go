@@ -629,10 +629,9 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		return
 	}
 	started = result.Started
-	// The completion is recorded and its transaction committed, so the daemon's read of the pull
-	// request of the task whose step completed judges what this phase left; the hook only queues
-	// that read, which runs on the daemon's own goroutine, so this answer waits for no GitHub call.
-	if s.handoffCompleted != nil {
+	// A held implementation report already queued its read in the fact's transaction.
+	// Other completions still queue a read on the daemon's goroutine after commit.
+	if s.handoffCompleted != nil && !result.HeldPullRequestReadQueued {
 		s.handoffCompleted(grant.Issue, position.task)
 	}
 	s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})

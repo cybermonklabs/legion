@@ -199,6 +199,7 @@ type outbox struct {
 	// leaves them nil, and the row then fails with an error that names the missing read.
 	readLinkedPullRequest func(ctx context.Context, issue, repo string, number int) (linkRead, error)
 	linkHead              func(repo string, number int, answered, branch string)
+	readHeldPullRequest   func(ctx context.Context, issue string, read record.HeldPullRequestRead) error
 	// openPullRequestsOn is the list of the open pull requests of a repository on a branch, with
 	// the implement App (workflowRuntime.openPullRequestsOn), and heardSpelling the spelling GitHub
 	// intake hears a recorded repository under (workflowRuntime.heardSpelling): what the
@@ -1276,6 +1277,9 @@ var readAgainKinds = []record.OutboxKind{record.OutboxKindCloseRead, record.Outb
 // of readAgainKinds, and fault.Backoff for every other kind. A seed keeps fault.Backoff: it calls
 // Dispatch alone, and a step waits on its read.
 func retryDelay(kind record.OutboxKind, attempts int) time.Duration {
+	if kind == record.OutboxKindHeldPullRequestRead {
+		return fault.BackoffUpTo(attempts, heldPullRequestReadRetryCap)
+	}
 	if slices.Contains(readAgainKinds, kind) {
 		return fault.BackoffUpTo(attempts, workflow.ReadAgainMost)
 	}
@@ -1660,6 +1664,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.pullRequestLinkRead(ctx, row, value)
 	case record.PullRequestBranchRead:
 		return r.pullRequestBranchRead(ctx, row, value)
+	case record.HeldPullRequestRead:
+		return r.heldPullRequestRead(ctx, row, value)
 	case record.CloseRead:
 		return r.closeRead(ctx, row)
 	case record.CloseWaitPublish:

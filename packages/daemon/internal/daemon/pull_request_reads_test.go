@@ -391,6 +391,7 @@ func TestTheReadRecordsAnOpenPullRequestWhoseOpenedHasNotArrived(t *testing.T) {
 				w.heard.Store(&[]ghrepo.Repository{ghrepo.MustParse(tc.heard)})
 			}
 			w.readIssuesAtStart(context.Background())
+			runHeldPullRequestReads(t, w)
 			got, pr := capturePhase(t, pool)
 			if got != tc.want {
 				t.Fatalf("after the read the issue is in %s, want %s", got, tc.want)

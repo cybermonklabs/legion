@@ -59,6 +59,7 @@ go_library(
         "forward_merge.go",
         "gate.go",
         "gate_basis.go",
+        "held_pull_request.go",
         "hold_began.go",
         "hooks.go",
         "idle.go",

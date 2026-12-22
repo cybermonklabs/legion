@@ -189,6 +189,10 @@ type Store interface {
 	// a held, stopped, done, left or agent-waiting task is not listed. Results are ordered by
 	// issue and task, and retain the stored run's StepRef for the caller.
 	HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, tx pgx.Tx, project string) ([]HandedOff, error)
+	// HandedOffImplementations lists the same running, unheld handoffs without filtering on
+	// pull request state. Each result includes its task's branch and any pull request bound to
+	// its run.
+	HandedOffImplementations(ctx context.Context, tx pgx.Tx, project string) ([]HandedOff, error)
 	// RepoNote is what the daemon last said on issue about its repository, nil for nothing;
 	// PutRepoNote records a note it posts.
 	RepoNote(ctx context.Context, tx pgx.Tx, issue string) (*RepoNote, error)
@@ -1642,6 +1646,9 @@ type Store interface {
 	// ForwardMergeReadQueued says whether the outbox still holds the forward_merge_read row of issue
 	// whose observation is id, whatever its lease or its next_at: that read has not finished.
 	ForwardMergeReadQueued(ctx context.Context, tx pgx.Tx, issue, id string) (bool, error)
+	// HeldPullRequestReadQueued matches the issue, kind and whole payload, regardless of the
+	// row's lease or due time. The caller must hold the fact lock across this read and enqueue.
+	HeldPullRequestReadQueued(ctx context.Context, tx pgx.Tx, row OutboxRow) (bool, error)
 	// StepStopQueued says whether the outbox still holds a supervise row of issue whose op is
 	// step_stop, queued before the row before, whatever its lease or its next_at: the process of a
 	// stopped task's step may still run.

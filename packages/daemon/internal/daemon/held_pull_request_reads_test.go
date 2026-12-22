@@ -151,3 +151,17 @@ func TestRestartRestoresHeldPullRequestReadsAfterAnOutage(t *testing.T) {
 		})
 	}
 }
+
+func runHeldPullRequestReads(t *testing.T, w *workflowRuntime) {
+	t.Helper()
+	runner := w.newOutbox(nil, nil, nil, nil, false)
+	rows, err := runner.listDue(t.Context(), "", []record.OutboxKind{record.OutboxKindHeldPullRequestRead}, runner.now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if err := runner.runRow(t.Context(), row); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

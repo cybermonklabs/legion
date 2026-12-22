@@ -1,0 +1,91 @@
+package workflow
+
+import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+// HeldPullRequestReadAt reads the report of a task that remains in implementing after its
+// completion. A task or report that no longer stands there needs no read.
+func (e *Engine) HeldPullRequestReadAt(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (record.HeldPullRequestRead, bool, error) {
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return record.HeldPullRequestRead{}, false, err
+	}
+	s, ok := scopeOrNoPlan(issue, stored, task)
+	if !ok || s.walk.storedTask() != task {
+		return record.HeldPullRequestRead{}, false, nil
+	}
+	return e.heldPullRequestReadOn(ctx, tx, s)
+}
+
+func (e *Engine) heldPullRequestReadOn(ctx context.Context, tx pgx.Tx, s TaskScope) (record.HeldPullRequestRead, bool, error) {
+	issue := s.issue
+	if issue.Generation == 0 || record.OutOfWorkflow(issue.Status) || s.at() != phase.Implementing || s.walk.Wait != record.StepWaitNone {
+		return record.HeldPullRequestRead{}, false, nil
+	}
+	if s.walk.Stored && s.walk.State != record.TaskRunning {
+		return record.HeldPullRequestRead{}, false, nil
+	}
+	row, err := e.phaseRowOn(ctx, tx, issue, s.walk, claim.RoleImplementer)
+	if err != nil || row.HandoffCommit == "" {
+		return record.HeldPullRequestRead{}, false, err
+	}
+	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
+		return record.HeldPullRequestRead{}, false, err
+	}
+	return record.HeldPullRequestRead{
+		Task: s.walk.storedTask(), Generation: issue.Generation, Commit: row.HandoffCommit,
+		Record: row.HandoffRecord, Version: uint64(row.HandoffVersion),
+	}, true, nil
+}
+
+// EnqueueHeldPullRequestRead keeps one pending row for this report without resetting a retry.
+// Its callers hold intake.SerializeFacts across the check and insertion.
+func (e *Engine) EnqueueHeldPullRequestRead(ctx context.Context, tx pgx.Tx, issue string, payload record.HeldPullRequestRead) error {
+	row, err := record.NewOutboxRow(issue, payload, e.now())
+	if err != nil {
+		return err
+	}
+	if queued, err := e.store.HeldPullRequestReadQueued(ctx, tx, row); err != nil || queued {
+		return err
+	}
+	return e.store.Enqueue(ctx, tx, row)
+}
+
+func (e *Engine) queueHeldHandoffRead(ctx context.Context, tx pgx.Tx, fact intake.HandoffComplete) (intake.Result, error) {
+	if fact.Role != claim.RoleImplementer || fact.Commit == "" || fact.HandoffRecord == "" ||
+		fact.Serving != 0 && fact.Serving != fact.Generation {
+		return intake.Result{}, nil
+	}
+	issue, err := e.store.Issue(ctx, tx, fact.Issue)
+	if err != nil || issue == nil || issue.Generation != fact.Generation {
+		return intake.Result{}, err
+	}
+	var read record.HeldPullRequestRead
+	var held bool
+	if fact.Task != "" {
+		read, held, err = e.HeldPullRequestReadAt(ctx, tx, *issue, fact.Task)
+	} else {
+		s, ok, scopeErr := e.completionScope(ctx, tx, *issue, fact)
+		if scopeErr != nil || !ok {
+			return intake.Result{}, scopeErr
+		}
+		read, held, err = e.heldPullRequestReadOn(ctx, tx, s)
+	}
+	// The core handles this fact first. Intake still runs this handler after a refusal, so
+	// only queue work when the current row holds this exact report, not another at its head.
+	if err != nil || !held || read.Commit != fact.Commit || read.Record != fact.HandoffRecord || read.Version != uint64(fact.HandoffVersion) {
+		return intake.Result{}, err
+	}
+	if err := e.EnqueueHeldPullRequestRead(ctx, tx, issue.Key, read); err != nil {
+		return intake.Result{}, err
+	}
+	return intake.Result{HeldPullRequestReadQueued: true}, nil
+}
