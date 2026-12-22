@@ -140,15 +140,15 @@ const abandonedEpochNote = "abandoned: the durable was never created, and the ne
 // with abandonedEpochNote, since the new epoch, measured against the stream as it is now, records
 // the whole range again. The new epoch keeps the latest epoch's chain start; a consumer's first
 // epoch takes the one given, or now when none is.
-func StartIntakeEpoch(ctx context.Context, tx pg.Tx, epoch IntakeEpoch) (IntakeEpoch, error) {
+func StartIntakeEpoch(ctx context.Context, tx pg.Tx, epoch IntakeEpoch) (int64, error) {
 	if _, err := tx.Exec(ctx, pg.Write(`update intake_epochs set gap_resolved_at = coalesce(gap_resolved_at, now()),
 		gap_note = coalesce(gap_note, $2) where consumer = $1 and opened_at is null and gap_reason is not null`,
 		epoch.Consumer, abandonedEpochNote)); err != nil {
-		return IntakeEpoch{}, fmt.Errorf("abandon the unopened epochs of %s: %w", epoch.Consumer, err)
+		return 0, fmt.Errorf("abandon the unopened epochs of %s: %w", epoch.Consumer, err)
 	}
 	latest, found, err := LatestIntakeEpoch(ctx, tx, epoch.Consumer)
 	if err != nil {
-		return IntakeEpoch{}, err
+		return 0, err
 	}
 	epoch.Epoch = latest.Epoch + 1
 	if found {
@@ -172,27 +172,22 @@ func StartIntakeEpoch(ctx context.Context, tx pg.Tx, epoch IntakeEpoch) (IntakeE
 		int64(epoch.StartSeq), int64(epoch.CheckpointSeq), epoch.CheckpointTime, epoch.CheckpointDispatchID,
 		found, timeOrNull(epoch.ChainStartedAt), gapFrom, gapTo, gapReason, gapFilters, epoch.Physical, timeOrNull(epoch.ConsumerCreated)))
 	if err != nil {
-		return IntakeEpoch{}, fmt.Errorf("start intake epoch for %s: %w", epoch.Consumer, err)
+		return 0, fmt.Errorf("start intake epoch for %s: %w", epoch.Consumer, err)
 	}
-	stored, _, err := LatestIntakeEpoch(ctx, tx, epoch.Consumer)
-	if err != nil {
-		return IntakeEpoch{}, fmt.Errorf("read the started intake epoch of %s: %w", epoch.Consumer, err)
-	}
-	return stored, nil
+	return epoch.Epoch, nil
 }
 
 // AdoptIntakeEpoch inserts the epoch of a durable that exists with no epoch recorded, opened, with
 // no chain start: the durable ran before this record of it.
-func AdoptIntakeEpoch(ctx context.Context, tx pg.Tx, epoch IntakeEpoch) (IntakeEpoch, error) {
+func AdoptIntakeEpoch(ctx context.Context, tx pg.Tx, epoch IntakeEpoch) error {
 	if _, err := tx.Exec(ctx, pg.Write(`insert into intake_epochs
 		(consumer, epoch, stream_created, filter_generation, filters, start_seq, checkpoint_seq, checkpoint_time,
 		 checkpoint_dispatch_id, opened_at, physical, consumer_created)
 		values ($1, 1, $2, 1, $3, $4, $5, $6, nullif($7, 0), now(), $8, $9)`, epoch.Consumer, timeOrNull(epoch.StreamCreated), epoch.Filters,
 		int64(epoch.StartSeq), int64(epoch.CheckpointSeq), epoch.CheckpointTime, epoch.CheckpointDispatchID, epoch.Physical, timeOrNull(epoch.ConsumerCreated))); err != nil {
-		return IntakeEpoch{}, fmt.Errorf("adopt the durable %s's epoch: %w", epoch.Consumer, err)
+		return fmt.Errorf("adopt the durable %s's epoch: %w", epoch.Consumer, err)
 	}
-	stored, _, err := LatestIntakeEpoch(ctx, tx, epoch.Consumer)
-	return stored, err
+	return nil
 }
 
 func timeOrNull(at time.Time) any {
@@ -200,12 +195,6 @@ func timeOrNull(at time.Time) any {
 		return nil
 	}
 	return at
-}
-
-// MarkIntakeEpochOpened records that JetStream created the durable.
-func MarkIntakeEpochOpened(ctx context.Context, tx pg.Tx, consumer string, epoch int64) error {
-	_, err := tx.Exec(ctx, pg.Write(`update intake_epochs set opened_at = coalesce(opened_at, now()) where consumer = $1 and epoch = $2`, consumer, epoch))
-	return err
 }
 
 // AdoptIntakeStream records the stream and filters of an existing durable.

@@ -3580,10 +3580,10 @@ tells nothing: that completion decides the issue.
     but the sentinel does not say which ENVOY_NOTIFICATIONS the daemon's floors belong to, which
     the operator's `convert` and `enroll` write. The daemon tags each floor it records with that
     identity, and stops at its boot until it is written.
-  - `a durable consumer has a checkpoint and no selection record`: `consumer_positions` holds a
-    position for the logical name and `intake_consumers` no row, so the record was lost; a new
-    consumer at the next message would skip what the daemon had not applied. The operator gives it
-    a start with `envoy-infra consumer-names replay`.
+  - `a durable consumer has a checkpoint and no selection record`: `intake_epochs` holds an epoch
+    for the logical name, but `intake_consumers` holds no row for it. Starting at the next message
+    could skip unapplied events. The operator gives the consumer a start with
+    `envoy-infra consumer-names replay`.
   - `no safe start is known`: the row selects a consumer the stream no longer holds, and proves no
     start for one made again (no saved start, no floor read from that consumer on this stream).
     The daemon never creates it by time or at the next message; the operator's `replay` gives it

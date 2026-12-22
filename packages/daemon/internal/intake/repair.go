@@ -19,7 +19,10 @@ import (
 
 const (
 	// repairPage is the most events one read of Dispatch's global log answers.
-	repairPage            = 1000
+	repairPage = 1000
+	// Dispatch publishes different owners' events side by side. Retries back off up to five
+	// minutes, so a later ID can reach the stream first. Read the global log across an hour on
+	// each side of the lost range and let the processed marks drop facts already applied.
 	dispatchReorderWindow = time.Hour
 )
 

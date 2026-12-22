@@ -392,10 +392,17 @@ func TestADelayedCheckpointCannotAdvanceTheNextFilterGeneration(t *testing.T) {
 	now := time.Now()
 	var old record.IntakeEpoch
 	if err := writeTyped(ctx, pool, func(ctx context.Context, tx pg.Tx) error {
-		var err error
-		old, err = record.AdoptIntakeEpoch(ctx, tx, record.IntakeEpoch{Consumer: logical, Physical: logical,
+		if err := record.AdoptIntakeEpoch(ctx, tx, record.IntakeEpoch{Consumer: logical, Physical: logical,
 			StreamCreated: now, Filters: []string{"notifications.github.old.>"},
-			StartSeq: 1, CheckpointSeq: 2, CheckpointTime: now})
+			StartSeq: 1, CheckpointSeq: 2, CheckpointTime: now}); err != nil {
+			return err
+		}
+		var found bool
+		var err error
+		old, found, err = record.LatestIntakeEpoch(ctx, tx, logical)
+		if err == nil && !found {
+			return errors.New("the adopted epoch was not recorded")
+		}
 		return err
 	}); err != nil {
 		t.Fatal(err)

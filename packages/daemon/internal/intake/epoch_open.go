@@ -135,7 +135,7 @@ func (c *Consumers) openFixedEpoch(ctx context.Context, d *durable, stream jetst
 	} else {
 		config.DeliverPolicy = jetstream.DeliverNewPolicy
 	}
-	if err := c.prepareEpoch(ctx, d, epoch, d.name); err != nil {
+	if _, err := c.prepareEpoch(ctx, d, epoch, d.name); err != nil {
 		return nil, err
 	}
 	consumer, err := c.stream.CreateConsumer(ctx, config)
@@ -189,7 +189,7 @@ func (c *Consumers) openFreshEpoch(ctx context.Context, d *durable, names *durab
 			epoch.StartSeq = reserved.Seq
 			epoch.CheckpointSeq = min(epoch.CheckpointSeq, reserved.Seq-1)
 		}
-		if err := c.prepareEpoch(ctx, d, epoch, physical); err != nil {
+		if _, err := c.prepareEpoch(ctx, d, epoch, physical); err != nil {
 			return err
 		}
 		if reserved.Native == consumernames.NativeNew || epoch.Gap != nil {
@@ -199,20 +199,22 @@ func (c *Consumers) openFreshEpoch(ctx context.Context, d *durable, names *durab
 	})
 }
 
-func (c *Consumers) prepareEpoch(ctx context.Context, d *durable, epoch record.IntakeEpoch, physical string) error {
+func (c *Consumers) prepareEpoch(ctx context.Context, d *durable, epoch record.IntakeEpoch, physical string) (int64, error) {
 	epoch.Physical = physical
+	var number int64
 	if err := writeTyped(ctx, c.pool, func(ctx context.Context, tx pg.Tx) error {
-		_, err := record.StartIntakeEpoch(ctx, tx, epoch)
+		var err error
+		number, err = record.StartIntakeEpoch(ctx, tx, epoch)
 		return err
 	}); err != nil {
-		return err
+		return 0, err
 	}
 	if epoch.Gap != nil {
 		c.closeForGap(d)
 		c.spec.Logger.Warn("intake: a consumer lost a stream range; repair is pending", "consumer", d.name,
 			"from", epoch.Gap.From, "to", epoch.Gap.To, "reason", epoch.Gap.Reason)
 	}
-	return nil
+	return number, nil
 }
 
 // bindEpoch completes the prepared epoch of the selected consumer, including a create that
@@ -241,10 +243,7 @@ func (c *Consumers) bindEpoch(ctx context.Context, d *durable, stream jetstream.
 	if !prepared && !legacy && found {
 		epoch = c.measureEpoch(ctx, d, stream, info.Config, epoch, true)
 		epoch.Physical, epoch.ConsumerCreated = info.Name, info.Created
-		if err := c.prepareEpoch(ctx, d, epoch, info.Name); err != nil {
-			return err
-		}
-		epoch, _, err = c.latestEpoch(ctx, d.name)
+		epoch.Epoch, err = c.prepareEpoch(ctx, d, epoch, info.Name)
 		if err != nil {
 			return err
 		}
@@ -273,8 +272,7 @@ func (c *Consumers) bindEpoch(ctx context.Context, d *durable, stream jetstream.
 	epoch.Filters = filters
 	return writeTyped(ctx, c.pool, func(ctx context.Context, tx pg.Tx) error {
 		if !found {
-			_, err := record.AdoptIntakeEpoch(ctx, tx, epoch)
-			return err
+			return record.AdoptIntakeEpoch(ctx, tx, epoch)
 		}
 		return record.BindIntakeConsumer(ctx, tx, epoch)
 	})

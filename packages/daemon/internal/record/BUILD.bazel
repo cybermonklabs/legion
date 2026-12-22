@@ -40,7 +40,6 @@ go_library(
         "intake_epochs.go",
         "intake_failures.go",
         "intake_repair.go",
-        "intake_sql.go",
         "issue_roles.go",
         "kept_facts.go",
         "late_counts.go",

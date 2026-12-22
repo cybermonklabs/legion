@@ -20,10 +20,12 @@ func TestACheckpointWithNoDispatchIDKeepsTheCursorTheEpochHolds(t *testing.T) {
 	at := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
 	inTx(t, st, func(raw pgx.Tx) {
 		tx := pg.FromRaw(raw, pg.ClassFacts)
-		epoch, err := StartIntakeEpoch(ctx, tx, IntakeEpoch{Consumer: "legion-go-ACME-dispatch", StartSeq: 1,
-			CheckpointSeq: 3, CheckpointTime: at, CheckpointDispatchID: 7})
+		epoch := IntakeEpoch{Consumer: "legion-go-ACME-dispatch", Physical: "legion-go-ACME-dispatch", StreamCreated: at,
+			ConsumerCreated: at, FilterGeneration: 1, StartSeq: 1, CheckpointSeq: 3, CheckpointTime: at, CheckpointDispatchID: 7}
+		var err error
+		epoch.Epoch, err = StartIntakeEpoch(ctx, tx, epoch)
 		must(t, err)
-		must(t, MarkIntakeEpochOpened(ctx, tx, epoch.Consumer, epoch.Epoch))
+		must(t, BindIntakeConsumer(ctx, tx, epoch))
 		must(t, PutIntakeCheckpoint(ctx, tx, epoch.Consumer, epoch.Epoch, epoch.FilterGeneration, 4, at.Add(time.Second), 0))
 		latest, found, err := LatestIntakeEpoch(ctx, tx, epoch.Consumer)
 		must(t, err)
