@@ -80,7 +80,7 @@ func (e *Engine) productionCheckWorker(ctx context.Context, tx pgx.Tx, issue rec
 	}
 	for n := 1; ; n++ {
 		slot := claim.CheckAgentName(issue.Generation, n)
-		if pods.ClaimNameReserved(ctx, slot, check.Role) || slices.ContainsFunc(stored.Roles, func(role record.PlanRole) bool { return role.Role == string(slot) }) {
+		if pods.ClaimNameReserved(slot, check.Role) || slices.ContainsFunc(stored.Roles, func(role record.PlanRole) bool { return role.Role == string(slot) }) {
 			continue
 		}
 		token, err := claim.AgentToken(project, issue.Key, slot)

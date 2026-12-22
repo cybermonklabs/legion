@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -86,13 +85,12 @@ type Config struct {
 	// none, and of a task whose block names neither steps nor a sub-owner. Nil takes the steps of
 	// a project that names none.
 	DefaultSteps []plan.Step
-	// Deployment is the roles a step may name, each with its type, its model and its harness, as
-	// the deployment this engine is given defines them, with the models it lists: a stored step
-	// takes the type plan.RolesOf gives its role, the plan's own role's before the deployment's
-	// (planSteps), and a task with a step of a role neither it nor the plan in force defines, or of
-	// a role of the plan on a model it does not list, stops (Walk.lostAt). A Config that sets no
-	// roles takes Legion's own (plan.BuiltinRoles). The daemon gives its engine the settings'
-	// deployment (config.Config.Deployment): Legion's own roles and each role of `roles`.
+	// Deployment is Legion's roles a step may name, each with its type, its model and its harness,
+	// with the models the deployment lists: a stored step takes the type plan.RolesOf gives its
+	// role, the plan's own role's before Legion's (planSteps), and a task with a step of a role of
+	// the plan on a model it does not list stops (Walk.lostAt). A Config that sets no roles takes
+	// Legion's own (plan.BuiltinRoles). The daemon gives its engine the settings' deployment
+	// (config.Config.Deployment): Legion's own roles with their harnesses and the listed models.
 	Deployment plan.Deployment
 	Clock      func() time.Time
 	// ReviewAppLogin is the review App's bot login (<slug>[bot]) from its boot token lease. A review
@@ -264,10 +262,9 @@ type Config struct {
 // Engine interprets the table of each issue's walk (Walk: Table, or the table of its plan's line)
 // and writes only records and outbox rows through the supplied Store.
 type Engine struct {
-	store      record.Store
-	cfg        Config
-	log        *slog.Logger
-	claimRoles []claim.Role
+	store record.Store
+	cfg   Config
+	log   *slog.Logger
 	// droppedSettlements is the identities of the checks settlements whose drop checks has logged,
 	// the last intake.DroppedSettlementsKept of them (logDroppedSettlement). It is marked once a
 	// fact's transaction commits, and facts commit on each consumer's goroutine and the API's, so
@@ -292,9 +289,8 @@ var _ intake.Handler = (*Engine)(nil)
 
 // New constructs a workflow engine, taking the shipped production check bound, default steps,
 // deployment and clock for every one of them a caller omits, and the daemon's own slot rule
-// (record.MainRule) where it names none. A deployment it takes is a fresh map of Legion's own roles
-// for each engine, so a role one engine adds reaches no other. The engine settles its issues
-// through the workflow core core builds over it (CoreDoor).
+// (record.MainRule) where it names none. The engine settles its issues through the workflow
+// core built by core (CoreDoor).
 func New(store record.Store, cfg Config, log *slog.Logger, core CoreDoor) *Engine {
 	if cfg.ProductionCheckBound <= 0 {
 		cfg.ProductionCheckBound = 336 * time.Hour
@@ -315,7 +311,7 @@ func New(store record.Store, cfg Config, log *slog.Logger, core CoreDoor) *Engin
 		log = slog.Default()
 	}
 	cfg.SlotRule = cfg.SlotRule.OrMain()
-	e := &Engine{store: store, cfg: cfg, log: log, claimRoles: pods.ClaimRolesOf(cfg.Deployment),
+	e := &Engine{store: store, cfg: cfg, log: log,
 		droppedSettlements: intake.NewRecentKeys[intake.SettlementIdentity](intake.DroppedSettlementsKept)}
 	e.coreEvents = core(store, e)
 	return e
@@ -342,12 +338,6 @@ func (e *Engine) ExperimentSource() func(uint64) (uint64, error) { return e.cfg.
 // PhaseWorkerOwedTurn), so a link and the row it names under the two names of a configured pair
 // are one pull request there as they are here.
 func (e *Engine) RepositoryRenames() ghrepo.Renames { return e.cfg.RepositoryRenames }
-
-// Deployment is the roles a step may name as this engine holds them (Config.Deployment, Legion's
-// own where its Config set none): the deployment the engine judges a lost role by (lostRole). The
-// daemon's outbox takes it from the running engine to judge each queued merge-forward message
-// (MergeForwardAt), whichever daemon wrote the row.
-func (e *Engine) Deployment() plan.Deployment { return e.cfg.Deployment }
 
 // Apply changes workflow-owned phase state for one durable intake fact. It never performs I/O;
 // every externally visible consequence is an outbox row committed with the record change.

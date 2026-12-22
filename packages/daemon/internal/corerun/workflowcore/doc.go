@@ -21,7 +21,7 @@
 //     that changed (record.Store.SetMergerOwed), which keeps the issue's mark of any debt.
 //   - Owner (record.ReadOwnerWalk; none where the walk ends at a key that makes no claim token),
 //     OwnArchitect (record.OwnerClaim), Lingers (record.TreeLingers),
-//     PlanRoles and Attests (the stored plan), CloseHeld
+//     Attests (the stored plan), CloseHeld
 //     (Engine.CloseHeld: a link holds the close of a merge already made, or the boot is awaited).
 //   - Receipts: for a report, the newest receipt of its claim and commit (record.ReadMergerCompletion),
 //     with the task it names; Save marks each new one (record.MarkMergerCompletion).

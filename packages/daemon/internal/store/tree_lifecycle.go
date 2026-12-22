@@ -448,7 +448,7 @@ func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[clai
 			}
 			name := claim.Agent(stored)
 			// Reserved names use their step's canonical slot instead (record.PlaceAgents).
-			if pods.ClaimNameReserved(ctx, name, claim.Role(role)) {
+			if pods.ClaimNameReserved(name, claim.Role(role)) {
 				continue
 			}
 			agents[name] = claim.Role(role)
@@ -471,7 +471,7 @@ func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[clai
 			if count > 1 {
 				for slot := 1; count > 0; slot++ {
 					name := claim.CheckAgentName(generation, slot)
-					if _, used := agents[name]; !used && !pods.ClaimNameReserved(ctx, name, role) {
+					if _, used := agents[name]; !used && !pods.ClaimNameReserved(name, role) {
 						agents[name] = role
 						count--
 					}

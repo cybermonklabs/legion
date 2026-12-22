@@ -1072,6 +1072,11 @@ type Store interface {
 	TakeSignOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (SignOffTaken, error)
 	// UnprovedSignOffs counts unfinished issues of project with an unproved sign-off.
 	UnprovedSignOffs(ctx context.Context, tx pgx.Tx, project string) (int64, error)
+	// QueueOpenAttestations queues the write onto Dispatch of each attestation an open issue of
+	// project holds at its current generation that no queued row already writes, and answers how
+	// many it queued (Postgres.QueueOpenAttestations): the boot's send of what an earlier release
+	// wrote and queued no row of.
+	QueueOpenAttestations(ctx context.Context, tx pgx.Tx, project string) (int, error)
 	// OpenStep is the open run of a step of issue at generation, of task where task is not "",
 	// whose start wrote the latest moment, of the several an issue can have open (Postgres.OpenStep),
 	// and the zero StepEntry where none is open.
@@ -1220,6 +1225,9 @@ type Store interface {
 	// verifying stands over (PlanTask.VerifyingOver), the write of every entry into verifying. A task
 	// the plan does not hold is refused, naming it.
 	MarkVerifyingOver(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) error
+	// KeepStartedBase writes the base task's pull request started on (PlanTask.StartedBase) where
+	// it keeps none; a task the plan does not hold is refused, naming it.
+	KeepStartedBase(ctx context.Context, tx pgx.Tx, task TaskID, base string) error
 	// DeletePlan deletes the plan of issue at generation from its four tables.
 	DeletePlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 	// DeleteTasks deletes each of tasks, waiting or stopped, with its steps, and gives back the

@@ -42,7 +42,7 @@ func TestTheTaskMergerDebtsMigrationGivesTheOwedDebtToTheTaskThatMerged(t *testi
 	}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the debts after the migration = %q, want %q: the owing issue's task that merged at its current generation, at its newest merge run's entry, alone", got, want)
 	}
-	runTheWaysBack(t, openWayBackConn(t, st), taskMergerDebtsVersion-1, taskMergerDebtsVersion)
+	runTheWaysBack(t, openWayBackConn(t, st), taskMergerDebtsVersion-1, taskMergerDebtsVersion, "LEGION")
 	if got := rowsAsText(t, st, `select count(*)::text from information_schema.columns
 		where table_name = 'plan_tasks' and column_name in ('merger_owed_entry', 'start_after_sign_off')`); !reflect.DeepEqual(got, []string{"0"}) {
 		t.Fatalf("the way back left %v of the migration's columns, want none", got)

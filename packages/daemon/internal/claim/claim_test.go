@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// The six words Legion's own roles travel as (a role of the deployment travels as its name): the
+// The six words Legion's own roles travel as (a role of the issue's plan travels as its name): the
 // pane's `LEGION_ROLE`, the register response's `role`, the `workers` key in the state the plugin
 // reads. A renamed word is a cross-language break, so the list is pinned here rather than left to
 // the constant declarations.
@@ -277,12 +277,12 @@ func TestNewTokenIsTheShippedRoleToken(t *testing.T) {
 
 // roleNames is every name the tests of a role read, each with the answer of each test written out:
 // the role grammar (IsRoleName), a role a claim of an issue can be on (IsRole), one of Legion's six
-// (IsBuiltin), and a role of the deployment's shape (IsDeploymentRole). `acceptance`, the name of
-// Legion's own step of acceptance, which the architect works, is of the grammar, so each test but
-// IsBuiltin takes it: which names a deployment defines is its settings' to say.
+// (IsBuiltin), and a role of a plan's shape (IsPlanRoleName). `acceptance`, the name of Legion's
+// own step of acceptance, which the architect works, is of the grammar, so each test but IsBuiltin
+// takes it: which names a plan defines is the plan's to say.
 var roleNames = []struct {
-	role                                        Role
-	isRoleName, isRole, isBuiltin, isDeployment bool
+	role                                      Role
+	isRoleName, isRole, isBuiltin, isPlanRole bool
 }{
 	{RoleArchitect, true, true, true, false},
 	{RolePlanner, true, true, true, false},
@@ -352,10 +352,10 @@ func TestATokenOfADeploymentRole(t *testing.T) {
 	}
 }
 
-func TestIsDeploymentRoleDistinguishesTheIssueClaimRoles(t *testing.T) {
+func TestIsPlanRoleNameDistinguishesTheIssueClaimRoles(t *testing.T) {
 	for _, name := range roleNames {
-		if got := IsDeploymentRole(name.role); got != name.isDeployment {
-			t.Errorf("IsDeploymentRole(%q) = %t, want %t", name.role, got, name.isDeployment)
+		if got := IsPlanRoleName(name.role); got != name.isPlanRole {
+			t.Errorf("IsPlanRoleName(%q) = %t, want %t", name.role, got, name.isPlanRole)
 		}
 	}
 }

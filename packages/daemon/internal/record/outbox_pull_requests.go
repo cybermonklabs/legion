@@ -173,12 +173,12 @@ const (
 // one list MergeForwardWorker reads for the hold and the landed and a row is validated against
 // (validateOutboxPayload), a merge-forward message by its step and the dropped merge forward a
 // phase-ended message names by the ask. The ask, the hold, the landed and the withdrawal also go
-// to a role the deployment or the plan defines: the ask and the withdrawal to the agent of a step
+// to a role the issue's plan defines: the ask and the withdrawal to the agent of a step
 // of the type implementation whose role has another name than implementer (workflow's
 // implementationAgent), which a role's name alone does not tell, and the hold and the landed to the
 // worker of a step that runs as step, which reads the head as the tester and the reviewer do.
 func MergeForwardReaches(step MergeForwardStep, role claim.Role) bool {
-	if (step == MergeForwardAsk || step == MergeForwardHold || step == MergeForwardLanded || step == MergeForwardWithdrawn) && claim.IsDeploymentRole(role) {
+	if (step == MergeForwardAsk || step == MergeForwardHold || step == MergeForwardLanded || step == MergeForwardWithdrawn) && claim.IsPlanRoleName(role) {
 		return true
 	}
 	return slices.Contains(mergeForwardRoles[step], role)
@@ -194,7 +194,7 @@ func MergeForwardReaches(step MergeForwardStep, role claim.Role) bool {
 // mergeForwardLanded): each goes to the worker of the phase it names, and to no other role. A row
 // of either is validated against the phase it names alone (validateOutboxPayload), which holds no
 // issue and no run: outside step its role must be one whose step runs as that phase (roleRunsAs),
-// and at step a role the deployment defines.
+// and at step a role the issue's plan defines.
 func MergeForwardWorker(step MergeForwardStep, issue Issue, runs []Run, task string, at phase.Phase) (claim.Role, bool) {
 	worker := issue.RunWorkerAt(runs, task, at)
 	return worker, MergeForwardReaches(step, worker)
@@ -443,6 +443,8 @@ func mergeForwardReason(why ConflictWhy, base string, checks []string) string {
 // submit_review, which the daemon posts at the head its record holds, with no handoff and no
 // completion, and then to tell what it decided, on their role topics, to the architect and to the
 // worker of the phase the issue stands in (tells).
+// The row does not name the retro's role, so it tells the reviewer to contact the agent doing
+// the retro without naming a role.
 //
 // The withdrawal names the head, the base and the phase the issue stands in, and tells the agent
 // of the task's implementation step that the merge forward it was asked for is no longer its work
@@ -452,7 +454,7 @@ func mergeForwardReason(why ConflictWhy, base string, checks []string) string {
 // daemon asks the role whose merge it is where the next step needs it.
 //
 // reviews says whether p.Role is a review role on issue: the reviewer, or a role of type review
-// the deployment or the issue's plan defines (plan.RoleCommits.ReviewsRecordedHead, which the
+// the issue's plan defines (plan.RoleCommits.ReviewsRecordedHead, which the
 // daemon's delivery reads for the issue, since this package holds no deployment). A review role's
 // hold says that the daemon starts its process again at the new head, and its landed and review
 // read the recorded head (readMerge), as the reviewer's do.
@@ -515,7 +517,9 @@ func (p MergeForwardMessage) MessageOf(issue string, pr PullRequest, reviews boo
 			issue, p.Base, p.Head, pull, p.Phase, p.Head, p.Base)
 	default: // MergeForwardReview, the one step left: validateOutboxPayload admits no other.
 		tell := "the architect what you decided, on its role topic"
-		if worker := p.tells(); worker != "" {
+		if p.Phase == phase.Retro {
+			tell += ". If the architect does not do the retro, tell the agent doing the retro on its role topic"
+		} else if worker := p.tells(); worker != "" {
 			tell = fmt.Sprintf("the architect and the %s what you decided, each on its own role topic", worker)
 		}
 		return fmt.Sprintf("%s: the merge of %s forward landed on %s, and the issue stands in %s. The old head is %s, and the new head is %s."+
@@ -526,11 +530,10 @@ func (p MergeForwardMessage) MessageOf(issue string, pr PullRequest, reviews boo
 	}
 }
 
-// tells is the worker of the phase a review names that the reviewer tells what it decided beside
-// the architect (MessageOf): the row names a phase and no run, so it is the one of Legion's own
-// roles but the architect whose step runs as that phase (roleRunsAs), the planner, the implementer,
-// the tester, the implementer in retro or the merger, and "" where that is the reviewer itself or no
-// such role, as in accepting. It is "" for every other step, which tells nobody.
+// tells is the named worker a review tells beside the architect (MessageOf). The row names a phase
+// and no run, so it can name only a built-in step worker or merger from the phase. It names none
+// in retro, where the worker depends on the task, nor when the architect or reviewer works the
+// phase. It names none for every other step, which tells nobody.
 func (p MergeForwardMessage) tells() claim.Role {
 	if p.Step != MergeForwardReview {
 		return ""
@@ -543,15 +546,12 @@ func (p MergeForwardMessage) tells() claim.Role {
 	return ""
 }
 
-// roleRunsAs says whether a step role works runs as p, read from the role as a run's phase is read
-// from the role the run stores (pods.RunPhase): p for a step whose role runs as p (plan.RunsAs, the
-// architect at the owner's acceptance), the retro for the role of a retro (PlaceRole) and merging for
-// the merger.
+// roleRunsAs reports whether a built-in plan step or the merger works in p.
 func roleRunsAs(role claim.Role, p phase.Phase) bool {
 	if at, ok := pods.RunPhase(PlaceStep, role); ok && at == p {
 		return true
 	}
-	return p == phase.Retro && role == PlaceRole(PlaceRetro, PlanStep{}) || p == phase.Merging && role == PlaceRole(PlaceMerge, PlanStep{})
+	return p == phase.Merging && role == PlaceRole(PlaceMerge, PlanStep{})
 }
 
 // readMerge is how the landed and the review tell their role to read what a landed merge forward
