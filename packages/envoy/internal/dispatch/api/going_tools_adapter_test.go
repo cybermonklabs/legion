@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func TestGoingRegistryFollowsLiveToolSpec(t *testing.T) {
@@ -22,7 +23,7 @@ func TestGoingRegistryFollowsLiveToolSpec(t *testing.T) {
 			continue
 		}
 		original := spec.Arguments
-		t.Cleanup(func() { spec.Arguments = original })
+		testcleanup.Add(t, func() { spec.Arguments = original })
 		fields := append([]toolspec.ToolField{}, original...)
 		spec.Arguments = append(fields, toolspec.ToolField{Name: "planted_field", Kind: toolspec.ToolFieldString})
 		tool, ok := goingtools.Lookup(spec.Name)

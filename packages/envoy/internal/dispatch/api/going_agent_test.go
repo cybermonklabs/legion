@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func requireAgentCode(t *testing.T, err error, code string) {
@@ -34,7 +35,7 @@ func TestAgentSocketHandsOffCreatedRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
+	testcleanup.Add(t, func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
 	client := agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
 	const rawPath = "/people/fixture-only-identity"
 	const rawBlock = "fixture-only-selection"
@@ -104,7 +105,7 @@ func TestAgentDecisionRefusesInvalidGrantAndLease(t *testing.T) {
 		}
 		_, _ = w.Write([]byte(`{"model":"jev-test","answers":{"answer":{"type":"noul","noul":0.9}},"usage":{"input_tokens":12,"output_tokens":1}}`))
 	}))
-	t.Cleanup(provider.Close)
+	testcleanup.Add(t, provider.Close)
 	served.deps.Decider = &Decider{timeout: time.Second, model: agentloop.Model{ID: "jev-test", Endpoint: agentloop.Endpoint{
 		Kind: agentloop.SystemOne, BaseURL: provider.URL,
 		Token: func(context.Context) (string, error) { return "dispatch-test-key", nil },
@@ -113,7 +114,7 @@ func TestAgentDecisionRefusesInvalidGrantAndLease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
+	testcleanup.Add(t, func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
 	client := agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
 	ctx := t.Context()
 	lease, err := client.Claim(ctx, agentwire.ClaimRequest{Instance: "s6-test"})
@@ -178,7 +179,7 @@ func TestAgentDecisionStopsInFlight(t *testing.T) {
 		<-r.Context().Done()
 		close(canceled)
 	}))
-	t.Cleanup(provider.Close)
+	testcleanup.Add(t, provider.Close)
 	served.deps.Decider = &Decider{timeout: 30 * time.Second, model: agentloop.Model{ID: "jev-test", Endpoint: agentloop.Endpoint{
 		Kind: agentloop.SystemOne, BaseURL: provider.URL,
 		Token: func(context.Context) (string, error) { return "dispatch-test-key", nil },
@@ -187,7 +188,7 @@ func TestAgentDecisionStopsInFlight(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
+	testcleanup.Add(t, func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
 	client := agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
 	id := startCommandBarRun(t, mux, "alice")
 	ctx, done := context.WithTimeout(t.Context(), 5*time.Second)
@@ -247,7 +248,7 @@ func TestAgentSocketRecoversRoutePanicAndLinksOnlyReadIssues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
+	testcleanup.Add(t, func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
 	client := agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
 	ctx := t.Context()
 	id := startCommandBarRun(t, mux, "alice")
@@ -293,7 +294,7 @@ func TestAgentSocketFramesRenewEndAndBlock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
+	testcleanup.Add(t, func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
 	client := agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
 	ctx, done := context.WithTimeout(t.Context(), 8*time.Second)
 	defer done()
@@ -361,7 +362,7 @@ func TestAgentDecisionChargesOneCallPerBatch(t *testing.T) {
 		calls.Add(1)
 		_, _ = w.Write([]byte(`{"model":"jev-test","answers":{"a":{"type":"noul","noul":0.9},"b":{"type":"noul","noul":0.8}},"usage":{"input_tokens":12,"output_tokens":2}}`))
 	}))
-	t.Cleanup(provider.Close)
+	testcleanup.Add(t, provider.Close)
 	served.deps.Decider = &Decider{timeout: time.Second, model: agentloop.Model{ID: "jev-test", Endpoint: agentloop.Endpoint{
 		Kind: agentloop.SystemOne, BaseURL: provider.URL,
 		Token: func(context.Context) (string, error) { return "dispatch-test-key", nil },
@@ -370,7 +371,7 @@ func TestAgentDecisionChargesOneCallPerBatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
+	testcleanup.Add(t, func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
 	client := agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
 	created := dispatchRequest(t, mux, http.MethodPost, commandBarRuns, map[string]string{"words": "What changed?", "level": "fast"}, "alice")
 	if created.Code != http.StatusCreated {
@@ -429,8 +430,8 @@ func TestAgentSocketDiscardsBufferedReadAfterAuthorityLoss(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
-			t.Cleanup(func() { close(released) })
+			testcleanup.Add(t, func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
+			testcleanup.Add(t, func() { close(released) })
 			ctx, done := context.WithTimeout(t.Context(), 10*time.Second)
 			defer done()
 			id := startCommandBarRun(t, mux, "alice")
@@ -509,7 +510,7 @@ func TestAgentDecisionRechecksAuthorityOnEveryProviderAttempt(t *testing.T) {
 				}
 				_, _ = w.Write([]byte(`{"model":"jev-test","answers":{"fixture":{"type":"noul","noul":0.9}},"usage":{"input_tokens":1,"output_tokens":1}}`))
 			}))
-			t.Cleanup(provider.Close)
+			testcleanup.Add(t, provider.Close)
 			served.deps.Decider = &Decider{timeout: 5 * time.Second, model: agentloop.Model{ID: "jev-test", Endpoint: agentloop.Endpoint{
 				Kind: agentloop.SystemOne, BaseURL: provider.URL, Token: func(ctx context.Context) (string, error) {
 					if revokeAt == "credential-read" {
@@ -522,7 +523,7 @@ func TestAgentDecisionRechecksAuthorityOnEveryProviderAttempt(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
+			testcleanup.Add(t, func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
 			ctx, done := context.WithTimeout(t.Context(), 10*time.Second)
 			defer done()
 			client := agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
@@ -580,7 +581,7 @@ func TestAgentSocketRechecksSavedEvidenceAndBoundsInlineBodies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
+	testcleanup.Add(t, func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
 	ctx, done := context.WithTimeout(t.Context(), 15*time.Second)
 	defer done()
 	client := agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
@@ -729,7 +730,7 @@ func TestAgentSocketEndsClaimWithRevokedGrantAndFreesSlot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
+	testcleanup.Add(t, func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
 	listener.SetRunSlots(1)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -793,13 +794,13 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 		}
 		_, _ = w.Write([]byte(roster.Load().(string)))
 	}))
-	t.Cleanup(envoy.Close)
+	testcleanup.Add(t, envoy.Close)
 	mux, db, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: envoy.URL})
 	listener, err := served.listenAgentAtItsDirectory("")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
+	testcleanup.Add(t, func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	client := agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
@@ -1014,7 +1015,7 @@ func TestAgentSocketDistinguishesEmptyAndPrivateCutRosterHistory(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
+			testcleanup.Add(t, func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
 			client := agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}

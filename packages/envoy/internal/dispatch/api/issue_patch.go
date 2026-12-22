@@ -287,6 +287,8 @@ type issueWriteResult struct {
 // the PATCH answers.
 func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	input, actor := call.fields, call.writer.actor
+	mutation := goingMutation(ctx)
+	restoreRank := mutation != nil && mutation.rank != nil
 	// needs or blocked_by replaces the issue's whole list of blocked-by links, and needs_add and
 	// needs_remove change the links they name alone (mergeNeeds), so a write takes one kind or the
 	// other.
@@ -462,6 +464,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, fmt.Errorf("begin transaction: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	if err := mutation.prepareIssueWrite(ctx, tx); err != nil {
+		return issueWriteResult{}, err
+	}
 	if call.outageEnd != nil {
 		replayed, err := call.outageEnd.prepare(ctx, tx, key)
 		if err != nil {
@@ -511,7 +516,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// The lock step below reads each target's and the parent's project again, and asks
 	// access.CredentialCovers about each of another project before any lock is taken
 	// (lockIssueDependencyWrite).
-	if dependencyWrite || input.Rank != nil {
+	if dependencyWrite || input.Rank != nil || restoreRank {
 		var project string
 		if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
 			return issueWriteResult{}, err
@@ -523,7 +528,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 		// A move between equal neighbours takes no rank lock here: it tries its rank keys only
 		// after the owner locks below (boardrank.TryRankKeys).
-		if input.Rank != nil && !rankPlan.Equal {
+		if restoreRank || (input.Rank != nil && !rankPlan.Equal) {
 			if err := boardrank.Lock(ctx, tx, project); err != nil {
 				return issueWriteResult{}, err
 			}
@@ -603,6 +608,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	before, err := s.loadIssue(ctx, tx, key)
 	if err != nil {
+		return issueWriteResult{}, err
+	}
+	if err := mutation.checkIssue(before); err != nil {
 		return issueWriteResult{}, err
 	}
 	if s.afterIssueLoad != nil {
@@ -794,7 +802,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// The move's placement is read here, under every lock it took (boardrank.Allocate), and only
 	// read: a move between equal neighbours writes its run's new ranks in the write phase below.
 	var rankPlaced boardrank.Placed
-	if input.Rank != nil {
+	if restoreRank {
+		set("rank", *mutation.rank)
+	} else if input.Rank != nil {
 		if rankPlaced, err = boardrank.Allocate(ctx, tx, call.rankVisibility, rankPlan); err != nil {
 			return issueWriteResult{}, err
 		}
@@ -977,7 +987,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			}
 		}
 		// Nothing was written, so the row the advice read is the stored one.
-		if err := ledger.Commit(ctx); err != nil {
+		if err := ledger.CommitReading(ctx, s.goingIssueCommit(ctx, "field", before, key, http.StatusOK)); err != nil {
 			return issueWriteResult{}, err
 		}
 		return issueWriteResult{issue: before, advice: advice, previousLastSeq: before.LastSeq, needsChange: needsChange}, nil
@@ -1305,7 +1315,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 	}
-	if err := ledger.Commit(ctx); err != nil {
+	if err := ledger.CommitReading(ctx, s.goingIssueCommit(ctx, "field", before, key, http.StatusOK)); err != nil {
 		return issueWriteResult{}, writeIDTaken(err, call.writeID)
 	}
 	after.LastSeq = appendedIssueLastSeq(key, appended)

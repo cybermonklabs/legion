@@ -115,6 +115,8 @@ var Unmodelled = map[string]map[string]string{
 		"DataChecks":              "the checks its handler makes on the data, for clients",
 		"BodyLimit":               "the largest body it reads",
 		"RefusesClosedOwner":      "that an owner's closed state refuses its upload",
+		"AuthorizeRequestKey":     "the caller and request checks before the route judges a key",
+		"AuthorizeStoredSuccess":  "the visibility check before releasing a kept keyed success",
 		"Replay":                  "how a repeat of its keyed write is answered",
 		"Reread":                  "how a repeat of its keyed write is read again",
 		"Resumes":                 "that its keyed write commits its steps one by one",

@@ -29,6 +29,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"io"
 	"maps"
 	"mime"
 	"net/http"
@@ -65,6 +66,9 @@ type tourStep struct {
 	// TestV2RouteTourRefusalsAreListedOnTheirOperations runs it once a step, since its refusals
 	// change nothing.
 	Setup func(t *testing.T, tour *routeTour) tourRequest
+	// SetupIsolated starts a step on its own server and database instead of the usual tour.
+	// A command worker claims the oldest queued run, so it cannot share the queue with other steps.
+	SetupIsolated func(t *testing.T) (*routeTour, tourRequest)
 	// Status is the status the request is answered with.
 	Status int
 	// Missing are the path values that name an object Dispatch stores (decision 11), each with a
@@ -84,6 +88,14 @@ type tourStep struct {
 	// attempts, which run behind its first answer and which the route describes as they stand).
 	// Empty for every other step, whose repeat answers its first answer whole.
 	ReplayMoves []string
+}
+
+func (step tourStep) setup(t *testing.T, tour *routeTour) (*routeTour, tourRequest) {
+	t.Helper()
+	if step.SetupIsolated != nil {
+		return step.SetupIsolated(t)
+	}
+	return tour, step.Setup(t, tour)
 }
 
 // tourRequest is the request a step sends.
@@ -124,11 +136,13 @@ type tourMissing struct {
 
 // tourCaller is the credential a step's request carries: a person signed in at a browser
 // (Login), a bearer token (Token: a personal token, the shared agent token), a broker-issued token
-// (Token, with Broker, the key it is bound to, which proves it under DPoP), or none at all.
+// (Token, with Broker, the key it is bound to, which proves it under DPoP), a signed session
+// cookie (Cookie), or none at all.
 type tourCaller struct {
 	Login  string
 	Token  string
 	Broker *brokerCaller
+	Cookie *http.Cookie
 }
 
 // tourPerson is login signed in at a browser, holding every scope.
@@ -241,7 +255,7 @@ func TestV2RouteTour(t *testing.T) {
 		for _, step := range steps {
 			t.Run(step.name(), func(t *testing.T) {
 				route := tour.stepRoute(t, step)
-				request := step.Setup(t, tour)
+				tour, request := step.setup(t, tour)
 				response := tour.send(t, route, request, "")
 				if response.Code != step.Status {
 					t.Fatalf("answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
@@ -269,7 +283,7 @@ func TestV2RouteTour(t *testing.T) {
 		for _, step := range steps {
 			t.Run(step.name(), func(t *testing.T) {
 				route := tour.stepRoute(t, step)
-				request := step.Setup(t, tour)
+				tour, request := step.setup(t, tour)
 				write := route.Method != http.MethodGet
 				request.Query = withQueryValue(request.Query, "zz_undeclared", "1")
 				sending := tour.request(t, route, request, "")
@@ -313,7 +327,7 @@ func TestV2RouteTour(t *testing.T) {
 			}
 			t.Run(step.name(), func(t *testing.T) {
 				route := tour.stepRoute(t, step)
-				request := step.Setup(t, tour)
+				tour, request := step.setup(t, tour)
 				// A route whose body is optional may have a step that sends none; the member then
 				// goes in an object of its own.
 				body := request.Body
@@ -340,7 +354,7 @@ func TestV2RouteTour(t *testing.T) {
 					if !slices.Contains(patternWildcards(route.Pattern), missing.Param) {
 						t.Fatalf("names {%s}, which is no wildcard of %s", missing.Param, route.Pattern)
 					}
-					request := step.Setup(t, tour)
+					tour, request := step.setup(t, tour)
 					if keepsItsAnswer(route, request, missing.Param) {
 						t.Fatalf("names {%s} of %s, which names no object Dispatch stores: it keeps today's answer (ruling A)",
 							missing.Param, route.Pattern)
@@ -380,7 +394,7 @@ func TestV2RouteTour(t *testing.T) {
 			}
 			t.Run(step.name(), func(t *testing.T) {
 				route := tour.stepRoute(t, step)
-				request := step.Setup(t, tour)
+				tour, request := step.setup(t, tour)
 				request.As = tourCaller{}
 				response := tour.send(t, route, request, "")
 				want := cmp.Or(step.NoCredential, apicode.NoIdentity)
@@ -402,7 +416,7 @@ func TestV2RouteTour(t *testing.T) {
 				continue
 			}
 			t.Run(step.name(), func(t *testing.T) {
-				request := step.Setup(t, tour)
+				tour, request := step.setup(t, tour)
 				key := uuid.NewString()
 				first := tour.send(t, route, request, key)
 				if first.Code != step.Status {
@@ -435,6 +449,11 @@ func TestV2RouteTour(t *testing.T) {
 		}
 	})
 
+	t.Run("command-sign-in-replays", func(t *testing.T) {
+		t.Parallel()
+		testCommandSignInReplays(t)
+	})
+
 	// A step whose answer is no JSON gets its line and no assertion, since the layer tags only
 	// JSON; it never skips, which the skip counter would fail (scripts/database-skips.sh).
 	t.Run("conditional-reads", func(t *testing.T) {
@@ -448,7 +467,7 @@ func TestV2RouteTour(t *testing.T) {
 			}
 			t.Run(step.name(), func(t *testing.T) {
 				route := tour.stepRoute(t, step)
-				request := step.Setup(t, tour)
+				tour, request := step.setup(t, tour)
 				// A write the setup left running would land between two reads and move the answer
 				// as a write does, which is no fault of the layer's.
 				awaitBackgroundWrites(t, tour.served)
@@ -522,11 +541,10 @@ func (tour *routeTour) request(t *testing.T, route apiRoute, request tourRequest
 	if len(request.Query) > 0 {
 		target += "?" + request.Query.Encode()
 	}
-	var body *bytes.Buffer
+	var body io.Reader
 	contentType := "application/json"
 	switch sent := request.Body.(type) {
 	case nil:
-		body = &bytes.Buffer{}
 	case tourUpload:
 		upload, uploadType, err := apitest.MultipartUpload(sent.Fields, sent.Filename, sent.ContentType, sent.Content)
 		if err != nil {
@@ -549,6 +567,9 @@ func (tour *routeTour) request(t *testing.T, route apiRoute, request tourRequest
 	}
 	if request.As.Login != "" {
 		sending.Header.Set("X-Dispatch-User", request.As.Login)
+	}
+	if request.As.Cookie != nil {
+		sending.AddCookie(request.As.Cookie)
 	}
 	switch {
 	case request.As.Token != "" && request.As.Broker != nil:
