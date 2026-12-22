@@ -432,6 +432,8 @@ If the daemon cannot read a pull request linked on the blocker, merges do not en
 - For a blocker with a plan, the merges must land in the blocker's own repository.
   The plan in force must list every task's dependencies and at least one task that merges.
   Each task that merges needs a qualifying pull request on its merge step.
+  The daemon sends that pull request to Dispatch when the merge run ends.
+  A merge cannot end the wait while the run is still open, even if GitHub already shows the merge.
   If several merge steps for a task name a pull request, only the latest of those steps counts.
   No pull request from that source branch in the blocker's repository can remain open.
 

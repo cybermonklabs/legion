@@ -1924,8 +1924,9 @@ const legionCapabilityState = z.object({
 });
 
 /** `api.Settings` — the daemon's resolved legion.yaml with every credential, credential source and
- * credential file path left out (contract 35). Settings stay loose so older readers accept new
- * legion.yaml keys. `max_fix_attempts` was typed here until contract 59 removed the key, and
+ * credential file path left out (contract 35). Its keys are legion.yaml's own; the ones the spec
+ * names are typed, the rest ride as the daemon writes them, so a new legion.yaml key is no
+ * contract change. `max_fix_attempts` was typed here until contract 59 removed the key, and
  * `review_round_cap` until contract no-round-count removed it: the daemon counts no review rounds
  * and holds no cap on them. */
 const legionSettings = z.looseObject({
@@ -2304,10 +2305,12 @@ export const LegionObservedStateResponse = z.object({
 export type LegionObservedState = z.output<typeof LegionObservedStateResponse>;
 
 /** The fields a state event's change names (the `state_change` outbox payload of
- * `packages/daemon/internal/record/outbox_dispatch.go`). Dispatch observes an issue's phase,
- * generation, tree, admission slot, what it waits on from a person, one role's claim, and the role
- * of its running or held step (`stepRole`). Dispatch does not observe `designGate`; the lane
- * carries it so readers can tell when each step's gate opened or closed. */
+ * `packages/daemon/internal/record/outbox_dispatch.go`): each one Dispatch observes of an issue,
+ * its phase, its generation, its tree, its admission slot, what it waits on from a person, one
+ * role's claim, and the role of its running step at `step` or held from it (`stepRole`, a role
+ * the deployment defines); and `designGate`, whether one step of the issue's design gate stands
+ * open (`record.GateOpen`), which Dispatch does not observe and the lane carries for a reader
+ * that keeps its history, so that each opening and closing of a gate has a time. */
 const LEGION_STATE_FIELDS = [
   "phase",
   "tree",
@@ -2319,8 +2322,10 @@ const LEGION_STATE_FIELDS = [
   "designGate",
 ] as const;
 
-/** Each field uses the state route's encoding for the issue, except `designGate`, which carries
- * a step's gate answer (`open` or `closed`) and has no corresponding member on the route. */
+/** Each field's value as the state route serves it at that issue (`legionIssue`): the phase, the
+ * key of the tree's root, the slot's index, the `waitingOn` view, the claim's state, the running
+ * step's role, and the generation; and a step's design-gate answer, `open` or `closed`, of which
+ * the route serves no member of its own. */
 const legionStateFieldValues = {
   phase: z.enum(LEGION_PHASES),
   tree: issueKey,
@@ -2333,7 +2338,9 @@ const legionStateFieldValues = {
 } satisfies Record<(typeof LEGION_STATE_FIELDS)[number], z.ZodType>;
 
 /** A change's `old` or `new`: a value of one of the fields, or `null` where the issue holds
- * none. The first write of an issue's field or a step's gate uses `null` as `old`. */
+ * none — no tree, no slot, no wait, no claim, no running step of a role of the deployment, no
+ * generation, no gate row of the step — and as `old` on the issue's first write, or on a step's
+ * first registration. */
 const legionStateValue = z
   .union([
     legionStateFieldValues.phase,

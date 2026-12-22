@@ -585,8 +585,30 @@ func TestAStepRecordLandsWhileItsVariantWaitsForItsRoute(t *testing.T) {
 	}
 }
 
-// The record and its Dispatch writes must agree: omitting a field from stepWriteOf still
-// compiles. The fixtures set every field and check the step, rating and experiment writes.
+// A step record and the writes Dispatch gets are the same fields, the record's id aside, and the
+// publication copies them one by one (stepWriteOf), since the dispatch package imports no record
+// of the daemon's. A field added to both types and left out of the copy compiles and drops that
+// field from every write. So the record's fields but its rating, its commits and its experiment
+// are held to the step write's, each under the same JSON name, and each of the same type but the
+// answers and the pull request, which are of their mirror's type. Four are held to a mirror the
+// copy converts to, each struct of the same fields of the same types under the same JSON names:
+// the record's answers (record.ModelCalls) to the write's (dispatch.ModelCalls), its pull request
+// (record.StepPullRequest) to the write's (dispatch.StepPullRequest), its rating
+// (record.PlanRating) to the rating route's own argument (dispatch.PlanRating,
+// Client.PutStepRating), and its experiment (record.StepExperiment) to the experiment route's
+// (dispatch.StepExperiment, Client.PutStepExperiment). So a field added to one alone fails here or
+// stops the build. The record's two commits (StartCommit, EndCommit) are no field of the step
+// write either: they go to Dispatch on a route of their own. The fixtures are the writes
+// production makes, to a value in every field between them, which a new field must get in the
+// write that carries it: the end of a step carries every field but the rating, its pull request
+// among them, which only a run's end names, and the retro's rating (workflow's rateRetro) carries
+// the step's identity and the rating. A third fixture is the end of a step with no call, whose
+// empty list of answers must reach the write as an empty list, not as nil, and which names no pull
+// request, which must reach the write as none. Each, as the write of an issue a draw put in an
+// experiment, carries the experiment and
+// the variant. The run (outbox.run) sends each to its own route, the commits a record names to the
+// commits route, and then its pair to the experiment route, and each write carries its own
+// record's value of each field.
 func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 	t.Parallel()
 	recordType, writeType := reflect.TypeFor[record.StepRecord](), reflect.TypeFor[dispatch.StepWrite]()

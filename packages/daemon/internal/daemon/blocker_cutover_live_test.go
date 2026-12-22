@@ -125,6 +125,26 @@ func TestBlockerMergeBoundPlanPullStartsDependentLive(t *testing.T) {
 	}
 }
 
+func TestBlockerMergeWaitsForMergeStepEndLive(t *testing.T) {
+	t.Parallel()
+	r := newBlockerCutoverLive(t, true)
+	const number = 12
+	blocker, dependent := r.pair(t, "open merge run", number)
+	r.putPlan(t, blocker)
+	finish := r.startMerge(t, blocker, number)
+	r.tick(t)
+	r.wantHeld(t, dependent, blocker)
+
+	r.mergeAttributed(t, number)
+	r.tick(t)
+	r.wantHeld(t, dependent, blocker)
+
+	finish()
+	r.tick(t)
+	r.wantStarted(t, dependent)
+	r.wantBlockerOpen(t, blocker)
+}
+
 func TestBlockerMergePublishedMergeStepStartsDependentLive(t *testing.T) {
 	t.Parallel()
 	r := newBlockerCutoverLive(t, true)
@@ -676,12 +696,30 @@ func (r *blockerCutoverLive) bindMerge(t *testing.T, blocker string, number int)
 	t.Helper()
 	at := r.dispatchTime(t)
 	r.github.open(number, "selected-"+blocker, at)
-	err := r.client().PutStep(cutoverContext(t), blocker, uuid.NewString(), dispatch.StepWrite{
+	finish := r.startMerge(t, blocker, number)
+	finish()
+}
+
+func (r *blockerCutoverLive) startMerge(t *testing.T, blocker string, number int) func() {
+	t.Helper()
+	id := uuid.NewString()
+	at := r.dispatchTime(t)
+	client := r.client()
+	step := dispatch.StepWrite{
 		Task: "ship", Kind: "merge", Role: "merger", Agent: "legion-test-merger", Generation: 1,
-		StepPullRequest: &dispatch.StepPullRequest{Repo: "acme/widgets", Number: number}, StartedAt: &at,
-	})
-	if err != nil {
-		t.Fatal(err)
+		StartedAt: &at,
+	}
+	if err := client.PutStep(cutoverContext(t), blocker, id, step); err != nil {
+		t.Fatalf("start merge step %s: %v", id, err)
+	}
+	return func() {
+		t.Helper()
+		step.EndedAt = new(r.dispatchTime(t))
+		step.Result = new("passed")
+		step.StepPullRequest = &dispatch.StepPullRequest{Repo: "acme/widgets", Number: number}
+		if err := client.PutStep(cutoverContext(t), blocker, id, step); err != nil {
+			t.Fatalf("end merge step %s: %v", id, err)
+		}
 	}
 }
 

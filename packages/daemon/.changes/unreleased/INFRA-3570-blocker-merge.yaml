@@ -6,7 +6,6 @@ body: >-
   In that case the blocker must be `done`.
   If the tick's deadline prevents a blocker read from finishing, the controller leaves the stored merge evidence unchanged.
   The skip neither starts nor resets the timer that limits how long a reopened blocker still counts as done.
-  The daemon sends a merge step's pull request to Dispatch even when `blocker_merge_ends_wait` is off.
   The state route shows `settings.blocker_merge_ends_wait: true` when the switch is on and omits the key otherwise.
   The observed view `GET /legion/v1/state?view=observed` returns each issue's current generation at `issues.<key>.generation`.
   State events report changes to that value as field `generation` (daemon API entry 20261221195623).

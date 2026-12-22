@@ -233,11 +233,13 @@ type RoleHolder struct {
 }
 
 // StepWrite is the body of a step record's write, as Dispatch's route takes it, the actor aside:
-// every identity field of the step, written whatever its value, and optional fields left out when
-// the write does not know them. Dispatch writes each field once and takes a text field sent as ""
-// as left out. A time and ReturnedTo are pointers because their zero is a value (a moment, and
-// the retro's place 0). Answers is a pointer because an empty list is a value too, a step with
-// no call, apart from not knowing.
+// every identity field of the step, written whatever its value, and each field the write may not
+// know as a pointer, left out when nil. Dispatch writes each field once and keeps what a write
+// leaves out, and it takes a text field sent as "" as left out; a time and ReturnedTo are pointers
+// because their zero is a value (a moment, and the retro's place 0). Answers is a pointer because
+// an empty list is a value too, a step with no call, apart from not knowing. It mirrors the
+// record's own StepRecord, the rating, the experiment and the commits aside, because this package
+// imports no record of the daemon's.
 type StepWrite struct {
 	Task       string        `json:"task"`
 	Step       int           `json:"step"`
@@ -259,8 +261,9 @@ type StepWrite struct {
 	Result     *string    `json:"result,omitempty"`
 	ReturnedTo *int       `json:"returned_to,omitempty"`
 	Report     *string    `json:"report,omitempty"`
-	// StepPullRequest names the pull request the run worked on. Both wire fields are omitted
-	// when the write names none.
+	// StepPullRequest is the pull request the run worked on, `repo` and `pull_request`, left out
+	// together where the write names none. A Dispatch before the two members refuses no write over
+	// them: it takes no key it does not know and drops it.
 	*StepPullRequest
 }
 
