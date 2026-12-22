@@ -568,8 +568,7 @@ func TestAForwardReadRoundTripsIndependentlyOfTheAsk(t *testing.T) {
 }
 
 // A new generation clears the decision an open pull request holds and the review submitted on it
-// that a push could still apply, and keeps the order of the review applied last, which orders every
-// review it will have.
+// that a push could still apply, but keeps each reviewer's review order.
 func TestANewGenerationClearsThePullRequestsDirectReview(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -597,6 +596,10 @@ func TestANewGenerationClearsThePullRequestsDirectReview(t *testing.T) {
 				Base: "main", HeadSHA: "one", State: PullRequestOpen, Failing: []string{}, ReviewDecision: decision,
 				ReviewApplied: applied, ReviewAppliedHead: "one",
 				DirectReview: &DirectReview{Order: ReviewOrder{ID: 200, SubmittedAt: applied.SubmittedAt.Add(-time.Minute)}, Head: "two", Decision: decision}}
+			pr.ReviewerReviews = map[string]ReviewerReview{
+				"first-maintainer":  {Seen: pr.DirectReview.Order, Applied: applied, CopiedHead: "one", Direct: pr.DirectReview, Decision: decision, Dismissed: true},
+				"second-maintainer": {Seen: ReviewOrder{ID: 400}, Applied: ReviewOrder{ID: 400}},
+			}
 			inTx(t, st, func(tx pgx.Tx) {
 				must(t, recordtest.WriteIssue(ctx, tx, records, issue))
 				must(t, records.PutPullRequest(ctx, tx, pr))
@@ -610,8 +613,30 @@ func TestANewGenerationClearsThePullRequestsDirectReview(t *testing.T) {
 				if got == nil || got.DirectReview != nil || got.ReviewDecision != nil || got.ReviewApplied.ID != applied.ID || got.ReviewAppliedHead != "one" {
 					t.Fatalf("after %s the pull request = %+v; want no direct review or decision, and review %d applied at one", tc.name, got, applied.ID)
 				}
+				first := got.ReviewerReviews["first-maintainer"]
+				if first.Direct != nil || first.Decision != nil || first.Dismissed || first.Seen.ID != 200 || first.Applied.ID != 300 || first.CopiedHead != "one" {
+					t.Errorf("first reviewer's state after %s = %+v; want the fences without either vote", tc.name, first)
+				}
+				if second := got.ReviewerReviews["second-maintainer"]; second.Seen.ID != 400 || second.Applied.ID != 400 {
+					t.Errorf("second reviewer's state after %s = %+v; want both fences at review 400", tc.name, second)
+				}
 			})
 		})
+	}
+}
+
+func TestReviewSourceDoesNotReplaceAnotherReviewersVote(t *testing.T) {
+	t.Parallel()
+	prior := &ReviewDecision{State: "changes_requested", Head: "one", Person: true, ReviewID: 100, Author: "first-maintainer"}
+	next := &ReviewDecision{State: "changes_requested", Head: "one", Person: true, ReviewID: 200, Author: "second-maintainer"}
+	next.CarryReviewSource(prior)
+	if next.ReviewID != 200 || next.Author != "second-maintainer" {
+		t.Errorf("review source = %s/%d, want second-maintainer/200", next.Author, next.ReviewID)
+	}
+	notice := &ReviewDecision{State: "changes_requested", Head: "one", Person: true}
+	notice.CarryReviewSource(prior)
+	if notice.ReviewID != 100 || notice.Author != "first-maintainer" {
+		t.Errorf("notice source = %s/%d, want first-maintainer/100", notice.Author, notice.ReviewID)
 	}
 }
 

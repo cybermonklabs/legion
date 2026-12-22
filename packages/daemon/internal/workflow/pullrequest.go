@@ -428,6 +428,7 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		pr.Repo, pr.HeadSHA, pr.ReviewSeen = recorded.Repo, carried.HeadSHA, recorded.ReviewSeen
 		pr.DismissedReviewIDs = carried.DismissedReviewIDs
 		pr.ReviewApplied, pr.ReviewAppliedHead, pr.ReviewFences, pr.DirectReview = carried.ReviewApplied, carried.ReviewAppliedHead, carried.ReviewFences, carried.DirectReview
+		pr.ReviewerReviews = carried.ReviewerReviews
 		pr.Pushes, pr.Moves, pr.Run, pr.SettledHeads = carried.Pushes, carried.Moves, carried.Run, carried.SettledHeads
 		if notice := recorded.ConflictNotice; notice != nil && notice.Delivered && notice.Head == pr.HeadSHA {
 			pr.ConflictNotice = notice
@@ -488,9 +489,8 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		if err := e.askAtReopen(ctx, tx, s, pr); err != nil {
 			return intake.Result{}, err
 		}
-		// A reopen that brings the pull request to the head of a review submitted on it, which a
-		// copied review held back, applies that review as a push to that head would (reaskRound).
-		if keptReviewAt(pr) {
+		// A different head can uncover a kept review or change which reviewer's approval stands.
+		if keptReviewAt(&pr) || (recorded.HeadSHA != pr.HeadSHA && len(pr.ReviewerReviews) > 1) {
 			if err := e.reaskRound(ctx, tx, s, &pr, *recorded, byReopen); err != nil {
 				return intake.Result{}, err
 			}

@@ -164,11 +164,12 @@ type PullRequest struct {
 	// that then brings this pull request to the head the review is of applies it (workflow's
 	// applyDirectReview). A new generation clears it (Store.ClearGeneration).
 	DirectReview *DirectReview
-	// ReviewDecision is the newest deciding review of the review round for this pull request, at
-	// its head, in the shape of the reviewer's decision (PhaseRow.Decision), nil while none decided:
-	// a round over several open pull requests judges each of them by its own. The store keeps it as
-	// the jsonb of pull_requests.review_decision (migration 20261204192929), and a new generation
-	// clears it (Store.ClearGeneration), as it clears the reviewer's decision.
+	// ReviewerReviews keeps the fences and votes apart by GitHub login. The singular fields above
+	// remain the fallback for records written without reviewer identities.
+	ReviewerReviews map[string]ReviewerReview
+	// ReviewDecision is the vote the round judges for this linked pull request, nil while
+	// none stands. The task's own pull request uses PhaseRow.Decision instead. A new generation
+	// clears both decisions.
 	ReviewDecision *ReviewDecision
 	State          PullRequestState
 	// Mergeability is GitHub's lazily computed verdict for whether this head can be merged into

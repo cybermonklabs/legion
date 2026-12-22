@@ -60,7 +60,7 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 	}
 	// No first conflicting read, ask to merge forward, forward read, conflict notice, review
 	// decision or direct review are null, as no head run is.
-	var conflictRead, mergeForward, forwardRead, conflictNotice, reviewDecision, directReview, reviewFences []byte
+	var conflictRead, mergeForward, forwardRead, conflictNotice, reviewDecision, directReview, reviewFences, reviewerReviews []byte
 	if pr.ConflictRead != nil {
 		if conflictRead, err = json.Marshal(pr.ConflictRead); err != nil {
 			return fmt.Errorf("%s: encode the first conflicting read: %w", describe, err)
@@ -96,6 +96,11 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 			return fmt.Errorf("%s: encode the review fences: %w", describe, err)
 		}
 	}
+	if len(pr.ReviewerReviews) > 0 {
+		if reviewerReviews, err = json.Marshal(pr.ReviewerReviews); err != nil {
+			return fmt.Errorf("%s: encode the reviews by reviewer: %w", describe, err)
+		}
+	}
 	var mergedAt *time.Time
 	if !pr.MergedAt.IsZero() {
 		mergedAt = &pr.MergedAt
@@ -116,9 +121,9 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		head_run, review_seen, review_seen_at, state, checked_head, mergeability, merge_state, reviews_requested, head_checks,
 		null_mergeable_reads, null_mergeable_since, evidence_read_at, state_read_at, conflicting_head, merge_sha, conflict_read,
 		merge_forward, forward_read, conflict_notice, merged_at, merged_into_issue_base, merged_as_own,
-		review_decision, dismissed_review_ids, review_applied, review_applied_at, review_applied_head, direct_review, review_fences, fix_attempts, blocked_attempts, head_counted)
+		review_decision, dismissed_review_ids, review_applied, review_applied_at, review_applied_head, direct_review, review_fences, reviewer_reviews, fix_attempts, blocked_attempts, head_counted)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
-		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, coalesce($40::bigint[], '{}'), $41, $42, $43, $44, $45, 0, 0, '')
+		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, coalesce($40::bigint[], '{}'), $41, $42, $43, $44, $45, $46, 0, 0, '')
 		on conflict ((lower(repo)), number) do update set repo = excluded.repo, branch = excluded.branch,
 		base = excluded.base, base_moved = excluded.base_moved,
 		head_sha = excluded.head_sha, head_updated_at = excluded.head_updated_at,
@@ -141,6 +146,7 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		dismissed_review_ids = excluded.dismissed_review_ids,
 		review_applied = excluded.review_applied, review_applied_at = excluded.review_applied_at,
 		review_applied_head = excluded.review_applied_head, direct_review = excluded.direct_review, review_fences = excluded.review_fences,
+		reviewer_reviews = excluded.reviewer_reviews,
 		stacked_check_base = case when excluded.state = 'merged' then pull_requests.stacked_check_base else '' end,
 		stacked_check_after = case when excluded.state = 'merged' then pull_requests.stacked_check_after end
 		where pull_requests.state <> 'merged' or excluded.state = 'merged'
@@ -152,7 +158,7 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		pr.Mergeability, pr.MergeState, pr.ReviewsRequested, pr.HeadChecks, pr.NullMergeableReads, pr.NullMergeableSince, pr.EvidenceReadAt,
 		pr.StateReadAt,
 		pr.ConflictingHead, pr.MergeSHA, conflictRead, mergeForward, forwardRead, conflictNotice, mergedAt, pr.MergedIntoIssueBase, pr.MergedAsOwn, reviewDecision,
-		pr.DismissedReviewIDs, pr.ReviewApplied.ID, pr.ReviewApplied.SubmittedAt, pr.ReviewAppliedHead, directReview, reviewFences,
+		pr.DismissedReviewIDs, pr.ReviewApplied.ID, pr.ReviewApplied.SubmittedAt, pr.ReviewAppliedHead, directReview, reviewFences, reviewerReviews,
 	).Scan(&issue)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// A write read before the merge of a merged row: nothing was written, so no issue write is

@@ -1,0 +1,5 @@
+kind: Fixed
+body: Legion counts GitHub reviews separately for each reviewer. A request for changes still counts when another reviewer approves or has their review dismissed.
+time: 2026-12-22T22:36:00Z
+custom:
+    Issue: per-reviewer-reviews

@@ -732,16 +732,12 @@ Legion uses GitHub's own review mechanisms rather than labels:
   marking a linked pull request ready while the round is in reviewing brings it back into the round.
   A boot's read of the issues' links, a read of a task's branches and a push to a branch each record every pull request they report before the round is decided.
   A plain comment decides nothing, and the architect is told when the round is stuck.
-  The daemon hears about reviews and dismissals from GitHub's webhooks. It orders reviews by
-  submission time, then by review ID. A review that also decides another pull request at the same
-  head holds back that pull request's older reviews of that head, also after the pull request moves
-  on, but not a review of the head it moved to. A review submitted on a pull request at a head the
-  record does not hold yet, which such a review held back, decides the pull request when a push or a
-  reopen brings it to that head, unless the daemon has since heard of a newer review of that pull
-  request. If GitHub dismisses a review, the dismissal clears the decision that review wrote, and an
-  older review does not take its place, even if the dismissal arrives before the submission: a
-  dismissal that arrives first acts at once as the dismissed submission would, writing no decision
-  and clearing the older decisions it is newer than. A later review can decide the round again.
+  The daemon hears about reviews and dismissals from GitHub's webhooks.
+  For each reviewer, it orders reviews by submission time, then by review ID.
+  A request for changes from one reviewer still counts if someone else approves or has their review dismissed.
+  A dismissal removes that reviewer's vote and does not bring back an older one, even if the dismissal arrives before the submission.
+  A review that also decides another pull request at the same head holds back the same reviewer's older reviews of that head, but not a review of the head the pull request has since moved to.
+  If a push or reopen brings the pull request to the head of a review that was held back this way, that review can count unless the daemon has since heard of a newer review by the same reviewer.
   While the step waits for attestation, a dismissed approval goes at once, so the task does not go
   on to its merge on it; a dismissed request for changes stays so the reviewer can still hand off
   the request that sent the inputs back, and is cleared when the step leaves that wait: at its next

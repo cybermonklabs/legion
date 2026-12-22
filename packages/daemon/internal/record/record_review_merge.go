@@ -57,6 +57,8 @@ type ReviewDecision struct {
 	DeferredStuck  *DeferredReviewStuck `json:"deferredStuck,omitempty"`
 	// ReviewID identifies the GitHub review even on a second pull request that shares its head.
 	ReviewID int64 `json:"reviewId,omitempty"`
+	// Author is empty on a decision recorded without the GitHub login.
+	Author string `json:"author,omitempty"`
 	// PullRequest names the pull request the reviewer row's decision read at Head.
 	PullRequest *StepPullRequest `json:"pullRequest,omitempty"`
 }
@@ -65,8 +67,9 @@ type ReviewDecision struct {
 // but has not replaced its decision.
 func (d *ReviewDecision) CarryReviewSource(prior *ReviewDecision) {
 	if d != nil && prior != nil && d.State == prior.State && d.Head == prior.Head &&
-		d.Body == prior.Body && d.Person == prior.Person {
-		d.ReviewID, d.PullRequest = prior.ReviewID, prior.PullRequest
+		d.Body == prior.Body && d.Person == prior.Person &&
+		(d.ReviewID == 0 || d.ReviewID == prior.ReviewID) && (d.Author == "" || d.Author == prior.Author) {
+		d.ReviewID, d.Author, d.PullRequest = prior.ReviewID, prior.Author, prior.PullRequest
 	}
 }
 
@@ -136,6 +139,19 @@ type DirectReview struct {
 	Order    ReviewOrder     `json:"order"`
 	Head     string          `json:"head"`
 	Decision *ReviewDecision `json:"decision,omitempty"`
+}
+
+// ReviewerReview holds a reviewer's submission and shared-head fences and the vote the current
+// review entry took. A dismissal retires the vote without moving its fences back.
+type ReviewerReview struct {
+	Seen       ReviewOrder            `json:"seen"`
+	Applied    ReviewOrder            `json:"applied"`
+	CopiedHead string                 `json:"copiedHead,omitempty"`
+	Fences     map[string]ReviewOrder `json:"fences,omitempty"`
+	Direct     *DirectReview          `json:"direct,omitempty"`
+	Decision   *ReviewDecision        `json:"decision,omitempty"`
+	Entry      int64                  `json:"entry,omitempty"`
+	Dismissed  bool                   `json:"dismissed,omitempty"`
 }
 
 // A wait lives on the merged pull request, not on its issue. Base can differ from the pull
