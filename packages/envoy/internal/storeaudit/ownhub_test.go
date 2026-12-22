@@ -24,13 +24,12 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// ownHub is the hub of a process's own runs (dispatch://INFRA-9444/spec, "The hubs"): R's start
-// set for the run, and no other store.
+// ownHub is the hub of a process's own runs: R's start set for the run, and no other store.
 const ownHub = "own"
 
-// The two grants of each own-hub run (Decision 11): the release's grant of the process's identity,
-// and that grant less every subject on a store the run's hub lacks, but the stores R lists as
-// needed by the process under the run's settings.
+// The two grants of each own-hub run: the release's grant of the process's identity, and that
+// grant less every subject on a store the run's hub lacks, but the stores R lists as needed by the
+// process under the run's settings.
 const (
 	grantRelease    = "release"
 	grantLessAbsent = "less-absent"
@@ -49,10 +48,10 @@ type ownHubRun struct {
 	settings storesites.Settings
 }
 
-// ownHubRuns are p's runs on its own hub (Decision 11): one under its production settings, then one
-// for each other value of each setting a reach of p names, in the order of the setting and the
-// value, less each value the register excludes. ENVOY_STREAMS_OPERATOR_MADE is 1 in every run,
-// though reaches name it unset: only the control hubs run it unset.
+// ownHubRuns are p's runs on its own hub: one under its production settings, then one for each
+// other value of each setting a reach of p names, in the order of the setting and the value, less
+// each value the register excludes. ENVOY_STREAMS_OPERATOR_MADE is 1 in every run, though reaches
+// name it unset: only the control hubs run it unset.
 func ownHubRuns(list storesites.List, p storesites.Process) []ownHubRun {
 	production := p.Settings.With(storesites.Settings{operatorMade: "1"})
 	others := map[[2]string]bool{}
@@ -87,8 +86,8 @@ type ownHubUnit struct {
 	grant string
 }
 
-// ownHubUnits are p's own-hub runs, each under each grant, in the order Decision 11 generates
-// them: ownHubRuns's order, each under the release's grant and then the reduced one.
+// ownHubUnits are p's own-hub runs, each under each grant, in this order: ownHubRuns's order, each
+// under the release's grant and then the reduced one.
 func ownHubUnits(list storesites.List, p storesites.Process) []ownHubUnit {
 	var units []ownHubUnit
 	for _, hr := range ownHubRuns(list, p) {
@@ -226,7 +225,7 @@ func servesOnItsOwnHub(t *testing.T, name string, k int) {
 }
 
 // runOnOwnHub runs p under hr's settings and grant in build b on a fresh account filled as its own
-// hub, and judges each condition of an own-hub run (sw-audit-runs Step 1).
+// hub, and judges each condition of an own-hub run.
 func (c *cluster) runOnOwnHub(t *testing.T, list storesites.List, p storesites.Process, hr ownHubRun, grant string, b build) {
 	t.Helper()
 	release, err := storesites.R()
@@ -251,12 +250,12 @@ func (c *cluster) runOnOwnHub(t *testing.T, list storesites.List, p storesites.P
 	c.clearAccount(t, acc)
 }
 
-// fillOwnHub fills acc as p's own hub under run: R's start set for the run (Decision 10), each
-// store made by its maker with the switch unset, and each store an operator step makes under a
-// value of run production does not set, in the state that value needs. The admin then deletes each
-// store a maker made beyond those, before it subscribes (Decision 7), and waits for each store's
-// copies to settle, so the process meets no store without a leader. It answers the stores held and
-// what each maker and the admin did.
+// fillOwnHub fills acc as p's own hub under run: R's start set for the run, each store made by its
+// maker with the switch unset, and each store an operator step makes under a value of run
+// production does not set, in the state that value needs. The admin then deletes each store a maker
+// made beyond those, before it subscribes, and waits for each store's copies to settle, so the
+// process meets no store without a leader. It answers the stores held and what each maker and the
+// admin did.
 func (c *cluster) fillOwnHub(t *testing.T, list storesites.List, release storesites.Release, acc *runAccount, p storesites.Process, run storesites.Settings) ([]string, []string) {
 	t.Helper()
 	production := p.Settings
@@ -401,8 +400,8 @@ func lessAbsentGrants(t *testing.T, list storesites.List, release storesites.Rel
 	return dir, fmt.Sprintf("grant %s less %v", id.kind, removed)
 }
 
-// ownHubWatch is what an own-hub run reads while it runs: each start's span and the durables bound
-// in it, and the messages of Dispatch's issue subjects, which its outbox publishes.
+// ownHubWatch is what an own-hub run reads while it runs: when each start began, its output and the
+// durables bound in it, and the messages of Dispatch's issue subjects, which its outbox publishes.
 type ownHubWatch struct {
 	c      *cluster
 	acc    *runAccount
@@ -414,9 +413,9 @@ type ownHubWatch struct {
 
 // watchedStart is one start as the watch saw it, at the end of its window.
 type watchedStart struct {
-	began, ended time.Time
-	bound        []string
-	output       string
+	began  time.Time
+	bound  []string
+	output string
 }
 
 // watchedEvent is one message of the outbox's subjects, with the time the admin received it.
@@ -459,7 +458,7 @@ func (w *ownHubWatch) during(t *testing.T, start int, s *started) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ws := watchedStart{began: s.began, ended: time.Now(), output: s.Output.String()}
+	ws := watchedStart{began: s.began, output: s.Output.String()}
 	for _, stream := range w.held {
 		for name := range js.ConsumerNames(stream) {
 			info, err := js.ConsumerInfo(stream, name)
@@ -565,13 +564,13 @@ func bindMatches(bind, bound string) bool {
 	return ok && suffix != "" && !strings.ContainsAny(suffix, "~/")
 }
 
-// judgeOwnHub fails t on each condition of an own-hub run (sw-audit-runs Step 1) that res and w do
-// not show: each start serves and passes each readiness read after it; each store the process
-// opens after readiness and the hub lacks is named in each start's output; each bind under run is
-// bound in each start, and Dispatch's outbox publishes an issue event after its serving point; no
-// durable or publisher the register does not record; each store requested is one the register
-// names for the process; and, in the storeaudit pass, each open site of a held store reached, and
-// each site's mark of start or after-readiness what the run shows.
+// judgeOwnHub fails t on each condition of an own-hub run that res and w do not show: each start
+// serves and passes each readiness read after it; each store the process opens after readiness and
+// the hub lacks is named in each start's output; each bind under run is bound in each start, and
+// Dispatch's outbox publishes an issue event after its serving point; no durable or publisher the
+// register does not record; each store requested is one the register names for the process; and,
+// in the storeaudit pass, each open site of a held store reached, and each site's mark of start or
+// after-readiness what the run shows.
 func judgeOwnHub(t *testing.T, list storesites.List, release storesites.Release, p storesites.Process, run storesites.Settings, held []string, res *result, w *ownHubWatch) {
 	t.Helper()
 	at := fmt.Sprintf("%s %s %s on %s", p.Name, res.Build, res.Grant, res.Account)
@@ -656,10 +655,10 @@ func judgeOwnHub(t *testing.T, list storesites.List, release storesites.Release,
 
 // judgeMarks fails t where a site's mark differs from what the run shows. Marks are judged only on
 // stores outside R's start set, which the own hub lacks: a site is reached after readiness when
-// its process reaches its serving point on a hub that lacks the site's store
-// (dispatch://INFRA-9444/spec, "The audit target"). So a reached open site of such a store marked
-// start fails, and one marked after-readiness fails where a start served no point. The order of a
-// request and the serving point's first answer is no part of the judgement.
+// its process reaches its serving point on a hub that lacks the site's store. So a reached open
+// site of such a store marked start fails, and one marked after-readiness fails where a start
+// served no point. The order of a request and the serving point's first answer is no part of the
+// judgement.
 func judgeMarks(t *testing.T, at string, list storesites.List, release storesites.Release, p storesites.Process, run storesites.Settings, held []string, res *result) {
 	t.Helper()
 	startSet := release.StartSet(p.Name, run)

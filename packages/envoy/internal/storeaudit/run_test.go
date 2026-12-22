@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The hubs a run's account holds (dispatch://INFRA-9444/spec, "The hubs").
+// The hubs a run's account holds.
 const (
 	firstHub   = "first"
 	emptyHub   = "empty"
@@ -139,7 +139,7 @@ type storeVerb struct {
 
 func (s storeVerb) String() string { return string(s.verb) + " " + s.store }
 
-// The three sources of a write (dispatch://INFRA-9444/spec, "What the target reads").
+// The three sources of a write.
 const (
 	sourceAuditEvents = "audit events"
 	sourceSubscriber  = "request subscriber"
@@ -286,7 +286,7 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 // readAccount reads each connection of every account opened since the run's calloutd started, and
 // keeps each one of the run's process or of the run's account: a connection of the process in
 // another account, or one in the account that is neither the process's nor of the target's own
-// user, the account's admin, fails the run (Decision 7).
+// user, the account's admin, fails the run.
 func (c *cluster) readAccount(t *testing.T, res *result, acc *runAccount, id identity, since time.Time) {
 	t.Helper()
 	for _, conn := range c.connections(t, since) {
@@ -379,15 +379,11 @@ func streamRequest(subject string) (storeVerb, bool) {
 	return storeVerb{store: store, verb: storesites.Verb(verb)}, true
 }
 
-// storeNames are the names a process's output can give a store of the register: the stream's, and
-// a bucket's own.
+// storeNames are the names a process's output can give the register's stores (namesOf).
 func storeNames(list storesites.List) []string {
 	var names []string
 	for _, s := range list.Stores {
-		names = append(names, s.Name)
-		if bucket, ok := strings.CutPrefix(s.Name, "KV_"); ok {
-			names = append(names, bucket)
-		}
+		names = append(names, namesOf(s.Name)...)
 	}
 	return names
 }

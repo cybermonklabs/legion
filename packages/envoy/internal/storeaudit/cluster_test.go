@@ -31,8 +31,8 @@ const (
 )
 
 // cluster is a shard's one three-server cluster (processhub), with one JetStream account for each
-// run it holds (Decision 7): each with a static admin of its own, who fills the account and
-// subscribes its audit events and stream requests, and nothing else of any other run.
+// run it holds: each with a static admin of its own, who fills the account and subscribes its audit
+// events and stream requests, and nothing else of any other run.
 type cluster struct {
 	*processhub.Hub
 	accounts []*runAccount
@@ -125,9 +125,9 @@ func adminName(acc *runAccount) string { return "storeaudit admin " + acc.name }
 
 // targetInbox is the prefix of the reply inboxes of the target's own connections in a run's
 // account, its admin's and `envoy-infra buckets create`'s, on which no grant the release renders for
-// a process of R1 may subscribe (TestNoProcessMaySubscribeOnTheTargetsInboxes). So a stream request
-// whose reply has it is the target's own, and no process's, and the request subscriber leaves it
-// out.
+// a process the variable switches may subscribe (TestNoProcessMaySubscribeOnTheTargetsInboxes). So
+// a stream request whose reply has it is the target's own, and no process's, and the request
+// subscriber leaves it out.
 const targetInbox = "_INBOX_storeaudit"
 
 // connection is one connection of a member's /connz, with the fields the account read keeps.
@@ -137,7 +137,6 @@ type connection struct {
 	User    string    `json:"authorized_user"`
 	Account string    `json:"account"`
 	Start   time.Time `json:"start"`
-	Stop    time.Time `json:"stop"`
 	Server  string    `json:"-"`
 }
 
@@ -219,7 +218,7 @@ func (c *cluster) violations(marks []int, acc *runAccount) []string {
 	var lines []string
 	for i, member := range c.Members {
 		out := member.Output.String()
-		if marks != nil && marks[i] <= len(out) {
+		if marks[i] <= len(out) {
 			out = out[marks[i]:]
 		}
 		for line := range strings.Lines(out) {

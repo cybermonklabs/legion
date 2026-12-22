@@ -22,9 +22,9 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// r1 are the processes of R1 (the variable's processes), in the register's order of its
-// constants.
-var r1 = []string{storesites.WebhookListener, storesites.DispatchListener, storesites.Dispatch, storesites.ReachBack}
+// switched are the processes the variable, ENVOY_STREAMS_OPERATOR_MADE, switches: those that may
+// run with it, in the order of the register's constants.
+var switched = []string{storesites.WebhookListener, storesites.DispatchListener, storesites.Dispatch, storesites.ReachBack}
 
 // makerOf is the register's maker of store.
 func makerOf(list storesites.List, store string) (storesites.Maker, bool) {
@@ -123,6 +123,18 @@ func (c *cluster) bucketsCreate(t *testing.T, acc *runAccount, buckets []string,
 	return fmt.Sprintf("envoy-infra buckets create %v at %d copies", buckets, replicas)
 }
 
+// copiedBuckets are the register's buckets whose maker is `envoy-infra buckets create`, by their
+// own names.
+func copiedBuckets(list storesites.List) []string {
+	var buckets []string
+	for _, s := range list.Stores {
+		if s.Maker.Kind == storesites.MakerBucketsCreate {
+			buckets = append(buckets, strings.TrimPrefix(s.Name, "KV_"))
+		}
+	}
+	return buckets
+}
+
 // apply runs the table's Apply of the rows named (all of topology.Declared() where none is named)
 // on acc as its admin.
 func (c *cluster) apply(t *testing.T, acc *runAccount, named []string) ([]reconcile.Change, error) {
@@ -145,8 +157,8 @@ func (c *cluster) apply(t *testing.T, acc *runAccount, named []string) ([]reconc
 // for: with wants, once the account holds each store wants names (a maker on a hub that lacks the
 // buckets it copies makes its own stores and then waits for those, never serving); without, once
 // each reaches its serving point (or exits, where it has none). The run's own calloutd then starts
-// with none of their connections in its read (Decision 7). It answers what each did, with each
-// line of its output that names a store (the session listener's own line among them).
+// with none of their connections in its read. It answers what each did, with each line of its
+// output that names a store (the session listener's own line among them).
 func (c *cluster) runMakers(t *testing.T, list storesites.List, acc *runAccount, runs []run, wants []string) []string {
 	t.Helper()
 	tokens := filepath.Join(t.TempDir(), "tokens")
@@ -196,9 +208,10 @@ func (c *cluster) runMakers(t *testing.T, list storesites.List, acc *runAccount,
 		case l.process.ServingPoint == "":
 			select {
 			case <-s.Exited:
+				did = append(did, fmt.Sprintf("%s ran to its exit", l.name))
 			case <-time.After(3 * time.Minute):
+				t.Errorf("the maker %s did not exit within 3 minutes on %s:\n%s", l.name, acc.name, s.Output.String())
 			}
-			did = append(did, fmt.Sprintf("%s ran to its exit", l.name))
 		default:
 			if after, ok := l.servingPoint(s, 3*time.Minute); ok {
 				did = append(did, fmt.Sprintf("%s served after %s", l.name, after.Round(time.Millisecond)))
@@ -234,13 +247,7 @@ func (c *cluster) fillControl(t *testing.T, list storesites.List, acc *runAccoun
 // session listener, each run as the register gives it with the switch unset.
 func (c *cluster) fillApplied(t *testing.T, list storesites.List, acc *runAccount) []string {
 	t.Helper()
-	var buckets []string
-	for _, s := range list.Stores {
-		if s.Maker.Kind == storesites.MakerBucketsCreate {
-			buckets = append(buckets, strings.TrimPrefix(s.Name, "KV_"))
-		}
-	}
-	did := []string{c.bucketsCreate(t, acc, buckets, 3)}
+	did := []string{c.bucketsCreate(t, acc, copiedBuckets(list), 3)}
 	changes, err := c.apply(t, acc, nil)
 	if err != nil {
 		t.Fatalf("apply the table on %s: %v", acc.name, err)
@@ -260,23 +267,17 @@ func firstHubSettings(p storesites.Process) storesites.Settings {
 }
 
 // fillFirst fills acc as the first hub: the copied buckets by their maker, then each store the
-// owning code makes, by the session listener and each process of R1 under its production
+// owning code makes, by the session listener and each switched process under its production
 // settings with the switch unset at one copy, then the table's Apply, which must refuse nothing
 // and change no bucket the owning code made but its replica count. Then, as the account's admin,
 // one setting of each store an owning process would write back with the switch off: fewer than 3
 // copies on each store a row's Apply raised, an age of one hour on the merge-state bucket, and
-// another age on the sessions bucket. It answers the Apply's output and the admin's changes.
+// another age on the sessions bucket. It answers what each maker, the Apply and the admin did.
 func (c *cluster) fillFirst(t *testing.T, list storesites.List, acc *runAccount) []string {
 	t.Helper()
-	var buckets []string
-	for _, s := range list.Stores {
-		if s.Maker.Kind == storesites.MakerBucketsCreate {
-			buckets = append(buckets, strings.TrimPrefix(s.Name, "KV_"))
-		}
-	}
-	did := []string{c.bucketsCreate(t, acc, buckets, 1)}
+	did := []string{c.bucketsCreate(t, acc, copiedBuckets(list), 1)}
 	var makers []run
-	for _, name := range append([]string{storesites.SessionListener}, r1...) {
+	for _, name := range append([]string{storesites.SessionListener}, switched...) {
 		p := processNamed(t, list, name)
 		makers = append(makers, run{process: p, settings: firstHubSettings(p), build: untagged})
 	}
@@ -298,12 +299,7 @@ func (c *cluster) fillFirst(t *testing.T, list storesites.List, acc *runAccount)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name := range c.streamsOf(t, acc) {
-		info, err := js.StreamInfo(name)
-		if err != nil {
-			t.Fatalf("read %s on %s: %v", name, acc.name, err)
-		}
-		cfg := info.Config
+	for name, cfg := range c.streamsOf(t, acc) {
 		changed := false
 		if cfg.Replicas >= 3 {
 			cfg.Replicas, changed = 2, true

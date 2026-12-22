@@ -31,7 +31,7 @@ func register(t *testing.T) storesites.List {
 }
 
 // builds are the two passes of each run: the untagged build the audit judges, then the storeaudit
-// build, which records each request's site (Decision 11).
+// build, which records each request's site.
 var builds = []build{untagged, storeaudit}
 
 // eachBuild runs each build of one process's run as a subtest named by the build, on a cluster of
@@ -105,12 +105,12 @@ func opensOf(list storesites.List, p string, run storesites.Settings) []storesit
 // last one moves every later test to another shard.
 
 // TestNoProcessMaySubscribeOnTheTargetsInboxes holds targetInbox to the release, without a hub: the
-// grant it renders for each process of R1 allows no subscription that a reply under targetInbox
-// matches, so no process gets an answer there, and the request subscriber, which leaves out each
-// request whose reply has it, leaves out no request of a process.
+// grant it renders for each process the variable switches allows no subscription that a reply
+// under targetInbox matches, so no process gets an answer there, and the request subscriber, which
+// leaves out each request whose reply has it, leaves out no request of a process.
 func TestNoProcessMaySubscribeOnTheTargetsInboxes(t *testing.T) {
 	list := register(t)
-	for _, name := range r1 {
+	for _, name := range switched {
 		p := processNamed(t, list, name)
 		grant := releaseGrant(t, identityOf(p, p.Settings))
 		if len(grant.Subscribe) == 0 {
@@ -273,11 +273,11 @@ func theMakersMakeEveryNeededStore(t *testing.T, name string) {
 }
 
 // missingMessages are the messages p with the variable gives each store it needs under run that is
-// missing (dispatch://INFRA-9444/spec, "The messages"), by store: bus.ErrBucketMissing's for a
-// copied bucket, and otherwise the error of a store the variable leaves unmade, which names the
-// variable's removal too where p makes the store with the variable unset. It fails t where the
-// repair the bus names for a store is not that of the store's maker in the register. A store an
-// operator step makes keeps the message of its own code, which names no repair, so it has none.
+// missing, by store: bus.ErrBucketMissing's for a copied bucket, and otherwise the error of a store
+// the variable leaves unmade, which names the variable's removal too where p makes the store with
+// the variable unset. It fails t where the repair the bus names for a store is not that of the
+// store's maker in the register. A store an operator step makes keeps the message of its own code,
+// which names no repair, so it has none.
 func missingMessages(t *testing.T, list storesites.List, p string, run storesites.Settings) map[string]string {
 	t.Helper()
 	unset := run.With(storesites.Settings{operatorMade: ""})

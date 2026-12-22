@@ -129,19 +129,16 @@ const appClientID = "Iv1.storeaudit"
 type launch struct {
 	name     string
 	process  storesites.Process
-	build    build
-	settings storesites.Settings
 	id       identity
 	binary   string
 	args     []string
 	env      map[string]string
 	fd       string
 	apiToken string
-	sites    string
 }
 
-// connection is what the rig gives a launch: the run's servers and token file, and Dispatch's
-// database and stand-in GitHub.
+// connectionSettings is what the rig gives a launch: the run's servers and token file, and
+// Dispatch's database and stand-in GitHub.
 type connectionSettings struct {
 	natsURLs   string
 	tokenFile  string
@@ -156,17 +153,18 @@ type connectionSettings struct {
 // newLaunch builds p's launch under run, the run's settings, in build b.
 func newLaunch(t *testing.T, p storesites.Process, run storesites.Settings, b build, conn connectionSettings) *launch {
 	t.Helper()
-	l := &launch{name: p.Name, process: p, build: b, settings: run, id: identityOf(p, run), apiToken: rand.Text()}
+	l := &launch{name: p.Name, process: p, id: identityOf(p, run), apiToken: rand.Text()}
 	l.binary = program(t, p.Command[0], b)
 	l.args = p.Command[1:]
+	var sites string
 	if b == storeaudit {
-		l.sites = conn.sitesFile
+		sites = conn.sitesFile
 	}
 	rig := map[string]string{
 		"NATS_URLS":                         conn.natsURLs,
 		"NATS_SERVICE_TOKEN_FILE":           conn.tokenFile,
 		"ENVOY_API_TOKEN":                   l.apiToken,
-		"ENVOY_STOREAUDIT_SITES":            l.sites,
+		"ENVOY_STOREAUDIT_SITES":            sites,
 		"DATABASE_URL":                      conn.database,
 		"DISPATCH_GITHUB_API_BASE":          conn.github,
 		"DISPATCH_LISTEN_HOST":              "127.0.0.1",

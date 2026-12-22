@@ -21,7 +21,6 @@ import (
 // siteRecord is one line of the storeaudit build's record file (internal/siterecord): a stream
 // request's callee, store and callers, outward from the callee's own frame.
 type siteRecord struct {
-	Time    int64  `json:"time_unix_nano"`
 	Package string `json:"package"`
 	Type    string `json:"type"`
 	Method  string `json:"method"`
@@ -76,7 +75,7 @@ func (r siteRecord) verbs() []storesites.Verb {
 }
 
 // unrecorded is each store request a server showed that no record holds: no record on that store
-// whose call can send that verb (Decision 4's cross-check, by store and verb, not by count).
+// whose call can send that verb (a cross-check by store and verb, not by count).
 func unrecorded(requested map[storeVerb]bool, records []siteRecord) []string {
 	var missing []string
 	for request := range requested {
@@ -165,19 +164,17 @@ func attribute(t *testing.T, list storesites.List, p storesites.Process, records
 			if len(candidates) == 0 {
 				continue
 			}
-			names, ordinals := sources.callsAt(pkg, frame.File, frame.Line)
+			ordinals := sources.callsAt(pkg, frame.File, frame.Line)
 			var found *storesites.Site
 			for i, site := range candidates {
-				name := calleeName(site.Call)
-				ordinal, calls := ordinals[name]
-				if calls && slices.Contains(names, name) && site.Ordinal == ordinal {
+				if ordinal, calls := ordinals[calleeName(site.Call)]; calls && site.Ordinal == ordinal {
 					found = &candidates[i]
 					break
 				}
 			}
 			if found == nil {
 				for i, site := range candidates {
-					if slices.Contains(names, calleeName(site.Call)) {
+					if _, calls := ordinals[calleeName(site.Call)]; calls {
 						found = &candidates[i]
 						break
 					}
@@ -197,13 +194,13 @@ type syntax struct {
 	files map[string]*ast.File
 }
 
-// callsAt answers the names of the calls on line of the file of package pkg named by path, and,
-// for each name, the ordinal of the first call of that name on the line among the calls of that
-// name in the declared function that holds the line, in source order.
-func (s *syntax) callsAt(pkg, path string, line int) ([]string, map[string]int) {
+// callsAt answers, for each name of a call on line of the file of package pkg named by path, the
+// ordinal of the first call of that name on the line among the calls of that name in the declared
+// function that holds the line, in source order.
+func (s *syntax) callsAt(pkg, path string, line int) map[string]int {
 	rel, ok := strings.CutPrefix(pkg, modulePath+"/")
 	if !ok {
-		return nil, nil
+		return nil
 	}
 	file := filepath.Join(moduleRoot, filepath.FromSlash(rel), filepath.Base(path))
 	parsed, ok := s.files[file]
@@ -212,7 +209,7 @@ func (s *syntax) callsAt(pkg, path string, line int) ([]string, map[string]int) 
 		s.files[file] = parsed
 	}
 	if parsed == nil {
-		return nil, nil
+		return nil
 	}
 	var holder *ast.FuncDecl
 	for _, decl := range parsed.Decls {
@@ -222,9 +219,8 @@ func (s *syntax) callsAt(pkg, path string, line int) ([]string, map[string]int) 
 		}
 	}
 	if holder == nil {
-		return nil, nil
+		return nil
 	}
-	var names []string
 	seen := map[string]int{}
 	ordinals := map[string]int{}
 	ast.Inspect(holder.Body, func(n ast.Node) bool {
@@ -250,12 +246,11 @@ func (s *syntax) callsAt(pkg, path string, line int) ([]string, map[string]int) 
 		}
 		if s.fset.Position(call.Pos()).Line <= line && line <= s.fset.Position(call.End()).Line {
 			if _, first := ordinals[name]; !first {
-				names = append(names, name)
 				ordinals[name] = seen[name]
 			}
 		}
 		seen[name]++
 		return true
 	})
-	return names, ordinals
+	return ordinals
 }
