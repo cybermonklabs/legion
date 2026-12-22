@@ -567,8 +567,7 @@ func retroStartedAt(t *testing.T, pool *pgxpool.Pool, key string) time.Time {
 	return *starts[len(starts)-1].StartedAt
 }
 
-// runRetroRow is one row of run_retros as SQL reads it: the record of one run of an issue, the one
-// source of whether the run started, whether it had its retro, and of the retro after its close.
+// runRetroRow joins a run's start with its task retro's start, open and end.
 type runRetroRow struct {
 	generation                               uint64
 	tree                                     string
@@ -583,12 +582,13 @@ type runRetroRow struct {
 // open is whether the row holds a retro after a close that has not ended.
 func (row runRetroRow) open() bool { return row.openedAt != nil && row.ended == nil }
 
-// runRetrosOf reads issue's rows of run_retros, newest run first. It reads the table through SQL,
-// not through the record's methods, so a row is judged by what the database holds.
+// runRetrosOf reads issue runs and their task retros directly from the database, newest run first.
 func runRetrosOf(t *testing.T, pool *pgxpool.Pool, issue string) []runRetroRow {
 	t.Helper()
-	rows, err := pool.Query(t.Context(), `select generation, tree, started_at, retro_started_at, opened_at, bound_at, agent, entry, ended_at, outcome, ended_by
-		from run_retros where issue = $1 order by generation desc`, issue)
+	rows, err := pool.Query(t.Context(), `select r.generation, r.tree, r.started_at, t.retro_started_at, t.opened_at, t.bound_at,
+		coalesce(t.agent, ''), coalesce(t.entry, 0), t.ended_at, coalesce(t.outcome, ''), coalesce(t.ended_by, '')
+		from run_retros r left join task_retros t on t.issue = r.issue and t.generation = r.generation
+		where r.issue = $1 order by r.generation desc, t.task`, issue)
 	if err != nil {
 		t.Fatalf("read the run_retros rows of %s: %v", issue, err)
 	}
@@ -952,17 +952,16 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r.person(t, "LEGION-209", "done")
 			assertRetroOwed(t, r.pool, "LEGION-209", 3, mark)
 		}},
-		row{"c8 a parent held before its retro for its children, a person's done", func(t *testing.T) {
+		row{"c8 a parent waiting before merge and retro for its child, a person's done", func(t *testing.T) {
 			r := newRetroRig(t)
 			r.root(t, phase.Admitted)
 			seedStepsPlan(t, r.pool, "LEGION-208", 1, "implementer", "reviewer")
-			r.member(t, heldParentChild, "LEGION-208", phase.Implementing, 43)
+			useDefaultPlanSource(t, r.pool, "LEGION-208", 1)
 			move(t, r.pool, r.engine, "LEGION-208", TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 			move(t, r.pool, r.engine, "LEGION-208", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+			r.member(t, heldParentChild, "LEGION-208", phase.Implementing, 43)
 			approveReview(t, r.pool, r.engine)
-			if held := issueRecord(t, r.pool, "LEGION-208"); !record.HeldForChildren(*held) {
-				t.Fatalf("the parent = %+v, want it held before its retro for its children", held)
-			}
+			assertTerminalChildrenWait(t, r.pool, r.engine, "LEGION-208", phase.Merging, record.TaskPlace{Kind: record.PlaceMerge}, heldParentChild)
 			mark := lastOutboxID(t, r.pool)
 			r.person(t, "LEGION-208", "done")
 			assertRetroOwed(t, r.pool, "LEGION-208", 1, mark)

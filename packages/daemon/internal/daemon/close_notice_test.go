@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -71,13 +72,13 @@ func (r *newsPathRig) markRunStarted(key string) {
 	})
 }
 
-// runRetroOf is the record of key's first run as the store holds it now, nil for none.
+// runRetroOf is the default task's retro of key's first run, nil for none.
 func (r *newsPathRig) runRetroOf(key string) *record.RunRetro {
 	r.t.Helper()
 	var run *record.RunRetro
 	r.inTx(func(tx pgx.Tx) error {
 		var err error
-		run, err = r.records.RunRetro(r.ctx, tx, key, 1)
+		run, err = r.records.RetroOfTask(r.ctx, tx, record.TaskRetroKey{Issue: key, Generation: 1, Task: stepplan.DefaultTask})
 		return err
 	})
 	return run
@@ -90,13 +91,21 @@ func (r *newsPathRig) runRetroOf(key string) *record.RunRetro {
 func (r *newsPathRig) openRetroBesideTheMerge(key string, agent claim.Token) {
 	r.t.Helper()
 	started := time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond)
+	retroKey := record.TaskRetroKey{Issue: key, Generation: 1, Task: stepplan.DefaultTask}
 	r.inTx(func(tx pgx.Tx) error {
-		if err := r.records.MarkRetroStarted(r.ctx, tx, key, 1, started); err != nil {
+		run, err := r.records.RunRetro(r.ctx, tx, key, 1)
+		if err != nil {
 			return err
 		}
-		return r.records.OpenRetroAfterClose(r.ctx, tx, key, 1, r.root, started, started.Add(workflow.RetroAfterCloseBound), agent, 0)
+		if run == nil || !run.RetroBesideMerge {
+			return fmt.Errorf("the run of %s = %+v, want a run that gives its retro beside the merge", key, run)
+		}
+		if err := r.records.MarkTaskRetroStarted(r.ctx, tx, retroKey, started); err != nil {
+			return err
+		}
+		return r.records.OpenTaskRetro(r.ctx, tx, retroKey, r.root, started, started.Add(workflow.RetroAfterCloseBound), agent, 0)
 	})
-	if run := r.runRetroOf(key); run == nil || !run.RetroBesideMerge || !run.Open() || run.Agent != agent {
+	if run := r.runRetroOf(key); run == nil || !run.Open() || run.Agent != agent {
 		r.t.Fatalf("the run of %s = %+v, want its retro open beside the merge by %s: the case's own premise", key, run, agent)
 	}
 }
@@ -243,7 +252,7 @@ func wantTurnStops(t *testing.T, body, key, status string, moved movedAt, retro 
 
 // toldTurnStops fails the test unless the close after mark wrote one role message to token's role
 // topic, which the outbox's run of the role messages publishes once, under its row's key
-// (record.OutboxKey), as the notice of key's move to status (wantTurnStops).
+// (record.OutboxPublishKey), as the notice of key's move to status (wantTurnStops).
 func (r *newsPathRig) toldTurnStops(mark closeMark, token claim.Token, key, status string, moved movedAt, retro bool) {
 	r.t.Helper()
 	rows := r.seenSince(mark.row, roleMessagesTo(token))
@@ -251,14 +260,15 @@ func (r *newsPathRig) toldTurnStops(mark closeMark, token claim.Token, key, stat
 		r.t.Fatalf("the role messages to %s since %s moved to %s = %+v, want one: the notice that the phase work of its turn stops",
 			token, key, status, rows)
 	}
+	want := rowKey(r.t, r.pool, rows[0].id)
 	r.run(ofKind(record.OutboxKindRoleMessage))
 	if still, attempts := r.still(rows[0]); still {
 		r.t.Fatalf("the notice's row %d is held on %d attempts after its run, want it finished", rows[0].id, attempts)
 	}
 	published := r.publishesTo(token)[mark.published:]
-	if len(published) != 1 || published[0].key != record.OutboxKey(rows[0].id) {
+	if len(published) != 1 || published[0].key != want {
 		r.t.Fatalf("the publishes to %s's role topic since %s moved to %s = %+v, want one, under the key of row %d (%s)",
-			token, key, status, published, rows[0].id, record.OutboxKey(rows[0].id))
+			token, key, status, published, rows[0].id, want)
 	}
 	wantTurnStops(r.t, published[0].message, key, status, moved, retro)
 }
@@ -504,7 +514,7 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 			if err := r.records.MarkRunStarted(r.ctx, tx, pathChild, 1, pathRoot, started, false); err != nil {
 				return err
 			}
-			return r.records.MarkRetroStarted(r.ctx, tx, pathChild, 1, started)
+			return r.records.MarkTaskRetroStarted(r.ctx, tx, record.TaskRetroKey{Issue: pathChild, Generation: 1, Task: stepplan.DefaultTask}, started)
 		})
 		applyFact(t, r.pool, "api", "restart-"+pathChild, intake.RestartPhase{Issue: pathChild, Role: claim.RoleImplementer}, r.engine)
 		turn := r.startedTurn(pathChild, claim.RoleImplementer, startOf(pathChild, claim.RoleImplementer, false))
@@ -570,7 +580,7 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 		if len(rows) != 1 {
 			t.Fatalf("the role messages to %s since the done = %+v, want the one notice", turn.token, rows)
 		}
-		key := record.OutboxKey(rows[0].id)
+		key := rowKey(t, r.pool, rows[0].id)
 
 		// The listener stores the first publish but answers 503 maybe_stored. The retry passes
 		// through the production HTTP publisher and is answered as a duplicate of that key.

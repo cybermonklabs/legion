@@ -188,22 +188,8 @@ func heldStepRole(ctx context.Context, store record.Store, tx pgx.Tx, s TaskScop
 	return roles[0], nil
 }
 
-// stopRefusal is the refusal of a stop of s's task where it stands (TaskScope.standsAt), and nil
-// where the stop's hold can stand there. No hold is from awaiting_person or awaiting_children: the
-// issues table refuses such a hold (issues_held_from_check). A root that waits on a person before
-// its first step stands in awaiting_person, and the table refuses a wait's columns outside it
-// (issues_awaiting_shape), so its task cannot stop there, and the owner changes it with a later
-// version of its plan, or stops it once the person has answered (TaskAwaitsPerson). The task of a
-// parent that waits in awaiting_children cannot stop there either (WAITING_ON_CHILDREN): the task
-// whose start the parent's wait holds stands there, whatever its other tasks do. The owner's
-// stop_task of a parent in awaiting_children is refused before it comes this far, with the open
-// children named (waitingRefusal), and its stop of the wait's owner while another task of the
-// parent runs ends the wait first (taskStopped), so this refusal, which reads no children, answers
-// a stop the daemon makes itself, which ends no wait: at its boot, a parent may wait there with no
-// child of it open, until the next admission pass takes it back (ReturnFromChildren). The stop's
-// hold is from the phase the task stands at, as stopTask writes it, and every other phase a task
-// of the workflow stands at is one a hold can be from, a held task's among them: the phase its
-// hold is from, or its retro for a parent held for its children.
+// A stop cannot write a hold from awaiting_person or awaiting_children: issues_held_from_check
+// refuses either phase. Discarding a saved child start clears the wait before reaching here.
 func stopRefusal(s TaskScope) *intake.Refusal {
 	at, issue, task := s.standsAt(), s.issue, s.walk.Task
 	if at == phase.AwaitingPerson {
@@ -284,7 +270,11 @@ func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, s TaskScope, end
 // task: no wait stands for either. A stop the request's rules refuse (requestRefusal), and a stop
 // the daemon makes itself (stopRefusal), end no wait.
 //
-// An issue whose group runs the project's default steps (groupOf, takesNoPlan) takes no stop of
+// A stop while a task of the issue verifies is refused before anything is written
+// (stopWhileVerifyingRefusal): its hold would leave the issue in held with its own state
+// verifying, where its close, its next change and a todo move nothing.
+//
+// An issue whose plan group runs the project's default steps takes no stop of
 // its tasks from its owner: the experiment decides how the issue is done. The stop is
 // answered PLAN_NOT_TAKEN before anything else is read, and the task goes on as it stood, so a
 // parent of such a group in awaiting_children is answered PLAN_NOT_TAKEN, not WAITING_ON_CHILDREN.
@@ -300,7 +290,7 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if takesNoPlan(group) {
+	if group.UsesDefaultPlan() {
 		return intake.Result{Refusal: intake.TaskNotStopped(issue.Key, group)}, nil
 	}
 	// The stopped task is read on its own scope (scopeOrNoPlan), whatever the plan's count of tasks;
@@ -317,9 +307,12 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 		}
 		return intake.Result{Refusal: intake.TaskNotFound(issue.Key, fact.Task, tasks)}, nil
 	}
+	if refusal, err := e.stopWhileVerifyingRefusal(ctx, tx, *issue, fact.Task); err != nil || refusal != nil {
+		return intake.Result{Refusal: refusal}, err
+	}
 	switch {
 	case !target.walk.Stored && beforeItsWork(*issue):
-		waiting, err := e.ownersPlanForFirstStep(ctx, tx, *issue)
+		waiting, err := e.storedPlanForFirstStep(ctx, tx, *issue, false)
 		if err != nil {
 			return intake.Result{}, err
 		}
@@ -386,6 +379,32 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	return intake.Result{}, e.notice(ctx, tx, issue.Key, notice)
 }
 
+// verifyingBlocksStop says whether a stop of a task of issue cannot stand because a task of issue
+// verifies (CoreEvents.TaskVerifies: its own state is verifying, and the task its verifying stands
+// over reads verifying). A stop taken then holds the issue in held with its own state verifying,
+// and in that phase nothing moves it: the close's read returns at once (closeChecksRead reads the
+// phase verifying), so does the judge of a next change (startChangeIfDue), and a todo releases no
+// stopped task while a task verifies (releaseHeldRoot). No task of the issue runs while its merged
+// work verifies; a version that adds a task opens its next change. It is the one read of that rule,
+// which both stop doors take: the owner's stop (stopWhileVerifyingRefusal, through taskStopped) and
+// the boot's stop of a task whose step no role may start (stopLostRoles).
+func (e *Engine) verifyingBlocksStop(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
+	if issue.OwnState != record.IssueVerifying {
+		return false, nil
+	}
+	return e.coreEvents.TaskVerifies(ctx, tx, issue.Key)
+}
+
+// stopWhileVerifyingRefusal is the refusal of the owner's stop of task of issue while a task of
+// issue verifies (verifyingBlocksStop), and nil where none does (intake.TaskWhileWorkVerifies).
+func (e *Engine) stopWhileVerifyingRefusal(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (*intake.Refusal, error) {
+	blocks, err := e.verifyingBlocksStop(ctx, tx, issue)
+	if err != nil || !blocks {
+		return nil, err
+	}
+	return intake.TaskWhileWorkVerifies(issue.Key, task), nil
+}
+
 // othersRun says whether a task of stored, the plan of the issue keyed key, other than task runs
 // (tasksPhaseBesides over the plan's walks with task left out), so that work, not the wait of
 // task, puts the issue where it stands (derivedStanding). A run with no plan rows has no other task.
@@ -418,9 +437,10 @@ func othersRun(key string, stored *record.StoredPlan, task string) bool {
 // Where its work ran (record.TaskPlace.Started) its pass is raised, so a completion of this run
 // takes a key of its own (the completion key names the task and its pass), and no pair, round or
 // hook is counted, since no step failed; a task stopped before its first step went out, and a new
-// task, keep their counts. Where a task it needs is not done, it waits at no act, its stop's reason
-// gone (moveTask), keeping its start's reason on its own row (waitAtNoAct); the reports it carries
-// stay on their own rows.
+// task, keep their counts. A task that stood at its merge leaves it whether it starts or waits, so
+// the open retro beside that merge ends first, as a restart (endRetroBesideMerge). Where a task it
+// needs is not done, it waits at no act, its stop's reason gone (moveTask), keeping its start's
+// reason on its own row (waitAtNoAct); the reports it carries stay on their own rows.
 // It starts when its needs are done (startReady); the issue stands where its tasks then put it
 // (putScope). Else it takes its branch (startTaskCopy: the one it was given at its first
 // start, or its first), the hold is cleared, the task runs at step 1 with its stop's reason gone
@@ -481,6 +501,14 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 			return err
 		}
 	}
+	// Before the needs are read: a task that waits for a need leaves its merge too, and must not
+	// wait at no act under an open run of that merge's retro.
+	from := s.standsAt()
+	if from == phase.Merging {
+		if err := e.endRetroBesideMerge(ctx, tx, issue, retroKeyOf(s), record.RetroEndRestart); err != nil {
+			return err
+		}
+	}
 	if !needsDone(s.plan, row) {
 		if _, err := e.waitAtNoAct(ctx, tx, &s, reason); err != nil {
 			return err
@@ -492,12 +520,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	if err := e.startTaskCopy(ctx, tx, &s); err != nil {
 		return err
 	}
-	from, first := s.standsAt(), steps[0]
-	if from == phase.Merging {
-		if err := e.endRetroAtReturn(ctx, tx, issue); err != nil {
-			return err
-		}
-	}
+	first := steps[0]
 	pull, err := e.startPull(ctx, tx, s, taskPull{})
 	if err != nil {
 		return err

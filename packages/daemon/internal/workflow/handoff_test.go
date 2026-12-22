@@ -626,7 +626,7 @@ func TestAHandoffCompletionsResultNamesTheStartItQueued(t *testing.T) {
 		want   []claim.Role
 		child  bool
 		busy   bool
-		held   bool
+		waits  bool
 		merged bool
 	}{
 		{name: "the planner queues the implementer", at: phase.Planning, role: claim.RolePlanner, want: []claim.Role{claim.RoleImplementer}},
@@ -635,8 +635,8 @@ func TestAHandoffCompletionsResultNamesTheStartItQueued(t *testing.T) {
 		{name: "a review round still waits", at: phase.Reviewing, role: claim.RoleReviewer},
 		{name: "a child architect revival is not the next worker", at: phase.Reviewing, role: claim.RoleReviewer, child: true},
 		{name: "the next step waits for its busy agent", at: phase.Planning, role: claim.RolePlanner, busy: true},
-		{name: "the parent is held before its merge", at: phase.Testing, role: claim.RoleTester, held: true},
-		{name: "a merged pull request skips the merger", at: phase.Retro, role: claim.RoleImplementer, merged: true},
+		{name: "the default task saves the retro start for its open child", at: phase.Testing, role: claim.RoleTester, waits: true},
+		{name: "a merged pull request skips the merger despite an open child", at: phase.Retro, role: claim.RoleImplementer, merged: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -647,22 +647,26 @@ func TestAHandoffCompletionsResultNamesTheStartItQueued(t *testing.T) {
 				seedIssuesArchitect(t, pool, key, "failed", "")
 			}
 			token := wakeTokenOf(t, key, tc.role)
-			if tc.held || tc.busy {
+			if tc.waits || tc.busy {
 				stepRoot(t, pool, tc.at)
 			} else {
 				seedAt(t, pool, reviveIssue(key, tc.at, PhaseStatus(tc.at)), tc.at)
 			}
-			if tc.held {
+			if tc.waits {
 				seedAt(t, pool, reviveIssue(reviveChild, phase.Implementing, "in_progress"), phase.Implementing)
 				seedKeyed(t, pool, key, 1,
 					keyedTask{id: "a", steps: []string{"implementer", "tester"}, state: record.TaskRunning, place: stepPlace(2)})
+				useDefaultPlanSource(t, pool, key, 1)
 				seedRunAt(t, pool, key, 1, stepPlace(2).StepPlace("a"), token,
 					record.RunEntry{Entry: 1}, stepClock, true)
 			}
 			if tc.busy {
+				// z, needing x and y and not started, is the plan's one task that no task needs,
+				// as intake requires (record.HoldPlanSinks).
 				seedKeyed(t, pool, key, 1,
 					keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
-					keyedTask{id: "y", steps: []string{"planner", "implementer:k"}, state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
+					keyedTask{id: "y", steps: []string{"planner", "implementer:k"}, state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
+					keyedTask{id: "z", steps: []string{"implementer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
 				seedRunAt(t, pool, key, 1, stepPlace(1).StepPlace("y"), token,
 					record.RunEntry{Entry: 1}, stepClock, true)
 			}
@@ -671,6 +675,7 @@ func TestAHandoffCompletionsResultNamesTheStartItQueued(t *testing.T) {
 			pr := record.PullRequest{Issue: key, Repo: "sjawhar/legion", Number: 42, Branch: run.Branch, State: record.PullRequestOpen, HeadSHA: headOne}
 			if tc.merged {
 				pr.State, pr.MergeSHA = record.PullRequestMerged, "merged"
+				seedMirrorChild(t, pool, reviveChild, "backlog", key)
 			}
 			seedPR(t, pool, pr)
 			row := record.PhaseRow{Issue: key, Role: tc.role, Claim: run.Claim,
@@ -707,11 +712,14 @@ func TestAHandoffCompletionsResultNamesTheStartItQueued(t *testing.T) {
 					t.Fatalf("next step = %+v, want it waiting for its busy agent", got)
 				}
 			}
-			if tc.held && issueAt(t, pool, key) != phase.Held {
-				t.Fatalf("parent stands in %s, want held before its merge", issueAt(t, pool, key))
+			if tc.waits {
+				assertTerminalChildrenWait(t, pool, engine, key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro}, reviveChild)
 			}
-			if tc.merged && issueAt(t, pool, key) != phase.Verifying {
-				t.Fatalf("merged issue stands in %s, want verifying with no merger start", issueAt(t, pool, key))
+			if tc.merged {
+				issue := issueOf(t, pool, engine, key)
+				if issue.Phase != phase.Verifying || issue.Hold != nil || issue.ChildrenWait != nil {
+					t.Fatalf("merged issue stands in %s with hold %+v and wait %+v, want verifying without a hold or wait", issue.Phase, issue.Hold, issue.ChildrenWait)
+				}
 			}
 		})
 	}

@@ -69,19 +69,13 @@ func (d *childrenListing) failLists() {
 	d.err = errors.New("Dispatch is restarting")
 }
 
-// The controller tick reads the children of each issue whose phases have started in every
-// project, so a child of another project, which sends this daemon no event, holds its parent as a
-// child of its own project does (record.ChildOpen): the tick writes its row of the copy with the
-// project and the parent Dispatch shows, and the same tick's admission pass moves the parent into
-// awaiting_children. The child's close, its move under another parent and its move to icebox each
-// reach the daemon at the next tick, which takes the parent back to testing (the start a held
-// accepting returns to). A failed list of the children ends nothing: the row and the wait stand,
-// and the tick logs one warning.
+// A saved default-task wait sees a child of another project through the controller's listing.
+// Reading the child's close, reparent or move to icebox returns the waiter to testing. A failed
+// list leaves both the mirrored child and its parent's wait in place.
 func TestControllerTickReadsChildrenOfAnotherProject(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// opened is a runtime of project LEGION whose one tick has read the child, open under the
-	// parent, and moved the parent into awaiting_children.
+	// Start with a saved wait, then let the controller discover the open child.
 	opened := func(t *testing.T) (*store.Pool, *childrenListing, *workflowRuntime) {
 		t.Helper()
 		pool := isolatedOutboxPool(t)
@@ -89,6 +83,7 @@ func TestControllerTickReadsChildrenOfAnotherProject(t *testing.T) {
 		client.serveChild("in_progress", acceptingParent, 1)
 		w := tickRuntimeIn(t, pool, client, "LEGION")
 		seedAcceptingParent(t, pool)
+		putSavedParentWait(t, pool, acceptingParent, otherProjectChild, phase.Accepting)
 
 		w.applyControllerTick(ctx, time.Now())
 
@@ -96,7 +91,7 @@ func TestControllerTickReadsChildrenOfAnotherProject(t *testing.T) {
 			t.Fatalf("the copy holds %s as %+v (held %v), want the tick's reading: project %s, in_progress under %s at 1", otherProjectChild, row, held, otherProject, acceptingParent)
 		}
 		if got := recordOf(t, pool, record.NewStore(), acceptingParent); got.Phase != phase.AwaitingChildren {
-			t.Fatalf("%s after the tick = %s, want awaiting_children: %s, its child of another project, is open", acceptingParent, got.Phase, otherProjectChild)
+			t.Fatalf("%s after the tick = %s, want the saved wait kept on %s from another project", acceptingParent, got.Phase, otherProjectChild)
 		}
 		return pool, client, w
 	}

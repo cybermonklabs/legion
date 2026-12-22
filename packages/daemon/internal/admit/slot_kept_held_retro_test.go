@@ -1,9 +1,11 @@
 package admit
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -12,9 +14,9 @@ import (
 )
 
 // TestAHoldBeforeTheRetroTakesASlotOnlyWhereTheRetroMayStart checks that a parent's real
-// approval frees its slot while a working child holds it before its retro. The child's close
-// restores a bound parent's slot in the same fact that starts its retro. A parent left held
-// by the earlier rule starts its retro on the same close, but does not take or wait for a slot.
+// approval frees its slot while a working child holds its default task's retro start. The
+// child's close restores a bound parent's slot in the same fact that starts its retro. An
+// approval made under the earlier slot rule starts the retro on the same close without a slot.
 //
 // Two issues whose work came back compete for the slots the hold and the close free: the first
 // takes the slot the parent's hold gave back, and the second stands in the line ahead of the
@@ -29,7 +31,7 @@ func TestAHoldBeforeTheRetroTakesASlotOnlyWhereTheRetroMayStart(t *testing.T) {
 		bound bool
 	}{
 		{"a current approval restores the slot when the child leaves", true},
-		{"a hold from the earlier release starts without a slot", false},
+		{"an approval under the earlier slot rule starts without a slot", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -37,6 +39,7 @@ func TestAHoldBeforeTheRetroTakesASlotOnlyWhereTheRetroMayStart(t *testing.T) {
 			const parent, child = "LEGION-610", "LEGION-611"
 			parentSlot := reviewedRoot(t, pool, parent, 0)
 			seedKeptSlotPlan(t, pool, parent, 2, "implementer", "reviewer")
+			useDefaultPlanSource(t, pool, parent, 1)
 			midPhaseChild(t, pool, parent, child, phase.Implementing, "in_progress")
 			seedMirrorChild(t, pool, child, "in_progress", parent)
 			childSlot := record.Slot{Issue: child, Index: 1, AdmittedAt: keptAdmittedAt}
@@ -52,10 +55,10 @@ func TestAHoldBeforeTheRetroTakesASlotOnlyWhereTheRetroMayStart(t *testing.T) {
 				writer = earlierSlotAdmission(2)
 			}
 			pwApplied(t, pool, writer, "github", "approval-of-parent", pwReview("APPROVED", "the change is right"))
-			assertHeldForChildren(t, pool, parent, "after the approving fact")
+			assertRetroWait(t, pool, parent, child, "after the approving fact")
 			assertSlots(t, pool, []record.Slot{childSlot})
 			tick(t, pool, admission, "pass-while-child-works")
-			assertHeldForChildren(t, pool, parent, "after another pass with its child still working")
+			assertRetroWait(t, pool, parent, child, "after another pass with its child still working")
 			assertSlots(t, pool, []record.Slot{childSlot})
 
 			const first, second = "LEGION-620", "LEGION-621"
@@ -66,7 +69,7 @@ func TestAHoldBeforeTheRetroTakesASlotOnlyWhereTheRetroMayStart(t *testing.T) {
 			}
 			competing(t, pool, second)
 			tick(t, pool, admission, "pass-at-a-full-cap")
-			assertHeldForChildren(t, pool, parent, "with the cap full and its child still working")
+			assertRetroWait(t, pool, parent, child, "with the cap full and its child still working")
 			heldWithNoSlot(t, pool, second)
 
 			pwApplied(t, pool, admission, "dispatch", "last-child-done", intake.DispatchIssue{
@@ -75,6 +78,9 @@ func TestAHoldBeforeTheRetroTakesASlotOnlyWhereTheRetroMayStart(t *testing.T) {
 			// No tick here: a lane can read the start as soon as the child's close commits.
 			standsIn(t, pool, child, phase.Done, "the last child left the workflow")
 			assertRetroStarted(t, pool, parent, "when its child left")
+			if got := issue(t, pool, parent); got.ChildrenWait != nil {
+				t.Fatalf("%s after its retro started has wait %+v, want none", parent, got.ChildrenWait)
+			}
 			id, _ := keptWorkerStart(t, pool, parent, claim.RoleImplementer)
 			if tc.bound {
 				keptAdmittedNow(t, pool, parent)
@@ -94,5 +100,23 @@ func TestAHoldBeforeTheRetroTakesASlotOnlyWhereTheRetroMayStart(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func assertRetroWait(t *testing.T, pool *pgxpool.Pool, parent, child, when string) {
+	t.Helper()
+	got := issue(t, pool, parent)
+	wait := got.ChildrenWait
+	if got.Phase != phase.AwaitingChildren || got.Hold != nil || wait == nil || wait.Start != phase.Retro ||
+		!slices.Equal(wait.Children, []string{child}) {
+		t.Fatalf("%s %s = phase %s, hold %+v, wait %+v; want awaiting_children holding retro for %s", parent, when, got.Phase, got.Hold, wait, child)
+	}
+	plan := storedPlanAt(t, pool, parent, got.Generation)
+	if plan == nil || len(plan.Tasks) != 1 || plan.Tasks[0].ID != wait.Owner || plan.Tasks[0].State != record.TaskRunning ||
+		plan.Tasks[0].HoldReason != "" || plan.Tasks[0].Place != (record.TaskPlace{Kind: record.PlaceRetro}) {
+		t.Fatalf("%s %s has plan %+v, want the wait's owner %s running at retro without a legacy hold", parent, when, plan, wait.Owner)
+	}
+	if n := phaseStarts(t, pool, parent, claim.RoleImplementer, phase.Retro); n != 0 {
+		t.Fatalf("%s %s started its retro %d times, want none yet", parent, when, n)
 	}
 }

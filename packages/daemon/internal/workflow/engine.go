@@ -67,6 +67,11 @@ type Config struct {
 	// in an engine built without it, judges every owner whose report explains no wait silent at
 	// the fire.
 	WorkerSilence time.Duration
+	// LaunchFailureLimit is the deployment's `launch_failure_limit` (config.Config.LaunchFailureLimit):
+	// the number of times the sessions of one run of a step may end, whenever each ended, before the
+	// workflow core owes that step's entry no more (the core's worker_lost). Zero takes the
+	// shipped 3 (launchFailureLimit).
+	LaunchFailureLimit int
 	// ProductionCheckBound is how long a production check runs from its opening before its last
 	// look (config.Config.ProductionCheckBound, `production_check_hours`): the check's bound_at is
 	// its open plus this. Zero takes the shipped 14 days.
@@ -359,9 +364,20 @@ func (e *Engine) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 }
 
 func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
-	// An architect's request is judged again on the record as the fact reads it before its
-	// handler runs (requestRefusal); its refusal writes nothing and is left unspent.
+	// An architect's request is judged again on the record as the fact reads it before anything
+	// else (requestRefusal); its refusal writes nothing and is left unspent. It comes first so that
+	// a request whose architect no longer owns the issue, or whose generation the issue has left, is
+	// answered that, and is never answered the hold below, whose words name the plan's tasks. The
+	// architect's move back names no generation here: the workflow core fences its generation and
+	// run (BACKWARD_STALE_GENERATION, BACKWARD_STALE_ENTRY), and the core steps nothing of a held
+	// issue, so a stale move back of a held issue is answered the hold.
 	if refusal, err := e.requestRefusal(ctx, tx, fact); err != nil || refusal != nil {
+		return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
+	}
+	// An agent's call on an issue held for its plan's unrecorded needs is refused before
+	// any handler writes (sinksHeldCall), unspent, so the same call is judged again once the version
+	// that ends the hold is registered.
+	if refusal, err := e.sinksHeldCall(ctx, tx, fact); err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
 	}
 	switch fact := fact.(type) {
@@ -563,36 +579,29 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 var binaryUnits = []string{"KiB", "MiB", "GiB", "TiB", "PiB", "EiB"}
 
 // acceptanceHolds is the texts of each hold acceptanceHeld answers, by its code: the one place a
-// hold's words are written, which its refusals (acceptanceHold.refusal), the words naming what
-// holds a parent before its retro (acceptanceHold.holding) and that parent's retro-held notice
+// hold's words are written, which close_root's refusal (acceptanceHold.refusal), the words naming
+// what holds a parent before its retro (acceptanceHold.holding) and that parent's retro-held notice
 // (retroHeldNotice) all read. So a hold added to acceptanceHeld is written here for each of them,
-// which TestEveryAcceptanceHoldRefusesBothActs holds every entry to, and one the table misses for
-// an act still refuses that act (acceptanceHold.refusal).
+// which TestEveryAcceptanceHoldRefusesTheClose holds every entry to, and one the table misses the
+// close text of still refuses the close (acceptanceHold.refusal). The sign-off's texts are the
+// workflow core's (its signOffHoldWords).
 var acceptanceHolds = map[string]holdTexts{
 	signOffChildInWorkflow: {
-		holding: beneathHolding,
-		refusals: map[architectAct]string{
-			actSignOff:   "%[1]s is not accepted while " + beneathHolding + ": %[2]s. " + beneathAccepted + ", on a head that need not carry its children's merges, once each check a role runs has a pass at that head whose observed line names a base commit that carries every needed child's merge. Run each one to done: unless the pull request of %[1]s has merged, the next admission pass moves it to awaiting_children, and once no child under it is open it goes back by itself to the start it held%[3]s; otherwise sign off again. " + endChildrenFirst("acceptance"),
-			actCloseRoot: "%[1]s is not closed while " + beneathHolding + ": %[2]s. Closing it would linger the tree and stop them mid-turn. Close the tree again when each of them has left the workflow. " + endChildrenFirst("close"),
-		},
-		retro:      beneathAccepted + ". Run each one to done, or end it.",
+		holding:    beneathHolding,
+		close:      "%[1]s is not closed while " + beneathHolding + ": %[2]s. Closing it would linger the tree and stop them mid-turn. Close the tree again when each of them has left the workflow. " + endChildrenFirst("close"),
+		retro:      "A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done, or end it.",
 		childRules: true,
 	},
 	signOffRestingRoot: {
 		holding: restingHolding,
-		refusals: map[architectAct]string{
-			actSignOff:   "%[1]s is not accepted while " + restingHolding + ": %[2]s. " + restingAcceptedAfter + " Sign off again once each one is done or out of the workflow",
-			actCloseRoot: "%[1]s is not closed while " + restingHolding + ": %[2]s. " + restingAfter + " closes after them. " + restingTreeMover + " Close the tree again once each one is done or out of the workflow",
-		},
-		retro: restingAcceptedAfter,
+		close:   "%[1]s is not closed while " + restingHolding + ": %[2]s. " + restingAfter + " closes after them. " + restingTreeMover + " Close the tree again once each one is done or out of the workflow",
+		retro:   restingAfter + " is accepted after them. " + restingTreeMover,
 	},
 	signOffChildOpen: {
 		holding: openChildHolding,
-		refusals: map[architectAct]string{
-			actSignOff:   "%[1]s is not accepted while " + openChildHolding + ": %[2]s. " + childrenAcceptedAfter + " Unless the pull request of %[1]s has merged, the next admission pass moves it to awaiting_children, and once no child under it is open it goes back by itself to the start it held%[3]s; otherwise sign off again. " + ownTreeChildMover + " " + endChildrenFirst("acceptance"),
-			actCloseRoot: "%[1]s is not closed while " + openChildHolding + ": %[2]s. A parent closes after its children, and a child that was never released holds the close until it is done or in icebox: close the tree again once none of them is open. " + otherProjectChild + " " + ownTreeChildMover + " " + endChildrenFirst("close"),
-		},
-		retro:      childrenAcceptedAfter + " " + ownTreeChildMover,
+		close:   "%[1]s is not closed while " + openChildHolding + ": %[2]s. A parent closes after its children, and a child that was never released holds the close until it is done or in icebox: close the tree again once none of them is open. " + otherProjectChild + " " + ownTreeChildMover + " " + endChildrenFirst("close"),
+		retro: "A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released. " +
+			otherProjectChild + " " + ownTreeChildMover,
 		childRules: true,
 	},
 }

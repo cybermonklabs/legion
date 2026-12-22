@@ -70,7 +70,7 @@ func secondsInterval(d time.Duration) string {
 
 // RetroWakeHoldsSQL is the predicate of a tree whose root's architect takes the wake of a retro's
 // finding, over root, an SQL expression of the tree root's key, and now, one of the moment it is
-// read at: a retro after the close of an issue of the tree is open (run_retros: opened, not ended),
+// read at: a retro of a task in the tree is open (task_retros: opened, not ended),
 // or one ended no earlier than RetroWakeWindow before now. It holds in a tree past its linger too:
 // the end of such a tree's last retro leaves its close until that hour has passed (the workflow's
 // closeTreeAfterRetros), so the architect a finding wakes there runs in the lifecycle the retro
@@ -82,7 +82,7 @@ func secondsInterval(d time.Duration) string {
 // holds the root's pod for the architect so woken (store's retroHoldsPod). The store reads now as
 // its own clock (now()); the record's read is given the caller's.
 func RetroWakeHoldsSQL(root, now string) string {
-	return `exists (select 1 from run_retros rw where rw.tree = ` + root + ` and rw.opened_at is not null
+	return `exists (select 1 from task_retros rw where rw.tree = ` + root + ` and rw.opened_at is not null
 		and (rw.ended_at is null or rw.ended_at >= ` + now + ` - ` + string(retroWakeInterval) + `))`
 }
 
@@ -672,7 +672,7 @@ type IdleView struct {
 	WorkspaceCheckQueued bool
 	// Declined is the idle release the daemon last declined for this issue, and the zero
 	// IdleDecline where none stands: the release's check read the workspace and found work that no
-	// branch or tag on origin holds on a working copy or a local bookmark, or could not read it
+	// branch or tag on origin holds, or could not read the workspace
 	// (store's idle_release_declines). The rules keep the pod under that reason while the decline
 	// stands (IdleDecline.Stands, HoldsUnpushedWork), so a pass neither marks a release nor asks
 	// the pod again while nothing it reads has changed.

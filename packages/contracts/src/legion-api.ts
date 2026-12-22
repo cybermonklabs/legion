@@ -75,12 +75,12 @@ export const LegionInstant = timestamp.regex(
  * the role working it: `workers` is keyed by role, each of `LEGION_ROLES`, a role of the
  * deployment or a role of the issue's plan. `awaiting_person` is a root that keeps its admission
  * slot while its architect waits on a person's answer (`waitingOn` on the issue record).
- * `awaiting_children` is a parent that an open Dispatch child of it holds: no phase of a parent
- * starts while such a child stands under it, so the daemon moved it here in place of a phase
- * start, or stopped its phase under way. It keeps no slot, shows `in_progress`, and comes back to
- * the start it held when no open child is left, a held `testing`, `reviewing` or `accepting`, or a
- * held `step` after the implementer's, as the first step of its walk after the implementer's
- * (`testing` on the default steps) unless its pull request merged meanwhile. `step` runs each step
+ * `awaiting_children` means the default task has a start held for its open children. The issue
+ * keeps no slot and shows `in_progress`.
+ * A held retro or merge starts where it waited. For a held test, review or acceptance, it
+ * returns to the first step after implementation unless its pull request merged.
+ * Filing a child does not cancel a start already queued or interrupt a running step.
+ * `step` runs each step
  * of a role the deployment or the issue's plan defines, which the issue names in `stepRole` (the
  * deployment roles' contract entry). `accepting` is the architect's acceptance, where the issue's
  * task places its `acceptance:owner` step (in the default steps, between the reviewer's approval
@@ -1320,9 +1320,13 @@ const legionIssue = z.object({
    * the controller; and from contract 219 `task-stopped` once its owner stopped its task with
    * stop_task, and `children` while a parent whose task's last step is not the owner's acceptance
    * waits, before its retro, for the issues beneath it, the roots that rest on its approval or its
-   * open Dispatch children. A caller whose contract (the one it states, else its pod's
-   * lowest) is below 219 is served an issue held for either of those two with no `holdReason`
-   * (the daemon's value strip `withoutUnadmittedHoldReason`). `heldFrom` beside it is the phase
+   * open Dispatch children; and from the plan-sinks-hold entry `plan-sinks` while its change has
+   * not merged and its plan has two or more tasks with every stored needs array empty (and no one
+   * of them at its merge with every other done), which no writer of this release stores, until
+   * its architect registers a version that records them. A caller whose contract (the one it states,
+   * else its pod's lowest) is below the contract a reason arrived at is served an issue held for
+   * it with no `holdReason` (the daemon's value strip `withoutUnadmittedHoldReason`). `heldFrom`
+   * beside it is the phase
    * the hold took the issue out of, and is absent for an issue that is not held and for a hold
    * whose origin the record does not know: a hold an earlier release left with no phase, which
    * the daemon keeps unknown rather than naming a phase for it. The linger suppression is
@@ -1333,7 +1337,7 @@ const legionIssue = z.object({
    * stopped wherever the record knows it, whatever its tree is doing. A caller in a pod whose
    * plugin declares a contract below 75 is served every issue without `heldFrom` (the daemon's
    * `withoutRecordFields`), so every reader takes it as optional. */
-  holdReason: z.enum(["escalated", "task-stopped", "children"]).optional(),
+  holdReason: z.enum(["escalated", "task-stopped", "children", "plan-sinks"]).optional(),
   heldFrom: z.enum(LEGION_WORKFLOW_PHASES).optional(),
   /** When this root's linger runs out, absent for every issue that is not a lingering root:
    * only a root carries a linger, and a re-admission or a request on the root clears it. It is
@@ -1640,7 +1644,8 @@ const legionBlockedIssue = z.object({
 });
 
 /**
- * `record.HeldReason` — the words of `admission.held`, in `record.HeldReasons`' order.
+ * `admission.held` reasons in the daemon's order. The reader also accepts `accepted_ancestor`
+ * from older daemons that held a child after its ancestor signed off.
  * `children_before_retro` and `task_stopped` came with contract 219; a caller below it is served
  * each such row as `unclassified` with no `heldBy` (the daemon's value strip
  * `withoutUnadmittedHeldWords`). `awaiting_children` came with entry 20261125161152 (gate-basis); a caller below it is
@@ -2288,15 +2293,26 @@ export const LegionObservedStateResponse = z.object({
 export type LegionObservedState = z.output<typeof LegionObservedStateResponse>;
 
 /** The fields a state event's change names (the `state_change` outbox payload of
- * `packages/daemon/internal/record/outbox_dispatch.go`), each one Dispatch observes of an issue:
+ * `packages/daemon/internal/record/outbox_dispatch.go`): each one Dispatch observes of an issue,
  * its phase, its tree, its admission slot, what it waits on from a person, one role's claim, and
  * the role of its running step at `step` or held from it (`stepRole`, a role the deployment
- * defines). */
-const LEGION_STATE_FIELDS = ["phase", "tree", "slot", "waitingOn", "claim", "stepRole"] as const;
+ * defines); and `designGate`, whether one step of the issue's design gate stands open
+ * (`record.GateOpen`), which Dispatch does not observe and the lane carries for a reader that keeps
+ * its history, so that each opening and closing of a gate has a time. */
+const LEGION_STATE_FIELDS = [
+  "phase",
+  "tree",
+  "slot",
+  "waitingOn",
+  "claim",
+  "stepRole",
+  "designGate",
+] as const;
 
 /** Each field's value as the state route serves it at that issue (`legionIssue`): the phase, the
  * key of the tree's root, the slot's index, the `waitingOn` view, the claim's state, and the
- * running step's role. */
+ * running step's role; and a step's design-gate answer, `open` or `closed`, of which the route
+ * serves no member of its own. */
 const legionStateFieldValues = {
   phase: z.enum(LEGION_PHASES),
   tree: issueKey,
@@ -2304,11 +2320,12 @@ const legionStateFieldValues = {
   waitingOn: legionWaitingOn,
   claim: z.enum(LEGION_CLAIM_STATES),
   stepRole: stepRole,
+  designGate: z.enum(["open", "closed"]),
 } satisfies Record<(typeof LEGION_STATE_FIELDS)[number], z.ZodType>;
 
 /** A change's `old` or `new`: a value of one of the fields, or `null` where the issue holds
- * none — no tree, no slot, no wait, no claim, no running step of a role of the deployment — and as
- * `old` on the issue's first write. */
+ * none — no tree, no slot, no wait, no claim, no running step of a role of the deployment, no gate
+ * row of the step — and as `old` on the issue's first write, or on a step's first registration. */
 const legionStateValue = z
   .union([
     legionStateFieldValues.phase,
@@ -2317,16 +2334,19 @@ const legionStateValue = z
     legionStateFieldValues.waitingOn,
     legionStateFieldValues.claim,
     legionStateFieldValues.stepRole,
+    legionStateFieldValues.designGate,
   ])
   .nullable();
 
 /** One field a write moved, from `old` to `new`, each a value of that field. A `claim` change
  * names the claim's role, one of Legion's six or a role of the deployment (`stepRole`'s grammar),
- * and a change of any other field names none. */
+ * a `designGate` change names the gate's step (`DESIGN_GATE_STEPS`), and a change of any other
+ * field names neither. */
 const legionStateChange = z
   .object({
     field: z.enum(LEGION_STATE_FIELDS),
     role: stepRole.optional(),
+    step: legionDesignStep.optional(),
     old: legionStateValue,
     new: legionStateValue,
   })
@@ -2336,6 +2356,13 @@ const legionStateChange = z
         code: "custom",
         path: ["role"],
         message: "a claim change names its role, and a change of any other field names none",
+      });
+    }
+    if ((change.step !== undefined) !== (change.field === "designGate")) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["step"],
+        message: "a designGate change names its step, and a change of any other field names none",
       });
     }
     for (const side of ["old", "new"] as const) {
@@ -3004,10 +3031,13 @@ export const LegionPodUpdateResponse = z.object({
 });
 
 /** `api.ControllerNoticeRequest`, the controller reading back one of its daemon notices: its
- * grant, and `key`, the outbox key the notice's Envoy delivery names (`legion-outbox:<id>`). It
- * takes a controller grant alone (`CONTROLLER_REQUIRED`); a key that is no outbox key is
- * `INVALID_KEY`, and one under which the daemon published no notice to this project's controller,
- * or no longer keeps one past its retention, is `NOTICE_NOT_FOUND` (404). */
+ * grant, and `key`, the outbox key the notice's Envoy delivery names (`legion-outbox:<id>:<created_at>`,
+ * the row's id and its created_at in microseconds since the epoch, entry 20261219111956
+ * (controller-notice-key); a release before published `legion-outbox:<id>`, which the route still
+ * reads as the row of that id). It takes a controller grant alone (`CONTROLLER_REQUIRED`); a key
+ * that is no outbox key is `INVALID_KEY`, and one under which the daemon published no notice to
+ * this project's controller, one that names the row's id with another created_at, or one it no
+ * longer keeps past its retention, is `NOTICE_NOT_FOUND` (404). */
 export const LegionControllerNoticeRequest = z.strictObject({
   grantId: nonEmptyString,
   key: nonEmptyString,
@@ -3873,24 +3903,22 @@ export const LegionStallStoppedRequest = z.strictObject({
  * where the architect no longer owns the issue (`ISSUE_NOT_OWNED`, or `ISSUE_OUTSIDE_TREE` once
  * the issue left its tree), where the run of the issue it read has ended
  * (`SIGNOFF_STALE_GENERATION`), and where the run of `accepting` it read has ended
- * (`SIGNOFF_STALE_ENTRY`). Since
- * contract 51 it is also refused while an issue beneath that one is still in the workflow and
- * not in `verifying` (`SIGNOFF_CHILD_IN_WORKFLOW`, naming them): children are accepted and merged
- * before their parent, since a parent is accepted only once no issue beneath it is still in the
- * workflow and not in `verifying` (dispatch://INFRA-980), and it is accepted on a head that need
- * not carry their merges once its checks pass on a base commit that carries them
- * (dispatch://INFRA-3320 R14). Since entry 20261125161152
- * (gate-basis) it is refused after that while a root whose design-gate step rests on the issue's approval is
- * still in the workflow (`SIGNOFF_RESTING_ROOT_IN_WORKFLOW`, naming each), and last while a
- * Dispatch child of the issue is open (`SIGNOFF_CHILD_OPEN`, naming each with its Dispatch
- * status): the daemon answers the first of the three that holds (dispatch://INFRA-3320, R8). On an
+ * (`SIGNOFF_STALE_ENTRY`).
+ * Open children and issues beneath it can hold the default task's sign-off
+ * (`SIGNOFF_CHILD_OPEN` and `SIGNOFF_CHILD_IN_WORKFLOW`). They do not hold tasks in the owner's
+ * plan that do not use them. A root whose design-gate step rests on the issue's approval and is
+ * still in the workflow can hold sign-off (`SIGNOFF_RESTING_ROOT_IN_WORKFLOW`). On an
  * issue in `awaiting_children` it is refused `WAITING_ON_CHILDREN`, naming its open Dispatch
  * children and the start it holds, before any of those (R11). `task` names the task of the
  * issue's plan it accepts (entry 20261130093045, owner-acts-task): a sign-off that names none is
  * of the one task at `accepting`, and the daemon answers `409 TASK_REQUIRED`, naming the tasks,
  * where two or more tasks of the issue each have a step that started and has not ended (entry
  * 20261214162916, open-steps-task-required) or two or more stand at `accepting`, and
- * `409 TASK_NOT_AT_PHASE` for a named task that does not stand there. A sign-off that accepts
+ * `409 TASK_NOT_AT_PHASE` for a named task that does not stand there. Since entry 20261219113849
+ * (signoff-joined-head) a task at `accepting` that still waits for the join of its needs is refused
+ * `409 SIGNOFF_JOIN_WAITING`, changing nothing: the architect signs it off once that join lands; and
+ * a task that implements nothing, where neither the step before the acceptance nor its pull
+ * request names a head, is signed off on the head it joined. A sign-off that accepts
  * the issue writes `retro` in Dispatch before the daemon records it, and the daemon records nothing
  * where that write is refused or not made: `409 SIGNOFF_CHILD_OPEN`, `409 ISSUE_CHANGED`,
  * `500 RECORD_UNAVAILABLE`, or a `502` that carries `DISPATCH_FAILED` or Dispatch's own code. The
@@ -3981,7 +4009,9 @@ export const LegionPlanRegisterRequest = z.strictObject({
  * (`ISSUE_OUTSIDE_TREE`), a stop of a run of the issue that ended before the daemon applied it
  * (`TASK_STALE_GENERATION`), a stop of a root that waits on a person before its first step
  * (`TASK_AWAITING_PERSON`), which a later version of the plan changes, or which stops once the
- * person has answered, every task of an issue whose experiment's group runs the project's
+ * person has answered, since entry 20261220224631 (merged-work-verifies) a stop of a task of an
+ * issue whose merged work verifies (`MERGED_WORK_VERIFIES`), where no task runs and a later version
+ * that adds a task opens the issue's next change, every task of an issue whose experiment's group runs the project's
  * default steps, since its owner stops none of its tasks (`PLAN_NOT_TAKEN`, contract 220), and,
  * since entry 20261125161152 (gate-basis), a stop of a parent that waits in `awaiting_children` on its open Dispatch
  * children (`WAITING_ON_CHILDREN`, naming them and what the architect can do about each). A stop
@@ -3995,7 +4025,8 @@ export const LegionTaskStopRequest = z.strictObject({
 
 /** `api.DefectReportRequest`, report_defect (the defect-calls entry): a defect of the change of
  * `issue`, found once its task's last step passed, `defect` being what is wrong with its evidence,
- * `head` the 40-character lower-case head of the pull request when the role saw it, and `check`
+ * `head` the whole commit id of the pull request's head when the role saw it (COMMIT_ID_PATTERN,
+ * either length from the sha256-defect-heads entry on), and `check`
  * the block id of the issue's check the defect is about, where it is about one. The implementer
  * in retro, the merger in merging and in verifying until its completion lands, and the owning
  * architect from retro on send it, before the merge as after it; it moves no phase and completes

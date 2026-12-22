@@ -4,10 +4,10 @@ import Cores.Acceptance.Workflow.Transport
 /-!
 # Acceptance: a valid report at a stuck review round that forges the reviewer's approval is refused
 
-doc.go rule 17 says the row "takes r's Claim, Commit, Verdict, Summary, Record, Version, Body, Session and
-FailedTasks"; a report never writes the row's review `Decision` (that is GitHub's review, read in by other facts), and
-a stuck round's settle only marks a decision told or drops its Deferred (doc.go lines 736-746). `StuckOutcome`, clause 19
-of `ValidReportAdvances`, states that frame (`RowsMarked`, `StuckMarked`).
+doc.go rule 17 says the row "takes r's Claim, Commit, Verdict, Summary, Record, Version, Body, Session and FailedTasks";
+a report never writes the row's review `Decision` (that is GitHub's review, read in by other facts), and a stuck round's
+settle only marks a decision told or drops its Deferred (doc.go "The review round", settled by the reviewer's
+completion). `StuckOutcome`, clause 19 of `ValidReportAdvances`, states that frame (`RowsMarked`, `StuckMarked`).
 
 `broken` is `Workflow.step` except on one input: the reviewer's valid report at the undecided round of
 `Witness.reviewing default` (stuck undecided, no plan attestation). It takes the report as the copy does and then writes
@@ -54,7 +54,8 @@ theorem refutes : ¬ ValidReportAdvances broken := by
   unfold ValidReportAdvancesAt at hc
   rw [hb] at hc
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, c19, -⟩ := hc
-  obtain ⟨-, -, -, -, -, L, rows, linked, hs, hrows, -⟩ := (c19 case_facts.1 case_facts.2.1).1 case_facts.2.2.1
+  obtain ⟨-, -, -, -, -, L, rows, linked, hs, hrows, -⟩ :=
+    (c19 case_facts.1 case_facts.2.1).1 case_facts.2.2.1 (by decide +kernel) (by decide +kernel)
   have hr : forge (step s0 e0).1.rows = rows := congrArg State.rows hs
   obtain ⟨hmem, hnot, hunmarked⟩ := forged_facts
   rcases hrows.1 forged (hr ▸ hmem) with h1 | ⟨d, hd, hm⟩

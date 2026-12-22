@@ -345,7 +345,7 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 		startedAgain(t, cfg, rt, kept, before, "the backward move into the worker's phase")
 	})
 
-	t.Run("the held phase's retry", func(t *testing.T) {
+	t.Run("the operator's retry of the phase's worker", func(t *testing.T) {
 		pool, cfg, o, rt := startedAgainDaemon(t)
 		project, err := claim.ProjectToken(cfg.Project)
 		if err != nil {
@@ -363,11 +363,11 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 
 		before := stopTheWorker(t, pool, rt, d, root, implementer)
 
-		heldAndRetried(t, pool, d, startedAgainEngine(cfg), root, claim.RoleImplementer)
+		retriedByTheOperator(t, pool, d, startedAgainEngine(cfg), root, claim.RoleImplementer)
 		if stands := d.state().Issues[root].Phase; stands != phase.Implementing {
-			t.Fatalf("%s stands at %s after the retry, want %s: the retry puts the issue back in the phase its worker was stopped in", root, stands, phase.Implementing)
+			t.Fatalf("%s stands at %s after the retry, want %s: the retry starts the worker of the phase it was stopped in", root, stands, phase.Implementing)
 		}
-		startedAgain(t, cfg, rt, kept, before, "the architect's retry of the held phase")
+		startedAgain(t, cfg, rt, kept, before, "the operator's retry of the phase's worker")
 	})
 
 	t.Run("the promotion of a re-admitted root", func(t *testing.T) {

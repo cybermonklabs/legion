@@ -88,6 +88,7 @@ func TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive(t *t
 	if got := r.parentWork(); got != before {
 		t.Fatalf("moving the closed child that is a tree of its own to in_progress interrupted its parent before the event: got %+v, want %+v", got, before)
 	}
+	r.wantOpenChildren()
 	r.noParentEffects(mark)
 	r.publishIssue(r.child, "in_progress", r.key, false)
 	testwait.Eventually(t, "the move to reach the child's record", func() bool {

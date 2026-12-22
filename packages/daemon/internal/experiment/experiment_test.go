@@ -138,31 +138,6 @@ func TestTheCumulativeWalkNamesTheArmEachBoundaryValueFallsIn(t *testing.T) {
 	}
 }
 
-// The source is read once for each unit of each experiment that draws, and not at all for an
-// experiment whose mode settles the arm by itself: five units over one `random`, one `on` and one
-// `off` experiment read it five times.
-func TestTheSourceIsReadOncePerExperimentPerUnitAndOnlyUnderRandom(t *testing.T) {
-	const units = 5
-	experiments := []config.Experiment{
-		twoArms(config.ExperimentRandom),
-		twoArms(config.ExperimentOn),
-		twoArms(config.ExperimentOff),
-	}
-	source := &seededSource{}
-	for range units {
-		for _, experiment := range experiments {
-			source.answers = []uint64{0}
-			if _, err := Draw(experiment, source.draw); err != nil {
-				t.Fatalf("draw the experiment %q under mode %q: %v", experiment.Name, experiment.Mode, err)
-			}
-		}
-	}
-	if source.reads != units {
-		t.Fatalf("%d units over one random, one on and one off experiment read the source %d times, want %d",
-			units, source.reads, units)
-	}
-}
-
 // Many draws fall in the arms in the shares the weights declare: 2,000 units over the arms of
 // weights 1 and 3 give the second arm between 70% and 80% of them, and 2,000 units over three arms
 // of equal weight give each arm between 29% and 38%. The draws are the daemon's own source, so the
@@ -438,14 +413,14 @@ var _ Records = (*fakeRecords)(nil)
 func TestGroupOfIsTheRowThatSetsPlan(t *testing.T) {
 	memory := record.Assignment{Experiment: "memory", Unit: "tree", Variant: "memory", Mode: "random"}
 	planning := record.Assignment{Experiment: "planning", Unit: "issue", Variant: "b", Mode: "random", Plan: "default"}
-	if got := GroupOf([]record.Assignment{memory, planning}); !reflect.DeepEqual(got, planning) {
+	if got := record.PlanGroupOf([]record.Assignment{memory, planning}); !reflect.DeepEqual(got, planning) {
 		t.Errorf("GroupOf(memory, planning) = %+v, want the planning row %+v", got, planning)
 	}
 	other := record.Assignment{Experiment: "review-depth", Unit: "issue", Variant: "deep", Mode: "on"}
-	if got := GroupOf([]record.Assignment{memory, other}); !reflect.DeepEqual(got, record.Assignment{}) {
+	if got := record.PlanGroupOf([]record.Assignment{memory, other}); !reflect.DeepEqual(got, record.Assignment{}) {
 		t.Errorf("GroupOf of rows that name no plan = %+v, want the zero row", got)
 	}
-	if got := GroupOf(nil); !reflect.DeepEqual(got, record.Assignment{}) {
+	if got := record.PlanGroupOf(nil); !reflect.DeepEqual(got, record.Assignment{}) {
 		t.Errorf("GroupOf of no row = %+v, want the zero row", got)
 	}
 }

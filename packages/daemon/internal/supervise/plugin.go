@@ -183,6 +183,9 @@ func (m *Machine) refreshPlugin(ctx context.Context, trigger string, credit *Ref
 		m.holdStaleRelaunch(trigger)
 		return nil
 	}
+	if suspended, err := m.suspendForChildWait(ctx, stopOwed); suspended || err != nil {
+		return err
+	}
 	if !controller && m.refreshCredit == nil {
 		c := m.admitRefresh()
 		if c == nil {
@@ -538,6 +541,11 @@ func (m *Machine) staleRegistration(ctx context.Context, got int) error {
 		return refusal
 	}
 	m.answerEarly(ctx, refusal)
+	if suspended, err := m.suspendForChildWait(ctx, stopOwed); err != nil {
+		return err
+	} else if suspended {
+		return refusal
+	}
 	// Which registration is a failure is this site's guard, and no outcome question: a relaunch
 	// onto the daemon's own contract already ran for this claim, so the process it started came
 	// back stale and names OutcomeStalePlugin, which the policy charges to the launch budget. Any

@@ -1768,14 +1768,17 @@ func (f MergeQueueReadDone) namedIssue() (string, bool) { return f.Issue, true }
 // layout the close's stored read keeps (record.CheckReadAnswer): the results, the results at the
 // recorded merge's final head where the close needs them, the issue's children, the Verification
 // document's approval, and the directed ancestry GitHub showed for a different selected
-// after_merge basis. It is nil where the read failed, and Failure then says why. The workflow
-// stores it as the issue's newest read (record.CheckRead) and judges the close on it.
+// after_merge basis. It is nil where the read failed, and Failure then says why. A read that
+// failed after Dispatch's results answered names the Verification document those results named
+// (VerificationArtifactID), which a failed read's stored record keeps no answer to name. The
+// workflow stores it as the issue's newest read (record.CheckRead) and judges the close on it.
 type CloseChecksRead struct {
-	Issue      string
-	Generation uint64
-	ReadAt     time.Time
-	Failure    string
-	Answer     *record.CheckReadAnswer
+	Issue                  string
+	Generation             uint64
+	ReadAt                 time.Time
+	Failure                string
+	Answer                 *record.CheckReadAnswer
+	VerificationArtifactID string
 }
 
 func (f CloseChecksRead) namedIssue() (string, bool) { return f.Issue, true }
@@ -1886,7 +1889,9 @@ func (f ConflictConfirmDone) namedIssue() (string, bool) { return f.Issue, true 
 // records what GitHub shows, save two. A read of a link marked read with nothing recorded
 // (record.PullRequestLink.ClearedRead) records the pull request only where GitHub shows it open
 // too. A read of a pull request that GitHub merged or closed before the issue's run began records
-// nothing of it: MergedAt or ClosedAt says when, and where the fact carries neither, UpdatedAt,
+// nothing of it unless the record holds it open as the own pull request of a task standing at its
+// merge, whose merge or close is that task's whatever its date (workflow's earlierRunCause):
+// MergedAt or ClosedAt says when, and where the fact carries neither, UpdatedAt,
 // which no merge or close is later than, says it only where it is before the run began. The
 // workflow's handler applies it (workflow's pullRequestLinkRead): it records the linked pull
 // request, or holds the link refused, and moves no phase of its own. The outbox's executor of
@@ -2027,7 +2032,8 @@ type Push struct {
 	// runs under it (workflow's push). Empty where it is Repo.
 	BaseRepo string
 	// Before is the head the push replaced, After the head it left. A push that deleted the branch
-	// leaves no head: its After is record.NoCommit, which decodePush makes no fact.
+	// leaves no head: its After is GitHub's zero commit (commitid.Zero), which decodePush makes no
+	// fact.
 	Before string
 	After  string
 	// Pusher is the push's pusher login (the listener's `pusher`, GitHub's pusher.name).
@@ -2606,22 +2612,18 @@ func (f SignOff) StaleEntry(now record.StepEntry) *Refusal {
 	return staleEntry("SIGNOFF_STALE_ENTRY", "the sign-off", f.Issue, f.Entry, now, "Read the evidence of the run that stands before you sign it off. This sign-off changed nothing.")
 }
 
-// Request is the architect's move from accepting alone (Requester claim.RoleArchitect): a phase
-// worker's move is judged by its role (workflow's backwardRefusal).
+// Request is the architect's move from accepting alone (Requester claim.RoleArchitect), judged here
+// on its ownership of the issue alone: the workflow core fences its generation and the run of
+// accepting its route read (BACKWARD_STALE_GENERATION, BACKWARD_STALE_ENTRY), so the request names
+// no generation for requestRefusal to judge. A phase worker's move is judged by the core.
 func (f BackwardMove) Request() (Request, bool) {
-	return Request{Issue: f.Issue, By: f.By, Generation: f.Generation, Owners: record.OwnerAbove, Operation: "request_backward_move"},
+	return Request{Issue: f.Issue, By: f.By, Owners: record.OwnerAbove, Operation: "request_backward_move"},
 		f.Requester == claim.RoleArchitect
 }
 
-func (f BackwardMove) StaleGeneration(now uint64) *Refusal {
-	return staleGeneration("BACKWARD_STALE_GENERATION", "the backward move", f.Issue, f.Generation, now, "Read the issue again before you move it back. This move changed nothing.")
-}
-
-func (f BackwardMove) ReadEntry() record.StepEntry { return f.Entry }
-
-func (f BackwardMove) StaleEntry(now record.StepEntry) *Refusal {
-	return staleEntry("BACKWARD_STALE_ENTRY", "the backward move", f.Issue, f.Entry, now, "Read the run that stands before you move it back. This move changed nothing.")
-}
+// StaleGeneration is never asked: the request names no generation (Request), and the workflow core
+// judges the move's own (Generation) in its words.
+func (f BackwardMove) StaleGeneration(uint64) *Refusal { return nil }
 
 // Request is the architect's retry_or_escalate; the operator's retry carries no claim (By "").
 func (f RetryOrEscalate) Request() (Request, bool) {
@@ -2757,6 +2759,12 @@ type ClaimFailed struct {
 	// newer look, and its zero look tells the workflow that, on an issue working its next change,
 	// the pending task, not the look the claim served, owns the failure.
 	PendingLook *supervise.CheckLook `json:",omitempty"`
+	// StartRow names the attempt that failed: the outbox start row the claim's launch ran for
+	// (supervise.Claim.LastStartRow), which a relaunch raises and every report of the same failure
+	// keeps, the boot's replay of it among them. The workflow core takes the failure once per attempt
+	// (workflow's workerLostKey); 0 for a claim no start row ran for, or a fact an older daemon
+	// recorded, each report of which is a failure of its own.
+	StartRow int64 `json:",omitzero"`
 }
 
 func (f ClaimFailed) namedIssue() (string, bool) { return f.Issue, true }
@@ -2783,7 +2791,7 @@ func ClaimFailedOf(c supervise.Claim, limits supervise.Limits) ClaimFailed {
 	}
 	return ClaimFailed{Issue: c.Issue, Role: c.Role, Claim: NamedClaim(c), Reason: c.Failure, PodEnd: c.PodEnd,
 		Death: c.LastDeathCause, StartFailure: c.LastStartFailure,
-		Cause: c.FailureCause, Budgets: c.Budgets, Limits: limits, OpenedAt: openedAt, PendingLook: pendingLook}
+		Cause: c.FailureCause, Budgets: c.Budgets, Limits: limits, OpenedAt: openedAt, PendingLook: pendingLook, StartRow: c.LastStartRow}
 }
 
 // NamedClaim is the claim a fact of c names beside its role (ClaimFailed.Claim, ClaimReady.Claim,
@@ -3184,6 +3192,7 @@ type RetroReport struct {
 	Issue      string
 	Claim      claim.Token
 	Generation uint64
+	Task       string
 	PlanRating record.PlanRating
 }
 
@@ -3195,6 +3204,7 @@ func (f RetroReport) namedIssue() (string, bool) { return f.Issue, true }
 type RetroBoundEnded struct {
 	Issue      string
 	Generation uint64
+	Task       string
 }
 
 func (f RetroBoundEnded) namedIssue() (string, bool) { return f.Issue, true }
@@ -3584,6 +3594,17 @@ func TaskAwaitsPerson(issue, task string) *Refusal {
 		"%s waits on a person before its first step, and Legion cannot stop task %s there. To change the task, give a later version of the plan with register_plan; to stop it, call stop_task again once the person has answered. This stop changed nothing.", issue, task)}
 }
 
+// TaskWhileWorkVerifies is the 409 MERGED_WORK_VERIFIES refusal of stop_task for task of issue
+// while a task of issue verifies (workflow's stopWhileVerifyingRefusal): no task of the issue runs
+// while its merged work verifies, and a stop taken then would hold the issue where its close, its
+// next change and a todo move nothing. A later version of the plan that adds a task opens the
+// issue's next change.
+func TaskWhileWorkVerifies(issue, task string) *Refusal {
+	return &Refusal{Status: 409, Code: "MERGED_WORK_VERIFIES", Message: fmt.Sprintf(
+		"the merged work of %s verifies, and no task of it runs until its close or its next change, so Legion cannot stop task %s now. A later version of the plan that adds a task opens the issue's next change (register_plan). This stop changed nothing.",
+		issue, task)}
+}
+
 // TaskRequired is the 409 TASK_REQUIRED refusal of an owner's call on issue that names no task
 // where tasks, two or more tasks of its plan in id order, each stand at at, the act the call
 // answers: the call does not say which of them it is of, so it changed nothing.
@@ -3623,6 +3644,19 @@ func TaskOfNoPlan(issue, task string) *Refusal {
 func RetryOfStoppedTask(issue, task, reason string) *Refusal {
 	return &Refusal{Status: 409, Code: "TASK_STOPPED", Message: fmt.Sprintf(
 		"%s; a later version of the plan that changes the task starts it again at its first step (register_plan), and a task that never started waits for its gate and its line first. This retry changed nothing.", stoppedSentence(issue, task, reason))}
+}
+
+// RetryOfPlanSinksHold is the refusal of the operator's restart of a role (RestartPhase, which
+// api's claim retry sends where it read the issue unheld) once the issue is held for its plan's
+// unrecorded needs (record.HoldPlanSinks): code is record.PlanSinksHeldCode and words
+// are the hold's own (record.PlanSinksWords), the words its architect was told and its agents'
+// completions are refused with, which name the version that ends the hold, and then that the call
+// changed nothing and that only that version ends the hold (record.PlanSinksArchitectCallInstruction).
+// A retry or escalation, the architect's or the operator's `legion claims retry` of an issue it
+// read held (a RetryOrEscalate), is refused with the same words before its handler runs (workflow's
+// sinksHeldCall), and a person's todo on the root keeps the hold too (workflow's releaseHeldRoot).
+func RetryOfPlanSinksHold(code, words string) *Refusal {
+	return &Refusal{Status: 409, Code: code, Message: words + " " + record.PlanSinksArchitectCallInstruction}
 }
 
 // stoppedSentence is the sentence that says why task of issue was stopped, from reason, the stop
@@ -3984,7 +4018,7 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 		}
 		// The identity locks of the pull requests the fact can keep a fact of or record come
 		// right after the fact lock and before anything the fact reads (kept.go).
-		rec := &recording{held: map[int]bool{}, points: recordingPoints(ctx, fact), resolved: resolution}
+		rec := &recording{held: map[int]bool{}, points: recordingPoints(ctx, fact), resolved: resolution, unserialized: !serial}
 		ctx = withRecording(ctx, rec)
 		if err := takePullRequestKeys(ctx, tx, rec, numbers); err != nil {
 			return err
@@ -4207,11 +4241,8 @@ func Applied(ctx context.Context, pool store.TxPool, source string, eventIDs []s
 	stored := storetext.Strings(eventIDs)
 	var ids []string
 	err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `select event_id from processed_events where source = $1 and event_id = any($2::text[])`, storetext.Text(source), stored)
-		if err != nil {
-			return err
-		}
-		ids, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		var err error
+		ids, err = record.NewStore().ProcessedOf(ctx, tx, storetext.Text(source), stored)
 		return err
 	})
 	if err != nil {
@@ -4497,6 +4528,14 @@ const ownWriteSettleWait = time.Second
 // whole heard set reads the records in a transaction of its own and calls JetStream after it, and a
 // recording's own update runs in the commit hook, after the transaction returned its connection and
 // Postgres released this lock (internal/daemon's hearRecorded).
+//
+// A fact under TestHooks.Unserialized also skips the lock in its handlers. Taking it there would
+// put the identity locks before the fact lock, the reverse of a normal fact's order.
+//
+// Every caller outside that fact's transaction still takes the lock.
 func SerializeFacts(ctx context.Context, tx pgx.Tx) error {
+	if rec, ok := ctx.Value(recordingKey{}).(*recording); ok && rec.unserialized {
+		return nil
+	}
 	return pg.TakeLock(ctx, tx, pg.KeyApplyFact)
 }

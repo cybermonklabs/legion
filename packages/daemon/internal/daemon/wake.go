@@ -659,8 +659,8 @@ func (r *outbox) wakeableIssue(ctx context.Context, key string, token claim.Toke
 func (r *outbox) retroHoldsClaim(ctx context.Context, issue record.Issue, token claim.Token) (bool, error) {
 	var holds bool
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		run, architect, err := workflow.RetroWakeOf(ctx, r.records, tx, issue, token, r.now())
-		holds = run != 0 || architect
+		retro, architect, err := workflow.RetroWakeOf(ctx, r.records, tx, issue, token, r.now())
+		holds = retro.Run != 0 || architect
 		return err
 	}); err != nil {
 		return false, fmt.Errorf("read whether a retro after a close holds the pod of %s for %s: %w", issue.Key, token, err)
@@ -904,7 +904,7 @@ const (
 // or still serves an earlier run of the issue (holdsUndeliveredEntryTask), and a claim that holds
 // a task of news alone of the issue's run and phase that no turn has confirmed, whatever it owes
 // and whatever entry it serves (holdsUndeliveredNewsTask). It is the one statement of that rule
-// in code, which docs/kubernetes.md's restatements name, and those two functions are the one
+// in code, which docs/kubernetes/idle-release.md's restatements name, and those two functions are the one
 // statement of the terms of each kind. It reads the run and the entry c serves as the owed answer
 // and the reminder hold read them (supervise.Claim.ServingAt, through pods.IdleClaim.ReadServing),
 // so a fresh claim whose first task of the issue's run is not yet delivered serves that task's run

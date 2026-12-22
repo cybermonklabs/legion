@@ -106,7 +106,9 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 	handlers := []intake.Handler{blockers.NewMirror(records, "LEGION"), engine, admission}
 	answers.engine, answers.handlers = engine, handlers
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.Store = st
+	// The supervisor reads the claims store as the daemon's does, so a retired claim it evicts is
+	// built again from its row when a start names it (Supervisor.MachineOf).
+	sup.store, sup.deps.Store = st, st
 	sup.deps.StepStands = answers.stepStands
 	sup.deps.RootHears = answers.rootHears
 	sup.deps.RootTask = answers.rootTask
@@ -352,17 +354,12 @@ func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 // (workflow's noticeFor), so the child's own architect, which that move starts, is told nothing of
 // its own start: its first notice is its catch-up, and no later notice is of the start.
 //
-// Here the child's parent is a child of the root, in implementing. The release of an open child
-// under it holds the parent in awaiting_children (dispatch://INFRA-3320), and that move tells the
-// architect above the child first, with the awaiting-children notice of the parent; the child's
-// start is the one other notice it gets. The parent's architect works, or the idle release took
-// its pod, or it failed. A released claim holds its role (record.HoldsRole), so the first attempt
-// of each notice wakes the pod and waits on its backoff, as on INFRA's daemon (INFRA-4640,
-// INFRA-4318), and the child's start waits behind the parent's earlier notice to the same
-// architect. The child's architect starts while the notices wait, and the attempt after the
-// backoff walks the owner again and finds that architect launching: the notices still go to the
-// parent's architect. A failed claim holds no role, so the notices go on up to the root's
-// architect.
+// A working or released parent's architect holds its role. The start notice to a released
+// architect wakes its pod and waits until the retry. Even if the child's architect is launching
+// by then, the notice goes to the parent. A failed claim holds no role, so the notice goes up to
+// the root's architect.
+//
+// The root and parent keep their slots, and the child starts in the remaining slot.
 func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 	t.Parallel()
 	const parent = "LEGION-5"
@@ -381,7 +378,7 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 			rig := newChildArchitectRig(t)
 			rig.put(rig.member(parent, doorRoot, phase.Implementing, "in_progress", "T"))
 			holdSlot(t, rig.pool, parent)
-			held, _, err := rig.sup.Create(rig.ctx, supervise.Claim{Token: mustClaimToken(t, parent, claim.RoleArchitect), Project: "legion",
+			held, _, err := createPinnedForTest(t, rig.sup, rig.ctx, supervise.Claim{Token: mustClaimToken(t, parent, claim.RoleArchitect), Project: "legion",
 				Tree: doorRoot, Issue: parent, Role: claim.RoleArchitect, Generation: 1, ServingGeneration: 1,
 				State: tc.state, SuspendedBy: tc.by, Session: "ses-parent-architect", SessionFile: doorSessionFile("ses-parent-architect")}, "")
 			if err != nil {
@@ -394,30 +391,25 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 			rig.written("release", dispatch.Issue{Key: doorChild, Status: "todo", Title: doorChild, Parent: new(parent), Rank: "V",
 				ResolvedRepo: "acme/widgets", LastSeq: 2})
 			rig.drain()
-			if told := rig.noticesTo(parent); tc.released && len(told) != 0 {
-				t.Fatalf("the released architect of %s was published %+v before its pod came back, want nothing", parent, told)
+			if tc.released {
+				if told := rig.noticesTo(parent); len(told) != 0 {
+					t.Fatalf("the released architect of %s was published %+v on the first attempt, want a wake without a publish", parent, told)
+				}
+				token := held.Claim().Token
+				if !slices.ContainsFunc(rig.rt.Calls(), func(call fake.Call) bool {
+					return (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token
+				}) {
+					t.Fatalf("the child's start notice did not wake the released architect of %s", parent)
+				}
 			}
-			// The backoff of each notice that woke the parent's pod runs out: the parent's own
-			// awaiting-children notice, and the child's start behind it.
-			if _, err := rig.pool.Exec(rig.ctx, `update outbox set next_at = now() where kind = 'notice' and issue in ($1, $2)`, doorChild, parent); err != nil {
-				t.Fatalf("bring the notices of %s and %s due: %v", doorChild, parent, err)
+			if _, err := rig.pool.Exec(rig.ctx, `update outbox set next_at = now() where kind = 'notice' and issue = $1`, doorChild); err != nil {
+				t.Fatalf("bring the notice of %s due: %v", doorChild, err)
 			}
 			rig.wantChildsArchitectToldItsIssues([]string{doorChild})
 
 			want := workflow.ChildStartedNotice(doorChild, doorRoot, phase.Planning, nil)
-			var started, waiting []record.Notice
-			for _, notice := range rig.noticesTo(tc.above) {
-				if notice.Kind == want.Kind {
-					started = append(started, notice)
-				} else {
-					waiting = append(waiting, notice)
-				}
-			}
-			if len(started) != 1 || !reflect.DeepEqual(started[0], want) {
-				t.Fatalf("the architect of %s was published %+v of the child-status kind, want the one notice %+v of %s's start", tc.above, started, want, doorChild)
-			}
-			if len(waiting) != 1 || waiting[0].Kind != workflow.AwaitingChildrenNoticeKind {
-				t.Fatalf("the architect of %s was published %+v beside the child's start, want the one awaiting-children notice of %s", tc.above, waiting, parent)
+			if told := rig.noticesTo(tc.above); len(told) != 1 || !reflect.DeepEqual(told[0], want) {
+				t.Fatalf("the architect of %s was published %+v, want only the notice %+v of %s's start", tc.above, told, want, doorChild)
 			}
 			for _, notice := range rig.noticesTo(doorChild)[1:] {
 				if notice.Kind == "child-status" || notice.Phase == phase.Admitted {

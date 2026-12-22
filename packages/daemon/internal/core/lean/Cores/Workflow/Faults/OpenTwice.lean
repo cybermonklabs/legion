@@ -23,7 +23,8 @@ def waitAgent (st : Stepping) (t : Task) (step : LineStep) (start : Owe) (since 
   let identity := agentOfStep step start.claim
   let owed : Owe := { (default : Owe) with
     claim := start.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
-    movedBack := start.movedBack, report := start.report, reason := start.reason, failed := start.failed }
+    movedBack := start.movedBack, report := start.report, reason := start.reason, failed := start.failed,
+    fresh := start.fresh }
   let (held, st') := emit st { (default : Effect) with
     kind := EffectAwaitAgent, owe := owed,
     agentWait := { generation := st.s.generation, since, agent := identity.planned, claimAgent := identity.claim } }
@@ -35,7 +36,7 @@ def waitAgent (st : Stepping) (t : Task) (step : LineStep) (start : Owe) (since 
   st := (emit st { (default : Effect) with kind := EffectOpen, «open» := opened }).2
   let waiter : AgentWaiter :=
     { generation := st.s.generation, task := t.id, place := t.«at», role := step.role, claim := start.claim,
-      agent := identity.planned, claimAgent := identity.claim, since, episode := held, childrenHeld := false,
+      agent := identity.planned, claimAgent := identity.claim, since, episode := held,
       start := owed }
   st := { st with
     s.agentWaiters := put st.s.agentWaiters waiter

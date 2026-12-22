@@ -1,6 +1,8 @@
 package workflowcore
 
 import (
+	"slices"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -14,33 +16,47 @@ import (
 // retro and the merge, or the merge alone where the run walks the retro beside it (the engine's
 // Walk.walkLine). The core numbers places along that line from 1, so a step keeps its plan place,
 // and the retro and the merge, both at plan place 0, take the places after the task's last step.
+// overNamed says that some task of the plan is the one the record names as the task the issue's
+// verifying stands over (record.PlanTask.VerifyingOver).
 type line struct {
-	task    record.PlanTask
-	planned bool
-	steps   []record.PlanStep
-	phases  []phase.Phase
+	task      record.PlanTask
+	planned   bool
+	steps     []record.PlanStep
+	phases    []phase.Phase
+	overNamed bool
 }
 
 // linesOf is the line of each task of stored, in task id order, and the one line of today's steps
 // for a run with no plan rows, which merges. A plan with no one task that merges
-// (record.StoredPlan.MergingTask: more than one task no task needs, which plan.Supported refuses)
-// gives the line of a task that stands at its retro or its merge that retro and merge, as the
-// engine's walk resolves those places of any task (Walk.resolveSite), so the runs of that place
-// read as the core's own and not as runs of no place.
+// (record.StoredPlan.MergingTask: more than one task no task needs, which plan.Supported refuses,
+// and not one of them standing at its merge with every other done) gives the line of a task that
+// stands at its retro or its merge that retro and merge, as the engine's walk resolves those places
+// of any task (Walk.resolveSite), so the runs of that place read as the core's own and not as runs
+// of no place. The load refuses such a plan of an issue whose change has not merged where its two
+// or more tasks record no needs (record.SinksHold, record.NeedsUnrecorded, record.ChangeMerged,
+// Load), so such lines reach the core only of an issue in verifying or at done, of a held issue
+// for the delivery of an owe (workflow.EventDelivered), the one event Load lets through the hold,
+// which closes that owe and steps no work, and from a plan whose needs are recorded, which intake
+// refuses with more than one such task and only rows no writer of a plan stores hold.
+// The task the issue's verifying stands over (record.PlanTask.VerifyingOver) keeps the retro and
+// the merge of its line once a version gave the plan another task no task needs, so its place at
+// its merge is still a place of its line.
 func linesOf(stored *record.StoredPlan) []line {
 	if stored == nil {
 		return []line{{steps: record.TodaysSteps, phases: phase.Order}}
 	}
 	merging, one := stored.MergingTask()
+	named := slices.ContainsFunc(stored.Tasks, func(task record.PlanTask) bool { return task.VerifyingOver })
 	lines := make([]line, len(stored.Tasks))
 	for i, task := range stored.Tasks {
 		steps := stored.Steps[task.Task]
-		merges := task.Task == merging || !one && (task.Place.Kind == record.PlaceMerge || task.Place.Kind == record.PlaceRetro)
+		merges := task.Task == merging || task.VerifyingOver ||
+			!one && (task.Place.Kind == record.PlaceMerge || task.Place.Kind == record.PlaceRetro)
 		phases := record.Line(steps, merges)
 		if merges && stored.RetroBesideMerge {
 			phases = append(record.Line(steps, false), phase.Merging)
 		}
-		lines[i] = line{task: task, planned: true, steps: steps, phases: phases}
+		lines[i] = line{task: task, planned: true, steps: steps, phases: phases, overNamed: named}
 	}
 	return lines
 }
@@ -174,6 +190,7 @@ func (l line) lineSteps(project, issue string) ([]workflow.LineStep, error) {
 			Implements: tp.Kind == record.PlaceStep && step.Type == plan.TypeImplementation}
 		if tp.Kind == record.PlaceStep && found {
 			read.Attests, read.Type, read.Owner = record.AttestingStep(step), string(step.Type), step.PlanAgent().Owner()
+			read.Key = step.AgentKey
 		}
 		steps[i] = read
 	}
@@ -186,9 +203,10 @@ func (l line) lineSteps(project, issue string) ([]workflow.LineStep, error) {
 // held for its stop, record.HoldTaskStopped), is held, where no role works: the core keeps no
 // stopped state. A running task whose start the issue's wait on its children holds
 // (record.Issue.WaitHolds) awaits them. A task left by its issue reads as done, and the done task
-// that merges reads as verifying while its issue's close waits (record.StandingOfTask). With no
-// plan rows a held issue's one task is held, whatever the hold.
-func (l line) state(issue record.Issue) workflow.TaskState {
+// the issue's verifying stands over (verifiesOver; merged says its own pull request merged as the
+// issue's work) reads as verifying while its issue's close waits. With no plan rows a held issue's
+// one task is held, whatever the hold.
+func (l line) state(issue record.Issue, merged bool) workflow.TaskState {
 	if !l.planned {
 		switch {
 		case issue.OwnState == record.IssueDone:
@@ -211,7 +229,7 @@ func (l line) state(issue record.Issue) workflow.TaskState {
 	case record.TaskPassed:
 		return workflow.TaskPassed
 	case record.TaskDone:
-		if issue.OwnState == record.IssueVerifying && l.after(phase.Merging) != 0 {
+		if issue.OwnState == record.IssueVerifying && l.verifiesOver(merged) {
 			return workflow.TaskVerifying
 		}
 		return workflow.TaskDone
@@ -222,6 +240,18 @@ func (l line) state(issue record.Issue) workflow.TaskState {
 		return workflow.TaskAwaitingChildren
 	}
 	return workflow.TaskRunning
+}
+
+// verifiesOver says whether the issue's verifying, read on l's done task, stands over it: the task
+// the record names so (record.PlanTask.VerifyingOver, which every entry into verifying writes), the
+// task whose own pull request merged as the issue's work (merged), and the task done at its merge
+// place. The task whose line holds the merge, the plan's one task no task needs, counts only where
+// the record names no task (rows a release before the name wrote): a version that adds a task
+// needing the task that merged makes the added task the plan's sink, and the verifying still stands
+// over the task that merged.
+func (l line) verifiesOver(merged bool) bool {
+	return l.task.VerifyingOver || merged || l.task.Place.Kind == record.PlaceMerge ||
+		!l.overNamed && l.after(phase.Merging) != 0
 }
 
 // at is the core's place of l's task: its plan place, and for a run with no plan rows the place of

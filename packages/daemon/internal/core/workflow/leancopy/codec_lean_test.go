@@ -5,7 +5,6 @@ package leancopy_test
 import (
 	"math"
 	"math/rand/v2"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -82,14 +81,24 @@ func (g *codecGen) state() workflow.State {
 		Rows: codecList(g, (*codecGen).row), Applied: codecList(g, (*codecGen).applied),
 		Owed: codecList(g, (*codecGen).owed), LastEffect: core.EffectID(g.num()),
 		PlanRoles: codecList(g, (*codecGen).text), OutOfWorkflow: g.flag(), OwnArchitect: g.text(),
-		ChildrenWait: g.childrenWait(), ChildrenWaitedAt: core.Time(g.num()),
+		ChildrenWait: g.childrenWait(), ChildrenWaitedAt: core.Time(g.num()), ExplicitPlan: g.flag(),
 		OpenChildren: codecList(g, (*codecGen).openChild), Beneath: codecList(g, (*codecGen).text),
 		Resting: codecList(g, (*codecGen).restingRoot),
 		Linked:  codecList(g, (*codecGen).pullRequest), CloseHeld: g.flag(),
 		Entries: codecList(g, func(g *codecGen) workflow.RoleEntry {
 			return workflow.RoleEntry{Role: g.text(), Entry: g.num()}
 		}), AgentWaiters: codecList(g, (*codecGen).agentWaiter), RunningAgentsKnown: g.flag(),
-		RunningAgents: codecList(g, (*codecGen).agentOccupant)}
+		RunningAgents: codecList(g, (*codecGen).agentOccupant), AwaitingPerson: g.flag(), OwnState: g.text(),
+		OpenStep: g.stepEntry(), LostWorkers: codecList(g, (*codecGen).lostWorker)}
+}
+
+func (g *codecGen) stepEntry() workflow.StepEntry {
+	return workflow.StepEntry{Task: g.text(), Kind: g.text(), Place: g.num(), Starts: g.num()}
+}
+
+func (g *codecGen) lostWorker() workflow.LostWorker {
+	return workflow.LostWorker{Claim: g.text(), Task: g.text(), Place: g.num(), Entry: g.num(),
+		At: core.Time(g.num()), N: g.num()}
 }
 
 func (g *codecGen) mergerReceipt() workflow.MergerReceipt {
@@ -164,8 +173,9 @@ func (g *codecGen) task() workflow.Task {
 		RetroHeldTold: codecList(g, (*codecGen).text), Needs: codecList(g, (*codecGen).text),
 		PassedHead: g.text(), JoinedHead: g.text(), JoinedInputs: codecList(g, (*codecGen).input),
 		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), PullState: g.text(), PullHead: g.text(),
-		PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(), AgentHeldByChildren: g.flag(),
-		PassedHeadOnMain: g.flag(), ReadCompared: codecList(g, (*codecGen).input), ReadComparedKnown: g.flag()}
+		PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(),
+		RetroHeldMovedBack: g.flag(), PassedHeadOnMain: g.flag(), ReadCompared: codecList(g, (*codecGen).input),
+		ReadComparedKnown: g.flag()}
 }
 
 func (g *codecGen) input() workflow.Input {
@@ -174,7 +184,7 @@ func (g *codecGen) input() workflow.Input {
 
 func (g *codecGen) lineStep() workflow.LineStep {
 	return workflow.LineStep{Phase: workflow.Phase(g.text()), Role: g.text(), Claim: g.text(), Implements: g.flag(),
-		Attests: g.flag(), Type: g.text(), Owner: g.flag(), Agent: g.text(), ClaimAgent: g.text()}
+		Attests: g.flag(), Type: g.text(), Owner: g.flag(), Agent: g.text(), ClaimAgent: g.text(), Key: g.text()}
 }
 
 func (g *codecGen) run() workflow.Run {
@@ -205,13 +215,13 @@ func (g *codecGen) owed() workflow.Owed {
 }
 
 func (g *codecGen) agentOccupant() workflow.AgentOccupant {
-	return workflow.AgentOccupant{Task: g.text(), Agent: g.text(), ClaimAgent: g.text(), ChildrenHeld: g.flag()}
+	return workflow.AgentOccupant{Task: g.text(), Agent: g.text(), ClaimAgent: g.text()}
 }
 
 func (g *codecGen) agentWaiter() workflow.AgentWaiter {
 	return workflow.AgentWaiter{Generation: g.num(), Task: g.text(), Place: g.num(), Role: g.text(),
 		Claim: g.text(), Agent: g.text(), ClaimAgent: g.text(), Since: core.Time(g.num()),
-		Episode: core.EffectID(g.num()), ChildrenHeld: g.flag(), Start: g.owe()}
+		Episode: core.EffectID(g.num()), Start: g.owe()}
 }
 
 func (g *codecGen) agentWaitIdentity() workflow.AgentWaitIdentity {
@@ -222,15 +232,30 @@ func (g *codecGen) agentWaitIdentity() workflow.AgentWaitIdentity {
 func (g *codecGen) event() workflow.Event {
 	return workflow.Event{Kind: workflow.EventKind(g.text()), At: core.Time(g.num()), Report: g.report(),
 		Effect: core.EffectID(g.num()), Point: g.workPoint(), PullRequest: g.pullRequestEvent(),
-		AgentGeneration: g.num()}
+		AgentGeneration: g.num(), SignOffTask: g.text(), Backward: g.backward(), Retry: g.retry(),
+		WorkerLost: g.workerLost()}
+}
+
+func (g *codecGen) backward() workflow.Backward {
+	return workflow.Backward{Task: g.text(), Role: g.text(), To: workflow.Phase(g.text()), ReturnTo: g.num(),
+		Reason: g.text(), By: g.text(), Entry: g.num(), Generation: g.num(), Run: g.stepEntry()}
+}
+
+func (g *codecGen) retry() workflow.Retry {
+	return workflow.Retry{Task: g.text(), Role: g.text(), Claim: g.text(), Fresh: g.flag(), Reason: g.text()}
+}
+
+func (g *codecGen) workerLost() workflow.WorkerLost {
+	return workflow.WorkerLost{Claim: g.text(), Role: g.text(), Limit: g.num()}
 }
 
 func (g *codecGen) workPoint() workflow.WorkPoint {
 	return workflow.WorkPoint{Kind: g.text(), Subject: g.text(), Episode: g.num()}
 }
 
+// pullRequestEvent draws the fields the copy's wire carries: Task, PullRequest and Tells.
 func (g *codecGen) pullRequestEvent() workflow.PullRequestEvent {
-	return workflow.PullRequestEvent{Task: g.text(), PullRequest: g.pullRequest(), Own: g.flag(), Tells: g.flag()}
+	return workflow.PullRequestEvent{Task: g.text(), PullRequest: g.pullRequest(), Tells: g.flag()}
 }
 
 func (g *codecGen) report() workflow.Report {
@@ -255,7 +280,8 @@ func (g *codecGen) effect() workflow.Effect {
 		Close: core.Close{Kind: g.text(), Subject: g.text(), Episode: g.num(), Outcome: core.Outcome(g.text())},
 		Moot:  core.Moot{Kind: g.text(), Subject: g.text(), Episode: g.num(), By: core.Withdrawal(g.text())},
 		Step:  g.stepRecord(), Read: g.pullRequestKey(), Merge: g.pullRequestKey(), Tell: g.tell(), Late: g.lateReview(),
-		Inputs: g.readInputs(), Join: g.join(), AgentWait: g.agentWaitIdentity(), Message: g.message()}
+		Inputs: g.readInputs(), Join: g.join(), AgentWait: g.agentWaitIdentity(), Message: g.message(),
+		Children: codecList(g, (*codecGen).openChild)}
 }
 
 func (g *codecGen) stepRecord() workflow.StepRecord {
@@ -293,7 +319,8 @@ func (g *codecGen) message() workflow.Message {
 func (g *codecGen) owe() workflow.Owe {
 	return workflow.Owe{Claim: g.text(), Role: g.text(), Task: g.text(), Place: g.num(),
 		Phase: workflow.Phase(g.text()), Entry: g.num(), MovedBack: g.flag(), Report: g.handoff(),
-		Reason: g.text(), Failed: g.failedInput(), Resent: g.flag(), FromAgentWait: g.flag()}
+		Reason: g.text(), Failed: g.failedInput(), Resent: g.flag(), FromAgentWait: g.flag(), Accepted: g.num(),
+		Fresh: g.flag()}
 }
 
 func (g *codecGen) failedInput() workflow.FailedInput {
@@ -312,7 +339,7 @@ func (g *codecGen) notice() workflow.Notice {
 }
 
 func (g *codecGen) refusal() workflow.Refusal {
-	return workflow.Refusal{Status: g.num(), Code: g.text(), Words: g.text()}
+	return workflow.Refusal{Status: g.num(), Code: g.text(), Words: g.text(), Unspent: g.flag()}
 }
 
 // codecValues is the zero value and then values drawn from the fixed seed.
@@ -484,29 +511,5 @@ func TestAgentWaitIdentityCodecRejectsSwappedAgents(t *testing.T) {
 	values := []workflow.AgentWaitIdentity{{Generation: 3, Since: 200, Agent: "planned", ClaimAgent: "actual"}}
 	if err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindAgentWaitIdentity, values, put, get, leancopy.MarkAgentWaitIdentity); err == nil {
 		t.Fatal("the round trip accepted a writer and reader that swap agent identities")
-	}
-}
-
-func TestCodecReadsTheStepItWrites(t *testing.T) {
-	t.Parallel()
-	state := workflow.State{Issue: "LEG-7", Tree: "LEG-1", Generation: 3, Tasks: []workflow.Task{{ID: "T1",
-		Line:  []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester, Claim: "LEG-7/tester"}},
-		State: workflow.TaskRunning}}, LastEffect: 10}
-	effects := []workflow.Effect{
-		{ID: 9, Kind: workflow.EffectOweTask, Owe: workflow.Owe{Claim: "LEG-7/tester", Role: workflow.Tester,
-			Task: "T1", Phase: workflow.Testing}},
-		{ID: 10, Kind: workflow.EffectClose, Close: core.Close{Kind: workflow.ObligationStep, Subject: "LEG-7",
-			Episode: 8, Outcome: core.Advanced}},
-	}
-	b := leancopy.EncodeStep(state, effects)
-	gotState, gotEffects, err := leancopy.DecodeStep(b)
-	if err != nil || !reflect.DeepEqual(gotState, state) || !reflect.DeepEqual(gotEffects, effects) {
-		t.Fatalf("DecodeStep answered %+v, %+v, %v; want %+v, %+v", gotState, gotEffects, err, state, effects)
-	}
-	if _, _, err := leancopy.DecodeStep(b[:len(b)-1]); err == nil {
-		t.Error("DecodeStep read a step whose last byte is missing")
-	}
-	if _, _, err := leancopy.DecodeStep(append(b, 0)); err == nil {
-		t.Error("DecodeStep read a step with a byte after it")
 	}
 }

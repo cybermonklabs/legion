@@ -43,15 +43,19 @@ func TestComposedWorkflowsLive(t *testing.T) {
 	if cases == "" {
 		cases = "readers"
 	}
+	available := map[string]func(*testing.T){
+		"readers":             composedReaders,
+		"child-wait-defaults": composedChildWaitDefaults,
+	}
 	seen := map[string]bool{}
 	for _, name := range strings.Split(cases, ",") {
-		if name != "readers" || seen[name] {
+		if available[name] == nil || seen[name] {
 			t.Fatalf("unknown, unavailable or duplicate composed-workflows case %q", name)
 		}
 		seen[name] = true
 	}
 	for _, name := range strings.Split(cases, ",") {
-		t.Run(name, composedReaders)
+		t.Run(name, available[name])
 	}
 }
 
@@ -300,7 +304,7 @@ func composedReaders(t *testing.T) {
 	composedCapture(t, "readers-previous-cli.json", map[string]any{"exit": code, "stdout": string(out.stdout), "stderr": string(out.stderr)})
 	composedCapture(t, "readers-complete.json", map[string]any{
 		"case": "readers", "complete": true, "reader_schema": schema.Version, "creatable_since": issueCreatableSince,
-		"writer":            "the production binary under test, which creates the issue scalar",
+		"writer":            "the testhooks server binary, which creates the issue scalar without a test hook",
 		"previous_producer": composedPinnedWriter, "execution_writers": false,
 		"database_created_by":                composedPinnedWriter,
 		"previous_readers_on_current_server": []string{"dispatch doc-read", "dispatch doc-read --blocks", "daemon dispatch.PlanDocument"},

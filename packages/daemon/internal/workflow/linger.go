@@ -123,7 +123,23 @@ import (
 // openChecksIfMerged. A check kept for replacement stays open in that branch.
 // Closing the check does not write Dispatch status, close the issue, or suspend the pod.
 // The leave decides those as it does for an issue with no check.
+//
+// Last, once every write above is made, the leave drops in tx each read of the
+// issue that waits to run and that nothing will use (dropUnreadRows): the read of its checks where
+// neither a judge nor an open production check's look reads it (ChecksReadUsed), and the read of an
+// ancestor's approval request where no step of it waits on that request any more, which a root's
+// own leave ends (leaveBases). Left queued, such a read would run, and fail and retry while its
+// route fails, with nobody to use what it read. A row a lane runs now is left to its executor,
+// which asks the same question before and after its call.
 func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string) error {
+	if err := e.leaveSteps(ctx, tx, issue, status, by); err != nil {
+		return err
+	}
+	return e.dropUnreadRows(ctx, tx, issue.Key)
+}
+
+// leaveSteps is every write of the leave but its drop of the reads nothing will use (leave).
+func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string) error {
 	e.logOnCommit(ctx, "workflow: issue left the workflow", "issue", issue.Key, "tree", issue.Tree, "status", status)
 	if err := e.endSlotBinding(ctx, tx, &issue); err != nil {
 		return err
@@ -154,19 +170,15 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 			if err != nil {
 				return err
 			}
-			pr, err := e.taskPullRequest(ctx, tx, issue, plan)
-			if err != nil {
-				return err
-			}
 			// Nothing is stopped here, and every claim kept is a retro's agent.
 			retro, err := e.keptRetroAgents(ctx, tx, issue, plan)
 			if err != nil {
 				return err
 			}
-			if err := e.tellKeptTurns(ctx, tx, issue, status, by, retro, plan.runningAgent(), ""); err != nil {
+			if err := e.tellKeptTurns(ctx, tx, issue, status, by, retro, runningRetroAgents(plan), ""); err != nil {
 				return err
 			}
-			return e.openRetroAfterClose(ctx, tx, issue, plan, pr)
+			return e.openRetrosAfterClose(ctx, tx, issue, plan)
 		}
 		// A root whose step rests on an ancestor's approval ends here the wait that ancestor's
 		// sign-off and close hold for it (dispatch://INFRA-3320, R8), whichever way it leaves, so
@@ -195,11 +207,7 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		if status != "done" {
 			return nil
 		}
-		pr, err := e.taskPullRequest(ctx, tx, issue, plan)
-		if err != nil {
-			return err
-		}
-		if err := e.openRetroAfterClose(ctx, tx, issue, plan, pr); err != nil {
+		if err := e.openRetrosAfterClose(ctx, tx, issue, plan); err != nil {
 			return err
 		}
 		merges, _, err := e.mergesOfRun(ctx, tx, issue, "the leave")
@@ -327,7 +335,7 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	if err := e.everyClaim(ctx, tx, issue, op, fmt.Sprintf("%s is %s", issue.Key, status), spared...); err != nil {
 		return err
 	}
-	if err := e.tellKeptTurns(ctx, tx, issue, status, by, retro, plan.runningAgent(), checking); err != nil {
+	if err := e.tellKeptTurns(ctx, tx, issue, status, by, retro, runningRetroAgents(plan), checking); err != nil {
 		return err
 	}
 	if err := e.releaseParkedClaim(ctx, tx, issue, status); err != nil {
@@ -398,7 +406,7 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		}
 	}
 	// The retro opens after the close, as the check does, so its start follows the stops above.
-	if err := e.openRetroAfterClose(ctx, tx, issue, plan, pr); err != nil {
+	if err := e.openRetrosAfterClose(ctx, tx, issue, plan); err != nil {
 		return err
 	}
 	if len(merges) == 0 {
@@ -409,6 +417,78 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		return err
 	}
 	return e.openChecksIfMerged(ctx, tx, issue, merges, paths, lingers)
+}
+
+// dropUnreadRows deletes the rows of key that wait to run and whose read nothing will use, reading
+// the issue as the leave left it: each read of its checks where nothing reads them
+// (ChecksReadUsed), and each read of an ancestor's approval request no step waits on
+// (dropUnwaitedBasisSeeds). Only a row no live lease holds is deleted (record.Store.OutboxWaiting),
+// since a deleted row's call already on the wire would go on, and its lane would log the row as one
+// another lane finished: such a row ends at its own run, whose executor asks the same question.
+func (e *Engine) dropUnreadRows(ctx context.Context, tx pgx.Tx, key string) error {
+	issue, err := e.store.Issue(ctx, tx, key)
+	if err != nil || issue == nil {
+		return err
+	}
+	used, err := ChecksReadUsed(ctx, e.store, tx, *issue)
+	if err != nil {
+		return err
+	}
+	if !used {
+		if err := e.dropUnreadCloseReads(ctx, tx, *issue); err != nil {
+			return err
+		}
+	}
+	return e.dropUnwaitedBasisSeeds(ctx, tx, key)
+}
+
+// dropUnreadCloseReads deletes each read of issue's checks that waits to run. It stops where the
+// store refuses a delete, since the next read would answer the same row again.
+func (e *Engine) dropUnreadCloseReads(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	for {
+		row, found, err := e.store.OutboxWaiting(ctx, tx, issue.Key, record.OutboxKindCloseRead)
+		if err != nil || !found {
+			return err
+		}
+		dropped, err := e.store.DropOutboxRow(ctx, tx, row)
+		if err != nil || !dropped {
+			return err
+		}
+		e.logOnCommit(ctx, "workflow: an issue that left the workflow drops the read of its checks that waits to run; nothing reads it",
+			"issue", issue.Key, "row", row.ID, "attempts", row.Attempts, "phase", issue.Phase, "status", issue.Status)
+	}
+}
+
+// dropUnwaitedBasisSeeds deletes each read of an ancestor's approval request of key that waits to
+// run where no step of key waits on that request at the seed's registration and generation in a
+// step the deployment gates, the one fence the read's fact applies under (pendingBasisRead). It
+// stops at the first seed a step still waits on, at a row it cannot decode, and where the store
+// refuses a delete: the seed's executor asks the same question of any row behind it.
+func (e *Engine) dropUnwaitedBasisSeeds(ctx context.Context, tx pgx.Tx, key string) error {
+	for {
+		row, found, err := e.store.OutboxWaiting(ctx, tx, key, record.OutboxKindPendingBasisSeed)
+		if err != nil || !found {
+			return err
+		}
+		payload, err := record.DecodeOutboxPayload(row)
+		seed, ok := payload.(record.PendingBasisSeed)
+		if err != nil || !ok {
+			return nil
+		}
+		waits, err := PendingBasisSeedWaits(ctx, e.store, tx, key, seed)
+		if err != nil {
+			return err
+		}
+		if waits && e.gatesStep(seed.Step.OrSpec()) {
+			return nil
+		}
+		dropped, err := e.store.DropOutboxRow(ctx, tx, row)
+		if err != nil || !dropped {
+			return err
+		}
+		e.logOnCommit(ctx, "workflow: an issue that left the workflow drops the pending-basis seed no step waits on",
+			"issue", key, "row", row.ID, "step", seed.Step, "ask", seed.Ask)
+	}
 }
 
 // leaveState is the state the task of w is in once its issue leaves the workflow at status: done
@@ -447,10 +527,9 @@ func (e *Engine) endTaskWithLeave(ctx context.Context, tx pgx.Tx, issue *record.
 // endTasks ends each task of issue's run where it stands, in the state a leave at status gives it,
 // with the phase to (moveTask on each task's scope, leaveState), at the place the task stands
 // (Walk.Place), whether to is done or verifying, on the scopes read on issue as the caller passes
-// it, and gives issue the running steps and the own state the last move left (moveTask, which
-// reads that state from every task of the plan as the moves leave them: to's own once each task
-// is done or left). A leave ends its tasks here (endTaskWithLeave), and so does the end of a next
-// change with no pull request (endChange).
+// it. A bulk end replaces any earlier verifying with the state the caller requested, regardless
+// of which task moves last. The last move reads that state from every task as the moves leave
+// them (moveTask): to's own once each task is done or left.
 func (e *Engine) endTasks(ctx context.Context, tx pgx.Tx, issue *record.Issue, to phase.Phase, status string) error {
 	scopes, err := e.scopes(ctx, tx, *issue)
 	if err != nil {
@@ -458,6 +537,7 @@ func (e *Engine) endTasks(ctx context.Context, tx pgx.Tx, issue *record.Issue, t
 	}
 	for i := range scopes {
 		s := &scopes[i]
+		s.issue.OwnState = record.IssueStateNone
 		if err := e.moveTask(ctx, tx, s, to, s.walk.Place, leaveState(s.walk, status)); err != nil {
 			return err
 		}
@@ -500,9 +580,8 @@ func (e *Engine) toldPullRequests(ctx context.Context, tx pgx.Tx, issue record.I
 // above child that it left the workflow at status (leave). It starts with "<KEY> is <status>",
 // and it names after that what the move leaves for that architect to act on
 // (dispatch://INFRA-3178/spec R4). The first is each pull request of the child's set that is
-// still open, names (leave's read, toldPullRequests): the leave closes no pull request, and a
-// merge of one later closes only the open pull requests of the issue's other tasks (merged,
-// closeOtherTaskPullRequests). The second is each recorded issue under the child that is not
+// still open, named by toldPullRequests. Leaving the workflow does not close those requests.
+// The second is each recorded issue under the child that is not
 // done, with its status, in key order: the move ends the child alone, so an issue under it in the
 // workflow runs on, and one out of the workflow stays out (record.Beneath, over members, the
 // tree's records). A child with nothing to name gets the first sentence alone, so every reader of
@@ -589,12 +668,15 @@ func (e *Engine) checkPathsAtClose(ctx context.Context, tx pgx.Tx, merges []*rec
 // mergesOfRun is each merge of issue's set that the record admits as a merge of its run, the
 // issue's own first and then the set's in its order (pullRequestSet), and the row the issue's merge
 // snapshot names (snapshotRow), nil for none. A merge counts where GitHub made it in the run
-// (madeInRun), and a merge of another pull request of the set only where it went into no other
-// issue's branch (record.PullRequest.MergedIntoIssueBase) and is no other task's. Where none counts,
-// the merge the snapshot names, while the record holds its row merged, is the run's one merge
-// (heldSnapshotMerge), whose reader names the caller in its log line. Each merge it answers opens a
-// production check of its own (the leave, openChecksInVerifying), and the newest of them is the
-// merge snapshot (newestMergeOfRun).
+// (madeInRun); the issue's own row counts also where it merged as its task's own
+// (record.PullRequest.MergedAsOwn) whatever its date, since the at-merge rule records the own merge
+// of a task standing at its merge as the run's whenever GitHub made it (earlierRunChange), and a
+// merged own row the clear leaves is this generation's. A merge of another pull request of the set
+// counts only where it went into no other issue's branch (record.PullRequest.MergedIntoIssueBase)
+// and is no other task's. Where none counts, the merge the snapshot names, while the record holds
+// its row merged, is the run's one merge (heldSnapshotMerge), whose reader names the caller in its
+// log line. Each merge it answers opens a production check of its own (the leave,
+// openChecksInVerifying), and the newest of them is the merge snapshot (newestMergeOfRun).
 func (e *Engine) mergesOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue, reader string) ([]*record.PullRequest, *record.PullRequest, error) {
 	own, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
 	if err != nil {
@@ -610,7 +692,7 @@ func (e *Engine) mergesOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	}
 	snapshot := e.snapshotRow(issue, own, set)
 	var merges []*record.PullRequest
-	if own != nil && own.State == record.PullRequestMerged && madeInRun(own, true, issue, run) {
+	if own != nil && own.State == record.PullRequestMerged && ownMergeOfRun(own, issue, run) {
 		merges = append(merges, own)
 	}
 	for at := range set {
@@ -719,6 +801,14 @@ func madeInRun(pr *record.PullRequest, own bool, issue record.Issue, run *record
 	return changedInRun(pr.MergedAt, own, issue, run)
 }
 
+// ownMergeOfRun says whether pr, the issue's own merged row, is a merge of issue's run: GitHub made
+// it in the run (madeInRun), or it merged as its task's own whatever its date
+// (record.PullRequest.MergedAsOwn). The leave (mergesOfRun) and the door of a done
+// (mergedThisGeneration) both count the own row by it.
+func ownMergeOfRun(pr *record.PullRequest, issue record.Issue, run *record.RunRetro) bool {
+	return madeInRun(pr, true, issue, run) || pr.MergedAsOwn
+}
+
 // changedInRun says whether a change GitHub made at made to a pull request of issue's set is of its run.
 func changedInRun(made time.Time, own bool, issue record.Issue, run *record.RunRetro) bool {
 	if made.IsZero() {
@@ -755,10 +845,7 @@ func (e *Engine) mergedAfter(pr, other, applied *record.PullRequest) bool {
 // where the project checks production. A path a merge into another issue's join branch strands
 // (stackedCheckPath.stranded) records nothing either: the merge notice of pr's own merge into a join
 // branch told the architect so (otherIssueBaseReason), and a later merge into one, of a base pr's
-// change went on through, is told now (strandedNotice). A stacked merge whose carrier is found here
-// also queues the close of the other tasks' open pull requests (closeOtherTasksOnceCarried), for a
-// carrier whose merge no handler applied as a carrier, such as a carrier recorded with no event
-// applied.
+// change went on through, is told now (strandedNotice).
 func (e *Engine) openChecksIfMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, merges []*record.PullRequest, paths []stackedCheckPath, wake bool) error {
 	for at, pr := range merges {
 		path := paths[at]
@@ -777,12 +864,7 @@ func (e *Engine) openChecksIfMerged(ctx context.Context, tx pgx.Tx, issue record
 				return err
 			}
 		case path.carrier != nil:
-			if pr.MergedIntoIssueBase {
-				if err := e.closeOtherTasksOnceCarried(ctx, tx, issue, pr.Branch, path); err != nil {
-					return err
-				}
-			}
-			if err := e.openCheck(ctx, tx, issue, e.carriedMerge(issue, *path.carrier), wake); err != nil {
+			if err := e.openTaskCheck(ctx, tx, issue, pr.Task, e.carriedMerge(issue, *path.carrier), wake); err != nil {
 				return err
 			}
 		case e.checkRole() != "":
@@ -1028,7 +1110,7 @@ func InWorkflow(issue record.Issue) bool {
 // (tellKeptTurns, with by, who moved the root): each retro's agent as a retro's agent, and each
 // checking worker as the checking worker; a member's issue did not close, so its claims are told
 // nothing.
-func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, status string, plan retroClosePlan, by string) error {
+func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, status string, plans []retroClosePlan, by string) error {
 	until := e.lingerAt()
 	members, err := e.treeMembers(ctx, tx, root)
 	if err != nil {
@@ -1042,7 +1124,7 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	for _, retro := range open {
 		spared[retro.Issue] = spareClaim(spared[retro.Issue], retro.Agent)
 	}
-	if plan.kind != retroCloseNone {
+	for _, plan := range plans {
 		spared[root.Key] = spareClaim(spared[root.Key], plan.agent)
 	}
 	rootRetros := slices.Clone(spared[root.Key])
@@ -1082,14 +1164,15 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 			return err
 		}
 	}
-	if err := e.tellKeptTurns(ctx, tx, root, status, by, rootRetros, plan.runningAgent(), ""); err != nil {
+	running := runningRetroAgents(plans)
+	if err := e.tellKeptTurns(ctx, tx, root, status, by, rootRetros, running, ""); err != nil {
 		return err
 	}
 	for _, worker := range spared[root.Key] {
 		if slices.Contains(rootRetros, worker) {
 			continue
 		}
-		if err := e.tellKeptTurns(ctx, tx, root, status, by, nil, plan.runningAgent(), worker); err != nil {
+		if err := e.tellKeptTurns(ctx, tx, root, status, by, nil, running, worker); err != nil {
 			return err
 		}
 	}
@@ -1118,19 +1201,6 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 // (record.Issue.CarriesRun is false at phase.Admitted), so the new root carries none either, and
 // its re-admission is another tree's work arriving rather than its own coming back: it is
 // checked against its blockers as any other arrival is (blockers.Exempt).
-//
-// Under a done root the rule is the member's own state and not why it waited: its tree closed
-// and it never started. A member standing at admitted is handed over whatever held it there — an
-// unfinished Dispatch blocker, an ancestor the daemon had accepted (record.HeldUnderAccepted),
-// such an ancestor that left the workflow during the linger, the children-first wait of a parent
-// whose own children are still open, or the admission cap alone, which counts issues and so
-// leaves a released child standing at admitted for a slot. The last two are ordinary rather than
-// rare under that cap, which is why the state and not the hold is read. Nothing would start such
-// a member where it stands: its tree has closed, the line offers a slot to nothing of a closed
-// tree, and a status it already carries moves nobody, so a member left todo at admitted in a
-// closed tree is left there for good — which is the whole of what the hand-over prevents. The
-// hold is not read because it can be gone by the expiry while the member still stands there: an
-// ancestor that held it can merge, or be moved to done or to backlog, during the linger.
 //
 // It is the record's status (record.Issue.Status) that says a member is in the workflow, under
 // either rule, and under a done root the phase is not read at all: a member a person took out of

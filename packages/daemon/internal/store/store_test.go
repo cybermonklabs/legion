@@ -87,7 +87,7 @@ func emptyDatabase(t *testing.T) string {
 	t.Cleanup(admin.Close)
 
 	name := "legion_store_test_" + randomSuffix(t)
-	// A file copy of template1 (docs/testing.md, "A database a Go test creates").
+	// A file copy of template1 (docs/testing/a-database-a-go-test-creates.md, "A database a Go test creates").
 	if _, err := admin.Exec(ctx, "create database "+name+" strategy file_copy"); err != nil {
 		t.Fatalf("create %s: %v", name, err)
 	}
@@ -854,10 +854,34 @@ func applyVersion(t *testing.T, store *Store, version int) {
 // that reads or writes a claim through the store applies it first (applyVersion).
 const claimStartObligationVersion = 20261217084906
 
+// claimWakePlaceVersion and claimAnsweredModelVersion are the versions of
+// 20261220022004_claim_wake_place and 20261220022005_claim_answered_model, which add
+// claims.wake_place and claims.answered_model: the store's read and write of a claim name both,
+// so a fixture below them that reads or writes a claim through the store applies them first.
+const (
+	claimWakePlaceVersion     = 20261220022004
+	claimAnsweredModelVersion = 20261220022005
+)
+
 // coreAgentWaitVersion is the version of 20261217084907_core_agent_wait, which adds
 // plan_tasks.agent_wait_effect: record's reads of a plan's tasks and of an issue's running steps
 // name it, so a fixture below it that reads through record applies it first (applyVersion).
 const coreAgentWaitVersion = 20261217084907
+
+// endedUnmergedVersion and verifyingOverVersion are the versions of 20261221042130_ended_unmerged
+// and 20261221042131_verifying_over, which add plan_tasks.ended_unmerged and verifying_over: record's
+// reads of a plan's tasks name both, so a fixture below them that reads a plan through record applies
+// them with coreAgentWaitVersion (applyVersion). Each only adds a column with a default.
+const (
+	endedUnmergedVersion = 20261221042130
+	verifyingOverVersion = 20261221042131
+)
+
+// carriedTaskAttestationsVersion is the version of 20261221181800_carried_task_attestations, which
+// adds issue_plans.carried_task_attestations: record's reads of a plan name it (planTaskAttestations),
+// so a fixture below it that reads a plan through record applies it with the two above
+// (applyVersion). It only adds a nullable column.
+const carriedTaskAttestationsVersion = 20261221181800
 
 // answerRecordVersions are the answer records' seven migrations, 20261202073000 through
 // 20261202073005 and 20261202073007. None carries a way back, so a rollback to a release below
@@ -886,6 +910,11 @@ func migrateThroughKeepingTheAnswerRecords(t *testing.T, store *Store, version i
 		}
 	}
 }
+
+// startFreshVersion names the migration that adds plan_tasks.start_fresh:
+// record's reads of a plan's tasks name it, so a fixture below it that reads through record applies
+// it first (applyVersion).
+const startFreshVersion = 20261222023602
 
 // phaseRowOf is the phases row of role on issue, read through st as the record reads a role's row
 // now where no run raised an entry (record.RoleRowNowRun over no runs: the row with the highest entry,

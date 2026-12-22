@@ -112,10 +112,10 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	}
 	// A move back out of merging into the task's steps, including one that stops the task at a step
 	// of a role the deployment no longer defines (stopLostRole), ends the open retro beside the merge
-	// of its run stopped, as a return (endRetroAtReturn), since the merger sent the work back.
+	// of its run stopped, as a return (endRetroBesideMerge), since the merger sent the work back.
 	movedBack := w.MovesBack(row)
 	if at == phase.Merging && movedBack {
-		if err := e.endRetroAtReturn(ctx, tx, issue); err != nil {
+		if err := e.endRetroBesideMerge(ctx, tx, s.issue, retroKeyOf(s), record.RetroEndReturn); err != nil {
 			return err
 		}
 	}
@@ -138,10 +138,10 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 		implemented := implements && last.Position == w.Place.Position
 		lastPassed := row.To == phase.Done || w.Merges && row.To == w.afterSteps()
 		if implemented || lastPassed {
+			task, _ := s.plan.TaskOf(w.Task)
 			head := handoff.HandoffCommit
-			// Final acceptance carries the reviewer's report, but accepts its approved work.
-			if handoff.Decision != nil && (trigger == TriggerReviewApproved ||
-				trigger == TriggerSignOff && lastPassed && handoff.Role == claim.RoleReviewer && handoff.Decision.State == "approved") {
+			// A review's approval passes the head it approved.
+			if handoff.Decision != nil && trigger == TriggerReviewApproved {
 				head = handoff.Decision.Head
 			}
 			if head == "" && pr != nil {
@@ -152,7 +152,6 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 					return err
 				}
 			}
-			task, _ := s.plan.TaskOf(w.Task)
 			if err := e.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, w.Task, head, task.JoinedInputs); err != nil {
 				return err
 			}
@@ -252,7 +251,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// it — an issue beneath it whose work has still to happen (record.WorkBeneath), a root that
 	// rests on its approval still in the workflow, an open Dispatch child of it — Legion holds it
 	// before its retro, and its merge on that line, instead (retroHeld, holdBeforeRetro).
-	held, err := e.retroHeld(ctx, tx, issue, w, row.To)
+	held, err := e.retroHeld(ctx, tx, s, row.To, pr)
 	if err != nil {
 		return err
 	}

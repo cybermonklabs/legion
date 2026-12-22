@@ -218,9 +218,8 @@ type WakeStop int
 
 const (
 	// StoppedByRelease: an idle release stopped the session and took its pod, which the wake
-	// brings back as a fresh pod. The release took the pod only because no working copy and no
-	// bookmark of its workspace held a commit origin does not hold and no working-copy change was in
-	// it (WorkspaceAfterRelease).
+	// brings back as a fresh pod. The release applies the workspace check before taking a disk;
+	// a retained volume can outlive the pod (WorkspaceAfterRelease).
 	StoppedByRelease WakeStop = iota
 	// StoppedByPause: a project's pause stopped the session and kept its pod, its workspace and
 	// its unpushed work as they were (decision 16 of dispatch://INFRA-3759).
@@ -236,22 +235,13 @@ const (
 	StoppedByExit
 )
 
-// WorkspaceAfterRelease is what a role woken after an idle release is told of its workspace, in
-// the daemon's wake task (WakeTask) and in the notice the role's plugin writes when its launcher
-// finds the workspace made again (WORKSPACE_AFTER_RELEASE in
-// packages/pi-shared/src/workspace-recreated.ts). The two say it in the same words, so a woken
-// role reads one account of its workspace, and what they say is what the daemon knows: the
-// release's check keeps a pod whose workspace holds a commit on a working copy or a local bookmark
-// that no branch or tag on origin holds, or a working-copy change (internal/daemon's
-// checkIssueWorkspace, workspace.WorkRevset), and a pod whose disk went with it comes
-// back with a workspace that provisioning made from the issue's pushed branch. The read does not
-// count a commit that no working copy and no bookmark reaches, a side head a role left with
-// `jj new <base>`, so the release can take one, and the text says so: it never says that nothing
-// unpushed was lost, nor that unpushed work was kept, since the daemon keeps none. A kept volume is
-// the one disk that does not go, which is why the second sentence is conditional. The text is the data file
-// workspace-after-release.txt beside this one, embedded here and read by the plugin's test
-// (packages/pi-shared/src/workspace-recreated.test.ts), which holds its copy to it byte for byte;
-// the file's one line ends in a newline, which the text does not carry.
+// WorkspaceAfterRelease is the shared workspace notice in the wake task of a role whose pod was
+// released (WakeTask) and in the role plugin's notice when its launcher recreated the workspace
+// (packages/pi-shared/src/workspace-recreated.ts). It describes what the workspace read protects
+// before a release takes a disk, what a recreated workspace holds, and what work can still be lost.
+// A retained volume can outlive the pod, so the text says what happens when the disk goes with it.
+// The text is workspace-after-release.txt beside this file, embedded here and read by the plugin's
+// test, which holds the plugin's copy to the data file; the file's final newline is not included.
 var WorkspaceAfterRelease = strings.TrimSuffix(workspaceAfterReleaseFile, "\n")
 
 //go:embed workspace-after-release.txt
@@ -1318,15 +1308,15 @@ func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issu
 	if err != nil || root == nil {
 		return false, err
 	}
-	var retroRun uint64
+	var retro supervise.RetroRef
 	var retroWake bool
 	var check *record.ProductionCheck
 	if !pods.InWorkflowNotLingering(issue.Standing(), root.Standing(), record.OutOfWorkflow) {
-		retroRun, retroWake, err = RetroWakeOf(ctx, e.store, tx, *issue, released.Token, e.now())
+		retro, retroWake, err = RetroWakeOf(ctx, e.store, tx, *issue, released.Token, e.now())
 		if err != nil {
 			return false, err
 		}
-		if retroRun == 0 && !retroWake {
+		if retro.Run == 0 && !retroWake {
 			check, err = CheckWakeOf(ctx, e.store, tx, *issue, released.Token, time.Time{})
 			if err != nil || check == nil {
 				return false, err
@@ -1378,7 +1368,7 @@ func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issu
 	if row.Claim, err = record.SuperviseClaimNamed(project, issue.Key, released.Role, released.Token); err != nil {
 		return false, fmt.Errorf("the woken claim %s of %s: %w", released.Token, issue.Key, err)
 	}
-	row.RetroRun, row.RetroWake = retroRun, retroWake
+	row.RetroRun, row.PlanTask, row.RetroWake = uint64(retro.Run), retro.Task, retroWake
 	if check != nil {
 		row.CheckOpenedAt = check.OpenedAt
 	}
@@ -1428,21 +1418,56 @@ func OpenStepsOf(issue record.Issue) []record.RunningStep {
 // (wakeReleased), its wake of a root architect a role message names (retroWake) and the outbox's
 // wake for a delivery it holds (internal/daemon's retroHoldsClaim) each read in their own
 // transaction, so they bring the same claims back.
-func RetroWakeOf(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token, now time.Time) (run uint64, architect bool, err error) {
-	open, err := records.OpenRetroOfIssue(ctx, tx, issue.Key)
+func RetroWakeOf(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token, now time.Time) (supervise.RetroRef, bool, error) {
+	open, err := records.OpenTaskRetrosOfIssue(ctx, tx, issue.Key)
 	if err != nil {
-		return 0, false, err
+		return supervise.RetroRef{}, false, err
 	}
-	if open != nil && open.Agent == token {
-		return open.Generation, false, nil
+	ref, found, err := retroOnClaim(ctx, records, tx, token, open)
+	if err != nil || found {
+		return ref, false, err
 	}
 	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
-		return 0, false, nil
+		return supervise.RetroRef{}, false, nil
 	}
 	own, err := stepClaim(issue, issue.Key, claim.RoleArchitect)
 	if err != nil || own != token {
-		return 0, false, err
+		return supervise.RetroRef{}, false, err
 	}
-	architect, err = records.TreeTakesRetroWake(ctx, tx, issue.Tree, now)
-	return 0, architect, err
+	architect, err := records.TreeTakesRetroWake(ctx, tx, issue.Tree, now)
+	return supervise.RetroRef{}, architect, err
+}
+
+func retroOnClaim(ctx context.Context, records record.Store, tx pgx.Tx, token claim.Token, open []record.RunRetro) (supervise.RetroRef, bool, error) {
+	var first supervise.RetroRef
+	var multiple bool
+	for _, retro := range open {
+		if retro.Agent != token {
+			continue
+		}
+		if first.Run != 0 {
+			multiple = true
+			break
+		}
+		first = supervise.RetroRef{Run: supervise.RetroRun(retro.Generation), Task: retro.Task}
+	}
+	if !multiple {
+		return first, first.Run != 0, nil
+	}
+	claims, err := records.RoleClaims(ctx, tx, []claim.Token{token})
+	if err != nil {
+		return supervise.RetroRef{}, false, err
+	}
+	c := claims[token]
+	if c == nil {
+		return supervise.RetroRef{}, false, nil
+	}
+	worker := supervise.Claim{ServingRetroRun: c.ServingRetroRun, ServingRetroTask: c.ServingRetroTask, Pending: c.Pending}
+	ref := worker.ServingRetroRef()
+	for _, retro := range open {
+		if retro.Agent == token && supervise.RetroRun(retro.Generation) == ref.Run && retro.Task == ref.Task {
+			return ref, true, nil
+		}
+	}
+	return supervise.RetroRef{}, false, nil
 }

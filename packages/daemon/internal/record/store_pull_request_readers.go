@@ -609,6 +609,23 @@ func (s *Postgres) OpenPullRequests(ctx context.Context, tx pgx.Tx, project stri
 	return collectPullRequests(rows, describe, "OpenPullRequests")
 }
 
+// OpenPullRequestRepositories is Store.OpenPullRequestRepositories: each distinct repository an
+// open pull request row of the Dispatch project's issues names, or a row whose close or merge was
+// written while its issue worked on another repository (ended_while_left), as the row spells it,
+// in order.
+func (s *Postgres) OpenPullRequestRepositories(ctx context.Context, tx pgx.Tx, project string) ([]string, error) {
+	rows, err := tx.Query(ctx, `select distinct repo from pull_requests where (state = $1 or ended_while_left)
+		and issue in (select key from issues where project = $2) order by repo`, PullRequestOpen, project)
+	if err != nil {
+		return nil, fmt.Errorf("list the repositories of the open pull requests of %s: %w", project, err)
+	}
+	repos, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("list the repositories of the open pull requests of %s: %w", project, err)
+	}
+	return repos, nil
+}
+
 // OpenPullRequestsOnBase is every open pull request of repo whose recorded base branch is base,
 // repo compared without case, by issue key. It is one indexed lookup (pull_requests_open_on_base,
 // a partial index of the open rows by the lowered repository and the base, migration
@@ -625,28 +642,6 @@ func (s *Postgres) OpenPullRequestsOnBase(ctx context.Context, tx pgx.Tx, repo, 
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
 	return collectPullRequests(rows, describe, "OpenPullRequestsOnBase")
-}
-
-// stackedMergesOnBaseSQL is StackedMergesOnBase's query. It names the state as a literal, so the
-// generic plan of the prepared statement can use the partial index pull_requests_stacked_on_base
-// (migration 20261220204641), whose predicate a parameter could not imply.
-const stackedMergesOnBaseSQL = "select " + pullRequestColumns + ` from pull_requests where lower(repo) = lower($1) and base = $2
-	and state = 'merged' and merged_into_issue_base order by issue, branch, number`
-
-// StackedMergesOnBase is every merged pull request of repo whose recorded base branch is base and
-// whose merge went into another issue's branch (PullRequest.MergedIntoIssueBase), repo compared
-// without case, by issue key. It is one indexed lookup (pull_requests_stacked_on_base). It reads
-// none of what each pull request remembers of its settled heads (PullRequest.SettledHeads).
-func (s *Postgres) StackedMergesOnBase(ctx context.Context, tx pgx.Tx, repo, base string) ([]PullRequest, error) {
-	if base == "" {
-		return nil, nil
-	}
-	describe := fmt.Sprintf("list the merges into another issue's branch of %s on %s", repo, base)
-	rows, err := tx.Query(ctx, stackedMergesOnBaseSQL, repo, base)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", describe, err)
-	}
-	return collectPullRequests(rows, describe, "StackedMergesOnBase")
 }
 
 func (s *Postgres) StackedCheckWaits(ctx context.Context, tx pgx.Tx, project, repo, branch string) ([]StackedCheckWait, error) {
@@ -705,6 +700,75 @@ func (s *Postgres) PullRequestsOf(ctx context.Context, tx pgx.Tx, issues []strin
 		return nil, err
 	}
 	return mergesOf(byIssue), nil
+}
+
+func (s *Postgres) CurrentTaskPullRequestRows(ctx context.Context, tx pgx.Tx, tasks map[string]string) (map[string]*PullRequest, error) {
+	if len(tasks) == 0 {
+		return nil, nil
+	}
+	keys, names := make([]string, 0, len(tasks)), make([]string, 0, len(tasks))
+	for key, task := range tasks {
+		keys, names = append(keys, key), append(names, task)
+	}
+	// Materialize the run selection once per task. A run with no pull identity still
+	// excludes the branch's rows, just like a run whose named row no longer exists.
+	rows, err := tx.Query(ctx, `with selected as materialized (
+		select wanted.key, latest.ran, latest.pr_repo, latest.pr_number
+		from unnest($1::text[], $2::text[]) as wanted(key, task)
+		left join issues i on i.key = wanted.key
+		left join plan_tasks t on t.issue = i.key and t.generation = i.generation and t.task = wanted.task
+		left join lateral (
+			select true as ran, r.pr_repo, r.pr_number from step_starts r
+			where t.running_kind <> '' and r.issue = t.issue and r.generation = t.generation and r.task = t.task
+				and r.kind = t.running_kind and r.place = t.position
+			order by r.starts desc limit 1
+		) latest on true
+	)
+	select `+pullRequestColumns+`, coalesce(selected.ran, false)
+	from pull_requests join selected on selected.key = pull_requests.issue
+		and (selected.ran is null or (lower(pull_requests.repo), pull_requests.number) = (lower(selected.pr_repo), selected.pr_number))
+	order by pull_requests.issue, pull_requests.branch, pull_requests.number`, keys, names)
+	if err != nil {
+		return nil, fmt.Errorf("read current task pull requests: %w", err)
+	}
+	defer rows.Close()
+	selected := make(map[string]*PullRequest, len(tasks))
+	var fallback []pullRequestRow
+	rankFallback := func() {
+		key := fallback[0].Issue
+		task := tasks[key]
+		if fallback[0].noPlan {
+			task = ""
+		}
+		if at := ownPullRequest(fallback, task); at >= 0 {
+			pr := fallback[at].PullRequest
+			selected[key] = &pr
+		}
+		fallback = fallback[:0]
+	}
+	for rows.Next() {
+		var ran bool
+		row, err := scanPullRequestWithRun(rows, &ran)
+		if err != nil {
+			return nil, fmt.Errorf("read current task pull requests: %w", err)
+		}
+		row.readBy = "CurrentTaskPullRequestRows"
+		if ran {
+			selected[row.Issue] = &row.PullRequest
+			continue
+		}
+		if len(fallback) != 0 && fallback[0].Issue != row.Issue {
+			rankFallback()
+		}
+		fallback = append(fallback, *row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read current task pull requests: %w", err)
+	}
+	if len(fallback) != 0 {
+		rankFallback()
+	}
+	return selected, nil
 }
 
 // PullRequestSetsOf reads every row of issues in one statement (issueRows) and keeps, of each
@@ -1009,17 +1073,26 @@ func latestRunPullRequest(ctx context.Context, tx pgx.Tx, task TaskID, place Tas
 // rows read the task "" and the rule of the issue's own branch (StoredPlan.HoldsBranch of a nil
 // plan).
 func scanPullRequest(row scanner) (*pullRequestRow, error) {
+	return scanPullRequestWithRun(row, nil)
+}
+
+func scanPullRequestWithRun(row scanner, ran *bool) (*pullRequestRow, error) {
 	var scanned pullRequestRow
 	pr := &scanned.PullRequest
 	var plan, failing, cancelled, checkRuns, statuses, pushes, moves, run, conflictRead, mergeForward, forwardRead, conflictNotice, reviewDecision []byte
 	var mergedAt, draftAt, draftChangedAt *time.Time
-	if err := row.Scan(&pr.Issue, &plan, &pr.Linked, &pr.Repo, &pr.Number, &pr.Branch, &pr.Base, &pr.BaseMoved, &pr.HeadSHA,
+	columns := [...]any{&pr.Issue, &plan, &pr.Linked, &pr.Repo, &pr.Number, &pr.Branch, &pr.Base, &pr.BaseMoved, &pr.HeadSHA,
 		&pr.HeadUpdatedAt, &pr.Draft, &draftAt, &draftChangedAt, &failing, &cancelled, &checkRuns, &pr.Generation, &pr.Snapshot, &statuses,
 		&pushes, &moves, &run, &pr.ReviewSeen.ID, &pr.ReviewSeen.SubmittedAt, &pr.State,
 		&pr.CheckedHead, &pr.Mergeability, &pr.MergeState, &pr.ReviewsRequested, &pr.HeadChecks, &pr.NullMergeableReads,
 		&pr.NullMergeableSince, &pr.EvidenceReadAt,
 		&pr.StateReadAt, &pr.ConflictingHead, &pr.MergeSHA,
-		&conflictRead, &mergeForward, &forwardRead, &conflictNotice, &mergedAt, &pr.MergedIntoIssueBase, &pr.MergedAsOwn, &reviewDecision); err != nil {
+		&conflictRead, &mergeForward, &forwardRead, &conflictNotice, &mergedAt, &pr.MergedIntoIssueBase, &pr.MergedAsOwn, &reviewDecision, ran}
+	dest := columns[:]
+	if ran == nil {
+		dest = dest[:len(dest)-1]
+	}
+	if err := row.Scan(dest...); err != nil {
 		return nil, err
 	}
 	if mergedAt != nil {

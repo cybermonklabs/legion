@@ -60,32 +60,32 @@ def runPlace (u : Task) : Int64 :=
       u.ownersRetro = false then lastImplementation u
   else u.«at»
 
-/-- A task other than `except` runs a step under the agent `a`: one of the running agents, where `s` knows them, not
-held by children; else a task running, held or held for its children, waiting for nothing and not held by its
-children, at a step that is neither the owner's nor the merge. -/
+/-- A task other than `except` runs a step under the agent `a`: one of the running agents, where `s` knows them;
+else a task running, held or held for its children, waiting for nothing, at a step that is neither the owner's
+nor the merge. -/
 def RunsUnder (s : State) (except : String) (a : AgentIdentity) : Prop :=
   if s.runningAgentsKnown = true then
-    ∃ o ∈ s.runningAgents, o.task ≠ except ∧ o.childrenHeld = false ∧ SameAgent a ⟨o.agent, o.claimAgent⟩
+    ∃ o ∈ s.runningAgents, o.task ≠ except ∧ SameAgent a ⟨o.agent, o.claimAgent⟩
   else
     ∃ u ∈ s.tasks, (stepAt u (runPlace u)).2 = true ∧ u.id ≠ except ∧
       (u.state = TaskRunning ∨ u.state = TaskHeld ∨ u.state = TaskHeldForChildren) ∧ u.wait = "" ∧
-      u.agentHeldByChildren = false ∧ (stepAt u (runPlace u)).1.owner = false ∧
+      (stepAt u (runPlace u)).1.owner = false ∧
       (stepAt u (runPlace u)).1.phase ≠ Merging ∧
       SameAgent a (agentOfStep (stepAt u (runPlace u)).1 (claimOf s u (runPlace u)))
 
 instance (s : State) (except : String) (a : AgentIdentity) : Decidable (RunsUnder s except a) := by
   unfold RunsUnder; infer_instance
 
-/-- A task other than `except` already waits for the agent `a`: where `s` knows its running agents, a held start of
-the current generation, not held by children and not stale; else a running task waiting for its agent, not held by
-its children. -/
+/-- A task other than `except` reserves the agent `a`: where `s` knows its running agents, a held start of
+the current generation that is not stale and does not belong to the task named by `childrenWait.owner`;
+else a running task waiting for its agent. -/
 def WaitsFor (s : State) (except : String) (a : AgentIdentity) : Prop :=
   if s.runningAgentsKnown = true then
-    ∃ w ∈ s.agentWaiters, w.task ≠ except ∧ w.generation = s.generation ∧ w.childrenHeld = false ∧
+    ∃ w ∈ s.agentWaiters, w.task ≠ except ∧ w.generation = s.generation ∧ s.childrenWait.owner ≠ w.task ∧
       staleWait s w = "" ∧ SameAgent a ⟨w.agent, w.claimAgent⟩
   else
     ∃ u ∈ s.tasks, u.id ≠ except ∧ (stepAt u u.«at»).2 = true ∧ u.state = TaskRunning ∧ u.wait = WaitAgent ∧
-      u.agentHeldByChildren = false ∧ SameAgent a (agentOfStep (stepAt u u.«at»).1 (claimOf s u u.«at»))
+      SameAgent a (agentOfStep (stepAt u u.«at»).1 (claimOf s u u.«at»))
 
 instance (s : State) (except : String) (a : AgentIdentity) : Decidable (WaitsFor s except a) := by
   unfold WaitsFor; infer_instance
@@ -128,17 +128,14 @@ def WaitAgentOf (s : State) (w : AgentWaiter) : AgentIdentity :=
               else ⟨w.agent, w.claimAgent⟩
   | none => ⟨w.agent, w.claimAgent⟩
 
-/-- The held start `j` of `s` may start (doc.go 333-336, 341-343): the task with its id is running and not held by
-its children, the start is not held by children, no other task runs under either of the agents its start runs as
-(`WaitAgentOf`), and no earlier held start of the current generation, not held by children and not stale, whose task
-is running and not held by its children, shares either of them by the names it recorded. -/
+/-- The held start `j` of `s` may start (doc.go 333-336, 341-343): its task is running, no other task runs under
+either agent its start runs as (`WaitAgentOf`), and no earlier held start of the current generation that is not
+stale and whose task is running shares either agent by the names it recorded. -/
 def WaitReady (s : State) (j : Nat) : Prop :=
-  (taskWithId s (s.agentWaiters.getD j default).task).any
-      (fun t => t.state == TaskRunning && !t.agentHeldByChildren) = true ∧
-    (s.agentWaiters.getD j default).childrenHeld = false ∧
+  (taskWithId s (s.agentWaiters.getD j default).task).any (fun t => t.state == TaskRunning) = true ∧
     ¬ RunsUnder s (s.agentWaiters.getD j default).task (WaitAgentOf s (s.agentWaiters.getD j default)) ∧
-    ∀ e ∈ s.agentWaiters.take j, e.generation = s.generation → e.childrenHeld = false → staleWait s e = "" →
-      (taskWithId s e.task).any (fun u => u.state == TaskRunning && !u.agentHeldByChildren) = true →
+    ∀ e ∈ s.agentWaiters.take j, e.generation = s.generation → staleWait s e = "" →
+      (taskWithId s e.task).any (fun u => u.state == TaskRunning) = true →
         ¬ SameAgent (WaitAgentOf s (s.agentWaiters.getD j default)) ⟨e.agent, e.claimAgent⟩
 
 instance (s : State) (j : Nat) : Decidable (WaitReady s j) := by unfold WaitReady; infer_instance
@@ -294,20 +291,20 @@ theorem runsUnder_iff (s : State) (except : String) (a : AgentIdentity) :
   · simp only [hk, ↓reduceIte, Id.run_bind]
     rw [forIn_any]
     by_cases hany : (s.runningAgents.any fun o =>
-        o.task != except && !o.childrenHeld && agentsMatch a { planned := o.agent, claim := o.claimAgent }) = true
+        o.task != except && agentsMatch a { planned := o.agent, claim := o.claimAgent }) = true
     · simp only [hany, ↓reduceIte]
-      simp only [List.any_eq_true, Bool.and_eq_true, bne_iff_ne, Bool.not_eq_true'] at hany
-      obtain ⟨o, ho, ⟨h1, h2⟩, h3⟩ := hany
-      exact iff_of_true ⟨o, ho, h1, h2, (sameAgent_iff _ _).2 h3⟩ rfl
+      simp only [List.any_eq_true, Bool.and_eq_true, bne_iff_ne] at hany
+      obtain ⟨o, ho, h1, h2⟩ := hany
+      exact iff_of_true ⟨o, ho, h1, (sameAgent_iff _ _).2 h2⟩ rfl
     · simp only [hany, Bool.false_eq_true, ↓reduceIte]
       refine iff_of_false ?_ (by intro h; cases h)
-      rintro ⟨o, ho, h1, h2, h3⟩
-      exact hany (List.any_eq_true.2 ⟨o, ho, by simp [h1, h2, (sameAgent_iff _ _).1 h3]⟩)
+      rintro ⟨o, ho, h1, h2⟩
+      exact hany (List.any_eq_true.2 ⟨o, ho, by simp [h1, (sameAgent_iff _ _).1 h2]⟩)
   · have hk' : s.runningAgentsKnown = false := by simpa using hk
     simp only [hk', Bool.false_eq_true, ↓reduceIte, Id.run_bind]
     let P := fun u : Task => (stepAt u (runPlace u)).2 = true ∧ u.id ≠ except ∧
       (u.state = TaskRunning ∨ u.state = TaskHeld ∨ u.state = TaskHeldForChildren) ∧ u.wait = "" ∧
-      u.agentHeldByChildren = false ∧ (stepAt u (runPlace u)).1.owner = false ∧
+      (stepAt u (runPlace u)).1.owner = false ∧
       (stepAt u (runPlace u)).1.phase ≠ Merging ∧
       SameAgent a (agentOfStep (stepAt u (runPlace u)).1 (claimOf s u (runPlace u)))
     rw [forIn_congr _ _ (g := fun u _ => if decide (P u) = true then pure (ForInStep.done (some true, ()))
@@ -363,11 +360,11 @@ theorem agentBusyUnder_iff (s : State) (t : Task) (step : LineStep) (claim : Str
       · simp only [hk, ↓reduceIte, Id.run_bind]
         rw [forIn_any]
         by_cases hany : (s.agentWaiters.any fun w => w.task != t.id && w.generation == s.generation &&
-            !w.childrenHeld && invalidAgentWait s w == "" &&
+            s.childrenWait.owner != w.task && invalidAgentWait s w == "" &&
             agentsMatch a { planned := w.agent, claim := w.claimAgent }) = true
         · simp only [hany, ↓reduceIte]
           obtain ⟨w, hw, hc⟩ := List.any_eq_true.1 hany
-          simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq, Bool.not_eq_true'] at hc
+          simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq] at hc
           exact iff_of_true ⟨w, hw, hc.1.1.1.1, hc.1.1.1.2, hc.1.1.2, by rw [staleWait_eq]; exact hc.1.2,
             (sameAgent_iff _ _).2 hc.2⟩ rfl
         · simp only [hany, Bool.false_eq_true, ↓reduceIte]
@@ -378,7 +375,7 @@ theorem agentBusyUnder_iff (s : State) (t : Task) (step : LineStep) (claim : Str
       · have hk' : s.runningAgentsKnown = false := by simpa using hk
         simp only [hk', Bool.false_eq_true, ↓reduceIte, Id.run_bind]
         let Q := fun u : Task => u.id ≠ t.id ∧ (stepAt u u.«at»).2 = true ∧ u.state = TaskRunning ∧
-          u.wait = WaitAgent ∧ u.agentHeldByChildren = false ∧
+          u.wait = WaitAgent ∧
           SameAgent a (agentOfStep (stepAt u u.«at»).1 (claimOf s u u.«at»))
         rw [forIn_congr _ _ (g := fun u _ => if decide (Q u) = true then pure (ForInStep.done (some true, ()))
           else pure (ForInStep.yield (none, ()))) ?_, forIn_any]
@@ -412,18 +409,17 @@ theorem waitReady_iff (s : State) (j : Nat) : WaitReady s j ↔ agentWaitReady s
   cases hti : taskIndex s.tasks w.task with
   | mk ti ok =>
   dsimp only
-  by_cases hg : (!ok || (s.tasks.getD ti default).state != TaskRunning || w.childrenHeld ||
-      (s.tasks.getD ti default).agentHeldByChildren) = true
+  by_cases hg : (!ok || (s.tasks.getD ti default).state != TaskRunning) = true
   · simp only [hg, ↓reduceIte]
     refine iff_of_false ?_ (by intro h; cases h)
-    rintro ⟨h1, h2, -, -⟩
-    simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at h1
-    rw [h1.1, h1.2.1, h1.2.2, h2] at hg
+    rintro ⟨h1, -, -⟩
+    simp only [Bool.and_eq_true, beq_iff_eq] at h1
+    rw [h1.1, h1.2] at hg
     exact absurd hg (by decide)
   · have hg' := hg
     simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, not_or, ne_eq, Classical.not_not,
       Bool.not_eq_true] at hg'
-    obtain ⟨⟨⟨hok, hst⟩, hch⟩, hah⟩ := hg'
+    obtain ⟨hok, hst⟩ := hg'
     have hok2 : ok = true := by simpa using hok
     simp only [hg, Bool.false_eq_true, ↓reduceIte]
     simp only [taskWithId_eq, hti, hok2, ↓reduceIte]
@@ -433,44 +429,40 @@ theorem waitReady_iff (s : State) (j : Nat) : WaitReady s j ↔ agentWaitReady s
     by_cases hr : agentRunning s w.task I = true
     · simp only [hr, ↓reduceIte]
       refine iff_of_false ?_ (by intro h; cases h)
-      rintro ⟨-, -, h3, -⟩
-      exact h3 ((runsUnder_iff _ _ _).2 hr)
+      rintro ⟨-, h2, -⟩
+      exact h2 ((runsUnder_iff _ _ _).2 hr)
     · simp only [hr, Bool.false_eq_true, ↓reduceIte, Id.run_bind]
-      let E := fun e : AgentWaiter => e.generation = s.generation ∧ e.childrenHeld = false ∧ staleWait s e = "" ∧
-        ((taskIndex s.tasks e.task).2 && ((s.tasks.getD (taskIndex s.tasks e.task).1 default).state == TaskRunning &&
-          !(s.tasks.getD (taskIndex s.tasks e.task).1 default).agentHeldByChildren)) = true ∧
+      let E := fun e : AgentWaiter => e.generation = s.generation ∧ staleWait s e = "" ∧
+        ((taskIndex s.tasks e.task).2 && (s.tasks.getD (taskIndex s.tasks e.task).1 default).state == TaskRunning) =
+          true ∧
         SameAgent I { planned := e.agent, claim := e.claimAgent }
       rw [forIn_congr _ _ (g := fun e _ => if decide (E e) = true then pure (ForInStep.done (some false, ()))
         else pure (ForInStep.yield (none, ()))) ?_, forIn_any]
-      · have hpre : (true && ((s.tasks.getD ti default).state == TaskRunning &&
-            !(s.tasks.getD ti default).agentHeldByChildren)) = true := by
-          rw [hst, hah]
-          decide
+      · have hpre : (true && ((s.tasks.getD ti default).state == TaskRunning)) = true := by rw [hst]; rfl
         have hnr : ¬ RunsUnder s w.task I :=
           fun h => hr ((runsUnder_iff _ _ _).1 h)
         by_cases hany : ((s.agentWaiters.take j).any fun e => decide (E e)) = true
         · simp only [hany, ↓reduceIte]
           refine iff_of_false ?_ (by intro h; cases h)
-          rintro ⟨-, -, -, h4⟩
+          rintro ⟨-, -, h3⟩
           obtain ⟨e, he, hp⟩ := List.any_eq_true.1 hany
-          obtain ⟨e1, e2, e3, e4, e5⟩ := of_decide_eq_true hp
-          exact h4 e he e1 e2 e3 e4 e5
+          obtain ⟨e1, e2, e3, e4⟩ := of_decide_eq_true hp
+          exact h3 e he e1 e2 e3 e4
         · simp only [hany, Bool.false_eq_true, ↓reduceIte]
-          refine iff_of_true ⟨hpre, hch, hnr, fun e he e1 e2 e3 e4 e5 => ?_⟩ rfl
-          exact hany (List.any_eq_true.2 ⟨e, he, decide_eq_true ⟨e1, e2, e3, e4, e5⟩⟩)
+          refine iff_of_true ⟨hpre, hnr, fun e he e1 e2 e3 e4 => ?_⟩ rfl
+          exact hany (List.any_eq_true.2 ⟨e, he, decide_eq_true ⟨e1, e2, e3, e4⟩⟩)
       · intro e b
         simp only [E, staleWait_eq]
         split
         · rename_i hk
           rw [ite_eq_right]
           rintro hp
-          obtain ⟨e1, e2, e3, -, -⟩ := of_decide_eq_true hp
-          simp [e1, e2, e3] at hk
+          obtain ⟨e1, e2, -, -⟩ := of_decide_eq_true hp
+          simp [e1, e2] at hk
         · rename_i hk
           simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or, Classical.not_not] at hk
-          obtain ⟨⟨k1, k2⟩, k3⟩ := hk
-          have k2' : e.childrenHeld = false := by simpa using k2
-          simp only [k1, k2', k3, true_and, decide_eq_true_eq]
+          obtain ⟨k1, k2⟩ := hk
+          simp only [k1, k2, true_and, decide_eq_true_eq]
           split <;> (try split) <;> first | rfl | (exfalso; simp_all [sameAgent_iff]; done)
 
 /-- info: 'Workflow.staleWait_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/

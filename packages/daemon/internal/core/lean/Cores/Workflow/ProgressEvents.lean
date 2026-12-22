@@ -81,12 +81,15 @@ theorem agent_ne_empty : WaitAgent ≠ "" := by decide
 /-- A running task at a step, waiting for its agent on a held start, carries what it must. -/
 theorem carried_held {s : State} {t : Task} (hr : t.state = TaskRunning) (hw : t.wait = WaitAgent)
     (hs : (stepAt t t.«at»).2 = true) (hh : ∃ i, HeldStart s t i) : Carried s t := by
-  refine ⟨Or.inl hr, Or.inr ⟨hr, Or.inl hw⟩, fun _ => Or.inl hs, ?_, ?_, ?_, ?_, ?_, fun _ _ => hh⟩
-  · rintro (hp | hp)
+  refine ⟨Or.inl hr, Or.inr (Or.inl ⟨hr, Or.inl hw⟩), fun _ => Or.inl hs, ?_, ?_, ?_, ?_, ?_, fun _ _ => hh⟩
+  · rintro (hp | hp | hp)
     · exact absurd (hr.symm.trans hp) running_ne_passed
     · exact absurd (hw.symm.trans hp) agent_ne_attestation
+    · exact absurd (hw.symm.trans hp) (by decide)
   · intro hp; exact absurd (hr.symm.trans hp) running_ne_passed
-  · intro hp; exact absurd (hw.symm.trans hp) agent_ne_attestation
+  · rintro (hp | ⟨-, hp⟩)
+    · exact absurd (hw.symm.trans hp) agent_ne_attestation
+    · exact absurd (hw.symm.trans hp) (by decide)
   · intro hi; exact absurd (hw.symm.trans hi.2) agent_ne_empty
   · intro hi; exact absurd (hw.symm.trans hi.2) agent_ne_empty
 
@@ -94,11 +97,14 @@ theorem carried_held {s : State} {t : Task} (hr : t.state = TaskRunning) (hw : t
 theorem carried_owed {s : State} {t : Task} (hr : t.state = TaskRunning) (hw : t.wait = "")
     (hs : (stepAt t t.«at»).2 = true) (hm : phaseAt t ≠ Merging) (ho : StartOwed s t) : Carried s t := by
   refine ⟨Or.inl hr, Or.inl hw, fun _ => Or.inl hs, ?_, ?_, ?_, fun _ hp => absurd hp hm, fun _ => Or.inl ho, ?_⟩
-  · rintro (hp | hp)
+  · rintro (hp | hp | hp)
     · exact absurd (hr.symm.trans hp) running_ne_passed
     · exact absurd (hw.symm.trans hp) empty_ne_attestation
+    · exact absurd (hw.symm.trans hp) (by decide)
   · intro hp; exact absurd (hr.symm.trans hp) running_ne_passed
-  · intro hp; exact absurd (hw.symm.trans hp) empty_ne_attestation
+  · rintro (hp | ⟨-, hp⟩)
+    · exact absurd (hw.symm.trans hp) empty_ne_attestation
+    · exact absurd (hw.symm.trans hp) (by decide)
   · intro _ hwa; exact absurd (hw.symm.trans hwa) (Ne.symm agent_ne_empty)
 
 /-- A loop with an early return none of whose passes over the list returns hands back nothing. -/
@@ -165,7 +171,7 @@ theorem awaitAgent_keeps_of {P : List (String × Int64)} {s : State} {at_ : Core
       claimOf s (s.tasks.getD ti default) start.place = start.claim → step.phase ≠ Merging →
       ProgressEntry.Keeps (P.filter fun p => !(p.1 == start.task && p.2 == start.place))
         (enterReady { s, effects := [], «at» := at_ } (s.tasks.getD ti default) step start.claim start.movedBack
-          start.report start.reason default true start.failed))
+          start.report start.reason default true start.failed start.fresh))
     (hbusy : ∀ (ti : Nat) (step : LineStep) (since : Core.Time), ti < s.tasks.length →
       (s.tasks.getD ti default).id = start.task → (s.tasks.getD ti default).«at» = start.place →
       (s.tasks.getD ti default).state = TaskRunning → (s.tasks.getD ti default).wait = "" →
@@ -275,7 +281,7 @@ theorem awaitAgent_keeps_of {P : List (String × Int64)} {s : State} {at_ : Core
     refine hstill fun u hu hu' _ => ?_
     obtain rfl := hsame u hu hu'
     exact carried_held hrun hw (by rw [hstep])
-      (heldStart_iff.mpr ⟨w, hwm, hwt, hwp, hwg, hwe, hwi, h.2.1.2.2.2.2.2 w hwm⟩)
+      (heldStart_iff.mpr ⟨w, hwm, hwt, hwp, hwg, hwe, hwi⟩)
   · -- the main path: no valid held start of the task stands at its place in the generation, so the task, which
     -- keeps a held start where it waits for its agent (`Ledger`, exempt or not), waits for nothing
     rename_i hr
@@ -283,7 +289,7 @@ theorem awaitAgent_keeps_of {P : List (String × Int64)} {s : State} {at_ : Core
       rcases hwait with hw | hw
       · exact hw
       · exfalso
-        obtain ⟨w, hwm, hwt, hwp, hwg, hwe, hwi, -⟩ :=
+        obtain ⟨w, hwm, hwt, hwp, hwg, hwe, hwi⟩ :=
           heldStart_iff.mp ((h.2.2.1 _ hmem).2.1 hrun hw)
         refine forIn_some s.agentWaiters at_ _ (fun w => w.generation = s.generation ∧
             w.task = (s.tasks.getD ti default).id ∧ w.place = (s.tasks.getD ti default).«at» ∧ w.episode ≠ 0 ∧
@@ -373,7 +379,7 @@ theorem endHold_keeps {P : List (String × Int64)} {st : Stepping} (h : Progress
   have K1 : ProgressEntry.Keeps ((T.id, T.«at») :: P)
       { st with s.tasks := putTask st.s.tasks ti { T with wait := "", pass := T.pass + 1 } } :=
     putTask_keeps h hlt _ (by rw [hT]) (by rw [hT]) (by rw [hT])
-      (fun hI => (invAt_iff.mp hI).1.noHolds.2.2.2.2.1 T hTm)
+      (fun hI => (invAt_iff.mp hI).1.noHolds.2.2.2.2 T hTm)
       (fun hp => absurd (hrun.symm.trans hp) running_ne_passed)
       (fun _ _ _ _ => Or.inl ⟨⟨hrun, rfl⟩, hstep⟩) (fun x hx _ => List.mem_cons_of_mem _ hx)
       (Or.inl ⟨List.mem_cons_self, by dsimp only; decide⟩)
@@ -413,7 +419,7 @@ theorem eventKeeps_pullRequest_of
   split
   · exact hK _ h0
   rename_i hown
-  have hown' : e.pullRequest.own = true := by simpa using hown
+  have hown' : s.ownsPullRequest e.pullRequest.pullRequest = true := by simpa using hown
   obtain ⟨hps, hpb⟩ := hpr hown'
   have h1 : ProgressEntry.Keeps P
       { s := { s with pullRequest := e.pullRequest.pullRequest }, effects := [], «at» := e.«at» } :=
@@ -426,16 +432,10 @@ theorem eventKeeps_pullRequest_of
   split
   · exact hK _ h1
   rename_i hg
-  have hfound : (taskIndex s.tasks e.pullRequest.task).2 = true := by
-    cases hb : (taskIndex s.tasks e.pullRequest.task).2
-    · simp [hb] at hg
-    · rfl
-  have hst : standing (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default) = Implementing := by
-    simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq, not_or, Decidable.not_not] at hg
-    exact hg.2
+  simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq, not_or, Decidable.not_not, Bool.not_eq_true,
+    Bool.not_eq_false] at hg
+  obtain ⟨⟨hfound, hst⟩, hsp⟩ := hg
   have hlt : (taskIndex s.tasks e.pullRequest.task).1 < s.tasks.length := (C5Frames.taskIndex_found hfound).1
-  split
-  · exact hK _ h1
   split
   · exact hK _ h1
   split
@@ -447,15 +447,14 @@ theorem eventKeeps_pullRequest_of
         exact (hmove P _ _ _ _ _ h2 hlt hst).fr (fr_task _ _ _ rfl)
       · -- the held completion's end as a refusal of a task whose steps have not passed (held-end-on-gate 184676bd):
         -- the task, running, is entered again at its place
-        rename_i hgate _
         refine hK _ ?_
         obtain ⟨hrp, hok⟩ := standing_implementing hst
         rcases hrp with hrun | hpass
         · exact endHold_keeps h1 hlt hrun hok _ _
-        · have hsp : stepsPassed (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default) = true := by
+        · have hsp' : stepsPassed (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default) = true := by
             simp only [stepsPassed, hpass, beq_self_eq_true, Bool.true_or]
-          rw [hsp] at hgate
-          simp at hgate
+          rw [hsp'] at hsp
+          exact absurd hsp (by decide)
     · exact hK _ h1
   · split
     · split

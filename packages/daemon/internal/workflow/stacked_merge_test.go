@@ -553,8 +553,8 @@ func TestAStackedMergeNoticeSaysHowTheChangeReachesTheDefaultBranch(t *testing.T
 // On the line of the retro beside the merge, a pull request merged into another Legion issue's
 // branch (record.PullRequest.MergedIntoIssueBase) closes nothing at the move into merging, as it
 // closes nothing at the merge itself, whichever move it is (startMove, mergeClosesAtMove): the
-// release of a parent held for its child before its merge and its retro, once the child leaves
-// (StartHeldRetro), and the pass of the last step of a parent with nothing beneath it
+// release of the default task's merge wait when its child leaves (ReconcileChildrenWait), and the
+// pass of the last step of a parent with nothing beneath it
 // (transition). The parent stays in merging, not done, and the task of the retro beside the merge
 // that the move gives does not say the issue is closed, and says that only a person writes done on
 // the parent, a root (retroStackedMergeTask).
@@ -564,7 +564,7 @@ func TestAMergeIntoAnotherIssuesBranchClosesNothingAtTheMoveIntoMerging(t *testi
 	// reviewing seeds key at admitted on `implementer reviewer`, with its pull request #42, and
 	// other, an issue of a tree of its own whose open pull request #50 is on its own branch, then
 	// walks key to reviewing on the line of the retro beside the merge, with heldParentChild in the
-	// workflow beneath it where child is true.
+	// workflow beneath it where child is true; open the child after the review starts.
 	reviewing := func(t *testing.T, child bool) (*pgxpool.Pool, *Engine) {
 		t.Helper()
 		pool := migratedPool(t)
@@ -575,11 +575,12 @@ func TestAMergeIntoAnotherIssuesBranchClosesNothingAtTheMoveIntoMerging(t *testi
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: other, Repo: "sjawhar/legion", Number: 50,
 			Branch: claim.IssueBranch(other), HeadSHA: "head-50", Failing: []string{}})
 		seedStepsPlan(t, pool, key, 1, "implementer", "reviewer")
+		useDefaultPlanSource(t, pool, key, 1)
+		move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		if child {
 			stepChild(t, pool, heldParentChild, phase.Implementing, nil)
 		}
-		move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-		move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		if w := walkOf(t, pool, engine, key); !w.RetroBesideMerge {
 			t.Fatalf("the walk of %s = %v, want the retro beside the merge", key, w.Line)
 		}
@@ -622,20 +623,17 @@ func TestAMergeIntoAnotherIssuesBranchClosesNothingAtTheMoveIntoMerging(t *testi
 	t.Run("the release of a parent held for its child", func(t *testing.T) {
 		t.Parallel()
 		pool, engine := reviewing(t, true)
-		// heldFromMerging fails unless key is held from merging for its children, after when.
-		heldFromMerging := func(when string) {
-			t.Helper()
-			if held := issueOf(t, pool, engine, key); !record.HeldForChildren(held) || record.PlacedAt(held) != phase.Merging {
-				t.Fatalf("%s after %s stands in %s with hold %+v, want held from merging for its children", key, when, held.Phase, held.Hold)
-			}
-		}
 		approveReview(t, pool, engine)
-		heldFromMerging("the review")
+		place := record.TaskPlace{Kind: record.PlaceMerge}
+		assertTerminalChildrenWait(t, pool, engine, key, phase.Merging, place, heldParentChild)
 		mergesIntoOther(t, pool, engine)
-		heldFromMerging("its merge")
+		assertTerminalChildrenWait(t, pool, engine, key, phase.Merging, place, heldParentChild)
 
 		mark := lastOutboxID(t, pool)
 		childLeavesDone(t, pool, engine)
+		if !reconcileTerminalChildrenWait(t, pool, engine, key) {
+			t.Fatal("the child's leave did not release the saved merge")
+		}
 		staysInMerging(t, pool, engine, mark, "the release of its hold")
 	})
 

@@ -38,8 +38,8 @@ Task `a` stands at the tester step (place 2) of an attesting plan whose line mer
 shut (`Witnesses.gatedState`). The core owes `a` its tester start at place 2, not yet delivered; `a` runs with no wait,
 under its own occupant. -/
 
-def occA : AgentOccupant := { task := "a", place := 2, agent := "", claimAgent := "t", childrenHeld := false }
-def occZ : AgentOccupant := { task := "z", place := 1, agent := "", claimAgent := "q", childrenHeld := false }
+def occA : AgentOccupant := { task := "a", place := 2, agent := "", claimAgent := "t" }
+def occZ : AgentOccupant := { task := "z", place := 1, agent := "", claimAgent := "q" }
 
 /-- The core owes `a` its tester start at place 2 (entry 1), not yet delivered. -/
 def owedA : Owed := { (default : Owed) with effect := 1, claim := "t", task := "a", place := 2, role := Tester, entry := 1 }
@@ -70,7 +70,9 @@ def prState : State := { (default : State) with
   runningAgents := [{ occA with place := 1, claimAgent := "i" }, occZ],
   lastEffect := 1 }
 
-def prEvent : PullRequestEvent := { (default : PullRequestEvent) with task := "a", pullRequest := prOpen, own := true }
+/-- The implementation's own pull request: `prState` holds it (`prOpen`'s Repo and Number), so the core derives Own
+(`State.ownsPullRequest`, INFRA-6532's slice S1). -/
+def prEvent : PullRequestEvent := { (default : PullRequestEvent) with task := "a", pullRequest := prOpen }
 
 /-! ## The copy after the decision keeps the invariant on the same runs -/
 
@@ -132,11 +134,7 @@ def passOld (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   if st.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation && (implemented || lastStep) then
     let step := (stepAt t t.«at»).1
     let row := rowAt st.s.rows t.id t.«at» step.role
-    let mut head := row.commit
-    if step.phase == Reviewing && row.decision.state == DecisionApproved then
-      head := row.decision.head
-    if head == "" && t.pullState != "" then
-      head := t.pullHead
+    let head := passHead st.s.rows t step row
     if implemented || !implements t then
       t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
     t := { t with joinedHead := head }
@@ -180,7 +178,7 @@ def moveOnOld (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (w
 
 /-- The copy's `pullRequestEvent` with `moveOnOld`. -/
 def pullRequestOld (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
-  if !p.own then
+  if !s.ownsPullRequest p.pullRequest then
     return (s, [])
   let mut st : Stepping := { s, effects := [], «at» }
   st := { st with s.pullRequest := p.pullRequest }

@@ -147,6 +147,10 @@ def stepAt (t : Task) (place : Int64) : LineStep × Bool :=
   if place < 1 || place > Int64.ofNat t.line.length then (default, false)
   else (t.line.getD (place - 1).toNatClampNeg default, true)
 
+/-- The row of `t`'s step where it stands: its own row at its place, or the zero row `rowAt` answers where none is kept.
+The settle of the attestations reads it, and so does a pull request event. -/
+def stepRow (s : State) (t : Task) : Row := rowAt s.rows t.id t.«at» (stepAt t t.«at»).1.role
+
 def isStepPlace (t : Task) (place : Int64) : Bool :=
   let (step, ok) := stepAt t place
   ok && step.phase != Retro && step.phase != Merging
@@ -210,18 +214,21 @@ def returnTarget (t : Task) : Int64 := Id.run do
     p := p + 1
   return 0
 
+/-- Go's `returnRefusal`: why a fail that names step `n` to return to from `site` is refused, "" where it may. Each
+step is named as the engine's `returnStep` names it: by its plan's word (`stepWord`), and in the list of the task's
+steps as its plan writes it, with its key (`stepListWord`, `plan.Words`). -/
 def returnRefusal (issue : String) (t : Task) (site : Int64) (reported : Phase) (n : Int64) : String := Id.run do
   if t.id == "" then
     return returnNoPlanWords n issue
   if site == 0 then
-    let mut roles : List String := []
+    let mut words : List String := []
     let mut p : Int64 := 1
     for step in t.line do
       if isStepPlace t p then
-        roles := roles ++ [step.role]
+        words := words ++ [stepListWord step]
       p := p + 1
-    return returnNoStepWords n t.id issue reported (" ".intercalate roles)
-  let mut sent := s!"step {site} ({(stepAt t site).1.role})"
+    return returnNoStepWords n t.id issue reported (" ".intercalate words)
+  let mut sent := s!"step {site} ({stepWord (stepAt t site).1})"
   if (stepAt t site).1.phase == Retro then
     sent := "retro"
   else if (stepAt t site).1.phase == Merging then
@@ -230,7 +237,7 @@ def returnRefusal (issue : String) (t : Task) (site : Int64) (reported : Phase) 
   if n > steps then
     return returnPastWords n t.id issue steps sent
   else if n >= site then
-    return returnNotBeforeWords n (stepAt t n).1.role t.id issue sent
+    return returnNotBeforeWords n (stepWord (stepAt t n).1) t.id issue sent
   return ""
 
 /-! ## The phase a report is of -/
@@ -238,7 +245,15 @@ def returnRefusal (issue : String) (t : Task) (site : Int64) (reported : Phase) 
 def ranUnreported (row : Row) (entry : Run) (claim : String) : Bool :=
   claim != "" && row.completed == 0 && entry.given && !entry.beforeWait
 
+def terminalChildPhase (p : Phase) : Bool := p == Retro || p == Merging
+
+def terminalChildWait (s : State) (t : Task) : Bool :=
+  t.state == TaskAwaitingChildren && s.childrenWait.owner == t.id && terminalChildPhase s.childrenWait.start
+
 def leftItsPhase (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) : Bool := Id.run do
+  if terminalChildWait s t then
+    return r.role == Reviewer && entry.place == stepCount t && entry.place + 1 == t.«at» &&
+      ranUnreported row entry r.claim
   let «at» := stoodAt t
   if r.role == Merger && «at» == Verifying && s.mergerOwed then
     return ranUnreported row entry r.claim
@@ -336,8 +351,9 @@ def forgetRunningAgent (st : Stepping) (task : String) : Stepping :=
     if found then { st with s.runningAgents := st.s.runningAgents.take i ++ st.s.runningAgents.drop (i + 1) }
     else st
 
-def refuse (st : Stepping) (status : Int64) (code words : String) : State × List Effect :=
-  let (_, st) := emit st { (default : Effect) with kind := EffectRefuse, refuse := { status, code, words } }
+def refuse (st : Stepping) (status : Int64) (code words : String) (unspent : Bool := false) :
+    State × List Effect :=
+  let (_, st) := emit st { (default : Effect) with kind := EffectRefuse, refuse := { status, code, words, unspent } }
   (st.s, st.effects)
 
 def spend (st : Stepping) (r : Report) : Stepping :=
@@ -407,5 +423,11 @@ def endingOf (s : State) (t : Task) (stands : Phase) (row : Row) (entry : Run) :
   return (ended, { (default : StepRecord) with
     task := t.id, place := t.«at», role := ending.role, claim := row.claim, entry := entry.entry, record := row.record,
     commit := endCommit })
+
+/-- The notice and the run's end a move from the step `stands` names: `endingOf`'s, with no phase-finished notice from
+the owner's acceptance, a sign-off: the move passes none (`default`), as the sign-off pass does (the engine's
+`noticeFor` tells none of a sign-off, `workflow/engine.go:4802-4803`; LEGION, 2026-12-16 10:26Z). -/
+def moveEnding (s : State) (t : Task) (stands : Phase) (row : Row) (entry : Run) : Notice × StepRecord :=
+  (if stands == Accepting then default else (endingOf s t stands row entry).1, (endingOf s t stands row entry).2)
 
 end Workflow

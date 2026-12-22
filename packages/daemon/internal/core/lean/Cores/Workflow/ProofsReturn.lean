@@ -193,8 +193,9 @@ theorem failedInputs_found {s : State} {t : Task} {place entry : Int64} (himp : 
   simp only [himp, Bool.false_eq_true, ↓reduceIte] at ha
   repeat' split at ha
   all_goals first
-    | exact absurd ha (by simp)
+    | exact implementationInputs_mem s.tasks t x (List.mem_filter.mp ha).1
     | exact implementationInputs_mem s.tasks t x ha
+    | exact absurd ha (by simp)
 
 /-! ## What `enter` writes -/
 
@@ -340,24 +341,32 @@ theorem holdRetro_shape (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold)
   all_goals try simp only [Id.run_pure]
   all_goals write_shape WriteShape.refl st ti t
 
-theorem awaitChildren_shape (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) :
-    WriteShape st (awaitChildren st ti t mb c ended) ti t := by
-  unfold awaitChildren
+theorem WriteShape.awaitChildren {st q : Stepping} {ti : Nat} {t : Task} (h : WriteShape st q ti t)
+    (mb : Bool) (c : Handoff) (ended : Notice) (reason : String) (kids : List OpenChild) :
+    WriteShape st (Workflow.awaitChildren q ti t mb c ended reason kids) ti t := by
+  unfold Workflow.awaitChildren
   simp only [Id.run_bind, Id.run_pure]
   repeat' split
   all_goals try simp only [Id.run_pure]
-  all_goals write_shape WriteShape.refl st ti t
+  all_goals write_shape h
 
-theorem holdsStart_shape (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) :
-    WriteShape st (holdsStart st t mb c ended).2 (taskIndex st.s.tasks t.id).1 t := by
-  unfold holdsStart
-  simp only [Id.run_bind, Id.run_pure]
-  repeat' split
-  all_goals try simp only [Id.run_pure]
-  all_goals first
-    | exact holdRetro_shape _ _ _ _ _
-    | exact awaitChildren_shape _ _ _ _ _ _
-    | write_shape WriteShape.refl st (taskIndex st.s.tasks t.id).1 t
+theorem awaitChildren_shape (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice)
+    {reason : String} : WriteShape st (awaitChildren st ti t mb c ended reason) ti t :=
+  (WriteShape.refl st ti t).awaitChildren mb c ended reason st.s.openChildren
+
+theorem holdsStart_shape (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) {reason : String} :
+    WriteShape st (holdsStart st t mb c ended reason).2 (taskIndex st.s.tasks t.id).1 t := by
+  cases hr : (retroHoldOf st.s t).2
+  · cases hc : childrenHold st t ended.phase
+    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
+      split
+      all_goals write_shape WriteShape.refl st (taskIndex st.s.tasks t.id).1 t
+    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
+      exact awaitChildren_shape _ _ _ _ _ _
+  · simp only [holdsStart, hr, ↓reduceIte, Id.run_pure]
+    split
+    · exact holdRetro_shape _ _ _ _ _
+    · exact ((WriteShape.refl _ _ _).tellEnded ended).awaitChildren mb c ended reason _
 
 /-- What `enter st t` writes: at most the task at `taskIndex` of `t`'s id, which keeps `t`'s id,
 place and line. -/
@@ -437,20 +446,22 @@ theorem WriteShape.compose {st q p : Stepping} {k : Nat} {t u : Task} (h1 : Writ
     · rw [c1, List.set_set]
 
 /-- `enter` holds the start, writing `t` at its index, or then enters the task it reloads from that index. -/
-theorem enter_parts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) :
+theorem enter_parts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
+    (fresh : Bool := false) :
     ∃ st' : Stepping, WriteShape st st' (taskIndex st.s.tasks t.id).1 t ∧
       (taskIndex st'.s.tasks t.id).1 = (taskIndex st.s.tasks t.id).1 ∧
-      (WriteShape st (enter st t mb c reason ended) (taskIndex st.s.tasks t.id).1 t ∨
-        WriteShape st' (enter st t mb c reason ended)
+      (WriteShape st (enter st t mb c reason ended fresh) (taskIndex st.s.tasks t.id).1 t ∨
+        WriteShape st' (enter st t mb c reason ended fresh)
           (taskIndex st'.s.tasks (st'.s.tasks.getD (taskIndex st'.s.tasks t.id).1 default).id).1
           (st'.s.tasks.getD (taskIndex st'.s.tasks t.id).1 default)) := by
-  obtain ⟨ra, hf⟩ := forgetRunningAgent_eq st t.id
-  have h : WriteShape st (holdsStart (forgetRunningAgent st t.id) t mb c ended).2 (taskIndex st.s.tasks t.id).1 t := by
+  obtain ⟨ra, rows, hf⟩ := clearSignOff_forget_eq st t
+  have h : WriteShape st (holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended reason).2
+      (taskIndex st.s.tasks t.id).1 t := by
     rw [hf]
     exact holdsStart_shape _ t mb c ended
   unfold enter
   simp only [Id.run_bind, Id.run_pure]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c ended = r at h ⊢
+  generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended reason = r at h ⊢
   have hidx := EnterShape.index h
   obtain ⟨b, st'⟩ := r
   refine ⟨st', h, hidx, ?_⟩
@@ -485,10 +496,12 @@ theorem enter_parts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
     exact WriteShape.rememberHeldRetroAgent _ h
 
 /-- What `enter` keeps whatever the task at `t`'s index: the applied keys and `movedAt`, its effects appended. -/
-theorem enter_append (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) :
-    (enter st t mb c reason ended).s.applied = st.s.applied ∧ (enter st t mb c reason ended).s.movedAt = st.s.movedAt ∧
-      ∃ m, (enter st t mb c reason ended).effects = st.effects ++ m := by
-  obtain ⟨st', h1, -, h2 | h2⟩ := enter_parts st t mb c reason ended
+theorem enter_append (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
+    (fresh : Bool := false) :
+    (enter st t mb c reason ended fresh).s.applied = st.s.applied ∧
+      (enter st t mb c reason ended fresh).s.movedAt = st.s.movedAt ∧
+      ∃ m, (enter st t mb c reason ended fresh).effects = st.effects ++ m := by
+  obtain ⟨st', h1, -, h2 | h2⟩ := enter_parts st t mb c reason ended fresh
   · obtain ⟨a, b, -, m, e⟩ := h2
     exact ⟨a, b, m, e⟩
   · obtain ⟨a1, b1, -, m1, e1⟩ := h1
@@ -531,8 +544,8 @@ theorem takeMerge_attests (q : Stepping) (t : Task) (step : LineStep) (claim : S
   repeat' split
   all_goals simp only [emit_attests, tellEnded_attests]
 
-theorem holdsStart_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) :
-    (holdsStart st t mb c ended).2.s.attests = st.s.attests := by
+theorem holdsStart_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) {reason : String} :
+    (holdsStart st t mb c ended reason).2.s.attests = st.s.attests := by
   unfold holdsStart holdRetro awaitChildren
   simp only [Id.run_bind, Id.run_pure]
   repeat' split
@@ -568,7 +581,7 @@ theorem waitAgent_attests (q : Stepping) (t : Task) (step : LineStep) (start : O
 set_option backward.split false in
 theorem enterReady_attests (q : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (n : Notice) (fromAgent : Bool) (failed : FailedInput) :
-    (enterReady q t step claim mb c reason n fromAgent failed).s.attests = q.s.attests := by
+    (enterReady q t step claim mb c reason n fromAgent failed fresh).s.attests = q.s.attests := by
   unfold enterReady
   dsimp only [Id.run, pure, bind]
   repeat' split
@@ -576,13 +589,13 @@ theorem enterReady_attests (q : Stepping) (t : Task) (step : LineStep) (claim : 
     mootOwed_attests, mootAgentTask_attests, rememberRunningAgent_attests]
 
 set_option backward.split false in
-theorem enter_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
-    (enter st t mb c reason n).s.attests = st.s.attests := by
-  have h := holdsStart_attests (forgetRunningAgent st t.id) t mb c n
-  rw [forgetRunningAgent_attests] at h
+theorem enter_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
+    (fresh : Bool := false) : (enter st t mb c reason n fresh).s.attests = st.s.attests := by
+  have h := holdsStart_attests (clearSignOff (forgetRunningAgent st t.id) t) t mb c n (reason := reason)
+  rw [clearSignOff_attests, forgetRunningAgent_attests] at h
   unfold enter
   simp only [Id.run_bind, Id.run_pure]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c n = r at h ⊢
+  generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c n reason = r at h ⊢
   obtain ⟨b, st'⟩ := r
   cases b <;> dsimp only [Id.run, pure, bind] at h ⊢
   · rw [← h]
@@ -779,10 +792,11 @@ def failedTells (st : Stepping) (t : Task) (l : List String) : Stepping :=
     (evidenceOf p.s.evidence id t.id t.«at»).1.sourceHead "failed"
     (evidenceOf p.s.evidence id t.id t.«at»).1.readHead)))
 
-/-- The failed input `id` moved back to its last implementing place. -/
+/-- The failed input `id` moved back to its last implementing place, its carried mark ended. -/
 def returnedInput (s : State) (id : String) : Task :=
   let input := s.tasks.getD (taskIndex s.tasks id).1 default
-  { input with «at» := lastImplementation input, state := TaskRunning, wait := "", pass := input.pass + 1 }
+  { input with «at» := lastImplementation input, state := TaskRunning, wait := "", pass := input.pass + 1,
+               endedUnmerged := false }
 
 def returnWhy (s : State) (t : Task) (row : Row) (id : String) : FailedInput :=
   { task := t.id, place := t.«at», input := id,
@@ -891,11 +905,12 @@ theorem returnInput_moved (st : Stepping) (id : String) (why : FailedInput) :
 abbrev lackingTask (p : Stepping) (t : Task) : Task := p.s.tasks.getD (taskIndex p.s.tasks t.id).1 default
 
 /-- One pass of `returnLacking`'s loop: the task `t` returned by `returnMoved` where the pass returns it and it has an
-implementing place; else rejoined by `rejoinAttester` where the pass rejoins it (LEGION's decision of 2026-12-17
-08:05Z). -/
+implementing place, or, where a task of `s0` verifies, held waiting for that verifying (`waitVerifying`); else rejoined
+by `rejoinAttester` where the pass rejoins it (LEGION's decision of 2026-12-17 08:05Z). -/
 def lackingStep (s0 : State) (t : Task) (p : Stepping) : Stepping :=
   if (returnsLacking s0 t && lastImplementation (lackingTask p t) != 0) = true then
-    returnMoved p t.id (lackingWhy s0 t (lackingTask p t))
+    if aTaskVerifies s0.tasks = true then waitVerifying p (taskIndex p.s.tasks t.id).1
+    else returnMoved p t.id (lackingWhy s0 t (lackingTask p t))
   else if rejoinsUnread s0 t = true then rejoinAttester p (taskIndex p.s.tasks t.id).1
   else p
 
@@ -909,16 +924,19 @@ theorem returnLacking_eq (st : Stepping) :
   · refine congrArg Id.run (forIn_congr_body _ _ fun t p => ?_)
     unfold lackingStep
     split
-    · rw [← returnInput_moved]
+    · split
+      · rfl
+      · rw [← returnInput_moved]
     · split <;> rfl
 
-/-- The return of the failed inputs, where some input failed, is their returns in turn after the tells of the inputs
-not on main (`toldFor`). -/
+/-- The return of the failed inputs, where some input failed and no task verifies, is their returns in turn after the
+tells of the inputs not on main (`toldFor`). While a task verifies the inputs are held instead
+(`returnAttested_held_trace`). -/
 theorem returnAttested_input_trace (st : Stepping) (ti : Nat) (carried : Handoff)
     (ha : st.s.attests = true)
     (himp : implements (st.s.tasks.getD ti default) = false)
     (hin : attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [])
-    (hf : failedFor st ti ≠ []) :
+    (hf : failedFor st ti ≠ []) (hv : aTaskVerifies st.s.tasks = false) :
     let t := st.s.tasks.getD ti default
     let row := rowAt st.s.rows t.id t.«at» (stepAt t t.«at»).1.role
     let first := failedTells (waitAttestation st ti) t (toldFor st ti)
@@ -926,7 +944,7 @@ theorem returnAttested_input_trace (st : Stepping) (ti : Nat) (carried : Handoff
       (returnInputTrace first t row carried (failedFor st ti)).2 := by
   obtain ⟨hg, hfe⟩ := returnAttested_guards ha himp hin hf
   unfold returnAttested returnInputs
-  simp only [Id.run_pure, Id.run_bind, hg, hfe, Bool.false_eq_true, ↓reduceIte]
+  simp only [Id.run_pure, Id.run_bind, hg, hfe, hv, Bool.false_eq_true, ↓reduceIte]
   rw [returnInputTrace_loop]
   unfold failedTells
   refine congrArg Id.run (forIn_congr_body _ _ fun id p => ?_)
@@ -937,6 +955,43 @@ theorem returnAttested_input_trace (st : Stepping) (ti : Nat) (carried : Handoff
   · rw [← returnInput_returnInputStep p _ _ _ id (Bool.of_not_eq_true hc)]
     simp only [hc, Bool.false_eq_true, ↓reduceIte]
     rfl
+
+/-- **The hold of the failed inputs**: where some input failed and a task verifies, the failure leaves the task waiting
+for its attestation after the tells, and each failed input `returnInputs` would return stays where it stands
+(`holdInputs`): nothing returns an input while a task verifies (LEGION's rule and ruling (a)). -/
+theorem returnAttested_held_trace (st : Stepping) (ti : Nat) (carried : Handoff)
+    (ha : st.s.attests = true)
+    (himp : implements (st.s.tasks.getD ti default) = false)
+    (hin : attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [])
+    (hf : failedFor st ti ≠ []) (hv : aTaskVerifies st.s.tasks = true) :
+    (returnAttested st ti carried).2 =
+      holdInputs (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti))
+        (failedFor st ti) := by
+  obtain ⟨hg, hfe⟩ := returnAttested_guards ha himp hin hf
+  unfold returnAttested
+  simp only [Id.run_pure, Id.run_bind, hg, hfe, hv, ↓reduceIte]
+  unfold failedTells
+  rfl
+
+/-- A property every hold of one task keeps (`waitVerifying`) holds of the hold of the inputs: it writes nothing else. -/
+theorem holdInputs_inv (P : Stepping → Prop) (hw : ∀ x ti, P x → P (waitVerifying x ti)) :
+    ∀ (ids : List String) (st : Stepping), P st → P (holdInputs st ids)
+  | [], _, h => h
+  | _ :: ids, st, h => by
+    unfold holdInputs
+    exact holdInputs_inv P hw ids _ (by split <;> first | exact h | exact hw _ _ h)
+
+/-- The hold of the inputs keeps every task's id, state and place, and every field a return reads but the tasks. -/
+theorem holdInputs_frame (st : Stepping) (ids : List String) :
+    (holdInputs st ids).s.tasks.map idStatePlace = st.s.tasks.map idStatePlace ∧
+      (holdInputs st ids).s.applied = st.s.applied ∧ (holdInputs st ids).s.movedAt = st.s.movedAt ∧
+      (holdInputs st ids).effects = st.effects :=
+  holdInputs_inv (fun q => q.s.tasks.map idStatePlace = st.s.tasks.map idStatePlace ∧ q.s.applied = st.s.applied ∧
+      q.s.movedAt = st.s.movedAt ∧ q.effects = st.effects)
+    (fun x ti ⟨h1, h2, h3, h4⟩ => by
+      obtain ⟨e1, e2, e3, e4⟩ := waitVerifying_frame x ti
+      exact ⟨e1.trans h1, e2.trans h2, e3.trans h3, e4.trans h4⟩)
+    ids st ⟨rfl, rfl, rfl, rfl⟩
 
 
 private theorem returnedInput_keeps (s : State) (id : String) :
@@ -992,6 +1047,30 @@ theorem waitAttestation_line (st : Stepping) (ti : Nat) (hi : ti < st.s.tasks.le
   · simp only [putTask, getD_set_self hi]
   · rfl
 
+/-- The hold keeps the task at `j` if every listed input found at `j` has no implementing place. -/
+private theorem holdInputs_getD (ids : List String) (st : Stepping) (j : Nat)
+    (hskip : ∀ id ∈ ids, (taskIndex st.s.tasks id).1 = j →
+      lastImplementation (st.s.tasks.getD j default) = 0) :
+    (holdInputs st ids).s.tasks.getD j default = st.s.tasks.getD j default := by
+  induction ids generalizing st with
+  | nil => rfl
+  | cons id ids ih =>
+    unfold holdInputs
+    dsimp only
+    split
+    · exact ih st (fun a ha => hskip a (List.mem_cons_of_mem _ ha))
+    · rename_i hguard
+      rcases waitVerifying_getD st (taskIndex st.s.tasks id).1 j with hkeep | ⟨hidx, -, -, -⟩
+      · refine (ih (waitVerifying st (taskIndex st.s.tasks id).1) ?_).trans hkeep
+        intro a ha haidx
+        rw [taskIndex_of_ids a (waitVerifying_tasks st (taskIndex st.s.tasks id).1).2.1] at haidx
+        rw [hkeep]
+        exact hskip a (List.mem_cons_of_mem _ ha) haidx
+      · exfalso
+        apply hguard
+        rw [← hidx, hskip id List.mem_cons_self hidx.symm]
+        simp
+
 theorem returnAttested_returns (st : Stepping) (ti : Nat) (c : Handoff)
     (hi : ti < st.s.tasks.length) (ha : st.s.attests = true)
     (himp : implements (st.s.tasks.getD ti default) = false)
@@ -1040,7 +1119,36 @@ theorem returnAttested_returns (st : Stepping) (ti : Nat) (c : Handoff)
     unfold returnAttested
     simp only [Id.run_pure, Id.run_bind, hg, hfe, Bool.false_eq_true, ↓reduceIte]
   refine ⟨hfst, ?_⟩
-  rw [returnAttested_input_trace st ti c ha himp hin hf, returnInputTrace_loop]
+  by_cases hv : aTaskVerifies st.s.tasks = true
+  · rw [returnAttested_held_trace st ti c ha himp hin hf hv]
+    let first := failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti)
+    have hstart : ReturnShape st (waitAttestation st ti).s.tasks (failedFor st ti) first :=
+      returnTells_shape st ti _ _ _ hi
+    obtain ⟨hap, hmoved, hids, hother, heffects⟩ := hstart
+    obtain ⟨hframe, hap', hmoved', heffects'⟩ := holdInputs_frame first (failedFor st ti)
+    have hids' : (holdInputs first (failedFor st ti)).s.tasks.map (·.id) = first.s.tasks.map (·.id) := by
+      simpa only [List.map_map, Function.comp_def, idStatePlace] using
+        congrArg (List.map (fun p : String × TaskState × Int64 => p.1)) hframe
+    have hfound' : ∀ id ∈ failedFor st ti, id ∈ first.s.tasks.map (·.id) := by
+      rw [hids, wids]
+      exact hfound
+    refine key _ ⟨⟨hap'.trans hap, hmoved'.trans hmoved, hids'.trans hids, ?_, ?_⟩, ?_⟩
+    · intro j hj
+      refine (holdInputs_getD (failedFor st ti) first j ?_).trans (hother j hj)
+      intro id hid hidx
+      exfalso
+      apply hj id hid
+      rw [← hidx, ← getD_id_of_ids hids]
+      exact (taskIndex_found (hfound' id hid)).2.2
+    · rw [heffects']
+      exact heffects
+    · have htask : first.s.tasks.getD ti default = (waitAttestation st ti).s.tasks.getD ti default :=
+        congrArg (·.getD ti default) htells
+      refine (holdInputs_getD (failedFor st ti) first ti ?_).trans htask
+      intro _ _ _
+      rw [htask, lastImplementation_line hwline, lastImplementation_of_implements himp]
+  have hv := Bool.of_not_eq_true hv
+  rw [returnAttested_input_trace st ti c ha himp hin hf hv, returnInputTrace_loop]
   refine key _ (forIn_yield_invariant _ _ _
     (fun q => ReturnShape st (waitAttestation st ti).s.tasks
       (failedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»
@@ -1162,6 +1270,7 @@ theorem returnAttested_places (st : Stepping) (ti : Nat) (c : Handoff)
     (hf : failedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»
       (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
         (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).1.entry ≠ [])
+    (hv : aTaskVerifies st.s.tasks = false)
     :
     ∀ id ∈ failedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»
       (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
@@ -1194,7 +1303,7 @@ theorem returnAttested_places (st : Stepping) (ti : Nat) (c : Handoff)
     intro q hq
     have := (hq.2.1 hid0).1
     rwa [hidx0] at this
-  rw [returnAttested_input_trace st ti c ha himp hin hf, returnInputTrace_loop]
+  rw [returnAttested_input_trace st ti c ha himp hin hf hv, returnInputTrace_loop]
   refine key _ (forIn_yield_mem _ _ _ _ ⟨returnTells_shape st ti _ _ _ hi, fun h => absurd h List.not_mem_nil,
     fun _ => ?_⟩ ?_)
   · rw [hidx0]
@@ -1292,6 +1401,11 @@ theorem input_tells_prefix (st : Stepping) (ti : Nat) (c : Handoff)
           f.tell.task := by
     intro f hm
     simpa only [hiw, hew] using htells_kind f hm
+  by_cases hv : aTaskVerifies st.s.tasks = true
+  · refine ⟨moots, tells, [], ?_, hmoots, hseg, hfirst⟩
+    rw [returnAttested_held_trace st ti c ha himp hin hf hv, (holdInputs_frame _ _).2.2.2, List.append_nil]
+    rw [failedTells, htells, heff]
+  have hv := Bool.of_not_eq_true hv
   have hfound := failedInputs_found (s := st.s) (place := (st.s.tasks.getD ti default).«at»)
     (entry := (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
       (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).1.entry) himp
@@ -1317,7 +1431,7 @@ theorem input_tells_prefix (st : Stepping) (ti : Nat) (c : Handoff)
     rw [hr]
     change (failedTells _ _ _).effects ++ rest = _
     rw [failedTells, htells, heff]
-  rw [returnAttested_input_trace st ti c ha himp hin hf, returnInputTrace_loop]
+  rw [returnAttested_input_trace st ti c ha himp hin hf hv, returnInputTrace_loop]
   refine key _ (forIn_yield_invariant _ _ _ _ ⟨rfl, rfl, rfl, fun _ _ => rfl, [], (List.append_nil _).symm⟩ ?_)
   intro id hid q hq
   have hfstart : id ∈ (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default)
@@ -1789,6 +1903,10 @@ theorem returnAttested_duplicate_coverage :
 
 /-- info: 'Workflow.returnAttested_input_trace' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms returnAttested_input_trace
+/-- info: 'Workflow.returnAttested_held_trace' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms returnAttested_held_trace
+/-- info: 'Workflow.holdInputs_frame' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms holdInputs_frame
 
 /-- info: 'Workflow.returnInputTrace_chain' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms returnInputTrace_chain

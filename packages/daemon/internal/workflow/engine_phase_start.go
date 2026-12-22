@@ -403,7 +403,10 @@ func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Is
 // TriggerGateOpened): an issue that has left admitted starts nothing and tells nothing at a second
 // opening, and a tree that lingers starts nothing, as no move runs in it. A run with no plan rows,
 // which the first step settles for no issue Legion records, moves out of admitted on today's line
-// (transition on noPlanScope).
+// (transition on noPlanScope). A plan the first step settled whose two or more tasks record no
+// needs, its generation's own or one carried from an earlier
+// generation (CarryPlan), starts no task: it holds the issue (HoldForSinks), and the version its
+// architect registers ends the hold.
 //
 // A child's own architect starts between the branch row and the first worker's start
 // (StartFirstPhase says why here): the start childArchitectStart writes, with no phase, entry or
@@ -434,6 +437,9 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 	}
 	if stored == nil {
 		return e.transition(ctx, tx, noPlanScope(issue), TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{}, nil, "")
+	}
+	if _, held, err := e.HoldForSinks(ctx, tx, issue); err != nil || held {
+		return err
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers || issue.Phase != phase.Admitted {
 		return err
@@ -515,6 +521,12 @@ func lostStop(s TaskScope, lost record.TaskPlace, d plan.Deployment) (string, re
 // awaiting_children. Each stops later, on the move onto its lost step (transition), which for the
 // parent may be its return out of awaiting_children (ReturnFromChildren).
 //
+// A task of an issue a task of which verifies is passed over too, with its own log line
+// (verifyingBlocksStop, the rule the owner's stop reads): a stop then holds the issue where nothing
+// moves it, and a task a version added while the issue verifies waits at no act, so the boot's stop
+// would reach it. It meets its lost step at its next start instead, where the start of a ready task
+// stops it after the same verifying guard (startReady, stopLostRole).
+//
 // A restart is also where the deployment can take the name of a role the plan in force of an
 // issue defines. That issue keeps its plan's role until a version of its plan changes it
 // (appauth.AppRoleFor, the daemon's specs.rolePromptPaths), and every other issue takes the
@@ -562,6 +574,15 @@ func (e *Engine) stopLostRoles(ctx context.Context, tx pgx.Tx) error {
 			if refusal := stopRefusal(s); refusal != nil {
 				e.logOnCommit(ctx, "workflow: a task whose step no role may start under the deployment is not stopped where it stands",
 					"issue", issue.Key, "task", s.walk.Task, "step", lost.Position, "reason", refusal.Message)
+				continue
+			}
+			blocks, err := e.verifyingBlocksStop(ctx, tx, s.issue)
+			if err != nil {
+				return err
+			}
+			if blocks {
+				e.logOnCommit(ctx, "workflow: a task whose step no role may start under the deployment is not stopped while a task of its issue verifies",
+					"issue", issue.Key, "task", s.walk.Task, "step", lost.Position)
 				continue
 			}
 			if err := e.stopLostRole(ctx, tx, s, lost, stepStopped); err != nil {

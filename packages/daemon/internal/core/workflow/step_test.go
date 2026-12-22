@@ -116,7 +116,7 @@ func TestEveryCloseAndMootNamesAnEpisodeItOpened(t *testing.T) {
 func allSequences() []sequence {
 	var all []sequence
 	for _, table := range [][]sequence{sequences(), heldSequences(), mergerSequences(), techreadSequences(), treeSequences(),
-		reviewSequences(), attestSequences(), settleSequences(), awaitAgentSequences(), noDeadEndSequences()} {
+		reviewSequences(), attestSequences(), settleSequences(), signOffSequences(), awaitAgentSequences(), noDeadEndSequences()} {
 		all = append(all, table...)
 	}
 	return all
@@ -934,12 +934,6 @@ func sequences() []sequence {
 			},
 		},
 		{
-			name:    "a move enters the next step of its line: the core reads no step as lost, since the daemon boots with no deployment that loses a plan's role",
-			control: "a move reads a lost step and stops its task where it stands",
-			start:   atTesting(),
-			steps:   []step{{NewReport(200, testerPass()), afterTesterPass(), reviewerOwed(1)}},
-		},
-		{
 			name:    "a return enters the step it names: the core reads no step as lost",
 			control: "a return reads a lost step and stops its task where it stands",
 			start:   atTesting(),
@@ -1013,11 +1007,10 @@ func sequences() []sequence {
 			name:    "a children-held task moved away from its agent wait withdraws the superseded start",
 			control: "the children hold hides the task's replacement and leaves the old start open",
 			start: with(freedReviewer(), func(s *State) {
-				s.Tasks[0].At, s.Tasks[0].Wait, s.Tasks[0].AgentHeldByChildren = 3, "", true
-				s.AgentWaiters[0].ChildrenHeld = true
+				s.Tasks[0].At, s.Tasks[0].Wait, s.Tasks[0].State = 3, "", TaskAwaitingChildren
 			}),
 			steps: []step{{NewAgentAvailable(500, 3), with(freedReviewer(), func(s *State) {
-				s.Tasks[0].At, s.Tasks[0].Wait, s.Tasks[0].AgentHeldByChildren = 3, "", true
+				s.Tasks[0].At, s.Tasks[0].Wait, s.Tasks[0].State = 3, "", TaskAwaitingChildren
 				s.AgentWaiters = nil
 				s.LastEffect = 5
 			}), []Effect{{ID: 5, Kind: EffectMoot, Moot: core.Moot{Kind: "start",
@@ -1141,13 +1134,12 @@ func sequences() []sequence {
 			name:    "a legacy waiter held by children does not block a later core-owned waiter",
 			control: "the hand-on treats a children-held waiter as occupying the agent",
 			start: with(olderLegacyReviewer(), func(s *State) {
-				s.Tasks[1].AgentHeldByChildren = true
-				s.AgentWaiters[0].ChildrenHeld = true
+				s.Tasks[1].State = TaskAwaitingChildren
 			}),
 			steps: []step{{NewAgentAvailable(500, 3), with(olderLegacyReviewer(), func(s *State) {
-				s.Tasks[1].AgentHeldByChildren = true
+				s.Tasks[1].State = TaskAwaitingChildren
 				s.AgentWaiters = []AgentWaiter{{Generation: 3, Task: "m", Place: 1, Role: Reviewer,
-					Claim: cReviewer, ClaimAgent: cReviewer, Since: 100, ChildrenHeld: true}}
+					Claim: cReviewer, ClaimAgent: cReviewer, Since: 100}}
 				s.Tasks[0].Wait = ""
 				s.Runs = append(s.Runs, run(4, Reviewer, cReviewer, 1))
 				s.Owed = []Owed{{Effect: 6, Claim: cReviewer, Task: "a", Place: 4, Role: Reviewer, Entry: 1}}
@@ -1231,17 +1223,6 @@ func sequences() []sequence {
 			},
 		},
 		{
-			name:    "a tester's fail returns the work to the implementer, moved back, carrying the report",
-			control: "a return enters its place with MovedBack false",
-			start:   atTesting(),
-			steps: []step{
-				{NewReport(200, fail), with(atTesting(), func(s *State) { sentBack(s, 200) }), []Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{
-					Claim: cImplementer, Role: Implementer, Task: "a", Place: 2, Phase: Implementing, Entry: 2, MovedBack: true,
-					Report: testHandoff(VerdictFail, "tests fail", failBody)}}, openStep(2, "LEG-7/a/2/implementer/2", 1),
-					finished(3, "a", 3, Tester, Testing, "tests fail", VerdictFail), testerEnd(4, 1, ResultFailed, 2)}},
-			},
-		},
-		{
 			name:    "a place entered again withdraws its older entry's task still owed, as superseded",
 			control: "enter keeps the older entry's owed task (no moot)",
 			start:   leftOwed,
@@ -1269,17 +1250,6 @@ func sequences() []sequence {
 					r.Key, r.Verdict, r.Summary, r.Body, r.ReturnTo = "tester-back", VerdictFail, "tests fail", failBody, -1
 				})), refused(atTesting(), 1), []Effect{refuse(1, 400, "INVALID_RETURN_TO",
 					"returnTo is -1, and it names a step of the task by its place, 1 for its first; nothing was recorded")}},
-			},
-		},
-		{
-			name:    "a fail naming returnTo 0 names no step and returns to the first earlier step that implements",
-			control: "the returnTo guard refuses 0, or 0 is read as a place to return to",
-			start:   atTesting(),
-			steps: []step{
-				{NewReport(200, func() Report { r := fail; r.ReturnTo = 0; return r }()), with(atTesting(), func(s *State) { sentBack(s, 200) }),
-					[]Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 2, Phase: Implementing,
-						Entry: 2, MovedBack: true, Report: testHandoff(VerdictFail, "tests fail", failBody)}}, openStep(2, "LEG-7/a/2/implementer/2", 1),
-						finished(3, "a", 3, Tester, Testing, "tests fail", VerdictFail), testerEnd(4, 1, ResultFailed, 2)}},
 			},
 		},
 		{

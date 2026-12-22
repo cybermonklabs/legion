@@ -32,13 +32,11 @@ import (
 // starts raised the entry each role stands on (record.Store.EntryRuns), the production check at the
 // requested opening, nil if no opening is requested or none is recorded there, and, where an
 // opening is requested or the issue is done, the newest open check, which only a refusal's text
-// reads (checkReport, doneNotServed). The snapshot also holds the newest run with a retro opened
-// after the issue's close (record.RunRetro.AfterClose), open or ended, nil if none. Each route
-// reads a role's row where the task stands from these (roleRow), and the run of the role's entry
-// there (roleEntry), and holds the asking claim to stepClaim as the completion route holds a
-// completion to it (workflow's HANDOFF_NOT_THE_STEPS_WORKER): stepClaim is the claim of the agent
-// that works the role's step while the role's row where the task stands runs a step of the plan
-// (stepWorker), "" for a row that runs no step.
+// reads (checkReport, doneNotServed). The snapshot also holds the retro the claim serves, open or
+// ended, and its key (readCompletionRetro). Each route reads a role's row where the task stands
+// (roleRow) and that role's entry run (roleEntry). The owed route holds the asking claim to
+// stepClaim as the completion route holds a completion to it (workflow's HANDOFF_NOT_THE_STEPS_WORKER).
+// stepClaim is the claim working the role's plan step (stepWorker), "" for a row that runs no step.
 //
 // Of a plan of any count of tasks, one among them, the position is the completing task's: task is
 // its id, the pass is that task's, its place, its steps and whether it merges are that task's, the
@@ -92,7 +90,9 @@ type completionPosition struct {
 	check           *record.ProductionCheck
 	newestOpenCheck *record.ProductionCheck
 	stepClaim       claim.Token
+	retroKey        record.TaskRetroKey
 	retro           *record.RunRetro
+	openRetros      []record.RunRetro
 	plan            *record.StoredPlan
 	refused         []workflowcore.RefusedStart
 }
@@ -201,9 +201,9 @@ func (p completionPosition) stepWorker(project string, role claim.Role) (claim.T
 // opened at checkOpenedAt; an issue the workflow does not record is a position with no issue and
 // no error. The pull request is the completing run's row, else the task's, else the issue's merge
 // row: each route reads its head and state and writes nothing of it. Where claimSnapshot is non-nil
-// and no check is named, it also reads the stored claim of completing into claimSnapshot through
-// the same transaction, so the claim and the issue it completes are read at one moment. Where owes,
-// the caller is the owed route, and the position also holds the refused starts it reads (refused).
+// the completion route reads its stored claim here and so reads the retro it serves at the same
+// moment. The owed route supplies the claim it authenticated. Where owes, the position also holds
+// the refused starts it reads (refused).
 func (s *server) handoffPosition(ctx context.Context, key string, role claim.Role, completing claim.Token, checkOpenedAt *time.Time,
 	claimSnapshot *supervise.Claim, owes bool) (completionPosition, error) {
 	var position completionPosition
@@ -253,6 +253,14 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 			if err != nil {
 				return err
 			}
+			// A run that began before a correction moved the issue can name a pull request of the
+			// repository the issue left, which is none of the issue's (record.LeftBehind): its close,
+			// merge or reopen, which the workflow writes on its row alone, told nobody and moves
+			// nothing, so every reader of the position - a completion, an owed read, a review -
+			// judges the task as naming none.
+			if pr := pos.pullRequest; pr != nil && record.LeftBehind(issue, pr, s.renames.Same) {
+				pos.pullRequest = nil
+			}
 			if pr := pos.pullRequest; pr != nil {
 				// The task's worker is needed to judge an ask made at its implementation step.
 				if _, open := record.OpenMergeForward(*pr); open {
@@ -287,9 +295,21 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 				return err
 			}
 		}
-		if claimSnapshot != nil && checkOpenedAt == nil {
-			if *claimSnapshot, err = store.ClaimTx(ctx, tx, completing); err != nil {
+		if claimSnapshot != nil && (owes || checkOpenedAt == nil) {
+			if !owes {
+				if *claimSnapshot, err = store.ClaimTx(ctx, tx, completing); err != nil {
+					return err
+				}
+			}
+			if err := s.readCompletionRetro(ctx, tx, &pos, *claimSnapshot); err != nil {
 				return err
+			}
+			// A refusal on a done issue can tell a worker who has a report to make. These
+			// task rows never choose the retro a completion reports.
+			if !owes && issue.Phase == phase.Done && (pos.retroKey.Generation == 0 || retroReportRecorded(pos.retro, completing)) {
+				if pos.openRetros, err = s.records.OpenTaskRetrosOfIssue(ctx, tx, key); err != nil {
+					return err
+				}
 			}
 		}
 		position = pos
@@ -298,19 +318,18 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 	return position, err
 }
 
-// selectCompletion supplies the phase a completion is of and the run of any no-phase retro c
-// serves, from position, the completion standing (completionStanding) of c, whose token is token,
-// read in the snapshot c was read in. The phase is the phase of the stored run c runs, or last
-// ran, at the issue's generation (completionPosition.completion, record.Run.Phase). An architect
+// selectCompletion supplies the phase a completion is of and the key of any no-phase retro c
+// serves. The phase is the phase of the stored run c runs or last ran at the issue's generation
+// (completionPosition.completion, record.Run.Phase). An architect
 // claim that runs no such run, the architect's at admitted among them, completes the phase its
 // task stands in (completionPosition.phase): the one standing fallback. Any other claim that runs
 // no run with a known phase, and a claim whose completion is of no task of the plan
 // (completionPosition.noStep), gets "": no phase is guessed from its role, its task or the issue.
-// The retro never overrides the phase. The run is exactly servedRetroRun's, whether or not a phase
-// is selected: a retained marker can outlast a report, whereas its retained-entry fallback
-// requires an open retro. These describe the call, not permission to complete. The completion
-// route reads the stored claim of its grant, and the record the stored claim its caller names.
-func selectCompletion(position completionPosition, c *supervise.Claim, token claim.Token) (phase.Phase, uint64) {
+// The retro never overrides the phase. A retained retro marker can outlast a report, whereas its
+// retained-entry fallback requires an open retro. These describe the call, not permission to
+// complete. The completion route reads the stored claim of its grant, and the record the stored
+// claim its caller names.
+func selectCompletion(position completionPosition, c *supervise.Claim) (phase.Phase, record.TaskRetroKey) {
 	var of phase.Phase
 	switch {
 	case position.noStep:
@@ -319,19 +338,17 @@ func selectCompletion(position completionPosition, c *supervise.Claim, token cla
 	case c.Role == claim.RoleArchitect:
 		of = position.phase
 	}
-	return of, servedRetroRun(*c, token, position.retro)
+	return of, position.retroKey
 }
 
 // completionStanding is the position of a completion by the claim completing of issue, read
 // through tx: issue's phases rows, the plan of its generation, the run completing runs, or last
 // ran, at that generation (record.Store.RunOfClaim), and that run's role, the task of the plan
 // that run is of (completingTask), where that task stands and the phase of that run
-// (record.Run.Phase), and the newest retro after a close (record.Store.NewestRetroAfterClose). Its
-// caller reads issue through the same tx. It is the one owner of the reads completion selection
-// needs (selectCompletion), so the completion route (handoffPosition) and the claimed record
-// (describeCompletion) each read them once, in their own snapshot, and select alike for the same
-// stored state. It reads no tree root, entry run, pull request or check, and leaves the task's base
-// to the completion route (handoffPosition).
+// (record.Run.Phase). Its caller reads issue through the same tx. The completion route
+// (handoffPosition) and the claimed record (describeCompletion) each read them once, in their
+// own snapshot, and select alike for the same stored state. It reads no tree root, entry run,
+// pull request or check, and leaves the task's base to the completion route (handoffPosition).
 func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *record.Issue, completing claim.Token) (completionPosition, error) {
 	key := issue.Key
 	rows, err := s.records.Phases(ctx, tx, key)
@@ -375,10 +392,76 @@ func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *recor
 		// beside where its task stands: the phase its completion is of (selectCompletion).
 		pos.completion, pos.ran = run.Phase()
 	}
-	if pos.retro, err = s.records.NewestRetroAfterClose(ctx, tx, key); err != nil {
-		return completionPosition{}, err
-	}
 	return pos, nil
+}
+
+// readCompletionRetro reads only the retro named by the claim or an unambiguous legacy entry.
+// A marker can select the retro route even if the retro is gone; the route refuses it there.
+func (s *server) readCompletionRetro(ctx context.Context, tx pgx.Tx, p *completionPosition, c supervise.Claim) error {
+	issue := p.issue.Key
+	ref := c.ServingRetroRef()
+	if ref.Run != 0 {
+		p.retroKey = record.TaskRetroKey{Issue: issue, Generation: uint64(ref.Run), Task: ref.Task}
+		var err error
+		if ref.Task != "" {
+			p.retro, err = s.records.RetroOfTask(ctx, tx, p.retroKey)
+		} else {
+			p.retro, err = s.records.RetroOfAgent(ctx, tx, issue, uint64(ref.Run), c.Token)
+			if p.retro != nil {
+				p.retroKey = p.retro.Key()
+			}
+		}
+		return err
+	}
+
+	// A retro phase that was still running at the close has no marker. Only the same
+	// claim, generation and entry can report the retro the close kept for its turn.
+	run, entry := servedRetroEntry(c)
+	if run == 0 || entry == 0 {
+		return nil
+	}
+	retros, err := s.records.RetrosOfRun(ctx, tx, issue, run)
+	if err != nil {
+		return err
+	}
+	for i := range retros {
+		row := &retros[i]
+		if !row.AfterClose() || row.Agent != c.Token || row.Entry != entry {
+			continue
+		}
+		if p.retro != nil {
+			p.retro = nil
+			return nil
+		}
+		p.retro = row
+	}
+	if p.retro != nil && p.retro.Open() {
+		p.retroKey = p.retro.Key()
+	}
+	return nil
+}
+
+// servedRetroEntry reads the generation and entry together. A confirmed phase or look replaces
+// a retained retro turn; an unread delivery cannot lend its entry to the retired generation.
+func servedRetroEntry(c supervise.Claim) (uint64, int64) {
+	role := record.PlaceRole(record.PlaceRetro, record.PlanStep{})
+	deliveryRole, retired := role, c.RoleEntries[role].Served
+	if supervise.OwnRole(c.Role, role) {
+		deliveryRole, retired = "", c.ServedEntry
+	}
+	if p := c.Pending; p != nil {
+		if !p.ConfirmedAt.IsZero() && (p.Phase != "" || p.CheckLook != (supervise.CheckLook{})) {
+			if p.Phase != phase.Retro || p.Role != deliveryRole {
+				return 0, 0
+			}
+			return p.Generation, p.Entry
+		}
+		if c.ServingGeneration == 0 && retired == 0 && p.Phase == phase.Retro &&
+			p.Role == deliveryRole && c.ServingRun() == p.Generation && c.ServingEntry(role) == p.Entry {
+			return p.Generation, p.Entry
+		}
+	}
+	return c.ServingGeneration, retired
 }
 
 // completingTask is the task of stored whose step a completion is of. Where ran is true, it is the

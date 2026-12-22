@@ -600,13 +600,19 @@ func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 		seeded.Project, seeded.Generation, seeded.LastDispatchSeq = "LEGION", max(seeded.Generation, 1), 1
 		putRunIssue(t, st, seeded)
 	}
-	if _, err := st.Pool().Exec(ctx, `insert into run_retros
-		(issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent, ended_at, outcome, ended_by) values
-		($1, 1, $2, now() - interval '2 hours', now() - interval '1 hour', now() - interval '1 hour', now() + interval '23 hours',
+	if _, err := st.Pool().Exec(ctx, `insert into run_retros (issue, generation, tree, started_at) values
+		($1, 1, $2, now() - interval '2 hours'),
+		($3, 1, $3, now() - interval '4 hours'),
+		($4, 1, $4, now() - interval '2 hours')`, retroOpen, retroRoot, retroEnded, retroJustDone); err != nil {
+		t.Fatalf("seed the runs: %v", err)
+	}
+	if _, err := st.Pool().Exec(ctx, `insert into task_retros
+		(issue, generation, task, tree, retro_started_at, opened_at, bound_at, agent, ended_at, outcome, ended_by) values
+		($1, 1, 'default', $2, now() - interval '1 hour', now() - interval '1 hour', now() + interval '23 hours',
 			'legion-legion-legion-307-implementer', null, '', ''),
-		($3, 1, $3, now() - interval '4 hours', now() - interval '3 hours', now() - interval '3 hours', now() + interval '21 hours',
+		($3, 1, 'default', $3, now() - interval '3 hours', now() - interval '3 hours', now() + interval '21 hours',
 			'legion-legion-legion-308-implementer', now() - interval '2 hours', 'passed', 'report'),
-		($4, 1, $4, now() - interval '2 hours', now() - interval '1 hour', now() - interval '1 hour', now() + interval '23 hours',
+		($4, 1, 'default', $4, now() - interval '1 hour', now() - interval '1 hour', now() + interval '23 hours',
 			'legion-legion-legion-309-implementer', now() - interval '1 minute', 'passed', 'report')`,
 		retroOpen, retroRoot, retroEnded, retroJustDone); err != nil {
 		t.Fatalf("seed the retros after a close: %v", err)
@@ -951,16 +957,15 @@ func (m keptRoleMessageRow) claimOf(project string) claim.Token {
 	return claim.Token("legion-" + project + "-legion-208-" + string(agent))
 }
 
-// keptRoleMessageRows are the three kinds of row the daemon publishes with keep to a role and no
-// source session, each to a role of rootIssue: a hook prompt to the implementer, a phase-ended
-// message to the tester, and the review round cap's prompt to the implementer, which carries the
-// planner's claim, the worker on the implementer's step when the cap was reached (workflow's
-// capAgents).
+var testerHookPrompt = record.HookPrompt{Hook: "back-to-testing", Role: claim.RoleTester,
+	From: "reviewing", To: "testing", Count: 1, Counts: map[string]int{"reviewing-testing": 1}, Prompt: "Read the review."}
+
+// A hook prompt addresses its role's own claim by default. The cap prompt here instead carries
+// the planner's claim, the worker on the implementer's step when the cap was reached.
 var keptRoleMessageRows = []keptRoleMessageRow{
 	{kind: "a hook prompt", role: claim.RoleImplementer, payload: record.HookPrompt{Hook: "back-to-implementing", Role: claim.RoleImplementer,
 		From: "reviewing", To: "implementing", Count: 1, Counts: map[string]int{"reviewing-implementing": 1}, Prompt: "Read the review."}},
-	{kind: "a phase-ended message", role: claim.RoleTester, payload: record.PhaseEnded{Role: claim.RoleTester, From: "testing",
-		To: "awaiting_children", Reason: "the admission pass stopped the tester's testing phase"}},
+	{kind: "a hook prompt to the tester", role: claim.RoleTester, payload: testerHookPrompt},
 	{kind: "the review round cap's prompt", role: claim.RoleImplementer, carries: claim.Agent(claim.RolePlanner),
 		payload: record.CapPrompt{Role: claim.RoleImplementer, Claim: "legion-legion-legion-208-planner", Body: "Agree on one list."}},
 }
@@ -984,9 +989,8 @@ func queueWaitingKeptRow(t *testing.T, st *Store, payload record.OutboxPayload) 
 // publishKeptToRole), and it holds the issue's pod for that wait, and cancels a release at its
 // boundary, only while the claim it is for is one this pod answers: one that runs or is starting,
 // or one an idle release suspended, which the row's own first attempt wakes. With no open run of
-// its role, that claim is the role's own for a hook prompt and a phase-ended message, and
-// for the review round cap's prompt the claim the row carries, the planner's, which works the
-// implementer's step here (keptRoleMessageRows). A claim that is missing, or that failed, was
+// its role, a hook prompt addresses the role's own claim. The cap prompt addresses its named
+// claim, the planner's, which works the implementer's step here. A claim that is missing, or that failed, was
 // retired or was suspended for another cause, comes back only by a start or a resume, the
 // operator's or the controller's, and either brings a pod of its own, so such a row holds no pod
 // and cancels no release (idleWaitingRow). The rows are each other's control: a term that let
@@ -1128,12 +1132,8 @@ func openRunningTreeOnRuns(t *testing.T, st *Store, role claim.Role, runs ...roo
 	openRunningTreeAt(t, st, plan.RunsAs(string(role)))
 }
 
-// A hook prompt or a phase-ended message that names no claim is for its role's own claim, whose
-// token is the role's own (claim.NewToken), whatever role that claim is on now: a writer names the
-// claim wherever it is not that token (record.HookPrompt.Claim, record.PhaseEnded.Claim), and the
-// daemon's executor delivers a row that names none to that token (record.ClaimOrOwn). Two claims
-// can hold one role - a keyed agent on a step of that role beside the role's own claim from an
-// earlier version of the plan - and a claim takes the role of each step its agent runs. So the row
+// A hook prompt that names no claim goes to the role's own claim, even if another agent now
+// works a step of that role. The row
 // holds the pod, and cancels a release at its boundary, only while its role's own claim is one
 // this pod answers (heldMessageForNoClaimThisPodAnswers), whichever other claim holds its role or
 // runs its step.
@@ -1307,75 +1307,59 @@ func TestTheIdleViewKeepsEveryClaimsOpenRun(t *testing.T) {
 	}
 }
 
-// A hook prompt or a phase-ended message that names its claim (record.HookPrompt.Claim,
-// record.PhaseEnded.Claim) is for that claim, which the daemon delivers it to, not the claim that
-// works the step of its role when the idle rule reads it. Here the implementer's open run of its
-// step is the run of one numbered agent's claim, `…-implementer-2`, and the row names another's,
-// `…-implementer-3`, the worker of the round the move opened or of the phase the move ended; the
-// two stand in opposite states. The row holds the pod, and cancels a release at its boundary, only
-// while the claim it names is one this pod answers (heldMessageForNoClaimThisPodAnswers). The cases
-// are each other's control: the first plants the claim the row names failed beside the step's
-// worker idle, and the second the claim it names idle beside the step's worker failed, so a
-// predicate that read the step's worker decides both the other way.
+// The hook prompt names implementer-3 while implementer-2 owns the open run. The two cases fail
+// opposite claims. The named claim decides whether the prompt holds the pod.
 func TestAHookPromptNamingAClaimIsDecidedByTheClaimItNames(t *testing.T) {
 	t.Parallel()
 	worker := claim.Token("legion-legion-legion-208-implementer-2")
 	named := claim.Token("legion-legion-legion-208-implementer-3")
-	for _, row := range []struct {
-		kind    string
-		payload record.OutboxPayload
+	prompt := record.HookPrompt{Hook: "back-to-implementing", Role: claim.RoleImplementer, Claim: named,
+		From: "reviewing", To: "implementing", Count: 1, Counts: map[string]int{"reviewing-implementing": 1}, Prompt: "Read the review."}
+	for _, tc := range []struct {
+		name                string
+		workerState, nState supervise.ClaimState
+		holds               bool
 	}{
-		{"a hook prompt", record.HookPrompt{Hook: "back-to-implementing", Role: claim.RoleImplementer, Claim: named,
-			From: "reviewing", To: "implementing", Count: 1, Counts: map[string]int{"reviewing-implementing": 1}, Prompt: "Read the review."}},
-		{"a phase-ended message", record.PhaseEnded{Role: claim.RoleImplementer, Claim: named, From: "implementing",
-			To: "awaiting_children", Reason: "the admission pass stopped the implementer's implementing phase"}},
+		{name: "the claim it names failed and the step's worker is idle", workerState: supervise.StateIdle, nState: supervise.StateFailed},
+		{name: "the claim it names is idle and the step's worker failed", workerState: supervise.StateFailed, nState: supervise.StateIdle, holds: true},
 	} {
-		for _, tc := range []struct {
-			name                string
-			workerState, nState supervise.ClaimState
-			holds               bool
-		}{
-			{name: "the claim it names failed and the step's worker is idle", workerState: supervise.StateIdle, nState: supervise.StateFailed},
-			{name: "the claim it names is idle and the step's worker failed", workerState: supervise.StateFailed, nState: supervise.StateIdle, holds: true},
-		} {
-			t.Run(row.kind+": "+tc.name, func(t *testing.T) {
-				st := migratedStore(t)
-				ctx := context.Background()
-				openRunningTreeOnRuns(t, st, claim.RoleImplementer, rootRun{task: "a", claim: worker, open: true})
-				for _, c := range []supervise.Claim{
-					{Token: claim.Token("legion-legion-legion-208-architect"), Role: claim.RoleArchitect, State: supervise.StateIdle},
-					{Token: worker, Role: claim.RoleImplementer, State: tc.workerState},
-					{Token: named, Role: claim.RoleImplementer, State: tc.nState},
-				} {
-					c.Project, c.Tree, c.Issue, c.TreeEpoch, c.Generation, c.ServingGeneration = "legion", rootIssue, rootIssue, 1, 1, 1
-					if err := st.PutClaim(ctx, c); err != nil {
-						t.Fatal(err)
-					}
+		t.Run("a hook prompt: "+tc.name, func(t *testing.T) {
+			st := migratedStore(t)
+			ctx := context.Background()
+			openRunningTreeOnRuns(t, st, claim.RoleImplementer, rootRun{task: "a", claim: worker, open: true})
+			for _, c := range []supervise.Claim{
+				{Token: claim.Token("legion-legion-legion-208-architect"), Role: claim.RoleArchitect, State: supervise.StateIdle},
+				{Token: worker, Role: claim.RoleImplementer, State: tc.workerState},
+				{Token: named, Role: claim.RoleImplementer, State: tc.nState},
+			} {
+				c.Project, c.Tree, c.Issue, c.TreeEpoch, c.Generation, c.ServingGeneration = "legion", rootIssue, rootIssue, 1, 1, 1
+				if err := st.PutClaim(ctx, c); err != nil {
+					t.Fatal(err)
 				}
-				queueWaitingKeptRow(t, st, row.payload)
+			}
+			queueWaitingKeptRow(t, st, prompt)
 
-				if view := idleViewOf(t, st, rootIssue); view.Waiting != tc.holds {
-					t.Fatalf("the view reads a row waiting for a role of the pod = %t where %s, want %t", view.Waiting, tc.name, tc.holds)
-				}
-				_, boundary, _ := releaseThroughTheStore(t, st, rootIssue)
-				decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary)
-				if err != nil {
-					t.Fatalf("IssueReleaseStop: %v", err)
-				}
-				want := ReleaseActs
-				if tc.holds {
-					want = ReleaseCancel
-				}
-				if decision.Act != want {
-					t.Fatalf("the boundary = %s for %s where %s, want %s", decision.Act, decision.Cause, tc.name, want)
-				}
-			})
-		}
+			if view := idleViewOf(t, st, rootIssue); view.Waiting != tc.holds {
+				t.Fatalf("the view reads a row waiting for a role of the pod = %t where %s, want %t", view.Waiting, tc.name, tc.holds)
+			}
+			_, boundary, _ := releaseThroughTheStore(t, st, rootIssue)
+			decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary)
+			if err != nil {
+				t.Fatalf("IssueReleaseStop: %v", err)
+			}
+			want := ReleaseActs
+			if tc.holds {
+				want = ReleaseCancel
+			}
+			if decision.Act != want {
+				t.Fatalf("the boundary = %s for %s where %s, want %s", decision.Act, decision.Cause, tc.name, want)
+			}
+		})
 	}
 }
 
-// A hook prompt or a phase-ended message on an issue of this project is for a claim of this
-// project. Another project's operator spawn can make a claim of the issue under that project's
+// A hook prompt addresses a claim of this project. Another project's operator can spawn a
+// claim of the issue under that project's
 // token, `legion-acme-legion-208-<role>`, which this pod does not answer. So with ACME's claim of
 // the row's role idle, the row holds the pod, and cancels a release at its boundary, only while
 // the role's own claim is one this pod answers (heldMessageForNoClaimThisPodAnswers). The cases
@@ -1443,16 +1427,10 @@ func TestAKeptRowIsHeldByNoClaimOfAnotherProjectOnItsIssue(t *testing.T) {
 	}
 }
 
-// The idle rule's two exemptions meet on one role: a tester owed a start of its phase that waits for
-// its issue's admission slot (slotWaitingStart), and a phase-ended message to that tester waiting
-// for a session to hold its role (heldMessageForNoClaimThisPodAnswers). Each term decides its own
-// row. The start holds no pod while no slot stands, whatever the claim, and the phase-ended row
-// holds the pod while the tester's claim is one this pod answers. So with the claim an idle release
-// suspended, the pod is held, by the phase-ended row alone; with the claim the daemon suspended,
-// nothing holds it. Once the slot comes, the start holds the pod too. Each row is the other's
-// control: a predicate that let the slot term exempt the phase-ended row would fail the first, and
-// one that let the claim term hold the start would fail the second.
-func TestAPhaseEndedMessageToARoleWhoseStartWaitsForItsSlotHoldsThePodByItsOwnRule(t *testing.T) {
+// A start waiting for a slot does not hold the pod. The hook prompt can still hold it if an
+// idle release suspended the tester, but not if the daemon suspended it for another reason.
+// After a slot arrives the start can hold the pod independently of the prompt.
+func TestAHookPromptToARoleWhoseStartWaitsForItsSlotHoldsThePodByItsOwnRule(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
@@ -1477,12 +1455,12 @@ func TestAPhaseEndedMessageToARoleWhoseStartWaitsForItsSlotHoldsThePodByItsOwnRu
 				t.Fatal(err)
 			}
 			if view := idleViewOf(t, st, rootIssue); view.Waiting {
-				t.Fatal("UNKNOWN: the start that waits for its slot alone holds the pod, so the phase-ended row tests nothing")
+				t.Fatal("the start alone holds the pod without a slot, so adding the hook prompt cannot test its hold")
 			}
-			queueWaitingKeptRow(t, st, keptRoleMessageRows[1].payload)
+			queueWaitingKeptRow(t, st, testerHookPrompt)
 
 			if view := idleViewOf(t, st, rootIssue); view.Waiting != tc.holds {
-				t.Fatalf("the view reads a row waiting for a role of the pod = %t, with %s, a start waiting for its slot and a phase-ended message, want %t", view.Waiting, tc.name, tc.holds)
+				t.Fatalf("the view reads a row waiting for a role of the pod = %t, with %s, a start waiting for its slot and a hook prompt, want %t", view.Waiting, tc.name, tc.holds)
 			}
 			if _, err := st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, rootIssue); err != nil {
 				t.Fatal(err)
@@ -1799,9 +1777,13 @@ func TestStandsForUnstartedClaim(t *testing.T) {
 		values ('LEGION-304', 'LEGION', 'LEGION-304', 'acme/widgets', 304, 'abc', now(), now() + interval '336 hours')`); err != nil {
 		t.Fatalf("seed the open production check: %v", err)
 	}
-	if _, err := st.Pool().Exec(ctx, `insert into run_retros
-		(issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent, ended_at, outcome, ended_by) values
-		('LEGION-305', 1, 'LEGION-305', now() - interval '2 hours', now() - interval '1 hour', now() - interval '1 hour', now() + interval '23 hours',
+	if _, err := st.Pool().Exec(ctx, `insert into run_retros (issue, generation, tree, started_at)
+		values ('LEGION-305', 1, 'LEGION-305', now() - interval '2 hours')`); err != nil {
+		t.Fatalf("seed the run with the open retro: %v", err)
+	}
+	if _, err := st.Pool().Exec(ctx, `insert into task_retros
+		(issue, generation, task, tree, retro_started_at, opened_at, bound_at, agent, ended_at, outcome, ended_by) values
+		('LEGION-305', 1, 'default', 'LEGION-305', now() - interval '1 hour', now() - interval '1 hour', now() + interval '23 hours',
 			'legion-legion-legion-305-implementer', null, '', '')`); err != nil {
 		t.Fatalf("seed the open retro: %v", err)
 	}

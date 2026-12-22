@@ -47,7 +47,7 @@ func startIdentity(s State, t Task, step LineStep, claim string) agentIdentity {
 func agentRunning(s State, except string, identity agentIdentity) bool {
 	if s.RunningAgentsKnown {
 		for _, running := range s.RunningAgents {
-			if running.Task != except && !running.ChildrenHeld &&
+			if running.Task != except &&
 				agentsMatch(identity, agentIdentity{planned: running.Agent, claim: running.ClaimAgent}) {
 				return true
 			}
@@ -62,7 +62,7 @@ func agentRunning(s State, except string, identity agentIdentity) bool {
 			step, ok = stepAt(task, place)
 		}
 		if !ok || task.ID == except || (task.State != TaskRunning && task.State != TaskHeld && task.State != TaskHeldForChildren) ||
-			task.Wait != "" || task.AgentHeldByChildren || step.Owner || step.Phase == Merging {
+			task.Wait != "" || step.Owner || step.Phase == Merging {
 			continue
 		}
 		if agentsMatch(identity, agentOfStep(step, claimOf(s, task, place))) {
@@ -121,13 +121,13 @@ func agentWaitSubject(issue string, w AgentWaiter) string {
 }
 
 // waitAgent holds start, the start of t's step at its place, on a wait for its busy agent from
-// since: the start's Claim, MovedBack, Report, Reason and Failed, and that step's Role, Task, Place
-// and Phase. The task's earlier waits are withdrawn first (mootAgentTask).
+// since: the start's Claim, MovedBack, Report, Reason, Failed and Fresh, and that step's Role, Task,
+// Place and Phase. The task's earlier waits are withdrawn first (mootAgentTask).
 func (st *stepping) waitAgent(t Task, step LineStep, start Owe, since core.Time) {
 	st.mootAgentTask(t.ID, core.EntrySuperseded)
 	claim := start.Claim
 	o := Owe{Claim: claim, Role: step.Role, Task: t.ID, Place: t.At, Phase: step.Phase,
-		MovedBack: start.MovedBack, Report: start.Report, Reason: start.Reason, Failed: start.Failed}
+		MovedBack: start.MovedBack, Report: start.Report, Reason: start.Reason, Failed: start.Failed, Fresh: start.Fresh}
 	a := agentOfStep(step, claim)
 	identity := AgentWaitIdentity{Generation: st.s.Generation, Since: since, Agent: a.planned, ClaimAgent: a.claim}
 	id := st.emit(Effect{Kind: EffectAwaitAgent, Owe: o, AgentWait: identity})
@@ -260,12 +260,12 @@ func agentAvailable(s State, at core.Time, generation int64, point *WorkPoint) (
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 		// The re-entry runs the same entry checks as a direct entry: a child that opened while the
 		// start waited for its agent holds the retro and tells the owner, rather than entering it.
-		if st.holdsStart(t, w.Start.MovedBack, w.Start.Report, Notice{}) {
+		if st.holdsStart(t, w.Start.MovedBack, w.Start.Report, w.Start.Reason, Notice{}) {
 			st.rememberHeldRetroAgent(t.ID)
 			continue
 		}
 		t = st.s.Tasks[ti]
-		st.enterReady(t, step, w.Claim, w.Start.MovedBack, w.Start.Report, w.Start.Reason, Notice{}, true, w.Start.Failed)
+		st.enterReady(t, step, w.Claim, w.Start.MovedBack, w.Start.Report, w.Start.Reason, Notice{}, true, w.Start.Failed, w.Start.Fresh)
 	}
 	return st.s, st.effects
 }
@@ -286,7 +286,7 @@ func waiterAt(waiters []AgentWaiter, i int) AgentWaiter {
 func agentWaitReady(s State, index int) bool {
 	w := s.AgentWaiters[index]
 	ti, ok := taskIndex(s.Tasks, w.Task)
-	if !ok || s.Tasks[ti].State != TaskRunning || w.ChildrenHeld || s.Tasks[ti].AgentHeldByChildren {
+	if !ok || s.Tasks[ti].State != TaskRunning {
 		return false
 	}
 	identity := agentIdentity{planned: w.Agent, claim: w.ClaimAgent}
@@ -297,11 +297,11 @@ func agentWaitReady(s State, index int) bool {
 		return false
 	}
 	for _, earlier := range s.AgentWaiters[:index] {
-		if earlier.Generation != s.Generation || earlier.ChildrenHeld || invalidAgentWait(s, earlier) != "" {
+		if invalidAgentWait(s, earlier) != "" {
 			continue
 		}
 		ti, ok := taskIndex(s.Tasks, earlier.Task)
-		if ok && s.Tasks[ti].State == TaskRunning && !s.Tasks[ti].AgentHeldByChildren &&
+		if ok && s.Tasks[ti].State == TaskRunning &&
 			agentsMatch(identity, agentIdentity{planned: earlier.Agent, claim: earlier.ClaimAgent}) {
 			return false
 		}
@@ -355,7 +355,7 @@ func awaitAgent(s State, at core.Time, start Owe) (State, []Effect) {
 		}) {
 			return s, nil
 		}
-		st.enterReady(t, step, start.Claim, start.MovedBack, start.Report, start.Reason, Notice{}, true, start.Failed)
+		st.enterReady(t, step, start.Claim, start.MovedBack, start.Report, start.Reason, Notice{}, true, start.Failed, start.Fresh)
 		return st.s, st.effects
 	}
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.EntrySuperseded)

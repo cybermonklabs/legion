@@ -77,6 +77,46 @@ func TestStoreRoundTripsAParentsChildrenWait(t *testing.T) {
 	})
 }
 
+func TestReadingAChildWaitDoesNotInventATerminalReportFence(t *testing.T) {
+	ctx := t.Context()
+	st := migratedStore(t)
+	records := NewStore()
+	since := time.Date(2026, 11, 14, 10, 0, 0, 0, time.UTC)
+	earlier := since.Add(-time.Hour)
+	for _, tc := range []struct {
+		name   string
+		start  phase.Phase
+		stored *time.Time
+		want   *time.Time
+	}{
+		{name: "retro without an earlier fence", start: phase.Retro},
+		{name: "merge without an earlier fence", start: phase.Merging},
+		{name: "terminal wait preserves an earlier fence", start: phase.Retro, stored: &earlier, want: &earlier},
+		{name: "legacy nonterminal wait uses its start as the fence", start: phase.Implementing, want: &since},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			waiting := issueFixture("LEGION-220")
+			waiting.Phase = phase.AwaitingChildren
+			waiting.ChildrenWait = &ChildrenWait{Start: tc.start, Task: "finish the widget", Reason: "a child is open", Since: since}
+			inTx(t, st, func(tx pgx.Tx) {
+				seedAt(t, tx, waiting, waiting.Phase)
+				// Some older rows have no explicit fence. An absent fence on a terminal row
+				// means reports from work that already ran remain eligible.
+				_, err := tx.Exec(ctx, `update issues set children_waited_at = $2 where key = $1`, waiting.Key, tc.stored)
+				must(t, err)
+				got, err := records.Issue(ctx, tx, waiting.Key)
+				must(t, err)
+				if got.ChildrenWait == nil || got.ChildrenWait.Start != tc.start || !got.ChildrenWait.Since.Equal(since) {
+					t.Fatalf("the saved %s start read back as %+v", tc.start, got.ChildrenWait)
+				}
+				if at := got.ChildrenWaitedAt; (at == nil) != (tc.want == nil) || (tc.want != nil && !at.Equal(*tc.want)) {
+					t.Fatalf("children_waited_at for %s = %v, want %v", tc.start, at, tc.want)
+				}
+			})
+		})
+	}
+}
+
 // SetChildrenWait is the one writer of a parent's wait on its children. A wait written on an issue
 // that holds none is a move into it, so the mark that outlives the phase takes the wait's moment; a
 // wait written where the parent waits already, which adds a child, and a clear leave the mark as it

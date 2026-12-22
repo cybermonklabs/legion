@@ -2,26 +2,25 @@ package workflow
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// heldParentOfTwoTasks seeds LEGION-208, a parent whose plan holds two tasks, on the line of the
-// retro beside the merge, which its run's row of run_retros records (MarkRunStarted, as its start
-// writes it for a run of this release): task a, `implementer`, done at its step on the issue's own
-// branch legion/LEGION-208, whose pull request #42 merged; and task b, `implementer reviewer`,
-// which needs a and so is the task that merges, at its review on its own branch
-// legion/LEGION-208.b, whose pull request #45 is open. heldParentChild is in implementing beneath
-// it. b's review is approved, which holds the parent from merging for its children
-// (holdBeforeRetro), and the child's done releases it (StartHeldRetro). It answers the store, the
-// engine and the outbox mark taken before the release.
+// heldParentOfTwoTasks seeds a legacy child hold on the task that merges in a two-task owner plan.
+// Task a is done; its pull request #42 merged on the issue branch. Task b depends on a and is held
+// at its merge, with #45 open on its own branch. The child's departure drives the legacy release.
+// The helper returns the store, the engine and the outbox mark taken before that departure.
 func heldParentOfTwoTasks(t *testing.T) (*pgxpool.Pool, *Engine, int64) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -30,7 +29,7 @@ func heldParentOfTwoTasks(t *testing.T) (*pgxpool.Pool, *Engine, int64) {
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskDone, place: stepPlace(1)},
 		planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer"}, needs: []string{"a"},
-			state: record.TaskRunning, place: stepPlace(2)})
+			state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceMerge}})
 	branches := map[string]string{}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		st := record.NewStore()
@@ -44,8 +43,9 @@ func heldParentOfTwoTasks(t *testing.T) (*pgxpool.Pool, *Engine, int64) {
 			}
 			branches[task] = branch
 		}
-		return nil
+		return st.HoldTask(t.Context(), tx, storedTaskID(t, tx, st, root.Key, root.Generation, "b"), record.HoldForChildren)
 	})
+	standAsRows(t, pool, root.Key)
 	if branches["a"] != "legion/LEGION-208" || branches["b"] != "legion/LEGION-208.b" {
 		t.Fatalf("the tasks of LEGION-208 took the branches %v, want a on legion/LEGION-208 and b on legion/LEGION-208.b", branches)
 	}
@@ -58,10 +58,9 @@ func heldParentOfTwoTasks(t *testing.T) (*pgxpool.Pool, *Engine, int64) {
 		t.Fatalf("the walk of LEGION-208 = %v, want the retro beside the merge", w.Line)
 	}
 
-	taskMoves(t, pool, engine, root.Key, "b", TriggerReviewApproved, "")
 	held := issueOf(t, pool, engine, root.Key)
 	if held.Phase != phase.Held || held.Hold == nil || held.Hold.From != phase.Merging || held.Hold.Reason != record.HoldForChildren {
-		t.Fatalf("LEGION-208 after b's approval stands in %s with hold %+v, want held from merging for its children", held.Phase, held.Hold)
+		t.Fatalf("seeded parent stands in %s with hold %+v, want held from merging for its children", held.Phase, held.Hold)
 	}
 	mark := lastOutboxID(t, pool)
 	childLeavesDone(t, pool, engine)
@@ -92,7 +91,7 @@ func laterTaskText(t *testing.T, pool *pgxpool.Pool, key string, generation uint
 	})
 }
 
-// The release of a parent held for its children on a plan of two tasks (heldParentOfTwoTasks)
+// The release of a stored child hold on a plan of two tasks (heldParentOfTwoTasks)
 // reads the pull request of the task that merges, b's #45, and not the pull request on the issue's
 // own branch, task a's #42, which merged: the parent moves into merging with b at its merge, the
 // merger's start names #45 and b's plan task, and the retro beside it names #45 too. The merge a
@@ -165,5 +164,166 @@ func TestTheRetroBesideTheMergeOfTwoTasksIsTheMergingTasks(t *testing.T) {
 	})
 	if !strings.Contains(sent, later) || strings.Contains(sent, "Do b.\n") || strings.Contains(sent, "Do a.") {
 		t.Fatalf("the retro's task at its send = %q, want b's later text %q in place of %q, and no word of a", sent, later, "Do b.")
+	}
+}
+
+func TestEachMergingTaskKeepsOneRetroThroughMergeRetry(t *testing.T) {
+	t.Parallel()
+	r := newRetroRig(t)
+	root := stepRoot(t, r.pool, phase.Merging)
+	key, generation := root.Key, root.Generation
+	merge := record.TaskPlace{Kind: record.PlaceMerge}
+	steps := []string{"implementer", "reviewer", "acceptance:owner"}
+	seedTasks(t, r.pool, key, generation,
+		planTask{id: "a", needs: []string{"b"}, steps: steps, agents: []claim.Agent{"implementer", "reviewer", ""}, state: record.TaskRunning, place: merge},
+		planTask{id: "b", steps: steps, agents: []claim.Agent{"implementer-2", "reviewer-2", ""}, state: record.TaskDone, place: merge})
+	seedRecord(t, r.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), `update plan_tasks set merges = true where issue = $1 and generation = $2 and task = 'b'`, key, int64(generation)); err != nil {
+			return err
+		}
+		return r.engine.store.MarkRunStarted(t.Context(), tx, key, generation, root.Tree, r.engine.now(), true)
+	})
+	branchA, branchB := claim.IssueBranch(key), claim.IssueBranch(key)+".b"
+	seedTaskBranch(t, r.pool, key, "a", branchA)
+	seedTaskBranch(t, r.pool, key, "b", branchB)
+	prA := record.PullRequest{Issue: key, Repo: root.GitHubRepo, Number: 42, Branch: branchA, HeadSHA: headOne, Base: "main",
+		State: record.PullRequestOpen, Failing: []string{}}
+	prB := record.PullRequest{Issue: key, Repo: root.GitHubRepo, Number: 45, Branch: branchB, HeadSHA: "head-b", Base: "main",
+		State: record.PullRequestMerged, MergeSHA: "merge-b", Failing: []string{}}
+	seedPR(t, r.pool, prA)
+	seedPR(t, r.pool, prB)
+
+	// Supply the merge decisions directly so the old singleton merge gate cannot mask the
+	// retro regression. B's merge was already made; it owes no merger run.
+	openRetro := func(task string, pr *record.PullRequest) {
+		t.Helper()
+		factTx(t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error {
+			issue, err := r.engine.store.Issue(ctx, tx, key)
+			if err != nil {
+				return err
+			}
+			if issue == nil {
+				return fmt.Errorf("the retro fixture holds no issue %s", key)
+			}
+			s, err := r.engine.scopeOf(ctx, tx, *issue, task)
+			if err != nil {
+				return err
+			}
+			return r.engine.giveRetroBesideMerge(ctx, tx, s, pr, false)
+		})
+	}
+	mark := lastOutboxID(t, r.pool)
+	startA := r.engine.now()
+	openRetro("a", &prA)
+	r.at(time.Minute)
+	startB := r.engine.now()
+	openRetro("b", &prB)
+	starts := supervisesSince(t, r.pool, key, mark)
+	retros := retroStartsOf(starts)
+	if len(retros) != 2 || retros[0].PlanTask != "a" || retros[1].PlanTask != "b" {
+		t.Fatalf("retro starts for the two merging tasks = %+v, want one for a and one for b in generation %d", retros, generation)
+	}
+	pulls := []record.PullRequest{prA, prB}
+	for i, pr := range pulls {
+		branch := pr.Branch
+		if branch == claim.IssueBranch(key) {
+			branch = ""
+		}
+		wantPull := fmt.Sprintf("%s: %s#%d.", pullRequestLabel, pr.Repo, pr.Number)
+		sibling := pulls[1-i]
+		other := fmt.Sprintf("%s: %s#%d.", pullRequestLabel, sibling.Repo, sibling.Number)
+		if retro := retros[i]; retro.RetroRun != generation || retro.Branch != branch ||
+			!strings.Contains(retro.Task, wantPull) || strings.Contains(retro.Task, other) {
+			t.Fatalf("task %s's retro = %+v, want its branch %q and only its own pull request %s", retro.PlanTask, retro, pr.Branch, wantPull)
+		}
+	}
+	mergerMark := lastOutboxID(t, r.pool)
+	onTask(t, r.pool, r.engine, key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		return r.engine.startMove(ctx, tx, s, &prA, moveStart{into: phase.Merging, role: claim.RoleMerger, pull: decidedPull(&prA)})
+	})
+	first := supervisesSince(t, r.pool, key, mergerMark)
+	if mergers := phaseStartsOf(first, phase.Merging); len(mergers) != 1 || mergers[0].PlanTask != "a" || mergers[0].Role != claim.RoleMerger {
+		t.Fatalf("merger starts = %+v, want a's first attempt only", mergers)
+	}
+
+	r.at(2 * time.Minute)
+	mustTake(t, "a's merger returning after GitHub refused the merge", r.apply("a-merge-refused", intake.BackwardMove{
+		Issue: key, Requester: claim.RoleMerger, Task: "a", To: phase.Implementing, Reason: "GitHub refused the merge"}))
+	assertTask(t, tasksOf(t, r.pool, r.engine, key), "a", record.TaskRunning, stepPlace(1))
+	assertTask(t, tasksOf(t, r.pool, r.engine, key), "b", record.TaskDone, merge)
+	if pending := retroStartsOf(supervisesSince(t, r.pool, key, mark)); len(pending) != 1 || pending[0].PlanTask != "b" {
+		t.Fatalf("queued retro starts after a returned = %+v, want only b's start kept", pending)
+	}
+
+	taskMoves(t, r.pool, r.engine, key, "a", TriggerImplementationReady, "")
+	taskMoves(t, r.pool, r.engine, key, "a", TriggerReviewApproved, "")
+	assertTask(t, tasksOf(t, r.pool, r.engine, key), "a", record.TaskRunning, stepPlace(3))
+	retry := lastOutboxID(t, r.pool)
+	r.at(3 * time.Minute)
+	signOff := rootsSignOff(t, r.pool, r.engine, key)
+	signOff.Task = "a"
+	mustTake(t, "the owner's second acceptance of a", r.apply("a-approved-again", signOff))
+	assertTask(t, tasksOf(t, r.pool, r.engine, key), "a", record.TaskRunning, merge)
+	again := supervisesSince(t, r.pool, key, retry)
+	if mergers := phaseStartsOf(again, phase.Merging); len(mergers) != 1 || mergers[0].PlanTask != "a" || mergers[0].Role != claim.RoleMerger {
+		t.Fatalf("merger starts after a passed again = %+v, want a new merger start for a only", mergers)
+	}
+	if restarted := retroStartsOf(again); len(restarted) != 0 {
+		t.Fatalf("a's merge retry started another retro: %+v", restarted)
+	}
+
+	type retroFact struct {
+		task, agent, outcome, endedBy string
+		started                       time.Time
+		open                          bool
+	}
+	retroFacts := func(gen uint64) []retroFact {
+		t.Helper()
+		rows, err := r.pool.Query(t.Context(), `select task, agent, outcome, ended_by, retro_started_at,
+			opened_at is not null and ended_at is null from task_retros where issue = $1 and generation = $2 order by task`, key, int64(gen))
+		if err != nil {
+			t.Fatal(err)
+		}
+		facts, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (retroFact, error) {
+			var f retroFact
+			err := row.Scan(&f.task, &f.agent, &f.outcome, &f.endedBy, &f.started, &f.open)
+			f.started = f.started.UTC()
+			return f, err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return facts
+	}
+	want := []retroFact{
+		{task: "a", agent: string(agentClaim(t, key, "implementer")), started: startA, outcome: "stopped", endedBy: "return"},
+		{task: "b", agent: string(agentClaim(t, key, "implementer-2")), started: startB, open: true},
+	}
+	if got := retroFacts(generation); !slices.Equal(got, want) {
+		t.Fatalf("retro records after a's retry = %+v, want %+v: a is stopped and b is still open", got, want)
+	}
+	for i, pr := range pulls {
+		var total, own int
+		err := r.pool.QueryRow(t.Context(), `select count(*),
+			count(*) filter (where claim = $4 and branch = $5 and pr_repo = $6 and pr_number = $7)
+			from step_starts where issue = $1 and generation = $2 and task = $3 and kind = 'retro'`,
+			key, int64(generation), want[i].task, want[i].agent, pr.Branch, pr.Repo, pr.Number).Scan(&total, &own)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if total != 1 || own != 1 {
+			t.Errorf("task %s has %d retro step runs, %d on its own claim and pull request; want 1 of each", want[i].task, total, own)
+		}
+	}
+
+	carried := generation + 1
+	seedRecord(t, r.pool, func(tx pgx.Tx) error {
+		return r.engine.store.CarryRunRetro(t.Context(), tx, key, generation, carried, key)
+	})
+	if got := retroFacts(carried); !slices.Equal(got, []retroFact{{task: "a", started: startA}, {task: "b", started: startB}}) {
+		t.Errorf("carried retros = %+v, want each task's own first start without carrying either delivery or end", got)
+	}
+	if got := retroFacts(generation); !slices.Equal(got, want) {
+		t.Errorf("carrying the run changed the original retros to %+v, want %+v", got, want)
 	}
 }

@@ -4,9 +4,11 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -70,6 +72,19 @@ import (
 // task stopped there waits (retryPhase, waitAtNoAct): nothing ran to start again, the todo's
 // re-admission waits on the task for its first step, and admitted has no status to queue.
 //
+// While a task of the root verifies (CoreEvents.TaskVerifies: the root's own state is verifying,
+// and the task its verifying stands over reads verifying), the todo releases no stopped task. The
+// owner's stop of a task then is refused (stopWhileVerifyingRefusal), so such a hold stands only on
+// rows a release before took that stop on. A restart (startAtFirstStep) would start the task at the
+// generation whose work merged, and a task put back into its wait at no act (waitForFirstStep) moves
+// the root's own state out of verifying, after which a later start does the same. The stop stands,
+// the observation is kept (putScope), and the status the record keeps goes back over the todo with
+// why (stoppedWhileVerifying), as the todo on a root held for its children is answered. The hold
+// does not end when the verifying would: the close's read and the judge of a next change move no
+// root held so (closeChecksRead and startChangeIfDue read the phase verifying). The other caller of
+// startAtFirstStep, the end of a stop a version makes (afterVersion), returns before it while a task
+// verifies, so every start of a task passes the one guard that startReady holds too.
+//
 // A root whose plan holds several tasks is held where no task runs and one is held or stopped
 // (issuePhaseOfTasks), so its hold is that of its held and stopped tasks together. The todo names
 // no task, so each is released in task id order on its scope, by the rule above, as the one task
@@ -90,6 +105,22 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return err
 	}
+	if sinks, held := record.SinksHold(released, stored); held {
+		// A root held for its plan's unrecorded needs keeps that hold: no task of such a
+		// plan merges, nothing of it starts again here, and the one thing that ends it is the
+		// version its architect registers (record.PlanSinksWords). The observation is kept, as a
+		// todo on a root held before its retro keeps it, and the record's own status goes back over
+		// the todo with those words beside it, so the person who set it reads why the board went
+		// back. No task of such a plan stands held, so its scope is none of theirs: the release
+		// below would read the task that merges, which the plan has not got.
+		if err := e.WriteIssue(ctx, tx, released); err != nil {
+			return err
+		}
+		e.logOnCommit(ctx, planSinksTodoLine, "issue", released.Key, "generation", released.Generation,
+			"version", stored.Version.Version, "sinks", sinks)
+		return e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(issue.Status, fact.Status,
+			record.PlanSinksWords(released.Key, stored, sinks)))
+	}
 	var holds []TaskScope
 	for _, s := range scopesOn(released, stored) {
 		if standsHeld(s) {
@@ -105,7 +136,14 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 		}
 		holds = []TaskScope{s}
 	}
+	verifies := false
+	if released.OwnState == record.IssueVerifying {
+		if verifies, err = e.coreEvents.TaskVerifies(ctx, tx, released.Key); err != nil {
+			return err
+		}
+	}
 	var ended phase.Phase
+	var kept []string
 	retried := 0
 	for i, s := range holds {
 		if i > 0 {
@@ -123,7 +161,7 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 			// back into the wait for that act, as a task stopped there does (retryPhase, waitAtNoAct),
 			// and admitted, where its issue then stands, has no status of its own to write over the
 			// todo. A hold whose origin is unknown ends so too, and recovers none.
-			if _, err := e.retryPhase(ctx, tx, s, releaseReason, false, ""); err != nil {
+			if _, err := e.retryPhase(ctx, tx, s, releaseReason); err != nil {
 				return err
 			}
 		case !planHold(s):
@@ -134,7 +172,7 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 			if status := PhaseStatus(s.standsAt()); status != "" {
 				s.issue.Status = status
 			}
-			if ended, err = e.retryPhase(ctx, tx, s, releaseReason, false, ""); err != nil {
+			if ended, err = e.retryPhase(ctx, tx, s, releaseReason); err != nil {
 				return err
 			}
 			retried++
@@ -154,6 +192,9 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 		default:
 			lost, isLost := w.lostFrom(1, e.cfg.Deployment)
 			switch {
+			case verifies:
+				err = e.keepStopWhileVerifying(ctx, tx, s)
+				kept = append(kept, w.Task)
 			case isLost:
 				err = e.keepLostStop(ctx, tx, s, lost, fact)
 			case !w.Place.Started():
@@ -166,6 +207,11 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 			}
 		}
 	}
+	if len(kept) > 0 {
+		if err := e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(issue.Status, fact.Status, stoppedWhileVerifying(issue.Key, kept))); err != nil {
+			return err
+		}
+	}
 	switch {
 	case retried == 0:
 		return nil
@@ -175,6 +221,26 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 		}
 	}
 	return e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(PhaseStatus(ended), fact.Status, ""))
+}
+
+// keepStopWhileVerifying answers a todo on a root held for s's stopped task while a task of the
+// root verifies (releaseHeldRoot): the stop stands, the observation is kept (putScope), and one log
+// line says why.
+func (e *Engine) keepStopWhileVerifying(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+	e.logOnCommit(ctx, "workflow: a todo leaves a task stopped while a task of its issue verifies", "issue", s.issue.Key, "tree", s.issue.Tree,
+		"task", s.walk.Task)
+	_, err := e.putScope(ctx, tx, &s)
+	return err
+}
+
+// stoppedWhileVerifying is the reason the todo on the root keyed key, held for the stop of tasks
+// while a task of it verifies, writes back with the status the record keeps (releaseHeldRoot).
+func stoppedWhileVerifying(key string, tasks []string) string {
+	subject := "task " + tasks[0] + " of " + key + " stays"
+	if len(tasks) > 1 {
+		subject = "tasks " + strings.Join(tasks, ", ") + " of " + key + " stay"
+	}
+	return fmt.Sprintf("%s stopped: the merged work of %s verifies, and no task of it starts at the generation whose work merged", subject, key)
 }
 
 // releaseReason is the daemon's own reason for that release, which the restarted role's task and
@@ -274,7 +340,7 @@ func (e *Engine) escalateHold(ctx context.Context, tx pgx.Tx, s TaskScope, why s
 func (e *Engine) retryHold(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, fact intake.RetryOrEscalate) error {
 	// The architect's own words where it named any, which the restarted role's task and the log
 	// line for the release both carry; a decision that names none keeps the daemon's.
-	_, err := e.retryPhaseAs(ctx, tx, s, role, cmp.Or(fact.Reason, "retry held phase"), false, "")
+	_, err := e.retryPhaseAs(ctx, tx, s, role, cmp.Or(fact.Reason, "retry held phase"))
 	return err
 }
 
@@ -307,53 +373,36 @@ func (e *Engine) stepMovedRefusal(ctx context.Context, tx pgx.Tx, s TaskScope, r
 }
 
 // restartPhase is the operator's retry of a phase worker through `legion claims retry` (api's
-// retryClaim): the worker failed, or an operator stopped it, and a stop is no death, so no hold
-// may be waiting for its architect to decide. The phase the worker works is started again, which
-// is what gives it the task of that phase; an issue held for this role is restored from its hold
-// first, as the architect's retry does. One whose phase another role works, or that has left the
-// workflow, is refused, since starting that phase under this claim's name would run the wrong
-// role. A restart that asks for a new session (`--fresh-session`) says so on the start it
-// queues, so the claim forgets its recorded session in the retry that start makes and no refusal
-// above can leave a session discarded for a restart that never happened. An issue its plan holds
-// is refused as the architect's retry is (planHoldRefusal). The phase is that of the step the
-// restart's claim runs (scopeOfRole: the claim's step, else the step the role runs), or of the held
-// or stopped task whose step is the role's, read for that step's task, so the restart releases and
-// starts that task alone; a role that runs no step of the plan and stands at no held or stopped one
-// is read on the task that stands where the issue stands, whose phase the role works or not.
-// scopeOfRole reads all three on one read of the plan, the last through standingScopeOn.
+// restartWorkedPhase), of a claim that failed or that an operator stopped, which the workflow core
+// judges and applies through its retry event. For a running task that does not wait, the core owes
+// its entry again or resends the existing owe without raising a new entry. A busy agent's start stays
+// held, held again fresh where the retry asks for a fresh session (`--fresh-session`, the owe's
+// Fresh, which the start reads). The core refuses a role that does not work the task's step
+// (PHASE_NOT_RESTARTED), a parent held before its retro (HELD_FOR_CHILDREN), a lingering tree
+// (TREE_LINGERING), and a retry of one claim where another works the step now (PHASE_NOT_RESTARTED).
+// A task held by a failure is no restart's: the operator's retry of it is the architect's retry of
+// its hold (api's restartWorkedPhase, intake.RetryOrEscalate). An issue held for its plan's
+// unrecorded needs is refused PLAN_SINKS_HELD with the hold's words before the core is asked
+// (record.SinksHold, intake.RetryOfPlanSinksHold), whatever role is named. An issue the record does
+// not hold changes nothing.
 func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.RestartPhase) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	s, err := e.scopeOfRole(ctx, tx, *issue, fact.Role, fact.Claim)
+	// An issue held for its plan's unrecorded needs is answered by that hold before the core is
+	// asked: no task of such a plan merges, the core steps no event of it (workflowcore's
+	// Core.Load), and a restart of any role of it would start work the core steps nothing of.
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	working := s.standsAt()
-	works, err := e.worksAt(ctx, tx, s, working, fact.Role)
-	if err != nil {
-		return intake.Result{}, err
+	if sinks, held := record.SinksHold(*issue, stored); held {
+		e.logOnCommit(ctx, sinksCallRefusedLine, "call", "restart", "issue", issue.Key, "generation", issue.Generation, "version", stored.Version.Version)
+		return intake.Result{Refusal: intake.RetryOfPlanSinksHold(record.PlanSinksHeldCode, record.PlanSinksWords(issue.Key, stored, sinks))}, nil
 	}
-	if !InWorkflow(*issue) || !works {
-		return refused("PHASE_NOT_RESTARTED", fmt.Sprintf("the %s does not work %s's phase %s, so nothing restarted it",
-			fact.Role, issue.Key, working)), nil
-	}
-	if refusal, err := e.planHoldRefusal(ctx, tx, s); err != nil || refusal != nil {
-		return intake.Result{Refusal: refusal}, err
-	}
-	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if lingers {
-		return refusedLingering(*issue, fmt.Sprintf("the operator's restart of the %s", fact.Role)), nil
-	}
-	if refusal, err := e.stepMovedRefusal(ctx, tx, s, fact.Role, fact.Claim); err != nil || refusal != nil {
-		return intake.Result{Refusal: refusal}, err
-	}
-	_, err = e.retryPhase(ctx, tx, s, operatorRetryReason, fact.FreshSession, fact.Role)
-	return intake.Result{}, err
+	return e.coreEvents.Request(ctx, tx, issue.Key, "", coreworkflow.NewRetry(0, coreworkflow.Retry{Role: string(fact.Role),
+		Claim: string(fact.Claim), Fresh: fact.FreshSession, Reason: operatorRetryReason}))
 }
 
 // retryPhase gives s's task back the phase it stands at (TaskScope.standsAt) — a held task leaves
@@ -390,14 +439,13 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 // holding the retried phase with the task the retry would have given its worker (task) and the
 // retry's reason (awaitChildren), and starts nobody. The round of a reviewing release is not read
 // then: the held reviewing goes back as the first step of its walk after the implementer's
-// (record.ReturnStep), testing on today's line, whatever that round came to. A retry of testing
+// (Walk.returnPlace), testing on today's line, whatever that round came to. A retry of testing
 // tells the tester of a parent to test the head merged with its base's tip, as every testing task
 // of a parent does: the restart's start ends the task the retry composes with that sentence
 // (restart, withBaseMergeRun).
 // The release restarts the held phase on the entry it was raised on (restart raises none), so a
 // phase whose role stands on an entry a role's move back raised out of retro or merging is
-// restarted whatever its children are, as the admission pass leaves it (record.Run.AcceptedEntry,
-// StopForChildren): the child-wait guard holds only starts from a phase before retro.
+// restarted whatever its children are: the entry already exists, so this is not a new start.
 //
 // Its callers have established that the tree does not linger, which is what holds every member
 // where it stood.
@@ -406,23 +454,19 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 // reads (releaseHeldRoot): the phase it works, where nothing moved, awaiting_children where a
 // child holds the start, and otherwise the phase the move took the issue to, read back from the
 // record because the move's own row chose that target (transition).
-//
-// only is the one role whose step a retry of a join starts again, the operator's retry of that
-// role's worker (restartPhase), and "" for a retry that starts each step of the join whose report
-// the join has not taken; a task at no join starts the role of its one step whatever only names.
-func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, s TaskScope, reason string, freshSession bool, only claim.Role) (phase.Phase, error) {
+func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, s TaskScope, reason string) (phase.Phase, error) {
 	// The role of the step that works the task at the phase it stands at (heldStepRole), read
 	// before any hold is cleared.
 	role, err := heldStepRole(ctx, e.store, tx, s)
 	if err != nil {
 		return "", err
 	}
-	return e.retryPhaseAs(ctx, tx, s, role, reason, freshSession, only)
+	return e.retryPhaseAs(ctx, tx, s, role, reason)
 }
 
 // retryPhaseAs is retryPhase that starts role, the role of the step that works s's task at the
 // phase it stands at (TaskScope.standsAt), which its caller read before any hold was cleared
-// (heldStepRole), and at a join each step of it only names, or each one, as retryPhase says.
+// (heldStepRole), and at a join each step of it whose report the join has not taken.
 //
 // A task held at no act, whose first act never went out, has no step to start again: its release
 // takes it back into the wait for that act that a task never held stands in (waitAtNoAct, as a
@@ -431,7 +475,7 @@ func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, s TaskScope, reason 
 // stands at admitted, which has no Dispatch status of its own. That holds for a hold from admitted
 // and for a hold whose origin is unknown (record.PlanTask.HoldOriginUnknown) alike: the release
 // ends the hold and recovers no origin, and it reads none from the issue's copy.
-func (e *Engine) retryPhaseAs(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, reason string, freshSession bool, only claim.Role) (phase.Phase, error) {
+func (e *Engine) retryPhaseAs(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, reason string) (phase.Phase, error) {
 	held := s.at() == phase.Held
 	from := s.standsAt()
 	if held && s.walk.Stored && !s.walk.Place.Started() {
@@ -533,15 +577,11 @@ func (e *Engine) retryPhaseAs(ctx context.Context, tx pgx.Tx, s TaskScope, role 
 			stuck = ": " + r.reason
 		}
 	}
-	// Retry each unreported step, or only the joined role the operator names.
-	// Only the reviewer's task includes the reason its round is stuck.
+	// Retry each unreported step. Only the reviewer's task includes the reason its round is stuck.
 	for _, step := range s.stepsToStart() {
 		stepRole := role
 		if s.walk.joins() {
 			stepRole = step.walk.endingRole(step.walk.placePhase())
-		}
-		if only != "" && s.walk.joins() && stepRole != only {
-			continue
 		}
 		why := reason
 		if stepRole == claim.RoleReviewer {
@@ -549,7 +589,7 @@ func (e *Engine) retryPhaseAs(ctx context.Context, tx pgx.Tx, s TaskScope, role 
 		}
 		if err := e.restart(ctx, tx, step, stepRole, readPull(pr), func(at Standing) string {
 			return task(step.issue, at, record.PhaseRow{}, why)
-		}, freshSession); err != nil {
+		}, false); err != nil {
 			return "", err
 		}
 	}

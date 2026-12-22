@@ -39,6 +39,9 @@ lemmas, `ProgressRelease.lean`):
   a queue entry still for 180 minutes on the controller's list). LEGION, 2026-12-17 23:07Z.
 - M6 `needsWait` and M9 `startReady` (R7): a task that has not started waits on a need that can move, or, every need
   done, the engine starts it (Main, 2026-12-18).
+- `heldByVerifying`: it waits for the verifying that holds its rejoin or its return (`WaitVerifying`), and a task
+  verifies, so its move is the end of that verifying: the owner's decided wait 1, merged work with a check not yet
+  passed, on the controller's hourly list for 24 hours.
 
 `Progressing` is the guarantee. The input's contract (`Contract`), the writes the engine may make between events
 (`EngineWrite`) and the contract on a fact's acts and close (`FactActs`, `CloseOK`) are its hypotheses, each with the
@@ -95,19 +98,18 @@ def heldIdentity (s : State) (i : Nat) : AgentIdentity :=
 
 /-- The task waits for its agent on the core's held start at index `i` (R6; INFRA-6532 R7's held start row): the start
 is the core's own (`episode ≠ 0`, `README.md`, "The input's contracts"), of the issue's generation, valid
-(`invalidAgentWait`, `Step.lean:88-103`), and not held by children. -/
+(`invalidAgentWait`, `Step.lean`). A valid wait can be parked while its task awaits children. -/
 def HeldStart (s : State) (t : Task) (i : Nat) : Prop :=
   i < s.agentWaiters.length ∧ (s.agentWaiters.getD i default).task = t.id ∧
     (s.agentWaiters.getD i default).place = t.«at» ∧ (s.agentWaiters.getD i default).generation = s.generation ∧
-    (s.agentWaiters.getD i default).episode ≠ 0 ∧ invalidAgentWait s (s.agentWaiters.getD i default) = "" ∧
-    (s.agentWaiters.getD i default).childrenHeld = false
+    (s.agentWaiters.getD i default).episode ≠ 0 ∧ invalidAgentWait s (s.agentWaiters.getD i default) = ""
 
 instance (s : State) (t : Task) (i : Nat) : Decidable (HeldStart s t i) := by unfold HeldStart; infer_instance
 
 /-- An occupant of the running steps holds the agent the held start at index `i` waits for (`agentRunning`'s branch
 over the record's running steps, `Step.lean:40-45`). -/
 def OccupantHolds (s : State) (i : Nat) (a : AgentOccupant) : Prop :=
-  a ∈ s.runningAgents ∧ a.task ≠ (s.agentWaiters.getD i default).task ∧ a.childrenHeld = false ∧
+  a ∈ s.runningAgents ∧ a.task ≠ (s.agentWaiters.getD i default).task ∧
     agentsMatch (heldIdentity s i) { planned := a.agent, claim := a.claimAgent } = true
 
 instance (s : State) (i : Nat) (a : AgentOccupant) : Decidable (OccupantHolds s i a) := by
@@ -116,10 +118,9 @@ instance (s : State) (i : Nat) (a : AgentOccupant) : Decidable (OccupantHolds s 
 /-- A held start before the one at index `i` holds the same agent (`agentWaitReady`, `Step.lean:170-174`). -/
 def EarlierHolds (s : State) (i j : Nat) : Prop :=
   j < i ∧ (s.agentWaiters.getD j default).generation = s.generation ∧
-    (s.agentWaiters.getD j default).childrenHeld = false ∧ invalidAgentWait s (s.agentWaiters.getD j default) = "" ∧
+    invalidAgentWait s (s.agentWaiters.getD j default) = "" ∧
     (taskIndex s.tasks (s.agentWaiters.getD j default).task).2 = true ∧
     (s.tasks.getD (taskIndex s.tasks (s.agentWaiters.getD j default).task).1 default).state = TaskRunning ∧
-    (s.tasks.getD (taskIndex s.tasks (s.agentWaiters.getD j default).task).1 default).agentHeldByChildren = false ∧
     agentsMatch (heldIdentity s i)
       { planned := (s.agentWaiters.getD j default).agent, claim := (s.agentWaiters.getD j default).claimAgent } = true
 
@@ -190,8 +191,8 @@ inductive NoticeOwed (s : State) (t : Task) : Notice → Prop
   | acceptance : Idle t → phaseAt t = Accepting →
       NoticeOwed s t { (default : Notice) with to := s.owner, kind := NoticePhaseFinished, task := t.id, place := t.«at» }
   /-- R13: the implementer completed at a commit its own pull request is not at, and the owner is told
-  (`tellPullRequestAtAnotherHead`, `Held.lean:20-25`, from `report`, `Step.lean:659-660`, and `pullRequestEvent`,
-  `Step.lean:506-507`). -/
+  (`tellPullRequestAtAnotherHead`, `Held.lean:20-25`, from `report`, `Step.lean:903-904`, and `pullRequestEvent`,
+  `Step.lean:707-708`). -/
   | pullRequestElsewhere : Idle t → phaseAt t = Implementing → ReportTaken s t →
       NoticeOwed s t { (default : Notice) with to := s.owner, kind := NoticePullRequestMissing, task := t.id, place := t.«at» }
   /-- R24: the task stands at its merge and its own pull request merged into another issue's branch, which is no merge
@@ -269,6 +270,13 @@ inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
   2096-2106`; the same on main 6ad3bb3e, `engine_phase_start.go:425-427`, `project.go:2074, 2078`). -/
   | startReady {t : Task} : s.lingers = false → Unstarted t → (∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n ∧ NeedDone s u) →
       NextMove reaches s t
+  /-- The verifying holds it (LEGION's rule and ruling (a)): it passed, or runs and waited for its
+  attestation, and now waits for the verifying that holds its rejoin or its return (`WaitVerifying`, Go's
+  `waitVerifying`), and a task verifies; the settle after that verifying ends gives it back its wait
+  (`releaseVerifying`). Its move is the end of that verifying: the owner's decided wait 1, merged work with a check
+  not yet passed, which stands on the controller's hourly list for 24 hours. -/
+  | heldByVerifying {t : Task} : t.wait = WaitVerifying → (∃ u ∈ s.tasks, u.state = TaskVerifying) →
+      NextMove reaches s t
 
 /-- The guarantee: an issue that wants agents (R36: "An issue in backlog wants no agents") has a next move for each of
 its open tasks. -/
@@ -289,6 +297,46 @@ task's line alone, `corerun/workflowcore/line.go`). -/
 def OneMerge (s : State) : Prop :=
   (∀ t ∈ s.tasks, ∀ u ∈ s.tasks, merges t = true → merges u = true → t.id = u.id) ∧
     ∀ t ∈ s.tasks, ∀ u ∈ s.tasks, merges u = true → u.id ∉ t.needs
+
+/-- The tasks of the plan that no task of it needs, in the plan's order: its sinks (`plan.Sinks`,
+`packages/daemon/internal/plan/plan.go`; the loader's `record.StoredPlan.Sinks`). -/
+def sinks (s : State) : List Task :=
+  s.tasks.filter fun u => s.tasks.all fun t => !t.needs.contains u.id
+
+/-- The issue's merge is still ahead: a task of it runs at a place of its line that is no merge. The record then puts the
+issue at that place's phase or an earlier one, since merging is the last phase of today's order and the issue stands at
+the first phase a task runs at (`issuePhaseOfTasks`, `packages/daemon/internal/workflow/line.go`; a task the record
+holds waiting loads running at place 0, `corerun/workflowcore/line.go`, and is left out), never at merging, verifying or
+done, so `record.ChangeUnmerged` (`packages/daemon/internal/record/record_holds.go`) holds of it, and no task of a plan
+of several sinks takes its merge (`record.MergingTaskOf`: one sink at its merge, every other done). -/
+def MergeAhead (s : State) : Prop := ∃ t ∈ s.tasks, t.state = TaskRunning ∧ t.«at» ≠ 0 ∧ phaseAt t ≠ Merging
+
+instance (s : State) : Decidable (MergeAhead s) :=
+  inferInstanceAs (Decidable (∃ t ∈ s.tasks, t.state = TaskRunning ∧ t.«at» ≠ 0 ∧ phaseAt t ≠ Merging))
+
+/-- The loader's contract on the plan's sinks (README, "The input's contracts"): a plan the loader gives, for any event but
+the delivery of an owe, of an issue whose merge is still ahead has one sink. It rests on three things, none a count of
+stored rows. Intake refuses a plan of more than one (`plan.Supported`, `plan/validate.go:831`), and every writer of a
+plan stores exactly a version intake took, or the one task of the default steps, so no writer of this release stores a
+plan of two or more tasks with every stored needs array empty. Rows of that shape make each of their tasks a sink: the
+load refuses such a plan of an issue whose change has not merged and no one sink of which takes its merge
+(`record.SinksHold`, `record.NeedsUnrecorded`, `corerun/workflowcore/load.go`; the boot, the first step and a
+re-admission's carry hold it too, `workflow/plan_sinks.go`), whose Go test is `TestTheLoaderRefusesAPlanOfTwoSinks`
+(`corerun/workflowcore/merge_contract_test.go`). A plan whose needs are recorded loads, whatever its sinks
+(`TestTheLoaderLoadsAPlanWhoseNeedsAreRecorded`), so for it the contract rests on intake and the writers, not on the load:
+rows of such a plan with several sinks, written past the writers, would load. The loader gives a plan of several sinks
+otherwise only of an issue in verifying or at done, or
+one whose one sink at its merge takes the merge with every other sink done (LEGION, 2026-12-20), where no task runs at a
+place that is no merge, so the contract asks one sink only where the merge is ahead. The one exception is the delivery of
+an owe (`EventDelivered`): the load gives it the state of a held issue, plan and all, since it closes the owe its effect
+id names and steps no work of the issue, and a refused delivery would leave the owe open with nothing to close it
+(`TestTheHoldOfAPlanOfTwoSinksLetsADeliveredOweThrough`, `corerun/workflowcore/merge_contract_test.go`). A premise built on
+this contract is of the state an event other than a delivery is stepped from. Its controls are
+`oneSink_refutes_two_sinks`, `oneSink_one_sink` and `oneSink_two_sinks_at_merge` (`ProgressStated.lean`). -/
+def OneSink (s : State) : Prop := MergeAhead s → (sinks s).length = 1
+
+instance (s : State) : Decidable (OneSink s) :=
+  inferInstanceAs (Decidable (MergeAhead s → (sinks s).length = 1))
 
 /-- An owed start and an open run of the same task, role and positive entry are of the same place and of the issue's
 generation: the run end withdraws the owes of a run it ends by task, role and entry (`endOverRuns`,
@@ -346,26 +394,13 @@ def Contract (s : State) : Prop :=
 
 /-! ## No hold: the holds R29, R41 and R42 forbid (#10082) -/
 
-/-- No hold the spec forbids stands, and none can start: the tree does not linger (R41), no issue beneath, resting root
-or open Dispatch child holds a retro or a start (R5, R29, R37), and no task or held start is held: `held` (R42),
-`held_for_children` and `awaiting_children` (R29), an agent held by children (R29). The copy still has each of these
-holds. `ProgressHolds.lean` gives, for the linger, each retro hold (beneath, resting root, open child),
-`awaiting_children` and an agent held by children, a state and a fact that leave an open task with no next move, each
-with its control. The task states `held`, `held_for_children` and `awaiting_children` are already outside `Ledger []`
-(`ledger_unheld`), and no write makes them but the engine's holds of a ready task's start, which the split below takes.
-An agent held by children leaves its held start unreleased with nothing holding its agent, which M2 does not read as a
-move (`Blocked`; `agent_held_cx`). A held start held by children
-gives no counterexample on #10082 either: the re-admission, which on b66fed97's model made one its task's only current
-start, ends every wait for an agent and leaves no held start of its generation (`ProgressHolds.lean`,
-`readmit_ends_waits`, `stale_children_excluded`). The proof's
-invariant keeps `NoHolds` (every core event keeps it); the statement does not assume it: `fact_keeps_progress_step`
-(`ProgressFinal.lean`) splits on a hold at the fact's first state or after a write, a `sorry` naming p-core-holds,
-which removes these holds from the copy after the cutover (`ProgressHolds.holds_stalls` reaches it). -/
+/-- The tree does not linger, no issue beneath, resting root or open child can hold a move, and no
+task is held or awaits children. A start parked while a task awaits children is excluded by the task
+state, not by a second hold on its waiter. `ProgressFinal.lean` splits on this predicate at the first
+state and after each write; the top-level progress statement does not assume it. -/
 def NoHolds (s : State) : Prop :=
   s.lingers = false ∧ s.beneath = [] ∧ s.resting = [] ∧ s.openChildren = [] ∧
-    (∀ t ∈ s.tasks, t.state ≠ TaskHeld ∧ t.state ≠ TaskHeldForChildren ∧ t.state ≠ TaskAwaitingChildren ∧
-      t.agentHeldByChildren = false) ∧
-    (∀ w ∈ s.agentWaiters, w.childrenHeld = false)
+    ∀ t ∈ s.tasks, t.state ≠ TaskHeld ∧ t.state ≠ TaskHeldForChildren ∧ t.state ≠ TaskAwaitingChildren
 
 /-! ## What a task carries from one fact to the next -/
 
@@ -385,18 +420,108 @@ def IdleCarried (s : State) (t : Task) : Prop :=
 /-- What each task carries: a state the core writes, a wait it writes, a running task at a step, a passed task or a wait
 for attestation only on a plan that attests (`doneState`, `waitAttestation` is reached through `passAttested` and
 `returnAttested` only where `attests` holds), and the history of an idle task (`IdleCarried`) and of a task waiting
-for its agent (a held start, M2). -/
+for its agent (a held start, M2). A task the verifying guard holds (`holdable`, `waitVerifying`) waits for the verifying,
+running or passed, and carries what it carried before the hold: the plan attests, and a running one merges if it
+implements, as it did while it waited for its attestation, which the end of the hold gives back (`releasedTask`). -/
 def Carried (s : State) (t : Task) : Prop :=
   (t.state = TaskRunning ∨ t.state = TaskPassed ∨ t.state = TaskVerifying ∨ t.state = TaskDone) ∧
-    (t.wait = "" ∨ t.state = TaskRunning ∧ (t.wait = WaitAgent ∨ t.wait = WaitJoin ∨ t.wait = WaitAttestation)) ∧
+    (t.wait = "" ∨ t.state = TaskRunning ∧ (t.wait = WaitAgent ∨ t.wait = WaitJoin ∨ t.wait = WaitAttestation) ∨
+      (t.state = TaskRunning ∨ t.state = TaskPassed) ∧ t.wait = WaitVerifying) ∧
     (t.state = TaskRunning → (stepAt t t.«at»).2 = true ∨ t.«at» = 0 ∧ t.wait = "") ∧
-    (t.state = TaskPassed ∨ t.wait = WaitAttestation → s.attests = true) ∧
+    (t.state = TaskPassed ∨ t.wait = WaitAttestation ∨ t.wait = WaitVerifying → s.attests = true) ∧
     (t.state = TaskPassed → Int64.ofNat t.line.length < t.«at» + 1 ∧ 0 < t.line.length) ∧
-    (t.wait = WaitAttestation → implements t = true → merges t = true) ∧
+    (t.wait = WaitAttestation ∨ t.state = TaskRunning ∧ t.wait = WaitVerifying → implements t = true →
+      merges t = true) ∧
     (Idle t → phaseAt t = Merging → t.pullState = PullRequestMerged →
       t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true) ∧
     (Idle t → IdleCarried s t) ∧
     (t.state = TaskRunning → t.wait = WaitAgent → ∃ i, HeldStart s t i)
+
+/-- A task the verifying guard holds (`holdable`: passed, or running and waiting for its attestation) carries, waiting
+for the verifying, what it carried, in any state whose plan attests as it did: it is neither idle nor waiting for its
+agent, so no other field of the state is read. -/
+theorem Carried.held {s s' : State} {T : Task} (h : Carried s T) (hh : holdable T = true)
+    (ha : s'.attests = s.attests) : Carried s' { T with wait := WaitVerifying } := by
+  obtain ⟨c1, -, c3, c4, c5, c6, -, -, -⟩ := h
+  have hst : T.state = TaskPassed ∨ T.state = TaskRunning ∧ T.wait = WaitAttestation := by
+    unfold holdable at hh
+    simpa only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] using hh
+  have hne : WaitVerifying ≠ ("" : String) := by decide
+  refine ⟨c1, Or.inr (Or.inr ⟨?_, rfl⟩), fun hr => Or.inl ?_, fun _ => ?_, c5, fun hw hi => ?_,
+    fun hi => absurd hi.2 hne, fun hi => absurd hi.2 hne,
+    fun _ hw => absurd (show WaitVerifying = WaitAgent from hw) (by decide)⟩
+  · rcases hst with hp | ⟨hr, -⟩
+    · exact Or.inr hp
+    · exact Or.inl hr
+  · rcases hst with hp | ⟨-, hw⟩
+    · exact absurd (hp.symm.trans hr) (by decide)
+    · rcases c3 hr with hs | ⟨-, hw'⟩
+      · exact hs
+      · rw [hw] at hw'; exact absurd hw' (by decide)
+  · rw [ha]
+    rcases hst with hp | ⟨-, hw⟩
+    · exact c4 (Or.inl hp)
+    · exact c4 (Or.inr (Or.inl hw))
+  · rcases hw with hw | ⟨hr, -⟩
+    · exact absurd (show WaitVerifying = WaitAttestation from hw) (by decide)
+    · rcases hst with hp | ⟨-, hwa⟩
+      · exact absurd (hp.symm.trans hr) (by decide)
+      · exact c6 (Or.inl hwa) hi
+
+/-- A task that waits for a verifying, as the end of the hold leaves it (`releasedTask`: passed and waiting for nothing,
+or waiting for its attestation again), carries what it must in any state whose plan attests as it did:
+it is neither idle nor waiting for its agent, so no other field of the state is read. -/
+theorem Carried.released {s s' : State} {T : Task} (h : Carried s T) (hv : T.wait = WaitVerifying)
+    (ha : s'.attests = s.attests) : Carried s' (releasedTask T) := by
+  obtain ⟨c1, c2, c3, c4, c5, c6, -, -, -⟩ := h
+  have hrp : T.state = TaskRunning ∨ T.state = TaskPassed := by
+    rcases c2 with hw | ⟨-, hw | hw | hw⟩ | ⟨hs, -⟩
+    · rw [hv] at hw; exact absurd hw (by decide)
+    · rw [hv] at hw; exact absurd hw (by decide)
+    · rw [hv] at hw; exact absurd hw (by decide)
+    · rw [hv] at hw; exact absurd hw (by decide)
+    · exact hs
+  have hrel : releasedTask T =
+      { T with wait := if (T.state == TaskPassed) = true then "" else WaitAttestation } := by
+    unfold releasedTask
+    rw [if_neg (by simp [hv])]
+  rw [hrel]
+  rcases hrp with hr | hp
+  · have hif : (if (T.state == TaskPassed) = true then "" else WaitAttestation) = WaitAttestation := by
+      rw [hr]; decide
+    rw [hif]
+    have hne : WaitAttestation ≠ ("" : String) := by decide
+    refine ⟨c1, Or.inr (Or.inl ⟨hr, Or.inr (Or.inr rfl)⟩), fun _ => Or.inl ?_, fun _ => ?_, c5,
+      fun _ hi => c6 (Or.inr ⟨hr, hv⟩) hi, fun hi => absurd hi.2 hne, fun hi => absurd hi.2 hne,
+      fun _ hw => absurd (show WaitAttestation = WaitAgent from hw) (by decide)⟩
+    · rcases c3 hr with hs | ⟨-, hw'⟩
+      · exact hs
+      · rw [hv] at hw'; exact absurd hw' (by decide)
+    · rw [ha]; exact c4 (Or.inr (Or.inr hv))
+  · have hif : (if (T.state == TaskPassed) = true then "" else WaitAttestation) = "" := by
+      rw [hp]; decide
+    rw [hif]
+    have hnr : T.state ≠ TaskRunning := by rw [hp]; decide
+    refine ⟨c1, Or.inl rfl, fun hr => absurd hr hnr, fun _ => ?_, c5, fun hw _ => ?_,
+      fun hi => absurd hi.1 hnr, fun hi => absurd hi.1 hnr, fun hr => absurd hr hnr⟩
+    · rw [ha]; exact c4 (Or.inl hp)
+    · rcases hw with hw | ⟨hr, -⟩
+      · exact absurd (show ("" : String) = WaitAttestation from hw) (by decide)
+      · exact absurd hr hnr
+
+/-- The end of the hold leaves a task that waits for no verifying as it was. -/
+theorem releasedTask_of_ne {T : Task} (hv : T.wait ≠ WaitVerifying) : releasedTask T = T := by
+  unfold releasedTask
+  rw [if_pos (by simp [hv])]
+
+/-- The end of the hold leaves no task waiting for a verifying. -/
+theorem releasedTask_wait (t : Task) : (releasedTask t).wait ≠ WaitVerifying := by
+  unfold releasedTask
+  split
+  · rename_i h
+    simpa using h
+  · show (if (t.state == TaskPassed) = true then "" else WaitAttestation) ≠ WaitVerifying
+    split <;> decide
 
 /-- Every task carries what it must, but a running task at a step whose start the fact still owes the core (`P`, task
 and place): the engine hands it later in the same fact. A passed task stands at its line's end whether or not its
@@ -470,7 +595,17 @@ each task owed to it open, and a report of a role finds the run of each task owe
 (`RefusedStart`): a report of the lost role from another task of the issue, or from an agent that outlived the
 deployment's change, reaches the core while that owe has no run (traced at 0d2156a2: `api/handoff_position.go:290-338`
 needs no open run). The completion route takes a tester's report, and a plan role's, only with the verdict pass or
-fail (`api/handoff.go:350-363`: `TESTER_VERDICT_REQUIRED`, `STEP_VERDICT_REQUIRED`). -/
+fail (`api/handoff.go:350-363`: `TESTER_VERDICT_REQUIRED`, `STEP_VERDICT_REQUIRED`). A pull request event of the task's
+own pull request, as the core derives it (`State.ownsPullRequest`, `Held.lean`; Go's `State.OwnsPullRequest`,
+`core/workflow/held.go:129-131`, the gate `pullRequestEvent` reads, `:16`), carries the state and merge base the record
+holds: each handler that raises the event writes its pull request first, in the same transaction
+(`workflow/pullrequest.go:454` then `:494`, `:606` then `:643`, `:1040` and `:1070` then `:1079`, `:1926` then `:1939`),
+the event carries the row the record then holds for that pull request (`corerun/workflowcore/events.go:54-59`,
+`storedPullRequest`), and the loader reads `State.PullRequest` from the record in that transaction
+(`corerun/workflowcore/load.go:194-195`), from the row of the issue, repository and number
+(`record/store_pull_request_readers.go:990`); the record holds one row per pull request in any spelling of its
+repository (`record/store_pull_request_writes.go:93-96, 111`). So a pull request with `State.PullRequest`'s Repo and
+Number is the row the event carries. -/
 def EventOK (s : State) (e : Event) : Prop :=
   (e.kind = EventAwaitAgent → StartMatches s e.agentStart) ∧
   (e.kind = EventDelivered → ∀ o ∈ s.owed, o.effect = e.effect →
@@ -479,7 +614,7 @@ def EventOK (s : State) (e : Event) : Prop :=
     (∃ r ∈ s.openRuns, r.task = o.task ∧ r.place = o.place ∧ r.generation = s.generation) ∨ RefusedStart s o) ∧
   (e.kind = EventReport → (e.report.role = Tester ∨ isLegionRole e.report.role = false) →
     e.report.verdict = VerdictPass ∨ e.report.verdict = VerdictFail) ∧
-  (e.kind = EventPullRequest → e.pullRequest.own = true →
+  (e.kind = EventPullRequest → s.ownsPullRequest e.pullRequest.pullRequest = true →
     e.pullRequest.pullRequest.state = s.pullRequest.state ∧
       e.pullRequest.pullRequest.mergedIntoIssueBase = s.pullRequest.mergedIntoIssueBase)
 
@@ -585,12 +720,15 @@ theorem waitsFor_cases {s : State} {t u : Task} (h : WaitsFor s t u) : u ∈ s.t
   | throughFinished hv h1 h2 _ _ h5 h6 _ h8 h9 h10 h11 =>
     exact Or.inr (Or.inr (Or.inr (Or.inr ⟨_, hv, h1, h2, h5, h6, h8, h9, h10, h11⟩)))
 
-/-- No case holds of a task that neither waits for nothing nor for its agent or a join, whose read is not due and that
-waits for no other task (the decidable test `WaitsForCases` false of every task): the form each refutation of
-progress reads. -/
+/-- No case holds of a task that neither waits for nothing nor for its agent or a join, whose read is not due, that waits
+for no other task (the decidable test `WaitsForCases` false of every task) and that no verifying holds: the form each
+refutation of progress reads. The last premise `hV` excludes the case `heldByVerifying` (the task waits for a
+verifying while a task of `s` verifies); where it is not given, `decide +kernel` decides it on the concrete state. -/
 theorem not_nextMove {reaches : Notice → Prop} {s : State} {t : Task} (hI : ¬ Idle t)
     (hA : ¬ (t.state = TaskRunning ∧ t.wait = WaitAgent)) (hJ : ¬ (t.state = TaskRunning ∧ t.wait = WaitJoin))
-    (hR : ¬ (Attesting t ∧ ReadDue s t)) (hW : ∀ u ∈ s.tasks, ¬ WaitsForCases s t u) : ¬ NextMove reaches s t := by
+    (hR : ¬ (Attesting t ∧ ReadDue s t)) (hW : ∀ u ∈ s.tasks, ¬ WaitsForCases s t u)
+    (hV : ¬ (t.wait = WaitVerifying ∧ ∃ u ∈ s.tasks, u.state = TaskVerifying) := by decide +kernel) :
+    ¬ NextMove reaches s t := by
   intro h
   cases h with
   | owed hi _ => exact hI hi
@@ -603,6 +741,7 @@ theorem not_nextMove {reaches : Notice → Prop} {s : State} {t : Task} (hI : ¬
   | mergeQueued hm => exact hI hm.1
   | needsWait hu _ _ _ _ => exact hI hu.idle
   | startReady _ hu _ => exact hI hu.idle
+  | heldByVerifying hw hv => exact hV ⟨hw, hv⟩
 
 end Progress
 end Workflow

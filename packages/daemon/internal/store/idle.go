@@ -26,9 +26,7 @@ type builtSQL string
 
 // idleWaitingKinds are the outbox kinds that reach a role's own session, which is what "a task, a
 // notice, a message or a start waits for a role of the pod" means: a supervise row (a start, the
-// task it carries, a stop), an architect's notice, the message that tells a parent's worker the
-// admission pass stopped that its phase ended (record.PhaseEnded), the words a hook fired on a move
-// back puts in front of a role (record.HookPrompt), a kept prompt to an agent of a task
+// task it carries, a stop), an architect's notice, a hook prompt (record.HookPrompt), a kept prompt to an agent of a task
 // (record.CapPrompt), the ask an update round puts to a role of the
 // pod (record.UpdateAsk), the message that tells the merger its pull request left the merge queue
 // (record.MergeQueueRemoval), each merge-forward message, the ask to the task's implementation
@@ -49,11 +47,10 @@ type builtSQL string
 // belongs here: one left out lets the daemon release the issue's pod out from under the row that
 // was just written for one of its roles, and that role never reads it. An update ask holds the pod
 // only while its row is pending, which is one attempt where the publish goes through or finds no
-// holder. The row of a kept role message — a hook prompt, a phase-ended message or the review
-// round cap's prompt — waits for a session to hold its role until its hour ends (the daemon's
+// holder. A hook or review cap prompt waits for a session to hold its role until its hour ends (the daemon's
 // keptRoleMessageEnded and keptRoleMessageHoldBound), and holds the pod for that wait only while
 // its claim is one this pod answers (idleWaitingRow).
-var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prompt", "cap_prompt", "update_ask", "merge_queue_read",
+var idleWaitingKinds = []string{"supervise", "notice", "hook_prompt", "cap_prompt", "update_ask", "merge_queue_read",
 	"merge_queue_removal", "conflict_confirm", "merge_forward", "pull_request_link_read", "pull_request_branch_read", "agent_message"}
 
 // idleWaitingRow is the predicate, over the outbox with idleWaitingKinds as $2, of a row that
@@ -124,9 +121,8 @@ const slotWaitingStart = `kind = 'supervise' and payload->>'op' = 'start' and co
 // (`outbox.payload->>'claim'`, record.CapPrompt.Claim, the daemon's capPrompt): the worker on the
 // agent's step when the prompt was written, which can be another role's claim, as the planner's can
 // work the implementer's step. A later change of the role's run does not move it, and the pause's
-// read of the row names the same claim (record's pauseHeldClaim). For a hook prompt and a
-// phase-ended message it is the claim the daemon's executor delivers it to (record.ClaimOrOwn):
-// the claim the row names (record.HookPrompt.Claim, record.PhaseEnded.Claim), which a writer
+// read of the row names the same claim (record's pauseHeldClaim). A hook prompt reaches the
+// claim it names (record.HookPrompt.Claim), which a writer
 // names wherever it is not the role's own token, else the role's own claim, whose token names the
 // role's own agent (claim.NewToken, `legion-<project>-<issue, lower case>-<role>`), whatever role
 // that claim is on now. A claim takes the role of each step its agent runs, so a claim on the
@@ -138,7 +134,7 @@ const slotWaitingStart = `kind = 'supervise' and payload->>'op' = 'start' and co
 // Another project's operator spawn can make a claim of the issue under that project's token,
 // which this pod does not answer, so such a claim holds no pod. The idle rule leaves such a row out
 // (idleWaitingRow).
-const heldMessageForNoClaimThisPodAnswers = `kind in ('hook_prompt', 'cap_prompt', 'phase_ended') and not exists (select 1 from claims c
+const heldMessageForNoClaimThisPodAnswers = `kind in ('hook_prompt', 'cap_prompt') and not exists (select 1 from claims c
 	where c.issue = outbox.issue and c.project = lower(split_part(outbox.issue, '-', 1))
 		and c.token = coalesce(outbox.payload->>'claim',
 			'legion-' || c.project || '-' || lower(outbox.issue) || '-' || (outbox.payload->>'role'))
@@ -157,7 +153,7 @@ const heldMessageForNoClaimThisPodAnswers = `kind in ('hook_prompt', 'cap_prompt
 // weighs a pod's standing (readIdleView, resumeStanding, LeftPods, IssueRelease, UnownedPods) asks
 // it, so the store's answer and the pod gate every other path reads (pods.InWorkflowNotLingering)
 // agree.
-var retroHoldsPod = builtSQL(`(exists (select 1 from run_retros rr where rr.opened_at is not null and rr.ended_at is null and rr.issue = i.key)
+var retroHoldsPod = builtSQL(`(exists (select 1 from task_retros rr where rr.opened_at is not null and rr.ended_at is null and rr.issue = i.key)
 	or (i.key = i.tree and ` + pods.RetroWakeHoldsSQL("i.key", "now()") + `))`)
 
 // checkHoldsPod is the pod's open-check eligibility, not permission to wake every claim of a
@@ -345,12 +341,11 @@ func issueKeys(rows pgx.Rows) ([]string, error) {
 // of three parts, so that each keeps the index that serves it. The partial index issues_live
 // (migrations/0062_live_issue_reads.up.sql) serves the issue rows of the live part: its
 // i.phase <> 'done' implies that index's predicate, which an `or` of the retro predicate in the
-// same filter would no longer imply. The retro part is driven by the rows of run_retros that hold
+// same filter would no longer imply. The retro part is driven by the rows of task_retros that hold
 // a retro after a close, each reaching its issue, and its tree's root, by key, and each candidate
 // is held to retroHoldsPod, the gate's own predicate. An ended retro's row stays, so the part reads
-// every retro after a close the table holds, one for each closed run that owed one, where an open
-// one stands a day at most; the predicate's read of a tree's retros has no index for the ended
-// ones and reads that table. Each of the two subqueries over claims (unownedClaims) probes
+// every opened task retro the table holds. An open retro stands a day at most. The tree predicate
+// has no index for ended retros. Each of the two subqueries over claims (unownedClaims) probes
 // claims_issue, on (issue, project), for its candidate issue, and IdlePods reads the live claims
 // through claims_live.
 func (s *Store) UnownedPods(ctx context.Context, project, claimProject string, outOfWorkflow []string) ([]string, error) {
@@ -363,7 +358,7 @@ func (s *Store) UnownedPods(ctx context.Context, project, claimProject string, o
 			and root.status <> all($2) and root.phase <> 'done' and root.linger_until is null
 			and `+unownedClaims+`
 			union
-			select i.key from run_retros rr
+			select i.key from task_retros rr
 			join issues i on i.key = rr.issue or (i.key = rr.tree and i.tree = rr.tree)
 			join issues root on root.key = i.tree
 			where rr.opened_at is not null and i.project = $1
@@ -692,9 +687,9 @@ func insertOutboxRow(ctx context.Context, tx pgx.Tx, project, issue string, row 
 // caller's clock, which the rules compare a later turn's start with (pods.IdleDecline.Stands).
 // Role is the role the workspace was read through, and Reason is one of pods.DeclineUnpushedWork,
 // pods.DeclineWorkspaceUnread and pods.DeclineWorkspaceNoReader. Head, Commits and Changed are
-// what the read found: the working-copy commit, how many commits on a working copy or a local
-// bookmark no branch or tag on origin holds, and whether the working copy holds a change; a read
-// that failed found none of them. PodUID is the pod the read was made in, "" where the runtime
+// what the read found: the working-copy commit, how many commits under its counted roots no branch
+// or tag on origin holds, and whether the working copy holds a change; a read that failed found
+// none of them. PodUID is the pod the read was made in, "" where the runtime
 // could not say. Claim is the recipient of a role's workspace message, if any. Message tells that
 // claim that the release waits for its push. A nil Message sends nothing.
 //
@@ -1087,9 +1082,9 @@ const keptWork = `head = case when ` + otherPod + ` then '' else idle_release_de
 	changed = case when ` + otherPod + ` then false else idle_release_declines.changed end`
 
 // DeclinedWork is the work the decline on record of an issue names (idle_release_declines): the
-// working-copy commit of the last read that could read the workspace (Head), how many commits on a
-// working copy or a local bookmark that read found no branch or tag on origin holds (Commits), and
-// whether the working copy held a change (Changed). The zero DeclinedWork names no work.
+// working-copy commit of the last successful read (Head), how many commits it found that no
+// branch or tag on origin holds (Commits), and whether the working copy held a change (Changed).
+// The zero DeclinedWork names no work.
 type DeclinedWork struct {
 	Head    string
 	Commits int

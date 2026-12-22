@@ -75,7 +75,7 @@ func tokenRoleBeforeTheRoles(token string) bool {
 
 // mergeForwardBeforeTheRoles is record.MergeForwardMessage as the release before declares it: every
 // field of this release's shape but Checks, which the release before does not decode. The way back
-// to it strips `checks` from the queued rows first (docs/kubernetes.md, "Rolling back the release
+// to it strips `checks` from the queued rows first (docs/rollbacks/sections/rolling-back-the-release-that-names-the-checks-a-merge-forward-waits-on.md, "Rolling back the release
 // that names the checks a merge forward waits on").
 type mergeForwardBeforeTheRoles struct {
 	Role        claim.Role              `json:"role"`
@@ -207,7 +207,7 @@ func refusedBeforeTheRoles(row record.OutboxRow) error {
 		if !claim.IsBuiltin(named.Role) && (named.Op != "start" || named.Phase == "") {
 			return fmt.Errorf("derive claim for outbox row %d: claim token: %q is not a role", row.ID, named.Role)
 		}
-	case record.OutboxKindPhaseEnded, record.OutboxKindHookPrompt, record.OutboxKindUpdateAsk:
+	case "phase_ended", record.OutboxKindHookPrompt, record.OutboxKindUpdateAsk:
 		if !claim.IsBuiltin(named.Role) {
 			return fmt.Errorf("a %s row goes to %q, which is none of a claim's six", row.Kind, named.Role)
 		}
@@ -247,6 +247,22 @@ type deploymentRolesQueued struct {
 	payload record.OutboxPayload
 	left    record.OutboxPayload
 	waiting bool
+}
+
+// historicalOutboxPayload is raw wire data from before the child-stop effects were retired.
+// These rows exercise the older rollback without asking the current writer to accept them.
+type historicalOutboxPayload struct {
+	kind record.OutboxKind
+	body json.RawMessage
+}
+
+func (p historicalOutboxPayload) OutboxKind() record.OutboxKind { return p.kind }
+
+func deploymentRolesOutboxRow(issue string, payload record.OutboxPayload, nextAt time.Time) (record.OutboxRow, error) {
+	if old, ok := payload.(historicalOutboxPayload); ok {
+		return record.OutboxRow{Issue: issue, Kind: old.kind, Payload: old.body, NextAt: nextAt}, nil
+	}
+	return record.NewOutboxRow(issue, payload, nextAt)
 }
 
 // The project that rolls back, and another project on the same database whose daemon stays on
@@ -373,8 +389,9 @@ func deploymentRolesWayBackRows(project string) []deploymentRolesQueued {
 			Generation: 1, Linger: 1}),
 		deletes("an issue's close of a role of the deployment", issue, record.SuperviseRequest{Op: "issue_close", Tree: issue, Role: checker,
 			Generation: 1, Reason: issue + " is done"}),
-		deletes("a retirement of the task of a role of the deployment's stopped step", issue, record.SuperviseRequest{Op: "retire_task",
-			Tree: issue, Role: checker, Generation: 1, Phase: phase.Step, Entry: 2}),
+		deletes("a retirement of the task of a role of the deployment's stopped step", issue,
+			historicalOutboxPayload{record.OutboxKindSupervise, json.RawMessage(fmt.Sprintf(
+				`{"op":"retire_task","tree":%q,"role":%q,"generation":1,"phase":"step","entry":2}`, issue, checker))}),
 		deletes("a wake's start of a role of the deployment", issue, record.SuperviseRequest{Op: "start", Tree: issue, Role: checker,
 			Generation: 1, Task: "The backstop of " + issue + " came due: read the issue and go on with your step.", WakeKind: "backstop",
 			WakeDetail: "the backstop of " + issue}),
@@ -384,12 +401,14 @@ func deploymentRolesWayBackRows(project string) []deploymentRolesQueued {
 			Op: "start", Tree: issue, Role: checker, Generation: 1, Phase: phase.Implementing}),
 		keeps("a start that brings the implementer back while its issue stands at step", issue, record.SuperviseRequest{Op: "start",
 			Tree: issue, Role: claim.RoleImplementer, Generation: 1, Phase: phase.Step}),
-		deletes("a phase-ended message to a role of the deployment", issue, record.PhaseEnded{Role: checker, From: phase.Step,
-			To: phase.AwaitingChildren, Reason: "the admission pass stopped checker's step, while these Dispatch children of " + issue +
-				" were open: " + project + "-312 (todo)"}),
-		keeps("a phase-ended message to the tester", issue, record.PhaseEnded{Role: claim.RoleTester, From: phase.Testing,
-			To: phase.AwaitingChildren, Reason: "the admission pass stopped the tester's testing phase, while these Dispatch children of " +
-				issue + " were open: " + project + "-312 (todo)"}),
+		deletes("a phase-ended message to a role of the deployment", issue,
+			historicalOutboxPayload{"phase_ended", json.RawMessage(fmt.Sprintf(
+				`{"role":%q,"from":"step","to":"awaiting_children","reason":%q}`, checker,
+				"the admission pass stopped checker's step, while these Dispatch children of "+issue+" were open: "+project+"-312 (todo)"))}),
+		keeps("a phase-ended message to the tester", issue,
+			historicalOutboxPayload{"phase_ended", json.RawMessage(fmt.Sprintf(
+				`{"role":"tester","from":"testing","to":"awaiting_children","reason":%q}`,
+				"the admission pass stopped the tester's testing phase, while these Dispatch children of "+issue+" were open: "+project+"-312 (todo)"))}),
 		deletes("a hook prompt to a role of the deployment", issue, record.HookPrompt{Hook: "back-to-checker", Role: checker, From: phase.Step,
 			To: phase.Step, Count: 1, Counts: map[string]int{"step-step": 1}, Prompt: "Read what the last check found before you run it again."}),
 		keeps("a hook prompt to the implementer", issue, record.HookPrompt{Hook: "back-to-implementing", Role: claim.RoleImplementer,
@@ -453,9 +472,8 @@ func deploymentRolesWayBackProblems(t *testing.T, block string) []string {
 	t.Helper()
 	ctx := context.Background()
 	store := emptyStore(t)
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	// This rollback predates the forward migration that deletes the historical rows.
+	migrateThrough(t, store, 20261221075151)
 	queuedAt := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
 	retryAt := time.Now().Add(time.Hour).UTC().Truncate(time.Microsecond)
 	const retryError = "publish the merge-forward review: the listener answered 503"
@@ -465,7 +483,7 @@ func deploymentRolesWayBackProblems(t *testing.T, block string) []string {
 	for _, project := range projects {
 		queued[project] = deploymentRolesWayBackRows(project)
 		for _, q := range queued[project] {
-			row, err := record.NewOutboxRow(q.keyed, q.payload, queuedAt)
+			row, err := deploymentRolesOutboxRow(q.keyed, q.payload, queuedAt)
 			if err != nil {
 				t.Fatalf("queue %s of project %s: %v", q.name, project, err)
 			}
@@ -528,6 +546,18 @@ func deploymentRolesWayBackProblems(t *testing.T, block string) []string {
 						"every attempt: %v", q.name, project, err))
 				}
 			}
+			if old, ok := want.(historicalOutboxPayload); ok {
+				var payload, expected any
+				if err := json.Unmarshal(old.body, &expected); err != nil {
+					t.Fatalf("invalid historical fixture %s: %v", q.name, err)
+				}
+				err := json.Unmarshal(row.Payload, &payload)
+				if err != nil || row.Issue != q.keyed || row.Kind != old.kind || !reflect.DeepEqual(payload, expected) {
+					problems = append(problems, fmt.Sprintf("%s of project %s became kind %q, issue %q and payload %s: want %q, %q and %s",
+						q.name, project, row.Kind, row.Issue, row.Payload, old.kind, q.keyed, old.body))
+				}
+				continue
+			}
 			decoded, err := record.DecodeOutboxPayload(row)
 			switch {
 			case err != nil:
@@ -574,7 +604,7 @@ func deploymentRolesWayBackProblems(t *testing.T, block string) []string {
 func TestTheDeploymentRolesWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	t.Parallel()
 	for _, q := range deploymentRolesWayBackRows(deploymentRolesRollingBack) {
-		row, err := record.NewOutboxRow(q.keyed, q.payload, time.Now())
+		row, err := deploymentRolesOutboxRow(q.keyed, q.payload, time.Now())
 		if err != nil {
 			t.Fatalf("queue %s: %v", q.name, err)
 		}
@@ -586,7 +616,7 @@ func TestTheDeploymentRolesWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) 
 		if q.left == nil || !cleared {
 			continue
 		}
-		left, err := record.NewOutboxRow(q.keyed, q.left, time.Now())
+		left, err := deploymentRolesOutboxRow(q.keyed, q.left, time.Now())
 		if err != nil {
 			t.Fatalf("queue %s with its role of the deployment taken out: %v", q.name, err)
 		}

@@ -515,7 +515,7 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 // dispatch_blocker or children_first wait read on an issue already started, which
 // lineHolds.waitsByDesign answers from the entry (lineHolds.waitsOnWorkOutsideItsTree says when
 // it holds whatever the line does).
-// An issue in accepting, retro or merging is never such an issue (blockers.waitsOf says why).
+// Past review, only a child-held sign-off gives a bound slot back.
 //
 // Two directions decide the rest, and they are different questions. The word for an issue no
 // other word is true of (unclassified) does not silence, and neither does a word this table
@@ -531,11 +531,8 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 // The words that do not silence are each a tree's own work or a person's: a tree closed or
 // parked waits for a re-admission (tree_closed, tree_parked), a root whose label is off waits
 // for a person to hand it over (label_off), a root a live tree has not released waits for its
-// architect (ancestry), an issue under an accepted ancestor waits while that ancestor stands
-// in retro or merging (accepted_ancestor), and an issue in accepting, retro or merging is at
-// work on no slot, whose stillness is
-// the stall itself (at_work). None of them is the daemon holding work it means to start, which
-// is what a wait by design is.
+// architect (ancestry), and an issue in accepting, retro or merging is at work on no slot
+// (at_work). None is a wait imposed by the daemon on work it is ready to start.
 //
 // The two holds an owner's plan makes do not silence either: a parent held before its retro for
 // the issues beneath it (children_before_retro) and a task that was stopped (task_stopped). Each
@@ -560,7 +557,6 @@ var silencedTree = map[record.HeldReason]bool{
 	record.HeldDispatchBlocker:     true,
 	record.HeldChildrenFirst:       true,
 	record.HeldAwaitingChildren:    true,
-	record.HeldAcceptedAncestor:    false,
 	record.HeldChildrenBeforeRetro: false,
 	record.HeldTaskStopped:         false,
 	record.HeldCloseWaits:          true,
@@ -789,9 +785,10 @@ func (h lineHolds) waitsForItsChecks(issue record.Issue) bool {
 // so it is answered true where it has an open child and every one is released or of another
 // project, and false where any is a child of its own project nobody released, which leaves it to
 // waitsByDesign. One whose last open child has gone waits on nothing here: the pass takes it back
-// to the step its return takes (workflow's ReturnFromChildren, record.ReturnStep).
+// to the step its return takes (workflow's ReturnFromChildren and Walk.returnPlace).
 func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 	var open []record.OpenChild
+	var only []string
 	if issue.Phase == phase.AwaitingChildren {
 		open = h.startedWaits[issue.Key].Open
 		if len(open) == 0 {
@@ -803,10 +800,13 @@ func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 			return false
 		}
 		open = h.childWaits[issue.Key].Open
+		if issue.Phase == phase.Accepting && len(entry.Waits) > 0 {
+			open, only = h.startedWaits[issue.Key].Open, entry.Waits
+		}
 	}
 	project := claim.ProjectOfKey(issue.Key)
 	for _, child := range open {
-		if !child.Released && claim.KeyOfProject(project, child.Key) {
+		if !child.Released && claim.KeyOfProject(project, child.Key) && (only == nil || slices.Contains(only, child.Key)) {
 			return false
 		}
 	}

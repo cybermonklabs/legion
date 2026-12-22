@@ -796,6 +796,26 @@ func (r *personHandoverRig) moveRecord(key string, to phase.Phase) {
 	}
 }
 
+// finishBasisPlanning completes the default task's planner step in this rig, which runs
+// no real planner. The real completion handler decides whether its next start can enter.
+func (r *personHandoverRig) finishBasisPlanning(key, child string) {
+	r.t.Helper()
+	if issue := r.record(key); issue.Phase != phase.Planning {
+		r.t.Fatalf("%s stands at %s before planning completes, want planning even with %s open", key, issue.Phase, child)
+	}
+	if got := r.applyAsTheDaemon("api", "finish-planning-"+key, intake.HandoffComplete{
+		Issue: key, Role: claim.RolePlanner, Claim: r.roleToken(key, claim.RolePlanner),
+		Generation: r.record(key).Generation, Summary: "Planned.", HandoffRecord: "plan-" + key, HandoffVersion: 1,
+	}); got.Refusal != nil {
+		r.t.Fatalf("the planner's completion of %s was refused: %+v", key, got.Refusal)
+	}
+	issue := r.record(key)
+	if issue.Phase != phase.AwaitingChildren || issue.ChildrenWait == nil || issue.ChildrenWait.Start != phase.Implementing ||
+		!slices.Contains(issue.ChildrenWait.Children, child) {
+		r.t.Fatalf("%s after planning stands at %s with wait %+v, want its first implementation held on %s", key, issue.Phase, issue.ChildrenWait, child)
+	}
+}
+
 // recordTaskAt moves the task of issue's run that merges (record.StoredPlan.MergingTask), the one
 // task of the plans these proofs give, to the place that stands in issue.Phase, as the
 // workflow's own move does (workflow's moveTask), for a record a test writes in a phase by hand:
@@ -988,13 +1008,12 @@ func (r *personHandoverRig) pendingWorld(names []string, opt pendingOptions) pen
 			// The person files the member, as createBlockersIssue files a child.
 			run.member = r.create(asPerson, opt.member, map[string]any{"labels": []string{"legion"}, "parent": run.root.Key})
 			r.setStatus(run.member.Key, "todo")
-			// The member is an open Dispatch child of the root, whose own phases have started, so
-			// the admission pass moves the root to awaiting_children, where it holds no slot, for
-			// as long as the member is open (dispatch://INFRA-3320 R9, R11).
-			settled(t, r.d, "start the first phase of "+run.member.Key+", a member of "+run.root.Key+"'s tree, and move "+run.root.Key+" to awaiting_children", func(s api.State) bool {
-				return s.Issues[run.member.Key].Phase == phase.Planning && s.Issues[run.member.Key].Tree == run.root.Key &&
-					s.Issues[run.root.Key].Phase == phase.AwaitingChildren
+			settled(t, r.d, "start the first phase of "+run.member.Key+", a member of "+run.root.Key+"'s tree", func(s api.State) bool {
+				return s.Issues[run.member.Key].Phase == phase.Planning && s.Issues[run.member.Key].Tree == run.root.Key
 			})
+			// The member does not interrupt R's planner. Finish planning so that the open
+			// member holds the default task at its next start.
+			r.finishBasisPlanning(run.root.Key, run.member.Key)
 		}
 		if opt.openedBefore {
 			r.moveRecord(run.root.Key, phase.Implementing)
@@ -1362,7 +1381,7 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 		// (judgeBasisRead), and the settle of the fact it applies runs an admission pass, so a seed
 		// the outbox took up only after an act wrote P's record by hand (moveRecord) would read that
 		// record first: it would end the wait as the daemon recording P in retro before the move
-		// into merging, or move P from accepting to awaiting_children before its sign-off.
+		// into merging.
 		r.dispatchRowsDone(run.root.Key)
 		tc.act(run)
 		r.pendingEnded(run.basisRun, run.ask, tc.actor, true, phase.Admitted)

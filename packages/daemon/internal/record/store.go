@@ -28,10 +28,11 @@ type builtSQL string
 // opening, committing, and retrying a transaction belong to the layer that owns its boundary.
 type Postgres struct {
 	// state is what PublishState turned the state events on with, nil until the daemon turns them
-	// on. While it is nil the issue and slot writes PublishState lists queue no state change, and
+	// on. While it is nil the writes PublishState lists queue no state change, and
 	// QueueAdmissionBlock refuses a block. It gates neither EnqueueStateChange, which the claim
 	// writes of internal/store call under their own switch (store.Store.PublishState), nor Enqueue,
-	// which takes each run's boot row before this switch is on (internal/daemon's queueStateBoot).
+	// which takes each run's boot row, and the design-gate changes of its reset, before this switch
+	// is on (internal/daemon's queueStateBoot).
 	state atomic.Pointer[statePublication]
 }
 
@@ -51,7 +52,8 @@ func NewStore() *Postgres { return &Postgres{} }
 // PublishState turns the state events on: from this call on, each write of an issue or a slot that
 // moves what Dispatch observes of it — the issue's phase, tree, waitingOn or step role (PutStanding,
 // IssueObservation, scanObservedIssue), its slot's index (PutSlot, ReleaseSlot,
-// ReleaseSlotForWait, ReleaseTreeSlots) —
+// ReleaseSlotForWait, ReleaseTreeSlots) — and each write of a design gate that moves one step's
+// answer (PutGate, and a generation's clear of its gates, clearGates: stateevent.FieldDesignGate)
 // queues one state_change row for each issue it moved, naming each field of it the write moved, in
 // the write's own transaction, so the change and its event commit together or not at all, and a
 // write of the admission block that moves it queues its state_admission row (QueueAdmissionBlock).
@@ -85,11 +87,14 @@ func (s *Postgres) StatePublished() bool { return s.state.Load() != nil }
 // agent's own role and so which claim it runs on (pods.AgentRoleSQL, PlanStep.OfAnotherRole), the
 // step-run and plan rows the record of an issue at step, or held from step, computes its step role
 // and that standing from (observedStepRoleColumn, standsAtStepSQL, stepRoleSQL,
-// Issue.ObservedStepRole), and the delivery rank state
+// Issue.ObservedStepRole), the plan groups and the pull requests the children waits read
+// (experiment_assignments for a first start's plan, firstPlanVersions; pull_requests for the merge of
+// a parent whose saved retro or merge start waits, ownPullsMerged), and the delivery rank state
 // the line is ordered by (RankState).
 // TestAnAdmissionJudgementReadsOnlyTheJudgedTables holds a judgement's reads to this list.
 var judgedTables = []string{"issues", "issue_holds", "slots", "slot_waits", "tree_lifecycles", "design_gates", "outbox",
-	"dispatch_issues", "dispatch_claims", "issue_plans", "plan_tasks", "plan_steps", "claims", "step_starts", "admission_rank"}
+	"dispatch_issues", "dispatch_claims", "issue_plans", "plan_tasks", "plan_steps", "claims", "step_starts", "admission_rank",
+	"experiment_assignments", "pull_requests"}
 
 // JudgedWrites is how many rows tx has inserted, updated or deleted so far in the tables an
 // admission judgement reads (judgedTables), as Postgres counts the current transaction's own
@@ -138,6 +143,14 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 		return false, fmt.Errorf("read whether %s event %s is processed: %w", source, eventID, err)
 	}
 	return marked, nil
+}
+
+func (s *Postgres) ProcessedOf(ctx context.Context, tx pgx.Tx, source string, eventIDs []string) ([]string, error) {
+	rows, err := tx.Query(ctx, `select event_id from processed_events where source = $1 and event_id = any($2::text[])`, source, eventIDs)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 // issueColumns reads an empty ancestry as NULL, so a record with none scans as a nil Ancestry, as
@@ -260,7 +273,7 @@ var slottedIssuesSQL builtSQL = `select ` + issueColumns + ` from issues
 // them: nothing writes those columns from this release on, since what a unit was drawn is an
 // assignment row of its own now (PutAssignments), and nothing this release's daemon runs reads
 // them but the back-fill of 20261111045636_experiment_assignments, and the copy by hand an
-// operator runs on a roll forward (docs/kubernetes.md), so an update this statement makes
+// operator runs on a roll forward (docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md), so an update this statement makes
 // leaves them at whatever the draw before this release left, and a row it inserts takes the
 // columns' defaults. The slot binding is also named in neither half: only the approval and the
 // end or carry of its task can write its identity, and no PutStanding can put back an owed mark
@@ -405,9 +418,11 @@ func (s *Postgres) queueStateChange(ctx context.Context, tx pgx.Tx, state *state
 // 20261126163320_state_events gives it its sequence and its time when tx commits. It tells
 // nothing: the writer wakes the lane once tx commits.
 //
-// It is the one queue of a state change; package stateevent's comment says whose writes use it and
-// why internal/store is handed it. The admission block's row and the boot row go in through
-// Enqueue instead (QueueAdmissionBlock, internal/daemon's queueStateBoot).
+// It is the one queue of a state change a write makes while the state events are on; package
+// stateevent's comment says whose writes use it and why internal/store is handed it. The admission
+// block's row, the boot row and the design-gate changes of the boot's reset, which the boot queues
+// right after its boot row before the events are on, go in through Enqueue instead
+// (QueueAdmissionBlock, internal/daemon's queueStateBoot).
 func (s *Postgres) EnqueueStateChange(ctx context.Context, tx pgx.Tx, change stateevent.Change, due time.Time) error {
 	row, err := NewOutboxRow(change.Project, StateChange(change), due)
 	if err != nil {
@@ -1530,7 +1545,10 @@ var (
 		select * from held order by next_at, id`
 )
 
-var treeIssuesSQL builtSQL = "select " + issueColumns + " from issues where tree = $1 order by key"
+var (
+	treeIssuesSQL  builtSQL = "select " + issueColumns + " from issues where tree = $1 order by key"
+	treesIssuesSQL builtSQL = "select " + issueColumns + " from issues where tree = any($1) order by tree, key"
+)
 
 // ErrOutboxLeaseLost is FinishLeasedOutbox finding the row no longer held by the caller's lease:
 // another worker reclaimed it after this lease expired, or it is already gone.

@@ -152,6 +152,26 @@ type Store interface {
 	// Dispatch still resolves to the pair's old name after the pass is on the same repository,
 	// which the correction reads as no change (workflow's sameRepository).
 	CorrectIssueRepository(ctx context.Context, tx pgx.Tx, key, repo, defaultBranch, githubRepo string, at time.Time) (bool, error)
+	// MarkPullRequestEndedWhileLeft marks the row of repo's pull request number as ended where the
+	// workflow wrote its close or merge on the row alone while the row's issue worked on another
+	// repository, which told nobody and moved nothing (workflow's writeLeftRow). Only the reopens
+	// below clear the mark, and no other write reads or changes it.
+	MarkPullRequestEndedWhileLeft(ctx context.Context, tx pgx.Tx, repo string, number int) error
+	// ReopenPullRequestsEndedWhileLeft sets open again each row of issue's pull requests in repo
+	// that the issue does not link and that carries the mark, taking back a merge with it and
+	// clearing the mark, and answers their numbers (reopened), with every open row of issue's pull
+	// requests in repo that the issue does not link (open): a correction that brings the issue to
+	// repo makes those pull requests its own again, and the end the workflow wrote on them alone, or
+	// the head they moved to while left, applies once a read of each finds it (workflow's
+	// ApplyRepositoryChange).
+	ReopenPullRequestsEndedWhileLeft(ctx context.Context, tx pgx.Tx, issue, repo string) (reopened, open []int, err error)
+	// ReopenPullRequestEndedWhileLeft sets open again the row of repo's pull request number where it
+	// carries the mark, taking back a merge with it and clearing the mark, and answers whether it
+	// did: an issue that links the pull request makes it its own again (workflow's linkAdded), and
+	// GitHub's reopen at reopenedAt undoes a close written so (workflow's reopenLeftRow, which
+	// reopens only a closed row), which reopens only a row whose clock is no later than reopenedAt
+	// and moves its clock there.
+	ReopenPullRequestEndedWhileLeft(ctx context.Context, tx pgx.Tx, repo string, number int, reopenedAt *time.Time) (bool, error)
 	// NoteIssueRepositoryChange records change, the repository Dispatch names for the issue that
 	// the daemon has not applied and why it has not, as Issue.RepoChange; it writes that and
 	// nothing else, and nil clears it. So what the record holds here is always a change still to
@@ -338,6 +358,11 @@ type Store interface {
 	PullRequestRowOfRun(ctx context.Context, tx pgx.Tx, ref StepRef) (*PullRequest, error)
 	PullRequestRowOfLatestRun(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (*PullRequest, bool, error)
 	MergePullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
+	// CurrentTaskPullRequestRows reads one task per issue, from issue key to task name, in one
+	// statement. The latest run of the task's current place wins, including a run that names
+	// no pull request. With no run it ranks the task's own rows; with no plan it reads the
+	// issue's merge pull request. Results are row-only and omit issues with no selected row.
+	CurrentTaskPullRequestRows(ctx context.Context, tx pgx.Tx, tasks map[string]string) (map[string]*PullRequest, error)
 	// MergeRunPullRequestRow is the row alone of the own pull request of the task of issue that
 	// merges as the run of that task's place names it at the issue's generation, open or ended
 	// (PullRequestRowOfLatestRun), and MergePullRequestRow's where that place has no run there or
@@ -372,15 +397,15 @@ type Store interface {
 	ClearedPullRequestClock(ctx context.Context, tx pgx.Tx, repo string, number int) (time.Time, error)
 	// OpenPullRequests is every open pull request of the Dispatch project key project's issues.
 	OpenPullRequests(ctx context.Context, tx pgx.Tx, project string) ([]PullRequest, error)
+	// OpenPullRequestRepositories is each distinct repository an open pull request of the Dispatch
+	// project key project's issues names, or one whose close or merge was written on its row alone
+	// while its issue worked elsewhere (MarkPullRequestEndedWhileLeft), whose reopen GitHub can
+	// still send, as its row spells it, which is GitHub's spelling.
+	OpenPullRequestRepositories(ctx context.Context, tx pgx.Tx, project string) ([]string, error)
 	// OpenPullRequestsOnBase is every open pull request of repo recorded on the base branch base,
 	// repo compared without case, by issue: the pull requests one push onto that branch may have
 	// taken behind or dirty.
 	OpenPullRequestsOnBase(ctx context.Context, tx pgx.Tx, repo, base string) ([]PullRequest, error)
-	// StackedMergesOnBase is every merged pull request of repo recorded on the base branch base as a
-	// merge into another issue's branch (PullRequest.MergedIntoIssueBase), repo compared without
-	// case, by issue: the stacked merges a merge of base carries on (workflow's
-	// closeOtherTasksCarriedBy).
-	StackedMergesOnBase(ctx context.Context, tx pgx.Tx, repo, base string) ([]PullRequest, error)
 	// PullRequestsOf is the pull request of each of issues' merge (MergePullRequest), by issue key;
 	// an issue the record holds no such pull request for has no entry, and no issues reads nothing.
 	// It is one query whatever the number of issues, for a caller that must name the pull request
@@ -523,27 +548,19 @@ type Store interface {
 	// first (RunRetro.RetroStartedAt), and refuses a run with no row. Both are what the close reads
 	// to decide whether a retro is owed.
 	MarkRunStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string, at time.Time, besideMerge bool) error
-	MarkRetroStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, at time.Time) error
-	// OpenRetroAfterClose opens the retro Legion runs after the issue's close or beside its merge
-	// on the run's row (openedAt, the bound it ends at, its agent's claim token, and the entry of a
-	// retro already running at the close), and refuses a run with no row or one whose retro of no
-	// phase was opened already. EndRetroAfterClose ends it with an outcome and its cause, and
-	// answers the row and true, or the zero row and false where the retro is not open.
-	// DropRetroQueued deletes queued retro_bound and retro start rows of the run from the outbox.
-	OpenRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string,
-		openedAt, boundAt time.Time, agent claim.Token, entry int64) error
-	EndRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string, generation uint64,
-		endedAt time.Time, outcome RetroOutcome, cause RetroEndCause) (RunRetro, bool, error)
-	DropRetroQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
-	// RunRetro is the row of the issue's run generation, NewestRunRetro the row of its newest run,
-	// and NewestRetroAfterClose the row of its newest run that holds a retro after a close; each
-	// nil for none.
+	MarkTaskRetroStarted(ctx context.Context, tx pgx.Tx, key TaskRetroKey, at time.Time) error
+	OpenTaskRetro(ctx context.Context, tx pgx.Tx, key TaskRetroKey, tree string, openedAt, boundAt time.Time, agent claim.Token, entry int64) error
+	EndTaskRetro(ctx context.Context, tx pgx.Tx, key TaskRetroKey, endedAt time.Time, outcome RetroOutcome, cause RetroEndCause) (RunRetro, bool, error)
+	DropTaskRetroQueued(ctx context.Context, tx pgx.Tx, key TaskRetroKey) error
+	RetroOfTask(ctx context.Context, tx pgx.Tx, key TaskRetroKey) (*RunRetro, error)
+	RetrosOfRun(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]RunRetro, error)
+	OpenTaskRetrosOfIssue(ctx context.Context, tx pgx.Tx, issue string) ([]RunRetro, error)
+	LatestRetroOfAgent(ctx context.Context, tx pgx.Tx, issue string, agent claim.Token) (*RunRetro, error)
+	RetroOfAgent(ctx context.Context, tx pgx.Tx, issue string, generation uint64, agent claim.Token) (*RunRetro, error)
+	// RunRetro and NewestRunRetro read issue-wide start and workflow mode, not retro standing.
 	RunRetro(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*RunRetro, error)
 	NewestRunRetro(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error)
-	NewestRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error)
-	// OpenRetroOfIssue is the issue's open retro after a close, nil for none; OpenRetrosOfTree
-	// those of tree's issues, by bound, then by issue.
-	OpenRetroOfIssue(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error)
+	// OpenRetrosOfTree returns the open task retros of the tree, by bound, issue, generation and task.
 	OpenRetrosOfTree(ctx context.Context, tx pgx.Tx, tree string) ([]RunRetro, error)
 	// TreeTakesRetroWake is whether the architect of tree's root takes the wake of a retro's
 	// finding at now: a retro after a close of the tree is open, or the last one ended within
@@ -554,6 +571,11 @@ type Store interface {
 	// CarryRunRetro copies the run's start and its retro's start from generation fromGen to toGen
 	// of the same issue, in toTree, for an orphan carried into a tree of its own.
 	CarryRunRetro(ctx context.Context, tx pgx.Tx, issue string, fromGen, toGen uint64, toTree string) error
+	// CarryRunRules writes, on the plan of issue at generation to, the completion rules of the run
+	// at generation from (RunRetro.TaskAttestations, false for a run with no row), for a next change
+	// that carried that plan with its run state; the plan reads them until its own run starts, and
+	// that run's row takes them (MarkRunStarted).
+	CarryRunRules(ctx context.Context, tx pgx.Tx, issue string, from, to uint64) error
 	// SessionClaimsTree says whether the agent session holds a claim in the tree.
 	SessionClaimsTree(ctx context.Context, tx pgx.Tx, tree, session string) (bool, error)
 	// ArchitectIssueOfSession is the issue of the architect claim that the agent session holds in
@@ -769,6 +791,14 @@ type Store interface {
 	PutSubmittedReview(ctx context.Context, tx pgx.Tx, submitted SubmittedReview) error
 	SubmittedReviewOf(ctx context.Context, tx pgx.Tx, repo string, id int64) (*SubmittedReview, error)
 	SubmittedReviewsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]SubmittedReview, error)
+	// AdmitCloseComment, ReattemptCloseComment, RecordCloseComment and ClearCloseCommentAttempt are
+	// the comments a close of task pull requests writes (CloseComment, close_comments): the close
+	// admits a comment's key before it sends it, and a run after a send whose outcome is not known
+	// reads the pull request's comments for the row's marker before it sends again.
+	AdmitCloseComment(ctx context.Context, tx pgx.Tx, c CloseComment, now time.Time) (CloseCommentAdmission, error)
+	ReattemptCloseComment(ctx context.Context, tx pgx.Tx, key string, attempted, now time.Time) (time.Time, bool, error)
+	RecordCloseComment(ctx context.Context, tx pgx.Tx, key string, commentID int64, now time.Time) error
+	ClearCloseCommentAttempt(ctx context.Context, tx pgx.Tx, key string, attempted time.Time) error
 	// IssueClaims is every stored claim of issue in project (the claims' project token), in any
 	// state, with its stored role, ordered by token: what a walk over every claim of an issue
 	// reads (workflow's claimTargets), so each row it writes names one stored claim.
@@ -809,7 +839,12 @@ type Store interface {
 	// root leaves, which a re-admission, writing the root's next one first, passes as the one
 	// before; every other issue of the tree leaves its current one (Postgres.clearPullRequests).
 	// It raises the tree's own run as it clears: the root's tree_generation takes the root's
-	// generation, which the re-admission beside it raised.
+	// generation, which the re-admission beside it raised. It keeps the own pull request of each
+	// member that stands at its merge, whatever its state: the member keeps its generation and its
+	// place, and that row is the merge it waits for (Postgres.keptAtMerge). It also empties each
+	// phases row's completion (completed_at back to the zero time, as a step's next start clears
+	// it), so a worker the return starts again is owed its turn; a clear of one issue and a next
+	// change's clear keep the completion.
 	ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64, forget KeptForget) ([]string, error)
 	// ClearChangeGeneration drops the facts generation, the generation of issue a next change
 	// leaves, owns when that change starts, and keeps the design gate: ClearGeneration's
@@ -1138,6 +1173,7 @@ type Store interface {
 	Plan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*StoredPlan, error)
 	// HasPlan reads whether the run has a plan without loading its tasks or steps.
 	HasPlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error)
+	CurrentPlanVersions(ctx context.Context, tx pgx.Tx, issues []string) (map[string]PlanVersion, error)
 	// PlansOf is each issue's plan at its own generation, as Plan answers it, read in one statement.
 	// An issue with no plan rows at its generation has no entry. It is read beside PhasesOf.
 	PlansOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string]*StoredPlan, error)
@@ -1156,9 +1192,11 @@ type Store interface {
 	KeyNames(ctx context.Context, tx pgx.Tx, issue string) ([]KeyName, error)
 	// PlansInForce is each owner's version of issue's plan that is the plan in force of its
 	// generation, generation 0 and each carried copy included, in the order they were given. It
-	// judges no giver: OwnersNewestPlan, PlansOfEarlierOwners and PlansOfOwners judge each through
+	// judges no giver: FirstStepPlansOf and OwnersNewestPlan judge each through
 	// the store their caller hands (GivenByOwner).
 	PlansInForce(ctx context.Context, tx pgx.Tx, issue string) ([]PlanVersion, error)
+	// PlansInForceOf is PlansInForce for each of issues, by issue key, in one statement.
+	PlansInForceOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PlanVersion, error)
 	// AddPlanGiver adds giver, at at, to the givers of version of the plan of issue at generation
 	// (PlanVersion.EarlierGivers), and answers whether it changed the row: it changes nothing where
 	// the version names that giver already.
@@ -1172,6 +1210,14 @@ type Store interface {
 	// and the generation retains every branch name it gave. Without carried, tasks wait at no act
 	// with cleared runtime state. It writes nothing where from has no plan rows.
 	CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error
+	// MarkEndedUnmerged marks each of tasks of the plan of issue at generation as carried from an
+	// ended change whose work did not merge (PlanTask.EndedUnmerged), the write the next change a
+	// version starts makes on the plan it carried. A task the plan does not hold is refused, naming it.
+	MarkEndedUnmerged(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tasks []string) error
+	// MarkVerifyingOver names task of the plan of issue at generation as the one task the issue's
+	// verifying stands over (PlanTask.VerifyingOver), the write of every entry into verifying. A task
+	// the plan does not hold is refused, naming it.
+	MarkVerifyingOver(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) error
 	// DeletePlan deletes the plan of issue at generation from its four tables.
 	DeletePlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 	// DeleteTasks deletes each of tasks, waiting or stopped, with its steps, and gives back the
@@ -1796,6 +1842,8 @@ type Store interface {
 	OutboxLeased(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (bool, error)
 	// TreeIssues is every issue of tree, the root included, by key.
 	TreeIssues(ctx context.Context, tx pgx.Tx, tree string) ([]Issue, error)
+	// TreeIssuesOf is TreeIssues for each of trees, by tree key, in one statement.
+	TreeIssuesOf(ctx context.Context, tx pgx.Tx, trees []string) (map[string][]Issue, error)
 	// EarlierNotices is every unfinished notice row of tree's issues written before row id, oldest
 	// first: the rows the fence reads, from which the daemon keeps those that go to the same
 	// architect as the later one (its earlierNoticeFor), since a child's own architect and the

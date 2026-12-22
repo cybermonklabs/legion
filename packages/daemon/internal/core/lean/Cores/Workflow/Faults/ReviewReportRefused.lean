@@ -10,9 +10,10 @@ children, waiting for its agent), other needs, and moves every owed start to pla
 `badInput` below is `Workflow.step` except at `returnInputsCase` and its tester's fail of `d` (`inputsFailReport`),
 where it makes that change to the copy's answer. Clause 23 (`ReturnsInputs`) refuses it: the answer is the settle of a
 stepping in which each revocable failed input is entered again at its last implementing place (`InputReturns`,
-`Entry`), and an entry keeps the entered task's needs (`entry_task_kept`). The settle then leaves the input as it is, or
-done, since it implements and does not wait for its attestation (`settle_moves_frame`). So the input keeps the needs it
-had, where `badInput` gives it `["unrelated"]`.
+`Entry`), and an entry keeps the entered task's needs (`entry_task_kept`). The settle then leaves the input as it is,
+done, or waiting for a verifying with nothing else changed (`RepeatedHold.eq_of_not_ordinary`), since it implements,
+does not wait for its attestation and has no owner's acceptance on its line (`settle_moves_frame`,
+`stepAt_not_accepting`). So the input keeps the needs it had, where `badInput` gives it `["unrelated"]`.
 
 `bad_input_facts` is the control: the report is a valid attesting fail that clause 23 reads, the copy keeps `a`'s
 needs, and the plant changes them.
@@ -81,7 +82,22 @@ theorem entry_task_kept {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Ha
         obtain ⟨j6, j7⟩ := hr
         exact by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _ hwait) (fun ho => by rw [hout ho]; exact hw _ hwait)
     · rw [hout (h2 hh hc)]; exact hw _ ⟨rfl, rfl, Or.inl rfl⟩
-  · rw [hout (h1 hh)]; exact hw _ ⟨rfl, rfl, Or.inl rfl⟩
+  · rw [hout (h1 hh)]
+    split <;> exact hw _ ⟨rfl, rfl, Or.inl rfl⟩
+
+/-- A task whose line has no owner's acceptance stands at no acceptance, at any place. -/
+theorem stepAt_not_accepting {X : Task} (h : ∀ x ∈ X.line, x.phase ≠ Accepting) (p : Int64) :
+    (stepAt X p).1.phase ≠ Accepting := by
+  have hd : ∀ n, (X.line.getD n default).phase ≠ Accepting := by
+    intro n
+    rw [List.getD_eq_getElem?_getD]
+    cases hx : X.line[n]? with
+    | none => exact (by decide +kernel : (default : LineStep).phase ≠ Accepting)
+    | some x => exact h x (List.mem_of_getElem? hx)
+  unfold stepAt
+  split
+  · exact (by decide +kernel : (default : LineStep).phase ≠ Accepting)
+  · exact hd _
 
 /-- The control: `d`'s tester fails `a` on an attesting plan, a valid fail of no late review whose one failed input
 `a` passed, the case clause 23 reads; the copy returns `a` to its implementation at place 1 with its
@@ -107,7 +123,7 @@ theorem badInput_refuted : ¬ ValidReportAdvances badInput := by
   obtain ⟨hv, ha, hnl, hf, himp, hatt, hfailed, -, -, -, hbad, -, -⟩ := bad_input_facts
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h23, _⟩ :=
     h.at returnInputsCase 200 inputsFailReport
-  have hR := h23 hv ha hnl hf himp hatt (by rw [hfailed]; exact List.cons_ne_nil _ _)
+  have hR := (h23 hv ha hnl hf himp hatt (by rw [hfailed]; exact List.cons_ne_nil _ _)).1 (by decide +kernel)
   rw [plant_at] at hR
   unfold ReturnsInputs ReturnsInputsWith at hR
   dsimp only at hR
@@ -136,22 +152,33 @@ theorem badInput_refuted : ¬ ValidReportAdvances badInput := by
   rw [hbad] at hout
   rw [hpt] at hj
   obtain ⟨hneeds, hline, hwait⟩ := hkept
-  rcases hj 0 with h1 | h1 | ⟨hp, -⟩
+  have hn : ¬ ((s1.tasks.getD 0 default).wait = WaitAttestation ∨ implements (s1.tasks.getD 0 default) = false) := by
+    rintro (hw | hi)
+    · rcases hwait with h | h
+      · rw [h] at hw
+        exact absurd hw (by decide +kernel)
+      · rw [h] at hw
+        exact absurd hw (by decide)
+    · unfold implements at hi
+      rw [hline] at hi
+      exact absurd hi (by decide +kernel)
+  rcases hj 0 with h1 | h1 | ⟨hp, -⟩ | hhold
   · rw [h1, hneeds] at hout
     exact absurd hout (by decide +kernel)
   · rw [h1] at hout
     dsimp only at hout
     rw [hneeds] at hout
     exact absurd hout (by decide +kernel)
-  · rcases hp with hp | hp
-    · rcases hwait with hw | hw
-      · rw [hw] at hp
-        exact absurd hp (by decide +kernel)
-      · rw [hw] at hp
-        exact absurd hp (by decide)
-    · unfold implements at hp
-      rw [hline] at hp
-      exact absurd hp (by decide +kernel)
+  · rcases hp with hp | hp | hp
+    · exact hn (Or.inl hp)
+    · exact hn (Or.inr hp)
+    · obtain ⟨-, -, hph⟩ := hp
+      exact stepAt_not_accepting (by rw [hline]; decide +kernel) _ hph
+  · have h1 := hhold.eq_of_not_ordinary (by rw [hpt]; exact hn)
+    rw [h1, hpt] at hout
+    dsimp only at hout
+    rw [hneeds] at hout
+    exact absurd hout (by decide +kernel)
 
 /-- The statement with its cases read from doc.go refuses it too. -/
 theorem badInput_refuted_rule : ¬ ValidReportAdvancesRule badInput := fun h =>
@@ -159,6 +186,8 @@ theorem badInput_refuted_rule : ¬ ValidReportAdvancesRule badInput := fun h =>
 
 /-- info: 'Workflow.Faults.ReviewReportRefused.entry_task_kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms entry_task_kept
+/-- info: 'Workflow.Faults.ReviewReportRefused.stepAt_not_accepting' depends on axioms: [propext] -/
+#guard_msgs in #print axioms stepAt_not_accepting
 /-- info: 'Workflow.Faults.ReviewReportRefused.bad_input_facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms bad_input_facts
 /-- info: 'Workflow.Faults.ReviewReportRefused.badInput_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/

@@ -1,28 +1,55 @@
 import Cores.Workflow.Step
 
 /-!
-# The settle of the attestations, pass by pass
+# The settle of the attestations, round by round
 
-`settleAttestations` repeats its whole pass (`settlePass`: the finish, then the rejoins, the gate reads and the moves)
-until a pass changes nothing, bounded by the task count (`settleRounds`, `Step.lean`). This module reads that loop
-pass by pass, for the proofs of the pass to reach the settle:
+`settleAttestations` repeats its round (`attestRound`: the owner's sign-off pass, `settleSignOffs`, then the whole pass
+of the attestation settle, `settlePass`) until a round changes nothing, bounded by the task count (`settleRounds`,
+`Step.lean`). This module reads that loop round by round, for the proofs of the round to reach the settle:
 
-- `passes n st`: `n` passes from `st`, every one of them run.
-- `settleRounds_stop`: the loop ran every pass its fuel allows, or it stopped at the first pass that emitted no effect
-  and made no task done (`PassQuiet`), and returned that pass's output.
-- `settleRounds_inv`, `settle_inv`: a property each pass keeps, the settle keeps.
-- `settleRounds_rel`, `settle_rel`: a reflexive and transitive relation that each pass's input stands in to its output,
-  wherever a property holds that each pass keeps, holds from a settle's input where that property holds to its output.
-- `settle_from`: a relation from a fixed stepping that holds of the settle's input and that each pass keeps holds of
-  the settle's output.
-- `settle_of_pass_eq`: where the pass from `st` changes nothing, the settle is `st`.
+- `rounds n st`: `n` rounds from `st`, every one of them run; `passes n st`: `n` passes of the attestation settle
+  alone (`settlePass`), which `SettleFixpoint` counts within the rounds, and `PassQuiet`, the stop test read of one pass.
+- `settleRounds_stop`: the loop ran every round its fuel allows, or it stopped at the first round that emitted no
+  effect, made no task done and left the count of tasks waiting for a verifying (`RoundQuiet`), and returned that
+  round's output.
+- `settleRounds_inv`, `settle_inv`: a property each round keeps, the settle keeps; `settle_inv_of`: a property the
+  pass and the sign-off pass each keep, the settle keeps.
+- `settleRounds_rel`, `settle_rel`, `settle_rel_of`: a reflexive and transitive relation that each round's (or each
+  pass's) input stands in to its output, wherever a property holds that each round keeps, holds from a settle's input
+  where that property holds to its output.
+- `settle_from`, `settle_from_of`: a relation from a fixed stepping that holds of the settle's input and that each
+  round (or each pass) keeps holds of the settle's output.
+- `settle_of_round_eq`: where the round from `st` changes nothing, the settle is `st`.
 -/
 
 namespace Workflow
 
 namespace SettleRepeat
 
-/-- `n` passes of the settle from `st`, every one run. -/
+/-- The round is the owner's sign-off pass, then the pass of the attestation settle. -/
+theorem attestRound_eq (st : Stepping) : attestRound st = settlePass (settleSignOffs st) := rfl
+
+/-- `n` rounds of the settle from `st`, every one run. -/
+def rounds : Nat → Stepping → Stepping
+  | 0, st => st
+  | n + 1, st => rounds n (attestRound st)
+
+theorem rounds_succ' : ∀ (n : Nat) (st : Stepping), rounds (n + 1) st = attestRound (rounds n st)
+  | 0, _ => rfl
+  | n + 1, st => by
+    show rounds (n + 1) (attestRound st) = attestRound (rounds n (attestRound st))
+    exact rounds_succ' n (attestRound st)
+
+/-- The loop's stop test (`settleRounds`): the round from `x` emitted no effect, made no task done, and left the count
+of tasks waiting for a verifying as it was (`verifyingWaits`: a rejoin held while a task verifies writes only that wait,
+`waitVerifying`, and emits nothing). -/
+def RoundQuiet (x : Stepping) : Prop :=
+  (attestRound x).effects.length = x.effects.length ∧ doneTasks (attestRound x).s.tasks = doneTasks x.s.tasks ∧
+    verifyingWaits (attestRound x).s.tasks = verifyingWaits x.s.tasks
+
+instance (x : Stepping) : Decidable (RoundQuiet x) := by unfold RoundQuiet; infer_instance
+
+/-- `n` passes of the attestation settle alone from `st`, every one run. -/
 def passes : Nat → Stepping → Stepping
   | 0, st => st
   | n + 1, st => passes n (settlePass st)
@@ -33,35 +60,39 @@ theorem passes_succ' : ∀ (n : Nat) (st : Stepping), passes (n + 1) st = settle
     show passes (n + 1) (settlePass st) = settlePass (passes n (settlePass st))
     exact passes_succ' n (settlePass st)
 
-/-- The loop's stop test (`settleRounds`): the pass from `x` emitted no effect and made no task done. -/
+/-- The pass from `x` emitted no effect, made no task done, and left the count of tasks waiting for a verifying as it was
+(`verifyingWaits`: a rejoin held while a task verifies writes only that wait, `waitVerifying`, and emits nothing). -/
 def PassQuiet (x : Stepping) : Prop :=
-  (settlePass x).effects.length = x.effects.length ∧ doneTasks (settlePass x).s.tasks = doneTasks x.s.tasks
+  (settlePass x).effects.length = x.effects.length ∧ doneTasks (settlePass x).s.tasks = doneTasks x.s.tasks ∧
+    verifyingWaits (settlePass x).s.tasks = verifyingWaits x.s.tasks
 
 instance (x : Stepping) : Decidable (PassQuiet x) := by unfold PassQuiet; infer_instance
 
-/-- The loop ran every pass its fuel allows, none of them quiet, or it stopped at the first quiet pass and returned that
-pass's output. -/
+/-- The loop ran every round its fuel allows, none of them quiet, or it stopped at the first quiet round and returned
+that round's output. -/
 theorem settleRounds_stop : ∀ (f : Nat) (st : Stepping),
-    ((∀ i, i < f → ¬ PassQuiet (passes i st)) ∧ settleRounds f st = passes f st) ∨
-      ∃ k, k < f ∧ PassQuiet (passes k st) ∧ (∀ i, i < k → ¬ PassQuiet (passes i st)) ∧
-        settleRounds f st = settlePass (passes k st)
+    ((∀ i, i < f → ¬ RoundQuiet (rounds i st)) ∧ settleRounds f st = rounds f st) ∨
+      ∃ k, k < f ∧ RoundQuiet (rounds k st) ∧ (∀ i, i < k → ¬ RoundQuiet (rounds i st)) ∧
+        settleRounds f st = attestRound (rounds k st)
   | 0, _ => Or.inl ⟨fun i hi => absurd hi (Nat.not_lt_zero i), rfl⟩
   | f + 1, st => by
     unfold settleRounds
     dsimp only
-    by_cases hq : PassQuiet st
-    · have hb : ((settlePass st).effects.length == st.effects.length &&
-          doneTasks (settlePass st).s.tasks == doneTasks st.s.tasks) = true := by
-        simp only [Bool.and_eq_true, beq_iff_eq]
+    by_cases hq : RoundQuiet st
+    · have hb : ((attestRound st).effects.length == st.effects.length &&
+          doneTasks (attestRound st).s.tasks == doneTasks st.s.tasks &&
+          verifyingWaits (attestRound st).s.tasks == verifyingWaits st.s.tasks) = true := by
+        simp only [Bool.and_eq_true, beq_iff_eq, and_assoc]
         exact hq
       rw [if_pos hb]
       exact Or.inr ⟨0, Nat.zero_lt_succ f, hq, fun i hi => absurd hi (Nat.not_lt_zero i), rfl⟩
-    · have hb : ¬ ((settlePass st).effects.length == st.effects.length &&
-          doneTasks (settlePass st).s.tasks == doneTasks st.s.tasks) = true := by
-        simp only [Bool.and_eq_true, beq_iff_eq]
+    · have hb : ¬ ((attestRound st).effects.length == st.effects.length &&
+          doneTasks (attestRound st).s.tasks == doneTasks st.s.tasks &&
+          verifyingWaits (attestRound st).s.tasks == verifyingWaits st.s.tasks) = true := by
+        simp only [Bool.and_eq_true, beq_iff_eq, and_assoc]
         exact hq
       rw [if_neg hb]
-      rcases settleRounds_stop f (settlePass st) with ⟨hnq, h⟩ | ⟨k, hk, hqk, hfirst, h⟩
+      rcases settleRounds_stop f (attestRound st) with ⟨hnq, h⟩ | ⟨k, hk, hqk, hfirst, h⟩
       · refine Or.inl ⟨fun i hi => ?_, h⟩
         cases i with
         | zero => exact hq
@@ -71,8 +102,8 @@ theorem settleRounds_stop : ∀ (f : Nat) (st : Stepping),
         | zero => exact hq
         | succ i => exact hfirst i (Nat.lt_of_succ_lt_succ hi)
 
-/-- A property each pass keeps, the loop keeps. -/
-theorem settleRounds_inv (I : Stepping → Prop) (hI : ∀ x, I x → I (settlePass x)) :
+/-- A property each round keeps, the loop keeps. -/
+theorem settleRounds_inv (I : Stepping → Prop) (hI : ∀ x, I x → I (attestRound x)) :
     ∀ (f : Nat) (st : Stepping), I st → I (settleRounds f st)
   | 0, _, h => h
   | f + 1, st, h => by
@@ -80,17 +111,22 @@ theorem settleRounds_inv (I : Stepping → Prop) (hI : ∀ x, I x → I (settleP
     dsimp only
     split
     · exact hI st h
-    · exact settleRounds_inv I hI f (settlePass st) (hI st h)
+    · exact settleRounds_inv I hI f (attestRound st) (hI st h)
 
-/-- A property each pass keeps, the settle keeps. -/
-theorem settle_inv (I : Stepping → Prop) (hI : ∀ x, I x → I (settlePass x)) (st : Stepping) (h : I st) :
+/-- A property each round keeps, the settle keeps. -/
+theorem settle_inv (I : Stepping → Prop) (hI : ∀ x, I x → I (attestRound x)) (st : Stepping) (h : I st) :
     I (settleAttestations st) :=
   settleRounds_inv I hI _ st h
 
-/-- A reflexive and transitive relation that each pass's input stands in to its output, wherever `I` holds, which each
-pass keeps, holds from a loop's input where `I` holds to its output. -/
-theorem settleRounds_rel (I : Stepping → Prop) (hI : ∀ x, I x → I (settlePass x)) (R : Stepping → Stepping → Prop)
-    (hrefl : ∀ x, R x x) (htrans : ∀ a b c, R a b → R b c → R a c) (hstep : ∀ x, I x → R x (settlePass x)) :
+/-- A property the pass and the sign-off pass each keep, the settle keeps. -/
+theorem settle_inv_of (I : Stepping → Prop) (hP : ∀ x, I x → I (settlePass x))
+    (hS : ∀ x, I x → I (settleSignOffs x)) (st : Stepping) (h : I st) : I (settleAttestations st) :=
+  settle_inv I (fun x hx => hP _ (hS x hx)) st h
+
+/-- A reflexive and transitive relation that each round's input stands in to its output, wherever `I` holds, which
+each round keeps, holds from a loop's input where `I` holds to its output. -/
+theorem settleRounds_rel (I : Stepping → Prop) (hI : ∀ x, I x → I (attestRound x)) (R : Stepping → Stepping → Prop)
+    (hrefl : ∀ x, R x x) (htrans : ∀ a b c, R a b → R b c → R a c) (hstep : ∀ x, I x → R x (attestRound x)) :
     ∀ (f : Nat) (st : Stepping), I st → R st (settleRounds f st)
   | 0, st, _ => hrefl st
   | f + 1, st, h => by
@@ -98,23 +134,39 @@ theorem settleRounds_rel (I : Stepping → Prop) (hI : ∀ x, I x → I (settleP
     dsimp only
     split
     · exact hstep st h
-    · exact htrans _ _ _ (hstep st h) (settleRounds_rel I hI R hrefl htrans hstep f (settlePass st) (hI st h))
+    · exact htrans _ _ _ (hstep st h) (settleRounds_rel I hI R hrefl htrans hstep f (attestRound st) (hI st h))
 
 /-- The same of the settle. -/
-theorem settle_rel (I : Stepping → Prop) (hI : ∀ x, I x → I (settlePass x)) (R : Stepping → Stepping → Prop)
-    (hrefl : ∀ x, R x x) (htrans : ∀ a b c, R a b → R b c → R a c) (hstep : ∀ x, I x → R x (settlePass x))
+theorem settle_rel (I : Stepping → Prop) (hI : ∀ x, I x → I (attestRound x)) (R : Stepping → Stepping → Prop)
+    (hrefl : ∀ x, R x x) (htrans : ∀ a b c, R a b → R b c → R a c) (hstep : ∀ x, I x → R x (attestRound x))
     (st : Stepping) (h : I st) : R st (settleAttestations st) :=
   settleRounds_rel I hI R hrefl htrans hstep _ st h
 
-/-- A relation between a stepping and one later in the loop: each pass of an invariant keeps it with its first
+/-- The same, from what the pass and the sign-off pass each keep and each stand in. -/
+theorem settle_rel_of (I : Stepping → Prop) (hP : ∀ x, I x → I (settlePass x)) (hS : ∀ x, I x → I (settleSignOffs x))
+    (R : Stepping → Stepping → Prop) (hrefl : ∀ x, R x x) (htrans : ∀ a b c, R a b → R b c → R a c)
+    (hstepP : ∀ x, I x → R x (settlePass x)) (hstepS : ∀ x, I x → R x (settleSignOffs x))
+    (st : Stepping) (h : I st) : R st (settleAttestations st) :=
+  settle_rel I (fun x hx => hP _ (hS x hx)) R hrefl htrans
+    (fun x hx => htrans _ _ _ (hstepS x hx) (hstepP _ (hS x hx))) st h
+
+/-- A relation between a stepping and one later in the loop: each round of an invariant keeps it with its first
 argument fixed. -/
-theorem settle_from (I : Stepping → Prop) (hI : ∀ x, I x → I (settlePass x)) (R : Stepping → Stepping → Prop)
-    (hstep : ∀ a x, I x → R a x → R a (settlePass x)) (a st : Stepping) (h : I st) (hR : R a st) :
+theorem settle_from (I : Stepping → Prop) (hI : ∀ x, I x → I (attestRound x)) (R : Stepping → Stepping → Prop)
+    (hstep : ∀ a x, I x → R a x → R a (attestRound x)) (a st : Stepping) (h : I st) (hR : R a st) :
     R a (settleAttestations st) :=
   settle_inv (fun x => I x ∧ R a x) (fun x hx => ⟨hI x hx.1, hstep a x hx.1 hx.2⟩) st ⟨h, hR⟩ |>.2
 
-/-- Where the pass from `st` changes nothing, the settle is `st`. -/
-theorem settle_of_pass_eq {st : Stepping} (h : settlePass st = st) : settleAttestations st = st := by
+/-- The same, from what the pass and the sign-off pass each keep. -/
+theorem settle_from_of (I : Stepping → Prop) (hP : ∀ x, I x → I (settlePass x)) (hS : ∀ x, I x → I (settleSignOffs x))
+    (R : Stepping → Stepping → Prop) (hstepP : ∀ a x, I x → R a x → R a (settlePass x))
+    (hstepS : ∀ a x, I x → R a x → R a (settleSignOffs x)) (a st : Stepping) (h : I st) (hR : R a st) :
+    R a (settleAttestations st) :=
+  settle_from I (fun x hx => hP _ (hS x hx)) R
+    (fun a x hx hr => hstepP a _ (hS x hx) (hstepS a x hx hr)) a st h hR
+
+/-- Where the round from `st` changes nothing, the settle is `st`. -/
+theorem settle_of_round_eq {st : Stepping} (h : attestRound st = st) : settleAttestations st = st := by
   unfold settleAttestations settleRounds
   dsimp only
   rw [h]
@@ -122,6 +174,10 @@ theorem settle_of_pass_eq {st : Stepping} (h : settlePass st = st) : settleAttes
 
 end SettleRepeat
 
+/-- info: 'Workflow.SettleRepeat.attestRound_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms SettleRepeat.attestRound_eq
+/-- info: 'Workflow.SettleRepeat.rounds_succ'' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms SettleRepeat.rounds_succ'
 /-- info: 'Workflow.SettleRepeat.passes_succ'' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms SettleRepeat.passes_succ'
 /-- info: 'Workflow.SettleRepeat.settleRounds_stop' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -130,13 +186,19 @@ end SettleRepeat
 #guard_msgs in #print axioms SettleRepeat.settleRounds_inv
 /-- info: 'Workflow.SettleRepeat.settle_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms SettleRepeat.settle_inv
+/-- info: 'Workflow.SettleRepeat.settle_inv_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms SettleRepeat.settle_inv_of
 /-- info: 'Workflow.SettleRepeat.settleRounds_rel' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms SettleRepeat.settleRounds_rel
 /-- info: 'Workflow.SettleRepeat.settle_rel' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms SettleRepeat.settle_rel
+/-- info: 'Workflow.SettleRepeat.settle_rel_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms SettleRepeat.settle_rel_of
 /-- info: 'Workflow.SettleRepeat.settle_from' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms SettleRepeat.settle_from
-/-- info: 'Workflow.SettleRepeat.settle_of_pass_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleRepeat.settle_of_pass_eq
+/-- info: 'Workflow.SettleRepeat.settle_from_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms SettleRepeat.settle_from_of
+/-- info: 'Workflow.SettleRepeat.settle_of_round_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms SettleRepeat.settle_of_round_eq
 
 end Workflow

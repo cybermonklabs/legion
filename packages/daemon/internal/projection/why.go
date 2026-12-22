@@ -171,6 +171,10 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 					break
 				}
 			}
+			if children := facts.SignOffChildWaits[issue.Key]; len(children) > 0 {
+				why = &api.WhyView{State: api.WhyBlocked, Reason: fmt.Sprintf("Sign-off waits for child work: %s.", englishIssues(children))}
+				break
+			}
 			// The links this pass judged, read once for the two fills that name them: the
 			// children fill names them after the children it waits for, and the link fill is
 			// the whole of them.
@@ -456,10 +460,6 @@ var heldSentences = map[record.HeldReason]heldSentence{
 	record.HeldDesignGate: {states: []api.WhyState{api.WhyBlocked, api.WhyUnlisted}, sentence: func(heldBy string) string {
 		return "The design gate of its tree stands shut: " + heldBy + " waits for a person's approval of each gated " +
 			"step's document at its current version, and the daemon starts no issue of that tree until it opens."
-	}},
-	record.HeldAcceptedAncestor: {states: []api.WhyState{api.WhyUnlisted}, sentence: func(heldBy string) string {
-		return "The daemon has accepted the head of " + heldBy + " that the last step of its task passed, and " + heldBy + " stands above it, " +
-			"so nothing of its own work starts while that issue stands in retro or merging."
 	}},
 	record.HeldChildrenBeforeRetro: {states: []api.WhyState{api.WhyUnlisted}, sentence: func(heldBy string) string {
 		return "It passed the last step of its task, which is not the owner's acceptance, so the daemon holds it before its retro " +

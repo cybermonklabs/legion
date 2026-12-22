@@ -219,7 +219,7 @@ func (c ProductionCheck) NamedBy(openedAt time.Time) bool {
 // CurrentLookID is the look id of the check's current look: LookID when it was made for this look
 // of this check instance (LookIDLook is Looks, and LookIDOpenedAt is the instant OpenedAt is, as
 // NamedBy compares them), and "" otherwise. An older binary writes none of the look id's columns,
-// so after a rollback (docs/kubernetes.md, "Rolling back the release whose look report gives its
+// so after a rollback (docs/rollbacks/20261127171352_production_check_look_id.md, "Rolling back the release whose look report gives its
 // look id") the record can hold the id of a look that a later look replaced, or of the check that
 // a later merge replaced. Such an id names no look (R6 of dispatch://INFRA-3518): the look has no
 // id of its own, and workflow.Engine.RepairOpenChecks says when the boot gives it one.
@@ -243,6 +243,12 @@ const (
 	// the last look reported pending, or a look could not run.
 	CheckNotRun CheckOutcome = "not_run"
 )
+
+// OfCurrentTaskMerge identifies a check opened for a task's merge in the current run.
+// Another task can still run in that generation; a check left by an earlier run is different.
+func (c ProductionCheck) OfCurrentTaskMerge(issue Issue) bool {
+	return c.Task != "" && c.Number > 0 && c.Generation != 0 && c.Generation == issue.Generation && c.OpenedGeneration == c.Generation
+}
 
 // LookHolds says whether a production check look's task (look, lookID) still holds against issue
 // and check: lookFails finds no reason. It holds while the issue and check exist, the check is
@@ -295,7 +301,7 @@ func lookFails(issue *Issue, check *ProductionCheck, look supervise.CheckLook, l
 		return lookNoIssue
 	case check == nil:
 		return lookNoCheck
-	case RunsAgain(*issue) && !check.Reassesses(*issue):
+	case RunsAgain(*issue) && !check.OfCurrentTaskMerge(*issue) && !check.Reassesses(*issue):
 		return lookIssueRunsAgain
 	case !check.Open():
 		return lookCheckClosed

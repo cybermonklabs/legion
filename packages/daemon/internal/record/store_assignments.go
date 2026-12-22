@@ -15,7 +15,7 @@ import (
 // issues.memory_* columns the single hard-coded experiment was kept in are written by nothing
 // from this release on, are read by nothing this release's daemon runs but the back-fill of
 // 20261111045636_experiment_assignments, and by the copy by hand an operator runs on a roll
-// forward (docs/kubernetes.md), and Issue carries none of them. A project declares as many
+// forward (docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md), and Issue carries none of them. A project declares as many
 // experiments as it likes (config.Project.ExperimentsDeclared), so each answer is a row named by
 // its experiment rather than a column named after it.
 //
@@ -45,9 +45,21 @@ type Assignment struct {
 	// reason Unit is: `owner` or `default`, the `plan` of the arm drawn, and "" where the arm
 	// names none, the draw was made under mode off, a hand-over wrote the row, or the row was
 	// drawn before the column existed. The loader refuses `owner-alone`, so no draw writes it. An
-	// issue keeps it for its whole life, whatever the project's file says later
-	// (internal/experiment's GroupOf reads it).
+	// issue keeps it for its whole life, whatever the project's file says later.
 	Plan string
+}
+
+const DefaultPlanGroup = "default"
+
+func (a Assignment) UsesDefaultPlan() bool { return a.Plan == DefaultPlanGroup }
+
+func PlanGroupOf(rows []Assignment) Assignment {
+	for _, row := range rows {
+		if row.Plan != "" {
+			return row
+		}
+	}
+	return Assignment{}
 }
 
 // DeclaredExperiment is one experiment a hand-over settles a child at: the name the project

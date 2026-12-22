@@ -16,7 +16,7 @@ import (
 
 // AttestingStep excludes the owner's acceptance: sign-off must not depend on itself.
 func AttestingStep(step PlanStep) bool {
-	return step.Role != "acceptance" && !step.PlanAgent().Owner() && (step.Type == plan.TypeTesting || step.Type == plan.TypeReview)
+	return (plan.WaitStep{Step: plan.Step{Role: step.Role, Key: step.AgentKey}, Type: step.Type}).Attests()
 }
 
 // ImplementationInputs resolves needs through tasks that do not implement. Each implementation
@@ -63,7 +63,9 @@ func (p *StoredPlan) ImplementationInputs(task string) []string {
 // task with no implementation. A testing or review step before that step, such as a deployment's
 // critic before the implementer, reads no implementation of its task yet, whose passed head the
 // last implementation step records, so it attests nothing. The immutable run flag is the only
-// mode selector.
+// mode selector. A task carried from an ended change whose work did not merge (EndedUnmerged) is
+// no attested input, as no join reads it once its steps passed (JoinInputs): the step attests what
+// its task joined, the base where nothing merged. The workflow core's attestedInputs reads the same.
 func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 	if p == nil || !p.TaskAttestations {
 		return nil
@@ -78,11 +80,20 @@ func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 		}
 		return []string{task}
 	}
-	return p.ImplementationInputs(task)
+	var inputs []string
+	for _, id := range p.ImplementationInputs(task) {
+		if input, ok := p.TaskOf(id); ok && input.EndedUnmerged {
+			continue
+		}
+		inputs = append(inputs, id)
+	}
+	return inputs
 }
 
 // JoinInputs snapshots both the direct needs and the implementation inputs carried through
-// non-implementing needs. Empty heads are not usable join inputs.
+// non-implementing needs. Empty heads are not usable join inputs. A need carried from an ended
+// change whose work did not merge (CarriedUnmerged) is no input at all: a task that needs it joins
+// only what merged, the base where nothing did, as the workflow core's joinInputs reads it.
 func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 	row, ok := p.TaskOf(task)
 	if !ok {
@@ -91,6 +102,9 @@ func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 	inputs := make(map[string]string, len(row.Needs))
 	for _, id := range slices.Concat(row.Needs, p.ImplementationInputs(task)) {
 		need, ok := p.TaskOf(id)
+		if ok && need.CarriedUnmerged() {
+			continue
+		}
 		if !ok || !need.State.StepsPassed() || need.PassedHead == "" {
 			return nil, false
 		}
@@ -100,6 +114,14 @@ func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 		}
 	}
 	return inputs, true
+}
+
+// CarriedUnmerged says whether t, a need, was carried from an ended change whose work did not merge
+// (EndedUnmerged) and stands as that change left it, its steps passed: no join reads it. A carried
+// task the running change sends back to work loses the mark with that move (MoveTask), so a join
+// waits for it to pass as for any need and reads what it passes.
+func (t PlanTask) CarriedUnmerged() bool {
+	return t.EndedUnmerged && t.State.StepsPassed()
 }
 
 // CompletionInputs keeps an implementing task's own work independent of later upstream

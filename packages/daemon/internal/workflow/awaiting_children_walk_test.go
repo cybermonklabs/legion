@@ -22,6 +22,7 @@ func waitsOnItsChild(t *testing.T, pool *pgxpool.Pool, engine *Engine, words ...
 	t.Helper()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, words...)
+	useDefaultPlanSource(t, pool, root.Key, root.Generation)
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
 	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
@@ -49,7 +50,7 @@ func returnsFromChildren(t *testing.T, pool *pgxpool.Pool, engine *Engine, key s
 }
 
 // A held start of testing, reviewing or accepting comes back as the first step of the issue's walk
-// after the implementer's (record.ReturnStep, dispatch://INFRA-3320 R12). The plan `implementer
+// after the implementer's (Walk.returnPlace, dispatch://INFRA-3320 R12). The plan `implementer
 // reviewer` holds no testing step, so its held reviewing comes back as reviewing, the start it
 // held: the task stays at step 2, where it stood through the wait, the reviewer is started, and
 // nobody else, on the return's own task, which names the step it starts, the held start and its
@@ -116,7 +117,7 @@ func TestAReturnToAStartItsWalkHoldsNoPlaceOfIsRefused(t *testing.T) {
 }
 
 // A held reviewing that comes back on an open pull request returns to the first step of the walk
-// after the implementer's (record.ReturnStep), and on the plan `implementer checker reviewer` that
+// after the implementer's (Walk.returnPlace), and on the plan `implementer checker reviewer` that
 // step is the checker's, a role the deployment defines, which runs as step. The return moves the
 // task from the place of the held reviewing, step 3, to step 2, starts the checker there once, on
 // the return's own task, and clears the handoff the checker reported for its last round, as a
@@ -201,6 +202,7 @@ func TestARestartUnderAnOpenChildWaitsOnTheChild(t *testing.T) {
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root := stoppedAtTesting(t, pool, engine)
+	useDefaultPlanSource(t, pool, root.Key, root.Generation)
 	mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
 	implementers, statuses := len(roleStartsOf(t, pool, root.Key, claim.RoleImplementer)), len(statusWrites(t, pool, root.Key))
 
@@ -274,6 +276,7 @@ func TestAParentAtADeploymentStepWaitsForAnOpenChild(t *testing.T) {
 	engine := deploymentEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "checker", "reviewer")
+	useDefaultPlanSource(t, pool, root.Key, root.Generation)
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	assertWalksAt(t, pool, engine, root.Key, phase.Step, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
@@ -309,6 +312,7 @@ func TestAWaitAtADeploymentStepNamesTheStepItGoesBackTo(t *testing.T) {
 	engine := deploymentEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "checker", "linter")
+	useDefaultPlanSource(t, pool, root.Key, root.Generation)
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	assertWalksAt(t, pool, engine, root.Key, phase.Step, record.TaskPlace{Kind: record.PlaceStep, Position: 2})

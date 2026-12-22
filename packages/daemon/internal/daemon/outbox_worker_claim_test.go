@@ -76,7 +76,7 @@ func TestARowOfATesterStepReachesItsAgent(t *testing.T) {
 		t.Fatalf("write the phases rows of key a's two steps: %v", err)
 	}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: keyed, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: keyed, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 		Role: claim.RoleImplementer, State: supervise.StateQueued, UpdateRound: "r1"}, "")
 	if err != nil {
 		t.Fatalf("create the claim of key a: %v", err)
@@ -125,7 +125,7 @@ func TestARowOfATesterStepReachesItsAgent(t *testing.T) {
 
 	// The tester's own claim of an earlier version of the plan records the round too, and its ask
 	// names no claim: it reaches that claim, not key a's agent, which the record gives the step.
-	if _, _, err := sup.Create(ctx, supervise.Claim{Token: own, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+	if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: own, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 		Role: claim.RoleTester, State: supervise.StateQueued, UpdateRound: "r1"}, ""); err != nil {
 		t.Fatalf("create the earlier version's tester claim: %v", err)
 	}
@@ -297,62 +297,6 @@ func TestAHookPromptReachesTheClaimItNames(t *testing.T) {
 			topic := notify.RoleTopicPrefix + string(tc.want)
 			if published := publisher.publishes(); len(published) != 1 || published[0].topic != topic {
 				t.Fatalf("the hook prompt was published as %+v, want it on %s", published, topic)
-			}
-		})
-	}
-}
-
-// A phase-ended message reaches the claim its row names (record.PhaseEnded.Claim), the agent that
-// worked the role's step when the move into awaiting_children ended it: here the agent of key a,
-// `…-implementer`, stopped on the tester's step. The executor reads the row and not the record,
-// so the message goes to that agent though a later entry of the step names another claim by the
-// time the row runs, here key b's, `…-reviewer`. A row with no `claim` member, as the workflow
-// writes the row of the tester's own claim and as a release before wrote every row, reaches the
-// tester's own claim (record.ClaimOrOwn), whatever claim the phases row names on the step.
-func TestAPhaseEndedMessageReachesTheClaimItNames(t *testing.T) {
-	t.Parallel()
-	const issue = "LEGION-208"
-	keyed := mustClaimToken(t, issue, claim.RoleImplementer)
-	later := mustClaimToken(t, issue, claim.RoleReviewer)
-	own := mustClaimToken(t, issue, claim.RoleTester)
-	for _, tc := range []struct {
-		name    string
-		payload string
-		// step is the claim the tester's phases row names on its step when the row runs.
-		step claim.Token
-		want claim.Token
-	}{
-		{name: "a row naming the keyed agent", payload: `{"role":"tester","claim":"` + string(keyed) +
-			`","from":"testing","to":"awaiting_children","reason":"` + endedByTheWait.Reason + `"}`, step: later, want: keyed},
-		{name: "a row with no claim member", payload: `{"role":"tester","from":"testing","to":"awaiting_children","reason":"` +
-			endedByTheWait.Reason + `"}`, step: keyed, want: own},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := context.Background()
-			pool := isolatedOutboxPool(t)
-			records := record.NewStore()
-			waited := time.Now().UTC().Add(-time.Minute)
-			putOutboxIssue(t, pool, records, record.Issue{Key: issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Project: "LEGION", Tree: issue, Title: "Workflow", Phase: phase.AwaitingChildren, Generation: 1, Status: "in_progress",
-				ChildrenWaitedAt: &waited, ChildrenWait: &record.ChildrenWait{Start: phase.Testing,
-					Task: "Continue Workflow. Issue: LEGION-208. Phase: testing.", Reason: endedByTheWait.Reason, Since: waited}})
-			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				return records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue, Role: claim.RoleTester, Claim: tc.step, StepTask: "t", StepPlace: 2, Entry: 2})
-			}); err != nil {
-				t.Fatalf("name %s on the tester's step: %v", tc.step, err)
-			}
-			publisher := &outboxPublisher{}
-			runner := &outbox{project: "legion", pool: pool, records: records, notices: publisher, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-			row := record.OutboxRow{ID: 61, Issue: issue, Kind: record.OutboxKindPhaseEnded, NextAt: time.Now(), CreatedAt: time.Now(),
-				Payload: json.RawMessage(tc.payload)}
-			if err := runner.execute(ctx, row); err != nil {
-				t.Fatalf("run the phase-ended message: %v", err)
-			}
-			topic := notify.RoleTopicPrefix + string(tc.want)
-			if published := publisher.publishes(); len(published) != 1 || published[0].topic != topic ||
-				published[0].message != endedByTheWait.Message(issue) {
-				t.Fatalf("the phase-ended message was published as %+v, want the tester's message on %s", published, topic)
 			}
 		})
 	}

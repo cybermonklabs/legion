@@ -106,6 +106,15 @@ theorem taskOf_view {a b : List Task} (h : a.map selfView = b.map selfView) (id 
     simp only [selfView, Prod.mk.injEq] at this
     exact this.2.2.2.2
 
+/-- What a task that implements attests at a place: itself, at an attesting step place not before its last
+implementation, on a plan that attests (`Attest.lean:118-125`). -/
+theorem attested_impl {s : State} {u : Task} {p : Int64} (himp : implements u = true) :
+    attestedInputs s u p = (if !s.attests then [] else if !(stepAt u p).2 || !(stepAt u p).1.attests then []
+      else if p < lastImplementation u then [] else [u.id]) := by
+  unfold attestedInputs
+  rcases stepAt u p with ⟨step, ok⟩
+  simp [himp]
+
 /-- `SelfCovered` reads the plan's attests, the evidence and each task's id, needs, line, state and passed head. -/
 theorem selfCovered_congr {s s' : State} (ha : s'.attests = s.attests) (he : s'.evidence = s.evidence)
     (hv : s'.tasks.map selfView = s.tasks.map selfView) (h : SelfCovered s) : SelfCovered s' := by
@@ -116,16 +125,18 @@ theorem selfCovered_congr {s s' : State} (ha : s'.attests = s.attests) (he : s'.
   have hvj : selfView s'.tasks[j] = selfView s.tasks[j] := by
     have := getD_view hv j
     simpa [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj, List.getElem?_eq_getElem hj'] using this
-  have hsh : DoneOnly.shape s'.tasks[j] = DoneOnly.shape s.tasks[j] := by
-    simp only [selfView, Prod.mk.injEq] at hvj
-    simp [DoneOnly.shape, hvj.1, hvj.2.1, hvj.2.2.1]
   simp only [selfView, Prod.mk.injEq] at hvj
   obtain ⟨hid', -, hline, hst, -⟩ := hvj
-  have hai := DoneOnly.attestedInputs_shape (s := s') (s' := s) ha (shape_of_view hv) hsh (Int64.ofNat (k + 1))
-  rw [hai] at hid
-  have himp' : implements s.tasks[j] = true := by rw [← DoneOnly.implements_shape hsh]; exact himp
+  have hstep : ∀ p, stepAt s'.tasks[j] p = stepAt s.tasks[j] p := fun p => by unfold stepAt; rw [hline]
+  have himp' : implements s.tasks[j] = true := by unfold implements at himp ⊢; rw [← hline]; exact himp
   have hpl' : isStepPlace s.tasks[j] (Int64.ofNat (k + 1)) = true := by
-    rw [← DoneOnly.isStepPlace_shape hsh]; exact hpl
+    unfold isStepPlace at hpl ⊢; rw [← hstep]; exact hpl
+  have hlast : lastImplementation s'.tasks[j] = lastImplementation s.tasks[j] := by
+    unfold lastImplementation; rw [hline]
+  have hai : attestedInputs s' s'.tasks[j] (Int64.ofNat (k + 1)) =
+      attestedInputs s s.tasks[j] (Int64.ofNat (k + 1)) := by
+    rw [attested_impl himp, attested_impl himp', ha, hstep, hlast, hid']
+  rw [hai] at hid
   obtain ⟨h1, h2, h3⟩ := h s.tasks[j] (List.getElem_mem hj') himp' (hst ▸ hp) k (hline ▸ hk) hpl' id hid
   rw [he, hid', taskOf_view hv id]
   exact ⟨h1, h2, h3⟩
@@ -141,15 +152,6 @@ theorem view_set {l : List Task} {i : Nat} {t : Task} (h : selfView t = selfView
       simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (show i < l.length by simpa using h2)]
     rw [h, this]
   · rfl
-
-/-- What a task that implements attests at a place: itself, at an attesting step place not before its last
-implementation, on a plan that attests (`Attest.lean:118-125`). -/
-theorem attested_impl {s : State} {u : Task} {p : Int64} (himp : implements u = true) :
-    attestedInputs s u p = (if !s.attests then [] else if !(stepAt u p).2 || !(stepAt u p).1.attests then []
-      else if p < lastImplementation u then [] else [u.id]) := by
-  unfold attestedInputs
-  rcases stepAt u p with ⟨step, ok⟩
-  simp [himp]
 
 theorem mem_attested_impl {s : State} {u : Task} {p : Int64} {id : String} (himp : implements u = true)
     (h : id ∈ attestedInputs s u p) : id = u.id := by
@@ -336,7 +338,7 @@ theorem write_selfCovered {s s' : State} (hw : ModelledWrite s s') (hN : (s'.tas
     exact absurd hp (by decide)
   | firstPlan s' hr =>
     intro t ht _ hp
-    rw [(hr.2.1 t ht).1.1] at hp
+    rw [(hr.2.1 t ht).1] at hp
     exact absurd hp (by decide)
   | runStarted s' hr =>
     intro t ht _ hp

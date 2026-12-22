@@ -523,8 +523,10 @@ func TestFinishFencedStartsWeighsAHeldStartOfAPlanOfOneTaskAgainstItsStoredClaim
 }
 
 // putTwoImplementerTasks writes key's plan at generation 1 of two tasks, a and b, each running at
-// its step 1, an implementer's step of an agent of its own, impl-a's and impl-b's, as plan rows
-// written through the store. It answers the two agents' claim tokens.
+// its step 1, an implementer's step of an agent of its own, impl-a's and impl-b's, and z, needing a
+// and b and never started, the plan's one task that no task needs, as intake requires
+// (record.HoldPlanSinks), as plan rows written through the store. It answers the two agents' claim
+// tokens.
 func putTwoImplementerTasks(t *testing.T, pool *pgxpool.Pool, key string) (claim.Token, claim.Token) {
 	t.Helper()
 	implA, implB := agentToken(t, key, "impl-a"), agentToken(t, key, "impl-b")
@@ -540,6 +542,9 @@ func putTwoImplementerTasks(t *testing.T, pool *pgxpool.Pool, key string) (claim
 				record.PlanStep{Issue: key, Generation: 1, Task: task, Position: 1, Role: "implementer", Type: "implementation", Agent: claim.Agent("impl-" + task)},
 				record.PlanStep{Issue: key, Generation: 1, Task: task, Position: 2, Role: "tester", Type: "testing", Agent: claim.Agent("test-" + task)})
 		}
+		tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: "z", PlanVersion: 1, BlockText: "Do z.",
+			State: record.TaskWaiting, Needs: []string{"a", "b"}})
+		steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "z", Position: 1, Role: "reviewer", Type: "review", Agent: "review-z"})
 		if err := record.NewStore().DeletePlan(t.Context(), tx, key, 1); err != nil {
 			t.Fatal(err)
 		}
@@ -687,7 +692,7 @@ func TestAPromotionStartsTheAgentOfEachTasksStepOfOneRole(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if err := admission.startMidPhaseMembers(ctx, tx, root, issues, nil, false, fixedNow); err != nil {
+		if err := admission.startMidPhaseMembers(ctx, tx, root, issues, false, fixedNow); err != nil {
 			return err
 		}
 		return admission.SettleFact(ctx, tx)
@@ -750,9 +755,19 @@ func TestAPromotionStartsAStepItsPlanNamesNoAgentForOnTheRolesOwnClaim(t *testin
 			tasks = append(tasks, record.PlanTask{Issue: member, Generation: 1, Task: task, PlanVersion: 1, BlockText: "Do " + task + ".",
 				State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
 		}
+		// z, needing a and b and never started, is the plan's one task that no task needs, as
+		// intake requires (record.HoldPlanSinks).
+		tasks = append(tasks, record.PlanTask{Issue: member, Generation: 1, Task: "z", PlanVersion: 1, BlockText: "Do z.",
+			State: record.TaskWaiting, Needs: []string{"a", "b"}})
 		steps = append(steps,
 			record.PlanStep{Issue: member, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "impl-a"},
-			record.PlanStep{Issue: member, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation"})
+			record.PlanStep{Issue: member, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation"},
+			record.PlanStep{Issue: member, Generation: 1, Task: "z", Position: 1, Role: "reviewer", Type: "review", Agent: "review-z"})
+		// The seed's own plan goes first, as putTwoImplementerTasks does, so z stays the one task
+		// that no task needs.
+		if err := records.DeletePlan(t.Context(), tx, member, 1); err != nil {
+			t.Fatal(err)
+		}
 		if err := records.PutPlan(context.Background(), tx, v, tasks, steps); err != nil {
 			t.Fatalf("seed the plan of %s: %v", member, err)
 		}
@@ -771,7 +786,7 @@ func TestAPromotionStartsAStepItsPlanNamesNoAgentForOnTheRolesOwnClaim(t *testin
 		if err != nil {
 			return err
 		}
-		if err := admission.startMidPhaseMembers(ctx, tx, root, issues, nil, false, fixedNow); err != nil {
+		if err := admission.startMidPhaseMembers(ctx, tx, root, issues, false, fixedNow); err != nil {
 			return err
 		}
 		return admission.SettleFact(ctx, tx)
@@ -836,10 +851,8 @@ func TestAdmissionFencesHeldStartsAgainstTheirOwnTaskPhase(t *testing.T) {
 	}
 }
 
-// A task's start survives the repair of held starts (finishFencedStarts) while its sibling's start
-// is held by the issue's wait on its open child: the issue's tasks a and b stand at their testing
-// step, a's start of testing held by the wait, whose owner a is (record.ChildrenWait.Owner, read
-// from the store), and b's testing start queued. The repair keeps b's start and the wait on a's.
+// The repair of queued starts must not cancel b's start while the database still holds a legacy
+// wait on a's start. The admission pass reconciles that wait separately.
 func TestAdmissionKeepsATasksStartWhileItsSiblingWaitsForChildren(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
