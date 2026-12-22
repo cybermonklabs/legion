@@ -1350,13 +1350,13 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
 
   await page.keyboard.press("Enter");
   await expect(opened).toBeVisible();
-  const menu = await openCardHeadMore(page);
+  const readingMenu = await openCardHeadMore(page);
   await expect(readingMore).toHaveAttribute("aria-expanded", "true");
-  const openPage = menu.getByRole("menuitem", { exact: true, name: "Open page" });
+  const openPage = readingMenu.getByRole("menuitem", { exact: true, name: "Open page" });
   await openPage.focus();
   await expect(openPage).toBeFocused();
   await page.keyboard.press("Escape");
-  await expect(menu).toBeHidden();
+  await expect(readingMenu).toBeHidden();
   await expect(readingMore, "Escape closes More and returns focus to its trigger").toBeFocused();
   await expect(readingMore).toHaveAttribute("aria-expanded", "false");
   await page.keyboard.press("Escape");

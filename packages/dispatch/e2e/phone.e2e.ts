@@ -1001,12 +1001,12 @@ test("a long name ends in an ellipsis wherever a link or control truncates it @p
       name: longTitle,
     });
     // Unlike a short title link, the opened card's byline wraps the complete author name.
-    const name = authorChip.getByText(longTitle, { exact: true });
-    await expect(name).toBeVisible();
-    await assertWhole(name);
-    const wrapped = await name.evaluate((element) => {
+    const authorName = authorChip.getByText(longTitle, { exact: true });
+    await expect(authorName).toBeVisible();
+    await assertWhole(authorName);
+    const wrapped = await authorName.evaluate((element) => {
       const card = element.closest("[data-ask-card]")?.getBoundingClientRect();
-      const range = document.createRange();
+      const range = element.ownerDocument.createRange();
       range.selectNodeContents(element);
       const words = [...range.getClientRects()].filter((rect) => rect.width > 0);
       return {
@@ -1018,7 +1018,7 @@ test("a long name ends in an ellipsis wherever a link or control truncates it @p
     });
     expect(wrapped.fits, "the whole author name fits inside the card").toBe(true);
     expect(wrapped.lines, "the long author name wraps").toBeGreaterThan(1);
-    await expect.soft(name).toHaveAttribute("title", `${longTitle} · e2e-long-title`);
+    await expect.soft(authorName).toHaveAttribute("title", `${longTitle} · e2e-long-title`);
 
     await navigateInApp(page, `/issues/${issue.key}`);
     // The issue's links and its message route are rows of the header's Details, which the reader
