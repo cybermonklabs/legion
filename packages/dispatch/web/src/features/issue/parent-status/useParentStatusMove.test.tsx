@@ -23,16 +23,16 @@ import {
   type StatusChangeAnswerer,
 } from "./status-change-fixtures";
 import {
-  issueHasParentOrOpenChild,
+  cardClosesOverOpenChild,
+  issueClosesOverOpenChild,
   type ParentStatusMove,
   type StatusMove,
   type StatusMoveEnd,
   useParentStatusMove,
 } from "./useParentStatusMove";
 
-// The page's state table of the parent-status question (INFRA-4731's plan, "Lists named before
-// code"): each row is one state and one event. The route's answers are the ones the real server
-// wrote (`status-change-fixtures.ts`): ACME-4 closed with a child in work (`conflict`), its
+// The page's state table of the parent-status question: each row is one state and one event.
+// The answers come from the real server (`status-change-fixtures.ts`): ACME-4 closed over an open child (`conflict`), its
 // `include_children` dry run (`dry-run`), and so on.
 
 /** Which request of the route `input` is: the dry run of the move itself, the dry run of one
@@ -42,9 +42,7 @@ function requestOf(input: StatusChangeInput): string {
     ? "include_children"
     : input.unlink_children
       ? "unlink_children"
-      : input.include_parent
-        ? "include_parent"
-        : "no option";
+      : "no option";
   return `${input.dry_run === true ? "dry run" : "write"} of ${input.status} with ${option}`;
 }
 
@@ -126,20 +124,20 @@ function renderSurface() {
   return { client, hook, navigate, start, unmount: view.unmount };
 }
 
-/** ACME-4, which has a child in work, picked for `done`. */
+/** ACME-4, which has an open child, picked for `done`. */
 function closeAcme4(patch = mock(() => {})): StatusMove & { patch: typeof patch } {
-  return { key: "ACME-4", patch, related: true, status: "done" };
+  return { key: "ACME-4", patch, refusable: true, status: "done" };
 }
 
 const pendingStatus = () => screen.getByRole("status", { name: "Pending status" });
 const question = () => screen.getByRole("dialog", { name: "Move ACME-4 to Done?" });
 const choice = (name: string) => within(question()).getByRole("button", { name });
 
-test("idle: a status picked for an issue with no parent and no open child sends the PATCH as today, and no dry run", async () => {
+test("idle: a status the page knows the rule cannot refuse sends the PATCH as today, and no dry run", async () => {
   const statusChanges = answerStatusChanges();
   const surface = renderSurface();
   try {
-    const move = { ...closeAcme4(), related: false };
+    const move = { ...closeAcme4(), refusable: false };
     const { ended } = await surface.start(move);
     expect(await ended).toEqual({ kind: "patched" });
     expect(move.patch).toHaveBeenCalledTimes(1);
@@ -149,7 +147,7 @@ test("idle: a status picked for an issue with no parent and no open child sends 
   }
 });
 
-test("idle: a status picked for an issue with a parent or an open child shows it as pending and sends the dry run", async () => {
+test("idle: a close of an issue with an open child shows it as pending and sends the dry run", async () => {
   const statusChanges = answerBy({ "dry run of done with no option": never });
   const surface = renderSurface();
   try {
@@ -204,12 +202,10 @@ test("checking: the dry run answers 409 PARENT_STATUS_CONFLICT, and the dialog l
         .getAllByRole("listitem")
         .map((item) => item.textContent)
     ).toEqual(["ACME-5 Child in work (child, Todo)"]);
-    // A listed child offers the children's two choices, and no parent's.
+    expect(question()).toHaveTextContent("A closed issue has no open issue below it.");
+    // A listed child offers the children's two choices.
     expect(choice("Move them with it")).toBeDisabled();
     expect(choice("Unlink them")).toBeDisabled();
-    expect(
-      within(question()).queryByRole("button", { name: "Move the parents into work too" })
-    ).not.toBeInTheDocument();
     expect(requests(statusChanges)).toEqual([
       "dry run of done with no option",
       "dry run of done with include_children",
@@ -222,36 +218,43 @@ test("checking: the dry run answers 409 PARENT_STATUS_CONFLICT, and the dialog l
   }
 });
 
-// The recorded conflicts all name a child, so the parent's case is the recorded conflict with its
-// one issue named as the parent instead (the epic of `changed.json`, on the backlog).
-test("checking: a 409 that names the parent offers to move the parents into work too", async () => {
+// The recorded conflicts all name a child, so an issue below a closed child is the recorded
+// conflict with a second issue beside its child: ACME-6, open under ACME-4's closed child ACME-7.
+test("checking: a 409 that names an issue below a closed child lists it as below the issue, and offers Move them with it alone", async () => {
   const conflict = fixtureRefusal("conflict");
-  const parentConflict = new ApiError(409, {
+  const below = new ApiError(409, {
     changed: [],
     code: conflict.code,
     error: conflict.message,
     issues: [
-      { key: "ACME-1", relation: "parent", status: "backlog", title: "Epic on the backlog" },
+      ...(conflict.issues ?? []),
+      { key: "ACME-6", relation: "descendant", status: "todo", title: "Open grandchild" },
     ],
   });
   const statusChanges = answerBy({
-    "dry run of in_progress with no option": refuse(parentConflict),
-    "dry run of in_progress with include_parent": async () => fixtureAnswer("changed"),
+    "dry run of done with no option": refuse(below),
+    "dry run of done with include_children": async () => fixtureAnswer("dry-run"),
   });
   const surface = renderSurface();
   try {
-    await surface.start({ key: "ACME-2", patch: () => {}, related: true, status: "in_progress" });
-    const dialog = screen.getByRole("dialog", { name: "Move ACME-2 to In progress?" });
+    await surface.start(closeAcme4());
+    const listed = within(question()).getByRole("list", { name: "Issues that stop this change" });
     expect(
-      within(dialog).getByRole("button", { name: "Move the parents into work too" })
-    ).toBeEnabled();
+      within(listed)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent)
+    ).toEqual([
+      "ACME-5 Child in work (child, Todo)",
+      "ACME-6 Open grandchild (below ACME-4, Todo)",
+    ]);
+    // Unlinking ACME-4's open children leaves ACME-6 below it, so only Move them with it is offered.
+    await waitFor(() => expect(choice("Move them with it")).toBeEnabled());
     expect(
-      within(dialog).queryByRole("button", { name: "Move them with it" })
+      within(question()).queryByRole("button", { name: "Unlink them" })
     ).not.toBeInTheDocument();
-    expect(within(dialog).queryByRole("button", { name: "Unlink them" })).not.toBeInTheDocument();
     expect(requests(statusChanges)).toEqual([
-      "dry run of in_progress with no option",
-      "dry run of in_progress with include_parent",
+      "dry run of done with no option",
+      "dry run of done with include_children",
     ]);
   } finally {
     surface.unmount();
@@ -328,8 +331,8 @@ test("checking: the dry run answers no route after the client's retries, so noth
   }
 });
 
-/** ACME-4 as the issue page reads it: under no parent, with ACME-5, a child in work. */
-const acme4WithChildInWork: Pick<IssueDetails, "children" | "parent"> = {
+/** ACME-4 as the issue page reads it: with ACME-5, an open child. */
+const acme4WithOpenChild: Pick<IssueDetails, "children"> = {
   children: [
     {
       active_at: "2026-09-09T00:00:00Z",
@@ -342,26 +345,69 @@ const acme4WithChildInWork: Pick<IssueDetails, "children" | "parent"> = {
       title: "Child in work",
     },
   ],
-  parent: null,
 };
 
+// Only a close can be refused now (a closed issue has no open issue below it), so the page sends
+// the dry run only for a close of an issue it knows has an open child. Any other status, and a
+// close of an issue whose children are all done, goes straight to the PATCH: a refusal the page
+// could not foresee, of an open issue below a closed child, still opens the question (`ask`).
+test("idle: only a close of an issue with an open child is one the page checks first", () => {
+  const children = (status: string) =>
+    (acme4WithOpenChild.children ?? []).map((child) => ({ ...child, status }));
+  const counted = (done: number, total: number) => ({
+    progress: { children: { done, total }, tasks: null },
+  });
+  expect({
+    issue: {
+      "close over an open child": issueClosesOverOpenChild(acme4WithOpenChild, "done"),
+      "backlog over an open child": issueClosesOverOpenChild(acme4WithOpenChild, "backlog"),
+      "in progress over an open child": issueClosesOverOpenChild(acme4WithOpenChild, "in_progress"),
+      "close over a done child": issueClosesOverOpenChild({ children: children("done") }, "done"),
+      "close with no child": issueClosesOverOpenChild({ children: [] }, "done"),
+    },
+    card: {
+      "close over an open child": cardClosesOverOpenChild(counted(0, 1), "done"),
+      "backlog over an open child": cardClosesOverOpenChild(counted(0, 1), "backlog"),
+      "close over a done child": cardClosesOverOpenChild(counted(1, 1), "done"),
+      "close with no count": cardClosesOverOpenChild(
+        { progress: { children: null, tasks: null } },
+        "done"
+      ),
+    },
+  }).toEqual({
+    issue: {
+      "close over an open child": true,
+      "backlog over an open child": false,
+      "in progress over an open child": false,
+      "close over a done child": false,
+      "close with no child": false,
+    },
+    card: {
+      "close over an open child": true,
+      "backlog over an open child": false,
+      "close over a done child": false,
+      "close with no count": false,
+    },
+  });
+});
+
 /** The issue page's Close of ACME-4, as the page makes it: it reads the issue from the cache, which
- *  an event of the issue refreshes, and takes whether it has a parent or an open child from that
- *  read at the press (`issueHasParentOrOpenChild`). */
+ *  an event of the issue refreshes, and takes whether the close meets an open child from that read
+ *  at the press (`issueClosesOverOpenChild`). */
 function CloseFromTheCache({ patch }: { patch: () => void }): ReactNode {
   const parentStatus = useParentStatusMove();
   // The test writes the issue into the cache as its read and its event would; nothing fetches it.
-  const issue = useQuery<Pick<IssueDetails, "children" | "parent">>({
+  const issue = useQuery<Pick<IssueDetails, "children">>({
     queryFn: skipToken,
     queryKey: ["issue", "ACME-4"],
   }).data;
   if (issue === undefined) return null;
-  const related = issueHasParentOrOpenChild(issue);
+  const refusable = issueClosesOverOpenChild(issue, "done");
   return (
     <>
-      <output aria-label="Parent or open child">{related ? "yes" : "no"}</output>
+      <output aria-label="Closes over an open child">{refusable ? "yes" : "no"}</output>
       <button
-        onClick={() => void parentStatus.move({ key: "ACME-4", patch, related, status: "done" })}
+        onClick={() => void parentStatus.move({ key: "ACME-4", patch, refusable, status: "done" })}
         type="button"
       >
         Close ACME-4
@@ -373,7 +419,7 @@ function CloseFromTheCache({ patch }: { patch: () => void }): ReactNode {
   );
 }
 
-// The page knew ACME-4 had a child in work, so the close sent the dry run. While it is out, the
+// The page knew ACME-4 had an open child, so the close sent the dry run. While it is out, the
 // issue's event shows the child done, which would let a press made now go straight to the PATCH.
 // The move in flight still goes as its dry run answers: the answer, not the page's read, decides.
 test("checking: a live event changes the issue, and the dry run's answer is still used", async () => {
@@ -387,7 +433,7 @@ test("checking: a live event changes the issue, and the dry run's answer is stil
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-  client.setQueryData(["issue", "ACME-4"], acme4WithChildInWork);
+  client.setQueryData(["issue", "ACME-4"], acme4WithOpenChild);
   const patch = mock(() => {});
   const user = userEvent.setup();
   const view = render(
@@ -399,21 +445,21 @@ test("checking: a live event changes the issue, and the dry run's answer is stil
       </QueryClientProvider>
     </MemoryRouter>
   );
-  const related = () => screen.getByRole("status", { name: "Parent or open child" });
+  const refusable = () => screen.getByRole("status", { name: "Closes over an open child" });
   try {
     await user.click(screen.getByRole("button", { name: "Close ACME-4" }));
     expect(requests(statusChanges)).toEqual(["dry run of done with no option"]);
     // The issue's event refreshes what the page reads of it: its child is done now.
     act(() => {
       client.setQueryData(["issue", "ACME-4"], {
-        ...acme4WithChildInWork,
-        children: (acme4WithChildInWork.children ?? []).map((child) => ({
+        ...acme4WithOpenChild,
+        children: (acme4WithOpenChild.children ?? []).map((child) => ({
           ...child,
           status: "done",
         })),
       });
     });
-    expect(related()).toHaveTextContent("no");
+    expect(refusable()).toHaveTextContent("no");
     await act(async () => {
       held.reject(fixtureRefusal("conflict"));
       await settle();
@@ -712,10 +758,11 @@ test("writing: answered 200, the question closes and each changed issue and the 
     expect(await ended).toEqual({ answer, kind: "changed" });
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(pendingStatus()).toHaveTextContent("");
+    // Each issue the recorded answer names as changed is read again, then the issue lists.
+    const changed = (answer.changed ?? []).map(({ key }) => ["issue", key]);
+    expect(changed).not.toEqual([]);
     expect(invalidated.mock.calls.map(([filters]) => filters?.queryKey)).toEqual([
-      ["issue", "ACME-1"],
-      ["issue", "ACME-3"],
-      ["issue", "ACME-2"],
+      ...changed,
       ["issues"],
     ]);
   } finally {
@@ -816,30 +863,28 @@ test("idle: a PATCH answered 409 PARENT_STATUS_CONFLICT opens the question as a 
 
 // The issue page takes a second pick while the first is out, as it takes one while a write is out
 // (its select is never disabled), so the hook drops none: the second shows at once and goes once
-// the first has made its write, in the order the two came.
+// the first has made its write, in the order the two came. The second is one the rule cannot
+// refuse, so it waits for the first's check and sends no dry run of its own.
 test("checking: a second move while one is checking shows at once, and goes once the first has made its write", async () => {
   const first = Promise.withResolvers<StatusChangeAnswer>();
   const statusChanges = answerBy({
     "dry run of done with no option": () => first.promise,
-    "dry run of backlog with no option": async () => fixtureAnswer("dry-run"),
   });
   const surface = renderSurface();
   try {
     const closing = closeAcme4();
     const { ended: closed } = await surface.start(closing);
-    const shelving = { ...closeAcme4(), status: "backlog" };
+    const shelving = { ...closeAcme4(), refusable: false, status: "backlog" };
     const { ended: shelved } = await surface.start(shelving);
     expect(pendingStatus()).toHaveTextContent("backlog");
     expect(requests(statusChanges)).toEqual(["dry run of done with no option"]);
+    expect(shelving.patch).not.toHaveBeenCalled();
     await act(async () => {
       first.resolve(fixtureAnswer("dry-run"));
       expect(await closed).toEqual({ kind: "patched" });
       expect(await shelved).toEqual({ kind: "patched" });
     });
-    expect(requests(statusChanges)).toEqual([
-      "dry run of done with no option",
-      "dry run of backlog with no option",
-    ]);
+    expect(requests(statusChanges)).toEqual(["dry run of done with no option"]);
     expect(closing.patch.mock.invocationCallOrder[0]).toBeLessThan(
       shelving.patch.mock.invocationCallOrder[0] ?? 0
     );

@@ -372,7 +372,8 @@ func TestARestartOfATaskStoppedInMergingThatWaitsForANeedEndsItsRetro(t *testing
 
 	needing := givenTask(t, "Build the widget.", "implementer", "reviewer")
 	needing.Needs = []string{"c"}
-	needed := plan.Task{ID: "c", Text: "Build the base.", Steps: []plan.Step{{Role: "implementer", Key: "c"}}}
+	// c's own tester attests its work: the workflow refuses a new task no step attests.
+	needed := plan.Task{ID: "c", Text: "Build the base.", Steps: []plan.Step{{Role: "implementer", Key: "c"}, {Role: "tester", Key: "c"}}}
 	mustTake(t, "version 2", r.apply(planID(key, gen, 2), ownersPlan(t, key, gen, 2, needed, needing)))
 	if a := tasksOf(t, r.pool, r.engine, key)["a"]; a.State != record.TaskWaiting || a.Place != (record.TaskPlace{}) {
 		t.Fatalf("task a after version 2 = %+v, want it waiting at no act for c", a)
@@ -409,11 +410,12 @@ func TestALaterVersionRemovingATaskStoppedInMergingEndsItsRetro(t *testing.T) {
 }
 
 // mergeMoved is version 2 of LEGION-208's plan: task a as version 1 gave it, and task d, which
-// needs it, so d is the task that merges and a merges no more.
+// needs it, so d is the task that merges and a merges no more. d's own tester attests its work,
+// since the workflow refuses a new task no step attests.
 func mergeMoved(t *testing.T, key string, gen uint64) intake.PlanGiven {
 	t.Helper()
 	kept := givenTask(t, "Build the widget.", "implementer", "reviewer")
-	needing := plan.Task{ID: "d", Text: "Document the widget.", Needs: []string{"a"}, Steps: []plan.Step{{Role: "implementer", Key: "d"}}}
+	needing := plan.Task{ID: "d", Text: "Document the widget.", Needs: []string{"a"}, Steps: []plan.Step{{Role: "implementer", Key: "d"}, {Role: "tester", Key: "d"}}}
 	return ownersPlan(t, key, gen, 2, kept, needing)
 }
 

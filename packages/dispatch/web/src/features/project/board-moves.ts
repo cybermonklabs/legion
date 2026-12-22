@@ -5,7 +5,7 @@ import { ApiError, issuePatchRequest } from "../../api/client";
 import { boardMoveMutationKey, projectIssuesQueryKey } from "../../api/queries";
 import type { Issue, IssueSummary, StatusChangeAnswer, UpdateIssueInput } from "../../api/types";
 import {
-  cardHasParentOrOpenChild,
+  cardClosesOverOpenChild,
   isParentStatusConflict,
   type ParentStatusQuestion,
   useParentStatusMove,
@@ -36,15 +36,10 @@ type MoveWrite = (variables: BoardMoveVariables) => Promise<Issue | null>;
 
 /** What a move tells its caller as it goes, so focus can follow a keyboard move or a drag. */
 interface MoveListener {
-  /** Told each time the move places its card: in the call itself, before its PATCH goes out, for
-   *  a card the board knows no parent or open child of (`cardHasParentOrOpenChild`), and at once
-   *  for a move that leaves the card where it is; once the rule's dry run answered that it asks
-   *  nothing; and once a choice of the rule's question landed, with each other issue that choice
-   *  moved already in its cell. A move that ends with its card not placed - kept, cancelled, or
-   *  refused before it was placed - does not tell it. */
+  /** Called when the board places the card, including a move that leaves the card in its cell.
+   *  A canceled move or a refusal before placement does not call it. */
   readonly placed: () => void;
-  /** Told when a refusal puts a placed card back where the page last read it, before the board
-   *  draws it there. */
+  /** Called before the rollback renders, while the moved card can still hold focus. */
   readonly restored: () => void;
 }
 
@@ -94,16 +89,10 @@ function withStatusChange(
  * refetches it, and says so: a stale rank (`RANK_INPUT`, the neighbours moved under the drag)
  * gets `staleBoardMessage`; anything else the server's message.
  *
- * A move of a card's status that Dispatch's rule could refuse - the card has a parent or an open
- * child (`cardHasParentOrOpenChild`) - asks first (`useParentStatusMove`). It takes its turn in
- * the same scope, so a later drop waits behind it, and the card stays where it is until the
- * person confirms. Where the dry run answers that the rule asks nothing, the move goes as above.
- * Where the rule would refuse it, the board asks the question (`question`), and a choice confirmed
- * sends the status change with that option, then a PATCH of the card's place (`rank`, and
- * `priority` for a lane move), and only then is the card placed. That PATCH's refusal leaves the
- * status as Dispatch changed it. A move of a card the board knew no parent or open child of that
- * Dispatch refuses under the rule asks the same question. A move tells its caller each time it
- * places the card, and each time a refusal puts it back (`MoveListener`).
+ * A close over a known open child checks first and holds the move's turn while it asks.
+ * If the board cannot see an open issue below a closed child, a refused PATCH opens the same
+ * question. A confirmed choice writes the status first; a refusal of the separate rank or
+ * priority PATCH cannot undo it.
  *
  * With filters active, `labels` names the query the board actually renders (the same key the
  * List shares), so the optimistic write, rollback and refetch hit the list on screen; a
@@ -255,7 +244,7 @@ export function useBoardMoves(
     },
     [ask, placeAfterChange]
   );
-  /** A move of the status of a card with a parent or an open child, inside the board's scope. */
+  /** A close of a card with an open child, inside the board's scope. */
   const checked = useCallback(
     async (key: string, status: string, plan: MovePlan, listener?: MoveListener) => {
       const end = await move({
@@ -265,7 +254,7 @@ export function useBoardMoves(
           void refetch(landed);
           if (isParentStatusConflict(refusal)) await asked(key, status, plan, refusal, listener);
         },
-        related: true,
+        refusable: true,
         status,
       });
       if (end.kind === "refused") setError(moveFailure(end.refusal, key));
@@ -288,7 +277,7 @@ export function useBoardMoves(
       // The status the move writes, where it moves the card to another column.
       const status = moved.input.status ?? undefined;
       const card = previous?.find((issue) => issue.key === key);
-      if (status !== undefined && card !== undefined && cardHasParentOrOpenChild(card)) {
+      if (status !== undefined && card !== undefined && cardClosesOverOpenChild(card, status)) {
         await inScope(() => checked(key, status, plan, listener));
         return;
       }

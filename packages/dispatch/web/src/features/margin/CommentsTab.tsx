@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useMemo } from "react";
+import { memo, type ReactNode, useCallback, useMemo } from "react";
 
 import type { Ask } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
@@ -213,7 +213,7 @@ export function MarginKeptDrafts({
   );
 }
 
-export function MarginAskCard({
+export const MarginAskCard = memo(function MarginAskCard({
   artifactSlug,
   ask,
   owner,
@@ -246,7 +246,7 @@ export function MarginAskCard({
       </MarginReadTogether>
     </div>
   );
-}
+});
 
 export function CommentsTab({
   actionFailure,

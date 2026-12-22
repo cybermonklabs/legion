@@ -12,7 +12,7 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../../theme/shell-classes";
-import { IN_WORK_STATUSES, statusText } from "../../project/board-model";
+import { statusText } from "../../project/board-model";
 import { useCloseOnNavigation, useDialog } from "../../shell/useDialog";
 import type {
   ParentStatusChoice,
@@ -23,28 +23,17 @@ import type {
 /** What each choice's button says. */
 const CHOICE_LABELS: Readonly<Record<ParentStatusOption, string>> = {
   include_children: "Move them with it",
-  include_parent: "Move the parents into work too",
   unlink_children: "Unlink them",
 };
 
-/** What each choice does, in a sentence under its button. Move them with it moves only the open
- *  issues whose status is in another group than `status` (not started, in work, done): an open
- *  issue is either not started or in work. */
+/** What each choice does, in a sentence under its button. Only a close is refused, so Move them
+ *  with it closes each open issue below `key` with it. */
 function choiceSentence(option: ParentStatusOption, key: string, status: string): string {
   switch (option) {
-    case "include_children": {
-      const which =
-        status === "done"
-          ? ""
-          : IN_WORK_STATUSES.has(status)
-            ? " that is not in work"
-            : " that is in work";
-      return `Dispatch moves each open issue under ${key}${which} to ${statusText(status)} too.`;
-    }
+    case "include_children":
+      return `Dispatch moves each open issue below ${key} to ${statusText(status)} too.`;
     case "unlink_children":
       return `Dispatch removes ${key} as the parent of each open child. Each child keeps its status.`;
-    case "include_parent":
-      return `Dispatch moves each parent of ${key} that is not in work to ${statusText("in_progress")}.`;
   }
 }
 
@@ -131,15 +120,15 @@ export function ParentStatusDialog({ question }: { question: ParentStatusQuestio
         >
           <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>{title}</h2>
           <p className={`text-sm ${textSecondaryOnSurface}`}>
-            A parent is done only when each child is done. While a child is in work, its parent is
-            in work too. These issues stop this change:
+            A closed issue has no open issue below it. These issues stop this change:
           </p>
           <ul aria-label="Issues that stop this change" className="space-y-1 text-sm">
             {question.issues.map((issue) => (
               <li className={textPrimaryOnSurface} key={issue.key}>
                 <span className="font-semibold">{issue.key}</span> {issue.title}{" "}
                 <span className={textMutedOnSurface}>
-                  ({issue.relation}, {statusText(issue.status)})
+                  ({issue.relation === "descendant" ? `below ${question.key}` : issue.relation},{" "}
+                  {statusText(issue.status)})
                 </span>
               </li>
             ))}

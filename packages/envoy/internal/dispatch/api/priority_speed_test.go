@@ -774,11 +774,15 @@ func speedScanAllocs(t *testing.T, corpus speedCorpusShape, query string, argume
 
 // speedLiterals writes a statement's arguments as the list an EXECUTE names after the statement,
 // since an EXECUTE under EXPLAIN takes no bound parameter: a string, a flag, a number, a list of
-// strings, an empty list of numbers and a time are every value the arguments of the reads counted
-// here hold, and any other stops the test rather than be written wrong. Each is written as pgx
-// sends it: a nil list of strings and a nil time as null, as GET /api/v2/issues sends the keys of
-// no ref= (issueListFiltersV2's $19) and a window it was given no bound of, and an empty list as
-// '{}'. A statement that takes no argument is named with no list.
+// strings, an empty list of numbers, a time, a string that may be absent and a JSON document are
+// every value the arguments of the reads counted here hold, and any other stops the test rather
+// than be written wrong. Each is written as pgx sends it: a nil list of strings, a nil time and a
+// nil string as null, as GET /api/v2/issues sends the keys of no ref= (issueListFiltersV2's $19)
+// and a window it was given no bound of, and the read of the caller's projects the person of a
+// caller who is none (access.Resolve, VisibleProjectsSQL's $1); an empty list as '{}'; and a
+// document as its text, as the read of a reference's target sends the credential its visibility
+// casts to jsonb (refs.VisibilityArg), where bytes that are no JSON document stop the test. A
+// statement that takes no argument is named with no list.
 func speedLiterals(t *testing.T, arguments []any) string {
 	t.Helper()
 	if len(arguments) == 0 {
@@ -813,6 +817,17 @@ func speedLiterals(t *testing.T, arguments []any) string {
 				t.Fatalf("write %v as a literal: only the empty list is written", value)
 			}
 			literals = append(literals, "'{}'")
+		case *string:
+			if value == nil {
+				literals = append(literals, "null")
+				continue
+			}
+			literals = append(literals, quote(*value))
+		case []byte:
+			if !json.Valid(value) {
+				t.Fatalf("write %q as a literal: only a JSON document is written", value)
+			}
+			literals = append(literals, quote(string(value)))
 		case *time.Time:
 			if value == nil {
 				literals = append(literals, "null")

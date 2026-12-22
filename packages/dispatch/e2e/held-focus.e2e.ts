@@ -43,7 +43,7 @@ import {
   setPendingCredentialRequests,
 } from "./fake-broker-helpers";
 import { seedFakeGithub } from "./fake-github-helpers";
-import { listOf, listTrigger, pickFromList } from "./filters";
+import { listOf, listTrigger } from "./filters";
 import {
   afterPress,
   captureControl,
@@ -507,11 +507,7 @@ for (const label of ["Title box", "Spec box", "Create anyway"] as const) {
   });
 }
 
-for (const label of [
-  "Move them with it",
-  "Unlink them",
-  "Move the parents into work too",
-] as const) {
+for (const label of ["Move them with it", "Unlink them"] as const) {
   // SLOW(>=2s): Seed a parent and child and let the status dialog's dry runs finish.
   test(`Parent status choice ${label} keeps keyboard focus during the move`, async ({ page }) => {
     const parent = await seedIssue("Parent of the status move");
@@ -520,20 +516,14 @@ for (const label of [
       project: "CORE",
       title: "Child of the status move",
     });
-    const moveUp = label === "Move the parents into work too";
-    await patchIssue(parent.key, { status: moveUp ? "backlog" : "in_progress" });
-    await patchIssue(child.key, { status: moveUp ? "backlog" : "todo" });
-    const moving = moveUp ? child : parent;
-    await page.goto(`/issues/${moving.key}`);
-    if (moveUp) {
-      await pickFromList(listTrigger(page.getByTestId("issue-state"), "Status"), "In progress");
-    } else {
-      await button(page, "Close issue").press("Enter");
-    }
-    const dialog = page.getByRole("dialog", { name: new RegExp(`^Move ${moving.key} to `) });
+    await patchIssue(parent.key, { status: "in_progress" });
+    await patchIssue(child.key, { status: "todo" });
+    await page.goto(`/issues/${parent.key}`);
+    await button(page, "Close issue").press("Enter");
+    const dialog = page.getByRole("dialog", { name: new RegExp(`^Move ${parent.key} to `) });
     const choice = button(dialog, label);
     await expect(choice, `${label}: dry run leaves the choice ready`).toBeEnabled();
-    await checkPress(choice, label, /Saving/, "POST", issueURL(moving.key, "/status-change"), {
+    await checkPress(choice, label, /Saving/, "POST", issueURL(parent.key, "/status-change"), {
       matches: (request) => request.postDataJSON().dry_run !== true,
     });
   });

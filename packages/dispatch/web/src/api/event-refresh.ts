@@ -2493,19 +2493,41 @@ export function correctedPostAddresses(
  * `dispatch://` and its owner, which could name anything and so is refreshed for rather than
  * missed. An event on neither an issue nor a project document refreshes every names read.
  */
-function namesReadsNaming(event: DispatchEvent): RefreshTarget {
+function namesReadsNaming(event: DispatchEvent): RefreshTarget[] {
   const touched = eventAddresses(event);
   if (touched === undefined) {
-    return { queryKey: ["reference-targets"] };
+    return [{ queryKey: ["reference-targets"] }, prioritiesCiting(() => true)];
   }
   const post = correctedPostAddresses(event);
+  const names = (address: unknown) =>
+    typeof address === "string" &&
+    (!address.startsWith("dispatch://") || touched(address) || post?.(address) === true);
+  return [
+    {
+      queryKey: ["reference-targets"],
+      when: (_data, query) => rowsOf<unknown>(query.queryKey[1]).some(names),
+    },
+    prioritiesCiting(names),
+  ];
+}
+
+/**
+ * Every priorities read (`["priorities"]`) whose descriptions cite an address `names` holds, as
+ * the read answers each reference a description cites (`description_references`, the batched
+ * reference read's answer). The priority page and the priorities table draw each of those titles
+ * from that answer, and the description's editor reads none of them again (`referenceSeed`), so a
+ * change of the words under a cited address reads the priorities again, or the title keeps the
+ * words it had when the page loaded. A read whose descriptions cite nothing the event changes is
+ * not read again.
+ */
+function prioritiesCiting(names: (address: unknown) => boolean): RefreshTarget {
   return {
-    queryKey: ["reference-targets"],
-    when: (_data, query) =>
-      rowsOf<unknown>(query.queryKey[1]).some(
-        (address) =>
-          typeof address === "string" &&
-          (!address.startsWith("dispatch://") || touched(address) || post?.(address) === true)
+    queryKey: ["priorities"],
+    when: (data) =>
+      rowsOf<unknown>(field(data, "priorities")).some((row) =>
+        rowsOf<unknown>(field(row, "description_references")).some((member) =>
+          names(field(member, "ref"))
+        )
       ),
   };
 }
@@ -2600,14 +2622,14 @@ function referenceNameTargets(event: DispatchEvent): RefreshTarget[] {
     case "message.edited":
     case "message.deleted":
     case "issue.closed":
-      return [namesReadsNaming(event)];
+      return namesReadsNaming(event);
     case "issue.updated": {
       const changes = issueChanges(event);
       return changes === undefined ||
         changes.has("title") ||
         changes.has("status") ||
         changes.has("closed_at")
-        ? [namesReadsNaming(event)]
+        ? namesReadsNaming(event)
         : [];
     }
     default:

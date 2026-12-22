@@ -449,10 +449,13 @@ func (w *workflowRuntime) repairCutoverMergers(ctx context.Context) error {
 // transaction of its own under the lock every fact applies under. run runs it before the listing's
 // reconcile, the boot's first admission pass, and before any fact, so each fact's settle ends such
 // a run as an open run, and a fact its agent's request applies waits for that agent's stream
-// first. It queues nothing, and a boot that runs again opens nothing; it logs how many runs it
-// opened when it opened any, once its transaction has committed. It logs too, at every boot and
-// zero included, how many issues stand on a sign-off the backfill could not prove
-// (record.Store.UnprovedSignOffs); the start each owes is named when it is written with no mark.
+// first. A boot that runs again opens nothing; it logs how many runs it opened when it opened any,
+// once its transaction has committed. It logs too, at every boot and zero included, how many
+// issues stand on a sign-off the backfill could not prove (record.Store.UnprovedSignOffs); the
+// start each owes is named when it is written with no mark. In the same transaction it queues the
+// write onto Dispatch of each attestation of an open run that no queued row writes
+// (record.Store.QueueOpenAttestations), so an attestation an earlier release wrote reaches
+// Dispatch without its step running again, and logs how many when it queued any.
 func (w *workflowRuntime) openUncountedRuns(ctx context.Context) error {
 	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
@@ -470,6 +473,13 @@ func (w *workflowRuntime) openUncountedRuns(ctx context.Context) error {
 			return err
 		}
 		pg.OnCommit(ctx, func() { w.log.Info(unprovedSignOffsLine, "count", unproved) })
+		queued, err := w.records.QueueOpenAttestations(ctx, tx, w.dispatchProject)
+		if err != nil {
+			return err
+		}
+		if queued != 0 {
+			pg.OnCommit(ctx, func() { w.log.Info("queued the attestations of open runs onto Dispatch", "count", queued) })
+		}
 		return nil
 	}); err != nil {
 		return fmt.Errorf("open the runs of %s no start of this release counted: %w", w.dispatchProject, err)

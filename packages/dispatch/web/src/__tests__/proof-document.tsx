@@ -16,7 +16,7 @@ import type {
 import type { ComposerAnchor } from "../features/conversation/composer-model";
 import { type DocumentToolbar, ProofDocument } from "../features/doc/ProofDocument";
 import { DocumentRuntime } from "../features/doc/runtime";
-import { MarginProvider, useMargin } from "../features/margin/margin-context";
+import { MarginProvider, useMargin, useMarginHover } from "../features/margin/margin-context";
 import type { MarginOwner, MarkPlacement } from "../features/margin/useMarginItems";
 import { RefPreviewHost } from "../features/refs/RefPreview";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "./document-runtime";
@@ -234,7 +234,7 @@ export function renderProofDocument({
   };
   const onVersionChange = (_version: number | null) => {};
   const MarginProbe = () => {
-    margin.current = useMargin();
+    margin.current = { ...useMargin(), ...useMarginHover() };
     return null;
   };
   const renderDocument = (
