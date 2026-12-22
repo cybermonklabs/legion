@@ -2,14 +2,7 @@ import type { DispatchReadingSurface } from "@legion/contracts";
 import { parseGitHubAddress } from "@legion/contracts/github-addresses";
 import { referenceSpans, trimReference } from "@legion/contracts/reference-spans";
 import { useQuery } from "@tanstack/react-query";
-import {
-  type ReactNode,
-  type RefObject,
-  useContext,
-  useLayoutEffect,
-  useMemo,
-  useState,
-} from "react";
+import { type ReactNode, useContext, useMemo } from "react";
 import { api } from "../../api/client";
 import { dispatchOrigins } from "../../api/origins";
 import { GITHUB } from "../../api/queries";
@@ -150,44 +143,18 @@ function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
 function GitHubUnfurl({
   href,
   path,
-  bodyRoot,
+  bodyHasLink,
 }: {
   href: string;
   path: string;
-  bodyRoot: RefObject<HTMLElement | null> | undefined;
+  bodyHasLink: boolean;
 }): ReactNode {
   const issue = useQuery({
     ...GITHUB,
     queryKey: ["github", path],
     queryFn: async () => (await api.githubRest(path)).json() as Promise<GitHubIssue>,
   });
-  const failedWithoutPreview = issue.isError && issue.data === undefined;
-  const [hasBodyLink, setHasBodyLink] = useState(false);
-  useLayoutEffect(() => {
-    const body = bodyRoot?.current;
-    if (!failedWithoutPreview || body == null) return;
-    const target = new URL(href, body.baseURI).href;
-    const check = () => {
-      for (const link of body.querySelectorAll<HTMLAnchorElement>("a[href]")) {
-        if (link.href === target) {
-          setHasBodyLink(true);
-          return;
-        }
-      }
-      setHasBodyLink(false);
-    };
-    // Markdown may finish painting after the failed request, or repaint without the anchor.
-    const observer = new MutationObserver(check);
-    observer.observe(body, {
-      attributes: true,
-      attributeFilter: ["href"],
-      childList: true,
-      subtree: true,
-    });
-    check();
-    return () => observer.disconnect();
-  }, [bodyRoot, failedWithoutPreview, href]);
-  if (failedWithoutPreview && hasBodyLink) return null;
+  if (issue.isError && issue.data === undefined && bodyHasLink) return null;
   return (
     <ReferenceHostIs host="control">
       <section aria-label="References" className="mt-3 space-y-2">
@@ -377,12 +344,12 @@ function referenceCard(
  */
 export function UnfurlRead({
   body,
-  bodyRoot,
+  bodyHasLink = false,
   reading,
   written,
 }: {
   body: string;
-  bodyRoot?: RefObject<HTMLElement | null>;
+  bodyHasLink?: boolean;
   /** The body's references with every fact its queries answered: what the card is. */
   reading: TextReading;
   /** The row of the reading list the card is drawn on (`UnfurlProps`). */
@@ -404,7 +371,9 @@ export function UnfurlRead({
     return null;
   }
   if (card.dispatch === undefined) {
-    return <GitHubUnfurl href={card.github.href} path={card.github.path} bodyRoot={bodyRoot} />;
+    return (
+      <GitHubUnfurl href={card.github.href} path={card.github.path} bodyHasLink={bodyHasLink} />
+    );
   }
   return (
     <section aria-label="References" className="mt-3 space-y-2">
