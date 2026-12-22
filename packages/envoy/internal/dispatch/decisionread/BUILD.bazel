@@ -20,5 +20,8 @@ go_test(
     name = "decisionread_test",
     srcs = ["renderer_callers_crafted_test.go"],
     embed = [":decisionread"],
-    deps = ["//packages/envoy/internal/dispatch/pmdoc"],
+    deps = [
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
+    ],
 )

@@ -11,7 +11,8 @@ import (
 // with no production text, which pmdoc's tests and docs' and api's rows write alike: the paragraph
 // of 300 nodes whose spellings conflict, a document near the byte bound holding as many of them as
 // it takes for its work to reach the bound, the largest document of copies of it that fits the
-// element bound, and a document dominated by parsing.
+// element bound, and a document dominated by parsing. Beside them, the titled paragraph that the
+// tests of the renderer's callers send through each caller (TitledParagraph).
 
 // craftedSource is splitmix64, the seeded source pmdoc's generator draws its trees from.
 type craftedSource struct{ state uint64 }
@@ -182,4 +183,55 @@ func stamped(blocks ...*pmdoc.Node) *pmdoc.Node {
 	doc := &pmdoc.Node{Type: "doc", Children: blocks}
 	pmdoc.EnsureBlockIDs(doc)
 	return doc
+}
+
+// TitledParagraph is a paragraph holding a link whose title holds a blank line, as a write stores
+// it, at a rung its writer lists: markdown spells that title only with character references. A
+// render of its parse at the title's first choice, or as the release before wrote it
+// (pmdoc.BaseBytes), writes the title's line feeds raw, and the blank line then ends the
+// paragraph, so the text reads back as another tree. RespelledTitledParagraph is the same
+// paragraph at another rung of the title's ladder.
+const (
+	TitledParagraph          = "see [x](https://u.test \"a&#10;&#10;b\")"
+	RespelledTitledParagraph = "see [x](https://u.test \"a\n&#10;b\")"
+)
+
+// TitledParagraphTree is the paragraph TitledParagraph and RespelledTitledParagraph are written
+// from.
+func TitledParagraphTree() *pmdoc.Node {
+	return paragraph(text("see "), titledLink("a\n\nb"))
+}
+
+// RequireReadsBackAs fails t unless markdown, what read answered, reads back as stored text
+// (pmdoc.ParseRendering) as the document of blocks.
+func RequireReadsBackAs(t testing.TB, read, markdown string, blocks ...*pmdoc.Node) {
+	t.Helper()
+	back, err := pmdoc.ParseRendering(markdown)
+	if err != nil {
+		t.Fatalf("the %s answers %q, which does not parse: %v", read, markdown, err)
+	}
+	if want := (&pmdoc.Node{Type: "doc", Children: blocks}); !back.Equal(want) {
+		got, _ := back.JSON()
+		written, _ := want.JSON()
+		t.Fatalf("the %s answers %q, which reads back as %s, want the tree written, %s", read, markdown, got, written)
+	}
+}
+
+// RequireReadsBackHolding fails t unless markdown, what read answered, reads back as stored text
+// (pmdoc.ParseRendering) as a document holding block.
+func RequireReadsBackHolding(t testing.TB, read, markdown string, block *pmdoc.Node) {
+	t.Helper()
+	back, err := pmdoc.ParseRendering(markdown)
+	if err != nil {
+		t.Fatalf("the %s answers %q, which does not parse: %v", read, markdown, err)
+	}
+	held := false
+	pmdoc.Walk(back, func(node *pmdoc.Node) bool {
+		held = held || node.Equal(block)
+		return !held
+	})
+	if !held {
+		got, _ := back.JSON()
+		t.Fatalf("the %s answers %q, which reads back as %s, holding no such block", read, markdown, got)
+	}
 }

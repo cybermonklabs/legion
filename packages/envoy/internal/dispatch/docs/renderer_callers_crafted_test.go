@@ -8,33 +8,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 )
 
-// The callers of pmdoc's renderer (rendererCallerTable) that read a stored text holding a crafted
-// paragraph, or compare two trees, each meet it here: a link whose title holds a blank line, which
-// markdown spells only with character references, and an HTML value `~~~`, which no markdown
-// spells. A stored version's parse carries the rung each node was written at, so a render with no
-// search writes the stored bytes again; one at the title's first choice, or as the release before
-// wrote it (pmdoc.BaseBytes), writes the title's line feeds raw, and the blank line then ends the
-// paragraph, so the text reads back as another tree. A comparison at first choices finds two
-// spellings of one tree the same.
-
-// craftedStored and craftedRespelled spell one crafted paragraph at two rungs its writer lists.
-const (
-	craftedStored    = "see [x](https://u.test \"a&#10;&#10;b\")"
-	craftedRespelled = "see [x](https://u.test \"a\n&#10;b\")"
-)
-
-// craftedTitle is the link title craftedStored and craftedRespelled write.
-const craftedTitle = "a\n\nb"
-
-// craftedParagraphOf is the paragraph a link titled title is written from.
-func craftedParagraphOf(title string) *pmdoc.Node {
-	return &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{
-		{Type: "text", Text: "see "},
-		{Type: "text", Text: "x", Marks: []pmdoc.Mark{{Type: "link", Attrs: pmdoc.MarkAttrs{Core: pmdoc.LinkAttrs{Href: pmdoc.Some("https://u.test"), Title: pmdoc.Some(title)}}}}},
-	}}
-}
+// The callers of pmdoc's renderer (rendererCallerTable) that read a stored text holding the
+// titled paragraph (pmdoctest.TitledParagraph), or compare two trees, each meet it here, and an
+// HTML value `~~~`, which no markdown spells. A stored version's parse carries the rung each node
+// was written at, so a render with no search writes the stored bytes again. A comparison at first
+// choices finds two spellings of one tree the same.
 
 // storedParse is markdown read as a stored version is read (pmdoc.ParseRendering).
 func storedParse(t *testing.T, markdown string) *pmdoc.Node {
@@ -53,14 +34,11 @@ func requireAnswersStored(t *testing.T, read, answer, stored string, blocks ...*
 	if answer != stored {
 		t.Fatalf("the %s answers %q, want the stored text %q", read, answer, stored)
 	}
-	if back := storedParse(t, answer); !back.Equal(&pmdoc.Node{Type: "doc", Children: blocks}) {
-		got, _ := back.JSON()
-		t.Fatalf("the %s's answer reads back as %s, want the tree written", read, got)
-	}
+	pmdoctest.RequireReadsBackAs(t, read, answer, blocks...)
 }
 
 // craftedVersion is a stored version holding the crafted paragraph after a plain one.
-const craftedVersion = "Plan.\n\n" + craftedStored + "\n"
+const craftedVersion = "Plan.\n\n" + pmdoctest.TitledParagraph + "\n"
 
 func planParagraph() *pmdoc.Node {
 	return &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Plan."}}}
@@ -78,7 +56,7 @@ func TestAVersionsRenderingWritesItsCraftedParagraphAsStored(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	requireAnswersStored(t, "version's rendering", rendering.markdown, craftedVersion, planParagraph(), craftedParagraphOf(craftedTitle))
+	requireAnswersStored(t, "version's rendering", rendering.markdown, craftedVersion, planParagraph(), pmdoctest.TitledParagraphTree())
 }
 
 // The text routes' version reads and the comparison of a version another renderer stored
@@ -89,7 +67,7 @@ func TestAVersionsTextRenderedAgainIsItsStoredCraftedParagraph(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	requireAnswersStored(t, "version's text rendered again", again, craftedVersion, planParagraph(), craftedParagraphOf(craftedTitle))
+	requireAnswersStored(t, "version's text rendered again", again, craftedVersion, planParagraph(), pmdoctest.TitledParagraphTree())
 }
 
 // A closed issue's windows come from its latest version's rendering (closedVersionBlocks), with
@@ -100,14 +78,14 @@ func TestAClosedVersionsBlocksHoldItsCraftedParagraphAsStored(t *testing.T) {
 	from := len("Plan.\n\n")
 	live := []model.ArtifactBlock{
 		{ID: "plan", Type: "paragraph", From: 0, To: len("Plan.")},
-		{ID: "crafted", Type: "paragraph", From: from, To: from + len(craftedStored)},
+		{ID: "crafted", Type: "paragraph", From: from, To: from + len(pmdoctest.TitledParagraph)},
 	}
 	markdown, blocks, err := closedVersionBlocks(craftedVersion, craftedVersion, live, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	requireAnswersStored(t, "closed version's rendering", markdown, craftedVersion, planParagraph(), craftedParagraphOf(craftedTitle))
-	if len(blocks) != 2 || blocks[1].ID != "crafted" || markdown[blocks[1].From:blocks[1].To] != craftedStored {
+	requireAnswersStored(t, "closed version's rendering", markdown, craftedVersion, planParagraph(), pmdoctest.TitledParagraphTree())
+	if len(blocks) != 2 || blocks[1].ID != "crafted" || markdown[blocks[1].From:blocks[1].To] != pmdoctest.TitledParagraph {
 		t.Fatalf("the closed version's blocks are %+v, want the crafted paragraph's bytes under its live id", blocks)
 	}
 }
@@ -121,7 +99,7 @@ func TestALiveWritesShadowTellsALanguagesLineFromALineOfItsCode(t *testing.T) {
 	render := func(language, code string) string {
 		t.Helper()
 		tree := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{
-			craftedParagraphOf(craftedTitle),
+			pmdoctest.TitledParagraphTree(),
 			{Type: "code_block", Attrs: pmdoc.Attrs{Core: pmdoc.CodeBlockAttrs{Language: pmdoc.Some(language)}}, Children: []*pmdoc.Node{{Type: "text", Text: code}}},
 		}}
 		update, err := encodeDocumentTree(tree)
@@ -155,14 +133,14 @@ func TestALiveWritesShadowTellsALanguagesLineFromALineOfItsCode(t *testing.T) {
 func TestAnApprovedCraftedDocumentsApprovalIsCarriedAndRefused(t *testing.T) {
 	t.Parallel()
 	prose := func(paragraph string) string { return "# Rollout\n\n" + paragraph + "\n\n" }
-	approvedText := prose(craftedStored) + ownDecided + ownBody + "\n" + openDirective + openBody
+	approvedText := prose(pmdoctest.TitledParagraph) + ownDecided + ownBody + "\n" + openDirective + openBody
 	for _, test := range []struct {
 		name    string
 		version string
 		carry   bool
 	}{
-		{"the attributes dropped, the paragraph as approved", prose(craftedStored) + ownBare + ownBody + "\n" + openBare + openBody, true},
-		{"the attributes dropped, the paragraph at another rung", prose(craftedRespelled) + ownBare + ownBody + "\n" + openBare + openBody, true},
+		{"the attributes dropped, the paragraph as approved", prose(pmdoctest.TitledParagraph) + ownBare + ownBody + "\n" + openBare + openBody, true},
+		{"the attributes dropped, the paragraph at another rung", prose(pmdoctest.RespelledTitledParagraph) + ownBare + ownBody + "\n" + openBare + openBody, true},
 		{"the attributes dropped, the paragraph's title changed", prose("see [x](https://u.test \"a&#10;&#10;c\")") + ownBare + ownBody + "\n" + openBare + openBody, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -193,13 +171,13 @@ func TestARejectedInsertKeepsACraftedDocumentAsWritten(t *testing.T) {
 			{Type: "text", Text: " More.", Marks: []pmdoc.Mark{{Type: string(MarkSuggestion), Attrs: testInsertMarkAttrs("s1", "user:bob")}}},
 		}},
 		html,
-		craftedParagraphOf(craftedTitle),
+		pmdoctest.TitledParagraphTree(),
 	}}
 	next, err := rejectedInsert(tree, "s1")
 	if err != nil {
 		t.Fatalf("the reject is refused: %v", err)
 	}
-	if want := (&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{planParagraph(), html, craftedParagraphOf(craftedTitle)}}); !next.Equal(want) {
+	if want := (&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{planParagraph(), html, pmdoctest.TitledParagraphTree()}}); !next.Equal(want) {
 		got, _ := next.JSON()
 		t.Fatalf("the reject leaves %s, want the insert gone and the crafted nodes as written", got)
 	}
@@ -214,7 +192,7 @@ func TestAnAsksFingerprintIsOneAtEitherRungOfItsCraftedQuestion(t *testing.T) {
 		t.Helper()
 		return storedParse(t, ":::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\n"+question+"\n\n- Yes: Now.\n- No: Later.\n:::\n").Children[0]
 	}
-	stored, respelled, changed := ask(craftedStored), ask(craftedRespelled), ask("see [x](https://u.test \"a&#10;&#10;c\")")
+	stored, respelled, changed := ask(pmdoctest.TitledParagraph), ask(pmdoctest.RespelledTitledParagraph), ask("see [x](https://u.test \"a&#10;&#10;c\")")
 	for _, fingerprint := range []struct {
 		name   string
 		render func(*pmdoc.Node) (string, error)
@@ -252,12 +230,12 @@ func TestAWeighingAndAQuoteOfACraftedParagraphAreItsStoredBytes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	requireAnswersStored(t, "weighing", weighed, craftedVersion, planParagraph(), craftedParagraphOf(craftedTitle))
+	requireAnswersStored(t, "weighing", weighed, craftedVersion, planParagraph(), pmdoctest.TitledParagraphTree())
 	quoted, err := renderBlock(tree.Children[1])
 	if err != nil {
 		t.Fatal(err)
 	}
-	requireAnswersStored(t, "quote", quoted, craftedStored+"\n", craftedParagraphOf(craftedTitle))
+	requireAnswersStored(t, "quote", quoted, pmdoctest.TitledParagraph+"\n", pmdoctest.TitledParagraphTree())
 }
 
 // The markdown round trip asked for no new document answers what the most permissive replacement
