@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The controller's `read_state` lists each issue's claims by token and role, omitting retired
+  claims under done or unrecorded issues. Its agent actions accept a claim token to select the
+  intended agent.
+time: 2026-12-20T16:22:13Z
+custom:
+  Issue: pr11269

@@ -1,6 +1,10 @@
 package daemon
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+)
 
 // A released role that the daemon or the operator then takes over (supervise's suspendedAgain)
 // is still named at the end of the round over a later pod of the issue's kept volume
@@ -20,7 +24,7 @@ func TestATakenOverReleasedRoleIsNamedWhereALaterPodOfItsKeptVolumeWent(t *testi
 		for _, end := range []roundPodEnd{endPodGone, endRecreated, endRecreatedRefusing} {
 			t.Run(string(kind.takenOverBy())+": "+end.String(), func(t *testing.T) {
 				rig := suspendedTo(t, end, kind)
-				wantRoundEnd(t, rig, end, kind, "implementer (suspended)")
+				wantRoundEnd(t, rig, end, kind, holdName(t, claim.RoleImplementer)+" (suspended)")
 			})
 		}
 	}
