@@ -637,6 +637,50 @@ func TestReviewKeepsStaleProofAllowanceWhenReadingAhead(t *testing.T) {
 	t.Run("later_date_missing", check)
 }
 
+func TestReviewMergeBaseDoesNotScanHistoryBehindABackdatedBase(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	const longHistory = 320
+	history := make([]string, longHistory)
+	history[0] = f.at(10_000).commit("root", map[string]string{"notes.txt": "root\n"})
+	tree := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", history[0]+"^{tree}")
+	for i := 1; i < len(history); i++ {
+		history[i] = reviewFixtureCommitTree(f.at(10_000+i), tree, "older", history[i-1])
+	}
+	f.checkout(history[len(history)-1])
+	for _, size := range []int{64, longHistory} {
+		t.Run(fmt.Sprintf("%d_commits", size), func(t *testing.T) {
+			side := reviewFixtureCommitTree(f.at(20_000), tree, "side", history[size-2])
+			for _, tc := range []struct {
+				name string
+				date int
+			}{
+				{"fair_date", 22_000},
+				{"backdated", 5},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					fork := reviewFixtureCommitTree(f.at(tc.date), tree, "fork", history[size-1])
+					base := reviewFixtureCommitTree(f.at(30_000), tree, "base", fork, side)
+					head := reviewFixtureCommitTree(f.at(30_001), tree, "head", fork)
+					store, err := openReviewRead(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir)
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(store.close)
+					got, err := store.mergeBase(t.Context(), base, head)
+					if err != nil || got != fork {
+						t.Fatalf("merge base = %s, %v; want %s", got, err, fork)
+					}
+					t.Logf("verified %d objects with %d commits below the merge base", store.readObjects, size)
+					if store.readObjects > 6 {
+						t.Fatalf("verified %d objects, want at most 6 without reading history behind the base", store.readObjects)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestReviewProvesMissingCommitIsDominatedBeforeRequestingIt(t *testing.T) {
 	t.Parallel()
 	f := newReviewFixture(t)

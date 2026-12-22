@@ -315,6 +315,9 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 	mark(right, reviewRight, r.date, 0)
 	var pendingRepair *reviewIncompleteObjects
 	repairWaves := 0
+	const liveBatchesPerStaleProbe = 2
+	liveBatchesSinceStale := liveBatchesPerStaleProbe
+	skippedStaleProbe := ""
 	hasLive := func() bool {
 		// Promotion leaves an entry in the live heap until it reaches the front.
 		for len(live) != 0 && live[0].marks&reviewDominated != 0 {
@@ -359,6 +362,7 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 			return nil, err
 		}
 		advanceStale := false
+		staleProbe := false
 		firstDateStale := 0
 		orderedBatch := byDate && pendingRepair == nil
 		if !orderedBatch {
@@ -373,6 +377,12 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 					queue, limit = &stale, min(credit, reviewChunkObjects)
 					crossDateLimit = 128
 					advanceStale = true
+					other = live[0]
+				} else if credit != 0 && liveBatchesSinceStale >= liveBatchesPerStaleProbe && other.id != skippedStaleProbe {
+					// Dates can hide the stale proof that would stop the live
+					// walk. Probe once, then let live work advance twice.
+					queue, limit = &stale, 1
+					advanceStale, staleProbe = true, true
 					other = live[0]
 				}
 			}
@@ -399,6 +409,7 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 
 		unread = unread[:0]
 		if advanceStale {
+			liveBatchesSinceStale = 0
 			// Work from later dates cannot spend the slots reserved for the
 			// next stale entry in priority order, even when every read succeeds.
 			credit -= firstDateStale
@@ -411,6 +422,14 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 			if err := readStale(unread); err != nil {
 				if !errors.As(err, &pendingRepair) {
 					return nil, err
+				}
+				if staleProbe {
+					// This extra turn cannot make an older missing object
+					// necessary. Its usual turn can still request repair.
+					skippedStaleProbe = visit[0].id
+					heap.Push(&stale, visit[0])
+					pendingRepair = nil
+					continue
 				}
 				restoreLaterDates(&stale, pendingRepair)
 				if len(pendingRepair.ids) == 0 {
@@ -483,6 +502,7 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 		// Let several small date groups share a read without giving
 		// lookahead an allowance independent of live progress.
 		staleLookahead = 4 * credit
+		liveBatchesSinceStale++
 		if pendingRepair != nil {
 			repairWaves--
 		}
