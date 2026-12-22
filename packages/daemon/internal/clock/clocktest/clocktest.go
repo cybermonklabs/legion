@@ -13,9 +13,11 @@
 // timers due together in the order they were armed. The fake reads each timer's deadline as that
 // timer fires, so a timer which the firing of another arms inside the span fires in the same move.
 // An AfterFunc's function runs on a goroutine of its own, and the move waits for it to return before
-// it fires the next timer, so what a timer's function did is done when Advance returns; a function
-// that waits for the test to act after the move holds the move for ever. A channel timer (After,
-// NewTimer, Sleep) is fired by a non-blocking send on its channel, whose buffer holds one.
+// it fires the next timer, so what a timer's function did is done when Advance returns. A function
+// that waits for the test to act after the move holds the move for testwait.DefaultSpan; the fake
+// has no test to fail, so the move then writes every goroutine's stack to stderr and panics, naming
+// the timer. A channel timer (After, NewTimer, Sleep) is fired by a non-blocking send on its
+// channel, whose buffer holds one.
 //
 // A timer armed for a moment the fake has already reached, a wait of zero or less, fires as it is
 // armed, as the real clock's does, and is never pending: an AfterFunc's function starts on a
@@ -45,6 +47,8 @@ package clocktest
 import (
 	"context"
 	"fmt"
+	"os"
+	"runtime"
 	"slices"
 	"sync"
 	"testing"
@@ -125,7 +129,26 @@ func (c *Fake) moveTo(target time.Time) {
 			defer close(done)
 			f()
 		}()
-		<-done
+		awaitFunction(done, next.at)
+	}
+}
+
+// awaitFunction waits for the function of an AfterFunc due at at, which a move started, to return
+// (done closes). One still running testwait.DefaultSpan after the move started it panics the move,
+// after every goroutine's stack is written to stderr: the fake has no test to fail, and the panic
+// fails the test that moved the fake by its name, and ends the test binary, within the span rather
+// than at the binary's deadline.
+func awaitFunction(done <-chan struct{}, at time.Time) {
+	bound := time.NewTimer(testwait.DefaultSpan)
+	defer bound.Stop()
+	select {
+	case <-done:
+	case <-bound.C:
+		stacks := make([]byte, 1<<20)
+		stacks = stacks[:runtime.Stack(stacks, true)]
+		what := fmt.Sprintf("clocktest: the function of an AfterFunc due at %s has not returned %s after the move started it", at, testwait.DefaultSpan)
+		fmt.Fprintf(os.Stderr, "%s; every goroutine's stack:\n%s\n", what, stacks)
+		panic(what)
 	}
 }
 
