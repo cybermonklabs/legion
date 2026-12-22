@@ -425,6 +425,24 @@ ci_tools_archive(
     row = "jq-aarch64",
 )
 
+# shfmt, the parser scripts/e2e/lib/source-scan.ts reads each script's syntax tree with: the
+# release binary itself, which the shfmt tool of bazel/tools/defs.bzl names to the scan.
+ci_tools_archive(
+    name = "shfmt_linux_amd64",
+    build_file_content = 'exports_files(["shfmt"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "shfmt",
+    row = "shfmt",
+)
+
+ci_tools_archive(
+    name = "shfmt_linux_arm64",
+    build_file_content = 'exports_files(["shfmt"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "shfmt",
+    row = "shfmt-aarch64",
+)
+
 ci_tools_archive(
     name = "quint_linux_amd64",
     build_file_content = 'exports_files(["quint"])',
