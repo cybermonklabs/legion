@@ -122,6 +122,7 @@ _INTAKE_NATS = "//bazel/images:ci_nats_2_15_4_alpine"
             "INTAKE_NATS_IMAGE": IMAGE_TAGS[_INTAKE_NATS],
         },
         images = [_INTAKE_LOADER, _INTAKE_NATS],
+        size = "medium",
         tagged = "intake_image",
         tags = ["requires-docker"] + (["x86_64"] if arch == "amd64" else []),
         target_compatible_with = [cpu, "@platforms//os:linux"],

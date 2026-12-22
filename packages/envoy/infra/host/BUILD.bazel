@@ -69,6 +69,8 @@ _DOCKER_PROVIDER = "@pulumi_docker_linux_amd64//:plugin"
 go_test_part(
     name = "host_pulumilive_test",
     of = "host_test",
+    size = "large",
+    timeout = "long",
     args = ["-test.v"],
     data = [
         "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:pulumi-resource-envoy-infra-live",
