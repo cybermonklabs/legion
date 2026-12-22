@@ -288,7 +288,7 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 //     records no asked role included, and not once the implementer was told the ask is withdrawn.
 //     The completion fence of a merge forward (the workflow core's merged-forward rule) reads that rule
 //     too, and so does every start of the phase's worker, which holds that worker by it rather
-//     than asking it (workflow's holdStartedWorker, mergeForwardOnEntry). The hold never reaches
+//     than asking it (workflow's holdStartedWorker and the core's entry observation). The hold never reaches
 //     the role the daemon asked to make the merge (record.MergeForward.Asked): the implementer, in
 //     implementing or in retro, and the merger in merging (cybermonklabs/legion#4979), whose merge
 //     forward is its own open work, which is what a reminder is for.

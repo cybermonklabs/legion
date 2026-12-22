@@ -317,9 +317,9 @@ func (w Walk) implementationPlace(place record.TaskPlace) (record.TaskPlace, boo
 // agent does its implementation work there (implementationPlace from placeIn, as
 // implementationAgent reads it): implementing on today's steps, or a step of the type
 // implementation under another role's name, which runs as step. There the work a merge forward
-// needs is already where the issue stands (mergeForward), and a move in drops the merge forward
-// the record holds (mergeForwardOnEntry). The retro, which that agent also runs (stepAt), is not
-// that step: the retro is an assignment of its own.
+// needs is already where the issue stands (mergeForward), and the core's entry rule drops the
+// merge forward the record holds. The retro, which that agent also runs (stepAt), is not that
+// step: the retro is an assignment of its own.
 func (w Walk) atImplementation(at phase.Phase) bool {
 	place, _ := w.placeIn(at)
 	step, ok := w.implementationPlace(place)

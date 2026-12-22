@@ -308,8 +308,7 @@ type PullRequest struct {
 	// MergeForward.Head. An ask that replaces the one the record holds - of a new head whose
 	// conflict was confirmed, or of the same head asked again on a phase entry - carries that
 	// ask's Earlier, and the ask itself, its head and the head that landed, once it landed.
-	// What clears it: a move into the task's implementation step (workflow's
-	// mergeForwardOnEntry), a move into awaiting_children, the issue
+	// What clears it: the core's entry into the task's implementation step, a move into awaiting_children, the issue
 	// leaving the workflow, and a new generation (Store.ClearGeneration), since it is an ask of the
 	// run before. That ends the stretch of work, Earlier with it.
 	//
