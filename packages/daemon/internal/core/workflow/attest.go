@@ -103,11 +103,13 @@ const (
 
 // The kinds of Told: an input's head told to the tasks that need it; a rejection whose failure is
 // main's told to the reviewer (tellRejection); a linked pull request's rejection that no own decision
-// names a task for, told to the reviewer.
+// names a task for, told to the reviewer; a task's branch ahead of its base with no pull request of
+// its own, told to its merger and the owner once for each head (tellBranchAhead).
 const (
 	ToldInputHead       = "attestation-input-told"
 	ToldFailureOnMain   = "attestation-failure-on-main"
 	ToldLinkedUndecided = "linked-rejection-undecided"
+	ToldBranchAhead     = "branch-ahead-told"
 )
 
 // Tell is words to the worker of a step of another task than the one the report is of: the Claim

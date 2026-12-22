@@ -219,13 +219,12 @@ func TestClosePullRequestClosesIt(t *testing.T) {
 	}
 }
 
-// OpenPullRequest opens a pull request of a branch against a base and answers it as GitHub answered
-// the open, opened. A second open of the same branch, which GitHub refuses with 422 because a pull
-// request of it is open ("A pull request already exists for acme:legion/ACME-1.e."), answers the one
-// that is open, not opened, and opens none. The open of a branch that holds no commit its base lacks,
-// which GitHub refuses with 422 too ("No commits between main and legion/ACME-1.d"), is an error
-// that says so, wrapping GitHub's 422, and opens none: the two refusals are told apart by
-// errors[].message.
+// OpenPullRequest opens a pull request of a branch against a base and answers its number. A second
+// open of the same branch, which GitHub refuses with 422 because a pull request of it is open ("A
+// pull request already exists for acme:legion/ACME-1.e."), answers the number of the one that is
+// open, and opens none. The open of a branch that holds no commit its base lacks, which GitHub
+// refuses with 422 too ("No commits between main and legion/ACME-1.d"), is an error that says so,
+// wrapping GitHub's 422, and opens none: the two refusals are told apart by errors[].message.
 //
 // The fault it catches is an open made again that fails its row, or that GitHub's refusal of a
 // branch with no work turns into the number of some other pull request (its control:
@@ -237,13 +236,13 @@ func TestOpenPullRequestAnswersTheOneThatIsOpen(t *testing.T) {
 	g.Commit(t, "legion/ACME-1.e", map[string]string{"e.txt": "e\n"}, "e")
 	ctx := context.Background()
 
-	first, opened, err := OpenPullRequest(ctx, widgets(api), repo, "legion/ACME-1.e", "main", "ACME-1: e", "Dispatch: ACME-1", nil)
-	if err != nil || first.Number != 1 || !opened || first.Head.Ref != "legion/ACME-1.e" || first.Base.Ref != "main" {
-		t.Fatalf("OpenPullRequest = %+v, opened %t, %v; want pull request 1 of legion/ACME-1.e onto main, opened", first, opened, err)
+	first, err := OpenPullRequest(ctx, widgets(api), repo, "legion/ACME-1.e", "main", "ACME-1: e", "Dispatch: ACME-1", nil)
+	if err != nil || first != 1 {
+		t.Fatalf("OpenPullRequest = %d, %v; want pull request 1", first, err)
 	}
-	second, opened, err := OpenPullRequest(ctx, widgets(api), repo, "legion/ACME-1.e", "main", "ACME-1: e", "Dispatch: ACME-1", nil)
-	if err != nil || second.Number != first.Number || opened || second.Head.SHA != first.Head.SHA {
-		t.Fatalf("OpenPullRequest again = %+v, opened %t, %v; want the open one, %d at %s, not opened", second, opened, err, first.Number, first.Head.SHA)
+	second, err := OpenPullRequest(ctx, widgets(api), repo, "legion/ACME-1.e", "main", "ACME-1: e", "Dispatch: ACME-1", nil)
+	if err != nil || second != first {
+		t.Fatalf("OpenPullRequest again = %d, %v; want the open one, %d", second, err, first)
 	}
 	if pulls := g.PullRequests(); len(pulls) != 1 || pulls[0].Head != "legion/ACME-1.e" || pulls[0].Base != "main" ||
 		pulls[0].Title != "ACME-1: e" || pulls[0].Body != "Dispatch: ACME-1" {
@@ -253,10 +252,10 @@ func TestOpenPullRequestAnswersTheOneThatIsOpen(t *testing.T) {
 	if err := widgets(api).Post(ctx, "/git/refs", map[string]string{"ref": "refs/heads/legion/ACME-1.d", "sha": g.Head(t, "main")}, nil); err != nil {
 		t.Fatalf("make legion/ACME-1.d at main: %v", err)
 	}
-	none, _, err := OpenPullRequest(ctx, widgets(api), repo, "legion/ACME-1.d", "main", "ACME-1: d", "Dispatch: ACME-1", nil)
+	none, err := OpenPullRequest(ctx, widgets(api), repo, "legion/ACME-1.d", "main", "ACME-1: d", "Dispatch: ACME-1", nil)
 	var answer *githubrest.Answer
 	if !errors.As(err, &answer) || answer.Status != http.StatusUnprocessableEntity || !strings.Contains(err.Error(), "no commit of legion/ACME-1.d that main lacks") {
-		t.Fatalf("OpenPullRequest of a branch at its base = %+v, %v; want an error saying it holds no commit main lacks, wrapping GitHub's 422", none, err)
+		t.Fatalf("OpenPullRequest of a branch at its base = %d, %v; want an error saying it holds no commit main lacks, wrapping GitHub's 422", none, err)
 	}
 	if pulls := g.PullRequests(); len(pulls) != 1 {
 		t.Fatalf("the pull requests GitHub holds after the open of a branch at its base = %+v, want the one of legion/ACME-1.e", pulls)
@@ -277,7 +276,7 @@ func TestOpenPullRequestRefusesATextTheRulesMatch(t *testing.T) {
 	g.Commit(t, "legion/ACME-1.e", map[string]string{"e.txt": "e\n"}, "e")
 	body := "Built on " + leakguardtest.RulesHost
 
-	_, _, err = OpenPullRequest(context.Background(), widgets(api), ghrepo.MustParse("acme/widgets"), "legion/ACME-1.e", "main", "ACME-1: e", body, rules)
+	_, err = OpenPullRequest(context.Background(), widgets(api), ghrepo.MustParse("acme/widgets"), "legion/ACME-1.e", "main", "ACME-1: e", body, rules)
 
 	var refused *leakguard.Refusal
 	if !errors.As(err, &refused) {

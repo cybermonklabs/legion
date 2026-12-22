@@ -626,18 +626,29 @@ theorem AddsOwes.finishMerge {a x : Stepping} {ti : Nat} {merge : PullRequestKey
   ok_unfold [Workflow.finishMerge]
   repeat' adds_step
 
-/-- The merge's finish at the task at `ti` (`settleMergeFinish`): nothing, the `read_branch` it asks, or the finish of
-the merge from the stepping with `movedAt` the step's time; none a run-end effect or an owe. -/
+/-- The merge's finish at the task at `ti` (`settleMergeFinish`): nothing, the `read_branch` it asks, the finish of the
+merge from the stepping with `movedAt` the step's time, or the tell of a branch ahead (a told record, a role message and
+a notice); none a run-end effect or an owe. -/
 theorem AddsOwes.settleMergeFinish {a x : Stepping} {ti : Nat} {linked : PullRequestKey} (h : AddsOwes a x) :
     AddsOwes a (settleMergeFinish x ti linked) := by
+  have nre : ∀ f : Effect, (f.kind = EffectRoleMessage ∨ f.kind = EffectNotice) → ¬ RunEndEffect f := by
+    intro f hk
+    refine not_runEnd (Or.inl ?_) (Or.inl ?_) <;> rcases hk with hk | hk <;> rw [hk] <;> decide
   by_cases hm : mergeFinishes x.s (x.s.tasks.getD ti default) = true
   · cases hg : (mergeTrigger x.s (x.s.tasks.getD ti default) linked).2
     · rw [C5Reach.settleMergeFinish_of_not x ti linked fun _ => hg]
       exact h
     · cases hb : (x.s.tasks.getD ti default).branchClear
-      · rw [C5Reach.settleMergeFinish_of_read x ti linked hm hg hb]
-        exact AddsOwes.emit (not_runEnd (Or.inl (by show EffectReadBranch ≠ EffectMoot; decide))
-          (Or.inl (by show EffectReadBranch ≠ EffectEndStep; decide))) h
+      · by_cases ha : (x.s.tasks.getD ti default).branchAhead.head = ""
+        · rw [C5Reach.settleMergeFinish_of_read x ti linked hm hg hb ha]
+          exact AddsOwes.emit (not_runEnd (Or.inl (by show EffectReadBranch ≠ EffectMoot; decide))
+            (Or.inl (by show EffectReadBranch ≠ EffectEndStep; decide))) h
+        · rw [C5Reach.settleMergeFinish_of_ahead x ti linked hm hg hb ha]
+          rcases C5Reach.tellBranchAhead_cases x (x.s.tasks.getD ti default) with
+            h2 | ⟨T, g, h2, hk⟩ | ⟨T, f, g, h2, hf, hk⟩ <;> rw [h2]
+          · exact h
+          · exact AddsOwes.emit (nre g (Or.inr hk)) (AddsOwes.mk h rfl rfl)
+          · exact AddsOwes.emit (nre g (Or.inr hk)) (AddsOwes.emit (nre f (Or.inl hf)) (AddsOwes.mk h rfl rfl))
       · rw [C5Reach.settleMergeFinish_of_finish x ti linked hm hg hb]
         exact AddsOwes.finishMerge (AddsOwes.mk h rfl rfl)
   · rw [C5Reach.settleMergeFinish_of_not x ti linked fun h' => absurd h' hm]

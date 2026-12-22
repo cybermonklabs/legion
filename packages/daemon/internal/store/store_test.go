@@ -869,8 +869,8 @@ const (
 const coreAgentWaitVersion = 20261217084907
 
 // taskBranchReadVersion is the version of 20261222010620_task_branch_read, which adds
-// plan_tasks.branch_head and branch_read_head: record's reads of a plan's tasks name them, so a
-// fixture below it that reads a plan through record applies it first (applyVersion).
+// plan_tasks.branch_head, branch_read_head and branch_ahead_head: record's reads of a plan's tasks
+// name them, so a fixture below it that reads a plan through record applies it first (applyVersion).
 const taskBranchReadVersion = 20261222010620
 
 // answerRecordVersions are the answer records' seven migrations, 20261202073000 through

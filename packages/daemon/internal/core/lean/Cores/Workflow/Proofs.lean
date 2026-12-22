@@ -1224,7 +1224,8 @@ def FinishesMerge : Prop :=
 
 /-- The same report on a branch with no clear read at its last head (`branchClear` false): the merge waits for the
 read of the branch (`read_branch`), since a commit on the branch that its base lacks is work no merge took
-(INFRA-6532, B1). -/
+(INFRA-6532, B1), or, where a read found the branch ahead (`branchAhead`), for a pull request of its own, which the
+merger opens (R12: the daemon opens none; the core tells the merger and the owner once, `tellBranchAhead`). -/
 def ReadsBranch : Prop :=
   r.role = Merger ∧ Case.stands s r = Merging ∧ mergeFinishes s (Case.task s r) = true ∧ MergeTriggered s t r ∧
     (Case.task s r).branchClear = false
@@ -1251,13 +1252,16 @@ def FinishOutcome (s : State) (r : Report) (s' : State) (effs : List Effect) : P
   (s'.tasks.getD (Case.index s r) default).state = TaskVerifying ∧ s'.runs = s.runs ∧
   ∃ f ∈ effs, f.kind = EffectFinishMerge ∧ f.step.task = (Case.task s r).id ∧ f.step.place = (Case.task s r).«at»
 
-/-- The read of the branch a merge's finish waits for: the task at its index stands running where it stood (no merge
-finished), the runs as they were, and the runner asked to read the branch of the task at its place (`read_branch`). -/
+/-- The merge's finish waits on the task's branch: the task at its index stands running where it stood (no merge
+finished), the runs as they were, and, where no read found the branch ahead (`branchAhead`), the runner asked to read
+the branch of the task at its place (`read_branch`). Where a read found it ahead the core asks no read again
+(`tellBranchAhead`, Go's `core/workflow/step.go:588-592`). -/
 def ReadOutcome (s : State) (r : Report) (s' : State) (effs : List Effect) : Prop :=
   (s'.tasks.getD (Case.index s r) default).id = (Case.task s r).id ∧
   (s'.tasks.getD (Case.index s r) default).«at» = (Case.task s r).«at» ∧
   (s'.tasks.getD (Case.index s r) default).state = TaskRunning ∧ s'.runs = s.runs ∧
-  ∃ f ∈ effs, f.kind = EffectReadBranch ∧ f.step.task = (Case.task s r).id ∧ f.step.place = (Case.task s r).«at»
+  ((Case.task s r).branchAhead.head = "" →
+    ∃ f ∈ effs, f.kind = EffectReadBranch ∧ f.step.task = (Case.task s r).id ∧ f.step.place = (Case.task s r).«at»)
 
 /-- The pull-request-missing notice a held implementation tells the owner. -/
 def missingNotice (s : State) (r : Report) : Effect :=
@@ -4624,26 +4628,27 @@ theorem takenSt_merge (hc : Case.current s r = true) (hst : (Case.stands s r == 
       exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- What the merge's finish reads beside `mergeFinishes` of the step rule 17 took: something finishes the merge exactly
-where `MergeTriggered` holds, and the task's branch read is the report's task's. -/
+where `MergeTriggered` holds, and the task's branch reads are the report's task's. -/
 theorem takenSt_trigger (hc : Case.current s r = true) (hst : (Case.stands s r == StepPhase) = false)
     (hlt : Case.index s r < s.tasks.length) :
     ((mergeTrigger (takenSt s t r).s ((takenSt s t r).s.tasks.getD (Case.index s r) default) default).2 = true ↔
         MergeTriggered s t r) ∧
-      ((takenSt s t r).s.tasks.getD (Case.index s r) default).branchClear = (Case.task s r).branchClear := by
+      ((takenSt s t r).s.tasks.getD (Case.index s r) default).branchClear = (Case.task s r).branchClear ∧
+      ((takenSt s t r).s.tasks.getD (Case.index s r) default).branchAhead = (Case.task s r).branchAhead := by
   have hr : takenRows s t r = putRow s.rows (completedRow s t r) := by
     have hn : ¬ (Case.current s r = true ∧ Case.stands s r = StepPhase) := by
       rintro ⟨-, h'⟩; simp [h'] at hst
     simp only [takenRows, hn, ↓reduceIte]
   cases ha : s.attests
   · rw [takenSt_off ha hst]
-    exact ⟨trigger_of_taken rfl rfl rfl rfl rfl, rfl⟩
+    exact ⟨trigger_of_taken rfl rfl rfl rfl rfl, rfl, rfl⟩
   · obtain ⟨ev, h⟩ := takenSt_state (t := t) hc ha
     rw [h]
     unfold joinedTasks
     split
-    · exact ⟨trigger_of_taken (by rw [hr]; rfl) rfl rfl rfl rfl, rfl⟩
+    · exact ⟨trigger_of_taken (by rw [hr]; rfl) rfl rfl rfl rfl, rfl, rfl⟩
     · rw [getD_set_self_proof hlt]
-      exact ⟨trigger_of_taken (by rw [hr]; rfl) rfl rfl rfl rfl, rfl⟩
+      exact ⟨trigger_of_taken (by rw [hr]; rfl) rfl rfl rfl rfl, rfl, rfl⟩
 
 theorem keepAttestations_at (st : Stepping) (ti : Nat) (r : Report) (kept : List Attestation) :
     (keepAttestations st ti r kept).«at» = st.«at» := by
@@ -4683,20 +4688,31 @@ theorem takenSt_finishes (hc : Case.current s r = true) (hst : (Case.stands s r 
     settleMergeFinish (takenSt s t r) (Case.index s r) default = finishMerge (takenSt s t r) (Case.index s r) default := by
   obtain ⟨-, -, hF, hT, hb⟩ := hf
   obtain ⟨hF', -, -, -, -, -, hmv⟩ := takenSt_merge (t := t) hc hst hlt
-  obtain ⟨hG, hB⟩ := takenSt_trigger (t := t) hc hst hlt
+  obtain ⟨hG, hB, -⟩ := takenSt_trigger (t := t) hc hst hlt
   rw [C5Reach.settleMergeFinish_of_finish _ _ _ (hF'.trans hF) (hG.mpr hT) (hB.trans hb), C5Reach.mergeTrigger_fst,
     C5Reach.moved_self _ (hmv.trans (takenSt_at hc hst).symm)]
 
-/-- The merger's report that reads the branch (`ReadsBranch`) asks that read from the step rule 17 took, and finishes
-nothing. -/
+/-- The merger's report that reads the branch (`ReadsBranch`), where no read found the branch ahead, asks that read
+from the step rule 17 took, and finishes nothing. -/
 theorem takenSt_reads (hc : Case.current s r = true) (hst : (Case.stands s r == StepPhase) = false)
-    (hlt : Case.index s r < s.tasks.length) (hb : ReadsBranch s t r) :
+    (hlt : Case.index s r < s.tasks.length) (hb : ReadsBranch s t r) (ha : (Case.task s r).branchAhead.head = "") :
     settleMergeFinish (takenSt s t r) (Case.index s r) default =
       (emit (takenSt s t r) (C5Reach.readBranchEffect ((takenSt s t r).s.tasks.getD (Case.index s r) default))).2 := by
   obtain ⟨-, -, hF, hT, hb⟩ := hb
   obtain ⟨hF', -, -, -, -, -, -⟩ := takenSt_merge (t := t) hc hst hlt
-  obtain ⟨hG, hB⟩ := takenSt_trigger (t := t) hc hst hlt
-  exact C5Reach.settleMergeFinish_of_read _ _ _ (hF'.trans hF) (hG.mpr hT) (hB.trans hb)
+  obtain ⟨hG, hB, hA⟩ := takenSt_trigger (t := t) hc hst hlt
+  exact C5Reach.settleMergeFinish_of_read _ _ _ (hF'.trans hF) (hG.mpr hT) (hB.trans hb) (by rw [hA]; exact ha)
+
+/-- The merger's report that reads the branch (`ReadsBranch`), where a read found the branch ahead, tells that from
+the step rule 17 took (`tellBranchAhead`), and finishes nothing. -/
+theorem takenSt_tells (hc : Case.current s r = true) (hst : (Case.stands s r == StepPhase) = false)
+    (hlt : Case.index s r < s.tasks.length) (hb : ReadsBranch s t r) (ha : (Case.task s r).branchAhead.head ≠ "") :
+    settleMergeFinish (takenSt s t r) (Case.index s r) default =
+      tellBranchAhead (takenSt s t r) ((takenSt s t r).s.tasks.getD (Case.index s r) default) := by
+  obtain ⟨-, -, hF, hT, hb⟩ := hb
+  obtain ⟨hF', -, -, -, -, -, -⟩ := takenSt_merge (t := t) hc hst hlt
+  obtain ⟨hG, hB, hA⟩ := takenSt_trigger (t := t) hc hst hlt
+  exact C5Reach.settleMergeFinish_of_ahead _ _ _ (hF'.trans hF) (hG.mpr hT) (hB.trans hb) (by rw [hA]; exact ha)
 
 theorem readStep_keeps (X : Stepping) :
     (readStep s t r X).s.tasks = X.s.tasks ∧ (readStep s t r X).s.runs = X.s.runs ∧
@@ -6839,10 +6855,15 @@ theorem Al.finishMerge {st : Stepping} {ti : Nat} {merge : PullRequestKey} (h : 
 
 theorem Al.settleMergeFinish {st : Stepping} {ti : Nat} {linked : PullRequestKey} (h : Al L st) :
     Al L (settleMergeFinish st ti linked) := by
-  rcases C5Reach.settleMergeFinish_cases st ti linked with he | ⟨f, -, he⟩ | ⟨-, -, merge, he⟩ <;> rw [he]
+  rcases C5Reach.settleMergeFinish_cases st ti linked with he | ⟨f, -, he⟩ | ⟨-, -, merge, he⟩ | he <;> rw [he]
   · exact h
   · exact al_emit h
   · exact Al.finishMerge (al_update h)
+  · rcases C5Reach.tellBranchAhead_cases st (st.s.tasks.getD ti default) with
+      h2 | ⟨T, g, h2, -⟩ | ⟨T, f, g, h2, -, -⟩ <;> rw [h2]
+    · exact h
+    · exact al_emit (show Al L { st with s.told := T } from h)
+    · exact al_emit (al_emit (show Al L { st with s.told := T } from h))
 
 theorem Al.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim reason : String} {mb fromAgent : Bool}
     {c : Handoff} {n : Notice} {failed : FailedInput} (h : Al L st) :
@@ -9034,10 +9055,10 @@ theorem clause_finish (hv : Valid s r) (hf : FinishesMerge s t r) :
     exact key _ _ (by rw [k1, j1]) (by rw [k2, j2]) (by rw [k3, j3]) (by rw [k4, j4])
       ⟨l' ++ l, by rw [hl1, hl2, List.append_assoc]⟩
 
-/-- The merger's report at a merge with nothing left to merge whose branch has no clear read (`ReadsBranch`): the read
-of the branch is asked and nothing finishes, the task left running where it stood, the runs as they were; on an
-attesting plan, before the attestations settle (INFRA-6532, B1: a commit on the branch that its base lacks is work no
-merge took). -/
+/-- The merger's report at a merge with nothing left to merge whose branch has no clear read (`ReadsBranch`): nothing
+finishes, the task left running where it stood, the runs as they were, and where no read found the branch ahead the
+read of the branch is asked; on an attesting plan, before the attestations settle (INFRA-6532, B1: a commit on the
+branch that its base lacks is work no merge took). -/
 theorem clause_reads (hv : Valid s r) (hb : ReadsBranch s t r) :
     PlanCases s (TakenBase s t r (report s t r).1 ∧ ReadOutcome s r (report s t r).1 (report s t r).2)
       (∃ pre : Stepping, Settles pre (report s t r) ∧ TakenBase s t r pre.s ∧ ReadOutcome s r pre.s pre.effects) := by
@@ -9054,27 +9075,30 @@ theorem clause_reads (hv : Valid s r) (hb : ReadsBranch s t r) :
   have hrun : ((takenSt s t r).s.tasks.getD (Case.index s r) default).state = TaskRunning :=
     (C5Reach.mergeFinishes_facts (hF'.trans hF)).1
   have hA := afterTaken_merging (t := t) hc hl hM hR
-  rw [takenSt_reads hc hst hlt hb] at hA
-  generalize hX : (emit (takenSt s t r)
-    (C5Reach.readBranchEffect ((takenSt s t r).s.tasks.getD (Case.index s r) default))).2 = X at hA
-  have xt : X.s.tasks = (takenSt s t r).s.tasks := by rw [← hX]; rfl
-  have xr : X.s.runs = (takenSt s t r).s.runs := by rw [← hX]; rfl
-  have xa : X.s.applied = (takenSt s t r).s.applied := by rw [← hX]; rfl
-  have xm : X.s.movedAt = (takenSt s t r).s.movedAt := by rw [← hX]; rfl
-  have xat : X.s.attests = (takenSt s t r).s.attests := by rw [← hX]; rfl
-  have xf : ∃ f ∈ X.effects, f.kind = EffectReadBranch ∧ f.step.task = (Case.task s r).id ∧
-      f.step.place = (Case.task s r).«at» := by
+  generalize hX : settleMergeFinish (takenSt s t r) (Case.index s r) default = X at hA
+  have hframe : X.s.tasks = (takenSt s t r).s.tasks ∧ X.s.runs = (takenSt s t r).s.runs ∧
+      X.s.applied = (takenSt s t r).s.applied ∧ X.s.movedAt = (takenSt s t r).s.movedAt ∧
+      X.s.attests = (takenSt s t r).s.attests ∧
+      ((Case.task s r).branchAhead.head = "" → ∃ f ∈ X.effects, f.kind = EffectReadBranch ∧
+        f.step.task = (Case.task s r).id ∧ f.step.place = (Case.task s r).«at») := by
     rw [← hX]
-    exact ⟨_, List.mem_append_right _ (List.mem_singleton_self _), rfl, hid, hat⟩
+    by_cases hah : (Case.task s r).branchAhead.head = ""
+    · rw [takenSt_reads hc hst hlt hb hah]
+      exact ⟨rfl, rfl, rfl, rfl, rfl, fun _ => ⟨_, List.mem_append_right _ (List.mem_singleton_self _), rfl, hid, hat⟩⟩
+    · rw [takenSt_tells hc hst hlt hb hah]
+      obtain ⟨f1, f2, -, -, -, f6, f7, -, f9, -, -, -⟩ := C5Reach.tellBranchAhead_frame (takenSt s t r)
+        ((takenSt s t r).s.tasks.getD (Case.index s r) default)
+      exact ⟨f1, f2, f6, f7, f9, fun h => absurd h hah⟩
+  obtain ⟨xt, xr, xa, xm, xat, xf⟩ := hframe
   have key : ∀ (S : State) (E : List Effect), S.tasks = X.s.tasks → S.runs = X.s.runs → S.applied = X.s.applied →
       S.movedAt = X.s.movedAt → (∃ l, E = X.effects ++ l) → TakenBase s t r S ∧ ReadOutcome s r S E := by
     intro S E e1 e2 e3 e4 ⟨l, e5⟩
-    obtain ⟨f, hf, hk, htk, hpl⟩ := xf
-    refine ⟨⟨by rw [e3, xa, happ], by rw [e4, xm, hmv]⟩, ?_, ?_, ?_, by rw [e2, xr, hruns], f, ?_, hk, htk, hpl⟩
+    refine ⟨⟨by rw [e3, xa, happ], by rw [e4, xm, hmv]⟩, ?_, ?_, ?_, by rw [e2, xr, hruns], fun h => ?_⟩
     · rw [e1, xt]; exact hid
     · rw [e1, xt]; exact hat
     · rw [e1, xt]; exact hrun
-    · rw [e5]; exact List.mem_append_left _ hf
+    · obtain ⟨f, hf, hk, htk, hpl⟩ := xf h
+      exact ⟨f, by rw [e5]; exact List.mem_append_left _ hf, hk, htk, hpl⟩
   refine ⟨fun ha => ?_, fun _ => ?_⟩
   · have hXa : X.s.attests = false := by rw [xat, takenSt_off ha hst]; exact ha
     obtain ⟨⟨L, hL⟩, l, hl2, -⟩ := report_tail hA hv hXa

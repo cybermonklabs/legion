@@ -652,10 +652,9 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		// fact, as the read of a linked pull request does, and starts no turn; the notice its fact
 		// writes is held (dispatch://INFRA-5910 D5).
 		OutboxKindPullRequestBranchRead: "",
-		// The read of a task's branch that the finish of its merge waits for reads GitHub, opens the
-		// task's pull request where the branch holds work its base lacks, as the task's join does,
-		// and applies what it read as a fact; it starts no turn, and the start its fact may make is
-		// held.
+		// The read of a task's branch that the finish of its merge waits for reads GitHub, writes
+		// nothing there, and applies what it read as a fact; it starts no turn, and the messages
+		// its fact may make are held.
 		OutboxKindTaskBranchRead: "",
 		// The role-holders publication writes Dispatch the sessions that hold an issue's roles and
 		// the project is paused changes those holders, which Dispatch should show. The pause's own

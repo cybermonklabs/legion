@@ -118,10 +118,12 @@ const (
 // but projectKeyedKinds.
 var leaveDecisions = map[record.OutboxKind]leaveDecision{
 	// Once the issue left, the read of its checks has a reader only in an open production check's
-	// next look, and the read of an ancestor's approval request only in a step that still waits on
-	// that request (dropUnreadRows).
+	// next look, the read of an ancestor's approval request only in a step that still waits on
+	// that request, and the read of a task's branch none, since only the finish of a merge in the
+	// workflow reads it (dropUnreadRows).
 	record.OutboxKindCloseRead:        droppedWhereUnread,
 	record.OutboxKindPendingBasisSeed: droppedWhereUnread,
+	record.OutboxKindTaskBranchRead:   droppedWhereUnread,
 	// The move is the issue's status now, so no status write queued before it may land over it:
 	// dispatchIssue calls record.Store.DropStatusWrites before the leave.
 	record.OutboxKindDispatchStatus: droppedByMainsLeave,
@@ -239,6 +241,7 @@ func waitingPayloads(t *testing.T, now time.Time) map[record.OutboxKind]record.O
 		record.ReparentSeed{Parent: "LEGION-100", Tree: "LEGION-100", Ran: "it ran as a tree of its own"},
 		record.IssueBranch{Generation: waitGeneration},
 		record.TaskBranch{Generation: waitGeneration, Task: "t1", Attempt: 1},
+		record.TaskBranchRead{Generation: waitGeneration, Task: "t1"},
 		record.TaskPullRequestsClose{Generation: waitGeneration, Numbers: []int{waitChildNumber}, Comment: "Merged in #42."},
 		record.TaskCopyRemove{Task: "gone", Branch: branch + ".gone"},
 		record.GatewayClass{Issue: waitRoot},

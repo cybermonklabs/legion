@@ -34,11 +34,7 @@ func TestANewPullRequestOfATaskAtItsMergeStartsItsMerger(t *testing.T) {
 	f := mergeTaskAtItsMerge(t)
 	deliverStart(t, f.pool, f.issue.Key, "m", claim.RoleMerger)
 	own := f.pulls["m"]
-	parent := f.issue.Key
-	seedIssue(t, f.pool, record.Issue{Key: "LEGION-209", Repo: own.Repo, DefaultBranch: "main", GitHubRepo: own.Repo, Tree: f.issue.Tree, Project: "LEGION",
-		Title: "another issue", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1})
-	seedPR(t, f.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-209", Repo: own.Repo, Number: 50,
-		Branch: claim.IssueBranch("LEGION-209"), Base: "main", HeadSHA: "head-209", Failing: []string{}})
+	seedOtherIssue(t, f, own)
 	apply := applyFactsRaw(t, f.pool, f.engine)
 	mustTake(t, "M's pull request merged into LEGION-209's branch", apply("merged-into-209", intake.PullRequestMerged{Repo: own.Repo, Number: own.Number,
 		HeadSHA: own.HeadSHA, MergeSHA: "merge-m", Base: claim.IssueBranch("LEGION-209"), MergedAt: stepClock.Add(time.Hour)}))
@@ -105,11 +101,7 @@ func TestANewPullRequestOfATaskAtItsMergeWithNoMergerRunStartsItsMergerOnIt(t *t
 	f := mergeTaskAtItsMerge(t)
 	deliverStart(t, f.pool, f.issue.Key, "m", claim.RoleMerger)
 	own := f.pulls["m"]
-	parent := f.issue.Key
-	seedIssue(t, f.pool, record.Issue{Key: "LEGION-209", Repo: own.Repo, DefaultBranch: "main", GitHubRepo: own.Repo, Tree: f.issue.Tree, Project: "LEGION",
-		Title: "another issue", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1})
-	seedPR(t, f.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-209", Repo: own.Repo, Number: 50,
-		Branch: claim.IssueBranch("LEGION-209"), Base: "main", HeadSHA: "head-209", Failing: []string{}})
+	seedOtherIssue(t, f, own)
 	apply := applyFactsRaw(t, f.pool, f.engine)
 	run := taskRoleRun(t, f.pool, f.engine, f.issue.Key, "m", claim.RoleMerger)
 	report := completedBy(t, f.issue.Key, claim.RoleMerger, "merger", "m", "")
@@ -436,12 +428,7 @@ func TestAMergeOfATasksOwnPullRequestAfterItsMergerRunEndedIsItsMerge(t *testing
 			f := mergeTaskAtItsMerge(t)
 			deliverStart(t, f.pool, f.issue.Key, "m", claim.RoleMerger)
 			own, key := f.pulls["m"], f.issue.Key
-			parent := key
-			seedIssue(t, f.pool, record.Issue{Key: "LEGION-209", Repo: own.Repo, DefaultBranch: "main", GitHubRepo: own.Repo, Tree: f.issue.Tree,
-				Project: "LEGION", Title: "another issue", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V",
-				LastDispatchSeq: 1})
-			seedPR(t, f.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-209", Repo: own.Repo, Number: 50,
-				Branch: claim.IssueBranch("LEGION-209"), Base: "main", HeadSHA: "head-209", Failing: []string{}})
+			seedOtherIssue(t, f, own)
 			apply := applyFactsRaw(t, f.pool, f.engine)
 			mustTake(t, "#45 merged into LEGION-209's branch", apply("merged-into-209", intake.PullRequestMerged{Repo: own.Repo, Number: own.Number,
 				HeadSHA: own.HeadSHA, MergeSHA: "merge-m", Base: claim.IssueBranch("LEGION-209"), MergedAt: stepClock.Add(time.Hour)}))
@@ -787,6 +774,19 @@ func mergeTaskAtItsMerge(t *testing.T) *attestationFixture {
 			at, len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleMerger, "m")))
 	}
 	return f
+}
+
+// seedOtherIssue seeds LEGION-209, another issue in implementing whose own pull request, #50, is
+// open on its branch onto main, so a merge into that branch is no merge of f's issue
+// (Engine.OtherIssueBase). LEGION-209 is the root of a tree of its own, beneath no issue of f's
+// tree: an issue beneath f's still in the workflow would hold f's issue before its merge and its
+// retro (record.WorkBeneath, workflow's acceptanceHeldOver), which no case here is about.
+func seedOtherIssue(t *testing.T, f *attestationFixture, own record.PullRequest) {
+	t.Helper()
+	seedIssue(t, f.pool, record.Issue{Key: "LEGION-209", Repo: own.Repo, DefaultBranch: "main", GitHubRepo: own.Repo, Tree: "LEGION-209",
+		Project: "LEGION", Title: "another issue", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1})
+	seedPR(t, f.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-209", Repo: own.Repo, Number: 50,
+		Branch: claim.IssueBranch("LEGION-209"), Base: "main", HeadSHA: "head-209", Failing: []string{}})
 }
 
 // newPullMergerRuns is the entry of each open run of the merger on key the record holds

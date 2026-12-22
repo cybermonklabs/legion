@@ -90,9 +90,9 @@
 //     work below reads that one fact; the move that takes a merge (take_merge) reads the own pull
 //     request alone, since it takes that pull request's merge. PullRepo and PullNumber name that
 //     pull request (record.PullRequest.Repo and Number), which take_merge and tell_close_holds name.
-//     BranchClear says the last read of the task's branch (task_branch_read) found nothing its base
-//     lacks at the last head the daemon heard for that branch: record.PlanTask.BranchReadHead is
-//     not empty and equals BranchHead, which each writer of a commit to the branch moves.
+//     BranchClear and BranchAhead say the last read of the task's branch (task_branch_read) found
+//     nothing its base lacks, or commits its base lacks, at BranchHead, the head each writer of a
+//     commit to the branch moves (PlanTask.BranchReadHead, BranchAheadHead); Head, Branch, Base.
 //     A LineStep is the phase it runs as, its Role, the Claim its start runs under, Implements,
 //     whether its plan step's recorded type is implementation, the type a return reads
 //     (Walk.returnTarget reads the plan's steps, not a run's), and Attests, whether its step attests
@@ -397,7 +397,7 @@
 //     runner queues it only where no read of T waits already, so a step that asks again while one
 //     is owed queues none. Nothing at the branch: the read's answer clears the branch at the head
 //     it read where it is the last head heard (BranchClear at the next load); work its base lacks:
-//     the read records as T's own the pull request open on its branch, or one it opens (PullState).
+//     it records that head ahead (BranchAhead); the daemon opens no pull request (R12).
 //     It opens no wait.
 //
 // Within one step the effects come in this order: closes; then a move's moots; then what it owes,
@@ -655,9 +655,9 @@
 // or LinkedMerged (a pull request the issue links merged to main as the issue's). So T's work is on
 // main: it had none of its own, and each pull request the issue links merged as the issue's merge,
 // once T's branch holds nothing its base lacks, which BranchClear says. To judge T's merge: where T
-// has nothing left to merge and its merge has what finishes it, the merge finishes where
-// BranchClear, and read_branch names T's ID, At and its step's Role where it does not, which
-// changes nothing else. To finish a merge: MovedAt is the step's time; each task still owed
+// has nothing left to merge and its merge has what finishes it: BranchClear finishes it; BranchAhead
+// tells T's merger (role message) and Owner (pull-request-missing) once per head (Told); else
+// read_branch names T. To finish a merge: MovedAt is the step's time; each task still owed
 // to T at its place is mooted as no longer wanted; T is verifying; MergerOwed is whether Runs holds
 // a given run of T's merger at T's At whose row there holds no completion; and finish_merge names
 // T's ID, At and its step's Role, with Merge the linked pull request whose merge finished it, none

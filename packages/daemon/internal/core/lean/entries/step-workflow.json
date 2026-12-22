@@ -1689,6 +1689,11 @@
       "test": "TestLean_told_get_put"
     },
     {
+      "name": "Workflow.branchAhead_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_branchAhead_get_put"
+    },
+    {
       "name": "Workflow.mergeForward_get_put",
       "module": "Cores.Workflow.Codec",
       "test": "TestLean_mergeForward_get_put"

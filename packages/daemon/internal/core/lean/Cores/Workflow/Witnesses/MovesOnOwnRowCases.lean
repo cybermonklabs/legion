@@ -16,15 +16,15 @@ copy's own `step`:
   verifying and takes its merge, so the tasks differ; `m` stands at its merge, so `Judged` is false of it, and
   `linked_finish_breaks_main` refutes main's statement on the copy. `linked_new_form` shows the state and the event
   meet the first disjunct of this branch's `MovesOnOwnRow`.
-- **LEGION's rule 2** (2026-12-18 23:44Z): a task's own pull request at its merge. `rule2_keeps_tasks` shows three
-  cases (the tell beside the open run, the run end, and the merger's start with no run open) answer as
-  `PullRequestRules.atMerge` says and write no task: they write the open runs, the owed starts and the effects alone.
-  The start is `enter`, though, and the entry of a merge whose task's own pull request merged to main takes that merge
-  (`takesMergeAtMove`, `takeMerge`: the task verifying). `rule2_takes_merge` shows it on `takeState` (`m`'s own pull
-  request #45 recorded merged to main, no merger run open, no link holding the close, #60 opening): `m` is verifying
-  and the tasks differ, while `Judged` is false of `m`, so `rule2_breaks_main` refutes main's statement there too, and
-  `rule2_new_form` shows the state and the event meet the second disjunct of this branch's `MovesOnOwnRow`.
-  `rule2_held_control`: with a link holding the close the entry takes nothing, and the tasks stay.
+- **LEGION's rule 2** (2026-12-18 23:44Z, Go's `core/workflow/held.go:33-34`): a task's own pull request at its merge.
+  Its start enters the task's merge (`enter`), and the entry of a merge whose task's own pull request merged to main
+  takes that merge (`takesMergeAtMove`, `takeMerge`: the task verifying). `rule2_takes_merge` shows it on `takeState`
+  (`m`'s own pull request #45 recorded merged to main, no merger run open, no link holding the close, #60 opening):
+  `m` is verifying and the tasks differ, while `Judged` is false of `m`, so `rule2_breaks_main` refutes main's
+  statement there, and `rule2_new_form` shows the state and the event meet the second disjunct of this branch's
+  `MovesOnOwnRow`. `rule2_held_control`: with a link holding the close the entry takes nothing, and the tasks stay.
+  `rule2_keeps_tasks` gives three more cases where the tasks stay (the tell beside the open run, the run end, and the
+  merger's start with no run open), each answering as `PullRequestRules.atMerge` says.
 - `main_holds_at_implementer` is the control: an implementing task whose own pull request opens at its implementer's
   completed commit moves on that row, so the tasks differ and main's statement holds of the copy there, with its
   `Judged`, its row and its `moved` output.
@@ -129,10 +129,10 @@ theorem linked_new_form :
 
 /-! ## Rule 2 at a task's merge -/
 
-/-- **Three rule 2 answers write no task**: at the tell beside the open run (#60 opening), at the run end (#45 merged
-into another issue's branch) and at the merger's start with no run open, the copy answers as `PullRequestRules.atMerge`
-says and leaves the tasks as they were, writing the open runs, the owed starts and the effects alone, though `Judged`
-is false of `m` there. -/
+/-- **Three rule 2 cases where the tasks stay**: at the tell beside the open run (#60 opening), at the run end (#45
+merged into another issue's branch) and at the merger's start with no run open on a task whose own pull request has not
+merged, the copy answers as `PullRequestRules.atMerge` says and leaves the tasks as they were, writing the open runs,
+the owed starts and the effects alone; `Judged` is false of `m` there. -/
 theorem rule2_keeps_tasks :
     (step mergeClear (NewPullRequest 300 pr60open)).1.tasks = mergeClear.tasks ∧
       (step mergeClear (NewPullRequest 300 pr45merged)).1.tasks = mergeClear.tasks ∧

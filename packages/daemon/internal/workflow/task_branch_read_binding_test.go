@@ -1,8 +1,9 @@
 package workflow
 
 import (
+	"fmt"
+	"slices"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -184,56 +185,128 @@ func TestAReadOfATasksBranchClearsItOnlyAtTheLastHeadHeard(t *testing.T) {
 	})
 }
 
-// A read of M's branch that found a commit main lacks (Ahead) recorded M's pull request first, #61
-// of M's branch onto main, as its opened records it (the daemon's taskBranchRead), and names it: the
-// read records nothing more and asks no read again, and #61 is M's own pull request, which its
-// merger merges. The fault it catches is a read that ahead of main clears the branch, or one that
-// asks the read again at once, a loop of reads of GitHub.
-func TestAReadOfATasksBranchThatFoundWorkAheadClearsNothingAndAsksNoReadAgain(t *testing.T) {
+// M's merger has reported (mergeReportedWithNoPull), and the read of M's branch the report asked
+// runs (leased). Its answer: M's branch at h1 holds commits main lacks (Ahead).
+//   - The read records h1 ahead (plan_tasks.branch_ahead_head) and clears nothing: the issue stands
+//     in merging, M's branch is read clear nowhere, and no read of it is asked beside the running
+//     one. The workflow core tells M's merger in one role message, and the owner in one
+//     pull-request-missing notice, the same words: M's branch holds commits main lacks, and its
+//     pull request is to be opened onto main and merged. One told mark of h1 is written
+//     (processed_events of source branch-ahead-told).
+//   - A second ahead read at h1 writes no second told mark and tells nobody: no role message and
+//     no notice beside the first.
+//   - GitHub's push of h2 to M's branch lapses the ahead read: one read of M's branch is asked
+//     again. Its answer, ahead at h2, tells the merger and the owner once more, under a second mark.
+//
+// The daemon opens no pull request (R12 of dispatch://INFRA-3570), so these words are the merge's
+// next move. The faults it catches: an ahead read that clears the branch or asks the read again at
+// once (a loop of reads of GitHub); one that tells nobody, so the merge waits with no next move; one
+// that tells at every read or settle; and a told mark of one head that silences a later push's.
+func TestAReadOfATasksBranchAheadTellsTheMergerAndTheOwnerOncePerHead(t *testing.T) {
 	t.Parallel()
 	f, apply := mergeReportedWithNoPull(t)
+	key := f.issue.Key
 	first := branchReadRowsOf(t, f, "m")[0]
 	leaseRow(t, f, first)
-	own := f.pulls["m"]
-	mustTake(t, "the opened of #61, which the read of M's branch records", apply("read-ahead-opened", intake.PullRequestOpened{Repo: own.Repo,
-		Number: 61, Branch: own.Branch, Base: "main", HeadSHA: branchHeadOne, UpdatedAt: stepClock.Add(time.Hour)}))
-	mustTake(t, "the read of M's branch, ahead of main", apply("read-ahead", intake.TaskBranchRead{Issue: f.issue.Key,
-		Generation: f.issue.Generation, Task: "m", Head: branchHeadOne, Ahead: true, PullRequest: 61}))
-	stillOpen(t, f.pool, f.issue.Key, phase.Merging, "a read of M's branch that found work main lacks")
-	if m := tasksOf(t, f.pool, f.engine, f.issue.Key)["m"]; m.BranchReadHead != "" {
-		t.Fatalf("after the read ahead of main M's branch is read clear at %q; want nowhere", m.BranchReadHead)
+	merger := taskRoleRun(t, f.pool, f.engine, key, "m", claim.RoleMerger).Claim
+	branch := tasksOf(t, f.pool, f.engine, key)["m"].BranchOf(key)
+	words := "The branch " + branch + " holds commits main lacks, and task m has no pull request of its own. " +
+		"Open the pull request of that branch onto main and merge it; the merge of m finishes when that pull request merges."
+	heads := func() (heard, ahead, clear string) {
+		t.Helper()
+		if err := f.pool.QueryRow(t.Context(), `select branch_head, branch_ahead_head, branch_read_head from plan_tasks
+			where issue = $1 and generation = $2 and task = 'm'`, key, int64(f.issue.Generation)).Scan(&heard, &ahead, &clear); err != nil {
+			t.Fatalf("read the heads of M's branch: %v", err)
+		}
+		return heard, ahead, clear
 	}
-	if reads := branchReadRowsOf(t, f, "m"); len(reads) != 1 || reads[0] != first {
-		t.Fatalf("after the read ahead of main the outbox holds the reads %v of M's branch; want the running row %d alone", reads, first)
+	marks := func() []string {
+		t.Helper()
+		rows, err := f.pool.Query(t.Context(), `select event_id from processed_events where source = 'branch-ahead-told'
+			and starts_with(event_id, $1) order by event_id`, key+":")
+		var ids []string
+		if err == nil {
+			ids, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		}
+		if err != nil {
+			t.Fatalf("read the told marks of %s: %v", key, err)
+		}
+		return ids
 	}
-	if ownNow := censusOwnPull(t, f, "m"); ownNow == nil || ownNow.Number != 61 || ownNow.State != record.PullRequestOpen {
-		t.Fatalf("M's own pull request after the read ahead of main = %+v; want #61, open", ownNow)
+	told := func() (toMerger, toOwner int) {
+		t.Helper()
+		for _, row := range issueOutboxOf(t, f.pool, key, string(record.OutboxKindRoleMessage)) {
+			payload, err := record.DecodeOutboxPayload(record.OutboxRow{ID: row.id, Kind: record.OutboxKindRoleMessage, Issue: key, Payload: row.payload})
+			if err != nil {
+				t.Fatalf("decode the role message row %d of %s: %v", row.id, key, err)
+			}
+			if m, ok := payload.(record.RoleMessage); ok && string(m.Role) == string(merger) && m.Body == words {
+				toMerger++
+			}
+		}
+		for _, n := range noticesOf(t, f.pool, key, record.NoticeKind("pull-request-missing")) {
+			if n.Reason == words {
+				toOwner++
+			}
+		}
+		return toMerger, toOwner
 	}
-}
+	readAhead := func(id, head, heard string) {
+		t.Helper()
+		mustTake(t, "the read of M's branch, ahead of main at "+head, apply(id, intake.TaskBranchRead{Issue: key,
+			Generation: f.issue.Generation, Task: "m", Head: head, Heard: heard, Ahead: true}))
+	}
+	if m, o := told(); m != 0 || o != 0 {
+		t.Fatalf("premise: before the read M's merger was told %d times and the owner %d times that M's branch is ahead; want neither", m, o)
+	}
 
-// A read of M's branch that answers a commit main lacks (Ahead) while the record holds no pull
-// request of M's own is no answer the read gives: the read records the pull request it opened or
-// found open as M's own before it answers ahead (the daemon's taskBranchRead). Taken, it would leave
-// the merge waiting for a pull request the record does not hold, with no event to come. So the fact
-// fails and writes nothing: the issue stands in merging, M's branch is read clear nowhere, and the
-// running read's row is the one read of M's branch the outbox holds, to run again on its backoff.
-// The fault it catches is an ahead read taken with no pull request of the task's own recorded.
-func TestAReadOfATasksBranchAheadWithNoPullRequestOfItsOwnRecordedFails(t *testing.T) {
-	t.Parallel()
-	f, _ := mergeReportedWithNoPull(t)
-	first := branchReadRowsOf(t, f, "m")[0]
-	leaseRow(t, f, first)
-	bootBefore(t, f.pool, f.engine)
-	result, err := intake.ApplyFact(t.Context(), countedFixturePool(f.pool), "api", "read-ahead-unrecorded", intake.TaskBranchRead{Issue: f.issue.Key,
-		Generation: f.issue.Generation, Task: "m", Head: branchHeadOne, Ahead: true}, f.engine, admissionStub{})
-	if err == nil {
-		t.Fatalf("the read of M's branch ahead of main with no pull request of M's own recorded = %+v, taken; want it to fail", result)
+	h1 := tasksOf(t, f.pool, f.engine, key)["m"].BranchHead
+	heardBefore := h1
+	if h1 == "" {
+		h1 = branchHeadOne
 	}
-	stillOpen(t, f.pool, f.issue.Key, phase.Merging, "a read of M's branch ahead of main with no pull request of M's own")
-	if m := tasksOf(t, f.pool, f.engine, f.issue.Key)["m"]; m.BranchReadHead != "" {
-		t.Fatalf("after the failed read M's branch is read clear at %q; want nowhere", m.BranchReadHead)
+	readAhead("read-ahead-1", h1, heardBefore)
+	stillOpen(t, f.pool, key, phase.Merging, "a read of M's branch that found commits main lacks")
+	if heard, ahead, clear := heads(); heard != h1 || ahead != h1 || clear != "" {
+		t.Errorf("after the read ahead at %s M's branch is heard at %q, ahead at %q and clear at %q; want heard and ahead at %s, clear nowhere", h1, heard, ahead, clear, h1)
 	}
 	if reads := branchReadRowsOf(t, f, "m"); len(reads) != 1 || reads[0] != first {
-		t.Fatalf("after the failed read the outbox holds the reads %v of M's branch; want the running row %d alone", reads, first)
+		t.Errorf("after the read ahead the outbox holds the reads %v of M's branch; want the running row %d alone", reads, first)
+	}
+	if m, o := told(); m != 1 || o != 1 {
+		t.Errorf("after the read ahead at %s M's merger %s was told %d times and the owner %d times %q; want each once", h1, merger, m, o, words)
+	}
+	want := []string{fmt.Sprintf("%s:%d:m:%s", key, f.issue.Generation, h1)}
+	if got := marks(); !slices.Equal(got, want) {
+		t.Errorf("after the read ahead at %s the told marks are %v; want %v", h1, got, want)
+	}
+
+	readAhead("read-ahead-1-again", h1, h1)
+	if m, o := told(); m != 1 || o != 1 {
+		t.Errorf("after a second read ahead at %s M's merger was told %d times and the owner %d times; want each once, the first read's", h1, m, o)
+	}
+	if got := marks(); !slices.Equal(got, want) {
+		t.Errorf("after a second read ahead at %s the told marks are %v; want %v alone", h1, got, want)
+	}
+	if reads := branchReadRowsOf(t, f, "m"); len(reads) != 1 || reads[0] != first {
+		t.Errorf("after a second read ahead the outbox holds the reads %v of M's branch; want the running row %d alone", reads, first)
+	}
+
+	pushToBranchOf(t, f, apply, "m", h1, branchHeadTwo)
+	if reads := branchReadRowsOf(t, f, "m"); len(reads) != 2 {
+		t.Errorf("after the push of %s the outbox holds the reads %v of M's branch; want the running row and one more", branchHeadTwo, reads)
+	}
+	if m, o := told(); m != 1 || o != 1 {
+		t.Errorf("after the push of %s, before its read, M's merger was told %d times and the owner %d times; want each once", branchHeadTwo, m, o)
+	}
+	readAhead("read-ahead-2", branchHeadTwo, branchHeadTwo)
+	stillOpen(t, f.pool, key, phase.Merging, "a read of M's branch ahead at the pushed head")
+	if m, o := told(); m != 2 || o != 2 {
+		t.Errorf("after the read ahead at %s M's merger was told %d times and the owner %d times; want each twice, once for each head", branchHeadTwo, m, o)
+	}
+	want = append(want, fmt.Sprintf("%s:%d:m:%s", key, f.issue.Generation, branchHeadTwo))
+	slices.Sort(want)
+	if got := marks(); !slices.Equal(got, want) {
+		t.Errorf("after the read ahead at %s the told marks are %v; want %v", branchHeadTwo, got, want)
 	}
 }

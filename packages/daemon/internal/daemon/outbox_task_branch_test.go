@@ -85,11 +85,9 @@ func plannedRows(version int, tasks []plannedTask) ([]record.PlanTask, []record.
 // their ids as the start of tasks does (its branch given, record.Store.AssignTaskBranch, then the
 // task moved to running at its first step, whose step waits for its join, record.Store.WaitForJoin,
 // attempt 1), and stands up the executor, which applies the end of each join through the real
-// workflow engine, and the fake GitHub. The executor names a repository as GitHub intake hears it
-// by the record's own spelling (heardSpelling), as a daemon whose heard set names no other does.
-// Any request the fake does not serve fails the test. Each rig is the store as the start of tasks
-// leaves it with a plan of several tasks that register_plan took. Every step gets its own agent
-// through record.NameAgents, so none waits for a shared agent.
+// workflow engine, and the fake GitHub. Any request the fake does not serve fails the test. Each
+// rig is the store as the start of tasks leaves it with a plan of several tasks that register_plan
+// took. Every step gets its own agent through record.NameAgents, so none waits for a shared agent.
 func newTaskBranchRig(t *testing.T, tasks ...plannedTask) *taskBranchRig {
 	t.Helper()
 	ctx := context.Background()
@@ -100,7 +98,6 @@ func newTaskBranchRig(t *testing.T, tasks ...plannedTask) *taskBranchRig {
 		}
 	}})
 	rig.runner = &outbox{log: quietLogger(), pool: rig.pool, dispatchProject: "LEGION", records: rig.records, tokens: roleTokens{}, project: "legion", githubAPI: api, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-	rig.runner.heardSpelling = func(repo string) string { return repo }
 	rig.runner.handlers = []intake.Handler{workflow.New(rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)}
 	issue := taskBranchIssue
 	v := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenAt: time.Now()}

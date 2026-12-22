@@ -1,15 +1,17 @@
 -- 20261222010620_task_branch_read.up.sql — the read of a task's branch that the finish of its
 -- merge waits for, where the task has no pull request of its own: the outbox kind
--- task_branch_read and the two heads of plan_tasks that say whether such a read stands.
+-- task_branch_read and the three heads of plan_tasks that say what such a read found.
 --
 -- plan_tasks.branch_head is the last head the daemon heard for the task's branch: each writer of a
 -- commit to that branch (a push, the merge of a pull request into it, the end of the task's join)
 -- writes the head it left, '' where it named none (record.Store.SetTaskBranchHead).
 -- plan_tasks.branch_read_head is the head at which the last read of the branch found it holding
--- nothing its base lacks (record.Store.SetTaskBranchRead). The workflow core's loader reads the
--- read as standing only while the two are one head that is not '' (workflowcore's branchClear), so
--- a commit landed after the read lapses it. Every row this migration finds holds '' in both: no
--- read stands, and the merge of a task with no pull request of its own waits for one.
+-- nothing its base lacks (record.Store.SetTaskBranchRead), and plan_tasks.branch_ahead_head the head
+-- at which it found the branch holding commits its base lacks (record.Store.SetTaskBranchAhead). The
+-- workflow core's loader reads either as standing only while it is the branch_head and not ''
+-- (workflowcore's branchClear and branchAhead), so a commit landed after the read lapses it. Every
+-- row this migration finds holds '' in all three: no read stands, and the merge of a task with no
+-- pull request of its own waits for one.
 --
 -- The outbox kind is the Go constant record.OutboxKindTaskBranchRead alone:
 -- 20261207062440_drop_outbox_kinds removed the registry table and its foreign key, so the kind
@@ -25,7 +27,7 @@
 -- decode stays in its outbox; the merges those reads were queued for finish as the earlier release
 -- finishes them. Where the rollback also runs the way back of 20261207062440_drop_outbox_kinds, run
 -- this block before it: that way back restores a foreign key that refuses any queued
--- task_branch_read row with SQLSTATE 23503. It drops the two columns, which the earlier release
+-- task_branch_read row with SQLSTATE 23503. It drops the three columns, which the earlier release
 -- neither reads nor writes: kept, a head a read found clear before the rollback would stand again
 -- at a roll forward over the commits the earlier release let land on the branch unheard. It deletes
 -- this migration's schema_version row, so a roll forward applies this file again, and every
@@ -33,8 +35,10 @@
 --
 -- begin;
 -- delete from outbox where kind = 'task_branch_read';
--- alter table plan_tasks drop column if exists branch_head, drop column if exists branch_read_head;
+-- alter table plan_tasks drop column if exists branch_head, drop column if exists branch_read_head,
+--   drop column if exists branch_ahead_head;
 -- delete from schema_version where version = 20261222010620;
 -- commit;
 alter table plan_tasks add column branch_head text not null default '',
-  add column branch_read_head text not null default '';
+  add column branch_read_head text not null default '',
+  add column branch_ahead_head text not null default '';

@@ -568,12 +568,14 @@ func mergeTrigger(s State, t Task, linked PullRequestKey) (PullRequestKey, bool)
 // links whose merge the step applies, PullRequestKey{} for none) and a read of its branch found
 // nothing its base lacks at the head the daemon last heard (BranchClear): MovedAt is the step's
 // time, and the merge finishes (finishMerge), named by what finished it. Where all but that read
-// hold, it asks the read (read_branch, naming the task's merge as finish_merge would) and finishes
-// nothing: a commit on the branch that its base lacks is work no merge took, and the read's answer
-// clears the branch, or records the task's pull request as its own (the one open on its branch, or
-// one the read opens), after which a settle finishes the merge here. The merger's report at the
-// merge, the merge of a linked pull request and every settle run it, so a finish a hold or a
-// missing read kept back is judged again once that hold or read changes, with no new report.
+// hold, it finishes nothing: a commit on the branch that its base lacks is work no merge took. Where
+// a read found the branch ahead of its base at that head (BranchAhead), the task waits for a pull
+// request of its own, which its merger opens, since the daemon opens none (R12): the merger and the
+// owner are told so once for that head (tellBranchAhead), and no read is asked again. Otherwise it
+// asks the read (read_branch, naming the task's merge as finish_merge would), whose answer clears
+// the branch or finds it ahead. The merger's report at the merge, the merge of a linked pull request
+// and every settle run it, so a finish a hold or a missing read kept back is judged again once that
+// hold or read changes, with no new report.
 func (st *stepping) settleMergeFinish(ti int, linked PullRequestKey) {
 	t := st.s.Tasks[ti]
 	if !mergeFinishes(st.s, t) {
@@ -584,12 +586,48 @@ func (st *stepping) settleMergeFinish(ti int, linked PullRequestKey) {
 		return
 	}
 	if !t.BranchClear {
+		if t.BranchAhead.Head != "" {
+			st.tellBranchAhead(t)
+			return
+		}
 		step, _ := stepAt(t, t.At)
 		st.emit(Effect{Kind: EffectReadBranch, Step: StepRecord{Task: t.ID, Place: t.At, Role: step.Role}})
 		return
 	}
 	st.s.MovedAt = st.at
 	st.finishMerge(ti, merge)
+}
+
+// tellBranchAhead tells t's merger and the issue's owner, once for each head (the told record of
+// kind ToldBranchAhead keyed on the issue, its generation, t and the head), that t's branch holds
+// commits its base lacks while t has no pull request of its own (BranchAhead): a role message to the
+// claim of t's merger (its run's of the highest entry at t's merge, else the claim its start runs
+// under), where the issue's key is an issue key, and a pull-request-missing notice to the owner with
+// the same words. A second read at the same head, and every settle after it, tells nothing; a read
+// at a new head, after a push to the branch, tells again.
+func (st *stepping) tellBranchAhead(t Task) {
+	told := Told{Kind: ToldBranchAhead, Key: fmt.Sprintf("%s:%d:%s:%s", st.s.Issue, st.s.Generation, t.ID, t.BranchAhead.Head)}
+	if slices.Contains(st.s.Told, told) {
+		return
+	}
+	st.s.Told = putTold(st.s.Told, told)
+	words := branchAheadWords(t)
+	step, _ := stepAt(t, t.At)
+	merger := step.Claim
+	if run, ran := entryRun(st.s.Runs, t.ID, t.At, step.Role); ran {
+		merger = run.Claim
+	}
+	if merger != "" && isIssueKey(st.s.Issue) {
+		st.emit(Effect{Kind: EffectRoleMessage, Message: Message{To: merger, Role: step.Role, Body: words}})
+	}
+	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticePullRequestMissing, Task: t.ID, Place: t.At, Why: words}})
+}
+
+// branchAheadWords is what tellBranchAhead tells of t, whose branch holds commits its base lacks.
+func branchAheadWords(t Task) string {
+	a := t.BranchAhead
+	return fmt.Sprintf("The branch %s holds commits %s lacks, and task %s has no pull request of its own. Open the pull request of that branch onto %s and merge it; the merge of %s finishes when that pull request merges.",
+		a.Branch, a.Base, t.ID, a.Base, t.ID)
 }
 
 // finishMerge finishes the merge of the task at ti, which has nothing left to merge

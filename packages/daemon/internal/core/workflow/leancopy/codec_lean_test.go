@@ -104,6 +104,12 @@ func (g *codecGen) told() workflow.Told {
 	return workflow.Told{Kind: g.text(), Key: g.text()}
 }
 
+// branchAhead fills every field, each with a prefix of its own, so no field is empty and a swap of two positions
+// between the Go and Lean codecs reads back as a different value.
+func (g *codecGen) branchAhead() workflow.BranchAhead {
+	return workflow.BranchAhead{Head: "head:" + g.text(), Branch: "branch:" + g.text(), Base: "base:" + g.text()}
+}
+
 func (g *codecGen) pullRequest() workflow.PullRequest {
 	return workflow.PullRequest{State: g.text(), Head: g.text(), Draft: g.flag(), Repo: g.text(), Number: g.num(), Task: g.text(),
 		Branch: g.text(), MergedIntoIssueBase: g.flag(), WorkingCopy: g.text(), MergeForward: g.mergeForward(),
@@ -165,7 +171,7 @@ func (g *codecGen) task() workflow.Task {
 		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), PullState: g.text(), PullHead: g.text(),
 		PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(), AgentHeldByChildren: g.flag(),
 		PassedHeadOnMain: g.flag(), ReadCompared: codecList(g, (*codecGen).input), ReadComparedKnown: g.flag(),
-		BranchClear: g.flag()}
+		BranchClear: g.flag(), BranchAhead: g.branchAhead()}
 }
 
 func (g *codecGen) input() workflow.Input {

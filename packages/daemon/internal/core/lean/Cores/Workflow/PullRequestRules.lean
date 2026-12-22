@@ -553,10 +553,10 @@ whose tasks differ from `s`'s is one of these:
   `core/workflow/held.go:22-28`: `e`'s pull request is not the task's own (`own = false`), merged to main
   (`mergedToMain`), and the task it names is found (`taskIndex … = (ti, true)`); the output is the merge's finish of
   that task, or the read of its branch the finish waits for (`settleMergeFinish`, naming that pull request).
-- LEGION's rule 2 (2026-12-18 23:44Z): T, the task `e` names, stands at its merge, and the output is `atMerge`. Its
-  tell, its run end and most of its starts write no task (`Witnesses.MovesOnOwnRowCases.rule2_keeps_tasks`), but a
-  start of a task whose own pull request merged to main takes that merge (`takeMerge`, T verifying), so rule 2 can
-  move a task with no judged row (`Witnesses.MovesOnOwnRowCases.rule2_breaks_main`).
+- LEGION's rule 2 (2026-12-18 23:44Z), Go's branch at `core/workflow/held.go:33-34`: T, the task `e` names, stands
+  at its merge, and the output is exactly `atMerge`. Its start enters T's merge (`enter`), whose entry takes a merge
+  T's own pull request already made (`takeMerge`, T verifying), so rule 2 can move a task with no judged row
+  (`Witnesses.MovesOnOwnRowCases.rule2_breaks_main`); `rule2_keeps_tasks` gives cases where the tasks stay.
 - Otherwise the output acts on T on `stepRow s T`, the row of T's step where it stands: T is judged (it stands in
   implementing and that row holds a completion, a Commit or a Record), that row completed (Completed above 0) under
   the loader's contract `Progress.CompletionsCompleted` (a fact of the state, since a judged row is a kept one,

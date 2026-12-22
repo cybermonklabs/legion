@@ -205,6 +205,14 @@ structure LineStep where
   claimAgent : String := ""
   deriving DecidableEq, Repr, Inhabited
 
+/-- Go's `BranchAhead` (`types.go`): a read of a task's branch that found commits its base lacks: the `head` it read,
+the task's `branch` and the `base` it compared that head with. The default is no such read. -/
+structure BranchAhead where
+  head : String := ""
+  branch : String := ""
+  base : String := ""
+  deriving DecidableEq, Repr, Inhabited
+
 structure Task where
   id : String
   line : List LineStep
@@ -254,6 +262,12 @@ structure Task where
   its base lacks is work no merge took. Each writer of a commit to the branch moves `BranchHead`, so a read before it
   lapses. -/
   branchClear : Bool := false
+  /-- Go's `BranchAhead`: the last read of the task's branch where it found the branch holding commits its base lacks,
+  at the last head the daemon heard for that branch (the loader's `record.PlanTask.BranchAheadHead`, not empty and equal
+  to `BranchHead`): that head, the task's branch and the base the read compared it with. The default is no such read.
+  A task with no pull request of its own at its merge then waits for one, which its merger opens (R12: the daemon opens
+  none), so the merge asks no read of the branch again (`settleMergeFinish`). -/
+  branchAhead : BranchAhead := {}
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where

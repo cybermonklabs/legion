@@ -1037,19 +1037,24 @@ theorem KeepsMain.finishMerge {a x : Stepping} {ti : Nat} {merge : PullRequestKe
   repeat' kmn_step
   all_goals exact hT'
 
-/-- The merge's finish at the task at `ti` (`settleMergeFinish`): nothing, the quiet `read_branch`, or the finish of
-the merge, from the stepping with `movedAt` the step's time, of a task that, as the stepping reads it, waits for
-nothing and has no pull request of its own where no link holds the close and none ended unmerged (`mergeFinishes`),
-and whose branch read clear (`branchClear`): the walk keeps the task's own pull request state and branch read
-(`TaskMain`) and the links' facts (`KeepsMain`) from `a`, so `a` holds them too. -/
+/-- The merge's finish at the task at `ti` (`settleMergeFinish`): nothing, the quiet `read_branch`, the tell of a branch
+ahead (a told record and emits), or the finish of the merge, from the stepping with `movedAt` the step's time, of a task
+that, as the stepping reads it, waits for nothing and has no pull request of its own where no link holds the close and
+none ended unmerged (`mergeFinishes`), and whose branch read clear (`branchClear`): the walk keeps the task's own pull
+request state and branch read (`TaskMain`) and the links' facts (`KeepsMain`) from `a`, so `a` holds them too. -/
 theorem KeepsMain.settleMergeFinish {a x : Stepping} {ti : Nat} {linked : PullRequestKey} (h : KeepsMain a x) :
     KeepsMain a (settleMergeFinish x ti linked) := by
-  rcases C5Reach.settleMergeFinish_cases x ti linked with he | ⟨f, -, he⟩ | ⟨hm, hb, merge, he⟩ <;> rw [he]
+  rcases C5Reach.settleMergeFinish_cases x ti linked with he | ⟨f, -, he⟩ | ⟨hm, hb, merge, he⟩ | he <;> rw [he]
   · exact h
   · exact KeepsMain.emit h
   · obtain ⟨-, hw, -, hps, hcl, hlc⟩ := C5Reach.mergeFinishes_facts hm
     exact KeepsMain.finishMerge (KeepsMain.mk h rfl) hw ((h.task ti).2.1.2.2.1.symm.trans hps)
       ((h.task ti).2.1.2.2.2.symm.trans hb) (h.closeHeld.symm.trans hcl) (h.linkedClosed.symm.trans hlc)
+  · rcases C5Reach.tellBranchAhead_cases x (x.s.tasks.getD ti default) with
+      h2 | ⟨T, g, h2, -⟩ | ⟨T, f, g, h2, -, -⟩ <;> rw [h2]
+    · exact h
+    · exact KeepsMain.emit (KeepsMain.mk h rfl)
+    · exact KeepsMain.emit (KeepsMain.emit (KeepsMain.mk h rfl))
 
 /-- The settle's last pass, the merges' finishes (`settleMergeFinishes`). -/
 theorem KeepsMain.settleMergeFinishes {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (settleMergeFinishes x) := by

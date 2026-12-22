@@ -273,15 +273,56 @@ def mergeTrigger (s : State) (t : Task) (linked : PullRequestKey) : PullRequestK
   else if (stepAt t t.«at»).1.role == Merger && (rowAt s.rows t.id t.«at» Merger).completed != 0 then (default, true)
   else (default, s.linkedMerged)
 
-/-- Go's `settleMergeFinish`: the merge of the task at `ti` finishes where it has nothing left to merge
-(`mergeFinishes`), its merge has what finishes it (`mergeTrigger`, `linked` the pull request the issue links whose
-merge the step applies, `default` for none) and a read of its branch found nothing its base lacks at the head the
-daemon last heard (`branchClear`): `movedAt` is the step's time, and the merge finishes (`finishMerge`), named by what
-finished it. Where all but that read hold, it asks the read (`read_branch`, naming the task's merge as `finish_merge`
-would) and finishes nothing: a commit on the branch its base lacks is work no merge took, and the read's answer clears
-the branch, or records the task's pull request as its own (the one open on its branch, or one the read opens), after
-which a settle finishes the merge here. The merger's report at the merge, the merge of a linked pull request and every
-settle run it, so a finish a hold or missing read kept back is judged again once either changes, with no new report. -/
+/-- The told record of the branch-ahead tell of `t` at its head (Go's `ToldBranchAhead` key, `tellBranchAhead`): the
+issue, its generation, `t` and the head the read found ahead. -/
+def aheadTold (s : State) (t : Task) : Told :=
+  { kind := ToldBranchAhead, key := s!"{s.issue}:{s.generation}:{t.id}:{t.branchAhead.head}" }
+
+/-- Go's `branchAheadWords`: what `tellBranchAhead` tells of `t`, whose branch holds commits its base lacks. -/
+def branchAheadWords (t : Task) : String :=
+  s!"The branch {t.branchAhead.branch} holds commits {t.branchAhead.base} lacks, and task {t.id} has no pull request " ++
+    s!"of its own. Open the pull request of that branch onto {t.branchAhead.base} and merge it; the merge of {t.id} " ++
+    "finishes when that pull request merges."
+
+/-- The claim `tellBranchAhead` tells as `t`'s merger (`core/workflow/step.go:615-619`): that of the run of the role of
+`t`'s step at its place with the highest entry (`entryRun`), else the claim the step's start runs under. -/
+def aheadMerger (s : State) (t : Task) : String :=
+  if (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).2 then
+    (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1.claim
+  else (stepAt t t.«at»).1.claim
+
+/-- Go's `tellBranchAhead` (`core/workflow/step.go:608-624`): `t`'s merger and the issue's owner are told, once for each
+head (the told record `aheadTold`), that `t`'s branch holds commits its base lacks while `t` has no pull request of its
+own (`branchAhead`): a role message to the claim of `t`'s merger (`aheadMerger`), where the issue's key is an issue
+key, then a pull-request-missing notice to the owner with the same words. A second read at the same head, and every
+settle after it, tells nothing; a read at a new head, after a push to the branch, tells again. -/
+def tellBranchAhead (st : Stepping) (t : Task) : Stepping :=
+  if st.s.told.contains (aheadTold st.s t) then st
+  else
+    let st1 : Stepping := { st with s.told := putTold st.s.told (aheadTold st.s t) }
+    let st2 : Stepping :=
+      if (aheadMerger st.s t != "" && isIssueKey st.s.issue) = true then
+        (emit st1 { (default : Effect) with
+          kind := EffectRoleMessage
+          message := { «to» := aheadMerger st.s t, role := (stepAt t t.«at»).1.role, body := branchAheadWords t } }).2
+      else st1
+    (emit st2 { (default : Effect) with
+      kind := EffectNotice
+      notice := { (default : Notice) with
+        to := st2.s.owner, kind := NoticePullRequestMissing, task := t.id, place := t.«at»,
+        why := branchAheadWords t } }).2
+
+/-- Go's `settleMergeFinish` (`core/workflow/step.go:579-599`): the merge of the task at `ti` finishes where it has
+nothing left to merge (`mergeFinishes`), its merge has what finishes it (`mergeTrigger`, `linked` the pull request the
+issue links whose merge the step applies, `default` for none) and a read of its branch found nothing its base lacks at
+the head the daemon last heard (`branchClear`): `movedAt` is the step's time, and the merge finishes (`finishMerge`),
+named by what finished it. Where all but that read hold, it finishes nothing: a commit on the branch its base lacks is
+work no merge took. Where a read found the branch ahead of its base at that head (`branchAhead`), the task waits for a
+pull request of its own, which its merger opens, since the daemon opens none (R12): the merger and the owner are told
+so once for that head (`tellBranchAhead`), and no read is asked again. Otherwise it asks the read (`read_branch`,
+naming the task's merge as `finish_merge` would), whose answer clears the branch or finds it ahead. The merger's report
+at the merge, the merge of a linked pull request and every settle run it, so a finish a hold or a missing read kept
+back is judged again once that hold or read changes, with no new report. -/
 def settleMergeFinish (st : Stepping) (ti : Nat) (linked : PullRequestKey) : Stepping :=
   let t := st.s.tasks.getD ti default
   if !mergeFinishes st.s t then st
@@ -289,9 +330,11 @@ def settleMergeFinish (st : Stepping) (ti : Nat) (linked : PullRequestKey) : Ste
     let (merge, triggered) := mergeTrigger st.s t linked
     if !triggered then st
     else if !t.branchClear then
-      (emit st { (default : Effect) with
-        kind := EffectReadBranch
-        step := { (default : StepRecord) with task := t.id, place := t.«at», role := (stepAt t t.«at»).1.role } }).2
+      if t.branchAhead.head != "" then tellBranchAhead st t
+      else
+        (emit st { (default : Effect) with
+          kind := EffectReadBranch
+          step := { (default : StepRecord) with task := t.id, place := t.«at», role := (stepAt t t.«at»).1.role } }).2
     else finishMerge { st with s.movedAt := st.«at» } ti merge
 
 def enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (movedBack : Bool)

@@ -3,8 +3,6 @@ package daemon
 import (
 	"context"
 	"fmt"
-	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -27,74 +25,20 @@ var atItsMerge = record.TaskPlace{Kind: record.PlaceMerge}
 // The tests of this file stand e, the task that merges, at its merge with no pull request of its own
 // (atMergeWithNoPullRequest), and assert on what the merger's report and the events after it leave.
 // Each runs the outbox's rows of e's branch to their end before it asserts (runBranchRows), as the
-// daemon's lanes run every row they hold, so what a row of e's branch reads or opens on the fake
-// GitHub is applied through the engine first.
-
-// e, the task that merges, implements nothing, and stands at its merge with no pull request of its own
-// (atMergeWithNoPullRequest). A commit main lacks then lands on e's branch, and GitHub's push of it is
-// applied, which asks the outbox to open e's pull request (a task_branch row, workflow's
-// queueTaskPullRequestOpen). e's merger reports before that row runs. e's branch holds work main
-// lacks, which no pull request holds yet, so the report does not finish the merge: the issue stands in
-// merging, e running at its merge. The outbox then runs the rows of e's branch: the row that asks the
-// open opens e's pull request on the fake GitHub, and the read of e's branch the report asked finds
-// it open and records it as e's own (the daemon's recordTaskPullRequest), which tells e's merger to
-// merge it (the workflow core's atMergePull); GitHub's opened of it, applied after, changes nothing.
-// The issue stays in merging.
-//
-// The fault it catches is a report that finishes the merge while the pushed commit is in no pull
-// request: the issue in verifying and e done at its merge, so the queued open finds e done and
-// finishes without acting (openTaskPullRequestAfterJoin), and the commit never reaches main. Its
-// control is TestAMergeTaskWhoseBranchHoldsNothingMainLacksFinishesItsMergeAtItsMergersReport, the
-// same report and rows with nothing ahead of main.
-func TestAMergeTasksCommitPushedBeforeItsMergersReportIsOpenedAsItsPullRequestAndTheMergeWaitsForIt(t *testing.T) {
-	t.Parallel()
-	rig, merger := atMergeWithNoPullRequest(t)
-	branch := rig.branch(t, "e")
-	before := rig.github.Head(t, branch)
-	after := rig.github.Commit(t, branch, map[string]string{"cleanup.txt": "cleanup\n"}, "e: a neutral cleanup")
-	applyAsGitHub(t, rig, "push-e", intake.Push{Repo: taskBranchIssue.Repo, Branch: branch, Before: before, After: after,
-		Pusher: "legion-implement[bot]", Sender: "legion-implement[bot]"})
-	if opens := taskPullOpenRows(t, rig, "e"); len(opens) != 1 {
-		t.Fatalf("premise: the outbox holds %d rows asking the open of e's pull request after the push; want one", len(opens))
-	}
-
-	reportMerge(t, rig, merger)
-	stillMerging(t, rig, "the merger's report, with the open of the pull request of e's pushed commit still queued")
-
-	runBranchRows(t, rig)
-	pulls := rig.github.PullRequests()
-	if len(pulls) != 1 {
-		t.Fatalf("the pull requests GitHub holds after the rows of e's branch ran = %+v; want the one Legion opens for task e", pulls)
-	}
-	if wrong := legionPullRequest(pulls[0], "e", branch, "main"); wrong != "" {
-		t.Fatalf("the pull request Legion opened for task e = %+v: %s", pulls[0], wrong)
-	}
-	applyAsGitHub(t, rig, "opened-e", intake.PullRequestOpened{Repo: taskBranchIssue.Repo, Number: pulls[0].Number, Branch: branch,
-		Base: "main", HeadSHA: after, UpdatedAt: time.Now()})
-	own := ownPullOfTask(t, rig, "e")
-	if own == nil || own.Number != pulls[0].Number || own.State != record.PullRequestOpen || own.HeadSHA != after {
-		t.Fatalf("task e's own pull request after GitHub's opened = %+v; want #%d open at %s", own, pulls[0].Number, after)
-	}
-	stillMerging(t, rig, "GitHub's opened of e's pull request")
-	name := fmt.Sprintf("%s#%d", taskBranchIssue.Repo, pulls[0].Number)
-	told := roleMessageBodiesTo(t, rig, merger.Claim)
-	if !slices.ContainsFunc(told, func(body string) bool { return strings.Contains(body, name) }) {
-		t.Fatalf("e's merger %s was told %q after GitHub's opened; want it told to merge %s", merger.Claim, told, name)
-	}
-}
+// daemon's lanes run every row they hold, so what a row of e's branch reads on the fake GitHub is
+// applied through the engine first.
 
 // e, the task that merges, stands at its merge with no pull request of its own
 // (atMergeWithNoPullRequest), and its branch holds nothing main lacks:
 //   - "no commit since its join": nothing lands on e's branch;
 //   - "a push that leaves nothing main lacks": main moves on, e's branch moves to main's new head,
-//     and GitHub's push of it is applied, which asks the outbox to open e's pull request.
+//     and GitHub's push of it is applied.
 //
 // e's merger reports, and the outbox runs the rows of e's branch. Nothing is left to merge, so the
 // merge finishes: the issue stands in verifying, e done at its merge, and GitHub holds no pull
-// request. It is the control of
-// TestAMergeTasksCommitPushedBeforeItsMergersReportIsOpenedAsItsPullRequestAndTheMergeWaitsForIt: in
-// the same rig, the same report and the same rows finish the merge where nothing is ahead of main, so
-// the merge that test keeps open is kept open for the pushed commit alone.
+// request. Where e's branch holds a commit main lacks, the same report and read keep the merge open
+// and tell e's merger and the owner to open its pull request
+// (TestATaskBranchReadAnswersWhetherTheBranchHoldsWorkMainLacks).
 func TestAMergeTaskWhoseBranchHoldsNothingMainLacksFinishesItsMergeAtItsMergersReport(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -114,9 +58,6 @@ func TestAMergeTaskWhoseBranchHoldsNothingMainLacksFinishesItsMergeAtItsMergersR
 				fixturegit.Isolated(t, t.TempDir()).Run(rig.github.Dir(), "git", "update-ref", "refs/heads/"+branch, after)
 				applyAsGitHub(t, rig, "push-e", intake.Push{Repo: taskBranchIssue.Repo, Branch: branch, Before: before, After: after,
 					Pusher: "legion-implement[bot]", Sender: "legion-implement[bot]"})
-				if opens := taskPullOpenRows(t, rig, "e"); len(opens) != 1 {
-					t.Fatalf("premise: the outbox holds %d rows asking the open of e's pull request after the push; want one", len(opens))
-				}
 			}
 
 			reportMerge(t, rig, merger)

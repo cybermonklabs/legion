@@ -1304,7 +1304,7 @@ type rateLimit struct {
 
 // githubBudgets is the GitHub budgets a row of each kind spends, as the implement App: its REST
 // calls (an issue branch's create; a task branch's create, merges, comparisons and pull request;
-// the read, comparisons and pull request of a task's branch read; the read, comment and close of a
+// the read and comparisons of a task's branch read; the read, comment and close of a
 // task's pull request) spend REST core and secondary budgets.
 // A kind not named here is never deferred for a limit another row met. MergeQueueRead and
 // ConflictConfirm deliberately stay out: a deferral would spend a mergeStateLadderReads attempt

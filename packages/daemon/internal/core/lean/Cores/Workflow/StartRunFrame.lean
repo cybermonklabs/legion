@@ -503,14 +503,19 @@ theorem Rf.finishMerge {st : Stepping} {ti : Nat} {merge : PullRequestKey} (h : 
   ok_unfold [Workflow.finishMerge]
   repeat' rf_step
 
-/-- The merge's finish at the task at `ti` (`settleMergeFinish`): nothing, the quiet `read_branch`, or the finish of
-the merge from the stepping with `movedAt` the step's time; none writes an open run. -/
+/-- The merge's finish at the task at `ti` (`settleMergeFinish`): nothing, the quiet `read_branch`, the finish of
+the merge from the stepping with `movedAt` the step's time, or the tell of a branch ahead; none writes an open run. -/
 theorem Rf.settleMergeFinish {st : Stepping} {ti : Nat} {linked : PullRequestKey} (h : Rf X G st) :
     Rf X G (settleMergeFinish st ti linked) := by
-  rcases C5Reach.settleMergeFinish_cases st ti linked with he | ⟨f, -, he⟩ | ⟨-, -, merge, he⟩ <;> rw [he]
+  rcases C5Reach.settleMergeFinish_cases st ti linked with he | ⟨f, -, he⟩ | ⟨-, -, merge, he⟩ | he <;> rw [he]
   · exact h
   · exact rf_emit h
   · exact Rf.finishMerge ⟨h.1, h.2⟩
+  · rcases C5Reach.tellBranchAhead_cases st (st.s.tasks.getD ti default) with
+      h2 | ⟨T, g, h2, -⟩ | ⟨T, f, g, h2, -, -⟩ <;> rw [h2]
+    · exact h
+    · exact rf_emit (show Rf X G { st with s.told := T } from h)
+    · exact rf_emit (rf_emit (show Rf X G { st with s.told := T } from h))
 
 /-- The settle's last pass, the merges' finishes (`settleMergeFinishes`), writes no open run. -/
 theorem Rf.settleMergeFinishes {st : Stepping} (h : Rf X G st) : Rf X G (settleMergeFinishes st) := by

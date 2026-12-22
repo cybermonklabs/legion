@@ -707,10 +707,8 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 // (basePush), as it would be with no linked pull request on it, under the repository GitHub sent
 // it in (intake.Push.BaseRepository), which those pull requests are recorded under.
 //
-// A push to the branch of a task none of whose steps implements, which has no pull request of its
-// own, asks the open of that task's pull request (queueTaskPullRequestOpen). A push to the branch of
-// any task of an issue's plan is the last head heard for that branch (heardTaskBranchHead), so a
-// read of it that found an earlier head clear no longer lets the task's merge finish.
+// A push to the branch of any task of an issue's plan is the last head heard for that branch
+// (heardTaskBranchHead), so a read of it that found an earlier head clear or ahead no longer stands.
 func (e *Engine) push(ctx context.Context, tx pgx.Tx, fact intake.Push) (intake.Result, error) {
 	if commitid.Zero(fact.After) {
 		return intake.Result{}, nil
@@ -727,9 +725,6 @@ func (e *Engine) push(ctx context.Context, tx pgx.Tx, fact intake.Push) (intake.
 		}
 		return nil
 	}); err != nil {
-		return intake.Result{}, err
-	}
-	if err := e.queueTaskPullRequestOpen(ctx, tx, fact.Repo, fact.Branch); err != nil {
 		return intake.Result{}, err
 	}
 	if err := e.heardTaskBranchHead(ctx, tx, fact.Repo, fact.Branch, fact.After); err != nil {
@@ -1025,10 +1020,7 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 // head: the synchronize handler drops a merged record, and the daemon's reads follow only an open
 // pull request's head (daemon's followHead). It then drops the pushes the record holds, since the
 // head the merge names is final and no push from it is code on its way (classify.CodeOnItsWay). A
-// merge that names no head leaves the recorded head and its pushes. Where the merge's base is the
-// branch of a task none of whose steps implements, which has no pull request of its own, the merged
-// work landed on that branch, and it asks the open of that task's pull request
-// (queueTaskPullRequestOpen).
+// merge that names no head leaves the recorded head and its pushes.
 //
 // It then tells the architect of each open pull request that the record holds on the merged pull
 // request's branch, whose issue is the daemon's own on that repository and project (tellBaseMerged,
@@ -1101,9 +1093,6 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	}
 	pr.MergedIntoIssueBase = base != nil
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
-		return intake.Result{}, err
-	}
-	if err := e.queueTaskPullRequestOpen(ctx, tx, pr.Repo, pr.Base); err != nil {
 		return intake.Result{}, err
 	}
 	// A merge into the branch of a task leaves that branch at its merge commit, "" where the fact

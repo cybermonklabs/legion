@@ -418,15 +418,6 @@ type TaskBranch struct {
 	ReadAttestations    bool  `json:"readAttestations,omitempty"`
 	AttestationPosition int   `json:"attestationPosition,omitempty"`
 	AttestationEntry    int64 `json:"attestationEntry,omitempty"`
-	// OpenPullRequest only opens the pull request of a task none of whose steps implements, where
-	// its branch holds a commit its base lacks: the workflow asks it when a commit lands on that
-	// branch after the task's join (workflow's queueTaskPullRequestOpen), since the join opens the
-	// task's pull request only when it ends. It joins nothing and applies no fact, and its row
-	// carries no Attempt, so it is no join's (Postgres.TaskBranchQueued). A release before this
-	// field refuses a row that carries it (DisallowUnknownFields), so a rollback past this field
-	// first deletes those rows:
-	// delete from outbox where kind = 'task_branch' and payload ? 'openPullRequest'.
-	OpenPullRequest bool `json:"openPullRequest,omitempty"`
 	// Heads is the full commit id each need's branch stood at when the row first read it, by
 	// branch, kept on the row under its lease before its first merge (store.CheckpointTaskBranch):
 	// each merge of a need sends that commit as its head. Under task attestations a need's head is

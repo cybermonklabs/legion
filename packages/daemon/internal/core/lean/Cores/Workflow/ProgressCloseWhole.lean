@@ -475,11 +475,14 @@ theorem rows_finishMerge (st : Stepping) (ti : Nat) (merge : PullRequestKey) :
   exact hM
 
 /-- The merge's finish at the task at `ti` writes no row: it does nothing, asks the read of the task's branch (an
-effect), or finishes the merge. -/
+effect), finishes the merge, or tells a branch ahead (a told record and effects). -/
 theorem rows_settleMergeFinish (st : Stepping) (ti : Nat) (linked : PullRequestKey) :
     (settleMergeFinish st ti linked).s.rows = st.s.rows := by
-  rcases C5Reach.settleMergeFinish_cases st ti linked with he | ⟨f, -, he⟩ | ⟨-, -, merge, he⟩ <;> rw [he] <;>
-    first | rfl | exact rows_finishMerge _ ti merge
+  rcases C5Reach.settleMergeFinish_cases st ti linked with he | ⟨f, -, he⟩ | ⟨-, -, merge, he⟩ | he <;> rw [he]
+  · rfl
+  · rfl
+  · exact rows_finishMerge _ ti merge
+  · exact (C5Reach.tellBranchAhead_frame st _).2.2.1
 
 /-- What the merge's finish at the task at `ti` leaves of the tasks: all as they were, or that task, which had nothing
 left to merge (`mergeFinishes`), verifying. -/
@@ -488,10 +491,11 @@ theorem settleMergeFinish_tasks (st : Stepping) (ti : Nat) (linked : PullRequest
       (mergeFinishes st.s (st.s.tasks.getD ti default) = true ∧
         (settleMergeFinish st ti linked).s.tasks =
           putTask st.s.tasks ti { st.s.tasks.getD ti default with state := TaskVerifying }) := by
-  rcases C5Reach.settleMergeFinish_cases st ti linked with he | ⟨f, -, he⟩ | ⟨hm, -, merge, he⟩ <;> rw [he]
+  rcases C5Reach.settleMergeFinish_cases st ti linked with he | ⟨f, -, he⟩ | ⟨hm, -, merge, he⟩ | he <;> rw [he]
   · exact Or.inl rfl
   · exact Or.inl rfl
   · exact Or.inr ⟨hm, C5Reach.finishMerge_tasks _ ti merge⟩
+  · exact Or.inl (C5Reach.tellBranchAhead_frame st _).1
 
 /-- The merge's finish at the task at `ti` keeps what the acts inside the close keep (`MidKeeps`): a task with nothing
 left to merge runs, at its merge, so verifying it is a move `CloseMoved` admits (it merges); no row is written, and

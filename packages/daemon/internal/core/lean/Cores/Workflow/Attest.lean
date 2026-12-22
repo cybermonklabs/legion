@@ -37,6 +37,9 @@ def ToldInputHead : String := "attestation-input-told"
 def ToldFailureOnMain : String := "attestation-failure-on-main"
 /-- The kind of the told record of a linked pull request's rejection that no own decision names a task for. -/
 def ToldLinkedUndecided : String := "linked-rejection-undecided"
+/-- The kind of the told record of a task's branch ahead of its base with no pull request of its own, told to its merger
+and the owner once for each head (`tellBranchAhead`, `Step.lean`). -/
+def ToldBranchAhead : String := "branch-ahead-told"
 
 def MergeForward.asked (m : MergeForward) : String :=
   if m.role == "" then Implementer else m.role
