@@ -387,6 +387,11 @@ type Report struct {
 	// report that names no task reads.
 	OwnClaim bool
 	Read     AttestationRead
+	// Place is the step of Task whose run r reports, as the route resolved that run: the run whose
+	// start raised the entry r's claim serves (record.Store.RunOfEntry), else the claim's open or
+	// latest run; 0 where that run is no step's or the claim runs none. The attestation fence holds
+	// a read behind its step's run to that step (otherStepOfEntry).
+	Place int64
 }
 
 func NewReport(at core.Time, r Report) Event {
@@ -554,7 +559,9 @@ type Owe struct {
 }
 
 // Handoff is the report a next task carries: the record's word and version, its author's role and
-// session, the head, the verdict, the summary and the body.
+// session, the head, the verdict, the summary, the body, and the Record that holds it, the row's.
+// The runner tells a late review's report from what the Handoff carries, since the step that
+// carried it may have joined the reviewed task again and cleared the reviewer's row (rejoinedRow).
 type Handoff struct {
 	Word    string
 	Version int64
@@ -564,6 +571,7 @@ type Handoff struct {
 	Verdict string
 	Summary string
 	Body    string
+	Record  string
 }
 
 // Notice kinds.
