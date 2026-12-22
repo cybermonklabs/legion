@@ -976,8 +976,7 @@ func TestTokenFramesRoundTrip(t *testing.T) {
 // writes the request's issue and session names into a revset, so a name that is not a session id
 // (claim.SessionIDRule) is malformed, a quote or a line break among them, and so is a list longer
 // than MaxReadUnpushedSessions. A list at the bound, each name as long as the rule lets it be,
-// validates. What binds the bound is the revset the shim builds of the names, one argument of
-// jj's, which internal/shim's TestTheLongestUnpushedRevsetAReadCanAskFitsOneExecArgument holds.
+// validates. TestReadUnpushedAtTheSessionBound exercises the full request through the shim.
 func TestAReadOfUnpushedWorkRefusesItsMalformedForms(t *testing.T) {
 	if err := (ReadUnpushed{ID: "read-1", Issue: "ACME-945", TimeoutMs: 1}).Validate(); err != nil {
 		t.Fatalf("ReadUnpushed.Validate: %v", err)

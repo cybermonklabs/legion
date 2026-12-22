@@ -609,3 +609,47 @@ func TestTheReleaseShimLeavesOutRecordedSquashMergedHeads(t *testing.T) {
 		t.Fatalf("the release read ran git:\n%s", calls)
 	}
 }
+
+func TestReadUnpushedAtTheSessionBound(t *testing.T) {
+	f := newUnpushedWorkFixture(t)
+	sessions := make([]string, 256)
+	for i := range sessions {
+		prefix := strconv.Itoa(i)
+		sessions[i] = prefix + strings.Repeat(".", 128-len(prefix))
+	}
+	last := len(sessions) - 1
+	wrong := sessions[last]
+	exact := wrong[:len(wrong)-1] + "X"
+	head := fetchLeftHead(f, "unpublished work\n\nOmp-Session: "+exact)
+	f.requireVisibleHead(head, "the attributed fetched head after branch deletion")
+
+	t.Run("last name missing", func(t *testing.T) {
+		request := shimwire.ReadUnpushed{ID: "missing", Issue: workIssue, Sessions: sessions[:last], TimeoutMs: 120_000}
+		requireUnpushed(t, f.home, f.ws, unpushedEnv(f.home), request, shim.Unpushed{})
+	})
+	t.Run("a dot is not a wildcard", func(t *testing.T) {
+		request := shimwire.ReadUnpushed{ID: "wrong", Issue: workIssue, Sessions: sessions, TimeoutMs: 120_000}
+		requireUnpushed(t, f.home, f.ws, unpushedEnv(f.home), request, shim.Unpushed{})
+	})
+	sessions[last] = exact
+	t.Run("the exact last name counts", func(t *testing.T) {
+		request := shimwire.ReadUnpushed{ID: "exact", Issue: workIssue, Sessions: sessions, TimeoutMs: 120_000}
+		requireUnpushed(t, f.home, f.ws, unpushedEnv(f.home), request, shim.Unpushed{Commits: 1})
+	})
+	t.Run("one name over the bound is refused", func(t *testing.T) {
+		p, _ := unpushedShim(t, f.home, f.ws)
+		request := shimwire.ReadUnpushed{ID: "over", Issue: workIssue, Sessions: append(sessions, "extra"), TimeoutMs: 120_000}
+		line, err := json.Marshal(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.sendLine(t, string(line))
+		got, _ := shimAnswer[shimwire.ReadUnpushedResult](t, p, request.ID)
+		if err := got.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		if got.OK || !strings.Contains(got.Error, "names 257 sessions, limit 256") {
+			t.Fatalf("the shim answered %+v, want a 257-name refusal", got)
+		}
+	})
+}

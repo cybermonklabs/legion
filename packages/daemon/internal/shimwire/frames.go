@@ -1148,17 +1148,12 @@ type LauncherRestored struct {
 	Error   string `json:"error,omitempty"`
 }
 
-// MaxReadUnpushedSessions is the most session names one ReadUnpushed carries. The shim writes a
-// term of its revset for each name (internal/shim's unpushedRevset) and hands that revset to jj as
-// one argument, and Linux refuses an exec whose one argument is longer than MAX_ARG_STRLEN, 32
-// pages (128 KiB with 4 KiB pages; execve(2)). A name of 128 bytes adds at most 427 bytes to the
-// revset, its bytes with each `.` written `\\.` and the term around it, so 256 names take at most
-// 109,312 bytes of it, and at most 33,536 bytes of the frame, far inside MaxFrameBytes. 256 is six
-// roles that each started 42 fresh sessions, the most one claim started over 28 days of
-// production (supervise.MaxHeldNamesPerClaim's measurement), at one name a session once a
-// session's id and its file's id, the same word, are counted once; a claim holds about 4.5 names
-// on average. The daemon reads no workspace whose issue's claims hold more, and asks the pod's
-// roles instead (internal/daemon's projectReleaser.unpushedRead): a list cut to the bound could
+// MaxReadUnpushedSessions bounds the frame and the work of evaluating the generated revset.
+// The shim puts the revset in a private file for Jujutsu, with one attribution term per name.
+// The bound leaves room for six roles to have 42 sessions each, counting a session's id and file
+// id once when they coincide.
+// The daemon reads no workspace whose issue's claims hold more, and asks the pod's roles
+// instead (internal/daemon's projectReleaser.unpushedRead): a list cut to the bound could
 // leave a commit of the issue uncounted.
 const MaxReadUnpushedSessions = 256
 
@@ -1527,11 +1522,8 @@ func (f Handoff) Validate() error {
 	return nil
 }
 
-// Validate refuses a read request the shim would refuse. The daemon is its only sender. The shim
-// writes the issue and each session name into a revset (internal/shim's unpushedRevset), so an
-// issue that is not an issue key (claim.IsIssueKey) and a name that is not a session id
-// (claim.SessionIDRule) are refused here rather than quoted into a command, and so are more names
-// than MaxReadUnpushedSessions, the most that revset, one argument of jj's, is sized for.
+// Validate refuses invalid issue keys and session ids before the shim uses them in a revset,
+// and refuses requests beyond MaxReadUnpushedSessions rather than truncating their attribution.
 func (f ReadUnpushed) Validate() error {
 	switch {
 	case f.ID == "":
