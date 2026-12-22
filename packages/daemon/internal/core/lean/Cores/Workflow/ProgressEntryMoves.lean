@@ -104,7 +104,8 @@ the acceptance), waits for its busy agent, or enters ready; its exemption leaves
 theorem enterRest_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {i : Nat}
     (hi : i < st.s.tasks.length) {t : Task} (ht : st.s.tasks.getD i default = t) (hrun : t.state = TaskRunning)
     (hw : t.wait = "") (hstep : (stepAt t t.«at»).2 = true) (hP : (t.id, t.«at») ∈ P)
-    (hocc : InvAt P st.s → ∀ o ∈ st.s.runningAgents, o.task ≠ t.id)
+    (hocc : InvAt P st.s → ∀ o ∈ st.s.runningAgents, o.task = t.id →
+      CIFix.runsAt t.ciFix o.place 0 = true)
     (hPQ : ∀ x ∈ P, x.1 ≠ t.id → x ∈ Q) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
     Keeps Q (enterRest st t mb c reason n) := by
   rcases h with hb | hI
@@ -114,7 +115,19 @@ theorem enterRest_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keep
   cases ha : ((stepAt t t.«at»).1.phase == Accepting)
   · cases hb : agentBusy st.s t (stepAt t t.«at»).1 (claimOf st.s t t.«at»)
     · rw [enterRest_ready st t mb c reason n ha hb]
-      exact enterReady_keeps h hi ht hrun hw hstep rfl hP (fun _ => hocc) hPQ _ mb c reason n
+      have hc := (invAt_iff.mp hI).1
+      have hkey : PrimaryAtKey st.s t := by
+        intro u hu huid o ho he hf
+        have e := C5Frames.eq_of_ids_nodup hc.contract.nodup hu htm huid
+        subst u
+        exact absurd hf (by rw [hocc hI o ho he]; decide)
+      have hFree : PrimaryEnabled t (stepAt t t.«at»).1 (claimOf st.s t t.«at») →
+          CIFix.runsAt t.ciFix t.«at» 0 = false := by
+        rintro ⟨hid, hclaim, hOwner, hPhase⟩
+        cases hg : CIFix.runsAt t.ciFix t.«at» 0
+        · rfl
+        · simp [agentBusy, agentBusyUnder, hid, hclaim, hOwner, hPhase, hg] at hb
+      exact enterReady_keeps h hi ht hrun hw hstep rfl hP hkey hPQ _ hFree mb c reason n
     · rw [enterRest_busy st t mb c reason n ha hb]
       dsimp only
       have hE := keeps_entered h (fun _ => htm) hw hP (stepAt t t.«at»).1 st.s.agentWaiters (Or.inl rfl)
@@ -148,7 +161,7 @@ theorem enter_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P 
   have hF : Keeps P (forgetRunningAgent st t.id) := forgetRunningAgent_keeps (Or.inr hI) t.id
   have hFt : (forgetRunningAgent st t.id).s.tasks = st.s.tasks := SettleFrame.forgetRunningAgent_tasks _ _
   obtain ⟨ra, hra⟩ := forgetRunningAgent_eq st t.id
-  have hgone := forgetRunningAgent_gone st t.id hc.contract.parts.2.1 hc.occupants.1
+  have hgone := forgetRunningAgent_no_primary hc t (ht ▸ getD_mem hi)
   have hH := fr_holdsStart (forgetRunningAgent st t.id) t mb c n (by rw [hra]; exact hbn) (by rw [hra]; exact hrs)
     (by rw [hra]; exact hoc) (by rw [hFt, hti]; dsimp only; rw [ht])
   rw [enter_eq]
@@ -170,9 +183,9 @@ theorem enter_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P 
   refine enterRest_keeps hKH hiH rfl (by rw [hst]; exact hrun) (by rw [hwt]; exact hw)
     (by rw [Rows.stepAt_congr hl, hat]; exact hstep) (by rw [hid, hat]; exact hP) ?_ (by rw [hid]; exact hPQ)
     mb c reason n
-  intro _ o ho
-  rw [hid]
-  exact hgone o (hrH ▸ ho)
+  intro _ o ho he
+  rw [view_ciFix hv]
+  exact hgone o (hrH ▸ ho) (he.trans hid)
 
 /-! ## Int64 facts of a place -/
 
@@ -286,23 +299,18 @@ theorem waitAttestation_keepsQ {P Q : List (String × Int64)} {st : Stepping} (h
       obtain ⟨ra, hra⟩ := forgetRunningAgent_eq (mootOwed st (fun o => o.task == T.id && o.place == T.«at» &&
         o.role == (stepAt T T.«at»).1.role) Core.EntrySuperseded) T.id
       rw [hra, mootOwed_eq]
-    have hk : (mootOwed st (fun o => o.task == T.id && o.place == T.«at» &&
-        o.role == (stepAt T T.«at»).1.role) Core.EntrySuperseded).s.runningAgentsKnown = true := by
-      rw [mootOwed_eq]; exact hc.contract.parts.2.1
-    have hps : (mootOwed st (fun o => o.task == T.id && o.place == T.«at» &&
-        o.role == (stepAt T T.«at»).1.role) Core.EntrySuperseded).s.runningAgents.Pairwise
-        (fun a b => a.task < b.task) := by
-      rw [mootOwed_eq]; exact hc.occupants.1
-    refine putTask_keeps h2 (by rw [hmt]; exact hi) _ (by rw [hmt, hT]) (by rw [hmt, hT]) (by rw [hmt, hT]) ?_ ?_ ?_
-      ?_ ?_
+    refine putTask_keeps h2 (by rw [hmt]; exact hi) _ (by rw [hmt, hT]) (by rw [hmt, hT]) (by rw [hmt, hT])
+      (by rw [hmt, hT]) ?_ ?_ ?_ ?_ ?_
     · intro _
       refine ⟨?_, ?_, ?_, (hc.noHolds.2.2.2.2.1 T hTm).2.2.2⟩ <;> (dsimp only; rw [hrun]; decide)
     · intro hs
       dsimp only at hs
       rw [hrun] at hs
       exact absurd hs (by decide)
-    · intro _ o ho hid
-      exact absurd hid (forgetRunningAgent_gone _ T.id hk hps o ho)
+    · intro _ o ho hid hn
+      have ho' : o ∈ (forgetRunningAgent st T.id).s.runningAgents := by
+        simpa only [forgetRunningAgent, leftAgents, taskFix, mootOwed_eq] using ho
+      exact absurd hn (by rw [forgetRunningAgent_no_primary hc T hTm o ho' hid]; decide)
     · intro x hx hne
       rcases List.mem_cons.mp hx with rfl | hx
       · exact absurd rfl hne
@@ -496,19 +504,19 @@ theorem moveOn_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P
         rw [hFt]; rfl
       rw [e]
       have hgetF : (forgetRunningAgent L T'.id).s.tasks.getD ti default = T' := by rw [hFt, hTL]
-      have hgone := forgetRunningAgent_gone L T'.id hcB.contract.parts.2.1 hcB.occupants.1
+      have hgone := forgetRunningAgent_no_primary hcB T' hT'mL
       have hatF : (forgetRunningAgent L T'.id).s.attests = B.s.attests := by
         obtain ⟨ra, hra⟩ := forgetRunningAgent_eq L T'.id
         rw [hra]
         exact hLa
       refine putTask_keeps (forgetRunningAgent_keeps (Or.inr hIB) T'.id) (by rw [hFt]; exact hiL) _
-        (by rw [hgetF]) (by rw [hgetF]) (by rw [hgetF]) ?_ ?_ ?_ ?_ ?_
+        (by rw [hgetF]) (by rw [hgetF]) (by rw [hgetF]) (by rw [hgetF]) ?_ ?_ ?_ ?_ ?_
       · intro _
         refine ⟨?_, ?_, ?_, (hcB.noHolds.2.2.2.2.1 T' hT'mL).2.2.2⟩ <;> dsimp only <;>
           rcases doneState_cases B.s T' with ⟨hd, -⟩ | hd <;> rw [hd] <;> decide
       · exact fun _ => ⟨hend, hlen0⟩
-      · intro _ o ho hid
-        exact absurd hid (hgone o ho)
+      · intro _ o ho hid hn
+        exact absurd hn (by rw [hgone o ho hid]; decide)
       · intro x hx hne
         rcases List.mem_cons.mp hx with rfl | hx
         · exact absurd hid'.symm hne
@@ -538,13 +546,13 @@ theorem moveOn_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P
         exact hlt
       have hK1 : Keeps ((({ T' with «at» := T'.«at» + 1 } : Task).id, ({ T' with «at» := T'.«at» + 1 } : Task).«at») ::
           (T.id, T.«at») :: P) { L with s.tasks := putTask L.s.tasks ti { T' with «at» := T'.«at» + 1 } } := by
-        refine putTask_keeps hL hiL _ (by rw [hTL]) (by rw [hTL]) (by rw [hTL]) ?_ ?_ ?_ ?_
+        refine putTask_keeps hL hiL _ (by rw [hTL]) (by rw [hTL]) (by rw [hTL]) (by rw [hTL]) ?_ ?_ ?_ ?_
           (Or.inl ⟨List.mem_cons_self, by dsimp only; rw [hw']; decide⟩)
         · intro hIB
           refine ⟨?_, ?_, ?_, ((invAt_iff.mp hIB).1.noHolds.2.2.2.2.1 T' hT'mL).2.2.2⟩ <;>
             (dsimp only; rw [hst', hrunT.1]; decide)
         · exact always_of_ne (by dsimp only; rw [hst', hrunT.1]; decide)
-        · intro _ _ _ _
+        · intro _ _ _ _ _
           exact Or.inl ⟨⟨by dsimp only; rw [hst', hrunT.1], hw'⟩, hnext⟩
         · intro x hx _
           exact List.mem_cons_of_mem _ hx
@@ -754,14 +762,15 @@ theorem inputTail_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keep
     (why : FailedInput) (carried : Handoff) {k : Nat} (hkk : (taskIndex st.s.tasks id).1 = k)
     (hk : k < st.s.tasks.length) (hid : input.id = (st.s.tasks.getD k default).id)
     (hl : input.line = (st.s.tasks.getD k default).line) (hn : input.needs = (st.s.tasks.getD k default).needs)
+    (hf : input.ciFix = (st.s.tasks.getD k default).ciFix)
     (hheld : input.agentHeldByChildren = (st.s.tasks.getD k default).agentHeldByChildren)
     (hrun : input.state = TaskRunning) (hw : input.wait = "") (hstep : (stepAt input input.«at»).2 = true)
     (hPQ : ∀ x ∈ P, x.1 ≠ input.id → x ∈ Q) : Keeps Q (Rows.inputTail st id input why carried) := by
   rw [inputTail_loop, hkk]
   refine markAgentWait_keeps (Keeps.fr ?_ (fr_oweFailed _ _ _ _)) _ _ _
   have hK1 : Keeps ((input.id, input.«at») :: P) { st with s.tasks := putTask st.s.tasks k input } := by
-    refine putTask_keeps h hk input hid hl hn ?_ (always_of_ne (by rw [hrun]; decide))
-      (fun _ _ _ _ => Or.inl ⟨⟨hrun, hw⟩, hstep⟩) (fun x hx _ => List.mem_cons_of_mem _ hx)
+    refine putTask_keeps h hk input hid hl hn hf ?_ (always_of_ne (by rw [hrun]; decide))
+      (fun _ _ _ _ _ => Or.inl ⟨⟨hrun, hw⟩, hstep⟩) (fun x hx _ => List.mem_cons_of_mem _ hx)
       (Or.inl ⟨List.mem_cons_self, by rw [hw]; decide⟩)
     intro hI
     refine ⟨by rw [hrun]; decide, by rw [hrun]; decide, by rw [hrun]; decide, ?_⟩
@@ -807,7 +816,8 @@ theorem returnInput_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Ke
   have hLt : (leftFrom st (st.s.tasks.getD k default) place).s.tasks = st.s.tasks := by
     rw [leftFrom_leavesFor]; exact LeavesFor_tasks _ _ _
   refine inputTail_keeps (k := k) hLK id _ why carried (by rw [hLt]; exact hk) (by rw [hLt]; exact hi)
-    (by rw [hLt]; try rfl) (by rw [hLt]; try rfl) (by rw [hLt]; try rfl) (by rw [hLt]; try rfl) rfl rfl hplace
+    (by rw [hLt]; try rfl) (by rw [hLt]; try rfl) (by rw [hLt]; try rfl)
+    (by rw [hLt]; try rfl) (by rw [hLt]; try rfl) rfl rfl hplace
     fun x hx hne => ?_
   rcases List.mem_cons.mp hx with rfl | hx
   · exact absurd rfl hne
@@ -1028,12 +1038,12 @@ theorem returnWork_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
               wait := ""
               «at» := targetOf T returnTo
               pass := T.pass + 1 } } := by
-      refine putTask_keeps hLv hiL _ (by rw [hTL]) (by rw [hTL]) (by rw [hTL]) ?_ ?_ ?_
+      refine putTask_keeps hLv hiL _ (by rw [hTL]) (by rw [hTL]) (by rw [hTL]) (by rw [hTL]) ?_ ?_ ?_
         (fun x hx _ => List.mem_cons_of_mem _ hx) (Or.inl ⟨List.mem_cons_self, by dsimp only; decide⟩)
       · intro _
         refine ⟨?_, ?_, ?_, (hc.noHolds.2.2.2.2.1 T hTm).2.2.2⟩ <;> (dsimp only; rw [hT.1]; decide)
       · exact always_of_ne (by dsimp only; rw [hT.1]; decide)
-      · intro _ _ _ _
+      · intro _ _ _ _ _
         exact Or.inl ⟨⟨hT.1, rfl⟩, htarget⟩
     refine enter_keeps hK1 (by simpa [putTask] using hiL) (getD_putTask_self hiL _) hT.1 rfl htarget
       List.mem_cons_self ?_ true carried reason ended

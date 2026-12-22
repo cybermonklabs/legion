@@ -1540,17 +1540,19 @@ theorem waitWrite_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps 
   · exact Or.inl (hb.grows (grows_putTask _ _ _))
   have hcore := (invAt_iff.mp hI).1
   have hTm : st.s.tasks.getD i default ∈ st.s.tasks := getD_mem hi
-  refine putTask_keeps (Or.inr hI) hi _ rfl rfl rfl
+  refine putTask_keeps (Or.inr hI) hi _ rfl rfl rfl rfl
     (fun _ => ⟨(hcore.noHolds.2.2.2.2.1 _ hTm).1, (hcore.noHolds.2.2.2.2.1 _ hTm).2.1,
       (hcore.noHolds.2.2.2.2.1 _ hTm).2.2.1, (hcore.noHolds.2.2.2.2.1 _ hTm).2.2.2⟩)
-    (fun hp => Ledger.always hcore.ledger (st.s.tasks.getD i default) hTm hp) (fun _ o hm he => ?_)
+    (fun hp => Ledger.always hcore.ledger (st.s.tasks.getD i default) hTm hp) (fun _ o hm he hPrimary => ?_)
     (fun x hx _ => hx) ?_
   · exfalso
     obtain ⟨t, htm, htid, hti⟩ := hcore.occupants.2 o hm
     have ht : t = st.s.tasks.getD i default :=
       C5Frames.eq_of_ids_nodup hcore.contract.nodup htm hTm (htid.trans he)
     subst ht
-    exact hnot hI (hti.imp (fun h => h.1) id)
+    rcases hti with ⟨h, _⟩ | hR
+    · exact hnot hI (h.imp (fun h => h.1) id)
+    · exact absurd hR.running (by rw [hPrimary]; decide)
   · by_cases hp : ((st.s.tasks.getD i default).id, (st.s.tasks.getD i default).«at») ∈ P
     · exact Or.inl ⟨hp, hw⟩
     · exact Or.inr fun _ => hc hI (Ledger.carried hcore.ledger _ hTm hp)
@@ -1657,8 +1659,10 @@ theorem rejoinAttester_keeps {P : List (String × Int64)} {st : Stepping} (h : K
     exact List.mem_cons_self
   have hmt : (mootOwed st (fun o => o.task == T.id) Core.EntrySuperseded).s.tasks = st.s.tasks :=
     SettleFrame.mootOwed_tasks _ _ _
-  refine emit_keeps (clearRejoinedRound_keeps (putTask_keeps h1 (by rw [hmt]; exact hti) _ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_)
+  refine emit_keeps (clearRejoinedRound_keeps
+    (putTask_keeps h1 (by rw [hmt]; exact hti) _ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_)
     _ _ _) _
+  · rw [hmt, hT]
   · rw [hmt, hT]
   · rw [hmt, hT]
   · rw [hmt, hT]
@@ -1996,10 +2000,10 @@ theorem keeps_takeStep {P Q : List (String × Int64)} {E : Stepping} (h : Keeps 
   rw [hti]
   have h1 : Keeps P { E with s.mergerOwed := b } := Keeps.fr (Or.inr hI) (fr_mergerOwed _ _)
   have htm : t ∈ E.s.tasks := ht ▸ getD_mem hi
-  refine putTask_keeps h1 hi { t with state := TaskVerifying } (by rw [ht]) (by rw [ht]) (by rw [ht])
+  refine putTask_keeps h1 hi { t with state := TaskVerifying } (by rw [ht]) (by rw [ht]) (by rw [ht]) (by rw [ht])
     (fun _ => ⟨by dsimp only; decide, by dsimp only; decide, by dsimp only; decide,
       (hc.noHolds.2.2.2.2.1 t htm).2.2.2⟩)
-    (always_of_ne (by dsimp only; decide)) (fun _ o hm he => absurd he (hocc hI o hm)) hPQ
+    (always_of_ne (by dsimp only; decide)) (fun _ o hm he _ => absurd he (hocc hI o hm)) hPQ
     (Or.inr fun _ => carried_finished (Or.inl rfl) hw)
 
 theorem grows_tellEnded (st : Stepping) (n : Notice) : Grows st (tellEnded st n) := (fr_tellEnded st n).2
