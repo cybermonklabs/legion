@@ -65,9 +65,10 @@ func (s *server) waitingAskRewriteQuestion(ctx context.Context, q queryer, askID
 // on it starts a run that asks the session a second one. The run's failures before its model call
 // need no wait: they come before its question can go out, and a question it joins is named on its
 // row from its start. A run that must wait logs one line right before it waits. It answers false
-// where the run's end at its bound (endAtBound) came first: the row is failed by then, and the run
-// writes no outcome of its own.
-func (s *server) awaitSideQuestionSettled(run askRewriteRun, settled, expired <-chan struct{}) bool {
+// where the run's end at its bound (endAtBound) is over first: by then that end has ended the run,
+// found the row no longer the run's rewriting, failed, or seen the server stop, and the run writes
+// no outcome of its own.
+func (s *server) awaitSideQuestionSettled(run askRewriteRun, settled, bounded <-chan struct{}) bool {
 	select {
 	case <-settled:
 		return true
@@ -77,7 +78,7 @@ func (s *server) awaitSideQuestionSettled(run askRewriteRun, settled, expired <-
 	select {
 	case <-settled:
 		return true
-	case <-expired:
+	case <-bounded:
 		return false
 	}
 }
@@ -86,40 +87,49 @@ func (s *server) awaitSideQuestionSettled(run askRewriteRun, settled, expired <-
 // plus askRewriteBound before it returns, so before the run's model call. Each time it fires it
 // asks for the run's end under the ask's owner's lock (expireAskRewrite), which ends the run as
 // failed once the database's clock has passed the bound too, and it is armed again for what
-// remains, as the database reports it, where that clock has not. It stays armed after the run's
-// own outcome, so a run whose apply or failure was refused past the bound is still ended, and it
-// stops once the run no longer holds its row rewriting, or with the server's lifetime. It answers
-// a channel it closes once it has ended the run.
-func (s *server) endAtBound(run askRewriteRun, began time.Time) <-chan struct{} {
-	ended := make(chan struct{})
+// remains, as the database reports it, where that clock has not. It stays armed until the run has
+// committed its own outcome, so a run whose apply was refused past the bound is still ended. It
+// answers a channel it closes once it is over: it ended the run, found the run no longer holding
+// its row rewriting, failed, was stopped, or the server's lifetime ended; and the stop, which the
+// run calls once its own outcome has committed. An expiry already under way when the stop comes
+// runs to its end.
+func (s *server) endAtBound(run askRewriteRun, began time.Time) (<-chan struct{}, func()) {
+	over, stopped := make(chan struct{}), make(chan struct{})
+	stop := sync.OnceFunc(func() { close(stopped) })
 	timer := s.clock().NewTimerAt(began.Add(askRewriteBound()))
 	if !s.detached.Go(func() {
+		defer close(over)
 		defer timer.Stop()
 		ctx := s.postContext()
 		for {
 			select {
 			case <-ctx.Done():
 				return
+			case <-stopped:
+				return
 			case <-timer.C():
 			}
-			wrote, left, err := s.expireAskRewrite(ctx, run.askID, run.run)
+			wrote, left, err := s.expireAskRewrite(ctx, run.askID, run.run, lockedOwnerRead)
 			if wrote {
 				s.log().Warn(askRewriteExpiredLine, "ask", run.askID, "run", run.run, "by", "timer")
-				close(ended)
 			}
-			if err != nil && ctx.Err() == nil {
-				// The maintenance pass ends the run within a minute instead.
-				slog.Warn("dispatch: end a rewrite run at its bound", "ask", run.askID, "run", run.run, "error", err)
+			if err != nil {
+				if ctx.Err() == nil {
+					// The maintenance pass, which runs about once a minute, ends the run instead.
+					slog.Warn("dispatch: end a rewrite run at its bound", "ask", run.askID, "run", run.run, "error", err)
+				}
+				return
 			}
-			if err != nil || left <= 0 {
+			if left <= 0 {
 				return
 			}
 			timer.Reset(left)
 		}
 	}) {
 		timer.Stop()
+		close(over)
 	}
-	return ended
+	return over, stop
 }
 
 // askRewriteSideQuestion asks the asking session the run's one side question where it takes one

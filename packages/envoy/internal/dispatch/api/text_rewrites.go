@@ -23,12 +23,12 @@ import (
 //     the wording before the run's first rewrite, which the refine's record holds.
 //   - A person's Rewrite that runs, or failed after the wording was last written, reads from
 //     ask_rewrites as its row was committed. A run past askRewriteBound reads rewriting until it
-//     is ended (expireAskRewrite), which its own timer, a press or the maintenance pass does, at
-//     most about a minute past the bound for a run whose process stopped.
+//     is ended (expireAskRewrite), which its own timer, a press or the maintenance pass does; the
+//     pass, which ends a run whose process stopped, runs about once a minute.
 
 // askRewriteBound is how long a person's Rewrite may run before it is ended as failed with
 // askRewriteStopped, by a write under the ask's owner's lock: the run's own timer (endAtBound),
-// a press that finds the run (expireHeldAskRewriteTx) or the maintenance pass for a run whose
+// a press that finds the run (expireAskRewriteTx) or the maintenance pass for a run whose
 // process stopped (expireLeftAskRewrites). It is twice a model call's bound
 // (reviewer.DefaultTimeout, its wait for the pacer included) and a minute more. A run is
 // rewriting only until its first rewrite is written or fails; its wait for the side question's

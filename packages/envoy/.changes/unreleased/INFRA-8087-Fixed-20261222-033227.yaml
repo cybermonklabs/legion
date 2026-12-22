@@ -24,14 +24,16 @@ body: |-
   run's age. A run still rewriting once it is older than `askRewriteBound` (five minutes) by the
   database's clock is ended as failed with that reason and a quiet `ask.rewrite_failed`, which
   also ends an open card's "Rewriting": by the run's own timer, by a press that finds the run, or,
-  for a run whose process stopped, by the maintenance pass once a minute. Each logs `dispatch: a
-  rewrite run outlived its bound and is recorded failed` at WARN, with `ask`, `run` and `by`
-  (`timer`, `press` or `maintenance`). The end and the run's own outcome both decide on the run's
-  row under the ask's owner's lock, so whichever takes it first writes and the other writes
-  nothing, and every read reports only what was committed: a read no longer says a run failed
-  while its rewrite can still be applied. A run whose process stopped reads rewriting until the
-  next maintenance pass, about a minute past its bound at most. An apply also writes nothing once
-  the database's clock is past the bound as it tests the row under the lock; while an older build
+  for a run whose process stopped, by the maintenance pass, which runs about once a minute. Each
+  logs `dispatch: a rewrite run outlived its bound and is recorded failed` at WARN, with `ask`,
+  `run` and `by` (`timer`, `press` or `maintenance`). The end and the run's own outcome both decide
+  on the run's row under the ask's owner's lock, so whichever takes it first writes and the other
+  writes nothing, and every read reports only what was committed: a read no longer says a run
+  failed while its rewrite can still be applied. A run whose process stopped reads rewriting until
+  a maintenance pass ends it. The pass waits for no owner's lock: a run whose ask's owner another
+  write holds is left to the next pass, which it logs at INFO as `dispatch: a rewrite run past its
+  bound is left to the next pass: its ask's owner is busy`. An apply also writes nothing once the
+  database's clock is past the bound as it tests the row under the lock; while an older build
   still serves reads during a rollout, that build reports a run failed by its age, and an apply
   can still commit in the time from that test to its commit.
 time: 2026-12-22T03:32:27Z

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -187,7 +188,7 @@ type owedDelivery struct {
 }
 
 // resumeOwedDeliveries is one pass of the delivery sweep: it first ends each Rewrite run a stopped
-// process left past askRewriteBound (expireLeftAskRewrites), which the maintenance pass reaches
+// process left past askRewriteBound, unless its owner is busy (expireLeftAskRewrites), reached
 // through this hook since that end appends and publishes an event. It then settles every owed
 // attempt nothing can send, every attempt a later attempt of its mention superseded and every owed
 // side question nothing sends any more (settleLapsedSideQuestions), then reads every other owed
@@ -252,8 +253,10 @@ func (s *server) resumeOwedDeliveries(ctx context.Context) error {
 // expireLeftAskRewrites is the maintenance pass's end of the runs a stopped process left
 // (resumeOwedDeliveries): each run that still holds its ask's row rewriting past askRewriteBound
 // by the database's clock, at most sweepBatchSize of them, oldest first, is ended as failed in a
-// transaction of its own under its ask's owner's lock (expireAskRewrite). A failure is logged, and
-// the next run is still ended.
+// transaction of its own under its ask's owner's lock (expireAskRewrite). The pass only tries that
+// lock (triedOwnerRead): it waits for no owner, so a write that holds one never holds back the
+// sends after this step, and a run whose owner is busy is left, logged, to the next pass. A
+// failure is logged, and the next run is still ended.
 func (s *server) expireLeftAskRewrites(ctx context.Context) {
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		select ask_id::text, run::text from ask_rewrites
@@ -275,13 +278,41 @@ func (s *server) expireLeftAskRewrites(ctx context.Context) {
 		return
 	}
 	for _, stale := range left {
-		wrote, _, err := s.expireAskRewrite(ctx, stale[0], stale[1])
+		wrote, _, err := s.expireAskRewrite(ctx, stale[0], stale[1], triedOwnerRead)
 		switch {
+		case errors.Is(err, errOwnerBusy):
+			s.log().Info(askRewriteOwnerBusyLine, "ask", stale[0], "run", stale[1])
 		case err != nil:
 			slog.Error("dispatch: end a rewrite run past its bound", "ask", stale[0], "run", stale[1], "error", err)
 		case wrote:
 			s.log().Warn(askRewriteExpiredLine, "ask", stale[0], "run", stale[1], "by", "maintenance")
 		}
+	}
+}
+
+// askRewriteOwnerBusyLine is the line the maintenance pass logs, with the ask and the run, for a
+// run past askRewriteBound it leaves to its next pass because another transaction holds the ask's
+// owner.
+const askRewriteOwnerBusyLine = "dispatch: a rewrite run past its bound is left to the next pass: its ask's owner is busy"
+
+// errOwnerBusy is a tried owner read's answer for an owner whose lock another transaction holds
+// (triedOwnerRead).
+var errOwnerBusy = errors.New("another transaction holds the owner's lock")
+
+// triedOwnerRead reads under the owner's lock in tx, as lockedOwnerRead does, only where no other
+// transaction holds that lock: it tries the lock (store.TryLockOwners), waiting for nobody, and
+// answers errOwnerBusy for an owner it could not take. The read runs in the statement after the
+// lock, so it sees every commit of the lock's previous holder.
+func triedOwnerRead(tx pgx.Tx) ownerRead {
+	return func(ctx context.Context, owner store.Owner, sql string, args []any, dest ...any) error {
+		taken, err := store.TryLockOwners(ctx, tx, owner)
+		if err != nil {
+			return err
+		}
+		if len(taken) == 0 {
+			return errOwnerBusy
+		}
+		return tx.QueryRow(ctx, sql, args...).Scan(dest...)
 	}
 }
 

@@ -198,9 +198,9 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id str
 	run := askRewriteRun{askID: ask.ID, run: uuid.NewString(), person: person, model: chosen}
 	owner := ownerOf(ask.IssueKey, ask.ArtifactID)
 	// A run past askRewriteBound is ended as failed before the row is read, as its own timer or the
-	// maintenance pass would end it, so the press takes the row from a committed end and that end's
-	// event goes out with this run's.
-	expired, stale, err := s.expireHeldAskRewriteTx(ctx, tx, owner, scope, ask.ID)
+	// maintenance pass would end it (expireAskRewriteTx), so the press takes the row from a
+	// committed end and that end's event goes out with this run's.
+	held, expired, err := s.expireAskRewriteTx(ctx, tx, owner, scope, ask.ID, "")
 	if err != nil {
 		return askRewriteStart{}, project, true, err
 	}
@@ -246,7 +246,7 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id str
 	}
 	if expired != nil {
 		s.publish(ctx, *expired)
-		s.log().Warn(askRewriteExpiredLine, "ask", ask.ID, "run", stale, "by", "press")
+		s.log().Warn(askRewriteExpiredLine, "ask", ask.ID, "run", held.run, "by", "press")
 	}
 	s.publish(ctx, event)
 	// The run sends the asking session its side question and appends the rewrite's events after
@@ -327,14 +327,22 @@ func intervalOf(d time.Duration) string {
 // beside the model call (askRewriteSideQuestion), and, once that question has settled, the
 // rewrite applied or the run failed with why; then, where the session answered within the side
 // question's wait, the refine (refineAskRewrite). The run's own end at askRewriteBound is armed
-// as it starts (endAtBound). Every way the first rewrite ends writes the run's row and appends its
-// quiet event only while the run still holds the row rewriting, as its write reads it under the
-// ask's owner's lock, so a run its bound ended first writes no outcome of its own. The row keeps
-// every model call the run made, and the run logs its record once it ends.
+// as it starts (endAtBound) and stopped once the run has committed its own outcome, the rewrite or
+// its failure. Every way the first rewrite ends writes the run's row and appends its quiet event
+// only while the run still holds the row rewriting, as its write reads it under the ask's owner's
+// lock, so a run its bound ended first writes no outcome of its own. The row keeps every model
+// call the run made, and the run logs its record once it ends.
 func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
 	began := s.clock().Now()
 	deadline := began.Add(sideQuestionWait)
-	expired := s.endAtBound(run, began)
+	bounded, stopBound := s.endAtBound(run, began)
+	// Once the run's own failure has committed, its end at the bound would only take the ask's
+	// owner's lock behind that owner's writers to find the row moved on.
+	fail := func(reason string) {
+		if s.failAskRewrite(ctx, run, reason) {
+			stopBound()
+		}
+	}
 	var (
 		outcome = "failed"
 		calls   []reviewer.Call
@@ -356,14 +364,14 @@ func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
 	}()
 	subject, err := reviewer.AskSubject(ctx, s.deps.Store, run.askID)
 	if err != nil {
-		s.failAskRewrite(ctx, run, "Dispatch could not read the question")
+		fail("Dispatch could not read the question")
 		slog.Warn("dispatch: read an ask to rewrite", "ask", run.askID, "error", err)
 		return
 	}
 	subject.Reader = run.person.ID
 	record, err := reviewer.BuildRecord(ctx, s.deps.Store, subject)
 	if err != nil {
-		s.failAskRewrite(ctx, run, "Dispatch could not read the record of the question")
+		fail("Dispatch could not read the record of the question")
 		slog.Warn("dispatch: read the record of an ask to rewrite", "ask", run.askID, "error", err)
 		return
 	}
@@ -378,31 +386,33 @@ func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
 	rewritten, err := reviewer.Rewrite(ctx, run.model, rd.config.Rules, record, reviewer.Answer{})
 	calls = rewritten.Calls
 	s.recordAskRewriteCalls(ctx, run, calls)
-	if !s.awaitSideQuestionSettled(run, settled, expired) {
+	if !s.awaitSideQuestionSettled(run, settled, bounded) {
 		return
 	}
 	if reason, ended := rewriteTrouble(run.askID, rewritten, err); reason != "" {
 		outcome = ended
-		s.failAskRewrite(ctx, run, reason)
+		fail(reason)
 		return
 	}
 	edit := model.AskRewriteEdit{By: model.RewriteByPerson, AskedBy: run.person}
 	applied, reason, err := s.applyAskRewrite(ctx, run, subject.Text, rewritten.Text, edit)
 	switch {
 	case err != nil:
-		s.failAskRewrite(ctx, run, "Dispatch could not write the rewrite")
+		fail("Dispatch could not write the rewrite")
 		slog.Warn("dispatch: write an ask's rewrite", "ask", run.askID, "error", err)
 		return
 	case reason != "":
 		outcome = "not_applied"
-		s.failAskRewrite(ctx, run, reason)
+		fail(reason)
 		return
 	case applied.at.IsZero():
 		// Another run took the row, or this run's end at its bound came first, or it is past that
-		// bound: either way its rewrite is no longer the ask's to show.
+		// bound: either way its rewrite is no longer the ask's to show, and the end at the bound,
+		// still armed, records the last.
 		outcome = "not_applied"
 		return
 	}
+	stopBound()
 	outcome = "rewritten"
 	side := <-answers
 	if side.answer.Text == "" {
@@ -576,6 +586,19 @@ func readAskRewriteRunRow(ctx context.Context, q queryer, askID string) (askRewr
 	return row, err
 }
 
+// rewriting says whether run holds the row rewriting.
+func (row askRewriteRunRow) rewriting(run string) bool {
+	return row.run == run && row.state == model.RewriteRewriting
+}
+
+// left is how long the run that holds the row has until askRewriteBound, by the database's clock
+// as the row was read: zero or less once the bound has passed. It is the one test of a run's age
+// that decides anything: the apply refuses a run with none left, and the expiry ends it
+// (expireAskRewriteTx).
+func (row askRewriteRunRow) left() time.Duration {
+	return row.startedAt.Add(askRewriteBound()).Sub(row.at)
+}
+
 // applyAskRewrite writes rewrite into the ask as the run's first rewrite (writeRunRewrite). It
 // writes nothing, and answers no reason, where the run no longer holds the ask's row rewriting or
 // has passed askRewriteBound, which its end at the bound then records (endAtBound); it writes
@@ -586,7 +609,7 @@ func (s *server) applyAskRewrite(ctx context.Context, run askRewriteRun, read, r
 		// By its state alone a run that took the lock past its bound could still apply. No rewrite
 		// lands once the database's clock is past the bound, which is also what a read of an older
 		// build, still serving during a rollout, reports by the row's age.
-		return row.run == run.run && row.state == model.RewriteRewriting && row.at.Before(row.startedAt.Add(askRewriteBound())), ""
+		return row.rewriting(run.run) && row.left() > 0, ""
 	}, func(ask model.Ask) (bool, string) {
 		switch {
 		case ask.State != "open":
@@ -874,62 +897,54 @@ func (s *server) askRewriteRefusal(err error) string {
 
 // failAskRewrite ends the run as failed with reason, which the card shows as the failed rewrite's
 // tooltip: the run's row records it and a quiet ask.rewrite_failed carries the ask's rewrite as a
-// read now gives it (writeAskRewriteFailure). A run whose row another run took, or whose end at
-// its bound came first (expireAskRewrite), records nothing.
-func (s *server) failAskRewrite(ctx context.Context, run askRewriteRun, reason string) {
-	if err := s.writeAskRewriteFailure(ctx, run, reason); err != nil {
+// read now gives it (writeAskRewriteFailure). It answers whether it wrote that failure. A run
+// whose row another run took, or whose end at its bound came first (expireAskRewrite), records
+// nothing.
+func (s *server) failAskRewrite(ctx context.Context, run askRewriteRun, reason string) bool {
+	wrote, err := s.writeAskRewriteFailure(ctx, run, reason)
+	if err != nil {
 		slog.Warn("dispatch: record a failed rewrite", "ask", run.askID, "reason", reason, "error", err)
 	}
+	return wrote
 }
 
 // writeAskRewriteFailure writes the run's own failure (endAskRewriteTx) under the ask's owner's
-// lock (endAskRewriteUnderLock). It tests no age: a run's own failure past askRewriteBound that
-// takes the lock before the run's end at the bound is what a read then reports.
-func (s *server) writeAskRewriteFailure(ctx context.Context, run askRewriteRun, reason string) error {
-	_, err := s.endAskRewriteUnderLock(ctx, run.askID, func(tx pgx.Tx, owner owner, scope string) (*model.Event, error) {
-		return s.endAskRewriteTx(ctx, tx, owner, scope, run.askID, run.run, reason, false)
+// lock (endAskRewriteUnderLock), and answers whether it wrote it. It tests no age: a run's own
+// failure past askRewriteBound that takes the lock before the run's end at the bound is what a
+// read then reports.
+func (s *server) writeAskRewriteFailure(ctx context.Context, run askRewriteRun, reason string) (bool, error) {
+	return s.endAskRewriteUnderLock(ctx, run.askID, lockedOwnerRead, func(tx pgx.Tx, owner owner, scope string) (*model.Event, error) {
+		return s.endAskRewriteTx(ctx, tx, owner, scope, run.askID, run.run, reason)
 	})
-	return err
 }
 
 // askRewriteExpiredLine is the line logged, with the ask, the run and what ended it, once a run
 // past askRewriteBound has been ended as failed.
 const askRewriteExpiredLine = "dispatch: a rewrite run outlived its bound and is recorded failed"
 
-// expireAskRewrite is the end of a run that outlived askRewriteBound: under the ask's owner's lock
-// (endAskRewriteUnderLock), the run run of the ask askID is ended as failed with
-// askRewriteStopped where it still holds the row rewriting and is older than the bound by the
-// database's clock (endAskRewriteTx). It answers whether it ended the run and, where the run still
-// holds the row rewriting but the database's clock has not yet passed its bound, how long the run
-// has left; zero where the row has moved on. Its triggers are the run's own timer (endAtBound)
-// and the maintenance pass (expireLeftAskRewrites); a press ends such a run in its own transaction
-// (expireHeldAskRewriteTx).
-func (s *server) expireAskRewrite(ctx context.Context, askID, run string) (bool, time.Duration, error) {
+// expireAskRewrite is the end of the run run of the ask askID once it has outlived
+// askRewriteBound, in a transaction of its own that takes the ask's owner's lock through lock
+// (endAskRewriteUnderLock) and decides under it (expireAskRewriteTx). It answers whether it ended
+// the run and, where the run still holds the row rewriting inside its bound, how long it has left;
+// zero where the row has moved on. Its triggers are the run's own timer (endAtBound), which waits
+// for the lock (lockedOwnerRead), and the maintenance pass (expireLeftAskRewrites), which leaves a
+// busy owner to its next pass (triedOwnerRead); a press ends such a run in its own transaction.
+func (s *server) expireAskRewrite(ctx context.Context, askID, run string, lock func(pgx.Tx) ownerRead) (bool, time.Duration, error) {
 	var left time.Duration
-	ended, err := s.endAskRewriteUnderLock(ctx, askID, func(tx pgx.Tx, owner owner, scope string) (*model.Event, error) {
-		var seconds float64
-		err := tx.QueryRow(ctx, `
-			select extract(epoch from started_at + $3::interval - clock_timestamp())::float8
-			from ask_rewrites where ask_id = $1 and run = $2 and state = 'rewriting'`,
-			askID, run, intervalOf(askRewriteBound())).Scan(&seconds)
-		switch {
-		case errors.Is(err, pgx.ErrNoRows):
-			return nil, nil
-		case err != nil:
-			return nil, err
-		case seconds > 0:
-			left = time.Duration(seconds * float64(time.Second))
-			return nil, nil
+	ended, err := s.endAskRewriteUnderLock(ctx, askID, lock, func(tx pgx.Tx, owner owner, scope string) (*model.Event, error) {
+		row, event, err := s.expireAskRewriteTx(ctx, tx, owner, scope, askID, run)
+		if event == nil && row.rewriting(run) {
+			left = row.left()
 		}
-		return s.endAskRewriteTx(ctx, tx, owner, scope, askID, run, askRewriteStopped, true)
+		return event, err
 	})
 	return ended, left, err
 }
 
 // endAskRewriteUnderLock runs end in a transaction of its own, which takes the ask's owner's lock
-// first and holds it to its commit, and publishes the event end answers once it has committed. It
-// answers whether end wrote one.
-func (s *server) endAskRewriteUnderLock(ctx context.Context, askID string, end func(pgx.Tx, owner, string) (*model.Event, error)) (bool, error) {
+// first through lock and holds it to its commit, and publishes the event end answers once it has
+// committed. It answers whether end wrote one.
+func (s *server) endAskRewriteUnderLock(ctx context.Context, askID string, lock func(pgx.Tx) ownerRead, end func(pgx.Tx, owner, string) (*model.Event, error)) (bool, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return false, err
@@ -940,7 +955,7 @@ func (s *server) endAskRewriteUnderLock(ctx context.Context, askID string, end f
 		return false, err
 	}
 	// The end writes no text of the ask's document, so it is recorded on a deleted one too.
-	if _, _, err := ownerStatus(ctx, owner, lockedOwnerRead(tx), readsDeleted); err != nil {
+	if _, _, err := ownerStatus(ctx, owner, lock(tx), readsDeleted); err != nil {
 		return false, err
 	}
 	event, err := end(tx, owner, scope)
@@ -955,15 +970,10 @@ func (s *server) endAskRewriteUnderLock(ctx context.Context, askID string, end f
 }
 
 // endAskRewriteTx ends the run run of the ask askID as failed with reason, in tx, which holds the
-// lock of the ask's owner (owner, with the ask's scope): only where the run still holds the row
-// rewriting and, where pastBound, is older than askRewriteBound by clock_timestamp(), the time of
-// the update and not of tx's start. It appends the run's quiet ask.rewrite_failed and answers it,
-// to publish once tx commits; where no row matches it writes nothing and answers nil.
-func (s *server) endAskRewriteTx(ctx context.Context, tx pgx.Tx, owner owner, scope, askID, run, reason string, pastBound bool) (*model.Event, error) {
-	var bound *string
-	if pastBound {
-		bound = new(intervalOf(askRewriteBound()))
-	}
+// lock of the ask's owner (owner, with the ask's scope), only where the run still holds the row
+// rewriting. It appends the run's quiet ask.rewrite_failed and answers it, to publish once tx
+// commits; where no row matches it writes nothing and answers nil.
+func (s *server) endAskRewriteTx(ctx context.Context, tx pgx.Tx, owner owner, scope, askID, run, reason string) (*model.Event, error) {
 	var (
 		original   []byte
 		finishedAt time.Time
@@ -971,8 +981,7 @@ func (s *server) endAskRewriteTx(ctx context.Context, tx pgx.Tx, owner owner, sc
 	err := tx.QueryRow(ctx, `
 		update ask_rewrites set state = 'failed', reason = $3, finished_at = clock_timestamp()
 		where ask_id = $1 and run = $2 and state = 'rewriting'
-			and ($4::interval is null or started_at <= clock_timestamp() - $4::interval)
-		returning original, finished_at`, askID, run, reason, bound).Scan(&original, &finishedAt)
+		returning original, finished_at`, askID, run, reason).Scan(&original, &finishedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -991,18 +1000,21 @@ func (s *server) endAskRewriteTx(ctx context.Context, tx pgx.Tx, owner owner, sc
 	return &event, nil
 }
 
-// expireHeldAskRewriteTx ends, in tx under the ask's owner's lock, the run that holds the ask's
-// row rewriting where it is past askRewriteBound (endAskRewriteTx), and answers the event to
-// publish once tx commits and the run it ended; nil where it ended none.
-func (s *server) expireHeldAskRewriteTx(ctx context.Context, tx pgx.Tx, owner owner, scope, askID string) (*model.Event, string, error) {
-	var run string
-	err := tx.QueryRow(ctx, `select run::text from ask_rewrites where ask_id = $1 and state = 'rewriting'`, askID).Scan(&run)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, "", nil
+// expireAskRewriteTx ends, in tx under the ask's owner's lock, the run that holds the ask's row
+// rewriting once it has no time left by the database's clock as the row is read under that lock
+// (askRewriteRunRow.left): failed with askRewriteStopped (endAskRewriteTx). run is the run to end,
+// "" for whichever run holds the row, as a press ends it. It answers the row as it read it, and
+// the event to publish once tx commits, nil where it ended no run.
+func (s *server) expireAskRewriteTx(ctx context.Context, tx pgx.Tx, owner owner, scope, askID, run string) (askRewriteRunRow, *model.Event, error) {
+	row, err := readAskRewriteRunRow(ctx, tx, askID)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return row, nil, nil
+	case err != nil:
+		return row, nil, err
+	case (run != "" && row.run != run) || row.state != model.RewriteRewriting || row.left() > 0:
+		return row, nil, nil
 	}
-	if err != nil {
-		return nil, "", err
-	}
-	event, err := s.endAskRewriteTx(ctx, tx, owner, scope, askID, run, askRewriteStopped, true)
-	return event, run, err
+	event, err := s.endAskRewriteTx(ctx, tx, owner, scope, askID, row.run, askRewriteStopped)
+	return row, event, err
 }
