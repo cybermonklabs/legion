@@ -6,7 +6,7 @@ here=$(cd -- "$(dirname -- "$0")" && pwd)
 root=$(git -C "$here" rev-parse --show-toplevel)
 ref=$(git -C "$root" rev-parse --verify "${1:-HEAD}^{commit}")
 session=${PI_SESSION_ID:-${OMP_SESSION_ID:?set PI_SESSION_ID or OMP_SESSION_ID}}
-namespace=${ENGINE_BUILD_NAMESPACE:-formal-models}
+namespace=${ENGINE_BUILD_NAMESPACE:-builds}
 image=ghcr.io/cybermonklabs/legion-worker@sha256:c9d5d67bc87299644ba26e40a5353bf85643e15437de120f9c2852298e01d6b9
 source=$(git -C "$root" archive --format=tar.gz "$ref" models/engine | base64 -w0)
 # Main container installs an exact, checksum-verified Lean release on Job scratch.
