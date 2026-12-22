@@ -541,12 +541,55 @@ func askRead() string { return read(asks) }
 	}
 }
 
+// TestATablePartAfterACommaOrUsingIsRead holds the census to reading a part that continues a FROM
+// list after a comma, or follows USING, as any other table part: as each text the calls pass, and
+// a name it completes as each schema table it can complete to; as the must-fail control, the
+// census fails naming the statement where a call passes a table at run time; and a part after a
+// comma outside a FROM list is none.
+func TestATablePartAfterACommaOrUsingIsRead(t *testing.T) {
+	for what, text := range map[string]string{
+		"after a comma": `"select x.id from issues i, " + table + " x where x.id = i.id"`,
+		"after USING":   `"delete from issues i using " + table + " x where x.id = i.id"`,
+	} {
+		src := "package p\n\nfunc read(table string) string { return " + text + " }\n\nfunc asks() string { return read(\"asks\") }\n"
+		columns := map[string]map[string]bool{"issues": {"id": true}, "asks": {"id": true}}
+		stmts := functionStatements(t, src, "read")
+		if got := siteRules(stmts, columns); !slices.ContainsFunc(got, func(s string) bool { return strings.HasPrefix(s, "asks ") }) {
+			t.Errorf("%s: a table part must be read as each text its calls pass: %q", what, got)
+		}
+		if err := unreadStatements(stmts); err != nil {
+			t.Errorf("%s: a table part every call passes a text for must pass: %v", what, err)
+		}
+		if err := unreadStatements(functionStatements(t, src+"\nfunc runtime(names []string) string { return read(names[0]) }\n", "read")); err == nil || !strings.Contains(err.Error(), "p.go:3") {
+			t.Errorf("%s: a table part a call passes at run time must fail naming p.go:3: %v", what, err)
+		} else {
+			t.Logf("must-fail control a table part %s passed at run time: %v", what, err)
+		}
+	}
+	if got := unreadTableParts("select distinct on (a) a, ⟨column⟩ from issues i where i.key in (k, ⟨list⟩) order by a, ⟨order⟩"); len(got) != 0 {
+		t.Errorf("a part after a comma outside a FROM list must be no table part: %q", got)
+	}
+	if got, want := unreadTableParts("select 1 from issues i join asks a on a.issue_key = i.key and a.id = 'x', ⟨more⟩ m where (select 1 from comments c, ⟨inner⟩ n) is null"), []string{"more", "inner"}; !slices.Equal(got, want) {
+		t.Errorf("a part after a comma that continues a FROM list, after a join's ON or in a subquery, must be a table part: %q, want %q", got, want)
+	}
+	columns := map[string]map[string]bool{"issues": {"id": true}, "meaning_vectors": {"id": true}}
+	for _, text := range []string{"select m.id from issues i, meaning_⟨k⟩s m", "delete from issues i using meaning_⟨k⟩s m"} {
+		if got := completions(statement{text: text}, columns); !slices.Equal(got["completed meaning_…s"], []string{"meaning_vectors"}) {
+			t.Errorf("a name a part completes in %q must read each table it can complete to: %q", text, got)
+		}
+	}
+	if got := completions(statement{text: "select i.id, meaning_⟨k⟩s from issues i"}, columns); len(got) != 0 {
+		t.Errorf("a name a part completes outside a FROM list must read none: %q", got)
+	}
+}
+
 // TestATextThatDoesNotParseHoldsItsTablesWhole holds the census to the unparsed rule beside texts
 // that parse: a text of a statement's reading that does not parse holds each schema table whose
-// name it holds whole and unclassified, wherever the name stands in its SQL, a table that a parsing
-// text holds keyed among them, and the record names the rule; as the controls, a statement each
-// text of which parses holds none so, nor does a name that stands only in a string literal or a
-// comment of the text, which reads no table.
+// name it holds whole and unclassified, wherever the name stands in its SQL, a double-quoted name
+// and a name after a quote the text leaves open among them, a table that a parsing text holds
+// keyed among them, and the record names the rule; as the controls, a statement each text of which
+// parses holds none so, nor does a name that stands only in a string literal, a comment or a part
+// the census could not read, which reads no table.
 func TestATextThatDoesNotParseHoldsItsTablesWhole(t *testing.T) {
 	const src = `package p
 
@@ -567,8 +610,11 @@ func askRead() string { return read(asks) }
 		{"a table a parsing text holds keyed", "asks where (((", "asks"},
 		{"a table after a comma", "asks a, projects where (((", "projects"},
 		{"a table after USING", "asks using projects where (((", "projects"},
+		{"a double-quoted name", `asks join "projects" p on true where (((`, "projects"},
+		{"a double-quoted name a word touches", `asks join"projects"p on true where (((`, "projects"},
+		{"a name after a quote the text leaves open", "asks where x = 'it ((( and y in (select 1 from asks a, projects p)", "projects"},
 	} {
-		stmts := functionStatements(t, src+"\nvar other = tables{items: \""+c.items+"\"}\n", "read")
+		stmts := functionStatements(t, src+fmt.Sprintf("\nvar other = tables{items: %q}\n", c.items), "read")
 		if err := unreadStatements(stmts); err != nil {
 			t.Errorf("%s: a text that does not parse and names its tables must pass: %v", c.what, err)
 		}
@@ -583,6 +629,10 @@ func askRead() string { return read(asks) }
 	literal := functionStatements(t, src+"\nvar other = tables{items: \"asks where currval(pg_get_serial_sequence('projects', 'id')) /* projects */ (((\"}\n", "read")
 	if got := siteRules(literal, columns); slices.ContainsFunc(got, func(s string) bool { return strings.HasPrefix(s, "projects ") }) {
 		t.Errorf("a name only a string literal or a comment holds must hold no table: %q", got)
+	}
+	inPart := functionStatements(t, src+"\nvar projects func() string\n\nvar other = tables{items: \"asks where ((( \" + projects()}\n", "read")
+	if got := siteRules(inPart, columns); slices.ContainsFunc(got, func(s string) bool { return strings.HasPrefix(s, "projects ") }) {
+		t.Errorf("a name only a part the census could not read holds must hold no table: %q", got)
 	}
 }
 
@@ -621,9 +671,12 @@ func read(table string, b []byte) string {
 func issues(b []byte) string { return read("issues", b) }
 `
 	for what, src := range map[string]string{
-		"through its address": written,
-		"by a range":          strings.Replace(written, "_ = codec.Decode(b, &table)", "for _, table = range []string{string(b)} { _ = codec.Decode(b, nil) }", 1),
-		"from a map index":    strings.Replace(written, "_ = codec.Decode(b, &table)", "table, _ = map[string]string{\"x\": codec.Decode(b, nil).Error()}[string(b)]", 1),
+		"through its address":                written,
+		"by a range":                         strings.Replace(written, "_ = codec.Decode(b, &table)", "for _, table = range []string{string(b)} { _ = codec.Decode(b, nil) }", 1),
+		"from a map index":                   strings.Replace(written, "_ = codec.Decode(b, &table)", "table, _ = map[string]string{\"x\": codec.Decode(b, nil).Error()}[string(b)]", 1),
+		"through its address in parentheses": strings.Replace(written, "&table", "&(table)", 1),
+		"by a range in parentheses":          strings.Replace(written, "_ = codec.Decode(b, &table)", "for _, (table) = range []string{string(b)} { _ = codec.Decode(b, nil) }", 1),
+		"in parentheses from a map index":    strings.Replace(written, "_ = codec.Decode(b, &table)", "(table), _ = map[string]string{\"x\": codec.Decode(b, nil).Error()}[string(b)]", 1),
 	} {
 		if err := unreadStatements(functionStatements(t, src, "read")); err == nil || !strings.Contains(err.Error(), "p.go:7") {
 			t.Errorf("a parameter the body writes %s, which the census cannot read, must stay unread and fail naming p.go:7: %v", what, err)
@@ -759,9 +812,10 @@ var kinds = map[int]string{}
 // TestThePartRuleReadsEachOtherPart holds the part rule to the parts that name no table: each
 // that is an expression of the statement is read as each text it takes, so a table only such a
 // part joins, whose texts the first reading could not take, is read too. As the must-fail control,
-// such a part that joins a table the census cannot name fails the census; as the control, a part
-// one of those texts holds that is no expression of the statement stays unread where it names no
-// table, and the statement passes.
+// such a part that joins a table the census cannot name fails the census. As the controls, a part
+// that stands at no table's place and is no expression of the statement stays unread and the
+// statement passes: one that a text of another part holds, and one that a module global's text
+// holds where the statement's own text reads that global.
 func TestThePartRuleReadsEachOtherPart(t *testing.T) {
 	var src strings.Builder
 	src.WriteString("package p\n\nfunc joins(k int) string {\n\tswitch k {\n\tcase 0:\n\t\treturn \" join members m on m.issue_id = t.id\"\n")
@@ -795,7 +849,16 @@ func TestThePartRuleReadsEachOtherPart(t *testing.T) {
 	}
 	held := strings.Replace(src.String(), one, `return " cross join lateral (select " + hidden() + ") x1"`, 1) + "\nvar hidden func() string\n"
 	if err := unreadStatements(functionStatements(t, held, "read")); err != nil {
-		t.Errorf("a part no expression of the statement that names no table must stay unread and pass: %v", err)
+		t.Errorf("a part another part's text holds, no expression of the statement, that names no table must stay unread and pass: %v", err)
+	}
+	const tail = `" and " + order`
+	global := strings.Replace(src.String(), tail, tail+" + tail", 1) + "\nvar hidden func() string\n\nvar tail = \" and t.id <> \" + hidden()\n"
+	stmts = functionStatements(t, global, "read")
+	if err := unreadStatements(stmts); err != nil {
+		t.Errorf("a part a global's text holds, no expression of the statement, that names no table must stay unread and pass: %v", err)
+	}
+	if res := resolve(stmts, columns); len(res) != 1 || !strings.Contains(stmts[0].text, "⟨hidden()⟩") || res[0].Texts["part hidden()"] != nil || !slices.Contains(res[0].Texts["part joins(k)"], " join members m on m.issue_id = t.id") {
+		t.Errorf("a part of the statement's own text that is no expression of it must stay unread beside the parts that are: %q %+v", stmts[0].text, res)
 	}
 }
 
@@ -1117,7 +1180,7 @@ func functionStatements(t *testing.T, src, name string) []statement {
 	structs, vars := moduleStructs(pkgs)
 	calls, escapes := moduleCalls(pkgs)
 	at := func(p token.Pos) string { return "p.go:" + strconv.Itoa(fset.Position(p).Line) }
-	r := &renderer{funcs: moduleFuncs(pkgs), structs: structs, varStructs: vars, calls: calls, escapes: escapes, position: at}
+	r := &renderer{globals: renderGlobals(pkgs), globalExprs: moduleGlobals(pkgs), funcs: moduleFuncs(pkgs), structs: structs, varStructs: vars, calls: calls, escapes: escapes, position: at}
 	name, merged := strings.CutSuffix(name, ".merged")
 	outer, literal := strings.CutSuffix(name, ".literal")
 	for _, decl := range file.Decls {
