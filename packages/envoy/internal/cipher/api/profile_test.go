@@ -233,8 +233,9 @@ func TestTheGitHubAppFieldIsRefusedWithItsOwnCode(t *testing.T) {
 // before anybody is asked, as it refuses an account with no installation
 // (secrets.ErrMintNoInstallation). Each is logged at WARN as a refused scope, never as the
 // operator's mint failure, beside the record of the refusal the answer recorder writes for it.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 func TestAProfileMintRefusalIs422ProfileMintRefused(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 	logged := policytest.CaptureLog(t)
 	s := newProfileServer(t, minting)
 	grantID := s.grant(t)

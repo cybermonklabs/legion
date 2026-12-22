@@ -99,10 +99,6 @@ def reportMovedAt (s : State) («at» : Core.Time) (r : Report) : State × List 
   if !takes && r.body != "" then
     return refuse st 400 "HANDOFF_REPORT_UNEXPECTED" (reportUnexpectedWords r.role reported s.issue)
   let endsRetro := current && stands == Retro
-  if endsRetro && r.rating == 0 && r.mustRate then
-    return refuse st 400 "PLAN_RATING_REQUIRED" (ratingRequiredWords (completionOfWords reported s.issue))
-  if !endsRetro && r.rating != 0 then
-    return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
 
   let before := reviewRound s t row «at»
   row := { row with reviews := reviewHistory s t row r.role }
@@ -134,7 +130,8 @@ def reportMovedAt (s : State) («at» : Core.Time) (r : Report) : State × List 
   if !takes then
     word := ""
   let carried : Handoff := { word, version := row.version, role := row.role, session := row.session,
-                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report }
+                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report,
+                             record := row.record }
   if lateReview then
     let (run, _) := reportedRun s r
     st := tellLateReview st ti run.entry carried row
@@ -368,7 +365,7 @@ def settleAttestationsMovedBack (st : Stepping) : Stepping := Id.run do
     let (ended, worked) := endingOf st.s t step.phase row entry
     st := moveOnMovedBack st ti { word, version := row.version, role := row.role, session := row.session,
                                   head := row.commit, verdict := row.verdict, summary := row.summary,
-                                  body := row.report } ended worked
+                                  body := row.report, record := row.record } ended worked
   return st
 
 def pullRequestEventMovedBack (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
@@ -392,7 +389,7 @@ def pullRequestEventMovedBack (s : State) («at» : Core.Time) (p : PullRequestE
       let (ended, worked) := endingOf s t Implementing row entry
       st := moveOnMovedBack st ti { word, version := row.version, role := row.role, session := row.session,
                                     head := row.commit, verdict := row.verdict, summary := row.summary,
-                                    body := row.report } ended worked
+                                    body := row.report, record := row.record } ended worked
   else if p.tells && pr.state == PullRequestOpen then
     st := tellPullRequestAtAnotherHead st t row.commit pr
   return (st.s, st.effects)
@@ -481,10 +478,6 @@ def reportMovedBack (s : State) («at» : Core.Time) (r : Report) : State × Lis
   if !takes && r.body != "" then
     return refuse st 400 "HANDOFF_REPORT_UNEXPECTED" (reportUnexpectedWords r.role reported s.issue)
   let endsRetro := current && stands == Retro
-  if endsRetro && r.rating == 0 && r.mustRate then
-    return refuse st 400 "PLAN_RATING_REQUIRED" (ratingRequiredWords (completionOfWords reported s.issue))
-  if !endsRetro && r.rating != 0 then
-    return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
 
   let before := reviewRound s t row «at»
   row := { row with reviews := reviewHistory s t row r.role }
@@ -517,7 +510,8 @@ def reportMovedBack (s : State) («at» : Core.Time) (r : Report) : State × Lis
   if !takes then
     word := ""
   let carried : Handoff := { word, version := row.version, role := row.role, session := row.session,
-                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report }
+                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report,
+                             record := row.record }
   if lateReview then
     let (run, _) := reportedRun s r
     st := tellLateReview st ti run.entry carried row

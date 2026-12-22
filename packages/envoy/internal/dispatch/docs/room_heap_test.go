@@ -59,8 +59,8 @@ type preparedHeapFixture struct {
 	sha256    string
 }
 
+//nolint:paralleltest // measures heap statistics (runtime.GC, runtime.ReadMemStats).
 func TestAnEditedRoomHoldsOneCopyOfItsDocument(t *testing.T) {
-	// Not parallel: measures heap statistics (runtime.GC, runtime.ReadMemStats).
 	treeCommit := os.Getenv(heapTreeCommitEnv)
 	if treeCommit == "" {
 		treeCommit = "unknown"

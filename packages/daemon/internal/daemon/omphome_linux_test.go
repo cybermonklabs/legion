@@ -1,4 +1,4 @@
-//go:build linux && e2e
+//go:build e2e
 
 // The teardown of the Oh My Pi home a live proof's panes run under, and its control. It is
 // Linux's: it reads each process's environment from /proc and holds each by a pidfd, as
@@ -8,11 +8,14 @@
 package daemon
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -20,7 +23,225 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+const (
+	ompProofSupervisorEnv = "LEGION_TEST_OMP_PROOF_SUPERVISOR"
+	ompProofHomeEnv       = "LEGION_TEST_OWNED_OMP_HOME"
+	ompProofControlLock   = "LEGION_TEST_OMP_PROOF_CONTROL_LOCK"
+)
+
+// Capture these before TestMain installs its environment guard.
+var ompProofHome = os.Getenv(ompProofHomeEnv)
+var ompProofLock = os.Getenv(ompProofControlLock)
+
+func init() {
+	if os.Getenv(ompProofSupervisorEnv) != "1" {
+		return
+	}
+	// Do not start any Go test fixtures in the supervisor. The worker
+	// owns those Cmd.Wait calls until the worker itself has exited.
+	if err := superviseOmpProof(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
+// ompProofSpan bounds the whole re-entered proof, not one wait of it: a proof runs its steps
+// once, or twice for an OLD row (late-completion.sh), and one run has taken up to about 275 s.
+// It is the -test.timeout live-daemon-proof.sh gives the proof itself.
+const ompProofSpan = 20 * time.Minute
+
+// Run the proof in a process group of its own, with a supervisor that adopts
+// detached browsers even after their parent exits.
+func runOwnedOmpProof(t *testing.T, proof func(string)) {
+	t.Helper()
+	if ompProofHome != "" {
+		proof(ompProofHome)
+		return
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"-test.run=^" + regexp.QuoteMeta(t.Name()) + "$", "-test.v"}
+	// The re-entered proof ends by its own -test.timeout, which the supervisor hands its worker:
+	// ompProofSpan from now, or testwait.Margin before this binary's deadline where that is
+	// sooner, which leaves the supervisor's 10 s drain inside it. Each wait of the proof gives up
+	// within its own span first, so its message and the alarm's goroutine dump still reach the
+	// output. That end bounds the wait for the supervisor below, as the launcher's re-entered
+	// children are bounded (launcher's reentry): a bound of this test's own would kill the proof
+	// before its report.
+	remaining := testwait.Bounded(t, ompProofSpan, testwait.Margin)
+	if remaining <= 0 {
+		t.Fatal("the proof deadline expired before the supervisor started")
+	}
+	args = append(args, "-test.timeout="+remaining.String())
+	cmd := exec.Command(self, args...)
+	// The parent already entered the runfiles package directory. Only the
+	// outer test binary runs the whole chain and checks its final receipt.
+	cmd.Env = append(os.Environ(), ompProofSupervisorEnv+"=1", "GO_TEST_RUN_FROM_BAZEL=", "LEGION_E2E_STEP_MODELS_EVIDENCE=")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("run the proof in its own process group: %v", err)
+	}
+}
+
+func superviseOmpProof() error {
+	if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
+		return fmt.Errorf("own the proof's detached processes: %w", err)
+	}
+	// No Go test owns this directory. A failed drain must leave it alone.
+	home, err := os.MkdirTemp("", "legion-omp-")
+	if err != nil {
+		return err
+	}
+	worker := exec.Command(os.Args[0], os.Args[1:]...)
+	worker.Env = append(os.Environ(), ompProofSupervisorEnv+"=", ompProofHomeEnv+"="+home)
+	worker.Stdout, worker.Stderr = os.Stdout, os.Stderr
+	proofErr := worker.Run()
+	if err := drainOmpProofChildren(time.Now().Add(10 * time.Second)); err != nil {
+		return errors.Join(proofErr, fmt.Errorf("leave Oh My Pi home %s in place: %w", home, err))
+	}
+	if err := os.RemoveAll(home); err != nil {
+		return errors.Join(proofErr, fmt.Errorf("remove the stopped proof's Oh My Pi home %s: %w", home, err))
+	}
+	return proofErr
+}
+
+// After the proof has stopped its own services and panes, kill any direct
+// children it still owns. When a child dies its descendants are adopted here
+// too, even if they changed session or forked during shutdown. Only the
+// kernel's ECHILD permits removal; an empty /proc read does not.
+func drainOmpProofChildren(deadline time.Time) error {
+	for {
+		pid, err := unix.Wait4(-1, nil, unix.WNOHANG|unix.WALL, nil)
+		switch {
+		case errors.Is(err, unix.ECHILD):
+			return nil
+		case errors.Is(err, unix.EINTR):
+			continue
+		case err != nil:
+			return err
+		}
+		if !time.Now().Before(deadline) {
+			return errors.New("the proof still owns children after shutdown")
+		}
+		if pid != 0 {
+			continue
+		}
+		if err := killOmpProofChildren(); err != nil {
+			return err
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func killOmpProofChildren() error {
+	const tasks = "/proc/self/task"
+	threads, err := os.ReadDir(tasks)
+	if err != nil {
+		return err
+	}
+	// Linux lists the direct children of each thread separately. Confirm
+	// each is still our child through the pidfd before sending a signal.
+	for _, thread := range threads {
+		children, err := os.ReadFile(filepath.Join(tasks, thread.Name(), "children"))
+		if errors.Is(err, os.ErrNotExist) {
+			continue // A thread can exit while we read its entries.
+		}
+		if err != nil {
+			return err
+		}
+		for child := range strings.FieldsSeq(string(children)) {
+			pid, err := strconv.Atoi(child)
+			if err != nil || pid <= 0 {
+				return fmt.Errorf("invalid child PID %q", child)
+			}
+			fd, err := unix.PidfdOpen(pid, 0)
+			if err != nil {
+				return fmt.Errorf("hold proof child %d: %w", pid, err)
+			}
+			var info unix.Siginfo
+			err = unix.Waitid(unix.P_PIDFD, fd, &info, unix.WEXITED|unix.WNOHANG|unix.WNOWAIT|unix.WALL, nil)
+			if err != nil {
+				_ = unix.Close(fd)
+				if errors.Is(err, unix.ECHILD) {
+					continue
+				}
+				return fmt.Errorf("confirm ownership of proof child %d: %w", pid, err)
+			}
+			err = unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0)
+			_ = unix.Close(fd)
+			if err != nil && !errors.Is(err, unix.ESRCH) {
+				return fmt.Errorf("stop proof child %d: %w", pid, err)
+			}
+		}
+	}
+	return nil
+}
+
+//nolint:paralleltest // t.Setenv gives the reentered proof its writer's lock path.
+func TestTheProofsOmpHomeWaitsForABrowserChildWithoutHome(t *testing.T) {
+	lock := ompProofLock
+	if ompProofHome == "" {
+		lock = filepath.Join(t.TempDir(), "writer.lock")
+		t.Setenv(ompProofControlLock, lock)
+	}
+	runOwnedOmpProof(t, func(root string) {
+		// Only the reentered proof runs this part of the test.
+		ready, childOut, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ready.Close()
+		// The broker starts a new session and exits while its writer runs.
+		// The writer is already an orphan and cannot be found through it.
+		// The broker's run ends within testwait's span: at its end the broker's session group is
+		// killed, as fixturegit's runner kills a command's group. fixturegit.Runner.Try does not
+		// fit it: the broker needs a session of its own, and its writer writes ready down the pipe
+		// this proof reads, where Try takes the output itself.
+		broker := exec.CommandContext(testwait.Context(t), "sh", "-c", `env -u HOME sh -c 'set -e; : >"$1/Preferences"; exec 9>"$2"; flock -x 9; echo ready; exec sleep 3600' writer "$1" "$2" &`, "broker", root, lock)
+		broker.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		broker.Cancel = func() error { return syscall.Kill(-broker.Process.Pid, syscall.SIGKILL) }
+		broker.Stdout, broker.Stderr = childOut, os.Stderr
+		err = broker.Run()
+		_ = childOut.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := ready.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		line, err := bufio.NewReader(ready).ReadString('\n')
+		if err != nil {
+			t.Fatalf("wait for the detached profile writer: %v", err)
+		}
+		if line != "ready\n" {
+			t.Fatalf("expected the writer to lock its file, got %q", line)
+		}
+		checkOmpProofWriterLock(t, lock, unix.EWOULDBLOCK)
+	})
+	if ompProofHome == "" {
+		checkOmpProofWriterLock(t, lock, nil)
+	}
+}
+
+func checkOmpProofWriterLock(t *testing.T, lock string, want error) {
+	t.Helper()
+	file, err := os.OpenFile(lock, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB); !errors.Is(err, want) {
+		t.Fatalf("lock the detached profile writer's file: got %v, want %v", err, want)
+	}
+}
 
 // takeDownOmpHome ends every process still running under the Oh My Pi home a proof's panes ran
 // in, and removes that home, before the work directory it sits in is removed. installProofPlugins

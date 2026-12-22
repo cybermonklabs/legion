@@ -1,0 +1,101 @@
+kind: Added
+body: |-
+  `listenerwire/native`, a package that imports the standard library alone, holds the wire
+  contracts of Envoy's native delivery for every service, Dispatch and the daemon: the native
+  subject builders, `ContextID`, the agent-input family's builder and parser with `ReadOrigin`,
+  the codecs, keys and key subjects of presence (`envoy_presence`), session positions
+  (`envoy_session_positions`) and transfer states and their topic keys (`envoy_transfers`)
+  (`PresenceKeySubject`, `LegacyPositionKeySubject`, `NativePositionKeySubject`,
+  `NativePositionDirectGetSubject`, `PredecessorProgressKeySubject`, `TransferKeySubject`,
+  `TransferTopicKeySubject`), the publication
+  digest over a kinded publication id (a `Nats-Msg-Id` or a stream position), the gap digests and
+  the copy id, the copy header builders with the `Envoy-Session-Contexts` header's builder and
+  parser, the header builder of fan-out's registration, rebuild_complete and gap markers with the
+  marker's id (`BuildFanoutMarkerHeader`, `FanoutMarkerID`), the copy header's and the service
+  frame's bounds as functions of the context cap (`CopyHeaderMaxBytes`,
+  `ServiceFrameHeaderMaxBytes`) and the stage budgets (`MailboxMaxMsgSize`, the republish growth,
+  the stored-read page budget) with the least source limit `NotificationsSourceLimitMinBytes`,
+  87,197 bytes, the service-frame builder and decoder, which reads a registration
+  marker's registration record (`MarkerSource`) and gives a session catch-up frame's retention
+  gap, `Envoy-Gap-Kind: retention` with `Envoy-Gap-First-Seq` at the copy's own sequence, before
+  its copy (`Frame.GapBefore`, which `ServiceFrame.RetentionGap` writes), the role-receipt
+  answer, the keys of a context's
+  records in `envoy_context_records` and their subjects (`ContextHeadKey`, `ContextSyncKey`,
+  `ContextTopicKey`, `ContextAuthorityKey`, `ContextStagedKey`, `ContextCkey`, `TopicDigest`),
+  `RetirementRequestSubject` and `ContextSyncSubject`, and the codecs of the context operation
+  (`EncodeContextCommitAnswer`, `EncodeContextPartRequest`, `EncodeContextManifest`,
+  `EncodeContextPartAnswer`, `EncodeContextRefusal` and their decoders), a refusal answer naming
+  one of nine words, `ContextRefusalRetired` and `ContextRefusalUnknown` among them.
+  `catchup.go` adds `ProgressReport` and `PredecessorSeq`, the `PredecessorMail` tail-answer
+  piece, inherited-read requests and answers, and ordered role catch-up requests and answers,
+  each with its encoder and decoder. `BuildInheritedReadAnswer` pages by the stored-read byte
+  budget. `AcceptFrameMailbox` accepts a foreign session mailbox only for the pending inherited
+  read that covered it, and `DecodeFrame` exposes its `MailboxSession` and `MailboxContext`.
+  `RoleCatchupSubject` is the role service's request subject. Role answers retain gaps below the requested
+  position and distinguish scalar gaps from range descriptors through the existing digest codecs.
+  `DecodeRestoredThrough` and `EncodeRestoredThrough` carry the tail answer's optional restore
+  boundary and refuse one above its tail. Neither whole tail request nor whole tail answer is
+  declared here. A session id
+  is a NATS KV key token: on the native path of at most `NativeSessionIDMaxBytes`, 1,905 bytes
+  (`ValidNativeSessionID`), and on the legacy path, `<sid>.legacy`, of at most
+  `LegacySessionIDMaxBytes`, 253 (`ValidLegacySessionID`). The native bound is computed from both
+  NATS limits: the largest session id for which every session subject and every reply subject
+  fits `SubjectMaxBytes` and every `PUB`, `HPUB` and `SUB` line a session's client sends, measured
+  whole with its verb, spaces and CRLF, fits `NatsMaxControlLineBytes` (4,096), with each size
+  field at `NatsSizeFieldMaxDigits` (9), the subscription id at `NatsSubscriptionIDMaxDigits` (19)
+  and a reply subject's suffix at `NativeReplySuffixMaxBytes` (66), the native libraries' own reply
+  form. A catch-up verb is at most `CatchupVerbMaxBytes`, 15 bytes. A native
+  position's key is `n.<pkey>`, the length-prefixed SHA-256 of `envoy-position-key-v1`, the session
+  id and the context id (`NativePositionKey`, `NativePosition.KeySubject`), and the
+  predecessor-progress key `p.<pred>` (`PredecessorProgressKey`) hashes `envoy-pred-progress-v1`,
+  the successor's session and context and the predecessor's session id, each 94 bytes as a subject
+  whatever the session ids' lengths. A native position carries `registration_stream`, the SHA-256
+  of the ENVOY_NOTIFICATIONS identity of its registration's resolved pair, which `RegistrationStream`
+  computes from that identity's bytes with no domain tag and no length prefix, refusing one that
+  `ValidStreamID` refuses. A native position names no source (an empty `source_stream_id` with
+  `source_seq` 0) before its context handles a copy, and the position a context's registration
+  writes carries the outcome `registered`. A write that handles nothing carries the outcome
+  `accounted` (`OutcomeAccounted`): it advances `read_seq`, and `mailbox_seq` with it after
+  activation, past copies the merged view excludes or past a marker that carries nothing for the
+  host, or moves only the watermark (`accounted_seq`, `accounted_at`), keeps the source, and counts
+  as neither a receipt nor a refusal. A transfer state (`EncodeTransfer`, `DecodeTransfer`) is JSON
+  in the context records' rules, `v` first: it names the source stream's identity and the target
+  profile's version (`TransferProfileLegacy` or `TransferProfileNative`) by their SHA-256
+  (`TransferDigest`), a committed, open or activated state names its start, with `floor_unknown`
+  its `FloorUnknownReason`, the topic digests of at most `TransferMaxTopics` followed subjects and
+  the Cipher transition's place, link and time, and an open or activated state the role-side cut;
+  each followed subject is the value of its topic key `t.<tkey>.<topic>` (`TransferTopicKey`,
+  `TransferTkey`, `DecodeTransferTopic`), 151 bytes as a subject whatever the session id's length.
+  The encoded maxima `PresenceMaxBytes`, `PositionMaxBytes` and `TransferMaxBytes`, the largest of
+  `TransferCommittedMaxBytes` (41,880), `TransferOpenMaxBytes` (42,401) and
+  `TransferActivatedMaxBytes` (42,406), and the `envoy_presence` sizing formula
+  `PresenceBucketBytes` give the provisioning table its inputs. Every decoder refuses a number that
+  is not written as a whole number, `null` where a value is required, and an escaped lone surrogate.
+  The new `presence` package gives the presence write and the daemon's `ReadSession` and `StopIf`,
+  and `positions` the legacy and native position writes (`UpdateLegacy`, `UpdateNative`,
+  `DeleteLegacy`), each a compare-and-set on the revision the caller read, 0 for a first write.
+  Each write takes a NATS connection, publishes to its key's `$KV.` subject as a request and reads
+  the publish acknowledgement, so a native session's account, which has no JetStream, writes
+  through the same call; it carries no `Nats-Msg-Id`, since a key-value write takes no publication
+  id; a write at a revision the key has moved past is a conflict
+  (`jetstream.ErrKeyRevisionMismatch`), never an outage. `natsgrant.KVRead` gives the read set
+  `ReadSession` needs. `listenerwire` gains `LegionProjectToken` and `ProjectWakeSubject`, which
+  the daemon's `claim.ProjectToken` now delegates to. `contracts.SubjectProject` answers no project
+  for each native family and for a transfer key, and the bus census holds every native family to a
+  row.
+  `listenerwire` gains a schema-generated `DecodeEnvelope`, which reads optional `format` first,
+  defaults absence to 1, and distinguishes `UnsupportedEnvelopeFormatError` from malformed
+  supported bodies while ignoring unknown delivered fields.
+  `listenerwire.Envelope` ignores case variants of `format` and retains the lowercase field on output.
+  `StatedSender` reads the sender by the
+  TypeScript `EnvelopeSchema`'s rules from the raw fields, with code generated from the schema into
+  `listenerwire/native`, which holds no typed envelope, so it agrees
+  with `statedSender` on zero, white space, numeric spellings and bounds, key case, repeated keys,
+  reply values and text that is not UTF-8; `SourcePublicationID` falls back to the source position
+  for an absent or invalid-UTF-8 message id and returns whether `msg_id_refused` should be counted. `DeadLetter`,
+  `DecodeDeadLetter`, `EncodeDeadLetter` and `DeadLetterIdentity` share session, role and inherited
+  refusal records without payload copies; inherited identity includes the refusing context,
+  predecessor mailbox and sequence.
+time: 2026-12-11T23:59:00Z
+custom:
+    Issue: INFRA-8631
