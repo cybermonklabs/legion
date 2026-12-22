@@ -546,22 +546,24 @@ func TestOpenDocsSeriesCountsBothCountsFromLinesWithCallers(t *testing.T) {
 	}
 }
 
-// TestOpenDocsSeriesReadsDispatchsOwnStderr: Dispatch's own stderr text, as kubectl logs prints it
-// (fixture access-log-raw.txt), read through -access-log dispatch-pod-a=<file>, counts by hand with
-// the drive's person_prefix person-4: person-4's eleven lines close at 17:52:31.628-.632, opened at
-// 17:51:32.7-34.5; person-1 holds room 07b4d282 to 17:51:42.235 and again from 17:51:43.340 to
-// 17:52:42.233; person-6 and person-8 hold one room each from 17:51:25 to 17:52:24.
+// Read the logfmt that Dispatch writes to stderr. The first drive socket spans the start,
+// the observer overlaps both drive sockets, and all three close by the final reading.
 func TestOpenDocsSeriesReadsDispatchsOwnStderr(t *testing.T) {
-	log := filepath.Join("testdata", "opendocs", "access-log-raw.txt")
-	started := openDocsTestMustTime(t, "2026-12-02T17:51:00Z")
-	ended := started.Add(105 * time.Second)
+	log := openDocsSeriesTestFile(t, t.TempDir(), "dispatch.log", []string{
+		`time=2026-12-01T10:00:20Z level=INFO msg="dispatch: request" method=GET route=/ws/doc/{room} path=/ws/doc/first caller_kind=user caller=opendocs-0-0 status=101 elapsed_ms=25000`,
+		`time=2026-12-01T10:00:35Z level=INFO msg="dispatch: request" method=GET route=/ws/doc/{room} path=/ws/doc/observer caller_kind=user caller=observer status=101 elapsed_ms=25000`,
+		`time=2026-12-01T10:00:45Z level=INFO msg="dispatch: request" method=GET route=/ws/doc/{room} path=/ws/doc/second caller_kind=user caller=opendocs-1-0 status=101 elapsed_ms=20000`,
+		`time=2026-12-01T10:00:45Z level=INFO msg="dispatch: request" method=GET route=/ws/doc/{room} path=/ws/doc/refused caller_kind=user caller=opendocs-2-0 status=403 elapsed_ms=45000`,
+	})
+	started := openDocsSeriesTestStart
+	ended := started.Add(60 * time.Second)
 	samples := openDocsSeriesTestSamples("dispatch-pod-a", started.Add(-13*time.Second), ended.Add(-3*time.Second), openDocsSeriesTestGiB, "34359738368")
-	args := openDocsSeriesTestRunFiles(t, openDocsSeriesTestReport("person-4", started, ended, 11), samples)
+	args := openDocsSeriesTestRunFiles(t, openDocsSeriesTestReport("opendocs", started, ended, 2), samples)
 	series := openDocsSeriesTestRun(t, append(args, "-access-log", "dispatch-pod-a="+log)...).mustSeries(t)
 
 	at, all, drive := openDocsSeriesTestCounts(t, series)
-	wantAll, wantDrive := []int{1, 1, 3, 14, 14, 14, 12, 0}, []int{0, 0, 0, 11, 11, 11, 11, 0}
-	if want := openDocsSeriesTestEvery15s(started, 8); !slices.Equal(at, want) {
+	wantAll, wantDrive := []int{1, 2, 2, 0, 0}, []int{1, 1, 1, 0, 0}
+	if want := openDocsSeriesTestEvery15s(started, 5); !slices.Equal(at, want) {
 		t.Errorf("readings at %v, want %v", at, want)
 	}
 	if !slices.Equal(all, wantAll) || !slices.Equal(drive, wantDrive) {
@@ -585,7 +587,9 @@ func TestOpenDocsSeriesRefusesLinesWithNoCallerForADrive(t *testing.T) {
 	stderrText := openDocsSeriesTestFile(t, dir, "dispatch-pod-b.log", []string{
 		`time=2026-12-01T10:00:20Z level=INFO msg="dispatch: request" method=GET route=/ws/doc/{room} path=/ws/doc/doc-0 caller_kind=user status=101 elapsed_ms=21000`,
 	})
-	withCallers := filepath.Join("testdata", "opendocs", "access-log-raw.txt")
+	withCallers := openDocsSeriesTestFile(t, dir, "dispatch-pod-a.log", []string{
+		`time=2026-12-01T10:00:20Z level=INFO msg="dispatch: request" method=GET route=/ws/doc/{room} path=/ws/doc/doc-1 caller_kind=user caller=opendocs-1-0 status=101 elapsed_ms=21000`,
+	})
 	samples := openDocsSeriesTestSamples("dispatch-pod-a", s.Add(-13*time.Second), s.Add(27*time.Second), openDocsSeriesTestGiB, "34359738368")
 	files := openDocsSeriesTestRunFiles(t, openDocsSeriesTestReport("opendocs", s, s.Add(30*time.Second), 1), samples)
 
@@ -886,14 +890,10 @@ func TestOpenDocsSeriesWritesTheRunForm(t *testing.T) {
 	}
 }
 
-// TestOpenDocsDayWritesALineExtractThatTheSeriesReads: open-docs-day -lines-out, from Cloud Logging's
-// lines with callers (logging-prod-ws-doc-paged.json through a fake server), writes an extract that
-// open-docs-series -lines -drive reads back: the drive's count of person-1 is the hand count.
+// The series must read the line extract that open-docs-day writes from Cloud Logging,
+// including the caller needed to count only the drive's documents.
 func TestOpenDocsDayWritesALineExtractThatTheSeriesReads(t *testing.T) {
-	page, err := os.ReadFile(filepath.Join("testdata", "opendocs", "logging-prod-ws-doc-paged.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	page := openDocsSeriesTestSingleLogPage(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(page)
