@@ -1530,6 +1530,20 @@ test("design completion rejects a non-architect, a false marker or a missing rep
   expect(architect.routes).toEqual([]);
 });
 
+test("an architect's design completion that also names a merged pull request is refused before a daemon request", async () => {
+  const { ops, routes } = runtime({ ...implementer, role: "architect" });
+  await expect(
+    executePhaseOp(ops, {
+      op: "handoff_complete",
+      summary: "Design is complete.",
+      design_complete: true,
+      report: '{"note":"Use the issue plan."}',
+      merged_pull_request: { repo: "acme/widgets", number: 41, head: "a".repeat(40), merge_commit: "b".repeat(40) },
+    })
+  ).rejects.toThrow("takes only issue, summary and report");
+  expect(routes).toEqual([]);
+});
+
 test("a root architect's report of the retro it owns, carrying plan_rating and plan_reason, goes to the daemon", async () => {
   const { ops, routes, posted, lookups } = runtime(
     { ...implementer, role: "architect" },

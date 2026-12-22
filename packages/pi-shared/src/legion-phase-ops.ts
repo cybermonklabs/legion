@@ -1278,7 +1278,7 @@ async function completeHandoff(
   if (args.merged_pull_request !== undefined) {
     if (
       claim.role !== "merger" ||
-      namesCheck(args) ||
+      args.check_opened_at !== undefined ||
       args.verdict !== undefined ||
       args.report !== undefined ||
       args.wake_at !== undefined ||
