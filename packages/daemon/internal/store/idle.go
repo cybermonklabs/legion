@@ -265,6 +265,9 @@ func (s *Store) IdlePods(ctx context.Context, project string) ([]string, error) 
 	what := "list the pods of " + project
 	var issues []string
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return err
+		}
 		var err error
 		issues, err = storetext.LiveRead(ctx, tx, func() ([]string, error) {
 			rows, err := tx.Query(ctx, `select distinct issue from claims
@@ -357,6 +360,9 @@ func (s *Store) UnownedPods(ctx context.Context, project, claimProject string, o
 	what := "list the pods of " + project + " no claim owns"
 	var issues []string
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return err
+		}
 		rows, err := tx.Query(ctx, `select i.key from issues i join issues root on root.key = i.tree
 			where i.project = $1
 			and i.status <> all($2) and i.phase <> 'done' and i.linger_until is null
@@ -415,6 +421,9 @@ func (s *Store) LeftPods(ctx context.Context, project, claimProject string, outO
 	what := "list the pods of " + project + " whose issue left the workflow under a running tree"
 	var issues []string
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return err
+		}
 		rows, err := tx.Query(ctx, `select i.key from issues i join issues root on root.key = i.tree
 			where i.project = $1 and i.key <> i.tree
 			and i.phase = 'done' and i.status = any($2) and i.linger_until is null

@@ -73,7 +73,11 @@ func postgresCancelPacketProxy(t *testing.T, upstream string) *cancelPacketProxy
 			}()
 		}
 	}()
-	t.Cleanup(func() { _ = listener.Close(); <-p.acceptDone; p.connections.Wait() })
+	t.Cleanup(func() {
+		_ = listener.Close()
+		<-p.acceptDone
+		testwait.Returns(t, "every proxied connection's goroutine to end", p.connections.Wait)
+	})
 	return p
 }
 

@@ -86,8 +86,7 @@ func seedRetroBesideMergeClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 // or with the commit a plugin of the release before attaches there (it reads the implementer in
 // verifying as in its retro, as in merging), which is recorded nowhere, and the issue stays in
 // verifying. Each case is an issue of its own. The report of a retro after a close, whose issue is
-// done, is still refused RETRO_COMMIT_UNEXPECTED for a commit, with nothing applied and the retro
-// left open.
+// done, is taken with a commit too, and with no rating (TestARetroReportWithNoRatingIsTaken).
 func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 	const key = "LEGION-208"
 	const handoffID = "00000000-0000-0000-0000-000000000001"
@@ -146,9 +145,8 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 				return
 			}
 			completion(t, h.complete(req))
-			want := intake.RetroReport{Issue: key, Claim: implementer.token, Generation: run,
-				PlanRating: record.PlanRating{Rating: retroRating, Reason: retroReason}}
-			if got := facts.recorded(); len(got) != 1 || got[0] != want {
+			want := ratedReport(key, implementer.token, run)
+			if got := facts.recorded(); !oneRetroReport(got, want) {
 				t.Fatalf("facts = %#v, want the one report %#v", got, want)
 			}
 			if retro := runRetroRow(t, h, key, run); retro.EndedAt == nil || retro.Outcome != record.RetroOutcomePassed || retro.EndedBy != record.RetroEndReport {

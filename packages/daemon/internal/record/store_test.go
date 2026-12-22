@@ -1754,7 +1754,7 @@ func TestClaimRowLeasesADueRowExactlyOnceUntilItsLeaseLapses(t *testing.T) {
 		second <- attempt{ok: ok, err: err}
 	}()
 	must(t, tx1.Commit(ctx))
-	if got := <-second; got.err != nil || got.ok {
+	if got := testwait.Receive(t, "the second claim to return", second); got.err != nil || got.ok {
 		t.Fatalf("second claim of the leased row = %+v, want nothing claimed", got)
 	}
 
@@ -2434,7 +2434,7 @@ func TestTwoDaemonsClaimingDifferentLifecycleRowsOfOneIssueAtOnceLeaseOnlyOne(t 
 	})
 	must(t, txA.Commit(ctx))
 	if !returned {
-		got = <-second
+		got = testwait.Receive(t, "the second daemon's claim to return", second)
 	}
 	if got.err != nil {
 		t.Logf("the second daemon's claim was refused by an error: %v", got.err)
@@ -2611,7 +2611,7 @@ func TestDroppingCatchUpsLeavesTheRowALaneIsLeasing(t *testing.T) {
 	})
 	must(t, txLane.Commit(ctx))
 	if !returned {
-		err = <-dropped
+		err = testwait.Receive(t, "the drop to return", dropped)
 	}
 	must(t, err)
 
@@ -2696,7 +2696,7 @@ func TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting(t *testing.T) {
 		t.Fatalf("drop the catch-ups of LEGION-1 while a lane finishes one: %v; want no wait on the finishing row", err)
 	}
 	must(t, txAdopt.Commit(ctx))
-	if err := <-finished; err != nil {
+	if err := testwait.Receive(t, "the finish to return", finished); err != nil {
 		t.Fatalf("finish the catch-up once the adoption committed: %v", err)
 	}
 
@@ -2783,7 +2783,7 @@ func TestDroppingCatchUpsWaitsForTheClaimOfACopyAReholdQueued(t *testing.T) {
 		return err == nil && waiting > 0
 	})
 	must(t, txDrop.Commit(ctx))
-	must(t, <-claimed)
+	must(t, testwait.Receive(t, "the claim of the copy to return", claimed))
 	if took := <-leased; took {
 		t.Fatalf("the lane leased the copy %d the drop had deleted; want it to claim nothing, since its publish would name "+
 			"the decisions the deletion released and the fresh catch-up names them", copyID)

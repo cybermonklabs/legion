@@ -1330,7 +1330,7 @@ func TestTheReaperSparesEveryManagersGenerationAndReapsTheRest(t *testing.T) {
 		t.Fatal("the reaper left the orphan unreaped")
 	}
 	cancel()
-	<-done
+	testwait.Receive(t, "the reaper's return after its context ended", done)
 	for cmd, want := range map[*exec.Cmd]int{tester: 7, reviewer: 9, guarded: 5} {
 		if err := waits[cmd](); cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != want {
 			t.Errorf("a manager's generation reads %v (%v), want its own exit %d: the reaper took it", cmd.ProcessState, err, want)

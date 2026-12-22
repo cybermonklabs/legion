@@ -112,7 +112,7 @@ func (h *heldOnce) hold(ctx context.Context) {
 // clock would make it the scheduler's.
 func (h *heldOnce) releaseAfter(t *testing.T, wait time.Duration) {
 	t.Helper()
-	<-h.entered
+	testwait.Receive(t, "the first delivery to reach the hold", h.entered)
 	timer := time.AfterFunc(wait, func() {
 		h.mu.Lock()
 		h.until = time.Now()
@@ -360,7 +360,7 @@ func TestAFactHeldPastItsAcknowledgementWindowIsDeliveredTwiceWithNoProgressSign
 	// waits for the handler holding a message to return.
 	defer func() {
 		consuming.Stop()
-		<-consuming.Closed()
+		testwait.Receive(t, "the control consumer to close", consuming.Closed())
 	}()
 	defer cancel()
 	held.releaseAfter(t, 3*ackWait)

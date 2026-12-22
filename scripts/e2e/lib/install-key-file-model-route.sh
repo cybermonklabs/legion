@@ -7,11 +7,15 @@
 # deploy/kubernetes/operator-route/models-key-file.yml gives Stage 4a's pods: an operator-supplied
 # key, read fresh on every call, never minted and never written into the tree.
 #
-#   scripts/e2e/lib/install-key-file-model-route.sh --profile <name> --home <dir> --dest <dir> --key-dir <dir> --key-file <file> [--base-url <url>]
+#   scripts/e2e/lib/install-key-file-model-route.sh --profile <name> --home <dir> --dest <dir> --key-dir <dir> --key-file <file> [--base-url <url>] [--model anthropic/<id>]
 #
 # --base-url is the anthropic provider's baseUrl in the profile's models.yml, by default
 # https://api.anthropic.com: an http:// or https:// URL with no credentials, refused as
 # lib/model-endpoint.sh's model_base_url_refusal refuses one.
+#
+# --model is the one model every role of the profile runs, by default anthropic/claude-opus-4-8:
+# a model of the anthropic provider, the one provider the profile routes, which --base-url's
+# endpoint must serve under that id.
 #
 # --home is the HOME Oh My Pi runs under for the profile, made by make_omp_home (lib/omp-home.sh):
 # the profile's files go under <home>/.omp/profiles/<name>, and the caller's own HOME is refused.
@@ -116,6 +120,11 @@ while [ $# -gt 0 ]; do
     base_url=$2
     shift 2
     ;;
+  --model)
+    [ $# -ge 2 ] || refuse "--model needs a value: the anthropic model every role runs, as anthropic/<id>"
+    model=$2
+    shift 2
+    ;;
   *) refuse "unknown argument $1" ;;
   esac
 done
@@ -126,6 +135,8 @@ done
 [ -n "$have_key_file" ] || refuse "--key-file is required: the file holding the plaintext Anthropic key"
 why=$(model_base_url_refusal "$base_url")
 [ -z "$why" ] || refuse "--base-url $why"
+[[ $model =~ ^anthropic/[A-Za-z0-9][A-Za-z0-9._-]*$ ]] ||
+  refuse "--model $model is no model of the anthropic provider: name one as anthropic/<id>, an id --base-url's endpoint serves"
 
 # OMP reads an empty name or "default" as the profile every plain `omp` uses (the same rule as
 # install-model-gateway.sh and install-plugin-profile.sh).
