@@ -9,6 +9,7 @@ export LC_ALL=C
 readonly host=infra-1588-boundary-render-test.staging.theorem.dev
 readonly other_host=other-preview.staging.theorem.dev
 readonly entry=/opt/s7a/provision-private-tls.sh mount=/etc/s7a-private
+readonly volume=/etc/s7a-tls-volume
 
 fail() { printf 'private-tls-smoke: %s\n' "$1" >&2; exit 1; }
 [[ $# == 0 || ( $# == 1 && $1 == --control-only ) ]] || fail 'usage: private-tls-smoke.sh [--control-only]'
@@ -62,12 +63,12 @@ command -v bwrap >/dev/null || fail 'bubblewrap is required to invoke the applic
 
 deadline=$(date -u -d '+10 minutes' +%FT%TZ)
 invoke() {
-  local as_uid=$1 source=$2 expires=$3 name=$4 target=$5
+  local as_uid=$1 source=$2 expires=$3 name=$4 target=$5 bind_at=${6:-$volume}
   timeout --kill-after=2 20 bwrap --unshare-all --die-with-parent --cap-drop ALL \
     --uid "$as_uid" --gid "$as_uid" --clearenv --setenv PATH /usr/bin:/bin \
     --setenv PREVIEW_DEADLINE "$expires" --ro-bind /usr /usr \
     --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
-    --dev /dev --proc /proc --remount-ro /proc --bind "$source" "$mount" \
+    --dev /dev --proc /proc --remount-ro /proc --bind "$source" "$bind_at" \
     --ro-bind "$applicant" "$entry" --remount-ro / --chdir / \
     -- "$entry" "$name" "$target" >"$work/stdout" 2>"$work/stderr"
 }
@@ -77,12 +78,21 @@ files() (
   for file in "$1"/*; do printf '%s\n' "${file##*/}"; done
 )
 
-tls="$work/tls"
-mkdir "$tls"
+# Match the EmptyDir root after fsGroup adds setgid without removing world write.
+volume_root="$work/tls-volume"
+mkdir "$volume_root"
+chmod 2777 "$volume_root"
+tls="$volume_root/private"
+[[ $(stat -c '%a:%g' "$volume_root") == 2777:1000 && -z $(files "$volume_root") ]] ||
+  fail 'expected an empty setgid world-writable volume root'
 status=0
-invoke 1000 "$tls" "$deadline" "$host" "$mount" || status=$?
-[[ $status == 0 ]] || fail "provisioning through $entry exited $status"
+invoke 1000 "$volume_root" "$deadline" "$host" "$volume" || status=$?
+[[ $status == 0 ]] || fail "provisioning a fresh private child through $entry exited $status"
 [[ ! -s $work/stderr ]] || fail 'successful provisioning wrote to standard error'
+[[ $(files "$volume_root") == private ]] || fail 'found output outside the private child'
+[[ $(stat -c '%a:%g' "$volume_root") == 2777:1000 ]] || fail 'the volume root permissions changed'
+[[ -d $tls && ! -L $tls && $(stat -c '%a:%u:%g' "$tls") == 700:1000:1000 ]] ||
+  fail 'expected a mode-0700 child owned by the provisioner'
 [[ $(files "$tls") == $'ca.crt\ntls.crt\ntls.key' ]] || fail 'expected only the public CA, leaf certificate and leaf key'
 for name in ca.crt tls.crt tls.key; do
   [[ -f $tls/$name && ! -L $tls/$name && -s $tls/$name ]] || fail "invalid output: $name"
@@ -111,9 +121,9 @@ cmp -s "$work/expected" "$work/stdout" || fail 'stdout must contain only the exa
 printf 'private-tls-smoke: verified the exact SAN, private key, isolated trust and original expiry\n'
 
 refuse() {
-  local label=$1 uid=$2 source=$3 expiry=$4 name=$5 target=$6 before status=0
+  local label=$1 uid=$2 source=$3 expiry=$4 name=$5 target=$6 bind_at=${7:-$volume} before status=0
   before=$(files "$source")
-  invoke "$uid" "$source" "$expiry" "$name" "$target" || status=$?
+  invoke "$uid" "$source" "$expiry" "$name" "$target" "$bind_at" || status=$?
   [[ $status == 2 && ! -s $work/stdout ]] || fail "$label did not refuse cleanly (exit $status)"
   grep -q '^PREVIEW-TLS-FAILED ' "$work/stderr" || fail "$label did not reach the applicant refusal"
   if grep -q 'PRIVATE KEY' "$work/stderr"; then fail "$label logged private key material"; fi
@@ -123,15 +133,37 @@ refuse() {
 
 empty="$work/empty"
 mkdir "$empty"
-refuse 'invalid UTC deadline' 1000 "$empty" tomorrow "$host" "$mount"
-refuse 'expired deadline' 1000 "$empty" 2000-01-01T00:00:00Z "$host" "$mount"
-refuse 'wildcard hostname' 1000 "$empty" "$deadline" '*.staging.theorem.dev' "$mount"
+chmod 2777 "$empty"
+refuse 'invalid UTC deadline' 1000 "$empty" tomorrow "$host" "$volume"
+refuse 'expired deadline' 1000 "$empty" 2000-01-01T00:00:00Z "$host" "$volume"
+refuse 'wildcard hostname' 1000 "$empty" "$deadline" '*.staging.theorem.dev' "$volume"
 refuse 'non-canonical TLS mount' 1000 "$empty" "$deadline" "$host" /etc
-refuse 'root user' 0 "$empty" "$deadline" "$host" "$mount"
+refuse 'root user' 0 "$empty" "$deadline" "$host" "$volume"
+chmod 00700 "$empty"
 printf 'keep me\n' >"$empty/.sentinel"
-refuse 'non-empty mount' 1000 "$empty" "$deadline" "$host" "$mount"
+refuse 'non-empty mount' 1000 "$empty" "$deadline" "$host" "$mount" "$mount"
 [[ $(cat -- "$empty/.sentinel") == 'keep me' ]] || fail 'the existing mount content changed'
 insecure="$work/insecure"
 mkdir -m 0777 "$insecure"
-refuse 'world-writable mount' 1000 "$insecure" "$deadline" "$host" "$mount"
+refuse 'world-writable mount' 1000 "$insecure" "$deadline" "$host" "$mount" "$mount"
 [[ $(stat -c %a "$insecure") == 777 ]] || fail 'the insecure mount permissions changed'
+
+precreated="$work/precreated"
+mkdir "$precreated"
+mkdir -m 0700 "$precreated/private"
+chmod 2777 "$precreated"
+before=$(stat -c '%d:%i:%a:%u:%g' "$precreated/private")
+refuse 'precreated private directory' 1000 "$precreated" "$deadline" "$host" "$volume"
+[[ $(stat -c '%d:%i:%a:%u:%g' "$precreated/private") == "$before" && -z $(files "$precreated/private") ]] ||
+  fail 'the precreated private directory changed'
+
+symlink="$work/symlink"
+mkdir "$symlink"
+mkdir -m 0700 "$symlink/elsewhere"
+ln -s elsewhere "$symlink/private"
+chmod 2777 "$symlink"
+before=$(stat -c '%d:%i:%a:%u:%g' "$symlink/elsewhere")
+refuse 'precreated private symlink' 1000 "$symlink" "$deadline" "$host" "$volume"
+[[ $(readlink -- "$symlink/private") == elsewhere && ! -L $symlink/elsewhere &&
+  $(stat -c '%d:%i:%a:%u:%g' "$symlink/elsewhere") == "$before" && -z $(files "$symlink/elsewhere") ]] ||
+  fail 'the private symlink or its target changed'
