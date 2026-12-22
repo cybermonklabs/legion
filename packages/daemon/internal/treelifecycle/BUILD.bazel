@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "treelifecycle",
@@ -9,21 +9,5 @@ go_library(
         "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/wait",
         "@com_github_jackc_pgx_v5//:pgx",
-    ],
-)
-
-go_test(
-    name = "treelifecycle_test",
-    srcs = ["lock_series_test.go"],
-    tags = ["external"],  # keep
-    deps = [
-        ":treelifecycle",
-        "//packages/daemon/internal/intake",
-        "//packages/daemon/internal/lockobserve",
-        "//packages/daemon/internal/store",
-        "//packages/daemon/internal/testpg/testdb",
-        "//packages/envoy/lockwaittest",
-        "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )

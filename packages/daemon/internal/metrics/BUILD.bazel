@@ -25,6 +25,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/lockobserve",
+        "//packages/daemon/internal/platform/pg",
         "@com_github_prometheus_client_golang//prometheus",
         "@com_github_prometheus_client_golang//prometheus/collectors",
         "@com_github_prometheus_client_golang//prometheus/promhttp",
@@ -54,4 +55,5 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":metrics"],
+    deps = ["//packages/daemon/internal/platform/pg"],
 )

@@ -24,6 +24,7 @@ go_library(
         "first.go",
         "gate.go",
         "keys.go",
+        "lock_observer.go",
         "locks.go",
         "migrate.go",
         "open.go",
@@ -40,6 +41,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/fault",
+        "//packages/daemon/internal/lockobserve",
         "//packages/daemon/internal/store/migrations",
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/treelock",
@@ -66,6 +68,7 @@ go_test(
         "guard_test.go",
         "keys_test.go",
         "lock_boundary_test.go",
+        "lock_observer_test.go",
         "lock_options_test.go",
         "open_boundary_test.go",
         "opening_test.go",
