@@ -10,11 +10,18 @@
 -- schema as it did before the up file; a document that holds workspace, which no build before 24
 -- writes outside a test process, answers 409 DOC_NEWER_CONTENT there.
 --
--- Bounded writes only, on schema rows that no route or command writes.
+-- Bounded writes only, on schema rows that no route or command writes. The tuple delete names the
+-- twelve sources the up file writes, so it reads graph_tuples by its source index rather than the
+-- whole graph history, and the writer, so it keeps every tuple an earlier migration wrote there.
 -- TestTheWorkspaceMigrationsWayBackLeavesTheSchemaAsTheNeedsMigrationLeftIt holds the result.
 
 delete from graph_tuples
-where who = '{"kind":"system","id":"block-schema-plan-task-workspace"}'::jsonb;
+where who = '{"kind":"system","id":"block-schema-plan-task-workspace"}'::jsonb
+  and (from_kind, from_id) in (
+    ('attribute', 'plan_task/workspace'), ('attribute', 'plan_task/pull_request'),
+    ('attribute', 'plan_task/attests'), ('attribute', 'plan_task/needs'),
+    ('supertag', 'callout'), ('supertag', 'ask'), ('supertag', 'requirement'), ('supertag', 'plan_task'),
+    ('supertag', 'check'), ('supertag', 'decision'), ('supertag', 'reading'), ('supertag', 'plan_role'));
 
 delete from graph_nodes
 where kind = 'attribute' and id = 'plan_task/workspace';
