@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Both queries the run times are read from the source Dispatch runs, never copied here, so neither
@@ -21,6 +22,23 @@ func TestTheStepsQueryIsReadFromDueNeeds(t *testing.T) {
 	}
 	if !strings.HasPrefix(query, stepQueryPrefix) {
 		t.Errorf("the step's query begins %.60q, want the prefix pg_stat_statements is matched by, %q", query, stepQueryPrefix)
+	}
+}
+
+// The step's query takes the copies' expiry cutoff as $7 where its source has one (route D's
+// receipts), so the run's EXPLAIN and backlog readings give it one; a query of six binds gets six.
+func TestTheStepsArgumentsFollowItsBinds(t *testing.T) {
+	at := time.Date(2026, 12, 22, 18, 0, 0, 0, time.UTC)
+	six := stepArgs(`select 1 where $1::bigint > 0 and $6::bigint > 0`, at, at)
+	if len(six) != 6 {
+		t.Errorf("a query of six binds gets %d arguments, want 6", len(six))
+	}
+	seven := stepArgs(`select 1 where $1::bigint > 0 and $7::timestamptz < $4`, at, at)
+	if len(seven) != 7 {
+		t.Fatalf("a query of seven binds gets %d arguments, want 7", len(seven))
+	}
+	if got, want := seven[6], at.Add(-12*time.Hour); got != want {
+		t.Errorf("the seventh argument is %v, want the cutoff less the copies' 12 hours, %v", got, want)
 	}
 }
 

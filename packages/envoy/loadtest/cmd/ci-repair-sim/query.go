@@ -139,7 +139,7 @@ const (
 )
 
 // stepArgs are the step query's arguments at cutoff and now.
-func stepArgs(cutoff, now time.Time) []any {
+func stepArgs(query string, cutoff, now time.Time) []any {
 	return []any{waitW.Microseconds(), waitG.Microseconds(), waitGJob.Microseconds(), cutoff, now, longestWait.Microseconds()}
 }
 
@@ -160,7 +160,7 @@ func readBacklog(ctx context.Context, conn interface {
 }, query string, now time.Time) Backlog {
 	b := Backlog{At: now, ByNeed: map[string]int{}}
 	start := time.Now()
-	rows, err := conn.Query(ctx, query, stepArgs(now, now)...)
+	rows, err := conn.Query(ctx, query, stepArgs(query, now, now)...)
 	if err != nil {
 		b.Error = err.Error()
 		return b
