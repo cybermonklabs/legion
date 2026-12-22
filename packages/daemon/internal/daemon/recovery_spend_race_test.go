@@ -85,7 +85,7 @@ func testProviderRecoverySpendRace(t *testing.T) {
 		reason string
 	}
 	for i := range decisions {
-		if err := store.TransactScopedReadOnly(ctx, pool, "read a due provider recovery", treelock.ForIssues(issue.Key), func(ctx context.Context, tx pgx.Tx) error {
+		if err := store.ReadScoped(ctx, pool, "read a due provider recovery", treelock.ForIssues(issue.Key), func(ctx context.Context, tx pgx.Tx) error {
 			current, found, err := st.ClaimOfProjectTx(ctx, tx, project, token)
 			if err != nil || !found {
 				return fmt.Errorf("read the provider claim: found = %t, error = %v", found, err)
@@ -131,7 +131,7 @@ func testProviderRecoverySpendRace(t *testing.T) {
 
 	var architect, controller int
 	var mark record.RecoveryMark
-	if err := store.TransactScopedReadOnly(ctx, pool, "read the spent provider recovery and its notices", treelock.ForIssues(issue.Key), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.ReadScoped(ctx, pool, "read the spent provider recovery and its notices", treelock.ForIssues(issue.Key), func(ctx context.Context, tx pgx.Tx) error {
 		var found bool
 		var err error
 		mark, found, err = records.RecoveryMark(ctx, tx, token, record.RecoveryProviderErrors)

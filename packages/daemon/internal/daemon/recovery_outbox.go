@@ -49,7 +49,7 @@ func (r *outbox) runRecovery(ctx context.Context, effects *api.Recoveries, run r
 	var c supervise.Claim
 	var guard string
 	var found bool
-	err := store.TransactScopedReadOnly(ctx, r.pool, "read the scope of a claim recovery", treelock.ForIssueIfRecorded(run.row.Issue),
+	err := store.ReadScoped(ctx, r.pool, "read the scope of a claim recovery", treelock.ForIssueIfRecorded(run.row.Issue),
 		func(ctx context.Context, tx pgx.Tx) error {
 			var err error
 			mark, found, err = r.records.RecoveryMark(ctx, tx, run.token, ref.Case)
