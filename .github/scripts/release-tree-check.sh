@@ -30,8 +30,8 @@
 #      inputs its event-fields artifact holds name no job and no two-builds-previous; a
 #      dispatch whose inputs cannot be read does not count. Under force-march/ it counts only
 #      when ci-route.sh routes it as the train for the account that started each attempt. A
-#      dispatch with an attempt that concluded cancelled counts only when every test job of
-#      its latest attempt concluded success.
+#      run with more than one attempt counts only when every test job of its latest attempt
+#      concluded success.
 #
 # Why rule B reads a dispatch's inputs: no field of the run that the runs API serves records its
 # route, and a dispatch that names a job or two-builds-previous tests one class of tests or the
@@ -51,24 +51,22 @@
 # jobs skips test-arm64 and ci-ok; the train account's re-run of one test-x86_64 leg runs ci-ok
 # again, which passes over the skipped test-arm64. When ci-route.sh routes the dispatch, with both
 # inputs empty, as the train for every attempt's account (actions/runs/<id>/attempts/<n>), each
-# test job's `if:` holds in every attempt that was not cancelled wherever targets passed, and
-# ci-ok fails a failed targets, so with no cancelled attempt a passing ci-ok judged every test job
-# of the train. An attempt whose account cannot be read counts the run out. A dispatch of main is
+# test job's `if:` holds in every attempt that is not cancelled wherever targets passed, and ci-ok
+# fails a failed targets, so a passing ci-ok judged every test job of the train that a cancel did
+# not skip. An attempt whose account cannot be read counts the run out. A dispatch of main is
 # not read so: there no job's `if:` reads the account, and main-bypass-check.yaml dispatches main
 # as github-actions[bot], which is no train account. The branch is compared exactly, as
 # ci-route.sh compares it: ci.yaml's conditions ignore case and read a train actor's dispatch of
 # Force-March/x as the train too.
 #
-# Why it reads the conclusion of every attempt of a dispatch, and after a cancelled one the test
-# jobs of its latest attempt: each test job's `if:` holds only while its run is not cancelled, so
-# a cancel skips a test job whose `if:` GitHub reads after it, and a later attempt that re-runs
-# one leg runs ci-ok again, which passes over the skip. This holds on main as under force-march/.
-# So a dispatch with an attempt that concluded cancelled counts only when every test job (each leg
-# of test-arm64, test-x86_64 and test-browser) of its latest attempt concluded success; that list
-# (actions/runs/<id>/jobs?filter=latest) holds the jobs the attempt did not re-run, with their
-# earlier results. An attempt, or jobs, that cannot be read count the run out, and so does a
-# latest attempt that lists no test job. A push run is not read so: ci-ok fails on every attempt
-# of a push run after the first, and a cancelled first attempt skips ci-ok.
+# Why it reads the test jobs of the latest attempt of a run with more than one: a later attempt
+# runs ci-ok again over the jobs it did not re-run, which keep their earlier results, and a cancel
+# can leave one of them skipped, since each test job's `if:` holds only while its run is not
+# cancelled. The latest attempt's list (actions/runs/<id>/jobs?filter=latest) holds those jobs
+# too. The read follows every re-run, whatever an earlier attempt concluded, so it does not rest
+# on reading that conclusion. It holds on main as under force-march/. A staging push is read the
+# same way, though ci-ok fails on every attempt of one after the first: the read does not rest on
+# that step of ci.yaml.
 #
 # A bypass push to main has no passing run of its tree yet, so its release skips. The bypass
 # check (main-bypass-check.yaml) dispatches ci.yaml on main's tip; once that run passes,
@@ -177,20 +175,13 @@ for event in push workflow_dispatch; do
         continue
       fi
     fi
-    if [ "$run_event" = workflow_dispatch ]; then
-      why='' cancelled=''
+    if [ "$run_event" = workflow_dispatch ] && [ "$branch" != main ]; then
+      why=''
       attempts=$(jq -r '.runAttempt // ""' <<<"$run")
       if [[ $attempts =~ ^[1-9][0-9]*$ ]]; then
         for ((n = 1; n <= attempts; n++)); do
-          if ! attempt=$(_gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/attempts/$n" \
-            --jq '.triggering_actor.login // "", .conclusion // ""'); then
-            why="has attempt $n, which could not be read"
-            break
-          fi
-          mapfile -t fields <<<"$attempt"
-          account=${fields[0]:-}
-          if [ "${fields[1]:-}" = cancelled ] && [ -z "$cancelled" ]; then cancelled=$n; fi
-          [ "$branch" != main ] || continue
+          account=$(_gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/attempts/$n" \
+            --jq '.triggering_actor.login // ""') || account=''
           if [ -z "$account" ]; then
             why="has attempt $n, whose account could not be read"
             break
@@ -207,25 +198,32 @@ for event in push workflow_dispatch; do
       else
         why="has no attempt count to read"
       fi
-      if [ -z "$why" ] && [ -n "$cancelled" ]; then
-        cancel="attempt $cancelled of $attempts cancelled"
-        if ! test_jobs=$(_gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?filter=latest&per_page=100" \
-          --jq '.jobs[] | select(.name | test("^test-(arm64|x86_64|browser)( |$)")) | {name, conclusion}'); then
-          why="has $cancel, and the jobs of its latest attempt could not be read"
-        else
-          why=$(jq -rs --arg cancel "$cancel" '
-            if length == 0 then "has \($cancel), and its latest attempt lists no test job"
-            else map(select(.conclusion != "success"))
-              | if length == 0 then empty
-                else "has \($cancel), and in its latest attempt \(map("\(.name) concluded \(.conclusion // "nothing yet")") | join(", "))"
-                end
-            end' <<<"$test_jobs" 2>/dev/null) || why="has $cancel, and the jobs of its latest attempt could not be read"
-        fi
-      fi
       if [ -n "$why" ]; then
         echo "run $id on $branch $why: not counted" >&2
         continue
       fi
+    fi
+    why=''
+    attempts=$(jq -r '.runAttempt // ""' <<<"$run")
+    if ! [[ $attempts =~ ^[1-9][0-9]*$ ]]; then
+      why="has no attempt count to read"
+    elif [ "$attempts" != 1 ]; then
+      if ! test_jobs=$(_gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?filter=latest&per_page=100" \
+        --jq '.jobs[] | select(.name | test("^test-(arm64|x86_64|browser)( |$)")) | {name, conclusion}'); then
+        why="has $attempts attempts, and the jobs of its latest attempt could not be read"
+      else
+        why=$(jq -rs --arg attempts "$attempts" '
+          if length == 0 then "has \($attempts) attempts, and its latest attempt lists no test job"
+          else map(select(.conclusion != "success"))
+            | if length == 0 then empty
+              else "has \($attempts) attempts, and in its latest attempt \(map("\(.name) concluded \(.conclusion // "nothing yet")") | join(", "))"
+              end
+          end' <<<"$test_jobs" 2>/dev/null) || why="has $attempts attempts, and the jobs of its latest attempt could not be read"
+      fi
+    fi
+    if [ -n "$why" ]; then
+      echo "run $id on $branch $why: not counted" >&2
+      continue
     fi
     ci_ok=$(_gh api \
       "repos/$GITHUB_REPOSITORY/commits/$head/check-runs?check_name=$ci_ok_name&filter=all&per_page=100" \

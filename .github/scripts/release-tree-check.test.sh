@@ -123,7 +123,8 @@ elif [ "${a[0]}" = api ]; then
     d="${!var}"
   elif [[ "$url" =~ /actions/runs/([0-9]+)/jobs\? ]]; then
     var="STUB_JOBS_${BASH_REMATCH[1]}"
-    if [ -z "${!var:-}" ] || [[ "$url" != *"filter=latest"* ]]; then
+    latest='[?&]filter=latest(&|$)'
+    if [ -z "${!var:-}" ] || ! [[ "$url" =~ $latest ]]; then
       echo "gh: Not Found (HTTP 404)" >&2
       exit 1
     fi
@@ -148,13 +149,15 @@ chmod +x "$stub_dir/gh"
 
 # --- Fixture builders ---
 
-# Staging push CI run as the runs API returns it.
+# Staging push CI run as the runs API returns it: staging_push_response <tree> [<attempts>], one
+# attempt by default.
 staging_push_response() {
   jq -n --argjson id "$staging_run_id" --arg branch "$staging_branch" \
     --arg head "$staging_head" --arg tree "$1" --argjson suite "$staging_suite" \
+    --argjson attempt "${2:-1}" \
     '{"workflow_runs": [{id: $id, event: "push", head_branch: $branch,
       head_sha: $head, head_commit: {tree_id: $tree}, conclusion: "success",
-      check_suite_id: $suite}]}'
+      check_suite_id: $suite, run_attempt: $attempt}]}'
 }
 
 # Train dispatch CI run: train_dispatch_response <tree> [<branch>] [<attempts>]. By default on
@@ -265,6 +268,17 @@ export "STUB_CHECK_RUNS_${staging_head}=$staging_ci_ok_fixture"
 run_tree_check "$tested_sha" "$tested_tree"
 check "decides" "$(is "$status" 0)"
 check "tested" "$(is "$out" "tested=true")"
+
+echo "case: a staging push re-run whose latest attempt left a test job skipped is NOT released"
+# ci-ok fails on a staging push's second attempt today; the check does not rest on that.
+STUB_PUSH_RUNS=$(staging_push_response "$tested_tree" 2)
+export STUB_PUSH_RUNS
+latest_jobs "$staging_run_id" "targets=success" "test-arm64 (1)=success" "test-x86_64 (1)=success" \
+  "test-browser (1)=skipped" "ci-ok=success"
+run_tree_check "$tested_sha" "$tested_tree"
+check "decides" "$(is "$status" 0)"
+check "not tested" "$(is "$out" "tested=false")"
+check "names the skipped test job" "$(contains "$err" "has 2 attempts, and in its latest attempt test-browser (1) concluded skipped")"
 
 # =============================================================================
 echo "=== Staging push uses plain ci-ok, not ci-ok (dispatch) ==="
@@ -377,14 +391,16 @@ echo "case: a train run that another account re-ran in between is NOT released"
 STUB_DISPATCH_RUNS=$(train_dispatch_response "$tested_tree" "$train_branch" 3)
 export STUB_DISPATCH_RUNS
 export "STUB_EVENT_FIELDS_${train_run_id}=$(event_fields "refs/heads/$train_branch")"
-attempts "$train_run_id" "sjawhar-agent[bot]" "legion-implementer[bot]" "sjawhar-agent[bot]"
+attempts "$train_run_id" "sjawhar-agent[bot]:failure" "legion-implementer[bot]" "sjawhar-agent[bot]"
 run_tree_check "$tested_sha" "$tested_tree"
 check "decides" "$(is "$status" 0)"
 check "not tested" "$(is "$out" "tested=false")"
 check "names the attempt another account started" "$(contains "$err" "attempt 2, started by legion-implementer\[bot\]")"
 
 echo "case: a train run whose every attempt a train account started is released"
-attempts "$train_run_id" "sjawhar-agent[bot]" "sjawhar" "sjawhar-agent[bot]"
+attempts "$train_run_id" "sjawhar-agent[bot]:failure" "sjawhar" "sjawhar-agent[bot]"
+latest_jobs "$train_run_id" "targets=success" "test-arm64 (1)=success" "test-x86_64 (1)=success" \
+  "test-browser (1)=success" "ci-ok (dispatch)=success"
 run_tree_check "$tested_sha" "$tested_tree"
 check "decides" "$(is "$status" 0)"
 check "tested" "$(is "$out" "tested=true")"
@@ -394,7 +410,7 @@ attempts "$train_run_id" "sjawhar-agent[bot]" "sjawhar-agent[bot]"
 run_tree_check "$tested_sha" "$tested_tree"
 check "decides" "$(is "$status" 0)"
 check "not tested" "$(is "$out" "tested=false")"
-check "names the attempt it could not read" "$(contains "$err" "attempt 3, which could not be read")"
+check "names the attempt it could not read" "$(contains "$err" "attempt 3, whose account could not be read")"
 
 echo "case: a train run whose cancelled attempt left a test job skipped is NOT released"
 # Attempt 1, the train account's, was cancelled, and test-arm64, whose if: GitHub read after the
@@ -411,30 +427,52 @@ latest_jobs "$train_run_id" "targets=success" "test-arm64 (1)=skipped" "test-x86
 run_tree_check "$tested_sha" "$tested_tree"
 check "decides" "$(is "$status" 0)"
 check "not tested" "$(is "$out" "tested=false")"
-check "names the skipped test job" "$(contains "$err" "attempt 1 of 2 cancelled, and in its latest attempt test-arm64 (1) concluded skipped")"
+check "names the skipped test job" "$(contains "$err" "has 2 attempts, and in its latest attempt test-arm64 (1) concluded skipped")"
 
 echo "case: a train run whose latest attempt passed every test job after a cancelled one is released"
-# The control: the same run, every test job of its latest attempt succeeded, beside a job of
-# another name that was skipped.
 latest_jobs "$train_run_id" "targets=success" "test-arm64 (1)=success" "test-x86_64 (1)=success" \
   "test-browser (1)=success" "private-names (not run)=skipped" "ci-ok (dispatch)=success"
 run_tree_check "$tested_sha" "$tested_tree"
 check "decides" "$(is "$status" 0)"
 check "tested" "$(is "$out" "tested=true")"
 
-echo "case: a train run with a cancelled attempt whose jobs cannot be read is NOT released"
+echo "case: a train run whose second of three attempts was cancelled and left a browser leg skipped is NOT released"
+STUB_DISPATCH_RUNS=$(train_dispatch_response "$tested_tree" "$train_branch" 3)
+export STUB_DISPATCH_RUNS
+attempts "$train_run_id" "sjawhar" "sjawhar:cancelled" "sjawhar"
+latest_jobs "$train_run_id" "targets=success" "test-arm64 (1)=success" "test-arm64 (2)=success" \
+  "test-x86_64 (1)=success" "test-browser (1)=success" "test-browser (2)=skipped" "ci-ok (dispatch)=success"
+run_tree_check "$tested_sha" "$tested_tree"
+check "decides" "$(is "$status" 0)"
+check "not tested" "$(is "$out" "tested=false")"
+check "names the skipped browser leg" "$(contains "$err" "has 3 attempts, and in its latest attempt test-browser (2) concluded skipped")"
+
+echo "case: a train run re-run after a failed attempt, not a cancelled one, is NOT released over a test job that did not succeed"
+# The read follows any re-run, whatever an earlier attempt concluded.
+STUB_DISPATCH_RUNS=$(train_dispatch_response "$tested_tree" "$train_branch" 2)
+export STUB_DISPATCH_RUNS
+attempts "$train_run_id" "sjawhar-agent[bot]:failure" "sjawhar-agent[bot]"
+latest_jobs "$train_run_id" "targets=success" "test-arm64 (1)=success" "test-x86_64 (1)=cancelled" \
+  "test-browser (1)=success" "ci-ok (dispatch)=success"
+run_tree_check "$tested_sha" "$tested_tree"
+check "decides" "$(is "$status" 0)"
+check "not tested" "$(is "$out" "tested=false")"
+check "names the test job that did not succeed" "$(contains "$err" "has 2 attempts, and in its latest attempt test-x86_64 (1) concluded cancelled")"
+
+echo "case: a train run with more than one attempt whose jobs cannot be read is NOT released"
+attempts "$train_run_id" "sjawhar:cancelled" "sjawhar"
 unset "STUB_JOBS_${train_run_id}"
 run_tree_check "$tested_sha" "$tested_tree"
 check "decides" "$(is "$status" 0)"
 check "not tested" "$(is "$out" "tested=false")"
-check "says it could not read the jobs" "$(contains "$err" "attempt 1 of 2 cancelled, and the jobs of its latest attempt could not be read")"
+check "says it could not read the jobs" "$(contains "$err" "has 2 attempts, and the jobs of its latest attempt could not be read")"
 
-echo "case: a train run with a cancelled attempt whose latest attempt lists no test job is NOT released"
+echo "case: a train run with more than one attempt whose latest attempt lists no test job is NOT released"
 latest_jobs "$train_run_id" "targets=success" "ci-ok (dispatch)=success"
 run_tree_check "$tested_sha" "$tested_tree"
 check "decides" "$(is "$status" 0)"
 check "not tested" "$(is "$out" "tested=false")"
-check "says it read no test job" "$(contains "$err" "attempt 1 of 2 cancelled, and its latest attempt lists no test job")"
+check "says it read no test job" "$(contains "$err" "has 2 attempts, and its latest attempt lists no test job")"
 
 # =============================================================================
 echo "=== No runs at all ==="
@@ -482,7 +520,7 @@ export STUB_MG_RUNS='[]'
 export STUB_PUSH_RUNS="$no_runs"
 # A workflow_dispatch on main uses ci-ok (plain), not ci-ok (dispatch). The bypass check starts it
 # as github-actions[bot], no train account; on main no job's if: reads the account, so the
-# script reads each attempt of it for its conclusion alone.
+# script reads no attempt of it. Its second attempt makes it read the latest attempt's test jobs.
 bypass_dispatch=$(jq -n --argjson id "$bypass_run_id" --arg head "$bypass_sha" \
   --arg tree "$bypass_tree" --argjson suite "$bypass_suite" \
   '{"workflow_runs": [{id: $id, event: "workflow_dispatch", head_branch: "main",
@@ -493,6 +531,8 @@ export "STUB_CHECK_RUNS_${bypass_sha}"
 export "STUB_CHECK_RUNS_${bypass_sha}=$(passing_ci_ok_suite ci-ok "$bypass_suite")"
 export "STUB_EVENT_FIELDS_${bypass_run_id}=$(event_fields refs/heads/main)"
 attempts "$bypass_run_id" "github-actions[bot]" "github-actions[bot]"
+latest_jobs "$bypass_run_id" "targets=success" "test-arm64 (1)=success" "test-x86_64 (1)=success" \
+  "test-browser (1)=success" "ci-ok=success"
 run_tree_check "$bypass_sha" "$bypass_tree"
 check "decides" "$(is "$status" 0)"
 check "tested" "$(is "$out" "tested=true")"
@@ -506,7 +546,7 @@ latest_jobs "$bypass_run_id" "targets=success" "test-arm64 (1)=success" "test-x8
 run_tree_check "$bypass_sha" "$bypass_tree"
 check "decides" "$(is "$status" 0)"
 check "not tested" "$(is "$out" "tested=false")"
-check "names the skipped test job" "$(contains "$err" "attempt 1 of 2 cancelled, and in its latest attempt test-x86_64 (1) concluded skipped")"
+check "names the skipped test job" "$(contains "$err" "has 2 attempts, and in its latest attempt test-x86_64 (1) concluded skipped")"
 
 echo "case: a main dispatch whose latest attempt passed every test job after a cancelled one is released"
 latest_jobs "$bypass_run_id" "targets=success" "test-arm64 (1)=success" "test-x86_64 (1)=success" \
@@ -515,12 +555,13 @@ run_tree_check "$bypass_sha" "$bypass_tree"
 check "decides" "$(is "$status" 0)"
 check "tested" "$(is "$out" "tested=true")"
 
-echo "case: a main dispatch with an attempt that cannot be read is NOT released"
-attempts "$bypass_run_id" "github-actions[bot]"
+echo "case: a main dispatch with no attempt count to read is NOT released"
+STUB_DISPATCH_RUNS=$(jq -c '.workflow_runs[0] |= del(.run_attempt)' <<<"$bypass_dispatch")
+export STUB_DISPATCH_RUNS
 run_tree_check "$bypass_sha" "$bypass_tree"
 check "decides" "$(is "$status" 0)"
 check "not tested" "$(is "$out" "tested=false")"
-check "names the attempt it could not read" "$(contains "$err" "attempt 2, which could not be read")"
+check "says it read no attempt count" "$(contains "$err" "on main has no attempt count to read")"
 
 # =============================================================================
 echo "=== Tree-matching run that did not conclude success ==="
@@ -534,7 +575,7 @@ failed_push=$(jq -n --argjson id 50700000099 --arg head "$failed_run_head" \
   --arg tree "$tested_tree" --argjson suite "$failed_run_suite" \
   '{"workflow_runs": [{id: $id, event: "push", head_branch: "automation/merge-bot/xyz/1",
     head_sha: $head, head_commit: {tree_id: $tree}, conclusion: "failure",
-    check_suite_id: $suite}]}')
+    check_suite_id: $suite, run_attempt: 1}]}')
 export STUB_MG_RUNS='[]'
 export STUB_PUSH_RUNS="$failed_push"
 export STUB_DISPATCH_RUNS="$no_runs"
