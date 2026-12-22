@@ -829,23 +829,19 @@ func (c Core) notice(ctx context.Context, tx pgx.Tx, subject string, n workflow.
 	return c.flow.Enqueue(ctx, tx, subject, told)
 }
 
+// lateReview sends l's worker the report l carries, as the engine tells a reviewer's row
+// (Engine.AttestationReport): the row of that report (carriedRow) and the review's head and body;
+// a report for an input under rework (l.ReworkHead) is shared with that rework (queueSharedReturn).
+// It reads no row back: the step that emitted l may have joined the reviewed task again since (the
+// core's rejoinAttester), which leaves the reviewer's row its completion alone (rejoinedRow), and
+// Save wrote that row.
 func (c Core) lateReview(ctx context.Context, tx pgx.Tx, subject string, l workflow.LateReview) error {
 	issue, err := c.issue(ctx, tx, subject)
 	if err != nil {
 		return err
 	}
-	stored, err := c.store.Plan(ctx, tx, subject, issue.Generation)
-	if err != nil {
-		return err
-	}
-	reviewed, ok := lineOf(linesOf(stored), l.Reviewed)
-	if !ok {
-		return fmt.Errorf("tell the late review of task %s of %s: the plan holds no such task", l.Reviewed, subject)
-	}
-	row, _, err := c.handoffOf(ctx, tx, owed{issue: issue, line: reviewed}, l.Report)
-	if err != nil {
-		return err
-	}
+	row := carriedRow(issue.Key, l.Report)
+	row.Decision = &record.ReviewDecision{State: workflow.DecisionChangesRequested, Head: l.ReviewHead, Body: l.ReviewBody}
 	report := c.flow.AttestationReport(issue, row)
 	if l.ReworkHead != "" {
 		return c.queueSharedReturn(ctx, tx, issue, l, row, report)
@@ -861,6 +857,14 @@ func (c Core) queueSharedReturn(ctx context.Context, tx pgx.Tx, issue record.Iss
 		return err
 	}
 	return c.flow.Enqueue(ctx, tx, issue.Key, record.CapPrompt{Role: claim.Role(target.Role), Claim: claim.Token(target.Claim), Body: body})
+}
+
+// carriedRow is the phases row of issue that h, a report the core carried, came from, as far as the
+// engine reads a report (startReport, attestationReport): its role, record, version, session, body,
+// head, verdict and summary.
+func carriedRow(issue string, h workflow.Handoff) record.PhaseRow {
+	return record.PhaseRow{Issue: issue, Role: claim.Role(h.Role), HandoffCommit: h.Head, Verdict: h.Verdict, Summary: h.Summary,
+		HandoffRecord: h.Record, HandoffVersion: int(h.Version), HandoffReport: h.Body, HandoffSession: h.Session}
 }
 
 // readInputs queues the ancestry read of r's task's head its attestation waits for, unless an

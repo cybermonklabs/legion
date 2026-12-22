@@ -120,7 +120,9 @@ type Tell struct {
 	Why   string
 }
 
-// LateReview uses the rework head because moving back within rework changes the return count.
+// LateReview carries all its carrier tells, since the step that emits it may join the reviewed
+// task again and clear the reviewer's row (rejoinedRow) before the carrier runs. It uses the rework
+// head because moving back within rework changes the return count.
 type LateReview struct {
 	Claim       string
 	Role        string
@@ -1272,7 +1274,7 @@ func (st *stepping) settlePass() {
 		entry, _ := entryRun(st.s.Runs, t.ID, t.At, step.Role)
 		ended, worked := endingOf(st.s, t, step.Phase, row, entry)
 		st.moveOn(ti, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
-			Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked)
+			Verdict: row.Verdict, Summary: row.Summary, Body: row.Report, Record: row.Record}, ended, worked)
 	}
 }
 
