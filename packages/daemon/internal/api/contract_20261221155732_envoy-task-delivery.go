@@ -14,9 +14,9 @@ package api
 // after the take that is the last of its turn. An `agent_end` is the last of its turn unless it
 // has `isTerminal: false` without `awaitingAsyncWork: true`: a run waiting only for background
 // work ends its turn.
-// A task that takes the place of one a turn took names the delivery it replaces. A plugin built
-// below this entry is published no task: the send refuses, charged nothing, and the claim waits
-// for the process its plugin's refresh starts.
+// A task that takes the place of one a turn took names the delivery it replaces. The daemon
+// publishes no task to a plugin built below this entry and charges the claim nothing; an issue
+// pod made below this entry gets an update round that replaces it.
 const envoyTaskDeliveryContract = 20261221155732
 
 // DaemonAPIEnvoyTaskDelivery is the number this build gives the envoy-task-delivery entry: the

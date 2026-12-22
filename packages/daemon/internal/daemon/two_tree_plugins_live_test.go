@@ -238,7 +238,7 @@ func (r *lateCompletionLive) finishOldPaneUpgrade(before *twoTreeOldTurn) {
 // envoyGateMessage is the selected server's line for a task it holds back from a claim whose
 // plugin registered below the contract whose session takes its tasks from Envoy cards
 // (supervise's sendPending, api.DaemonAPIEnvoyTaskDelivery).
-const envoyGateMessage = "supervise: the claim's plugin reads no task from an Envoy card; the task waits for the plugin's refresh"
+const envoyGateMessage = "supervise: the claim's plugin reads no task from an Envoy card; the task waits for the process that replaces it"
 
 // oldTaskWaited holds what the selected server did with token's task while previous, a pane of
 // OLD's plugin below the contract whose session takes its tasks from Envoy cards, held the claim:

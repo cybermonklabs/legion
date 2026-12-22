@@ -2056,12 +2056,12 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   the listener refused it, or the publish got no answer. Such a send is charged nothing. The task
   keeps its id and records the failed send, and goes again at the next sweep, hello, turn end or
   ready.
-- **`supervise: the claim's plugin reads no task from an Envoy card; the task waits for the
-  plugin's refresh`** at Warn, once for each task, with `delivery=`, `pluginContract=` and
+- **`supervise: the claim's plugin reads no task from an Envoy card; the task waits for the process
+  that replaces it`** at Warn, once for each task, with `delivery=`, `pluginContract=` and
   `envoyTaskContract=`, is a claim whose process registered on a plugin contract below the first one
-  whose session reads its tasks from Envoy cards. Nothing is published to it: the task waits,
-  charged nothing, for the process the stale-plugin refresh starts on the daemon's own plugin, and
-  goes to that process once it is ready. Nothing to do.
+  whose session reads its tasks from Envoy cards. The daemon waits for a compatible process
+  without publishing the task or charging the claim. An issue pod made below that contract gets
+  an update round that replaces the pod; a plugin refresh alone cannot update its image.
 - **`supervise: the turn that took the task ended in a provider error or with no answer of a model;
   the task is kept and published again after the ladder's wait`** at Warn, with `delivery=` and
   `attempt=`, is a task kept for its next attempt ([An issue is held](#an-issue-is-held)). Nothing

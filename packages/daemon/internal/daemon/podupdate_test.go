@@ -229,12 +229,13 @@ func newPodUpdateRig(t *testing.T, roles ...podUpdateRole) *podUpdateRig {
 // machines. It is set before the boot restores the first machine, as paused is. nil writes a
 // pause's stop through the plain claim write.
 type podUpdateRigOptions struct {
-	beforeDecision func(claim.Token, supervise.Event)
-	wakePace       func(supervise.Clock) supervise.WakePace
-	paused         func() (int64, bool)
-	pod            podFacts
-	pauseStopped   func(context.Context, supervise.Claim, supervise.PauseStop) error
-	claimStore     func(supervise.Store) supervise.Store
+	beforeDecision    func(claim.Token, supervise.Event)
+	wakePace          func(supervise.Clock) supervise.WakePace
+	paused            func() (int64, bool)
+	pod               podFacts
+	pauseStopped      func(context.Context, supervise.Claim, supervise.PauseStop) error
+	claimStore        func(supervise.Store) supervise.Store
+	envoyTaskContract int
 }
 
 // newPodUpdateRigWith is newPodUpdateRig with the machines built with opts.
@@ -347,10 +348,11 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		StepStands: w.stepStands,
 		// The store's read of a launch's activity report, as openSupervision wires it: what a
 		// relaunch records the background work it ended from (supervise's recordEnd).
-		ClaimActivity:  st.ClaimActivity,
-		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
-		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-		PluginContract: api.DaemonAPIVersion(),
+		ClaimActivity:     st.ClaimActivity,
+		Limits:            supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Timeouts:          supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
+		PluginContract:    api.DaemonAPIVersion(),
+		EnvoyTaskContract: opts.envoyTaskContract,
 		// This daemon can relaunch a stale process onto a plugin, as the supervision's own plan
 		// says it can: a registration's relaunch and its refusal are decided by this field alone
 		// (staleRegistration), and a rig that left it false would accept every stale registration

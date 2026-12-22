@@ -7,8 +7,10 @@ body: >-
   a turn whose last answer failed, or that got no answer of a model, keeps the task and sends it
   again after the ladder's wait. A task that replaces one a turn took names it. A task the agent's
   session may hold already goes again under a key of its own and says so. A claim whose plugin is
-  below the `envoy-task-delivery` contract is sent no task until its plugin is refreshed. Under
-  Claude Code, `legion claude-bridge` writes the same card when Claude Code takes a delivery.
+  below the `envoy-task-delivery` contract is sent no task, charged nothing. The entry raises the
+  daemon API floor: an issue pod made below it gets an update round that replaces it rather than
+  relying on a plugin refresh. Under Claude Code, `legion claude-bridge` writes the same card when
+  Claude Code takes a delivery.
   Migration 20261221162418 adds the columns that record a task's publication to
   `pending_task_deliveries` and drops `marked_by` and `shim_record`.
 time: 2026-12-21T16:37:43Z
