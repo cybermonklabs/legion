@@ -323,8 +323,10 @@ func testOwnRecoveryRepeatedWorkerFailure(t *testing.T) {
 	launches := len(r.rt.launchesOf(c.Token))
 	newSession := r.fresh(failed, fresh, launches, sh)
 	r.wantMark(c.Token, "failed-worker", 1, "fresh_session", "ran")
-	if got := roleEntryRun(t, r.pool, root.Key, c.Role); got.Ref != run.Ref || got.Mark != record.RunOpen {
-		t.Fatalf("the fresh session's run = %+v, want the same open run %v", got, run.Ref)
+	if got := roleEntryRun(t, r.pool, root.Key, c.Role); got.Mark != record.RunOpen ||
+		got.Claim != run.Claim || got.Role != run.Role || got.Entry.Entry != entry ||
+		got.Ref.Task() != run.Ref.Task() || got.Ref.Generation() != run.Ref.Generation() || got.Ref.Place() != run.Ref.Place() {
+		t.Fatalf("the fresh session's run = %+v, want the same claim, task, place and numbered entry %d as %v", got, entry, run.Ref)
 	}
 	r.eventually("the replacement launch to hold the numbered implementation entry", func() bool {
 		identity := intake.ClaimFailedOf(r.stored(c.Token), r.supervisor().deps.Limits)
