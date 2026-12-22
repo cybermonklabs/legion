@@ -475,6 +475,31 @@ func unchangedCases() []unchangedCase {
 			},
 		},
 		{
+			owner: "internal/record/store_outbox_queue.go:DropTreeRecoveryRestarts", name: "a tree close drops only readable recovery restarts",
+			kind: record.OutboxKindSupervise, issue: oneIssue("LEGION-1"),
+			payload: func(_ *unchangedEnv, issue string) record.OutboxPayload {
+				return record.SuperviseRequest{Op: "start", Tree: issue, Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing,
+					Task: "Implement again.", Entry: 1, FreshSession: true, RecoveryRestart: true}
+			},
+			causes: withCauses(superviseStartCauses, map[unreadableCause]causeEdit{
+				causeType: setKey("task", `5`),
+			}, map[unreadableCause]string{causeRequired: ""}),
+			cannot: map[unreadableCause]string{causeRequired: "the close selects the restart by its required tree"},
+			setup: func(t *testing.T, env *unchangedEnv) {
+				noticeTree(t, env.st.Pool(), env.records, false)
+			},
+			run: func(t *testing.T, env *unchangedEnv, readable unchangedRow, causes []unchangedRow) {
+				ids := []int64{readable.id}
+				for _, row := range causes {
+					ids = append(ids, row.id)
+				}
+				env.inTx(t, func(tx pgx.Tx) error {
+					return env.records.DropTreeRecoveryRestarts(env.ctx, tx, "LEGION", "LEGION-1", ids)
+				})
+			},
+			changed: rowGone,
+		},
+		{
 			owner: "internal/record/store_outbox_queue.go:DropStatusWrites", name: "a drop deletes the readable status write",
 			kind: record.OutboxKindDispatchStatus, issue: oneIssue("LEGION-1"),
 			payload: func(*unchangedEnv, string) record.OutboxPayload {

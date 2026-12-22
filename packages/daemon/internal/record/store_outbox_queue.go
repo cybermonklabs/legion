@@ -281,6 +281,7 @@ const phaseStartRow = `kind = 'supervise'
 func owedStart(payload, at, roles string) builtSQL {
 	return builtSQL(pendingPhaseStart + `
 		and coalesce(payload->>'needsSlot', 'false') = coalesce((` + payload + `::jsonb)->>'needsSlot', 'false')
+		and case when outbox.payload->'recoveryRestart' = 'true'::jsonb then not ` + string(recoveryStartCurrentSQL) + ` else true end
 		and (coalesce(payload->>'planTask', '') in ('', coalesce((` + payload + `::jsonb)->>'planTask', ''))
 			or not exists (select from plan_tasks where plan_tasks.issue = $1
 				and plan_tasks.generation = coalesce(((` + payload + `::jsonb)->>'generation')::bigint, 0)
@@ -433,6 +434,10 @@ var (
 // by the effect its row carries (the daemon's owedTaskDelivered), so a row that dropped it left the
 // core owing a start whose delivery nothing would report, which the core reads as that step's live
 // start. A row of another entry keeps none, and a row with an effect of its own keeps its own.
+//
+// The typed restart of an open recovery is not replaceable. Its row owns the
+// one counted slot the child may use, even while that row waits for the slot.
+// A newer run can replace a typed row once it no longer owns that recovery.
 //
 // The pending start it takes out is one outboxread.LockReadable locked and read. A start this
 // build cannot read stays as it is, and the new start is written beside it. A partial unique

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 func TestTheDaemonRunsItsOwnRecoveryWithACountedChildSlot(t *testing.T) {
@@ -86,6 +87,7 @@ func TestTheDaemonRunsItsOwnRecoveryWithACountedChildSlot(t *testing.T) {
 		r.wantHolderOnly()
 		r.sameSessionAndLaunches(failed, r.launches, "the exact restart waiting for a counted slot")
 		r.wantTreeLaunches(0)
+		r.wantOrdinaryRetryKeepsRestart(restart)
 
 		// Hold only after the full-cap observation, to read the granted slot's
 		// durable row identity before allowing the lifecycle lane to consume it.
@@ -325,6 +327,30 @@ func (r *countedRecoveryRig) wantCompetingClaim(restart countedRecoveryRestart, 
 		return rollback
 	}); !errors.Is(err, rollback) {
 		r.t.Fatalf("probe whether a competing start can use the slot: %v", err)
+	}
+}
+
+func (r *countedRecoveryRig) wantOrdinaryRetryKeepsRestart(restart countedRecoveryRestart) {
+	r.t.Helper()
+	retry := restart.request
+	retry.RecoveryRestart, retry.FreshSession = false, false
+	row := mustOutboxRow(r.t, r.child.Key, retry, r.later())
+	rollback := errors.New("roll back the ordinary retry probe")
+	if err := store.TransactScoped(r.ctx, r.pool, "probe a retry beside recovery", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.records.EnqueueStart(ctx, tx, row); err != nil {
+			return err
+		}
+		var kept bool
+		if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where id = $1 and payload = $2::jsonb)`,
+			restart.id, string(restart.payload)).Scan(&kept); err != nil {
+			return err
+		}
+		if !kept {
+			return fmt.Errorf("ordinary retry replaced exact recovery row %d while it waited for a slot", restart.id)
+		}
+		return rollback
+	}); !errors.Is(err, rollback) {
+		r.t.Fatal(err)
 	}
 }
 
