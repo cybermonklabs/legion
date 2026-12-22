@@ -19,8 +19,9 @@ const childSignalHelper = "AGENT_SECRETS_CHILD_SIGNAL_HELPER"
 // TestChildSignalHelper is the process TestASignalKillsAnyRunningChildsGroup signals: it runs an
 // `op` stand-in through runChild, a script whose child names itself in the pid file and holds its
 // output, and never answers. It prints RETURNED should runChild return.
+//
+//nolint:paralleltest // in its child run it changes the process's signal handling (runChild, watchSignalsWhileChildRuns, signal.Notify)
 func TestChildSignalHelper(t *testing.T) {
-	// Not parallel: in its child run it changes the process's signal handling (runChild, watchSignalsWhileChildRuns, signal.Notify)
 	pidFile := os.Getenv(childSignalHelper)
 	if pidFile == "" {
 		t.Skip("subprocess helper")
