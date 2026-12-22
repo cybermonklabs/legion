@@ -25142,6 +25142,70 @@ describe("envoy OMP extension", () => {
     }
   });
 
+  test("a stale subagent registration cannot drop the address installed after a parent switch", async () => {
+    const fixture = transcriptFixture();
+    const standIn = rowFetch();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const alias = "subagent~c2VzX3BhcmVudA~ses_child";
+    let held = false;
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const result = await standIn(input, init);
+      if (new URL(input.toString()).pathname !== "/v1/interests/subscribe") return result;
+      const { topics } = JSON.parse(init?.body?.toString() ?? "{}");
+      if (!held && topics.includes(`notifications.agent.${alias}`)) {
+        held = true;
+        entered.resolve();
+        await release.promise;
+      }
+      return response({ ...(await result.json()), subagent_direct: true });
+    });
+    try {
+      const host = await subagentProcess(
+        "subagent-stale-registration",
+        "ses_parent",
+        fixture.transcript
+      );
+      const child = await host.boot(
+        "ses_child",
+        fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
+      );
+      try {
+        const whoami = child.tools.find((tool) => tool.name === "envoy_whoami");
+        if (whoami === undefined) throw new Error("no Envoy address tool");
+        const address = (id: string) => whoami.execute(id, {}, undefined, undefined, child.context);
+        const old = address("old");
+        await entered.promise;
+        await host.parent.handlers.get("session_switch")?.(
+          { reason: "new" },
+          sessionWithTranscript(
+            "ses_away",
+            fixture.transcript("2026-09-23T00-01-00-000Z_ses_away.jsonl"),
+            host.heartbeats
+          )
+        );
+        await host.parent.handlers.get("session_switch")?.(
+          { reason: "resume" },
+          host.parent.context
+        );
+        const replacement = address("replacement");
+        // The replacement inserts its route before waiting behind the old registration.
+        const queued = Promise.withResolvers<void>();
+        setImmediate(queued.resolve);
+        await queued.promise;
+        release.resolve();
+        expect((await old).isError).toBe(true);
+        expect((await replacement).details).toMatchObject({ sessionID: alias });
+      } finally {
+        release.resolve();
+        await child.handlers.get("session_shutdown")?.({}, child.context);
+        await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+      }
+    } finally {
+      fixture.remove();
+    }
+  });
+
   test("a task subagent's sends name the parent as their source session", async () => {
     const fixture = transcriptFixture();
     try {
