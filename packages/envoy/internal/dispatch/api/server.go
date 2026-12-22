@@ -1717,20 +1717,20 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // credential it was admitted with resolves: a CredentialCheck after the connection opens, and
 // after each check that found the caller still resolving, a CredentialCheck after that check
 // started, it asks stillResolves of the request again, and once that refuses (a logout, a
-// membership the sign-in issuer no longer
-// confirms, a revoked token) it cancels the connection's context, on which the document server and
-// the live socket close the socket. stillResolves is the mount's own admission asked again, never
-// a wider one: the live socket's is callerStillResolves, which resolves whichever credential
-// admitted it, and the document socket's is documentSocketStillResolves, which asks only of the
-// credential that admitted it - a broker-issued token, or the browser credential (a sign-in
-// cookie, or an Identity-Aware Proxy assertion) - and never of a bearer sent beside the cookie. A
-// check that resolved anything the request carries would let a credential that admitted nothing
-// keep the socket open once the one that did had ended. The check runs beside the handler, which
-// holds pooled connections of its own while it admits and serves the socket, so it takes a mark of
-// its own for the pool (poolguard.ForConcurrentWorker), never the request's, which the handler may
-// hold: on the document socket it runs inside trackTransactions (poolguard.ErrNestedAcquire). It
-// resolves on a context detached from the access-log line, which names the caller the socket was
-// admitted as (accesslog.Detached).
+// membership the sign-in issuer no longer confirms, a revoked token) it cancels the connection's
+// context, on which the document server and the live socket close the socket. stillResolves is the
+// mount's own admission asked again, never a wider one: the live socket's is callerStillResolves,
+// which resolves whichever credential admitted it, and the document socket's is
+// documentSocketStillResolves, which asks only of the credential that admitted it - a broker-issued
+// token, or the browser credential (a sign-in cookie, or an Identity-Aware Proxy assertion) - and
+// never of a bearer sent beside the cookie. A check that resolved anything the request carries
+// would let a credential that admitted nothing keep the socket open once the one that did had
+// ended. The check runs beside the handler, which holds pooled connections of its own while it
+// admits and serves the socket, so it takes a mark of its own for the pool
+// (poolguard.ForConcurrentWorker), never the request's, which the handler may hold: on the document
+// socket it runs inside trackTransactions (poolguard.ErrNestedAcquire). It resolves on a context
+// detached from the access-log line, which names the caller the socket was admitted as
+// (accesslog.Detached).
 //
 // The check is apart from the live socket's ping, which it sends every defaultStreamHeartbeat,
 // fifteen seconds, so a check each second (defaultCredentialCheck) costs the page no frame. It

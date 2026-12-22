@@ -1,10 +1,10 @@
 kind: Changed
 body: |-
-  A live or document socket now arms its next heartbeat only once the heartbeat's check of its
-  caller has answered and found the caller still resolving, so the next check comes a heartbeat
-  after the last one answered rather than after it started. A heartbeat armed on the server's clock
-  now says no check of the socket is under way, which a test that moves that clock reads before it
-  changes a person's access.
+  A live or document socket now arms its next credential check only once the check before it has
+  answered and found its caller still resolving, so no two checks of one socket run at once. The
+  next check comes a CredentialCheck after the last one started, or at once when that check ran
+  longer. A check armed on the server's clock says no check of the socket is under way, which a
+  test that moves that clock reads before it changes a person's access.
 time: 2026-12-18T18:20:00Z
 custom:
     Issue: INFRA-7443

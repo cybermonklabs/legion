@@ -109,8 +109,9 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 // has passed, where a read of the project would have closed it, and closes once the check that
 // reaches it starts the read, with no close frame. The checks are on the server's clock, a fake
 // the row moves a check at a time (driveHeartbeats). A check seen armed proves every check before
-// it returned with the socket open, so the row proves the socket open through every check before
-// roomReadInterval.
+// it returned with the socket open, and the server's count of the project reads its sockets
+// started (roomReadsStarted) proves that none of those checks started one, so the row proves the
+// socket open through every check before roomReadInterval.
 func TestADocumentSocketReadsItsProjectOncePerRoomReadInterval(t *testing.T) {
 	t.Parallel()
 	const check = time.Second
@@ -132,7 +133,11 @@ func TestADocumentSocketReadsItsProjectOncePerRoomReadInterval(t *testing.T) {
 		return err
 	})
 	between := int(roomReadInterval/check) - 1
+	started := rig.served.roomReadsStarted.Load()
 	reaching := driveHeartbeats(t, fake, opened.Add(check), between, check, 1)
+	if reads := rig.served.roomReadsStarted.Load() - started; reads != 0 {
+		t.Fatalf("the %d checks before %s had passed since the upgrade started %d project reads, want none: a socket reads its project once each roomReadInterval", between, roomReadInterval, reads)
+	}
 	select {
 	case <-peer.Ended:
 		t.Fatalf("the socket closed at one of the %d checks before %s had passed since its upgrade: a project read started before its interval", between, roomReadInterval)

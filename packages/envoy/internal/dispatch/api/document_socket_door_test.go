@@ -20,8 +20,9 @@ import (
 )
 
 // socketDoor is GET /ws/doc/{room} on one server, for a room that server's signed-in person can
-// open, with the host name its document service named on the 101 it answered that person's
-// cookie with: the process every refusal at the door must name too (docs.ProcessHeader).
+// open. A door that person's cookie opened (openedDoor) holds the host name its document service
+// named on the 101 it answered: the process every refusal at the door must name too
+// (docs.ProcessHeader). A door no upgrade opened (doorTo) holds no process.
 type socketDoor struct {
 	// room is the room the door opens, path the door's path, which a DPoP proof for it is signed
 	// for, and url the address knock sends the upgrade to.

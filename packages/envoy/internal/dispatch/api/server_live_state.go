@@ -36,9 +36,11 @@ type serverLiveState struct {
 	// defaultSocketCheckBound, and a test sets its own, as it sets brokerTokenCheck.
 	socketCheckBound time.Duration
 	// heartbeatChecks counts the checks of a socket's caller that have finished
-	// (whileCallerResolves), whichever way each went. Only a test reads it: a timer armed at a
-	// check's instant need not be that check's, since a broker-issued token's check can arm its
-	// deadline there (brokerTokenStillLive), and a check that closed its socket arms none.
+	// (whileCallerResolves), whichever way each went. Only a test reads it: a timer armed at the
+	// next check's instant does not show that the check before has returned, since a broker-issued
+	// token's check at its kept answer's end bounds its wait on the broker with a deadline at that
+	// same instant (brokerTokenStillLive) and can still be under way then, and a check that closed
+	// its socket arms none.
 	heartbeatChecks atomic.Int64
 	// roomReadsStarted counts the document sockets' project reads that have started, each before
 	// its check is counted in heartbeatChecks, and roomReadsAnswered those whose answer reached
