@@ -30,6 +30,8 @@
 // carries none.
 // The priorities production check (packages/dispatch/e2e/acceptance/priorities-production.sh)
 // reads user_agent, status, elapsed_ms and bytes as adjacent fields; nothing goes between them.
+// With DISPATCH_TEST_HOOKS=1, a request's line also carries request_started_at: the UTC
+// wall-clock time at entry to this middleware, independent of the clock used for elapsed_ms.
 //
 // A websocket's heartbeat resolves its caller again on a context [Detached] from the line,
 // so the line names the caller the socket was admitted as.
@@ -68,6 +70,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -495,10 +498,13 @@ func Handler(route string, next http.Handler) http.Handler {
 // sessionanswers.Latency shares in a test) times the request's line on that clock too, so the
 // line and that work read one clock; a server that writes its own lines to a logger of its own
 // (api's Deps.Logger) writes its requests' lines there too.
+//
+// The browser fixture's existing test-hook setting enables the wall-clock start field.
 func HandlerOn(route string, next http.Handler, clk clock.Clock, logger *slog.Logger) http.Handler {
 	clk = cmp.Or[clock.Clock](clk, clock.Real())
+	recordStart := os.Getenv("DISPATCH_TEST_HOOKS") == "1"
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		serveLogged(w, r, route, auth.ForwardedAddress, next, clk, logger)
+		serveLogged(w, r, route, auth.ForwardedAddress, next, clk, logger, recordStart)
 	})
 }
 
@@ -519,13 +525,17 @@ func HandlerFuncOn(route string, next http.HandlerFunc, clk clock.Clock, logger 
 // have written, and no route's Handler ever sees it. Its route is RefusedRoute, and its address is
 // the connection's own: the header that would name another is the one refused.
 func Refused(w http.ResponseWriter, r *http.Request, refuse http.HandlerFunc) {
-	serveLogged(w, r, RefusedRoute, peerAddress, refuse, clock.Real(), nil)
+	serveLogged(w, r, RefusedRoute, peerAddress, refuse, clock.Real(), nil, os.Getenv("DISPATCH_TEST_HOOKS") == "1")
 }
 
 // serveLogged serves r with next through a recorder the authentication layer names the caller on
 // (Note), and writes the request's line under route to logger once next returns or panics, with
 // the address address reads from r and the time next took on clk.
-func serveLogged(w http.ResponseWriter, r *http.Request, route string, address func(*http.Request) string, next http.Handler, clk clock.Clock, logger *slog.Logger) {
+func serveLogged(w http.ResponseWriter, r *http.Request, route string, address func(*http.Request) string, next http.Handler, clk clock.Clock, logger *slog.Logger, recordStart bool) {
+	var wallStart time.Time
+	if recordStart {
+		wallStart = time.Now()
+	}
 	start := clk.Now()
 	rec := &recorder{
 		ResponseWriter: w,
@@ -541,7 +551,7 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 	completed := false
 	defer func() {
 		returned := clk.Now()
-		rec.write(r, address(r), returned.Sub(start), returned, !completed)
+		rec.write(r, address(r), returned.Sub(start), returned, wallStart, !completed)
 	}()
 	next.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), callerKey{}, rec)))
 	if rec.browserTiming && rec.status == 0 {
@@ -1261,7 +1271,7 @@ const (
 // the request, and observes a reply not observed at its first byte (Observer): at the end of its
 // last write, or at returned for a handler that wrote nothing. A handler that panicked is
 // observed as a 5xx whatever status it wrote, since its client is left a cut connection.
-func (rec *recorder) write(r *http.Request, address string, elapsed time.Duration, returned time.Time, aborted bool) {
+func (rec *recorder) write(r *http.Request, address string, elapsed time.Duration, returned, wallStart time.Time, aborted bool) {
 	rec.mu.Lock()
 	kind, id, credential := rec.kind, rec.id, rec.credential
 	searchKey, searchShape, searchFallback, readShape := rec.searchKey, rec.searchShape, rec.searchFallback, rec.readShape
@@ -1382,6 +1392,10 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	}
 	if aborted {
 		attrs = append(attrs, fieldAborted, true)
+	}
+	if !wallStart.IsZero() {
+		// Format explicitly: slog's text handler truncates time-valued attributes to milliseconds.
+		attrs = append(attrs, "request_started_at", wallStart.UTC().Format(time.RFC3339Nano))
 	}
 	rec.log().Info(Message, attrs...)
 }
