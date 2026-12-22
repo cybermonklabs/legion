@@ -1,7 +1,5 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
-
-# gazelle:build_tags natslive
 
 _STORM = ["TestACalloutStormAfterAServerRestartAdmitsEveryConnection"]
 
@@ -81,7 +79,6 @@ go_test(
         "issuers_test.go",
         "jsread_test.go",
         "liveness_test.go",
-        "open_image_test.go",
         "open_test.go",
         "operator_held_test.go",
         "operator_prepare_test.go",
@@ -584,22 +581,6 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-)
-
-# The tests of natscallout_test's //go:build natslive files, in its build with that tag. They start
-# none of natscallout_test's servers: as an external target they keep the job's.
-# keep
-go_tagged_test(
-    name = "natscallout_natslive_test",
-    of = "natscallout_test",
-    deadline = 600,
-    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
-    services = [],
-    tag = "natslive",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
 )
 
 # The storms that hold a hub to its real 2 s authorization timeout on the wall clock, in the race

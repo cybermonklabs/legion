@@ -16,6 +16,7 @@ import (
 // The delivery-promise model's rebuildStep rests on this (tests/models/delivery-promise), on three
 // replicas of the module's nats-server, the version the clustered hub runs.
 func TestTheDuplicateWindowHoldsAcrossASnapshotRestore(t *testing.T) {
+	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	conn := testnats.Connect(t, cluster.URL())
 	js, err := jetstream.New(conn)

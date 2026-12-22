@@ -52,15 +52,12 @@ func taskHealthCheck(t *testing.T, a core.Authorization) (command, config string
 
 // runTaskHealthCheck runs the hub's image on config with healthCheckArgs, as the task's start
 // script execs nats-server, waits until monitoring answers on 127.0.0.1, and then runs the task's
-// health check command in the container, as ECS does. The container starts on config itself,
-// with no restart (testnats.StartImageReady says why): in envoy-infra-go a restart of it once
-// failed, "address already in use". It fails as UNKNOWN when the container's loopback has no IPv6
-// address: there `localhost` names 127.0.0.1 alone, and no run can tell a health check that reads
-// only 127.0.0.1 from one that reads either loopback.
+// health check command in the container, as ECS does. It reports an inconclusive result when
+// the container's loopback lacks IPv6: localhost then resolves only to 127.0.0.1.
 func runTaskHealthCheck(t *testing.T, config, command string) (int, string) {
 	t.Helper()
 	ctx := testwait.Context(t)
-	ctr, _ := testnats.StartImageReady(t, testnats.HubImage, config, healthCheckArgs)
+	ctr := testnats.StartHubImage(t, config, healthCheckArgs)
 
 	run := func(cmd string) (int, string, error) {
 		code, r, err := ctr.Exec(ctx, []string{"/bin/sh", "-c", cmd})

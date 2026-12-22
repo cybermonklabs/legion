@@ -361,14 +361,22 @@ func ConnectSessionConsumers(urls []string, inactiveThreshold time.Duration, log
 	}
 	if err := natsversion.ConnectedRefusal(context.Background(), client.Connection()); err != nil {
 		client.Close()
-		return nil, fmt.Errorf("bus: session consumers: %w", err)
+		return nil, sessionConsumerServerRefusal{err: err}
 	}
 	return sessionConsumersOn(client, inactiveThreshold, logger), nil
 }
 
-// sessionConsumersOn is SessionConsumers over client, whatever server it holds: the one
-// constructor ConnectSessionConsumers calls once the server passed, and the seam a test reaches a
-// refused server through.
+// sessionConsumerServerRefusal separates the version check from dial failures
+// and preserves the cause (including natsversion.ErrNotConnected).
+type sessionConsumerServerRefusal struct{ err error }
+
+func (e sessionConsumerServerRefusal) Error() string {
+	return "bus: session consumers: " + e.err.Error()
+}
+func (e sessionConsumerServerRefusal) Unwrap() error { return e.err }
+
+// sessionConsumersOn builds session consumers on an existing client, without
+// checking its server version. ConnectSessionConsumers checks before calling it.
 func sessionConsumersOn(client *Client, inactiveThreshold time.Duration, logger *slog.Logger) *SessionConsumers {
 	s := &SessionConsumers{
 		client:            client,

@@ -1,6 +1,5 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# gazelle:build_tags natslive
 # gazelle:build_tags odatrace
 
 # The bus's test that reads the module path from ../../go.mod and parses every non-test Go file of
@@ -219,7 +218,6 @@ go_test(
         "name_test.go",
         "narrowed_filter_cluster_test.go",
         "native_subject_project_test.go",
-        "natslive_resolver_test.go",
         "nkey_refusal_test.go",
         "no_stream_bucket_listed_test.go",
         "no_stream_lagging_test.go",
@@ -279,7 +277,7 @@ go_test(
         "session_consumer_loss_cuts_test.go",
         "session_consumer_past_end_test.go",
         "session_consumer_record_rule_test.go",
-        "session_consumer_scan_live_test.go",
+        "session_consumer_scan_test.go",
         "session_consumer_trailing_read_test.go",
         "session_consumer_went_back_test.go",
         "session_consumer_whole_loss_test.go",
@@ -319,7 +317,6 @@ go_test(
         "stream_flap_second_reconnect_test.go",
         "stream_generation_test.go",
         "stream_leader_test.go",
-        "stream_max_consumers_live_test.go",
         "stream_max_consumers_test.go",
         "stream_replicas_test.go",
         "stream_start_test.go",
@@ -354,8 +351,6 @@ go_test(
     # resources:memory: its processes held 1,312 MB at once (run 50592398535's test-arm64 (1), its
     # leg's `ci-leg: machine` line at 07:00:28Z), with a tenth more (INFRA-6469).
     tags = ["resources:memory:1500"],  # keep
-    # Its live tests, which start NATS containers through testcontainers, run in bus_natslive_test
-    # (the natslive tag); this build starts no container and runs in the sandbox.
     # forced-order.sh's runs of this package compile its tests (go_srcs of
     # //packages/envoy/scripts:forced_order_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
@@ -400,20 +395,6 @@ go_test(
         "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//require",
         "@org_golang_x_crypto//chacha20poly1305",
-    ],
-)
-
-# The tests of bus_test's //go:build natslive files, in its build with that tag.
-# keep
-go_tagged_test(
-    name = "bus_natslive_test",
-    of = "bus_test",
-    deadline = 600,
-    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
-    tag = "natslive",
-    tags = [
-        "no-sandbox",
-        "requires-network",
     ],
 )
 

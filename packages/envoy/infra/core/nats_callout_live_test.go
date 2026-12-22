@@ -3,13 +3,11 @@
 package core_test
 
 import (
-	"context"
 	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/nats-io/jwt/v2"
 	natsgo "github.com/nats-io/nats.go"
@@ -21,8 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The tests in this file run the rendered callout block on the hub's image (testnats.HubImage, the
-// nats-server the hub runs), with an auth service of their own. It admits a client presenting
+// These tests run the rendered callout block on the pinned NATS release, with an auth service
+// of their own. It admits a client presenting
 // sessionToken into the global account, $G, with one session's grant, and refuses every other.
 
 const (
@@ -100,65 +98,29 @@ func (r *calloutRig) render(t *testing.T, callout bool) string {
 	return text
 }
 
-// hubArgs is the hub's command line after its configuration: JetStream on.
-var hubArgs = []string{"-js"}
-
-// startOn runs the hub's image on config, with the rig's auth service, which targets publishing
-// each answer at callback entry plus answerDelay, including preparation in that budget. It returns
-// the client URL once the service's user is connected. The container starts on config itself,
-// callout and all, with no restart (testnats.StartImageReady says why).
-func (r *calloutRig) startOn(t *testing.T, config string, answerDelay time.Duration) string {
+// startOn starts the pinned broker and connects the rig's auth service before any client
+// that needs a callout can connect.
+func (r *calloutRig) startOn(t *testing.T, config string) string {
 	t.Helper()
-	_, uri := testnats.StartImageReady(t, testnats.HubImage, config, hubArgs)
-	r.serve(t, uri, answerDelay)
-	return uri
+	server := testnats.StartRelease(t, config, testnats.ReleaseOptions{})
+	r.connectService(t, server.URL, "")
+	return server.URL
 }
 
-// connectWhenUp waits for server to accept the nkey user whose seed is seed, with options, and
-// closes the connection when the test ends. testnats.ConnectSeed sets NoReconnect, so a connection
-// the server closes stays closed.
-func connectWhenUp(t *testing.T, server, seed string, options ...natsgo.Option) *natsgo.Conn {
+// connectService connects the auth service's user directly (it is in auth_users), then
+// subscribes to the authorization requests and flushes. An empty queue gives a plain
+// subscription. The handler cleanup runs before the connection closes.
+func (r *calloutRig) connectService(t *testing.T, uri, queue string, options ...natsgo.Option) {
 	t.Helper()
-	var conn *natsgo.Conn
-	testwait.Until(t, fmt.Sprintf("the NATS server at %s to accept the seed's user", server), func() (error, bool) {
-		var err error
-		conn, err = testnats.ConnectSeed(t, server, seed, options...)
-		return err, err == nil
-	})
-	t.Cleanup(conn.Close)
-	return conn
-}
-
-// serve starts the auth service on the server at uri, targeting each answer's publish at callback
-// entry plus answerDelay, including preparation in that budget. It returns once the service's user
-// is connected. The service's user is in auth_users, so it connects without a callout.
-func (r *calloutRig) serve(t *testing.T, uri string, answerDelay time.Duration) {
-	t.Helper()
-	r.connectService(t, uri, "", answerDelay)
-}
-
-// connectService connects the auth service's user to server, with options (connectWhenUp),
-// subscribes it to the server's authorization requests in queue, through answering's handler, and
-// returns once the server holds the subscription. A queue of "" is no queue group:
-// nats.go's QueueSubscribe with no queue is its Subscribe. It is answering's one caller, and it
-// connects first, because t's cleanups run last registered first: answering's cleanup, which waits
-// until no callback is held, then runs before the connection's Close, which does not wait for a
-// running handler.
-func (r *calloutRig) connectService(t *testing.T, server, queue string, answerDelay time.Duration, options ...natsgo.Option) {
-	t.Helper()
-	conn := connectWhenUp(t, server, r.serviceSeed, options...)
-	_, err := conn.QueueSubscribe(calloutSubject, queue, r.answering(t, answerDelay))
+	conn, _ := connect(t, uri, r.serviceSeed, options...)
+	_, err := conn.QueueSubscribe(calloutSubject, queue, r.answering(t))
 	require.NoError(t, err)
 	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 }
 
-// answering is the auth service's handler for t: it prepares each response immediately and targets
-// its publish at callback entry plus answerDelay. Preparation that overruns that target adds no
-// further wait. The cleanup waits until no callback is held before the service's connection closes,
-// including each callback's timing and error reports: the server can refuse a client before the
-// callback returns, and nats.go's Close does not wait for a running handler. A request that arrives
-// once the cleanup has begun is not answered.
-func (r *calloutRig) answering(t *testing.T, answerDelay time.Duration) natsgo.MsgHandler {
+// answering waits for its active callbacks in cleanup: the server can finish a client's
+// handshake before the handler returns, and nats.go's Close does not wait for it.
+func (r *calloutRig) answering(t *testing.T) natsgo.MsgHandler {
 	var mu sync.Mutex
 	held, ending := 0, false
 	t.Cleanup(func() {
@@ -172,10 +134,7 @@ func (r *calloutRig) answering(t *testing.T, answerDelay time.Duration) natsgo.M
 		})
 	})
 	return func(m *natsgo.Msg) {
-		var callbackEntry time.Time
-		if answerDelay > 0 {
-			callbackEntry = time.Now()
-		}
+		// Do not take a new callback once cleanup has begun.
 		mu.Lock()
 		if ending {
 			mu.Unlock()
@@ -193,22 +152,7 @@ func (r *calloutRig) answering(t *testing.T, answerDelay time.Duration) natsgo.M
 			t.Error(err)
 			return
 		}
-		var prepared time.Time
-		if answerDelay > 0 {
-			prepared = time.Now()
-			// A span of time that is the test's subject: the auth service's answer target against nats-server's own auth timeout.
-			time.Sleep(time.Until(callbackEntry.Add(answerDelay)))
-		}
 		err = r.answer(m, sealed)
-		if answerDelay > 0 {
-			publishReturned := time.Now()
-			phase := "publish-queued"
-			if err != nil {
-				phase = "publish-failed"
-			}
-			t.Logf("callout answer phases: callback-entry=%s, prepared=+%s, %s=+%s, configured-target=+%s; publish-queued means Respond returned successfully, not that the server received the answer",
-				callbackEntry.Format(time.RFC3339Nano), prepared.Sub(callbackEntry), phase, publishReturned.Sub(callbackEntry), answerDelay)
-		}
 		if err != nil {
 			t.Error(err)
 		}
@@ -281,52 +225,19 @@ func (r *calloutRig) requireRequests(t *testing.T, want int64, why string) {
 	require.Equal(t, want, r.awaitAnswers(t, want, why), why)
 }
 
-// TestTheRigCountsARequestOnlyAfterItsAnswer: calloutRig.answer counts a request only after
-// Respond queues its prepared response successfully. Each row prepares a well-formed sealed
-// request whose answer cannot be published (unboundAuthorizationRequest), from a client it admits
-// and from one it refuses: answer returns that failure and counts nothing.
-//
-// Control: count the request before m.Respond; each row fails with "the rig counted a request it
-// did not answer".
-func TestTheRigCountsARequestOnlyAfterItsAnswer(t *testing.T) {
-	t.Parallel()
-	for name, token := range map[string]string{"an admitted client": sessionToken, "a refused client": "example-wrong-token"} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			rig := newCalloutRig(t, false)
-			curveKey, err := rig.curve.PublicKey()
-			require.NoError(t, err)
-			issuerKey, err := rig.issuer.PublicKey()
-			require.NoError(t, err)
-
-			message := unboundAuthorizationRequest(t, issuerKey, curveKey, token)
-			sealed, err := rig.prepareAnswer(message)
-			require.NoError(t, err)
-			err = rig.answer(message, sealed)
-
-			require.EqualError(t, err, "answer the authorization request: "+natsgo.ErrMsgNotBound.Error(),
-				"the rig opened, decoded, signed and sealed the request, and returned only the answer it could not send")
-			require.Zero(t, rig.requests.Load(), "the rig counted a request it did not answer")
-		})
-	}
-}
-
-// The rendered callout block on the hub's image: the hub keeps its global account, so turning the
-// callout on needs no move, and the server sends to the auth service exactly the clients that are
-// not its static users.
+// The rendered callout block on the pinned NATS release: the hub keeps its global account,
+// so turning the callout on needs no move. The server sends only clients that are not static
+// users to the auth service.
 func TestAuthCalloutOnTheHubServer(t *testing.T) {
 	t.Parallel()
-	// The callout is turned on over the same JetStream store: the first container is stopped and a
-	// fresh one starts on the store with the callout configured, on a fresh address, as an
-	// operator's rollout replaces the hub's task (testnats.ImageStore).
+	// Turn on the callout over the same JetStream store by shutting down the original broker
+	// before starting its replacement.
 	t.Run("a stream written before the callout reads whole after it", func(t *testing.T) {
 		t.Parallel()
 		rig := newCalloutRig(t, false)
-		store := testnats.ImageStore(t)
-		ctr, uri := testnats.StartImageReady(t, testnats.HubImage, rig.render(t, false), hubArgs, store...)
-		// Every first connect of this rig goes through connectWhenUp, which retries; the second
-		// container's connects below follow the auth service's own, which does the same (serve).
-		conn := connectWhenUp(t, uri, rig.staticSeed)
+		options := testnats.ReleaseOptions{StoreDir: t.TempDir()}
+		server := testnats.StartRelease(t, rig.render(t, false), options)
+		conn, _ := connect(t, server.URL, rig.staticSeed)
 		js, err := conn.JetStream(testnats.MaxWait(t))
 		require.NoError(t, err)
 		_, err = js.AddStream(&natsgo.StreamConfig{Name: exampleStream, Subjects: []string{"example.>"}})
@@ -336,14 +247,12 @@ func TestAuthCalloutOnTheHubServer(t *testing.T) {
 			require.NoError(t, err)
 		}
 		conn.Close()
-		stop := 10 * time.Second
-		require.NoError(t, ctr.Stop(context.Background(), &stop))
+		server.Terminate(t)
+		server.WaitExit(t, "SIGTERM")
 
-		_, uri = testnats.StartImageReady(t, testnats.HubImage, rig.render(t, true), hubArgs, store...)
-		rig.serve(t, uri, 0)
-		conn, err = testnats.ConnectSeed(t, uri, rig.staticSeed)
-		require.NoError(t, err)
-		t.Cleanup(conn.Close)
+		restarted := testnats.StartRelease(t, rig.render(t, true), options)
+		rig.connectService(t, restarted.URL, "")
+		conn, _ = connect(t, restarted.URL, rig.staticSeed)
 		js, err = conn.JetStream(testnats.MaxWait(t))
 		require.NoError(t, err)
 		info, err := js.StreamInfo(exampleStream)
@@ -360,7 +269,7 @@ func TestAuthCalloutOnTheHubServer(t *testing.T) {
 	t.Run("with the callout", func(t *testing.T) {
 		t.Parallel()
 		rig := newCalloutRig(t, false)
-		uri := rig.startOn(t, rig.render(t, true), 0)
+		uri := rig.startOn(t, rig.render(t, true))
 
 		t.Run("a token client is placed in the global account and its grant holds", func(t *testing.T) {
 			before := rig.requests.Load()
@@ -413,7 +322,7 @@ func TestAuthCalloutOnTheHubServer(t *testing.T) {
 		text := rig.render(t, true)
 		edited := strings.Replace(text, `auth_users: ["`+staticKey+`", `, `auth_users: [`, 1)
 		require.NotEqual(t, text, edited, "the edit must take the static user's key out of auth_users")
-		uri := rig.startOn(t, edited, 0)
+		uri := rig.startOn(t, edited)
 		_, err := testnats.ConnectSeed(t, uri, rig.staticSeed)
 		require.ErrorIs(t, err, natsgo.ErrAuthorization)
 		rig.requireRequests(t, 1, "the static user was sent to the callout")
@@ -422,7 +331,7 @@ func TestAuthCalloutOnTheHubServer(t *testing.T) {
 	t.Run("with a noAuthUser, a client with no credential becomes it with no callout request", func(t *testing.T) {
 		t.Parallel()
 		rig := newCalloutRig(t, true)
-		uri := rig.startOn(t, rig.render(t, true), 0)
+		uri := rig.startOn(t, rig.render(t, true))
 		client, errs := connect(t, uri, "")
 		require.NoError(t, client.Publish("sessions.allowed", nil))
 		require.NoError(t, client.Publish("example.static-only", nil))

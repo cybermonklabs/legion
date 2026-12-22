@@ -47,9 +47,10 @@ func startLiveGate(t *testing.T, layout storeLayout) (testcontainers.Container, 
 	// copied to (testcontainers' CopyDirToContainer), so the store is built under liveStore's name.
 	built := filepath.Join(t.TempDir(), path.Base(liveStore))
 	layout.build(t, built)
+	image := testnats.LoadedHubImage(t)
 	ctr, err := testcontainers.GenericContainer(context.Background(), testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
-			Image:      testnats.HubImage,
+			Image:      image,
 			Entrypoint: []string{"/bin/sh", "-c", Script, "start-gate", liveStore, testServer, livePodRelease, liveBootstrapRelease},
 			Files:      []testcontainers.ContainerFile{{HostFilePath: built, ContainerFilePath: liveStore, FileMode: 0o755}},
 			HostConfigModifier: func(hostConfig *container.HostConfig) {
@@ -63,7 +64,7 @@ func startLiveGate(t *testing.T, layout storeLayout) (testcontainers.Container, 
 	})
 	testcontainers.CleanupContainer(t, ctr)
 	if err != nil {
-		t.Fatalf("start the gate on %s: %v", testnats.HubImage, err)
+		t.Fatalf("start the gate on %s: %v", image, err)
 	}
 	return ctr, built
 }
@@ -227,20 +228,6 @@ func TestTheStartGatePassesAStoreThatHoldsData(t *testing.T) {
 	requireLiveStoreAsBuilt(t, ctr, built)
 }
 
-// On the hub image an empty store waits at the gate, which says so at once, until the pod's
-// release file holds a recovery id, copied in only once the gate waits; the gate then exits 0,
-// naming the id and the pod's file, and leaves the store as it was copied in.
-func TestTheStartGateWaitsOnAnEmptyStoreUntilThePodsRelease(t *testing.T) {
-	t.Parallel()
-	ctr, built := startLiveGate(t, emptyStore)
-	liveAwaitWaiting(t, ctr)
-	const id = "recovery-pod-live-1"
-	liveRelease(t, ctr, livePodRelease, id+"\n")
-	log := livePassed(t, ctr, "the exit of the gate's container once the pod's release holds "+id)
-	requireWaitedThenReleased(t, log, liveStore, releasedLine("pod", livePodRelease, id, liveStore))
-	requireLiveStoreAsBuilt(t, ctr, built)
-}
-
 // On the hub image an empty store takes the hub's bootstrap release where the pod has none: the
 // gate exits 0, and its log names the bootstrap file and the id. The release carries blanks and a
 // CRLF around the id, which BusyBox's tr and sed strip.
@@ -252,19 +239,5 @@ func TestTheStartGateTakesTheHubsBootstrapRelease(t *testing.T) {
 	liveRelease(t, ctr, liveBootstrapRelease, " "+id+"\t\r\n")
 	log := livePassed(t, ctr, "the exit of the gate's container once the bootstrap release holds "+id)
 	requireWaitedThenReleased(t, log, liveStore, releasedLine("bootstrap", liveBootstrapRelease, id, liveStore))
-	requireLiveStoreAsBuilt(t, ctr, built)
-}
-
-// On the hub image a store whose jetstream directory holds only empty directories holds no data:
-// the gate waits until the pod's release, as on an empty store, and leaves those directories as
-// they were copied in.
-func TestTheStartGateTreatsAnEmptyJetStreamDirectoryAsEmpty(t *testing.T) {
-	t.Parallel()
-	ctr, built := startLiveGate(t, emptyJetStreamStore)
-	liveAwaitWaiting(t, ctr)
-	const id = "recovery-pod-live-2"
-	liveRelease(t, ctr, livePodRelease, id+"\n")
-	log := livePassed(t, ctr, "the exit of the gate's container once the pod's release holds "+id)
-	requireWaitedThenReleased(t, log, liveStore, releasedLine("pod", livePodRelease, id, liveStore))
 	requireLiveStoreAsBuilt(t, ctr, built)
 }

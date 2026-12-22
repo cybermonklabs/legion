@@ -199,7 +199,7 @@ the commands that move its databases to a new container
 `go test -json` report and fails on any skip its table does not expect.
 
 Build tags hold the slow and live suites, which `go test ./...` does not build: among them
-`natslive` (a NATS image, so it needs Docker), `smoke` (the listener image),
+`natslive` (a pinned NATS server process; only the image tests need Docker), `smoke` (the listener image),
 `multiprocess` (Dispatch and the broker), and Dispatch's `twobuild` and `memory`
 (`cmd/dispatch/README.md`, "Tests"). The Bazel targets in each package's `BUILD.bazel` show
 how CI runs each, in the test legs of `.github/workflows/ci.yaml` at the repository root.
@@ -544,7 +544,7 @@ Every other listener answers the path `404`, an upgrade included, so no shared l
   So is a frame the NATS client drops past its own pending limits ahead of the queue (the socket's 32 frames and 16 MiB): the socket stays open, and the frame comes again after the owning relay's ack wait.
 
 - **Tests**: `cmd/listener/relay_socket_test.go`, `cmd/listener/relay_socket_reconnect_test.go` and `cmd/listener/relay_socket_caller_test.go` run the socket in one process with a stand-in broker, on the rig of `relay_socket_fixture_test.go`.
-  `cmd/listener/relay_socket_live_test.go` (build tag `natslive`) runs two edge listeners under `natsgrant.Edge` on the hub's NATS image, with the real broker of `internal/cipher/ciphertest` and 30-second tokens; its binary checks every second (`-ldflags "-X main.relaySocketCheckBuild=1s"`).
+  `cmd/listener/relay_socket_live_test.go` (build tag `natslive`) runs two edge listeners under `natsgrant.Edge` with test-owned NATS and the real broker of `internal/cipher/ciphertest`. It uses 30-second tokens and a listener binary that checks every second.
 
 - **Rollout**: the socket holds each frame to the projects of the token that opened it before it holds the frame for its client (`edgeFrameVerdict`, called from `forward` before `enqueue`), as the relay holds each frame it sends (**Frames** above).
   A session's relay subject can carry a frame of a project the token does not list: a role message of another project's role, another project's subject in the session's consumer filter, a GitHub event judged against the session's stored projects, a message any user that publishes `notifications.>` puts on the subject, or a frame of a project the person has since lost, from an earlier registration. The socket answers each such frame on its receipt subject and forwards none of them.

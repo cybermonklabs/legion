@@ -96,8 +96,7 @@ var heldSlots []*os.File
 // TakeSlots takes this test binary's slots of the budget of the server adminURL names
 // (DISPATCH_TEST_DATABASE_URL's value), for a binary that runs, beside its tests, up to processes
 // Dispatch server processes at once and can run with no fewer than fewest (0 and 0 for every
-// binary but cmd/dispatch's and infra/core's natslive one: testlimits.MaxProcessesAtOnce and
-// testlimits.FewestProcesses in cmd/dispatch, 2 x len(testnats.Images) for both in infra/core).
+// binary but cmd/dispatch's and infra/core's natslive one).
 // It parses the command line where nothing has (flag.Parse), so a TestMain sets its own flag
 // defaults before calling it. It is called once per process, from TestMain before m.Run; a second
 // call answers the first's result.

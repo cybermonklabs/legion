@@ -17,8 +17,7 @@ const deployedStreamFixtureID = "deployed-stream-fixture"
 // release: this binary's own configuration (streamCfg) with maxConsumers as its cap and an id
 // already in its metadata, so nothing but the cap differs from what a start writes. A maxConsumers
 // of 0 deploys a stream that sets no cap. It returns the cap the server answers for what it was
-// given, which the caller records rather than assumes. The cases below deploy it on the server
-// this binary links, and the live test's on a real image (stream_max_consumers_live_test.go).
+// given, which the caller records rather than assumes.
 func deployStreamWithCap(t *testing.T, js nats.JetStreamContext, maxConsumers int) int {
 	t.Helper()
 	deployed := *streamCfg
@@ -55,12 +54,9 @@ func consumerCapFixture(t *testing.T) (string, nats.JetStreamContext) {
 	return uri, js
 }
 
-// The consumer cap against the server this binary links, nats-server v2.15.4 (go.mod), the
-// clustered hub's release (the hub half of stream_max_consumers_live_test.go runs it on
-// testnats.HubImage): it caps a stream that sets no cap
-// at a default of its own and takes a change of MaxConsumers on a stream that already exists. The
-// three cases this release has to get right on such a server are proved here, each on an account
-// and a start of its own:
+// The linked NATS server is the clustered hub's release. It caps a stream
+// that sets no cap at a default of its own and takes a change of MaxConsumers on
+// a stream that already exists. Each case uses its own account and start:
 //
 //   - a deployed stream carrying no cap is raised to streamMaxConsumers by the start, the
 //     transition the hub's own stream needed;
@@ -74,10 +70,6 @@ func consumerCapFixture(t *testing.T) (string, nats.JetStreamContext) {
 // turns on is the one the start (install) and each keeper pass (keepPass) read off their live
 // connection rather than one a test hands in: serverDefaultsAnUnsetCap answering wrongly fails the
 // first and the last case here, and ownedStream no longer raising fails all three.
-//
-// What is left for a real nats-server image is the two 2.10 cases, a stream with no cap left
-// exactly as it is and the refusal of the raise of a lower cap, and the hub's reconcile on the
-// image the deployment runs (stream_max_consumers_live_test.go).
 func TestAStartRaisesAnUncappedStreamAndTheKeeperPutsBackACapAnOperatorLoweredOrUnset(t *testing.T) {
 	t.Parallel()
 	t.Run("a deployed stream with no cap is raised to the compiled cap by the start", func(t *testing.T) {

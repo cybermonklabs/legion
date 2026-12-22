@@ -1,6 +1,12 @@
-load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")  # keep
 
 # gazelle:build_tags natslive
+
+_IMAGE_HEALTH_TESTS = [
+    "TestThePrivateTasksHealthCheckPasses",
+    "TestThePublicTasksHealthCheckPasses",
+]
 
 go_library(
     name = "core",
@@ -62,7 +68,7 @@ go_test(
     ],
     # Its plain build runs NATS servers in the process and its start scripts under the runner's sh,
     # and reads only the files declared here, so it runs in the sandbox and Bazel can reuse its
-    # result. The natslive files, which build Dispatch and the listener, are core_natslive_test's.
+    # result. The natslive files run in the two targets below.
     data = glob(["testdata/**"]) + [
         ":core",  # keep
         "//packages/envoy/internal/testnats:all_files",  # keep
@@ -102,25 +108,52 @@ go_test(
     ],
 )
 
-# The tests of core_test's //go:build natslive files, in its build with that tag. They build
-# Dispatch and the listener with the host go from their sources (dispatch_listener_go_srcs).
-# resources:memory: its processes held 1,886 MB at once (run 50601219288's test-arm64 (2), its
-# leg's `ci-leg: machine` line at 08:34:43Z), with a tenth more (INFRA-6469).
+# The tagged behavioral tests run the pinned NATS release and the Bazel-built Dispatch and
+# listener binaries. The two tests that run commands inside the NATS image have their own target.
 # keep
 go_tagged_test(
     name = "core_natslive_test",
     of = "core_test",
+    args = ["-test.skip", anchored(_IMAGE_HEALTH_TESTS)],
     data = glob(["testdata/**"]) + [
         ":core",
-        "//packages/envoy:dispatch_listener_go_srcs",
-        "//packages/envoy/internal/testnats:all_files",
+        "//packages/envoy/cmd/dispatch",
+        "//packages/envoy/cmd/listener",
     ],
     deadline = 1500,
-    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    env = {"ENVOY_TEST_BINARIES": json.encode([
+        {
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
+            }],
+            "command": "envoy-dispatch",
+        },
+        {
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+            }],
+            "command": "envoy-listener",
+        },
+    ])},
+    services = ["postgres"],
     tag = "natslive",
     tags = [
-        "no-sandbox",
-        "requires-network",
+        # Retain the existing memory reservation for the live processes.
         "resources:memory:2100",
     ],
+    tools = ["nats_servers"],
+)
+
+# Run the actual health-check command with the shell and wget in the release image.
+# keep
+go_test_part(
+    name = "core_nats_image_test",
+    of = "core_test",
+    args = ["-test.run", anchored(_IMAGE_HEALTH_TESTS)],
+    env = {"LEGION_TEST_TESTNATS_HUB_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"]},
+    gotags = ["natslive"],
+    images = ["//bazel/images:ci_nats_2_15_4_alpine"],
+    tags = ["requires-docker"],
 )

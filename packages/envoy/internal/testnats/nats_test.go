@@ -50,10 +50,8 @@ import (
 // exception says why in a `//nolint:paralleltest` directive above the function.
 //
 // A child-only test calls t.Parallel. It takes testwait's clock only after the child's environment
-// check, in the child binary its parent starts, where it is the only test that runs. The tests
-// behind the natslive tag, which testnats_natslive_test (BUILD.bazel) runs on their own, do not
-// call t.Parallel. A test that needs a server has an account of its own on the shared one (URL) or
-// a server of its own.
+// check, in the child binary its parent starts, where it is the only test that runs. A test
+// that needs a server has an account of its own on the shared one (URL) or a server of its own.
 //
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const testnatsTestParallelism = 16

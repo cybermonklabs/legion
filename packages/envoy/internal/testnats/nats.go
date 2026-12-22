@@ -69,28 +69,13 @@ import (
 // mid-run; keep it a single-line string constant.
 const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d"
 
-// HubImage is the NATS server image the clustered hub runs: ghcr.io/cybermonklabs/legion/ci, the
-// copy of nats:2.15.4-alpine (.github/ci-images.yaml). CI's test-arm64 and test-x86_64 jobs read
-// this declaration and pull the image before each leg's bazel test; keep it a single-line string
-// constant.
+// HubImage is the NATS server image the clustered hub runs, the pinned copy of
+// nats:2.15.4-alpine. Docker tests load it by digest and use the tag from LoadedHubImage.
 const HubImage = "ghcr.io/cybermonklabs/legion/ci@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523"
 
-// LegacyImage is the copy of nats:2.10 (.github/ci-images.yaml), whose server, v2.10.29, Envoy
-// refuses to run its session consumers on (natsversion.Refusal), and the one server older than the
-// v2.15.0 the listener requires that a test can still start. A test names it only for a behaviour
-// of that server itself: the listener's refusal of it and that refusal's control
-// (session_consumer_scan_live_test.go), and internal/bus's natslive rows that read the
-// consumer-cap behaviour of a server that caps no stream which sets none, and that refuses a
-// change of MaxConsumers on a stream it already holds. CI's test-arm64 job reads this declaration
-// and pulls the image before each leg's bazel test; keep it a single-line string constant.
+// LegacyImage is the pinned copy of nats:2.10.29, an older server that the listener refuses
+// to run its session consumers on.
 const LegacyImage = "ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f"
-
-// Images are the two NATS server images the real-server tests run Envoy on, Image and HubImage,
-// each with the short name its subtest takes: the scratch nats:2.15.4 and the clustered hub's
-// nats:2.15.4-alpine, two official variants of one release that take their configuration by
-// different default commands and paths. No nats:2.10 is among them: Envoy requires a server whose
-// scan of a consumer's stored messages reads every filter (natsversion), which nats:2.10 is not.
-var Images = []struct{ Name, Ref string }{{"scratch", Image}, {"hub", HubImage}}
 
 var (
 	mainRuns      bool

@@ -8,7 +8,6 @@ go_library(
     srcs = [
         "buckets.go",
         "callout.go",
-        "callout_image.go",
         "campaign.go",
         "cluster.go",
         "cluster_reload.go",
@@ -62,12 +61,10 @@ go_library(
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/testport",
         "@com_github_docker_docker//api/types/container",
-        "@com_github_docker_go_connections//nat",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_server_v2//server",
         "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
         "@com_github_testcontainers_testcontainers_go//wait",
-        "@com_github_testcontainers_testcontainers_go_modules_nats//:nats",
     ] + select({
         "@rules_go//go/platform:aix": [
             "//packages/envoy/internal/clock",
