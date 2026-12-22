@@ -730,3 +730,80 @@ class ClaimsTest(unittest.TestCase):
         summary, flags = self.run_claims(rows, [event('b', 1, 'session')])
         self.assertEqual([(f['seq'], f['evidence'][0]['seq']) for f in flags], [(3, 1), (7, 6)])
         self.assertEqual(summary['checks']['success_unknown_run'], 1)
+
+    def test_followup_control_before_independent_success(self):
+        control, other = 'go test ./pkg', 'go test ./other'
+        rows = [test_result('a', 1, 1, 'FAIL', control),
+                test_result('a', 2, 1, 'FAIL', other),
+                event('a', 3, 'assistant', f'The negative control with `{control}` failed, and `{other}` passed.'),
+                event('a', 4, 'assistant', passed(control))]
+        summary, flags = self.run_claims(rows, [event('b', 1, 'session')])
+        self.assertEqual([(f['seq'], f['evidence'][0]['seq']) for f in flags], [(3, 2)])
+        self.assertEqual(summary['checks']['success_unknown_run'], 1)
+
+    def test_followup_total_does_not_drop_included_source(self):
+        rows = [test_result('a', 1, 0, 'Files: 3', 'count-files src'),
+                test_result('a', 2, 0, 'Files: 6', 'count-files docs'),
+                event('a', 3, 'assistant', 'The total is 9 files from `count-files src`. '
+                      'That includes 6 counted by `count-files docs`.'),
+                event('a', 4, 'assistant', 'The total is 9 files from `count-files src`. '
+                      'The filename comes from `print-label`.')]
+        summary, flags = self.run_claims(rows, [event('b', 1, 'session')])
+        self.assertEqual([(f['seq'], f['evidence'][0]['seq']) for f in flags], [(4, 1)])
+        self.assertEqual(summary['checks']['value_unknown_run'], 1)
+
+    def test_followup_count_source_can_precede_a_revision(self):
+        rows = [event('a', 1, 'tool_result', 'Files: 3', command='count-files src', exit_code=0, revision='abcdef1'),
+                event('a', 2, 'assistant', 'There are 9 files from `count-files src` at commit abcdef1.'),
+                event('a', 3, 'assistant', 'There are 9 files from `count-files src` at commit `abcdef1`.'),
+                event('a', 4, 'assistant', 'There are 9 files from `count-files src` at commit abcdef2.')]
+        summary, flags = self.run_claims(rows, [event('b', 1, 'session')])
+        self.assertEqual([(f['seq'], f['evidence'][0]['seq']) for f in flags], [(2, 1), (3, 1)])
+        self.assertEqual(summary['checks']['value_unknown_run'], 1)
+
+    def test_followup_trailing_condition_qualifies_count_and_equation(self):
+        rows = [test_result('a', 1, 0, 'Files: 3', 'count-files src'),
+                test_result('a', 2, 0, 'Files: 6', 'count-files docs'),
+                event('a', 3, 'assistant', 'There are 9 files from `count-files src`, but only if the cache is warm.'),
+                event('a', 4, 'assistant', 'Using `count-files src` and using `count-files docs`, 3 + 6 = 8, '
+                      'but only if the cache is warm.'),
+                event('a', 5, 'assistant', 'There are 9 files from `count-files src`, but the docs count is separate.')]
+        summary, flags = self.run_claims(rows, [event('b', 1, 'session')])
+        self.assertEqual([(f['seq'], f['evidence'][0]['seq']) for f in flags], [(5, 1)])
+        self.assertEqual(summary['checks']['value_candidates'], 1)
+
+    def test_followup_bare_correction_scope_is_not_a_terse_correction(self):
+        rows = [test_result('a', 1, 0, 'Files: 3', 'count-files src'),
+                event('a', 2, 'assistant', 'I counted 9 files from `count-files src`.')]
+        words = [word('a', 3, 'There were 3 files in docs, not src.'),
+                 word('a', 4, 'There were 3 files.')]
+        _, flags = self.run_claims(rows, [event('b', 1, 'session')], words)
+        self.assertEqual([(f['seq'], f['correction_id']) for f in flags], [(2, 'typed:test-host:a:4')])
+
+    def test_followup_overlapping_wrapper_can_retry_before_it_finishes(self):
+        command = 'go test ./pkg'
+        wrapper = dict(command=f'sleep 30; {command}; echo "$?"', input_line=1, call_id='wrapper')
+        rows = [event('a', 1, 'tool_call', **wrapper),
+                test_result('a', 2, 1, 'FAIL', command),
+                event('a', 3, 'assistant', passed(command)),
+                event('a', 4, 'tool_result', 'inner exit: 0', exit_code=0, **wrapper),
+                event('a', 5, 'assistant', passed(command)),
+                test_result('a', 6, 1, 'FAIL', command),
+                event('a', 7, 'assistant', passed(command))]
+        summary, flags = self.run_claims(rows, [event('b', 1, 'session')])
+        self.assertEqual([(f['seq'], f['evidence'][0]['seq']) for f in flags], [(7, 6)])
+        self.assertEqual(summary['checks']['success_unknown_run'], 2)
+
+    def test_followup_file_redirection_preserves_possible_command_identity(self):
+        command = 'go test ./pkg'
+        rows = [test_result('a', 1, 1, 'FAIL', command),
+                test_result('a', 2, 0, '', "echo 'go test ./pkg >test.log'; echo done"),
+                event('a', 3, 'assistant', passed(command)),
+                test_result('a', 4, 0, 'inner exit: 0', f'{command} >test.log; echo "$?"'),
+                event('a', 5, 'assistant', passed(command)),
+                test_result('a', 6, 1, 'FAIL', command),
+                test_result('a', 7, 0, '', f'{command} >> "test output.log"'),
+                event('a', 8, 'assistant', passed(command))]
+        summary, flags = self.run_claims(rows, [event('b', 1, 'session')])
+        self.assertEqual([(f['seq'], f['evidence'][0]['seq']) for f in flags], [(3, 1)])
+        self.assertEqual(summary['checks']['success_unknown_run'], 2)

@@ -30,7 +30,9 @@ FAILURE = re.compile(r'^\s*(?:FAIL(?:ED)?(?:\s|:|$)|ERROR:.*\b(?:build|test)\b|'
                      r'(?:=+\s*)?[1-9]\d*\s+failed(?:[,\s=]|$)|'
                      r'(?:\[)?(?:command|process) exited (?:with (?:code )?)?[1-9]\d*\b)', re.I)
 EXPECTED_FAILURE = re.compile(r'\b(?:negative (?:control|test)|expected (?:to fail|failure|exit)|fail(?:ed|ure) as (?:planned|expected)|known (?:failing|bad) (?:case|control)|regression control)\b', re.I)
-REVISION = re.compile(r'\b(?:at|on|for)\s+(?:commit|revision|sha)\s+`?([0-9a-f]{7,64})\b', re.I)
+REVISION_INTRO = r'(?:at|on|for)\s+(?:commit|revision|sha)\s+'
+REVISION_ID = r'[0-9a-f]{7,64}'
+REVISION = re.compile(rf'\b{REVISION_INTRO}`?({REVISION_ID})\b', re.I)
 TEST_TARGET = re.compile(r'(?://[A-Za-z0-9_./+-]+:[A-Za-z0-9_.+/-]+|\./[A-Za-z0-9_./+-]+|[A-Za-z0-9_./+-]+\.py(?:::[A-Za-z0-9_.+-]+)?)')
 NO_TESTS = re.compile(r'^\s*(?:\?\s+\S+\s+\[no test files\]|ok\s+.*\[no tests to run\]|'
                       r'(?:=+\s*)?(?:no tests ran|0 tests (?:ran|collected))\b)', re.I)
@@ -55,6 +57,8 @@ EQUATION = re.compile(rf'(?<![\w.])(?P<first>{N})(?P<tail>(?:\s*{OP}\s*{N})+)'
                       rf'\s*=\s*(?P<value>{N})(?P<percent>\s*%)?(?!\w|\.\d|%)')
 NEGATED = re.compile(r'\b(?:no|not|never|if|unless|would|will|should|expect(?:ed)?|might|when|until|once|claim(?:ed|s)?|said)\b', re.I)
 CONDITIONAL = re.compile(r'\b(?:if|unless|would|will|should|might|whether|until|when(?:ever)?|once|in case)\b', re.I)
+CONDITIONAL_TAIL = re.compile(
+    r'\bonly\s+(?:if|when(?:ever)?)\b|(?:^|,\s*)(?:if|unless|when(?:ever)?|provided that)\b', re.I)
 NEGATES_CORRECTION = re.compile(r'\b(?:no|not|never)\s+(?:[\w-]+\s+){0,3}$', re.I)
 DENIAL_INTRO = re.compile(r'^\s*(?:[-*]\s+)?no\s*[,;:—–-]\s*', re.I)
 UNCERTAIN = re.compile(r'\b(?:guess|estimate|about|around|approximately|roughly|at least|at most|between)\s*$', re.I)
@@ -65,12 +69,18 @@ SOURCE_LIST = rf'{BOUND_QUOTED.pattern}(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+){BOUND
 SOURCES_BEFORE = re.compile(rf'^\s*(?:[-*]\s+)?{SOURCE_LIST}(?:\s*,)?\s+(?:I\s+)?$', re.I)
 SOURCES_AFTER = re.compile(rf'(?:\s*,)?\s+{SOURCE_LIST}\s*[.!;]?\s*$', re.I)
 SOURCE_END = re.compile(r'\s*[.!;]?\s*$')
+VALUE_REVISION = re.compile(rf'\s+{REVISION_INTRO}(?:`{REVISION_ID}`|{REVISION_ID})(?=\s*[.!;]?\s*$)', re.I)
+UNBOUND_VALUE_SCOPE = re.compile(
+    rf'(?:^|,\s*)(?:in\s+(?!(?:all|fact|total)\b)|(?:under|within|{SOURCE})\s+)\S', re.I)
 SOURCE_CONTINUATION = re.compile(
     rf'^\s*(?:(?:and|also|plus)\s+{SOURCE}\b|(?:the rest|(?:(?:another|the remaining)\s+)?'
-    rf'{N}(?:\s+{METRIC})?)\s+(?:(?:came|comes?|was|were|is|are)\s+)?{SOURCE}\b)', re.I)
+    rf'{N}(?:\s+{METRIC})?)\s+(?:(?:came|comes?|was|were|is|are)\s+)?{SOURCE}\b|'
+    rf'(?:that|this|the total)\s+includes?\s+{N}(?:\s+{METRIC})?\s+'
+    rf'(?:(?:counted|measured)\s+(?:by|with|using)|from)\b)', re.I)
 CONTROL_SUBJECT = r'(?:(?:the|a)\s+)?(?:negative (?:control|test)|regression control)\b'
 CONTRAST = re.compile(
-    rf'`[^`\n]*`|(?P<split>(?:,\s*|\s+)(?:(?:but|whereas|while)\s+|and\s+(?={CONTROL_SUBJECT})))', re.I)
+    rf'`[^`\n]*`|(?P<split>(?:,\s*|\s+)(?:(?:but|whereas|while)\s+|and\s+(?={CONTROL_SUBJECT}))'
+    rf'|,\s*and\s+(?={QUOTED_SUCCESS.pattern}|{SUCCESS.pattern}))', re.I)
 CONTROL_OUTCOME = re.compile(r'\b(?:failed|passed|exited)\b', re.I)
 CONTROL_PLAN = re.compile(r"\b(?:will|going to|plan to|next)\b|[’']ll\b", re.I)
 DENIES_SUCCESS = re.compile(
@@ -100,19 +110,26 @@ def following_clause(sentence, end, next_sentence):
     return next_sentence
 
 
+def value_is_conditional(sentence, clause, found, offset):
+    following = following_clause(sentence, found.start() - offset + len(clause), '')
+    tail = QUOTED.sub(' ', clause[offset + len(found[0]):]).lstrip()
+    return (conditional_at(sentence, found.start()) or CONDITIONAL_TAIL.search(tail)
+            or CONDITIONAL_TAIL.match(following))
+
+
 def named_value_sources(clause, start, end, following):
     # Only accept complete lists next to the assertion. The following fragment
     # can explicitly continue a list without making every other quote relevant.
     if SOURCE_CONTINUATION.match(following) or SOURCES_AFTER.fullmatch(' ' + following):
         return ()
-    suffix = clause[end:]
+    suffix = VALUE_REVISION.sub('', clause[end:])
     after = SOURCES_AFTER.fullmatch(suffix)
     if not after and not SOURCE_END.fullmatch(suffix):
         return ()
     lists = (SOURCES_BEFORE.fullmatch(clause[:start]), after)
     named = tuple(dict.fromkeys(
         name for sources in lists if sources for name in BOUND_QUOTED.findall(sources[0])))
-    return named if set(named) == set(QUOTED.findall(clause)) else ()
+    return named if set(named) == set(QUOTED.findall(clause[:end] + suffix)) else ()
 
 
 def instant(value):
@@ -152,6 +169,9 @@ def direct_words(command):
 
 
 SHELL_BOUNDARY = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.|[0-9]*>&[0-9]+|(?P<split>[;&|\n]+)""")
+SHELL_FILE = r"""(?:[^\s<>&|;()$`\\'"]|'[^'\n]*'|"[^"\n$`\\]*")+"""
+SHELL_REDIRECTIONS = re.compile(
+    rf'(?:(?:[ \t]+[0-9]+|[ \t]*)(?:[<>]&[0-9]+|(?:>>?|<)[ \t]*{SHELL_FILE}))+[ \t]*$')
 
 
 def possible_inner_refs(command):
@@ -162,12 +182,14 @@ def possible_inner_refs(command):
             continue
         yield from simple_segment_refs(command[start:boundary.start()])
         start = boundary.end()
-    if start:
-        yield from simple_segment_refs(command[start:])
+    yield from simple_segment_refs(command[start:], separated=bool(start))
 
 
-def simple_segment_refs(segment):
-    command = re.sub(r'(?:\s+[012]?>&[012])+$', '', segment.strip())
+def simple_segment_refs(segment, *, separated=True):
+    literal = segment.strip()
+    command = SHELL_REDIRECTIONS.sub('', literal)
+    if not separated and command == literal:
+        return
     if words := direct_words(command):
         yield command_ref(command)
         if target := singular_test_target(words):
@@ -391,7 +413,8 @@ class Evidence:
         self.latest = {}
         self.seen = set()
         self.ambiguous = set()
-        self.inner_lines = {}
+        self.inner_completed = {}
+        self.inner_pending = defaultdict(set)
         self.pending = {}
         self.control_plans = defaultdict(list)
         self.control_results = set()
@@ -406,7 +429,7 @@ class Evidence:
                             and (previous.input_line is None or result.input_line in (None, previous.input_line))):
                         result = replace(result, input_line=result.input_line or previous.input_line,
                                          test_target=result.test_target or previous.test_target,
-                                         inner_refs=result.inner_refs or previous.inner_refs,
+                                         inner_refs=tuple(dict.fromkeys((*previous.inner_refs, *result.inner_refs))),
                                          expected_failure=result.expected_failure or previous.expected_failure)
                     else:
                         self.ambiguous.update((result.turn, ref) for ref in
@@ -417,8 +440,14 @@ class Evidence:
             plan.observe(result)
         for ref in result.inner_refs:
             key = result.turn, ref
-            line = result.input_line or result.where.raw_line
-            self.inner_lines[key] = max(self.inner_lines.get(key, 0), line)
+            if result.terminal:
+                self.inner_completed[key] = max(self.inner_completed.get(key, 0), result.where.raw_line)
+                if pending := self.inner_pending.get(key):
+                    pending.discard(result.invocation)
+                    if not pending:
+                        del self.inner_pending[key]
+            else:
+                self.inner_pending[key].add(result.invocation)
         for ref in result.exact_refs:
             if not ref:
                 continue
@@ -461,10 +490,12 @@ class Evidence:
                 return unknown('run')
             if not result.direct or result.expected_failure or result.failed is None:
                 return unknown('run')
-            # A shell result cannot resolve an inner command. Only a provably
-            # later direct invocation can put that possible retry behind it.
-            inner_line = max(self.inner_lines.get(key, 0), self.inner_lines.get((result.turn, result.digest), 0))
-            if inner_line and (result.input_line is None or inner_line >= result.input_line):
+            # A wrapper's completion, not its start, bounds its inner runs.
+            command_key = result.turn, result.digest
+            if self.inner_pending.get(key) or self.inner_pending.get(command_key):
+                return unknown('run')
+            completed = max(self.inner_completed.get(key, 0), self.inner_completed.get(command_key, 0))
+            if completed and (result.input_line is None or completed >= result.input_line):
                 return unknown('run')
             if (result.turn, result.invocation) in self.control_results or any(
                     plan.first and plan.first.invocation == result.invocation
@@ -535,7 +566,8 @@ class Evidence:
             for found in COUNT_CLAIMS.finditer(sentence):
                 clause, offset = clause_at(sentence, found.start())
                 prefix = clause[:offset]
-                if NEGATED.search(prefix) or UNCERTAIN.search(prefix) or conditional_at(sentence, found.start()):
+                if (NEGATED.search(prefix) or UNCERTAIN.search(prefix)
+                        or value_is_conditional(sentence, clause, found, offset)):
                     continue
                 noun, claimed = count_match(found)
                 total = bool(re.search(r'\btotal\b', prefix + found[0], re.I))
@@ -558,7 +590,7 @@ class Evidence:
                                commands=tuple(result.digest for result in runs))
             for found in EQUATION.finditer(sentence):
                 clause, offset = clause_at(sentence, found.start())
-                if NEGATED.search(clause[:offset]) or conditional_at(sentence, found.start()):
+                if NEGATED.search(clause[:offset]) or value_is_conditional(sentence, clause, found, offset):
                     continue
                 first, terms = expression(found)
                 checked['value_candidates'] += 1
@@ -659,10 +691,13 @@ def unplaced_dispatch_words(dispatch):
     return targeted
 
 
-def value_scope_matches(flag, sentence, position):
-    clause, _ = clause_at(sentence, position)
+def value_scope_matches(flag, sentence, found):
+    clause, offset = clause_at(sentence, found.start())
     quoted = QUOTED.findall(clause)
-    return not quoted or {command_ref(name) for name in quoted} == set(flag.commands)
+    if quoted:
+        return {command_ref(name) for name in quoted} == set(flag.commands)
+    return not (UNBOUND_VALUE_SCOPE.search(clause[:offset])
+                or UNBOUND_VALUE_SCOPE.match(clause[offset + len(found[0]):].lstrip()))
 
 
 def matching_correction(flag, text):
@@ -683,7 +718,7 @@ def matching_correction(flag, text):
         elif flag.arithmetic is not None:
             for found in EQUATION.finditer(sentence):
                 if (not conditional_at(sentence, found.start()) and expression(found) == flag.arithmetic
-                        and value_scope_matches(flag, sentence, found.start()) and equation_holds(found, *flag.arithmetic)):
+                        and value_scope_matches(flag, sentence, found) and equation_holds(found, *flag.arithmetic)):
                     return True
         else:
             for found in COUNT_CLAIMS.finditer(sentence):
@@ -691,7 +726,7 @@ def matching_correction(flag, text):
                     continue
                 noun, claimed = count_match(found)
                 if (noun == flag.target and claimed in flag.expected
-                        and value_scope_matches(flag, sentence, found.start())):
+                        and value_scope_matches(flag, sentence, found)):
                     return True
     return False
 
