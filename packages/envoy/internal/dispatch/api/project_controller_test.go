@@ -98,7 +98,7 @@ func TestProjectControllerStatusBindingFollowsThePublicationRevision(t *testing.
 			requireTaken(t, "reopen child", reply, http.StatusOK)
 			closeChild(t)
 		} else {
-			requireRefused(t, reply, http.StatusConflict, apicode.IssueClosed.V1Name())
+			requireRefused(t, reply, http.StatusForbidden, apicode.StatusWriteNotPermitted.V1Name())
 		}
 	}
 	p0 := func(t *testing.T, allowed bool) {
