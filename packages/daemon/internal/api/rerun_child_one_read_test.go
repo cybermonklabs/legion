@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -35,15 +36,6 @@ func (c *countingRecords) TreeIssues(ctx context.Context, tx pgx.Tx, tree string
 	return c.Store.TreeIssues(ctx, tx, tree)
 }
 
-// rerun_child judges the tree from one read of the child and its tree (ownedIssueInTree), as
-// release_children judges a whole wave from one read of its tree: those records carry the
-// architect's place in the tree (record.ArchitectOfTreeIn), its ownership of the child
-// (record.OwnsUnder), the root whose linger stops a rerun and the chain the accepted ancestor is
-// found on (record.AcceptedAncestorIn). It read the root by itself and then the tree again through
-// a helper of its own, so one request's two judgements stood on two snapshots of the tree and a
-// helper no other route had a use for. A sub-architect's request read the tree to judge its
-// ownership and again for the two judgements. Now childOfTree reads the tree once for every
-// judgement, so each architect's request is held to one read.
 func TestRerunChildJudgesTheTreeFromOneRead(t *testing.T) {
 	// underChild is an issue under statusChild that is out of the workflow: the architect of
 	// statusChild may run it again.
@@ -75,11 +67,11 @@ func TestRerunChildJudgesTheTreeFromOneRead(t *testing.T) {
 			if tc.architect != statusRoot {
 				architect = newLiveClaimIn(t, h, statusRoot, tc.architect, claim.RoleArchitect)
 			}
-			acceptPhase(t, h, statusRoot, phase.Merging)
+			setIssueColumns(t, h, statusRoot, "linger_until = $2", time.Now().Add(time.Hour))
 
 			issues, trees := counting.issues.Load(), counting.trees.Load()
 			recorder := h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": tc.issue}, nil)
-			refused(t, recorder, http.StatusConflict, "CHILD_UNDER_ACCEPTED_PARENT")
+			refused(t, recorder, http.StatusConflict, "TREE_LINGERING")
 			// The issue's own record, which authorizes the request, and the one read of its tree.
 			if read, treeReads := counting.issues.Load()-issues, counting.trees.Load()-trees; read != 1 || treeReads != 1 {
 				t.Fatalf("the refused rerun read %d issues one at a time and %d whole trees, want 1 and 1: the tree it is refused by is read once", read, treeReads)

@@ -1292,8 +1292,8 @@ func linkedRepositoriesGitHubWith(t *testing.T, linked *linkedGitHub, options te
 		}
 		fmt.Fprintf(w, `[{"number":%d,"title":"The second half of the work","body":"","html_url":"https://github.com/%s/pull/%d",
 			"state":"open","merged":false,"updated_at":"2026-11-14T00:00:00Z",
-			"head":{"ref":"work","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main"}}]`,
-			number, repo, number, r.PathValue("sha"), repo)
+			"head":{"ref":"work","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}]`,
+			number, repo, number, r.PathValue("sha"), repo, repo)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `[]`)
@@ -2387,7 +2387,7 @@ func TestRecordingAResultReadsThroughToAPullRequestDispatchHasNoEventFor(t *test
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintf(w, `[{"number":12,"title":%q,"body":"","html_url":"https://github.com/acme/widgets/pull/12",
 			"state":"open","merged":false,"updated_at":"2026-01-01T00:00:00Z",
-			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":"acme/widgets"}},"base":{"ref":"main"}}]`, issueKey+" work", headCommit)
+			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":"acme/widgets"}},"base":{"ref":"main","repo":{"full_name":"acme/widgets"}}}]`, issueKey+" work", headCommit)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `[]`)
@@ -2448,8 +2448,8 @@ func TestAResultAtTheHeadOfAPullRequestTitledAfterAnotherRepositorysIssueStandsA
 		repo := r.PathValue("owner") + "/" + r.PathValue("repo")
 		fmt.Fprintf(w, `[{"number":33,"title":%q,"body":"","html_url":"https://github.com/%s/pull/33",
 			"state":"open","merged":false,"updated_at":"2026-01-02T00:00:00Z",
-			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main"}}]`,
-			title, repo, headCommit, repo)
+			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}]`,
+			title, repo, headCommit, repo, repo)
 	})
 	// The read-through checks commit trailers before accepting a title mention. The empty
 	// commit page leaves the title's first held candidate in place.
@@ -2560,7 +2560,7 @@ func TestChildsResultInItsOwnRepositoryStandsAtNoBasisOnTheParentsTab(t *testing
 		askedChild.Store(true)
 		fmt.Fprintf(w, `[{"number":31,"title":%q,"body":"","html_url":"https://github.com/acme/gadgets/pull/31",
 			"state":"open","merged":false,"updated_at":"2026-01-01T00:00:00Z",
-			"head":{"ref":"legion/child","sha":%q},"base":{"ref":"main"}}]`, childKey+" work", headCommit)
+			"head":{"ref":"legion/child","sha":%q},"base":{"ref":"main","repo":{"full_name":"acme/gadgets"}}}]`, childKey+" work", headCommit)
 	})
 	upstream := httptest.NewServer(mux)
 	testcleanup.Add(t, upstream.Close)
@@ -2607,13 +2607,102 @@ func TestChildsResultInItsOwnRepositoryStandsAtNoBasisOnTheParentsTab(t *testing
 // open a pull request between two reads, and counts every such ask per repository, so a test can
 // show what one read of an issue's results spent. It also counts every request it is sent, on
 // any path (sent), and answers a pull request's commit list from listsCommits's body, an empty
-// page until a test sets one.
+// page until a test sets one. A test can make a repository a fork (fork) or name it otherwise
+// (renamed) in GET /repos/{owner}/{repo}, make a commit one GitHub no longer holds (goneAt), and
+// serve GET /repos/{owner}/{repo}/commits/{sha}, the read a deploy record makes, counting each ask
+// (holdsCommits, commitAsks).
 type commitPullsFake struct {
 	mu         sync.Mutex
 	asked      map[string]int
 	answer     func(repo, sha string) string
 	commitList func(repo, number string) string
 	requests   int
+	// forks and names are what GET /repos/{owner}/{repo} answers of a repository: whether it is a
+	// fork, and the name GitHub gives it now where that is not the name asked.
+	forks map[string]bool
+	names map[string]string
+	// gone is each commit GitHub answers 422 "No commit found" for.
+	gone map[string]bool
+	// servesCommits is whether GET /repos/{owner}/{repo}/commits/{sha} is served, and commitReads
+	// how often each commit was asked so.
+	servesCommits bool
+	commitReads   map[string]int
+}
+
+// fork makes GET /repos/{owner}/{repo} answer that repo is a fork from now on.
+func (f *commitPullsFake) fork(repo string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.forks[repo] = true
+}
+
+// renamed makes GET /repos/{owner}/{repo} name repo current from now on, as GitHub's redirect
+// from a former name answers.
+func (f *commitPullsFake) renamed(repo, current string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.names[repo] = current
+}
+
+// goneAt makes sha a commit GitHub no longer holds: its pull requests, and the commit itself once
+// served (holdsCommits), answer 422 with the message GitHub sends.
+func (f *commitPullsFake) goneAt(sha string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.gone[sha] = true
+}
+
+// holdsCommits serves GET /repos/{owner}/{repo}/commits/{sha} from now on: the commit's SHA, the
+// answer githubapp.Client.HasCommit reads, or 422 for a commit goneAt named. Until a test calls
+// it, the route answers 404, as a mux that serves no such path does.
+func (f *commitPullsFake) holdsCommits() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.servesCommits = true
+}
+
+// commitAsks is how often GET /repos/{owner}/{repo}/commits/{sha} was asked for sha, in any
+// repository, while served.
+func (f *commitPullsFake) commitAsks(sha string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.commitReads[sha]
+}
+
+func (f *commitPullsFake) serveCommit(w http.ResponseWriter, r *http.Request) {
+	sha := r.PathValue("sha")
+	f.mu.Lock()
+	served, gone := f.servesCommits, f.gone[sha]
+	if served {
+		f.commitReads[sha]++
+	}
+	f.mu.Unlock()
+	switch {
+	case !served:
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"message":"Not Found"}`)
+	case gone:
+		writeNoCommitFound(w, sha)
+	default:
+		fmt.Fprint(w, sha)
+	}
+}
+
+// writeNoCommitFound is GitHub's answer for a commit a readable repository does not hold.
+func writeNoCommitFound(w http.ResponseWriter, sha string) {
+	w.WriteHeader(http.StatusUnprocessableEntity)
+	fmt.Fprintf(w, `{"message":"No commit found for SHA: %s"}`, sha)
+}
+
+func (f *commitPullsFake) serveRepository(w http.ResponseWriter, r *http.Request) {
+	repo := r.PathValue("owner") + "/" + r.PathValue("repo")
+	f.mu.Lock()
+	name, fork := f.names[repo], f.forks[repo]
+	f.mu.Unlock()
+	if name == "" {
+		name = repo
+	}
+	fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main","fork":%t}`, name, fork)
 }
 
 // listsCommits sets what GET /repos/{owner}/{repo}/pulls/{number}/commits answers from now on:
@@ -2664,26 +2753,58 @@ func (f *commitPullsFake) asks(repo string) int {
 }
 
 func (f *commitPullsFake) serveCommitPulls(w http.ResponseWriter, r *http.Request) {
-	repo := r.PathValue("owner") + "/" + r.PathValue("repo")
+	repo, sha := r.PathValue("owner")+"/"+r.PathValue("repo"), r.PathValue("sha")
 	f.mu.Lock()
 	f.asked[repo]++
-	answer := f.answer
+	answer, gone := f.answer, f.gone[sha]
 	f.mu.Unlock()
-	if answer == nil {
+	switch {
+	case gone:
+		writeNoCommitFound(w, sha)
+	case answer == nil:
 		fmt.Fprint(w, `[]`)
-		return
+	default:
+		fmt.Fprint(w, answer(repo, sha))
 	}
-	fmt.Fprint(w, answer(repo, r.PathValue("sha")))
 }
 
 // openPullAt is GitHub's answer for a commit that is the head of one open pull request titled
-// after issueKey, in whichever repository was asked about.
+// after issueKey, in whichever repository was asked about, which is its base repository too.
 func openPullAt(number int, issueKey string) func(repo, sha string) string {
 	return func(repo, sha string) string {
 		return fmt.Sprintf(`[{"number":%d,"title":%q,"body":"","html_url":"https://github.com/%s/pull/%d",
 			"state":"open","merged":false,"updated_at":"2026-11-05T07:15:08Z",
-			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main"}}]`,
-			number, issueKey+" the work", repo, number, sha, repo)
+			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}]`,
+			number, issueKey+" the work", repo, number, sha, repo, repo)
+	}
+}
+
+// behindPullAt is GitHub's answer for a commit a later push left behind: one open pull request
+// titled after issueKey whose head is head, another commit, of baseRepo, or of whichever
+// repository was asked about where baseRepo is empty.
+func behindPullAt(number int, issueKey, head, baseRepo string) func(repo, sha string) string {
+	return func(repo, _ string) string {
+		base := baseRepo
+		if base == "" {
+			base = repo
+		}
+		return fmt.Sprintf(`[{"number":%d,"title":%q,"body":"","html_url":"https://github.com/%s/pull/%d",
+			"state":"open","merged":false,"updated_at":"2026-11-05T07:15:08Z",
+			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}]`,
+			number, issueKey+" the work", base, number, head, base, base)
+	}
+}
+
+// heardPullRequestEvent records that the delivery intake applied a GitHub pull_request delivery's
+// head a moment ago (applied_deliveries, as the intake records one), so the server on database
+// takes GitHub's events to arrive (delivery.PullRequestEventsArrive) and holds an answer about a
+// commit until a head is written at it. No test server is heard otherwise.
+func heardPullRequestEvent(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into applied_deliveries (delivery_id, effect) values ($1, 'pull_request_head')
+	`, fmt.Sprintf("heard-%s-%d", t.Name(), time.Now().UnixNano())); err != nil {
+		t.Fatalf("record a pull_request delivery the intake applied: %v", err)
 	}
 }
 
@@ -2714,7 +2835,10 @@ func newReadThroughStandIn(t *testing.T, repos ...string) readThroughStandIn {
 	for _, repo := range repos {
 		installed[repo] = true
 	}
-	fake := &commitPullsFake{asked: map[string]int{}}
+	fake := &commitPullsFake{
+		asked: map[string]int{}, forks: map[string]bool{}, names: map[string]string{},
+		gone: map[string]bool{}, commitReads: map[string]int{},
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, r *http.Request) {
 		if !installed[r.PathValue("owner")+"/"+r.PathValue("repo")] {
@@ -2728,9 +2852,8 @@ func newReadThroughStandIn(t *testing.T, repos ...string) readThroughStandIn {
 		w.WriteHeader(http.StatusCreated)
 		fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(pastTheRun).Format(time.RFC3339))
 	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, r.PathValue("owner")+"/"+r.PathValue("repo"))
-	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}", fake.serveRepository)
+	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}", fake.serveCommit)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", fake.serveCommitPulls)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", fake.serveCommitList)
 	return readThroughStandIn{
@@ -2755,8 +2878,10 @@ func (s readThroughStandIn) process(t *testing.T, database *store.Store) (http.H
 
 // forgetCommitPullReads rewinds every hold of a read-through of a commit's pull requests to none,
 // in served's process and for every process on its database: server.commitPulls to its zero value,
-// and every commit_pull_reads row deleted. It is what the clock does on its own once every claim's
-// and every settle's span has passed, without the test waiting for it.
+// and every commit_pull_reads row deleted, a held answer's among them. It is what the clock does on
+// its own once every claim's, every settle's and every held answer's span has passed, without the
+// test waiting for it. writeHead is raw SQL that ends no hold: a test that needs a hold ended
+// writes the head with delivery.UpsertPullRequestHead.
 func forgetCommitPullReads(t *testing.T, served *server) {
 	t.Helper()
 	served.commitPulls = delivery.CommitPullReads{}
@@ -2768,11 +2893,11 @@ func forgetCommitPullReads(t *testing.T, served *server) {
 // INFRA-1240 at the surface a reviewer reads. A `before_merge` result is recorded at a commit
 // no pull request carries yet: GitHub names none, so the record's own read-through stores no
 // head row, the check compares with nothing and the result stands at another commit. The pull
-// request is opened at that head a moment later and nothing tells Dispatch — a deployment
-// holding no delivery settings consumes no `pull_request` event at all, the reconcile's head
-// pass only re-reads rows that already exist, and the record's read-through has run once and
-// will not run again — so the read of the results asks GitHub itself, and the result stands
-// at that head.
+// request is opened at that head a moment later and nothing tells Dispatch — this Dispatch has
+// applied no GitHub `pull_request` delivery within the last day, so it takes no event to arrive
+// (delivery.PullRequestEventsArrive), the reconcile's head pass only re-reads rows that already
+// exist, and the record's read-through has run once and will not run again — so the read of the
+// results asks GitHub itself, and the result stands at that head.
 func TestAResultStandsAtItsCommitOnceAPullRequestOpensThere(t *testing.T) {
 	t.Parallel()
 	handler, database, served, fake := readThroughGitHub(t, "acme/widgets")
@@ -2901,12 +3026,7 @@ func TestASupersededResultsCommitIsAskedOfGitHubOnceAndNotAgainWithinTheSpan(t *
 	// which is what it answers for a commit a later push replaced. The cache, rewound to its zero
 	// value, holds no read off, so what keeps the second read from asking is the settling and not
 	// the span.
-	fake.answers(func(repo, _ string) string {
-		return fmt.Sprintf(`[{"number":97,"title":%q,"body":"","html_url":"https://github.com/%s/pull/97",
-			"state":"open","merged":false,"updated_at":"2026-11-05T07:15:08Z",
-			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main"}}]`,
-			issue.Key+" the work", repo, newHeadCommit, repo)
-	})
+	fake.answers(behindPullAt(97, issue.Key, newHeadCommit, ""))
 	forgetCommitPullReads(t, served)
 
 	for _, read := range []struct {
@@ -2959,14 +3079,14 @@ func TestAPullRequestOpenedAtASettledCommitIsSeenOnceTheSpanEnds(t *testing.T) {
 	pushedPast := func(repo string) string {
 		return fmt.Sprintf(`{"number":97,"title":%q,"body":"","html_url":"https://github.com/%s/pull/97",
 			"state":"open","merged":false,"updated_at":"2026-11-05T07:15:08Z",
-			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main"}}`,
-			issue.Key+" the work", repo, newHeadCommit, repo)
+			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}`,
+			issue.Key+" the work", repo, newHeadCommit, repo, repo)
 	}
 	openedAtTheCommit := func(repo, sha string) string {
 		return fmt.Sprintf(`{"number":98,"title":%q,"body":"","html_url":"https://github.com/%s/pull/98",
 			"state":"open","merged":false,"updated_at":"2026-11-05T07:15:08Z",
-			"head":{"ref":"legion/y","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main"}}`,
-			issue.Key+" the rest", repo, sha, repo)
+			"head":{"ref":"legion/y","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}`,
+			issue.Key+" the rest", repo, sha, repo, repo)
 	}
 
 	// 1. GitHub names the one pull request, whose head is another commit, and the read settles
@@ -2976,8 +3096,8 @@ func TestAPullRequestOpenedAtASettledCommitIsSeenOnceTheSpanEnds(t *testing.T) {
 		"the read that settles the commit", model.CommitOtherCommit, false)
 
 	// 2. The second pull request opens with its head at that commit, and nothing tells Dispatch:
-	// a deployment holding no delivery settings consumes no `pull_request` event, and the
-	// reconcile's head pass only re-reads rows that already exist.
+	// this Dispatch has applied no GitHub `pull_request` delivery within the last day, so the
+	// settle keeps its hour, and the reconcile's head pass only re-reads rows that already exist.
 	fake.answers(func(repo, sha string) string {
 		return "[" + pushedPast(repo) + "," + openedAtTheCommit(repo, sha) + "]"
 	})
@@ -4433,8 +4553,8 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 			return fmt.Sprintf(`[{"number":50,"title":%q,"body":"","html_url":"https://github.com/%s/pull/50",
 				"state":"closed","merged_at":"2026-11-05T07:15:08Z","merge_commit_sha":%q,
 				"updated_at":"2026-11-05T07:15:08Z",
-				"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"integration/x"}}]`,
-				issue.Key+" the work", repo, baseMergeCommit, headCommit, repo)
+				"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"integration/x","repo":{"full_name":%q}}}]`,
+				issue.Key+" the work", repo, baseMergeCommit, headCommit, repo, repo)
 		})
 		github.answersCompare(func(base, head string) string {
 			if (base == "integration/x" && head == integrationCommit) || (base == "main" && head == mergeCommit) {
