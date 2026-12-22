@@ -76,7 +76,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
+	planmodel "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -304,7 +304,7 @@ const tasksRigLoadSettle = time.Millisecond
 // lists its needs in attests too, and its testers and reviewers attest the work they join.
 func (r *tasksRig) planText(p tasksPlan) string {
 	var text strings.Builder
-	roles := plan.BuiltinRoles()
+	roles := planmodel.BuiltinRoles()
 	for _, task := range p.order {
 		attributes := ""
 		if refs := p.needs[task]; len(refs) > 0 {
@@ -315,8 +315,8 @@ func (r *tasksRig) planText(p tasksPlan) string {
 			list := strings.Join(named, " ")
 			attributes = ` needs="` + list + `"`
 			if !slices.ContainsFunc(strings.Fields(p.steps[task]), func(word string) bool {
-				role, _, _ := strings.Cut(strings.TrimPrefix(word, plan.JoinMark), ":")
-				return roles[role].Type == plan.TypeImplementation
+				role, _, _ := strings.Cut(strings.TrimPrefix(word, planmodel.JoinMark), ":")
+				return roles[role].Type == planmodel.TypeImplementation
 			}) {
 				attributes += ` attests="` + list + `"`
 			}
