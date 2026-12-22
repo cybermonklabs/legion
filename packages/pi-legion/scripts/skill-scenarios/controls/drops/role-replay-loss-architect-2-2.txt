@@ -1,0 +1,1 @@
+- **No requirement of your own.** Only a version of the root's spec that the person approves adds or removes a requirement. The approval of the architect above you does not, nor does an agreement in a comment or a message.

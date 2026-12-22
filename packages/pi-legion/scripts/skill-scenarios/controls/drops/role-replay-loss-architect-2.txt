@@ -1,0 +1,1 @@
+- **A stable spec.** A decision stays made. Measurements and progress stay out of the spec. The person approves each statement of The Spec that the work adds or changes, so it goes in the spec.

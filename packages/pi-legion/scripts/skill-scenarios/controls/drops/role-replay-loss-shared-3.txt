@@ -1,0 +1,1 @@
+- **Either outcome ends a wait.** Wait for a Job, run or check to end either way: a wait for success sits out its timeout. At each wake, read again what no event brings (a reply, your Job's state) and act on it.

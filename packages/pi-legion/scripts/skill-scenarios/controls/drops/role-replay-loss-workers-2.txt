@@ -1,0 +1,1 @@
+   - Give each worker its goal, the workspace, its writable paths and its check commands. Give it also its skills and docs, and the paths of the guides for its part. Give it the comment rule of "In every role", in its words, and the contract census for its change. Verify each factual claim in its brief.
