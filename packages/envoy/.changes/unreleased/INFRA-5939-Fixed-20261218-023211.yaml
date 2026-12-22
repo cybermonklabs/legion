@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A priority's page, and an open row of the priorities table, draw each reference in the
+  description as its title from the first frame, as the editor draws it, so the description no
+  longer rewraps and moves the work table when the editor takes over. The priorities read now
+  carries the title and status of each reference a description cites, read in one batch of at
+  most 256 references for the reader's own access, so the page and the table's closed rows make
+  no read of their own for them; if that batch cannot be read, the listing still answers, without
+  the titles. The status bar above a priority's work keeps one height while the rest of the work
+  loads, and on a phone its legend draws every status's name whole, on as many lines as the names
+  take at the phone's width.
+time: 2026-12-18T02:32:11Z
+custom:
+    Issue: INFRA-5939

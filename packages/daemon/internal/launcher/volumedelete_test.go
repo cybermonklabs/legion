@@ -544,9 +544,9 @@ func TestAShardSwappedForARelativeLinkCrossingAnAbsoluteOneIsSkipped(t *testing.
 // (volumedir.go). The open answers at once instead, the fstat refuses what it opened, and the
 // root is skipped with a line while the rest of the volume is swept.
 //
-// The sweep runs in a goroutine and its answer is waited for with no span of its own
-// (testwait.Receive), so a trimmer which blocks again fails here by name before the test binary's
-// deadline, and a sweep that a loaded host makes slow passes.
+// The sweep runs in a goroutine and its answer is waited for with testwait.Receive, so a trimmer
+// which blocks again fails here by name before the test binary's deadline, and a sweep that a
+// loaded host makes slow passes.
 func TestAFifoWhereACacheRootBelongsIsSkippedAndDoesNotBlockTheSweep(t *testing.T) {
 	t.Parallel()
 	f := newTrimFixture(t, 4)
@@ -684,7 +684,7 @@ func raceSwaps(t *testing.T, victim, target string, enough, tries int, at time.T
 		buildRacedEntry(t, victim, sub, at)
 		swapped := make(chan bool, 1)
 		// The racer's 30 s is part of the claim, not a hang guard: it is how long the racer keeps
-		// swapping (beforeDeadline).
+		// swapping (waitBound).
 		go raceTheSwap(sub, target, time.Now().Add(testwait.Bounded(t, 30*time.Second, time.Second)), swapped)
 		if trial(trials, swapped) {
 			landed++

@@ -400,10 +400,20 @@ the parent's Envoy identity (`subagentSessionCheck` in `@legion/pi-shared/subage
 instance skips its `session_start` and its session switches, so it registers nothing and opens no
 relay subject. Its reply address is its parent's session, found through the sessions each
 top-level instance publishes under `Symbol.for("legion.pi-envoy.envoy-session")`
-(`src/envoy-session.ts`); when none of them is its parent, it has no reply address. The listener
-forwards a role message to no holder that is the message's own source, so a subagent's
-`envoy_publish` to a role its parent holds reaches no session: the subagent reaches its parent
-with a `write` to the parent's `agent://` address.
+(`src/envoy-session.ts`). The host's roster records, for each subagent, the id the main session of
+its tree had when the subagent was spawned or restored (`history.rootSessionId`), and the record
+keeps every id each top-level session has held in the process, so a subagent's reply address is
+the recorded session that has held its root id, under the id it holds now: it follows a `/fork`,
+`/new` or resume of its parent. Only where the roster cannot say (it does not list the subagent,
+gives it no root, or no recorded session has held that root) does its transcript path decide, by
+leading to a transcript a recorded session holds now or held before a switch. Otherwise it has no
+reply address. Oh My Pi can run a subagent
+on a worker thread, by default once nine or more run at once, and a worker thread has a
+`globalThis` of its own, where no top-level instance publishes: a subagent there asks the main
+thread over a `BroadcastChannel`, which answers from its record, and has no reply address if no
+answer comes within two seconds. The listener forwards a role message to no holder that is the
+message's own source, so a subagent's `envoy_publish` to a role its parent holds reaches no
+session: the subagent reaches its parent with a `write` to the parent's `agent://` address.
 
 ## Session identity
 
