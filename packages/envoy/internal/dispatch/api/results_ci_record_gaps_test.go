@@ -195,14 +195,15 @@ func ciLateWorkflowRun(t *testing.T, repo, sha string, suite, runID int64) contr
 	})
 }
 
-// ciLateSuite is GitHub Actions check suite id at sha, completed with one run, as GitHub's
-// check_suite delivery and its REST answer carry it.
+// ciLateSuite is GitHub Actions check suite id at sha, created when its attempt started and
+// completed with one run, as GitHub's check_suite delivery and its REST answer carry it.
 func ciLateSuite(t *testing.T, sha string, id int64) map[string]any {
 	t.Helper()
 	return map[string]any{
 		"id": id, "head_sha": sha, "head_branch": "feature", "status": "completed", "conclusion": "success",
 		"latest_check_runs_count": 1, "pull_requests": []any{},
 		"app":        map[string]any{"id": cieventstest.GitHubActionsApp, "slug": cieventstest.GitHubActionsAppSlug},
+		"created_at": ciAttemptStartedAt,
 		"updated_at": ciTime(t, ciAttemptStartedAt).Add(12 * time.Minute).Format(time.RFC3339),
 	}
 }

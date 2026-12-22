@@ -59,6 +59,10 @@ var Writers = map[string][]string{
 	"internal/dispatch/cievents/workflow_runs.go":        {"ci_workflow_runs"},
 	"internal/dispatch/delivery/ci_event_intake.go":      {"ci_event_held"},
 	"internal/dispatch/delivery/ci_event_intake_gaps.go": {"ci_event_gaps", "ci_event_positions"},
+
+	// The test-support writer records the lane's activation long before a test's facts, which
+	// cievents.LaneControlHandler cannot: it stamps the activation with clock_timestamp().
+	"internal/dispatch/cievents/cieventstest/cieventstest.go": {"ci_lane_controls"},
 }
 
 // write finds each write in a statement: an insert, an update, a delete, a merge, a copy or a

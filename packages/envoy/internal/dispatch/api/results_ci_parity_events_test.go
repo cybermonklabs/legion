@@ -517,7 +517,8 @@ type ciParitySuite struct {
 // ciTwoWorkflowDeliveries are the deliveries GitHub sends for suites at sha, the head of pull
 // request number of acme/widgets, each suite's in turn: its check run's completed check_run, its
 // workflow run's completed workflow_run (attempt 1, event pull_request) and its completed
-// check_suite counting the one run, each listing the pull request.
+// check_suite counting the one run, each listing the pull request. The check_run and check_suite
+// deliveries carry the suite's created_at, its workflow run's start, as GitHub's do.
 func ciTwoWorkflowDeliveries(number int, sha string, suites ...ciParitySuite) []ciParityDelivery {
 	repository := map[string]any{"id": 1296269, "name": "widgets", "full_name": "acme/widgets",
 		"owner": map[string]any{"login": "acme"}, "default_branch": "main"}
@@ -530,7 +531,7 @@ func ciTwoWorkflowDeliveries(number int, sha string, suites ...ciParitySuite) []
 		checkRun := map[string]any{
 			"id": s.checkRun, "name": "test", "head_sha": sha, "status": "completed", "conclusion": s.conclusion,
 			"started_at": stamp(s.startedAt.Add(time.Minute)), "completed_at": stamp(s.startedAt.Add(3 * time.Minute)),
-			"html_url": ciRunURL(s.checkRun), "app": app, "check_suite": map[string]any{"id": s.suite, "head_branch": "feature"},
+			"html_url": ciRunURL(s.checkRun), "app": app, "check_suite": map[string]any{"id": s.suite, "head_branch": "feature", "created_at": stamp(s.startedAt)},
 			"output": map[string]any{"title": nil, "summary": nil}, "pull_requests": pullRequests,
 		}
 		workflowRun := map[string]any{
@@ -540,7 +541,7 @@ func ciTwoWorkflowDeliveries(number int, sha string, suites ...ciParitySuite) []
 		}
 		checkSuite := map[string]any{
 			"id": s.suite, "head_sha": sha, "head_branch": "feature", "status": "completed", "conclusion": s.conclusion,
-			"latest_check_runs_count": 1, "app": app, "updated_at": stamp(s.startedAt.Add(6 * time.Minute)), "pull_requests": pullRequests,
+			"latest_check_runs_count": 1, "app": app, "created_at": stamp(s.startedAt), "updated_at": stamp(s.startedAt.Add(6 * time.Minute)), "pull_requests": pullRequests,
 		}
 		deliveries = append(deliveries,
 			ciParityDelivery{"check_run", map[string]any{"action": "completed", "check_run": checkRun, "repository": repository}},

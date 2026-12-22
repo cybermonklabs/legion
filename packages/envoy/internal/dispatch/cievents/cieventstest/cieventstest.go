@@ -5,12 +5,19 @@
 // reader of the record (the results routes, the check states settler, the merge bot gate, the merge
 // window) seeds the record through it rather than writing the record's tables by hand, so the rows
 // are the ones the handlers write.
+//
+// The record reads a head whole only on an active CI lane, and only from facts whose GitHub source
+// time is more than five minutes after the lane's latest activation (cievents' lanestart.go). So New
+// records an activation long before any time a test writes (ActivateLongAgo), where the database
+// holds no control of the lane, and each check_run and check_suite delivery the Writer writes carries
+// its suite's created_at, as GitHub's do, at or before the suite's first run's start.
 package cieventstest
 
 import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -69,17 +76,61 @@ type Suite struct {
 	NoWorkflowRun bool
 }
 
-// Writer writes deliveries into pool's record, each at the next stream sequence.
+// Writer writes deliveries into pool's record, each at the next stream sequence. It keeps the
+// created_at it gave each suite (createdAt).
 type Writer struct {
-	t    testing.TB
-	pool *store.Pool
-	seq  atomic.Uint64
-	now  time.Time
+	t       testing.TB
+	pool    *store.Pool
+	seq     atomic.Uint64
+	now     time.Time
+	mu      sync.Mutex
+	created map[suiteKey]time.Time
 }
 
-// New is a Writer of pool's record. Its clock starts an hour before the test.
+// suiteKey is one check suite of one head.
+type suiteKey struct {
+	repo, sha string
+	id        int64
+}
+
+// New is a Writer of pool's record, on a lane activated long ago (ActivateLongAgo). Its clock
+// starts an hour before the test.
 func New(t testing.TB, pool *store.Pool) *Writer {
-	return &Writer{t: t, pool: pool, now: time.Now().UTC().Add(-time.Hour).Truncate(time.Second)}
+	ActivateLongAgo(t, pool)
+	return &Writer{t: t, pool: pool, now: time.Now().UTC().Add(-time.Hour).Truncate(time.Second), created: map[suiteKey]time.Time{}}
+}
+
+// LaneActivatedAt is the time of the activation ActivateLongAgo records: before every GitHub time a
+// test writes.
+var LaneActivatedAt = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// ActivateLongAgo records an activation of the CI lane, generation 1, at LaneActivatedAt, in pool's
+// database where ci_lane_controls holds no row, as the intake writes one
+// (cievents.LaneControlHandler) but for its time, which the handler takes from the database's clock.
+// A database whose lane a test already activated or suspended keeps its controls as they are, and a
+// second call writes nothing.
+func ActivateLongAgo(t testing.TB, pool *store.Pool) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
+		select 1, 'activate', 'cieventstest-long-ago', 'cieventstest', $1, 0, 0, 'lane-control:1:cieventstest-long-ago', '{}'
+		where not exists (select 1 from ci_lane_controls)
+		on conflict do nothing`, LaneActivatedAt); err != nil {
+		t.Fatalf("cieventstest: record the CI lane's activation: %v", err)
+	}
+}
+
+// createdAt is the created_at of suite id of repo at sha as GitHub's deliveries carry it: the
+// earliest of start and each time the Writer gave the suite before, so it is at or before the start
+// of each run and attempt written of it.
+func (w *Writer) createdAt(repo, sha string, id int64, start time.Time) time.Time {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	key := suiteKey{strings.ToLower(repo), sha, id}
+	if held, ok := w.created[key]; ok && held.Before(start) {
+		return held
+	}
+	w.created[key] = start
+	return start
 }
 
 // Runs writes each of runs as its check_run delivery, in one batch.
@@ -95,7 +146,9 @@ func (w *Writer) Runs(runs ...Run) {
 }
 
 // RunObjects writes each of objects, check runs as GitHub's REST answer or delivery carries them,
-// as its check_run delivery of repo, its head_sha set to sha, in one batch.
+// as its check_run delivery of repo, its head_sha set to sha, in one batch. An object whose
+// check_suite carries no created_at gets its suite's (createdAt), at or before its started_at, else
+// the Writer's clock.
 func (w *Writer) RunObjects(repo, sha string, objects ...map[string]any) {
 	w.t.Helper()
 	raws := make([]cievents.Raw, 0, len(objects))
@@ -105,6 +158,21 @@ func (w *Writer) RunObjects(repo, sha string, objects ...map[string]any) {
 			run[key] = value
 		}
 		run["head_sha"] = sha
+		listed, _ := run["check_suite"].(map[string]any)
+		if _, carried := listed["created_at"]; !carried {
+			start := w.now
+			if text, ok := run["started_at"].(string); ok {
+				if at, err := time.Parse(time.RFC3339, text); err == nil && at.Before(start) {
+					start = at
+				}
+			}
+			suite := make(map[string]any, len(listed)+1)
+			for key, value := range listed {
+				suite[key] = value
+			}
+			suite["created_at"] = stamp(w.createdAt(repo, sha, numberOf(listed["id"]), start))
+			run["check_suite"] = suite
+		}
 		action := "completed"
 		if status, _ := run["status"].(string); status != "" && status != "completed" {
 			action = "created"
@@ -162,6 +230,7 @@ func (w *Writer) Suite(s Suite) {
 		"check_suite": map[string]any{
 			"id": s.ID, "head_sha": s.SHA, "head_branch": "feature", "status": "completed", "conclusion": "success",
 			"latest_check_runs_count": s.Count, "app": map[string]any{"id": app, "slug": slug},
+			"created_at": stamp(w.createdAt(s.Repo, s.SHA, s.ID, startOf(1))),
 			"updated_at": stamp(newest.Add(2 * time.Minute)), "pull_requests": []any{},
 		},
 	}))
@@ -248,8 +317,9 @@ func (w *Writer) runObject(run Run) map[string]any {
 	if status == "completed" {
 		object["completed_at"] = stamp(completed)
 	}
+	object["check_suite"] = map[string]any{"created_at": stamp(w.createdAt(run.Repo, run.SHA, run.SuiteID, started))}
 	if run.SuiteID != 0 {
-		object["check_suite"] = map[string]any{"id": run.SuiteID}
+		object["check_suite"].(map[string]any)["id"] = run.SuiteID
 	}
 	return object
 }
@@ -350,4 +420,21 @@ func nullable(text string) any {
 		return nil
 	}
 	return text
+}
+
+// numberOf is an id as a check run object carries it, decoded from JSON or written by a test; 0
+// where it is none of those.
+func numberOf(value any) int64 {
+	switch v := value.(type) {
+	case int64:
+		return v
+	case int:
+		return int64(v)
+	case float64:
+		return int64(v)
+	case json.Number:
+		n, _ := v.Int64()
+		return n
+	}
+	return 0
 }

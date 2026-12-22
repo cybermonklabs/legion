@@ -227,6 +227,7 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	r.ciRecords = r.bus.makeCIBucket(t, statesRecordLifetime)
 	r.listener = startStatesListener(t, natsURL, evidence)
 	r.dispatch = startStatesDispatch(t, root, natsURL, r.github.url, evidence)
+	activateCILaneLongAgo(t, r.dispatch.database)
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}

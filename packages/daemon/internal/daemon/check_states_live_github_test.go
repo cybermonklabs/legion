@@ -685,12 +685,12 @@ const statesWorkflowPath = ".github/workflows/ci.yaml"
 
 // statesSuiteObject is the check suite of run at head, on branch, as a read of it or a listing of
 // the head's suites answers it, and as a check_suite webhook carries it: GitHub Actions' suite of
-// the one run, in the run's status, counting it.
+// the one run, created at the run's start, in the run's status, counting it.
 func statesSuiteObject(head, branch string, run statesRun) map[string]any {
 	object := map[string]any{
 		"id": run.suiteID(), "head_sha": head, "head_branch": branch, "status": run.status, "conclusion": nil,
 		"latest_check_runs_count": 1, "app": map[string]any{"id": 15368, "slug": "github-actions"},
-		"updated_at": run.updatedAt().UTC().Format(time.RFC3339), "pull_requests": []any{},
+		"created_at": run.startedAt.UTC().Format(time.RFC3339), "updated_at": run.updatedAt().UTC().Format(time.RFC3339), "pull_requests": []any{},
 		"repository": statesRepository(liveRepo),
 	}
 	if run.conclusion != "" {

@@ -234,9 +234,12 @@ func pullRequestHook(action string, pull statesPull, before string) map[string]a
 }
 
 // checkRunHook is the check_run delivery of action for run at pull's head, as GitHub Actions'
-// check run of a pull request's job is sent: it lists the pull request, which keys the record.
+// check run of a pull request's job is sent: it lists the pull request, which keys the record, and
+// its check_suite carries the suite's created_at, the run's start, as a delivery's does and a
+// listing's does not.
 func checkRunHook(action string, pull statesPull, head string, run statesRun) map[string]any {
 	object := statesRunObject(head, run)
+	object["check_suite"].(map[string]any)["created_at"] = run.startedAt.UTC().Format(time.RFC3339)
 	object["pull_requests"] = []any{map[string]any{
 		"number": pull.number,
 		"head":   map[string]any{"ref": pull.branch, "sha": head},
