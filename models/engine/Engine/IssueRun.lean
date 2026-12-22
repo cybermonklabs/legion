@@ -40,11 +40,11 @@ private theorem observationOrOutcome {budget deadline : Nat} {before after : Iss
     (afterOpen : ¬ after.resolved) :
     ∃ epoch event, after.window = before.window.observe epoch event := by
   cases step with
-  | observe s epoch event => exact ⟨epoch, event, rfl⟩
+  | observe epoch event => exact ⟨epoch, event, rfl⟩
   | finish => exact (afterOpen (Or.inl rfl)).elim
   | stop => exact (afterOpen (Or.inr (Or.inr rfl))).elim
   | openAsk => exact (afterOpen (Or.inr (Or.inl rfl))).elim
-  | answerAsk s openAsk => exact (beforeOpen (Or.inr (Or.inl openAsk))).elim
+  | answerAsk openAsk => exact (beforeOpen (Or.inr (Or.inl openAsk))).elim
 
 theorem unresolvedRunUsesChargedCounter {budget deadline : Nat} (run : IssueRun budget deadline) :
     ObservedBeforeResolution run.monitor := by
