@@ -27,7 +27,6 @@ E2E_ENV = {
     "LEGION_HARNESS_E2E_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)",
 }
 
-# The test executable copied into the credential container has the same build inputs as e2e_test.
 # keep
 E2E_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/cmd/legion",
