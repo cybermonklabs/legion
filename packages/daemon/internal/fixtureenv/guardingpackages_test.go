@@ -17,7 +17,7 @@ import (
 
 // guardingPackages are the packages of this module whose tests must not inherit a Legion pod's
 // environment, so each one's TestMain calls fixtureenv.MustGuard before any test of it runs
-// (docs/testing.md, "A test that starts jj or git inherits no pod's environment"). A package joins
+// (docs/testing/a-test-that-starts-jj-or-git-inherits-no-pods-environment.md, "A test that starts jj or git inherits no pod's environment"). A package joins
 // the list when a test of it starts git or jj — as child processes, in-process through the code
 // under test, or both: in a Legion issue pod an unguarded one inherits the pod's own
 // LEGION_WORKSPACE, GIT_CONFIG_* and GitHub credential, and the shim's rescue test pushed the
@@ -42,6 +42,7 @@ var guardingPackages = []string{
 	"internal/repocache",
 	"internal/runtime/sandbox",
 	"internal/shim",
+	"internal/workflow",
 	"internal/workspace",
 }
 
@@ -101,18 +102,18 @@ func TestTheGuardCheckSeesTheShapesItRefuses(t *testing.T) {
 		body       string
 		want       string
 	}{
-		{name: "the guard first", body: "\tfixtureenv.MustGuard()\n\tos.Exit(m.Run())\n"},
+		{name: "the guard first", body: "\tfixtureenv.MustGuard()\n\tos.Exit(testwait.Run(m))\n"},
 		{
 			name: "the guard after a helper child's branch",
-			body: "\tif os.Getenv(\"HELPER\") != \"\" {\n\t\tos.Exit(m.Run())\n\t}\n\tfixtureenv.MustGuard()\n\tos.Exit(m.Run())\n",
+			body: "\tif os.Getenv(\"HELPER\") != \"\" {\n\t\tos.Exit(testwait.Run(m))\n\t}\n\tfixtureenv.MustGuard()\n\tos.Exit(testwait.Run(m))\n",
 		},
 		{
 			name: "the guard after a helper child's LookupEnv branch",
-			body: "\tif _, ok := os.LookupEnv(\"HELPER\"); ok {\n\t\tos.Exit(m.Run())\n\t}\n\tfixtureenv.MustGuard()\n\tos.Exit(m.Run())\n",
+			body: "\tif _, ok := os.LookupEnv(\"HELPER\"); ok {\n\t\tos.Exit(testwait.Run(m))\n\t}\n\tfixtureenv.MustGuard()\n\tos.Exit(testwait.Run(m))\n",
 		},
 		{
 			name: "the guard after a loop over the package's helper-child markers",
-			body: "\tfor _, name := range []string{\"HELPER\"} {\n\t\tif os.Getenv(name) != \"\" {\n\t\t\tos.Exit(m.Run())\n\t\t}\n\t}\n\tfixtureenv.MustGuard()\n\tos.Exit(m.Run())\n",
+			body: "\tfor _, name := range []string{\"HELPER\"} {\n\t\tif os.Getenv(name) != \"\" {\n\t\t\tos.Exit(testwait.Run(m))\n\t\t}\n\t}\n\tfixtureenv.MustGuard()\n\tos.Exit(testwait.Run(m))\n",
 		},
 		{
 			name: "no guard at all",

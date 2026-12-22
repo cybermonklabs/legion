@@ -17,14 +17,12 @@
 --
 -- It is built `concurrently`, outside the runner's transaction: a plain build would hold SHARE on
 -- document_blocks, which blocks every write, for the length of a read of the table. A concurrent
--- build takes SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits on, and the census
--- exempts it from its table size limit on that ground (pgmigrate's concurrentIndex), while no
--- earlier pending migration runs a DO block: it sorts before versions the release before it
--- applied, so that release's deployments hold it pending with this release's other backfill
--- indexes alone (store's TestCensusAdmitsTheBackfillIndexes). The columns it names come with
+-- build takes SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits on.
+-- Its columns come with
 -- 20261109022248, which sorts before it. A failed build leaves an INVALID index of this name, which
 -- the runner drops with DROP INDEX CONCURRENTLY and builds again on the next attempt. It is a
 -- performance index: no constraint and no later migration depends on it.
+-- replaces: 20261119020900_document_blocks_naming_no_node.up.sql sha256:185bfa4b16df181f89b05275bbc8ea65f5924e7e03343490bc84912091de7229
 create index concurrently if not exists document_blocks_naming_no_node
     on document_blocks (node_id)
     where node_kind is null and octet_length(node_id) <= 1024;

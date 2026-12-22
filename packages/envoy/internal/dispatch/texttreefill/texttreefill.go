@@ -3,15 +3,17 @@
 // the build that served before it, and the two newest table versions as well while the build
 // before it is not known (retainBoundQuery).
 //
-// Every path of the server that stores a text stores that text's display tree beside it
-// (api/text_trees.go, docs/ledger.go, architecture/importer.go), so a read of it copies the stored
-// bytes instead of reading the markdown again. Three sets of texts have no row even so: the ones
+// Every path of the server that stores a text but a document version stores that text's display
+// tree beside it (api/text_trees.go, architecture/importer.go), so a read of it copies the stored
+// bytes instead of reading the markdown again. Four sets of texts have no row even so: the ones
 // written before their path stored trees; the lens catalogue's, which its migrations and
-// `envoy-dispatch lens-kind-add` write with no tree; and, after a parser change raises
-// pmdoc.DisplayTreeVersion, every text there is, since a stored tree is served only at the version
-// that stored it. A read of one of those still reads the markdown and stores what it read, which
-// is the fallback this pass does not touch; what the pass adds is that no reader has to be the
-// first to open a text for its tree to exist.
+// `envoy-dispatch lens-kind-add` write with no tree; a document's versions, whose write stores no
+// tree (docs/ledger.go); and, after a parser change raises pmdoc.DisplayTreeVersion, every text
+// there is, since a stored tree is served only at the version that stored it. A read of one of
+// those still reads the markdown and stores what it read, which is the fallback this pass does not
+// touch; what the pass adds is that no reader has to be the first to open a text written before
+// the pass's time bound for its tree to exist. A version written after that bound gets its tree
+// from its first display read, or from the pass after the next raise.
 //
 // Each text is stored in the display mode its reader is shown it in (texttrees.ModeOfKind): a
 // comment's, a message's and a broadcast's body in pmdoc.DisplayBody, which drops the HTML
@@ -36,6 +38,7 @@ package texttreefill
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"runtime"
@@ -54,6 +57,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -91,33 +95,24 @@ const fillChunk = 50
 // It is a variable only so a test can make a pass take several batches over a handful of texts.
 var fillBatch = 1000
 
-// retainBatch is how many rows below the retention bound one statement deletes. A version can
-// hold millions of trees and tens of GB of TOAST, and one statement over all of it would hold its
-// locks and transaction, and write its whole share of the write-ahead log, as one. A thousand rows
-// is about 40 MB of tree at production's average. It is a variable only so a test can make the
-// retention take several batches over a handful of rows.
-var retainBatch = 1000
-
-// progressEvery bounds the fill's progress line, and the retention's, to one each 30 s of the
-// pass's time, the keyword fill's bound on its own (textversions' progressEvery).
+// progressEvery bounds the fill's progress line to one each 30 s of the pass's time, the keyword
+// fill's bound on its own (textversions' progressEvery).
 const progressEvery = 30 * time.Second
 
-// The lines the pass logs while it works: the fill's as it begins and as it goes, and the
-// retention's as it goes. pass logs the last line of each.
+// The lines the fill logs while it works: as it begins and as it goes. pass logs the last line.
 const (
-	fillBeganMessage      = "dispatch: display tree fill began"
-	fillProgressMessage   = "dispatch: display tree fill progress"
-	retainProgressMessage = "dispatch: display tree retention progress"
+	fillBeganMessage    = "dispatch: display tree fill began"
+	fillProgressMessage = "dispatch: display tree fill progress"
 )
 
-// pacer is how the fill and the retention spend the database's time: each batch is timed on now,
-// from the moment the rest before it ended, and followed by a rest as long as it ran, so each of
-// them works at most half of the time it runs for, the keyword fill's pace (textversions'
-// filler.rest). A batch of the fill holds at most fillWorkers connections at once, so the fill
-// takes at most that many backends for half of its time, which is one backend's time at two
-// workers; the retention holds one. A batch the database is slow to answer, because it is loaded
-// by anything else, is followed by a rest as long, so under load the pass does less work a second
-// rather than taking more of the database's time. Where it stands goes to logger.
+// pacer is how the fill spends the database's time: each batch is timed on now, from the moment
+// the rest before it ended, and followed by a rest as long as it ran, so it works at most half of
+// the time it runs for, the keyword fill's pace (textversions' filler.rest). A batch holds at most
+// fillWorkers connections at once, so the fill takes at most that many backends for half of its
+// time, which is one backend's time at two workers. A batch the database is slow to answer, because
+// it is loaded by anything else, is followed by a rest as long, so under load the pass does less
+// work a second rather than taking more of the database's time. Where it stands goes to logger.
+// The retention reads no row and needs no pace (retain).
 type pacer struct {
 	now    func() time.Time
 	rest   func(ctx context.Context, d time.Duration) error
@@ -130,13 +125,14 @@ func newPacer(c clock.Clock, logger *slog.Logger) pacer {
 	return pacer{now: c.Now, rest: c.Sleep, logger: logger}
 }
 
-// The kinds of row that hold a stored text, which is one per write path that stores a tree today:
-// comments and messages (api/comment_create.go, api/messages.go), broadcasts
-// (api/broadcasts.go), asks - the question, each option's label and description, the text of the
-// answer and the reason of the resolution (api/asks.go, api/ask_transitions.go) - document
-// versions (docs/ledger.go), review reasons (api/reviews.go), a result's observed text
-// (api/results.go) and component prose (architecture/importer.go). The first three are bodies,
-// whose trees are stored in the body mode (texttrees.ModeOfKind).
+// The kinds of row that hold a stored text, one per write path: comments and messages
+// (api/comment_create.go, api/messages.go), broadcasts (api/broadcasts.go), asks - the question,
+// each option's label and description, the text of the answer and the reason of the resolution
+// (api/asks.go, api/ask_transitions.go) - document versions (docs/ledger.go), review reasons
+// (api/reviews.go), a result's observed text (api/results.go) and component prose
+// (architecture/importer.go). Each of those writes stores its texts' trees but a document
+// version's, whose tree the first display read of it stores (api/text_trees.go). The first three
+// are bodies, whose trees are stored in the body mode (texttrees.ModeOfKind).
 //
 // The last six are rows of graph_nodes, each named by the kind the graph addresses it by, whose
 // texts are read in the latest mode: a risk, a constraint, a lens, a run of the command bar (an
@@ -172,10 +168,11 @@ const (
 //
 // A row is left out where its text is empty, which has no tree and no row to fill
 // (pmdoc.DisplayJSON), and where it was written at or after the pass's time bound $1
-// (text_tree_rebuild.through): the write that stored such a row stored its tree, and a pass of the
-// release before that moved the bound down stored every row it passed. Components carry no time
-// of their own - an import replaces a project's whole set - so their bound is the import's, and
-// their key is a pair.
+// (text_tree_rebuild.through): the write that stored such a row stored its tree - but for a
+// document version, whose write stores none and whose first display read stores it - and a pass
+// of the release before that moved the bound down stored every row it passed. Components carry no
+// time of their own - an import replaces a project's whole set - so their bound is the import's,
+// and their key is a pair.
 type treeSource struct {
 	kind string
 	// columns are what a batch reads of each row: the owner part of its key ('' for every kind
@@ -251,7 +248,7 @@ var treeSources = withTreeStatements([]treeSource{
 	{kind: kindAsk, columns: `'', stored.id::text, stored.question, stored.options, stored.answer, stored.resolution`,
 		from: `asks stored`, filter: `stored.created_at < $1`,
 		key: `stored.id`, after: `stored.id > $2::uuid`, scan: scanAsk},
-	textSource(kindVersion, "artifact_versions", "markdown"),
+	versionSource(),
 	textSource(kindReview, "artifact_reviews", "reason"),
 	textSource(kindResult, "check_results", "observed"),
 	{kind: kindComponent, columns: `stored.project_key, stored.id, stored.prose`,
@@ -273,6 +270,17 @@ var treeSources = withTreeStatements([]treeSource{
 func textSource(kind, table, column string) treeSource {
 	return treeSource{kind: kind, columns: `'', stored.id::text, stored.` + column, from: table + ` stored`,
 		filter: `stored.` + column + ` <> '' and stored.created_at < $1`,
+		key:    `stored.id`, after: `stored.id > $2::uuid`, scan: scanText}
+}
+
+// versionSource is the source of document versions, the one kind whose text this pass reads
+// through the accessor: a version is one that holds document text (versions.IsDocument) of more
+// than no bytes (versions.DocumentSizeOf), which reads the row's size and not its text, and its
+// text is read with versions.TextOf, which answers a whole row's and a delta row's alike. It is
+// keyed and timed as textSource's sources are.
+func versionSource() treeSource {
+	return treeSource{kind: kindVersion, columns: `'', stored.id::text, ` + versions.TextOf("stored"), from: `artifact_versions stored`,
+		filter: versions.IsDocument("stored") + ` and ` + versions.DocumentSizeOf("stored") + ` > 0 and stored.created_at < $1`,
 		key:    `stored.id`, after: `stored.id > $2::uuid`, scan: scanText}
 }
 
@@ -385,10 +393,9 @@ func Run(ctx context.Context, pool *store.Pool, leases duty.Leases, commit strin
 
 // pass is one tick: the fill, and then, once the fill of this build's version has finished, the
 // retention. A pass whose fill is unfinished - stopped, failed, or cut short by ctx - leaves every
-// version where it is: the retention's deletes never run over the table beside the fill's inserts,
-// and a version is dropped only once the version this build reads has a tree of every stored text.
-// Every tick after the fill has finished runs the retention, because it is a deploy of another
-// build and not this pass's own work that leaves a version behind.
+// version where it is, and a version is dropped only once the version this build reads has a tree
+// of every stored text. Every tick after the fill has finished runs the retention, because it is a
+// deploy of another build and not this pass's own work that leaves a version behind.
 func pass(ctx context.Context, pool *store.Pool, pace pacer, commit string) {
 	fill, err := pool.TextTrees()
 	if err != nil {
@@ -396,6 +403,21 @@ func pass(ctx context.Context, pool *store.Pool, pace pacer, commit string) {
 		return
 	}
 	version := pmdoc.DisplayTreeVersionNow()
+	// The partition of this build's version is made, and repaired where a newer build's retention
+	// left it detach-pending, before the pass's first store: a store never repairs one
+	// (store.InsertTextTrees), since its FINALIZE waits for every older snapshot in the database.
+	// A repair another process holds the partition key for ends this pass, logged at INFO as an
+	// expected skip: that process repairs the partition, and the next pass tries again.
+	if err := store.EnsureTextTreePartition(ctx, fill, version); err != nil {
+		switch {
+		case ctx.Err() != nil:
+		case errors.Is(err, store.ErrTextTreePartitionRepairBusy):
+			pace.logger.Info("dispatch: display tree fill skipped its pass: another process holds the display tree partition key, repairing the partition of its version", "error", err, "version", version)
+		default:
+			pace.logger.Error("dispatch: display tree fill could not make the partition of its version", "error", err, "version", version)
+		}
+		return
+	}
 	started := pace.now()
 	done, err := fillVersion(ctx, fill, version, pace)
 	if err != nil {
@@ -413,16 +435,15 @@ func pass(ctx context.Context, pool *store.Pool, pace pacer, commit string) {
 	if !done.finished {
 		return
 	}
-	retained, err := retain(ctx, fill, version, commit, pace)
+	retained, err := retain(ctx, fill, version, commit)
 	switch {
 	case err != nil && ctx.Err() == nil:
 		pace.logger.Error("dispatch: display tree retention", "error", err, "version", version,
-			"kept_from", retained.keptFrom, "trees", retained.trees, "batches", retained.batches)
-	case retained.trees > 0 || retained.cursors > 0:
+			"kept_from", retained.keptFrom, "partitions", retained.dropped, "skipped", retained.skipped)
+	case len(retained.dropped) > 0 || len(retained.skipped) > 0 || retained.cursors > 0:
 		pace.logger.Info("dispatch: display tree retention dropped older versions",
-			"version", version, "kept_from", retained.keptFrom, "trees", retained.trees, "cursors", retained.cursors,
-			"batches", retained.batches, "longest_batch_ms", retained.longest.Milliseconds(),
-			"rested_seconds", retained.rested.Seconds())
+			"version", version, "kept_from", retained.keptFrom, "partitions", retained.dropped,
+			"skipped", retained.skipped, "cursors", retained.cursors)
 	}
 }
 
@@ -841,38 +862,25 @@ const retainBoundQuery = `
 	  then fallback.version end)
 	  from fallback`
 
-// retainBatchQuery deletes at most $2 rows of the versions below $1: the first rows the version
-// index holds below that bound, lowest version first, by their row addresses. The order by keeps
-// the read on that index, whose rows of one version are together; a sequential scan stopped at $2
-// rows, which the limit could make look as cheap, would read again on every batch the heap pages
-// the batches before it had emptied.
-const retainBatchQuery = `
-	delete from text_trees
-	 where ctid = any(array(select ctid from text_trees where version < $1 order by version limit $2))`
-
-// retainCursorsQuery deletes the cursor of each version below $1, once every tree of those
-// versions is gone.
+// retainCursorsQuery deletes the cursor of each version below $1, which no running build reads. A
+// version's rows in the legacy partition stay until the bound passes the legacy partition's upper
+// bound and retention drops it whole.
 const retainCursorsQuery = `delete from text_tree_rebuild where version < $1`
 
-// retained is what one call of retain did: the oldest version it kept, the trees and cursors it
-// deleted, the batches it deleted the trees in, the longest of those batches and how long it rested
-// between them.
+// retained is what one call of retain did: the oldest version it kept, the tables it dropped and
+// the ones whose drop it skipped (store.DropTextTreePartitionsBelow), and the cursors it deleted.
 type retained struct {
-	keptFrom        int
-	trees, cursors  int64
-	batches         int
-	longest, rested time.Duration
+	keptFrom         int
+	dropped, skipped []string
+	cursors          int64
 }
 
-// retain records the builds of unknown version in the fleet (recordUnknownBuilds), and then
-// deletes every tree below the retention bound (retainBoundQuery), in batches of at most
-// retainBatch rows, one statement each, each but the last followed by a rest as long as it ran
-// (pacer), and then the cursors of those versions. It logs at most once each progressEvery while
-// it works (retainProgressMessage). Its first batch's time counts the read of the bound. A stop
-// between two batches leaves the rest for the next pass, whose bound is the same; ctx ending or a
-// rest of pace's that fails ends it with that error.
-func retain(ctx context.Context, fill *store.Pool, version int, commit string, pace pacer) (retained, error) {
-	began := pace.now()
+// retain records the builds of unknown version in the fleet (recordUnknownBuilds), reads the
+// retention bound (retainBoundQuery), drops every partition of text_trees whose versions are all
+// below it (store.DropTextTreePartitionsBelow), which reads none of their rows, and then deletes the
+// cursors of the versions below it. A drop the pass skipped, or a detach it did not finish, is
+// taken up by the next pass, whose bound is the same.
+func retain(ctx context.Context, fill *store.Pool, version int, commit string) (retained, error) {
 	var done retained
 	if err := recordUnknownBuilds(ctx, fill); err != nil {
 		return done, err
@@ -880,32 +888,9 @@ func retain(ctx context.Context, fill *store.Pool, version int, commit string, p
 	if err := fill.QueryRow(ctx, retainBoundQuery, version, commit, store.OwnerLockLegacyWindow.Seconds()).Scan(&done.keptFrom); err != nil {
 		return done, fmt.Errorf("read the oldest display tree version to keep: %w", err)
 	}
-	started, logged := began, began
-	for {
-		tag, err := fill.Exec(ctx, retainBatchQuery, done.keptFrom, retainBatch)
-		if err != nil {
-			return done, fmt.Errorf("drop a batch of the display trees of the versions before %d: %w", done.keptFrom, err)
-		}
-		ended := pace.now()
-		took := ended.Sub(started)
-		done.trees += tag.RowsAffected()
-		done.batches++
-		done.longest = max(done.longest, took)
-		if tag.RowsAffected() < int64(retainBatch) {
-			break
-		}
-		if ended.Sub(logged) >= progressEvery {
-			logged = ended
-			seconds := ended.Sub(began).Seconds()
-			pace.logger.Info(retainProgressMessage, "version", version, "kept_from", done.keptFrom, "trees", done.trees,
-				"batches", done.batches, "seconds", seconds, "trees_per_second", float64(done.trees)/seconds,
-				"rested_seconds", done.rested.Seconds())
-		}
-		if err := pace.rest(ctx, took); err != nil {
-			return done, err
-		}
-		done.rested += took
-		started = pace.now()
+	var err error
+	if done.dropped, done.skipped, err = store.DropTextTreePartitionsBelow(ctx, fill, done.keptFrom); err != nil {
+		return done, fmt.Errorf("drop the display tree partitions below version %d: %w", done.keptFrom, err)
 	}
 	tag, err := fill.Exec(ctx, retainCursorsQuery, done.keptFrom)
 	if err != nil {

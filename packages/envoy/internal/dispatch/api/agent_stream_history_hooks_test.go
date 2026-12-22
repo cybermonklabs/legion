@@ -298,38 +298,3 @@ func TestAgentStreamHistoryDistinguishesNoAnswerFromAnEmptyPageAndRelayFailure(t
 		})
 	}
 }
-
-func TestAgentStreamHistoryFixtureFansOutAndResets(t *testing.T) {
-	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true, agentStream: agentstream.NewMemory()})
-	second := secondHookProcess(t, database)
-	const fixture = "/api/v1/agents/" + plannerSessionID + "/stream/_test/publish?as=history&before="
-	const cursor = "first +/ é"
-	seed := func(cursor, body string) {
-		t.Helper()
-		request := httptest.NewRequest(http.MethodPost, fixture+url.QueryEscape(cursor), strings.NewReader(body))
-		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set("X-Dispatch-User", "alice")
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		if response.Code != http.StatusOK {
-			t.Fatalf("seed history: %d %s", response.Code, response.Body)
-		}
-	}
-	get := func(cursor string) *httptest.ResponseRecorder {
-		return dispatchRequest(t, second.Config.Handler, http.MethodGet, "/api/v1"+agentHistoryPath+"?before="+url.QueryEscape(cursor), nil, "alice")
-	}
-	firstPage := strings.Replace(agentHistoryEmptyPage, `[]`, `[{"text":"first turn"}]`, 1)
-	seed(cursor, firstPage)
-	seed("probe", agentHistoryEmptyPage)
-	requireHistoryPage(t, get(cursor), firstPage)
-	requireHistoryPage(t, get("probe"), agentHistoryEmptyPage)
-	seed(cursor, "")
-	requireHistoryRefusal(t, get(cursor), apicode.AgentHistoryNoAnswer)
-	requireHistoryPage(t, get("probe"), agentHistoryEmptyPage)
-	reset := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, "alice")
-	if reset.Code != http.StatusOK {
-		t.Fatalf("reset fixture history: %d %s", reset.Code, reset.Body)
-	}
-	requireHistoryRefusal(t, get("probe"), apicode.AgentHistoryNoAnswer)
-}

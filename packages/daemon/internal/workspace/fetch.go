@@ -32,22 +32,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 )
 
-// isolatedGitConfig is the configuration Fetch's git reads besides its own and its command line's
-// (isolatedGit): none. Not the system's, not the image user's; and git's `-c`,
-// GIT_CONFIG_PARAMETERS, no process provisioning starts inherits (config.go).
+// Fetch does not use user or system Git configuration for network transfers.
 var isolatedGitConfig = []string{"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}
 
-// isolatedGit is the reusable git command prefix that adds packWindowConfig as `-c` pairs. Cache
-// fetches, issue-clone fills, and the helpers that read or tend either repository use it. That git
-// reads no system file (isolatedGitConfig), so the worker image's /etc/gitconfig does not reach it,
-// its runner removes the role environment's pairs (execRunner.Run), and the repository cache's own
-// configuration may hold none of the four (cacheConfigKeys). The runner's own pins
-// (pinnedGitConfig) reach it too, but they reach every command any NewRunner starts, the daemon's
-// host runners among them, so the four go on this command line instead. git exports the pairs to
-// every git it starts in turn, the index-pack of a clone or a fetch among them. They come before
-// everything a caller adds, and git takes the last value of a key, so a caller's own `-c` of one of
-// them wins: the repository cache's repack keeps repackMemory's. Its capacity is its length, so an
-// append to it copies rather than writing past the shared prefix.
+// These pack limits must reach the Git subprocesses of a transfer even when the worker image's
+// system configuration is disabled. A caller's later -c flags can override them.
 var isolatedGit = func() []string {
 	argv := []string{"git"}
 	for _, pair := range packWindowConfig {
@@ -113,7 +102,10 @@ func (s CacheStream) bound() time.Duration {
 // Source, the cache's bucket (SourceBucket) or its /tar (SourceTar), with why the bucket was not
 // used (TarReason); from the bucket, each pack and index it downloaded and verified (Objects),
 // their bytes and how long the manifest and the downloads took; from /tar, its length and how long
-// it streamed (Bytes, Duration); and how long the history from either took to verify.
+// it streamed (Bytes, Duration); how long the history from either took to verify; and, where /tar
+// vouched for the history it streamed and the clone held exactly that history, the digest it
+// vouched for (VouchedHistory, VerifiedHistoryHeader), so no `git fsck` ran in the pod, or, where
+// the clone held another, both (VouchMissed), so the log says why `git fsck` ran.
 //
 // On a failure StreamCache answers the zero report until it has chosen where the history comes
 // from, and the report as it stood once it has (Source), so its caller can say which and why,
@@ -127,6 +119,8 @@ type StreamReport struct {
 	Bytes          int64
 	Duration       time.Duration
 	VerifyDuration time.Duration
+	VouchedHistory string
+	VouchMissed    string
 }
 
 // bound is the time each clocked stage of the fetch gets once it may start: Bound, or FetchTimeout.
@@ -198,8 +192,9 @@ func StreamCache(ctx context.Context, run Runner, stream CacheStream, gitDir str
 // the cache's token, unpacked (unpackCacheInto) and verified (verifyCache) within the stream's own
 // bound, counted from the stream's end: the stream holds the low-speed bound rather than a clock,
 // and the bucket's attempt held a bound of its own, so neither leaves the verification less than its
-// whole bound. A pack the tar streamed without its index is indexed here. A refusal of the bucket's
-// answer (a 401, another repository) is the fill's failure, as /tar's is.
+// whole bound. A pack the tar streamed without its index is indexed here, and the history /tar
+// vouched for (VerifiedHistoryHeader) is the verification's to take or check. A refusal of the
+// bucket's answer (a 401, another repository) is the fill's failure, as /tar's is.
 func (r *StreamReport) fromCache(ctx context.Context, run Runner, stream CacheStream, gitDir string) error {
 	held, err := holdGitDir(gitDir)
 	if err != nil {
@@ -219,10 +214,13 @@ func (r *StreamReport) fromCache(ctx context.Context, run Runner, stream CacheSt
 		return fmt.Errorf("remove what the repository cache's bucket filled %s with: %w", gitDir, err)
 	}
 	started := stream.Clock.Now()
-	streamed, err := unpackCacheInto(ctx, run, stream, gitDir)
+	streamed, vouched, err := unpackCacheInto(ctx, run, stream, gitDir)
 	verifying := stream.Clock.Now()
 	if err == nil {
-		err = verifyCache(ctx, run, stream.Clock, stream.Steps, gitDir, verifying.Add(stream.bound()), "cache stream's", stream.bound(), true)
+		r.VouchedHistory, r.VouchMissed, err = verifyCache(ctx, run, stream.Clock, stream.Steps, gitDir, verifying.Add(stream.bound()), "cache stream's", stream.bound(), true, vouched)
+		if r.VouchMissed != "" {
+			r.VouchMissed = vouched + " vouched for, the clone holds " + r.VouchMissed
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("fill the clone from the repository cache %s: %w", stream.URL, err)
@@ -607,20 +605,28 @@ var cacheClient = &http.Client{Transport: &http.Transport{Proxy: nil, ForceAttem
 // CachePoll is how long Fetch waits between two asks of a repository cache that is not ready.
 const CachePoll = 10 * time.Second
 
+// CacheStartTimeout is the share of CacheWaitTimeout a repository cache's pod has to be scheduled
+// and its volume bound before its first fill begins.
+const CacheStartTimeout = 10 * time.Minute
+
 // CacheWaitTimeout bounds Fetch's wait on a repository cache that is not ready: the cache's own
-// first fill, which may take up to CacheFetchTimeout, and 10 minutes for its pod to be scheduled
-// and its volume bound. A pod launched while a large repository's first fill runs waits it out
-// rather than failing its fetch, which the daemon would count as one of its claim's launch
+// first fill, which may take up to CacheFetchTimeout, and CacheStartTimeout for its pod to be
+// scheduled and its volume bound. A pod launched while a large repository's first fill runs waits
+// it out rather than failing its fetch, which the daemon would count as one of its claim's launch
 // failures (launch_failure_limit, 3 by default), so a first fill that finishes within
 // CacheFetchTimeout never ends a claim failed. The cost is that a waiting pod holds its node
 // reservation, and its launch the issue's lifecycle lane, for up to the whole wait. That happens
-// while a first fill runs, and also whenever the cache never becomes ready: a cache in a crash
-// loop (a refused token, GitHub down), one whose pod cannot be scheduled or whose volume does not
-// bind, or a first fill that runs past CacheFetchTimeout and starts again from nothing. Nothing
-// cuts the wait short then (the daemon describes the cache only once the fetch has failed), so
-// each launch spends 130 minutes rather than 40 before its fetch fails, and a claim takes about
-// three times as long to reach its launch_failure_limit.
-const CacheWaitTimeout = CacheFetchTimeout + 10*time.Minute
+// while a first fill runs, and also whenever the cache never becomes ready. The daemon's wait for
+// the pod's launcher (sandbox's awaitRoleLauncher) ends sooner where the pod's disk is new, so its
+// fill can only come from the cache, and the cache has not been ready at any moment of the fill's
+// attempt: once it sees the cache's container failing (a crash loop, on a repository whose object
+// format the cache cannot fetch, say) or its pod failed, or the cache still starting past
+// CacheStartTimeout (its pod not scheduled, or its volume not bound), it gives the pod no more time
+// and gives up at worker_boot_timeout_seconds. Nothing cuts the wait short for a first fill that
+// runs past CacheFetchTimeout and starts again from nothing, so each such launch spends 130 minutes
+// rather than 40 before its fetch fails, and a claim takes about three times as long to reach its
+// launch_failure_limit.
+const CacheWaitTimeout = CacheFetchTimeout + CacheStartTimeout
 
 // FetchBudget is the issue-pod fill's clocked budget: CacheWaitTimeout for a narrowed cache to
 // become ready, then BucketFetchTimeout for the attempt on the cache's bucket (its /packs, its
@@ -734,8 +740,10 @@ func askCache(ctx context.Context, request CacheStream, path string, withToken b
 	return response, nil
 }
 
-// unpackCacheInto streams the repository cache's tar into the clone's existing .git directory.
-func unpackCacheInto(ctx context.Context, run Runner, request CacheStream, gitDir string) (int64, error) {
+// unpackCacheInto streams the repository cache's tar into the clone's existing .git directory, and
+// answers how many bytes it read and the digest of the history the cache vouched for on its answer
+// (VerifiedHistoryHeader), "" where it vouched for none.
+func unpackCacheInto(ctx context.Context, run Runner, request CacheStream, gitDir string) (int64, string, error) {
 	bounded, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stream := &countingReader{window: time.After}
@@ -747,10 +755,10 @@ func unpackCacheInto(ctx context.Context, run Runner, request CacheStream, gitDi
 	// A request the cache refuses or does not answer fails outside the issue's volume. What the
 	// answer streams is written to the volume, so a failure from there on is not.
 	if err != nil {
-		return 0, OutsideVolume(stream.stalledBy(err))
+		return 0, "", OutsideVolume(stream.stalledBy(err))
 	}
 	if response.StatusCode != http.StatusOK {
-		return 0, OutsideVolume(fmt.Errorf("GET %s answered %s", response.Request.URL, response.Status))
+		return 0, "", OutsideVolume(fmt.Errorf("GET %s answered %s", response.Request.URL, response.Status))
 	}
 	stream.reader = response.Body
 	archive := tar.NewReader(stream)
@@ -760,16 +768,16 @@ func unpackCacheInto(ctx context.Context, run Runner, request CacheStream, gitDi
 			break
 		}
 		if err != nil {
-			return 0, fmt.Errorf("read the repository cache's tar: %w", err)
+			return 0, "", fmt.Errorf("read the repository cache's tar: %w", err)
 		}
 		if err := unpackEntry(gitDir, header, archive); err != nil {
-			return 0, err
+			return 0, "", err
 		}
 	}
 	if _, err := io.Copy(io.Discard, stream); err != nil {
-		return 0, fmt.Errorf("read the repository cache's tar: %w", err)
+		return 0, "", fmt.Errorf("read the repository cache's tar: %w", err)
 	}
-	return stream.read.Load(), nil
+	return stream.read.Load(), strings.TrimSpace(response.Header.Get(VerifiedHistoryHeader)), nil
 }
 
 // verifyCache holds the history the cache's tar, or its bucket, filled a clone's .git directory
@@ -792,7 +800,7 @@ func unpackCacheInto(ctx context.Context, run Runner, request CacheStream, gitDi
 // not hash the objects again; the cache pod's volume; and whoever answers at the cache's address,
 // since the bearer token proves the pod to the cache and nothing proves the cache to the pod. The
 // daemon checks the cache's Service is the cache's own before it tells a pod the address, once
-// (docs/kubernetes.md "The repository cache"). A pack and an index from the bucket are the cache's
+// (docs/kubernetes/the-repository-cache.md "The repository cache"). A pack and an index from the bucket are the cache's
 // files too, each held to the SHA-256 the cache sent over that same channel before it reaches here
 // (downloadObject), so the bucket adds no writer to that list. Rehashing in every pod caught a fault
 // in any of those; it costs minutes of CPU per gigabyte in every pod instead — on one deployment's
@@ -811,15 +819,26 @@ func unpackCacheInto(ctx context.Context, run Runner, request CacheStream, gitDi
 // no object missing, so it is no history that is not whole: it fails naming the bound
 // (errHistoryCheckRanOut), with none of git's words. The packs' check and the history's are two
 // steps on steps, pack-check and history-check.
-func verifyCache(ctx context.Context, run Runner, clock Clock, steps Steps, gitDir string, deadline time.Time, whose string, bound time.Duration, indexHere bool) error {
+//
+// Where the cache vouched for the history it streamed (vouched, the digest its answer carried in
+// VerifiedHistoryHeader), and the clone, once its packs verify, holds exactly that history (the
+// same refs byte for byte and the same packs and indexes, by the checksums pack-check just held
+// them to: HistoryOf, HistoryDigest), the cache's check of that history is this one's, and no
+// `git fsck` runs: verifyCache answers that digest. The cache ran that check on a repository of
+// exactly the files its /tar streams (repocache's verifyHistory), and taking its word adds no writer
+// to the list above, since whoever answers at the cache's address already names every object the
+// clone reads. A clone holding any other history (a ref or a pack more, fewer or other), and an
+// answer that vouched for none, are checked here with `git fsck`; where the cache vouched for one,
+// verifyCache answers too what the clone held instead (missed), for its caller's log.
+func verifyCache(ctx context.Context, run Runner, clock Clock, steps Steps, gitDir string, deadline time.Time, whose string, bound time.Duration, indexHere bool, vouched string) (taken, missed string, err error) {
 	steps.Begin("pack-check")
 	packDir := filepath.Join(gitDir, "objects", "pack")
 	// A missing or unreadable pack directory contributes no pack, but never skips
 	// the repository format and history checks below.
 	entries, _ := os.ReadDir(packDir)
-	hash, err := objectHash(ctx, run, gitDir)
+	hash, err := ObjectHash(ctx, run, gitDir)
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	for _, entry := range entries {
 		name := entry.Name()
@@ -830,41 +849,67 @@ func verifyCache(ctx context.Context, run Runner, clock Clock, steps Steps, gitD
 		index := strings.TrimSuffix(pack, ".pack") + ".idx"
 		indexed, err := pathExists(index)
 		if err != nil {
-			return err
+			return "", "", err
 		}
 		if indexed {
 			if err := packChecksums(pack, index, hash); err != nil {
-				return fmt.Errorf("the repository cache's pack %s, which does not verify: %w", name, err)
+				return "", "", fmt.Errorf("the repository cache's pack %s, which does not verify: %w", name, err)
 			}
 			continue
 		}
 		if !indexHere {
-			return fmt.Errorf("the repository cache's pack %s came without its index, which this fill does not write", name)
+			return "", "", fmt.Errorf("the repository cache's pack %s came without its index, which this fill does not write", name)
 		}
 		left, err := remaining(clock, deadline, whose, bound, "indexing the repository cache's pack "+name)
 		if err != nil {
-			return err
+			return "", "", err
 		}
 		if _, err := CacheGitWithin(ctx, run, gitDir, left, "index-pack", pack); err != nil {
-			return fmt.Errorf("the repository cache's pack %s, which does not verify: %w", name, err)
+			return "", "", fmt.Errorf("the repository cache's pack %s, which does not verify: %w", name, err)
 		}
 	}
 	steps.Begin("history-check")
 	left, err := remaining(clock, deadline, whose, bound, "checking the repository cache's history is whole")
 	if err != nil {
-		return err
+		return "", "", err
+	}
+	if vouched != "" {
+		// A history that cannot be read is no history the cache vouched for: git's check below
+		// reads it and says what is wrong. Neither is one with a ref the digest leaves out, which git
+		// reads all the same. A fill whose context ended, or whose bound ran out, while it read the
+		// history has not checked it.
+		files, err := HistoryOf(gitDir, hash().Size())
+		unlisted, unlistedErr := UnlistedRefs(gitDir)
+		switch held := HistoryDigest(files); {
+		case err != nil:
+			missed = "a history it could not read: " + err.Error()
+		case unlistedErr != nil:
+			missed = "refs it could not read: " + unlistedErr.Error()
+		case len(unlisted) > 0:
+			missed = "refs no digest names: " + strings.Join(unlisted, " ")
+		case held != vouched:
+			missed = held
+		default:
+			if err := ctx.Err(); err != nil {
+				return "", "", err
+			}
+			if _, err := remaining(clock, deadline, whose, bound, "checking the repository cache's history is whole"); err != nil {
+				return "", "", err
+			}
+			return vouched, "", nil
+		}
 	}
 	// The check runs as CacheGitWithin would, but keeps the run's Result: a checked run's error does
 	// not say whether its bound ended it.
 	fsck := slices.Concat(isolatedGit, []string{"--git-dir=" + gitDir, "fsck", "--connectivity-only", "--no-dangling", "--no-progress"})
 	result, err := runCommandTimeout(ctx, run, fsck, isolatedGitConfig, gitDir, left)
 	if err == nil && result.TimedOut {
-		return fmt.Errorf("the %s %s bound %w", whose, bound, errHistoryCheckRanOut)
+		return "", missed, fmt.Errorf("the %s %s bound %w", whose, bound, errHistoryCheckRanOut)
 	}
 	if _, err := checkedResult(fsck, result, err); err != nil {
-		return fmt.Errorf("%w: %w", errHistoryNotWhole, err)
+		return "", missed, fmt.Errorf("%w: %w", errHistoryNotWhole, err)
 	}
-	return nil
+	return "", missed, nil
 }
 
 // errHistoryNotWhole is verifyCache's refusal of a history whose refs reach an object the clone
@@ -880,7 +925,7 @@ var errHistoryNotWhole = errors.New("the repository cache's history is not whole
 // on firefox's history.
 var errHistoryCheckRanOut = errors.New("ran out while checking the repository cache's history is whole")
 
-// objectHash is the hash function the repository at gitDir names its objects with, as git reports
+// ObjectHash is the hash function the repository at gitDir names its objects with, as git reports
 // it (`git rev-parse --show-object-format`). Every checksum a pack and its index carry is that
 // hash's, so its size is how those files end. Today it is always sha1: the fill streams into the
 // .git of a clone it makes with `git init`, StreamCache makes a bare repository with `git init
@@ -888,7 +933,7 @@ var errHistoryCheckRanOut = errors.New("ran out while checking the repository ca
 // refuses any object format but sha1 (cacheConfigKeys), so a SHA-256 cache is refused at its pack's
 // checksum. The sha256 case is for a git whose default format has changed, and reads the same file
 // layout with 32-byte hashes.
-func objectHash(ctx context.Context, run Runner, gitDir string) (func() hash.Hash, error) {
+func ObjectHash(ctx context.Context, run Runner, gitDir string) (func() hash.Hash, error) {
 	named, err := CacheGit(ctx, run, gitDir, "rev-parse", "--show-object-format")
 	if err != nil {
 		return nil, err

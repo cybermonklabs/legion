@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
@@ -27,8 +28,9 @@ Which region?
 )
 
 // useInquiryAsTheWaitingType installs, through the server's path for the store's manifest, a block
-// schema that adds the type `inquiry`, a copy of `ask`, waiting on a person, and clears that
-// property on `ask`. The caller restores the process-wide schema (pmdoctest.UseBlockSchema).
+// schema that adds the type `inquiry`, a copy of `ask`, waiting on a person and a parent of
+// `reading`, and clears that property on `ask`. The caller restores the process-wide schema
+// (pmdoctest.UseBlockSchema).
 func useInquiryAsTheWaitingType(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := t.Context()
@@ -54,10 +56,33 @@ func useInquiryAsTheWaitingType(t *testing.T, database *store.Store) {
 
 		update graph_nodes set attributes = attributes || '{"waits_on_person":false}'::jsonb
 		where kind = 'supertag' and id = 'ask';
+
+		update graph_nodes set attributes = jsonb_set(attributes, '{parents}', coalesce(attributes->'parents', '[]'::jsonb) || '["inquiry"]'::jsonb)
+		where kind = 'supertag' and id = 'reading';
 	`); err != nil {
 		t.Fatalf("flag inquiry and clear ask in the store's block schema: %v", err)
 	}
 	if err := schemanodes.InstallFromStore(ctx, database.Pool); err != nil {
 		t.Fatalf("install the store's block schema: %v", err)
 	}
+}
+
+// specHead is the spec the restore tests below start from, with no block that waits on a person.
+const specHead = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n"
+
+// inquiry is inquiryBlock under the block id id.
+func inquiry(id string) string { return strings.Replace(inquiryBlock, "#q1", "#"+id, 1) }
+
+// sourceless gives the spec an answered block of typ, which the release before's agent then
+// drops, and points its ask's row at z5, a block no version of the spec held. It answers z5, the
+// block's wording and the ask's id.
+func sourceless(t *testing.T, issue *restoreIssue, typ string) (string, string, string) {
+	t.Helper()
+	issue.replaceAsPerson(issue.spec, specHead+"\n"+strings.Replace(inquiry("q5"), ":::inquiry{", ":::"+typ+"{", 1))
+	held := issue.answer(issue.spec, "q5", "REST.")
+	issue.replace(issue.spec, specHead)
+	if _, err := issue.database.Pool.Exec(t.Context(), `update asks set block_id = 'z5' where id = $1`, held); err != nil {
+		t.Fatalf("point the row of q5 at a block no version held: %v", err)
+	}
+	return "z5", "Which transport?", held
 }

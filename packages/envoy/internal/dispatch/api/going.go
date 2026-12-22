@@ -109,14 +109,14 @@ type goingEvent struct {
 }
 
 // goingRunState is what a reader needs to decide whether a stream is over: the sequence of the
-// run's one terminal frame, 0 while the run has stored none, whether it is past its ends_at,
-// after which a run that stored none is ended by whoever reads it, and whether it is withdrawn,
-// after which a reader is written goingWithdrawal's frame and nothing else. The terminal frame is
-// a sequence and not a bool because a reader ends its stream on having been written that frame
-// and not on the run having stored one: a terminal frame committed between a reader's read of
-// the frames and its read of this state would otherwise close a stream that never carried it.
-// The going_events_terminal index holds that there is at most one such frame, so one sequence
-// says all of it.
+// run's one terminal frame, 0 while the run has stored none, whether it is past its ends_at by
+// goingRunEndingGrace, after which a run that stored none is ended by whoever reads it, and
+// whether it is withdrawn, after which a reader is written goingWithdrawal's frame and nothing
+// else. The terminal frame is a sequence and not a bool because a reader ends its stream on having
+// been written that frame and not on the run having stored one: a terminal frame committed between
+// a reader's read of the frames and its read of this state would otherwise close a stream that
+// never carried it. The going_events_terminal index holds that there is at most one such frame, so
+// one sequence says all of it.
 type goingRunState struct {
 	Terminal     int
 	PastDeadline bool
@@ -144,7 +144,8 @@ type goingRunState struct {
 // The insert is made in a transaction of the shared pool rather than as bare statements, because
 // the POST that calls it is a keyed write: the commit step marks the request's Idempotency-Key
 // committed with the write itself, which is what answers a repeat after a crash KEY_COMMITTED
-// rather than recording the question a second time (keyed_write_guard_test.go).
+// rather than recording the question a second time (the code-rule analyzer keyedwrite,
+// internal/lint/keyedwrite, holds a keyed route to that).
 func (s *server) recordGoingRequest(ctx context.Context, author model.Actor, project, words string) (goingRequest, error) {
 	run := graphstore.Interaction{Author: author.Recorded(), Project: project, Words: words}
 	stored, err := json.Marshal(run.Author)
@@ -444,11 +445,28 @@ const goingEventsAfter = `
 	where request_id = $1::uuid and sequence > $2
 	order by sequence`
 
+// goingRunEndingGrace is how long after its ends_at a run that stored no ending has to store its own
+// before a reader or the sweep ends it ANSWER_DID_NOT_ARRIVE: the run's deadline is judged on the
+// server's clock, which can end it SERVER_BUSY, and the reader's on the database's, so a run whose
+// own ending, written in the moment its deadline passes, is stored within the grace is read with
+// that ending. The grace narrows the race between the run and a reader; it does not end it: where
+// the run's write takes longer, where the two clocks differ by more than the grace, or where a pod
+// of an earlier release reads the run, a reader can still end it first. It is well within
+// goingStreamGrace, so the reader that ends a run still writes that ending.
+const goingRunEndingGrace = time.Second
+
+// goingRunPastGrace is the SQL test that run r's ends_at and goingRunEndingGrace are at or before
+// the cut, a timestamptz expression.
+func goingRunPastGrace(cut string) string {
+	return fmt.Sprintf("%s >= r.ends_at + interval '%d milliseconds'", cut, goingRunEndingGrace.Milliseconds())
+}
+
 // goingRunStateOf reads one run's state, $1 the run and $2 the cut: the sequence of its terminal
-// frame, 0 while it has stored none (graphstore.RunEndingSQL), whether its ends_at is at or before
-// the cut, and whether a post the run gave its model no longer stands (goingWithdrawal), by the one
-// test of that (graphstore.RunWithdrawnSQL), which the graph read of the run's own address reads
-// too. Queued beside goingEventsAfter, for the reason it is named.
+// frame, 0 while it has stored none (graphstore.RunEndingSQL), whether its ends_at and
+// goingRunEndingGrace are at or before the cut, and whether a post the run gave its model no longer
+// stands (goingWithdrawal), by the one test of that (graphstore.RunWithdrawnSQL), which the graph
+// read of the run's own address reads too. Queued beside goingEventsAfter, for the reason it is
+// named.
 //
 // The cut is the moment the deadline is judged against, as sweepGoingRequests's is. Production
 // passes none (nil), so the database's own now(), the clock that writes ends_at, judges; a test
@@ -456,7 +474,7 @@ const goingEventsAfter = `
 // verdict, and no span of wall-clock time does.
 var goingRunStateOf = `
 	select coalesce(` + graphstore.RunEndingSQL("r.id") + `, 0),
-	       coalesce($2::timestamptz, now()) >= r.ends_at,
+	       ` + goingRunPastGrace("coalesce($2::timestamptz, now())") + `,
 	       ` + graphstore.RunWithdrawnSQL("r.id") + `
 	from going_requests r
 	where r.id = $1::uuid`
@@ -555,7 +573,7 @@ func (s *server) goingWithdrawal(ctx context.Context, requestID string, state go
 // body the answerer then leaves out for the run's rune budget is recorded all the same, since
 // only the answerer knows which it kept, and a post two searches of one run both found is two
 // rows, which the verdict reads as one.
-func (s *server) recordGoingPosts(ctx context.Context, requestID string, hits []going.Hit, texts map[string]string) error {
+func (s *server) recordGoingPosts(ctx context.Context, requestID string, hits []going.Hit, texts map[string]going.Body) error {
 	var comments, messages []string
 	for _, hit := range hits {
 		if _, given := texts[hit.Key()]; !given {
@@ -608,24 +626,24 @@ func scanGoingEvent(row pgx.Row) (goingEvent, error) {
 }
 
 // goingOverdueRuns is the sweep's read of the runs it ends, $1 the cut (sweepGoingRequests): every
-// run whose ends_at is at or before the cut with no terminal frame stored
+// run whose ends_at and goingRunEndingGrace are at or before the cut with no terminal frame stored
 // (graphstore.RunEndingSQL), oldest deadline first. Once the sweep runs, going_requests holds
 // about an hour of runs, since the sweep removes a run's rows an hour after it was asked
 // (contracts.GoingRequestTTL, goRunsPastTheHour), so the read is of that hour.
 var goingOverdueRuns = `
 	select r.id::text
 	from going_requests r
-	where r.ends_at <= coalesce($1::timestamptz, now())
+	where ` + goingRunPastGrace("coalesce($1::timestamptz, now())") + `
 	  and ` + graphstore.RunEndingSQL("r.id") + ` is null
 	order by r.ends_at, r.id`
 
 // sweepGoingRequests is the sweep of the runs of the command bar, once a maintenance pass
 // (RunMaintenanceSweep), in two steps.
 //
-// It first ends every run past its ends_at with no terminal frame stored, with the deadline's
-// error (contracts.GoingErrorAnswerDidNotArrive), as it always did (endOverdueGoingRuns). Ending
-// those runs is what nothing else does: the pod that was answering one may have died, and nobody
-// may be reading it.
+// It first ends every run past its ends_at by goingRunEndingGrace with no terminal frame stored,
+// with the deadline's error (contracts.GoingErrorAnswerDidNotArrive), as it always did
+// (endOverdueGoingRuns). Ending those runs is what nothing else does: the pod that was answering
+// one may have died, and nobody may be reading it.
 //
 // Then it takes the runs past contracts.GoingRequestTTL, an hour by the run's created_at
 // (goRunsPastTheHour): a run is readable for one hour, as the release before kept it, and then the

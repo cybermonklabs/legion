@@ -110,14 +110,16 @@ type sessionAnswersV2 struct {
 	SessionID string     `json:"session_id"`
 	From      time.Time  `json:"from"`
 	To        *time.Time `json:"to"`
-	page[model.SessionAnswer]
+	page[displaymodel.SessionAnswerWithTrees]
 }
 
 // listSessionAnswersV2 answers GET /api/v2/agents/{session_id}/answers: the items GET
 // /api/v1/agents/{session_id}/answers reads (sessionanswers.List), over [from, to), one page of
 // them, the page cut at max_chars as /api/v1 cuts its whole list (sessionAnswersWithin).
 func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	session, err := requestSessionID(r)
@@ -138,7 +140,12 @@ func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidQuery, "to must be after from")
 		return
 	}
-	items, err := sessionanswers.List(r.Context(), s.deps.Store.Pool, session, from, query.CommandOutcomes)
+	viewer, err := s.viewerAt(r.Context(), caller)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	items, err := sessionanswers.List(r.Context(), s.deps.Store.Pool, viewer, session, from, query.CommandOutcomes)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -146,10 +153,16 @@ func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 	if query.To != nil {
 		items = slices.DeleteFunc(items, func(item model.SessionAnswer) bool { return !item.At.Before(*query.To) })
 	}
-	answer := sessionAnswersV2{SessionID: session, From: from, To: query.To, page: pageOf(items, query.pageQuery)}
+	paged := pageOf(items, query.pageQuery)
 	if query.MaxChars != nil {
-		answer.Items = sessionAnswersWithin(answer.Items, *query.MaxChars)
+		paged.Items = sessionAnswersWithin(paged.Items, *query.MaxChars)
 	}
+	answer := sessionAnswersV2{SessionID: session, From: from, To: query.To, page: page[displaymodel.SessionAnswerWithTrees]{
+		Items: displaymodel.SessionAnswersWithTrees(paged.Items), Total: paged.Total, Limit: paged.Limit, Offset: paged.Offset,
+	}}
+	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	shapeSessionAnswers(reader, answer.Items)
+	reader.resolve()
 	WriteJSON(w, http.StatusOK, answer)
 }
 
@@ -254,7 +267,7 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"first. The number is read in the project the search is narrowed to where it names one; where it names "+
 	"several, it names that number's issue of each of them; and otherwise it is read in "+
 	"number_project, the project of the page the search was made from, which narrows nothing. A q of plain words "+
-	"matches an item holding any of them, and BM25 weighs a rare word above a common one; a q that writes a \"phrase\", a -word or OR matches what Postgres's websearch_to_tsquery matches, which offers what stands on either side of an OR as alternatives, requires together the words and phrases written side by side without OR, and excludes each -word and -\"phrase\", and "+
+	"matches an item holding any of them, and BM25 weighs a rare word above a common one; a q that writes a \"phrase\", a -word or OR matches what Postgres's websearch_to_tsquery matches, which offers what stands on either side of an OR, in capitals, as alternatives (an or in any other case is a word, as in a sentence), requires together the words and phrases written side by side without OR, and excludes each -word and -\"phrase\", and "+
 	"the answer's query names the forms it read. project=<key>, repeatable, narrows every leg to those projects, with no default "+
 	"project; status= the status of the issue a row belongs to (a row with no issue matches none); author= the "+
 	"actor id that wrote the item a row names; from and to, RFC3339, from inclusive and to exclusive, when that "+

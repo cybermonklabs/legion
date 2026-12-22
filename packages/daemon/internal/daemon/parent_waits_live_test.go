@@ -96,10 +96,9 @@ type parentWaitsLive struct {
 }
 
 // TestParentWaitsLive drives the released-child case's four steps, from the wait to the return.
+//
+//nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it would share, and its steps watch liveSettle's 3 s for what must not happen.
 func TestParentWaitsLive(t *testing.T) {
-	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream
-	// ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it
-	// would share, and its steps watch liveSettle's 3 s for what must not happen.
 	r := newParentWaitsLive(t)
 	r.step("step1-a-root-in-implementing-holds-a-slot-and-its-implementer-is-registered", r.rootHoldsASlot)
 	r.step("step2-a-released-child-moves-the-root-to-awaiting-children-and-its-worker-and-architect-are-told", r.releaseMovesTheRoot)
@@ -330,20 +329,19 @@ func (r *parentWaitsLive) releaseMovesTheRoot() {
 		liveSettle, topic, workflow.AwaitingChildrenNoticeKind)
 }
 
-// Step 3. From the turn it kept, the implementer writes its implement record and reports its
-// completion of the phase the pass ended, as a worker that had not read its message would. The
-// daemon refuses it 409 HANDOFF_NOT_CURRENT_PHASE and records nothing, and the root stays in
+// Step 3. From the turn it kept, the implementer reports its completion of the phase the pass
+// ended, with its implement report, as a worker that had not read its message would. The daemon
+// refuses it 409 HANDOFF_NOT_CURRENT_PHASE and records nothing, and the root stays in
 // awaiting_children with no slot; then the implementer ends its turn.
 func (r *parentWaitsLive) endedPhaseRefused() {
 	t := r.t
-	handoff := r.imp.handoff("implement")
-	status, failure := r.imp.complete("implemented the parent's own part", parentWaitsHead, "", handoff)
+	status, failure := r.imp.complete("implemented the parent's own part", parentWaitsHead, "", r.imp.report("implement"))
 	if status != http.StatusConflict || failure.Code != "HANDOFF_NOT_CURRENT_PHASE" {
-		t.Fatalf("the implementer's completion of implementing at %s naming record %s = %d %s %s, want 409 HANDOFF_NOT_CURRENT_PHASE",
-			parentWaitsHead, handoff, status, failure.Code, failure.Error)
+		t.Fatalf("the implementer's completion of implementing at %s with its report = %d %s %s, want 409 HANDOFF_NOT_CURRENT_PHASE",
+			parentWaitsHead, status, failure.Code, failure.Error)
 	}
-	r.note("drove the implementer's POST /legion/v1/handoff/complete at %s naming its own implement record %s: %d %s — %s",
-		parentWaitsHead, handoff, status, failure.Code, failure.Error)
+	r.note("drove the implementer's POST /legion/v1/handoff/complete at %s with its implement report: %d %s — %s",
+		parentWaitsHead, status, failure.Code, failure.Error)
 	r.imp.endTurn()
 	r.note("drove the implementer's agent_end: its claim is idle")
 	deadline := time.Now().Add(liveSettle)

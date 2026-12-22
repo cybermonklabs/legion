@@ -32,10 +32,9 @@ func TestALostConditionalWriteOnAReplicatedBucketIsTheStoresAnswer(t *testing.T)
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
 	cluster.MoveStreamLeader(t, "KV_"+bucket, 0)
-	revision, err := kv.Put("role", []byte("claim"))
-	if err != nil {
-		t.Fatalf("put the record: %v", err)
-	}
+	// A fixture put, sent until a stream takes it (testnats.PutFixture): the move just above is a
+	// change of the bucket's leader, around which a put can draw no answer at all.
+	revision := testnats.PutFixture(t, "the record", kv.WatchHandle(), "role", []byte("claim"))
 	race := cluster.RaceKeyValue(t, kv.Legacy(), 1)
 	_, lost := race.Update("role", []byte("another claim"), revision)
 	if race.Lost() != 1 {

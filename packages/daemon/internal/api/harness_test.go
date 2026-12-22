@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -35,6 +36,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const (
@@ -60,6 +63,14 @@ var testPromptAgents = []string{"deep-worker", "oracle", "plan-gap-analyst"}
 func testStore(t *testing.T) *store.Store {
 	t.Helper()
 	return testpg.CloneStore(t, "legion_api_test")
+}
+
+func snapshotClaims(ctx context.Context, st *store.Store, project string) ([]supervise.Claim, error) {
+	return testpg.ClaimSnapshot(ctx, st, project)
+}
+
+func snapshotClaimsTx(ctx context.Context, st *store.Store, tx pgx.Tx, project string) ([]supervise.Claim, error) {
+	return testpg.ClaimSnapshotTx(ctx, st, tx, project)
 }
 
 // stillClock is time that never moves: a machine's timers are armed and never fire, so a route
@@ -104,6 +115,7 @@ type testSupervisor struct {
 	// Machine lookup: a test about a route whose read of the record a fact overtakes commits that
 	// fact there, between the route's read and the claim it acts on.
 	beforeCreate, beforeMachine func()
+	onRelease                   func()
 }
 
 // noteRead records one claims read a route made (testSupervisor.read).
@@ -142,27 +154,42 @@ func (s *testSupervisor) Machine(token claim.Token) (*supervise.Machine, bool) {
 	return m, ok
 }
 
-func (s *testSupervisor) Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, bool, error) {
+func (s *testSupervisor) MachineOf(_ context.Context, token claim.Token) (*supervise.Machine, func(), bool, error) {
+	m, ok := s.Machine(token)
+	if !ok {
+		return nil, nil, false, nil
+	}
+	return m, func() {
+		s.mu.Lock()
+		hook := s.onRelease
+		s.mu.Unlock()
+		if hook != nil {
+			hook()
+		}
+	}, true, nil
+}
+
+func (s *testSupervisor) Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, func(), bool, error) {
 	if hook := s.once(&s.beforeCreate); hook != nil {
 		hook()
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if m, ok := s.machines[c.Token]; ok {
-		return m, false, nil
+		return m, func() {}, false, nil
 	}
 	bound, err := s.deps.Store.AdmitClaim(ctx, c)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	c = bound
 	m, err := supervise.NewMachine(s.ctx, s.deps, c)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	s.machines[c.Token] = m
 	s.prompts[c.Token] = rolePrompt
-	return m, true, nil
+	return m, func() {}, true, nil
 }
 
 // restart rebuilds a claim's machine from the store, as a daemon restart re-adopting it does:
@@ -272,9 +299,13 @@ type harness struct {
 	// the claims: the sweep that fills it in production is the daemon's, which this package has
 	// none of.
 	podUpdateRounds *PodUpdateRounds
-	// handoffs is the Dispatch a completion route's harness reads handoff records from
-	// (newHandoffHarness), which writeHandoff fills; nil for a harness serving no completion.
+	// handoffs is the Dispatch a completion route's harness writes handoff records to
+	// (newHandoffHarness), which keeps each record it wrote; nil for a harness serving no completion.
 	handoffs *statusRecorder
+	// completions is the workflow core's runner the harness's server applies a completion through
+	// (Options.Completions), which a test that applies a completion itself applies it through too
+	// (applyCompletion); nil for a harness whose server has none.
+	completions workflowcore.CompletionRunner
 	// serverLog is every line the server's own logger wrote (Options.Log), as text.
 	serverLog *lockedLog
 }
@@ -396,10 +427,36 @@ func newHarnessIn(t *testing.T, relaunchable bool, deployment plan.Deployment) *
 	return h
 }
 
-// serveWith installs a server whose rank asks the harness also answers.
+// serveWith installs a server whose rank asks the harness also answers, and whose completion
+// runner a test applies its own completions through (applyCompletion).
 func (h *harness) serveWith(options Options) {
 	h.rankHandlers = options.Handlers
+	h.completions = options.Completions
 	h.handler = NewServer("127.0.0.1", 8437, options).Handler
+}
+
+// workflowCompletions is the workflow core's runner over engine's writes and records on h's store,
+// as the daemon wires it into Options.Completions.
+func workflowCompletions(h *harness, records record.Store, engine *workflow.Engine) workflowcore.CompletionRunner {
+	return coreRunner(h.store.Pool(), records, engine)
+}
+
+// coreRunner is the workflow core's runner over engine's writes and records on pool. engine raises
+// its own events through the door it was built with (workflowtest.Core), which applies the same core
+// in the fact's transaction.
+func coreRunner(pool *store.Pool, records record.Store, engine *workflow.Engine) workflowcore.CompletionRunner {
+	return workflowcore.Runner(pool, workflowcore.New(records, engine))
+}
+
+// applyCompletion applies fact under key as the completion route applies it (answerCompletion):
+// through h's completion runner (workflowcore.Completion), then handlers, in one fact.
+func (h *harness) applyCompletion(key string, fact intake.HandoffComplete, handlers ...intake.Handler) (intake.Result, error) {
+	h.t.Helper()
+	if h.completions == nil {
+		h.t.Fatal("the harness's server has no completion runner to apply a completion through")
+	}
+	return intake.ApplyFact(context.Background(), h.store.Pool(), "api", key, fact,
+		append([]intake.Handler{workflowcore.Completion(h.completions, key)}, handlers...)...)
 }
 
 // request sends one request through the server's own handler. A nil body sends none; a string is
@@ -480,7 +537,7 @@ func (h *harness) launchAs(tree, issue string, role claim.Role, token claim.Toke
 	if _, err := h.store.OpenTreeLifecycle(h.ctx, testProject, tree, treelifecycle.AuthorityWorkflow); err != nil {
 		h.t.Fatalf("open the lifecycle of %s: %v", tree, err)
 	}
-	m, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
+	m, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
 		Token: token, Project: testProject, Tree: tree, Issue: issue, Role: role, State: supervise.StateQueued,
 	}, "role prompt")
 	if err != nil {
@@ -670,7 +727,7 @@ func (h *harness) openTree(t *testing.T, project, tree string) {
 	if err != nil {
 		t.Fatalf("project token of %s: %v", project, err)
 	}
-	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(context.Background(), h.store.Pool(), "open a tree", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		_, err := record.NewStore().OpenTreeLifecycle(ctx, tx, token, tree, treelifecycle.AuthorityWorkflow)
 		return err
 	}); err != nil {

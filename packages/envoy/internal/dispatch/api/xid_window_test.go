@@ -10,16 +10,16 @@ import (
 
 // The xid window tests (INFRA-636, plan test T1) drive each write route through the real handler
 // on a fixture the size of the load harness's large specs, and judge the transaction the request
-// ran with storetest's xid rig: from the statement that gave the transaction its xid to its
+// ran with xidwindowtest's xid rig: from the statement that gave the transaction its xid to its
 // COMMIT, no statement-free gap over 5 ms, and no more time in gaps than in statements (plan D6).
-// Every measurement declares the shape of the window it shows (storetest.XidShape): the most
+// Every measurement declares the shape of the window it shows (xidwindowtest.XidShape): the most
 // statements that window may hold and what they are, which the rig holds it to in every build -
-// storetest.XidBatchedWindow for a route whose write phase is one queued batch, and
-// storetest.XidWindowOf for one whose window legitimately holds more. A route that runs an
+// xidwindowtest.XidBatchedWindow for a route whose write phase is one queued batch, and
+// xidwindowtest.XidWindowOf for one whose window legitimately holds more. A route that runs an
 // advisory read in its transaction (write advice, the claim's Legion-managed walk) is also held
 // to running none inside the window (refuseAdvisoryReadsInXidWindow): those reads are queries,
 // back to back, which D6 alone would pass. Each request runs under a marked context
-// (storetest.MarkXid), so only the transactions the request itself ran are judged; the server's
+// (xidwindowtest.MarkXid), so only the transactions the request itself ran are judged; the server's
 // background work shares the pool but not the verdict. The server settles documents only after
 // xidFixtureSettlesNothing, past any test's deadline, so no settlement races the measured request,
 // except where a route needs settlement to have run first (the block ask). The fixture itself is
@@ -27,7 +27,7 @@ import (
 //
 // This file, the route window table's (route_xid_window_test.go and the files of its rows),
 // issue_ask_repair_xid_window_test.go and delivery's xid_window_test.go build without the race
-// detector (`//go:build !race`). Under it the rig judges no gap (storetest.XidJudgesGaps) and the
+// detector (`//go:build !race`). Under it the rig judges no gap (xidwindowtest.XidJudgesGaps) and the
 // shape is the same rule in either build, so a race run of these tests proved nothing the plain
 // run does not, at about four times the plain run's cost: this package's api_alone_test and
 // delivery's delivery_alone_test, each by the prefix TestXidWindow, run them alone in the plain

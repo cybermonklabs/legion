@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/procgroup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -45,11 +46,11 @@ const processDirPrefix = "cmdtest-"
 // Main runs the package's tests and then removes every binary they built. A package whose tests
 // call BuildCommand, Build or BuildStamped uses it as its TestMain:
 // func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }.
-func Main(m *testing.M) int { return Run(m.Run) }
+func Main(m *testing.M) int { return Run(func() int { return testwait.Run(m) }) }
 
-// Run is Main for a package whose tests also need another harness's Main, which runs m.Run
-// itself: run runs the package's tests through that Main, and Run makes the directory before it
-// and removes it after, as Main does:
+// Run is Main for a package whose tests also need another harness's Main, which runs the tests
+// itself, through testwait.Run: run runs the package's tests through that Main, and Run makes the
+// directory before it and removes it after, as Main does:
 // func TestMain(m *testing.M) { os.Exit(cmdtest.Run(func() int { return testnats.Main(m) })) }.
 // Before the tests, it removes the directories of builds that this user's ended test processes
 // left behind (removeBuildsOfEndedProcesses).
@@ -400,7 +401,10 @@ type Process struct {
 }
 
 // Start starts cmd, which failures call name, with its standard output and error captured in
-// Output, and kills it when the test ends if it is still running. It closes every file in
+// Output, and kills it when the test ends if it is still running. A process that leads a process
+// group of its own (procgroup.Leads) ends with what is left in its group, such as a child a killed
+// parent left writing into the test's directories, when it exits and at the test's end, and it ends
+// with the test process however that ends (procgroup.EndWithParent). It closes every file in
 // cmd.ExtraFiles once cmd.Start returns, whether the process started or not (CloseExtraFiles).
 func Start(t testing.TB, name string, cmd *exec.Cmd) *Process {
 	t.Helper()
@@ -410,28 +414,108 @@ func Start(t testing.TB, name string, cmd *exec.Cmd) *Process {
 // StartThen is Start with afterExit, which runs once cmd.Wait has returned and before Exited is
 // closed, in the goroutine that waits on the process. So whoever sees Exited closed sees what
 // afterExit did. afterExit never runs for a process that did not start, and nil runs nothing.
+// The test's end waits for Exited after its kill for stopWait, and after a second kill for
+// secondKillWait; then it fails the test with Errorf, naming the process's pid and command, with
+// every goroutine's stack, and returns while the process's wait goes on.
 func StartThen(t testing.TB, name string, cmd *exec.Cmd, afterExit func()) *Process {
 	t.Helper()
 	exited := make(chan struct{})
 	process := &Process{Cmd: cmd, Output: &LockedBuffer{}, Exited: exited, name: name}
 	cmd.Stdout, cmd.Stderr = process.Output, process.Output
-	err := cmd.Start()
-	CloseExtraFiles(cmd)
-	if err != nil {
-		t.Fatalf("start %s: %v", name, err)
+	// A process that leads a group of its own (procgroup.Leads) ends with that group, whose id is
+	// its pid, which names nothing else until the process is reaped. So the group is killed only
+	// under mu while the leader is not released, and the waiter releases it under mu before its
+	// wait reaps it: on Linux it first holds the exited leader unreaped (procgroup.HoldExit) and
+	// kills the group then, which ends what the leader left in it. Where a wait cannot hold the
+	// leader, the waiter releases it at once. The leader's parent-death signal follows the thread
+	// that started it, so the waiter starts it and keeps that thread until it has reaped it.
+	leads := procgroup.Leads(cmd)
+	if leads {
+		procgroup.EndWithParent(cmd)
 	}
+	var mu sync.Mutex
+	released := !leads
+	started := make(chan error, 1)
 	go func() {
+		if leads {
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+		}
+		err := cmd.Start()
+		CloseExtraFiles(cmd)
+		started <- err
+		if err != nil {
+			return
+		}
+		if leads {
+			held := procgroup.HoldExit(cmd.Process.Pid)
+			mu.Lock()
+			released = true
+			if held {
+				procgroup.Kill(cmd.Process.Pid)
+			}
+			mu.Unlock()
+		}
 		_ = cmd.Wait()
 		if afterExit != nil {
 			afterExit()
 		}
 		close(exited)
 	}()
+	if err := <-started; err != nil {
+		t.Fatalf("start %s: %v", name, err)
+	}
 	t.Cleanup(func() {
-		_ = cmd.Process.Kill()
-		<-exited
+		// kill reports whether it also killed the process group the process leads.
+		kill := func() (group bool) {
+			mu.Lock()
+			if !released {
+				procgroup.Kill(cmd.Process.Pid)
+				group = true
+			}
+			mu.Unlock()
+			_ = cmd.Process.Kill()
+			return group
+		}
+		kill()
+		if exitedWithin(exited, stopWait) {
+			return
+		}
+		secondKill := "a second kill of it"
+		if kill() {
+			secondKill += " and of the process group it leads"
+		}
+		if exitedWithin(exited, secondKillWait) {
+			return
+		}
+		t.Errorf("%s (pid %d, %s) was still not reported exited %s after the test's end killed it and %s after %s: a child it left may hold its output, which its wait reads to the end, or afterExit has not returned; every goroutine:\n%s",
+			name, cmd.Process.Pid, cmd, stopWait, secondKillWait, secondKill, strings.Join(goroutinetest.Traces(), "\n\n"))
 	})
 	return process
+}
+
+// stopWait is how long the end of a test waits for a process StartThen started to be reported
+// exited (Exited) once it has killed it, before it kills it again: testwait.CleanupShare, the
+// share of the margin before go test's alarm that a cleanup may wait for what it has just ended.
+const stopWait = testwait.CleanupShare
+
+// secondKillWait is how long the end of a test waits after its second kill of a process before it
+// fails the test naming the process. A SIGKILL ends a process at once, so what still holds Exited
+// then is no process of its group: a child that left the group holding the process's output, or
+// afterExit.
+const secondKillWait = 2 * time.Second
+
+// exitedWithin reports whether exited is closed within d on the wall clock, which a process's exit
+// is measured on, and not on the step clock a child test's waits read (testwait.SetUpDone).
+func exitedWithin(exited <-chan struct{}, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-exited:
+		return true
+	case <-timer.C:
+		return false
+	}
 }
 
 // CloseExtraFiles closes the test's copy of every file in cmd.ExtraFiles. Call it once cmd.Start
@@ -544,24 +628,6 @@ func (h *HeldPort) Pass(cmd *exec.Cmd, envName string) {
 	// ExtraFiles entry i is descriptor 3+i in the process.
 	cmd.Env = append(cmd.Env, envName+"="+strconv.Itoa(3+len(cmd.ExtraFiles)))
 	cmd.ExtraFiles = append(cmd.ExtraFiles, h.file)
-}
-
-// SocketListens reports whether /proc/net/tcp lists a listening socket of inode, on any address:
-// the inode names a socket whoever holds a descriptor of it, where its port is any program's to
-// bind once the socket is closed. A line's fourth field is its state, 0A for LISTEN, and its
-// tenth the socket's inode.
-func SocketListens(t testing.TB, inode string) bool {
-	t.Helper()
-	table, err := os.ReadFile("/proc/net/tcp")
-	if err != nil {
-		t.Fatalf("read the listening sockets: %v", err)
-	}
-	for line := range strings.SplitSeq(string(table), "\n") {
-		if fields := strings.Fields(line); len(fields) > 9 && fields[3] == "0A" && fields[9] == inode {
-			return true
-		}
-	}
-	return false
 }
 
 // LockedBuffer is a buffer a process's output, or a logger, writes from more than one goroutine

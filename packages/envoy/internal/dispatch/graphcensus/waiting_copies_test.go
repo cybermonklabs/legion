@@ -11,8 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+//nolint:paralleltest // the sizing census installs pmdoc's process-wide block schema.
 func TestTheAskCopyCensusCountsTheStoresWaitingTypes(t *testing.T) {
-	// Not parallel: the sizing census installs pmdoc's process-wide block schema.
 	var installed pmdoc.BlockSchema
 	if err := json.Unmarshal(pmdoc.SchemaJSON(), &installed); err != nil {
 		t.Fatalf("decode the installed block schema: %v", err)
@@ -42,6 +42,9 @@ func TestTheAskCopyCensusCountsTheStoresWaitingTypes(t *testing.T) {
 
 		update graph_nodes set attributes = attributes || '{"waits_on_person":false}'::jsonb
 		where kind = 'supertag' and id = 'ask';
+
+		update graph_nodes set attributes = jsonb_set(attributes, '{parents}', coalesce(attributes->'parents', '[]'::jsonb) || '["inquiry"]'::jsonb)
+		where kind = 'supertag' and id = 'reading';
 	`); err != nil {
 		t.Fatalf("flag inquiry and clear ask in the store's block schema: %v", err)
 	}

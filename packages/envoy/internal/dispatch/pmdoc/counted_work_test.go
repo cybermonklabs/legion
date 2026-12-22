@@ -122,6 +122,7 @@ var countedRows = map[string]func() []countedShape{
 	"TestBareURLShapesParseAndRenderLinearly":                                            bareURLShapes,
 	"TestUnclosedRawHTMLShapesParseAndRenderLinearly":                                    unclosedRawHTMLShapes,
 	"TestDisplayBodyIsLinearInItsComments":                                               displayBodyCommentShapes,
+	"TestBalanceCutMarkdownAndHeadlineTagsAreLinearInUnclosedComments":                   unclosedCommentCutShapes,
 	"TestUpdateIsLinearInTheBlockCount":                                                  updateShapes,
 	"TestSearchSnippetIsLinearInItsSource":                                               searchSnippetShapes,
 	"TestHeavyBodiesAtTheBlockCapAreStoredOrRefusedWithinTheirStepsAndBytesPerCharacter": heavyBodyCapShapes,
@@ -160,7 +161,7 @@ var countedBuild struct {
 
 // TestMain removes the shared build directory after all tests that use it have ended.
 func TestMain(m *testing.M) {
-	code := m.Run()
+	code := testwait.Run(m)
 	if countedBuild.dir != "" {
 		if err := os.RemoveAll(countedBuild.dir); err != nil {
 			fmt.Fprintf(os.Stderr, "remove the counted build: %v\n", err)
@@ -462,10 +463,6 @@ func TestHeavyBodiesCountedHelper(t *testing.T) {
 	if mode == "" {
 		t.Skip("the child process the counted rows run to measure work")
 	}
-	if mode == "census" {
-		writeCensus(t)
-		return
-	}
 	if mode == "none" {
 		printCountedMeasurement(t, countedMeasurement{})
 		return
@@ -476,7 +473,7 @@ func TestHeavyBodiesCountedHelper(t *testing.T) {
 	}
 	walks := mode == "prepare-walks" || mode == "whole-walks"
 	if !walks && mode != "prepare" && mode != "whole" && mode != "plain" {
-		t.Fatalf("%s = %q, want prepare, whole, prepare-walks, whole-walks, plain, none, census, or timed", countedModeEnv, mode)
+		t.Fatalf("%s = %q, want prepare, whole, prepare-walks, whole-walks, plain, none, or timed", countedModeEnv, mode)
 	}
 	row, shape, operation := os.Getenv(countedRowEnv), os.Getenv(countedShapeEnv), os.Getenv(countedOpEnv)
 	shapes, ok := countedRows[row]

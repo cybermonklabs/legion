@@ -22,6 +22,7 @@ import (
 type fakeConnStatus struct {
 	mu        sync.Mutex
 	connected bool
+	closed    bool
 	err       error
 }
 
@@ -29,6 +30,13 @@ func (c *fakeConnStatus) IsConnected() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.connected
+}
+
+// IsClosed reports closed, which a test sets to end the watchdog as a closed connection does.
+func (c *fakeConnStatus) IsClosed() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closed
 }
 
 func (c *fakeConnStatus) LastError() error {
@@ -41,6 +49,35 @@ func (c *fakeConnStatus) set(connected bool, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.connected, c.err = connected, err
+}
+
+// The watchdog of a connection ends when the connection closes, with no context to end it: a
+// fresh generation's watchdog is started from its dial with none (workflowRuntime.connect), and
+// the consumers close that connection when the record stops selecting it. A closed connection
+// reports itself disconnected, so a watchdog that did not stop would warn about it forever, and
+// one goroutine would be left for each generation the daemon ever dialled. The control is the
+// watchdog without its IsClosed exit, under which this row's watchdog never returns.
+func TestReconnectWatchdogEndsWhenItsConnectionCloses(t *testing.T) {
+	t.Parallel()
+	logBuf := &syncBuffer{}
+	w := &workflowRuntime{log: slog.New(slog.NewTextHandler(logBuf, nil)), reconnectPollInterval: 5 * time.Millisecond, reconnectWarnEvery: 20 * time.Millisecond}
+	conn := &fakeConnStatus{connected: true}
+	done := make(chan struct{})
+	go func() {
+		w.reconnectWatchdogWith(context.Background(), conn, "legion-go-CAPTURE-github/RFuDfoOI3HLgXUdIZvZnZx")
+		close(done)
+	}()
+	conn.mu.Lock()
+	conn.connected, conn.closed = false, true
+	conn.mu.Unlock()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("the watchdog of a closed connection was still watching after 5 s; it logged:\n%s", logBuf.String())
+	}
+	if strings.Contains(logBuf.String(), "NATS has not reconnected") {
+		t.Fatalf("the watchdog warned about a connection that closed: %q", logBuf.String())
+	}
 }
 
 // A NATS reconnect that keeps failing a non-auth handshake — a server that accepts the TCP
@@ -58,7 +95,7 @@ func TestReconnectWatchdogWarnsWhileDisconnectedNotWhileConnected(t *testing.T) 
 	w := &workflowRuntime{log: log, reconnectPollInterval: 5 * time.Millisecond, reconnectWarnEvery: 20 * time.Millisecond}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { w.reconnectWatchdogWith(ctx, conn); close(done) }()
+	go func() { w.reconnectWatchdogWith(ctx, conn, "legion-daemon CAPTURE"); close(done) }()
 
 	time.Sleep(40 * time.Millisecond)
 	if strings.Contains(logBuf.String(), "NATS has not reconnected") {
@@ -70,7 +107,7 @@ func TestReconnectWatchdogWarnsWhileDisconnectedNotWhileConnected(t *testing.T) 
 		return strings.Contains(logBuf.String(), "NATS has not reconnected")
 	})
 	cancel()
-	<-done
+	testwait.Receive(t, "the watchdog to return after its cancel", done)
 
 	msg := logBuf.String()
 	if !strings.Contains(msg, "downtime=") {
@@ -98,7 +135,7 @@ func TestReconnectWatchdogResetsAfterReconnecting(t *testing.T) {
 	w := &workflowRuntime{log: log, reconnectPollInterval: 5 * time.Millisecond, reconnectWarnEvery: warnEvery}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { w.reconnectWatchdogWith(ctx, conn); close(done) }()
+	go func() { w.reconnectWatchdogWith(ctx, conn, "legion-daemon CAPTURE"); close(done) }()
 
 	testwait.Eventually(t, "the watchdog warns about the first outage", func() bool {
 		return strings.Contains(logBuf.String(), firstOutage)
@@ -135,7 +172,7 @@ func TestReconnectWatchdogResetsAfterReconnecting(t *testing.T) {
 		t.Fatalf("second outage's downtime = %v, want close to warnEvery (%v), not cumulative since the first outage began", downtime, warnEvery)
 	}
 	cancel()
-	<-done
+	testwait.Receive(t, "the watchdog to return after its cancel", done)
 }
 
 var reconnectDowntimeRe = regexp.MustCompile(`downtime=(\S+)`)
@@ -154,7 +191,7 @@ func TestReconnectWatchdogWarnsOnlyOnceDowntimeReachesWarnEvery(t *testing.T) {
 	w := &workflowRuntime{log: log, reconnectPollInterval: 50 * time.Millisecond, reconnectWarnEvery: warnEvery}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { w.reconnectWatchdogWith(ctx, conn); close(done) }()
+	go func() { w.reconnectWatchdogWith(ctx, conn, "legion-daemon CAPTURE"); close(done) }()
 
 	conn.set(false, errors.New("handshake failure"))
 	time.Sleep(warnEvery / 2)
@@ -166,7 +203,7 @@ func TestReconnectWatchdogWarnsOnlyOnceDowntimeReachesWarnEvery(t *testing.T) {
 		return strings.Contains(logBuf.String(), "NATS has not reconnected")
 	})
 	cancel()
-	<-done
+	testwait.Receive(t, "the watchdog to return after its cancel", done)
 
 	msg := logBuf.String()
 	match := reconnectDowntimeRe.FindStringSubmatch(msg)

@@ -11,20 +11,21 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The rig reads the machine's load as the machine's, not as the code's gap (storetest.XidGap):
+// The rig reads the machine's load as the machine's, not as the code's gap (xidwindowtest.XidGap):
 // the gap after the write is spent giving up its turn on a CPU that other processes crowd, so it
 // lasts several times the bound on the clock while the code makes a fraction of it, and the
 // window keeps D6. The same crowding with a sleep in the gap still breaks D6: a gap the code
 // makes is caught however busy the machine is. Each arm first holds that the crowding did open
 // the gap on the clock past the bound, so a run that loaded nothing cannot pass for one that read
 // the load away.
+//
+//nolint:paralleltest // its subject is the machine's load, which the package's other tests would add to.
 func TestXidWindowRigReadsTheMachinesLoadAsTheMachines(t *testing.T) {
-	// Not parallel: its subject is the machine's load, which the package's other tests would add to.
-	storetest.RequireXidGapJudgment(t)
+	xidwindowtest.RequireXidGapJudgment(t)
 	for _, probe := range []struct {
 		name  string
 		sleep time.Duration
@@ -50,9 +51,9 @@ func TestXidWindowRigReadsTheMachinesLoadAsTheMachines(t *testing.T) {
 			if !strings.Contains(window.Statements[0].SQL, "insert into projects") {
 				t.Fatalf("the window starts at %q, want the insert that gave the transaction its xid:\n%s", window.Statements[0].SQL, window.Detail())
 			}
-			if gap := window.Gaps[0]; gap.Clock <= storetest.XidMaxGap || gap.Runnable <= 0 {
+			if gap := window.Gaps[0]; gap.Clock <= xidwindowtest.XidMaxGap || gap.Runnable <= 0 {
 				t.Fatalf("the crowded gap took %s on the clock, %s of it waiting for a CPU: the crowding did not open a gap past %s, so this run read no load\n%s",
-					storetest.XidMillis(gap.Clock), storetest.XidMillis(gap.Runnable), storetest.XidMillis(storetest.XidMaxGap), window.Detail())
+					xidwindowtest.XidMillis(gap.Clock), xidwindowtest.XidMillis(gap.Runnable), xidwindowtest.XidMillis(xidwindowtest.XidMaxGap), window.Detail())
 			}
 			err := report.Err()
 			switch {
@@ -68,18 +69,18 @@ func TestXidWindowRigReadsTheMachinesLoadAsTheMachines(t *testing.T) {
 }
 
 // The rig does not read a wait for the Go runtime to run the window's goroutine again as the
-// code's gap (storetest.XidGap.GoRunnable), and does not pass it either when it cannot say whose
+// code's gap (xidwindowtest.XidGap.GoRunnable), and does not pass it either when it cannot say whose
 // it was. With one P, the goroutine yields behind a goroutine that spins: it is runnable, not
 // running, until the runtime preempts the spinner, which it does after the spinner has run 10 ms,
 // and its locked thread sleeps all that time. Read off the thread's clocks alone, that sleep is
 // time the code made, over the bound. Read off the execution trace it is the runtime's wait, but
 // whose the rig cannot tell: the spinner is the operation's own goroutine, and no wait on the
-// runtime can be laid to the machine (storetest.XidGap.Made), so the window is never judged a
+// runtime can be laid to the machine (xidwindowtest.XidGap.Made), so the window is never judged a
 // pass: it keeps D6 only as UNKNOWN, a rig problem, or breaks D6 by the rig's own rules, which
 // count as the code's what the rig cannot place - under load, the thread's queue for its CPU
 // outside the runtime's wait. The arm takes either, logs which, and fails by name on a pass and on
 // any other rig problem, beside a violation too. The decision itself, xidRuntimeWaitProblem, is
-// proven with no clock or load by storetest's TestAWindowThatKeepsD6OnlyOnARuntimeWaitIsUnknown
+// proven with no clock or load by xidwindowtest's TestAWindowThatKeepsD6OnlyOnARuntimeWaitIsUnknown
 // and TestAWaitOnAPHandedToALockedThreadDecidesNothing; that analyzeXidWindows applies it is shown
 // only by this arm's runs that reach the UNKNOWN branch, which log it: docs_alone_test
 // (BUILD.bazel) runs this file's tests with -v, alone on its runner, so its log says which branch
@@ -90,11 +91,10 @@ func TestXidWindowRigReadsTheMachinesLoadAsTheMachines(t *testing.T) {
 // bound, and in the spinner arm the goroutine waited on the runtime past that 5 ms bound too. The
 // one P is set inside the measured operation, since Measure runs its operation with idle Ps beside
 // it.
+//
+//nolint:paralleltest // it measures with the xid window rig (XidTracer.Measure), which sets the whole process's GOMAXPROCS and collector for its operation and fails a test that called t.Parallel (requireMeasuredAlone) It also sets GOMAXPROCS to 1 inside the operation itself.
 func TestXidWindowRigReadsTheRuntimesWaitAsTheRuntimes(t *testing.T) {
-	// Not parallel: it measures with the xid window rig (XidTracer.Measure), which sets the whole
-	// process's GOMAXPROCS and collector for its operation and fails a test that called t.Parallel
-	// (requireMeasuredAlone) It also sets GOMAXPROCS to 1 inside the operation itself.
-	storetest.RequireXidGapJudgment(t)
+	xidwindowtest.RequireXidGapJudgment(t)
 	for _, probe := range []struct {
 		name   string
 		wait   func()
@@ -114,13 +114,13 @@ func TestXidWindowRigReadsTheRuntimesWaitAsTheRuntimes(t *testing.T) {
 			}
 			window := report.Windows[0]
 			gap := window.Gaps[0]
-			if gap.Clock-gap.Runnable <= storetest.XidMaxGap {
+			if gap.Clock-gap.Runnable <= xidwindowtest.XidMaxGap {
 				t.Fatalf("the gap read %s off its thread's clocks alone, not past %s: the wait did not happen, so this run proves nothing\n%s",
-					storetest.XidMillis(gap.Clock-gap.Runnable), storetest.XidMillis(storetest.XidMaxGap), window.Detail())
+					xidwindowtest.XidMillis(gap.Clock-gap.Runnable), xidwindowtest.XidMillis(xidwindowtest.XidMaxGap), window.Detail())
 			}
-			if !probe.breaks && gap.GoRunnable <= storetest.XidMaxGap {
+			if !probe.breaks && gap.GoRunnable <= xidwindowtest.XidMaxGap {
 				t.Fatalf("the goroutine waited %s runnable on the runtime (traced %t, rig problems %v), not past %s: the spinner did not hold the P, or the trace did not show the gap, so this run proves nothing\n%s",
-					storetest.XidMillis(gap.GoRunnable), gap.Traced, report.Problems, storetest.XidMillis(storetest.XidMaxGap), window.Detail())
+					xidwindowtest.XidMillis(gap.GoRunnable), gap.Traced, report.Problems, xidwindowtest.XidMillis(xidwindowtest.XidMaxGap), window.Detail())
 			}
 			err := report.Err()
 			switch {
@@ -150,18 +150,17 @@ func TestXidWindowRigReadsTheRuntimesWaitAsTheRuntimes(t *testing.T) {
 // call (nanosleep). The gap must read at least the 8 ms made, and break D6. A formula that took a
 // run-queue wait out of the gap wherever the clocks put it read one such gap at 0.225 ms made (a
 // tester's run, 2026-11-21), a D6 break unseen: the wait the trace tied to no handoff came out of
-// the system call. Made takes no wait for a CPU out of the thread's sleep (storetest.XidGap.Made).
+// the system call. Made takes no wait for a CPU out of the thread's sleep (xidwindowtest.XidGap.Made).
 // One run, which fails if the thread and the runtime did not both wait 1 ms in the gap, as a run
 // that planted no wait proves nothing. The window runs on a goroutine of its own that ends locked
 // to its thread, so the runtime ends that thread and none of the process's later work runs at that
 // niceness; that goroutine reports its failures to the test's, which alone may stop the test. The
 // one P is set inside the measured operation, since Measure runs its operation with idle Ps beside
 // it.
+//
+//nolint:paralleltest // it measures with the xid window rig (XidTracer.Measure), which sets the whole process's GOMAXPROCS and collector for its operation and fails a test that called t.Parallel (requireMeasuredAlone) It also sets GOMAXPROCS to 1 inside the operation itself.
 func TestXidWindowRigReadsASleepAfterAHandoffAsTheCodes(t *testing.T) {
-	// Not parallel: it measures with the xid window rig (XidTracer.Measure), which sets the whole
-	// process's GOMAXPROCS and collector for its operation and fails a test that called t.Parallel
-	// (requireMeasuredAlone) It also sets GOMAXPROCS to 1 inside the operation itself.
-	storetest.RequireXidGapJudgment(t)
+	xidwindowtest.RequireXidGapJudgment(t)
 	_, database, tracer := xidService(t)
 	crowded := crowdACPU(t)
 	report := tracer.Measure(t, database.Pool, func() {
@@ -197,10 +196,10 @@ func TestXidWindowRigReadsASleepAfterAHandoffAsTheCodes(t *testing.T) {
 	gap := window.Gaps[0]
 	if queued := min(gap.GoRunnable, gap.Runnable); queued < time.Millisecond {
 		t.Fatalf("the thread waited %s for a CPU and its goroutine %s for the runtime, not 1 ms each: the plant made no long runtime queue, so this run proves nothing\n%s",
-			storetest.XidMillis(gap.Runnable), storetest.XidMillis(gap.GoRunnable), window.Detail())
+			xidwindowtest.XidMillis(gap.Runnable), xidwindowtest.XidMillis(gap.GoRunnable), window.Detail())
 	}
 	if made := gap.Made(); made < xidPlantedSleep {
-		t.Fatalf("a %s sleep after a handoff read %s made, want at least the sleep\n%s", xidPlantedSleep, storetest.XidMillis(made), window.Detail())
+		t.Fatalf("a %s sleep after a handoff read %s made, want at least the sleep\n%s", xidPlantedSleep, xidwindowtest.XidMillis(made), window.Detail())
 	}
 	if err := report.Err(); err == nil || !strings.Contains(err.Error(), "XID WINDOW VIOLATION") ||
 		!strings.Contains(err.Error(), "follows statement 0: insert into projects") {

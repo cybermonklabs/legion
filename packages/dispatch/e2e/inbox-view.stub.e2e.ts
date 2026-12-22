@@ -38,7 +38,7 @@ const test = stubbed(async () => {
   return { ...seeded, at: [...(await lastActivity())] };
 });
 
-test("a row wears its marks without overlap, shows its issue key whole, and the bar holds the switch, Filter, View and More, with New message last @pr", async ({
+test("a row wears its marks without overlap, shows its issue key whole, and the bar holds the switch, Filter, View and More, with New message last", async ({
   page,
   scene,
 }) => {
@@ -141,7 +141,7 @@ test("a row wears its marks without overlap, shows its issue key whole, and the 
   }
 });
 
-test("each of the five fields filters, bands and orders the list @pr", async ({ page, scene }) => {
+test("each of the five fields filters, bands and orders the list", async ({ page, scene }) => {
   const { rows } = scene;
   const at = new Map(scene.at);
   await page.goto(INBOX);
@@ -227,7 +227,7 @@ test("each of the five fields filters, bands and orders the list @pr", async ({ 
   ]);
 });
 
-test("a band folds and stays folded, and a thread the reader has read stays in the list @pr", async ({
+test("a band folds and stays folded, and a thread the reader has read stays in the list", async ({
   page,
   scene,
 }) => {
@@ -267,7 +267,7 @@ test("a band folds and stays folded, and a thread the reader has read stays in t
   await expect(listed).toHaveCount(rows.length);
 });
 
-test("the divider resizes the two columns, the width survives a reload, and the pane opens at about 60% @pr", async ({
+test("the divider resizes the two columns, the width survives a reload, and the pane opens at about 60%", async ({
   page,
   scene,
 }) => {

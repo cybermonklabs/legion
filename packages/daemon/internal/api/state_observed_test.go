@@ -74,7 +74,7 @@ func observedFixture() State {
 				Slot:      &SlotView{Index: 0, AdmittedAt: time.Date(2026, 11, 20, 9, 30, 0, 0, time.UTC)},
 				Architect: &ClaimView{State: string(supervise.StateIdle), Session: "ses_architect_1"},
 				Workers: map[claim.Role]PhaseView{claim.RoleImplementer: {
-					Claim: ClaimView{State: string(supervise.StateWorking), Session: "ses_implementer_1"}, Pass: 2, Rounds: 1}}},
+					Claim: ClaimView{State: string(supervise.StateWorking), Session: "ses_implementer_1"}, Pass: 2}}},
 			"LEGION-7": {Key: "LEGION-7", Phase: Unrecorded, Architect: &ClaimView{State: string(supervise.StateLaunching)}},
 		},
 	}

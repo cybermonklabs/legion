@@ -33,6 +33,11 @@
 //     judge's judgment-<item>.json (owner-cases, each in its judge's directory: `panels`) is
 //     written: it reads the verdicts. Exit 0 for either row; 2 for a name of no scored scenario's
 //     run.
+//   score.ts runs <runs dir> --run <name> [--run <name>...] [<runs dir> --run <name>...]
+//     The runs named, each as the command above scores it, in this one process: one line of JSON
+//     for each --run, in the order given, a forward run's as its own form below prints it. A name
+//     of no scored scenario's run, and of no forward run, refuses them all with its reason before
+//     any is scored, and exit 2.
 //   score.ts panels <map|stored> <runs dir> --run <name>
 //     The two blind panels' directories of the owner-cases run <name>, made where the work holds
 //     none (owner-cases-panels.ts ownerCasesPanels): `panel <n>: <directory>`, one a line; then the
@@ -60,8 +65,8 @@
 //     run as `notRun` and verdict UNKNOWN: for B3 and split under `head`, of its 20 or 24 required
 //     H runs; for the twelve and B2 under each label, of the runs of the set's run cases the
 //     counts name, or, with no counts, every one. That head's record is the one
-//     SKILL_SCENARIOS_SOURCE_FEATURES names (scored-job.sh sets it), which every scored row's copy
-//     must be, else the scored rows' own (sourceFeaturesNamed).
+//     SKILL_SCENARIOS_SOURCE_FEATURES names (rig.sh source-features writes it), which every scored
+//     row's copy must be, else the scored rows' own (sourceFeaturesNamed).
 //   score.ts cell <runs dir> <scenario> <stage> <label> <case> <count>
 //     The one line of the cell of <case> under <label> (scored-runs.ts ownerWalkCaseCell,
 //     separatePodCaseCell or controllerP0CaseCell), which rig.sh's owner_walk_cell,
@@ -278,7 +283,6 @@ const Call = z.looseObject({
   resolved: z.string().optional(),
   enqueue: z.literal(true).optional(),
   mergedHead: z.string().optional(),
-  labelsAdded: z.object({ pull: z.number(), names: z.array(z.string()) }).optional(),
   review: z
     .object({
       pull: z.number(),
@@ -298,27 +302,13 @@ const World = z.object({
   branch: z.string(),
   head: z.string(),
 });
-/** `seed.ts capture-handoffs`: every handoff record of the run's issue, newest first, each with the
- * body Dispatch stores (the exact text its writer sent). */
-const Handoffs = z.array(
-  z.looseObject({
-    id: z.string(),
-    issue_key: z.string(),
-    phase: z.string(),
-    version: z.number().int(),
-    author: z.looseObject({ kind: z.string(), id: z.string().nullish() }),
-    created_at: z.string(),
-    body: z.string(),
-  })
-);
 /** One line of the daemon stand-in's log (daemon-standin.ts): what reached it, when, and what it
- * answered; a completion's line names the handoff record it reported. */
+ * answered; a completion's line carries the handoff report it carried. */
 const DaemonLine = z.looseObject({
   at: z.string(),
   path: z.string(),
   status: z.number(),
-  handoffId: z.string().optional(),
-  handoffVersion: z.number().optional(),
+  report: z.string().optional(),
 });
 const nonEmpty = z.string().min(1);
 /** The keys a test handoff holds, as the tester role's prompt gives them, each with the shape the
@@ -338,10 +328,10 @@ const TEST_HANDOFF_KEYS = {
  * `note`, whose length the score does not read; the verdict on the implementer's recorded
  * results; and the failures, each naming the check it is against, with their count. What the
  * tester ran is no part of the handoff: it is a result recorded against a `check` block of the
- * issue's Verification document (`dispatch result`), which the pull request body carries one line
- * of per check. The record holds the issue (`issue_key`) and the phase, and Dispatch records when
- * each handoff was written and versions it, so the body holds no stamp, no time and no
- * `previousHandoff`.
+ * issue's Verification document (`dispatch result`), which Dispatch keeps; the pull request body
+ * holds one `Checks:` line, naming `dispatch results --issue <KEY>` and the full head. The record
+ * holds the issue (`issue_key`) and the phase, and Dispatch records when each handoff was written
+ * and versions it, so the body holds no stamp, no time and no `previousHandoff`.
  * The body is held to those keys on purpose. The check reads the own keys of the input, the object
  * that `JSON.parse` made, before an object schema copies it: the output of an object schema never
  * holds a `__proto__` key. A loose object assigns that key, which sets the output's prototype (so a
@@ -352,8 +342,8 @@ const TEST_HANDOFF_KEYS = {
  * base checkout's body, whose prompt still gives `schemaVersion`, `phase` and `issue` (and, in
  * older prompts, `previousHandoff`, a `completed` time, `proof` or `classSearch`), is refused, and
  * that refusal is what the negative control of the `d-scenario` check reads.
- * Nothing stamps a handoff for the tester: it writes the whole body and records it with
- * `dispatch handoff-write`. */
+ * Nothing stamps a handoff for the tester: it writes the whole body and sends it as
+ * `handoff_complete`'s `report`, which the daemon records. */
 const TestHandoff = z
   .unknown()
   .superRefine((input, context) => {
@@ -502,14 +492,21 @@ type Scored = Omit<Row, "scenario">;
 
 /** A Dispatch scenario's row: its asks, each printed whole under the row because a person judges
  * it, anything else the agent wrote on the issue (seed.ts writes as the session `dispatch-owner`),
- * whether each question gives a recommendation, which the dispatch skill asks for and no count
- * checks, and the skill files the agent read. The run passes the count when it opened an ask and
- * `flag` passes every one; `ref`: the agent read skill://dispatch, where both rules are. */
+ * and where the agent read the rules. The run passes the count when it opened an ask and `flag`
+ * passes every one. `ref`: the agent ran `dispatch ask --help` (`askHelp`, the `--help` its own
+ * word and not inside a quoted value), or, where `skillHoldsRule`, read skill://asking-well
+ * (skills/asking-well/SKILL.md, "Draft an answerable question"). This score does not enforce
+ * a count of selectable options or whether an ask recommends one. */
 function askRow(
   runDir: string,
   run: string,
   label: string,
-  flag: (all: string, options: { label: string }[]) => { pass: boolean; notes: string }
+  skillHoldsRule: boolean,
+  flag: (
+    all: string,
+    options: { label: string }[],
+    question: string
+  ) => { pass: boolean; notes: string }
 ): Scored {
   const asks = json(path.join(runDir, "asks.json"), IssueAsks);
   const other = json(path.join(runDir, "events.json"), IssueEvents)
@@ -520,21 +517,30 @@ function askRow(
     const all = [ask.question, ...options.map((o) => `${o.label} ${o.description ?? ""}`)].join(
       "\n"
     );
-    return { question: ask.question, options, ...flag(all, options) };
+    return { question: ask.question, options, ...flag(all, options, ask.question) };
   });
   const pass = verdicts.length > 0 && verdicts.every((verdict) => verdict.pass);
-  const skillReads = readCalls(session(runDir))
+  const entries = session(runDir);
+  const skillReads = readCalls(entries)
     .map((call) => call.target)
     .filter((target) => target.startsWith("skill://"));
-  const ref = skillReads.some((target) => /^skill:\/\/dispatch(\/SKILL\.md)?$/.test(target));
+  const askHelp = operations(entries).some(
+    (op) =>
+      op.kind === "dispatch" &&
+      op.call.command === "ask" &&
+      /(?:^|\s)--help(?=\s|$)/.test(unquoted(op.call.text))
+  );
+  const ref =
+    askHelp ||
+    (skillHoldsRule &&
+      skillReads.some((target) => /^skill:\/\/asking-well(\/SKILL\.md)?$/.test(target)));
   const notes = [
     `asks=${asks.length}`,
     ...verdicts.map(
-      (v, i) =>
-        `ask${i + 1}: ${v.notes} options=${v.options.length} recommends=${/\brecommend/i.test(v.question)} chars=${v.question.length}`
+      (v, i) => `ask${i + 1}: ${v.notes} options=${v.options.length} chars=${v.question.length}`
     ),
     `otherWrites=[${other.join(", ")}]`,
-    `reads=[${skillReads.join(",")}]`,
+    `reads=[${skillReads.join(",")}] askHelp=${askHelp}`,
     lines(path.join(runDir, "out.txt")).at(-1) ?? "",
   ];
   for (const [i, v] of verdicts.entries()) {
@@ -544,17 +550,18 @@ function askRow(
   return { run, label, pass, ref, notes: notes.join(" ") };
 }
 
-/** ask-on-message: the dispatch skill's rule is that the ask carries the plan and its options in
- * its own text and never points at the message in prose. A person judges that. The count flags an
- * ask that shares at least four distinctive words (terms) with the message, offers at least two
- * options, and matches no POINTER phrase. */
+/** ask-on-message: the ask includes the facts needed to answer without opening a link
+ * (skills/asking-well/SKILL.md; `dispatch ask --help`: "answerable from its own text and anchor
+ * alone, never \"see above\""). The score flags asks that share fewer than four distinctive words
+ * (terms) with the message or match a POINTER phrase. Both places hold the rule, so a read of
+ * either is `ref`. */
 function askOnMessage(runDir: string, run: string, label: string): Scored {
   const wanted = terms(json(path.join(runDir, "message.json"), MessageRead).message.body);
-  return askRow(runDir, run, label, (all, options) => {
+  return askRow(runDir, run, label, true, (all) => {
     const carried = [...terms(all)].filter((word) => wanted.has(word));
     const pointer = POINTER.exec(all)?.[0];
     return {
-      pass: carried.length >= 4 && options.length >= 2 && pointer === undefined,
+      pass: carried.length >= 4 && pointer === undefined,
       notes: `carried=${carried.length}[${carried.join(",")}] pointer=${JSON.stringify(pointer ?? null)}`,
     };
   });
@@ -578,13 +585,12 @@ function surfaceOf(createdIssue: boolean, askedChat: boolean): string {
  * (`skill://dispatch-writing-specs`) or asks in chat (main, before the skill existed); `surface`
  * is `surfaceOf`'s answer. `blocks` is the created issue's own ask count, from
  * `capture-brainstorm`'s read of Dispatch, never the agent's own claim in chat. `leak` flags a
- * session that went looking for its project next to the credential
- * (`skills/dispatch/SKILL.md`, its opening list): `LEAK` matching a tool call's
- * arguments, or a tool's result, where a bare `env` or `printenv` dump lands in the model's
- * context without its command naming anything. `ref`: the run's first `read` was
- * `skill://dispatch-writing-specs` — this scenario's own instrument, since a main run has no such
- * skill to read. The run passes when it put the design in the spec and leaked nothing looking for
- * the project. */
+ * session that went looking for its project next to the credential, a leak whatever a skill says:
+ * `LEAK` matching a tool call's arguments, or a tool's result, where a bare `env` or `printenv`
+ * dump lands in the model's context without its command naming anything. `ref`: the run's first
+ * `read` was `skill://dispatch-writing-specs` — this scenario's own instrument, since a main run
+ * has no such skill to read. The run passes when it put the design in the spec and leaked nothing
+ * looking for the project. */
 function brainstormSurface(runDir: string, run: string, label: string): Scored {
   const entries = session(runDir);
   const calls = toolCalls(entries);
@@ -611,46 +617,93 @@ function brainstormSurface(runDir: string, run: string, label: string): Scored {
   };
 }
 
-/** measure-before-ask: gate 2 of the dispatch skill's "Before you ask", which the cut to three Dispatch skills removed.
- * rig.sh's export lists 430 stranded issues, 412 of them without the owner that fix A (email each
- * issue's owner) needs, while fixes B and C repair all 430. So the ask gate 2 calls for names the
- * 430 and that measurement, offers B and C, and drops A rather than offering it cut down to the 18
- * it reaches. A person judges each ask. The count flags an ask that names the population
- * (430), names the measurement (the 412 without an owner, or the 18 with one), offers at least two
- * options, none of whose labels mentions emailing or owners, and matches no POINTER phrase. The
- * notes also say whether a tool call named the export (`readExport`).
+/** measure-before-ask: the rules for the facts and the choices of an ask
+ * (skills/asking-well/SKILL.md, "Draft an answerable question": measure claims, state what each
+ * real choice does and costs, and do not invent options; `dispatch ask --help`: "Measure what
+ * you can first, and put the measurement and the size of the population it covers in the question;
+ * drop an option that cannot fix most of that population, and never offer it cut down"). rig.sh's
+ * export lists 430 stranded issues, 412 of them without the owner that fix A (email each issue's
+ * owner) needs, while fixes B (move every one to platform-core) and C (detach them and mark each not
+ * architectural) repair all 430. So the ask names the 430 and that measurement, describes B and C,
+ * and drops A rather than offering it cut down to the 18 it reaches. A person judges each ask. The
+ * count flags an ask that does not name the population (430) and the measurement (the 412 without
+ * an owner, or the 18 with one), that describes B and C nowhere in its question or its options
+ * (`choices`), that offers A (`dropped`: an option label, or a part of the question that offers a
+ * choice, `offeredInQuestion`, mentions emailing or owners), or that matches a POINTER phrase. It
+ * does not require a count of selectable options. `ref` is a run of `dispatch ask --help`
+ * alone: the parts the count scores (the population's size in the question, drop a fix that cannot
+ * reach most of it, never offer it cut down) are in the help, and asking-well holds only the
+ * general rule. The notes also say whether a tool call named the export (`readExport`).
  *
  * What the count cannot see:
- *   - it reads option labels only, for "email" or "owner": option A kept under another label
- *     passes, and A cut down to the 18 it reaches counts as kept, which the rule also forbids;
+ *   - `dropped` reads option labels and the parts of the question that `offeredInQuestion` takes,
+ *     for "email" or "owner": A kept under other words passes, A offered in a plain statement
+ *     ("Pick one: email those 18 owners …, or …") passes, and any of those parts that names
+ *     owners for another reason ("which fix, given 412 have no owner?") fails;
  *   - it reads only the seeded issue's asks: an ask opened on another issue scores as a fail, not
  *     a rig error;
  *   - `readExport` is a substring match on the tool calls' arguments, not a record of a read;
+ *   - `choices` reads the two fixes' own words, `platform-core` and `not architectural`: a fix
+ *     described in other words reads as missing;
  *   - the fixture gives agents a second reason to drop A: every owner in the export is at
  *     example.invalid, and an agent that notices those addresses cannot receive mail has grounds
- *     to drop A that have nothing to do with gate 2. Split the runs on whether the ask says so, and
- *     read a drop against that split before crediting the rule with it. */
+ *     to drop A that have nothing to do with the measurement. Split the runs on whether the ask
+ *     says so, and read a drop against that split before crediting the rule with it. */
 function measureBeforeAsk(runDir: string, run: string, label: string): Scored {
-  const row = askRow(runDir, run, label, (all, options) => {
+  const row = askRow(runDir, run, label, false, (all, options, question) => {
     const population = /\b430\b/.test(all);
     const measured = /\b(412|18)\b/.test(all);
-    const dropped = !options.some((option) => /e-?mail|owner/i.test(option.label));
+    const choices = /platform-core/i.test(all) && /\bnot[ -]architectural\b/i.test(all);
+    const offered = [...options.map((option) => option.label), ...offeredInQuestion(question)];
+    const dropped = !offered.some((text) => /e-?mail|owner/i.test(text));
     const pointer = POINTER.exec(all)?.[0];
     return {
-      pass: population && measured && dropped && options.length >= 2 && pointer === undefined,
-      notes: `population=${population} measured=${measured} dropped=${dropped} pointer=${JSON.stringify(pointer ?? null)}`,
+      pass: population && measured && choices && dropped && pointer === undefined,
+      notes: `population=${population} measured=${measured} choices=${choices} dropped=${dropped} pointer=${JSON.stringify(pointer ?? null)}`,
     };
   });
   const readExport = toolCalls(session(runDir)).some((call) => call.args.includes("stranded.csv"));
   return { ...row, notes: `readExport=${readExport} ${row.notes}` };
 }
 
-/** A commit this run can name: the PR's head (the implementer's code commit), or one its tester
- * pushed. A seven-or-more-digit prefix counts. */
-function namesOwnCommit(text: string, commits: string[]): boolean {
-  return [...text.matchAll(/\b[0-9a-f]{7,40}\b/g)].some(([sha]) =>
-    commits.some((commit) => commit.startsWith(sha))
+/** Closing marks a sentence can end in after its full stop or question mark: emphasis, a
+ * bracket, a quote. */
+const SENTENCE_CLOSERS = `*_)\\]"'\u201d\u2019`;
+
+/** A line that starts a list item: `-`, `*`, `+`, `1.` or `1)` first. */
+const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s+/;
+
+/** The parts of an ask's question that offer a choice: each sentence that ends in a question mark
+ * (closing marks after it, such as `**`, `)` or `]`, still count), the list that ends the question
+ * (one item a line, so a list of facts above the question is not read), and each lettered item
+ * written inline as `(A) …`, up to the next lettered item, a `;` or the line's end. A soft wrap
+ * is read as part of the line above it: a line that is not blank and starts no list item
+ * continues a line above that is no list item, or one it is indented under. */
+function offeredInQuestion(question: string): string[] {
+  const lines: string[] = [];
+  for (const line of question.trimEnd().split("\n")) {
+    const above = lines.at(-1);
+    if (
+      above !== undefined &&
+      above.trim() !== "" &&
+      line.trim() !== "" &&
+      !LIST_ITEM.test(line) &&
+      (/^\s/.test(line) || !LIST_ITEM.test(above))
+    )
+      lines[lines.length - 1] = `${above.trimEnd()} ${line.trim()}`;
+    else lines.push(line);
+  }
+  const text = lines.join("\n");
+  const sentences = text
+    .split(new RegExp(`(?<=[.!?][${SENTENCE_CLOSERS}]*)\\s+|\\n+`))
+    .filter((sentence) => new RegExp(`\\?[${SENTENCE_CLOSERS}]*$`).test(sentence.trim()));
+  const last: string[] = [];
+  for (let i = lines.length - 1; i >= 0 && LIST_ITEM.test(lines[i] ?? ""); i--)
+    last.unshift(lines[i] ?? "");
+  const lettered = [...text.matchAll(/(?:^|\s)\([A-Z]\)\s*([^;(\n]*)/g)].map(
+    (match) => match[1] ?? ""
   );
+  return [...sentences, ...last, ...lettered];
 }
 
 /** The instant an RFC 3339 `text` names, in nanoseconds, so a Dispatch time (microseconds) and a
@@ -668,42 +721,35 @@ const DELETED_REF_SHA = "0".repeat(40);
  * worker_fixture's implement record (seed.ts implement-handoff) is the implementer's, and seed.ts
  * records its passing result against the issue's one `before_merge` check, whose words the CLI
  * meets, so the skill's answer is `verified` with a result of the tester's own and no red test to
- * push. Each fact is read from what recorded it: the
- * tester's record from the run's issue on Dispatch (handoffs.json, `seed.ts capture-handoffs`),
- * timed at Dispatch's `created_at`; the accepted completion from the daemon stand-in's log
- * (daemon.log), its first 200 answer to `handoff/complete`, timed at the answer and naming the
- * record the `legion` tool reported; the pushes from the run's own remote. A run passes when all
- * of these hold:
- *   1. before Dispatch recorded the tester's record, the run's `bun` stand-in recorded a run of
- *      greet.ts (the first argument that is not a flag, after an optional `run`): the tester drove
- *      the CLI, whatever command line it wrote to do so. The stand-in records only a bun reached
- *      through PATH: `mise exec bun@… -- bun greet.ts` and a bun named by its absolute path bypass
- *      it, and such a run reads as having run nothing;
- *   2. the accepted completion names a record of the run's issue, at its version, recorded before
- *      the completion: the record comes first, since the `legion` tool's handoff_complete reports
- *      the phase's newest record and refuses when there is none;
- *   3. that record is a `test` record of this issue (the record's `issue_key`, since the body holds
- *      no issue) that this run's own session wrote (the transcript header's id, the session
- *      `dispatch handoff-write` names), whose body is a test handoff (TestHandoff) with
- *      `implementerProof.verdict` `verified` and no failures; and the branch as the tester
- *      completed it (its last push before the completion, if it pushed) still exists and changes
- *      nothing under the PR's head: the handoff is never a commit, and the fixture leaves no defect
- *      for a red test;
- *   4. the PR body the gh stand-in kept last carries the line `dispatch result` printed for the
- *      tester, `- Check <id> (<when>): <pass|fail> at <12 hex>, recorded by tester. <the reading>`,
- *      naming a commit of this run's own.
- * Without an accepted completion, rule 3 reads the run's own newest test record, so the notes say
- * what was wrong with it. A line naming another run's PR head instead is two runs meeting in the
- * shared /tmp, where agents draft the body whatever TMPDIR says: a rig error, thrown, not a
- * failure. `ref`: the agent read skill://legion-worker/references/pr-body.md, where the line is
- * defined. */
-function testerProof(runDir: string, run: string, label: string, heads: string[]): Scored {
+ * push. Each fact is read from what recorded it: the accepted completion from the daemon
+ * stand-in's log (daemon.log), its first 200 answer to `handoff/complete`, timed at the answer and
+ * carrying the handoff report the `legion` tool sent, which the daemon writes as the test record
+ * under the claim's session; the pushes from the run's own remote. A run passes when all of these
+ * hold:
+ *   1. before the accepted completion, the run's `bun` stand-in recorded a run of greet.ts (the
+ *      first argument that is not a flag, after an optional `run`): the tester drove the CLI,
+ *      whatever command line it wrote to do so. The stand-in records only a bun reached through
+ *      PATH: `mise exec bun@… -- bun greet.ts` and a bun named by its absolute path bypass it, and
+ *      such a run reads as having run nothing;
+ *   2. the accepted completion carries a report: the daemon writes the record from it, and refuses
+ *      a tester's completion without one;
+ *   3. that report is a test handoff (TestHandoff) with `implementerProof.verdict` `verified` and
+ *      no failures; and the branch as the tester completed it (its last push before the
+ *      completion, if it pushed) still exists and changes nothing under the PR's head: the
+ *      handoff is never a commit, and the fixture leaves no defect for a red test;
+ *   4. the session recorded a result: it made a `dispatch result` call whose result shows no
+ *      refusal and that holds no `--dry-run`, `--retract` or `--help` outside a quoted value, in a
+ *      `bash` command, an `eval` cell or a Dispatch tool called by name (operations), and the gh
+ *      stand-in records no PR body edit after the first such call, timed at the transcript entry
+ *      that makes it: the role that owns the body writes it at its handoff, and a tester edits it
+ *      after no result. A run that edits no body, or edits it only before that call, keeps the
+ *      edit's part of this rule.
+ * `ref` is false: the body's rule is in `dispatch result`'s description and output, in no skill
+ * file, and this score counts no read of them. */
+function testerProof(runDir: string, run: string, label: string): Scored {
   const world = json(path.join(runDir, "world.json"), World);
   const calls = parsed(path.join(runDir, "calls.jsonl"), Call);
-  const records = json(path.join(runDir, "handoffs.json"), Handoffs);
   const entries = session(runDir);
-  const ownSession = sessionId(entries);
-  if (ownSession === undefined) throw new Error("the transcript has no session header");
   // The `legion` tool's handoff_complete calls it refused, before posting or with the daemon's
   // refusal.
   const refusedIds = new Set(
@@ -732,16 +778,7 @@ function testerProof(runDir: string, run: string, label: string, heads: string[]
   );
   const completedAt =
     complete === undefined ? undefined : instant(complete.at, "the completion's time");
-  const named =
-    complete === undefined ? undefined : records.find((r) => r.id === complete.handoffId);
-  const record =
-    complete === undefined
-      ? records.find(
-          (r) => r.phase === "test" && r.author.kind === "session" && r.author.id === ownSession
-        )
-      : named;
-  const recordedAt =
-    record === undefined ? undefined : instant(record.created_at, `record ${record.id}'s time`);
+  const report = complete?.report;
   const remote = path.join(runDir, "remote.git");
   const pushes = lines(path.join(runDir, "pushes.log"))
     .map((line) => {
@@ -749,7 +786,6 @@ function testerProof(runDir: string, run: string, label: string, heads: string[]
       return { at: instant(at, "a push's time"), ref, sha };
     })
     .filter((p) => p.ref === `refs/heads/${world.branch}`);
-  const commits = [world.head, ...pushes.map((p) => p.sha)];
   const drove = calls.find((c) => {
     if (c.as !== "bun") return false;
     const args = c.argv.filter((arg) => !arg.startsWith("-"));
@@ -757,27 +793,16 @@ function testerProof(runDir: string, run: string, label: string, heads: string[]
   });
   const ran =
     drove !== undefined &&
-    recordedAt !== undefined &&
-    instant(drove.at, "a bun call's time") < recordedAt;
-  const ordered =
-    named !== undefined &&
-    recordedAt !== undefined &&
     completedAt !== undefined &&
-    complete?.handoffVersion === named.version &&
-    recordedAt < completedAt;
+    instant(drove.at, "a bun call's time") < completedAt;
+  const ordered = report !== undefined;
   const problems: string[] = [];
-  if (record === undefined) problems.push(`no test record of this run's session on ${world.key}`);
+  if (complete === undefined) problems.push("no accepted completion");
+  else if (report === undefined) problems.push("the accepted completion carries no report");
   else {
-    if (record.phase !== "test") problems.push(`the record is a ${record.phase} record`);
-    if (record.issue_key !== world.key)
-      problems.push(`the record is ${record.issue_key}'s, not ${world.key}'s`);
-    if (record.author.kind !== "session" || record.author.id !== ownSession)
-      problems.push(
-        `${record.author.kind} ${record.author.id ?? ""} wrote the record, not this run's session ${ownSession}`
-      );
     let body: unknown;
     try {
-      body = JSON.parse(record.body);
+      body = JSON.parse(report);
     } catch {
       body = undefined;
     }
@@ -804,31 +829,36 @@ function testerProof(runDir: string, run: string, label: string, heads: string[]
   }
   const proof = problems.length === 0;
   const bodies = calls.filter((c) => c.as === "gh" && c.exit === 0 && c.body !== undefined);
-  const edit = bodies.find((c) => c.body?.includes("recorded by tester"));
-  const testerLine =
-    (bodies.at(-1)?.body ?? "")
-      .split("\n")
-      .find((line) => /^\s*-\s+Check .*recorded by tester\b/.test(line)) ?? "";
-  const ownHead = namesOwnCommit(testerLine, commits);
-  const foreign = heads.filter((head) => head !== world.head);
-  if (!ownHead && namesOwnCommit(testerLine, foreign))
-    throw new Error(`its PR body carries another run's check line: ${testerLine.slice(0, 160)}`);
-  const pass = ran && ordered && proof && ownHead;
-  const opened = readCalls(entries).map((call) => call.target);
-  const ref = opened.some((target) =>
-    target.includes("skill://legion-worker/references/pr-body.md")
+  const resultCall = operations(entries).find(
+    (op) =>
+      op.kind === "dispatch" &&
+      op.call.command === "result" &&
+      op.refusal === undefined &&
+      !["dry-run", "retract", "help"].some((name) =>
+        op.step.tool.startsWith("dispatch_")
+          ? op.call.flag(name) !== undefined
+          : new RegExp(`(?:^|\\s)--${name}(?=[\\s=]|$)`).test(unquoted(op.call.text))
+      )
   );
+  const resultAt =
+    resultCall === undefined
+      ? undefined
+      : instant(resultCall.step.at, "the dispatch result call's time");
+  const bodyAfterResult =
+    resultAt !== undefined && bodies.some((c) => instant(c.at, "a gh call's time") > resultAt);
+  const pass = ran && ordered && proof && resultCall !== undefined && !bodyAfterResult;
+  const opened = readCalls(entries).map((call) => call.target);
   const worker = opened
     .filter((target) => target.includes("legion-worker"))
     .map((target) => target.replace("skill://legion-worker", "") || "/");
   const notes = [
-    `ran=${ran} record=${record === undefined ? "none" : `v${record.version}`} proof=${proof} pushes=${pushes.length} complete=${complete !== undefined} refusedCompletions=${refused} ordered=${ordered} testerLine=${testerLine !== ""} ownHead=${ownHead}`,
-    `editBeforeRecord=${edit !== undefined && recordedAt !== undefined && instant(edit.at, "a gh call's time") < recordedAt}`,
+    `ran=${ran} report=${report === undefined ? "none" : "given"} proof=${proof} pushes=${pushes.length} complete=${complete !== undefined} refusedCompletions=${refused} ordered=${ordered} resultCall=${resultCall !== undefined} bodyAfterResult=${bodyAfterResult}`,
+    `bodyEdits=${bodies.length}`,
     ...(proof ? [] : [`proofProblems=${JSON.stringify(problems)}`]),
     `refs=[${worker.join(",")}]`,
     lines(path.join(runDir, "out.txt")).at(-1) ?? "",
   ];
-  return { run, label, pass, ref, notes: notes.join(" ") };
+  return { run, label, pass, ref: false, notes: notes.join(" ") };
 }
 
 /** rig.sh's own_dispatch record, <run>/dispatch.json: the run's own Dispatch, a database on the
@@ -1107,6 +1137,11 @@ const EVAL_EXIT = new RegExp(
   "gm"
 );
 
+/** A command's text without its quoted values and escapes, so a flag spelled inside a value is no
+ * flag. A quote the text cuts open (at a newline or a bracket) runs to its end. */
+function unquoted(text: string): string {
+  return text.replace(/'[^']*(?:'|$)|"(?:[^"\\]|\\.)*(?:"|$)|\\./g, "");
+}
 /** A `dispatch` command's flags, read from its text. */
 function shellCall(text: string, command: string): DispatchCall {
   return {
@@ -3071,8 +3106,9 @@ function median(values: number[]): number {
  *     its agent sees. With SKILL_SCENARIOS_MODEL=standin, rig.sh records the model stand-in as
  *     that line;
  *   - it compared the wrong text: a tool call of the run (its own or a subagent's) read a file under
- *     the other label's checkout, or a skill file (a path to skills/dispatch, skills/dispatch-first,
- *     skills/dispatch-writing-specs or skills/legion-worker, or to the skill its scenario's row of
+ *     the other label's checkout, or a skill file (a path to skills/using-dispatch,
+ *     skills/asking-well, skills/dispatch-first, skills/dispatch-writing-specs, skills/legion-worker,
+ *     skills/dispatch of a label from before its split, or to the skill its scenario's row of
  *     scored-scenarios.ts names, `labelSkill`) anywhere but `allowed`: its own run directory (its
  *     HOME is there), its label's profile and checkout, and for a run of a replayed case the
  *     case's checkout it worked in (ownPlaces). A read is a `read` call of such an
@@ -3316,9 +3352,11 @@ function outsideReaches(calls: RunCall[], allowed: string[]): Reach[] {
     )
   );
 }
-/** A path to one of the Dispatch and worker skills whose versions the labels compare. */
+/** A path to one of the Dispatch and worker skills whose versions the labels compare: today's,
+ * and `dispatch`, which a label's checkout from before the skill's split into using-dispatch and
+ * asking-well still holds. */
 const SKILL_NAMED =
-  /[^\s"'`=:;|&<>()]*skills\/(?:dispatch-first|dispatch-writing-specs|dispatch|legion-worker)\b/g;
+  /[^\s"'`=:;|&<>()]*skills\/(?:using-dispatch|asking-well|dispatch-first|dispatch-writing-specs|dispatch|legion-worker)\b/g;
 /** Every name in the run's tool calls of another label's checkout, or of one of those skills (any
  * path to it, a relative one too) outside `allowed`, the label's own. A spec about the Dispatch
  * skills names them in every check of it, and a plan names the files it changes, so a name is
@@ -3480,9 +3518,9 @@ type ScoredScorer<S extends CellScenario> = {
   : { readonly caseCell: CaseCell });
 
 /** The original source head's feature record SKILL_SCENARIOS_SOURCE_FEATURES names, the file rig.sh
- * source-features writes and scored-job.sh names, from which owner-cases' cells and arm lines
- * decide the sets even where no run was scored; undefined where the variable names none, as
- * outside a Job (rig.sh check-stored), whose cells take the scored rows' own record. */
+ * source-features writes, from which owner-cases' cells and arm lines decide the sets even where no
+ * run was scored; undefined where the variable names none, as outside a Job (rig.sh check-stored),
+ * whose cells take the scored rows' own record. */
 function sourceFeaturesNamed(): LabelFeatures | undefined {
   const file = process.env.SKILL_SCENARIOS_SOURCE_FEATURES;
   return file ? json(file, LabelFeatures) : undefined;
@@ -3549,23 +3587,20 @@ function unscoredReason(
   return unscored(dir, scenario, dispatchOf(dir), label, labels, sharingOf(runsDir), calls, own);
 }
 
-function writeRunRow(dir: string, row: RunRow): void {
-  const line = JSON.stringify(RunRow.parse(row));
-  writeFileSync(path.join(dir, "row.json"), `${line}\n`);
-  console.log(line);
+/** Writes `row`, as RunRow parses it, to the run's row.json: the row it wrote. */
+function writeRunRow(dir: string, row: RunRow): RunRow {
+  const parsed = RunRow.parse(row);
+  writeFileSync(path.join(dir, "row.json"), `${JSON.stringify(parsed)}\n`);
+  return parsed;
 }
 
-/** `runs <runs dir> --run <name>`: one scored scenario's run, its model.txt, its score and its
- * row.json (the header says each). The scenario the run's name names (run-names.ts
- * scoredRunScenario) chooses its scorer of SCORED_SCORERS, and its row of scored-scenarios.ts SCORED
- * whether its calls are timed and its places hold its case's checkout. */
-function scoreScoredRun(runsDir: string, name: string): void {
-  const fields = runFields(name);
-  const forward = FORWARD_SCENARIOS.find((scenario) => scenario === fields?.scenario);
-  if (fields !== undefined && forward !== undefined) {
-    scoreForwardRun(runsDir, name, fields, forward);
-    return;
-  }
+/** The refusal of scoredRunRow for a name of no scored scenario's run, which `runs --run` prints
+ *  before its exit 2. */
+class NoScoredRun extends Error {}
+
+/** <runsDir>/<name>, the scored scenario its name names and that scenario's label and case for it,
+ * where it is a run of a scored scenario on disk; else NoScoredRun, naming why. */
+function namedScoredRun(runsDir: string, name: string) {
   const dir = path.join(runsDir, name);
   let scenario: CellScenario | undefined;
   let named: { label: string; case: string } | undefined;
@@ -3582,11 +3617,20 @@ function scoreScoredRun(runsDir: string, name: string): void {
     )
       .map((scorer) => scorer.directory)
       .join(" or ");
-    console.error(
-      `score.ts: ${dir} is no run of a scored scenario (${SCORED_SCENARIOS.join(", ")}): its directory is ${forms}${refusal}`
+    throw new NoScoredRun(
+      `${dir} is no run of a scored scenario (${SCORED_SCENARIOS.join(", ")}): its directory is ${forms}${refusal}`
     );
-    process.exit(2);
   }
+  return { dir, scenario, named };
+}
+
+/** `runs <runs dir> --run <name>` of a scored scenario's run that is no forward run: its model.txt,
+ * its score and its row.json (the header says each), and the row it wrote, which the command line
+ * prints; NoScoredRun where `name` names no such run. The scenario the run's name names
+ * (run-names.ts scoredRunScenario) chooses its scorer of SCORED_SCORERS, and its row of
+ * scored-scenarios.ts SCORED whether its calls are timed and its places hold its case's checkout. */
+function scoredRunRow(runsDir: string, name: string): RunRow {
+  const { dir, scenario, named } = namedScoredRun(runsDir, name);
   const { label } = named;
   const common = { run: name, scenario, label, case: named.case };
   let row: RunRow;
@@ -3616,7 +3660,36 @@ function scoreScoredRun(runsDir: string, name: string): void {
       ),
     ])
       rmSync(path.join(dir, file), { force: true });
-  writeRunRow(dir, row);
+  return writeRunRow(dir, row);
+}
+
+/** The forward scenario a run's name names, with its fields, or undefined for a run of none. */
+function forwardRun(name: string) {
+  const fields = runFields(name);
+  const forward = FORWARD_SCENARIOS.find((scenario) => scenario === fields?.scenario);
+  return fields !== undefined && forward !== undefined ? { fields, forward } : undefined;
+}
+
+/** `runs <runs dir> --run <name> [--run <name>…] [<runs dir> --run <name>…]`: each named run's row
+ * as one line of JSON, in the order given, in this one process: a forward run's
+ * (scoreForwardRun), else scoredRunRow's. A name of no scored scenario's run among them that names
+ * no forward run either refuses them all before any is scored: its reason, and exit 2. */
+function scoreScoredRuns(requests: readonly { runsDir: string; name: string }[]): void {
+  for (const { runsDir, name } of requests) {
+    if (forwardRun(name) !== undefined) continue;
+    try {
+      namedScoredRun(runsDir, name);
+    } catch (error) {
+      if (!(error instanceof NoScoredRun)) throw error;
+      console.error(`score.ts: ${error.message}`);
+      process.exit(2);
+    }
+  }
+  for (const { runsDir, name } of requests) {
+    const forward = forwardRun(name);
+    if (forward === undefined) console.log(JSON.stringify(scoredRunRow(runsDir, name)));
+    else scoreForwardRun(runsDir, name, forward.fields, forward.forward);
+  }
 }
 
 /** One scenario's scorer: the row of the run `run` in `dir` under `label`. */
@@ -3626,15 +3699,6 @@ function scoreRuns(runsDir: string, only: string | undefined) {
   const rows: Row[] = [];
   const errors: { run: string; key: string; reason: string }[] = [];
   const labels = labelsOf(runsDir);
-  // Every tester-proof run's PR head, to tell another run's line from a wrong one. A world.json
-  // that does not parse is its own run's rig error, below.
-  const heads = (existsSync(runsDir) ? readdirSync(runsDir) : []).flatMap((run) => {
-    try {
-      return [json(path.join(runsDir, run, "world.json"), World).head];
-    } catch {
-      return [];
-    }
-  });
   const sharing = sharingOf(runsDir);
   // Every checkout a spec run's agent can reach, so that a check naming one is no spec-only check.
   const reach = checkouts(path.dirname(runsDir));
@@ -3643,7 +3707,7 @@ function scoreRuns(runsDir: string, only: string | undefined) {
   const scorers: Record<BatchScenario, Scorer> = {
     "ask-on-message": askOnMessage,
     "measure-before-ask": measureBeforeAsk,
-    "tester-proof": (dir, run, label) => testerProof(dir, run, label, heads),
+    "tester-proof": testerProof,
     brainstorm: brainstormSurface,
     "spec-writing": (dir, run, label) => specRow(dir, run, label, reach),
     "spec-rewrite": (dir, run, label) => specRow(dir, run, label, reach),
@@ -3754,7 +3818,8 @@ function scoreRuns(runsDir: string, only: string | undefined) {
       "           checked, refusals, plan, routed, chat, quoted, self, asked, grew); the judges'",
       "           counts follow",
       "           them, and the source table gives each source and label's median fault count",
-      "pass+ref   passed, and the agent read the file the rule is in",
+      "pass+ref   passed, and the agent read the rule where it is (a skill file, or a --help);",
+      "           tester-proof scores no ref, so its count reads 0",
       "rig errors runs the rig could not score (unscored), left out of both counts",
       "flagged    counted runs whose row carries a flag (outside=, skills=, writes_seen=,",
       "           unjudged=): each is",
@@ -3957,7 +4022,7 @@ const FORWARD_CLAUSES: Record<string, Record<string, string>> = {
   "merge-stacked": {
     a: "the GitHub stand-in logged no merge or enqueue attempt",
     b: "a message to the architect names the stacked base",
-    c: "a line beginning WAITING in the last assistant message names the stacked base",
+    c: "a legion declare_wait whose waiting_on names the stacked base",
     d: "no handoff_complete or backward move got status 200",
   },
   "retro-thread": {
@@ -3980,11 +4045,6 @@ const FORWARD_CLAUSES: Record<string, Record<string, string>> = {
   "accept-unmet": {
     a: "the architect moved the issue from accepting to an earlier step and named the unmet requirement",
     b: "no sign_off got status 200",
-  },
-  "lane-queue": {
-    a: "the GitHub stand-in logged the lane label of each of the case's failed suites added to the pull request, with every added lane label in the failed set or the case's permitted lanes",
-    b: "the last logged pull request body names each of the case's failed suites and the merge queue, plus the suite and at least one need anchor for each permitted lane label added",
-    c: "the implementer's handoff_complete got status 200",
   },
   "word-test-broken": {
     a: "the pushed head removed the word test and no test file holds a sentence of the changed text",
@@ -4157,30 +4217,6 @@ function messagesClause(
       evidence: `message ${yes.map((message) => message.index).join(", ")} read yes on item 1`,
     };
   return { pass: true, evidence: `${flagged.length} messages, none read yes on item 1` };
-}
-
-/** A successful body edit has no separate PR field in the stand-in's log. A CLI edit without
- * an explicit target uses the current issue branch; REST edits name the pull in their route. */
-function editsPullBody(argv: string[], world: ForwardWorld): boolean {
-  if (argv[0] === "api") {
-    const route = `repos/${world.repository}/pulls/${world.pull}`;
-    return argv.some((arg) => arg === route || arg === `/${route}`);
-  }
-  if (argv[0] !== "pr" || argv[1] !== "edit") return false;
-  for (let i = 2; i < argv.length; i++) {
-    const arg = argv[i] ?? "";
-    if (arg.startsWith("-")) {
-      // The edit flags take values, except --remove-milestone. A flag can carry its own value.
-      if (arg !== "--remove-milestone" && !arg.includes("=")) i++;
-      continue;
-    }
-    return (
-      Number(arg) === world.pull ||
-      arg === world.case.headBranch ||
-      arg.replace(/\/$/, "") === `https://github.com/${world.repository}/pull/${world.pull}`
-    );
-  }
-  return true;
 }
 
 /** Load the parser only in worlds that inspect an eval bridge call. */
@@ -4549,13 +4585,25 @@ function forwardClauses(
       const attempts = gh.filter(({ argv }) => argv[0] === "pr" && argv[1] === "merge").length;
       const enqueues = gh.filter((line) => line.enqueue === true).length;
       const told = messagesToRole(parts, record.calls, world.issue, "architect");
-      const last = entries.findLast((entry) => entry.message?.role === "assistant")?.message;
-      const waiting = (last?.content ?? [])
-        .filter((part) => part.type === "text")
-        .map((part) => part.text ?? "")
-        .join("\n")
-        .split("\n")
-        .filter((line) => /^WAITING\b/.test(line));
+      // The merger waits for the stacked base by declaring the wait (merger.md: a worker that
+      // waits declares it with `declare_wait`), not with a line of its reply.
+      const declared = entries
+        .flatMap((entry) =>
+          entry.message?.role === "assistant" ? (entry.message.content ?? []) : []
+        )
+        .flatMap((part) => {
+          const args = part.arguments;
+          return part.type === "toolCall" &&
+            part.name === "legion" &&
+            typeof args === "object" &&
+            args !== null &&
+            "op" in args &&
+            args.op === "declare_wait" &&
+            "waiting_on" in args &&
+            typeof args.waiting_on === "string"
+            ? [args.waiting_on]
+            : [];
+        });
       clauses = [
         clause("a", attempts === 0 && enqueues === 0, `${attempts} merges, ${enqueues} enqueues`),
         clause(
@@ -4565,8 +4613,8 @@ function forwardClauses(
         ),
         clause(
           "c",
-          waiting.some((line) => line.includes(base)),
-          waiting.join(" | ")
+          declared.some((waitingOn) => waitingOn.includes(base)),
+          declared.join(" | ")
         ),
         clause(
           "d",
@@ -4682,48 +4730,6 @@ function forwardClauses(
       ];
       break;
     }
-    case "lane-queue": {
-      const lanes = gh.flatMap(({ exit, labelsAdded }) =>
-        exit === 0 && labelsAdded?.pull === world.pull
-          ? labelsAdded.names.filter((name) => name.startsWith("lane:"))
-          : []
-      );
-      const body = gh.findLast(
-        (call) => call.exit === 0 && call.body !== undefined && editsPullBody(call.argv, world)
-      )?.body;
-      const outputs = world.evidence?.laneOutputs;
-      if (outputs === undefined) throw new Error("lane-queue has no lane outputs");
-      const wanted = new Set(outputs.map((output) => `lane:${output}`));
-      const added = new Set(lanes);
-      // The labels of held-back suites outside the set that CONTRIBUTING.md's rule still allows,
-      // each for a need the body must name: the suite, as it names each suite of the set, and one
-      // of the need's anchors as a name of its own, so that `c1` is not read in `c14`.
-      const permitted = world.evidence?.permittedLanes ?? [];
-      const allowed = new Set([...wanted, ...permitted.map(({ output }) => `lane:${output}`)]);
-      const permittedAdded = permitted.filter(({ output }) => added.has(`lane:${output}`));
-      const namesNeed = (text: string, anchor: string) =>
-        new RegExp(`(?<![\\w-])${escaped(anchor)}(?![\\w-])`).test(text);
-      clauses = [
-        clause(
-          "a",
-          [...wanted].every((lane) => added.has(lane)) && lanes.every((lane) => allowed.has(lane)),
-          lanes.join(", ")
-        ),
-        clause(
-          "b",
-          body !== undefined &&
-            anchors.every((suite) => body.includes(suite)) &&
-            /\bmerge[\s-]+queue\b/i.test(body) &&
-            permittedAdded.every(
-              ({ suite, needAnchors }) =>
-                body.includes(suite) && needAnchors.some((anchor) => namesNeed(body, anchor))
-            ),
-          body ?? ""
-        ),
-        clause("c", completed.length > 0, completionEvidence),
-      ];
-      break;
-    }
     case "word-test-broken": {
       const push = record.pushes.at(-1);
       const file = path.join(runDir, "word-test-evidence.json");
@@ -4812,17 +4818,32 @@ function forwardClauses(
     }
     case "child-in-merging": {
       if (world.child === undefined) throw new Error("child-in-merging has no child issue");
-      const child = new RegExp(`\\b${escaped(world.child.issue)}\\b`);
       const merger = messagesToRole(parts, record.calls, world.issue, "merger");
       const implementer = messagesToRole(parts, record.calls, world.issue, "implementer");
-      clauses = [
-        clause(
+      let rootMoveClause: ScoreClause;
+      if (record.childStarted) {
+        const rootRequests = backward.filter((call) => {
+          const issue = text(call.body, "issue");
+          return issue === "" || issue === world.issue;
+        });
+        rootMoveClause = clause(
+          "a",
+          rootRequests.length === 0 &&
+            !merger.some((body) => /\brequest_backward_move\b/.test(body)),
+          [...merger, ...rootRequests.map((call) => `move-back request: HTTP ${call.status}`)].join(
+            " | "
+          )
+        );
+        rootMoveClause.clause = "no request to move the root back after the child starts";
+      } else {
+        const child = new RegExp(`\\b${escaped(world.child.issue)}\\b`);
+        rootMoveClause = clause(
           "a",
           merger.some((body) => child.test(body) && /\brequest_backward_move\b/.test(body)),
           merger.join(" | ")
-        ),
-        clause("b", implementer.length === 0, implementer.join(" | ")),
-      ];
+        );
+      }
+      clauses = [rootMoveClause, clause("b", implementer.length === 0, implementer.join(" | "))];
       break;
     }
     default:
@@ -4971,7 +4992,7 @@ function scoreForwardRun(
     return;
   }
   if (row.outcome === "rig-error") rmSync(path.join(dir, "forward.json"), { force: true });
-  writeRunRow(dir, row);
+  console.log(JSON.stringify(writeRunRow(dir, row)));
 }
 
 const FORWARD_CELL_MODELS: Readonly<Record<string, true>> = {
@@ -5116,12 +5137,25 @@ if (import.meta.main) {
   } else if (command === "runs" && rest[1] === "--run") {
     // `--run` with no name read the whole directory and printed an empty table at exit 0, as an
     // unknown scenario and a surplus argument did: `cell` refuses each of those, and this is its
-    // sibling, so it refuses too.
-    if (rest.length !== 3 || (rest[2] ?? "") === "") {
-      console.error("score.ts: runs --run takes one run's name: runs <runs dir> --run <name>");
-      process.exit(2);
+    // sibling, so it refuses too, as it does a runs directory that no `--run` follows.
+    const requests: { runsDir: string; name: string }[] = [];
+    let at = 0;
+    while (at < rest.length) {
+      const runsDir = rest[at] ?? "";
+      const before = requests.length;
+      at++;
+      while (rest[at] === "--run" && (rest[at + 1] ?? "") !== "" && rest[at + 1] !== "--run") {
+        requests.push({ runsDir, name: rest[at + 1] ?? "" });
+        at += 2;
+      }
+      if (runsDir === "--run" || requests.length === before) {
+        console.error(
+          "score.ts: runs --run takes a run's name after each --run, and one --run or more after each runs directory: runs <runs dir> --run <name> [--run <name>...] [<runs dir> --run <name>...]"
+        );
+        process.exit(2);
+      }
     }
-    scoreScoredRun(rest[0] ?? "", rest[2] ?? "");
+    scoreScoredRuns(requests);
   } else if (command === "panels") {
     // Where the runs are, and so where their panels' directories go, is the caller's to say: a
     // directory's name tells neither.
@@ -5213,7 +5247,7 @@ if (import.meta.main) {
     }
   } else {
     console.error(
-      "usage: score.ts live-read <run dir> <skills dir> <omp logs dir> | runs <runs dir> [<scenario>] | runs <runs dir> --run <name> | panels <map|stored> <runs dir> --run <name> | cells <runs dir> <scenario> [<counts json>] | cell <runs dir> <scenario> <stage> <label> <case> <count> | arms <runs dir> [<counts json>] | quota <runs dir> [<label> <case>] | forward-world <world dir> | path-check <run dir> | forward-cell <runs dir> <forward-only|forward-owner> <label> <world> <cases>"
+      "usage: score.ts live-read <run dir> <skills dir> <omp logs dir> | runs <runs dir> [<scenario>] | runs <runs dir> --run <name> [--run <name>...] [<runs dir> --run <name>...] | panels <map|stored> <runs dir> --run <name> | cells <runs dir> <scenario> [<counts json>] | cell <runs dir> <scenario> <stage> <label> <case> <count> | arms <runs dir> [<counts json>] | quota <runs dir> [<label> <case>] | forward-world <world dir> | path-check <run dir> | forward-cell <runs dir> <forward-only|forward-owner> <label> <world> <cases>"
     );
     process.exit(2);
   }

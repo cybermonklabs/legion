@@ -45,6 +45,7 @@ function recorded(credential: RequestCredential): {
   return {
     credential: {
       scheme: credential.scheme,
+      ...(credential.allowAnonymousFallback === false ? { allowAnonymousFallback: false } : {}),
       headers: (method, url, session, signal) => {
         try {
           const ready = credential.headers(method, url, session, signal)
@@ -77,7 +78,8 @@ function recorded(credential: RequestCredential): {
  *   a hop in front of the listener can send after it forwarded the send;
  * - each attempt's credential waits the attempt less the request's reserve
  *   (`credentialDeadline`), and a credential that could not be minted lets the request go
- *   without it, which a listener that asks for no credential answers. A listener that wants one
+ *   without it, which a listener that asks for no credential answers; a trade still unanswered
+ *   when that wait ends sends nothing until the call's last attempt. A listener that wants one
  *   answers 401 at its auth gate, and the error names both halves and no resend, since nothing
  *   was stored.
  *

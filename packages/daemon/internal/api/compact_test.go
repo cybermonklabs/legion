@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,10 +13,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // compactHarness is the one daemon both doors are driven against, as freshSessionHarness is: the
@@ -103,9 +102,10 @@ func connected(h *harness, token claim.Token) *fake.Conn {
 // settled waits on the claim's machine (Machine.Wait) for what it started on goroutines of its
 // own: the send a compaction's end started, so what the connection was asked is all of what it was
 // asked, and the broker revocation a claim's exit or suspension started (session_hold_test.go).
+// It fails h.t where those goroutines have not ended within testwait's span.
 func settled(h *harness, token claim.Token) {
 	m, _ := h.supervisor.Machine(token)
-	m.Wait()
+	testwait.Returns(h.t, "the machine's decisions in flight to end", m.Wait)
 }
 
 // decodeCompaction reads a 200 answer as the compaction it reports.
@@ -161,15 +161,8 @@ func TestACompactionKeepsTheSessionAndSendsTheOwedTaskAgain(t *testing.T) {
 }
 
 // The compaction carries the instructions Oh My Pi writes its handoff document to
-// (shimwire.Handoff). They keep word for word the reviewer's entry, since a reviewer whose
-// summary dropped it writes no entry. Only the last sentence of a task is the
-// daemon's (reviewround.Sentences): a task's own text can quote `Review entry: 2.` above it, and a
-// task can end with `Review entry: none.`, which does not change the entry of the round. So the
-// instructions name the entry in exactly one sentence, and that sentence and the one before it are
-// the rule: take the last sentence of each task, then keep the newest of those that names a
-// number. After a true entry 3, then a task that quotes `Review entry: 2.` and ends `Review entry:
-// none.`, that rule keeps `Review entry: 3.`. The bound it is asked within is the operation's own
-// ten minutes, not the RPC timeout.
+// (shimwire.Handoff), and the bound it is asked within is the operation's own ten minutes, not the
+// RPC timeout.
 func TestACompactionAsksOhMyPiForATextSummary(t *testing.T) {
 	h := compactHarness(t, nil)
 	token := readyImplementer(t, h)
@@ -186,24 +179,6 @@ func TestACompactionAsksOhMyPiForATextSummary(t *testing.T) {
 	}
 	if !strings.Contains(asked[0].CustomInstructions, "Write the summary as text.") {
 		t.Errorf("the compaction's instructions are %q, want them to ask for a text summary", asked[0].CustomInstructions)
-	}
-	// The sentences of the instructions, in order, and the ones among them that name the entry.
-	sentences := strings.SplitAfter(asked[0].CustomInstructions, ". ")
-	var naming []int
-	for i := range sentences {
-		sentences[i] = strings.TrimSpace(sentences[i])
-		if strings.Contains(sentences[i], reviewround.EntryLabel) {
-			naming = append(naming, i)
-		}
-	}
-	rule := []string{
-		"Find the last sentence of each task you were given.",
-		"Of these sentences, keep word for word the newest that starts \"" + reviewround.EntryLabel + ":\" and names a number.",
-	}
-	if len(naming) != 1 || naming[0] == 0 || !slices.Equal(sentences[naming[0]-1:naming[0]+1], rule) {
-		t.Errorf("the compaction's instructions are %q, want them to name %q in exactly one sentence, which with the one before it is %q: "+
-			"after a true entry 3, then a task that quotes \"%s: 2.\" and ends \"%s: none.\", the sentence kept is \"%s: 3.\"",
-			asked[0].CustomInstructions, reviewround.EntryLabel, rule, reviewround.EntryLabel, reviewround.EntryLabel, reviewround.EntryLabel)
 	}
 	if asked[0].Bound != runtime.CompactTimeout {
 		t.Errorf("the compaction was bounded at %s, want the operation's own %s", asked[0].Bound, runtime.CompactTimeout)
@@ -301,7 +276,7 @@ func TestADelayedCompactionAnswersItsRealResultAndAFreshSessionDuringItIsRefused
 		t.Errorf("the refused claim records session %q, want the session it had", after.Session)
 	}
 	release()
-	if answer := decodeCompaction(t, <-answered); !answer.Compacted {
+	if answer := decodeCompaction(t, testwait.Receive(t, "the delayed compaction's answer", answered)); !answer.Compacted {
 		t.Fatalf("the delayed compaction answered %+v, want the real result, compacted", answer)
 	}
 }
@@ -361,7 +336,7 @@ func TestASecondCompactionOfAClaimBeingCompactedIsRefused(t *testing.T) {
 	refusedSaying(t, second, http.StatusConflict, claimInATurn,
 		string(token)+" is being compacted already. "+wantCompactionReaches+". "+wantAskAgainLater)
 	release()
-	<-answered
+	testwait.Receive(t, "the held compaction's answer", answered)
 }
 
 // A claim in a turn is refused through either door, and the refusal names the compaction: Oh My
@@ -456,7 +431,7 @@ func TestACompactionASuspensionHeldOverItEndedSaysTheClaimWasNotGivenBack(t *tes
 			}
 			release()
 
-			refusedSaying(t, <-answered, http.StatusConflict, compactionFailed, suspendedCompactionRefusal(token))
+			refusedSaying(t, testwait.Receive(t, "the compaction's answer", answered), http.StatusConflict, compactionFailed, suspendedCompactionRefusal(token))
 			settled(h, token)
 			after := h.stored(token)
 			if after.State != supervise.StateSuspended || after.SuspendedBy != supervise.SuspendedByOperator {
@@ -507,7 +482,7 @@ func TestACompactionThatEndedIntoATurnUnderAHeldSuspensionSaysTheClaimWasNotGive
 			}
 			release()
 
-			refusedSaying(t, <-answered, http.StatusConflict, compactionFailed, suspendedCompactionRefusal(token))
+			refusedSaying(t, testwait.Receive(t, "the compaction's answer", answered), http.StatusConflict, compactionFailed, suspendedCompactionRefusal(token))
 			settled(h, token)
 			after := h.stored(token)
 			if after.State != supervise.StateWorking {
@@ -622,7 +597,7 @@ func TestACompactionOfAStoppedControllerNamesItsKeeperRatherThanFreshSession(t *
 func TestACompactionOfAControllerFailedForCyberPolicyNamesItsKeeper(t *testing.T) {
 	h := compactHarness(t, nil)
 	token := claim.ControllerToken(testProject)
-	if _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
+	if _, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
 		Token: token, Project: testProject, Role: claim.RoleController, Generation: 1, State: supervise.StateFailed,
 		Session: "ses_controller", SessionFile: "/tmp/controller.jsonl", FailureCause: supervise.CauseCyberPolicy,
 		Failure: "a provider error that cannot clear ended this claim's turn: OpenAI's cyber_policy refusal of this session's content",
@@ -802,7 +777,7 @@ func TestACompactionWhoseEndTheStoreWouldNotWriteAnswersTheStoreFailure(t *testi
 	h.store.Pool().Close()
 	release()
 
-	refused(t, <-answered, http.StatusInternalServerError, compactionFailed)
+	refused(t, testwait.Receive(t, "the compaction's answer", answered), http.StatusInternalServerError, compactionFailed)
 	if got := len(conn.Compactions()); got != 1 {
 		t.Fatalf("Oh My Pi was asked for %d compactions, want the one that ran", got)
 	}
@@ -831,7 +806,7 @@ func TestACompactionOfAClaimThatLosesItsProcessSaysItWasNotGivenBack(t *testing.
 	h.relaunch(token)
 	release()
 
-	refusedSaying(t, <-answered, http.StatusConflict, compactionFailed,
+	refusedSaying(t, testwait.Receive(t, "the compaction's answer", answered), http.StatusConflict, compactionFailed,
 		string(token)+" lost its process while its session was being compacted: it was not given back, and the task it owes was not sent. "+wantAskAgainLater)
 	settled(h, token)
 	if prompts := conn.Prompts(); len(prompts) != 0 {

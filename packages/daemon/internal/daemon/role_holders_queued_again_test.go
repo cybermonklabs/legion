@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -121,7 +122,7 @@ func TestAnArchitectThatReadiesDuringItsIssuesPublicationIsNamedWhenThatPublicat
 	issue := createScratchDispatchIssue(t, baseURL, "legion")
 	r := newRoleHoldersRig(t)
 	clock := microClock()
-	held := newHeldRoleHoldersPublish(dispatch.New(baseURL, dispatch.BearerTransport(token, nil)))
+	held := newHeldRoleHoldersPublish(dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)))
 	r.runner.dispatch, r.runner.now, r.runner.clock = held, clock.Now, clock
 
 	// The boot's publication of the issue, before any claim holds a role of it: the board lane
@@ -165,7 +166,7 @@ func TestAPublicationQueuedAgainInFlightKeepsItsLeaseSoTheOlderSetNeverLandsLast
 	clock := microClock()
 	held := newHeldRoleHoldersPublish(r.client)
 	r.runner.dispatch, r.runner.now, r.runner.clock = held, clock.Now, clock
-	other := &outbox{pool: r.pool, records: r.records, dispatch: r.client, dispatchProject: gatePublishProject, now: clock.Now, log: quietLogger()}
+	other := &outbox{pool: r.pool, records: r.records, dispatch: r.client, dispatchProject: gatePublishProject, now: clock.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock.Now}
 
 	r.enqueueAt(issue, clock.Now())
 	end := held.drain(t, r, issue)

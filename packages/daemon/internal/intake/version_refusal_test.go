@@ -1,7 +1,6 @@
 package intake
 
 import (
-	"context"
 	"strings"
 	"testing"
 
@@ -11,6 +10,8 @@ import (
 	"github.com/sjawhar/envoy/natsversion"
 
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The daemon opens no consumer on a NATS server that can skip a message on a consumer filtering
@@ -24,7 +25,7 @@ import (
 func TestOpenConsumersRefusesAServerThatSkipsAFilter(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 
 	_, url := testnats.StartAnnouncing(t, "2.10.29")
 	conn, err := nats.Connect(url, nats.Name(t.Name()))
@@ -39,7 +40,7 @@ func TestOpenConsumersRefusesAServerThatSkipsAFilter(t *testing.T) {
 	if _, err := refused.CreateStream(ctx, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}}); err != nil {
 		t.Fatalf("create the stream on the server announcing v2.10.29: %v", err)
 	}
-	consumers, err := OpenConsumers(ctx, refused, countedFixturePool(pool), consumerSpec(&lockedBuffer{}))
+	consumers, err := OpenConsumers(ctx, refused, testpg.ForProject(pool), consumerSpec(&lockedBuffer{}))
 	if err == nil {
 		t.Fatalf("OpenConsumers on the server announcing v2.10.29 opened %v, want a refusal naming its version", consumers)
 	}
@@ -48,7 +49,7 @@ func TestOpenConsumersRefusesAServerThatSkipsAFilter(t *testing.T) {
 	}
 
 	js, _ := testJetStream(t)
-	if _, err := OpenConsumers(ctx, js, countedFixturePool(pool), consumerSpec(&lockedBuffer{})); err != nil {
+	if _, err := OpenConsumers(ctx, js, testpg.ForProject(pool), consumerSpec(&lockedBuffer{})); err != nil {
 		t.Fatalf("OpenConsumers on the package's server (%s): %v, want the consumers open", js.Conn().ConnectedServerVersion(), err)
 	}
 }

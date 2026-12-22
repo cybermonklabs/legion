@@ -3,14 +3,12 @@ package daemon
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -70,91 +68,6 @@ func planRoleOnPool(pool *store.Pool) planRoleReader {
 		})
 		return defined, found, err
 	}
-}
-
-// claimRepositoriesOf is the daemon's one read of the repositories it records for a claim
-// (appauth.ClaimRepositories), each role's gh bundle names beside the repository it is built for,
-// in a read-only transaction of its own on st: the repositories of the claim's issues
-// (claimIssues) and of each of their recorded pull requests (record.Store.PullRequestSetsOf),
-// which can be of another repository than the issue's own where the issue links one. project is
-// the Dispatch project whose live records an architect's tree is read from. No store gives the nil
-// reader, which records none.
-func claimRepositoriesOf(st *store.Store, project string) appauth.ClaimRepositories {
-	if st == nil {
-		return nil
-	}
-	pool, records := st.Pool(), record.NewStore()
-	return func(ctx context.Context, issue string, role claim.Role) (named []ghrepo.Repository, err error) {
-		err = store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-			issues, err := claimIssues(ctx, tx, records, project, issue, role)
-			if err != nil {
-				return err
-			}
-			keys := make([]string, 0, len(issues))
-			for _, one := range issues {
-				keys = append(keys, one.Key)
-			}
-			sets, err := records.PullRequestSetsOf(ctx, tx, keys)
-			if err != nil {
-				return fmt.Errorf("read the pull requests of %s: %w", strings.Join(keys, ", "), err)
-			}
-			named, err = claimRepositoriesFrom(issues, sets)
-			return err
-		})
-		return named, err
-	}
-}
-
-// claimIssues is the records a claim of role on issue works: the issue's own, and for the
-// architect, which works its tree, every live record of project in the issue's tree beside it.
-// An issue the store holds no record of works none.
-func claimIssues(ctx context.Context, tx pgx.Tx, records record.Store, project, issue string, role claim.Role) ([]record.Issue, error) {
-	own, err := records.Issue(ctx, tx, issue)
-	if err != nil {
-		return nil, fmt.Errorf("read the record of %s: %w", issue, err)
-	}
-	if own == nil {
-		return nil, nil
-	}
-	worked := []record.Issue{*own}
-	if role != claim.RoleArchitect {
-		return worked, nil
-	}
-	live, err := records.LiveIssues(ctx, tx, project)
-	if err != nil {
-		return nil, fmt.Errorf("read the live records of the tree of %s: %w", issue, err)
-	}
-	for _, one := range live {
-		if one.Tree == own.Tree && one.Key != own.Key {
-			worked = append(worked, one)
-		}
-	}
-	return worked, nil
-}
-
-// claimRepositoriesFrom is the repository each of issues keeps GitHub's spelling of
-// (record.Issue.GitHubRepo, none where a record keeps none) and the repository of each of its
-// pull requests in sets, by issue key, in that order. A spelling that is no <owner>/<name> refuses
-// the read, naming the issue, as repositoriesOf refuses it.
-func claimRepositoriesFrom(issues []record.Issue, sets map[string][]record.PullRequest) ([]ghrepo.Repository, error) {
-	var named []ghrepo.Repository
-	for _, issue := range issues {
-		spellings := make([]string, 0, 1+len(sets[issue.Key]))
-		if issue.GitHubRepo != "" {
-			spellings = append(spellings, issue.GitHubRepo)
-		}
-		for _, pull := range sets[issue.Key] {
-			spellings = append(spellings, pull.Repo)
-		}
-		for _, spelling := range spellings {
-			repo, err := ghrepo.Parse("a repository the record of "+issue.Key+" names", spelling)
-			if err != nil {
-				return nil, err
-			}
-			named = append(named, repo)
-		}
-	}
-	return named, nil
 }
 
 // claimRole is what a claim's role is on its issue, resolved once (resolveClaimRole) for
@@ -227,9 +140,8 @@ func resolveClaimRole(ctx context.Context, read planRoleReader, roleOf func(clai
 // role the deployment defines (deploymentApps), and read, the reader of a role of a plan, read for
 // the role's type (planRoleReader.of, so a nil read reads none), so a role of an issue's plan acts
 // as the App of its type. The boot builds it once, over the store it opened (run's claimApps), and
-// hands it to the workflow (workflowRuntime.roleApps, set once openWorkflow returns), whose
-// identities read it, and to the runtime it builds (openSupervision), whose gh credential and each
-// walk's memo of bundles read it; a launch builds it from the same parts for its role identities
+// hands it to the runtime it builds (openSupervision), whose gh credential and each walk's memo of
+// bundles read it; a launch builds it from the same parts for its role identities
 // (specs.roleIdentities).
 func roleApps(deployed appauth.DeploymentApps, read planRoleReader) appauth.RoleApps {
 	return appauth.RoleApps{Deployed: deployed, Plan: func(ctx context.Context, issue string, role claim.Role) (appauth.Planned, error) {

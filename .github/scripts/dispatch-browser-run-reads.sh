@@ -295,10 +295,12 @@ case "$mode" in
     # outer job's name or not), so the caller is read as a whole segment. A segment that merely
     # starts with the caller's id is another caller's,
     # `dispatch-browser-pr` being no `dispatch-browser`. After the caller's segment, the rest of the
-    # name must be one of this workflow's eight jobs, with a complete anchored suffix. The filter
-    # also passes `ask-card`, which no job of this workflow carries now.
+    # name must be one of this workflow's nine jobs, with a complete anchored suffix.
     #
     # `shard-share (3)` becomes `shard-3` and `alone-share (webkit-alone)` becomes `alone-webkit-alone`.
+    # The `layout` job becomes `alone-chromium-layout`: its target's identity is the project
+    # `chromium-layout`, so its blob report and row count carry the names an alone leg's do
+    # (.github/scripts/dispatch-browser-alone-suite.sh runs both).
     # `multiprocess`, `verified-github`, `multiprocess-witness`, `embedder`, `visual` and `merge` are
     # this workflow's other six jobs: they pass the name filter and get a null leg, so reading one
     # passes them over and reading three names them as holding no row. `visual` is in that filter
@@ -321,11 +323,12 @@ case "$mode" in
         | select($segments[$at] == $caller) | $segments[$at + 1:] | join(" / ");
       [.[].jobs[]
         | first(.name | after_caller
-            | select(test("^(multiprocess|verified-github|multiprocess-witness|embedder|ask-card|visual|merge|shard-share \\([0-9]+\\)|alone-share \\([^)]*\\))$")))
+            | select(test("^(multiprocess|verified-github|multiprocess-witness|embedder|visual|merge|layout|shard-share \\([0-9]+\\)|alone-share \\([^)]*\\))$")))
           as $job
         | {id, name, conclusion,
             leg: (($job | capture("^shard-share \\((?<n>[0-9]+)\\)$") | "shard-\(.n)")
               // ($job | capture("^alone-share \\((?<p>[^)]*)\\)$") | "alone-\(.p)")
+              // ($job | select(. == "layout") | "alone-chromium-layout")
               // null)}]' "$pages" > "$out_file"
     ;;
   blobs-refused)

@@ -733,7 +733,7 @@ func TestLoadAndRefreshFollowAPauseAnotherDaemonMade(t *testing.T) {
 	ctx := context.Background()
 	url := testpg.Clone(t, "legion_pause")
 	open := func() *store.Store {
-		st, err := store.Open(ctx, url)
+		st, err := testpg.OpenStore(ctx, url)
 		if err != nil {
 			t.Fatalf("open the database: %v", err)
 		}
@@ -824,7 +824,7 @@ func TestARefreshOfAnotherDaemonsPauseAndResumeRunsNoEffects(t *testing.T) {
 	ctx := context.Background()
 	url := testpg.Clone(t, "legion_pause")
 	open := func() *store.Store {
-		st, err := store.Open(ctx, url)
+		st, err := testpg.OpenStore(ctx, url)
 		if err != nil {
 			t.Fatalf("open the database: %v", err)
 		}

@@ -50,9 +50,8 @@ type parentWaitsCloseLive struct {
 	ticks    int
 }
 
+//nolint:paralleltest // the script gives this test its own broker and daemon log, separate from TestParentWaitsLive, and no other live proof may create or write that broker's stream.
 func TestParentWaitsCloseEchoLive(t *testing.T) {
-	// Not parallel: the script gives this test its own broker and daemon log, separate from
-	// TestParentWaitsLive, and no other live proof may create or write that broker's stream.
 	r := newParentWaitsCloseLive(t)
 	r.step("close-setup-the-childs-merge-reaches-verifying-and-the-parent-takes-its-returned-task", r.mergedChildReturnsTheParent)
 	r.step("step5-a-committed-child-close-keeps-the-parents-slot-entry-and-task-before-and-after-echo", r.closeKeepsTheParent)
@@ -117,7 +116,6 @@ func newParentWaitsCloseLive(t *testing.T) *parentWaitsCloseLive {
 		"base": map[string]string{"ref": childPull.Base, "sha": liveBaseSHA},
 		"head": map[string]string{"ref": childPull.Branch, "sha": childPull.HeadSHA},
 	}
-	p.github.also[path+"/reviews"] = []any{}
 	p.github.also["/git/ref/heads/"+childPull.Branch] = map[string]any{
 		"ref": "refs/heads/" + childPull.Branch, "object": map[string]string{"sha": childPull.HeadSHA},
 	}

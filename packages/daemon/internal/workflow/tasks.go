@@ -51,7 +51,8 @@ func tasksWaitingOn(stored *record.StoredPlan, task string) []string {
 // of tasks, in the caller's transaction, on stored, the plan of issue's run as the caller read it
 // (nil for none, which starts nothing). It starts each task that waits and each of whose needs is
 // done, in task id order. It runs at the gate's opening (gateOpened, trigger TriggerGateOpened), at
-// each move of a task to done (transition, on that move's trigger), and after each version of the
+// each move of a task to done (transition, on that move's trigger, and StartReady, after the
+// workflow core's move of a task past its last step), and after each version of the
 // plan taken once the work started (afterVersion, on none). cause is what made the tasks ready, as
 // a start that open children hold names it (childrenHold.Cause): the task that passed its last
 // step, or the version. No setting bounds how many tasks run at one time: the plan bounds it with
@@ -194,7 +195,7 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			return err
 		}
 		if opening {
-			if err := e.writePlanOn(ctx, tx, s.issue, walksOf(s.issue.Key, stored)); err != nil {
+			if err := e.writePlanOn(ctx, tx, s.issue, stored); err != nil {
 				return err
 			}
 		}

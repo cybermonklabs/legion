@@ -165,6 +165,11 @@ type gitLockSweep struct {
 	// bound at a fact of a stand-in pack's run, which no load can move
 	// (testwait.StandInDeadline), as pluginGate.expire does in internal/daemon.
 	expire func(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
+	// graceNow is the clock a pack's stop reads its grace from (procgroup.ConfigureOn): nil is the
+	// wall clock. Only a test sets it, to hold the grace so that only a stand-in's leaving on its
+	// SIGTERM ends it, however long a loaded machine takes to run the stand-in's TERM trap, as
+	// execRunner.graceNow does in internal/workspace.
+	graceNow func() time.Time
 	// beforeLeftovers runs in the cleanup after a pack a signal ended, right before that cleanup
 	// reads which files the pack left (gitLockSweep.cleanUpAfter, workspace.PackLeftoversOf): nil
 	// runs nothing. Only a test sets it, to hold that read until a fact of the test's own run, such
@@ -579,10 +584,22 @@ func (s *gitLockSweep) decide(ctx context.Context, first bool, guard time.Durati
 			// pass wanted and no line of its own.
 			continue
 		}
+		// The path's identity first: the walk compared each descriptor with the first read's
+		// device and inode, and once another file is at the path, a descriptor that matched them
+		// holds that first file, deleted or renamed, or another file that took its freed inode
+		// number, and not the lock at the path. A second read that failed shows no change: the
+		// walk's holders come before it, and with none the lock is kept for that failure. The
+		// same file's holders come before its mtime, so a writer that holds it and wrote into it
+		// between the reads is named as its holder, and a moved mtime keeps the lock when nothing
+		// holds it.
 		switch why := later.keeps(lock.path); {
+		case err == nil && !os.SameFile(info, lock.info):
+			s.kept(lock, now, "it changed between the two reads")
 		case why != "":
 			s.kept(lock, now, why)
-		case err != nil || !os.SameFile(info, lock.info) || !info.ModTime().Equal(lock.info.ModTime()):
+		case err != nil:
+			s.kept(lock, now, fmt.Sprintf("its second read failed (%q)", err))
+		case !info.ModTime().Equal(lock.info.ModTime()):
 			s.kept(lock, now, "it changed between the two reads")
 		default:
 			s.removed(lock, now)

@@ -11,9 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Test round 6 of this change: no writer that walks an issue's documents writes into a retired one.
+// No writer that walks an issue's documents writes into a retired one.
 // Each reads the document's retirement under the document owner's lock, the lock
 // docs.RetireDocument takes (docs' retiredUnderOwnerLock), and skips a document it reads retired:
 // it writes nothing into it, refuses nothing, and goes on with the issue's other documents.
@@ -225,13 +226,8 @@ func TestAnAskStateWriteSkipsADocumentRetiredAfterItsListWasRead(t *testing.T) {
 	if err := retirement.Commit(ctx); err != nil {
 		t.Fatalf("commit the retirement: %v", err)
 	}
-	select {
-	case err := <-written:
-		if err != nil {
-			t.Fatalf("the ask-state write whose list read notes.md before its retirement committed answered %v, want no error: WriteIssueAskStates reads the retirement under the owner's lock and skips the retired document", err)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the ask-state write never answered once the retirement committed")
+	if err := testwait.Receive(t, "the ask-state write to answer once the retirement committed", written); err != nil {
+		t.Fatalf("the ask-state write whose list read notes.md before its retirement committed answered %v, want no error: WriteIssueAskStates reads the retirement under the owner's lock and skips the retired document", err)
 	}
 	if after := latestVersion(t, database, notes.ID).Number; after != before {
 		t.Fatalf("the ask-state write gave the retired notes.md version %d, past its version %d", after, before)

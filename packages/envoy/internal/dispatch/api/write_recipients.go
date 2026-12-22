@@ -14,8 +14,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
 
 const recipientPreference = `return=representation; include="dispatch-recipients"`
@@ -89,10 +92,8 @@ func partialWriteRecipients(ctx context.Context) {
 	}
 }
 
-// markPartial marks the audience the capture names as unknown (partialWriteRecipients). It takes
-// the capture's lock in a method of the capture's own type, so the mention sender's lock-site guard
-// (TestTheLockSiteListNamesTheSendersLocks), which reads the package with each import a stub, can
-// read the type of the value whose mu it selects.
+// markPartial marks the audience the capture names as unknown (partialWriteRecipients), under the
+// capture's lock.
 func (capture *writeEventCapture) markPartial() {
 	capture.mu.Lock()
 	defer capture.mu.Unlock()
@@ -326,6 +327,12 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 	return answer
 }
 
+var inboxRecipientPersonQuery = `select ` + inboxsql.AskedOfPersonExpression + ` from asks a` + inboxsql.AskedOfPersonJoins + `
+	where a.id = $1 and ` + inboxsql.InboxOpenAsk
+
+var inboxRecipientVisibleQuery = `select exists (select 1 from asks a` + inboxsql.AskedOfPersonJoins + `
+	where a.id = $2 and ` + inboxsql.InboxListedAsks("$1", "$3") + ` and ` + inboxsql.AskedOfPersonExpression + ` = $4)`
+
 func (s *server) addRecordedWriteRecipients(ctx context.Context, event model.Event, add func(model.WriteRecipient)) error {
 	payload, _ := event.Payload.(map[string]any)
 	id, _ := payload["id"].(string)
@@ -414,15 +421,28 @@ func (s *server) addRecordedWriteRecipients(ctx context.Context, event model.Eve
 	if askID == "" {
 		return nil
 	}
+	pool := s.deps.Store.Pool
 	var person *string
-	err := s.deps.Store.Pool.QueryRow(ctx, `select `+askedOfPersonExpression+` `+askReadFrom+` where a.id = $1 and `+strings.ReplaceAll(inboxListedAsks, "$1", "$2"), askID, "").Scan(&person)
+	err := pool.QueryRow(ctx, inboxRecipientPersonQuery, askID).Scan(&person)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if person != nil {
+	if person == nil {
+		return nil
+	}
+	viewer, err := access.RecordedViewer(ctx, pool, model.Actor{Kind: "user", ID: *person})
+	if err != nil {
+		return err
+	}
+	var visible bool
+	if err := pool.QueryRow(ctx, inboxRecipientVisibleQuery,
+		"", askID, access.VisibilityArgument(viewer), *person).Scan(&visible); err != nil {
+		return err
+	}
+	if visible {
 		add(model.WriteRecipient{Kind: "person", ID: *person, State: "inbox"})
 	}
 	return nil
@@ -617,10 +637,14 @@ func (s *server) addHumanWriteRecipients(ctx context.Context, event model.Event,
 		// The Inbox retains a thread until dismissal. Its latest reply can change before this
 		// snapshot, so matching only this event's timestamp would lose a receiving person.
 		rows, err := s.deps.Store.Pool.Query(ctx, prefix+`
-			select login from user_threads
-			where thread_id = `+threadID+` and replied_at is not null
-			  and login <> $2 and dismissed_at is null
-			order by login
+			select u.login
+			from user_threads u
+			join projects project on project.key = u.project_key
+			left join people person on person.email = u.login
+			where u.thread_id = `+threadID+` and u.replied_at is not null
+			  and u.login <> $2 and u.dismissed_at is null
+			  and `+accessrule.PersonSeesProjectSQL("u.login", "person.member_kind", "project")+`
+			order by u.login
 		`, thread, writer)
 		if err != nil {
 			return err
@@ -640,11 +664,11 @@ func (s *server) addHumanWriteRecipients(ctx context.Context, event model.Event,
 		}
 	}
 	if event.IssueKey == nil && event.Actor.Kind == "session" && message {
-		rootFilter := strings.NewReplacer("$1", "lower(root.author->>'id')", "$3", "null").Replace(myAgentRootFilter("root"))
+		rootFilter := strings.NewReplacer("$1", "lower(root.author->>'id')", "$3", "null").Replace(inboxsql.MyAgentRootFilter("root"))
 		rows, err := s.deps.Store.Pool.Query(ctx, messageThreadCTE+`
 			select lower(root.author->>'id') from messages root join thread on thread.id = root.id
-			where `+rootFilter+` and root.target = 'session:' || $2
-		`, id, event.Actor.ID)
+			where `+rootFilter+`
+		`, id)
 		if err != nil {
 			return err
 		}

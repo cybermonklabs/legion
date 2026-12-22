@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
@@ -19,44 +20,22 @@ import (
 //
 //   - A rewritten ask's comes from its newest ask.edited, where that edit is a rewrite; an edit
 //     after the rewrite that is no rewrite of its own leaves the wording the agent's again, and
-//     the ask carries no rewrite.
+//     the ask carries no rewrite. Its original is the wording the edit replaced, or, for a refine,
+//     the wording before the run's first rewrite, which the refine's record holds.
 //   - A person's Rewrite that runs, or failed after the wording was last written, reads from
 //     ask_rewrites: rewriting while its run is younger than askRewriteBound, failed after.
 
 // askRewriteBound is how long a person's Rewrite may run before a read takes it for one that
-// stopped, and a new request replaces it: the side question's wait, twice a model call's bound
-// (reviewer.DefaultTimeout, its wait for the pacer included) and a minute more. It reads
-// sideQuestionWait when it is called, so a test that shortens the wait shortens the bound too.
+// stopped, and a new request replaces it: twice a model call's bound (reviewer.DefaultTimeout, its
+// wait for the pacer included) and a minute more. A run is rewriting only until its first
+// rewrite is written or fails; its wait for the side question's answer, and its refine, come
+// after.
 func askRewriteBound() time.Duration {
-	return sideQuestionWait + 2*reviewer.DefaultTimeout + time.Minute
+	return 2*reviewer.DefaultTimeout + time.Minute
 }
 
 // askRewriteStopped is the reason a run a stopped process left reads with.
 const askRewriteStopped = "the rewrite did not finish"
-
-// askRewritesStatement reads, $1 the ask ids and $2 askRewriteBound, each ask's newest ask.edited
-// and its ask_rewrites row, for the asks that have a rewrite's edit or a row. The edits are read
-// by ask id in a materialized step of their own, as the other present ask reads do: its type and
-// its payload->>'id' are the predicate and the key of the partial index events_ask_payload_id, so
-// the read seeks that index by ask id rather than scanning events in id order for each ask.
-const askRewritesStatement = `
-	with edits as materialized (
-		select e.id, e.created_at, e.payload
-		from events e
-		where e.type = 'ask.edited' and e.payload->>'id' = any($1::uuid[]::text[])
-	),
-	newest as (
-		select distinct on (payload->>'id') payload->>'id' as ask_id, created_at, payload
-		from edits
-		order by payload->>'id', id desc
-	)
-	select k.id::text, e.created_at, e.payload->'previous', e.payload->'rewrite',
-		r.state, r.started_at, r.finished_at, r.original, coalesce(r.reason, ''),
-		coalesce(r.state = 'rewriting' and r.started_at > now() - $2::interval, false)
-	from unnest($1::uuid[]) as k(id)
-	left join newest e on e.ask_id = k.id::text
-	left join ask_rewrites r on r.ask_id = k.id
-	where e.payload ? 'rewrite' or r.ask_id is not null`
 
 // queueAskRewrites queues the read of the asks' rewrites in b, into into by ask id.
 func queueAskRewrites(b *pgx.Batch, askIDs []string, into map[string]model.TextRewrite) {
@@ -64,7 +43,7 @@ func queueAskRewrites(b *pgx.Batch, askIDs []string, into map[string]model.TextR
 		return
 	}
 	bound := askRewriteBound()
-	b.Queue(askRewritesStatement, askIDs, intervalOf(bound)).Query(func(rows pgx.Rows) error {
+	b.Queue(inboxsql.AskRewrites, askIDs, intervalOf(bound)).Query(func(rows pgx.Rows) error {
 		return scanAskRewrites(rows, bound, into)
 	})
 }
@@ -141,7 +120,7 @@ func readAskRewrites(ctx context.Context, q queryer, ids []string) (map[string]m
 		return nil, nil
 	}
 	bound := askRewriteBound()
-	rows, err := q.Query(ctx, askRewritesStatement, ids, intervalOf(bound))
+	rows, err := q.Query(ctx, inboxsql.AskRewrites, ids, intervalOf(bound))
 	if err != nil {
 		return nil, err
 	}
@@ -161,24 +140,32 @@ func applyAskRewrites(asks []*model.Ask, rewrites map[string]model.TextRewrite) 
 	}
 }
 
-// scanAskRewrites reads askRewritesStatement's rows, whose bound was bound, into into by ask id.
+// scanAskRewrites reads inboxsql.AskRewrites's rows, whose bound was bound, into into by ask id.
 func scanAskRewrites(rows pgx.Rows, bound time.Duration, into map[string]model.TextRewrite) error {
 	defer rows.Close()
 	for rows.Next() {
-		var row askRewriteRow
-		if err := rows.Scan(&row.id, &row.editedAt, &row.previous, &row.rewrite, &row.state, &row.startedAt,
-			&row.finishedAt, &row.runOriginal, &row.reason, &row.fresh); err != nil {
+		if err := scanAskRewrite(rows, bound, into); err != nil {
 			return err
-		}
-		rewrite, err := row.textRewrite(bound)
-		if err != nil {
-			return err
-		}
-		if rewrite != nil {
-			into[row.id] = *rewrite
 		}
 	}
 	return rows.Err()
+}
+
+// scanAskRewrite reads one row of inboxsql.AskRewrites, whose bound was bound, into into.
+func scanAskRewrite(source pgx.Row, bound time.Duration, into map[string]model.TextRewrite) error {
+	var row askRewriteRow
+	if err := source.Scan(&row.id, &row.editedAt, &row.previous, &row.rewrite, &row.state, &row.startedAt,
+		&row.finishedAt, &row.runOriginal, &row.reason, &row.fresh); err != nil {
+		return err
+	}
+	rewrite, err := row.textRewrite(bound)
+	if err != nil {
+		return err
+	}
+	if rewrite != nil {
+		into[row.id] = *rewrite
+	}
+	return nil
 }
 
 // askRewriteRow is one row of askRewritesStatement.
@@ -218,6 +205,9 @@ func (row askRewriteRow) textRewrite(bound time.Duration) (*model.TextRewrite, e
 			rewritten = &model.TextRewrite{
 				State: model.RewriteRewritten, By: record.By, At: row.editedAt.UTC(), Reason: record.Reason,
 				Original: model.TextWording{Body: previous.Question, Options: previous.Options, Multiple: previous.Multiple},
+			}
+			if record.Original != nil {
+				rewritten.Original = *record.Original
 			}
 		}
 	}

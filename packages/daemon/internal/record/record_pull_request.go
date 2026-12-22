@@ -182,16 +182,10 @@ type PullRequest struct {
 	// not ask again after it dismisses an approval, so 0 does not say that no review is required;
 	// the merger's merge names any review still required.
 	ReviewsRequested *int
-	// HeadChecks is whether a check or a commit status of this head was still running when the
-	// read that recorded MergeState was made: GitHub's `statusCheckRollup` of the head commit,
-	// counted by state, which that read carries (a base's GraphQL batch asks for it beside the
-	// merge state, and a REST read that answers `blocked` and MERGEABLE takes its whole answer from
-	// the same query). It is current evidence, where the head's settlement (ChecksConcludedOnHead)
-	// is only the last one the daemon applied: a check re-run on the same head, a workflow queued
-	// before it makes a run and a commit status set back to pending leave that settlement standing
-	// while GitHub holds the head `blocked`. The unread value is a row written before migration
-	// 20261124130001, or a read that gave no rollup for this head. It speaks of the read at
-	// EvidenceReadAt alone.
+	// HeadChecks reports running check runs and commit statuses on this head. On a blocked,
+	// mergeable head the review wait leaves out Dispatch's own check runs. Conflict reads
+	// keep GitHub's full counts. A new run can start on the same commit after its last
+	// settlement. The context read follows the count read stamped at EvidenceReadAt.
 	HeadChecks HeadChecks
 	// NullMergeableReads is how many reads of this head in a row GitHub answered `mergeable` null,
 	// the answer it gives while it computes whether the head merges, whatever merge state it gave
@@ -252,9 +246,10 @@ type PullRequest struct {
 	// ConflictingHead is the head the daemon last judged conflicting with its base, written only
 	// when a conflict is confirmed: a second CONFLICTING read of this head and the same base branch,
 	// made at least a minute after the first read (ConflictRead below), in workflow's
-	// mergeability. A read that finds the same head mergeable clears it; a read of
-	// MergeabilityUnknown, GitHub's answer for a head sitting in the merge queue, neither writes
-	// nor clears it. "" means no head is held conflicting.
+	// mergeability. A read that finds the same head mergeable clears it, and so does the record of
+	// the pull request's merge (workflow's markMerged), since a merged pull request merges nothing
+	// more; a read of MergeabilityUnknown, GitHub's answer for a head sitting in the merge queue,
+	// neither writes nor clears it. "" means no head is held conflicting.
 	//
 	// Mergeability cannot carry this fact, because GitHub can answer UNKNOWN after the daemon
 	// confirms a conflict. A recorded conflict alone does not exempt a move from any counter.
@@ -279,12 +274,19 @@ type PullRequest struct {
 	// clears the next CONFLICTING read is a first read again. A read made before the one the record
 	// holds (StateReadAt above) neither writes, confirms nor clears it: it is dropped whole with its
 	// time, as one about a head the record has moved past is, so a MERGEABLE answer read before the
-	// first read and applied after it leaves the first read standing.
+	// first read and applied after it leaves the first read standing. A merge also clears it
+	// (workflow's markMerged), since a completed merge needs no confirmation.
 	//
-	// Who reads it: mergeability, to tell a confirming read from a first one; the conflict_confirm
-	// row's executor in internal/daemon, which finishes without a read once the record no longer
-	// holds the row's first read, of its head and made at its time; and the log line of the read
-	// that releases it, which names both reads.
+	// Who reads it: mergeability, to tell a confirming read from a first one; workflow's
+	// conflictConfirmDone, which releases it only while it is the row's own first read; the
+	// conflict_confirm row's executor in internal/daemon, which finishes without a read once the
+	// record no longer holds the row's first read, of its head and made at its time; the daemon's
+	// read of a CONFLICTING answer (readMergeabilityAnswer), which asks GitHub for the head's
+	// checks while it stands; classify.FirstConflictReadWaits, so an approval of the head waits for
+	// the second read (MergeOutcomeOf) and a settlement of the head's checks owes a read
+	// (workflow's settlementRedecidesConflict); the workflow core, which loads its head
+	// (corerun/workflowcore) for the same wait; and the log line of the read that releases it,
+	// which names both reads.
 	//
 	// It is GitHub's answer about a head and a base, as ConflictingHead is, not the issue's run's,
 	// so a new generation keeps it (Store.ClearGeneration). It is no part of a head run's
@@ -315,32 +317,38 @@ type PullRequest struct {
 	// conflict or a transition at the head it names sends nothing (an ask made at the task's
 	// implementation step (MergeForward.Own) covers that step only); the merge_forward row's
 	// executor in internal/daemon, which finishes undelivered once the record's ask no longer names
-	// the row's head; Engine.handoff, which refuses a completion at MergeForward.Head once the
+	// the row's head; the workflow core's report (mergedForwardRefusal), which refuses a completion at MergeForward.Head once the
 	// record's head has moved off it, or at the head of any merge forward of Earlier the record's
 	// head is not (HANDOFF_HEAD_MERGED_FORWARD); and the merger's start task, which names the landed
-	// head as the head to merge as MergedHeadApproval says.
+	// head as the head to merge as MergedHeadApproval says, while the pull request is open.
 	//
 	// It is no part of a head run's judgement (Judgement), so a replay of the run and a move of
 	// the head leave it as it is (classify's replayRun, withJudgement and advance): the arrival of
 	// a new head is what Landed records, not a reason to drop the ask.
 	MergeForward *MergeForward
-	// ForwardRead is the newest head observed in merging and its one Dispatch forward-merge
+	// ForwardRead is the newest forward-merge observation of the pull request and its one Dispatch
 	// answer, nil while none was observed in this stretch of work. It is independent of the
 	// merge-forward ask: making, replacing, withdrawing or landing an ask never changes it,
 	// and recording a read or its answer never changes the ask.
 	//
 	// Who writes it: Engine.readForwardMerge, after a synchronize or changed-head reopen in
 	// merging, which replaces the observation with a new identity even at a previously observed
-	// head; and Engine.forwardMergeComputed, which records its answer and frozen Clean verdict
-	// once, only while its generation, task, repository, number, base, head and identity still
-	// match and the issue still stands in merging in a tree that does not linger.
+	// head; Engine.ReadForward, the read a pass of the task waits for (ForwardMergeRead.Carry, the
+	// workflow core's read_forward), in any phase, unless the pull request already holds an
+	// observation of the same pair that Dispatch decided, or one still pending whose outbox row has
+	// not finished; and Engine.forwardMergeComputed, which records its answer and
+	// frozen Clean verdict once, only while its generation, task, repository, number, base, head
+	// and identity still match, the tree does not linger, and the issue still stands in merging
+	// or the read is a Carry read.
 	// What clears it: any transition into implementing (dropMergeForward), a move into
 	// awaiting_children, the issue leaving the workflow (clearMergeForward), and a new generation
 	// (Store.ClearGeneration), which end the stretch of work. A close and same-head reopen keep it.
 	//
-	// Who reads it: workflow's ForwardMergeReadAt, the outbox executor's fence before a read,
-	// and Engine.forwardMergeComputed, which applies the same fence before recording the answer.
-	// Neither pending nor answered observations move a phase, start a role or send a message.
+	// Who reads it: workflow's ForwardMergeReadAt, the outbox executor's fence before a read;
+	// Engine.forwardMergeComputed, which applies the same fence before recording the answer; and
+	// the workflow core's loader, which gives a read answer to the core as the task's Forward
+	// (a pass stands across merges of main). No observation moves a phase, starts a role
+	// or sends a message by itself; the core's settle reads the answer.
 	ForwardRead *ForwardRead
 	// ConflictNotice is the delivery state of the notice of a confirmed conflict that no merge
 	// forward covers (workflow's tellConfirmedConflict), nil while no notice was assigned. It
@@ -349,7 +357,8 @@ type PullRequest struct {
 	//
 	// tellConfirmedConflict queues the first row and ConflictNoticeEnded records delivery.
 	// putPullRequest clears it when the final head moves. A MERGEABLE read clears it if undelivered.
-	// Reopening the same head keeps only a delivered assignment.
+	// A merge clears it with the conflict it tells of (workflow's markMerged), since a merged pull
+	// request merges nothing more. Reopening the same head keeps only a delivered assignment.
 	// Who reads it: those two; the row's executor, whose fence delivers a row only to the owner it
 	// names (workflow's ConflictNoticeAt); and the ready of a launch of that owner's claim
 	// (workflow's conflictNoticesAtLaunch).
@@ -362,17 +371,20 @@ type PullRequest struct {
 	// MergedAt is GitHub's merge time, not the time the daemon received the observation.
 	// It is zero when no merge time has been recorded.
 	MergedAt time.Time
-	// MergedIntoIssueBase records whether the merge went into another issue's pull request branch.
+	// MergedIntoIssueBase records whether the merge went into a base that holds no merge of the
+	// issue (workflow's Engine.OtherIssueBase): another Legion issue's branch, whether or not that
+	// issue had a pull request then, or any join branch, the issue's own among them.
 	// It is decided when the merge is recorded, not from the base's later state.
 	MergedIntoIssueBase bool
 	// MergedAsOwn records whether the merge was its task's own merge: the pull request was its
 	// task's own pull request when its merge was recorded (workflow's ownOfTask, read over the row
-	// written merged) and did not merge into another issue's branch (IssueMerged), so for the task
-	// that merges it is the issue's merge. Like MergedIntoIssueBase it is decided when the merge is
-	// recorded, not from the rows recorded later: such a row stays its task's own pull request,
-	// whatever base a pull request of its branch that opens or reopens after it targets
-	// (pickOwnRow). It is false on every other row: one not merged, a merge into another issue's
-	// branch, and the merge of another pull request of the branch while the task's own stood open.
+	// written merged) and did not merge into another issue's branch or a join branch
+	// (IssueMerged), so for the task that merges it is the issue's merge. Like MergedIntoIssueBase
+	// it is decided when the merge is recorded, not from the rows recorded later: such a row stays
+	// its task's own pull request, whatever base a pull request of its branch that opens or reopens
+	// after it targets (pickOwnRow). It is false on every other row: one not merged, a merge into
+	// another issue's branch or a join branch, and the merge of another pull request of the branch
+	// while the task's own stood open.
 	// The migration that adds it (20261204192929) sets it on each merge the release before
 	// recorded, but a merge into another issue's branch: that release kept one row of a branch, its
 	// task's pull request, and took each such merge as its task's own.
@@ -427,29 +439,29 @@ const (
 )
 
 // LetsImplementationMove reports whether pr lets an issue's implementation move on
-// (implementationMoveStates), which a merge into another issue's branch never does. It is
-// nil-safe: no pull request recorded lets nothing move.
+// (implementationMoveStates), which a merge into another issue's branch or a join branch never
+// does. It is nil-safe: no pull request recorded lets nothing move.
 func LetsImplementationMove(pr *PullRequest) bool {
 	return pr != nil && slices.Contains(implementationMoveStates, pr.State) && !pr.MergedIntoIssueBase
 }
 
 // IssueMerged reports whether pr records the issue's own merge: merged, and not into another
-// issue's branch (MergedIntoIssueBase), which is no merge of the issue. It is nil-safe: no pull
-// request recorded is no merge. Every reader of a recorded PullRequest that asks whether the
-// issue's work merged asks it. Three readers hold no PullRequest and spell the same rule over
-// their own fields: the merge evidence over a MergeEvidencePullRequest's State and
+// issue's branch or a join branch (MergedIntoIssueBase), which is no merge of the issue. It is
+// nil-safe: no pull request recorded is no merge. Every reader of a recorded PullRequest that asks
+// whether the issue's work merged asks it. Three readers hold no PullRequest and spell the same
+// rule over their own fields: the merge evidence over a MergeEvidencePullRequest's State and
 // MergedIntoIssueBase (mergeEvidenceOf), and the store over the state and merged_into_issue_base
 // columns it scans of a row (Postgres.PutPullRequest, clearPullRequests).
 func IssueMerged(pr *PullRequest) bool {
 	return pr != nil && pr.State == PullRequestMerged && !pr.MergedIntoIssueBase
 }
 
-// MergedIntoIssueBranch reports whether pr records a merge into another Legion issue's branch
-// (MergedIntoIssueBase): merged, but no merge of the issue (IssueMerged). It is nil-safe: no pull
-// request recorded is no such merge. A retro of such an issue sends its findings to the tree's
-// root architect, since the issue never reaches a next change, and the two readers that say so
-// ask it: the task of the retro beside the merge (workflow's handRetroTask) and the report of a
-// start in retro (workflow's startReport).
+// MergedIntoIssueBranch reports whether pr records a merge into another Legion issue's branch or a
+// join branch (MergedIntoIssueBase): merged, but no merge of the issue (IssueMerged). It is
+// nil-safe: no pull request recorded is no such merge. A retro of such an issue sends its findings
+// to the tree's root architect, since the issue never reaches a next change, and the two readers
+// that say so ask it: the task of the retro beside the merge (workflow's handRetroTask) and the
+// report of a start in retro (workflow's startReport).
 func MergedIntoIssueBranch(pr *PullRequest) bool {
 	return pr != nil && pr.State == PullRequestMerged && pr.MergedIntoIssueBase
 }
@@ -457,8 +469,9 @@ func MergedIntoIssueBranch(pr *PullRequest) bool {
 // MergedInMerging is whether the issue stands in merging (at) with pr, its pull request, merged:
 // the fact that finishes merging, by the rule workflow.PhaseFinished applies, since the merger
 // merges and the merge then moves the issue on to verifying (workflow's closeMerged), where its
-// close waits for its checks and for the issues beneath it; a merge into another issue's branch
-// (PullRequest.MergedIntoIssueBase) moves nothing, and still leaves the merger nothing to merge. A
+// close waits for its checks and for the issues beneath it; a merge into another issue's branch or
+// a join branch (PullRequest.MergedIntoIssueBase) moves nothing, and still leaves the merger
+// nothing to merge. A
 // merger in merging owes nothing once it holds (PhaseOwed), and owes the merge while the pull
 // request is not merged. A pull request the record does not hold (nil) is not merged.
 func MergedInMerging(pr *PullRequest, at phase.Phase) bool {
@@ -518,19 +531,11 @@ func (m MergeState) Mergeable() bool {
 	return m == MergeStateClean || m == MergeStateUnstable || m == MergeStateHasHooks
 }
 
-// HeadChecks is what the read that recorded a pull request's merge state found of its head's
-// checks and commit statuses, from GitHub's `statusCheckRollup` of the head commit counted by
-// state (PullRequest.HeadChecks): whether any of them was still running then. Unlike the head's
-// settlement, which is the last one the daemon applied, it is GitHub's answer at the moment of the
-// read. "" (the zero value) means no read gave it for the head the record stands at.
+// HeadChecks reports whether the merge-state read found any running contexts on the exact head.
+// Its zero value means unread.
 type HeadChecks string
 
-// The three values of HeadChecks: unread; running, a check run of the head QUEUED, IN_PROGRESS,
-// PENDING or WAITING, or a commit status PENDING, when GitHub answered; and concluded, none of
-// them, or no rollup on a commit with no check or status at all. The rollup's own state is not
-// enough: GitHub answers FAILURE as soon as one context fails, while others still run. A status
-// GitHub counts EXPECTED, required and never reported, is not running: nothing is under way to
-// report it, and the merger's merge names it.
+// A required check nobody has reported is not running; GitHub can still refuse the merge.
 const (
 	HeadChecksUnread    HeadChecks = ""
 	HeadChecksRunning   HeadChecks = "running"
