@@ -22,8 +22,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
-// The rate reading logs, for each installation GitHub lists for each App the daemon holds a key
-// for, one github_rate_reading line (githubrate.Write): GitHub's used count, limit and reset of the
+// The rate reading logs one github_rate_reading line (githubrate.Write) per installation an App
+// lists under its key or through Cipher: GitHub's used count, limit and reset of the
 // installation's REST core counter and of its GraphQL counter, the daemon's own answered calls on
 // each since that counter's reset, by the code path that made them (githubrate.Counter), and the
 // GraphQL points of those calls, measured and bounded, by the same paths. A pass runs as the
@@ -37,10 +37,12 @@ import (
 
 // The caller kinds of the daemon's code paths that call GitHub, each a githubrate.WithCaller on the
 // context of that path's calls, so the reading counts the daemon's own calls on an installation
-// by the path that made them. A call no path tagged counts as githubrate.Other. Three are tagged
-// in their own packages: the handoff route's read of a pull request (internal/api,
-// handoff_pull_request), token mode's check of a released token (internal/appauth,
-// token_identity) and the read of the shared leak check (internal/leakguard, leak_check).
+// by the path that made them. A call no path tagged counts as githubrate.Other, and the first call
+// of each such path logs a github_call_untagged line naming it (githubrate.UntaggedMsg). Caller
+// kinds set in their own packages include handoff_pull_request, review_assign, review_submit,
+// attestation, controller_credential and close_root_read (internal/api); token_identity
+// (internal/appauth); leak_check (internal/leakguard); launch and adoption (internal/supervise);
+// and credential_refresh and orphan_sweep (internal/runtime).
 const (
 	// callerPullRequestReads is the per-issue read (readIssuePullRequest).
 	callerPullRequestReads = "pull_request_reads"
@@ -59,6 +61,26 @@ const (
 	callerRoleFile = "role_file"
 	// callerWatchedRun is the bounded read of newer runs replacing a cancelled watched run.
 	callerWatchedRun = "watched_run"
+	// callerBootLinks is the boot's read of the pull requests each running issue links
+	// (readLinksAtBoot), which every restart makes for every running issue, repositoryReads issues
+	// at a time, until bootLinksBound.
+	callerBootLinks = "boot_links"
+	// callerProjectVisibility is the read of a repository's visibility (projectVisibility.fetch).
+	callerProjectVisibility = "project_visibility"
+	// callerRepositoryRefresh is every job of the refresher (refreshRepositories), its boot
+	// preparation of the records' repositories among them.
+	callerRepositoryRefresh = "repository_refresh"
+	// callerAppLogins and callerAppKeyProof are the boot's two reads under each App's own
+	// credential: the logins read (appLoginsAtBoot) and the key proof (proveAppKeys).
+	callerAppLogins   = "app_logins"
+	callerAppKeyProof = "app_key_proof"
+	// callerIntakePrepare is an intake fact's preparation (prepareIssue): what admission and a
+	// repository correction read of the repository Dispatch resolves the issue to.
+	callerIntakePrepare = "intake_prepare"
+	// callerBootRename is the boot's rename pass (renameAtBoot): its reads of a configured pair's
+	// installations. Its reads of the pair's names and default branches go through
+	// defaultBranches.fetch, so they count as callerDefaultBranch.
+	callerBootRename = "boot_rename"
 	// callerRateReading is the rate reading's own calls (rateReader.pass).
 	callerRateReading = "rate_reading"
 )
@@ -69,9 +91,7 @@ const (
 // after it in the pass. An installation whose bound ends has its line, carrying the deadline.
 const rateReadBound = 30 * time.Second
 
-// rateReadingKeyless is what the reading logs once, as it starts, for each App on token_command:
-// such an App holds no key to sign the JWT its installations are listed under, so no reading runs
-// for it, and the log says so rather than leave its lines missing unexplained.
+// An App on token_command without a Cipher endpoint cannot list its installations.
 const rateReadingKeyless = "github rate reading: the App is on token_command and holds no key to list its installations under, so it is not read"
 
 // rateReadingStarts is what the reading logs once, as it starts, when the daemon holds the key of
@@ -124,9 +144,7 @@ type rateApps interface {
 	ReadToken(context.Context, appauth.AppRole, string) (appauth.Lease, error)
 }
 
-// rateApp is one App of the daemon's configuration as the reading takes it: its id, and the role
-// whose configuration it is reached through, which for an App the daemon holds a key for is the
-// first role holding that key.
+// rateApp names the configuration used to list an App's installations.
 type rateApp struct {
 	role appauth.AppRole
 	id   string
@@ -171,12 +189,11 @@ func (h rateReset) readAt(reset, at time.Time) rateReset {
 // rateReader is the rate reading of one daemon. Only run's goroutine touches its fields once
 // it runs.
 type rateReader struct {
-	// apps lists each App's installations under its JWT and mints their read leases.
-	apps    rateApps
-	counter *githubrate.Counter
-	// keyed is each App the daemon holds a key for, once per App id; keyless each App on
-	// token_command, which is not read.
-	keyed, keyless []rateApp
+	// apps lists each configured App's installations and mints their read leases.
+	apps              rateApps
+	counter           *githubrate.Counter
+	readable, keyless []rateApp
+	viaCipher         bool
 	// project is the daemon's project key, process the host it runs on, and githubAPI the
 	// GitHub REST root the reading's own calls go to (empty is api.github.com).
 	project, process, githubAPI string
@@ -219,7 +236,14 @@ func newRateReader(apps rateApps, counter *githubrate.Counter, configured config
 	for _, role := range appauth.Roles {
 		if app := byRole[role]; app.TokenCommand == "" && !seen[app.AppID] {
 			seen[app.AppID] = true
-			r.keyed = append(r.keyed, rateApp{role: role, id: app.AppID})
+			r.readable = append(r.readable, rateApp{role: role, id: app.AppID})
+		}
+	}
+	for _, role := range appauth.Roles {
+		if app := byRole[role]; app.TokenCommand != "" && app.AppOperationsURL != "" && !seen[app.AppID] {
+			seen[app.AppID] = true
+			r.readable = append(r.readable, rateApp{role: role, id: app.AppID})
+			r.viaCipher = true
 		}
 	}
 	for _, role := range appauth.Roles {
@@ -236,14 +260,18 @@ func (r *rateReader) run(ctx context.Context) {
 	for _, app := range r.keyless {
 		r.log.Info(rateReadingKeyless, "app", app.role, "app_id", app.id)
 	}
-	if len(r.keyed) == 0 {
+	if len(r.readable) == 0 {
 		return
 	}
-	ids := make([]string, 0, len(r.keyed))
-	for _, app := range r.keyed {
+	ids := make([]string, 0, len(r.readable))
+	for _, app := range r.readable {
 		ids = append(ids, app.id)
 	}
-	r.log.Info(rateReadingStarts, "app_ids", ids, "interval", githubrate.Interval.String())
+	start := rateReadingStarts
+	if r.viaCipher {
+		start = "github rate reading: reading the GitHub rate counters of each listed installation"
+	}
+	r.log.Info(start, "app_ids", ids, "interval", githubrate.Interval.String())
 	for ctx.Err() == nil {
 		r.pass(ctx)
 		if ctx.Err() != nil {
@@ -278,26 +306,20 @@ func (r *rateReader) heldResets(now time.Time) []time.Time {
 	return resets
 }
 
-// pass lists every keyed App's installations, then writes one line for each installation listed,
+// pass lists every readable App's installations, then writes one line for each installation listed,
 // reading first, across every App, the installations in a counter's last minute by the resets the
 // reading holds of them, the soonest reset first, then the rest in the order the Apps listed them,
 // and keeps what the next pass needs. Listing every App before reading any one keeps an App's
 // last-minute reading from waiting on every installation of the Apps before it. An installation
-// whose mint or read fails has its line all the same, carrying the failure. A failed reading
-// keeps the resets the installation's last readings
-// read. A list GitHub refuses writes the lines of the installations the reading holds of the App
-// (refusedList); a list naming no installation writes one line naming none and carrying the empty
-// list: a pass that wrote nothing for an App the daemon holds a key for would be silent, with
-// nothing to tell a refused or empty list from a reading never taken. A list GitHub answered keeps
-// only the installations it holds. Each list, and each installation's mint and reads, has
-// readBound of its own, so a stalled call cannot stop every later reading. A pass the daemon's stop
-// cuts short writes nothing more: that stop is not GitHub's failure. Every call counts as
-// callerRateReading's.
+// whose mint or read fails has its line all the same, carrying the failure. A failed or empty
+// list has an error line too: a prefix of a failed list is not a count of the App's installations.
+// Each list, and each installation's mint and reads, has readBound of its own, so a stalled call
+// cannot stop every later reading. A pass the daemon's stop cuts short writes nothing more.
 func (r *rateReader) pass(ctx context.Context) {
 	ctx = githubrate.WithCaller(ctx, callerRateReading)
 	var targets []rateTarget
 	kept := map[string]map[string]rateKept{}
-	for _, app := range r.keyed {
+	for _, app := range r.readable {
 		if ctx.Err() != nil {
 			return
 		}

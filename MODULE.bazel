@@ -95,6 +95,17 @@ oci.pull(
     ],
 )
 
+# The nats-2.15.4 row: the NATS scratch image used by Envoy's live tests.
+oci.pull(
+    name = "ci_nats_2_15_4",
+    digest = "sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64/v8",
+    ],
+)
+
 # The nats-2.15.4-alpine row: testnats.HubImage, the NATS server the event store's container tests
 # start.
 oci.pull(
@@ -155,9 +166,12 @@ use_repo(
     "ci_nats_2_10",
     "ci_nats_2_10_linux_amd64",
     "ci_nats_2_10_linux_arm64_v8",
+    "ci_nats_2_15_4",
     "ci_nats_2_15_4_alpine",
     "ci_nats_2_15_4_alpine_linux_amd64",
     "ci_nats_2_15_4_alpine_linux_arm64_v8",
+    "ci_nats_2_15_4_linux_amd64",
+    "ci_nats_2_15_4_linux_arm64_v8",
     "ci_pgvector_textsearch",
     "ci_pgvector_textsearch_linux_amd64",
     "ci_pgvector_textsearch_linux_arm64",

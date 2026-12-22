@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // AttestingStep is plan.StepAttests at the step's stored type: sign-off must not depend on itself.
@@ -426,6 +427,9 @@ func (s *Postgres) queueAttestationRecord(ctx context.Context, tx pgx.Tx, a Atte
 // one of the key (outboxInOrder). A key whose rows have gone is queued again at each boot, which
 // Dispatch takes as the fact it holds and appends nothing for.
 func (s *Postgres) QueueOpenAttestations(ctx context.Context, tx pgx.Tx, project string) (int, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return 0, err
+	}
 	rows, err := tx.Query(ctx, `select a.issue, a.generation, a.task, a.attester, a.position, a.entry, a.attempt,
 			a.source_head, a.read_head, a.verdict, a.report
 		from task_attestations a join issues i on i.key = a.issue and i.generation = a.generation
