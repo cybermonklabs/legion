@@ -121,36 +121,60 @@ func TestMergeBotLandingReadsGrowWithTheGroupNotItsSquare(t *testing.T) {
 	}
 }
 
+// changeHook is the stand-in GitHub of a landing with onChanges run at each read of a pull
+// request's change list, before the read answers.
+type changeHook struct {
+	*landingGitHub
+	onChanges func(number int)
+}
+
+func (h changeHook) Changes(ctx context.Context, repo string, number int, head string) (mergebot.MemberChange, error) {
+	h.onChanges(number)
+	return h.landingGitHub.Changes(ctx, repo, number, head)
+}
+
 // A member that stops being ready in the middle of a step, after the step read the members ready
-// and merged the members before it, does not merge. Its head moved before the step read its pull
-// request, and that read stops it before any post; or it moved after that read, and GitHub refuses
-// the merge pinned to its tested head (main moving mid-step is
+// and merged the members before it, does not merge. Where its head moves, or it is retargeted to
+// another base, before or while the step reads its change list, the read of its pull request that
+// follows stops it before any post. Where its head moves after that read, GitHub refuses the merge
+// pinned to its tested head (main moving mid-step is
 // TestMergeBotLandsDirectStoppingWhenMainMovesBetweenMerges). The members before it stay merged,
 // none after it merges, and no head the bot did not merge keeps merge-bot success.
-func TestMergeBotLandingStopsAMemberWhoseHeadMovesMidStep(t *testing.T) {
+func TestMergeBotLandingStopsAMemberThatChangesMidStep(t *testing.T) {
 	for _, row := range []struct {
 		name, failure string
-		posted        bool
+		change        func(r *stagingRig, g *landingGitHub)
+		// called is whether the bot posted success on #3's tested head and asked GitHub to merge
+		// #3 pinned to it.
+		called bool
 	}{
-		{"before its read", "member head, state or base changed", false},
-		{"after its read", "Head branch was modified", true},
+		{"head moved before its reads", "member head, state or base changed", func(_ *stagingRig, g *landingGitHub) {
+			g.onMerge = func() {
+				if slices.Equal(g.applied, []int{1}) {
+					g.pulls[3].head = "head-3-moved"
+				}
+			}
+		}, false},
+		{"retargeted during its change list read", "member head, state or base changed", func(r *stagingRig, g *landingGitHub) {
+			r.b.StagingGitHub = changeHook{landingGitHub: g, onChanges: func(number int) {
+				if number == 3 {
+					g.mu.Lock()
+					defer g.mu.Unlock()
+					g.pulls[3].base = "release"
+				}
+			}}
+		}, false},
+		{"head moved after its pull request read", "Head branch was modified", func(_ *stagingRig, g *landingGitHub) {
+			g.onPost = func(post githubapp.CheckRunPost) {
+				if post.HeadSHA == "head-3" && post.Conclusion == "success" {
+					g.pulls[3].head = "head-3-moved"
+				}
+			}
+		}, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r, g := newLandingRig(t)
-			move := func() { g.pulls[3].head = "head-3-moved" }
-			if row.posted {
-				g.onPost = func(post githubapp.CheckRunPost) {
-					if post.HeadSHA == "head-3" && post.Conclusion == "success" {
-						move()
-					}
-				}
-			} else {
-				g.onMerge = func() {
-					if slices.Equal(g.applied, []int{1}) {
-						move()
-					}
-				}
-			}
+			row.change(r, g)
 			r.step(t)
 			if !slices.Equal(g.applied, []int{1, 2}) || landed(t, r) || !strings.Contains(landingFailure(t, r), row.failure) {
 				t.Fatalf("merged %v, staging=%+v failure=%q, want #1 and #2 merged and the landing stopped naming %q; calls=%v logs=%s", g.applied, r.first(t), landingFailure(t, r), row.failure, g.calls, r.logs.String())
@@ -162,8 +186,10 @@ func TestMergeBotLandingStopsAMemberWhoseHeadMovesMidStep(t *testing.T) {
 			}
 			// A post records the number whose head it names as GitHub holds it then, so the post on
 			// a head that moved under it names no number: the head and conclusion identify it.
-			if posted := slices.ContainsFunc(g.calls, func(c string) bool { return strings.HasSuffix(c, " head-3 success") }); posted != row.posted {
-				t.Fatalf("merge-bot success posted on #3's tested head: %t, want %t; calls=%v", posted, row.posted, g.calls)
+			posted := slices.ContainsFunc(g.calls, func(c string) bool { return strings.HasSuffix(c, " head-3 success") })
+			asked := slices.Contains(g.merges(), "merge #3 head-3")
+			if posted != row.called || asked != row.called || slices.ContainsFunc(g.merges(), func(m string) bool { return strings.HasPrefix(m, "merge #3 ") && m != "merge #3 head-3" }) {
+				t.Fatalf("success on #3's tested head %t and its pinned merge asked %t, want both %t, and no merge of #3 at another head; calls=%v", posted, asked, row.called, g.calls)
 			}
 		})
 	}
