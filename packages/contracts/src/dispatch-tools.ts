@@ -7,7 +7,7 @@
 // `dispatch-tools-constants.ts` beside the tool schemas.
 export * from "./dispatch-tools-constants";
 
-import type { GraphNode, NodeStateInput, PointerInput } from "./dispatch-api.generated";
+import type { NodeStateInput, PointerInput } from "./dispatch-api.generated";
 import {
   DEFAULT_ISSUE_PAGE_LIMIT,
   DEFAULT_ISSUE_READ_EVENTS,
@@ -27,10 +27,14 @@ import {
   ARTIFACT_NAME_EXISTS_RULE,
   ARTIFACT_STORED_TEXT_RULE,
   ASK_URGENCIES,
+  COMMIT_ID_PATTERN,
+  COMMIT_ID_RULE_WORDS,
   DISPATCH_BLOCK_UNITS,
   DISPATCH_EVENT_BODY_MAX,
+  ISSUE_COMPONENTS_MODES,
   ISSUE_STATUSES,
   MAX_COMMENT_MENTIONS,
+  NODE_VISIBILITIES,
   PATH_KEEPS_BYTES,
   PROJECT_KEY_PATTERN,
   SEARCH_KINDS,
@@ -128,21 +132,28 @@ const WRITE_RECIPIENTS_RULE =
   "Claims and routes can change before publication. The published delivery record remains authoritative.";
 
 const ASK_QUESTION_CONTRACT =
-  "The question names the concrete case first: which machines, files, sessions or people, and the " +
-  "numbers. It asks the choice in those terms, saying what happens to whom under each option " +
-  '("Ship Friday and risk signing out 1,240 users, or hold to Monday?"), never "How should we ' +
-  'proceed?" or "Which option?", because a reader cannot work back from a general question to ' +
-  "the case. It carries every fact the reader needs to decide and nothing " +
-  "that does not change the decision. Generalize only after the specifics, if at all. Neither a " +
+  "Name the concrete decision and who or what it affects. Keep only facts that change the decision. " +
+  "State each choice and its consequence in the selectable options, not in the question. Neither a " +
   "recommendation nor a fixed number of options is required; give a recommendation only when you " +
   "have a clear reason. A request for one act only the person can do (an approval, a credential, " +
   "a grant, a setting of their own account) says what the act is, what it changes and how to do it, and gives no recommendation.";
 
 const ASK_OPTIONS_CONTRACT =
-  "Options carry only the real choices: each is within your rules, and a person could choose " +
-  "it. Add no option that breaks your rules or that no one would choose. Each option has a " +
-  "label, and its description says what that approach costs. A request for one act only the " +
-  "person can do has the two options Done and Can't.";
+  "Offer only real choices that obey the applicable constraints. Put each in a separate " +
+  "selectable option with a label and its consequence. Do not invent alternatives for a " +
+  "free-text question or a request for one act. " +
+  "For a request for one act, Done and Can't are optional completion responses.";
+
+const RELEASE_ASK_OPTIONS = [
+  {
+    label: "Hold to Monday",
+    description: "Release three days late, after a migration review.",
+  },
+  {
+    label: "Ship Friday",
+    description: "Release on time, with an unreviewed migration.",
+  },
+];
 
 /** Who an ask is for, written once for the tool descriptions and Dispatch skill.
  *  An agent may name a recipient at creation through the API, but cannot hand an existing ask on. */
@@ -767,8 +778,6 @@ const readValidation: NonNullable<DispatchToolSpec["validation"]> = {
     readProblem(value) ?? `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE}`,
 };
 
-export const ISSUE_COMPONENTS_MODES = ["inherit", "explicit", "none"] as const;
-
 /** The rule of a `components` argument's parts, which the server holds every issue write to. */
 const COMPONENTS_RULE = "components mode explicit names ids, and mode none names a reason.";
 
@@ -975,6 +984,11 @@ const ASK_BOUND_RULE =
   "the bound, and `dispatch limits` prints it. An ask is short and asks one thing; its reasoning " +
   "goes in the document, not in the question.";
 
+export const DISPATCH_ASK_QUESTION_MAX_UNITS = 1000;
+const CLI_ASK_QUESTION_BOUND =
+  `The dispatch ask command accepts at most ${DISPATCH_ASK_QUESTION_MAX_UNITS} UTF-16 units ` +
+  "in the submitted question, not counting options or references and images the command appends.";
+
 /**
  * Longest phase handoff body the Dispatch server accepts on
  * `POST /api/v1/issues/{key}/handoffs/{phase}`, in UTF-8 bytes: the text of one JSON object,
@@ -1128,7 +1142,6 @@ const RESULT_SHAPE_RULE =
 
 const DEPLOY_REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const DEPLOY_PROGRAM = /^[a-z0-9-]{1,64}$/;
-const DEPLOY_COMMIT = /^[0-9a-f]{40}$/;
 const DEPLOY_TIME =
   /^(\d{4})-(\d{2})-(\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
 
@@ -1161,8 +1174,8 @@ function deployProblem(value: unknown): string | undefined {
   if (repo !== undefined) return repo;
   if (typeof input.program !== "string" || !DEPLOY_PROGRAM.test(input.program))
     return "program must be 1 to 64 lowercase letters, digits or hyphens";
-  if (typeof input.commit !== "string" || !DEPLOY_COMMIT.test(input.commit))
-    return "commit must be 40 lowercase hexadecimal characters";
+  if (typeof input.commit !== "string" || !COMMIT_ID_PATTERN.test(input.commit))
+    return `commit must be ${COMMIT_ID_RULE_WORDS}`;
   if (input.deployed_at !== undefined) {
     const value = input.deployed_at;
     if (typeof value !== "string") return "deployed_at must be RFC3339";
@@ -1245,7 +1258,7 @@ function resultsProblem(value: unknown): string | undefined {
       return `With project, the read takes commit, check, reads and json alone, and this call also carries ${issueOnly.join(", ")}.`;
     }
     if (commit === undefined) {
-      return "With project, the read needs commit, the 40-character lowercase hex commit whose results, or with reads whose CI-results run reads, it prints.";
+      return `With project, the read needs commit, the commit (${COMMIT_ID_RULE_WORDS}) whose results, or with reads whose CI-results run reads, it prints.`;
     }
     if (input["reads"] === true && input["check"] !== undefined) {
       return "reads (--reads) lists the project's CI-results run reads at commit rather than results, so it does not go with check (--check): drop --check to read the run reads, or drop --reads to read that check's results.";
@@ -1465,13 +1478,6 @@ const LENS_KIND_RULE =
 const REASONING_WRITE_RULE =
   "The write appends no event and notifies nobody: a reader finds what it wrote by reading it. " +
   "A refused write stores nothing.";
-
-/** Who a node the reasoning tools write is for: every reader of its project, or its author alone
- *  (graphstore's VisibilityProject and VisibilityAuthor). */
-export const NODE_VISIBILITIES = ["project", "author"] as const satisfies readonly NonNullable<
-  GraphNode["visibility"]
->[];
-export type NodeVisibility = (typeof NODE_VISIBILITIES)[number];
 
 /** The pointer tuples dispatch_pointer writes out of a node, each held to its type rule by
  *  graphstore's pointerRules. */
@@ -1929,22 +1935,8 @@ export const dispatchToolSpecs = [
     name: "dispatch_ask",
     example: {
       issue: "DSP-1",
-      question:
-        "Release 4.2 ships Friday. Tuesday's plan change makes its migration drop the " +
-        "sessions.legacy_token column, and nobody has reviewed that change. Shipped unreviewed, a " +
-        "wrong drop signs out the 1,240 users still on legacy tokens. Held for review, 4.2 ships " +
-        "Monday. Ship Friday unreviewed, or hold to Monday? Recommendation: hold to Monday; no user " +
-        "waits on 4.2, and 1,240 forced sign-ins cost more than three days.",
-      options: [
-        {
-          label: "Hold to Monday",
-          description: "4.2 ships three days late, with the column drop reviewed.",
-        },
-        {
-          label: "Ship Friday",
-          description: "On time; a wrong drop signs out 1,240 users.",
-        },
-      ],
+      question: "Release 4.2 is due Friday. The migration still needs review. When should it ship?",
+      options: RELEASE_ASK_OPTIONS,
     },
     description:
       `${ASK_IS_FOR_A_PERSON} ${ASK_WAITS_ON_THE_ASSIGNEE} ` +
@@ -1967,12 +1959,13 @@ export const dispatchToolSpecs = [
       "never a message. Measure what you can first, and put the measurement and the size of the " +
       "population it covers in the question; drop an option that cannot fix most of that " +
       "population, and never offer it cut down. Offer an option not to act (Hold) only where not " +
-      "acting is a real choice and the question names its cost. Set urgency high " +
+      "acting is a real choice. Its option says what not acting costs. Set urgency high " +
       "when your work halts on the answer, and keep working on everything else. " +
       "Anchor a to-do about a document passage, thread reply_to/reply_to_ask, or cite a dispatch:// " +
       `reference — it must be answerable from its own text and anchor alone, never "see above". ` +
-      `A quote anchor is pinned to its block. ${ASK_BOUND_RULE} The lines images appends count ` +
-      `toward that bound, and an ask has at most 8 options. ${RELATED_CHECK_RESULT} ` +
+      `A quote anchor is pinned to its block. ${CLI_ASK_QUESTION_BOUND} ${ASK_BOUND_RULE} ` +
+      "Image references count toward the server bound. An ask has at most 8 options. " +
+      `${RELATED_CHECK_RESULT} ` +
       `An ask among the related items shows its state and a link to the original ask. ` +
       `${WRITE_REFUSAL_RETRY} ${OWNER_REFERENCE}`,
     arguments: (z) => ({
@@ -1987,7 +1980,9 @@ export const dispatchToolSpecs = [
         .optional(),
       question: z
         .string()
-        .describe(`${ASK_QUESTION_CONTRACT} ${ASK_BOUND_RULE} ${WRITE_RECIPIENTS_RULE}`),
+        .describe(
+          `${CLI_ASK_QUESTION_BOUND} ${ASK_QUESTION_CONTRACT} ${ASK_BOUND_RULE} ${WRITE_RECIPIENTS_RULE}`
+        ),
       options: z
         .array(
           z.object({
@@ -2019,22 +2014,8 @@ export const dispatchToolSpecs = [
     name: "dispatch_edit_ask",
     example: {
       ask: "01234567-0000-4000-8000-000000000001",
-      question:
-        "Release 4.2 ships Friday. Tuesday's plan change makes its migration drop the " +
-        "sessions.legacy_token column, and nobody has reviewed that change. Shipped unreviewed, a " +
-        "wrong drop signs out the 1,240 users still on legacy tokens. Held for review, 4.2 ships " +
-        "Monday. Ship Friday unreviewed, or hold to Monday? Recommendation: hold to Monday; no user " +
-        "waits on 4.2, and 1,240 forced sign-ins cost more than three days.",
-      options: [
-        {
-          label: "Hold to Monday",
-          description: "4.2 ships three days late, with the column drop reviewed.",
-        },
-        {
-          label: "Ship Friday",
-          description: "On time; a wrong drop signs out 1,240 users.",
-        },
-      ],
+      question: "The release 4.2 migration review is scheduled for Monday. When should it ship?",
+      options: RELEASE_ASK_OPTIONS,
     },
     description:
       `${ASK_IS_FOR_A_PERSON} ${ASK_WAITS_ON_THE_ASSIGNEE} ` +
@@ -2960,7 +2941,7 @@ export const dispatchToolSpecs = [
   {
     name: "dispatch_result",
     dryRunHelp:
-      "Checks the arguments as the call would and prints them as JSON. A record's dry run then asks Dispatch for the pull-request body line the record would print, and prints it; Dispatch records nothing. A retraction's dry run sends nothing.",
+      "Checks the arguments as the call would and prints them as JSON. A record's dry run then asks Dispatch for the result line the record would print, and prints it; Dispatch records nothing. A retraction's dry run sends nothing.",
     example: {
       issue: "DSP-1",
       check: "k1",
@@ -2970,11 +2951,13 @@ export const dispatchToolSpecs = [
     },
     description:
       "Record one result of one check of an issue's Verification document, or retract a result " +
-      "recorded before. A record prints the pull-request body line it implies. Write that line " +
-      "into the pull-request body unchanged: it is the one grammar every writer uses, and it " +
-      "carries no link to Dispatch, no private host and no issue key: Dispatch keeps only words " +
-      "of letters, digits and plain punctuation, and of those leaves out every word that holds " +
-      "`://`, a private or Dispatch host, or an issue key of one of its projects. Each run of " +
+      "recorded before. A record prints, under `Result line:`, the line Dispatch writes for it, " +
+      "then where the pull request body names the results: its one `Checks:` line names " +
+      "`dispatch results --issue <KEY>` and the head, and the role that owns the body writes it " +
+      "at its handoff, in place of a line per result. The result line carries no link to " +
+      "Dispatch and no issue key: Dispatch keeps only words of letters, digits and plain " +
+      "punctuation, and of those leaves out every word that holds `://`, a host of Dispatch's " +
+      "own, or an issue key of one of its projects. Each run of " +
       "consecutive dropped words leaves one `…` in its place. The record keeps the whole reading. " +
       "--dry-run prints the line the record would print, and records nothing. " +
       "Dispatch records the role that your session holds on the issue. The Legion daemon gives " +
@@ -3090,7 +3073,7 @@ export const dispatchToolSpecs = [
         .optional(),
       commit: z
         .string()
-        .describe("The 40-character lowercase hex commit the check ran at.")
+        .describe(`The commit the check ran at: ${COMMIT_ID_RULE_WORDS}.`)
         .optional(),
       surface: z.string().describe("Where a person reaches the change.").optional(),
       run: z.string().describe("The command that proved it.").optional(),
@@ -3150,7 +3133,7 @@ export const dispatchToolSpecs = [
       program: z
         .string()
         .describe("The deployed program, 1 to 64 lowercase letters, digits or hyphens."),
-      commit: z.string().describe("The deployed build, 40 lowercase hexadecimal characters."),
+      commit: z.string().describe(`The deployed build, ${COMMIT_ID_RULE_WORDS}.`),
       deployed_at: z
         .string()
         .describe(
@@ -3279,7 +3262,7 @@ export const dispatchToolSpecs = [
       "issue's as `<owner>/<repo>#<number>`. Then `  The <m> merged pull requests decide " +
       "nothing while one is open.`, where an open head and a merged one are both compared with. " +
       "The check's own words print once, under the check. Each result then prints its verdict, " +
-      "who recorded it, its whole 40-character commit, where that commit stands, whether the " +
+      "who recorded it, its whole commit, where that commit stands, whether the " +
       "check's words moved after it was recorded, the time, its id, and the reading. If the " +
       "result names a role and a session, the time is followed by the recording session. " +
       "A result nobody gave a reading says so. A retracted result prints as retracted, with " +
@@ -3293,8 +3276,8 @@ export const dispatchToolSpecs = [
       "number prints as `- <id> (before_merge): <verdict> at " +
       "<commit> by ci (CI run <name>, <conclusion>), <where that commit stands>. <the check's " +
       "words>`, then the `A pass stands:` line a recorded check prints, then the line of each " +
-      "head, each followed by `    Pull request line:` and the line to write into that pull " +
-      "request's body unchanged, then the reading: the " +
+      "head, each followed by `    Pull request line:` and the line Dispatch wrote for that " +
+      "head, then the reading: the " +
       "conclusion, the run's output title and summary, and its URL. A run that proves nothing " +
       "prints `- <id> (before_merge): no result:`, the sentence that names why, and the check's " +
       "words, then the `A pass stands:` line, then the line of each head with its `Pull request " +
@@ -3302,8 +3285,8 @@ export const dispatchToolSpecs = [
       "(before_merge): CI run <name> has no result (<case>)`. That is a run that has not " +
       "concluded, one that concluded neutral, skipped or cancelled, one absent at the head, an " +
       "issue with no pull request head, or GitHub not read, with what GitHub answered. An issue " +
-      "with no pull request head prints no `Pull request line:`, since it has no pull-request " +
-      "body to write it in. Each other result, a derived one at another head, prints after these " +
+      "with no pull request head prints no `Pull request line:`, since it has no pull request. " +
+      "Each other result, a derived one at another head, prints after these " +
       "lines as a recorded result prints, in the order Dispatch serves them. " +
       "A pull-request line writes `CI run <name>` only when it keeps every word of the name, " +
       "and `the CI run the check names` in its place where it drops one: a word the line drops, " +
@@ -3335,7 +3318,7 @@ export const dispatchToolSpecs = [
       commit: z
         .string()
         .describe(
-          "With project: the 40-character lowercase hex commit whose results, or with reads whose CI-results run reads, the read prints."
+          `With project: the commit (${COMMIT_ID_RULE_WORDS}) whose results, or with reads whose CI-results run reads, the read prints.`
         )
         .optional(),
       check: z
@@ -3353,7 +3336,7 @@ export const dispatchToolSpecs = [
       at: z
         .string()
         .describe(
-          "One commit of 40 lowercase hex characters. It becomes the only thing every check is compared with. Dispatch reads GitHub for none of it, except for a check CI proves: where the issue has no open pull request, the read of a merged one Dispatch holds no time of merge for, which orders the merged heads, and its check runs, which it reads at each open pull request head, or with none open the final head of the newest merged one, as on every read, and at this commit too, in each repository where it heads an open or a merged pull request of the issue, so that check's result stands at this commit only where it is the head it was read at. A check carrying ci_repo is read at this commit only in that repository. At a commit that heads none, that check reads not_derived_at, and Dispatch reads no check run there. Where the issue holds no open or merged pull request head at all, that check reads no_head instead, and Dispatch reads no check run either."
+          `One commit of ${COMMIT_ID_RULE_WORDS}. It becomes the only thing every check is compared with. Dispatch reads GitHub for none of it, except for a check CI proves: where the issue has no open pull request, the read of a merged one Dispatch holds no time of merge for, which orders the merged heads, and its check runs, which it reads at each open pull request head, or with none open the final head of the newest merged one, as on every read, and at this commit too, in each repository where it heads an open or a merged pull request of the issue, so that check's result stands at this commit only where it is the head it was read at. A check carrying ci_repo is read at this commit only in that repository. At a commit that heads none, that check reads not_derived_at, and Dispatch reads no check run there. Where the issue holds no open or merged pull request head at all, that check reads no_head instead, and Dispatch reads no check run either.`
         )
         .optional(),
       brief: z
@@ -4170,7 +4153,9 @@ export const dispatchToolSpecs = [
     name: "dispatch_limits",
     example: {},
     description:
-      "The bounds this Dispatch server holds a write to, read from the server itself: how long one block of a body may be and how many blocks a body may hold, how many options an ask may have and how long an ask's question and options are together, how long a body an event carries whole may be, and how many bytes a request, a document and a handoff body may hold. Dispatch refuses a text over a bound and names the block or the field it passed; no tool and no command cuts or refuses your text before the server reads it, so these numbers are what decides whether a write is taken.",
+      "Print the server's limits for write bodies, ask wording and options, requests, documents, and handoffs. " +
+      "The server refuses a write that exceeds a limit and names the field or block. " +
+      "For the separate command-line question limit, run dispatch ask --help.",
     arguments: () => ({}),
     strict: true,
   },

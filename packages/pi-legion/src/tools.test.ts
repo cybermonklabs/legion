@@ -2367,12 +2367,12 @@ test("report_defect and withdraw_defect refuse each field they require by name, 
     [
       claimSession("implementer"),
       { ...DEFECT_REPORT, head: TIP.slice(0, 12) },
-      "report_defect's head is the 40-character lower-case commit",
+      "report_defect's head is the whole commit id",
     ],
     [
       claimSession("architect"),
       { ...DEFECT_REPORT, head: TIP.toUpperCase() },
-      "report_defect's head is the 40-character lower-case commit",
+      "report_defect's head is the whole commit id",
     ],
     [
       claimSession("architect"),
