@@ -2138,7 +2138,7 @@ Closing the terminal leaves the project without one, and the daemon logs
    issue stands in its phase has that phase started again (`--failed` passes over a retired
    claim).
    A retry of a workflow claim uses the issue's current tree, not the tree of its previous launch.
-   A claim in an operator-held tree stays there while the operator still holds that lifetime.
+   A claim stays in its assigned tree if the operator still holds the lifetime it was assigned to.
    If another role still runs in the previous Sandbox, Legion waits without spending a launch attempt.
    It checks again at `probe_interval_seconds`, which defaults to 30 seconds.
    A workflow start can also bring a claim back, for example a start of the phase it owns

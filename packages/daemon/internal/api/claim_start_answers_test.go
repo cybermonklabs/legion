@@ -227,6 +227,15 @@ func TestTheControllersRetryWhoseStartWaitsForASlotNamesTheWait(t *testing.T) {
 }
 
 func TestRetryOfRetiredReviewerUsesItsIssuesCurrentTree(t *testing.T) {
+	retryOfRetiredReviewerUsesItsIssuesCurrentTree(t, false)
+}
+
+func TestRetryDoesNotJoinALaterOperatorLifetimeOfThePreviousTree(t *testing.T) {
+	retryOfRetiredReviewerUsesItsIssuesCurrentTree(t, true)
+}
+
+func retryOfRetiredReviewerUsesItsIssuesCurrentTree(t *testing.T, reopenOldTree bool) {
+	t.Helper()
 	h, _ := freshSessionWorkflow(t)
 	const issue, oldTree, newTree = "LEGION-209", "LEGION-208", "LEGION-210"
 	const session = "ses_reviewer"
@@ -257,6 +266,12 @@ func TestRetryOfRetiredReviewerUsesItsIssuesCurrentTree(t *testing.T) {
 	}
 	if err := h.store.CleanupReservedTree(h.ctx, testProject, oldTree, closed.Epoch, h.runtime); err != nil {
 		t.Fatalf("confirm previous tree cleanup: %v", err)
+	}
+	if reopenOldTree {
+		later, err := h.store.OpenTreeLifecycle(h.ctx, testProject, oldTree, treelifecycle.AuthorityOperator)
+		if err != nil || !later.HeldByOperator() || later.Epoch != closed.Epoch+1 {
+			t.Fatalf("reopen previous tree for the operator: lifecycle = %+v, err = %v", later, err)
+		}
 	}
 
 	retried := askAgentAction(t, h, "/legion/v1/agents/retry", issue, claim.RoleReviewer)

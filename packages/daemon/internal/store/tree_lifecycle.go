@@ -125,7 +125,7 @@ func (s *Store) ReopenTreeForRetro(ctx context.Context, project, tree string) (t
 
 // AdmitClaim binds a new or reactivated claim to an open lifecycle and writes both in one short
 // globally serialized transaction. A retry reads its issue's current tree under the serializer
-// that orders workflow moves and respects any operator-held lifetime of the claim's tree.
+// that orders workflow moves. An operator-held lifetime only keeps claims bound to its epoch.
 // The project controller belongs to no tree: its claim is written at epoch zero.
 func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
 	controller := claim.IsController(c.Role, c.Issue, c.Tree)
@@ -149,7 +149,7 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 				if err != nil {
 					return err
 				}
-				if !previous.HeldByOperator() {
+				if previous.Epoch != c.TreeEpoch || !previous.HeldByOperator() {
 					c.Tree = tree
 				}
 			case err != nil && !errors.Is(err, pgx.ErrNoRows):
