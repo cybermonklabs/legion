@@ -1,0 +1,16 @@
+diff --git a/packages/daemon/internal/supervise/machine.go b/packages/daemon/internal/supervise/machine.go
+index 6f5f32fded..e09f8ed96f 100644
+--- a/packages/daemon/internal/supervise/machine.go
++++ b/packages/daemon/internal/supervise/machine.go
+@@ -3402,6 +3402,11 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
+ 	if pass, err := m.fence(ctx, ev); !pass {
+ 		return err
+ 	}
++	// Mutant operator-stop-ignored: the operator's stop of a claim whose stale refresh is held is
++	// answered as done and changes nothing.
++	if stop, ok := ev.(RequestStop); ok && stop.By == SuspendedByOperator && m.refreshHoldStands() {
++		return nil
++	}
+ 	if hello, ok := ev.(StreamHello); ok && hello.AgentSecrets != nil && m.claim.Locator != nil && m.deps.Secrets != nil {
+ 		identity := *hello.AgentSecrets
+ 		if e := m.claim.Enrollment; e != nil && e.Incarnation == m.claim.Locator.Incarnation {

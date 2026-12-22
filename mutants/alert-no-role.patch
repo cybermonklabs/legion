@@ -1,0 +1,15 @@
+diff --git a/packages/daemon/internal/daemon/parked_decision.go b/packages/daemon/internal/daemon/parked_decision.go
+index 06ebea74ab..dcd137571f 100644
+--- a/packages/daemon/internal/daemon/parked_decision.go
++++ b/packages/daemon/internal/daemon/parked_decision.go
+@@ -269,8 +269,9 @@ func (r *outbox) writeUnheardTelling(ctx context.Context, issue string, row int6
+ 		}
+ 		words := unheardTellingWords(notice.Reason, architect, why, heldOperatorActs(held, root))
+ 		now := r.now().UTC()
++		// Mutant alert-no-role: the alert is built with no held role.
+ 		for _, payload := range []record.OutboxPayload{record.MessagePost{Body: words}, record.ControllerNotice{Kind: record.RefreshHeldAlertNotice,
+-			Role: notice.Role, Claim: notice.Claim, Reason: words, HeldSince: notice.HeldSince}} {
++			Claim: notice.Claim, Reason: words, HeldSince: notice.HeldSince}} {
+ 			written, err := record.NewOutboxRow(issue, payload, now)
+ 			if err != nil {
+ 				return fmt.Errorf("the %s row of the telling is one the outbox refuses: %w", payload.OutboxKind(), err)

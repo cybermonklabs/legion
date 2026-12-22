@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/daemon/refresh_hold.go b/packages/daemon/internal/daemon/refresh_hold.go
+index af645e961e..b6c07fd751 100644
+--- a/packages/daemon/internal/daemon/refresh_hold.go
++++ b/packages/daemon/internal/daemon/refresh_hold.go
+@@ -356,7 +356,8 @@ const (
+ 	heldActEnd     = "let the work end in the session of the role"
+ 	heldActStop    = "ask the controller to stop the role (in a turn, the stop ends the turn)"
+ 	heldActSuspend = "ask the controller to suspend the role and then resume it (in a turn, the suspend occurs at the end of the turn or at the stop timeout)"
+-	heldActFresh   = "ask the controller to start a fresh session of the role (only when the role is not in a turn)"
++	// Mutant fresh-no-condition: the fresh session is named without its condition that the role is not in a turn.
++	heldActFresh = "ask the controller to start a fresh session of the role"
+ 	heldActLeave   = "move the issue to backlog or icebox, or ask the controller to do it (in a turn, the move occurs at the end of the turn)"
+ )
+ 
