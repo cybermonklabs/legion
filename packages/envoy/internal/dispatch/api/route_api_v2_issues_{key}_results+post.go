@@ -14,8 +14,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"{key} is the issue the result is recorded on; check names a check block of its Verification document or " +
 			"of one of its ancestors', by block id or, where a block id is not unique in that set, by its canonical " +
 			"reference (409 CHECK_AMBIGUOUS); any other is 400 UNKNOWN_CHECK. " +
-			"A check that names a CI job takes a record only if Dispatch can verify that the job does not run at the tested " +
-			"repository and commit; a job that is queued or has not started, or an unknown job inventory, is 409 CHECK_PROVED_BY_CI. " +
+			"A check that names a CI job takes an agent's result only if the listener's verified settlement shows no run or only skipped runs " +
+			"at the tested repository and commit. A counted, non-skipped job is 409 CHECK_PROVED_BY_CI. " +
+			"Unreadable or unsettled evidence is 503 CHECK_CI_UNDECIDED; record again after the named cause is resolved. " +
 			"role is optional and never stored: the stored role is the role the recording session " +
 			"holds on {key}, as the Legion daemon last published it (GET /api/v2/issues/{key}/role-holder-session-set), and " +
 			"the empty string for a session that holds none and for a person. While the project of {key} records " +

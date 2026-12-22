@@ -767,7 +767,9 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	for index, subject := range subjects {
 		scoped := placement.checksAt(subject.repo, checks)
 		reads[index].checks = scoped
-		cis, expiry, err := checkStatesCIAt(ctx, c.ciRecords, checkStateHead{repo: subject.repo, sha: subject.head, checks: scoped, pullRequests: subject.pullRequests})
+		cis, expiry, err := checkStatesCIAt(ctx, c.ciRecords, checkStateHead{
+			repo: subject.repo, sha: subject.head, checks: scoped, pullRequests: subject.pullRequests, keepExpired: !subject.current,
+		})
 		if err != nil && !ciReadSettles(err) {
 			computed.retry = true
 		}
@@ -814,10 +816,6 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 // subject's run at the commit derived (derivedThere) among them, and a commit where they meet is
 // unknown for pass_and_fail naming the newest of each, whichever subject's run derived it.
 func stateAtSubject(check displaymodel.CheckBlock, subject checkStateSubject, read checkStateCI, proved bool, derivedThere []displaymodel.CheckResult) checkStateAt {
-	if proved && hasCIAbsenceAt(&check, subject.repo, subject.head) {
-		check.Results = slices.Clone(check.Results)
-		suppressCIAbsence(check.Results, subject.repo, subject.head)
-	}
 	met := check
 	met.Results = append(slices.Clone(check.Results), derivedThere...)
 	conflicted := passAndFailCommits(met)
@@ -834,7 +832,7 @@ func stateAtSubject(check displaymodel.CheckBlock, subject checkStateSubject, re
 	}
 	number := subject.pullRequests[0].number
 	basis := model.CheckBasis{Kind: model.CheckBasisPullRequest, Repo: subject.repo, Commit: subject.head, PullRequest: &number}
-	state := subjectState(own, basis, conflicted, ci)
+	state := subjectState(own, basis, subject.repo, !proved && validCICheck(check), conflicted, ci)
 	at := checkStateAt{
 		check: check.BlockID, version: check.Version, state: state.Answer, reason: state.Reason,
 		roles: nonNilStrings(state.Roles), results: nonNilStrings(state.Results),

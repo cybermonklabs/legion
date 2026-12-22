@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -105,5 +106,21 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("DISPATCH_PARENT_STATUS_RULE=on: the record of the fix is there=%t (%v), want it written", recorded, err)
 		}
 		refusedWith(t, map[string]string{"DISPATCH_PARENT_STATUS_RULE": "yes"}, `DISPATCH_PARENT_STATUS_RULE="yes"`)
+	},
+	"DISPATCH_CI_ABSENCE_WRITES": func(t *testing.T) {
+		const key = "DISPATCH_CI_ABSENCE_WRITES"
+		for _, tc := range []struct {
+			overrides map[string]string
+			on        bool
+		}{{nil, false}, {map[string]string{key: "off"}, false}, {map[string]string{key: "on"}, true}} {
+			boot := resolveWith(t, tc.overrides)
+			if got := boot.WriteCIAbsenceResults; got != tc.on {
+				t.Errorf("%v: fallback writes = %t, want %t", tc.overrides, got, tc.on)
+			}
+			if got := appContextOptions(boot, routes.AppContextOptions{}).WriteCIAbsenceResults; got != tc.on {
+				t.Errorf("%v: server fallback writes = %t, want %t", tc.overrides, got, tc.on)
+			}
+		}
+		refusedWith(t, map[string]string{key: "yes"}, `DISPATCH_CI_ABSENCE_WRITES="yes"`)
 	},
 })

@@ -31,7 +31,8 @@ type bootConfig struct {
 	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE=on: main runs R25's one-time fix at boot
 	// (api.RunParentStatusFixAtBoot), and the server it builds refuses a write that leaves a
 	// parent's status out of line with its children's. Unset or off is false.
-	ParentStatusRule bool
+	ParentStatusRule      bool
+	WriteCIAbsenceResults bool
 	// NewIssueLabel and NewIssueSession are DISPATCH_NEW_ISSUE_LABEL and
 	// DISPATCH_NEW_ISSUE_SESSION: the label an issue the search bar files from a person's typed
 	// words carries, and the session that issue is routed to and its first message is sent to.

@@ -80,8 +80,9 @@ type indexedCheck struct {
 // resolution the locks contradict is thrown away whole and made again, never patched in place.
 type checkResolution struct {
 	indexedCheck
-	Attributes   docs.CheckAttributes
-	ciAbsentRepo string
+	Attributes docs.CheckAttributes
+	commitRepo *string
+	ciAbsent   bool
 }
 
 // resolvedCheck is one `check` block a result names, as a resolve found it: where it lives, and
@@ -136,13 +137,12 @@ type checkResultDryRun struct {
 // taken to be of (refuseUnknownCommit, nil where it is taken to be repo's), and the rule the
 // pull-request body line keeps words by.
 type resultRequest struct {
-	issueKey         string
-	input            checkResultInput
-	actor            model.Actor
-	check            resolvedCheck
-	repo             *string
-	linkedCommitRepo *string
-	words            lineWords
+	issueKey string
+	input    checkResultInput
+	actor    model.Actor
+	check    resolvedCheck
+	repo     *string
+	words    lineWords
 }
 
 // POST /api/v1/issues/{key}/results  (any authenticated actor)
@@ -180,7 +180,7 @@ func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	// holds for it have not moved since, which the locked half re-reads and judges; the one
 	// re-read a moved pair needs runs there too, with every lock given back.
 	written, err := s.recordResultWithFreshWords(
-		r.Context(), request.issueKey, request.check, request.input, request.linkedCommitRepo, request.actor)
+		r.Context(), request.issueKey, request.check, request.input, request.repo, request.actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -191,8 +191,8 @@ func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	// else happened. It reads through the repository the commit is taken to be of: the linked
 	// one, and else repo.
 	readThrough := request.repo
-	if request.linkedCommitRepo != nil {
-		readThrough = request.linkedCommitRepo
+	if written.result.CommitRepo != nil {
+		readThrough = written.result.CommitRepo
 	}
 	s.readThroughPullRequests(r.Context(), request.check.IssueKey, written.result.CommitSHA, readThrough)
 	s.publish(r.Context(), written.event)
@@ -416,10 +416,6 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	if err := refuseUncoveredCheck(r.Context(), pool, callerProject, check.IssueKey, input.Check); err != nil {
 		return refused(err)
 	}
-	check.checkResolution, err = s.resolveCIResult(r.Context(), check, input.Commit)
-	if err != nil {
-		return refused(err)
-	}
 
 	// The one repository the check's issue resolves to, read once for the refusal below of a
 	// commit no repository the result may name holds. That refusal answers the linked repository
@@ -468,14 +464,9 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	// read that did not answer, where no repository was shown to hold the commit, refuses the
 	// record for now rather than storing it under a repository no read showed to hold it
 	// (refuseUnknownCommit, results_linked.go).
-	var linkedCommitRepo *string
-	if check.ciAbsentRepo != "" {
-		linkedCommitRepo = &check.ciAbsentRepo
-	} else {
-		linkedCommitRepo, err = s.refuseUnknownCommit(r.Context(), pool, check.IssueKey, checkRepo, input.Commit)
-		if err != nil {
-			return refused(err)
-		}
+	check.checkResolution, err = s.resolveResultCommit(r.Context(), check, checkRepo, input.Commit)
+	if err != nil {
+		return refused(err)
 	}
 
 	// The project keys the line drops issue keys by are read before the transaction too, so a
@@ -487,7 +478,7 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	}
 	return resultRequest{
 		issueKey: issueKey, input: input, actor: actor, check: check,
-		repo: checkRepo, linkedCommitRepo: linkedCommitRepo, words: words,
+		repo: checkRepo, words: words,
 	}, true
 }
 
@@ -561,12 +552,10 @@ type recordedCheckResult struct {
 // redo reads the document again, and it reads the attributes alone, with nothing held, against
 // the version and digest the refused attempt's locks found.
 //
-// linkedCommitRepo is what the row keeps as commit_repo (recordCheckResult): the linked
-// repository refuseUnknownCommit answered, or nil. A redo writes the same one, since it is the
-// commit's answer and no rewording of the check moves it.
+// The repository belongs to the resolution: a reworded check may name another CI job or repository.
 func (s *server) recordResultWithFreshWords(
 	ctx context.Context, issueKey string, check resolvedCheck, input checkResultInput,
-	linkedCommitRepo *string, actor model.Actor,
+	checkRepo *string, actor model.Actor,
 ) (recordedCheckResult, error) {
 	refusal := errorf(apicode.CheckContended,
 		"check %s was reworded at each of %d attempts while this request waited to lock its issues, so nothing was recorded: read the check and retry",
@@ -588,14 +577,14 @@ func (s *server) recordResultWithFreshWords(
 			if err != nil {
 				return checkResolution{}, err
 			}
-			return s.resolveCIResult(ctx, resolvedCheck{
+			return s.resolveResultCommit(ctx, resolvedCheck{
 				checkBlockRef:   check.checkBlockRef,
 				checkResolution: checkResolution{indexedCheck: locked, Attributes: attributes},
-			}, input.Commit)
+			}, checkRepo, input.Commit)
 		},
 		func(ctx context.Context, resolution checkResolution) (recordedCheckResult, error) {
 			written, found, err := s.recordResultUnderOwnerLocks(
-				ctx, issueKey, check.checkBlockRef, resolution, input, linkedCommitRepo, actor)
+				ctx, issueKey, check.checkBlockRef, resolution, input, actor)
 			locked = found
 			return written, err
 		},
@@ -612,7 +601,7 @@ func (s *server) recordResultWithFreshWords(
 // digest the locks found come back beside it, for the redo to read the words of.
 func (s *server) recordResultUnderOwnerLocks(
 	ctx context.Context, issueKey string, check checkBlockRef, resolved checkResolution,
-	input checkResultInput, linkedCommitRepo *string, actor model.Actor,
+	input checkResultInput, actor model.Actor,
 ) (recordedCheckResult, indexedCheck, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -677,18 +666,15 @@ func (s *server) recordResultUnderOwnerLocks(
 	if err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
 	}
-	if resolved.ciAbsentRepo != "" {
-		linkedCommitRepo = &resolved.ciAbsentRepo
-	}
 	result := displaymodel.CheckResult{
 		ID: uuid.NewString(), IssueKey: issueKey, CheckIssueKey: check.IssueKey,
 		CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID,
 		CheckVersion: resolved.Version, CheckSHA256: resolved.SHA256,
 		CheckSubject: resolved.Attributes.Subject, CheckProgram: resolved.Attributes.Program,
 		Role: role.role, Surface: input.Surface, Run: input.Run, Observed: input.Observed,
-		CommitSHA: input.Commit, CommitRepo: linkedCommitRepo, NegativeControl: input.NegativeControl,
-		CIAbsentRepo: resolved.ciAbsentRepo,
-		Failed:       input.Failed, Skipped: input.Skipped, Excluded: input.Excluded,
+		CommitSHA: input.Commit, CommitRepo: resolved.commitRepo, NegativeControl: input.NegativeControl,
+		CIAbsent: resolved.ciAbsent,
+		Failed:   input.Failed, Skipped: input.Skipped, Excluded: input.Excluded,
 		Verdict: input.Verdict, Screenshots: nonNilStrings(input.Screenshots),
 		Session: sessionOf(actor), Actor: actor,
 	}
@@ -1066,18 +1052,21 @@ func isCIResultCheck(ctx context.Context, q queryer, check resolvedCheck) (bool,
 }
 
 func refuseCheckProvedByCI(ctx context.Context, q queryer, check resolvedCheck) error {
-	if check.ciAbsentRepo != "" {
+	if check.ciAbsent {
 		return nil
 	}
 	if ci, err := isCIResultCheck(ctx, q, check); err != nil || !ci {
 		return err
 	}
-	return ciResultRefusal(check.BlockID, check.Attributes.CICheck)
+	return ciResultUndecided(check.BlockID, check.Attributes.CICheck, "the check's CI eligibility changed during the write")
 }
 
-func ciResultRefusal(block, job string) error {
-	return errorf(apicode.CheckProvedByCI,
-		"check %s is proved by CI run %q: dispatch results reads its result from that run, and no role records one", block, job)
+func ciResultRefusal(block, job, detail string) error {
+	return errorf(apicode.CheckProvedByCI, "check %s uses CI job %q: %s. No agent result was recorded", block, job, detail)
+}
+
+func ciResultUndecided(block, job, detail string) error {
+	return errorf(apicode.CheckCIUndecided, "check %s: Dispatch cannot decide whether CI job %q runs: %s. Nothing was recorded: record the result again when this is resolved", block, job, detail)
 }
 
 // checkBlocksIn is every `check` block of one document, in document order, with its attributes

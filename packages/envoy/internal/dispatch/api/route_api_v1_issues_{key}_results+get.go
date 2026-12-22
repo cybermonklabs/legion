@@ -82,7 +82,7 @@ var _ = declareRoute(routeDecl{
 		"?at=<commit> replaces compared_with for every check with {kind: named, commit}. It ignores branches and whether a part is open. " +
 		"A before_merge check has no subjects on that read. It answers as a subject at the named commit would: no for fail or no_result, or unknown for pass_and_fail or read_failed. " +
 		"Dispatch makes GitHub reads only for checks CI proves. It reads every open head of the issue, or the final head of the last pull request to merge if none is open, of the check's ci_repo alone where it carries one. " +
-		"It also reads the named commit in each repository where it heads an open or merged pull request of the issue, in the check's ci_repo alone where it carries one. Only derived results at the named commit count there. " +
+		"It also reads the named commit in each repository where it heads an open or merged pull request of the issue, in the check's ci_repo alone where it carries one. An agent's fallback counts there only after a read confirms the job is absent from its repository and commit. " +
 		"ci gives the first matching head's read. Use pass_stands for the verdict: a fail or a failed read at the named commit in any of those repositories prevents yes. " +
 		"If Dispatch reads heads but none match, ci answers no_result for not_derived_at, with the named commit, no repo and a detail that lists the heads read and no other. " +
 		"If the check's pull requests hold no head to read at all, ci answers no_result for no_head. Neither case reads a run at the named commit. " +
@@ -318,8 +318,8 @@ var _ = declareRoute(routeDecl{
 		"and the URL on separate lines. Counts are zero, screenshots is [] and event_seq is absent. Dispatch " +
 		"stores no derived result. The same comparison rules determine commit_stands and pass_stands for " +
 		"recorded and derived results.\n\n" +
-		"A check with ci_check that does not meet the CI rules, or already has a recorded result, reads as an " +
-		"ordinary check.\n\n" +
+		"A check with ci_check that does not meet the CI rules, or already has an ordinary result, reads as an " +
+		"ordinary check. An agent's record for a verified absent job does not make the check ordinary.\n\n" +
 		"Comparison uses the check's issue, not the recording issue. A child's pull request does not become a " +
 		"basis for a parent's check because the child recorded a result. A push does not rewrite a recorded " +
 		"result. The old head ceases to be its basis when the pull request advances, unless another eligible " +

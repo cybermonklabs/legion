@@ -1013,20 +1013,15 @@ func runDispatchCLI(t *testing.T, url string, args ...string) cliRun {
 
 func runDispatchCLIAs(t *testing.T, url, session string, args ...string) cliRun {
 	t.Helper()
-	command := os.Getenv("LEGION_CI_BRIDGE_DISPATCH")
-	if command == "" {
-		bun, err := exec.LookPath("bun")
-		if err != nil {
-			t.Fatalf("this case runs the dispatch command under bun, which is not on PATH: %v", err)
-		}
-		command = bun
-		entry := testcheckout.In(t, filepath.Join("..", "..", "..", "..", "envoy-client", "bin", "dispatch.ts"))
-		args = append([]string{entry}, args...)
+	bun, err := exec.LookPath("bun")
+	if err != nil {
+		t.Fatalf("this case runs the dispatch command under bun, which is not on PATH: %v", err)
 	}
+	entry := testcheckout.In(t, filepath.Join("..", "..", "..", "..", "envoy-client", "bin", "dispatch.ts"))
 	home := t.TempDir()
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, command, args...)
+	cmd := exec.CommandContext(ctx, bun, append([]string{entry}, args...)...)
 	cmd.Dir = home
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
@@ -1039,7 +1034,7 @@ func runDispatchCLIAs(t *testing.T, url, session string, args ...string) cliRun 
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
+	err = cmd.Run()
 	run := cliRun{stdout: stdout.String(), stderr: stderr.String()}
 	var exit *exec.ExitError
 	switch {

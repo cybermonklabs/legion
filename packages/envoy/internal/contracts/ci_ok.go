@@ -10,11 +10,14 @@ import (
 // bot requires).
 const ciOKCheck = "ci-ok"
 
-// NamesCIOK recognizes aggregate jobs that can pass without testing a named check.
-// A reader of historical ci-ok runs alone supplies no repository.
-func NamesCIOK(repo, name string) bool {
-	return name == ciOKCheck || strings.HasPrefix(name, ciOKCheck+" (") ||
-		(name == "ci" && strings.EqualFold(repo, "cybermonklabs/legion"))
+// NamesCIOK recognizes the historical ci-ok aggregate job and its decorated names.
+func NamesCIOK(name string) bool {
+	return name == ciOKCheck || strings.HasPrefix(name, ciOKCheck+" (")
+}
+
+// IsLegionCI reports whether the job is Legion's whole-suite check, which can pass without tests.
+func IsLegionCI(repo, name string) bool {
+	return name == "ci" && strings.EqualFold(repo, "cybermonklabs/legion")
 }
 
 // CIOKEvidenceEnd is the instant from which a ci-ok check run (NamesCIOK) proves no check: a

@@ -51,8 +51,8 @@ The three share one module, which pins their dependency versions, and one image;
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
 - A check's `ci_check` names the job that proves it, not a merge gate or an aggregate job that can pass without running the check.
-  Dispatch accepts an agent's record only where it can show that the named GitHub Actions job will not run.
-  The fallback belongs to the repository and commit that Dispatch verified; a later observed run of the job takes precedence.
+  Dispatch uses the listener's verified settlement before it accepts an agent's record for a named job with no run or only skipped runs.
+  The record counts only at the verified repository and commit. A counted run there takes precedence. An unread or unsettled record cannot establish absence.
   The historical `ci-ok` cut-off preserves proofs from before `CIOKEvidenceEnd`, but neither a later `ci-ok` run nor cybermonklabs/legion's `ci` proves an individual check.
   Dispatch records GitHub's commit statuses, which the listener records none of, since a status names no pull request; with `ENVOY_GITHUB_CI_COPIES=on` it publishes a status's copy alone.
   A commit status and a check run of the same name stay separate entries, so one cannot retire the other.

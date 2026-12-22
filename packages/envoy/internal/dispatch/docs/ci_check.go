@@ -42,7 +42,7 @@ const ciCheckRuleLegionCI = `ci_check names the job that runs the check, never c
 // introducesCIOK reports whether check names ci-ok in `ci_check` where held, the `ci_check` the
 // version before the write held on the same block ("" for none), was not that name.
 func introducesCIOK(check CheckAttributes, held string) bool {
-	return contracts.NamesCIOK("", check.CICheck) && check.CICheck != held
+	return contracts.NamesCIOK(check.CICheck) && check.CICheck != held
 }
 
 // ci_repo scopes an ordinary or CI-derived check to one GitHub repository.
@@ -174,7 +174,7 @@ func CICheckRuleIn(ctx context.Context, q store.Queryer, artifactID, blockID str
 func ciCheckRecorded(ctx context.Context, q store.Queryer, artifactID, blockID string) (bool, error) {
 	var recorded bool
 	if err := q.QueryRow(ctx, `
-		select exists(select 1 from check_results where check_artifact_id = $1::uuid and check_block_id = $2 and ci_absent_repo = '')
+		select exists(select 1 from check_results where check_artifact_id = $1::uuid and check_block_id = $2 and not ci_absent)
 	`, artifactID, blockID).Scan(&recorded); err != nil {
 		return false, fmt.Errorf("read whether check %s of document %s holds a result: %w", blockID, artifactID, err)
 	}
@@ -324,7 +324,7 @@ func refuseCICheckText(introduced []introducedCICheck) error {
 			if rule == "" && introducesCIOK(block.check, block.held) {
 				rule = ciCheckRuleCIOK
 			}
-			if rule == "" && block.check.CICheck == "ci" && contracts.NamesCIOK(ciCheckRepo(block.check.CIRepo), "ci") {
+			if rule == "" && contracts.IsLegionCI(ciCheckRepo(block.check.CIRepo), block.check.CICheck) {
 				rule = ciCheckRuleLegionCI
 			}
 			if rule != "" {
@@ -359,7 +359,7 @@ func refuseCICheckBlocks(ctx context.Context, tx pgx.Tx, artifactID string, intr
 				}
 				repositoryRead = true
 			}
-			if contracts.NamesCIOK(repository, "ci") {
+			if contracts.IsLegionCI(repository, block.check.CICheck) {
 				return &ErrInvalidCICheck{BlockID: block.blockID, Attribute: "ci_check", Value: "ci", Rule: ciCheckRuleLegionCI}
 			}
 		}
@@ -444,11 +444,11 @@ func (r *settlementReconciliation) reconcileCICheckBlocks(
 					}
 					scope = repository
 				}
-				if contracts.NamesCIOK(scope, "ci") {
+				if contracts.IsLegionCI(scope, check.CICheck) {
 					rule = ciCheckRuleLegionCI
 				}
 			}
-			if rule == "" && contracts.NamesCIOK("", check.CICheck) {
+			if rule == "" && contracts.NamesCIOK(check.CICheck) {
 				if !heldRead {
 					if held, heldReadable, err = ciOKBaseline(ctx, tx, artifactID); err != nil {
 						return err

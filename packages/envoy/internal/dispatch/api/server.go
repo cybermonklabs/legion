@@ -340,11 +340,11 @@ type Deps struct {
 	// is ever sent, so there is no order to keep with them and the wait would never end: the send
 	// goes at once, as it does in every test of this package that runs no outbox.
 	OutboxPublishes bool
-	// CIRecords is the read interface of the listener's CI record bucket the check states settler
-	// reads each head's CI from (checkStatesCIAt): a cistore.Reader opened WithSettlerLookup, and
-	// nil where the process runs with no NATS, where each check CI proves reads unknown for
-	// read_failed. It writes nothing, and no other route reads it.
+	// CIRecords reads the listener's record for check settlement and verified fallback decisions.
+	// Nil means there is no CI bucket in this deployment.
 	CIRecords delivery.CIRecords
+	// WriteCIAbsenceResults is off until the deployment can roll back to a compatible build.
+	WriteCIAbsenceResults bool
 	// CheckStatesCurrentHeadExpiry is on in a process that runs no CI reconcile pass (NATS on and
 	// no GitHub App key), so no pass reads a current head again once its record expires: the
 	// settler then wakes itself when the record of a current head leaves the bucket, as it does for
@@ -594,7 +594,8 @@ type DepsInput struct {
 	// Deps.OutboxPublishes.
 	OutboxPublishes bool
 	// CIRecords is the settler's reader of the listener's CI record; see Deps.CIRecords.
-	CIRecords delivery.CIRecords
+	CIRecords             delivery.CIRecords
+	WriteCIAbsenceResults bool
 	// CheckStatesCurrentHeadExpiry; see Deps.CheckStatesCurrentHeadExpiry.
 	CheckStatesCurrentHeadExpiry bool
 	// Metrics is the process's metrics registry; see Deps.Metrics.
@@ -745,6 +746,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		ListenerRosterUncached:   input.ListenerRosterUncached,
 		OutboxPublishes:          input.OutboxPublishes,
 		CIRecords:                input.CIRecords,
+		WriteCIAbsenceResults:    input.WriteCIAbsenceResults,
 		Metrics:                  input.Metrics,
 		AnswersLatency:           input.AnswersLatency,
 		DashboardEntry:           input.DashboardEntry,

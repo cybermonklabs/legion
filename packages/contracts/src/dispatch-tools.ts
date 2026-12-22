@@ -2968,8 +2968,10 @@ export const dispatchToolSpecs = [
       "409 CHECK_AMBIGUOUS names both documents. An id no Verification document of the issue " +
       "or of an issue above it holds is 400 UNKNOWN_CHECK. " +
       `${CHECK_PROVED_BY_CI}. ` +
-      "Dispatch refuses an agent's record with 409 CHECK_PROVED_BY_CI unless it can verify " +
-      "that the named job will not run at the tested repository and commit. " +
+      "For a CI-named check Dispatch stores an agent's result only after the listener's verified settlement " +
+      "shows no run or only skipped runs at the tested repository and commit. A counted, non-skipped job " +
+      "is 409 CHECK_PROVED_BY_CI. Unreadable or unsettled evidence is 503 CHECK_CI_UNDECIDED. " +
+      "Record again after the named cause is resolved. " +
       "A pass that counts a failed, a skipped or an excluded case contradicts itself, and is " +
       "400 RESULT_CONTRADICTS. " +
       "Dispatch asks GitHub whether the repository of the check's issue holds the commit. If " +

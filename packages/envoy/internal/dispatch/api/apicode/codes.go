@@ -251,6 +251,7 @@ var (
 	// a broker-provided wait in Retry-After, rounded up to whole seconds; otherwise none.
 	BrokerUnavailable   = both("BROKER_UNAVAILABLE", http.StatusServiceUnavailable)
 	CheckAmbiguous      = both("CHECK_AMBIGUOUS", http.StatusConflict)
+	CheckCIUndecided    = both("CHECK_CI_UNDECIDED", http.StatusServiceUnavailable)
 	CheckContended      = both("CHECK_CONTENDED", http.StatusConflict)
 	CheckProvedByCI     = both("CHECK_PROVED_BY_CI", http.StatusConflict)
 	ClaimContended      = both("CLAIM_CONTENDED", http.StatusConflict)
