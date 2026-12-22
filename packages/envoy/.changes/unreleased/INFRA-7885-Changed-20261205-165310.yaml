@@ -3,14 +3,14 @@ body: |-
   Dispatch's GitHub loops read only what changed. The delivery reconcile reads no jobs of a
   completed run whose jobs a listing stored after that attempt of the run ended, using the new
   `delivery_runs.jobs_final_attempt` and `delivery_runs.jobs_final_digest` columns that migration
-  `20261222122153` adds as the proof: the attempt, and a digest of the run's stored jobs as that
+  `20261222114500` adds as the proof: the attempt, and a digest of the run's stored jobs as that
   listing left them. `jobs_complete` and `jobs_complete_attempt` cannot prove it, since a jobs write
   sets them from a listing made while the run ran too and neither holds a digest. The reconcile
   reads once more a run whose jobs the job intake listed while it ran, a re-run once its new attempt
   ends, and a run whose stored jobs a later write changed, and the first passes after the deploy
   read each completed run's jobs once more. It logs
   `msg="dispatch delivery: reconcile workflow run jobs"` with `jobs_read` and `jobs_skipped`. The
-  by-hand script `20261222122153_delivery_runs_jobs_final_attempt.down.sql` puts back
+  by-hand script `20261222114500_delivery_runs_jobs_final_attempt.down.sql` puts back
   `delivery_runs_changed` as it stood before the migration, drops both proof columns and deletes
   its version row in one statement, so a failed version delete under psql autocommit preserves the
   function, both columns and the version row.
