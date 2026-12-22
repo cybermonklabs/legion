@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/token"
 	"go/types"
 	"path/filepath"
 	"strings"
@@ -420,6 +421,8 @@ func TestOnlyTheMigrationFormTheTakeAndTheClaimIndexBuildWriteWithoutTheGate(t *
 		"internal/platform/pg (*Pool).TakeEpoch calls (*Pool).Acquire":         1,
 		"internal/platform/pg (*Pool).rawText calls (*Pool).Acquire":           1,
 		"internal/platform/pg (*Pool).Ping calls (*Pool).Acquire":              1,
+		mergeHistoryReader + " calls store.Open":                               1,
+		mergeHistoryReader + " calls store.TransactWith READ ONLY":             1,
 	})
 }
 
@@ -428,16 +431,20 @@ func TestOnlyTheMigrationFormTheTakeAndTheClaimIndexBuildWriteWithoutTheGate(t *
 // connection handed out outside any transaction (Acquire).
 var ungatedWrites = map[string]bool{"(*Session).Migrate": true, "(*Pool).TakeEpoch": true, "(*Conn).Exec": true, "(*Pool).Acquire": true}
 
-// wantUngatedWriters fails unless the daemon module's production files call the ungated writes
-// (ungatedWrites) exactly as want says, keyed "<package dir> <function> calls <write>". It reads each
-// name's object from the type checker, so a method value or an alias counts. Each other use is named
-// by file, line and function.
+const mergeHistoryReader = "cmd/legion runMergeHistoryReport"
+
+// wantUngatedWriters inventories the unbatched writers and the constructors of ungated
+// store pools. The one production caller of those constructors may only open its read-only
+// snapshot. Read function objects from the type checker so aliasing a writer still counts.
 func wantUngatedWriters(t *testing.T, want map[string]int) {
 	t.Helper()
 	loaded, _, repository := daemonModule(t)
 	got, where := map[string]int{}, map[string][]string{}
 	for _, pkg := range loaded {
 		dir := strings.TrimPrefix(pkg.PkgPath, "github.com/sjawhar/legion/daemon/")
+		if dir == "internal/testpg" || strings.HasPrefix(dir, "internal/testpg/") {
+			continue
+		}
 		for _, file := range pkg.Syntax {
 			name := pkg.Fset.Position(file.Pos()).Filename
 			if strings.HasSuffix(name, "_test.go") {
@@ -448,32 +455,61 @@ func wantUngatedWriters(t *testing.T, want map[string]int) {
 				if !ok {
 					continue
 				}
+				site := dir + " " + funcName(fn)
+				note := func(use string, pos token.Pos) {
+					key := site + " calls " + use
+					got[key]++
+					at := pkg.Fset.Position(pos)
+					shown, _ := filepath.Rel(repository, at.Filename)
+					where[key] = append(where[key], fmt.Sprintf("%s:%d", filepath.ToSlash(shown), at.Line))
+				}
+				var readOnlyOptions *ast.Ident
 				ast.Inspect(fn, func(node ast.Node) bool {
+					if site == mergeHistoryReader {
+						if call, ok := node.(*ast.CallExpr); ok {
+							if sel := readOnlyStoreCall(call, pkg.TypesInfo); sel != nil {
+								readOnlyOptions = sel
+							}
+						}
+					}
 					ident, ok := node.(*ast.Ident)
 					if !ok {
 						return true
 					}
 					called, ok := pkg.TypesInfo.Uses[ident].(*types.Func)
-					if !ok || called.Pkg() == nil || called.Pkg().Path() != typedPkgPath {
+					if !ok || called.Pkg() == nil {
 						return true
 					}
-					write := strings.TrimPrefix(called.FullName(), "(*"+typedPkgPath+".")
-					write = "(*" + write
-					if !ungatedWrites[write] {
-						return true
+					switch path := called.Pkg().Path(); path {
+					case typedPkgPath:
+						use := "(*" + strings.TrimPrefix(called.FullName(), "(*"+typedPkgPath+".")
+						if ungatedWrites[use] {
+							note(use, ident.Pos())
+						}
+						if site == mergeHistoryReader && called.Name() == "TransactRaw" {
+							note("pg.TransactRaw", ident.Pos())
+						}
+					case "github.com/sjawhar/legion/daemon/internal/store":
+						switch called.Name() {
+						case "Open", "NewPool":
+							note("store."+called.Name(), ident.Pos())
+						case "Transact", "TransactScoped", "TransactWith", "BeginTx", "Exec", "Query", "QueryRow":
+							if site == mergeHistoryReader {
+								use := "store." + called.Name()
+								if ident == readOnlyOptions {
+									use += " READ ONLY"
+								}
+								note(use, ident.Pos())
+							}
+						}
 					}
-					key := fmt.Sprintf("%s %s calls %s", dir, funcName(fn), write)
-					got[key]++
-					at := pkg.Fset.Position(ident.Pos())
-					shown, _ := filepath.Rel(repository, at.Filename)
-					where[key] = append(where[key], fmt.Sprintf("%s:%d", filepath.ToSlash(shown), at.Line))
 					return true
 				})
 			}
 		}
 	}
 	if len(got) == 0 {
-		t.Fatal("UNKNOWN: the scan found no ungated write, so it read nothing")
+		t.Fatal("UNKNOWN: the scan found no ungated opening or write, so it read nothing")
 	}
 	for key, n := range got {
 		if want[key] != n {
@@ -485,6 +521,42 @@ func wantUngatedWriters(t *testing.T, want map[string]int) {
 			t.Errorf("%s 0 times; want %d", key, n)
 		}
 	}
+}
+
+// readOnlyStoreCall accepts only a directly called store.TransactWith whose options set
+// pgx.ReadOnly. An alias, missing mode, or opaque options value is not proof of a read.
+func readOnlyStoreCall(call *ast.CallExpr, info *types.Info) *ast.Ident {
+	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok || len(call.Args) != 4 {
+		return nil
+	}
+	fn, ok := info.Uses[sel.Sel].(*types.Func)
+	if !ok || fn.FullName() != "github.com/sjawhar/legion/daemon/internal/store.TransactWith" {
+		return nil
+	}
+	options, ok := ast.Unparen(call.Args[2]).(*ast.CompositeLit)
+	if !ok {
+		return nil
+	}
+	for _, elem := range options.Elts {
+		field, ok := elem.(*ast.KeyValueExpr)
+		if !ok {
+			continue
+		}
+		key, ok := field.Key.(*ast.Ident)
+		if !ok || key.Name != "AccessMode" {
+			continue
+		}
+		mode, ok := ast.Unparen(field.Value).(*ast.SelectorExpr)
+		if !ok {
+			return nil
+		}
+		if value, ok := info.Uses[mode.Sel].(*types.Const); ok &&
+			value.Pkg().Path() == "github.com/jackc/pgx/v5" && value.Name() == "ReadOnly" {
+			return sel.Sel
+		}
+	}
+	return nil
 }
 
 const typedPkgPath = "github.com/sjawhar/legion/daemon/internal/platform/pg"
