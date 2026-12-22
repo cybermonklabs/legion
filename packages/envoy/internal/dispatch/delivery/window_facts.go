@@ -72,7 +72,9 @@ type PullRequestReview struct {
 // worker checks against the current base.
 // SuccessfulChecks keeps strict GitHub successes separately from the window's PassedChecks,
 // which can also include neutral and skipped runs. StatusContexts are the contexts of the
-// commit statuses of that view, sorted, each once, nil where it holds none.
+// commit statuses of that view, sorted, each once, nil where it holds none. CheckRuns are the
+// view's newest run of each check name by each App, each with its App and failed by its own
+// conclusion (windowPullRequestCheckRuns).
 // approvalCheck is the reconcile's last read of the approval check, and approvalCheckAnswered
 // is the greatest run id of that check a read has answered. windowApprovalCheck reads them with
 // checkRuns, the check runs of the view ChecksHead's checks are read from. ReviewDecision is
@@ -89,6 +91,7 @@ type WindowFacts struct {
 	RunningChecks         []string
 	SuccessfulChecks      []string
 	StatusContexts        []string
+	CheckRuns             []mergewindow.CheckRun
 	ChecksHead            string
 	StackHead, StackBase  string
 	StackNumber           *int
@@ -168,6 +171,7 @@ type WindowPullRequest struct {
 	cross         *bool
 	closedRead    bool
 	linkedFrom    *string
+	claimIssue    *string
 	files         []string
 	filesRead     bool
 	filesUnread   string
@@ -188,6 +192,7 @@ type WindowRead struct {
 	QueueReadAt   *time.Time
 	ApprovalCheck mergewindow.ApprovalCheck
 	CodeOwners    *WindowCodeOwners
+	claimsOnly    bool
 }
 
 // unreadSet is the assignments of one edit of a facts row's unread array and of its
@@ -542,7 +547,9 @@ func recordWindowReview(ctx context.Context, pool *store.Pool, e windowEnvelope)
 // recordWindowChecks reduces a checks settlement into the checks of the head it settled
 // (recordWindowObservation), whether or not that head is the pull request's head yet: a head's
 // checks can settle before the push that makes it the head reaches Dispatch, and after its
-// successor's.
+// successor's. The settlement's check_runs_by_app, where it names them, gives the window the
+// newest run of each check name by each App (windowAppRuns), which a required check that the rules
+// pin to an App is judged by.
 //
 // Where check, the deployment's approval check, is configured, a settlement at the facts row's
 // head that names a run of check's name also asks for one direct read of the pull request
@@ -604,11 +611,11 @@ func askWindowApprovalCheckRead(ctx context.Context, tx pgx.Tx, repo string, num
 
 // decodeWindowSettlement is the part of a checks settlement's payload its order and its failed
 // checks read: its check runs, generation and snapshot, its failed and cancelled groups as the
-// listener classified them, and its statuses.
+// listener classified them, its statuses and its runs by App (check_runs_by_app).
 func decodeWindowSettlement(fields map[string]json.RawMessage) (cistore.Summary, error) {
 	var s cistore.Summary
 	for name, into := range map[string]any{"check_runs": &s.CheckRuns, "generation": &s.Generation, "snapshot": &s.Snapshot,
-		"failed": &s.Failed, "cancelled": &s.Cancelled, "statuses": &s.Statuses} {
+		"failed": &s.Failed, "cancelled": &s.Cancelled, "statuses": &s.Statuses, "check_runs_by_app": &s.CheckRunsByApp} {
 		if raw, ok := fields[name]; ok {
 			if err := json.Unmarshal(raw, into); err != nil {
 				return cistore.Summary{}, fmt.Errorf("window checks settlement's %s: %w", name, err)
@@ -719,7 +726,7 @@ func ReadWindow(ctx context.Context, q store.Queryer, repo string) (WindowRead, 
 // answers each open pull request that is not a draft for itself too, as a repository whose merge
 // bot is on judges every one (Attributor.LoadEveryWindowSnapshot).
 func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check mergewindow.ApprovalCheck, every bool) (WindowRead, error) {
-	read := WindowRead{ApprovalCheck: check}
+	read := WindowRead{ApprovalCheck: check, claimsOnly: every}
 	var repository WindowRepository
 	var mergeQueue *bool
 	err := q.QueryRow(ctx, `
@@ -1000,7 +1007,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 			&p.Head.CheckedAt, &p.LinkReadOwed, &factsHead, &f.Draft, &f.Queued, &f.QueueHead, &queueWaits,
 			&f.queueStay,
 			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &causes, &p.cross, &p.closedRead, &f.Mergeable, &mergeableReadAt,
-			&checksHead, &settlement, &checksUnread, &p.linkedFrom,
+			&checksHead, &settlement, &checksUnread, &p.linkedFrom, &p.claimIssue,
 			&checkHead, &checkName, &checkRun, &checkApp, &checkConclusion, &checkCompleted, &f.approvalCheckAnswered, &f.ReviewDecision); err != nil {
 			return p, err
 		}
@@ -1033,7 +1040,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 			}
 			f.ChecksHead = *checksHead
 			f.FailedChecks, f.PassedChecks, f.RunningChecks, f.SuccessfulChecks = windowCheckResults(view)
-			f.StatusContexts = windowStatusContexts(view)
+			f.StatusContexts, f.CheckRuns = windowStatusContexts(view), windowPullRequestCheckRuns(view)
 			f.checkRuns = view.CheckRuns
 		}
 		if checksUnread {
@@ -1107,7 +1114,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 // statement reads that issue beside the row's own issue, its read time and whether a link's read
 // of it is owed, so a link change, which writes the link and owes the read in one commit
 // (Attributor.QueueLinkedReads), is either read whole or not at all.
-func windowPullRequestsQuery(linkedFrom string) string {
+func windowPullRequestsQuery(linkedFrom, claimIssue string) string {
 	return `
 		select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.state, h.issue_key, h.attribution_source, h.title, h.url,
 			h.checked_at, exists (select from pull_request_link_reads l where l.repo = lower(h.repo) and l.number = h.number),
@@ -1126,7 +1133,7 @@ func windowPullRequestsQuery(linkedFrom string) string {
 				else $5::text
 			end, f.mergeable_read_at,
 			c.head_sha, c.settlement, coalesce(c.unread, true),
-			` + linkedFrom + `,
+			` + linkedFrom + `, ` + claimIssue + `,
 			f.approval_check_head, f.approval_check_name, f.approval_check_run_id, f.approval_check_app_id,
 			f.approval_check_conclusion, f.approval_check_completed_at,
 			coalesce(f.approval_check_answered, 0),
@@ -1139,4 +1146,4 @@ func windowPullRequestsQuery(linkedFrom string) string {
 }
 
 // windowPullRequests is ReadWindow's statement of the head rows, which reads no linking issue.
-var windowPullRequests = windowPullRequestsQuery("null::text")
+var windowPullRequests = windowPullRequestsQuery("null::text", "null::text")

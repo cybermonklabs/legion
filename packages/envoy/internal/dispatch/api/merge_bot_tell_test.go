@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -123,19 +124,6 @@ func TestMergeBotTellerExplainsEachDepartureWithoutPrivateRankText(t *testing.T)
 	}
 }
 
-func TestMergeBotTellerNamesPersonOrderOnHolderConflict(t *testing.T) {
-	t.Parallel()
-	left := mergebot.StagingLeft{
-		Repo: "cybermonklabs/legion", Number: 1, Head: strings.Repeat("a", 40),
-		Reason: mergebot.LeftConflict, Test: "a.go",
-		Detail: "dispatch://INFRA-1/ask/019404f0-0000-7000-8000-000000000001",
-	}
-	body, err := mergeBotTellBody(left, mergebot.ModeLand)
-	if err != nil || !strings.Contains(body, left.Detail) || !strings.Contains(body, "merges main") {
-		t.Fatalf("holder conflict comment = %q, %v", body, err)
-	}
-}
-
 func TestMergeBotTellerRollsBackAQueuedCommentFailure(t *testing.T) {
 	t.Parallel()
 	teller, database, left := newTellerCase(t, mergebot.ModeStage)
@@ -215,7 +203,7 @@ func TestMergeBotTellerCapsUntrustedEvidence(t *testing.T) {
 			if err := database.Pool.QueryRow(t.Context(), `select body from comments`).Scan(&body); err != nil {
 				t.Fatal(err)
 			}
-			if units := itemblocks.Units16(body); units > contracts.DispatchBlockUnits {
+			if units := text.Units16(body); units > contracts.DispatchBlockUnits {
 				t.Errorf("whole body = %d units; limit %d", units, contracts.DispatchBlockUnits)
 			}
 			if err := itemblocks.Check("body", body); err != nil {

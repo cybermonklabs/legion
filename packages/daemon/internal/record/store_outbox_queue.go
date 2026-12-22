@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/noticelog"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // EnqueueGatedSteps writes the one gated_steps_publish row of publish's project, whose issue
@@ -221,10 +222,7 @@ const phaseStartRow = `kind = 'supervise'
 // plan task or a task the plan no longer holds, and one of any other pair of roles, such as a
 // critic's start under a checker's, both of the phase step, where the later step's start takes the
 // earlier's place. Either start also takes out a pending start of a task the plan of row's
-// generation no longer holds (plan_tasks): a version that removes a task deletes its rows before
-// the start of the task that replaces it (workflow's writeVersion, then afterVersion), so that
-// start takes the removed task's place in the waiting line, and the removed task's step never
-// starts.
+// generation no longer holds (plan_tasks), whose step never starts.
 //
 // Two start rows of one issue the outbox cannot tell apart start that issue's worker twice for
 // one piece of work, and that is what this keeps to one row. The outbox's fences end a row that
@@ -323,14 +321,33 @@ const phaseStartRow = `kind = 'supervise'
 // (pods.StartWaitsForPodSQL tests the column), so it reads as waiting nowhere until a try of it
 // waits.
 //
+// A row taken out of another claim than row's (by role and named claim), whatever its generation,
+// whose claim holds a record stored suspended by the project release (claims.state `suspended`,
+// claims.suspended_by `project_release`, matched by claims.token: the claim the taken row names,
+// else its role's own token, `legion-<project>-<issue, lower case>-<role>` as claim.NewToken
+// spells it from the claim's own project), leaves that claim, in the same statement, the start of
+// a claim the project release stopped (ReleaseStoppedStart), due at once. That start names the
+// issue's tree, the taken row's role and named claim (omitted when absent), and the generation a
+// start of that role serves now (claim.StartGeneration, which the statement states again in SQL),
+// whatever generation the taken row served: a next change raises the issue's generation and
+// deletes no queued row, so the start of the generation before it may be the claim's one start.
+// The outbox's generation fence starts such a claim only where the issue is in the workflow and
+// its tree runs (the daemon's releaseStoppedInRun). The statement reads no tree, so it cannot ask
+// that, and it does not need to: its caller writes a phase start of this issue, and that start is
+// the evidence that the issue runs. A taken row that names no claim stands for its role's own token
+// alone (SuperviseRequest.ClaimOf), so it leaves no start to a keyed agent stopped on that role,
+// whose start would name no claim and reach the role's own token. A row of row's own claim leaves
+// none, since row starts that claim itself.
+//
 // Where the replaced row starts its working copy (SuperviseRequest.StartAt) rides over too, onto
 // a row of the same generation whose payload names no place, so the place stays on the row that
 // replaces it: the start at the branch is part of the wait the replaced row held, which the row
 // written takes over. The replaced row may already have been queued to its worker — RetryOutbox
-// hands a row back after a failure that follows its delivery — so its start at the branch may
-// have run. That costs nothing: the send reads the issue's mark of the generation whose start at
-// the branch ran (Issue.BranchStartedGeneration) and skips a start that already ran. It rides over
-// whatever role the row written starts, since every role of the issue works the one working copy.
+// hands a row back after a failure that follows its delivery — so its role may already have
+// started its working copy at the branch. That costs nothing: `legion working-copy` moves nothing
+// in a working copy already at the branch (workspace.StartAtBranch). It rides over whatever role
+// the row written starts, since every phase worker's start of the generation on the issue's own
+// branch carries it.
 // A row that names a place of its own keeps it, and a replaced row of another generation gives
 // none.
 //
@@ -369,7 +386,25 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 					and (lease_until is null or lease_until <= $3)
 				order by created_at, id limit 1)
 				and (lease_until is null or lease_until <= $3)
-			returning attempts, next_at, last_error, created_at, payload)
+			returning attempts, next_at, last_error, created_at, payload),
+		stopped as (
+			insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until)
+			select 'supervise', $1,
+					jsonb_build_object('op', 'start', 'tree', issues.tree, 'role', owed.payload->'role',
+						'generation', case
+							when owed.payload->>'role' = $9 and issues.key = issues.tree and issues.tree_generation <> 0
+								then issues.tree_generation
+							else issues.generation end,
+						'ruleResume', true)
+						|| case when owed.payload ? 'claim' then jsonb_build_object('claim', owed.payload->'claim') else '{}'::jsonb end,
+					0, $3, '', '', null
+			from owed join issues on issues.key = $1
+			where (owed.payload->>'role', coalesce(owed.payload->>'claim', ''))
+					is distinct from (($2::jsonb)->>'role', coalesce(($2::jsonb)->>'claim', ''))
+				and exists (select 1 from claims where claims.issue = $1
+					and claims.token = case when owed.payload ? 'claim' then owed.payload->>'claim'
+						else 'legion-' || claims.project || '-' || lower(claims.issue) || '-' || (owed.payload->>'role') end
+					and claims.state = $7 and claims.suspended_by = $8))
 		insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
 		select 'supervise', $1,
 			case when owed.payload ? 'startAt' and not (($2::jsonb) ? 'startAt')
@@ -388,7 +423,8 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 			coalesce(owed.attempts, $4), coalesce(owed.next_at, $3), coalesce(owed.last_error, $5),
 			coalesce(owed.created_at, now()), '', null
 		from (values (1)) as caller(one) left join owed on true`,
-		row.Issue, string(row.Payload), row.NextAt, row.Attempts, row.LastError, joinRoles); err != nil {
+		row.Issue, string(row.Payload), row.NextAt, row.Attempts, row.LastError, joinRoles,
+		string(supervise.StateSuspended), string(supervise.SuspendedByProjectRelease), string(claim.RoleArchitect)); err != nil {
 		return fmt.Errorf("enqueue the start of %s: %w", row.Issue, err)
 	}
 	return nil

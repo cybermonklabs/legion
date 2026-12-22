@@ -83,8 +83,9 @@ const interestsUnread = "session relay could not read the session's interests"
 // reconnect until it is restored, and the session-consumer connection, straight to the server,
 // reconnects while the cut holds. Only once the restart is under way and the session-consumer
 // connection answers is the main one let back.
+//
+//nolint:paralleltest // the message must reach the session within 500 ms of the reconnect.
 func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *testing.T) {
-	// Not parallel: the message must reach the session within 500 ms of the reconnect.
 	url := testnats.URL(t)
 	hub := testnats.StartProxy(t, url)
 	client, err := bus.ConnectOwningStream([]string{hub.URL()}, bus.WithReplicas(1))
@@ -208,11 +209,9 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 // delivered nothing to the old pull's inbox on the connection the proxy kept. It runs in each
 // consumer-names mode, since the fresh mode restarts at the floor through a path of its own
 // (freshRestartAtFloor).
+//
+//nolint:paralleltest // a run whose restart keeps the consumer with the old pull request waiting (bus.SessionConsumers.RestartAtFloor) waits out bus.SessionConsumerAckWait (60 s) for each consumer-names mode, and the old pull request must still stand at the server, inside the 30 s a pull request lasts (bus's sessionPullExpires), when the test stores its message.
 func TestAMessageStoredAfterAnInPlaceReconnectReachesTheSessionAtOnce(t *testing.T) {
-	// Not parallel: a run whose restart keeps the consumer with the old pull request waiting
-	// (bus.SessionConsumers.RestartAtFloor) waits out bus.SessionConsumerAckWait (60 s) for each
-	// consumer-names mode, and the old pull request must still stand at the server, inside the 30 s
-	// a pull request lasts (bus's sessionPullExpires), when the test stores its message.
 	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
 		t.Run(string(mode), func(t *testing.T) {
 			giveUp := testwait.Context(t)
@@ -350,7 +349,7 @@ func TestAMessageStoredAfterAnInPlaceReconnectReachesTheSessionAtOnce(t *testing
 			t.Logf("the wait ended %s after the store: %d kept deliveries to the old pull's inbox %s on connection %d; the consumer's NumAckPending is %d", time.Since(start).Round(time.Millisecond), kept, oldInbox, oldPull.Conn, readConsumer().NumAckPending)
 			t.Logf("the proxy read the pull requests %+v, and the kept deliveries %+v", traffic.PullRequests, traffic.KeptDeliveries)
 			if frame.msg != nil {
-				t.Logf("the session was sent stream sequence %d (the message stored after the restart is %d) with %s %q", frame.seq, storedSeq, relayHeaderDelivered, frame.msg.Header.Get(relayHeaderDelivered))
+				t.Logf("the session was sent stream sequence %d (the message stored after the restart is %d) with %s %q", frame.seq, storedSeq, bus.RelayHeaderDelivered, frame.msg.Header.Get(bus.RelayHeaderDelivered))
 			}
 			if !sent {
 				t.Fatalf("session %s was not sent the message stored after the relay's restart before the consumer's ack wait passed (%s): the server made %d deliveries to the old pull's inbox %s, on the old connection the proxy kept open, where nothing reads them", sessionID, bus.SessionConsumerAckWait, kept, oldInbox)
@@ -358,8 +357,8 @@ func TestAMessageStoredAfterAnInPlaceReconnectReachesTheSessionAtOnce(t *testing
 			if frame.seq != storedSeq {
 				t.Fatalf("session %s was sent stream sequence %d first after the relay's restart, want %d, the message stored after it", sessionID, frame.seq, storedSeq)
 			}
-			if delivered := frame.msg.Header.Get(relayHeaderDelivered); delivered != "1" {
-				t.Fatalf("session %s was sent the message stored after the relay's restart with %s %q, want 1, its first delivery", sessionID, relayHeaderDelivered, delivered)
+			if delivered := frame.msg.Header.Get(bus.RelayHeaderDelivered); delivered != "1" {
+				t.Fatalf("session %s was sent the message stored after the relay's restart with %s %q, want 1, its first delivery", sessionID, bus.RelayHeaderDelivered, delivered)
 			}
 			next, _ := rig.storeEvent(t, agent)
 			requireFrames(t, []relayedFrame{frame, standIn.receive(t, 1)[0]}, stored, next)

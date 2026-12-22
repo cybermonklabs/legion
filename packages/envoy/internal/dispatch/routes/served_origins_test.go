@@ -133,9 +133,9 @@ func TestAFormerHostIsNotServed(t *testing.T) {
 		if status, body := read(host); status != http.StatusOK || status != canonicalStatus || body != canonicalBody {
 			t.Errorf("GET /auth/whoami with a session cookie at Host %s: %d %s, want the canonical Host's 200 %s", host, status, strings.TrimSpace(body), strings.TrimSpace(canonicalBody))
 		}
-		// A document socket writes on the cookie alone, so at a former host it is refused as every
-		// cookie write is, an Authorization header beside the cookie included, since the socket reads
-		// none; at the served host it passes the fence to the socket's own upgrade.
+		// A document socket can write on the cookie, so at a former host it is refused as every
+		// cookie write is, whatever Authorization header rides beside the cookie; at the served host
+		// it passes the fence to the socket's own upgrade.
 		socket := func(at, origin, authorization string) (int, string) {
 			request := httptest.NewRequest(http.MethodGet, "https://"+at+"/ws/doc/an-artifact", nil)
 			request.Header.Set("Origin", origin)
@@ -232,9 +232,9 @@ func rawWhoamiAt(t *testing.T, handler http.Handler, host, login string) (int, s
 // canonical origin, each served and each former address, in that order, at every Host: the
 // canonical one, a served one, a former one and one the server names no origin at. With neither
 // list, its answer is byte for byte the one it was before either existed, with no origins key.
+//
+//nolint:paralleltest // as the full suite's first storetest.Open caller, this test migrates the template (storetest.OpenFrom) before parallel tests resume.
 func TestWhoamiNamesTheServedAndFormerAddresses(t *testing.T) {
-	// Not parallel: as the full suite's first storetest.Open caller, this test migrates the
-	// template (storetest.OpenFrom) before parallel tests resume.
 	const answer = `{"event_head":"0","kind":"user","login":"alice@example.com"`
 	lists := whoamiRouter(t, func(options *AppContextOptions) {
 		options.ServerURL, options.ServedOrigins, options.FormerOrigins = tableCanonical, []string{tableServed}, []string{tableFormer}

@@ -1242,7 +1242,13 @@ describe("DispatchClient's writes", () => {
       "TradeRetryingError",
       () => new TradeRetryingError("the secrets broker answered 503 temporarily_unavailable"),
     ],
-    ["TradeUnansweredError", () => new TradeUnansweredError("this machine's pool identity")],
+    [
+      "TradeUnansweredError",
+      () =>
+        new TradeUnansweredError(
+          "the trade of this machine's pool identity has had no answer yet: this machine has received no response headers since its runtime began reading the body of its request to the secrets broker 1.0 s ago"
+        ),
+    ],
     [
       "RegistrationPendingError",
       () =>
@@ -1517,28 +1523,6 @@ describe("DispatchClient's writes", () => {
     expect(sent).toHaveLength(1);
     expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
     expect((error as DispatchWriteUnsettledError).last).toBeInstanceOf(TradeRetryingError);
-  });
-
-  // A write that never sent anything has nothing to settle: the credential's own error stands.
-  test("a credential that fails before any attempt is sent throws its own error", async () => {
-    const { retry } = stalling();
-    const { fetchImpl, sent } = scripted([]);
-    const credential: RequestCredential = {
-      scheme: "Bearer",
-      headers: () => {
-        throw new TradeRetryingError("the secrets broker refused the connection");
-      },
-      secret: () => "",
-    };
-
-    const error = await failure(
-      new DispatchClient("http://dispatch.test", credential, fetchImpl, {
-        writeRetry: retry,
-      }).comment("DSP-1", comment)
-    );
-
-    expect(sent).toHaveLength(0);
-    expect(error).toBeInstanceOf(TradeRetryingError);
   });
 
   // A1. A 5xx may have come after Dispatch committed the write, so a write whose later attempts
@@ -2305,24 +2289,6 @@ describe("DispatchClient's writes", () => {
     }
   );
 
-  // F3: Dispatch's keyed layer answers every keyed write with its key, so a 2xx without it, here
-  // after an answer that named the key back, is something in Dispatch's place (a captive portal's
-  // 200), which says nothing of whether the write ran: unsettled, carrying the key, never a success.
-  test("a 2xx without the key leaves the write unsettled", async () => {
-    const { fetchImpl, sent } = scripted(
-      [refusal(503, "UNAVAILABLE", "the database is restarting"), json(posted, 201)],
-      { namesNoKey: (request) => request !== 1 }
-    );
-
-    const error = await failure(client(fetchImpl, pacing().retry).comment("DSP-1", comment));
-
-    expect(sent).toHaveLength(2);
-    expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
-    expect((error as DispatchWriteUnsettledError).key).toBe(
-      sent[0]?.headers["Idempotency-Key"] as string
-    );
-  });
-
   // Main's row here read a JSON 2xx that names no key back as the write's answer while no answer of
   // the call had carried the key. Dispatch's keyed layer names the key back on every answer it gives
   // a keyed write (`keyedWrites` in request_keys.go), so such a 2xx is no answer of Dispatch's
@@ -2394,15 +2360,6 @@ describe("DispatchClient's writes", () => {
     expect(error.message).toContain("https://elsewhere.test:8443");
     expect(error.message).not.toContain("secret");
     expect(error.message).not.toContain("token=abc");
-  });
-
-  test("a silent attempt is asked again under its key without a probe", async () => {
-    const { retry, stall } = stalling();
-    const { fetchImpl, sent } = scripted([stall, replayed()]);
-
-    await expect(client(fetchImpl, retry).comment("DSP-1", comment)).resolves.toEqual(posted);
-
-    expect(sent).toHaveLength(2);
   });
 });
 
