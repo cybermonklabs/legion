@@ -349,9 +349,9 @@ app_proxy_reason() {
 # run falls in: a grant the run is handed was made in this half hour, since one of the same
 # lifetime made four half hours before has ended, and none of the lib's hour-long proxy runs shares
 # it. The release's expires_at is a minute before the earliest end of such a grant, the half hour's
-# start plus the lifetime, both read on the box's clock, so at least 28 minutes ahead, and the
-# daemon, which keeps a lease until fewer than 20 minutes remain on it, keeps each lease past this
-# half hour and renews it at a later use, before its grant ends.
+# start plus the lifetime, both read on the box's clock, so at least 28 minutes ahead; the daemon
+# serves a lease only while more than 20 minutes remain on it and mints a new one at its next use
+# after that, so no lease it serves outlives its grant.
 # A placeholder of a run nested inside the daemon's own proxy run works through that outer run's
 # proxy, also once the nested run has ended, so the daemon runs inside one (the caller's start of
 # it). jq prints the release and reads the placeholder from its own environment, so the placeholder

@@ -162,14 +162,14 @@ echo "the real gh's viewer"`
   // command after `--`: the placeholder `agent-secrets-placeholder-<profile>` in the variable of the
   // profile its first argument names, the proxy's address in HTTPS_PROXY, and in GIT_SSL_CAINFO a
   // certificate bundle of the run's own, a file it writes in a directory named, as the real
-  // client names it, for the run's grant and a hash (`<grant id>.<hash>`), the grant a UUID of the
-  // run's pid; then it runs that command, by exec, as the real client does. Its arguments reach jq
-  // NUL-delimited on stdin, since jq reads an argument after `--args` that begins with `-` as an
-  // option of its own.
+  // client names it, for the run's grant and a hash (`<grant id>.<hash>`), the grant an id of the
+  // run's pid that holds a dot, as a broker's id may; then it runs that command, by exec, as the
+  // real client does. Its arguments reach jq NUL-delimited on stdin, since jq reads an argument
+  // after `--args` that begins with `-` as an option of its own.
   standIn(
     join(airlockBin, "agent-secrets"),
     `name=$1
-grant=$(printf '00000000-0000-4000-8000-%012d' "$$")
+grant=$(printf 'stand-in.grant-%d' "$$")
 bundle=$RECORDS/airlock-grants/$grant.0123456789abcdef/ca-bundle.pem
 mkdir -p "\${bundle%/*}"
 printf 'the stand-in airlock bundle of run %s of %s\\n' "$$" "$name" >"$bundle"
@@ -677,7 +677,7 @@ pg_url=postgres://stand-in@127.0.0.1:5 model_base_url=\${MODEL_BASE_URL-}`;
   );
 
   test(
-    "on the proxy route, start_daemon runs the daemon inside an agent-secrets GITHUB_WRITE run narrowed to the smoke repository whose lifetime, one of eight just under six hours by the hour, no other run of that hour asks, and writes the grant its bundle's directory names",
+    "on the proxy route, start_daemon runs the daemon inside an agent-secrets GITHUB_WRITE run narrowed to the smoke repository whose lifetime, one of eight just under six hours by the hour, is asked by no run of the seven hours before or after, and writes the grant its bundle's directory names",
     () => {
       // start_kept runs the daemon's command as given, after its name, its keeper, its descriptor's
       // variable and `--`; the daemon is a stand-in that exits at once.
@@ -695,18 +695,24 @@ fact grant "$(cat "$work/airlock-grant")"`;
       const first = Math.floor(Date.now() / 3_600_000 / 8) * 8;
       const lifetimes: number[] = [];
       for (let hour = first; hour <= first + 8; hour++) {
-        const r = run(daemonRun, [clockBin, airlockBin, hostBin], { CLOCK: String(hour * 3600 + 1799) });
-        expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
-        expect(r.code).toBe(0);
-        const runs = airlockRuns(join(r.run, "records", "airlock")).filter((each) =>
-          each.argv.includes("start")
-        );
-        expect(runs).toHaveLength(1);
-        const argv = runs[0]?.argv ?? [];
-        expect(argv.slice(0, 4)).toEqual(["GITHUB_WRITE", "--target", smoke, "--ttl"]);
-        lifetimes.push(ttlSeconds(argv[4] ?? ""));
-        // The grant id is the bundle directory's name up to its last dot.
-        expect(r.facts.get("grant")).toBe(runs[0]?.grant ?? "");
+        // The first and the last second of the hour ask one lifetime.
+        const asked: number[] = [];
+        for (const clock of [hour * 3600, hour * 3600 + 3599]) {
+          const r = run(daemonRun, [clockBin, airlockBin, hostBin], { CLOCK: String(clock) });
+          expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
+          expect(r.code).toBe(0);
+          const runs = airlockRuns(join(r.run, "records", "airlock")).filter((each) =>
+            each.argv.includes("start")
+          );
+          expect(runs).toHaveLength(1);
+          const argv = runs[0]?.argv ?? [];
+          expect(argv.slice(0, 4)).toEqual(["GITHUB_WRITE", "--target", smoke, "--ttl"]);
+          asked.push(ttlSeconds(argv[4] ?? ""));
+          // The grant id is the bundle directory's name up to its last dot.
+          expect(r.facts.get("grant")).toBe(runs[0]?.grant ?? "");
+        }
+        expect(asked[1]).toBe(asked[0] ?? Number.NaN);
+        lifetimes.push(asked[0] ?? Number.NaN);
       }
       // Eight hours ask eight lifetimes under six hours, the ninth the first's again once every
       // grant of the first hour has ended, and none is one the lib's other proxy runs ask: the

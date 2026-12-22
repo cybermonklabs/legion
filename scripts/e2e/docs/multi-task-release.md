@@ -44,7 +44,7 @@ The daemon learns that a pull request opened, moved its head, closed or merged f
 The scratch rig has no public webhook endpoint, so GitHub delivers it nothing, and without a stand-in an issue whose pull request merged stays in `merging` for good.
 So the run's `github_relay` stands in for GitHub's delivery, and for nothing else:
 
-- it reads the smoke repository's pull requests from GitHub's API every 30 s, as the proof human, with the ETag of its last read, so an unchanged list costs no request of GitHub's rate limit;
+- it reads the smoke repository's pull requests from GitHub's API every 30 s, as the proof human, with the ETag of its last read whose every change it delivered, so an unchanged list costs no request of GitHub's rate limit;
 
 - it keeps only the run's own pull requests, those whose head branch starts `legion/<project>-`;
 
@@ -54,7 +54,7 @@ So the run's `github_relay` stands in for GitHub's delivery, and for nothing els
 
 The listener starts with its GitHub route on (`ENVOY_WEBHOOKS=github`, a secret of the run's own, and the review role's App as its verdict App).
 Each delivery is a line of `github-deliveries.log` in the evidence with the listener's answer, and `gh`'s error output for each read of GitHub that did not answer 200, an unchanged list's 304 among them, goes to `github-relay-errors.log`.
-A change whose read fails, or whose delivery the listener does not answer 2xx, is sent again: the relay marks a pull request seen, and keeps the list's ETag, only once every change the list showed was delivered.
+A change whose read fails, or whose delivery the listener does not answer 2xx, is sent again at the next poll under the same delivery id, as GitHub redelivers an event: the relay marks each pull request seen once its own change is delivered, and keeps the list's ETag only once every change the list showed was delivered.
 
 ## The issues
 
@@ -73,7 +73,8 @@ Nothing else of any agent's work is scripted: each role does what its release's 
   - `checks`: needs the three, and runs `tester+reviewer acceptance:owner`: the tester and the reviewer at one time, then the owner's acceptance; it merges the rest.
     Its `needs` names each task as Dispatch's block reference to it in `plan.md`, `dispatch://<key>/artifact/plan-md#b-<task>`, the one form Dispatch stores; the spec writes `<this issue's key>` in the key's place, and the instructions have the architect put M's key there.
 
-- P, the parent, whose own plan is one task, `own` (`implementer acceptance:owner`), and its two children, C1 and C2, each a one-task issue (`implementer acceptance:owner`) the person files under P in `backlog`.
+- P, the parent, whose own plan is one task, `own` (`implementer reviewer acceptance:owner`), and its two children, C1 and C2, each a one-task issue (`implementer reviewer acceptance:owner`) the person files under P in `backlog`.
+  Each of those tasks has a reviewer step because a release that refuses a plan in which no step checks an implementation task refuses it without one; M's `early`, `left` and `right` are checked by `checks`, which needs them.
   P's spec tells its architect to give both children their plans, to start C1 when it begins, and to leave C2's status to the person, who moves it to `todo` once the checks of P's own task and of M have been judged, whatever they came to, so that where P's own task merged, P has no open task of its own while a child is open.
 
 ## The checks

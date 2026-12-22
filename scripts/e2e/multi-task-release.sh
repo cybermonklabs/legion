@@ -287,33 +287,35 @@ agent_descendant() {
 # event is made up by no periodic pass). The scratch rig has no public address, so GitHub delivers
 # it nothing. github_relay stands in for that delivery and for nothing else: every 30 s it reads
 # the smoke repository's pull requests from GitHub's API as the proof human, with the ETag of its
-# last read, so an unchanged list costs no request of the rate limit; it keeps those of the run's
-# own project (head branch legion/<project>-…); and for each change GitHub shows it reads that pull
-# request whole and posts a `pull_request` delivery to the run's own listener, signed with the
-# run's own webhook secret: `opened` for one it has not seen, `synchronize` for a new head, with
-# `before` the head it last saw, `closed` once GitHub shows it closed, merged or not, and
-# `reopened`. A delivery's `pull_request` and `repository` are GitHub's objects as its API answered
-# them, and its sender is GitHub's `merged_by` of a merged pull request and its `user` otherwise.
+# last read whose every change it delivered, so an unchanged list costs no request of the rate
+# limit; it keeps those of the run's own project (head branch legion/<project>-…); and for each
+# change GitHub shows it reads that pull request whole and posts a `pull_request` delivery to the
+# run's own listener, signed with the run's own webhook secret: `opened` for one it has not seen,
+# `synchronize` for a new head, with `before` the head it last saw, `closed` once GitHub shows it
+# closed, merged or not, and `reopened`. A delivery's `pull_request` and `repository` are GitHub's
+# objects as its API answered them, and its sender is GitHub's `merged_by` of a merged pull request
+# and its `user` otherwise.
 # Each delivery is a line of $evidence/github-deliveries.log with the listener's answer; a read that
 # fails is a line of $evidence/github-relay-errors.log. A change whose read fails or whose delivery
-# the listener does not answer 2xx is not marked seen, and the list's ETag is kept only once every
-# change it showed was delivered, so the next poll reads the list whole again and sends that change
-# again: a lost merge event would hold its issue in merging for good. It runs in the background for
-# the whole run, with errexit and the ERR trap off, so a command of it that fails ends neither it
-# nor the run and prints no check's FAIL line.
+# the listener does not answer 2xx is not marked seen and keeps its delivery id, and the list's ETag
+# is kept only once every change it showed was delivered, so the next poll reads the list whole
+# again and sends that change again under the same id, as GitHub redelivers an event, so the
+# listener's stream keeps one copy of an event it took but did not answer 2xx: a lost merge event
+# would hold its issue in merging for good. It runs in the background for the whole run, with
+# errexit and the ERR trap off, so a command of it that fails ends neither it nor the run and prints
+# no check's FAIL line.
 relay_sign() {
   python3 -c 'import hashlib, hmac, sys
 key = open(sys.argv[1], "rb").read().strip()
 print(hmac.new(key, open(sys.argv[2], "rb").read(), hashlib.sha256).hexdigest())' "$work/github-webhook-secret" "$1"
 }
 relay_post() {
-  local action=$1 pull=$2 before=${3:-} body delivery status
+  local action=$1 pull=$2 before=$3 delivery=$4 body status
   body=$(mktemp "$work/github-relay/delivery.XXXXXXXX")
   jq -c --arg action "$action" --arg before "$before" --slurpfile repository "$work/github-relay/repository.json" \
     '{action: $action, number: .number, pull_request: ., repository: $repository[0],
       sender: (if .merged == true and .merged_by != null then .merged_by else .user end)}
      + (if $action == "synchronize" then {before: $before, after: .head.sha} else {} end)' "$pull" >"$body"
-  delivery=$(</proc/sys/kernel/random/uuid)
   status=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 -X POST "http://127.0.0.1:$port_listener/webhook/github" \
     -H 'Content-Type: application/json' -H 'X-GitHub-Event: pull_request' -H "X-GitHub-Delivery: $delivery" \
     -H "X-Hub-Signature-256: sha256=$(relay_sign "$body")" --data-binary "@$body") || status=unsent
@@ -323,11 +325,12 @@ relay_post() {
   [[ $status == 2[0-9][0-9] ]]
 }
 github_relay() {
-  local dir=$work/github-relay etag='' answer listed delivered number state head seen action
+  local dir=$work/github-relay etag='' answer listed delivered number state head seen action pending
   set +e
   trap - ERR
   mkdir -p "$dir"
   : >"$dir/seen.tsv"
+  : >"$dir/pending.tsv"
   until timeout 60 gh api "repos/$repo" >"$dir/repository.json" 2>>"$evidence/github-relay-errors.log"; do sleep 30; done
   while :; do
     answer=$(timeout 60 gh api -i ${etag:+-H "If-None-Match: $etag"} "repos/$repo/pulls?state=all&sort=updated&direction=desc&per_page=50" 2>>"$evidence/github-relay-errors.log") || answer=
@@ -355,10 +358,16 @@ github_relay() {
         else
           action=synchronize
         fi
-        relay_post "$action" "$dir/pull.json" "$(cut -f3 <<<"$seen")" || {
+        pending=$(awk -F '\t' -v n="$number" -v s="$state" -v h="$head" '$1 == n && $2 == s && $3 == h { print $4 }' "$dir/pending.tsv")
+        if [ -z "$pending" ]; then
+          pending=$(</proc/sys/kernel/random/uuid)
+          printf '%s\t%s\t%s\t%s\n' "$number" "$state" "$head" "$pending" >>"$dir/pending.tsv"
+        fi
+        relay_post "$action" "$dir/pull.json" "$(cut -f3 <<<"$seen")" "$pending" || {
           delivered=
           continue
         }
+        awk -F '\t' -v n="$number" '$1 != n' "$dir/pending.tsv" >"$dir/pending.next" && mv "$dir/pending.next" "$dir/pending.tsv"
         awk -F '\t' -v n="$number" '$1 != n' "$dir/seen.tsv" >"$dir/seen.next" && mv "$dir/seen.next" "$dir/seen.tsv"
         printf '%s\t%s\t%s\n' "$number" "$state" "$head" >>"$dir/seen.tsv"
       done <"$dir/now.tsv"
@@ -375,7 +384,7 @@ github_relay() {
 # session. airlock_guard END ends the daemon and its tmux server five minutes before END, or at the
 # first `placeholder after the swap` refusal in the daemon's log, whichever comes first, and writes
 # why to the file a production guard aborts the run's next wait with (lib/rig.sh's until_true), so
-# the run ends before its grant does and stops on the first refused call of the daemon's. A refusal
+# the run ends before its grant does and within 10 s of the first such line. A refusal
 # only a pane meets is not in that log, and a pane process outside tmux's process groups lasts until
 # the cleanup's sweep. It polls every 10 s in the background, with errexit and the ERR trap off, as
 # github_relay does.
@@ -488,7 +497,7 @@ A proof of a parent and its children: this issue's own work is one file, and its
 
 EOF
   plan_fence <<'EOF'
-:::plan_task{#own steps="implementer acceptance:owner"}
+:::plan_task{#own steps="implementer reviewer acceptance:owner"}
 Add `multi-task/<this issue's key>/own.txt` holding the one line `own <this issue's key>`. Commit it on this task's branch, push the branch, and open its pull request to `main`. Change no other file.
 :::
 EOF
@@ -509,7 +518,7 @@ A child of a parent proof: one file of its own.
 
 EOF
   plan_fence <<'EOF'
-:::plan_task{#child steps="implementer acceptance:owner"}
+:::plan_task{#child steps="implementer reviewer acceptance:owner"}
 Add `multi-task/<this issue's key>/child.txt` holding the one line `child <this issue's key>`. Commit it on this task's branch, push the branch, and open its pull request to `main`. Change no other file.
 :::
 EOF
