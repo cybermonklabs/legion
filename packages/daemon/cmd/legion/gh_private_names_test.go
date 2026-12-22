@@ -539,6 +539,9 @@ mutation { createIssue(input: {repositoryId: "` + protectedID + `", title: "` + 
 			"private-name rules match", true},
 		{"unterminated block string mutation", `{"query":` + graphQLQueryJSON(t, `mutation { createIssue(input:{title:"""`+fakePrivateName) +
 			`}`, "cannot read the GraphQL request", false},
+		{"mutation with an unmatched trailing quote", `{"query":` + graphQLQueryJSON(t,
+			`query Read { viewer { login } } mutation Write { createIssue(input:{repositoryId:"R_fixture",title:"Clean text"}){issue{id}} } "`) +
+			`,"operationName":"Write"}`, "cannot read the GraphQL request", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
