@@ -17,3 +17,6 @@ func stagedSupervision(conns runtime.Conns, specs supervise.Specs, _ *supervisor
 
 // stagedNoInstall is false: no seam pins a claim's plugin pair in this build.
 func stagedNoInstall(supervise.Claim) bool { return false }
+
+// stagedOverrides is o unchanged: no GitHub stand-in replaces GitHub in this build.
+func stagedOverrides(o overrides) overrides { return o }

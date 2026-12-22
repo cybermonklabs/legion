@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library")
+
+go_library(
+    name = "standin_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/githubtest/cmd/standin",
+    visibility = ["//visibility:private"],
+    deps = ["//packages/daemon/internal/githubtest"],
+)
+
+go_binary(
+    name = "standin",
+    embed = [":standin_lib"],
+    visibility = ["//packages/daemon:__subpackages__"],
+)

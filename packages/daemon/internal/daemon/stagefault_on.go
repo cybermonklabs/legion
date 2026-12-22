@@ -45,3 +45,19 @@ func stagedNoInstall(c supervise.Claim) bool {
 	seam := stageSeam.Load()
 	return seam != nil && seam.Pinned(c)
 }
+
+// stagedOverrides is o with a local GitHub stand-in as the daemon's GitHub where the environment
+// names one (stagefault.GitHubVariable): its REST root, and the stand-in's App tokens
+// (stagefault.StandInTokens), on the owner stagefault.GitHubOwnerVariable names. Where it names
+// none, o is unchanged.
+func stagedOverrides(o overrides) overrides {
+	api := os.Getenv(stagefault.GitHubVariable)
+	if api == "" {
+		return o
+	}
+	owner := os.Getenv(stagefault.GitHubOwnerVariable)
+	slog.Warn("stagefault: this daemon reads a local GitHub stand-in as its GitHub", "api", api, "owner", owner)
+	o.githubAPI = api
+	o.workflowTokens = stagefault.StandInTokens{Owner: owner}
+	return o
+}
