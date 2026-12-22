@@ -43,7 +43,8 @@ import (
 //     target that is no host and port (r.Host), and a name that does not resolve
 //     (checkedAddresses' error), on a CONNECT and on a plain proxy request;
 //   - of a call's line (callFields), the method of a call whose grant read did not happen and the
-//     path of a call the proxy carried;
+//     path of a call the proxy carried, and the route of a call to the GitHub API host, which
+//     keeps each segment of the path no rule makes a placeholder (githubRoute);
 //   - of a joined connection's line (watchCarried, through callFields), the method of an upgrade
 //     whose entry allows any method (Allow nil) and the path of one under the allowed prefix,
 //     each joined and then closed by a grant that stopped carrying it;
@@ -185,7 +186,7 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 	// fields is every field of each line that holds the caller's text, each of which a row drives.
 	fields := map[string][]string{
 		answer.RefusalMessage: {"method", "host", "path", "correlation_id", "reason"},
-		callMessage:           {"method", "path"},
+		callMessage:           {"method", "path", "route"},
 		joinMessage:           {"method", "path"},
 		cutMessage:            {"method", "path"},
 		tunnelMessage:         {"host"},
@@ -245,6 +246,11 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 				return bound(r, sent, "/v1/things")
 			}},
 		{name: "a call's path", message: callMessage, field: "path", held: "/v1/" + sent, status: http.StatusOK,
+			send: func(_ *testing.T, r *rig) *http.Response {
+				return bound(r, http.MethodGet, "/v1/"+sent)
+			}},
+		{name: "a call's route: a call to the GitHub API host", message: callMessage, field: "route", held: "/v1/" + sent, status: http.StatusOK,
+			options: Options{GitHubAPIHost: boundHost},
 			send: func(_ *testing.T, r *rig) *http.Response {
 				return bound(r, http.MethodGet, "/v1/"+sent)
 			}},
@@ -416,8 +422,8 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 			}
 		}
 	}
-	if driven != 21 || len(missing) != 0 {
-		t.Fatalf("the table drove %d rows, want 21; it never drove %v", driven, missing)
+	if driven != 22 || len(missing) != 0 {
+		t.Fatalf("the table drove %d rows, want 22; it never drove %v", driven, missing)
 	}
 }
 

@@ -82,6 +82,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/gorilla/websocket"
+	"github.com/reearth/ygo/encoding"
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
@@ -94,6 +96,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The rig's two projects: P, which every account of the rig's exchange names but one, and Q, the
@@ -778,6 +781,16 @@ func (r *dispatchBrokerRig) daemonSubject() (string, string) {
 	return r.file("daemon-exchange-token-"+pod, r.broker.MintSubjectToken(r.t, ciphertest.DaemonExchangeAccount, pod)), pod
 }
 
+// daemonBoot is the configuration and the environment the daemon of project P boots with under
+// dispatch_token_broker: Dispatch through the proxy, and its pod identity, the subject token in the
+// file subject, traded at the rig's broker.
+func (r *dispatchBrokerRig) daemonBoot(subject string) (config.Config, func(string) string) {
+	return config.Config{Project: rigP, DispatchURL: r.url, DispatchTokenBroker: true}, getenvOf(map[string]string{
+		cipherclient.BrokerURLVar: r.broker.URL, cipherclient.IdentityVar: cipherclient.IdentityKubernetes,
+		cipherclient.MachineTokenFileVar: subject,
+	})
+}
+
 // daemonClient is the daemon's Dispatch client of project P as boot builds it under
 // dispatch_token_broker (dispatchCredential, daemonDispatchClient): its pod identity, the subject
 // token in the file subject, traded at the rig's broker, read back by Dispatch's whoami through
@@ -785,15 +798,25 @@ func (r *dispatchBrokerRig) daemonSubject() (string, string) {
 // names the session that token proves, legion-daemon:P.
 func (r *dispatchBrokerRig) daemonClient(subject string) (*dispatch.HTTPClient, http.RoundTripper) {
 	r.t.Helper()
-	cfg := config.Config{Project: rigP, DispatchURL: r.url, DispatchTokenBroker: true}
-	transport, err := settledDispatch(context.Background(), cfg, getenvOf(map[string]string{
-		cipherclient.BrokerURLVar: r.broker.URL, cipherclient.IdentityVar: cipherclient.IdentityKubernetes,
-		cipherclient.MachineTokenFileVar: subject,
-	}), quietLogger())
+	cfg, getenv := r.daemonBoot(subject)
+	transport, err := settledDispatch(context.Background(), cfg, getenv, quietLogger())
 	if err != nil {
 		r.t.Fatalf("the daemon's boot under dispatch_token_broker: %v", err)
 	}
 	return daemonDispatchClient(cfg, transport, "", quietLogger()), transport
+}
+
+// daemonTokenClient is the broker client the daemon of project P trades its Dispatch credential
+// through, built as boot builds it (daemonBrokerClient, which settleCredentials calls) from the
+// same boot as daemonClient's, for a caller that puts the token transport over a base of its own.
+func (r *dispatchBrokerRig) daemonTokenClient(subject string) *cipherclient.Client {
+	r.t.Helper()
+	cfg, getenv := r.daemonBoot(subject)
+	client, _, err := daemonBrokerClient(cfg, brokerReason(cfg), getenv, quietLogger())
+	if err != nil {
+		r.t.Fatalf("the daemon's broker client under dispatch_token_broker: %v", err)
+	}
+	return client
 }
 
 // sharedDaemonClient is the Dispatch client of project P that a daemon without
@@ -806,11 +829,10 @@ func (r *dispatchBrokerRig) sharedDaemonClient(sharedTokenFile string) *dispatch
 	return daemonDispatchClient(cfg, dispatch.BearerTransport(r.dispatch.token, http.DefaultTransport), "", quietLogger())
 }
 
-// otherProjectDaemonClient is the daemon's client built from the same pieces (cipherclient's
-// client and token transport, dispatch.New) over OtherProjectAccount's pod identity, whose entry
-// fixes the session OtherProjectSession of project Q: K4's control, a token of another project.
-// Every write names that session (dispatch.WritesAs), the one its token proves.
-func (r *dispatchBrokerRig) otherProjectDaemonClient() *dispatch.HTTPClient {
+// otherProjectBrokerClient is a broker client built from the pieces daemonBrokerClient builds the
+// daemon's from (cipherclient's machine identity, key and client) over OtherProjectAccount's pod
+// identity, whose entry fixes the session OtherProjectSession of project Q.
+func (r *dispatchBrokerRig) otherProjectBrokerClient() *cipherclient.Client {
 	r.t.Helper()
 	subject := r.file("other-project-daemon-token", r.broker.MintSubjectToken(r.t, ciphertest.OtherProjectAccount, "rig-pod-other-daemon"))
 	getenv := getenvOf(map[string]string{cipherclient.IdentityVar: cipherclient.IdentityKubernetes, cipherclient.MachineTokenFileVar: subject})
@@ -829,7 +851,16 @@ func (r *dispatchBrokerRig) otherProjectDaemonClient() *dispatch.HTTPClient {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	return dispatch.New(r.url, cipherclient.NewTokenTransport(client, http.DefaultTransport), dispatch.WritesAs(ciphertest.OtherProjectSession))
+	return client
+}
+
+// otherProjectDaemonClient is the daemon's client built from the same pieces (cipherclient's
+// client and token transport, dispatch.New) over otherProjectBrokerClient: K4's control, a token
+// of another project. Every write names that session (dispatch.WritesAs), the one its token
+// proves.
+func (r *dispatchBrokerRig) otherProjectDaemonClient() *dispatch.HTTPClient {
+	r.t.Helper()
+	return dispatch.New(r.url, cipherclient.NewTokenTransport(r.otherProjectBrokerClient(), http.DefaultTransport), dispatch.WritesAs(ciphertest.OtherProjectSession))
 }
 
 // rigClients is scripts/e2e/dispatch-broker-clients.ts running in a role's environment: the
@@ -1609,16 +1640,16 @@ func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 // k3Lifetime is how long an access token of K3's broker lives.
 const k3Lifetime = 420 * time.Second
 
-// k3Writes are the times after its start each client of K3 writes at: twice inside the first
-// token's renewal window (renewed 120 s after it is traded, k3Lifetime less
-// cipherclient.DefaultRenewBefore, token-client.ts's DEFAULT_RENEW_BEFORE_MS), once past it, and
-// once past the first token's expiry.
-var k3Writes = []time.Duration{0, 60 * time.Second, 200 * time.Second, 450 * time.Second}
+// k3Writes are the times after its start each client of K3 writes at: twice before the first
+// token's renewal, which every client trades at half the token's life, 210 s after it lands
+// (cipherclient's renewalAt, and renewalAt of packages/cipher-client/src/token-client.ts), once
+// past that renewal and before the first token's expiry, and once past that expiry.
+var k3Writes = []time.Duration{0, 60 * time.Second, 300 * time.Second, 450 * time.Second}
 
 // TestEveryClientRenewsAndStopsOnARefusal is K3: with the broker's access tokens living 420 s,
 // three long-lived clients - the dispatch command's client and the pi-envoy plugin's, held in
 // scripts/e2e/dispatch-broker-clients.ts, each writing a comment, and the daemon's, writing an
-// issue message - each write at their start, after 60 s, after 200 s and after 450 s; the result
+// issue message - each write at their start, after 60 s, after 300 s and after 450 s; the result
 // holds each write's time, status and the expiry of the token it carried. Then each subject token
 // file is rewritten with a token for an account the rig does not list, so the exchange is refused
 // for good; each client tries one more write once the token it holds has expired, and the
@@ -2034,7 +2065,10 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		return err
 	})
 	call("PutGatedSteps", false, func() error { return client.PutGatedSteps(ctx, rigP, []string{}) })
-	call("PutProjectController", false, func() error { _, err := client.PutProjectController(ctx, rigP, nil, 0); return err })
+	call("PutProjectController", false, func() error {
+		_, err := client.PutProjectController(ctx, rigP, dispatch.ProjectControllerPublication{})
+		return err
+	})
 	call("PutDesignGates", false, func() error { return client.PutDesignGates(ctx, issueKey, []dispatch.DesignGateDocument{}, nil) })
 	call("PutRoleHolders", false, func() error { return client.PutRoleHolders(ctx, issueKey, []dispatch.RoleHolder{}) })
 	stepID, step := uuid.NewString(), daemonStep(issueKey, time.Now().UTC())
@@ -2433,16 +2467,268 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	}
 }
 
+// roomScope sends the room its token message on connection, as a Hocuspocus provider sends it once
+// its socket opens (docstest's Peer.Authenticate): the room's name, the auth kind, the token
+// sub-kind and version, the schema version the socket was opened at, which is the token the
+// document room reads. It then reads frames until the room's answer, passing over the sync and
+// awareness frames the room may send first, and answers the scope that answer grants. The write
+// and every read end at ctx's deadline.
+//
+// The frame is the one a document socket carries, as docs/docstest's Peer and sjawhar/ygo's
+// provider/websocket write it: the document's name, the message kind, and, for an auth message,
+// its sub-kind and one string, the client's token or the room's answer to it. The message kinds
+// are the size driver's page's (plan_task_size_page_test.go): hocuspocusAuth, hocuspocusToken,
+// hocuspocusPermissionDenied and hocuspocusAuthenticated.
+func roomScope(ctx context.Context, connection *websocket.Conn, room, version string) (string, error) {
+	deadline, _ := ctx.Deadline()
+	if err := connection.SetWriteDeadline(deadline); err != nil {
+		return "", err
+	}
+	if err := connection.SetReadDeadline(deadline); err != nil {
+		return "", err
+	}
+	message := encoding.EncodeBytes(func(e *encoding.Encoder) {
+		e.WriteVarString(room)
+		e.WriteVarUint(hocuspocusAuth)
+		e.WriteVarUint(hocuspocusToken)
+		e.WriteVarString(version)
+	})
+	if err := connection.WriteMessage(websocket.BinaryMessage, message); err != nil {
+		return "", fmt.Errorf("send the token message: %w", err)
+	}
+	for {
+		_, frame, err := connection.ReadMessage()
+		if err != nil {
+			return "", fmt.Errorf("the room sent no answer to the token message: %w", err)
+		}
+		decoder := encoding.NewDecoder(frame)
+		if _, err := decoder.ReadVarString(); err != nil { // the document's name
+			continue
+		}
+		if kind, err := decoder.ReadVarUint(); err != nil || kind != hocuspocusAuth {
+			continue
+		}
+		answer, err := decoder.ReadVarUint()
+		text := ""
+		if err == nil {
+			text, err = decoder.ReadVarString()
+		}
+		switch {
+		case err != nil:
+			return "", fmt.Errorf("the room's auth answer %x does not parse", frame)
+		case answer == hocuspocusAuthenticated:
+			return text, nil
+		case answer == hocuspocusPermissionDenied:
+			return "", fmt.Errorf("the room refused the token message: %s", text)
+		}
+	}
+}
+
+// headerTap is a RoundTripper that sends nothing: it keeps the headers of the request it is handed
+// and answers 204 with no body. Under a token transport it yields the headers that transport puts
+// on a request while the request reaches no one, so the proof among them is unspent.
+type headerTap struct{ header http.Header }
+
+func (h *headerTap) RoundTrip(request *http.Request) (*http.Response, error) {
+	h.header = request.Header.Clone()
+	return &http.Response{
+		Status: "204 No Content", StatusCode: http.StatusNoContent, Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
+		Header: http.Header{}, Body: http.NoBody, Request: request,
+	}, nil
+}
+
+// presentedBy is client's token as the daemon's Dispatch client presents it: for an upgrade to
+// target, the Authorization and DPoP headers that the transport the client sends through
+// (cipherclient.NewTokenTransport, as dispatchCredential builds it) puts on GET target, read off a
+// headerTap in place of the network. The proof names the upgrade's own method and URL, and each
+// call signs a fresh one, since Dispatch spends the proof of a request it admits.
+func (r *dispatchBrokerRig) presentedBy(client *cipherclient.Client) func(target string) http.Header {
+	tap := &headerTap{}
+	transport := cipherclient.NewTokenTransport(client, tap)
+	return func(target string) http.Header {
+		r.t.Helper()
+		request, err := http.NewRequestWithContext(context.Background(), http.MethodGet, target, nil)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		response, err := transport.RoundTrip(request)
+		if err != nil {
+			r.t.Fatalf("the daemon's token transport on GET %s: %v", target, err)
+		}
+		_ = response.Body.Close()
+		presented := http.Header{}
+		presented.Set("Authorization", tap.header.Get("Authorization"))
+		presented.Set("DPoP", tap.header.Get("DPoP"))
+		return presented
+	}
+}
+
+// docSocketAnswer is what one upgrade at a document's socket was answered: the credential it
+// carried, by name, and what that credential presented, naming no token; the answer's status and
+// the process its X-Dispatch-Process named; for a refusal, its Content-Type and body; and for a
+// socket that opened, the scope the room granted its token message, or why it granted none.
+type docSocketAnswer struct {
+	credential, presented string
+	status                int
+	process               string
+	contentType, body     string
+	scope                 string
+	scopeErr              error
+}
+
+func (a docSocketAnswer) String() string {
+	line := fmt.Sprintf("%d %s, X-Dispatch-Process %q", a.status, http.StatusText(a.status), a.process)
+	switch {
+	case a.status != http.StatusSwitchingProtocols:
+		return fmt.Sprintf("%s, Content-Type %q, body %q", line, a.contentType, a.body)
+	case a.scopeErr != nil:
+		return fmt.Sprintf("%s, and no scope: %v", line, a.scopeErr)
+	}
+	return fmt.Sprintf("%s, the room's scope %q", line, a.scope)
+}
+
+// openDocument upgrades to room's socket through the proxy, at schema_version version, with the
+// headers credential puts on that upgrade, and answers and logs what it was answered. A socket that
+// opens sends the room its token message and reads the scope the room grants (roomScope), then
+// closes. The upgrade and the socket end at the test binary's deadline less testwait's margin.
+func (r *dispatchBrokerRig) openDocument(name string, credential func(target string) http.Header, room, version string) docSocketAnswer {
+	t := r.t
+	t.Helper()
+	target := r.url + "/ws/doc/" + room + "?schema_version=" + url.QueryEscape(version)
+	headers := credential(target)
+	answer := docSocketAnswer{credential: name, presented: "no credential"}
+	if scheme, _, _ := strings.Cut(headers.Get("Authorization"), " "); scheme != "" {
+		answer.presented = "Authorization " + scheme
+		if headers.Get("DPoP") != "" {
+			answer.presented += " beside a DPoP proof"
+		}
+	}
+	ctx := testwait.Context(t)
+	connection, response, err := (&websocket.Dialer{}).DialContext(ctx, "ws"+strings.TrimPrefix(target, "http"), headers)
+	if response == nil {
+		t.Fatalf("%s: the upgrade at %s got no answer: %v", name, target, err)
+	}
+	answer.status = response.StatusCode
+	answer.process, answer.contentType = response.Header.Get("X-Dispatch-Process"), response.Header.Get("Content-Type")
+	if connection != nil {
+		answer.scope, answer.scopeErr = roomScope(ctx, connection, room, version)
+		_ = connection.Close()
+	} else {
+		body, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatalf("%s: read the answer to the upgrade at %s: %v", name, target, err)
+		}
+		answer.body = strings.TrimSpace(string(body))
+	}
+	t.Logf("%s, presenting %s, at GET /ws/doc/%s?schema_version=%s: %s", name, answer.presented, room, version, answer)
+	return answer
+}
+
+// TestARoleOpensADocumentWithItsOwnToken runs against the real Dispatch through the proxy
+// DISPATCH_PROOF_ORIGINS names: the document socket GET /ws/doc/<room> admits a broker-issued token
+// with its DPoP proof, opens it read-only, since a token's connection writes nothing and a program
+// writes a document through POST /api/v1/artifacts/{id}/edits, and refuses the shared bearer and a
+// request with no credential before the upgrade, as JSON naming its process. Each token's upgrade
+// carries what the daemon's own Dispatch client puts on GET <proxy>/ws/doc/<room>: the
+// Authorization and DPoP headers of its token transport (presentedBy), so each proof is fresh and
+// names the upgrade's own method and URL. The room is socket-notes.md, a document the rig's setup
+// adds to the daemon's issue of P. The upgrade's schema_version and the token message both carry
+// the version GET /api/v1/schema/blocks answers, the schema this server serves, so the fleet would
+// admit a person's page writable. Once a socket opens, the test sends the room its token message
+// and reads the scope the room grants.
+//
+// The rows, in order, and why each is there:
+//   - The daemon's token of P: 101, X-Dispatch-Process and the scope readonly. It is the
+//     admission itself, and the control of every row after it: the 101 names the process.
+//   - OtherProjectAccount's daemon token, of Q, on the same document: 101 and readonly. P is a
+//     public project, which the rig makes no other, so the token of another project sees the
+//     document and opens its socket, read-only as every token's is.
+//   - The shared bearer alone: 401 DOC_SOCKET_CREDENTIAL_REFUSED as JSON, naming the process the
+//     101 named. The door the shared bearer once opened stays shut, and says why.
+//   - No credential: 401 NO_IDENTITY as JSON, naming the same process.
+//
+// Each answer is logged and written to the table before any row is judged. The first row fails
+// with Fatalf, since every later row is read against it: on a server whose document socket takes
+// the sign-in cookie alone, the run stops there, at that server's plain-text 401 "unauthorized".
+func TestARoleOpensADocumentWithItsOwnToken(t *testing.T) {
+	t.Parallel()
+	r := newDispatchBrokerRig(t, 15*time.Minute)
+	const document = "socket-notes.md"
+	var created struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	r.call(http.MethodPost, "/api/v1/issues/"+r.pDaemon+"/artifacts", false, map[string]any{
+		"name": document, "actor": rigSetupActor,
+		"content": "Notes of the daemon of " + rigP + ", whose socket it opens with its own token.\n",
+	}, http.StatusCreated, &created)
+	room := created.Artifact.ID
+	if room == "" {
+		t.Fatalf("Dispatch created %s on %s with no id", document, r.pDaemon)
+	}
+	var schema struct {
+		Version *int `json:"version"`
+	}
+	r.call(http.MethodGet, "/api/v1/schema/blocks", false, nil, http.StatusOK, &schema)
+	if schema.Version == nil {
+		t.Fatal("GET /api/v1/schema/blocks answered no version")
+	}
+	version := strconv.Itoa(*schema.Version)
+
+	subject, _ := r.daemonSubject()
+	own := r.openDocument("the daemon's token of "+rigP, r.presentedBy(r.daemonTokenClient(subject)), room, version)
+	other := r.openDocument("OtherProjectAccount's daemon token, of "+rigQ, r.presentedBy(r.otherProjectBrokerClient()), room, version)
+	shared := r.openDocument("the shared bearer alone", func(string) http.Header {
+		return http.Header{"Authorization": {"Bearer " + r.dispatch.token}}
+	}, room, version)
+	none := r.openDocument("no credential", func(string) http.Header { return http.Header{} }, room, version)
+
+	report := r.report("c-ds-e2e: a role opens a document with its own token")
+	report.say("Each upgrade is GET /ws/doc/%s?schema_version=%s through the proxy %s, which DISPATCH_PROOF_ORIGINS names: the room of %s, a document of %s on the daemon's issue %s, at the schema version GET /api/v1/schema/blocks answers.",
+		room, version, r.url, document, rigP, r.pDaemon)
+	for _, answer := range []docSocketAnswer{own, other, shared, none} {
+		report.say("%s, presenting %s: %s.", answer.credential, answer.presented, answer)
+	}
+	report.write("doc-socket")
+
+	if own.status != http.StatusSwitchingProtocols || own.process == "" || own.scopeErr != nil || own.scope != "readonly" {
+		t.Fatalf("%s on %s, a document of %s, was answered %s; want 101 naming its process in X-Dispatch-Process, and the room's scope readonly, since a token's connection writes nothing",
+			own.credential, document, rigP, own)
+	}
+	if other.status != http.StatusSwitchingProtocols || other.scopeErr != nil || other.scope != "readonly" {
+		t.Errorf("%s on %s, a document of the public project %s, was answered %s; want 101 and the room's scope readonly, since a token's connection writes nothing",
+			other.credential, document, rigP, other)
+	}
+	for _, refused := range []struct {
+		answer docSocketAnswer
+		code   string
+	}{{shared, "DOC_SOCKET_CREDENTIAL_REFUSED"}, {none, "NO_IDENTITY"}} {
+		var refusal struct {
+			Code string `json:"code"`
+		}
+		if err := json.Unmarshal([]byte(refused.answer.body), &refusal); err != nil || refused.answer.status != http.StatusUnauthorized || refusal.Code != refused.code {
+			t.Errorf("%s was answered %s; want 401 %s as JSON", refused.answer.credential, refused.answer, refused.code)
+		}
+		if refused.answer.process != own.process {
+			t.Errorf("the refusal of %s names the process %q in X-Dispatch-Process, want %q, the one the 101 named", refused.answer.credential, refused.answer.process, own.process)
+		}
+	}
+}
+
 // proxyLifetime is how long an access token of C2's broker lives: L in C2's bound.
 const proxyLifetime = 420 * time.Second
 
-// proxyRenewBefore is DEFAULT_RENEW_BEFORE_MS of packages/cipher-client/src/token-client.ts, the
-// rule dispatch://INFRA-4799's R4 holds the proxy to. The proxy's one client trades again this
-// long before a token's expiry, and never before half of the life the token had when it landed
-// (renewalAt). A 420 s token has less than twice this, so the client renews it at its half life,
-// about 210 s after it landed. C2's bound, 1 + T / (L - 300 s), allows one renewal every 120 s,
-// so a client that renews later than that keeps to it.
-const proxyRenewBefore = 300 * time.Second
+// proxyTradeBound is the most trades a run of wall time T may make, one for the first token and one
+// for each half life after it: 1 + T / (L / 2 - proxyHalfLifeSlack). The proxy's one client trades
+// again once half of the life a token had when it landed has passed (renewalAt of
+// packages/cipher-client/src/token-client.ts), about 210 s after a 420 s token landed. C2 wrote its
+// bound, 1 + T / (L - 300 s), for the renewal 300 s before a token's expiry that INFRA-7414
+// replaced with the half life; for a token longer than 600 s a client that renews at its half life
+// trades more often than that, so the check holds the proxy to the half life's bound instead.
+func proxyTradeBound(wall time.Duration) float64 {
+	return 1 + wall.Seconds()/(proxyLifetime/2-proxyHalfLifeSlack).Seconds()
+}
 
 // proxyHalfLifeSlack is how far before a token's half life, reckoned from the expiry the broker's
 // introspection names, C2 lets the proxy renew it. The broker writes that expiry and the
@@ -2643,7 +2929,7 @@ type proxyClientRun struct {
 // requests; the bytes read back hash as the bytes uploaded; both comment POSTs answer 201, the
 // second replayed (Idempotency-Replayed: ?1), and the issue holds the comment once; the run
 // outlives two renewal periods of the first token, T > L; the distinct tokens the role's session
-// presented from the mark on, m′, are exactly 3 and at most 1 + T / (L - 300 s), so the proxy
+// presented from the mark on, m′, are exactly 3 and at most 1 + T / (L / 2 - 0.5 s), so the proxy
 // traded for its first token and once for each of its two renewals, and never once for each
 // request; each token after the first was first presented no earlier than the half life of the
 // token before it, that token's expiry less L / 2 (less proxyHalfLifeSlack), and before that
@@ -2657,8 +2943,8 @@ type proxyClientRun struct {
 // It takes about nine minutes past the rig's start, so it runs only when LEGION_E2E_PROXY=1.
 func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 	// Not parallel: it holds each renewal to the half life of a 420 s token (proxyLifetime, within
-	// proxyHalfLifeSlack) and the run's trades to 1 + T / (L - 300 s), wall-clock bounds the load of a rig
-	// beside it could push past.
+	// proxyHalfLifeSlack) and the run's trades to proxyTradeBound, wall-clock bounds the load of a
+	// rig beside it could push past.
 	if os.Getenv("LEGION_E2E_PROXY") != "1" {
 		t.Skip("LEGION_E2E_PROXY is not 1: this check reads through the proxy for 480 s, past two renewals of a 420 s token, each at its half life, about nine minutes in all, so it runs only when that variable asks for it")
 	}
@@ -2756,7 +3042,7 @@ func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 			requestsOfSession += len(presented[digest])
 		}
 	}
-	bound := 1 + wall.Seconds()/(proxyLifetime-proxyRenewBefore).Seconds()
+	bound := proxyTradeBound(wall)
 
 	stderrLines := strings.Split(strings.TrimRight(run.stderr, "\n"), "\n")
 	exitLine := stderrLines[len(stderrLines)-1]
@@ -2809,8 +3095,8 @@ func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 	controlRan := !errors.Is(markerErr, os.ErrNotExist)
 
 	report := r.report("C2: a tool run's reads through dispatch proxy, with one trade for each renewal")
-	report.say("`dispatch proxy` ran in the environment of the role %s, a registered session of an ExchangeRolesAccount pod of %s, with `python3 %s` as its command (proxyClient): a Python standard-library client that reaches Dispatch over the proxy's unix socket alone. The broker's access tokens live %.0f s. The proxy's one client trades again %.0f s before a token's expiry, but never before half the token's life, so it renews a token of that lifetime at its half life, about %.0f s after it landed. The client read back rig-proxy.bin, a file of %d random bytes the role uploaded to %s, posted one comment on %s twice under one Idempotency-Key, and for %.0f s read pages of %s's issues and of each issue's events, starting one request each %d ms at most.",
-		role.session, rigP, client, proxyLifetime.Seconds(), proxyRenewBefore.Seconds(), (proxyLifetime / 2).Seconds(), len(uploaded), r.pIssue, r.pIssue, proxyReads.Seconds(), rigP, proxyPace.Milliseconds())
+	report.say("`dispatch proxy` ran in the environment of the role %s, a registered session of an ExchangeRolesAccount pod of %s, with `python3 %s` as its command (proxyClient): a Python standard-library client that reaches Dispatch over the proxy's unix socket alone. The broker's access tokens live %.0f s. The proxy's one client trades again once half a token's life has passed, about %.0f s after it landed. The client read back rig-proxy.bin, a file of %d random bytes the role uploaded to %s, posted one comment on %s twice under one Idempotency-Key, and for %.0f s read pages of %s's issues and of each issue's events, starting one request each %d ms at most.",
+		role.session, rigP, client, proxyLifetime.Seconds(), (proxyLifetime / 2).Seconds(), len(uploaded), r.pIssue, r.pIssue, proxyReads.Seconds(), rigP, proxyPace.Milliseconds())
 	exitCell := exitLine
 	if exit == nil {
 		exitCell = "none: the last line on standard error is " + strconv.Quote(exitLine)
@@ -2822,7 +3108,7 @@ func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 	report.table("The run", []string{"quantity", "value"}, [][]string{
 		{"T, the proxy run's wall time", fmt.Sprintf("%.1f s", wall.Seconds())},
 		{"L, an access token's lifetime", fmt.Sprintf("%.0f s", proxyLifetime.Seconds())},
-		{"1 + T / (L - 300 s), the most trades the run may make", fmt.Sprintf("%.2f", bound)},
+		{"1 + T / (L / 2 - 0.5 s), the most trades the run may make", fmt.Sprintf("%.2f", bound)},
 		{"the proxy's exit status", strconv.Itoa(run.code)},
 		{"the proxy's exit line", exitCell},
 		{"the client's requests", fmt.Sprintf("%d in %.1f s: %d reads, %d of them answered 200, and %d comment POSTs", len(got.Answers), got.Seconds, reads, reads-len(unread), len(got.Comments))},
@@ -2902,11 +3188,11 @@ func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 			}
 		}
 	}
-	// R4's bound, in C2's own words. With exactly 3 tokens and T > L the bound is above 4.5, so
-	// this check fails only where one of the checks above fails too; it stays because C2 states
-	// the bound.
+	// The bound of one trade for each half life (proxyTradeBound). With exactly 3 tokens and T > L the
+	// bound is above 3, so this check fails only where one of the checks above fails too; it stays
+	// because C2 states a bound.
 	if float64(len(sessionTokens)) > bound {
-		t.Errorf("the session %s presented %d distinct tokens in a run of %.1f s, want at most 1 + T / (L - 300 s) = %.2f", role.session, len(sessionTokens), wall.Seconds(), bound)
+		t.Errorf("the session %s presented %d distinct tokens in a run of %.1f s, want at most 1 + T / (L / 2 - 0.5 s) = %.2f", role.session, len(sessionTokens), wall.Seconds(), bound)
 	}
 	for _, digest := range sessionTokens {
 		expiry := r.tokens[digest].expiry()

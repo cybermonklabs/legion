@@ -19,84 +19,23 @@ import (
 // running — is no refusal of the work. Which outcomes charge is supervise.Charges's alone.
 var ErrPromptRefused = errors.New("runtime: the agent refused the prompt")
 
-// ErrAdoptRefused is the agent's shim answering AdoptWorkingCopy with `ok: false`: the working
-// copy could not be given the role's App identity — a jj wedged on a stale lock, a metaedit that
-// failed, the shim's own command timeout. AdoptWorkingCopy wraps it for a refusal and for nothing
-// else, and the supervisor charges it to the same prompt budget ErrPromptRefused is charged to,
-// as supervise.OutcomeAdoptionRefused.
-// The two are the far side's own answer about this workspace, so asking again in a minute changes
-// nothing by itself, and an unbounded retry of either is a silent stop: the task is never
-// delivered, nothing fails, and the claim waits for hours with no one told (INFRA-1480, where two
-// planning tasks were held 31 and 33 hours by a stale lock). Charged, the claim runs out of budget
-// and fails, which the workflow reports.
-//
-// What is not this, and is charged nothing because it is no answer about the workspace: no answer
-// within the request's reply deadline (ErrNoAnswer), a closed connection, a frame lost on the way
-// — the prompt never reached the far side — and a failure to mint the role's identity, which is
-// ErrIdentityUnavailable below.
-//
-// Every `ok: false` is this, the shim's own command timeout included, and the refusal's text is
-// never read to decide: a jj wedged on a stale lock reports as that timeout, and that is the very
-// fault the measured incident was.
-var ErrAdoptRefused = errors.New("runtime: the shim refused to adopt the working copy")
-
-// ErrStartAtRefused is the agent's shim answering StartAtBranch with `ok: false`: the working copy
-// could not be started at the issue's branch — a bookmark in conflict, a branch whose commit origin
-// does not hold, a working copy that reaches work no bookmark and no tag holds, a fetch that
-// failed, a jj that ran out of its time — and a shim built before the start, whose Oh My Pi
-// refuses the frame as an unknown command. The shim's refusal leaves the working copy where it
-// was, though the start's fetch may have moved the branch's bookmark, and a refusal after the track
-// step leaves a new local bookmark tracked at origin's commit. StartAtBranch wraps it for a
-// refusal and for nothing else. supervise.Charges charges its outcome nothing
-// (OutcomeStartAtRefused): what resolves it is a person's or the owning architect's act on the
-// bookmark or on the working copy's work, which a charge that fails the claim would not wait for.
-var ErrStartAtRefused = errors.New("runtime: the shim refused to start the working copy at the branch")
-
-// ErrIdentityUnavailable is the daemon failing to mint the role's GitHub App identity for the
-// working copy it is about to adopt: supervise's Machine.adopt wraps it around the error its
-// Identity dep gave, and around nothing else. Like a lost frame it is charged nothing
-// (supervise.OutcomeIdentityUnavailable) — the token is minted daemon-side, before any frame
-// leaves, so the failure is no answer about this workspace or this agent — and the delivery waits
-// for the next hello, sweep, turn end or ready.
-//
-// It is a sentinel of its own rather than one more unnamed uncharged failure because the
-// supervisor's log is where an operator diagnoses a send that never lands, and these two are
-// diagnosed in different places: a frame lost on the way is the cluster's wiring, while this is
-// an outage of the GitHub App, which no amount of looking at the network shows. Reported as a
-// transport loss, it sends that operator to the wrong side of the daemon.
-var ErrIdentityUnavailable = errors.New("runtime: the role's GitHub App identity could not be minted")
-
-// ErrBranchStartMarkUnavailable is the daemon's store failing to read or to write the issue's mark
-// that its generation's start of the working copy at the branch ran (supervise's Deps.BranchStarted
-// and Deps.MarkBranchStarted): supervise's Machine.branchStarted and Machine.markBranchStarted wrap
-// it around the error each hook gave, and around nothing else. Like a lost frame it is charged
-// nothing (OutcomeBranchStartMarkUnavailable, supervise.Charges) — the mark is the daemon's own
-// record, read before the start and written after it, before the adoption and the prompt, so the
-// failure is no answer about this workspace or this agent — and the delivery waits for the next
-// hello, sweep, turn end or ready.
-//
-// It is a sentinel of its own for the reason ErrIdentityUnavailable is: reported as a transport
-// loss, it sends the operator to the cluster's wiring while the daemon's store is what failed.
-var ErrBranchStartMarkUnavailable = errors.New("runtime: the issue's mark of its start at the branch could not be read or written")
-
 // ErrNoAnswer is a request whose reply did not arrive within that request's reply deadline. The
 // deadline counts from the request's start, so it also covers the wait for the stream's writer and
 // the write. A deadline that ends before the frame is written writes no frame. For most requests
 // the deadline is the RPC timeout (worker_rpc_timeout_seconds), the bound the shipped client puts
-// on a request (worker-rpc.ts:407-421). Four carry a longer one of their own: a compaction waits
-// for the bound its caller passes (CompactTimeout), and an adoption of the working copy, a read of
-// the workspace's work and a start of the working copy at the issue's branch wait for the shim's
-// own timeout plus the RPC timeout, the round trip. It is the transport's silence, which is no
-// answer of either kind.
+// on a request (worker-rpc.ts:407-421). Two carry a longer one of their own: a compaction waits
+// for the bound its caller passes (CompactTimeout), and a read of the workspace's work waits for
+// the shim's own timeout plus the RPC timeout, the round trip. It is the transport's silence,
+// which is no answer of either kind.
 var ErrNoAnswer = errors.New("no answer on the worker stream within the request's reply deadline")
 
 // ErrPromptUnanswered is a prompt whose frame the daemon wrote to the worker stream and whose
 // reply did not come within its deadline. It says the frame was written, not that the agent
-// received it. It is the one no-answer of a send that says a prompt frame went out: an adoption,
-// an identity mint or a protocol negotiation that times out comes before the prompt is written,
-// and carries ErrNoAnswer or the context's error alone. Oh My Pi can hold a prompt it was handed
-// and answer it only later — it parks a prompt that reaches it while a handoff runs until the
-// handoff ends — so the prompt this names may still run.
+// received it. It is the one no-answer of a send that says a prompt frame went out: a protocol
+// negotiation that times out comes before the prompt is written, and carries ErrNoAnswer or the
+// context's error alone. Oh My Pi can hold a prompt it was handed and answer it only later — it
+// parks a prompt that reaches it while a handoff runs until the handoff ends — so the prompt this
+// names may still run.
 var ErrPromptUnanswered = errors.New("the prompt was written and no answer came within its wait")
 
 // RefusalReason is the words the agent refused with — Oh My Pi's `error` beside its
@@ -118,11 +57,10 @@ var ErrTokenRefused = errors.New("runtime: the shim did not read its projected t
 // CompactTimeout is how long Oh My Pi is given to shorten a session: the operation's own bound,
 // not worker_rpc_timeout_seconds, because the handoff that shortens it is a model call over the
 // whole transcript. Every other request on this interface is a frame the far side answers at once,
-// or, for the adoption of the working copy, the read of the workspace's work and the start of the
-// working copy at the issue's branch, a few jj commands the shim runs within the timeout its caller
-// passes (ErrNoAnswer). It is a constant rather than a setting: a compaction that cannot finish in
-// this long is one the caller is told about rather than one the daemon waits longer for. Ten
-// minutes is the ladder's own widest step (supervise's promptRetryMax), so a compaction never
+// or, for the read of the workspace's work, a few jj commands the shim runs within the timeout its
+// caller passes (ErrNoAnswer). It is a constant rather than a setting: a compaction that cannot
+// finish in this long is one the caller is told about rather than one the daemon waits longer for.
+// Ten minutes is the ladder's own widest step (supervise's promptRetryMax), so a compaction never
 // outlasts the wait the stuck claim is already in.
 const CompactTimeout = 10 * time.Minute
 
@@ -155,16 +93,6 @@ type Conn interface {
 	GetState(ctx context.Context) (ConnState, error)
 	// Shutdown asks the agent to end its own process — the graceful half of a stop.
 	Shutdown(ctx context.Context) error
-	// AdoptWorkingCopy makes the agent's side set the author of the working copy of the task
-	// whose branch is branch ("" for the issue's own), for a workspace the daemon cannot reach
-	// itself. The daemon sends the branch of the delivery's task (supervise.Delivery.Branch), and
-	// the shim adopts the issue's own working copy for "" and the issue's branch, makes or brings
-	// up to date the working copy of a task's own branch beside it and adopts there, and refuses a
-	// branch of another issue (internal/shim's adoptionDir, shimwire.AdoptWorkingCopy).
-	AdoptWorkingCopy(ctx context.Context, id GitIdentity, branch string, timeout time.Duration) error
-	// StartAtBranch makes the agent's side start the working copy of its workspace at the
-	// issue's branch, within timeout, and answers what it did (Runtime.StartAtBranch).
-	StartAtBranch(ctx context.Context, at StartAt, timeout time.Duration) (StartedAt, error)
 	// Compact asks Oh My Pi to shorten its session's context with a handoff, the document
 	// written to customInstructions, and returns when it answers or bound runs out. It never
 	// asks for Oh My Pi's `compact`, whose summary request Anthropic refuses for a long Claude
