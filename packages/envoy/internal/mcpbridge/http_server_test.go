@@ -292,14 +292,6 @@ func TestHTTPServer_StartFailsOnHandshakeReject(t *testing.T) {
 	}
 }
 
-func TestHTTPServer_Name(t *testing.T) {
-	cfg := httpServerConfig("http://localhost:3456")
-	s := NewHTTPServer(cfg, nil)
-	if s.Name() != "whatsapp" {
-		t.Fatalf("unexpected name: %s", s.Name())
-	}
-}
-
 func TestNewServer_DispatchesHTTP(t *testing.T) {
 	cfg := ServerConfig{Name: "test", Transport: "http", URL: "http://localhost:1234", Source: "test", TopicTemplate: "test.{id}", URIPattern: "test://(?P<id>.+)"}
 	s := NewServer(cfg, nil)

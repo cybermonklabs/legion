@@ -1946,6 +1946,9 @@ func envGetter(values map[string]string) settingValues {
 // under the `memory` tag) drive a real Dispatch process and read its own resident memory.
 const memoryTestServeEnv = "DISPATCH_MEMORY_TEST_SERVE"
 
+// lazyTemplatesEnv lets comparisons that use their own database fixtures skip eager preparation.
+const lazyTemplatesEnv = "DISPATCH_TEST_LAZY_TEMPLATES"
+
 // dispatchTestParallelism is how many of this package's parallel tests run at once when the
 // command line names no -parallel (TestMain). Most of them wait - on a Dispatch process they
 // started, on Postgres, on a product timer - rather than compute: serially the test binary and its
@@ -1959,6 +1962,11 @@ var dispatchTestParallelism = 8
 
 var twoBuildCLIDir string
 
+// serverTag is the build tag of every Dispatch server these tests build, as every launcher of a
+// server for a test builds it: testhooks, the build that holds the test hooks and the
+// DISPATCH_TEST_* settings the tests start servers with.
+const serverTag = "testhooks"
+
 // TestMain runs the package's tests, or, run by a memory test with memoryTestServeEnv set, is that
 // test's Dispatch server, or, run by the e2e harness with iapFixtureServeEnv set, is a Dispatch
 // process of the signed-IAP pair (iap_fixture_entry_test.go). It sets the package's default
@@ -1968,12 +1976,11 @@ var twoBuildCLIDir string
 // restoreTemplate (TestKeywordVersionsRestoreWritesEachWholeVectorBack), under
 // storetest.RunProcesses, so no test pays for them: made by that test's OpenFilled,
 // restoreTemplate's write and fill of the short specs would be in the test's own time. So making
-// it here moves them out of that test, and saves no work. Every run of the binary that runs the
-// tests pays for it, 0.45 to 0.7 s in the pod, where the write and the fill took about 0.35 s in
-// the test's first leaf: the rest is the template's copy of Open's and storetest's checks of it.
-// That is paid by a run of other tests by name too, such as dispatch_alone_test's run of the rows
-// whose bound is on time, alone (BUILD.bazel). The tests run through mergewindowtest.Run, whose
-// origin each merge-window harness copies. Before the templates, RunProcesses takes the binary's
+// it here saves no work: it moves 0.45 to 0.7 s of fixture preparation on the pod out of the
+// tests' own times. A named run such as dispatch_alone_test pays it too. The build comparisons
+// set lazyTemplatesEnv because none of their selected tests uses Open's template or either
+// filled template. The tests run through mergewindowtest.Run, whose origin each merge-window
+// harness copies. Before the templates, RunProcesses takes the binary's
 // slots of the test connection budget for its tests and for up to
 // testlimits.MaxProcessesAtOnce Dispatch processes at once, no fewer than
 // testlimits.FewestProcesses, and TestMain sizes dispatchSlots at the processes the take allows,
@@ -1993,6 +2000,11 @@ func TestMain(m *testing.M) {
 		serveIAPFixture()
 		os.Exit(0)
 	}
+	lazyTemplates, set := os.LookupEnv(lazyTemplatesEnv)
+	if set && lazyTemplates != "1" {
+		fmt.Fprintf(os.Stderr, "%s=%q is invalid; set 1 or leave it unset\n", lazyTemplatesEnv, lazyTemplates)
+		os.Exit(1)
+	}
 	if dispatchTestParallelism > 0 {
 		if err := flag.Set("test.parallel", strconv.Itoa(dispatchTestParallelism)); err != nil {
 			panic("set this package's default -parallel: " + err.Error())
@@ -2004,8 +2016,8 @@ func TestMain(m *testing.M) {
 		code := mergewindowtest.Run(func() int {
 			return storetest.RunProcesses(testlimits.MaxProcessesAtOnce, testlimits.FewestProcesses, func(processes int) int {
 				dispatchSlots = newProcessSlots(processes)
-				return m.Run()
-			}, issueSessionsBootTemplate, restoreTemplate)
+				return testwait.Run(m)
+			}, !set, issueSessionsBootTemplate, restoreTemplate)
 		})
 		wait()
 		if dir := newerBuildOverlay.dir; dir != "" {
@@ -2931,8 +2943,16 @@ func TestKeywordVersionsRestoreWritesEachWholeVectorBack(t *testing.T) {
 		if len(gone) == 0 || len(gone) > 10 {
 			t.Fatalf("%d rows marked 'version' name spec version %d of %s (%v); the line names ten at most, and the test needs one to ten", len(gone), number, artifact, gone)
 		}
-		if _, err := database.Pool.Exec(ctx, `update artifact_versions set markdown = null where artifact_id = $1::uuid and number = $2`, artifact, number); err != nil {
-			t.Fatalf("take away the vector of spec version %d of %s: %v", number, artifact, err)
+		// The update that sets the markdown null keeps the row's vector (artifact_versions_search
+		// keeps it, as for a row turned into a delta), so a statement of its own nulls the vector
+		// after it.
+		for _, statement := range []string{
+			`update artifact_versions set markdown = null where artifact_id = $1::uuid and number = $2`,
+			`update artifact_versions set search = null where artifact_id = $1::uuid and number = $2`,
+		} {
+			if _, err := database.Pool.Exec(ctx, statement, artifact, number); err != nil {
+				t.Fatalf("take away the vector of spec version %d of %s: %v", number, artifact, err)
+			}
 		}
 		code, out := runKeywordVersionsRestore(t, database)
 		want := fmt.Sprintf("keyword-versions-restore: written=%d failed=%d stale=0 failed_rows=%s\n", len(narrowed)-len(gone), len(gone), strings.Join(gone, ","))

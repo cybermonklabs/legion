@@ -455,7 +455,10 @@ from corpus_counts c cross join lateral generate_series(1, c.priorities + c.gone
 -- each priority and one more for each that has gone) and 20 visibilities over its 20 priorities,
 -- the most-written priority holding 27 of them. Each write states the value it wrote, so a
 -- description, a rank and a title is a value of its own, and the write below this one puts the
--- newest of each on the node, which is where prioritystore keeps it.
+-- newest of each on the node, which is where prioritystore keeps it. Each description cites two
+-- issues of the corpus, one by its address and one by its bare key, as 13 of production's 14 live
+-- descriptions cite `dispatch://` references, so a read that resolves them (readPriorityReferences)
+-- pays for them here.
 insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 select 'priority', n.id, stated.kind, 'value', stated.value,
        n.made_at + stated.turn * interval '3 days', n.made_by, 0, true
@@ -465,7 +468,8 @@ cross join lateral (
   union all select 2, 'state', 'live'
   union all select 2 + writes.turn, 'description',
     'Work that moves priority ' || substr(n.id, 10) || ' forward, as its owner wrote it on turn ' || writes.turn
-    || ': the work it holds, what it leaves out, and why it matters now rather than after the work beside it.'
+    || ': the work it holds (dispatch://PRDA-' || substr(n.id, 10)::int || ', and PRDB-' || substr(n.id, 10)::int
+    || ' under it), what it leaves out, and why it matters now rather than after the work beside it.'
   from unnest(array[14,12,11,10,9,8,7,6,5,5,4,4,3,3,2,2,1,1,1,1]) with ordinality as d(n, place)
   cross join lateral generate_series(1, d.n) writes(turn)
   where d.place = substr(n.id, 10)::int

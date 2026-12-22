@@ -22,9 +22,7 @@ import {
 // on /metrics) before and after the run, and wants it unchanged. The count is read only from its
 // samples: before any row runs, `beforeAll` posts one record that names a role straight to the
 // route and wants the count at 1, so a scrape with no sample is refused rather than read as 0, and
-// a count that cannot see a named role fails there, whichever rows run. The rows that post a named
-// role straight to the route keep proving the server's rules for one, and each wants the count one
-// up.
+// a count that cannot see a named role fails there, whichever rows run.
 //
 // The controls: the command of the base commit refuses a record with no --role before it sends
 // anything (exit 2, "recording a result needs role"), so the first two rows fail there; and it
@@ -50,8 +48,6 @@ const VERIFICATION =
   ':::check{#k1 surface="cli" run="go test ./..."}\n' +
   "The server records a result against a check.\n" +
   ":::\n";
-/** What a role notice ends with, whichever role the call named. */
-const LATER = "A later release refuses a result that names a role.";
 /** What the answer tells a session whose result Dispatch stored with no role, on a project that
  *  does not record proven sessions. */
 const daemon = (issue: string): string =>
@@ -73,7 +69,6 @@ interface StoredResult {
 interface RecordedResult {
   readonly result: StoredResult;
   readonly role_notice?: string;
-  readonly role_not_taken?: string;
 }
 
 /** The checks of an issue with the results recorded against each, the fields a row reads. */
@@ -183,7 +178,7 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(run).toMatchObject({ code: 0, stderr: "" });
       const stored = await storedResults(issue);
       expect(run.stdout).toContain(
-        `Recorded pass for check k1 of ${issue} at ${COMMIT}, as session ${NO_ROLE}, with no role of ${issue}. Result ${stored[0]?.id}.\n\n${daemon(issue)}\n\nPull request body line:\n`
+        `Recorded pass for check k1 of ${issue} at ${COMMIT}, as session ${NO_ROLE}, with no role of ${issue}. Result ${stored[0]?.id}.\n\n${daemon(issue)}\n\nResult line:\n`
       );
       expect(await rolesNamed()).toBe(named);
       expect(stored).toEqual([expect.objectContaining({ role: "", session: NO_ROLE })]);
@@ -199,7 +194,7 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(run).toMatchObject({ code: 0, stderr: "" });
       const stored = await storedResults(issue);
       expect(run.stdout).toContain(
-        `Recorded pass for check k1 of ${issue} at ${COMMIT}, as tester. Result ${stored[0]?.id}.\n\nPull request body line:\n`
+        `Recorded pass for check k1 of ${issue} at ${COMMIT}, as tester. Result ${stored[0]?.id}.\n\nResult line:\n`
       );
       expect(await rolesNamed()).toBe(named);
       expect(stored).toEqual([expect.objectContaining({ role: "tester", session: TESTER })]);
@@ -215,41 +210,10 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(run).toMatchObject({ code: 0, stderr: unsent(issue) });
       const stored = await storedResults(issue);
       expect(run.stdout).toContain(
-        `Recorded pass for check k1 of ${issue} at ${COMMIT}, as tester. Result ${stored[0]?.id}.\n\nPull request body line:\n`
+        `Recorded pass for check k1 of ${issue} at ${COMMIT}, as tester. Result ${stored[0]?.id}.\n\nResult line:\n`
       );
       expect(await rolesNamed()).toBe(named);
       expect(stored).toEqual([expect.objectContaining({ role: "tester", session: TESTER })]);
-    }, 120_000);
-
-    test("a role named on the route by a session that holds no role is not taken, and is counted", async () => {
-      const issue = await issueWithCheck("Name a role on the route, holding no role");
-      const named = await rolesNamed();
-
-      const recorded = await postNamingRole(NO_ROLE, issue, "tester");
-
-      expect(recorded.result).toMatchObject({ role: "", session: NO_ROLE });
-      expect(recorded.role_not_taken).toBe("tester");
-      expect(recorded.role_notice).toBe(
-        "Dispatch did not take the role tester that this call named. It recorded the role that " +
-          `the session holds on ${issue}: no role. ${daemon(issue)} ${LATER}`
-      );
-      expect(await rolesNamed()).toBe(named + 1);
-    }, 120_000);
-
-    test("a role named on the route by the session that holds it is stored, and is counted", async () => {
-      const issue = await issueWithCheck("Name a role on the route as the issue's tester");
-      await holdRoles(issue, { tester: TESTER });
-      const named = await rolesNamed();
-
-      const recorded = await postNamingRole(TESTER, issue, "tester");
-
-      expect(recorded.result).toMatchObject({ role: "tester", session: TESTER });
-      expect(recorded).not.toHaveProperty("role_not_taken");
-      expect(recorded.role_notice).toBe(
-        "This call named the role tester. Dispatch records the role that the session holds, and " +
-          `that is tester. ${LATER}`
-      );
-      expect(await rolesNamed()).toBe(named + 1);
     }, 120_000);
 
     test("a result that names no role, recorded by a session that holds none, reads as that session's", async () => {

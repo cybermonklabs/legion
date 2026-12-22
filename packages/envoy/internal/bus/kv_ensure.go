@@ -275,12 +275,13 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 			// another configuration: a create-only open leaves it as it is, and neither waits a
 			// member out for it nor opens it.
 			err = namedRequest(create, fmt.Errorf("%w: another client made it after the lookup: %w", ErrBucketExists, err))
-		case err == nil && outcome == streamAlreadyPresent:
+		case errors.Is(err, ErrBucketExists):
 			if unread.Load() {
-				err = namedRequest(create, fmt.Errorf("%w: the stream was already there when the create was sent again after a lost answer", ErrBucketExists))
+				err = fmt.Errorf("%w: the stream was already there when the create was sent again after a lost answer", err)
 			} else {
-				err = namedRequest(create, fmt.Errorf("%w: another client made it after the lookup", ErrBucketExists))
+				err = fmt.Errorf("%w: another client made it after the lookup", err)
 			}
+			err = namedRequest(create, err)
 		case err == nil || errors.Is(err, nats.ErrStreamNameAlreadyInUse):
 			// The stream is there, and the member answering may not have applied its create:
 			// the create's answer came from the metadata group. So the bucket is looked up until
