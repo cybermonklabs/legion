@@ -98,14 +98,14 @@ func forkRows(t *testing.T) {
 	}
 	endedHold := func(t *testing.T, c *holdrecord.Client, holdID string) {
 		t.Helper()
-		hold(t, c, holdID, holdrecord.WorkflowBucketsCreate, nil)
-		run(t, c, holdID, cmd("buckets create"), nil, nil)
+		hold(t, c, holdID, holdrecord.WorkflowBucketsRestore, nil)
+		run(t, c, holdID, cmd("buckets restore"), nil, nil)
 		release(t, c, holdID)
 	}
 	liveHold := func(t *testing.T, c *holdrecord.Client, holdID string) holdrecord.Row {
 		t.Helper()
-		held := hold(t, c, holdID, holdrecord.WorkflowBucketsCreate, nil)
-		if _, err := c.Admit(ctx, holdID, cmd("buckets create"), nil); err != nil {
+		held := hold(t, c, holdID, holdrecord.WorkflowBucketsRestore, nil)
+		if _, err := c.Admit(ctx, holdID, cmd("buckets restore"), nil); err != nil {
 			t.Fatal(err)
 		}
 		return held

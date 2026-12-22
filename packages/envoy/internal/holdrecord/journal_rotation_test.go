@@ -44,8 +44,8 @@ func rotationRows(t *testing.T) {
 		readmeSays(t, restoreWhenListed)
 		r := newRig(t)
 		c := r.client(t)
-		hold(t, c, "h-old", holdrecord.WorkflowBucketsCreate, nil)
-		run(t, c, "h-old", cmd("buckets create"), nil, nil)
+		hold(t, c, "h-old", holdrecord.WorkflowBucketsRestore, nil)
+		run(t, c, "h-old", cmd("buckets restore"), nil, nil)
 		release(t, c, "h-old")
 		old, oldKey, err := ed25519.GenerateKey(rand.Reader)
 		if err != nil {
@@ -54,8 +54,8 @@ func rotationRows(t *testing.T) {
 		signedBy(t, r, oldKey)
 		r.RestartListing(old) // step 1: both keys listed; the rig signs with the new key (step 2)
 		c = listingClient(t, r, old)
-		hold(t, c, "h-new", holdrecord.WorkflowBucketsCreate, nil)
-		run(t, c, "h-new", cmd("buckets create"), nil, nil)
+		hold(t, c, "h-new", holdrecord.WorkflowBucketsRestore, nil)
+		run(t, c, "h-new", cmd("buckets restore"), nil, nil)
 		release(t, c, "h-new")
 		listed := readKeyRows(t, r, signedrecord.KeyID(old))
 		tables := runKeyDeletes(t, r, listed, keepAll)
@@ -81,7 +81,7 @@ func rotationRows(t *testing.T) {
 		// names rows the log no longer holds, and every later released restore is refused 409.
 		readmeSays(t, "end the live hold with the new key")
 		r := newRig(t)
-		hold(t, r.client(t), "h-live", holdrecord.WorkflowBucketsCreate, nil)
+		hold(t, r.client(t), "h-live", holdrecord.WorkflowBucketsRestore, nil)
 		leaked, leakedKey, err := ed25519.GenerateKey(rand.Reader)
 		if err != nil {
 			t.Fatal(err)
@@ -110,7 +110,7 @@ func rotationRows(t *testing.T) {
 		readmeSays(t, "every client but the operator is refused from that delete until the restore")
 		r := newRig(t)
 		c := r.client(t)
-		hold(t, c, "h-1", holdrecord.WorkflowBucketsCreate, nil)
+		hold(t, c, "h-1", holdrecord.WorkflowBucketsRestore, nil)
 		release(t, c, "h-1")
 		leaked, leakedKey, err := ed25519.GenerateKey(rand.Reader)
 		if err != nil {
