@@ -89,11 +89,16 @@ func (h *harness) podRole(role claim.Role, state ClaimState) *podRole {
 // as a stopping daemon ends every machine's (shutdown).
 func (h *harness) podRoleUnder(ctx context.Context, role claim.Role, state ClaimState) *podRole {
 	h.t.Helper()
+	return h.podRoleOf(ctx, role, state, SuspendedByDaemon)
+}
+
+func (h *harness) podRoleOf(ctx context.Context, role claim.Role, state ClaimState, by SuspendSource) *podRole {
+	h.t.Helper()
 	c := queuedClaim()
 	c.Token, c.Role, c.State = claim.Token("legion-"+podIssue+"-"+string(role)), role, state
 	r := &podRole{token: c.Token, session: "ses_" + string(role), sessionFile: "/state/sessions/" + string(role) + ".jsonl"}
 	if state == StateSuspended {
-		c.Generation, c.SuspendedBy = 1, SuspendedByDaemon
+		c.Generation, c.SuspendedBy = 1, by
 		c.Session, c.SessionFile = r.session, r.sessionFile
 	}
 	r.m = h.machineUnder(ctx, c)
@@ -493,7 +498,7 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 		door.at(t, second)
 		h.rt.ScriptResume(inIssuePod(second.token, 2))
 		door.release <- nil
-		second.m.Wait()
+		testwait.Returns(t, "the second role's machine's decisions in flight to end", second.m.Wait)
 
 		h.wantLoadEndLine(first.token, issueSandbox, podLoadWant{loaded: 19*time.Second + podLoadSettle, endedBy: "registration",
 			registered: true, registeredAfter: 19 * time.Second})
@@ -543,7 +548,7 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 		h.clock.Advance(time.Second)
 		door.at(t, second)
 		door.release <- nil
-		second.m.Wait()
+		testwait.Returns(t, "the second role's machine's decisions in flight to end", second.m.Wait)
 		h.wantStartLine(second.token, podIssue, &podWait{claim: first.token, waited: 118*time.Second + podLoadBound, endedBy: "bound"})
 
 		// The load the bound passed over ends when its settle ends, and its line says the bound
@@ -591,7 +596,7 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 			door.release <- errBoom
 			door.at(t, second)
 			door.release <- nil
-			second.m.Wait()
+			testwait.Returns(t, "the second role's machine's decisions in flight to end", second.m.Wait)
 			h.wantStartLine(second.token, podIssue, &podWait{claim: first.token, waited: 4 * time.Second, endedBy: "failed launch"})
 			h.wantLoadEndLines(first.token, 0)
 
@@ -602,7 +607,7 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 			h.loadEnds(second)
 			door.at(t, first)
 			door.release <- nil
-			first.m.Wait()
+			testwait.Returns(t, "the first role's machine's decisions in flight to end", first.m.Wait)
 			h.wantStarts(first.token, 2)
 			h.wantStartLine(first.token, podIssue, &podWait{claim: second.token, waited: 7*time.Second + podLoadSettle, endedBy: "load end"})
 		})
@@ -669,7 +674,7 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 			receive(t, "the first role's start, cut short", firstStarted, true)
 			h.wantClaimState(first, StateSuspended)
 			door.release <- nil
-			second.m.Wait()
+			testwait.Returns(t, "the second role's machine's decisions in flight to end", second.m.Wait)
 			h.wantStarts(second.token, 1)
 			h.wantStartLine(second.token, podIssue, &podWait{claim: first.token, waited: 6 * time.Second, endedBy: "suspension"})
 			h.wantLoadEndLines(first.token, 0)

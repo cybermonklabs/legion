@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -547,17 +548,15 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 			return model.Ask{}, false
 		}
 	}
-	// The person this credential acts for, where it holds the `person` scope, resolved here and
-	// not at the author check below: resolving a credential reads the store, and the pool
-	// refuses a second connection inside the transaction the next line opens
-	// (poolguard.ErrNestedAcquire). It is nil for every credential that is nobody's person.
+	// The person this credential acts for, where its act on another session's ask is theirs
+	// (actsAsPerson), resolved here and not at the author check below: resolving a credential reads
+	// the store, and the pool refuses a second connection inside the transaction the next line
+	// opens (poolguard.ErrNestedAcquire). It is nil for every other credential.
+	holdsPerson := s.callerHoldsScope(r, model.ScopePerson)
 	var asThePerson *model.Actor
-	if s.callerHoldsScope(r, model.ScopePerson) {
-		person, held := s.actingPerson(w, r)
+	if actsAsPerson(r, holdsPerson) {
+		person, held := s.personWithAgent(w, r, input.Actor)
 		if !held {
-			return model.Ask{}, false
-		}
-		if person, ok = actSessionFromBody(w, r, person, input.Actor); !ok {
 			return model.Ask{}, false
 		}
 		asThePerson = &person
@@ -612,16 +611,18 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	if actor.Kind == "session" && !ask.Author.SameAs(actor) {
 		// A session rewording its own ask is recorded as that session acting for its owner, as
 		// it always was, so nothing a session reads back of its own reword changes. Rewording
-		// somebody else's is the person's act, which needs the `person` scope: a credential of
-		// theirs that holds it is recorded as the person with the agent beside them, exactly as
-		// their browser's reword is recorded as them, and every other credential keeps the
-		// refusal.
-		if asThePerson == nil {
+		// somebody else's needs the `person` scope, and every other credential keeps the refusal.
+		// It is the person's act: a credential of theirs is recorded as the person with the agent
+		// beside them, exactly as their browser's reword is recorded as them, but for a person's
+		// pod's token, whose reword stays its session's (actsAsPerson).
+		if !holdsPerson {
 			writeError(w, r, apicode.NotAuthor,
 				"only the asking session, or a credential holding the person scope, may edit an ask")
 			return model.Ask{}, false
 		}
-		actor = *asThePerson
+		if asThePerson != nil {
+			actor = *asThePerson
+		}
 	}
 
 	wording := askWording{Question: input.Question, Options: input.Options, Multiple: input.Multiple}
@@ -651,6 +652,26 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	s.storeDisplayTrees(r.Context(), ask.ID, texttrees.AskWrittenTexts(
 		texttrees.AskWrittenTexts(nil, ask.Question, ask.Options), previous.Question, previous.Options)...)
 	return ask, true
+}
+
+// actsAsPerson says whether a credential's act on another session's ask is recorded as the person
+// it acts for: one that holds the person scope (holdsPerson), but for a person's pod's token
+// (personPodRequest), which acts for its person without being that person, so its act stays its
+// session's, as refusePersonPodDecision refuses it the person's own decisions. A reword of another
+// session's ask (rewordAsk) and a resolve or a retract of one (askCloser) follow it.
+func actsAsPerson(r *http.Request, holdsPerson bool) bool {
+	return holdsPerson && !personPodRequest(r)
+}
+
+// personWithAgent is the person the request's credential acts for, with the agent that acted for
+// them beside them (actingPerson, and the session the body names, actSessionFromBody). ok is false
+// once it has written the refusal.
+func (s *server) personWithAgent(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {
+	person, ok := s.actingPerson(w, r)
+	if !ok {
+		return model.Actor{}, false
+	}
+	return actSessionFromBody(w, r, person, supplied)
 }
 
 // askWording is a rewording of an ask: the fields an edit names, nil for each it leaves as it
@@ -986,19 +1007,19 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 			from asks a
 			left join issues i on i.key = a.issue_key
 			left join artifacts ar on ar.id = a.artifact_id
-			where `+askProjectVisible(inboxViewer)+`
+			where `+inboxsql.InboxAskVisible(inboxViewer)+`
 				and (($1 <> '' and a.author->>'kind' = 'session' and a.author->>'id' = $1)
-				or ($3 <> '' and `+askOwnerProject+` = $3))
+				or ($3 <> '' and `+inboxsql.AskOwnerProject+` = $3))
 		), subjects as (
 			-- The issues of the scope's asks that are open as the listing below tests it, by their
 			-- row and their node (askOpenOf), which the priority walk climbs from once for the
 			-- whole answer.
 			select distinct a.issue_key as key from mine a
-			where `+askOpenOf("a")+` and a.issue_key is not null
+			where `+inboxsql.AskOpenOf("a")+` and a.issue_key is not null
 		), `+refs.IssuePriorityTerms+`, active as (
 			select
 				a.id::text,
-				`+askItemRefExpression+` as ref,
+				`+inboxsql.AskItemRefExpression+` as ref,
 				a.question,
 				a.kind,
 				a.urgency,
@@ -1022,11 +1043,11 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 					'author', lr.author,
 					'created_at', lr.created_at
 				) end as last_reply,
-				`+waitingOnExpression+` as waiting_on,
-				`+askedOfPersonExpression+` as waiting_on_person
-			from mine a`+askedOfPersonJoins+`
-			`+refs.IssuePriorityJoin+lastReplyJoin+`
-			where `+askOpenOf("a")+` and (i.key is null or i.closed_at is null)
+				`+inboxsql.WaitingOnExpression+` as waiting_on,
+				`+inboxsql.AskedOfPersonExpression+` as waiting_on_person
+			from mine a`+inboxsql.AskedOfPersonJoins+`
+			`+refs.IssuePriorityJoin+inboxsql.LastReplyJoin+`
+			where `+inboxsql.AskOpenOf("a")+` and (i.key is null or i.closed_at is null)
 		)
 		select
 			`+clock+`,
@@ -1296,20 +1317,6 @@ func (s *server) loadAskEdits(ctx context.Context, q queryer, askID string) ([]m
 	return edits[askID], nil
 }
 
-// askEventsSource is where a read of the edits or the answers of the asks whose ids $1 holds
-// (text[]) reads their events, aliased e: from is the from item, and filter the test of its events
-// that it needs, which the read joins to its own tests with `and`. At the present it is `events e`
-// and the test of each event's ask id, which a read of one type takes through
-// events_ask_payload_id. At the cut that ctx carries it is asof.AskEventsAtCut, which holds those
-// asks' events alone, and true. Only a read at a cut may take events_ask_state (migration
-// 20261120004316, TestPresentAskReadsDoNotUseEventsAskState).
-func askEventsSource(ctx context.Context) (from, filter string) {
-	if cut, atCut := asof.CutFrom(ctx); atCut {
-		return asof.AskEventsAtCut("$1::text[]", cut.Literal()), `true`
-	}
-	return `events e`, `e.payload->>'id' = any($1::text[])`
-}
-
 // A document settlement can restore an answered block and write the same answer under its
 // editor. Only an event whose actor matches the user in the answer counts. For the same ask
 // and answer time, keep the earliest matching event.
@@ -1355,7 +1362,7 @@ func (s *server) loadAskAnswersByAsk(ctx context.Context, q queryer, askIDs []st
 		where ` + answerEventActorMatch + `
 		` + answerEventOrder
 	if _, atCut := asof.CutFrom(ctx); atCut {
-		from, filter := askEventsSource(ctx)
+		from, filter := inboxsql.AskEventsSource(ctx)
 		statement = answerEventsQuery(columns, from, filter)
 	}
 	rows, err := q.Query(ctx, statement, askIDs)
@@ -1414,8 +1421,8 @@ func (s *server) loadAsk(ctx context.Context, q queryer, id string) (model.Ask, 
 	}
 	var openedEventID *int64
 	ask, _, err := scanAskRead(q.QueryRow(ctx, `
-		select `+askReadColumns+`, `+events.AskOpenedEventIDSQL(ctx)+`
-		`+askReadFrom+`
+		select `+inboxsql.AskReadColumns+`, `+events.AskOpenedEventIDSQL(ctx)+`
+		`+inboxsql.AskReadFrom+`
 		where a.id = $1
 	`, id), &openedEventID)
 	if err != nil {
@@ -1441,17 +1448,17 @@ func (s *server) loadAsk(ctx context.Context, q queryer, id string) (model.Ask, 
 // because askReadFrom builds its anchor join from store.CastableUUID and asks.NodeStateOf its read
 // of the node from graphstore.CurrentTupleRead.
 var (
-	listIssueAsksQueryAll = `select ` + askReadColumns + ` ` + askReadFrom + `
+	listIssueAsksQueryAll = `select ` + inboxsql.AskReadColumns + ` ` + inboxsql.AskReadFrom + `
 		where a.issue_key = $1 order by a.created_at, a.id`
-	listIssueAsksQueryOpen = `select ` + askReadColumns + ` ` + askReadFrom + `
+	listIssueAsksQueryOpen = `select ` + inboxsql.AskReadColumns + ` ` + inboxsql.AskReadFrom + `
 		where a.issue_key = $1 and ` + asks.NodeStateOf("a") + ` = 'open' order by a.created_at, a.id`
-	listIssueAsksQueryAnswered = `select ` + askReadColumns + ` ` + askReadFrom + `
+	listIssueAsksQueryAnswered = `select ` + inboxsql.AskReadColumns + ` ` + inboxsql.AskReadFrom + `
 		where a.issue_key = $1 and ` + asks.NodeStateOf("a") + ` = 'answered' order by a.created_at, a.id`
-	listArtifactAsksQueryAll = `select ` + askReadColumns + ` ` + askReadFrom + `
+	listArtifactAsksQueryAll = `select ` + inboxsql.AskReadColumns + ` ` + inboxsql.AskReadFrom + `
 		where a.artifact_id = $1 order by a.created_at, a.id`
-	listArtifactAsksQueryOpen = `select ` + askReadColumns + ` ` + askReadFrom + `
+	listArtifactAsksQueryOpen = `select ` + inboxsql.AskReadColumns + ` ` + inboxsql.AskReadFrom + `
 		where a.artifact_id = $1 and ` + asks.NodeStateOf("a") + ` = 'open' order by a.created_at, a.id`
-	listArtifactAsksQueryAnswered = `select ` + askReadColumns + ` ` + askReadFrom + `
+	listArtifactAsksQueryAnswered = `select ` + inboxsql.AskReadColumns + ` ` + inboxsql.AskReadFrom + `
 		where a.artifact_id = $1 and ` + asks.NodeStateOf("a") + ` = 'answered' order by a.created_at, a.id`
 )
 
@@ -1582,12 +1589,12 @@ func (s *server) readAskForTransition(ctx context.Context, tx pgx.Tx, id string)
 // and its scope, $1 the ask's id.
 var (
 	askForTransitionSelect = `
-		select ` + askRowColumns + `,
+		select ` + inboxsql.AskRowColumns + `,
 			ba.id is not null, ba.slug, ba.name, ba_deletion.deleted_at, ba_deletion.deleted_by,
 			pa.id is not null, pa.slug, pa.name, pa_deletion.deleted_at, pa_deletion.deleted_by,
 			` + askScopeColumn
 	askForTransitionFrom = `
-		` + askRowFrom + askScopeJoin + `
+		` + inboxsql.AskRowFrom + askScopeJoin + `
 		left join artifact_deletions ba_deletion on ba_deletion.artifact_id = ba.id
 		left join artifact_deletions pa_deletion on pa_deletion.artifact_id = pa.id
 		where a.id = $1
