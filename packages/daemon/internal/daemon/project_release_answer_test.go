@@ -22,7 +22,8 @@ import (
 // which invalidates the assignment on the claim before it records the answer
 // (supervise.Machine.ReleaseAnswered), so the result certifies no completion, and the boot's level
 // resume of the owner — workflow's startStoppedClaim: the phase's resume task at the phases row's
-// entry, marked ResumeTask, ResendEntry and RuleResume — gives it that task again. Its control is
+// entry, naming its step's plan task, marked ResumeTask, ResendEntry and RuleResume — gives it that
+// task again. Its control is
 // the same turn with no answer: its result certifies the assignment, and the outbox gives the
 // level resume no task (the start's read of the claim's phase completion), which is main's rule
 // for a session that completed its assignment.
@@ -58,8 +59,11 @@ func TestAPhaseOwnerTheReleaseAskedMidTurnIsGivenItsTaskAgainAtTheBoot(t *testin
 					certified, rig.claimOf(worker).CompletedPhase, !answered, answered)
 			}
 
+			// The boot's start names the plan task of the run's step (startRequest), which the
+			// completion the outbox reads is matched on.
+			planTask := roleEntryRun(t, rig.pool, podUpdateIssue, worker).Ref.Task().String()
 			resume := record.SuperviseRequest{Op: "start", Tree: podUpdateIssue, Role: worker, Generation: 1, Phase: phase.Implementing,
-				Task: task, Entry: silenceEntry, ResumeTask: true, ResendEntry: true, RuleResume: true}
+				PlanTask: planTask, Task: task, Entry: silenceEntry, ResumeTask: true, ResendEntry: true, RuleResume: true}
 			row := mustOutboxRow(t, podUpdateIssue, resume, rig.clock.Now())
 			if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 				return rig.records.Enqueue(ctx, tx, row)

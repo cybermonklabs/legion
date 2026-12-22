@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // heldImplementer is the root issue's implementer as servingReleasedClaim seeds it, as a pause's
@@ -380,7 +381,7 @@ func TestAFinishThatTakesAHeldPodWaitsForAWakeThatReadTheHold(t *testing.T) {
 	if err := wake.Commit(ctx); err != nil {
 		t.Fatalf("commit the wake: %v", err)
 	}
-	if err := <-finished; err != nil {
+	if err := testwait.Receive(t, "the finish to answer once the wake committed", finished); err != nil {
 		t.Fatalf("finish %s: %v", r.Operation, err)
 	}
 	if end := holdEnd(t, st, hold); end != "deleted" {

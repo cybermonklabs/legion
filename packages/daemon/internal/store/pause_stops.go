@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // PauseStopEnd is how a pause's stop of one role ended (project_pause_stops.ended_as).
@@ -394,6 +395,9 @@ func (s *Store) BindPauseStopPods(ctx context.Context, project, issue, pod strin
 // OpenPauseStopsTx are pause's open stops through tx's snapshot, oldest first: the claims whose
 // stop the pause still waits on, which the state names (decision 25).
 func OpenPauseStopsTx(ctx context.Context, tx pgx.Tx, pause int64) ([]PauseStop, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select `+pauseStopColumns+` from project_pause_stops
 		where pause_id = $1 and ended_at is null order by id`, pause)
 	if err != nil {
@@ -420,6 +424,9 @@ func OpenPauseStopsTx(ctx context.Context, tx pgx.Tx, pause int64) ([]PauseStop,
 func (s *Store) OwedLaunchesWithNoIssueRecord(ctx context.Context, held Pause) ([]claim.Token, error) {
 	var tokens []string
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return err
+		}
 		rows, err := tx.Query(ctx, `select distinct s.claim from project_pause_stops s
 			join claims c on c.token = s.claim
 			where s.project = $1 and (s.pause_id = $2 or s.ended_at >= $3) and s.ended_as = $4 and s.launch_owed
