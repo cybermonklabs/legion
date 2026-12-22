@@ -10,6 +10,13 @@ import {
   AGENT_STREAM_SUBJECT_PREFIX,
 } from "../src/agent-stream";
 import {
+  ASSIGNEE_ACCEPTANCE_GENERATION,
+  ASSIGNEE_ACCEPTANCE_KIND,
+  ASSIGNEE_ACCEPTANCE_PLACE,
+  ASSIGNEE_ACCEPTANCE_ROLE,
+  ASSIGNEE_ACCEPTANCE_TASK,
+} from "../src/assignee-acceptance";
+import {
   BROKER_REQUEST_REASON_MAX,
   CHECK_CI_CASES_ENDED,
   CHECK_CI_CASES_NOT_ENDED,
@@ -924,6 +931,14 @@ const (
 	StepInputCode      = ${JSON.stringify(STEP_INPUT_CODE)}
 	StepWriterCode     = ${JSON.stringify(STEP_WRITER_CODE)}
 	StepOtherIssueCode = ${JSON.stringify(STEP_OTHER_ISSUE_CODE)}
+)
+
+const (
+	AssigneeAcceptanceTask       = ${JSON.stringify(ASSIGNEE_ACCEPTANCE_TASK)}
+	AssigneeAcceptancePlace      = ${ASSIGNEE_ACCEPTANCE_PLACE}
+	AssigneeAcceptanceKind       = ${JSON.stringify(ASSIGNEE_ACCEPTANCE_KIND)}
+	AssigneeAcceptanceRole       = ${JSON.stringify(ASSIGNEE_ACCEPTANCE_ROLE)}
+	AssigneeAcceptanceGeneration = ${ASSIGNEE_ACCEPTANCE_GENERATION}
 )
 
 // The states of a step of an issue's plan in the steps read beside the results of a run that
