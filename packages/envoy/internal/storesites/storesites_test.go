@@ -2,6 +2,7 @@ package storesites_test
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"maps"
 	"os"
@@ -670,6 +671,14 @@ func TestParseRefusesAnEntryWhoseFieldsDoNotFit(t *testing.T) {
 		if _, err := storesites.Parse(data); err == nil {
 			t.Errorf("Parse takes %s", name)
 		}
+	}
+}
+
+// release-r.json keeps the bytes R shipped: a later change edits sites.json alone.
+func TestTheReleaseCopyIsUnchanged(t *testing.T) {
+	t.Parallel()
+	if got := fmt.Sprintf("%x", sha256.Sum256(storesites.ReleaseJSON())); got != storesites.ReleaseSHA256 {
+		t.Errorf("release-r.json's SHA-256 is %s, want %s: R's copy changed", got, storesites.ReleaseSHA256)
 	}
 }
 
