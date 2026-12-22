@@ -278,7 +278,7 @@ An explicit `external` tag supplied on that target still wins; a part's opt-out 
 ## Benchmarks a gate reads
 
 A gate is a check in a Dispatch issue's Verification document that reads a benchmark's output, as INFRA-7430's checks do.
-A package with such a benchmark has a `go_test_part` of its go_test whose `args` are `BENCH_ONCE` (`bazel/go/defs.bzl`), as `docs_bench_test` and `pmdoc_bench_test` are.
+For example, `pmdoc_bench_test` is a `go_test_part` whose `args` are `BENCH_ONCE` (`bazel/go/defs.bzl`).
 The part runs every benchmark of the package once and no test, in the plain build, so a benchmark that fails or does not finish fails that part, and Bazel reuses the part's result until one of the part's inputs changes.
 A benchmark that needs an outside input skips without it, so the part does not show that it runs; the part's BUILD comment names each such benchmark.
 `.github/scripts/go_name_lists.py` reads a `-test.run` of `^$` as naming no test, and fails such a part that gives no `-test.bench`.
