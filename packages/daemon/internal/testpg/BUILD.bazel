@@ -18,6 +18,7 @@ go_library(
         "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/supervise",
+        "//packages/daemon/internal/testpg/sqlcheck",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelock",
