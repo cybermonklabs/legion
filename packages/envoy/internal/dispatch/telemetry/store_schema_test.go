@@ -251,19 +251,24 @@ func newReadBarrier(t *testing.T, target string, runners int) string {
 // project's; every typed table but the version table, which it reads only through the views that
 // leave a private project's rows out (laneViews, repositoryViews, dispatch_events_public,
 // dispatch_records_public, bus_freshness, and the GitHub use views github_use_hourly,
-// github_refused_hourly, github_quota and github_holds); each project's visibility; and the sets
-// of public projects and private repositories those views read. events.github_rate's malformed
-// count, events.github_rate_malformed, names no project, and legion_reader reads it.
+// github_refused_hourly, github_quota and github_holds); each project's visibility; the sets
+// of public projects and private repositories those views read; and the deployment's repository
+// list, code_repositories, which can name private projects and repositories and has no view.
+// events.github_rate's malformed count, events.github_rate_malformed, names no project, and
+// legion_reader reads it.
 var readerWithheld = []string{"bus", "bus_in", "dispatch_events", "dispatch_records", "project_visibility", "public_projects",
 	"private_repositories", "legion_state_events", "legion_worker_events", "github_deliveries", "envoy_delivery_ends",
 	"ci_jobs", "ci_runs", "ci_markers", "github_rate", "github_rate_hour_cells", "github_rate_stream_hours", "github_rate_stream_days",
 	"github_rate_hour_callers", "github_rate_listed_callers", "github_rate_holds", "github_rate_readings", "code_repositories"}
 
-// The reader roles' grants and limits. Neither role reads the deployment's repository list, which
-// the schema login reads as a control. For the other objects, legion_dispatch_reader reads each
-// and legion_reader is refused each of readerWithheld (ACCESS_DENIED). A query of
-// legion_dispatch_reader can lower Dispatch's limits but cannot raise them or set them to
-// zero (unlimited). The same queries as legion_reader are the control for those limits.
+// The reader roles' grants and limits. legion_dispatch_reader reads every table and view of the
+// migrations; legion_reader reads each but readerWithheld, the views among them, and is refused
+// each of readerWithheld (ACCESS_DENIED), each refusal's control being legion_dispatch_reader's
+// answer to the same query. The migrations load no row of the repository list. legion_dispatch_reader
+// reads under Dispatch's read limits, which a query can lower, cannot raise, and cannot take away
+// by setting one to 0, which ClickHouse reads as no limit; a read past a limit fails, and no query
+// of it runs on more than 2 threads. Each limit's control is the same query as legion_reader, which
+// runs under no such limit and answers it.
 func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	store := migratedStore(t)
 	tables := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT name FROM system.tables WHERE database = 'events' AND engine != 'MaterializedView' ORDER BY name"))
@@ -279,22 +284,15 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 		}
 	}
 	for _, table := range tables {
-		query := "SELECT count() FROM events." + table
-		if table == "code_repositories" {
-			if count := store.Query(t, telemetrytest.Schema, query); count != "0" {
-				t.Errorf("the migration populated the repository list: %s rows", count)
-			}
-			if _, err := store.Client(telemetrytest.DispatchReader).Query(t.Context(), query); !telemetry.IsCode(err, accessDenied) {
-				t.Errorf("legion_dispatch_reader reading events.%s = %v, want ACCESS_DENIED", table, err)
-			}
-		} else {
-			store.Query(t, telemetrytest.DispatchReader, query)
+		count := store.Query(t, telemetrytest.DispatchReader, "SELECT count() FROM events."+table)
+		if table == "code_repositories" && count != "0" {
+			t.Errorf("the migration populated the repository list: %s rows", count)
 		}
 		if !slices.Contains(readerWithheld, table) {
-			store.Query(t, telemetrytest.Reader, query)
+			store.Query(t, telemetrytest.Reader, "SELECT count() FROM events."+table)
 			continue
 		}
-		if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), query); !telemetry.IsCode(err, accessDenied) {
+		if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), "SELECT count() FROM events."+table); !telemetry.IsCode(err, accessDenied) {
 			t.Errorf("legion_reader reading events.%s = %v, want ACCESS_DENIED", table, err)
 		}
 	}
