@@ -81,6 +81,11 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
    *  one step - so a refusal restores exactly what that press took out. Every press does by
    *  default. */
   readonly removesRow?: (variables: TVariables) => boolean;
+  /** Whether a press takes its ask's row out of the Inbox, at its press (`removesRow`) or by the
+   *  read after it: false for one that leaves the row where it is, as a change of a recorded
+   *  answer does. The Inbox counts such a press of the reader's as their take while its press is
+   *  still theirs (`OutstandingAnswerWrites.pressOf`). Every press does by default. */
+  readonly takesRow?: (variables: TVariables) => boolean;
   /** Called as each press goes, before its row comes out: an Inbox Send tells the Inbox which
    *  rows it keeps until the read after the send (`useInboxOwnSend`). */
   readonly onPress?: (variables: TVariables) => void;
@@ -104,14 +109,8 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
    *  body of the request `kept.retry()` made again (`KeyedWriteOptions.onKeptSuccess`). */
   readonly onKeptSuccess?: (data: TData | null, write: Write, body?: unknown) => void;
   readonly onSettled?: () => void;
-  /** Called once Dispatch has taken the press, with the press it began under (`pressOfWrite`).
-   *  The surface's own write stays pending until a promise it answers settles: an Inbox Send's
-   *  read of the Inbox after it (`holdReadThrough`). */
-  readonly onSuccess?: (
-    data: TData | null,
-    variables: TVariables,
-    focus: WritePress
-  ) => void | Promise<void>;
+  /** Called once Dispatch has taken the press, with the press it began under (`pressOfWrite`). */
+  readonly onSuccess?: (data: TData | null, variables: TVariables, focus: WritePress) => void;
 }
 
 /** An answer's, a decline's, a question back's or a reply's write as the surface that makes it
@@ -207,7 +206,7 @@ function outstandingAnswerWrite<TData, TVariables extends AskPress>(
     // the ask as it stood before the answer (`useAsksTakenOut`).
     onSuccess: (data, press, attempt) => {
       if (attempt.before !== undefined) attempt.before.landedAt = Date.now();
-      return surfaceOf(press).onSuccess?.(data, press, attempt.focus);
+      surfaceOf(press).onSuccess?.(data, press, attempt.focus);
     },
   };
 }
@@ -254,6 +253,9 @@ export interface OutstandingAnswerWrites {
   /** Whether `surface` made, or last retried, the newest press of `askId`: the one surface drawn
    *  for the ask whose late state of that press is its own (`useInboxSubject`). */
   readonly pressedBy: (askId: string, surface: PressSurface) => boolean;
+  /** The press the reader made the newest press of `askId` under (`pressOfWrite`), out, landed or
+   *  failed, where that press takes the ask's row (`takesRow`); else null. */
+  readonly pressOf: (askId: string) => WritePress;
   /** Makes `press` for `surface`. */
   readonly press: (press: AskPress, surface: PressSurface) => void;
   /** Makes the failed press of `askId` again, for `surface`. */
@@ -347,6 +349,13 @@ export function useOutstandingAnswerWrites(): OutstandingAnswerWrites {
       pressedBy: (askId: string, surface: PressSurface) => {
         const entry = writes.newest.get(askId);
         return entry !== undefined && made.get(entry.press) === surface;
+      },
+      pressOf: (askId: string) => {
+        const entry = writes.newest.get(askId);
+        if (entry === undefined) return null;
+        return made.get(entry.press)?.current.takesRow?.(entry.press) === false
+          ? null
+          : entry.madeUnder;
       },
       press: (press: AskPress, surface: PressSurface) => {
         made.set(press, surface);

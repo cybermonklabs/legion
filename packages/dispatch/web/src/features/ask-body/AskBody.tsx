@@ -339,6 +339,14 @@ export function AskBody({
     words,
   } = form;
   const inBlock = frame === "block";
+  // The kept answer's note stays drawn while its own Retry is out, that Retry held
+  // (`KeptWriteNotice`'s `retrying`), so the Retry keeps the focus while the answer is out again.
+  // A Retry pressed elsewhere, as in Pending changes, carries no press of this card.
+  const retriedNote = useRef<typeof mutation.kept>(undefined);
+  useLayoutEffect(() => {
+    if (mutation.kept !== undefined || !mutation.keptPending) retriedNote.current = undefined;
+  });
+  const keptAnswer = mutation.kept ?? (mutation.keptPending ? retriedNote.current : undefined);
   // Where a `#id` in the ask's own text resolves: the document the server scopes this ask to -
   // the one its block is on, the one it is anchored to, else its issue's spec (`refs.ScopeOf`).
   // The block's document, where the ask names one, is that scope's first answer, so its map is
@@ -865,16 +873,20 @@ export function AskBody({
           onRetry={answerFailure.retryable ? () => submitGuard.retryLast(mutation) : undefined}
           retrying={answerOut}
         />
-      ) : mutation.kept === undefined ? null : (
+      ) : keptAnswer === undefined ? null : (
         <KeptWriteNotice
-          alert={mutation.kept.alert}
+          alert={keptAnswer.alert}
           message={keptNote(
-            mutation.kept,
+            keptAnswer,
             ASK_FORM_WORDS.stopped.answer,
             ASK_FORM_WORDS.stopped.answer_done
           )}
-          onDiscard={mutation.kept.discard}
-          onRetry={mutation.kept.retry}
+          onDiscard={keptAnswer.discard}
+          onRetry={() => {
+            retriedNote.current = keptAnswer;
+            keptAnswer.retry();
+          }}
+          retrying={mutation.kept === undefined}
         />
       )}
       {clarification.error === null ? (

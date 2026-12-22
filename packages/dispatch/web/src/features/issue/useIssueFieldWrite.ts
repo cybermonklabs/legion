@@ -2,6 +2,7 @@ import { notifyManager, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { ApiError, type WriteMethod } from "../../api/client";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { newSendKey } from "../../lib/send-key";
 import { retriesUnderItsKey, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { waitingToSend } from "../writes/shown-writes";
@@ -86,6 +87,20 @@ function picksOf(writes: Writes, of: Pick<IssueFieldPick, "field" | "issueKey">)
     const pick = ofKind(row, issueFieldWrite);
     return pick !== undefined && sameField(pick.detail, of) ? [pick] : [];
   });
+}
+
+/** The press the reader made each pick made here under (`pressOfWrite`), by the pick itself:
+ *  the store keeps the pick as its write's record (`Write.detail`) whatever becomes of the write,
+ *  and a Retry makes the refused pick itself again under the Retry's press (`make`). */
+const pickPresses = new WeakMap<IssueFieldPick, WritePress>();
+
+/** The presses the reader made the picks of `of`'s field of its issue under that the store holds,
+ *  out or refused (`pickPresses`): null for a pick a reload resumed, which no press here made. */
+export function pickPressesOf(
+  writes: Writes,
+  of: Pick<IssueFieldPick, "field" | "issueKey">
+): WritePress[] {
+  return picksOf(writes, of).map((pick) => pickPresses.get(pick.detail) ?? null);
 }
 
 /** What the picker says of a pick the reader stopped: Dispatch has not confirmed the field of the
@@ -245,8 +260,10 @@ export function useIssueFieldWrite<F extends IssueField>(
       }
     );
   };
-  /** Makes `pick`, under the key of the pick the reader stopped where it is that pick again. */
+  /** Makes `pick`, under the key of the pick the reader stopped where it is that pick again, and
+   *  notes the press the reader makes it under (`pickPresses`). */
   const make = (pick: IssueFieldPick, value: Value): void => {
+    pickPresses.set(pick, pressOfWrite());
     const again = reported.current;
     const key =
       again !== undefined &&

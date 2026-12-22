@@ -10,6 +10,7 @@
 import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { useMarkedKeys } from "../../hooks/useMarkedKeys";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import type { InboxFilters } from "./grouping";
@@ -178,6 +179,10 @@ export interface InboxSelection {
   /** Snoozes the marked asks the view is drawing until `until`; settles once the server has
    *  answered for every one of them. */
   readonly snoozePick: (until: string) => Promise<void>;
+  /** The press the reader made the bar's newest Snooze pick under (`pressOfWrite`), where that
+   *  pick covered the ask with this id and Dispatch gave no reason refusing its snooze: out,
+   *  landed or stopped. Else null. */
+  readonly snoozePress: (id: string) => WritePress;
   /** What the reader is told about the last bulk snooze the server refused in part. */
   readonly snoozeRefusal: string | undefined;
   /** Whether Dispatch refused this ask's snooze in the bar's newest pick: the rollback has put
@@ -254,6 +259,9 @@ export function useInboxSelection({
   const [snoozeRefusal, setSnoozeRefusal] = useState<string | undefined>(undefined);
   /** The asks Dispatch refused in the bar's newest pick (`snoozeRefused`). */
   const refusedPick = useRef<ReadonlySet<string>>(new Set());
+  /** The bar's newest pick's press, with the asks it covered but those Dispatch refused with a
+   *  reason (`snoozePress`). */
+  const pickTakes = useRef<{ readonly ids: Set<string>; readonly press: WritePress } | null>(null);
   /** The rows the reader has pressed Dismiss on here, by `rowId`, from the press until the page
    *  no longer draws them: the list's hand-hold skips them, so a row they dismissed leaves the
    *  list even with their hand still on it. An id a refusal settles leaves at once, since the
@@ -375,6 +383,9 @@ export function useInboxSelection({
   // second pick retries exactly those.
   const snoozePick = (until: string): Promise<void> => {
     const ids = [...selectedAsks];
+    const press = pressOfWrite();
+    const takes = { ids: new Set(ids), press };
+    pickTakes.current = takes;
     changedByReader();
     setSnoozeRefusal(undefined);
     refusedPick.current = new Set();
@@ -382,6 +393,9 @@ export function useInboxSelection({
     return bulkWrite.submit(ids, until).then(({ failed }) => {
       const refused = new Set(failed.map(({ askId }) => askId));
       refusedPick.current = refused;
+      for (const failure of failed) {
+        if (!failure.stopped) takes.ids.delete(failure.askId);
+      }
       // The bar's going and its hand-off are one render. This runs outside any event of the
       // reader's, so React would commit it at normal priority and run the bar's hand-off, a
       // passive effect (`SelectionBar`), in a later task; in Firefox, which fires no `focusout`
@@ -473,6 +487,10 @@ export function useInboxSelection({
     selectedAsks,
     selectedThreads,
     snoozePick,
+    snoozePress: (id) => {
+      const takes = pickTakes.current;
+      return takes?.ids.has(id) === true ? takes.press : null;
+    },
     snoozeRefusal,
     snoozeRefused: (id) => refusedPick.current.has(id),
     snoozing,

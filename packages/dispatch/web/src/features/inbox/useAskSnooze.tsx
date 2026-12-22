@@ -11,6 +11,7 @@ import { inboxQuery, myAsksKey } from "../../api/queries";
 import { holdBackReads } from "../../api/query-client";
 import type { InboxRow } from "../../api/types";
 import { snoozeWritten } from "../../api/write-events";
+import type { WritePress } from "../../components/focus-place";
 import type { KeptNote } from "../writes/KeptWriteNotice";
 import { refusedByDispatch, SendStoppedError } from "../writes/keyed-write";
 import { keptNote, stoppedNote } from "../writes/useKeyedWrite";
@@ -119,6 +120,10 @@ export interface AskSnoozeWrites {
   readonly of: (askId: string) => AskSnoozeShown;
   /** Whether the write pressed under `key` is a snooze of this Inbox's (`AskWrites.owns`). */
   readonly owns: (key: string) => boolean;
+  /** The press the reader made the newest snooze of `askId` under (`pressOfWrite`), out, landed
+   *  or failed, where it snoozes the row; null for an un-snooze, which takes no row, and where
+   *  none is held (`AskPressState.madeUnder`). */
+  readonly pressOf: (askId: string) => WritePress;
   /** Dispatch's refusals of a control's own Retry of a kept snooze, held by ask
    *  (`AskWrites.retries`). */
   readonly retries: AskRetryRefusals;
@@ -283,6 +288,10 @@ export function useAskSnoozeWrites(): AskSnoozeWrites {
       },
       out: writes.out,
       owns: writes.owns,
+      pressOf: (askId: string) => {
+        const entry = writes.newest.get(askId);
+        return entry === undefined || entry.press.until === null ? null : entry.madeUnder;
+      },
       retries: writes.retries,
     }),
     [writes]

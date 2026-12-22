@@ -74,6 +74,9 @@ export interface AskAssignWrites {
    *  the save lands (`heldRow`). A refused or stopped save is not out, so the next read of the
    *  Inbox places its row. */
   readonly out: ReadonlySet<string>;
+  /** The press the reader made the newest save of `askId` under (`pressOfWrite`), its press's or
+   *  its Retry's; null where none was made here. */
+  readonly pressOf: (askId: string) => WritePress;
 }
 
 /** The Assign to me writes of the Inbox around a control. A control is drawn only inside an
@@ -120,8 +123,9 @@ export function AskAssignWritesProvider({ children }: { children: ReactNode }): 
   const [drawn] = useState(() => new Map<string, number>());
   /** Each ask's write as it was last drawn, which a press and a Retry go through. */
   const [made] = useState(() => new Map<string, RefObject<IssueAssigneeWrite>>());
-  /** The press each ask's save was made under (`pressOfWrite`), which the save's hold through
-   *  the Inbox's read after it lands keeps live (`AssignWrite`). */
+  /** The press each ask's newest save was made under (`pressOfWrite`), its press's or its
+   *  Retry's, which the save's hold through the Inbox's read after it lands keeps live
+   *  (`AssignWrite`). */
   const [pressed] = useState(() => new Map<string, WritePress>());
   /** Changes the entry of `askId`, where it has one, and lets go of it once the Inbox no longer
    *  makes its write: no control is drawn for the ask, and its save is neither out nor refused. */
@@ -206,6 +210,7 @@ export function AskAssignWritesProvider({ children }: { children: ReactNode }): 
             ? () => {
                 const retry = writeOf(askId).retry;
                 if (retry === undefined) return;
+                pressed.set(askId, pressOfWrite());
                 retry();
                 update(askId, (entry) => ({ ...entry, shown: SAVING }));
               }
@@ -218,6 +223,7 @@ export function AskAssignWritesProvider({ children }: { children: ReactNode }): 
         };
       },
       out,
+      pressOf: (askId) => pressed.get(askId) ?? null,
     };
   }, [draw, entries, made, pressed, update]);
   return (

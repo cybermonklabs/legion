@@ -222,6 +222,9 @@ export interface AskHandOnWrites {
    *  it drew one, until the write lands (`heldRow`). A refused or stopped hand-on is not out, so
    *  the next read of the Inbox places its row. */
   readonly out: ReadonlySet<string>;
+  /** The press the reader made the newest hand-on of `askId` under (`pressOfWrite`), out, landed
+   *  or failed; null where none is held (`AskPressState.madeUnder`). */
+  readonly pressOf: (askId: string) => WritePress;
   /** The hand-on of `ask`. Every card drawn for that ask shows this one write. */
   readonly of: (ask: Ask) => AskHandOnShown;
   /** Whether the write pressed under `key` is a hand-on of this Inbox's (`AskWrites.owns`). */
@@ -265,6 +268,7 @@ export function useAskHandOnWrites(): AskHandOnWrites {
       },
       out: writes.out,
       owns: writes.owns,
+      pressOf: (askId: string) => writes.newest.get(askId)?.madeUnder ?? null,
       retries: writes.retries,
     }),
     [writes]

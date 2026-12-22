@@ -15,9 +15,9 @@ import {
 } from "react";
 
 import { ApiError, answerAskRequest, api, isSpecFormRefusal } from "../../api/client";
-import { whoAmIQuery } from "../../api/queries";
+import { inboxThreadsKey, whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import { holdReadThrough } from "../../api/read-bound";
+import { holdReadThrough, readWithinBound } from "../../api/read-bound";
 import type {
   AnswerAskInput,
   Ask,
@@ -27,7 +27,7 @@ import type {
   AskRead,
   AskWithTrees,
 } from "../../api/types";
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import { pressOfWrite, pressWriteOut, type WritePress } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { useFocusGrant } from "../../components/reader-acts";
 import { useTooltips } from "../../components/tooltips";
@@ -630,9 +630,12 @@ export function useAskAnswerForm({
       if (sentText !== undefined && dropAnswerDraft(ask.id, sentText)) {
         resetTextareaHistory(sharedDraftKey({ askId: ask.id, store: "answer" }), "");
       }
+      onAnswered?.(ask.id);
+      // The reads that draw the landing: the Inbox's, which takes the row away, its thread reads,
+      // whose dismissed list the answer moves the ask's thread to, and Done's answers.
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", ask.id] });
       void queryClient.invalidateQueries({ queryKey: ["me", "answers"] });
-      onAnswered?.(ask.id);
+      void queryClient.invalidateQueries({ queryKey: inboxThreadsKey });
       void invalidateOwnerReads(queryClient, ask);
     },
     request: (press: AnswerPress) => answerAskRequest(press.ask.id, press.input),
@@ -649,6 +652,8 @@ export function useAskAnswerForm({
     // no open row there to take out. An Inbox Send leaves its row for the read of the Inbox after
     // it, since Dispatch dismisses the thread for its writer as it records the answer.
     removesRow: (press) => !changesAnswer(press) && !press.inboxSend,
+    // A change of a recorded answer leaves the row where it is (`OutstandingAnswerWrites.pressOf`).
+    takesRow: (press) => !changesAnswer(press),
     refreshesUnanswered: (press) => press.inboxSend,
     onPress: (press) => {
       if (!press.inboxSend) return;
@@ -735,7 +740,6 @@ export function useAskAnswerForm({
         if (inboxHost === null) onAnswered?.(press.ask.id);
         else inboxHost.onAskSendLanded(press, readBack);
       }
-      return readBack;
     },
   });
   // A question back carries its ask as an answer does, for the same reason, and inside an Inbox
@@ -767,18 +771,24 @@ export function useAskAnswerForm({
     onSettled: () => {
       submitGuard.release();
     },
-    onSuccess: (_comment, press) => {
+    onSuccess: (_comment, press, focus) => {
       resetLandedAnswer(press.ask.id);
       setAnswerTextOf(press.ask.id, "");
       if (drawnFor(press)) {
         setQuestionChoice(false);
         setBackLanded(true);
       }
-      void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
       // A clarification hands the turn to the asker: every surface that renders this ask from
       // its owner's list (a decision block reads `["asks", key]`) must see the new `waiting_on`,
-      // not just the Inbox.
-      void invalidateOwnerReads(queryClient, press.ask);
+      // not just the Inbox. The press the question back began under stays the reader's through
+      // those reads, which take its row away, while the form is free for an answer meanwhile.
+      const drawn = pressWriteOut(focus);
+      void readWithinBound(
+        Promise.all([
+          queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] }),
+          invalidateOwnerReads(queryClient, press.ask),
+        ])
+      ).then(drawn);
     },
     // The clarification is a comment, so a session the reader mentioned in its words is
     // delivered it; the words are frozen with the press. It is made from its request alone, so
@@ -959,9 +969,9 @@ export function useAskAnswerForm({
   const sawAnswerBegin =
     outAtAttach === undefined || (answerAttempt !== undefined && answerAttempt !== outAtAttach);
   useHeldThroughAnswer(inInbox && answerHeld, sawAnswerBegin ? undefined : null);
-  // A kept answer's Retry leaves with the notice that drew it as its write goes out again, so no
-  // held control keeps its press live: this hold does, until the write and its commit are drawn,
-  // where the change it ends is the reader's (`endChange`).
+  // A kept answer's Retry stays drawn and held only while its write is out again (`AskBody`): the
+  // note leaves as the write lands, so this hold keeps the Retry's press live until the write and
+  // its commit are drawn, where the change it ends is the reader's (`endChange`).
   const keptRetryPress = useRef<WritePress>(null);
   useHeldThroughAnswer(mutation.keptPending, keptRetryPress.current);
   const answerOut = answerWriting || mutation.keptPending;

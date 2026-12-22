@@ -452,7 +452,6 @@ export function AskReplyComposer({
         focus
       );
       inboxHost?.onAskSendLanded(press, readBack);
-      return readBack;
     },
   };
   const inboxWrites = useContext(AskReplyWritesContext);

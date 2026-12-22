@@ -80,6 +80,7 @@ import { type CredentialRequests, useCredentialRequests } from "../credentials/p
 import { issueFieldWrite } from "../issue/issue-field-writes";
 import { issuePriority } from "../issue/issue-priority";
 import { PriorityControl } from "../issue/PriorityControl";
+import { pickPressesOf } from "../issue/useIssueFieldWrite";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { useAgentRegistry } from "../refs/agent-registry";
 import { COPY_REF_SELECTOR, CopyRefButton } from "../refs/CopyRefButton";
@@ -128,7 +129,14 @@ import {
 import { THREAD_ORDER_LABELS, THREAD_ORDERS, useThreadOrder } from "../threads/thread-order";
 import { KeptNoteNotice } from "../writes/KeptWriteNotice";
 import { type HeldRetryRefusal, refusedRetryNote } from "../writes/useKeyedWrite";
-import { isLive, ofKind, useWriteSelection, useWrites, type Write } from "../writes/write-store";
+import {
+  isLive,
+  ofKind,
+  pressStillReaders,
+  useWriteSelection,
+  useWrites,
+  type Write,
+} from "../writes/write-store";
 import { AskCard } from "./AskCard";
 import { AskOwnerLink, InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { replyRefusal } from "./AskThread";
@@ -1874,10 +1882,20 @@ function InboxBody({
   // reader's filters hide, and every ask block of a document open in the column, not only the
   // selected one. Keeping one of those would pull a question the filters hide into the list. So
   // a write keeps its ask's row only among `presented`, the rows this list last drew.
-  const { live: assignsLive, out: assignsOut } = useInboxWrites(AskAssignWritesContext);
-  const { live: handOnsLive, out: handOnsOut } = useInboxWrites(AskHandOnWritesContext);
-  const answersOut = useInboxWrites(AskAnswerWritesContext).out;
-  const declinesOut = useInboxWrites(AskDeclineWritesContext).out;
+  const {
+    live: assignsLive,
+    out: assignsOut,
+    pressOf: assignPress,
+  } = useInboxWrites(AskAssignWritesContext);
+  const {
+    live: handOnsLive,
+    out: handOnsOut,
+    pressOf: handOnPress,
+  } = useInboxWrites(AskHandOnWritesContext);
+  const answers = useInboxWrites(AskAnswerWritesContext);
+  const answersOut = answers.out;
+  const declines = useInboxWrites(AskDeclineWritesContext);
+  const declinesOut = declines.out;
   const questionsBack = useInboxWrites(AskClarificationWritesContext);
   const clarificationsOut = questionsBack.out;
   const repliesOut = useInboxWrites(AskReplyWritesContext).out;
@@ -1889,9 +1907,6 @@ function InboxBody({
   const clarificationsOutBefore = useRef<ReadonlySet<string>>(clarificationsOut);
   /** The asks whose Assign to me or hand-on landed while this list still drew their rows. */
   const takenHere = useRef<Set<string>>(new Set());
-  /** The asks whose question back landed while this list still drew their rows, each with the
-   *  Inbox read current when it landed. */
-  const askedBackHere = useRef<Map<string, unknown>>(new Map());
   const writes = useWrites();
   const prioritiesOut = useWriteSelection(
     "inbox-priority-picks-out",
@@ -1926,14 +1941,15 @@ function InboxBody({
     takenHere.current.has(id) ||
     (assignsOutBefore.current.has(id) && !assignsLive.has(id)) ||
     (handOnsOutBefore.current.has(id) && !handOnsLive.has(id));
-  /** Whether the reader's question back landed, rather than failed or stopped: it hands the turn
-   *  to the asker, so the read after it drops the row. Kept apart from `takeLanded`, which the
-   *  hand's hold reads: a row under the reader's hand stays after their own question back. */
+  /** Whether the reader's question back landed in this commit, rather than failed or stopped. It
+   *  hands the turn to the asker, so the read after it drops the row: the reader's removal while
+   *  the question back's press is still theirs (`writeStillTakes`). Kept apart from `takeLanded`,
+   *  which the hand's hold reads: a row under the reader's hand stays after their own question
+   *  back. */
   const askBackLanded = (id: string): boolean =>
-    askedBackHere.current.has(id) ||
-    (clarificationsOutBefore.current.has(id) &&
-      !clarificationsOut.has(id) &&
-      !questionsBack.of(id).isError);
+    clarificationsOutBefore.current.has(id) &&
+    !clarificationsOut.has(id) &&
+    !questionsBack.of(id).isError;
   /** The issue of the row as this list draws it, or the Inbox lists it now. */
   const issueOfRow = (id: string): string | undefined => {
     const row =
@@ -2119,6 +2135,7 @@ function InboxBody({
     selectedAsks,
     selectedThreads,
     snoozePick,
+    snoozePress: bulkSnoozePress,
     snoozeRefusal,
     snoozeRefused,
     snoozing: bulkSnoozing,
@@ -2199,9 +2216,10 @@ function InboxBody({
    *  it: their Send that takes its row (`ownSend.tookRow`), a Dismiss or a Move to Inbox, a Snooze
    *  (`snoozeTakes`), an Assign to me, a hand-on, a question back or a Priority pick
    *  (`priorityTakes`) while it is out or once it landed, or a review from the column's head.
-   *  Unlike `leftByReader`, a write Dispatch refused or the reader stopped takes no row, so another
-   *  write's removal of that row is no act of the reader's. They are the writes' part of
-   *  `readerTook` below, which is what the hand-offs accept for a removal. Each landing's mark
+   *  Unlike `leftByReader`, a write Dispatch refused or the reader stopped takes no row here, so
+   *  another write's removal of that row is no act of the reader's; one that may have been made
+   *  takes it only while its press is still theirs (`writeStillTakes`). They are the writes' part
+   *  of `readerTook` below, which is what the hand-offs accept for a removal. Each landing's mark
    *  ends only after those hand-offs have read each commit (below them), so the commit that lets a
    *  landed write's row go still reads that landing. */
   const takenByReader = (id: string): boolean =>
@@ -2216,18 +2234,40 @@ function InboxBody({
     askBackLanded(id) ||
     priorityTakes(id) ||
     reviewedHere.current.has(id);
+  /** Whether a write of the reader's own that takes the row with this id - an Assign to me, a
+   *  hand-on, an Answer or a decline, a question back, a Snooze of the row's own or the bar's, or
+   *  a Priority pick of its issue - is out, landed, or ended leaving open whether it was made,
+   *  under a press that is still theirs (`pressStillReaders`): the later read that draws such a
+   *  write is the reader's doing as its landing is. One Dispatch refused with its verdict is
+   *  none. */
+  const writeStillTakes = (id: string): boolean => {
+    const issueKey = issueOfRow(id);
+    const presses = [
+      assignPress(id),
+      handOnPress(id),
+      answers.pressOf(id),
+      declines.pressOf(id),
+      questionsBack.pressOf(id),
+      snoozeWrites.pressOf(id),
+      bulkSnoozePress(id),
+      ...(issueKey === undefined ? [] : pickPressesOf(writes, { field: "priority", issueKey })),
+    ];
+    return presses.some(pressStillReaders);
+  };
   /** Whether the reader's act took the row with this id: a write of theirs took it
-   *  (`takenByReader`), or the column kept it past the list for a change of its ask's answer,
-   *  keeps it no longer, and their own act ended that change under a press made after the keep
-   *  began (`changeEndAfterKeep`, the rule the landing on Change answer reads too). The start of
-   *  the keep (`keepBegun`) is read only once the column no longer shows the row. A press of
-   *  theirs that was live before the keep began - a Save another tab's read overtook - takes
-   *  nothing when its write ends the change: the row left by that other write.
+   *  (`takenByReader`) or may have, under a press still theirs (`writeStillTakes`), or the column
+   *  kept it past the list for a change of its ask's answer, keeps it no longer, and their own act
+   *  ended that change under a press made after the keep began (`changeEndAfterKeep`, the rule
+   *  the landing on Change answer reads too). The start of the keep (`keepBegun`) is read only
+   *  once the column no longer shows the row. A press of theirs that was live before the keep
+   *  began - a Save another tab's read overtook - takes nothing when its write ends the change:
+   *  the row left by that other write.
    *  The one cause every hand-off of the Inbox accepts for a removal, and what the reading view
    *  reads to hand the view on (`usePaneSelection`). The selection is read only after it is drawn:
    *  the hand-offs and the settling run after the commit. */
   const readerTook = (id: string): boolean => {
     if (takenByReader(id)) return true;
+    if (writeStillTakes(id)) return true;
     if (paneSelection.retainedRow(id) !== undefined) return false;
     const begun = paneSelection.keepBegun(id);
     if (begun?.askId === undefined) return false;
@@ -3041,17 +3081,15 @@ function InboxBody({
     rowFocus.current = rowAround(document.activeElement);
     rowFocusPlace.current = mode === "list" ? placeAmongRows(list, rowFocus.current) : -1;
   });
-  /** Records the reader's writes that landed - an Assign to me or a hand-on (`takenHere`), a
-   *  question back (`askedBackHere`) - each kind against its own writes, after the column's and
-   *  the row's hand-offs above have read the commit: the commit that lets a landed write's row go
-   *  reads that landing there before its mark ends here. It also ends a landed Priority pick's
-   *  mark (`prioritizedHere`), which the `onOutcome` listener above records. A mark stays while
-   *  this list draws its row, whatever a write of another kind does, and a Priority pick's also
-   *  while the column shows a row of its issue: the pick's own read takes the row out of a
-   *  priority filter at its press, before the column lets it go. A current read that lists the row
-   *  ends its mark; an older read kept by `adoptedInbox` does not, and nor does a question back's
-   *  own landing read: the question back reads nothing back, so the read it lands with was taken
-   *  before it and still lists the row that the next read drops. */
+  /** Records the reader's Assign to me or hand-on that landed (`takenHere`), each kind against
+   *  its own writes, after the column's and the row's hand-offs above have read the commit: the
+   *  commit that lets a landed write's row go reads that landing there before its mark ends here.
+   *  It also ends a landed Priority pick's mark (`prioritizedHere`), which the `onOutcome`
+   *  listener above records. A mark stays while this list draws its row, whatever a write of
+   *  another kind does, and a Priority pick's also while the column shows a row of its issue: the
+   *  pick's own read takes the row out of a priority filter at its press, before the column lets
+   *  it go. A current read that lists the row ends its mark; an older read kept by `adoptedInbox`
+   *  does not. */
   useLayoutEffect(() => {
     for (const id of assignsOutBefore.current) {
       if (takeLanded(id)) takenHere.current.add(id);
@@ -3059,20 +3097,10 @@ function InboxBody({
     for (const id of handOnsOutBefore.current) {
       if (takeLanded(id)) takenHere.current.add(id);
     }
-    for (const id of clarificationsOutBefore.current) {
-      if (askBackLanded(id) && !askedBackHere.current.has(id)) {
-        askedBackHere.current.set(id, inbox.data);
-      }
-    }
     const drawsRow = (id: string) => presented.current.some(({ row }) => rowId(row) === id);
     const listsRow = (id: string) => adoptedInbox === inbox.data && byId.has(id);
     for (const id of takenHere.current) {
       if (!drawsRow(id) || listsRow(id)) takenHere.current.delete(id);
-    }
-    for (const [id, landedWith] of askedBackHere.current) {
-      if (!drawsRow(id) || (listsRow(id) && inbox.data !== landedWith)) {
-        askedBackHere.current.delete(id);
-      }
     }
     const shownIssue =
       paneSelection.paneId === undefined ? undefined : issueOfRow(paneSelection.paneId);

@@ -9,27 +9,30 @@ import { DISCARD_LABEL } from "./write-words";
  *  Discard, on one line that wraps. Drawn as plain text (no `alert` or `status` role) by default,
  *  and as `role="alert"` only when `alert` is `true` (`KeptSurfaceWrite.alert`: this surface's own
  *  Retry ended in this page, or, under the Inbox's hold of a refused one, the hold announces it
- *  here). `className` adds the surface's own place in its layout; every other prop goes on the
- *  line itself. */
+ *  here). `retrying` holds its Retry while the kept write is out again (`QueryError`), for a
+ *  surface that keeps the note drawn meanwhile. `className` adds the surface's own place in its
+ *  layout; every other prop goes on the line itself. */
 export function KeptWriteNotice({
   alert = false,
   className,
   message,
   onDiscard,
   onRetry,
+  retrying = false,
   ...line
 }: Omit<ComponentProps<"div">, "children"> & {
   readonly alert?: boolean;
   readonly message: string;
   readonly onDiscard: () => void;
   readonly onRetry?: () => void;
+  readonly retrying?: boolean;
 }): ReactNode {
   return (
     <div
       className={`${className === undefined ? "" : `${className} `}flex flex-wrap items-center gap-3`}
       {...line}
     >
-      <QueryError alert={alert} message={message} onRetry={onRetry} />
+      <QueryError alert={alert} message={message} onRetry={onRetry} retrying={retrying} />
       <RefusableButton look="secondary-compact" onPress={onDiscard} refusal={null}>
         {DISCARD_LABEL}
       </RefusableButton>

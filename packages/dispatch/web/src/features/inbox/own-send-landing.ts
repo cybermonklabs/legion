@@ -539,9 +539,10 @@ export function landWhereRowStood(
  *  The records are the reader's own Answer, whose record stays from the press until the first
  *  read after its write is adopted (`useInboxOwnSend`'s `tookRow`), and their Dismiss, Move to
  *  Inbox, snooze, Assign to me, hand-on, Priority pick, question back or review while it is out
- *  or once it landed, and their own act that ended a change the column kept the row for
- *  (`readerTook` in `Inbox.tsx`). A Reply keeps its row, and a refused write
- *  takes none, so a row that another write takes away while either is out is no loss of the
+ *  or once it landed, any write of theirs that takes a row and may have been made while its press
+ *  is still theirs, and their own act that ended a change the column kept the row for
+ *  (`readerTook` in `Inbox.tsx`). A Reply keeps its row, and a write Dispatch refused takes none,
+ *  so a row that another write takes away while either is out is no loss of the
  *  reader's, whatever press of theirs is live: a press is no record. Such a loss, as a live read
  *  that takes the last row away, leaves the focus on the body and scrolls nothing
  *  (`focus-place.ts`). Its hand-offs: a form an own Send took away with no row around it
