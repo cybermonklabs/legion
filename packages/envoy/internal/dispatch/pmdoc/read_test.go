@@ -38,8 +38,9 @@ func TestReadMatchesProseMirrorJSON(t *testing.T) {
 // release before the one that took an ask's answer out of the markdown, check's ci_repo at 13,
 // plan_task's size, which version 16 reads beside skills and docs, at 15, and plan_task's issue,
 // which version 17 reads, at 16.
+//
+//nolint:paralleltest // it installs the process-wide manifest at each version.
 func TestOlderManifestsReadTypedBlockYjsFixtures(t *testing.T) {
-	// Not parallel: it installs the process-wide manifest at each version.
 	fixtures := loadFixtures(t)
 	trees := make([]*Node, len(fixtures))
 	for i, fx := range fixtures {

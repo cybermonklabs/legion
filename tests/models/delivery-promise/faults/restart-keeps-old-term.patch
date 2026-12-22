@@ -1,0 +1,12 @@
+# restart-keeps-old-term: a restart takes the owner's term again rather than a term above every fence, so a restore that returns ENVOY_NOTIFICATIONS to before the restart leaves a copy fence of the owner's term in force, and the owner, which activated after the restore's point, goes on storing stream_replaced markers, which violates rolledBackOwnerStoresNothing.
+--- a/tests/models/delivery-promise/delivery_promise.qnt
++++ b/tests/models/delivery-promise/delivery_promise.qnt
+@@ -853,7 +853,7 @@
+   // gets its marker after its registration marker (lateReplacedMarker).
+   action restartOwner: bool =
+     val t = fanout.owner.term
+-    val n = 1 + max2(t, max2(copyFence.term, mboxFence.term))
++    val n = t
+     val markers = replacedMarkers(n, fanout.cp.applied, fanout.cp.seq + 1, items, everything.filter(i => src(i).lost), fanout.contextRecordsThrough)
+     val out = appendItems(markers)
+     val fenced = { ...mailbox, fences: mailbox.fences.append({ term: n, at: items.length() }) }

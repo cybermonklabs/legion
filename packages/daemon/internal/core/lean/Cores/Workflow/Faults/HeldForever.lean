@@ -9,8 +9,9 @@ the completion stayed held, and since such a pull request changes no more (a reo
 event moved its task. LEGION ruled at 2026-12-18 16:29Z and 17:48Z that the merge and the close end the hold as the
 refusal the completion would have had, and that the implementer's start is owed again.
 
-`foreverAt e` is `Workflow.step` except at `HeldCompletion.Cases.held`, the completion held at `h2` with no pull request
-known yet, and the event `e`, where it answers as 13d96646's `step` did: the pull request recorded, nothing more. Two
+`foreverAt e` is `Workflow.step` except at `heldAt e`, `HeldCompletion.Cases.held` (the completion held at `h2` with no
+pull request known yet) as the loader reads it at `e`, its pull request the event's (INFRA-6532's slice S1: so `e` is
+the task's own), and the event `e`, where it answers as 13d96646's `step` did: the pull request recorded, nothing more. Two
 plants: `mergedForever` at #42's merge at `h7` into another issue's branch, and `closedForever` at its close without
 merging at `h7`. Each breaks `HeldCompletion.HoldEndsRule` (`refutes_ends_*`), `PullRequestEventRule`
 (`refutes_rule_*`) and `HeldCompletion.NextMoveAfterEnd` (`refutes_next_move_*`): its answer is no refusal, owes nothing
@@ -25,12 +26,15 @@ namespace Workflow.Faults.HeldForever
 
 open Workflow Workflow.Witness HeldCompletion HeldCompletion.Cases
 
-/-- 13d96646's answer at `held` and the event `e`: the pull request recorded, the completion still held. -/
-def foreverOut (e : Event) : State × List Effect := (PullRequestRules.recorded held e.pullRequest, [])
+/-- `held` as the loader reads it at the event `e`: State.PullRequest is `e`'s pull request (`atPullRequest`). -/
+def heldAt (e : Event) : State := atPullRequest held e.pullRequest.pullRequest
+
+/-- 13d96646's answer at `heldAt e` and the event `e`: the pull request recorded, the completion still held. -/
+def foreverOut (e : Event) : State × List Effect := (PullRequestRules.recorded (heldAt e) e.pullRequest, [])
 
 /-- The plant at the event `e`. -/
 def foreverAt (e : Event) (s : State) (e' : Event) : State × List Effect :=
-  if s = held ∧ e' = e then foreverOut e else step s e'
+  if s = heldAt e ∧ e' = e then foreverOut e else step s e'
 
 /-- #42's merge at `h7` into another issue's branch, and its close without merging at `h7`. -/
 def mergeEvent : Event := merged "h7" true
@@ -39,25 +43,24 @@ def closeEvent : Event := closed "h7"
 def mergedForever : State → Event → State × List Effect := foreverAt mergeEvent
 def closedForever : State → Event → State × List Effect := foreverAt closeEvent
 
-theorem forever_at (e : Event) : foreverAt e held e = foreverOut e := by
+theorem forever_at (e : Event) : foreverAt e (heldAt e) e = foreverOut e := by
   simp only [foreverAt, and_self, ↓reduceIte]
 
-/-- The facts the refutations read, at the event `e`: it is own and names task `a`, at index 0, which does not stand as
-on main and is held at `h2`; the tree does not linger; the pull request is merged or closed, and settled against `h2`;
-the task's work is not on main (LEGION 20:12Z: neither is `a` on main nor did the pull request merge to main); the
-plant's answer is not the refusal, and leaves `a` no next move. -/
+/-- The facts the refutations read, at the event `e`: it is own at `heldAt e` and names task `a`, at index 0, which is
+held at `h2` (judged: implementing, its steps not passed, its implementer's row holding the completion); the tree does
+not linger; the pull request is merged or closed, and settled against `h2`; the task's work is not on main (LEGION
+20:12Z: neither is `a` on main nor did the pull request merge to main); the plant's answer is not the refusal, and
+leaves `a` no next move. -/
 def Facts (e : Event) : Prop :=
-  e.pullRequest.own = true ∧ PullRequestRules.namedTask held e.pullRequest = some 0 ∧
-    ¬ PullRequestRules.StandsOnMain (held.tasks.getD 0 default) ∧
-    PullRequestRules.Judged (held.tasks.getD 0 default) (stepRow held (held.tasks.getD 0 default)) ∧
-    held.lingers = false ∧
+  PullRequestRules.Own (heldAt e) e.pullRequest ∧ PullRequestRules.namedTask (heldAt e) e.pullRequest = some 0 ∧
+    PullRequestRules.Judged ((heldAt e).tasks.getD 0 default) (stepRow (heldAt e) ((heldAt e).tasks.getD 0 default)) ∧
+    (heldAt e).lingers = false ∧
     (e.pullRequest.pullRequest.state = PullRequestMerged ∨ e.pullRequest.pullRequest.state = PullRequestClosed) ∧
-    PullRequestRules.SettledAt e.pullRequest.pullRequest (stepRow held (held.tasks.getD 0 default)).commit ∧
-    ¬ PullRequestRules.WorkOnMain (held.tasks.getD 0 default) e.pullRequest ∧
-    stepsPassed (held.tasks.getD 0 default) = false ∧
-    foreverOut e ≠ PullRequestRules.refused held 300 e.pullRequest 0 (held.tasks.getD 0 default)
-      (stepRow held (held.tasks.getD 0 default)) ∧
-    ¬ HasNextMove (foreverOut e).1 (held.tasks.getD 0 default).id (held.tasks.getD 0 default).«at»
+    PullRequestRules.SettledAt e.pullRequest.pullRequest (stepRow (heldAt e) ((heldAt e).tasks.getD 0 default)).commit ∧
+    ¬ PullRequestRules.WorkOnMain ((heldAt e).tasks.getD 0 default) e.pullRequest ∧
+    foreverOut e ≠ PullRequestRules.refused (heldAt e) 300 e.pullRequest 0 ((heldAt e).tasks.getD 0 default)
+      (stepRow (heldAt e) ((heldAt e).tasks.getD 0 default)) ∧
+    ¬ HasNextMove (foreverOut e).1 ((heldAt e).tasks.getD 0 default).id ((heldAt e).tasks.getD 0 default).«at»
 
 instance (e : Event) : Decidable (Facts e) := by unfold Facts; infer_instance
 
@@ -68,33 +71,30 @@ theorem facts : Facts mergeEvent ∧ Facts closeEvent := by
 theorem refutes_ends_of {e : Event} (he : e = NewPullRequest 300 e.pullRequest) (hf : Facts e) :
     ¬ HoldEndsRule (foreverAt e) := by
   intro h
-  obtain ⟨ho, hn, hM, hJ, hl, hm, hS, hW, hp, hne, -⟩ := hf
-  have hnp : ¬ (stepsPassed (held.tasks.getD 0 default) = true) := by rw [hp]; decide
-  have h1 := h held 300 e.pullRequest 0 ho hn hM hJ hl hm
-  rw [← he, forever_at, RoundRules.ite_t hS, RoundRules.ite_f hnp, RoundRules.ite_f hW] at h1
+  obtain ⟨ho, hn, hJ, hl, hm, hS, hW, hne, -⟩ := hf
+  have h1 := h (heldAt e) 300 e.pullRequest 0 ho hn hJ hl hm
+  rw [← he, forever_at, RoundRules.ite_t hS, RoundRules.ite_f hW] at h1
   exact hne h1
 
 /-- A plant at an event of time 300 whose facts hold is not the rule's answer. -/
 theorem refutes_rule_of {e : Event} (he : e = NewPullRequest 300 e.pullRequest) (hk : e.kind = EventPullRequest)
     (hf : Facts e) : ¬ PullRequestEventRule (foreverAt e) := by
   intro h
-  obtain ⟨ho, hn, hM, hJ, hl, hm, hS, hW, hp, hne, -⟩ := hf
-  have hnp : ¬ (stepsPassed (held.tasks.getD 0 default) = true) := by rw [hp]; decide
-  have hs : step held (NewPullRequest 300 e.pullRequest) =
-      PullRequestRules.refused held 300 e.pullRequest 0 (held.tasks.getD 0 default)
-        (stepRow held (held.tasks.getD 0 default)) := by
-    rw [hold_ends_rule held 300 e.pullRequest 0 ho hn hM hJ hl hm, RoundRules.ite_t hS, RoundRules.ite_f hnp,
-      RoundRules.ite_f hW]
-  have h1 := h held e hk
-  rw [← pull_request_event_rule held e hk, forever_at, he] at h1
+  obtain ⟨ho, hn, hJ, hl, hm, hS, hW, hne, -⟩ := hf
+  have hs : step (heldAt e) (NewPullRequest 300 e.pullRequest) =
+      PullRequestRules.refused (heldAt e) 300 e.pullRequest 0 ((heldAt e).tasks.getD 0 default)
+        (stepRow (heldAt e) ((heldAt e).tasks.getD 0 default)) := by
+    rw [hold_ends_rule (heldAt e) 300 e.pullRequest 0 ho hn hJ hl hm, RoundRules.ite_t hS, RoundRules.ite_f hW]
+  have h1 := h (heldAt e) e hk
+  rw [← pull_request_event_rule (heldAt e) e hk, forever_at, he] at h1
   exact hne (h1.trans hs)
 
 /-- A plant at an event of time 300 whose facts hold leaves the held task no next move. -/
 theorem refutes_next_move_of {e : Event} (he : e = NewPullRequest 300 e.pullRequest) (hf : Facts e) :
     ¬ NextMoveAfterEnd (foreverAt e) := by
   intro h
-  obtain ⟨ho, hn, hM, hJ, hl, -, hS, hW, hp, -, hno⟩ := hf
-  have h1 := h held 300 e.pullRequest 0 ho hn hM hJ hl hp hS hW
+  obtain ⟨ho, hn, hJ, hl, -, hS, hW, -, hno⟩ := hf
+  have h1 := h (heldAt e) 300 e.pullRequest 0 ho hn hJ hl hS hW
   rw [← he, forever_at] at h1
   exact hno h1
 
@@ -109,13 +109,16 @@ theorem refutes_next_move_closed : ¬ NextMoveAfterEnd closedForever := refutes_
 move, and the plant answers with nothing and leaves `a` none; at the merged head `h2` a plant is the copy, which moves
 `a` to place 3. -/
 theorem controls :
-    HasNextMove (step held mergeEvent).1 "a" 2 ∧ ¬ HasNextMove (mergedForever held mergeEvent).1 "a" 2 ∧
-      ((step held mergeEvent).2.getD 0 default).owe.reason = mergedIntoIssueWords ∧ (mergedForever held mergeEvent).2 = [] ∧
-      HasNextMove (step held closeEvent).1 "a" 2 ∧ ¬ HasNextMove (closedForever held closeEvent).1 "a" 2 ∧
-      ((step held closeEvent).2.getD 0 default).owe.reason = closedPullRequestWords "a" (closedAt "h7") ∧
-      (closedForever held closeEvent).2 = [] ∧
-      mergedForever held (merged "h2" true) = step held (merged "h2" true) ∧
-      (step held (merged "h2" true)).1.tasks.map (·.«at») = [3] := by
+    HasNextMove (step (heldAt mergeEvent) mergeEvent).1 "a" 2 ∧
+      ¬ HasNextMove (mergedForever (heldAt mergeEvent) mergeEvent).1 "a" 2 ∧
+      ((step (heldAt mergeEvent) mergeEvent).2.getD 0 default).owe.reason = mergedIntoIssueWords ∧
+      (mergedForever (heldAt mergeEvent) mergeEvent).2 = [] ∧
+      HasNextMove (step (heldAt closeEvent) closeEvent).1 "a" 2 ∧
+      ¬ HasNextMove (closedForever (heldAt closeEvent) closeEvent).1 "a" 2 ∧
+      ((step (heldAt closeEvent) closeEvent).2.getD 0 default).owe.reason = closedPullRequestWords "a" (closedAt "h7") ∧
+      (closedForever (heldAt closeEvent) closeEvent).2 = [] ∧
+      mergedForever (heldAt (merged "h2" true)) (merged "h2" true) = step (heldAt (merged "h2" true)) (merged "h2" true) ∧
+      (step (heldAt (merged "h2" true)) (merged "h2" true)).1.tasks.map (·.«at») = [3] := by
   decide +kernel
 
 /-- info: 'Workflow.Faults.HeldForever.facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
