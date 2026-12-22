@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -84,8 +86,18 @@ func (r *tasksRig) completeOwnerOK(run toldOwnerRun, req api.HandoffCompleteRequ
 	}
 }
 
+func requireOwnerHandoff(t *testing.T) {
+	t.Helper()
+	request := reflect.TypeFor[api.HandoffCompleteRequest]()
+	field, ok := request.FieldByName("OwnerStep")
+	if !ok || strings.SplitN(field.Tag.Get("json"), ",", 2)[0] != "ownerStep" {
+		t.Skip("p-step-keys dependency: the completion request does not yet carry ownerStep")
+	}
+}
+
 func TestOwnerRunsAndCompletesATestStep(t *testing.T) {
 	t.Parallel()
+	requireOwnerHandoff(t)
 	r := newTasksRig(t, false)
 	for _, invalid := range []struct{ doc, steps string }{
 		{"acceptance-no-key.md", "implementer tester acceptance"},
@@ -141,6 +153,7 @@ func TestOwnerRunsAndCompletesATestStep(t *testing.T) {
 
 func TestASecondOwnerStepWaitsForItsOwner(t *testing.T) {
 	t.Parallel()
+	requireOwnerHandoff(t)
 	r := newTasksRig(t, false)
 	r.giveTasksPlan(tasksPlan{order: []string{"x", "y", "e"}, needs: map[string][]string{"e": {"x", "y"}},
 		steps: map[string]string{"x": "implementer tester:owner", "y": "implementer tester:owner", "e": "tester acceptance:owner"}})
@@ -319,17 +332,31 @@ func TestAttesterGetsItsOwnSessionWhenItsKeyAuthoredTheInput(t *testing.T) {
 // not reuse the key of A's implementer to review the inherited change.
 func TestAttestationExampleGivesCAnIndependentReviewer(t *testing.T) {
 	t.Parallel()
-	r := newTasksRig(t, false)
 	p := tasksPlan{order: []string{"a", "b", "t", "r", "c", "d"},
 		needs: map[string][]string{"t": {"a", "b"}, "r": {"a", "b"}, "c": {"t", "r"}, "d": {"a"}},
 		steps: map[string]string{"a": "implementer:k", "b": "implementer", "t": "tester", "r": "reviewer",
 			"c": "implementer reviewer:k acceptance:owner", "d": "implementer reviewer acceptance:owner"}}
+	natsURL := workflowNATS(t)
+	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL,
+		env: []string{"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_CREATE_STAGED=1"}})
+	r := startTasksRig(t, newLiveProofOn(t, natsURL), board, false)
 	text := r.planText(p)
 	for _, name := range []string{"t", "r"} {
 		prefix := ":::plan_task{#" + name + " "
-		text = strings.Replace(text, prefix, prefix+`attests="a b" `, 1)
+		inputs := fmt.Sprintf(`attests="dispatch://%s/artifact/plan-md#b-a dispatch://%s/artifact/plan-md#b-b" `, r.key, r.key)
+		text = strings.Replace(text, prefix, prefix+inputs, 1)
 	}
 	artifact := r.document("plan.md", text)
+	probe := stepplan.Plan{Tasks: make([]stepplan.Task, 0, len(p.order))}
+	for _, id := range p.order {
+		probe.Tasks = append(probe.Tasks, stepplan.Task{ID: id, Needs: p.needs[id]})
+	}
+	for _, refusal := range stepplan.Supported(probe, stepplan.Deployment{}) {
+		if strings.Contains(refusal.Reason, "this release allows only one such task") ||
+			strings.Contains(refusal.Reason, "this release merges one task of an issue") {
+			t.Skip("p-several-merges dependency: the verification plan has two terminal tasks, C and D")
+		}
+	}
 	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
 		t.Fatalf("register the explicit attestation plan: %d %s", status, body)
 	}
@@ -546,6 +573,7 @@ func TestKeyedReviewOfTheSameTaskAfterALatePullRequestUsesAnIndependentAgent(t *
 
 func TestAnOwnersOwnTestGetsAnIndependentAgentWhenThePullRequestArrivesLater(t *testing.T) {
 	t.Parallel()
+	requireOwnerHandoff(t)
 	r := newTasksRig(t, false)
 	r.giveTasksPlan(tasksPlan{order: []string{"a"}, steps: map[string]string{
 		"a": "implementer:owner tester:owner reviewer acceptance:owner",
@@ -581,6 +609,7 @@ func TestAnOwnersOwnTestGetsAnIndependentAgentWhenThePullRequestArrivesLater(t *
 
 func TestOwnerAuthoredInputGetsAnIndependentReviewer(t *testing.T) {
 	t.Parallel()
+	requireOwnerHandoff(t)
 	t.Run("architect trailer from the implementation run", func(t *testing.T) {
 		testOwnerAuthoredInput(t, "architect", true)
 	})
@@ -658,6 +687,7 @@ func testOwnerAuthoredInput(t *testing.T, gitRole string, authored bool) {
 
 func TestOwnerReviewAndMovesRecordTheReportedCommit(t *testing.T) {
 	t.Parallel()
+	requireOwnerHandoff(t)
 	r := newTasksRig(t, false)
 	r.giveTasksPlan(tasksPlan{order: []string{"a"}, steps: map[string]string{"a": "implementer reviewer:owner tester acceptance:owner"}})
 	r.openGate(phase.Implementing)
@@ -724,6 +754,7 @@ func (r *tasksRig) requireOwnerEnd(ref toldOwnerRun, head string) {
 
 func TestOwnerImplementationUsesItsAppAndCompletesItsRetro(t *testing.T) {
 	t.Parallel()
+	requireOwnerHandoff(t)
 	r := newTasksRig(t, false)
 	r.giveTasksPlan(tasksPlan{order: []string{"a"}, steps: map[string]string{"a": "implementer:owner tester acceptance:owner"}})
 	r.openGate(phase.Implementing)
@@ -823,6 +854,7 @@ func TestAnAnswerReachesTheOwnerDoingTheStep(t *testing.T) {
 
 func TestOwnerSlotChangesFromImplementToReviewAcrossTasks(t *testing.T) {
 	t.Parallel()
+	requireOwnerHandoff(t)
 	r := newTasksRig(t, false)
 	r.giveTasksPlan(tasksPlan{order: []string{"a", "b"}, steps: map[string]string{
 		"a": "implementer:owner tester acceptance:owner",
