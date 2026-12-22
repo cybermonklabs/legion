@@ -242,8 +242,8 @@ const projectCopiesLock = `select pg_advisory_xact_lock($1, hashtext($2))`
 
 // copiedAsksLockNamespace is the first key of every copy lock ("COPY"). The two-key form is taken
 // with a namespace of its own by each family of locks that uses it: the copy locks, the owner
-// locks (store.LockOwner, "OWNR"), the owner lock gate (store.OwnerLockGateNamespace, "OWNG"),
-// duty's leases (duty.leaseNamespace, "LOOP"), a conditional edit's admission
+// locks (store.LockOwner, "OWNR"), duty's leases (duty.leaseNamespace, "LOOP"), a conditional
+// edit's admission
 // (conditionalEditQueueLockNamespace), the test hooks (the api package's
 // testHookLockNamespace, "HOOK", taken only under DISPATCH_TEST_HOOKS), a person's marks (the
 // api package's personMarksLockNamespace, "MARK") and the HNSW freeze's backend guard
@@ -271,9 +271,7 @@ const copiedAsksLockNamespace int32 = 0x434F5059
 // project's rank allocation, an agent's artifacts, the migration runner's - whatever the project's
 // name hashes to. Within the two-key space only the copy locks take copiedAsksLockNamespace: the
 // server's other namespaces of it are the owner locks' (store.OwnerLockNamespace), which every
-// writer of an owner's rows takes, the owner lock gate's (store.OwnerLockGateNamespace), which a
-// writer takes shared before its owner lock while no earlier build is in the fleet,
-// internal/dispatch/duty's (duty.leaseNamespace), under which a
+// writer of an owner's rows takes, internal/dispatch/duty's (duty.leaseNamespace), under which a
 // background loop holds the lease that keeps one process at a time running its periodic pass, the
 // test hooks' (the api package's testHookLockNamespace, under DISPATCH_TEST_HOOKS alone), under
 // which each process marks itself as one a hook call must reach, a person's marks' (the api
@@ -288,15 +286,15 @@ const copiedAsksLockNamespace int32 = 0x434F5059
 // second key.
 // They then take turns on their copy bookkeeping and on nothing else, and
 // cannot deadlock: a holder takes the copy lock before any doc_settlements_pending row and before
-// any event append (TestCopyLockComesBeforeEveryPendingRowAndEvent), and an append takes only its
-// event owner's lock and row, which for the holder's appends are the owner lock it took before the
-// copy lock and that owner's row, which no writer takes without that lock, so the transaction
-// waiting on it holds nothing the holder goes on to take. A settlement takes it right after its
-// owner lock and room lock, an answer or a resolution after its owner lock and its read of the ask
-// row. The copy-source read is the next statement, so under READ COMMITTED its snapshot holds
-// every ask a sibling's settlement committed while this one waited, and the ask createAskBlock
-// opens commits in this transaction, which holds the lock until then. A settlement whose blocks
-// all have asks of their own and that retracts none takes none.
+// any event append (the code-rule analyzer copylockorder, internal/lint/copylockorder), and an
+// append takes only its event owner's lock and row, which for the holder's appends are the owner
+// lock it took before the copy lock and that owner's row, which no writer takes without that lock,
+// so the transaction waiting on it holds nothing the holder goes on to take. A settlement takes it
+// right after its owner lock and room lock, an answer or a resolution after its owner lock and its
+// read of the ask row. The copy-source read is the next statement, so under READ COMMITTED its
+// snapshot holds every ask a sibling's settlement committed while this one waited, and the ask
+// createAskBlock opens commits in this transaction, which holds the lock until then. A settlement
+// whose blocks all have asks of their own and that retracts none takes none.
 func lockProjectCopies(ctx context.Context, tx pgx.Tx, owner artifactOwner) error {
 	if owner.IssueKey != nil || owner.Project == "" {
 		return nil
@@ -422,7 +420,7 @@ func owedCopiesOf(ctx context.Context, tx pgx.Tx, ahead *blockWriteReads, docume
 // within one session), and returns, sorted and once each, every other document of each document's
 // owner whose latest version holds the block of one of that document's asks with no ask of its own
 // under that block's id (copiesOf). A document's latest version is read for the block's opener as
-// copyOpenerArgs spells it, from askOpenerMark on. One that quotes the opener elsewhere, in
+// copyOpenerArgs spells it, from pmdoc.WaitingOpeners. One that quotes the opener elsewhere, in
 // code, is settled for nothing.
 // The caller has taken no pending row and appended no event. A copy's settlement waits on the row
 // this marks holding its own owner lock and room lock, which the caller never takes, and deletes
@@ -549,27 +547,13 @@ func copiesStatement(document documentAsks) (string, []any, bool) {
 }
 
 // copyOpenerArgs is what owedCopiesQuery binds for the openers of the ask blocks under blockIDs,
-// as the two lists it pairs by position: the LIKE patterns of each block's opener, and the block's
-// id once for each pattern. A waiting type's opener matches one of its two patterns: the opener
-// mark, the id as pmdoc.TypedBlockIDAttribute writes it, then a space before the next attribute
-// or the closing brace. The last character keeps a longer id from matching.
+// as the two lists it pairs by position: the LIKE patterns of each block's openers
+// (pmdoc.WaitingOpeners), and the block's id once for each pattern.
 func copyOpenerArgs(blockIDs ...string) (ids, patterns []string) {
-	ends := [...]string{` %`, `}%`}
-	waiting := pmdoc.WaitingTypes()
-	prefixes := make([]string, len(waiting))
-	for i, typeName := range waiting {
-		prefixes[i] = "%" + likeLiteral(askOpenerMark(typeName))
-	}
-	count := len(ends) * len(blockIDs) * len(prefixes)
-	ids = make([]string, 0, count)
-	patterns = make([]string, 0, count)
 	for _, blockID := range blockIDs {
-		id := likeLiteral(pmdoc.TypedBlockIDAttribute(blockID))
-		for _, prefix := range prefixes {
-			for _, end := range ends {
-				ids = append(ids, blockID)
-				patterns = append(patterns, prefix+id+end)
-			}
+		for _, opener := range pmdoc.WaitingOpeners(blockID) {
+			ids = append(ids, blockID)
+			patterns = append(patterns, "%"+likeLiteral(opener)+"%")
 		}
 	}
 	return ids, patterns

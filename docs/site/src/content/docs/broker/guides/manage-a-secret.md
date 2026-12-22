@@ -184,7 +184,14 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   labels, so they never collide with a label someone else applies.
 - **`--tier agent`** lets the owner's own sessions use it without asking, and **`--tier human`**
   sends every use to a person for approval. Both flags are required.
-- **`--type`** is optional. Use `github-app` for a GitHub App key, `github-installations` for the
+- **`--type`** is optional. Use `github-app` for a GitHub App key, `github-app-kms` for a GitHub
+  App whose key exists only as a Cloud KMS key version, whose stored value names the App and that
+  version and no key:
+  `{"app_id": "<App id>", "kms_key_version": "projects/<project>/locations/<location>/keyRings/<key ring>/cryptoKeys/<key>/cryptoKeyVersions/<number>"}`
+  ([Concepts](/legion/broker/concepts/#a-github-app-key-in-cloud-kms)), which the broker serves
+  only once the deployment binds the secret to that version in `BROKER_KMS_APP_SECRETS`, an
+  administrator's setting ([Operate](/legion/broker/operate/)),
+  `github-installations` for the
   installation tokens a minter outside the broker stores again every few minutes, which a
   deployment writes and no person types ([Concepts](/legion/broker/concepts/#requests-and-grants)),
   `google-login` for an
@@ -222,7 +229,7 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   legion-envoy-v13.19.0 to the release before v16.0.0 read, and refuse; it stops no later broker
   from before the `type` tag. So once a secret carries a type, the first release that reads
   `type` is the broker's rollback floor: a rollback past it serves the secret's stored key.
-- **`--github-owners`** is required with `--type github-app` or `--type github-installations`, and
+- **`--github-owners`** is required with `--type github-app`, `--type github-app-kms` or `--type github-installations`, and
   refused with any other type. It lists the GitHub accounts the broker hands installation tokens
   over for, separated by spaces, so the
   shell quotes it: `--github-owners "acme-org ada"`. A comma is refused before anything is written.
@@ -817,8 +824,9 @@ Where you must convert, before you store an App key or a Google login:
 - If you cannot read the log, wait at least five minutes after exit 0. That is the pod's own
   reload interval, and the wait is **the right action rather than a guarantee**: the reload is
   another listing read, and a store's listing lags a write by up to five minutes on Secrets
-  Manager and up to six hours on Secret Manager, so on Secret Manager five minutes is not a bound
-  at all. `dispatch://INFRA-375` tracks that
+  Manager and, on Secret Manager, usually by minutes and possibly by a few hours, with no maximum
+  Google states (the broker's Google driver takes six hours as its window), so on Secret Manager
+  five minutes is not a bound at all. `dispatch://INFRA-375` tracks that
   lag and the two ways to close it.
 
 Waiting costs nothing; storing early can hand the raw key to an agent through a process that still

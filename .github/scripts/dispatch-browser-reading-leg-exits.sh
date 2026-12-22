@@ -4,12 +4,10 @@
 # reads apart from a leg whose rows failed.
 #
 # Who runs it: the step "Reading three, the leg exits with no failed row" of
-# .github/workflows/dispatch-browser.yaml's merge job;
-# .github/ci-notes/dispatch-browser.md#why-a-leg-that-exits-red-with-no-failed-row-is-named-apart
-# says why that difference is worth a reading of its own. It takes no argument: it reads
+# .github/workflows/dispatch-browser.yaml's merge job. It takes no argument: it reads
 # $RUNNER_TEMP/jobs.json, which reading one wrote, and the legs' blob reports in
 # $RUNNER_TEMP/selected-blobs/blob-report: an alone leg's is named for the leg, and a shard leg's
-# are its groups', one for each identity (<lane>-shard-<n>) its manifest
+# are its groups', one for each identity (full-shard-<n>) its manifest
 # $RUNNER_TEMP/selected-blobs/rows/shard-<k>.targets names. A shard leg with no manifest, a
 # manifest that names no group or holds a line that is no group's identity, or a group whose
 # report is absent, is named as a leg whose run is unknown, and no file named for the shard leg is
@@ -30,7 +28,7 @@ set -euo pipefail
 
 blobs="$RUNNER_TEMP/selected-blobs/blob-report"
 rows="$RUNNER_TEMP/selected-blobs/rows"
-identity_pattern='^(full|pull-request)-shard-[1-9][0-9]*$'
+identity_pattern='^full-shard-[1-9][0-9]*$'
 jobs="$RUNNER_TEMP/jobs.json"
 unhappy="$RUNNER_TEMP/unhappy-jobs.tsv"
 # The jobs reading one read: this attempt's snapshot of each job of this workflow,

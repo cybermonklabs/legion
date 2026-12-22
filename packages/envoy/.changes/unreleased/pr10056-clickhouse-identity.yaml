@@ -1,0 +1,29 @@
+kind: Added
+body: |-
+  The secrets broker's NATS auth service admits the event store's NATS reader, Redpanda Connect, by
+  ClickHouse's credential: a NATS user JWT signed by the account key `BROKER_NATS_CLICKHOUSE_ISSUER`
+  names, presented as the password of the CONNECT user `clickhouse` (a hub in config mode drops a
+  user JWT sent in the CONNECT's own field, so a credentials file never reaches the auth service).
+  The JWT must name an issue time and an expiry at most 30 days after it and after the broker's
+  clock. The reader is placed in the hub account every other client sits in, with a grant of the
+  info, pull and acknowledgements of its two durables, `clickhouse-notifications` on
+  `ENVOY_NOTIFICATIONS` and `clickhouse-ci` on `ENVOY_CI_EVENTS`, and every reply inbox under
+  `_INBOX.`, since the reader takes no inbox prefix. A value of the setting that is not an account
+  public key, or that is the public key of `BROKER_NATS_ISSUER_SEED_FILE`'s seed, refuses the
+  start, naming the setting and never the value. Changing the setting ends no connection already
+  admitted, and from then every JWT the old key signed is refused: the reader, once it connects
+  again or restarts, is refused until a JWT the new key signed is in its Secret. To revoke a leaked
+  JWT or the old key, take both steps: set the new key and have the deployment's job that mints the
+  reader's JWTs write one the new key signed at once and restart the reader; then end the old JWT's
+  live connections, which stay open until that JWT expires (at most 30 days) unless the hub's
+  servers restart in turn or each connection is kicked.
+  `BROKER_NATS_SERVICES` takes the kind `consumer-age`, a job that reads ClickHouse's durables'
+  infos and the two streams' stored messages, under the inbox prefix `_INBOX_envoy._consumer_age`.
+  A listener whose NATS user holds the session consumers' calls creates `clickhouse-notifications`
+  at start when the stream has none, with all five of its filters, and never updates it: one that
+  differs is logged at WARN, naming each setting, and left as it is. The listener beside
+  envoy-dispatch, an edge listener and a host's listener make no request for it. Nothing creates
+  `clickhouse-ci` yet.
+time: 2026-12-17T08:07:33Z
+custom:
+    Issue: pr10056

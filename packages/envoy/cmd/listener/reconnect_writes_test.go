@@ -83,11 +83,16 @@ func callReconnectRoute(t *testing.T, listener *listenerProcess, path, body stri
 	return answer
 }
 
+// postReconnectRoute makes a call the reconnect rows need to land - a setup registration or claim,
+// a control, a marker - and fails t unless the listener takes it. It is sent again as a deployed
+// client sends it again (postAsTheClientDoes: a 5xx or a 408): the rows judge the calls they make
+// during an outage (callReconnectRoute, reconnectWritesCall), not these, and on a loaded runner a
+// setup registration was refused, most likely by its session consumer call running past its bound,
+// so the row failed before any outage with "/v1/interests/subscribe answered 503
+// {…\"reason\":\"consumer_error\"}, want 200".
 func postReconnectRoute(t *testing.T, listener *listenerProcess, path, body string) {
 	t.Helper()
-	if answer := callReconnectRoute(t, listener, path, body); answer.err != nil || answer.status != http.StatusOK {
-		t.Fatalf("%s answered %s, want 200", path, answer)
-	}
+	postAsTheClientDoes(t, listener.port, path, body, path)
 }
 
 // childDisconnect and childReconnect are the main client's connection lines (bus.Client's

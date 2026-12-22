@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -696,7 +697,7 @@ func wordingParts(parts []string, wording model.TextWording) []string {
 // with its title drawn nowhere; any other as the name the server reads for its target, which the
 // page's batched reference read answers too (referenceTargets, refs.TargetNames,
 // useReferenceLabel). The names are read for person, so a target person may not see is no name,
-// and a document of a project caller, the request's credential, does not read is none either. A
+// and a target of a project caller, the request's credential, does not read is none either. A
 // reference with no name keeps the words written: a party's, one the grammar reads as no target
 // (parseRequestRef), one whose target is gone or has no name, and each past the first
 // referenceTargetsMax distinct ones, the most one read names. Texts that show no reference cost
@@ -818,8 +819,11 @@ func refuseDeletedAskDocument(ctx context.Context, q queryer, documentID string)
 // DocumentID). A document its delete marked is 410 ARTIFACT_DELETED (artifactDeletedError), naming
 // who deleted it and when, before any model call, so nothing of it is defined and no definition is
 // stored. A document named by its id whose project caller, the request's credential, does not read
-// now (callerReads) is 404 ARTIFACT_NOT_FOUND before anything else of it is judged, by the rule
-// withinSeenDocument states.
+// now (unreadAsMissing) is 404 ARTIFACT_NOT_FOUND before anything else of it is judged, by the rule
+// withinSeenDocument states, and an ask the caller does not see by the access package's rule of an
+// ask (readAskSeen, which a caller that sees every row needs no statement for) is 404 NOT_FOUND,
+// the answer of an ask_id no ask has, by the rule withinSeenTarget states, before its record is
+// read: no model is called and nothing is stored.
 func (s *server) defineSubject(ctx context.Context, input defineInput, person, caller model.Actor, words []string) (defineSubject, error) {
 	askID, document := strings.TrimSpace(input.AskID), strings.TrimSpace(input.Document)
 	if (askID == "") == (document == "") {
@@ -832,7 +836,24 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person, c
 		if _, err := uuid.Parse(askID); err != nil {
 			return defineSubject{}, errorf(apicode.DefinitionInput, "ask_id is not an ask's id")
 		}
-		subject, err := reviewer.AskSubject(ctx, s.deps.Store, askID)
+		viewer, err := s.viewerOf(ctx, caller)
+		if err != nil {
+			return defineSubject{}, err
+		}
+		if !viewerSeesEveryRow(viewer) {
+			found, sees, err := readAskSeen(asof.WithoutCut(ctx), s.deps.Store.Pool, askID, viewer)
+			if err != nil {
+				return defineSubject{}, err
+			}
+			if !found || !sees {
+				return defineSubject{}, errorf(apicode.NotFound, "no ask has the id %s", askID)
+			}
+		}
+		project, err := readAskProject(ctx, s.deps.Store.Pool, askID)
+		var subject reviewer.Subject
+		if err == nil {
+			subject, err = reviewer.AskSubject(ctx, s.deps.Store, askID)
+		}
 		if errors.Is(err, pgx.ErrNoRows) {
 			return defineSubject{}, errorf(apicode.NotFound, "no ask has the id %s", askID)
 		}
@@ -843,13 +864,6 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person, c
 			return defineSubject{}, err
 		}
 		subject.Reader = person.ID
-		project, err := readAskProject(ctx, s.deps.Store.Pool, askID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return defineSubject{}, errorf(apicode.NotFound, "no ask has the id %s", askID)
-		}
-		if err != nil {
-			return defineSubject{}, err
-		}
 		rewrites, err := readAskRewrites(ctx, s.deps.Store.Pool, []string{askID})
 		if err != nil {
 			return defineSubject{}, err
@@ -892,12 +906,7 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person, c
 		left join artifact_deletions ad on ad.artifact_id = a.id
 		where a.id = $1::uuid`, document, input.Version).Scan(&kind, &agentOwned, &project, &version, &markdown,
 		&held.Slug, &held.Name, &deletedAt, &deletedBy)
-	if err == nil && project != "" {
-		var reads bool
-		if reads, err = s.callerReads(ctx, caller, project); err == nil && !reads {
-			err = pgx.ErrNoRows
-		}
-	}
+	err = s.unreadAsMissing(ctx, caller, project, err)
 	if err == nil {
 		if held.DeletedAt, held.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
 			return defineSubject{}, fmt.Errorf("decode the actor that deleted document %s: %w", document, err)

@@ -77,7 +77,7 @@ type startupState struct {
 	documentService *docs.Service
 	specForm        api.SpecForm
 	decisionStep    *docs.DecisionStep
-	serviceTokens   *oidc.LazyVerifier
+	serviceTokens   *oidc.VerifierSet
 	embedder        embed.Embedder
 	gitHubCalls     *githubrate.Counter
 	answersLatency  *sessionanswers.Latency
@@ -96,14 +96,15 @@ type startupState struct {
 	wakes       startupWakes
 	registered  atomic.Pointer[processes.Registration]
 
-	recordGitHubRead    githubreads.Recorder
-	gitHubReadCopy      *githubreads.Copy
-	sweeper             *redeliver.Sweeper
-	ciReconcileInterval time.Duration
-	ciInstance          *registeredInstance
-	reconciler          *cireconcile.Reconciler
-	windowRecords       delivery.CIRecords
-	reconcile           *delivery.Reconcile
+	recordGitHubRead       githubreads.Recorder
+	gitHubReadCopy         *githubreads.Copy
+	sweeper                *redeliver.Sweeper
+	ciReconcileInterval    time.Duration
+	ciInstance             *registeredInstance
+	reconciler             *cireconcile.Reconciler
+	windowRecords          delivery.CIRecords
+	windowReconcileRecords delivery.CIRecords
+	reconcile              *delivery.Reconcile
 
 	waitIntakes func()
 	waitFill    func()
@@ -163,4 +164,5 @@ type startupWakes struct {
 	mergeGroupCancel                                  <-chan struct{}
 	deployFanOut                                      <-chan struct{}
 	textVersionsEvents, textVersionsReleased          <-chan struct{}
+	keptCounts                                        <-chan struct{}
 }

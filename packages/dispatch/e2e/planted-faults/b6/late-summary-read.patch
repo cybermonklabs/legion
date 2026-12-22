@@ -1,9 +1,9 @@
 diff --git a/packages/dispatch/web/src/main.tsx b/packages/dispatch/web/src/main.tsx
 --- a/packages/dispatch/web/src/main.tsx
 +++ b/packages/dispatch/web/src/main.tsx
-@@ -21,5 +21,6 @@ import { observeBrowserTimings } from "./lib/browser-timings";
+@@ -24,5 +24,6 @@ import { observeResourceReads } from "./lib/read-observation";
  import { loadRum, readRumConfig } from "./lib/rum";
- import { preloadRouteAt } from "./route-table";
+ import { preloadRoute, routeAt } from "./route-table";
  import "./styles.css";
 +import "./planted-late-summary-read";
  

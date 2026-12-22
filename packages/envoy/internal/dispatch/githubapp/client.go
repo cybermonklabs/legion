@@ -29,6 +29,7 @@ import (
 	"github.com/google/go-github/v93/github"
 	"golang.org/x/sync/singleflight"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -71,7 +72,7 @@ var (
 	// ErrRepositoryUnreadable is GitHub's 403 or 404 on a repository read the installation may
 	// not make, or on a repository or commit it cannot see: the answer the results read takes
 	// as unknown rather than as a commit it placed elsewhere (CheckRepositoryResponse, which
-	// CommitOnBranch, DefaultBranch and delivery's own pull-request reads all classify their
+	// CommitOnBranch, Repository and delivery's own pull-request reads all classify their
 	// answers by).
 	ErrRepositoryUnreadable = errors.New("the GitHub App cannot read the repository")
 )
@@ -90,9 +91,6 @@ const (
 	mediaTypeJSON = "application/vnd.github+json"
 	mediaTypeSHA  = "application/vnd.github.sha"
 )
-
-// commitSHA is the whole of Ref's answer: one full commit SHA, lowercase hex.
-var commitSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // RequestTimeout bounds one API call -- the request and reading its body -- unless the caller's
 // own context ends sooner, which always wins. GitHub terminates a request it has spent about
@@ -478,8 +476,8 @@ func WithRateCounter(counter *githubrate.Counter) Option {
 }
 
 // WithHTTPClient sets the HTTP client every GitHub call is sent through. Without it the client
-// builds one of its own, which is what a deployment does; a test passes one whose transport sees
-// each request's context.
+// builds one of its own on a transport of its own (ownTransport), which is what a deployment does;
+// a test passes one whose transport sees each request's context.
 func WithHTTPClient(httpClient *http.Client) Option {
 	return func(c *Client) { c.http = httpClient }
 }
@@ -663,12 +661,9 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 		base = defaultBase
 	}
 	c := &Client{
-		app:  *app,
-		key:  key,
-		base: strings.TrimSuffix(base, "/"),
-		// No Timeout here: the REST transport and send apply callTimeout to the
-		// call's context. A caller can set a shorter bound on the context it passes.
-		http:           &http.Client{},
+		app:            *app,
+		key:            key,
+		base:           strings.TrimSuffix(base, "/"),
 		now:            time.Now,
 		rateApp:        app.ClientID,
 		limitClock:     clock.Real(),
@@ -682,6 +677,11 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 	for _, option := range options {
 		option(c)
 	}
+	if c.http == nil {
+		// No Timeout here: the REST transport and send apply callTimeout to the
+		// call's context. A caller can set a shorter bound on the context it passes.
+		c.http = &http.Client{Transport: ownTransport()}
+	}
 	if err := c.buildREST(); err != nil {
 		return nil, fmt.Errorf("configure GitHub REST client: %w", err)
 	}
@@ -691,6 +691,21 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 	c.grants = newTTLCache[int64, map[string]string](installationsCacheTTL, nowFunc, c.sharedFetchContext)
 	c.installationRepos = newTTLCache[int64, []string](installationsCacheTTL, nowFunc, c.sharedFetchContext)
 	return c, nil
+}
+
+// ownTransport is the transport of the HTTP client New builds where no WithHTTPClient gives one: a
+// clone of Go's default, whose idle connections nothing else in the process closes.
+// httptest.Server.Close closes those of http.DefaultTransport, and an answer with no body, such as
+// GitHub's redirect of an artifact download, puts its connection back among the idle ones before
+// the request returns, so a close in that gap breaks a request whose answer had come
+// (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md). A default that is
+// no *http.Transport, as testtransport.Install leaves it, no server's Close reaches, and the client
+// sends on it as it is.
+func ownTransport() http.RoundTripper {
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		return base.Clone()
+	}
+	return http.DefaultTransport
 }
 
 // appJWT signs the App-authentication JWT. GitHub accepts the App's client ID
@@ -775,8 +790,8 @@ func (c *Client) installation(ctx context.Context, owner, repo string) (Installa
 	if status == http.StatusNotFound {
 		return Installation{}, fmt.Errorf("%w on %s/%s", ErrNoInstallation, owner, repo)
 	}
-	if status != http.StatusOK {
-		return Installation{}, fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body))
+	if err := checkStatus(status, body); err != nil {
+		return Installation{}, fmt.Errorf("GET %s: %w", ShownBody(target), err)
 	}
 	var payload installationPayload
 	if err := json.Unmarshal(body, &payload); err != nil {
@@ -793,7 +808,7 @@ func (c *Client) installation(ctx context.Context, owner, repo string) (Installa
 // installationID is the ID of the installation covering owner/repo, from the repository cache
 // (repositories) or, past it, an installation lookup.
 func (c *Client) installationID(ctx context.Context, owner, repo string) (int64, error) {
-	return c.repositories.get(ctx, owner+"/"+repo, installationLookupCalls, func(ctx context.Context) (int64, error) {
+	return readInstallation(ctx, c.repositories, owner+"/"+repo, func(ctx context.Context) (int64, error) {
 		installation, err := c.installation(ctx, owner, repo)
 		return installation.ID, err
 	})
@@ -1032,12 +1047,23 @@ func (c *Client) ListInstallationRepositoriesByID(ctx context.Context, installat
 		return nil, ErrNoAppKey
 	}
 	return c.installationRepos.get(ctx, installationID, installationRepositoriesCalls, func(ctx context.Context) ([]string, error) {
-		token, err := c.Token(ctx, installationID)
-		if err != nil {
-			return nil, fmt.Errorf("mint token for installation %d: %w", installationID, err)
-		}
-		return listInstallationRepositories(ctx, c, token)
+		return c.ReadInstallationRepositoriesByID(ctx, installationID)
 	})
+}
+
+// ReadInstallationRepositoriesByID is ListInstallationRepositoriesByID as GitHub answers it now,
+// read past the repository cache and leaving that cache as it was. The merge-state reader resolves
+// a topic's lossy repository spelling from this list once for each trigger it owes, so a cached
+// list taken before a repository was installed or renamed would resolve that trigger without it.
+func (c *Client) ReadInstallationRepositoriesByID(ctx context.Context, installationID int64) ([]string, error) {
+	if c == nil {
+		return nil, ErrNoAppKey
+	}
+	token, err := c.Token(ctx, installationID)
+	if err != nil {
+		return nil, fmt.Errorf("mint token for installation %d: %w", installationID, err)
+	}
+	return listInstallationRepositories(ctx, c, token)
 }
 
 func listInstallationRepositories(ctx context.Context, c *Client, token string) ([]string, error) {
@@ -1124,14 +1150,14 @@ func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag st
 // here and not by send, which notes no limit GitHub answers: GitHub answers a spent GraphQL
 // budget with 200, which no reading of the status alone can see. The limit GraphQLRateLimit reads
 // is noted once recordGraphQLLimit has recorded it, so the cause carries the wait every process
-// now holds. A limit read in a 200 is worded in GitHub's own words, never its body, which is
-// the query's answer (answeredLimit, graphQLLimitWording): the envelope's entries that name the
-// limit, or, for the answer that spends the last point, which carries its data and no error, the
-// headers that name the limit. That data can be a private repository's, and GET /healthz serves
+// now holds. At 200 the pacing error takes its wording from the provider's error entries or
+// headers, never the query's data. A delivered answer can still ask Dispatch to wait, without being
+// a quota refusal. The data can be a private repository's, and GET /healthz serves
 // the cause to whoever reaches it, with no credential, so neither the note nor the error the
 // caller is given carries it, however a loop wraps and notes that error. The caller is given the
 // answer's body as the first result beside the error, and reads the data there if at all.
-// A client without Limits still notes REST-shaped refusals, not GraphQL answer data.
+// Without Limits, the client still notes REST-shaped rate limits and records confirmed quota
+// refusals if quota observation is enabled, without recording a shared hold.
 func (c *Client) GraphQL(ctx context.Context, token string, query string, variables map[string]any) ([]byte, int, http.Header, error) {
 	return c.graphQLAs(ctx, InstallationCredential(token), query, variables, responseLimit)
 }
@@ -1169,9 +1195,19 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 		}
 	}
 	target := c.base + "/graphql"
-	ctx, retainPrice := c.rate.GraphQLReceipt(ctx)
+	ctx, retainAnswer, observeQuota := c.rate.GraphQLReceiptWithQuota(ctx)
 	body, status, header, err := c.send(ctx, installation, target, c.bearer(as), payload, limit)
-	retainPrice(body)
+	pace := err == nil && c.limits != nil
+	var evidence graphQLLimitEvidence
+	if observeQuota || pace {
+		evidence = readGraphQLLimitEvidence(body, pace && status/100 == 2)
+	}
+	refusal := githubrate.NoLimit
+	if observeQuota {
+		// Pacing headers alone do not show that the current query was refused.
+		refusal = evidence.kind
+	}
+	retainAnswer(body, refusal)
 	if err != nil {
 		return body, status, header, err
 	}
@@ -1181,7 +1217,7 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 		}
 		return body, status, header, nil
 	}
-	limited, secondary := graphQLRateLimitAt(status, header, body, c.limitNow())
+	limited, secondary := evidence.pacingLimit(status, header, body, c.limitNow())
 	if limited == nil {
 		return body, status, header, nil
 	}
@@ -1246,7 +1282,7 @@ func (c *Client) recordGraphQLLimit(ctx context.Context, installation string, li
 // list or ID lookup. Only a cold cache asks GitHub for the installation's grant by ID. The mint
 // supplies its JWT so a cold lookup and the mint share one signature.
 func (c *Client) installationGrant(ctx context.Context, id int64, jwt string) (map[string]string, error) {
-	return c.grants.get(ctx, id, installationLookupCalls, func(ctx context.Context) (map[string]string, error) {
+	return readInstallation(ctx, c.grants, id, func(ctx context.Context) (map[string]string, error) {
 		target := c.base + "/app/installations/" + strconv.FormatInt(id, 10)
 		body, status, _, err := c.readREST(ctx, http.MethodGet, target, jwt, restOptions{scope: c.appScope})
 		if err != nil {
@@ -1440,6 +1476,14 @@ func (c *Client) CheckSource(ctx context.Context, owner, repo string) (Source, e
 	return Source{InstallationID: installation.ID, AppSlug: installation.AppSlug}, nil
 }
 
+// AppID is the numeric id of the App this client signs as, 0 where its configuration names none.
+func (c *Client) AppID() int64 {
+	if c == nil {
+		return 0
+	}
+	return c.app.ID
+}
+
 // TokenScope is the shared rate-limit scope of a call made with token: its installation's when
 // this client minted the token, until the next mint after its expiry forgets it, and empty
 // otherwise, since nothing then says whose it is.
@@ -1448,6 +1492,19 @@ func (c *Client) TokenScope(token string) string {
 		return InstallationScope(minted.installation)
 	}
 	return ""
+}
+
+// RegisterInstallationToken makes token, a token of installation that this client did not mint,
+// such as a placeholder a credential broker released for that installation's token, scope its
+// calls as installation's (TokenScope) and count them under it, as a minted token's are, until
+// expires.
+func (c *Client) RegisterInstallationToken(token string, installation int64, expires time.Time) {
+	if c == nil || token == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.rememberTokenLocked(token, installation, expires)
 }
 
 func (c *Client) mintedToken(token string) (mintedToken, bool) {
@@ -1595,7 +1652,7 @@ func noteFailure(ctx context.Context, err error) {
 //
 // Its text carries a body only as StatusText and RateLimitError word one, never at a 2xx status:
 // for a 408, a 5xx or a 401 detail, the bytes the REST transport or send read, and for a limit
-// its Body, or at a 2xx GitHub's wording of the limit (answeredLimit) and never Body. So no
+// its Body, or at a 2xx GitHub's limit wording or headers, never Body. So no
 // failedAnswer has a text that carries a 2xx answer's data.
 //
 // It is not the only note of a limit. A limit github_rate_limits already holds is noted as its own
@@ -1638,7 +1695,7 @@ func limitNoted(method, target string, limited *RateLimitError) *failedAnswer[st
 // which passes through as a read error.
 // It asks for the SHA alone (`Accept: application/vnd.github.sha`), so the
 // commit's file list, which GitHub's JSON answer carries, never counts
-// against responseLimit. An answer that is not one 40-hex SHA is an error,
+// against responseLimit. An answer that is not one whole commit id (commitid.Valid) is an error,
 // never a SHA: a Dir read at it would answer an empty model.
 func (c *Client) Ref(ctx context.Context, token, owner, repo, branch string) (string, error) {
 	if c == nil {
@@ -1657,7 +1714,7 @@ func (c *Client) Ref(ctx context.Context, token, owner, repo, branch string) (st
 		return "", fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body))
 	}
 	sha := strings.TrimSpace(string(body))
-	if !commitSHA.MatchString(sha) {
+	if !commitid.Valid(sha) {
 		return "", fmt.Errorf("commit for %s/%s@%s: GitHub answered no commit SHA (%d bytes)", owner, repo, branch, len(body))
 	}
 	return sha, nil
@@ -1670,7 +1727,7 @@ func (c *Client) Ref(ctx context.Context, token, owner, repo, branch string) (st
 // `HEAD` or `refs/heads/main` would pass it and be stored as the branch, while the exact read
 // answers 404 for every one of them and for a prefix of a branch's name. 404 (no such branch,
 // or a repository GitHub cannot find or the installation cannot see), 409 (an empty repository)
-// and 422 are ErrNoBranch. A 200 naming another ref, or carrying no 40-hex SHA, is ErrNoBranch
+// and 422 are ErrNoBranch. A 200 naming another ref, or carrying no whole commit id, is ErrNoBranch
 // too: GitHub's exact read never answers one, but the check does not trust that it cannot.
 func (c *Client) Branch(ctx context.Context, token, owner, repo, branch string) (string, error) {
 	if c == nil {
@@ -1699,7 +1756,7 @@ func (c *Client) Branch(ctx context.Context, token, owner, repo, branch string) 
 	if err := json.Unmarshal(body, &ref); err != nil {
 		return "", fmt.Errorf("decode branch %s of %s/%s: %w", branch, owner, repo, ShownErr(err))
 	}
-	if ref.Ref != "refs/heads/"+branch || !commitSHA.MatchString(ref.Object.SHA) {
+	if ref.Ref != "refs/heads/"+branch || !commitid.Valid(ref.Object.SHA) {
 		return "", noBranch
 	}
 	return ref.Object.SHA, nil
@@ -1788,26 +1845,55 @@ func (c *Client) Dir(ctx context.Context, token, owner, repo, sha, dir string, k
 
 // CommitTree reads the root tree of a commit.
 func (c *Client) CommitTree(ctx context.Context, token, owner, repo, sha string) (string, error) {
+	commit, err := c.GitCommit(ctx, token, owner, repo, sha)
+	return commit.Tree, err
+}
+
+// GitCommit is a commit's root tree, its parents and its committer date, as GitHub's git data
+// names them; CommittedAt is zero where GitHub answered no date, or one that is no RFC 3339 time.
+type GitCommit struct {
+	Tree        string
+	Parents     []string
+	CommittedAt time.Time
+}
+
+// GitCommit reads the root tree, the parents and the committer date of a commit (`GET /repos/{owner}/{repo}/git/commits/{sha}`).
+func (c *Client) GitCommit(ctx context.Context, token, owner, repo, sha string) (GitCommit, error) {
 	if c == nil {
-		return "", ErrNoAppKey
+		return GitCommit{}, ErrNoAppKey
 	}
 	body, _, err := c.readRepositoryJSON(ctx, token, RepoPath(owner, repo)+"/git/commits/"+url.PathEscape(sha), owner+"/"+repo)
 	if err != nil {
-		return "", err
+		return GitCommit{}, err
 	}
 	var commit struct {
 		SHA  string `json:"sha"`
 		Tree struct {
 			SHA string `json:"sha"`
 		} `json:"tree"`
+		Parents []struct {
+			SHA string `json:"sha"`
+		} `json:"parents"`
+		Committer struct {
+			Date string `json:"date"`
+		} `json:"committer"`
 	}
 	if err := json.Unmarshal(body, &commit); err != nil {
-		return "", fmt.Errorf("decode commit tree: %w", err)
+		return GitCommit{}, fmt.Errorf("decode commit tree: %w", err)
 	}
-	if commit.SHA != sha || !commitSHA.MatchString(commit.Tree.SHA) {
-		return "", fmt.Errorf("commit %s: GitHub answered another commit or no whole root tree", sha)
+	if commit.SHA != sha || !commitid.Valid(commit.Tree.SHA) {
+		return GitCommit{}, fmt.Errorf("commit %s: GitHub answered another commit or no whole root tree", sha)
 	}
-	return commit.Tree.SHA, nil
+	// A date that is no RFC 3339 time parses as the zero time, so the commit then has no date.
+	committed, _ := time.Parse(time.RFC3339, commit.Committer.Date)
+	answer := GitCommit{Tree: commit.Tree.SHA, Parents: make([]string, len(commit.Parents)), CommittedAt: committed.UTC()}
+	for i, p := range commit.Parents {
+		if !commitid.Valid(p.SHA) {
+			return GitCommit{}, fmt.Errorf("commit %s: GitHub answered a parent that is no whole commit", sha)
+		}
+		answer.Parents[i] = p.SHA
+	}
+	return answer, nil
 }
 
 // DirFiles reads every file of a Dir listing (one blob read each, base64),

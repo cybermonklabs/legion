@@ -1,4 +1,5 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 
 # Job test-arm64: the package's test script (`bun run test`).
 bun_test(
@@ -13,6 +14,7 @@ bun_test(
         "//packages/contracts:srcs",
         "//packages/test-fixtures:srcs",
         # The Go corpora its tests hold the client to, read by relative path.
+        "//packages/envoy/cmd/cipher:testdata/settings-file-keys.json",
         "//packages/envoy/internal/cipher/api:testdata/unreadable-key-set-answers.json",
         "//packages/envoy/internal/cipher/oauth:testdata/refusal-codes.json",
         "//packages/envoy/internal/cipher/oauth:testdata/refusal-descriptions.json",
@@ -66,30 +68,15 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+# //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in
+# this directory holds this one (bazel/bun/defs.bzl).
 exports_files(
     [
         "ARCHITECTURE.md",
         "package.json",
     ],
-    visibility = ["//:__pkg__"],
-)
-
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
     visibility = ["//visibility:public"],
 )
 
-# The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
-# under this directory.
-# keep
-filegroup(
-    name = "tree",
-    srcs = [
-        ":all_files",
-    ],
-    visibility = ["//visibility:public"],
-)
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
@@ -207,14 +208,8 @@ type Options struct {
 	Decisions *RouteDecisions
 	// Log receives what the routes decide; nil is slog.Default().
 	Log *slog.Logger
-	// Tokens mints the GitHub App leases credential routes return after redeeming a grant, and
-	// answers the owners each App is installed on, which the controller's gh bundle holds one
-	// directory per owner of a project repository of (appauth.Source, appauth.ControllerCredential).
+	// Tokens mints GitHub App leases and answers which owners each App is installed on.
 	Tokens appauth.Source
-	// ProjectRepositories is the repositories of the project's live issue records (daemon's
-	// repositories.liveRepositories), the repositories the controller's gh bundle names
-	// (appauth.ControllerCredential). Nil names none, which leaves the controller no GitHub owner.
-	ProjectRepositories func() []ghrepo.Repository
 	// Served is whether both role Apps answered installed on a repository (daemon's
 	// repositories.servesRepository), the one question the rename rule asks of a repository: the
 	// controller's gh bundle holds a directory for each owner a configured rename moved a served
@@ -364,6 +359,11 @@ type Options struct {
 	// or a close the workflow refuses writes nothing there. Nil, a server built with no workflow,
 	// judges nothing before the write, and the fact's own handlers decide.
 	Acceptance AcceptanceJudge
+	// Completions is the workflow core's runner, which decides what a phase worker's completion
+	// advances (workflowcore.Completion): the completion route applies the completion through it
+	// ahead of Handlers. Nil, a server built with no workflow, applies the completion through
+	// Handlers alone.
+	Completions workflowcore.CompletionRunner
 	// IssueLocks is the daemon's one coordination of the writers of an issue's Dispatch status
 	// (issuelock.Locks), which the outbox's status rows and the status repair share: sign_off and
 	// close_root hold their issue's lock from their read of Dispatch until their fact commits and
@@ -482,8 +482,6 @@ type server struct {
 	// grant the replaced registration authorised is never recorded after the mint revoked them.
 	controllerMu sync.Mutex
 	tokens       appauth.Source
-	// projectRepositories is Options.ProjectRepositories.
-	projectRepositories func() []ghrepo.Repository
 	// served is Options.Served, never nil here: NewServer serves no repository where the caller
 	// hands none.
 	served func(ghrepo.Repository) bool
@@ -537,8 +535,13 @@ type server struct {
 	acceptanceRetryWait time.Duration
 	// acceptance is Options.Acceptance, nil for a server built with no workflow.
 	acceptance AcceptanceJudge
+	// completions is Options.Completions, nil for a server built with no workflow.
+	completions workflowcore.CompletionRunner
 	// issueLocks is Options.IssueLocks, or a set of the server's own where none was given.
 	issueLocks *issuelock.Locks
+	// reviewSubmissions serializes all submissions to one repository and pull request. Requests
+	// with different keys must not race while identifying a lost create.
+	reviewSubmissions issuelock.Locks
 	// pause is Options.Pause, nil for a daemon with no workflow.
 	pause PauseService
 	// p0BoundConfigured is Options.P0BoundConfigured.
@@ -618,7 +621,6 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		noPluginInstall:          opts.NoPluginInstall,
 		backend:                  opts.Backend,
 		tokens:                   opts.Tokens,
-		projectRepositories:      opts.ProjectRepositories,
 		served:                   served,
 		renames:                  opts.RepositoryRenames,
 		serving:                  serving,
@@ -650,6 +652,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		statusWriteRead:          opts.StatusWriteRead,
 		acceptanceRetryWait:      cmp.Or(opts.AcceptanceRetryWait, time.Second),
 		acceptance:               opts.Acceptance,
+		completions:              opts.Completions,
 		issueLocks:               cmp.Or(opts.IssueLocks, &issuelock.Locks{}),
 		pause:                    opts.Pause,
 		p0BoundConfigured:        opts.P0BoundConfigured,
@@ -772,6 +775,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/controller/github-credential", s.controllerGitHubCredential},
 		{"POST /legion/v1/controller/notice", s.controllerNoticeRead},
 		{"POST /legion/v1/handoff/complete", s.handoffComplete},
+		{"POST /legion/v1/reviews/submit", s.submitReview},
 		{"POST /legion/v1/issues/status", s.issueStatus},
 		{"POST /legion/v1/issues/pod-update", s.issuePodUpdate},
 		{"POST /legion/v1/claims/fresh-session", s.claimFreshSession},

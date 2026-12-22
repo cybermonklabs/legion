@@ -135,6 +135,21 @@ func requireNoCIStamp(t *testing.T, what string, response *httptest.ResponseReco
 	}
 }
 
+// TestCIVerificationReadsTheStampOfASHA256Head: GitHub names the head of a pull request in a
+// SHA-256 repository in 64 lowercase hex digits (commitid.Valid), and the read answers the stamp of
+// such a head's record as it answers a 40-digit head's. It fails where the read takes 40 digits
+// alone, which answers 400 before any record is read.
+func TestCIVerificationReadsTheStampOfASHA256Head(t *testing.T) {
+	t.Parallel()
+	rig := newCIVerificationRig(t, testServerOptions{})
+	head := ciVerificationHead()
+	head.SHA = strings.Repeat("c7", 32)
+	rig.put(t, head)
+	for _, version := range []string{"v1", "v2"} {
+		requireCIStamp(t, rig.read(t, version, rig.issue, head), "18446744073709551615", "9007199254740993")
+	}
+}
+
 func TestCIVerificationReturnsExactDecimalStamps(t *testing.T) {
 	t.Parallel()
 	rig := newCIVerificationRig(t, testServerOptions{})
