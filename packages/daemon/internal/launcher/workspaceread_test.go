@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -76,8 +77,9 @@ func useContainedWorkspaceRead(t *testing.T) string {
 // launcher clones it into namespaces of its own, and it reads what it would have been given on the
 // command line from its environment. It exits rather than returning, so nothing of the test
 // framework is written on the standard output its answer goes down.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestWorkspaceReadHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	body := os.Getenv(workspaceReadEnv)
 	if body == "" {
 		return
@@ -112,10 +114,50 @@ func newReadFixture(t *testing.T, root, home string) readFixture {
 	return readFixture{root: root, clone: clone, ws: ws, run: run}
 }
 
+// The read stages each revision set it takes from a file in its own home, never in the temporary
+// directory a role's namespace covers with a small filesystem. One side head the clone made has
+// every such command of each scope run: the ordinary read's side heads' evolution log, its query
+// of origin at their making, its work list and that list's heads(), and the all-head read's work
+// list and heads().
+func TestTheWorkspaceReadStagesRevsetsInItsOwnHome(t *testing.T) {
+	t.Parallel()
+	requireAllHeadsGit(t)
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f := newReadFixture(t, root, home)
+	f.run.Run(f.clone, "jj", "new", "--no-edit", "--ignore-working-copy", "-R", f.clone, "main", "-m", "a side head")
+	var files int
+	start := func(cmd *exec.Cmd) (func(), error) {
+		if i := slices.Index(cmd.Args, "--config-file"); i >= 0 {
+			files++
+			if path := cmd.Args[i+1]; filepath.Dir(path) != home {
+				return nil, fmt.Errorf("revset file %q is outside the read home %q", path, home)
+			}
+		}
+		return procgroup.NoReaper(cmd)
+	}
+	for _, scope := range []struct {
+		allHeads bool
+		files    int
+	}{{allHeads: false, files: 4}, {allHeads: true, files: 2}} {
+		files = 0
+		if _, _, _, err := readWith(t.Context(), start, f.ws, "LEGION-208", home, time.Minute, scope.allHeads, nil); err != nil {
+			t.Fatal(err)
+		}
+		if files != scope.files {
+			t.Fatalf("the read with allHeads %t named a --config-file in %d commands, want %d", scope.allHeads, files, scope.files)
+		}
+	}
+}
+
 // The contained pause read finds an unpublished archive head that the ordinary read omits.
 // An ordinary child reply cannot satisfy a read that requires every head.
+//
+//nolint:paralleltest // it writes the package variable workspaceReadLaunch.
 func TestTheContainedWorkspaceReadKeepsAnUnpublishedHead(t *testing.T) {
-	// Not parallel: it writes the package variable workspaceReadLaunch.
 	requireAllHeadsGit(t)
 	requireRoleNamespaces(t)
 	tmp := useContainedWorkspaceRead(t)
@@ -167,8 +209,9 @@ func TestTheContainedWorkspaceReadKeepsAnUnpublishedHead(t *testing.T) {
 // no head, each answers H. A launcher whose read's command line drops the heads, the hook the
 // read's process is started through, answers H though the daemon named it: the pod would be kept
 // for ever.
+//
+//nolint:paralleltest // it writes the package variable workspaceReadLaunch.
 func TestTheContainedWorkspaceReadLeavesOutTheMergedHeads(t *testing.T) {
-	// Not parallel: it writes the package variable workspaceReadLaunch.
 	requireAllHeadsGit(t)
 	requireRoleNamespaces(t)
 	useContainedWorkspaceRead(t)
