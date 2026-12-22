@@ -774,7 +774,9 @@ func TestEveryWriteAppendsOnlyTuples(t *testing.T) {
 
 // The two tables are the priority's node and tuple tables under another name: the same columns
 // with the same types, nullability and defaults, the same primary keys, and the same three read
-// indexes. Both sets of tables use graphstore's vocabulary.
+// indexes. Both sets of tables use graphstore's vocabulary. An index the boot builds after its
+// migrations (store.SearchIndexes), the workflow day read's store.WorkflowTuplesAtIndex among them,
+// serves a read of the table's own and is no part of the shape.
 func TestTheTablesAreThePriorityShape(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	for _, pair := range [][2]string{{"priority_nodes", "workflow_nodes"}, {"priority_tuples", "workflow_tuples"}} {
@@ -1057,7 +1059,8 @@ func wholeLog(t *testing.T, pool *store.Pool) []loggedTuple {
 }
 
 // shape is one table's columns and indexes as the catalogue holds them, each written with the
-// table's own prefix taken out, so two tables of one shape under two names compare equal.
+// table's own prefix taken out, so two tables of one shape under two names compare equal. The
+// indexes leave out those the boot builds after its migrations (store.SearchIndexes).
 type shape struct {
 	columns []string
 	indexes []string
@@ -1067,8 +1070,12 @@ func tableShape(t *testing.T, pool *store.Pool, table string) shape {
 	t.Helper()
 	ctx := context.Background()
 	prefix, _, _ := strings.Cut(table, "_")
-	read := func(query string) []string {
-		rows, err := pool.Query(ctx, query, table)
+	var afterBoot []string
+	for _, index := range store.SearchIndexes() {
+		afterBoot = append(afterBoot, index.Name)
+	}
+	read := func(query string, args ...any) []string {
+		rows, err := pool.Query(ctx, query, append([]any{table}, args...)...)
 		if err != nil {
 			t.Fatalf("read the shape of %s: %v", table, err)
 		}
@@ -1090,9 +1097,9 @@ func tableShape(t *testing.T, pool *store.Pool, table string) shape {
 		`),
 		indexes: read(`
 			select indexdef from pg_indexes
-			where schemaname = 'public' and tablename = $1
+			where schemaname = 'public' and tablename = $1 and indexname <> all($2::text[])
 			order by indexname
-		`),
+		`, afterBoot),
 	}
 }
 

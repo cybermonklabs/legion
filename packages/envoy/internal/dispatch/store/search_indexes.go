@@ -48,7 +48,7 @@ type SearchIndex struct {
 	Statement string
 }
 
-// searchIndexes are the seventeen indexes, in the order BuildSearchIndexes builds them, which is the
+// searchIndexes are the eighteen indexes, in the order BuildSearchIndexes builds them, which is the
 // order a search of the present gets them back in while they build: each step makes the search it
 // answers fuller (api's searchBM25ReadSQL reads each one only once it is valid), and the cheapest
 // steps come first. The btree index of each kind's newest items, seconds to build, so a query of
@@ -147,6 +147,13 @@ type SearchIndex struct {
 // While one of them is not valid, the capped read reads each arm's first matches in the order of
 // the GIN indexes the exact statement reads instead (api's searchAsOfCapped).
 //
+// Then workflow_tuples_at, the btree of each workflow tuple's time, through which the day read of
+// GET /api/v2/workflow-changes reads its day (api's workflowChangesStatement): the tuples are
+// written in time order, so a day's are a run of the heap's pages, where without the index the read
+// scans every tuple. Measured cold at production's size, 1,644,324 tuples and 124,212 on the busiest
+// day, that read took 0.99 to 1.09 s with no index and 0.42 to 0.45 s through it, and the index
+// built concurrently in 455 ms. No search reads it, and until it is valid the day read scans.
+//
 // The last two are the seek indexes of an owner repair's batches (meaning_vectors_repair_owner_batch,
 // migration 20261220161500), which read an owner's next copies or windows after the batch's cursor
 // in id order: meaning_vectors_default_owner_seek, the default partition's, which the delete phase
@@ -211,6 +218,8 @@ var searchIndexes = []SearchIndex{
     on search_text_versions (project_key, kind, started_at);`},
 	{SearchDocumentsNewestIndex, "document_search", `create index concurrently if not exists document_search_created_at
     on document_search (created_at);`},
+	{WorkflowTuplesAtIndex, "workflow_tuples", `create index concurrently if not exists workflow_tuples_at
+    on workflow_tuples (at);`},
 	{MeaningVectorsDefaultOwnerSeekIndex, "meaning_vectors_default", `create index concurrently if not exists meaning_vectors_default_owner_seek
     on meaning_vectors_default (kind, owner_id, id);`},
 	{EmbeddingsWindowOwnerSeekIndex, "embeddings", `create index concurrently if not exists embeddings_window_owner_seek
@@ -221,12 +230,14 @@ var searchIndexes = []SearchIndex{
 // The three indexes the capped read of a search at a past time reads, newest first (api's
 // searchAsOfCappedQuery): each kind's versions of every project by the time each started, each
 // kind's versions of one project so, and every document by the time its newest version was made;
-// then the two seek indexes of an owner repair's batches; and the index of each post's project and
-// vector the related-item check reads.
+// the index of each workflow tuple's time the workflow day read reads; then the two seek indexes of
+// an owner repair's batches; and the index of each post's project and vector the related-item check
+// reads.
 const (
 	SearchTextVersionsNewestIndex        = "search_text_versions_kind_started"
 	SearchTextVersionsProjectNewestIndex = "search_text_versions_project_kind_started"
 	SearchDocumentsNewestIndex           = "document_search_created_at"
+	WorkflowTuplesAtIndex                = "workflow_tuples_at"
 	MeaningVectorsDefaultOwnerSeekIndex  = "meaning_vectors_default_owner_seek"
 	EmbeddingsWindowOwnerSeekIndex       = "embeddings_window_owner_seek"
 	SearchItemsPostSearchIndex           = "search_items_post_search"
