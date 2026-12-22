@@ -554,7 +554,7 @@ func TestARemovalReachesTheFreshSessionOfTheMergersLaunchWhileTheOldSessionHolds
 // row ends, the issue stands in merging again, where the ask is owed once more: the test seeds the
 // issue there (seedIssueAt) rather than moving it through the engine, and a move
 // through the engine would send nothing for this claim, since a failed claim reads as launch 0 at
-// the move (askMergerAtEntry). The operator's retry relaunches the merger, whose new launch comes
+// the move. The operator's retry relaunches the merger, whose new launch comes
 // ready while the row is still queued and sends nothing. The end reads the ask's owing again
 // under the fact lock, so the merger's new launch is told the ask once.
 func TestAMergersAskOwedAgainBeforeItsRowEndsReachesItsNewLaunch(t *testing.T) {
