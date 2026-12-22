@@ -249,7 +249,10 @@ func recordRowOf(phases []record.PhaseRow, issue string, l line, at int64, role 
 // TakenMerge, its witness that its work is on main, is marked first, in the apply that writes the
 // step, so a failed apply keeps no mark and the next Load reads it back (record.KeepTakenMerge,
 // which fails a task's second witness on the generation); the mark is the generation's, keyed by
-// the task's id, so the one task of a run with no plan rows keeps its witness too. Any other
+// the task's id, so the one task of a run with no plan rows keeps its witness too. A rise of the
+// task's WasOnMain, that its work was on main by a fact the core has since dropped, marks its row
+// (record.Store.MarkWasOnMain), which no write clears; the task of a run with no plan rows has no
+// row to mark, and keeps none. Any other
 // release of a task held before its retro for its children (the settle's releaseHeldRetro: held for
 // them, then running or verifying at the same place) writes the task free of its hold here, and
 // leaves the rest of the release, the issue's status and write among it, to the carrier of its start
@@ -269,6 +272,11 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		l, ok := lineOf(lines, task.ID)
 		if !ok || !l.planned {
 			continue
+		}
+		if task.WasOnMain && !before.WasOnMain {
+			if err := c.store.MarkWasOnMain(ctx, tx, l.task.ID); err != nil {
+				return "", err
+			}
 		}
 		// Each rise of the task's count of returns is one return, counted once (Engine.RecordPass: the
 		// pass and its phase pair, and the deployment's hooks that count it), a return to the place it

@@ -1237,6 +1237,10 @@ type Store interface {
 	// KeepStartedBase writes the base task's pull request started on (PlanTask.StartedBase) where
 	// it keeps none; a task the plan does not hold is refused, naming it.
 	KeepStartedBase(ctx context.Context, tx pgx.Tx, task TaskID, base string) error
+	// MarkWasOnMain marks task as one whose work was on main by a fact the workflow core has since
+	// dropped (PlanTask.WasOnMain), which stays while the row does; a task the plan does not hold is
+	// refused, naming it.
+	MarkWasOnMain(ctx context.Context, tx pgx.Tx, task TaskID) error
 	// DeletePlan deletes the plan of issue at generation from its four tables.
 	DeletePlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 	// DeleteTasks deletes each of tasks, waiting or stopped, with its steps, and gives back the

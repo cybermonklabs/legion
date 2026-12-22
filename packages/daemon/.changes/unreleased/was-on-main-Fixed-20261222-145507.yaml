@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+  A task whose work was on main no longer returns once the fact that showed it falls. On a plan
+  that attests, a pass of the task at a new head drops the fact that its passed head is on main, so
+  a move back or a failure could return work that was on main. The workflow core now keeps that the
+  task's work was on main where it drops that fact (`plan_tasks.was_on_main`, which no write
+  clears), and the move back and both `FAILED_INPUTS_ON_MAIN` refusals read it. The migration
+  `20261222144901` adds the column; its way back is in its header.
+time: 2026-12-22T14:55:07Z
+custom:
+    Issue: INFRA-3570

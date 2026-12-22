@@ -358,6 +358,7 @@ go_test(
         "verifying_beneath_test.go",
         "waiting_line_parts_test.go",
         "waiting_line_priority_test.go",
+        "was_on_main_test.go",
         "worker_claim_test.go",
         "workspace_no_reader_test.go",
         "write_issue_fixture_test.go",

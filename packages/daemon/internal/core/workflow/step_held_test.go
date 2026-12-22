@@ -236,8 +236,9 @@ func TestAPassedTasksOpenPullRequestMovesAndTellsNothing(t *testing.T) {
 // head is the passed head it was computed at, as a pass at a new head does (the copy's applyOnMain).
 // Task a holds its completion at h2, and a person merged its passed head h0 to main outside its own
 // pull request. That pull request merged to main at h1 ends the hold at passed head h1, which the
-// loader never read, so the fact falls. The control: the pull request closed without merging ends
-// the hold at h0, the head on main the fact was computed at, where it stays.
+// loader never read, so the fact falls, and a keeps that its work was on main (WasOnMain). The
+// control: the pull request closed without merging ends the hold at h0, the head on main the fact
+// was computed at, where it stays and nothing fell.
 func TestAHoldEndedOnMainKeepsTheOnMainFactOnlyAtItsHead(t *testing.T) {
 	t.Parallel()
 	start := with(held(), func(s *State) { s.Tasks[0].PassedHead, s.Tasks[0].PassedHeadOnMain = "h0", true })
@@ -255,9 +256,9 @@ func TestAHoldEndedOnMainKeepsTheOnMainFactOnlyAtItsHead(t *testing.T) {
 		{"closed without merging", closed, "h0", true},
 	} {
 		got, effects := Step(start, pullRequestAt(300, c.pr, true))
-		if a := got.Tasks[0]; a.At != 3 || a.PassedHead != c.head || a.PassedHeadOnMain != c.onMain {
-			t.Errorf("%s, task a is at %d with passed head %q and PassedHeadOnMain %v; want it at 3, its passed head %s, PassedHeadOnMain %v",
-				c.name, a.At, a.PassedHead, a.PassedHeadOnMain, c.head, c.onMain)
+		if a := got.Tasks[0]; a.At != 3 || a.PassedHead != c.head || a.PassedHeadOnMain != c.onMain || a.WasOnMain == c.onMain {
+			t.Errorf("%s, task a is at %d with passed head %q, PassedHeadOnMain %v and WasOnMain %v; want it at 3, its passed head %s, PassedHeadOnMain %v, WasOnMain %v",
+				c.name, a.At, a.PassedHead, a.PassedHeadOnMain, a.WasOnMain, c.head, c.onMain, !c.onMain)
 		}
 		// The end of the hold as work on main (applyOnMain) carries the implementer's report, its
 		// record among it, to the step it moves the task to.
