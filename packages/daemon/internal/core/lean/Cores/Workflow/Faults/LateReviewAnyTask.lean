@@ -5,7 +5,7 @@ import Cores.Workflow.CaseRules
 
 The copy's `lateReviewReport` before LEGION's ruling of 2026-12-15 (18:57Z): it tested the reviewer's run and row by
 place and role only, not by task. Where T's line gives the reviewer no place, `report` takes `entry` from the reviewer's
-runs of every task (doc.go:471-473), so another task's reviewer run and row at T's place number made a report on T a
+runs of every task (doc.go:472-474), so another task's reviewer run and row at T's place number made a report on T a
 late review. doc.go rule 14b (doc.go:490-494) reads "the reviewer's run of T's place" and T's row "of that place".
 
 `refutes` takes `LateCase` of `CaseRules`: the reading planted here judges the reviewer's pass on task `a` a late review
