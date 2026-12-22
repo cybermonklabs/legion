@@ -88,8 +88,7 @@ KUBECONFIG=<kubeconfig> scripts/e2e/dispatch-browser-timing/drive.sh \
 - `--fixed` and `--base` are the two builds compared.
 
 - `--specs` is the commit whose browser rows, harness and server binaries run every case (default `--fixed`): it must hold `selection-in-view-cost.e2e.ts`, `block-places.e2e.ts` and `big-document.ts`.
-- `--image` supplies the browser runtime image to both Jobs.
-  Use the digest of the image for the browser harness at `--specs`.
+- `--image` supplies the browser runtime image from the harness at `--specs` to both Jobs.
 
 To measure a merged change, `--fixed` and `--specs` are the commit that holds the merge, and `--base` is the merge's first parent.
 A `--fixed` build that publishes no placement reports reads `no reading` on the two profiled verdicts.
