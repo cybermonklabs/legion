@@ -201,7 +201,8 @@ The App's own installation lookups and token mints use the separate `app` scope.
 A hold that covers a results read of the repository or a commit's pull requests makes discovery fail:
 each check it could change reads `unknown` for `read_failed`, never another commit (`GET /api/v1/issues/{key}/results`, described in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
 A failed read of the repository holds no later read off GitHub, so the next read asks again.
-A writer's failed ask of a commit's pull requests ends its claim failed. Until the claim's five minutes end (`delivery.CommitPullReadStaleAfter`), a read of that commit asks GitHub nothing and reads its discovery as failed.
+A writer's failed ask of a commit's pull requests ends its claim failed.
+Until the claim's five minutes end (`delivery.CommitPullReadStaleAfter`), a read of that commit asks GitHub nothing and reads its discovery as failed.
 A check CI proves answers `unread` (`github_unreadable`).
 The CI reconcile's pass ends at a limit on the installation and leaves the installation's heads at a window's hold ([CI reconcile](/legion/dispatch/server/ci-reconcile/)).
 A delivery reconcile step is refused when its call is covered by a hold.

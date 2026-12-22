@@ -319,7 +319,7 @@ func TestTwoProcessesHoldOnlyTheRefusedWindowAndNameEveryWindow(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
 	// The binary, the database and NATS come first, so the windows' resets count from a moment
 	// that leaves the processes' start alone to fit before X's last minute.
-	cmdtest.Build(t, "envoy-dispatch")
+	cmdtest.Build(t, "envoy-dispatch", serverTag)
 	pair := newPair(t)
 	start := time.Now().Truncate(time.Second)
 	xReset, yReset := start.Add(windowXResetsAfter), start.Add(windowYResetsAfter)

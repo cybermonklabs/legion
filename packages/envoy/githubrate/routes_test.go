@@ -388,6 +388,7 @@ func TestOnlyACallsFinalPrimaryAnswerTeachesItsRoute(t *testing.T) {
 	}
 	secondary := `{"message":"You have exceeded a secondary rate limit."}`
 	primary := `{"message":"API rate limit exceeded for installation ID 77."}`
+	overPeek := primary + strings.Repeat(" ", (64<<10)+1-len(primary))
 
 	getAs(t, t.Context(), client, github.URL+"/repos/acme/web/issues/1?"+answering(githubrate.Core, 5, x), "ghs_77")
 	learned("an answer that names X", x)
@@ -402,6 +403,7 @@ func TestOnlyACallsFinalPrimaryAnswerTeachesItsRoute(t *testing.T) {
 		{"a 200 with no used count and no requests remaining that names Y", t.Context(), github.URL + "/repos/acme/web/issues/1?" + answering(githubrate.Core, -1, y, "remaining", "0"), "ghs_77"},
 		{"a secondary limit's refusal that names Y", t.Context(), github.URL + "/repos/acme/web/issues/1?" + answering(githubrate.Core, -1, y, "status", "403", "remaining", "0", "body", secondary), "ghs_77"},
 		{"a secondary limit's refusal with a used count that names Y", t.Context(), github.URL + "/repos/acme/web/issues/1?" + answering(githubrate.Core, 9, y, "status", "403", "remaining", "12", "body", secondary), "ghs_77"},
+		{"a primary refusal whose body exceeds the 64 KiB peek", t.Context(), github.URL + "/repos/acme/web/issues/1?" + answering(githubrate.Core, 9, y, "status", "403", "remaining", "0", "body", overPeek), "ghs_77"},
 		{"a refusal with no requests remaining and a used count, cut short before its wording, that names Y", t.Context(), github.URL + "/repos/acme/web/issues/1?" + answering(githubrate.Core, 9, y, "status", "403", "remaining", "0", "body", secondary[:24], "cut", "1"), "ghs_77"},
 		{"a redirect that names Y to an answer that names none", asked, github.URL + "/repos/acme/old/issues/1?" + answering(githubrate.Core, 7, y, "status", "301", "location", "/repositories/9/issues/1"), "ghs_77"},
 		{"an answer that names Y to a call with no credential", asked, github.URL + "/repositories/9/issues/1?" + answering(githubrate.Core, 8, y), ""},
