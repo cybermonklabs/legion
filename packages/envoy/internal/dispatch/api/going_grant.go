@@ -297,11 +297,16 @@ func (s *server) goingTokenCaller(ctx context.Context, q queryer, grant goingGra
 	var scopes []string
 	var revokedAt *time.Time
 	var expired bool
+	// Read the clock after locking the token, so a wait cannot extend its lifetime.
 	err := q.QueryRow(ctx, `
-		select owner, name, scopes, revoked_at, expires_at <= statement_timestamp()
-		from agent_tokens
-		where id = $1::uuid
-	`+lock, *grant.token).Scan(&owner, &name, &scopes, &revokedAt, &expired)
+		with current_token as materialized (
+			select owner, name, scopes, revoked_at, expires_at
+			from agent_tokens
+			where id = $1::uuid`+lock+`
+		)
+		select owner, name, scopes, revoked_at, expires_at <= clock_timestamp()
+		from current_token
+	`, *grant.token).Scan(&owner, &name, &scopes, &revokedAt, &expired)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// The grant goes with its token's row, so this is a row deleted since the grant was read.
 		return resolvedCaller{}, goingGrantEnded{Reason: goingGrantTokenRevoked}
