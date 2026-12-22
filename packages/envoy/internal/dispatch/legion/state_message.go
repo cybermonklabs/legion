@@ -98,8 +98,7 @@ func recordEvents(ctx context.Context, tx pgx.Tx, project string, at time.Time, 
 		), written as (
 		insert into legion_current as kept (project, issue_key, field, value, observed_at, changed_at)
 		select $1, moved.issue_key, moved.field, moved.value,
-			greatest($5::timestamptz, newest.observed_at + interval '1 microsecond'),
-			case when newest.issue_key is not null then $5::timestamptz end
+			greatest($5::timestamptz, newest.observed_at + interval '1 microsecond'), $5::timestamptz
 		from moved
 		left join legion_current newest
 			on newest.project = $1 and newest.issue_key = moved.issue_key and newest.field = moved.field

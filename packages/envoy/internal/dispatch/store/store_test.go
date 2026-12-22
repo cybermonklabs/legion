@@ -2419,12 +2419,12 @@ const (
 // TestMigrateLegionCurrentChangedAtIsTheNewestChangeOfEachField: a database that held
 // observations before 20261222063004, a history the intake could write (no row repeats the value
 // before it: legion's recordObservations and recordEvents write a row only where the value moved),
-// reads after the fill (20261222101405), for each field with an earlier row, the moment of its
-// newest row, which is its newest change, and null for a field with one row; and every insert
-// after it moves changed_at only where the value moves: a first row stays null, a moved value
-// takes its row's moment, a repeated value keeps the moment it began at, a row older than the one
-// held moves nothing, a statement that moves a field and back takes the moment it came back, and a
-// state event's row takes the message's `at` it carries.
+// reads after the fill (20261222101405) each field's newest row's moment, its newest change or its
+// first sight; and every insert after it moves changed_at only where the value moves or the field
+// is first seen: a first row takes its moment, a moved value takes its row's moment, a repeated
+// value keeps the moment it began at, a row older than the one held moves nothing, a statement that
+// moves a field and back takes the moment it came back, and a state event's row takes the
+// message's `at` it carries.
 func TestMigrateLegionCurrentChangedAtIsTheNewestChangeOfEachField(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2478,7 +2478,7 @@ func TestMigrateLegionCurrentChangedAtIsTheNewestChangeOfEachField(t *testing.T)
 	filled := []string{
 		`INFRA-1/claim.planner="working"@4 changed 4`,
 		`INFRA-1/phase="implementing"@3 changed 3`,
-		`INFRA-1/slot=0@1 changed null`,
+		`INFRA-1/slot=0@1 changed 1`,
 		`INFRA-2/phase="reviewing"@5 changed 5`,
 	}
 	if got := current(); !slices.Equal(got, filled) {
@@ -2500,9 +2500,9 @@ func TestMigrateLegionCurrentChangedAtIsTheNewestChangeOfEachField(t *testing.T)
 	kept := []string{
 		`INFRA-1/claim.planner="working"@8 changed 8`,
 		`INFRA-1/phase="testing"@6 changed 6`,
-		`INFRA-1/slot=0@6 changed null`,
+		`INFRA-1/slot=0@6 changed 1`,
 		`INFRA-2/phase="reviewing"@5 changed 5`,
-		`INFRA-3/phase="queued"@6 changed null`,
+		`INFRA-3/phase="queued"@6 changed 6`,
 	}
 	if got := current(); !slices.Equal(got, kept) {
 		t.Fatalf("legion_current after five more statements = %v, want %v", got, kept)
@@ -2532,10 +2532,10 @@ func TestMigrateLegionCurrentChangedAtIsTheNewestChangeOfEachField(t *testing.T)
 // TestTheChangedAtFillHoldsOffNoReadOfLegionCurrent: while the fill (20261222101405) runs in its
 // transaction, after its schema migration (20261222063004) committed in a transaction of its own,
 // a read of legion_current under a 100 ms statement_timeout answers, the rows as they stood before
-// the fill; and once the fill commits, a field with an earlier row holds the moment of its newest
-// row, and one with no earlier row holds null. Control: the two files' statements in one
-// transaction, as the one migration they replace ran them, hold the read past its timeout, behind
-// the schema migration's ACCESS EXCLUSIVE locks. Each runs the files migrations/ holds.
+// the fill; and once the fill commits, each row holds its observed_at as its changed_at, the field
+// that moved and the field seen once alike. Control: the two files' statements in one transaction,
+// as the one migration they replace ran them, hold the read past its timeout, behind the schema
+// migration's ACCESS EXCLUSIVE locks. Each runs the files migrations/ holds.
 func TestTheChangedAtFillHoldsOffNoReadOfLegionCurrent(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -2615,8 +2615,8 @@ func TestTheChangedAtFillHoldsOffNoReadOfLegionCurrent(t *testing.T) {
 			`).Scan(&first, &second); err != nil {
 				t.Fatalf("read the filled rows: %v", err)
 			}
-			if first == nil || !first.Equal(hour(2)) || second != nil {
-				t.Fatalf("after the fill INFRA-1 changed at %v and INFRA-2 at %v, want hour 2 and null", first, second)
+			if first == nil || !first.Equal(hour(2)) || second == nil || !second.Equal(hour(1)) {
+				t.Fatalf("after the fill INFRA-1 changed at %v and INFRA-2 at %v, want hour 2 and hour 1, each row's observed_at", first, second)
 			}
 		})
 	}

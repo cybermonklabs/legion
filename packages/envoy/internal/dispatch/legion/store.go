@@ -359,8 +359,7 @@ func recordObservations(ctx context.Context, tx pgx.Tx, project string, at time.
 		), written as (
 		insert into legion_current as kept (project, issue_key, field, value, observed_at, changed_at)
 		select $1, coalesce(found.issue_key, newest.issue_key), coalesce(found.field, newest.field),
-			coalesce(found.value, 'null'::jsonb), moment.at,
-			case when newest.issue_key is not null then $5::timestamptz end
+			coalesce(found.value, 'null'::jsonb), moment.at, $5::timestamptz
 		from found
 		full join newest on newest.issue_key = found.issue_key and newest.field = found.field
 		cross join moment
@@ -376,13 +375,12 @@ func recordObservations(ctx context.Context, tx pgx.Tx, project string, at time.
 // (recordObservations) and a batch of state events' (recordEvents), whose insert names the table
 // `kept`. A row moves only forward: a value observed at or before the moment the row holds is
 // older than it and writes nothing, so whichever of two writes commits last, the newer moment
-// stays. changed_at is the moment the field took its value: a row's first insert leaves it null,
-// since Dispatch did not see the field take that value but found it there, and a write that moves
-// the value sets it to the moment the write names: a batch's `at`, the daemon's commit time of the
-// change, or a whole read's moment (the row's own moment where a write that found no row met one).
-// A write of the value the row holds already, which two holders of the intake's durable can make
-// when they overlap, moves observed_at and keeps changed_at, so the start of a phase is never moved
-// by a second sight of it.
+// stays. changed_at is the moment the field took its value as far as Dispatch knows: the moment
+// the write names, a batch's `at` (the daemon's commit time of the change) or a whole read's own
+// time, for a row's first insert as for a write that moves the value (whether Dispatch saw a phase
+// begin is the history's to say: ReadIssue's PhaseStartSeen). A write of the value the row holds
+// already, which two holders of the intake's durable can make when they overlap, moves observed_at
+// and keeps changed_at, so the start of a phase is never moved by a second sight of it.
 const upsertCurrent = `
 		on conflict (project, issue_key, field) do update
 		set value = excluded.value, observed_at = excluded.observed_at,
@@ -423,11 +421,11 @@ func observationColumns(observations []Observation) (issueKeys, fields, values [
 
 // Newest is one field's newest value, never `null`, when Dispatch recorded it, and when the field
 // took that value. ObservedAt is the newest row's moment, which the intake stamps its next rows
-// after. ChangedAt is legion_current.changed_at where Dispatch stored a change of the field: the
-// moment of its newest change, the state message's `at` for a change an event carried
-// (recordEvents) and the read's moment for one a whole read found; and ObservedAt where it stored
-// none, the field's first value as far as Dispatch knows. It is the moment a card's phase began
-// (IssueState.Observe takes it).
+// after. ChangedAt is legion_current.changed_at: the moment the intake saw the field take its
+// value, the state message's `at` for a change an event carried (recordEvents) and the read's own
+// time for one a whole read found, a field's first value included, which Dispatch saw at its first
+// sight; ObservedAt where the row holds none, a row of the build before this one. It is the moment
+// a card's phase began (IssueState.Observe takes it).
 type Newest struct {
 	Observation
 	ObservedAt time.Time

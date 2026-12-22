@@ -44,10 +44,10 @@ const LabelSQL = `lower(label collate "C") = '` + Label + `'`
 // the issue entered it, its slot, what it waits on, and every claim of its roles. The zero value is
 // an issue nothing was observed of.
 type IssueState struct {
-	// Phase and PhaseSince are the newest phase observation and when the issue entered that phase:
-	// the moment Dispatch stored the phase's value changing (legion_current.changed_at), or where
-	// it stored no change, the moment it first observed the value (Newest.ChangedAt). Phase is ""
-	// for a value that is not a string.
+	// Phase and PhaseSince are the newest phase observation and when the issue entered that phase,
+	// as far as Dispatch saw: the moment the intake saw the phase take its value, or first saw it
+	// (Newest.ChangedAt). Whether Dispatch saw the phase begin is IssueCurrent.PhaseStartSeen.
+	// Phase is "" for a value that is not a string.
 	Phase      string
 	PhaseSince time.Time
 	// Slot is the index of the admission slot the issue holds, nil while it holds none.
@@ -248,13 +248,16 @@ type IssueCurrent struct {
 	Recorded bool
 	// State is the issue's newest observations, each taken through IssueState.Observe.
 	State IssueState
-	// PhaseStartSeen is whether Dispatch saw the issue enter the phase it is in: the `phase` row's
-	// changed_at is set, which a write sets only where it moved the field from a value the row held,
-	// a `null` counting as a value (upsertCurrent). Where it is false, the phase is the first value
+	// PhaseStartSeen is whether Dispatch saw the issue enter the phase it is in: legion_observations
+	// holds a `phase` row of the issue older than the newest one whose value is distinct from the
+	// newest one's, a `null` counting as a value. Where it is false, the phase is the first value
 	// Dispatch stored for the issue, so PhaseSince is when Dispatch first saw it there, not when it
 	// started; after planning, `null`, planning, the current planning is not the first value
 	// stored, so it is seen, and PhaseSince is when the issue came back (dispatch://INFRA-4869's
-	// plan, decision 5).
+	// plan, decision 5). The intake never writes two equal rows in a row (recordObservations and
+	// recordEvents), so "distinct" changes nothing for its rows; it keeps the answer right for rows
+	// another writer left that break that rule. legion_current.changed_at cannot answer it: a
+	// field's first row sets it as a change does, the moment Dispatch first saw the value.
 	PhaseStartSeen bool
 	// Admission is the project's admission block as the newest read recorded it, nil while no read
 	// has recorded one: before the first read of a daemon, for a daemon that sends none, and for a
@@ -268,7 +271,10 @@ type IssueCurrent struct {
 // `null` is a field the newest good read no longer carries, so it is observed as absent, and an
 // issue whose newest `phase` row is `null` is not recorded (IssueCurrent.Recorded). Each field is
 // observed at the moment it took its value (coalesce(changed_at, observed_at), as ReadCurrent
-// reads it), and the `phase` row's changed_at answers IssueCurrent.PhaseStartSeen.
+// reads it). The `phase` row's answer of IssueCurrent.PhaseStartSeen is a probe of the issue's own
+// `phase` rows in legion_observations before the newest, through the index
+// legion_observations_point (project, issue_key, field, observed_at), so it reads none of the
+// history of any other field or issue.
 //
 // A caller that reads it beside another table of the intake does so in one repeatable-read
 // transaction (Queryer), as the board reads ReadCurrent, so the answer is one moment's.
@@ -276,7 +282,13 @@ func ReadIssue(ctx context.Context, db Queryer, project, key string) (IssueCurre
 	rows, err := db.Query(ctx, `
 		select newest.issue_key, newest.field, newest.value,
 			coalesce(newest.changed_at, newest.observed_at),
-			newest.field = $3 and newest.changed_at is not null
+			case when newest.field = $3 then exists (
+				select 1
+				from legion_observations older
+				where older.project = newest.project and older.issue_key = newest.issue_key
+					and older.field = newest.field and older.observed_at < newest.observed_at
+					and older.value is distinct from newest.value
+			) else false end
 		from legion_current newest
 		where newest.project = $1 and newest.value <> 'null'::jsonb
 			and (newest.issue_key = $2 or (newest.issue_key = $4 and newest.field = $5))

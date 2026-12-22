@@ -124,11 +124,12 @@ func TestAPlaceInTheWaitingLineCountsFromOneAndTheBlockersKeepTheDaemonsOrder(t 
 
 // TestReadIssueReadsOneIssueItsProjectsAdmissionAndWhetherItsPhaseWasSeenToStart: ReadIssue answers
 // one issue's newest observations and nothing of another issue, its project's admission block and
-// no other project's, and whether the `phase` row's changed_at is set: a write moved the phase from
-// a value the row held, a `null` counting as a value. Its PhaseSince is the moment the phase moved
-// where Dispatch saw it move, whatever later write observed the same value again, and the moment
-// Dispatch observed it otherwise. An issue whose newest phase is `null`, or that has no row, is not
-// recorded, and an admission block written `null` is none.
+// no other project's, and whether a `phase` row older than the newest holds a value distinct from
+// the newest one's, a `null` counting as a value. Two equal rows in a row, which the intake never
+// writes, are no start: a probe that asked only whether an older row exists would call that one
+// seen, and the phase stands since the first of the two, when Dispatch first saw its value
+// (legion_current.changed_at keeps it through the repeat). An issue whose newest phase is `null`,
+// or that has no row, is not recorded, and an admission block written `null` is none.
 func TestReadIssueReadsOneIssueItsProjectsAdmissionAndWhetherItsPhaseWasSeenToStart(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -136,13 +137,37 @@ func TestReadIssueReadsOneIssueItsProjectsAdmissionAndWhetherItsPhaseWasSeenToSt
 	seedLegionProject(t, database, "OTHER", "http://127.0.0.1:1")
 	at := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
 	hour := func(n int) time.Time { return at.Add(time.Duration(n) * time.Hour) }
+	// history appends one row of a field's history to legion_observations, which PhaseStartSeen
+	// reads. It runs before observe writes the field's legion_current row, so the row observe
+	// writes is the one held, whether or not a trigger on the history upserts legion_current.
+	history := func(issue, value string, observed time.Time) {
+		t.Helper()
+		if _, err := database.Pool.Exec(t.Context(), `
+			insert into legion_observations (project, issue_key, field, value, observed_at)
+			values ('INFRA', $1, $2, $3::jsonb, $4)
+		`, issue, FieldPhase, value, observed); err != nil {
+			t.Fatalf("record %s's phase history %s: %v", issue, value, err)
+		}
+	}
+	history("INFRA-1", `"awaiting_person"`, hour(1))
+	history("INFRA-2", `"planning"`, hour(1))
+	history("INFRA-2", `"implementing"`, hour(2))
+	history("INFRA-3", `"planning"`, hour(1))
+	history("INFRA-3", `null`, hour(2))
+	history("INFRA-3", `"planning"`, hour(3))
+	history("INFRA-4", `"planning"`, hour(1))
+	history("INFRA-4", `"planning"`, hour(2))
+	history("INFRA-5", `"reviewing"`, hour(1))
+	history("INFRA-5", `null`, hour(2))
 	// observe writes one legion_current row: the field's value, the moment it was last observed,
-	// and the moment a write moved it, nil for a value no write moved since Dispatch found it.
+	// and the moment it took its value, nil for a row of the build before changed_at.
 	observe := func(project, issue, field, value string, observed time.Time, changed *time.Time) {
 		t.Helper()
 		if _, err := database.Pool.Exec(t.Context(), `
 			insert into legion_current (project, issue_key, field, value, observed_at, changed_at)
 			values ($1, $2, $3, $4::jsonb, $5, $6)
+			on conflict (project, issue_key, field) do update
+			set value = excluded.value, observed_at = excluded.observed_at, changed_at = excluded.changed_at
 		`, project, issue, field, value, observed, changed); err != nil {
 			t.Fatalf("record %s's %s %s: %v", issue, field, value, err)
 		}
@@ -160,8 +185,8 @@ func TestReadIssueReadsOneIssueItsProjectsAdmissionAndWhetherItsPhaseWasSeenToSt
 	observe("INFRA", "INFRA-1", ClaimFieldPrefix+"reviewer", `null`, hour(2), moved(2))
 	observe("INFRA", "INFRA-2", FieldPhase, `"implementing"`, hour(2), moved(2))
 	observe("INFRA", "INFRA-2", ClaimFieldPrefix+"tester", `"working"`, hour(2), nil)
-	observe("INFRA", "INFRA-3", FieldPhase, `"planning"`, hour(3), moved(2))
-	observe("INFRA", "INFRA-4", FieldPhase, `"planning"`, hour(2), nil)
+	observe("INFRA", "INFRA-3", FieldPhase, `"planning"`, hour(3), moved(3))
+	observe("INFRA", "INFRA-4", FieldPhase, `"planning"`, hour(2), moved(1))
 	observe("INFRA", "INFRA-5", FieldPhase, `null`, hour(2), moved(2))
 	observe("INFRA", AdmissionKey, FieldAdmission,
 		`{"cap": 2, "waiting": ["INFRA-3", "INFRA-1"], "blocked": [{"issue": "INFRA-1", "blockedBy": ["INFRA-9", "INFRA-7"]}]}`, hour(1), nil)
@@ -180,7 +205,7 @@ func TestReadIssueReadsOneIssueItsProjectsAdmissionAndWhetherItsPhaseWasSeenToSt
 
 	first := read("INFRA", "INFRA-1")
 	if !first.Recorded || first.PhaseStartSeen || first.State.Phase != PhaseAwaitingPerson || !first.State.PhaseSince.Equal(hour(1)) {
-		t.Errorf("INFRA-1 is recorded %t in %q since %s, seen to start %t; want recorded in awaiting_person since %s, not seen to start: no write moved its phase",
+		t.Errorf("INFRA-1 is recorded %t in %q since %s, seen to start %t; want recorded in awaiting_person since %s, not seen to start: its phase is its first row",
 			first.Recorded, first.State.Phase, first.State.PhaseSince, first.PhaseStartSeen, hour(1))
 	}
 	if slot := first.State.Slot; slot == nil || *slot != 0 {
@@ -214,8 +239,8 @@ func TestReadIssueReadsOneIssueItsProjectsAdmissionAndWhetherItsPhaseWasSeenToSt
 		seen  bool
 	}{
 		{"a phase that moved", "INFRA-2", PhaseImplementing, hour(2), true},
-		{"a phase observed again after it moved", "INFRA-3", PhasePlanning, hour(2), true},
-		{"a phase no write moved", "INFRA-4", PhasePlanning, hour(2), false},
+		{"a phase that came back after a null", "INFRA-3", PhasePlanning, hour(3), true},
+		{"a phase written twice with one value", "INFRA-4", PhasePlanning, hour(1), false},
 	} {
 		got := read("INFRA", row.key)
 		if !got.Recorded || got.State.Phase != row.phase || !got.State.PhaseSince.Equal(row.since) || got.PhaseStartSeen != row.seen {
