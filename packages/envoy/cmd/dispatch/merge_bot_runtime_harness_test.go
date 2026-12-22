@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -368,10 +369,10 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	if _, err := h.database.Pool.Exec(t.Context(), `insert into projects(key,name,default_assignee,default_repo) values('ACME','Runtime','alice',$1)`, runtimeRepo); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.database.Pool.Exec(t.Context(), `insert into issues(key,project_key,number,title,created_by,rank) values
-		('ACME-1','ACME',1,'First member','{"kind":"user","id":"alice"}','A'),
-		('ACME-2','ACME',2,'Second member','{"kind":"user","id":"alice"}','B'),
-		('ACME-3','ACME',3,'Third member','{"kind":"user","id":"alice"}','C')`); err != nil {
+	if _, err := h.database.Pool.Exec(t.Context(), `insert into issues(key,project_key,number,title,created_by,rank,assignee) values
+		('ACME-1','ACME',1,'First member','{"kind":"user","id":"alice"}','A','alice'),
+		('ACME-2','ACME',2,'Second member','{"kind":"user","id":"alice"}','B','alice'),
+		('ACME-3','ACME',3,'Third member','{"kind":"user","id":"alice"}','C','alice')`); err != nil {
 		t.Fatal(err)
 	}
 	for number := 1; number <= 3; number++ {
@@ -509,6 +510,9 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 			t.Fatalf("runtime server reports commit %q; its declared build names %q", got, want)
 		}
 	}
+	for _, p := range h.pulls {
+		h.recordAcceptance(p)
+	}
 	if scenario.Verification != "" {
 		h.cli("artifact", "--issue", "ACME-1", "--name", "verification.md", "--content", scenario.Verification)
 	}
@@ -536,6 +540,24 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	})
 	close(h.ready)
 	return h
+}
+
+// Acceptance is independent of the CI and verification results each scenario exercises.
+func (h *mergeBotRuntime) recordAcceptance(p runtimePull) {
+	h.t.Helper()
+	issue := strings.TrimPrefix(h.pullBody(p.Number), "Dispatch: ")
+	id := workflowstore.AcceptanceStepID(issue, runtimeRepo, p.Number, p.Head)
+	body := runtimeJSON(h.t, map[string]any{
+		"task": contracts.AssigneeAcceptanceTask, "step": contracts.AssigneeAcceptancePlace,
+		"kind": contracts.AssigneeAcceptanceKind, "role": contracts.AssigneeAcceptanceRole,
+		"generation": contracts.AssigneeAcceptanceGeneration, "result": "passed", "ended_at": h.day,
+		"repo": runtimeRepo, "pull_request": p.Number, "end_commit": p.Head,
+	})
+	path := fmt.Sprintf("/api/v2/issues/%s/steps/%s", issue, id)
+	answer, err := h.process.trySend(http.MethodPut, path, string(body), asUser("alice"))
+	if err != nil || answer.status != http.StatusOK {
+		h.t.Fatalf("record assignee acceptance of %s#%d at %s: %v, %v", runtimeRepo, p.Number, p.Head, answer, err)
+	}
 }
 
 // seedInactiveIntents journals the writes a live bot owes, which an inactive one must not make:
