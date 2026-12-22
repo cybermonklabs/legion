@@ -9232,6 +9232,126 @@ func (h *identifierRefusalsHarness) releaseWarningEffects(id, form string) {
 	}
 }
 
+// identifierMissingWarningAnswer is the verdict on a comparison of mode whose form warning-build
+// stored no W answer for: outside collect mode the case fails, naming the comparison (failure); in
+// collect mode it is recorded not compared for reason, which the union of a collect census fails
+// (identifierCollectFailingReasons), in every mode, so a production case whose one comparison is
+// W-to-P keeps no no-b-in-mode reason for a form it never compared.
+func identifierMissingWarningAnswer(mode identifierComparisonMode, id, form string, collect bool) (failure, reason string) {
+	if collect {
+		return "", "w-answer-not-observed"
+	}
+	roles := identifierModeRoles[mode]
+	return fmt.Sprintf("%s (%s): warning-build stored no W answer, so its %s-to-%s comparison cannot run", id, form, roles[0], roles[1]), ""
+}
+
+// identifierMissingAnswerT is the part of *testing.T the step for a missing W answer reads.
+type identifierMissingAnswerT interface {
+	identifierInventoryT
+	Error(args ...any)
+	Helper()
+}
+
+// identifierRecordMissingWarningAnswer is compareWarningAnswer's step for a comparison of mode
+// whose form warning-build stored no W answer for: with no inventory (inv nil) it fails the case
+// by identifierMissingWarningAnswer's failure; with one it records the case not compared for that
+// verdict's reason, over any reason the case named before.
+func identifierRecordMissingWarningAnswer(t identifierMissingAnswerT, inv *identifierDifferenceInventory, mode identifierComparisonMode, id, form string) {
+	t.Helper()
+	failure, reason := identifierMissingWarningAnswer(mode, id, form, inv != nil)
+	if failure != "" {
+		t.Error(failure)
+		return
+	}
+	identifierPrivateAnswersBind(t)
+	inv.markNotCompared(inv.bind(t, ""), reason, "warning-build stored no W answer for this form")
+}
+
+// missingAnswerT is a case's fakeInventoryT that keeps each error it is given.
+type missingAnswerT struct {
+	*fakeInventoryT
+	errors []string
+}
+
+func (m *missingAnswerT) Error(args ...any) { m.errors = append(m.errors, fmt.Sprint(args...)) }
+
+func (m *missingAnswerT) Helper() {}
+
+// TestIdentifierRefusalsMissingWarningAnswer holds a form warning-build stored no W answer for to
+// its verdict (identifierMissingWarningAnswer) in W-to-B and in W-to-H, and, over a real inventory,
+// compareWarningAnswer's step for it (identifierRecordMissingWarningAnswer) to the case record it
+// leaves: not compared for w-answer-not-observed in a production case that named no-b-in-mode
+// before its W-to-P comparison, in a complete-mode form compared with B alone, and in one compared
+// with B and with H. It runs no stack.
+func TestIdentifierRefusalsMissingWarningAnswer(t *testing.T) {
+	const id, form = "r01-post-api-v1-things-title", "lf"
+	for _, mode := range []identifierComparisonMode{compareWToB, compareWToH} {
+		roles := identifierModeRoles[mode]
+		want := fmt.Sprintf("%s (%s): warning-build stored no W answer, so its %s-to-%s comparison cannot run", id, form, roles[0], roles[1])
+		if failure, reason := identifierMissingWarningAnswer(mode, id, form, false); failure != want || reason != "" {
+			t.Errorf("outside collect mode a %s comparison with no W answer fails with %q and records %q, want the failure %q and no reason", mode, failure, reason, want)
+		}
+		if failure, reason := identifierMissingWarningAnswer(mode, id, form, true); failure != "" || reason != "w-answer-not-observed" {
+			t.Errorf("in collect mode a %s comparison with no W answer fails with %q and records reason %q, want no failure and w-answer-not-observed", mode, failure, reason)
+		}
+		outside := &missingAnswerT{fakeInventoryT: &fakeInventoryT{name: "TestIdentifierRefusalsLive/refusal-build/" + id + "/" + form}}
+		identifierRecordMissingWarningAnswer(outside, nil, mode, id, form)
+		if !slices.Equal(outside.errors, []string{want}) {
+			t.Errorf("with no inventory the step for a %s comparison with no W answer fails the case with %q, want %q", mode, outside.errors, want)
+		}
+	}
+
+	dir := t.TempDir()
+	inv, err := newIdentifierDifferenceInventory(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name       string
+		production bool
+		modes      []identifierComparisonMode
+	}{
+		{"production W-to-P", true, []identifierComparisonMode{compareWToH}},
+		{"complete control form", false, []identifierComparisonMode{compareWToB}},
+		{"complete ordinary form", false, []identifierComparisonMode{compareWToB, compareWToH}},
+	}
+	ids := map[string]string{}
+	for _, c := range cases {
+		f := &missingAnswerT{fakeInventoryT: &fakeInventoryT{name: "TestIdentifierRefusalsLive/refusal-build/" + id + "/" + c.name}}
+		ids[c.name] = f.name
+		if c.production {
+			inv.markNotCompared(inv.bind(f, ""), "no-b-in-mode", "production mode runs no B")
+		}
+		for _, mode := range c.modes {
+			identifierRecordMissingWarningAnswer(f, inv, mode, id, form)
+		}
+		if len(f.errors) != 0 {
+			t.Errorf("%s: in collect mode the step fails the case with %q", c.name, f.errors)
+		}
+		f.end()
+	}
+	if _, err := inv.writeSummary(nil); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, idRefInventoryCasesFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]identifierInventoryCaseRecord{}
+	for line := range strings.SplitSeq(strings.TrimSpace(string(raw)), "\n") {
+		var rec identifierInventoryCaseRecord
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatal(err)
+		}
+		byID[rec.CaseID] = rec
+	}
+	for _, c := range cases {
+		if rec := byID[ids[c.name]]; rec.Status != "not-compared" || rec.Reason != "w-answer-not-observed" || rec.Detail != "warning-build stored no W answer for this form" {
+			t.Errorf("%s: a form warning-build stored no W answer for leaves the case record %q for %q (%q), want not-compared for w-answer-not-observed", c.name, rec.Status, rec.Reason, rec.Detail)
+		}
+	}
+}
+
 // compareWarningAnswer compares the W answer warning-build stored for id/form with right, the
 // answer B (compareWToB) or the head role (compareWToH) gave req, the same form's request on that
 // side, under the compatibility list's entries for the case (identifierWToBRulesFor) and, W-to-H,
@@ -9240,25 +9360,19 @@ func (h *identifierRefusalsHarness) releaseWarningEffects(id, form string) {
 // (identifierRefusalBuildComparesWToHead).
 // Outside collect mode each difference fails the case, and so does a form warning-build
 // stored no W answer for; in collect mode, which gathers the differences the list does not yet
-// name, the comparison is recorded alone (identifierWarningComparisonFailure). The binder runs on
+// name, the comparison is recorded alone (identifierWarningComparisonFailure), and a form with no
+// W answer is recorded not compared (identifierRecordMissingWarningAnswer). The binder runs on
 // W's stack and the right side's, W on the left: the builder's W-to-H binder where it has one, and
 // otherwise its own binder under a soft handle, so a check of it that fails, or a database read
 // that fails, leaves a value unbound, a difference, rather than failing the case by itself.
 func (h *identifierRefusalsHarness) compareWarningAnswer(t *testing.T, mode identifierComparisonMode, id, form string, req identifierBuiltRequest, right identifierObservedAnswer, rightStack *identifierRoleStack) {
 	t.Helper()
-	collect := identifierInventoryEnabled()
+	inv, _ := identifierInventoryGlobal()
+	collect := inv != nil
 	roles := identifierModeRoles[mode]
 	wObs, ok := h.warningAnswer(id, form)
-	switch {
-	case ok:
-	case !collect:
-		t.Errorf("%s (%s): warning-build stored no W answer, so its %s-to-%s comparison cannot run", id, form, roles[0], roles[1])
-		return
-	case mode == compareWToB:
-		identifierInventoryNotComparedReason(t, "w-answer-not-observed", "warning-build stored no W answer for this form")
-		return
-	default:
-		t.Logf("%s (%s): warning-build stored no W answer, so no %s-to-%s comparison is recorded", id, form, roles[0], roles[1])
+	if !ok {
+		identifierRecordMissingWarningAnswer(t, inv, mode, id, form)
 		return
 	}
 	right.RequestEffects = req.inventoryEffects

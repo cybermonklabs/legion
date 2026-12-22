@@ -147,8 +147,9 @@ Each R4 part that drives code `W` predates compares `P` with nothing at `P`, log
 
 - in `r4/client-refusal-log/named-consumers`, each read `W` answers without reaching the listener: the successor read of a direct conversation, the comment-handover predecessor read and `read_pending`.
 
-Collect-all `W`-to-`B` difference inventory (non-proof evidence for amending the compatibility list): the complete before-merge case set with no development selector, `B` built from `BASE_COMMIT`, the main the head contains, and `--artifacts` storing the evidence directory, which holds the copied records.
-This collect mode records the refusal-build `W`-to-`B` and `W`-to-`H` differences in place of failing on them ([Difference inventory records](#difference-inventory-records)); a run without the inventory asserts both.
+Collect-all `W`-to-`B` difference inventory (the evidence for amending the compatibility list): the complete before-merge case set with no development selector, `B` built from `BASE_COMMIT`, the main the head contains, and `--artifacts` storing the evidence directory, which holds the copied records.
+In this collect mode each comparison with `W`'s stored answer (refusal-build, reads, reply-controls, `keyed/legacy-refusal-replay` and `keyed/w-created-replays`) records its `W`-to-`B` differences and counts its `W`-to-`H` differences in place of failing on them, and a refusal-build form `warning-build` stored no `W` answer for is recorded as not compared ([Difference inventory records](#difference-inventory-records)), so a shard passes with them; a run without the inventory fails on each.
+The union of a collect census is its verdict: it reads every shard's inventory and fails on each of those differences and forms ([Shards and the union](#shards-and-the-union)).
 Adding `IDENTIFIER_REFUSALS_SHARD=<shard>` collects it one shard at a time:
 
 ```sh
@@ -159,12 +160,12 @@ bash "$REMOTE" --ref <tests-head> --second-ref 6cece6d2631cdcae657df24b08c873a9a
   --out "$TMPDIR/process/difference-inventory.log"
 ```
 
-Shard rules and the union check's own faults (build tag `e2e`, no stack and no input):
+Shard rules, the union check's own faults and the verdict on a form with no `W` answer (build tag `e2e`, no stack and no input):
 
 ```sh
 bash "$REMOTE" --ref <sha> --namespace builds-linux --project linux \
   --go packages/envoy ./cmd/dispatch --tags e2e \
-  --run '^(TestIdentifierRefusalsShardAssignment|TestIdentifierRefusalsShardUnionNamesEachFault)$' \
+  --run '^(TestIdentifierRefusalsShardAssignment|TestIdentifierRefusalsShardUnionNamesEachFault|TestIdentifierRefusalsMissingWarningAnswer)$' \
   --count 1 -v --out "$TMPDIR/process/shard-rules.log"
 ```
 
@@ -397,14 +398,17 @@ Each run, with a shard or without, writes `identifier-refusals-shard-record.json
 
 - `test_passed`, and `wrapper_verdict`, which the wrapper writes after its own checks of the run's log and which is `pass` only when they passed.
 
+- `difference_inventory_summary_sha256`, in a run with the difference inventory: the SHA-256 of the `summary.json` the run's inventory wrote, so the union takes no other run's inventory for the shard's.
+
 A record names entry IDs, forms, families, cases, commits and digests, and no protected value.
 
 `--artifacts /work/evidence` stores each shard's evidence directory as `gs://<bucket>/out/legion/<run>/artifacts.tar.gz`, and the shard's log names that archive's SHA-256.
+A collect shard's evidence directory holds its difference inventory in `difference-inventory/`, beside its record, where the wrapper copies it, so its archive carries the inventory to the union.
 REMOTE's `--input` reads only objects under `in/`, so copy each shard's archive to `gs://<bucket>/in/<prefix>/<shard>.tar.gz` and read each copy's generation with `gcloud storage objects describe`.
 A shard whose pod is killed before its command ends stores no archive, and keeps only the progress [A killed run's progress](#a-killed-runs-progress) names.
 
 The union builds nothing and needs no database.
-`IDENTIFIER_REFUSALS_UNION=<dir>` reads every record under `<dir>` and inside each `*.tar.gz` there, and runs `TestIdentifierRefusalsShardUnion`, `TestIdentifierRefusalsShardAssignment` and `TestIdentifierRefusalsShardUnionNamesEachFault`.
+`IDENTIFIER_REFUSALS_UNION=<dir>` reads every record under `<dir>` and inside each `*.tar.gz` there, and in a collect census each shard's `difference-inventory/` beside its record, and runs `TestIdentifierRefusalsShardUnion`, `TestIdentifierRefusalsShardAssignment` and `TestIdentifierRefusalsShardUnionNamesEachFault`.
 It runs at the pushed head itself, without `--pr-base`:
 
 ```sh
@@ -473,12 +477,39 @@ The union check fails unless:
 
 - each required unit ran in exactly one shard, and no shard ran a unit no record requires;
 
-- every record's directory keeps its `private-protected-tokens.json`, and no file of any shard's evidence directory but its `private-` files holds a token pair any shard protected ([Synthetic evidence output format](#synthetic-evidence-output-format)).
+- every record's directory keeps its `private-protected-tokens.json`, and no file of any shard's evidence directory but its `private-` files holds a token pair any shard protected ([Synthetic evidence output format](#synthetic-evidence-output-format));
+
+- where any record's manifest names a `difference_inventory` (a collect census), every record names one, and every shard's directory keeps its whole inventory beside its record in `difference-inventory/`, as the wrapper copies it there: the `summary.json` the record names by `difference_inventory_summary_sha256`, whose `run` names the record's own mode, `H` commit (the manifest's `roles.H_or_P.commit`), tested main and `W` commit, and `differences.jsonl`, `comparisons.jsonl` and `cases.jsonl`, each the file `summary.json` names by its SHA-256 and each record of it readable ([Difference inventory records](#difference-inventory-records));
+  a shard with no such inventory fails the union by name, so a shard that recorded nothing never passes for one that found no difference;
+
+- in a collect census, no shard recorded a `W`-to-`B` difference record in `differences.jsonl`, and no case of `cases.jsonl` counts a `W`-to-`H` difference: each is one no compatibility-list rule explained, since a difference a rule explains leaves no record, only a `compat` binding of its comparison that names the rule's entry;
+
+- in a collect census, no case of `cases.jsonl` is `not-compared` for a reason that fails the case outside collect mode: `w-answer-not-observed` (`compareWarningAnswer` fails a form `warning-build` stored no `W` answer for), `did-not-run` and `not-built-at-head` (`inventory/every-entry-ran` fails them), `failed-before-comparison` (the case failed) or `skipped` (the wrapper fails a skipped case).
+  Every other reason names a case that passes in either mode: `no-w-to-b-comparison-in-case`, `unreachable-entry`, `no-b-in-mode`, `w-route-absent`, `shadowed-by-entry` and `unreachable-for-credential` name a comparison the case makes no attempt at by design, `w-to-b-comparisons-compared-no-area` leaves each difference its comparisons found to `differences.jsonl`, and `ran-only-in-warning-build` is recorded in collect mode alone (`identifierCollectFailingReasons`).
+
+A census whose records name no `difference_inventory` reads no inventory, and its union checks the rest alone.
 
 The union prints every compared field with its one value (`same in every shard: <field> = <value>`), and every stamped field with each shard's value (`stamped by each Job (<why>): <field>: <shard>=<value> ...`).
 
 A failure names each missing or duplicated entry unit by its phase, ID, form, method, pattern, field and branch, each read unit as `read <ID>` and each `mixed-build` unit as `mixed-build <ID>`, each with its method, pattern, field and branch, each family by name and each R4 case by name and P row.
 For the removed-builder control, run every shard and the union: each record holds the finding `<n> inventory entries lack a registered builder (first 20): <id> (<method> <pattern> field=<field> branch=<branch>)`, and the union fails naming it and the shards that report it.
+
+In a collect census the union groups every shard's `W`-to-`B` difference records as the inventory's own difference groups are grouped, by comparator, area, kind, `location_group`, `detail` and each side's role, whether observed, whether present, type and class, and fails once for each group: `unexplained W-to-B difference group: <count> records in <n> cases, area=<area> location_group=<group> kind=<kind> detail="<detail>" comparator=<comparator> <role>=<class>/<type>,<observed|unobserved>,<present|absent> <role>=<class>/<type>,<observed|unobserved>,<present|absent>; first case <case> (shard <shard>); no rule of <list version> explains it`, the first case being the first record read in shard order.
+The inventory records no `W`-to-`H` difference by itself, only each case's count (`modes["w-to-h"].differences`), so the union fails once for each case family whose cases count any: `unexplained W-to-H differences of family <family>: <count> in <n> cases (the inventory counts them by case and records none by area or location); first case <case> (shard <shard>); no rule of <list version> explains them`.
+It fails once for each case recorded not compared for a reason that fails it outside collect mode: `case <case> (family <family>, shard <shard>) was recorded not compared for <reason> (<detail>), and outside collect mode <where it fails>`.
+It prints, for each shard, the `W`-to-`B` and `W`-to-`H` comparisons and differences it read there, and its verdict line, and the wrapper's last line after it, ends with what it read in all: `difference inventories of <n> shards: <a> W-to-B comparisons with <b> unexplained difference records, <c> W-to-H comparisons with <d> unexplained differences; W-to-B/W-to-H comparisons whose bindings name each list entry: WB-1=<w-to-b>/<w-to-h> ...; with a compat binding of no list entry: <w-to-b>/<w-to-h>`.
+The wrapper takes that coverage from the verdict line at the head the union runs at alone, so no other union's verdict line can reach the PASS line, though no fault test logs one.
+Where a shard record's manifest names a `difference_inventory`, in the union directory or in an archive there, and that verdict line gives no coverage, as it would if the verdict's opening words changed, the union fails: `a shard record names a difference_inventory, and the union's verdict line at head <head> gave no coverage`.
+A census whose records name none, as `null` or not at all, passes with no coverage.
+An entry is counted once in each comparison, a comparator control is no comparison, and every entry of the list is printed, so an entry that explained nothing shows `0/0`.
+`TestIdentifierRefusalsShardUnionNamesEachFault` holds the gate to a collect census it writes.
+Inventories that hold only rule-explained differences and cases not compared for reasons that pass in either mode pass, are counted by entry, and give a verdict line (`identifierShardUnionCheck`, which `TestIdentifierRefusalsShardUnion` runs) that ends with their coverage.
+Each of these fails it by name: `W`-to-`B` records differing from one another in one key field each, every one of the five fields of each side among them, each in a group of its own; `W`-to-`H` counts of two families, one of them in two cases; a case not compared for each reason that fails outside collect mode; a shard with no inventory, run without one, or whose inventory names another mode, `H` commit, tested main or `W` commit, or whose summary is not the one its record names; and each JSONL file grown, cut or changed after its summary, or holding a record cut short, and a missing `differences.jsonl`.
+`TestIdentifierRefusalsMissingWarningAnswer` holds `identifierMissingWarningAnswer` to the failure that names the comparison outside collect mode, and to exactly `w-answer-not-observed` in it, in `W`-to-`B` and in `W`-to-`H`.
+Over a real inventory it holds the step `compareWarningAnswer` takes for a form with no `W` answer (`identifierRecordMissingWarningAnswer`) to the case record it leaves, `not-compared` for exactly `w-answer-not-observed`: in a production case that named `no-b-in-mode` before its `W`-to-`P` comparison, in a complete-mode form compared with `B` alone, and in one compared with `B` and with `H`; with no inventory the step fails the case by that failure.
+`scripts/e2e/lib/dispatch-identifier-refusals-progress.test.ts` runs the wrapper's union mode over a union directory holding one shard record, and a stand-in `go` whose log holds the union's verdict line and, standing for another union's, one at another head.
+It holds the PASS line to the union's own coverage; its control, a coverage `sed` not tied to the union's head, carries the other union's coverage into the PASS line.
+Where the record names a `difference_inventory`, a verdict line whose opening words changed fails the union by name, with the record in the union directory and with it only in `r01-post-1.tar.gz`, as a union's inputs hold it; with the record only in the archive, a verdict line with no coverage passes where it names `null` or none.
 
 ## Carrying a shard's result across a merge of main
 
@@ -691,6 +722,7 @@ A command of `legion-remote-test.sh` given `--store-key <key>` reads the same na
 - `IDENTIFIER_REFUSALS_UNION` — a directory holding every shard's evidence directory, record or `artifacts.tar.gz`; the wrapper then builds nothing, needs no `LEGION_TEST_PG_DSN`, and runs the union check (default `go test -timeout 30m`).
 
 - `IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY` — an absolute directory that is absent or empty, where every `W`-to-`B` comparison records each unexplained difference, every comparison records the areas it compared and the bindings it applied, and every case records whether it was compared.
+  Each comparison with `W`'s stored answer (refusal-build, reads, reply-controls, `keyed/legacy-refusal-replay` and `keyed/w-created-replays`) records its `W`-to-`B` differences and counts its `W`-to-`H` differences in place of failing the case, a refusal-build form `warning-build` stored no `W` answer for is recorded as not compared in place of failing it, and the union of a collect census fails on each of them ([Shards and the union](#shards-and-the-union)).
   The mode adds records, among them each table guard finding of a window, which counts toward its assertion as every other window's does ([Storage a case compares](#storage-a-case-compares)); every other comparison result, assertion, failure and verdict stays as it is, and comparisons of every mode other than `W`-to-`B` are counted but never filtered.
   The wrapper refuses a directory that already holds files, records the path in `manifest.json` as `difference_inventory`, prints the summary's counts and largest difference groups, and copies the records into `<evidence>/difference-inventory/` (`IDENTIFIER_REFUSALS_EVIDENCE_DIR`, or the kept work directory's `evidence/`).
 
@@ -1118,7 +1150,7 @@ A comparison on a goroutine no case touched is kept under `unattributed/goroutin
 
 Each complete-mode `refusal-build/<id>/<form>` case compares the `W` answer `warning-build` stored for that form (with its paired GET for a `HEAD`) to the `B` answer the case observed (`W`-to-`B`), and, for an ordinary, LF, CRLF or compatibility form, to the `H` answer (`W`-to-`H`), each with both sides' request effects: `H` incorporates `B`'s main, so `W` may differ from either only as the compatibility list and R4 allow.
 Outside collect mode either comparison fails the case on any difference, naming each, and so does a form `warning-build` stored no `W` answer for.
-In collect mode (`IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY` set) neither fails the case: the `W`-to-`B` differences are recorded here, and the `W`-to-`H` comparison is kept with every other comparison in the [private answers](#private-answers).
+In collect mode (`IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY` set) neither fails the case: the `W`-to-`B` differences are recorded here, the `W`-to-`H` comparison is kept with every other comparison in the [private answers](#private-answers) and its differences counted in its case's record, a form `warning-build` stored no `W` answer for is recorded as not compared (`w-answer-not-observed`), and the union of the collect census fails on each of them ([Shards and the union](#shards-and-the-union)).
 A declared ID path (the builder's, plus the paths its B-to-H binding declared) binds `W`'s value to the other side's only where each side's database stores the value in the path's source column, a declared timestamp takes a side's value as expected only where its binding set it or that side's database stores it, and a value the reads cannot verify stays a difference.
 The builder's binder runs on `W`'s stack and the other side's, `W` on the left, under a soft handle, and for `W`-to-`H` its `AfterWToHComparison` runs in its place where it has one.
 A value of a row that every case of a stack rewrites, such as the person's `user_agent_pin` or the `delivery_settings` singleton, binds only as the builder's exchange hook read that row on each side's own stack right after that side's own request (the paired GET's, for a `HEAD`): a read when the comparison runs would find a later case's write.

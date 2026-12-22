@@ -1,5 +1,13 @@
 import { expect } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { hostGate } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -369,4 +377,161 @@ stop_progress`
     [6, 13],
   ]);
   expect(joined(dir, logPieces)).toBe("first\nsecond\n");
+});
+
+// The PASS line of the wrapper's union mode ends with the coverage of the verdict line at the head
+// the union runs at. No fault test logs a verdict line of its own; the stand-in go's second verdict
+// line, at another head, stands for one, and must not reach the PASS line. Where a shard record,
+// in the union directory or in an archive there, names a difference inventory, a PASS line that
+// would carry no coverage fails the union; where none names one, the union passes with no coverage.
+const union = hostGate({ programs: ["bash", "git", "tar"] });
+const otherHead = "1111111111111111111111111111111111111111";
+const ownCoverage =
+  "difference inventories of 2 shards: 7 W-to-B comparisons with 0 unexplained difference records, 3 W-to-H comparisons with 0 unexplained differences; W-to-B/W-to-H comparisons whose bindings name each list entry: WB-1=4/1 WB-2=0/0; with a compat binding of no list entry: 0/0";
+const otherCoverage =
+  "difference inventories of 45 shards: 45 W-to-B comparisons with 0 unexplained difference records, 45 W-to-H comparisons with 0 unexplained differences; W-to-B/W-to-H comparisons whose bindings name each list entry: WB-1=45/0 WB-2=0/0; with a compat binding of no list entry: 0/0";
+// The words of a union's verdict line after its head: all of them where the union read no
+// inventory, and before its coverage where it read some.
+const verdictEnd =
+  ", each unit inventory/every-entry-ran requires ran in exactly one of them, and no shard's public evidence holds a protected token";
+const verdictWords = `${verdictEnd}; no shard recorded a W-to-B or W-to-H difference no list rule explains, or a case not compared for a reason that fails it outside collect mode; `;
+
+interface UnionCensus {
+  /** The opening words of the union's verdict line. */
+  opening?: string;
+  /** The coverage the union's verdict line ends with, or null for a verdict line with none. */
+  coverage?: string | null;
+  /** The manifest of the census's one shard record. */
+  manifest?: string;
+  /** Whether the record is in union/r01-post-1.tar.gz alone, as a union's inputs hold it. */
+  packed?: boolean;
+}
+
+/**
+ * Runs `wrapper`, the wrapper's text, in union mode from a checkout of its own under `dir`, over a
+ * union directory holding one shard record and a stand-in go whose log holds the union's verdict
+ * line at that checkout's head, then another union's at otherHead with otherCoverage.
+ */
+function unionRun(
+  dir: string,
+  wrapper: string,
+  {
+    opening = "every one of",
+    coverage = ownCoverage,
+    manifest = '{"difference_inventory":"/work/evidence/difference-inventory"}',
+    packed = false,
+  }: UnionCensus = {}
+) {
+  const root = join(dir, "root");
+  const e2e = join(root, "scripts", "e2e");
+  mkdirSync(e2e, { recursive: true });
+  writeFileSync(join(e2e, "dispatch-identifier-refusals.sh"), wrapper);
+  symlinkSync(import.meta.dir, join(e2e, "lib"));
+  const identity = ["-c", "user.name=union", "-c", "user.email=union@example.test"];
+  for (const args of [
+    ["init", "-q"],
+    ["commit", "-q", "--allow-empty", "-m", "union"],
+  ]) {
+    const git = Bun.spawnSync(["git", "-C", root, ...identity, ...args]);
+    if (git.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${git.stderr.toString()}`);
+  }
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  const ownWords = coverage === null ? verdictEnd : verdictWords + coverage;
+  writeFileSync(
+    join(bin, "go"),
+    `#!/usr/bin/env bash
+cat <<LOG
+=== RUN   TestIdentifierRefusalsShardUnion
+    stand-in.go:1: ${opening} 2 shards passed at head $IDENTIFIER_REFUSALS_E2E_UNION_HEAD${ownWords}
+--- PASS: TestIdentifierRefusalsShardUnion (0.10s)
+=== RUN   TestIdentifierRefusalsShardAssignment
+--- PASS: TestIdentifierRefusalsShardAssignment (0.05s)
+=== RUN   TestIdentifierRefusalsShardUnionNamesEachFault
+    stand-in.go:2: every one of 45 shards passed at head ${otherHead}${verdictWords}${otherCoverage}
+--- PASS: TestIdentifierRefusalsShardUnionNamesEachFault (0.76s)
+PASS
+ok  	github.com/sjawhar/envoy/cmd/dispatch	1.000s
+LOG
+`
+  );
+  chmodSync(join(bin, "go"), 0o755);
+  const shards = join(dir, packed ? "shards" : "union");
+  mkdirSync(join(shards, "r01-post-1"), { recursive: true });
+  writeFileSync(
+    join(shards, "r01-post-1", "identifier-refusals-shard-record.json"),
+    `{"shard":"r01-post-1","manifest":${manifest}}\n`
+  );
+  mkdirSync(join(dir, "union"), { recursive: true });
+  if (packed) {
+    const archive = join(dir, "union", "r01-post-1.tar.gz");
+    const tar = Bun.spawnSync(["tar", "-czf", archive, "-C", shards, "r01-post-1"]);
+    if (tar.exitCode !== 0) throw new Error(`tar: ${tar.stderr.toString()}`);
+  }
+  mkdirSync(join(dir, "tmp"));
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(
+      ([name]) => !name.startsWith("IDENTIFIER_REFUSALS_") && name !== "RT_STORE"
+    )
+  );
+  env.PATH = `${bin}:${process.env.PATH}`;
+  env.IDENTIFIER_REFUSALS_UNION = join(dir, "union");
+  env.TMPDIR = join(dir, "tmp");
+  const run = Bun.spawnSync(["bash", join(e2e, "dispatch-identifier-refusals.sh")], { env });
+  return { code: run.exitCode, out: run.stdout.toString(), err: run.stderr.toString() };
+}
+
+union.test("the union's PASS line ends with the coverage of its own verdict line alone", () => {
+  const result = unionRun(scratch(), readFileSync(script, "utf8"));
+  expect(result).toMatchObject({ code: 0, err: "" });
+  const last = result.out.trimEnd().split("\n").at(-1) ?? "";
+  expect(last).toStartWith("dispatch identifier refusals union: PASS in ");
+  expect(last).toEndWith(`: every shard's record passed the union check; ${ownCoverage}`);
+  expect(result.out).not.toContain(`check; ${otherCoverage}`);
+});
+
+union.test(
+  "control: a coverage sed not tied to the union's head carries the other union's coverage into the PASS line",
+  () => {
+    const wrapper = readFileSync(script, "utf8");
+    const headless = wrapper.replace(
+      /^ {2}union_coverage=\$\(sed .*$/m,
+      () =>
+        `  union_coverage=$(sed -n 's/^.* every one of [0-9]* shards passed at head .*; \\(difference inventories of .*\\)$/\\1/p' "$log")`
+    );
+    expect(headless).not.toBe(wrapper);
+    const result = unionRun(scratch(), headless);
+    expect(result.code).toBe(0);
+    expect(result.out.trimEnd().split("\n").at(-1)).toBe(otherCoverage);
+  }
+);
+
+union.test("a changed verdict line fails a census that names an inventory", () => {
+  for (const packed of [false, true]) {
+    const result = unionRun(scratch(), readFileSync(script, "utf8"), { opening: "all of", packed });
+    expect({ packed, code: result.code, err: result.err }).toEqual({
+      packed,
+      code: 1,
+      err: expect.stringMatching(
+        /^FAIL union: a shard record names a difference_inventory, and the union's verdict line at head [0-9a-f]{40} gave no coverage$/m
+      ),
+    });
+  }
+});
+
+union.test("a census whose record names no inventory passes the union with no coverage", () => {
+  for (const manifest of ['{"difference_inventory":"null"}', "{}"]) {
+    const result = unionRun(scratch(), readFileSync(script, "utf8"), {
+      coverage: null,
+      manifest,
+      packed: true,
+    });
+    expect({ manifest, code: result.code, err: result.err }).toEqual({
+      manifest,
+      code: 0,
+      err: "",
+    });
+    const last = result.out.trimEnd().split("\n").at(-1) ?? "";
+    expect(last).toEndWith(": every shard's record passed the union check");
+  }
 });
