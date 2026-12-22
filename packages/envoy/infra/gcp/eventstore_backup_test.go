@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/infra/eventstore"
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 const (
@@ -321,7 +322,7 @@ func TestEventStoreBackupGrantsTheBucketToItsOwnAccountAlone(t *testing.T) {
 	}, inputsOf(m.Named(t, bucketMemberType, "event-store-backups-object-user")))
 
 	args := backedUpReplicatedArgs()
-	args.Backup.Location, args.Backup.Bucket = nil, pulumi.StringRef("example-backups")
+	args.Backup.Location, args.Backup.Bucket = nil, pulumi.String("example-backups")
 	m = runBackedUpEventStore(t, args)
 	require.Empty(t, registrationsOf(m, bucketType))
 	require.Equal(t, "example-backups", inputsOf(m.Named(t, bucketMemberType, "event-store-backups-object-user"))["bucket"])
@@ -333,7 +334,7 @@ func TestEventStoreBackupGrantsTheBucketToItsOwnAccountAlone(t *testing.T) {
 func TestEventStoreWithBackupRequiresTheGCPProviderBeforeRegistering(t *testing.T) {
 	t.Parallel()
 	args := eventStoreArgs()
-	args.Backup = &gcp.EventStoreBackupArgs{Schedule: "@daily", Bucket: pulumi.StringRef("example-backups")}
+	args.Backup = &gcp.EventStoreBackupArgs{Schedule: "@daily", Bucket: pulumi.String("example-backups")}
 	m, err := runEventStore(t, args)
 	require.ErrorContains(t, err, `envoy-infra:gcp:EventStore needs a "gcp" provider in its providers option`)
 	require.Equal(t, []string{randomProviderType}, m.Types(), "nothing registered but the program's own provider")
@@ -383,22 +384,122 @@ func TestConstructTakesEventStoreReplicasAndBackup(t *testing.T) {
 	}
 }
 
-// replicas and backup are plain: Construct refuses either from another resource, before the store
-// registers anything.
-func TestConstructRefusesEventStoreReplicasOrBackupFromAnotherResource(t *testing.T) {
+// replicas and backup's plain fields are for literals: Construct refuses one from another resource,
+// naming the top-level input, before the store registers anything.
+func TestConstructRefusesEventStoreReplicasOrABackupPlainFieldFromAnotherResource(t *testing.T) {
 	t.Parallel()
-	for input, value := range map[string]property.Value{
-		"replicas": property.New(2.0),
-		"backup":   backupInput(),
+	deps := []resource.URN{upstream}
+	for name, edit := range map[string]func(map[string]property.Value){
+		"replicas": func(in map[string]property.Value) { in["replicas"] = property.New(2.0).WithDependencies(deps) },
+		"backup.schedule": func(in map[string]property.Value) {
+			in["backup"] = property.New(property.NewMap(map[string]property.Value{
+				"schedule": property.New("25 3 * * *").WithDependencies(deps),
+				"location": property.New("us-central1"),
+			}))
+		},
 	} {
-		t.Run(input, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			inputs := eventStoreConstructInputs()
 			inputs["kubeconfig"] = property.New(kubeconfig).WithSecret(true)
 			inputs["natsUrls"] = stringArray(eventStoreServerURL)
-			inputs[input] = value.WithDependencies([]resource.URN{upstream})
+			edit(inputs)
 			m, _, err := constructBackedUpEventStore(t, inputs, false)
-			require.ErrorContains(t, err, input)
+			input, _, _ := strings.Cut(name, ".")
+			require.ErrorContains(t, err, `input "`+input+`"`)
 			require.Empty(t, m.Types())
 		})
 	}
+}
+
+// existingBucketInput is backup naming bucket, an output of another resource.
+func existingBucketInput(bucket property.Value) property.Value {
+	return property.New(property.NewMap(map[string]property.Value{
+		"schedule": property.New("25 3 * * *"),
+		"bucket":   bucket.WithDependencies([]resource.URN{upstream}),
+	}))
+}
+
+// backup.bucket may be a bucket another resource of the consumer's makes: Construct takes its name
+// from that resource's output, the grant, the job's environment, the server's endpoint file and the
+// output name it and wait for that resource, and the component makes no bucket of its own. At
+// preview the name may be unknown, and the store still registers.
+func TestConstructTakesTheEventStoreBackupBucketFromAnotherResource(t *testing.T) {
+	t.Parallel()
+	inputs := eventStoreConstructInputs()
+	inputs["kubeconfig"] = property.New(kubeconfig).WithSecret(true)
+	inputs["natsUrls"] = stringArray(eventStoreServerURL)
+	inputs["backup"] = existingBucketInput(property.New("example-backups"))
+	m, resp, err := constructBackedUpEventStore(t, inputs, false)
+	require.NoError(t, err)
+	require.Empty(t, registrationsOf(m, bucketType))
+	grant := m.Named(t, bucketMemberType, "event-store-backups-object-user")
+	require.Equal(t, "example-backups", inputsOf(grant)["bucket"])
+	require.Contains(t, grant.RPC.GetDependencies(), string(upstream), "the grant waits for the resource that made the bucket")
+	cron := m.Named(t, cronJobType, "event-store-backup")
+	require.Contains(t, cron.RPC.GetDependencies(), string(upstream), "the CronJob waits for the resource that made the bucket")
+	env := podContainer(t, normalizedProperty(cron.Inputs["spec"]).(map[string]any)["jobTemplate"].(map[string]any)["spec"].(map[string]any)["template"].(map[string]any), "backup")["env"].([]any)
+	require.Contains(t, env, map[string]any{"name": "BACKUP_BUCKET", "value": "example-backups"})
+	require.Equal(t, eventstore.BackupEndpointXML("https://storage.googleapis.com/example-backups/events/", "<http_client>gcp_oauth</http_client>"),
+		normalizedProperty(m.Named(t, configMapType, "event-store-config").Inputs["data"]).(map[string]any)["backup.xml"])
+	bucket, _ := resp.State.GetOk("backupBucket")
+	require.Equal(t, "example-backups", bucket.AsString())
+
+	inputs["backup"] = existingBucketInput(property.New(property.Computed))
+	m, _, err = constructBackedUpEventStore(t, inputs, true)
+	require.NoError(t, err)
+	require.Len(t, registrationsOf(m, cronJobType), 1)
+	require.Empty(t, registrationsOf(m, bucketType))
+}
+
+// backup.bucket is read only once it resolves: a name that is no bucket's, or that holds an nkey
+// seed, fails the update naming backup.bucket, never quoting a seed, and the grant is given no
+// bucket; a bucket's name passes.
+func TestEventStoreRefusesAnInvalidBackupBucketOnceItResolves(t *testing.T) {
+	t.Parallel()
+	seed, _ := testnats.User(t)
+	for _, row := range []struct{ name, bucket, want string }{
+		{"an uppercase letter", "Example-Backups", `backup.bucket "Example-Backups" must be a Cloud Storage bucket's name`},
+		{"two characters", "ab", `backup.bucket "ab"`},
+		{"a seed", strings.ToLower(seed), "backup.bucket holds an nkey seed (not echoed)"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := backedUpReplicatedArgs()
+			args.Backup.Location, args.Backup.Bucket = nil, pulumi.String(row.bucket)
+			m := newEventStoreMocks()
+			err := m.Run(func(ctx *pulumi.Context) error {
+				gcpProvider, err := newGCPProvider(ctx)
+				if err != nil {
+					return err
+				}
+				randomProvider, err := newRandomProvider(ctx)
+				if err != nil {
+					return err
+				}
+				_, err = gcp.NewEventStore(ctx, "example-store", args, pulumi.Providers(gcpProvider, randomProvider))
+				return err
+			})
+			require.ErrorContains(t, err, "envoy-infra:gcp:EventStore example-store: "+row.want)
+			require.NotContains(t, strings.ToUpper(err.Error()), strings.ToUpper(seed))
+			for _, grant := range registrationsOf(m, bucketMemberType) {
+				require.Nil(t, inputsOf(grant)["bucket"], "no grant names the refused bucket")
+			}
+		})
+	}
+}
+
+// Setting backup on a running store of one server changes none of the StatefulSet's fields a change
+// of which replaces it, so the update rolls the server and is no replacement, which the protection
+// would refuse.
+func TestEventStoreBackupLeavesTheStatefulSetsReplacingFieldsAsTheyAre(t *testing.T) {
+	t.Parallel()
+	replacing := func(m *pulumitest.Mocks) map[string]any {
+		spec := normalizedProperty(m.Named(t, eventStoreStateful, "event-store").Inputs["spec"]).(map[string]any)
+		return map[string]any{
+			"volumeClaimTemplates": spec["volumeClaimTemplates"], "selector": spec["selector"],
+			"serviceName": spec["serviceName"], "podManagementPolicy": spec["podManagementPolicy"],
+		}
+	}
+	args := eventStoreArgs()
+	args.Backup = &gcp.EventStoreBackupArgs{Schedule: "@daily", Location: pulumi.StringRef("us-central1")}
+	require.Equal(t, replacing(runDefaultEventStore(t)), replacing(runBackedUpEventStore(t, args)))
 }

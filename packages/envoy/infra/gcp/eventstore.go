@@ -90,9 +90,9 @@ type EventStoreBackupArgs struct {
 	Schedule string `pulumi:"schedule"`
 	// How many backups the prefix keeps, the newest: 7 when unset, 1 to 1000.
 	Keep *int `pulumi:"keep,optional"`
-	// An existing bucket the deployment owns, which the backups go to; unset, the component makes
-	// one in location.
-	Bucket *string `pulumi:"bucket,optional"`
+	// An existing bucket the deployment owns, which the backups go to, by name, which may come
+	// from another resource; unset, the component makes one in location.
+	Bucket pulumi.StringInput `pulumi:"bucket,optional"`
 	// The location of the bucket the component makes, such as us-central1; refused with bucket.
 	Location *string `pulumi:"location,optional"`
 	// The prefix of each backup's object name: lowercase letters, digits, '.', '_' and '-' in
@@ -179,7 +179,7 @@ func eventStoreSeededInput(args *EventStoreArgs) (string, bool) {
 	}
 	if b := args.Backup; b != nil {
 		fields = append(fields, field{"backup.schedule", b.Schedule})
-		for path, value := range map[string]*string{"backup.bucket": b.Bucket, "backup.location": b.Location, "backup.prefix": b.Prefix, "backup.accountId": b.AccountId} {
+		for path, value := range map[string]*string{"backup.location": b.Location, "backup.prefix": b.Prefix, "backup.accountId": b.AccountId} {
 			if value != nil {
 				fields = append(fields, field{path, *value})
 			}
@@ -313,7 +313,7 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 	}
 	var cloud *eventStoreBackupCloud
 	if s.backup != nil {
-		if cloud, err = newEventStoreBackupCloud(ctx, comp, s); err != nil {
+		if cloud, err = newEventStoreBackupCloud(ctx, comp, name, s); err != nil {
 			return nil, err
 		}
 	}

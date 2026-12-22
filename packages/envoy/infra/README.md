@@ -3800,10 +3800,10 @@ messages stay in its durables and reach the new store.
 | `natsSeedSecretName`, `natsSeedSecretKey` | required | The existing Secret in `namespace`, a DNS subdomain, and its key, holding the reader's NATS nkey seed. The component mounts it by reference and never reads it. |
 | `clientNamespaces` | required | The namespaces admitted to the server's ports 8123 and 9000, Dispatch's among them: at least one, each a DNS label, none repeated. |
 | `replicas` | `1` | How many servers run, each a replica of the database `events`: 1, 2 or 3. Above 1, Keeper runs as `<n>-keeper` (see [More than one replica](#more-than-one-replica)); a running store moves between 1 and more by a backup and a restore. |
-| `backup` | none | A scheduled backup (see [Backups](#backups)), with the `gcp` provider among the component's providers: `schedule`, required, a CronJob schedule in UTC, five fields separated by single spaces or a macro such as `@daily`; `keep`, `7` by default, how many backups the prefix keeps, 1 to 1000; exactly one of `bucket`, an existing bucket's name, and `location`, where the component makes one; `prefix`, `events/` by default, segments of lowercase letters, digits, `.`, `_` and `-`, each ending in `/`; and `accountId`, `<n>-backup` by default, the id of the Google service account the component makes, 6 to 30 lowercase letters, digits and `-`, a letter first. |
+| `backup` | none | A scheduled backup (see [Backups](#backups)), with the `gcp` provider among the component's providers: `schedule`, required, a CronJob schedule in UTC, five fields separated by single spaces or a macro such as `@daily`; `keep`, `7` by default, how many backups the prefix keeps, 1 to 1000; exactly one of `bucket`, an existing bucket's name, which may come from another resource such as a bucket of the deployment's own, checked once it resolves, and `location`, where the component makes one; `prefix`, `events/` by default, segments of lowercase letters, digits, `.`, `_` and `-`, each ending in `/`; and `accountId`, `<n>-backup` by default, the id of the Google service account the component makes, 6 to 30 lowercase letters, digits and `-`, a letter first. The other fields are plain. |
 
 Every plain string input holding an nkey seed is refused naming the input, never quoting the value,
-as is a `kubeconfig` or a URL of `natsUrls` holding one once it resolves.
+as is a `kubeconfig`, a URL of `natsUrls` or a `backup.bucket` holding one once it resolves.
 
 ### Outputs
 

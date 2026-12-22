@@ -1,6 +1,7 @@
 package gcp
 
 import (
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/eventstore"
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 const (
@@ -67,8 +69,8 @@ var (
 type eventStoreBackup struct {
 	schedule  string
 	keep      int
-	bucket    string // the deployment's bucket; "" for one the component makes
-	location  string // the made bucket's location
+	existing  pulumi.StringInput // the deployment's bucket, checked once it resolves; nil to make one
+	location  string             // the made bucket's location
 	prefix    string
 	accountID string
 }
@@ -92,10 +94,7 @@ func resolveEventStoreBackup(name string, a *EventStoreBackupArgs) (*eventStoreB
 	case a.Bucket != nil && a.Location != nil:
 		return nil, core.InputErrorf("backup.location", "backup.location is the location of a bucket the component makes, and backup.bucket names the deployment's own: give one of them")
 	case a.Bucket != nil:
-		if !bucketNameRule.MatchString(*a.Bucket) || strings.Contains(*a.Bucket, "..") {
-			return nil, core.InputErrorf("backup.bucket", "backup.bucket %q must be a Cloud Storage bucket's name: 3 to 63 lowercase letters, digits, '-', '_' and '.', a letter or digit at each end", *a.Bucket)
-		}
-		b.bucket = *a.Bucket
+		b.existing = a.Bucket
 	case a.Location != nil:
 		if !gcpLocationRule.MatchString(*a.Location) {
 			return nil, core.InputErrorf("backup.location", "backup.location %q must be a Cloud Storage location, such as us-central1 or US", *a.Location)
@@ -176,7 +175,7 @@ type eventStoreBackupCloud struct {
 // ServiceAccounts, so GKE's metadata server gives their pods its token. The ServiceAccounts' pool is
 // the account's project's, <project>.svc.id.goog: the cluster runs Workload Identity in the gcp
 // provider's project.
-func newEventStoreBackupCloud(ctx *pulumi.Context, comp *EventStore, s eventStoreSettings) (*eventStoreBackupCloud, error) {
+func newEventStoreBackupCloud(ctx *pulumi.Context, comp *EventStore, name string, s eventStoreSettings) (*eventStoreBackupCloud, error) {
 	b := s.backup
 	child := pulumi.Parent(comp)
 	account, err := serviceaccount.NewAccount(ctx, b.accountID, &serviceaccount.AccountArgs{
@@ -186,8 +185,10 @@ func newEventStoreBackupCloud(ctx *pulumi.Context, comp *EventStore, s eventStor
 	if err != nil {
 		return nil, err
 	}
-	cloud := &eventStoreBackupCloud{account: account, bucket: pulumi.String(b.bucket).ToStringOutput()}
-	if b.bucket == "" {
+	cloud := &eventStoreBackupCloud{account: account}
+	if b.existing != nil {
+		cloud.bucket = refuseBackupBucket(b.existing, eventStoreType+" "+name)
+	} else {
 		bucket, err := storage.NewBucket(ctx, s.name+"-backups", &storage.BucketArgs{
 			Location:                 pulumi.String(b.location),
 			UniformBucketLevelAccess: pulumi.Bool(true),
@@ -332,6 +333,22 @@ func eventStoreBackupPod(s eventStoreSettings, env corev1.EnvVarArray) corev1.Po
 			}},
 		},
 	}
+}
+
+// refuseBackupBucket is backup.bucket once it resolves, refused naming backup.bucket, and never
+// quoting a value that holds an nkey seed, when it holds one or is no Cloud Storage bucket's name:
+// the name goes into a grant, a URL the server signs and the login's S3 grant, so every object
+// that waits on it fails with the update rather than name another bucket.
+func refuseBackupBucket(value pulumi.StringInput, store string) pulumi.StringOutput {
+	return value.ToStringOutput().ApplyT(func(name string) (string, error) {
+		if bus.HoldsSeed(name) {
+			return "", fmt.Errorf("%s: %w", store, core.InputErrorf("backup.bucket", "%w", core.SeedRefusal("backup.bucket")))
+		}
+		if !bucketNameRule.MatchString(name) || strings.Contains(name, "..") {
+			return "", fmt.Errorf("%s: %w", store, core.InputErrorf("backup.bucket", "backup.bucket %q must be a Cloud Storage bucket's name: 3 to 63 lowercase letters, digits, '-', '_' and '.', a letter or digit at each end", name))
+		}
+		return name, nil
+	}).(pulumi.StringOutput)
 }
 
 // eventStoreBackupFiles are the server's files the backup adds once the bucket's name resolves: the

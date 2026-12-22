@@ -92,9 +92,12 @@
     "TestEventStoreBackupGrantsTheBucketToItsOwnAccountAlone",
     "TestEventStoreWithBackupRequiresTheGCPProviderBeforeRegistering",
     "TestConstructTakesEventStoreReplicasAndBackup",
-    "TestConstructRefusesEventStoreReplicasOrBackupFromAnotherResource",
-    "TestConstructRefusesEventStoreReplicasOrBackupFromAnotherResource/replicas",
-    "TestConstructRefusesEventStoreReplicasOrBackupFromAnotherResource/backup"
+    "TestConstructRefusesEventStoreReplicasOrABackupPlainFieldFromAnotherResource",
+    "TestConstructRefusesEventStoreReplicasOrABackupPlainFieldFromAnotherResource/replicas",
+    "TestConstructRefusesEventStoreReplicasOrABackupPlainFieldFromAnotherResource/backup.schedule",
+    "TestConstructTakesTheEventStoreBackupBucketFromAnotherResource",
+    "TestEventStoreRefusesAnInvalidBackupBucketOnceItResolves",
+    "TestEventStoreBackupLeavesTheStatefulSetsReplacingFieldsAsTheyAre"
   ],
   "//packages/envoy/infra/provider:provider_test": [
     "TestConstructRefusesAFractionInEveryIntegerInput",

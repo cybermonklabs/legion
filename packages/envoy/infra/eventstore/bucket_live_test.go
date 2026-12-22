@@ -35,6 +35,21 @@ type bucket struct {
 	objects map[string][]byte
 	uploads map[string]map[int][]byte
 	deleted int
+	// laterPage, when set, is the body every page of a listing but the first answers, with 200.
+	laterPage *string
+}
+
+// setLaterPage has every later page of a listing answer page, with 200, until clearLaterPage.
+func (b *bucket) setLaterPage(page string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.laterPage = &page
+}
+
+func (b *bucket) clearLaterPage() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.laterPage = nil
 }
 
 // bucketToken is the token the stand-in's metadata server gives and its JSON API requires.
@@ -119,6 +134,11 @@ func (b *bucket) jsonAPI(w http.ResponseWriter, r *http.Request, rest string) {
 		}
 		sort.Strings(names)
 		start, _ := strconv.Atoi(r.URL.Query().Get("pageToken"))
+		if start > 0 && b.laterPage != nil {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, *b.laterPage)
+			return
+		}
 		end := min(start+bucketPage, len(names))
 		items := []map[string]string{}
 		for _, name := range names[min(start, end):end] {

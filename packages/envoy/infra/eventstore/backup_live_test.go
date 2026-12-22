@@ -28,16 +28,19 @@ import (
 )
 
 // The test in this file runs the event store's backup and restore on ClickHouse itself, so it
-// carries the clickhouselive tag. It needs no container runtime: EVENTSTORE_CLICKHOUSE names the
-// static binary of the release the store runs (clickhouse-common-static 26.8.34.13 from
-// ClickHouse's GitHub release), and GNU wget, which the backup script calls as the server's image
-// ships it, is on PATH. A store of one server, on ConfigXML, takes Legion's migrations and rows;
-// BackupScript backs it up three times into a stand-in of the bucket that keeps two; and the newest
-// backup is restored, by README.md's "Restoring a backup", into a new store of two replicas on
-// EnsembleConfigXML and a Keeper ensemble on KeeperConfigXML, which Dispatch's migrations reached
-// first: the move README.md's "More than one replica" describes. Each server and Keeper server
-// runs the rendered files with one file of the test's own beside them, which puts its data in the
-// test's directory and gives the servers of one machine ports or addresses of their own.
+// carries the clickhouselive tag, and Bazel runs it by hand alone, as
+// //packages/envoy/infra/eventstore:eventstore_clickhouselive_test (BUILD.bazel says how). It needs
+// no container runtime: EVENTSTORE_CLICKHOUSE names the static binary of the release the store runs
+// (clickhouse-common-static 26.8.34.13 from ClickHouse's GitHub release), and GNU wget, which the
+// backup script calls as the server's image ships it, is on PATH. A store of one server, on
+// ConfigXML, takes Legion's migrations and rows; BackupScript backs it up three times into a
+// stand-in of the bucket that keeps two, and then fails, deleting nothing, wherever a later page of
+// the listing is not a listing; and the newest backup is restored, by README.md's "Restoring a
+// backup", into a new store of two replicas on EnsembleConfigXML and a Keeper ensemble on
+// KeeperConfigXML, which Dispatch's migrations reached first: the move README.md's "More than one
+// replica" describes. Each server and Keeper server runs the rendered files with one file of the
+// test's own beside them, which puts its data in the test's directory and gives the servers of one
+// machine ports or addresses of their own.
 
 // clickhouseRelease is the release the store runs, which the binary must be.
 const clickhouseRelease = "26.8.34.13"
@@ -94,7 +97,8 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	var names []string
 	for range 3 {
 		before := bucket.names()
-		runBackup(t, script, source, client, endpoint, bucket.URL)
+		out, err := runBackup(t, script, source, client, endpoint, bucket.URL)
+		require.NoError(t, err, "the backup script: %s", out)
 		made := slices.DeleteFunc(bucket.names(), func(n string) bool { return slices.Contains(before, n) })
 		require.Len(t, made, 1, "each run writes one object")
 		require.Regexp(t, "^"+regexp.QuoteMeta(backupPrefix)+eventstore.BackupObjectPattern+"$", made[0])
@@ -104,6 +108,19 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	}
 	require.Equal(t, names[1:], bucket.names(), "the prefix keeps the newest two backups and deletes the oldest")
 	require.Equal(t, 1, bucket.deletes(), "the job deleted one object")
+
+	// A later page of the listing that is not a listing, answered 200, fails the run, which then
+	// deletes nothing, though the store's BACKUP has written its object and the pages read before
+	// it list more than the prefix keeps.
+	for _, page := range []string{`{not valid JSON}`, `{"items": [{"name": "events/2026`, `{"items": [{"name": 7}]}`, ``} {
+		bucket.setLaterPage(page)
+		out, err := runBackup(t, script, source, client, endpoint, bucket.URL)
+		require.Error(t, err, "a later page %q fails the run: %s", page, out)
+		require.NotContains(t, out, "DELETE", "the run deletes nothing")
+		require.Equal(t, 1, bucket.deletes(), "no object was deleted after a later page %q", page)
+		testwait.Pause(1100 * time.Millisecond)
+	}
+	bucket.clearLaterPage()
 	source.stop(t)
 
 	// A new store of two replicas and its Keeper ensemble, each server on an address of its own.
@@ -189,8 +206,8 @@ func insertRows(t *testing.T, s *server, password string) {
 }
 
 // runBackup runs the backup job's script once against s, its endpoint and the stand-in's storage API
-// and token, as the job's environment sets them.
-func runBackup(t *testing.T, script string, s *server, client, endpoint, api string) {
+// and token, as the job's environment sets them, and answers its output and its exit.
+func runBackup(t *testing.T, script string, s *server, client, endpoint, api string) (string, error) {
 	t.Helper()
 	bin := t.TempDir()
 	require.NoError(t, os.Symlink(s.binary, filepath.Join(bin, "clickhouse")))
@@ -208,8 +225,8 @@ func runBackup(t *testing.T, script string, s *server, client, endpoint, api str
 		eventstore.BackupKeepEnv+"=2",
 	)
 	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, "the backup script: %s", out)
 	t.Logf("the backup script: %s", out)
+	return string(out), err
 }
 
 // serverFiles are one server's rendered files and what the test puts beside them: offset, added to

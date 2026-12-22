@@ -35,7 +35,7 @@ const (
 
 // eventStoreResolvedSeedInputs are gcp:EventStore's string Inputs, which may come from another
 // resource and so are checked for a seed once they resolve, not by the resolver.
-var eventStoreResolvedSeedInputs = []string{"kubeconfig", "natsUrls"}
+var eventStoreResolvedSeedInputs = []string{"kubeconfig", "natsUrls", "backup.bucket"}
 
 // eventStoreKubernetesTypes are what the default store registers on its own Kubernetes provider:
 // its StorageClass, the config.d and scripts ConfigMaps and the users.d Secret, the headless
@@ -419,10 +419,8 @@ func TestEventStoreResolverRefusesInvalidInputs(t *testing.T) {
 		{"an unknown macro", func(a *A) { backupOf(a).Schedule = "@fortnightly" }, "backup.schedule", []string{`backup.schedule "@fortnightly"`}},
 		{"keep 0", func(a *A) { backupOf(a).Keep = pulumi.IntRef(0) }, "backup.keep", []string{"backup.keep 0 must be between 1 and 1000"}},
 		{"keep 1001", func(a *A) { backupOf(a).Keep = pulumi.IntRef(1001) }, "backup.keep", []string{"backup.keep 1001"}},
-		{"a bucket and a location", func(a *A) { backupOf(a).Bucket = str("example-backups") }, "backup.location", []string{"give one of them"}},
+		{"a bucket and a location", func(a *A) { backupOf(a).Bucket = pulumi.String("example-backups") }, "backup.location", []string{"give one of them"}},
 		{"neither a bucket nor a location", func(a *A) { backupOf(a).Location = nil }, "backup.bucket", []string{"backup needs backup.bucket"}},
-		{"a bucket with an uppercase letter", func(a *A) { backupOf(a).Location, backupOf(a).Bucket = nil, str("Example-Backups") }, "backup.bucket", []string{`backup.bucket "Example-Backups"`}},
-		{"a bucket of two characters", func(a *A) { backupOf(a).Location, backupOf(a).Bucket = nil, str("ab") }, "backup.bucket", []string{`backup.bucket "ab"`}},
 		{"a location with a space", func(a *A) { backupOf(a).Location = str("us central1") }, "backup.location", []string{`backup.location "us central1"`}},
 		{"a prefix without its slash", func(a *A) { backupOf(a).Prefix = str("events") }, "backup.prefix", []string{`backup.prefix "events"`}},
 		{"a prefix starting with a slash", func(a *A) { backupOf(a).Prefix = str("/events/") }, "backup.prefix", []string{`backup.prefix "/events/"`}},
@@ -450,7 +448,7 @@ func TestEventStoreResolverRefusesInvalidInputs(t *testing.T) {
 		"replicas 2":                     func(a *A) { a.Replicas = pulumi.IntRef(2) },
 		"replicas 3":                     func(a *A) { a.Replicas = pulumi.IntRef(3) },
 		"a macro":                        func(a *A) { backupOf(a).Schedule = "@daily" },
-		"a bucket alone":                 func(a *A) { backupOf(a).Location, backupOf(a).Bucket = nil, str("example-backups") },
+		"a bucket alone":                 func(a *A) { backupOf(a).Location, backupOf(a).Bucket = nil, pulumi.String("example-backups") },
 		"a long name with an account id": func(a *A) { a.Name = str(strings.Repeat("a", 24)); backupOf(a).AccountId = str("store-backup") },
 		"a prefix of two segments":       func(a *A) { backupOf(a).Prefix = str("stores/events/") },
 	} {
@@ -506,7 +504,6 @@ func eventStoreSeedRows() []struct {
 		{"natsSeedSecretKey", func(a *A, s string) { a.NatsSeedSecretKey = s }},
 		{"clientNamespaces[1]", func(a *A, s string) { a.ClientNamespaces = []string{"dispatch", strings.ToLower(s)} }},
 		{"backup.schedule", func(a *A, s string) { backupOf(a).Schedule = s }},
-		{"backup.bucket", func(a *A, s string) { backupOf(a).Location, backupOf(a).Bucket = nil, &s }},
 		{"backup.location", func(a *A, s string) { backupOf(a).Location = &s }},
 		{"backup.prefix", func(a *A, s string) { backupOf(a).Prefix = &s }},
 		{"backup.accountId", func(a *A, s string) { backupOf(a).AccountId = &s }},
