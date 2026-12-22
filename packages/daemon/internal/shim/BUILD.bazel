@@ -15,6 +15,7 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/shim",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/claim",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/procgroup",
