@@ -46,8 +46,9 @@ const (
 // call refused on every attempt changes nothing and asks for no reread. A service fault, or an
 // attempt that applied and lost its answer before a denied retry, leaves the outcome open: the
 // form asks for one reread, claims nothing, and the store holds what the attempts did.
+//
+//nolint:paralleltest // awstest.Use and startSecretBrokerWith call t.Setenv; useStdin replaces secretStdin, and runSecretOn can call runChild, which changes runningChildren and signal handling.
 func TestAnAWSStoreWriteIsJudgedByItsAttempts(t *testing.T) {
-	// Not parallel: awstest.Use and startSecretBrokerWith call t.Setenv; useStdin replaces secretStdin, and runSecretOn can call runChild, which changes runningChildren and signal handling.
 	for _, c := range []struct {
 		name, form, op, stdin string
 		deleted               bool
@@ -115,8 +116,9 @@ func TestAnAWSStoreWriteIsJudgedByItsAttempts(t *testing.T) {
 // TestAGCPStoreWriteIsJudgedByItsCode: PermissionDenied and NotFound are refusals with no reread;
 // Unavailable and Aborted leave the outcome open even before the fake applies the call, because
 // the form cannot distinguish them from an answer lost after the write.
+//
+//nolint:paralleltest // gcptest.UseIdentity and startSecretBrokerWith call t.Setenv; useStdin replaces secretStdin, and runSecretOn can call runChild, which changes runningChildren and signal handling.
 func TestAGCPStoreWriteIsJudgedByItsCode(t *testing.T) {
-	// Not parallel: gcptest.UseIdentity and startSecretBrokerWith call t.Setenv; useStdin replaces secretStdin, and runSecretOn can call runChild, which changes runningChildren and signal handling.
 	for _, c := range []struct {
 		name, form, stdin, method string
 		deleted                   bool

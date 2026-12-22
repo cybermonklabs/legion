@@ -2216,6 +2216,21 @@ test("a project.controller_changed refreshes no reads and needs no artifact", ()
   expect(eventRefreshTargets(eventsByType["project.controller_changed"], "alice")).toEqual([]);
 });
 
+// A deploy's write names its project and no issue: no read of the page lists deploys, and the
+// issues that check the program live refresh on their own deploy.recorded.
+test("a deploy.written refreshes no reads and needs no artifact", () => {
+  expect(eventRefreshTargets(eventsByType["deploy.written"], "alice")).toEqual([]);
+});
+
+// A repository's merge bot group and stack lending name a project and no issue, and no read of the
+// page lists either.
+test.each(["merge_bot.group_recorded", "merge_window.stack_lending_changed"] as const)(
+  "a %s refreshes no reads and needs no artifact",
+  (type) => {
+    expect(eventRefreshTargets(eventsByType[type], "alice")).toEqual([]);
+  }
+);
+
 // A group's write is a change of who may see a project, as a project's own access change is: no
 // read of this page carries a group, and the question maps it reads again are not among this
 // page's reads. It names no owner, so the page reads it with no issue and no artifact.
@@ -2263,6 +2278,19 @@ test("references.published refreshes nothing and requests no reload", () => {
   expect(eventRefreshTargets(incoming, "alice")).toEqual([]);
   expect(reloadsOnLive(incoming)).toEqual([]);
 });
+
+// A record of a run (`step.recorded`, `plan.recorded`) is a row of the event log no issue owns,
+// which the events view carries to every page with no issue key and no document. No read of this
+// page shows it, so it refreshes nothing; read as a document's event it would throw for its
+// missing artifact id, and the page would offer a reload on every write of a step.
+test.each(["step.recorded", "plan.recorded"] as const)(
+  "a %s refreshes nothing and requests no reload",
+  (type) => {
+    const incoming = eventsByType[type];
+    expect(reloadsOnLive(incoming)).toEqual([]);
+    expect(eventRefreshTargets(incoming, "alice")).toEqual([]);
+  }
+);
 
 // Each ownerless type this build knows is read, so none offers the reload a type of a later
 // build gets.
@@ -2369,6 +2397,45 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     deployed_at: "2026-10-25T00:00:00Z",
     source: "route",
   }),
+  "deploy.written": event(
+    "deploy.written",
+    {
+      commit: "c".repeat(40),
+      deployed_at: "2026-10-25T00:00:00Z",
+      id: 7,
+      program: "worker",
+      recorded_at: "2026-10-25T00:00:01Z",
+      recorded_by: { id: "alice", kind: "user" },
+      repo: "acme/widgets",
+      run_attempt: null,
+      source: "route",
+      url: "",
+    },
+    { issue_key: null, notify: false, project: "CORE", seq: 0 }
+  ),
+  "merge_bot.group_recorded": event(
+    "merge_bot.group_recorded",
+    {
+      group: "0193d6a0-0000-7000-8000-000000000001",
+      judgement: 12,
+      members: [{ lower: 0, number: 30 }],
+      mode: "print",
+      pass_at: "2026-10-25T00:00:00Z",
+      repo: "acme/widgets",
+      waits: [{ behind: 30, number: 31 }],
+    },
+    { issue_key: null, notify: false, project: "CORE", seq: 0 }
+  ),
+  "merge_window.stack_lending_changed": event(
+    "merge_window.stack_lending_changed",
+    {
+      lending: [{ lender: 31, lower: 30, stack: 4, trunk: "main" }],
+      pass: 13,
+      pass_at: "2026-10-25T00:00:00Z",
+      repo: "acme/widgets",
+    },
+    { issue_key: null, notify: false, project: "CORE", seq: 0 }
+  ),
   "issue.released": event("issue.released", { key: "CORE-1" }),
   "issue.role_holders_changed": event("issue.role_holders_changed", {
     holders: [],
@@ -2386,6 +2453,13 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     target: "session:planner",
     session_id: "planner",
   }),
+  // A record of a run is a row of the event log no issue owns: the events view carries it with no
+  // issue key and no project of its own, the issue named in its payload.
+  "plan.recorded": event(
+    "plan.recorded",
+    { id: "plan-1", issue: "CORE-1", changed: ["issue"] },
+    { issue_key: null, notify: false, project: "", seq: 0 }
+  ),
   "priority.updated": event(
     "priority.updated",
     { change: "updated", id: "linkage-closure" },
@@ -2454,6 +2528,11 @@ const eventsByType: Record<EventType, DispatchEvent> = {
   ),
   "settings.repo_project.updated": event("settings.repo_project.updated", {}, { issue_key: null }),
   "settings.spec_source.updated": event("settings.spec_source.updated", {}, { issue_key: null }),
+  "step.recorded": event(
+    "step.recorded",
+    { id: "run-1", issue: "CORE-1", changed: ["started_at"] },
+    { issue_key: null, notify: false, project: "", seq: 0 }
+  ),
   "subscription.remove_requested": event("subscription.remove_requested", { session_id: "s1" }),
   "subscription.removed": event("subscription.removed", { session_id: "s1" }),
   "suggestion.accepted": event("suggestion.accepted", { anchor: null, id: "comment-1" }),

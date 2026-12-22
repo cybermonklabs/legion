@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 go_library(
     name = "natsgrant",
     srcs = [
+        "grants.go",
         "intake.go",
         "lanes.go",
         "natsgrant.go",
@@ -27,12 +28,14 @@ go_test(
     srcs = [
         "ci_lane_grant_test.go",
         "clickhouse_test.go",
+        "dispatch_runner_events_grant_test.go",
         "edge_selection_test.go",
         "expiry_notice_grant_live_test.go",
         "expiry_notice_live_test.go",
         "intake_calls_test.go",
         "intake_scope_test.go",
         "intake_test.go",
+        "kv_read_test.go",
         "lanes_test.go",
         "natsgrant_jsapi_live_test.go",
         "natsgrant_live_test.go",
