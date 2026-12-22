@@ -33,13 +33,15 @@ const linkGitHubAccess = "ghu_linkrows_access_not_a_secret"
 // answers every exchange the expiring pair (oauth-expiring's shape) and holds it until release
 // closes where arrived is set, or refuses it as GitHub refuses a bad code, with refusal as its
 // description, where refusal is set; /user, which names octo-alice for linkGitHubAccess; and the
-// revocation of one token. It records every request.
+// revocation of one token. A path that answers names is answered with that status alone and no
+// body, in place of all of this. It records every request.
 type linkGitHub struct {
 	mu       sync.Mutex
 	requests []linkGitHubRequest
 	arrived  chan struct{}
 	release  chan struct{}
 	refusal  string
+	answers  map[string]int
 }
 
 type linkGitHubRequest struct {
@@ -54,6 +56,10 @@ func (g *linkGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	g.requests = append(g.requests, linkGitHubRequest{method: r.Method, path: r.URL.Path, form: form, body: string(body)})
 	g.mu.Unlock()
+	if status, ok := g.answers[r.URL.Path]; ok {
+		w.WriteHeader(status)
+		return
+	}
 	switch {
 	case r.Method == http.MethodPost && r.URL.Path == "/login/oauth/access_token":
 		if g.arrived != nil {
