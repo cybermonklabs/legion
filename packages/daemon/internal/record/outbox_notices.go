@@ -43,13 +43,8 @@ type Notice struct {
 	// up, and a notice of anything else costs one absent key rather than seven. Reason is left
 	// to its one value `escalated`; the failure's own sentence is Failure.Detail.
 	Failure *NoticeFailure `json:"failure,omitempty"`
-	// Escalation is the architect's own words for the escalation it made, carried by the held
-	// notice of that escalation and by no other kind or reason (validateOutboxPayload): a
-	// controller woken by an escalated hold acts on it, and the words that say why the
-	// architect escalated are what it acts on. It is absent for an escalation whose
-	// retry_or_escalate named no reason, which is every escalation until an architect names one.
-	//
-	// It is a field of its own rather than Reason, which keeps its one value `escalated`.
+	// Escalation holds the architect's words for a held notice of an escalation.
+	// Reason remains `escalated`, whether or not the architect supplied words.
 	Escalation string `json:"escalation,omitempty"`
 	// StoppedBy is the claim of the architect whose stop_task stopped the task a task-stopped
 	// notice reports (workflow's taskStopped), carried by no other kind (validateOutboxPayload),

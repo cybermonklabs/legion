@@ -1,6 +1,5 @@
 kind: Changed
 body: |-
-  The controller receives escalated holds. On `session-store-fault` it opens a finding ask for
-  the operator.
+  On `session-store-fault` the controller opens a finding ask for the operator.
   The daemon sends a provider-error notice for a worker to the issue's architect. For a child
   architect it tells the parent architect. For a root architect it logs the evidence.

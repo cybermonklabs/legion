@@ -201,6 +201,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - The reconciliation tick does not wake the controller.
   The outbox settles notice kinds that no longer have a controller destination without publishing them.
+  A queued copy and a later listener report use one receipt. The replacement action commits with
+  the queued copy's finish, or with the matching report.
   The daemon matches a listener delivery report to the original notice by project and time-bearing outbox key, not by report text.
   It checks retained reports before following new ones because the wake durable does not replay a newly added subject behind its cursor.
 
@@ -210,6 +212,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   The workflow records the episode and queues its ask in one transaction. The outbox sends it independently of any controller.
   A person's answer to an informational daemon ask does not release a workflow hold.
   An architect escalates to a parent architect who owns the remedy or to a person who must decide.
+  Late check failures and unread merge evidence open asks without sending a controller copy.
 
 - Dispatch, not the daemon, delivers comment mentions to roles: a comment on no ask is no fact.
 

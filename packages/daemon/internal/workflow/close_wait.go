@@ -894,7 +894,7 @@ func checkHeldBack(wait record.CloseWait) bool {
 // In verifying, a recorded result may also reopen a not_run look. While a next change carries a
 // production failure, a recorded result may request that failure's assessment at the retained
 // merge. A read alone is no trigger.
-// A done issue that this release closed on its checks tells the controller of a fail.
+// A failed check on a done issue that closed on its checks opens a Dispatch ask.
 // Once the fact commits, one line says whether the event asked for a read and why: the issue is in
 // verifying or works its next change, or it is not recorded, is done, or is judged by neither.
 func (e *Engine) resultChanged(ctx context.Context, tx pgx.Tx, fact intake.DispatchResultChanged) (intake.Result, error) {

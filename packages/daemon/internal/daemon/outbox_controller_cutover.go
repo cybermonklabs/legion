@@ -13,11 +13,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/escalation"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 var retiredControllerNoticeKinds = []string{
@@ -27,6 +30,7 @@ var retiredControllerNoticeKinds = []string{
 	string(record.MemoryGuardKillNotice), string(record.CoreObligationControllerNotice),
 	string(record.UpdateStalledNotice), string(record.PodWaitHeldNotice), string(record.WorkspaceKeptNotice),
 	string(record.WorkspaceTakenNotice), string(record.WorkspaceNoReaderNotice),
+	"held", string(record.ArchitectEscalationNotice), string(record.ClosedCheckFailedNotice), string(record.MergeUnreadNotice),
 }
 
 func isRetiredControllerNotice(kind record.NoticeKind) bool {
@@ -74,6 +78,8 @@ func retiredNoticeHasEffect(notice record.ControllerNotice) bool {
 	case record.ProviderErrorsNotice, record.MemoryGuardKillNotice, record.UpdateStalledNotice, record.PodWaitHeldNotice,
 		record.CoreObligationControllerNotice, record.IntakeGaveUpNotice:
 		return true
+	case "held", record.ArchitectEscalationNotice, record.ClosedCheckFailedNotice, record.MergeUnreadNotice:
+		return true
 	default:
 		return false
 	}
@@ -87,6 +93,25 @@ func (h controllerNoticeDeadLetters) settle(ctx context.Context, tx pgx.Tx, issu
 	}
 	var line string
 	switch notice.Kind {
+	case "held", record.ArchitectEscalationNotice:
+		return settleOldEscalation(ctx, tx, records, issue, notice, key, now)
+	case record.ClosedCheckFailedNotice:
+		check, result := legacyClosedCheckResult(issue, notice.Reason)
+		if result != "" {
+			return workflow.EnqueueClosedCheckFailedAsk(ctx, tx, records, issue, check, result, now)
+		}
+		return record.EnqueuePersonAsk(ctx, records, tx, issue, record.PersonAsk{
+			Question: "A check failed after this issue closed. Is this a defect to fix?\n\n" + storetext.FarSideError(notice.Reason),
+			Options:  []string{"Fix it in a new issue", "Not a defect"}, Urgency: "med",
+			Episode: "retired-closed-check:" + key,
+		}, now)
+	case record.MergeUnreadNotice:
+		pending, err := records.PendingMergeRead(ctx, tx, issue)
+		// A copy from a finished read cannot reopen it or substitute for a later read.
+		if err != nil || pending == nil || pending.ID >= id || pending.Read.Progress.State == "" {
+			return err
+		}
+		return workflow.EnqueueMergeUnreadAsk(ctx, tx, records, *pending, now)
 	case record.ArchitectStalledNotice:
 		line = "admission: the daemon cannot recover a root architect"
 	case record.ProviderErrorsNotice:
@@ -138,6 +163,65 @@ func (h controllerNoticeDeadLetters) settle(ctx context.Context, tx pgx.Tx, issu
 		h.log.Error(line, "retired_row", id, "issue", issue, "reason", notice.Reason, "claim", notice.Claim)
 	})
 	return nil
+}
+
+func settleOldEscalation(ctx context.Context, tx pgx.Tx, records record.Store, issue string, notice record.ControllerNotice, key string, now time.Time) error {
+	for _, target := range [...]intake.EscalationTarget{intake.EscalationParent, intake.EscalationPerson} {
+		routed, err := records.Processed(ctx, tx, record.RoutedEscalationReceiptPrefix+string(target), key)
+		if err != nil || routed {
+			return err
+		}
+	}
+	standing, err := records.Issue(ctx, tx, issue)
+	if err != nil || standing == nil {
+		return err
+	}
+	words := notice.Escalation
+	if words == "" {
+		words = notice.Reason
+	}
+	req := escalation.Request{
+		Issue: standing, To: intake.EscalationPerson, Reason: words,
+		RequestID: "retired-controller:" + key, Task: notice.Summary,
+	}
+	if owner, ok := notice.Claim.IssueKey(); ok && owner == issue {
+		req.By = notice.Claim
+	}
+	if standing.Parent != nil && !claim.IsTreeRoot(standing.Key, standing.Tree) {
+		req.To = intake.EscalationParent
+	}
+	_, refusal, err := escalation.Route(ctx, tx, records, req, now)
+	if err == nil && refusal != nil && req.To == intake.EscalationParent && refusal.Code == "INVALID_ESCALATION_TARGET" {
+		req.To = intake.EscalationPerson
+		_, refusal, err = escalation.Route(ctx, tx, records, req, now)
+	}
+	if err == nil && refusal != nil && req.To == intake.EscalationPerson && refusal.Code == "INVALID_ESCALATION_REASON" {
+		req.Reason = storetext.FarSideError(words)
+		// The ask limit includes the whole question, not only the reason.
+		req.Task = storetext.FarSideError(req.Task)
+		_, refusal, err = escalation.Route(ctx, tx, records, req, now)
+	}
+	if err != nil {
+		return err
+	}
+	if refusal != nil {
+		return fmt.Errorf("route the older escalation for %s: %s", issue, refusal.Code)
+	}
+	return nil
+}
+
+func legacyClosedCheckResult(issue, reason string) (check, result string) {
+	detail, ok := strings.CutPrefix(reason, issue+" closed on its checks, and check ")
+	if !ok {
+		return "", ""
+	}
+	detail, ok = strings.CutSuffix(detail, ". Legion opens and reopens nothing for it. Route the fail as you route any defect.")
+	const separator = " then recorded a fail: result "
+	sep := strings.LastIndex(detail, separator)
+	if !ok || sep < 0 {
+		return "", ""
+	}
+	return detail[:sep], detail[sep+len(separator):]
 }
 
 const controllerWithdrawalBatch = 100

@@ -125,11 +125,10 @@ func (s *Postgres) UnreadMergeReads(ctx context.Context, tx pgx.Tx, project stri
 	return reads, nil
 }
 
-// MarkMergeUnreadTold records at as the moment the controller was last told of merge_read row
-// id's empty read (MergeRead.ToldAt), writing that one field.
+// MarkMergeUnreadTold records when the workflow last checked this unread result.
 func (s *Postgres) MarkMergeUnreadTold(ctx context.Context, tx pgx.Tx, id int64, at time.Time) error {
 	if _, err := tx.Exec(ctx, `update outbox set payload = jsonb_set(payload, '{toldAt}', to_jsonb($2::timestamptz)) where id = $1`, id, at.UTC()); err != nil {
-		return fmt.Errorf("mark the controller told of merge read row %d: %w", id, err)
+		return fmt.Errorf("mark merge read row %d checked: %w", id, err)
 	}
 	return nil
 }

@@ -12,14 +12,14 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 control=''
 scenario=keep-person-contact
 usage() {
-  echo 'usage: bash scripts/e2e/controller-inbound-rig.sh [s7|cutover | --control root-death|pause|resume]' >&2
+  echo 'usage: bash scripts/e2e/controller-inbound-rig.sh [s7|s9|cutover | --control root-death|pause|resume]' >&2
   exit 2
 }
 case $# in
   0) ;;
   1)
     case "$1" in
-      s7|cutover) scenario=$1 ;;
+      s7|s9|cutover) scenario=$1 ;;
       *) usage ;;
     esac
     ;;
@@ -95,14 +95,14 @@ if [ "$scenario" = cutover ]; then
   fi
   exit 0
 fi
-if [ "$scenario" = s7 ]; then
-  evidence_dir=${evidence_dir:-$(mktemp -d "${TMPDIR:-/tmp}/controller-inbound-s7-evidence.XXXXXXXX")}
+if [ "$scenario" = s7 ] || [ "$scenario" = s9 ]; then
+  evidence_dir=${evidence_dir:-$(mktemp -d "${TMPDIR:-/tmp}/controller-inbound-$scenario-evidence.XXXXXXXX")}
   (
-    live_rig_proof 'controller inbound rig' controller-inbound-s7 "$pattern" "$evidence_dir" pass standin
+    live_rig_proof 'controller inbound rig' "controller-inbound-$scenario" "$pattern" "$evidence_dir" pass standin
   )
   # The rig's verdict checks the parent test, which can pass without a matching subtest.
-  if ! grep -Eq '^[[:space:]]*--- PASS: TestControllerInboundLive/s7 \(' "$evidence_dir/proof.log"; then
-    say "FAIL controller inbound rig: the S7 subtest did not run (evidence: $evidence_dir)" >&2
+  if ! grep -Eq "^[[:space:]]*--- PASS: TestControllerInboundLive/$scenario \\(" "$evidence_dir/proof.log"; then
+    say "FAIL controller inbound rig: the $scenario subtest did not run (evidence: $evidence_dir)" >&2
     exit 1
   fi
   exit 0

@@ -70,10 +70,6 @@ func (e *Engine) escalateHold(ctx context.Context, tx pgx.Tx, s TaskScope, fact 
 	}
 	e.logOnCommit(ctx, phaseHeldLine, "issue", s.issue.Key, "tree", s.issue.Tree, "from", held.Phase,
 		"role", held.Role, "reason", held.Reason)
-	// The legacy copies keep the reason their consumers use to recognize an escalated hold.
 	notice := record.Notice{Kind: "held", Phase: from, Reason: string(record.HoldEscalated), Escalation: fact.Reason, Summary: heldSummary(s)}
-	if err := e.notice(ctx, tx, s.issue.Key, notice); err != nil {
-		return intake.Result{}, err
-	}
-	return intake.Result{}, escalation.QueueControllerCopy(ctx, tx, e.store, s.issue.Key, fact.To, record.ControllerNotice(notice), now)
+	return intake.Result{}, e.notice(ctx, tx, s.issue.Key, notice)
 }

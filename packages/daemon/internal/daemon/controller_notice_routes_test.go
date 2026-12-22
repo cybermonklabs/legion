@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -136,6 +138,98 @@ func TestADeadLetterSettlesOnlyItsExactRetiredControllerNotice(t *testing.T) {
 	}
 }
 
+func TestAPendingClosedCheckNoticeBecomesItsAsk(t *testing.T) {
+	t.Parallel()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	var logged bytes.Buffer
+	runner, listener := routedOutbox(t, &logged, func() time.Time { return now })
+	const issue = "LEGION-1"
+	at := now.Add(-time.Minute)
+	for _, result := range []string{"result-9", "result-10"} {
+		notice := record.ControllerNotice{Kind: record.ClosedCheckFailedNotice, Reason: issue +
+			" closed on its checks, and check c-done then recorded a fail: result " + result +
+			". Legion opens and reopens nothing for it. Route the fail as you route any defect."}
+		id := runOldAskControllerCopy(t, runner, issue, notice, at)
+		var ask record.PersonAsk
+		err := runner.pool.QueryRow(t.Context(), `select payload from outbox
+			where issue = $1 and kind = 'person_ask' and payload->>'episode' = $2`,
+			issue, "closed-check-failed:"+result).Scan(&ask)
+		if err != nil || !strings.Contains(ask.Question, result) || !strings.Contains(ask.Question, "c-done") ||
+			!slices.Equal(ask.Options, []string{"Fix it in a new issue", "Not a defect"}) {
+			t.Errorf("converted ask = %+v, %v; want the closed check and options for %s", ask, err, result)
+		}
+		key := retainFaultCopy(t, runner, id, issue, notice, at, now)
+		applyFaultCopyDeadLetter(t, runner, result, key)
+	}
+	const sentResult = "result-without-check"
+	if err := store.Transact(t.Context(), runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+		// The previous daemon has already delivered the ask and kept its receipt.
+		_, err := runner.records.MarkProcessed(ctx, tx, "person_ask", issue+":closed-check-failed:"+sentResult)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	notice := record.ControllerNotice{Kind: record.ClosedCheckFailedNotice, Reason: issue +
+		" closed on its checks, and check  then recorded a fail: result " + sentResult +
+		". Legion opens and reopens nothing for it. Route the fail as you route any defect."}
+	id := runOldAskControllerCopy(t, runner, issue, notice, at)
+	applyFaultCopyDeadLetter(t, runner, sentResult, retainFaultCopy(t, runner, id, issue, notice, at, now))
+	if got := loggedMessages(t, logged.String(), "controller delivery report matched a retired notice"); len(got) != 3 {
+		t.Errorf("matched delivery reports = %v, want all three historical publications matched", got)
+	}
+	if got := outboxRowsOfKindAnywhere(t, runner.pool, record.OutboxKindPersonAsk); got != 2 {
+		t.Errorf("queued %d asks; want two new results and no second ask for the already delivered result", got)
+	}
+	if got := listener.attemptedTopics(); len(got) != 0 {
+		t.Fatalf("closed check attempted controller delivery: %v", got)
+	}
+}
+
+func TestPendingMergeUnreadBecomesOneAskForItsStandingRead(t *testing.T) {
+	t.Parallel()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	runner, listener := routedOutbox(t, &bytes.Buffer{}, func() time.Time { return now })
+	issue := retroRunningTree()
+	issue.Phase, issue.Status, issue.DispatchStatus = phase.Done, "done", "done"
+	putOutboxIssue(t, runner.pool, runner.records, issue)
+	read := record.MergeRead{Issue: issue.Key, Generation: 1, Requester: record.RequesterPerson, Request: "Repair the build",
+		Progress: record.MergeReadProgress{Stage: record.MergeReadStageLinks, State: record.MergeReadStateUnread, Resolved: issue.Repo}}
+	enqueueOutbox(t, runner.pool, runner.records, datedOutboxRow(t, issue.Key, read, now.Add(-time.Hour)))
+	var readID int64
+	if err := runner.pool.QueryRow(t.Context(), `select id from outbox where issue = $1 and kind = 'merge_read'`, issue.Key).Scan(&readID); err != nil {
+		t.Fatal(err)
+	}
+	notice := record.ControllerNotice{Kind: record.MergeUnreadNotice, Reason: "Legion cannot tell whether the work merged"}
+	for range 2 {
+		runOldAskControllerCopy(t, runner, issue.Key, notice, now.Add(-time.Minute))
+	}
+	var ask record.PersonAsk
+	err := runner.pool.QueryRow(t.Context(), `select payload from outbox where issue = $1 and kind = 'person_ask'`, issue.Key).Scan(&ask)
+	if err != nil || ask.Episode != fmt.Sprintf("merge-unread:%d", readID) || !strings.Contains(ask.Question, read.Request) {
+		t.Fatalf("merge read ask = %+v, %v; want its standing request and read ID %d", ask, err, readID)
+	}
+	if got := outboxRowsOfKindAnywhere(t, runner.pool, record.OutboxKindPersonAsk); got != 1 {
+		t.Fatalf("queued %d asks from two copies of one unread merge, want one", got)
+	}
+	if got := listener.attemptedTopics(); len(got) != 0 {
+		t.Fatalf("unread merge attempted controller delivery: %v", got)
+	}
+}
+
+// Run just the historical row, leaving any person ask or standing merge read for the test to inspect.
+func runOldAskControllerCopy(t *testing.T, runner *outbox, issue string, notice record.ControllerNotice, at time.Time) int64 {
+	t.Helper()
+	id := enqueueFaultCopy(t, runner, issue, notice, at, at)
+	if err := runner.runRow(t.Context(), record.OutboxRow{ID: id, Issue: issue, Kind: record.OutboxKindControllerNotice}); err != nil {
+		t.Fatal(err)
+	}
+	var pending bool
+	if err := runner.pool.QueryRow(t.Context(), `select exists (select 1 from outbox where id = $1)`, id).Scan(&pending); err != nil || pending {
+		t.Fatalf("old %s row %d still pending = %t, error %v; want it finished", notice.Kind, id, pending, err)
+	}
+	return id
+}
+
 // alertLines are the alert lines among the JSON log entries of logged.
 func alertLines(t *testing.T, logged *bytes.Buffer) []map[string]any {
 	t.Helper()
@@ -144,11 +238,7 @@ func alertLines(t *testing.T, logged *bytes.Buffer) []map[string]any {
 	})
 }
 
-// A wake or escalation is published with the daemon's origin and its class.
-// The mark is added at publication, so rows from older releases receive it too.
-//
-// The control is the code before this change, whose payload is the notice alone: the test stops
-// at the missing keys.
+// The remaining wake carries its origin and class even when its row predates those fields.
 func TestAControllerNoticeIsPublishedWithTheDaemonsOriginAndItsClass(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -157,10 +247,6 @@ func TestAControllerNoticeIsPublishedWithTheDaemonsOriginAndItsClass(t *testing.
 		class         string
 	}{
 		{"controller-wake.json", "LEGION-1", record.ControllerNotice{Kind: record.TreeStalledNotice, Reason: "the tree has not moved"}, "wake"},
-		{"controller-escalation.json", "LEGION-2", record.ControllerNotice{Kind: "held", Phase: phase.Implementing,
-			Reason: string(record.HoldEscalated), Escalation: "the plan needs a person's decision on the storage choice"}, "escalation"},
-		{"controller-architect-escalation.json", "LEGION-3", record.ControllerNotice{Kind: record.ArchitectEscalationNotice,
-			Role: claim.RoleArchitect, Reason: "stop the implementer of LEGION-4: it rewrites the schema the spec keeps"}, "escalation"},
 	} {
 		t.Run(tc.golden, func(t *testing.T) {
 			t.Parallel()
@@ -317,12 +403,8 @@ func TestARebuiltProjectsAlertWithNoAlertTopicReachesNoOneAndSaysSo(t *testing.T
 	}
 }
 
-// A rebuilt project's controller is still told what reaches it: a daemon wake and an escalation,
-// an architect's included, are published on its role topic, marked and recorded for its
-// read-back, with no topic on the alert route as with one, and no alert line is written. The
-// control is the alert of the same project (TestARebuiltProjectsAlertWithNoAlertTopicReachesNoOneAndSaysSo),
-// which is published nowhere.
-func TestARebuiltProjectsControllerIsToldItsWakesAndEscalations(t *testing.T) {
+// The tree-stalled wake still reaches the controller with or without an alert topic.
+func TestARebuiltProjectsControllerIsToldItsTreeStalledWake(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		issue  string
@@ -330,10 +412,6 @@ func TestARebuiltProjectsControllerIsToldItsWakesAndEscalations(t *testing.T) {
 		class  record.NoticeClass
 	}{
 		{"LEGION-1", record.ControllerNotice{Kind: record.TreeStalledNotice, Reason: "the tree has not moved"}, record.ClassWake},
-		{"LEGION-2", record.ControllerNotice{Kind: "held", Phase: phase.Implementing, Reason: string(record.HoldEscalated),
-			Escalation: "the plan needs a person's decision on the storage choice"}, record.ClassEscalation},
-		{"LEGION-3", record.ControllerNotice{Kind: record.ArchitectEscalationNotice, Role: claim.RoleArchitect,
-			Reason: "stop the implementer of LEGION-4: it rewrites the schema the spec keeps"}, record.ClassEscalation},
 	} {
 		for _, withTopic := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, alert topic %t", tc.notice.Kind, withTopic), func(t *testing.T) {

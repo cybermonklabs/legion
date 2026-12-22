@@ -373,8 +373,8 @@ func givenUpClaim(notice record.Notice) claim.Token {
 // the owner of its issue's acceptance by rule (record.OwnerClaim), the issue's own architect,
 // whether its claim runs or not, since the acceptance is that owner's and no architect above it
 // is told it. It waits for that claim, as a catch-up does. An intake failure that names a claim
-// goes to exactly that claim. Other notices go to the owning architect (record.OwningArchitect),
-// starting at the parent for a notice the architect above it must hear (record.NoticeStartsAtParent). The
+// goes to exactly that claim. An escalation to a parent goes to that parent, not to a higher
+// ancestor. Other notices use the owning architect's walk (record.NoticeStartsAtParent). The
 // publish (deliverNotice), the fence (earlierNoticeFor) and a ready's release (releaseWaiting)
 // all ask this, so each finds the same recipient. project is the tree's claim project token.
 func noticeArchitect(project string, tree map[string]record.Issue, issue record.Issue, notice record.Notice, runs func(claim.Token) bool) (claim.Token, error) {
@@ -397,8 +397,11 @@ func noticeArchitect(project string, tree map[string]record.Issue, issue record.
 	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice {
 		return claim.NewToken(project, issue.Key, claim.RoleArchitect)
 	}
-	if notice.Kind == record.ParentEscalationNotice && !record.HasEscalationParent(tree, issue) {
-		return "", fmt.Errorf("parent escalation from %s has no parent in its tree %s", issue.Key, issue.Tree)
+	if notice.Kind == record.ParentEscalationNotice {
+		if !record.HasEscalationParent(tree, issue) {
+			return "", fmt.Errorf("parent escalation from %s has no parent in its tree %s", issue.Key, issue.Tree)
+		}
+		return claim.NewToken(project, *issue.Parent, claim.RoleArchitect)
 	}
 	return record.OwningArchitect(project, tree, issue, record.NoticeStartsAtParent(notice.Kind, notice.Role), runs)
 }
@@ -495,6 +498,10 @@ func (r *outbox) noticeComing(ctx context.Context, tree treeSnapshot, token clai
 	issue, inTree := tree.issues[key]
 	if !valid || !inTree {
 		return false, nil
+	}
+	if notice.Kind == record.ParentEscalationNotice && record.InWorkflow(issue) {
+		// A parent may regain its architect later in the same tree. No other architect owns this request.
+		return true, nil
 	}
 	role := claim.RoleArchitect
 	exact := givenUpClaim(notice)

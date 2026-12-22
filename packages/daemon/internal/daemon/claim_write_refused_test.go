@@ -89,11 +89,11 @@ func toldAgain(t *testing.T, pool *store.Pool, w *workflowRuntime, r supervise.W
 	}
 }
 
-// A refused claim write is told once for each claim, generation, SQLSTATE and constraint, to the
-// roles a run of provider errors tells (providerErrorRunReached): a phase worker's claim reaches
-// the issue's architect and the controller, the tree root's architect's own claim the controller
-// alone, and a child's own architect's claim the architect above that child and the controller. The
-// hook is called once for each refusal (supervise's refusedWrite), so the same refusal made again —
+// A refused claim write queues one alert per claim, generation, SQLSTATE and constraint. A phase
+// worker's refusal also reaches the issue's architect, and a child's architect's refusal reaches
+// the parent architect. A root architect's refusal reaches only the alert topic. None reaches
+// the controller's role topic.
+// The hook is called once for each refusal (supervise's refusedWrite), so the same refusal made again —
 // at the next decision after the window, or by the next daemon's machine over the same row — is
 // told again with the same key: it adds no row, from the same runtime or from a new one reading the
 // same records, as a restart's does, and it opens no fact transaction, since the workflow reads it
@@ -101,7 +101,7 @@ func toldAgain(t *testing.T, pool *store.Pool, w *workflowRuntime, r supervise.W
 // made in Go names no SQLSTATE, and its rule word stands where the constraint stands; so does a
 // retirement the store refused over another delivery in the claim's row, whose reason says what the
 // store found.
-func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
+func TestAClaimWriteRefusedStillQueuesItsAlert(t *testing.T) {
 	t.Parallel()
 	const checkConstraint = "claims_suspended_by_check"
 	for _, tc := range []struct {
@@ -131,8 +131,7 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 			ctx := context.Background()
 			records := record.NewStore()
 			noticeTree(t, pool, records, false)
-			// A controller notice is published only to a registered controller session that holds
-			// the controller's role live (the outbox's controllerHolds).
+			// Give the controller a live holder so the test catches an accidental publish there.
 			st, err := store.Open(ctx, pool.Config().ConnString())
 			if err != nil {
 				t.Fatalf("open the store: %v", err)
@@ -160,7 +159,10 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 					t.Errorf("%s the outbox holds %d architect notices of the refusal, want %d", when, got, architects)
 				}
 				if got := refusedWriteNotices(t, pool, record.OutboxKindControllerNotice); got != 1 {
-					t.Errorf("%s the outbox holds %d controller notices of the refusal, want 1", when, got)
+					t.Errorf("%s the outbox holds %d alerts of the refusal, want 1", when, got)
+				}
+				if got := outboxRowsOfKindAnywhere(t, pool, record.OutboxKindDispatchMessage); got != 0 {
+					t.Errorf("%s the outbox holds %d issue posts, want none", when, got)
 				}
 			}
 
@@ -185,7 +187,7 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 
 			first := refusalWorkflow(pool, log)
 			first.claimWriteRefused(refusal)
-			// The rows are one transaction, so once the controller's row is there every row is.
+			// The alert commits with the architect notice.
 			testwait.Eventually(t, "the notices of the refusal to commit", func() bool {
 				return refusedWriteNotices(t, pool, record.OutboxKindControllerNotice) == 1
 			})
@@ -211,17 +213,12 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("run the notices: %v", err)
 			}
-			// The controller's copy is an alert (record.ClassAlert): with an alert topic, the daemon
-			// publishes it there and writes its alert line, and publishes nothing to the controller
-			// (controller_notice_routes_test.go holds the route without a topic).
+			// A claim write refusal uses the alert topic, not the controller role.
 			_, delivered := publisher.snapshot()
-			var topics []string
-			if tc.architect != "" {
-				topics = append(topics, architectTopic(t, tc.architect))
-			}
-			if _, alerts := topic.state(); len(delivered) != len(topics) || len(alerts) != 1 || outboxRows(t, pool) != 0 {
-				t.Fatalf("delivered %+v and alerted %v with %d rows left, want one publish on each of %v, none on any other topic, one alert and no row left",
-					delivered, alerts, outboxRows(t, pool), topics)
+			_, alerts := topic.state()
+			if left := outboxRows(t, pool); len(delivered) != architects || len(alerts) != 1 || left != 0 {
+				t.Fatalf("delivered %+v and alerted %v with %d rows left, want %d architect notices, one alert and no row left",
+					delivered, alerts, left, architects)
 			}
 			lines := alertLines(t, &logged)
 			if len(lines) != 1 || lines[0]["kind"] != string(record.ClaimWriteRefusedNotice) || lines[0]["issue"] != tc.issue ||
@@ -229,34 +226,42 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 				t.Fatalf("logged the alert lines %v, want one claim-write-refused alert of the %s of %s", lines, tc.role, tc.issue)
 			}
 			reason, _ := lines[0]["text"].(string)
+			if summary := "claim-write-refused on " + tc.issue + ", role " + string(tc.role); alerts[0]["summary"] != summary ||
+				alerts[0]["instructions"] != reason {
+				t.Fatalf("alert topic received %v, want summary %q and the logged reason %q", alerts[0], summary, reason)
+			}
 			if tc.architect != "" {
 				published := delivered[0]
 				notice, ok := published.payload.(record.Notice)
-				if message := "claim-write-refused on " + tc.issue; published.message != message || !ok ||
-					notice.Kind != record.ClaimWriteRefusedNotice || notice.Role != tc.role || notice.Reason != reason {
-					t.Fatalf("the publish on %s = %q %+v, want %s carrying the alert's notice, reason %q", published.topic, published.message, published.payload, message, reason)
+				if target, message := architectTopic(t, tc.architect), "claim-write-refused on "+tc.issue; published.topic != target ||
+					published.message != message || !ok || notice.Kind != record.ClaimWriteRefusedNotice || notice.Role != tc.role ||
+					notice.Reason != reason {
+					t.Fatalf("the publish on %s = %q %+v, want %s on %s carrying the alert's notice, reason %q",
+						published.topic, published.message, published.payload, message, target, reason)
 				}
 			}
-			notice := record.Notice{Reason: reason}
 			says := []string{"the " + string(tc.role) + " claim of " + tc.issue + " at generation 3", call, "is idle", "was suspended",
 				strconv.Quote(tc.constraint), strconv.Quote(supervise.RefusedWriteLine), strconv.Quote(supervise.RereadLine)}
+			if tc.architect != "" && (!strings.Contains(reason, "to set to person") || strings.Contains(reason, "to set to operator")) {
+				t.Errorf("architect instruction = %q; want the supported person destination", reason)
+			}
 			if tc.sqlstate != "" {
 				says = append(says, "The SQLSTATE is "+tc.sqlstate)
 			} else {
 				says = append(says, "there is no SQLSTATE")
 			}
 			for _, words := range append(says, tc.says...) {
-				if !strings.Contains(notice.Reason, words) {
-					t.Errorf("the notice's reason does not say %q:\n%s", words, notice.Reason)
+				if !strings.Contains(reason, words) {
+					t.Errorf("the notice's reason does not say %q:\n%s", words, reason)
 				}
 			}
 			for _, words := range tc.saysNot {
-				if strings.Contains(notice.Reason, words) {
-					t.Errorf("the notice's reason says %q, which is not true of this refusal:\n%s", words, notice.Reason)
+				if strings.Contains(reason, words) {
+					t.Errorf("the notice's reason says %q, which is not true of this refusal:\n%s", words, reason)
 				}
 			}
-			if addressed := strings.Contains(notice.Reason, "Architect:"); addressed != (tc.architect != "") {
-				t.Errorf("the notice's reason addresses an architect: %t, want %t, as an architect is told:\n%s", addressed, tc.architect != "", notice.Reason)
+			if addressed := strings.Contains(reason, "Architect:"); addressed != (tc.architect != "") {
+				t.Errorf("the notice's reason addresses an architect: %t, want %t, as an architect is told:\n%s", addressed, tc.architect != "", reason)
 			}
 
 			// The next generation's refusal is a key of its own, which the new runtime tells.
@@ -357,14 +362,14 @@ func TestARealConstraintRefusalOfASuspendLeavesTheClaimAndItsProcessAsStored(t *
 	var reason string
 	if err := rig.pool.QueryRow(ctx, `select payload->>'reason' from outbox where kind = $1 and payload->>'kind' = $2`,
 		string(record.OutboxKindControllerNotice), string(record.ClaimWriteRefusedNotice)).Scan(&reason); err != nil {
-		t.Fatalf("read the controller notice's reason: %v", err)
+		t.Fatalf("read the queued alert's reason: %v", err)
 	}
 	for _, words := range []string{"The SQLSTATE is 23514", strconv.Quote(constraint), "PutClaim", "is idle", "was suspended"} {
 		if !strings.Contains(reason, words) {
-			t.Errorf("the controller notice's reason does not say %q:\n%s", words, reason)
+			t.Errorf("the alert's reason does not say %q:\n%s", words, reason)
 		}
 	}
-	// Each line the notice tells the controller to find is a line the refusal left in the log.
+	// Each line the alert names is a line the refusal left in the log.
 	for _, line := range []string{supervise.RefusedWriteLine, supervise.RereadLine} {
 		if !strings.Contains(reason, strconv.Quote(line)) || len(loggedMessages(t, rig.logs.String(), line)) == 0 {
 			t.Errorf("the notice names the line %q: %t, and the log holds it: %t", line, strings.Contains(reason, strconv.Quote(line)),

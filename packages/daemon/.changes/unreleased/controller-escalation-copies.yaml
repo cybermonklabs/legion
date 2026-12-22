@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Legion stops copying escalations, late check failures and unread merge notices to the controller.
+  It sends an escalation to its selected recipient or opens a Dispatch ask. A previously queued
+  escalation with no destination goes to the parent architect, or asks a person if there is no parent.
+  The daemon uses the record of an earlier action to avoid repeating it. A refused claim write still
+  uses the deployment's alert route.
+time: 2026-12-22T15:47:37Z
+custom:
+  Issue: INFRA-9487

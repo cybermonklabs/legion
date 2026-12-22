@@ -12,7 +12,7 @@ type NoticeKind string
 // WorkerBackgroundStalledNotice tells the architect about a long activity hold on its issue.
 const WorkerBackgroundStalledNotice NoticeKind = "worker-background-stalled"
 
-// ParentEscalationNotice begins above the architect that requested help.
+// ParentEscalationNotice tells the architect of the requesting architect's immediate parent.
 const ParentEscalationNotice NoticeKind = "parent-escalation"
 
 // EventGivenUpNotice tells the owner of an event that intake could not process it.
@@ -168,33 +168,14 @@ func (n ControllerNotice) validateObligation() error {
 // and GiveUps names up to the first hundred records. The outbox reads those records to route each
 // owned event separately instead of publishing the batch.
 //
-// A closed-check-failed notice names an issue that this release closed by its checks
-// (issues.closed_on_checks_at), the check, and the result that recorded a fail after that close.
-// Legion opens and reopens nothing for the issue, and the controller routes the fail as it routes
-// any defect. No earlier release decodes the kind, so block A of the done-by-checks migration
-// deletes its unsent rows.
-//
-// A merge-unread notice names a closed issue whose request for new work waits because the merge
-// read could not tell whether its work merged (MergeUnreadNotice, workflow's tellMergeUnread): the
-// record holds no proof of its merge and the read found no candidate that answers, or the record
-// knows a merge without its base or its final head and the read of that pull request did not
-// confirm it, or a stage of the read failed three times. It names the issue and what the read waits
-// on, and, for a merge the record knows without its base or its final head, that pull request and
-// what the record lacks. A person ends the wait by a link or by a confirmation, and the controller
-// asks one. It is written once when the read ends so, and once each UTC day after while the request
-// stands (MergeRead.ToldAt). No earlier release decodes the kind, so the way back of migration
-// 20261207090000_request_asker deletes its unsent rows, as the way back of 20261201223438 does.
+// The daemon converts a pending closed-check-failed copy to a person ask keyed
+// by its result. A merge-unread copy uses the standing merge read as its episode.
 //
 // A claim-write-refused notice names a claim whose write the store refused for good under
 // fault.ClaimWrite: the store, the server or the driver judged the row the daemon's memory
 // held, so the daemon put the claim back to the row the store holds and asks the agent for its
 // state. Its Role is the claim's role, and its Reason names the claim, the store call, the stored
-// and the refused state, the SQLSTATE and the constraint, and says what the architect and the
-// controller do (workflow's claimWriteRefused). The controller's copy is queued in the fact that
-// tells the refusal, beside the architect's notice, and never through
-// admit.Admission.wakeController: the daemon applies that fact once for each claim, generation,
-// SQLSTATE and constraint, also across a restart (the daemon's claimWriteRefused). validNoticeKinds
-// says which architect is told, and for which claim none.
+// and refused states, the SQLSTATE and the constraint. The alert commits with any architect notice.
 const (
 	TriageNotice            NoticeKind = "triage"
 	SlotFreeNotice          NoticeKind = "slot-free"
@@ -214,9 +195,7 @@ const (
 	ClosedCheckFailedNotice NoticeKind = "closed-check-failed"
 	MergeUnreadNotice       NoticeKind = "merge-unread"
 	ClaimWriteRefusedNotice NoticeKind = "claim-write-refused"
-	// ArchitectEscalationNotice is an architect's escalation to the controller (the `legion`
-	// tool's `escalate`, `POST /legion/v1/escalations`): Role is the architect, and Reason the
-	// architect's words, which say what it needs of the controller.
+	// ArchitectEscalationNotice identifies a historical controller copy of an architect's escalation.
 	ArchitectEscalationNotice NoticeKind = "architect-escalation"
 	// StallStoppedNotice is a root architect's report that its stall watch stopped short of the
 	// step that would free a stuck tool call (`POST /legion/v1/stall/stopped`): Role is the
@@ -379,9 +358,8 @@ func basisNoticeKind(kind NoticeKind) bool {
 	return slices.Contains(basisNoticeKinds, kind)
 }
 
-// NoticeClass says who acts on a notice. The controller receives wakes and escalations. The
-// daemon's alert route delivers operational alerts outside the controller when it has an alert
-// topic. Without a topic, alerts are logged as undelivered and reach no controller.
+// NoticeClass distinguishes notice delivery from deployment alerts. Retired classes stay
+// readable for older rows. An alert with no configured topic is logged but not sent to a session.
 type NoticeClass string
 
 // The three classes of a controller notice.

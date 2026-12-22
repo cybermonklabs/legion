@@ -139,10 +139,8 @@ func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 	}
 }
 
-// An escalation is recorded on the held issue as well as noticed to the architect that owns the
-// issue and to the controller, so a controller that starts after it finds it in the state it reads at boot
-// (issues.<KEY>.holdReason); the retry that ends the hold clears it.
-func TestAnEscalationIsRecordedOnTheHoldForAControllerThatStartsLater(t *testing.T) {
+// The escalation remains visible in the issue's state until a retry ends the hold.
+func TestAnEscalationIsRecordedOnTheHoldUntilRetry(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
@@ -154,8 +152,8 @@ func TestAnEscalationIsRecordedOnTheHoldForAControllerThatStartsLater(t *testing
 		t.Fatalf("after the escalation the state reads phase %s hold reason %q, want held and escalated", got, reason)
 	}
 	escalated := record.Notice{Kind: "held", Phase: phase.Planning, Reason: "escalated"}
-	if got, want := noticeRows(t, pool), []record.OutboxPayload{escalated, record.ControllerNotice(escalated)}; !sameNoticesExceptSummary(got, want) {
-		t.Fatalf("notice rows = %+v, want %+v, to the issue and then to the controller", got, want)
+	if got, want := noticeRows(t, pool), []record.OutboxPayload{escalated}; !sameNoticesExceptSummary(got, want) {
+		t.Fatalf("notice rows = %+v, want %+v to the issue alone", got, want)
 	}
 	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "architect", "retry", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("retry: %v", err)
@@ -165,11 +163,8 @@ func TestAnEscalationIsRecordedOnTheHoldForAControllerThatStartsLater(t *testing
 	}
 }
 
-// An escalation carries the architect's own words where its retry_or_escalate named any: the
-// controller must act on the hold, and why the architect escalated it is what it acts on. They
-// ride a field of their own, since `reason` keeps its one value `escalated`, which both agents'
-// texts read as the hold having been escalated at all. An escalation that named no reason
-// carries no such key.
+// An escalated hold carries the architect's words in Escalation, separate from its
+// `escalated` reason. With no words, the hold has only the reason.
 func TestAnEscalationCarriesTheArchitectsReason(t *testing.T) {
 	t.Parallel()
 	const said = "the tester has failed twice on the same flake; a person should look at the runner"
@@ -190,8 +185,8 @@ func TestAnEscalationCarriesTheArchitectsReason(t *testing.T) {
 				t.Fatalf("escalate: %v", err)
 			}
 			escalated := record.Notice{Kind: "held", Phase: phase.Testing, Reason: "escalated", Escalation: tc.reason}
-			if got, want := noticeRows(t, pool), []record.OutboxPayload{escalated, record.ControllerNotice(escalated)}; !sameNoticesExceptSummary(got, want) {
-				t.Fatalf("notice rows = %+v, want %+v: the architect's words beside the escalation, to the issue and to the controller", got, want)
+			if got, want := noticeRows(t, pool), []record.OutboxPayload{escalated}; !sameNoticesExceptSummary(got, want) {
+				t.Fatalf("notice rows = %+v, want %+v: the architect's words on the issue's own notice", got, want)
 			}
 			// Read off the stored row's own keys, since a notice carrying "" decodes the same.
 			var keys []string

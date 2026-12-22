@@ -168,7 +168,7 @@ func (e *Engine) claimWriteRefused(ctx context.Context, tx pgx.Tx, fact intake.C
 	notice := record.Notice{Kind: record.ClaimWriteRefusedNotice, Role: fact.Role,
 		Reason: claimWriteRefusedReason(issue.Key, fact, tellsArchitect)}
 	if tellsArchitect {
-		return intake.Result{}, e.noticeWithController(ctx, tx, issue.Key, notice)
+		return intake.Result{}, e.noticeWithAlert(ctx, tx, issue.Key, notice)
 	}
 	return intake.Result{}, e.enqueue(ctx, tx, issue.Key, record.ControllerNotice(notice))
 }
@@ -203,7 +203,7 @@ func claimWriteRefusedReason(issue string, fact intake.ClaimWriteRefused, tellsA
 	}
 	out.WriteString("The daemon put the claim back to the row in the store, and it asks the agent for its state. ")
 	if tellsArchitect {
-		out.WriteString("Architect: if the role stays stuck for more than one probe interval (probe_interval_seconds), use the legion tool's escalate with to set to operator. Include the claim and this notice. ")
+		out.WriteString("Architect: if the role stays stuck for more than one probe interval (probe_interval_seconds), use the legion tool's escalate with to set to person. Include the claim and this notice. ")
 	}
 	fmt.Fprintf(&out, "Operator: treat this as a defect of the daemon. In the daemon's log, find the lines %s and %s for this claim. "+
 		"File the defect with the claim, the SQLSTATE and the constraint.", strconv.Quote(supervise.RefusedWriteLine), strconv.Quote(supervise.RereadLine))
