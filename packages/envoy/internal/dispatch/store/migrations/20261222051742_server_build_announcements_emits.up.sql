@@ -1,4 +1,4 @@
--- 20261221130630_server_build_announcements_emits.up.sql
+-- 20261222051742_server_build_announcements_emits.up.sql
 --
 -- Each build the fleet announces says which events it publishes for the Legion daemon's step and
 -- plan writes, and which fields it adds to events that existed before it, so a reader that copies
