@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+    The workflow core consumes the owner's sign-off when that task enters merging and opens at most one retro per task and generation. If the merger is busy, the original start keeps the sign-off credit or unproved reason across a daemon restart. A retry does not inherit that credit or open another retro.
+time: 2026-12-22T07:16:30Z
+custom:
+    Issue: INFRA-3570

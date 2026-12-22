@@ -611,7 +611,7 @@ func (e *Engine) ReconcileChildrenWait(ctx context.Context, tx pgx.Tx, issue rec
 		if err != nil || hold.code != "" {
 			return false, err
 		}
-		if err := e.releaseHeld(ctx, tx, c.back, startMarks{}, 0, time.Time{}); err != nil {
+		if err := e.releaseHeld(ctx, tx, c.back, startMarks{}, 0, time.Time{}, mergeEntryWrites{selectEntry: true}); err != nil {
 			return false, err
 		}
 		return true, nil

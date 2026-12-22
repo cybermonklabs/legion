@@ -7,26 +7,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
-
-// followsSignOff takes what the task's move into to finds of the owner's sign-off
-// (record.Store.TakeSignOff): only the first move into merging at the generation of the latest
-// sign-off takes it, and the take is undone with the move's transaction.
-func (e *Engine) followsSignOff(ctx context.Context, tx pgx.Tx, s TaskScope, to phase.Phase) (record.SignOffTaken, error) {
-	if to != phase.Merging {
-		return record.SignOffTaken{}, nil
-	}
-	place, ok := s.walk.PlaceOf(phase.Accepting)
-	if !ok {
-		return record.SignOffTaken{}, nil
-	}
-	return e.store.TakeSignOff(ctx, tx, s.taskID, place)
-}
 
 // UnprovedStartLine is the line of a merger's start that carries no sign-off mark because the
 // backfill could prove neither that an earlier release's sign-off was owed nor that it was used.
@@ -35,7 +22,7 @@ func (e *Engine) followsSignOff(ctx context.Context, tx pgx.Tx, s TaskScope, to 
 const UnprovedStartLine = "workflow: the merger's start has no proved sign-off priority: the records prove neither that an earlier release's sign-off is owed nor that a move into merging used it"
 
 // logUnprovedStart names, once its move has committed, the merger's start of s that carries no
-// sign-off mark for an unproved sign-off (record.SignOffTaken.Unproved): the issue, its generation,
+// sign-off mark for an unproved sign-off: the issue, its generation,
 // the merger's claim, the reason and the count of such starts since this engine was built. The
 // take cleared the sign-off with the move, so no later move names it again.
 func (e *Engine) logUnprovedStart(ctx context.Context, s TaskScope, reason string) error {
@@ -51,21 +38,23 @@ func (e *Engine) logUnprovedStart(ctx context.Context, s TaskScope, reason strin
 	return nil
 }
 
-// moveStart is what a caller of startMove says of its move: into, the phase the move entered;
-// role, the role whose handoff startMove clears and whose worker start starts there with start,
-// what the start tells and raises (record.WaitedStart: the report of the step that ended as
-// startReport writes it, with the pull request, the move's reason, the phase the move left and
-// whether it went back, Walk.MovesBack), which a step that waits for its agent keeps whole for the
-// start after the wait; notices, the notice of the move, and for the move of a join the end of each
-// of its steps (endNotices), which Engine.notice sends after the news and of which a zero Notice is
-// left unsent; and skipsMergeForward, a move that leaves the record's merge forward as it stands,
-// where every other move applies the merge policy of the phase it entered (mergeForwardOnEntry).
-type moveStart struct {
+// mergeEntryWrites is the core's decision for a merge entry. Engine-only moves ask the core
+// after writing the move; core moves already carry the decision, including an empty one.
+type mergeEntryWrites struct {
+	selectEntry bool
+	credit      coreworkflow.SignOffCredit
+	retro       coreworkflow.RetroBesideMerge
+	clear       record.SignOff
+}
+
+// entryStart is the work left after writing a move or a held release.
+type entryStart struct {
 	into              phase.Phase
 	role              claim.Role
 	start             record.WaitedStart
 	notices           []record.Notice
 	skipsMergeForward bool
+	entry             mergeEntryWrites
 	// pull is the start's decision where its caller read an open run or the new run's own row.
 	// The historical pr argument remains the move's judgement until a new start decides its own.
 	pull taskPull
@@ -77,54 +66,9 @@ type moveStart struct {
 	obligationGeneration uint64
 }
 
-// startMove starts what the move of s's task into move.into starts once the move is written, on s,
-// the scope of that task as the move left it (the stored issue and the task's walk), with pr, the
-// pull request of s's task as the caller read it, nil for none. It is the one body of that part of
-// a move, which every move of the table that enters the phase its row names (transition) and the
-// release of a parent held before its retro (StartHeldRetro) both run, so each change to it reaches
-// both; what one caller does otherwise its call says, beside it. In its order:
-//
-//   - The end of the waits on issue, where the move leaves it accepted (record.Accepted): an issue
-//     the daemon moves into retro or merging leaves R1's first condition, and every step of another
-//     root that waits on it as an ancestor ends its wait (endPendingOn, movedAccepted;
-//     dispatch://INFRA-3320). A step that stands open on it stays open (R3). The release hands in
-//     its parent standing in its retro or its merge with no hold, so accepted as the pass of its
-//     last step makes it.
-//   - The clear of the handoff move.role reported for its previous phase (clearHandoff), so that
-//     role's recorded handoff is always its current phase's.
-//   - The start of the step of the phase entered. A pull request GitHub already merged when the
-//     issue reaches merging (record.MergedInMerging) leaves no merger to start: nobody runs that
-//     merge, so no run of its step starts and its record is written whole, start and end
-//     (startNamedStep, through startStandingStep: recordMadeMerge), and its close ends the issue's
-//     work. A merge GitHub has made while a link of the issue's set holds its close, or before this
-//     process's boot has taken the links of the running issues (AwaitBoot), starts the merger
-//     instead, as any move into merging does: its close waits for those pull requests
-//     (closeMerged), and the merger keeps working them (setHolds). Every other move starts what a
-//     move into its phase starts (start): the phase's worker, and for accepting, whose role is the
-//     architect, a child's failed architect started again and the accepting step. The merger's
-//     start that the first move into merging after the owner's latest sign-off owes carries that
-//     sign-off's mark (followsSignOff). One whose earlier-release sign-off the backfill could not
-//     prove carries none, and the log names it (logUnprovedStart).
-//   - On the line of the retro beside the merge, a move into merging gives the implementer the
-//     retro of the run as a task of no phase beside the merger it started, or beside a merge GitHub
-//     already made, before the move takes that merge, so the retro goes on while the issue waits in
-//     verifying (giveRetroBesideMerge). Where a link of the set holds the close of a merge already
-//     made, the retro is beside the merger the move started.
-//   - The reconcile of the tree's news (queueMovedNews), then the move's notice.
-//   - The merge forward (mergeForwardOnEntry): a move into the task's implementation step drops
-//     it, a move while another role's merge forward of the head is open holds the worker it
-//     starts, and a move at a head held in a confirmed conflict asks for it where the merge comes
-//     next or where an ask made at the implementation step no longer covers the step the task
-//     stands at. It comes after the start, so the worker of the phase entered is started before
-//     the hold that tells it to wait for the merge.
-//   - The take of a merge already made where the move takes it (mergeClosesAtMove, closeMerged):
-//     the merge's own move, into verifying, where the close waits, or into done, where it waits
-//     for nothing. A merge into another issue's branch takes nothing, and the issue stays in
-//     merging until a person for a root, or a person or its architect for a child, writes done and
-//     ends the standing step. The issues beneath the issue are a term of what its close waits for
-//     (record.CloseFacts.Beneath), so the issue waits for them in verifying, and the document of
-//     its close wait names them (enterVerifying).
-func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, move moveStart) error {
+// writeEntryStart writes the start and the work beside it after the caller has written the move
+// or release. The sign-off and retro come from the core, even for a move made by the engine.
+func (e *Engine) writeEntryStart(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, move entryStart) error {
 	issue, w := s.issue, s.walk
 	if record.Accepted(issue) {
 		if err := e.endPendingOn(ctx, tx, issue.Key, movedAccepted(issue.Key, move.into)); err != nil {
@@ -134,12 +78,12 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 	if err := e.clearHandoff(ctx, tx, issue, w, move.role); err != nil {
 		return err
 	}
-	// Taken before the branch, so a merge GitHub already made consumes the sign-off too and leaves
-	// it to no later merger start.
-	taken, err := e.followsSignOff(ctx, tx, s, move.into)
-	if err != nil {
-		return err
+	if mark := move.entry.clear; mark.Task != "" {
+		if err := e.store.ClearSignOff(ctx, tx, mark.ID, mark.Place, mark.Generation, mark.SignedAt); err != nil {
+			return err
+		}
 	}
+	var err error
 	pull := move.pull
 	if move.into == phase.Merging {
 		// The merger and the retro beside it work this new decision, not an ended run's row.
@@ -166,19 +110,38 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 		}
 		standing = !linkHolds
 	}
+	if move.entry.selectEntry && move.into == phase.Merging {
+		move.entry.credit, move.entry.retro, err = e.coreEvents.SelectMergeEntry(ctx, tx, issue, w.Task, !standing)
+		if err != nil {
+			return err
+		}
+	}
 	if standing {
 		if err := e.startStandingStep(ctx, tx, s, pull); err != nil {
 			return err
 		}
-	} else if err := e.startWith(ctx, tx, s, move.role, move.start, startMarks{afterSignOff: taken.Owed, owedEffect: move.owedEffect, obligation: move.obligation, obligationGeneration: move.obligationGeneration}, pull); err != nil {
-		return err
-	} else if taken.Unproved != "" && move.role == claim.RoleMerger {
-		if err := e.logUnprovedStart(ctx, s, taken.Unproved); err != nil {
+	} else {
+		move.start.SignOffUnproved = move.entry.credit.Unproved
+		marks := startMarks{afterSignOff: move.entry.credit.Proved, owedEffect: move.owedEffect,
+			obligation: move.obligation, obligationGeneration: move.obligationGeneration}
+		if err := e.startWith(ctx, tx, s, move.role, move.start, marks, pull); err != nil {
 			return err
 		}
 	}
-	if w.RetroBesideMerge && move.into == phase.Merging {
-		if err := e.giveRetroBesideMerge(ctx, tx, s, pr, linkHolds); err != nil {
+	// A table move can hand its start to the core. In that case the retro and the rest of the
+	// entry follow the written start (or saved agent wait), not the request to start it.
+	if move.into == phase.Merging && afterStarts(ctx, issue.Key, func(ctx context.Context, tx pgx.Tx) error {
+		return e.finishEntryStart(ctx, tx, s, pr, move, linkHolds)
+	}) {
+		return nil
+	}
+	return e.finishEntryStart(ctx, tx, s, pr, move, linkHolds)
+}
+
+func (e *Engine) finishEntryStart(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, move entryStart, linkHolds bool) error {
+	issue := s.issue
+	if move.entry.retro.Place != 0 {
+		if err := e.giveRetroBesideMerge(ctx, tx, s, move.entry.retro, pr, linkHolds); err != nil {
 			return err
 		}
 	}
@@ -198,7 +161,7 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 	if !mergeClosesAtMove(pr, move.into) {
 		return nil
 	}
-	_, err = e.closeMerged(ctx, tx, s, pr, nil)
+	_, err := e.closeMerged(ctx, tx, s, pr, nil)
 	return err
 }
 
@@ -208,7 +171,7 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 // (closeMerged): the issue waits in verifying for its close, or closes where its close waits for
 // nothing. A merge into such a branch takes nothing, at the move as at the merge (merged) and the
 // boot's sweep (sweepMerged): the issue stays in merging. It is the statement that the move's take
-// (startMove) and the task of the retro beside the merge (handRetroTask) read, so that the task
+// (writeEntryStart) and the task of the retro beside the merge (handRetroTask) read, so that the task
 // says the merger merges beside it only where a merger starts.
 func mergeClosesAtMove(pr *record.PullRequest, into phase.Phase) bool {
 	return record.MergedInMerging(pr, into) && !pr.MergedIntoIssueBase

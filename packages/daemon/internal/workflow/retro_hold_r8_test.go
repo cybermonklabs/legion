@@ -170,7 +170,7 @@ func heldForARestingRoot(t *testing.T) (*pgxpool.Pool, *Engine) {
 // refusal. A retry of the hold is refused naming R. R's leave of the workflow ends the hold with
 // nobody acting: P's retro starts in the fact of the leave, which writes no issue of P's tree. The
 // release accepts P (record.Accepted), so it ends the wait of every step of another root on P's
-// request (startMove): here LEGION-207's, a root out of the workflow that holds nothing, whose step
+// request: here LEGION-207's, a root out of the workflow that holds nothing, whose step
 // still waits as a release that ended no such wait at a root's leave left it (a rollback, then
 // this release again).
 func TestARootRestingOnAParentHoldsItsRetroUntilTheRootLeaves(t *testing.T) {

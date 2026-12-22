@@ -1419,7 +1419,7 @@ func (e *Engine) endPendingOnLeave(ctx context.Context, tx pgx.Tx, fact intake.D
 // (dispatchIssue's readBasisOnCue): the write reaches Dispatch before the sign-off's fact and is
 // written back when the fact is refused. The fact the workflow takes moves the issue into retro,
 // or into merging on the line of the retro beside the merge, and that move ends the waits on it
-// (startMove's endPendingOn); a seed read in the window before a refused sign-off's write back
+// (endPendingOn); a seed read in the window before a refused sign-off's write back
 // would end them on an ancestor nobody accepted. A
 // registration on the issue is refused all the same from the write on, since register_gate reads
 // the retro Dispatch shows (record.BasisAcceptance).

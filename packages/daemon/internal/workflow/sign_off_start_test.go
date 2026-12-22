@@ -72,7 +72,7 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 		return pool, engine, clock
 	}
 	// owed is the generation of each sign-off LEGION-208's acceptance still owes a move into
-	// merging (record.Store.TakeSignOff).
+	// merging.
 	owed := func(t *testing.T, pool *pgxpool.Pool) []int64 {
 		t.Helper()
 		rows, err := pool.Query(t.Context(), `select generation from step_sign_offs
