@@ -9,6 +9,7 @@ go_library(
         "horizon_writers.go",
         "identity.go",
         "observer.go",
+        "repository_projects.go",
         "reset.go",
         "stream.go",
         "thread_logins.go",
