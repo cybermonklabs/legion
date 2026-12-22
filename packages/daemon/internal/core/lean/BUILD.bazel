@@ -52,5 +52,5 @@ lean_cores(
 harness_test(
     name = "entry_test_test",
     src = "entry-test.test.sh",
-    data = ["entry-test.sh", ":Cores.Workflow.Attest", ":Cores.Workflow.Fact", ":Cores.Workflow.Codec"],
+    data = ["entry-test.sh", ":Cores.Workflow.Attest", ":Cores.Workflow.Fact", ":Cores.Workflow.Codec", ":Cores.Workflow.SettleWaits"],
 )
