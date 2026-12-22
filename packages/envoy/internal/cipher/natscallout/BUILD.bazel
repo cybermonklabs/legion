@@ -80,7 +80,7 @@ go_test(
         "issuers_test.go",
         "jsread_test.go",
         "liveness_test.go",
-        "open_image_test.go",
+        "open_live_test.go",
         "open_test.go",
         "operator_held_test.go",
         "operator_prepare_test.go",
@@ -597,20 +597,18 @@ go_test(
     }),
 )
 
-# The tests of natscallout_test's //go:build natslive files, in its build with that tag. They start
-# none of natscallout_test's servers: as an external target they keep the job's.
+# The tests of the pinned hub release start their own NATS process and need no database.
 # keep
 go_tagged_test(
     name = "natscallout_natslive_test",
+    size = "medium",
     of = "natscallout_test",
     deadline = 600,
-    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
     services = [],
     tag = "natslive",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    tags = [],
+    tools = ["nats_servers"],
+    target_compatible_with = ["@platforms//os:linux"],
 )
 
 # The storms that hold a hub to its real 2 s authorization timeout on the wall clock, in the race
