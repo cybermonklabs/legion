@@ -990,8 +990,8 @@ type Store interface {
 	// end. The wait holds each until then, so a write of the wait between the withdrawal or the end
 	// and that upload loses it from no version, and a withdrawal or an end the wait gained since
 	// that version was rendered stays. It writes the wait only where it takes something out. The
-	// caller holds the lock the workflow writes the wait under (treelifecycle.Serialize), so no
-	// write of it falls between this read and this write.
+	// caller holds the lock the workflow writes the wait under (the project barrier), so no write of
+	// it falls between this read and this write.
 	ClearWaitShown(ctx context.Context, tx pgx.Tx, issue string, shown StoredWait) error
 	// WithdrawDefect ends the open reported defect or request id of issue with reason, at at. It
 	// answers false where issue holds no such row: none of that id, a check's or a production
