@@ -26,5 +26,11 @@ Tests and the live proofs run on shared dev boxes as well as on CI runners, and 
   A Postgres whose data directory is a `tmpfs` mount counts that data against its memory limit.
   `scripts/e2e/docs/overview.md` lists each proof's container limits.
 
+- Give a PostgreSQL container that uses `dynamic_shared_memory_type=posix` (the default) at least 1 GiB at `/dev/shm`, as CI's PostgreSQL services have.
+  Use `--shm-size 1g` with `docker run`, `hostConfig.ShmSize = 1 << 30` in Go, `shm_size: 1g` in Compose, or a memory-backed `emptyDir` with `sizeLimit: 1Gi` mounted at `/dev/shm` in Kubernetes.
+  Docker's 64 MiB default can fill during a test run, failing a statement with “could not resize shared memory segment … No space left on device” and sometimes forcing the server to restart.
+  Docker sets this size at container creation, so a script that reuses the container must refuse one with less.
+  Servers using `dynamic_shared_memory_type=mmap`, such as `legion-testpg`, `//bazel/postgres:server` and `corpus-copy.sh`, use files in their data directory instead of `/dev/shm`.
+
 - Remove a container with its anonymous volumes: `docker rm -f -v`, since the Postgres images
   declare a `VOLUME` that a plain `docker rm -f` leaves on the host.

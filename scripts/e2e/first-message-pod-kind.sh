@@ -59,7 +59,7 @@ kind_sandbox_install_gvisor "$work"
 kind_sandbox_load_image "$image"
 kind_sandbox_internal_kubeconfig "$work/kubeconfig-internal"
 kind_broker_start "$root" "$work" "$image"
-docker run -d --init --name "$pg" --network kind -e POSTGRES_PASSWORD=pw \
+docker run -d --init --name "$pg" --cpus 2 --memory 2g --shm-size 1g --network kind -e POSTGRES_PASSWORD=pw \
   ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037 \
   postgres -c max_connections=400 >/dev/null
 for _ in {1..90}; do
