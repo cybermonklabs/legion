@@ -237,11 +237,10 @@ def reportWith (attOf : State → Task → Row → Run → Report → Bool → B
     let (word, _) := handoffOf stands
     let clause := behindClause (word != "") r.commit s.pullRequest.head checked.movedBack
     if clause != "" then
-      let (step, _) := stepAt t checked.place
       let owed : Owe := { (default : Owe) with
-        claim := r.claim, role := checked.role, task := checked.task, place := checked.place, phase := step.phase,
-        entry := checked.entry, movedBack := checked.movedBack }
-      if runsFreeAt s.tasks checked.task checked.place then
+        claim := r.claim, role := checked.role, task := checked.task, place := checked.place,
+        phase := entryStepPhase s.tasks checked, entry := checked.entry, movedBack := checked.movedBack }
+      if freeTaskAt s.tasks checked.task checked.place then
         if owes s.owed r.claim checked then
           st := (emit st { (default : Effect) with kind := EffectOweEntry, owe := { owed with resent := true } }).2
         else
@@ -360,7 +359,7 @@ theorem reportWith_copy : reportWith attestationOf tellLateReview settleRound = 
   unfold reportWith report reportBy
   rw [reportWith_settleStep_copy]
 
-/-- `step` (`Step.lean:1024-1035`) over `rep` in place of `report`, the only caller of `attestationOf`, `tellLateReview`
+/-- `step` (`Step.lean:1503-1518`) over `rep` in place of `report`, the only caller of `attestationOf`, `tellLateReview`
 and `settleRound`. -/
 def stepRep (rep : State → Core.Time → Report → State × List Effect) (s : State) (e : Event) :
     State × List Effect :=
@@ -374,6 +373,9 @@ def stepRep (rep : State → Core.Time → Report → State × List Effect) (s :
   else if e.kind == EventSettle then settle s e.«at»
   else if e.kind == EventSettleStart then settleStart s e.«at» e.starting
   else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
+  else if e.kind == EventBackward then backward s e.«at» e.backward
+  else if e.kind == EventRetry then retry s e.«at» e.retry
+  else if e.kind == EventWorkerLost then workerLost s e.«at» e.workerLost
   else (s, [])
 
 theorem stepRep_copy : stepRep report = step := by

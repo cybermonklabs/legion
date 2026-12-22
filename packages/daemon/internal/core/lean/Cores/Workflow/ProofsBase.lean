@@ -1003,13 +1003,13 @@ theorem report_ahead {s : State} {t : Core.Time} {r : Report} (h : StaleEntryAhe
 /-- The owe of rule 8c: the run `checked` is owed to `r`'s claim again. -/
 def staleOwe (s : State) (r : Report) : Owe :=
   { (default : Owe) with
-    claim := r.claim, role := (Case.checked s r).role, task := (Case.checked s r).task,
-    place := (Case.checked s r).place, phase := (stepAt (Case.task s r) (Case.checked s r).place).1.phase,
-    entry := (Case.checked s r).entry, movedBack := (Case.checked s r).movedBack }
+    claim := r.claim, role := (Case.checked s r).role, task := (Case.checked s r).task, place := (Case.checked s r).place,
+    phase := entryStepPhase s.tasks (Case.checked s r), entry := (Case.checked s r).entry,
+    movedBack := (Case.checked s r).movedBack }
 
 theorem report_behind {s : State} {t : Core.Time} {r : Report} (h : StaleEntryBehind s r) :
     ∃ w, report s t r =
-      refuse (if runsFreeAt s.tasks (Case.checked s r).task (Case.checked s r).place then
+      refuse (if freeTaskAt s.tasks (Case.checked s r).task (Case.checked s r).place then
           if owes s.owed r.claim (Case.checked s r) then
             (emit { s, effects := [], «at» := t } { (default : Effect) with
               kind := EffectOweEntry, owe := { staleOwe s r with resent := true } }).2
