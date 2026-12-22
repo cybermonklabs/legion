@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -66,7 +67,7 @@ var bootRepairJobs = [...]bootRepairJob{
 		return err == nil
 	}},
 	{name: "retire-plain-refresh-tokens", run: func(ctx context.Context, deps *bootRepairDeps) bool {
-		failed, err := retirePlainRefreshTokens(ctx, deps.people)
+		failed, err := retirePlainRefreshTokens(ctx, deps.people, deps.IdentityCache)
 		return err == nil && (failed == 0 || !deps.canRevoke)
 	}},
 	{name: "restore-decided-wordings", run: func(ctx context.Context, deps *bootRepairDeps) bool {
@@ -162,8 +163,10 @@ func logBootRepair(ctx context.Context, failed, done string, err error, counts .
 	return true
 }
 
-func retirePlainRefreshTokens(ctx context.Context, people *peoplestore.PgPeopleStore) (int, error) {
-	retired, failed, err := people.RetirePlainRefreshTokens(ctx)
+// retirePlainRefreshTokens runs the retirement in a process that serves, so each sign-in it ends
+// leaves this process's identity cache (cache) as its write commits.
+func retirePlainRefreshTokens(ctx context.Context, people *peoplestore.PgPeopleStore, cache *identity.Cache) (int, error) {
+	retired, failed, err := people.RetirePlainRefreshTokens(ctx, cache.ForgetLogin)
 	logBootRepair(ctx, "dispatch: retire the refresh tokens stored in plain text", "dispatch: retired the refresh tokens stored in plain text",
 		err, "retired", retired, "failed", failed)
 	return failed, err

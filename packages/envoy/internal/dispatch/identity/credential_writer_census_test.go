@@ -83,10 +83,11 @@ var credentialWriters = map[string]map[string]credentialWriter{
 			"pool leaves the session generation as it is, and a domain sign-in under another Google " +
 			"account than the row records advances it (revokeSessionsSQL), which ends every cookie of the " +
 			"address, so the class is the stronger"},
-		"PgPeopleStore.retire": {makesOrConfirms, "forgets a refresh token stored in plain text, which no " +
-			"membership opens (Membership reads it as none). It runs at boot (RetirePlainRefreshTokens), " +
-			"before the process holds an entry, and before a sign-in replaces the row " +
-			"(retirePlainBeforeSignIn), whose own write then confirms the same person"},
+		"PgPeopleStore.retire": {endsACredential, "forgets a refresh token stored in plain text with its " +
+			"confirmation, which ends a sign-in an earlier release confirmed within the hour. The leased " +
+			"boot repair (RetirePlainRefreshTokens) runs it on a process that serves, and drops each " +
+			"retired login there (ForgetLogin through its forget). Before a sign-in replaces the row " +
+			"(retirePlainBeforeSignIn) it ends nothing that the sign-in's own write does not confirm again"},
 	},
 	"internal/dispatch/store/peoplestore/sessions.go": {
 		"PgSessionStore.EnsureSession": {makesOrConfirms, "creates a login's first session generation, " +
