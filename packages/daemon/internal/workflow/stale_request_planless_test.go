@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -85,6 +86,8 @@ func TestAnArchitectsRequestOnARunWithNoPlanRowsIsJudgedOnTheRecordItsFactReads(
 					seedAt(t, pool, stepRoot(t, pool, phase.Reviewing), phase.Reviewing)
 					rollForwardWithoutPlan(t, pool, "LEGION-208")
 					move(t, pool, engine, "LEGION-208", TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
+					seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim",
+						StepTask: "default", StepPlace: 4, HandoffCommit: "head"})
 				} else {
 					seedAt(t, pool, stepRoot(t, pool, phase.Implementing), phase.Implementing)
 					holdFrom(t, pool, "LEGION-208", phase.Implementing)

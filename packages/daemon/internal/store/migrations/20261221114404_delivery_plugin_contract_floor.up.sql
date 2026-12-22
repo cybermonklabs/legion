@@ -5,6 +5,7 @@
 --
 -- Stop the daemons before running the way back. Do not roll back while a
 -- start or pending delivery requires this release's plugin contract gate.
+--
 -- begin;
 -- alter table pending_task_deliveries drop column if exists plugin_contract_floor;
 -- update claims set start_obligation = start_obligation - 'minPluginContract'

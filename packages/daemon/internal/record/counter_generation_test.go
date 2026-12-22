@@ -61,11 +61,8 @@ func TestConvertedCounterResetRuleAcrossRollback(t *testing.T) {
 		must(t, records.PutReturnCounts(ctx, tx, converted, 1, "default", counts))
 	})
 
-	// A rollback runs the ways back newest first: the round counts', the sign-off moment's, which
-	// drops its column of the step runs' step_sign_offs, the generation bounds', which puts back the
-	// step runs' check on step_starts, and the legacy reviewer runs', which deletes its version row
-	// alone, before the step runs'.
-	for _, version := range []int{noRoundCountMigration, signOffTimeMigration, generationBoundsMigration, legacyReviewerRunsMigration} {
+	// Both columns added to step_sign_offs go back before the step-run migration drops the table.
+	for _, version := range []int{20261222042641, noRoundCountMigration, signOffTimeMigration, generationBoundsMigration, legacyReviewerRunsMigration} {
 		block, err := migrations.WayBack(version)
 		must(t, err)
 		_, err = st.Pool().Exec(ctx, block)
