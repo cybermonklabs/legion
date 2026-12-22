@@ -58,7 +58,7 @@ export async function captureCommand(
     const done = await Promise.race([finished, limit.promise]);
     if (done === null) {
       child.kill("SIGKILL");
-      await Promise.all([stdoutReader.cancel(), stderrReader.cancel(), child.exited]);
+      await finished;
     }
     return {
       code: done === null ? null : done[2],
