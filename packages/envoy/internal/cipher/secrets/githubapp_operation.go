@@ -141,16 +141,16 @@ func (m GitHubApp) withoutRedirects() *http.Client {
 }
 
 // sendAsApp sends request once, as the App whose JSON Web Token is jwt, with no body, under
-// mintAttemptTimeout within ctx, as a release's calls run, from the send until the caller closes
-// the answer's body: the minter's own client has no timeout, and a GitHub that stalls an answer
-// would otherwise hold the operation for the whole of its caller's deadline. A body still unread
-// when the bound ends fails its read.
+// mintAttemptTimeout within ctx, armed on m.Retry's Bound (Retry.attemptContext), as a release's
+// calls run, from the send until the caller closes the answer's body: the minter's own client has
+// no timeout, and a GitHub that stalls an answer would otherwise hold the operation for the whole
+// of its caller's deadline. A body still unread when the bound ends fails its read.
 func (m GitHubApp) sendAsApp(ctx context.Context, client *http.Client, request AppRequest, jwt string) (*http.Response, error) {
 	target := m.base() + request.Path
 	if len(request.Query) > 0 {
 		target += "?" + request.Query.Encode()
 	}
-	attempt, cancel := context.WithTimeout(ctx, mintAttemptTimeout)
+	attempt, cancel := m.Retry.attemptContext(ctx)
 	outbound, err := githubRequest(attempt, request.Method, target, jwt, nil)
 	if err != nil {
 		cancel()
