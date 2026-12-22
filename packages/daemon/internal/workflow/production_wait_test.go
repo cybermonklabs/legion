@@ -425,16 +425,6 @@ func TestTheDailyTurnNamesEachTermThatStands(t *testing.T) {
 			lingerTree(t, rig)
 			rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 		}, "does not run while its root lingers"},
-		// While an agreed check has no pass no production term is named, and a production fail
-		// still is: as the reason its fail recorded (productionFail), in a tree that does not run.
-		{"a production fail while a check has no pass", claim.RoleTester, func(t *testing.T, rig *waitRig) {
-			lingerTree(t, rig)
-			rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
-			rig.report(waitRoot, 1, "fail", "the page is blank in production", nil)
-			if check := rig.check(waitRoot); check.Open() || check.Outcome != record.CheckDefect {
-				t.Fatalf("the production check after its fail = %+v, want it closed as a defect", check)
-			}
-		}, "the page is blank in production"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newWaitRig(t, tc.role)
@@ -471,6 +461,24 @@ func TestTheDailyTurnNamesEachTermThatStands(t *testing.T) {
 		told := noticesOfKind(t, rig.pool, waitRoot, "close-wait-standing")
 		if len(told) != 1 || strings.Contains(told[0].Reason, "c-after") || !strings.Contains(told[0].Reason, "LEGION-300") {
 			t.Fatalf("the second day's notices = %+v, want one naming the open child and not the outstanding check", told)
+		}
+	})
+	// While an agreed check has no pass no production term is named, and a production fail still
+	// is: as the reason its fail recorded (productionFail), in a tree that does not run.
+	t.Run("a production fail while a check has no pass", func(t *testing.T) {
+		rig := newWaitRig(t, claim.RoleTester)
+		mergedRoot(t, rig)
+		lingerTree(t, rig)
+		rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
+		rig.report(waitRoot, 1, "fail", "the page is blank in production", nil)
+		if check := rig.check(waitRoot); check.Open() || check.Outcome != record.CheckDefect {
+			t.Fatalf("the production check after its fail = %+v, want it closed as a defect", check)
+		}
+		rig.fact(intake.ControllerTick{})
+		told := noticesOfKind(t, rig.pool, waitRoot, "close-wait-standing")
+		if len(told) != 1 || !strings.Contains(told[0].Reason, "the page is blank in production") ||
+			strings.Contains(told[0].Reason, "Its production check of generation") {
+			t.Fatalf("the daily notice = %+v, want one naming the fail's reason and no production check term", told)
 		}
 	})
 }
