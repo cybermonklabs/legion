@@ -19,29 +19,21 @@ var ErrBlockPointer = errors.New("block pointer refused")
 // targets (none: any block) and the scope its declaration limits it to (none: any block of the
 // writing document's own issue or of one above it).
 type BlockPointer struct {
-	Block     string
-	BlockType string
-	Attribute string
-	Ref       string
-	Target    text.Ref
-	Targets   []string
-	Scope     BlockAttributeScope
-	issueTree issueTreePolicy
+	Block             string
+	BlockType         string
+	Attribute         string
+	Ref               string
+	Target            text.Ref
+	Targets           []string
+	Scope             BlockAttributeScope
+	issueTree         bool
+	issueTreeCreation creationBlock
 }
-
-type issueTreePolicy uint8
-
-const (
-	issueTreeDisabled issueTreePolicy = iota
-	issueTreeStaged
-	issueTreeDeploymentOff
-	issueTreeWritable
-)
 
 // ChecksIssueTree tells the resolver to check visibility and tree membership for a pointer
 // outside the writing issue, even while the schema stages creation of such pointers.
 func (p BlockPointer) ChecksIssueTree(issue string) bool {
-	return p.issueTree != issueTreeDisabled && p.Target.IssueKey != issue
+	return p.issueTree && p.Target.IssueKey != issue
 }
 
 // BlockPointers lists, in document order, each reference each typed block's `block[]` attributes
@@ -84,17 +76,12 @@ func BlockPointers(tree *Node) []BlockPointer {
 				continue
 			}
 			declared := typ.Attributes.Get(name)
-			policy := issueTreeDisabled
-			if version := declared.IssueTreeCreatableSince; version > 0 {
+			issueTree := declared.IssueTreeCreatableSince > 0
+			var issueTreeCreation creationBlock
+			if issueTree {
 				element := Element{Kind: AttributeElement, Block: node.Type, Name: name}
-				switch {
-				case element == manifest.stagedIssueTreeAttribute:
-					policy = issueTreeDeploymentOff
-				case version <= manifest.schema.Version:
-					policy = issueTreeWritable
-				default:
-					policy = issueTreeStaged
-				}
+				issueTreeCreation = creationBlockFor(manifest.schema.Version, declared.IssueTreeCreatableSince,
+					element == manifest.stagedIssueTreeAttribute)
 			}
 			for _, ref := range refs {
 				target, canonical := text.CanonicalBlockRef(ref)
@@ -104,7 +91,7 @@ func BlockPointers(tree *Node) []BlockPointer {
 				pointers = append(pointers, BlockPointer{
 					Block: id, BlockType: node.Type, Attribute: name, Ref: ref, Target: target,
 					Targets: declared.Targets, Scope: declared.Scope,
-					issueTree: policy,
+					issueTree: issueTree, issueTreeCreation: issueTreeCreation,
 				})
 			}
 		}
@@ -153,9 +140,8 @@ type BlockWriting struct {
 // issue that is neither the writing document's own issue nor one above it, a block of another
 // document when a project holds the writing document and no issue does, or a block of another
 // document under an attribute the schema scopes to its own document (BlockAttributeScope).
-// An attribute staged for the issue tree can name a visible block of another issue in that
-// tree once its writer version is active. The resolver omits unreadable targets before this
-// check can disclose their type.
+// A new pointer to another issue in the tree needs both its writer schema and the deployment
+// setting. The resolver omits unreadable targets before this check can disclose their type.
 // Only a write that comes this way is held to this: a browser's edit never does, and a pointer it
 // leaves at a block no document holds stays the unresolved reference it is.
 //
@@ -215,7 +201,7 @@ func CheckBlockPointers(tree, prior *Node, resolve func([]BlockPointer) (BlockWr
 			if !target.InIssueTree {
 				return fmt.Errorf("%w: %s; it points only at a block of this issue tree", ErrBlockPointer, at())
 			}
-			if pointer.issueTree == issueTreeDeploymentOff || pointer.issueTree == issueTreeStaged && !createStaged.Load() {
+			if !pointer.issueTreeCreation.allows(createStaged.Load()) {
 				return fmt.Errorf("%w: %s; this Dispatch build reads but cannot introduce needs into other issues", ErrBlockPointer, at())
 			}
 			continue

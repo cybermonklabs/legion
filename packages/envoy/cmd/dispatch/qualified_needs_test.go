@@ -18,6 +18,21 @@ func TestAProcessCreatesQualifiedTaskNeedsOnlyWhenEnabled(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
 	const setting = "DISPATCH_CREATE_TASK_QUALIFIED_NEEDS"
 	const refusal = "this Dispatch build reads but cannot introduce needs into other issues"
+	requireIssueTreeThreshold := func(schema pmdoc.BlockSchema, want int) {
+		t.Helper()
+		for _, block := range schema.Types {
+			if block.Name != "plan_task" {
+				continue
+			}
+			needs, declared := block.Attributes.Lookup("needs")
+			if !declared || needs.IssueTreeCreatableSince != want {
+				t.Fatalf("schema %d serves issue-tree needs from %d (declared: %t), want %d",
+					schema.Version, needs.IssueTreeCreatableSince, declared, want)
+			}
+			return
+		}
+		t.Fatalf("schema %d did not serve the plan_task block", schema.Version)
+	}
 	const session = "qualified-needs-architect"
 	encode := func(value any) string {
 		t.Helper()
@@ -93,7 +108,9 @@ func TestAProcessCreatesQualifiedTaskNeedsOnlyWhenEnabled(t *testing.T) {
 		t.Fatalf("refused write changed the plan or lost a local need: %s", text)
 	}
 
-	current := off.servedSchema(t).Version
+	offSchema := off.servedSchema(t)
+	current := offSchema.Version
+	requireIssueTreeThreshold(offSchema, current+1)
 	off.Terminate(t)
 	off.WaitExit(t, "the setting-off process to release the database")
 	setStoreVersion := func(version int) {
@@ -109,9 +126,11 @@ func TestAProcessCreatesQualifiedTaskNeedsOnlyWhenEnabled(t *testing.T) {
 	options := dispatchOptions{SigningKey: signingKey, Env: map[string]string{setting: "on"}}
 	old := startDispatchProcessWith(t, dsn, options)
 	old.waitHealthy(t)
-	if version := old.servedSchema(t).Version; version != 23 {
-		t.Fatalf("the schema-23 control serves version %d", version)
+	oldSchema := old.servedSchema(t)
+	if oldSchema.Version != 23 {
+		t.Fatalf("the schema-23 control serves version %d", oldSchema.Version)
 	}
+	requireIssueTreeThreshold(oldSchema, 24)
 	write(old, parent, qualified, http.StatusBadRequest)
 	old.Terminate(t)
 	old.WaitExit(t, "the version-23 process to release the database")
@@ -120,9 +139,11 @@ func TestAProcessCreatesQualifiedTaskNeedsOnlyWhenEnabled(t *testing.T) {
 	on := startDispatchProcessWith(t, dsn, options)
 	on.waitHealthy(t)
 	write(on, parent, qualified, http.StatusOK)
-	if version := on.servedSchema(t).Version; version != current || version < 24 {
-		t.Fatalf("served schema with the setting on = %d, want the same version as off (%d), at or above 24", version, current)
+	onSchema := on.servedSchema(t)
+	if onSchema.Version != current || onSchema.Version < 24 {
+		t.Fatalf("served schema with the setting on = %d, want the same version as off (%d), at or above 24", onSchema.Version, current)
 	}
+	requireIssueTreeThreshold(onSchema, 24)
 	off = startDispatchProcessWith(t, dsn, dispatchOptions{SigningKey: signingKey, Env: map[string]string{setting: "off"}})
 	off.waitHealthy(t)
 	write(off, parent, "The instrument is ready.", http.StatusOK)
@@ -130,8 +151,9 @@ func TestAProcessCreatesQualifiedTaskNeedsOnlyWhenEnabled(t *testing.T) {
 		t.Fatalf("the edit with the setting off did not keep both the stored need and the new prose: %s", text)
 	}
 	moveStoreAboveTheBuild(t, t.Context(), database.Pool, current)
-	off.waitForServedSchema(t, "the reloaded store schema", func(schema pmdoc.BlockSchema) bool {
+	reloaded := off.waitForServedSchema(t, "the reloaded store schema", func(schema pmdoc.BlockSchema) bool {
 		return servedType(schema, "claim")
 	})
+	requireIssueTreeThreshold(reloaded, current+1)
 	write(off, parent, strings.Replace(qualified, "#assemble ", "#second-assembly ", 1), http.StatusBadRequest)
 }

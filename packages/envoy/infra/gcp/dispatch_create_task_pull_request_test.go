@@ -9,12 +9,16 @@ import (
 	"github.com/sjawhar/envoy/infra/gcp"
 )
 
-const (
-	createTaskPullRequestEnv    = "DISPATCH_CREATE_TASK_PULL_REQUEST"
-	createTaskQualifiedNeedsEnv = "DISPATCH_CREATE_TASK_QUALIFIED_NEEDS"
-)
+var taskCreationSettings = []struct {
+	input  string
+	env    string
+	enable func(*gcp.DispatchArgs)
+}{
+	{"createTaskPullRequest", "DISPATCH_CREATE_TASK_PULL_REQUEST", func(a *gcp.DispatchArgs) { a.CreateTaskPullRequest = true }},
+	{"createTaskQualifiedNeeds", "DISPATCH_CREATE_TASK_QUALIFIED_NEEDS", func(a *gcp.DispatchArgs) { a.CreateTaskQualifiedNeeds = true }},
+}
 
-func TestDispatchRendersCreateTaskPullRequestOnlyInTheApp(t *testing.T) {
+func TestDispatchRendersTaskCreationSettingsOnlyInTheApp(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []struct {
 		name string
@@ -28,63 +32,41 @@ func TestDispatchRendersCreateTaskPullRequestOnlyInTheApp(t *testing.T) {
 		{"sandbox", dispatchSandboxArgs},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
-			args := mode.args()
-			unset, err := runDispatch(t, args, true)
+			unset, err := runDispatch(t, mode.args(), true)
 			require.NoError(t, err)
-			require.NotContains(t, appEnv(t, unset), createTaskPullRequestEnv)
-			require.NotContains(t, appEnv(t, unset), createTaskQualifiedNeedsEnv)
-
-			args = mode.args()
-			args.CreateTaskPullRequest = true
-			enabled, err := runDispatch(t, args, true)
-			require.NoError(t, err)
-			require.Equal(t, "on", appEnv(t, enabled)[createTaskPullRequestEnv])
-			requireOnlyTheAppEnvDiffers(t, unset, enabled, createTaskPullRequestEnv)
-
-			args = mode.args()
-			args.CreateTaskQualifiedNeeds = true
-			qualified, err := runDispatch(t, args, true)
-			require.NoError(t, err)
-			require.Equal(t, "on", appEnv(t, qualified)[createTaskQualifiedNeedsEnv])
-			requireOnlyTheAppEnvDiffers(t, unset, qualified, createTaskQualifiedNeedsEnv)
+			for _, setting := range taskCreationSettings {
+				t.Run(setting.input, func(t *testing.T) {
+					require.NotContains(t, appEnv(t, unset), setting.env)
+					args := mode.args()
+					setting.enable(args)
+					enabled, err := runDispatch(t, args, true)
+					require.NoError(t, err)
+					require.Equal(t, "on", appEnv(t, enabled)[setting.env])
+					requireOnlyTheAppEnvDiffers(t, unset, enabled, setting.env)
+				})
+			}
 		})
 	}
 }
 
-func TestConstructRendersCreateTaskPullRequestOnlyWhenTrue(t *testing.T) {
+func TestConstructRendersTaskCreationSettingsOnlyWhenTrue(t *testing.T) {
 	t.Parallel()
-	inputs := dispatchConstructBaseInputs()
-	unset, _, err := constructDispatch(t, inputs, false)
+	unset, _, err := constructDispatch(t, dispatchConstructBaseInputs(), false)
 	require.NoError(t, err)
-	require.NotContains(t, appEnv(t, unset), createTaskPullRequestEnv)
+	for _, setting := range taskCreationSettings {
+		t.Run(setting.input, func(t *testing.T) {
+			require.NotContains(t, appEnv(t, unset), setting.env)
+			inputs := dispatchConstructBaseInputs()
+			inputs[setting.input] = property.New(false)
+			disabled, _, err := constructDispatch(t, inputs, false)
+			require.NoError(t, err)
+			requireOnlyTheAppEnvDiffers(t, unset, disabled)
 
-	inputs["createTaskPullRequest"] = property.New(false)
-	disabled, _, err := constructDispatch(t, inputs, false)
-	require.NoError(t, err)
-	requireOnlyTheAppEnvDiffers(t, unset, disabled)
-
-	inputs["createTaskPullRequest"] = property.New(true)
-	enabled, _, err := constructDispatch(t, inputs, false)
-	require.NoError(t, err)
-	require.Equal(t, "on", appEnv(t, enabled)[createTaskPullRequestEnv])
-	requireOnlyTheAppEnvDiffers(t, unset, enabled, createTaskPullRequestEnv)
-}
-
-func TestConstructRendersCreateTaskQualifiedNeedsOnlyWhenTrue(t *testing.T) {
-	t.Parallel()
-	inputs := dispatchConstructBaseInputs()
-	unset, _, err := constructDispatch(t, inputs, false)
-	require.NoError(t, err)
-	require.NotContains(t, appEnv(t, unset), createTaskQualifiedNeedsEnv)
-
-	inputs["createTaskQualifiedNeeds"] = property.New(false)
-	disabled, _, err := constructDispatch(t, inputs, false)
-	require.NoError(t, err)
-	requireOnlyTheAppEnvDiffers(t, unset, disabled)
-
-	inputs["createTaskQualifiedNeeds"] = property.New(true)
-	enabled, _, err := constructDispatch(t, inputs, false)
-	require.NoError(t, err)
-	require.Equal(t, "on", appEnv(t, enabled)[createTaskQualifiedNeedsEnv])
-	requireOnlyTheAppEnvDiffers(t, unset, enabled, createTaskQualifiedNeedsEnv)
+			inputs[setting.input] = property.New(true)
+			enabled, _, err := constructDispatch(t, inputs, false)
+			require.NoError(t, err)
+			require.Equal(t, "on", appEnv(t, enabled)[setting.env])
+			requireOnlyTheAppEnvDiffers(t, unset, enabled, setting.env)
+		})
+	}
 }

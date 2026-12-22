@@ -78,6 +78,21 @@ const (
 	creationBlockedByDeployment
 )
 
+func creationBlockFor(schemaVersion, creatableSince int, stagedByDeployment bool) creationBlock {
+	switch {
+	case stagedByDeployment:
+		return creationBlockedByDeployment
+	case creatableSince > schemaVersion:
+		return creationBlockedBySchema
+	default:
+		return creationAllowed
+	}
+}
+
+func (block creationBlock) allows(createStaged bool) bool {
+	return block == creationAllowed || createStaged && block == creationBlockedBySchema
+}
+
 // compiledManifest is a manifest decoded, checked and indexed. It is built whole, off to the
 // side, and published by storing one pointer (install), so nothing in it is written after it is
 // stored.
@@ -449,12 +464,9 @@ func compileManifestWithStage(raw []byte, staged Element) (*compiledManifest, er
 		}
 		compiled.versions[element] = versions
 		compiled.maxSince = max(compiled.maxSince, versions.Since)
-		switch {
-		case element == staged:
-			compiled.uncreatable[element] = creationBlockedByDeployment
-		case versions.CreatableSince > value.Version:
-			compiled.uncreatable[element] = creationBlockedBySchema
-		default:
+		if block := creationBlockFor(value.Version, versions.CreatableSince, element == staged); block != creationAllowed {
+			compiled.uncreatable[element] = block
+		} else {
 			compiled.creatable = max(compiled.creatable, versions.Since)
 		}
 		return nil
@@ -693,7 +705,7 @@ func SchemaCreatable() int {
 }
 
 func creatable(element Element) bool {
-	return active.Load().uncreatable[element] == creationAllowed
+	return active.Load().uncreatable[element].allows(false)
 }
 
 // createsElement reports whether this build may write element now: one its manifest creates, or
@@ -703,8 +715,7 @@ func createsElement(element Element) bool {
 }
 
 func (m *compiledManifest) creates(element Element, createStaged bool) bool {
-	reason := m.uncreatable[element]
-	return reason == creationAllowed || createStaged && reason == creationBlockedBySchema
+	return m.uncreatable[element].allows(createStaged)
 }
 
 // bridgesMinutes reports whether this build writes element, a `minutes` attribute of a typed block
