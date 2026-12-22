@@ -155,6 +155,7 @@ go_test(
         "ci_repair_rig_test.go",
         "ci_repair_step_test.go",
         "ci_results_test.go",
+        "ci_ttl_outage_test.go",
         "citation_boundary_test.go",
         "citation_corpus_test.go",
         "citation_reach_test.go",

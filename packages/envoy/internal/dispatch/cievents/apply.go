@@ -64,6 +64,7 @@ const (
 const (
 	RefusedSubject   = "subject"
 	RefusedDuplicate = "duplicate"
+	RefusedReceipt   = "receipt"
 )
 
 // Refusal is the error of a message that is refused, with the reason (Refused*).
@@ -81,7 +82,7 @@ func subjectRefusal(raw Raw) *Refusal {
 	tokens := strings.Split(raw.Subject, ".")
 	if (len(tokens) == 6 || len(tokens) == 7) && tokens[0] == "notifications" && tokens[1] == "github" &&
 		tokens[2] != "" && tokens[3] != "" && tokens[4] == "ci" {
-		if len(tokens) == 6 && tokens[5] == contracts.GithubCIRepair {
+		if len(tokens) == 6 && (tokens[5] == contracts.GithubCIRepair || tokens[5] == contracts.GitHubCIReceiptKind) {
 			return nil
 		}
 		if len(tokens) == 7 && tokens[6] != "" {
@@ -158,6 +159,17 @@ func Decode(raw Raw) (Message, error) {
 	}
 	if err := json.Unmarshal(raw.Data, &msg.Envelope); err != nil {
 		return msg, fmt.Errorf("cievents: decode the envelope: %w", err)
+	}
+	if msg.Kind == contracts.GitHubCIReceiptKind {
+		r, err := contracts.DecodeGitHubCIReceipt(raw.Subject, msg.Envelope)
+		if err != nil {
+			return msg, &Refusal{Reason: RefusedReceipt, Err: err}
+		}
+		if r.RawSequence >= msg.StreamSeq || msg.StreamEpoch <= 0 {
+			return msg, &Refusal{Reason: RefusedReceipt, Err: errors.New("receipt does not follow its raw copy")}
+		}
+		msg.Receipt = &r
+		return msg, nil
 	}
 	msg.ID = msg.Envelope.SourceEventID
 	if msg.Kind == contracts.GithubCIRepair {
@@ -297,6 +309,9 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, par
 		return result, parkOn(ctx, tx, msg, raw.Data, ParkedUndecodable, err)
 	}
 	result := Result{Kind: msg.Kind, Replay: msg.Replayed, Repair: msg.Repair}
+	if msg.Receipt != nil {
+		return result, applyReceipt(ctx, tx, msg)
+	}
 	handlers := registry.Handlers(msg.Kind)
 	duplicate, err := alreadyApplied(ctx, tx, msg.ID, handlers)
 	if err != nil {
@@ -322,6 +337,9 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, par
 	}
 	switch {
 	case applyErr == nil:
+		if err := finishReceipt(ctx, savepoint, msg, applied); err != nil {
+			return result, err
+		}
 		if err := savepoint.Commit(ctx); err != nil {
 			return result, err
 		}

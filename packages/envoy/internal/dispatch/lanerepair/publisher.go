@@ -10,10 +10,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
 // Publisher reads named objects from GitHub with the App client GitHub, each kind by its reader in
@@ -46,6 +49,32 @@ func (p *Publisher) Pending(ctx context.Context) (pending uint64, exists bool, e
 	return state.NumPending, state.Exists, nil
 }
 
+// MissingCopies checks exact sequence numbers only in the receipt's stream incarnation.
+func (p *Publisher) MissingCopies(ctx context.Context, epoch int64, seqs []uint64) (map[uint64]bool, uint64, error) {
+	start, err := p.Bus.NotificationStreamInfo(ctx)
+	if err != nil || start.Epoch != epoch {
+		return nil, 0, err
+	}
+	missing := make(map[uint64]bool)
+	for _, seq := range seqs {
+		if seq > start.LastSeq {
+			continue
+		}
+		_, err := p.Bus.JS().GetMsg(bus.Stream, seq, nats.Context(ctx))
+		switch {
+		case errors.Is(err, nats.ErrMsgNotFound):
+			missing[seq] = true
+		case err != nil:
+			return nil, 0, err
+		}
+	}
+	end, err := p.Bus.NotificationStreamInfo(ctx)
+	if err != nil || end.Epoch != epoch {
+		return nil, 0, err
+	}
+	return missing, end.LastSeq, nil
+}
+
 // publishWaits are the waits before each publish of PublishRead after its first: the answers not
 // yet acknowledged go again, under their own ids, up to three more times, 1, 2 and 4 s apart.
 var publishWaits = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
@@ -58,35 +87,58 @@ var publishWaits = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second
 // GitHub's status and no body. An error is a read with no answer to publish: no reader for o's
 // kind, the stream's info unread, or no answer from GitHub.
 func (p *Publisher) Read(ctx context.Context, o Object, callerKind string) (Read, error) {
+	r, _, err := p.ReadInEpoch(ctx, o, callerKind, 0, nil)
+	return r, err
+}
+
+// ReadInEpoch lets the caller claim a recovery after credentials are ready and before its object
+// request. It reports whether that request may have reached GitHub, independent of token requests.
+func (p *Publisher) ReadInEpoch(ctx context.Context, o Object, callerKind string, epoch int64,
+	claim func(uint64) (bool, error)) (Read, bool, error) {
 	reader, ok := p.Readers[o.Kind]
 	if !ok {
-		return Read{}, fmt.Errorf("lanerepair: no reader of %s", o.Kind)
+		return Read{}, false, fmt.Errorf("lanerepair: no reader of %s", o.Kind)
 	}
 	owner, repo, ok := strings.Cut(o.Repo, "/")
 	if !ok {
-		return Read{}, fmt.Errorf("lanerepair: the repository %q is no owner/repo", o.Repo)
+		return Read{}, false, fmt.Errorf("lanerepair: the repository %q is no owner/repo", o.Repo)
 	}
 	ctx = githubrate.WithCaller(ctx, callerKind)
 	token, mintErr := p.GitHub.RepositoryToken(ctx, owner, repo)
 	stream, err := p.Bus.NotificationStreamInfo(ctx)
 	if err != nil {
-		return Read{}, fmt.Errorf("lanerepair: read the boundary of %s %d of %s: %w", o.Kind, o.ID, o.Repo, err)
+		return Read{}, false, fmt.Errorf("lanerepair: read the boundary of %s %d of %s: %w", o.Kind, o.ID, o.Repo, err)
+	}
+	if epoch != 0 && stream.Epoch != epoch {
+		return Read{}, false, fmt.Errorf("lanerepair: notification stream changed before the object read")
 	}
 	r := Read{Object: o, Boundary: stream.LastSeq, BoundaryEpoch: stream.Epoch, ReadAt: p.now()}
 	if mintErr != nil {
 		status, answered := mintStatus(mintErr)
-		if !answered {
-			return Read{}, fmt.Errorf("lanerepair: mint the token of %s: %w", o.Repo, mintErr)
+		if claim != nil || !answered {
+			return Read{}, false, fmt.Errorf("lanerepair: mint the token of %s: %w", o.Repo, mintErr)
 		}
 		r.Answers = []Answer{{Kind: o.answerKind(), ID: o.ID, Status: status, Phase: contracts.RepairPhaseToken}}
-		return r, nil
+		return r, false, nil
+	}
+	var attempt *githubreads.Attempt
+	if claim != nil {
+		claimed, err := claim(stream.LastSeq)
+		if err != nil || !claimed {
+			return Read{}, false, err
+		}
+		ctx, attempt = githubreads.Begin(ctx, githubreads.Read(callerKind))
 	}
 	answers, err := reader(ctx, p.GitHub, token, o)
+	var sent bool
+	if attempt != nil {
+		sent, _, _ = attempt.Outcome()
+	}
 	if err != nil {
-		return Read{}, err
+		return Read{}, sent, err
 	}
 	r.Answers = answers
-	return r, nil
+	return r, sent, nil
 }
 
 // withoutCheckRunText removes output.text from each check run of answers that carries a body

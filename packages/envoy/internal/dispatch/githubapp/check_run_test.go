@@ -270,7 +270,7 @@ type rawCIRead struct {
 	read                      func(ctx context.Context, client *Client) ([]byte, int, error)
 }
 
-// rawCIReads are the five REST raw CI readers, each with the one request it must send.
+// rawCIReads are the REST raw CI readers, each with the one request it must send.
 var rawCIReads = []rawCIRead{
 	{"check run", http.MethodGet, "/repos/acme/web/check-runs/97", "", func(ctx context.Context, c *Client) ([]byte, int, error) {
 		return c.CheckRunJSON(ctx, "installation-token", "acme", "web", 97)
@@ -283,6 +283,9 @@ var rawCIReads = []rawCIRead{
 	}},
 	{"workflow run attempt", http.MethodGet, "/repos/acme/web/actions/runs/50405667600/attempts/2", "", func(ctx context.Context, c *Client) ([]byte, int, error) {
 		return c.WorkflowRunAttemptJSON(ctx, "installation-token", "acme", "web", 50405667600, 2)
+	}},
+	{"workflow job", http.MethodGet, "/repos/acme/web/actions/jobs/901", "", func(ctx context.Context, c *Client) ([]byte, int, error) {
+		return c.WorkflowJobJSON(ctx, "installation-token", "acme", "web", 901)
 	}},
 	{"suite runs page", http.MethodGet, "/repos/acme/web/check-suites/9001/check-runs", "filter=latest&per_page=100&page=3", func(ctx context.Context, c *Client) ([]byte, int, error) {
 		return c.SuiteCheckRunsPageJSON(ctx, "installation-token", "acme", "web", 9001, 3)

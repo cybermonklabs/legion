@@ -16,6 +16,7 @@ go_library(
         "record_statuses.go",
         "repair.go",
         "repair_readers.go",
+        "repair_receipts.go",
         "runs.go",
         "selection.go",
         "statuses.go",
