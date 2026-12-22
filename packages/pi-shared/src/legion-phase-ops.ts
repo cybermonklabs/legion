@@ -730,7 +730,7 @@ export function legionToolDescription(host: {
     "subagent or background job. No answer delays that moment, and the end of a turn is no answer. If a subagent or a background " +
     "job finishes after you answer, commit and push what it made. Then call ready_for_update again with the same round. " +
     "The call ends no phase. The daemon holds your next task until your process comes back on the new pod, in this same session. " +
-    "declare_wait names the blocker in `waiting_on` and the next wake time in `wake_at` (RFC 3339 with seconds). It does not complete the step. " +
+    "declare_wait names the blocker in `waiting_on` and the next wake time in `wake_at` (RFC 3339 with seconds, up to 24 hours ahead). A past time is due immediately. It does not complete the step. " +
     (host.after ?? "") +
     `What a later phase needs goes in your report; a question for another live role goes to its role topic with ${host.envoyPublish}.`
   );

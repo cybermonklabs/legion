@@ -342,6 +342,8 @@ type Config struct {
 	// an issue's Dispatch status can stand wrong before the daemon puts it back: an operator who
 	// raises it to quiet the controller slows that repair by as much.
 	ControllerWakeInterval time.Duration
+	// BlockerMergeEndsWait is on only after the project removes its deploy-only start holds.
+	BlockerMergeEndsWait bool
 	// ControllerLaunch is who launches the project's controller (`controller`): the operator unless
 	// the file says the daemon does.
 	ControllerLaunch ControllerLaunch
@@ -586,6 +588,9 @@ type fileConfig struct {
 	Instructions     *string
 	PlanGuidance     *string
 	WorkerStreamPort *int
+
+	BlockerMergeEndsWait *bool
+
 	// WorkerWakesPerMinute is `worker_wakes_per_minute`, read on its own rather than as a count
 	// key: 0 is a value an operator may set, and the count reader refuses it.
 	WorkerWakesPerMinute *int
@@ -1782,6 +1787,7 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		return Config{}, err
 	}
 	resolveControllerP0(file, &cfg)
+	cfg.BlockerMergeEndsWait = file.BlockerMergeEndsWait != nil && *file.BlockerMergeEndsWait
 	if err := checkSlackChannels(cfg); err != nil {
 		return Config{}, err
 	}
