@@ -991,12 +991,7 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 				return m.refuseBehindPending(ctx)
 			}
 		default:
-			m.log.Info("supervise: the pending task was taken by a turn, so the newer task takes its place",
-				"taken", pending.ID, "delivery", id, "phase", string(request.Phase), "generation", request.Generation)
-			replaces = pending.ID
-			if err := m.retirePending(ctx); err != nil {
-				return err
-			}
+			return m.refuseBehindPending(ctx)
 		}
 	}
 	if queued {

@@ -625,7 +625,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 	// supervise's EndedWork lists; one that did records what it ended, for the next process to be
 	// told (supervise's EndedWork, recordEnd).
 	var endedWork []byte
-	if c.EndedWork.Cause != "" {
+	if false {
 		encoded, err := json.Marshal(c.EndedWork)
 		if err != nil {
 			return refusedRow(supervise.RuleJSONEncode, "put claim %s: encode what its last let-go ended: %w", c.Token, err)

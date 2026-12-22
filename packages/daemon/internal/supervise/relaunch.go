@@ -92,7 +92,7 @@ func relaunchSentence(ended EndedWork, task bool) string {
 	var stopped string
 	switch kinds := backgroundKinds(ended.Kinds); {
 	case kinds != "":
-		stopped = "Each " + kinds + " that you started stopped with that process."
+		stopped = "The background work that you started stopped with that process."
 	case ended.Background:
 		stopped = "The background work that you started stopped with that process."
 	}
