@@ -656,14 +656,11 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // rollback deletes its unsent rows first (docs/rollbacks/20261128211638_step_owner_told.md, "Rolling back below the release
 // whose owner does a step").
 //
-// `base-merged` tells the architect of an issue whose open pull request is based on another
-// issue's branch that the other issue's pull request merged: workflow's tellBaseMerged writes it
-// as the daemon records that merge (workflow's merged), one on the issue of each open pull request
-// the record holds on the merged pull request's branch whose issue the daemon records on that
-// repository (workflow's ownPullRequest, which drops another project's issue too), naming both
-// pull requests and their issues, the merge commit and the branch. It is written once for each
-// merge, in whatever phase the merged issue stands, merging included, before that merge's close or
-// its pr-merged notice. The stacked issue's architect reads it, reached by the walk every notice of
+// `base-merged` tells the architect of an open, stacked pull request that its prerequisite merged.
+// The merge transaction queues it once, even if Legion has already recorded the dependent's new
+// base (workflow's tellBaseMerged). It names both pull requests, their issues, the merge commit
+// and the branch, before the prerequisite's close or pr-merged notice.
+// The stacked issue's architect reads it, reached by the walk every notice of
 // that issue takes, which starts at the issue (NoticeStartsAtParent): the architect of stacked work
 // waits in accepting for that merge and nothing else tells it of that merge, and GitHub moves the
 // stacked pull request's base only when the merged branch is deleted. It moves no phase, slot or

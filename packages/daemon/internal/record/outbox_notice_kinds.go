@@ -355,8 +355,7 @@ const CloseWaitStandingNotice NoticeKind = "close-wait-standing"
 // issue is in the workflow (InWorkflow).
 const CloseWaitNoResultNotice NoticeKind = "close-wait-no-result"
 
-// BaseMergedNotice is the architect's notice that the pull request its issue's open pull request
-// is based on merged (validNoticeKinds says when it is written).
+// BaseMergedNotice tells the architect that the prerequisite of its open pull request merged.
 const BaseMergedNotice NoticeKind = "base-merged"
 
 // TaskJoinFailedNotice is the architect's notice of a task whose join of its needs cannot end

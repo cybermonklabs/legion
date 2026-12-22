@@ -179,6 +179,67 @@ func TestBaseMergedNotice(t *testing.T) {
 	}
 }
 
+func TestBaseMergedNoticeAcrossRetarget(t *testing.T) {
+	t.Parallel()
+	for _, order := range []struct {
+		name          string
+		retargetFirst bool
+	}{
+		{name: "merge first"},
+		{name: "retarget first", retargetFirst: true},
+	} {
+		t.Run(order.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			seedBaseMergedRecords(t, pool, phase.Reviewing, false)
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			const repo = "sjawhar/legion"
+			merge := intake.PullRequestMerged{Repo: repo, Number: 12, Base: "main", MergeSHA: "merge-12", MergedAt: engine.now()}
+			retarget := intake.PullRequestSynchronized{Repo: repo, Number: 34, Branch: "legion/" + bmX,
+				HeadSHA: bmX + "-head", Base: "main", UpdatedAt: merge.MergedAt}
+			apply := func(id string, fact intake.Fact) {
+				t.Helper()
+				if result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "github", id, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
+					t.Fatalf("ApplyFact %s = %+v, %v", id, result.Refusal, err)
+				}
+			}
+			applyRetarget := func() {
+				t.Helper()
+				apply("retarget", retarget)
+				if pr := storedPullRequest(t, pool, repo, 34); pr == nil || pr.Base != "main" {
+					t.Fatalf("pull request #34 after retarget = %+v, want base main", pr)
+				}
+			}
+			checkNotice := func() {
+				t.Helper()
+				told := noticesOf(t, pool, bmX, record.BaseMergedNotice)
+				if len(told) != 1 || told[0].Role != claim.RoleArchitect ||
+					!strings.Contains(told[0].Reason, "pull request #12 of "+bmY) ||
+					!strings.Contains(told[0].Reason, "pull request #34 of "+bmX) {
+					t.Fatalf("base-merged notices of %s = %+v, want exactly one to the architect naming pull requests #12 and #34", bmX, told)
+				}
+				assertNoticeCount(t, pool, record.BaseMergedNotice, 1)
+			}
+
+			if order.retargetFirst {
+				applyRetarget()
+				assertNoticeCount(t, pool, record.BaseMergedNotice, 0)
+			}
+			apply("merged", merge)
+			if pr := storedPullRequest(t, pool, repo, 12); pr == nil || pr.State != record.PullRequestMerged {
+				t.Fatalf("pull request #12 after merge = %+v, want merged", pr)
+			}
+			checkNotice()
+			if !order.retargetFirst {
+				applyRetarget()
+			}
+			apply("retarget again", retarget)
+			apply("merged again", merge)
+			checkNotice()
+		})
+	}
+}
+
 // seedBaseMergedRecords records the issues and pull requests of TestBaseMergedNotice: Y, a running
 // root in at, with its open pull request #12 on bmBranch, based on main; X and W, running roots of
 // trees of their own in implementing, each holding an admission slot, X's open pull request #34

@@ -644,6 +644,32 @@ func (s *Postgres) OpenPullRequestsOnBase(ctx context.Context, tx pgx.Tx, repo, 
 	return collectPullRequests(rows, describe, "OpenPullRequestsOnBase")
 }
 
+func (s *Postgres) TakeBaseMergedDependents(ctx context.Context, tx pgx.Tx, merged PullRequest) ([]PullRequest, error) {
+	if merged.Branch == "" {
+		return nil, nil
+	}
+	// Keep state literal so generic plans can use pull_requests_open_on_base. The second arm
+	// reads waits by their primary key prefix and excludes PRs already in the first arm.
+	rows, err := tx.Query(ctx, `with waits as (
+		delete from pull_request_base_merge_waits
+		where base_repo = (select repo from pull_requests where lower(repo) = lower($1) and number = $2)
+		  and base_number = $2
+		returning dependent_repo, dependent_number
+	)
+	select `+pullRequestColumns+` from pull_requests
+	where lower(repo) = lower($1) and base = $3 and state = 'open'
+	union all
+	select `+pullRequestColumns+` from waits
+	join pull_requests on repo = dependent_repo and number = dependent_number
+	where base <> $3 and state = 'open'
+	order by issue, branch, number`, merged.Repo, merged.Number, merged.Branch)
+	describe := fmt.Sprintf("take the dependents of merged pull request %s#%d", merged.Repo, merged.Number)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	return collectPullRequests(rows, describe, "TakeBaseMergedDependents")
+}
+
 // stackedMergesOnBaseSQL is StackedMergesOnBase's query. It names the state as a literal, so the
 // generic plan of the prepared statement can use the partial index pull_requests_stacked_on_base
 // (migration 20261220204641), whose predicate a parameter could not imply.

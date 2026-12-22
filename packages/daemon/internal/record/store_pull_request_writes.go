@@ -154,6 +154,18 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 	return nameRunsPullRequest(ctx, tx, issue, pr.Branch, describe)
 }
 
+func (s *Postgres) RememberBaseMergeWait(ctx context.Context, tx pgx.Tx, repo string, number int, fromBase, toBase string) error {
+	// A branch can be used again. Remember the prerequisite's pull request, not its branch name.
+	_, err := tx.Exec(ctx, `insert into pull_request_base_merge_waits (base_repo, base_number, dependent_repo, dependent_number)
+		select repo, number, $1, $2 from pull_requests
+		where lower(repo) = lower($1) and branch = $3 and base = $4 and state = 'open' and number <> $2
+		on conflict do nothing`, repo, number, fromBase, toBase)
+	if err != nil {
+		return fmt.Errorf("remember the base merge wait of %s#%d: %w", repo, number, err)
+	}
+	return nil
+}
+
 // nameRunsPullRequest names on each open run of issue's generation on branch the own pull request
 // of issue on that branch (ownOnBranch), by its repository and its number (Run.PullRequest), where
 // the run names another or none, and nothing where the branch holds no own pull request. An ended

@@ -136,6 +136,12 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 	if err := e.store.PutPullRequest(ctx, tx, pr); err != nil {
 		return err
 	}
+	if recorded != nil && recorded.State == record.PullRequestOpen && pr.State == record.PullRequestOpen &&
+		recorded.Base != "" && pr.Base != "" && recorded.Base != pr.Base {
+		if err := e.store.RememberBaseMergeWait(ctx, tx, pr.Repo, pr.Number, recorded.Base, pr.Base); err != nil {
+			return err
+		}
+	}
 	if recording {
 		if err := e.noteRecorded(ctx, tx, pr); err != nil {
 			return err
@@ -1533,20 +1539,11 @@ func (e *Engine) closeOtherTasksCarriedBy(ctx context.Context, tx pgx.Tx, merged
 	return nil
 }
 
-// tellBaseMerged writes one base-merged notice (record.BaseMergedNotice; validNoticeKinds says why)
-// on the issue of each open pull request that the record holds on the branch of merged, a pull
-// request whose merge has just been recorded: the notice names both pull requests and their
-// issues, the merge commit and the branch, and reaches that issue's architect by the walk every
-// notice of that issue takes. The pull requests are those the record holds open on that branch
-// under the record's name of the repository, with an exact match
-// (record.Store.OpenPullRequestsOnBase), as a push onto a base is read (basePush). A pull request
-// whose issue is recorded on another repository is no pull request of this branch (ownPullRequest)
-// and is told nothing; ownPullRequest also drops a pull request of another project's issue, since
-// the daemon's store answers no issue of another project (the daemon's projectRecords). A branch
-// the record holds no open pull request on tells nobody. It moves no phase, slot or hold: what the
-// merged base means for the stacked work is its architect's to judge.
+// tellBaseMerged tells the architect about a prerequisite's merge even if GitHub's retarget
+// reached Legion first. The merge and its notices commit together, so redelivery of the merge
+// writes none again. The notice does not decide what the stacked work does next.
 func (e *Engine) tellBaseMerged(ctx context.Context, tx pgx.Tx, merged record.PullRequest) error {
-	stacked, err := e.store.OpenPullRequestsOnBase(ctx, tx, merged.Repo, merged.Branch)
+	stacked, err := e.store.TakeBaseMergedDependents(ctx, tx, merged)
 	if err != nil {
 		return err
 	}
@@ -1558,9 +1555,13 @@ func (e *Engine) tellBaseMerged(ctx context.Context, tx pgx.Tx, merged record.Pu
 		if own == nil {
 			continue
 		}
+		based, target := "is still based on", ""
+		if own.Base != merged.Branch {
+			based, target = "was based on", " and now targets "+own.Base
+		}
 		if err := e.notice(ctx, tx, own.Issue, record.Notice{Kind: record.BaseMergedNotice, Role: claim.RoleArchitect,
-			Reason: fmt.Sprintf("pull request #%d of %s merged at %s, and pull request #%d of %s is still based on its branch %s",
-				merged.Number, merged.Issue, merged.MergeSHA, own.Number, own.Issue, merged.Branch)}); err != nil {
+			Reason: fmt.Sprintf("pull request #%d of %s merged at %s, and pull request #%d of %s %s its branch %s%s",
+				merged.Number, merged.Issue, merged.MergeSHA, own.Number, own.Issue, based, merged.Branch, target)}); err != nil {
 			return err
 		}
 	}

@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  Architects get the base-merged notice even when Legion records the stacked pull request's new base before it records the prerequisite's merge.
+time: 2026-12-22T09:27:58Z
+custom:
+  Issue: INFRA-3570
