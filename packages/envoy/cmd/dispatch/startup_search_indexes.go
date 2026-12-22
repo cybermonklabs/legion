@@ -19,10 +19,10 @@ import (
 // of 63 MB at this limit (22,000 items, 23 MB of text) 6.3 s, with the runner's build settings on
 // PostgreSQL 18.6 and pg_textsearch 1.5.1. A deployment holds far more: at production's 3.84 GB of
 // text the builds took 18 min 22 s on a fast host and over an hour on production under its load
-// (store's searchIndexes says what each took), past the 10 minutes pulumi-kubernetes waits for the
-// app Deployment's rollout, and a bm25 build cannot be stopped once it scans. Past this size the
-// boot leaves them to a background task of the serving process (api.RunSearchIndexBuild), and a
-// search of the present reads around the ones not built yet meanwhile (api's searchIndexesMissing).
+// (store's searchIndexes says what each took), and a bm25 build cannot be stopped once it scans.
+// Past this size the boot leaves them to a background task of the serving process
+// (api.RunSearchIndexBuild), and a search of the present reads around the ones not built yet
+// meanwhile (api's searchIndexesMissing).
 const searchIndexSyncLimit = 64 << 20
 
 // buildSearchIndexesAtBoot runs after the boot's migrations and answers whether the search
