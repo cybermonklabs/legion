@@ -64,11 +64,14 @@ func TestAReleasedDaemonStartsNoRoleForAFollowedTopicMessage(t *testing.T) {
 	runStarts := func(release *projectRelease, now func() time.Time) {
 		runner := &outbox{log: quietLogger(), pool: r.pool, records: r.records, supervisor: r.sup, trees: r.st,
 			project: "legion", dispatchProject: "LEGION", now: now, release: release}
-		rows, err := runner.listDue(t.Context(), c.Issue, record.LaneOf(record.OutboxKindSupervise), []record.OutboxKind{record.OutboxKindSupervise}, now().UTC())
+		rows, err := runner.listDue(t.Context(), c.Issue, record.LaneLifecycle, nil, now().UTC())
 		if err != nil {
 			t.Fatalf("list the due start rows of %s: %v", c.Issue, err)
 		}
 		for _, row := range rows {
+			if row.Kind != record.OutboxKindSupervise {
+				continue
+			}
 			if err := runner.runRow(t.Context(), row); err != nil {
 				t.Fatalf("run row %d: %v", row.ID, err)
 			}

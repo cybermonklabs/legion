@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -197,10 +198,11 @@ func TestTheNextBootStartsTheRetrosAgentAProjectReleaseStoppedForItsReport(t *te
 			if _, err := intake.ApplyFact(r.ctx, r.pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine); err != nil {
 				t.Fatalf("apply the boot: %v", err)
 			}
-			rows, err := r.runner.listDue(r.ctx, closed.Key, record.LaneOf(record.OutboxKindSupervise), []record.OutboxKind{record.OutboxKindSupervise}, time.Now())
+			rows, err := r.runner.listDue(r.ctx, closed.Key, record.LaneLifecycle, nil, time.Now())
 			if err != nil {
 				t.Fatalf("list the closed issue's rows: %v", err)
 			}
+			rows = slices.DeleteFunc(rows, func(row record.OutboxRow) bool { return row.Kind != record.OutboxKindSupervise })
 			if tc.ended {
 				if len(rows) != 0 {
 					t.Fatalf("the boot queued %+v for the closed issue, want nothing: no retro of it is open", rows)
