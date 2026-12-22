@@ -772,6 +772,12 @@ func closeWaitDocumentOn(t *testing.T, h *harness, issue string) string {
 func TestTheDefectCallsAnswerTheirGoldens(t *testing.T) {
 	h, _, _ := statusHarness(t)
 	acceptPhase(t, h, statusRoot, phase.Retro)
+	// The golden describes the first defect after boot. An exclusive fallback during
+	// first-use composition setup can consume a sequence number without keeping the row.
+	if _, err := h.store.Pool().Exec(t.Context(), `insert into core_obligation_tables (core, project, state)
+		values ('workflow', $1, '{"Table":{}}') on conflict do nothing`, testDispatchProject); err != nil {
+		t.Fatalf("seed the initialized workflow core: %v", err)
+	}
 	implementer := newLiveClaim(t, h, statusRoot, claim.RoleImplementer)
 	report := reportDefectAs(h, implementer.grant(t), statusRoot, defectText, defectHead, "")
 	if report.Code != http.StatusOK {
