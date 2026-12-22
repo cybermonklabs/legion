@@ -1,0 +1,5 @@
+# The copies scripts/e2e/controller-pod-rights.sh applies, in this order: one file of this directory
+# a line. A run whose list drops the fence or the Role is a negative control, which must fail.
+worker-cluster-read-grant.yaml
+legion-infra-controller-rbac.yaml
+legion-controller-pod-fences.yaml

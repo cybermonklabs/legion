@@ -184,6 +184,12 @@ images:
     tag: node-v1.37.0-a1ed56cf
     digest: sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
 
+  # Kubernetes 1.36's node image of kind v0.33.0, which that release lists beside its default:
+  # the kind cluster of scripts/e2e/controller-pod-rights.sh, which proves grants on that minor.
+  - upstream: docker.io/kindest/node:v1.36.4
+    tag: node-v1.36.4-099e0493
+    digest: sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed
+
   # The judge container of pi-legion's skill scenarios: rig.sh's judge_image, which
   # //bazel/images:ci_ubuntu_24_04 loads for //packages/pi-legion:bun_test_judge_docker. Ubuntu
   # 24.04, an index whose linux/amd64 and linux/arm64 images are the base of

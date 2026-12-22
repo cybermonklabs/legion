@@ -123,6 +123,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `CONFLICT_RETRO_EVIDENCE_DIR`
 
+- `CONTROLLER_POD_RIGHTS_EVIDENCE_DIR`
+
 - `DELIVERY_RANK_EVIDENCE_DIR`
 
 - `EXPERIMENT_EVIDENCE_DIR`

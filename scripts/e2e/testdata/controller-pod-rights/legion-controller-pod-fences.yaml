@@ -1,0 +1,109 @@
+# A copy of cluster-grants/testdata/legion-controller-pod-fences.yaml of the private deployment repository, branch infra-3570/controller-rights at 808d48279bcf953dbe1d89ec8cd252d7cc67f529, below its own first line; do not edit.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+    name: legion-controller-pod-exec
+spec:
+    failurePolicy: Fail
+    matchConstraints:
+        resourceRules:
+            - apiGroups:
+                - ""
+              apiVersions:
+                - v1
+              operations:
+                - CONNECT
+              resources:
+                - pods/exec
+    validations:
+        - expression: variables.prefix == "" || variables.pod == variables.prefix + "controller"
+          message: a Legion pod account execs into a pod or deletes a Sandbox only from its project's controller pod, legion-<key>-controller
+        - expression: variables.prefix == "" || (request.name.startsWith(variables.prefix) && !request.name.startsWith(variables.prefix + "daemon-") && !request.name.startsWith(variables.prefix + "cache-") && request.name != variables.prefix + "controller")
+          message: a Legion controller execs only into a pod of its own project, legion-<key>-..., and not into its daemon's, a cache pod or its own pod
+    variables:
+        - expression: |-
+            has(request.userInfo) && has(request.userInfo.username) && request.userInfo.username.startsWith("system:serviceaccount:") && size(request.userInfo.username.split(":")) == 4 ?
+              [request.userInfo.username.split(":")[2], request.userInfo.username.split(":")[3]] :
+            has(request.userInfo) && has(request.userInfo.username) && request.userInfo.username.startsWith("serviceAccount:theorem-agent-infra.svc.id.goog[") && request.userInfo.username.endsWith("]") && size(request.userInfo.username.substring(47, size(request.userInfo.username) - 1).split("/")) == 2 ?
+              request.userInfo.username.substring(47, size(request.userInfo.username) - 1).split("/") : []
+          name: account
+        - expression: |-
+            size(variables.account) == 2 && variables.account[1].matches("^legion-[a-z][a-z0-9]{0,62}-worker$") &&
+              has(request.namespace) && request.namespace == variables.account[0] ?
+              variables.account[1].substring(0, size(variables.account[1]) - size("worker")) : ""
+          name: prefix
+        - expression: |-
+            has(request.userInfo) && has(request.userInfo.extra) && "authentication.kubernetes.io/pod-name" in request.userInfo.extra &&
+              size(request.userInfo.extra["authentication.kubernetes.io/pod-name"]) == 1 && size(request.userInfo.extra["authentication.kubernetes.io/pod-name"][0]) >= 1 && size(request.userInfo.extra["authentication.kubernetes.io/pod-name"][0]) <= 63 ? request.userInfo.extra["authentication.kubernetes.io/pod-name"][0] : ""
+          name: pod
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+    name: legion-controller-pod-exec
+spec:
+    matchResources:
+        namespaceSelector:
+            matchExpressions:
+                - key: kubernetes.io/metadata.name
+                  operator: In
+                  values:
+                    - legion
+    policyName: legion-controller-pod-exec
+    validationActions:
+        - Deny
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+    name: legion-controller-pod-sandbox-deletes
+spec:
+    failurePolicy: Fail
+    matchConstraints:
+        resourceRules:
+            - apiGroups:
+                - agents.x-k8s.io
+              apiVersions:
+                - v1beta1
+              operations:
+                - DELETE
+              resources:
+                - sandboxes
+    validations:
+        - expression: variables.prefix == "" || variables.pod == variables.prefix + "controller"
+          message: a Legion pod account execs into a pod or deletes a Sandbox only from its project's controller pod, legion-<key>-controller
+        - expression: variables.prefix == "" || (request.name.startsWith(variables.prefix) && request.name != variables.prefix + "controller")
+          message: a Legion controller deletes only a Sandbox of its own project, legion-<key>-..., and not its own Sandbox
+    variables:
+        - expression: |-
+            has(request.userInfo) && has(request.userInfo.username) && request.userInfo.username.startsWith("system:serviceaccount:") && size(request.userInfo.username.split(":")) == 4 ?
+              [request.userInfo.username.split(":")[2], request.userInfo.username.split(":")[3]] :
+            has(request.userInfo) && has(request.userInfo.username) && request.userInfo.username.startsWith("serviceAccount:theorem-agent-infra.svc.id.goog[") && request.userInfo.username.endsWith("]") && size(request.userInfo.username.substring(47, size(request.userInfo.username) - 1).split("/")) == 2 ?
+              request.userInfo.username.substring(47, size(request.userInfo.username) - 1).split("/") : []
+          name: account
+        - expression: |-
+            size(variables.account) == 2 && variables.account[1].matches("^legion-[a-z][a-z0-9]{0,62}-worker$") &&
+              has(request.namespace) && request.namespace == variables.account[0] ?
+              variables.account[1].substring(0, size(variables.account[1]) - size("worker")) : ""
+          name: prefix
+        - expression: |-
+            has(request.userInfo) && has(request.userInfo.extra) && "authentication.kubernetes.io/pod-name" in request.userInfo.extra &&
+              size(request.userInfo.extra["authentication.kubernetes.io/pod-name"]) == 1 && size(request.userInfo.extra["authentication.kubernetes.io/pod-name"][0]) >= 1 && size(request.userInfo.extra["authentication.kubernetes.io/pod-name"][0]) <= 63 ? request.userInfo.extra["authentication.kubernetes.io/pod-name"][0] : ""
+          name: pod
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+    name: legion-controller-pod-sandbox-deletes
+spec:
+    matchResources:
+        namespaceSelector:
+            matchExpressions:
+                - key: kubernetes.io/metadata.name
+                  operator: In
+                  values:
+                    - legion
+    policyName: legion-controller-pod-sandbox-deletes
+    validationActions:
+        - Deny

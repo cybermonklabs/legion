@@ -1,0 +1,35 @@
+# The Role and RoleBinding legion-infra-controller of cluster dispatch in legion/testdata/rbac.json of the private deployment repository, branch infra-3570/controller-rights at 808d48279bcf953dbe1d89ec8cd252d7cc67f529, written as YAML; do not edit.
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: legion-infra-controller
+  namespace: legion
+rules:
+- apiGroups:
+  - ''
+  resources:
+  - pods/exec
+  verbs:
+  - create
+  - get
+- apiGroups:
+  - agents.x-k8s.io
+  resources:
+  - sandboxes
+  verbs:
+  - delete
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: legion-infra-controller
+  namespace: legion
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: legion-infra-controller
+subjects:
+- kind: ServiceAccount
+  name: legion-infra-worker
+  namespace: legion
