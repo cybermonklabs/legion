@@ -9,6 +9,7 @@ import { QueryClient, type QueryObserverOptions } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect } from "react";
+import { flushSync } from "react-dom";
 
 import { inABrowser } from "../../__tests__/app-query-client";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
@@ -1933,3 +1934,94 @@ for (const failure of ["lead", "nonlead"] as const) {
     }
   });
 }
+
+/** A j the reader pressed: a trusted key, which starts a timed open (`beginNamedPress`). */
+function stepDown(): void {
+  const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "j" });
+  Object.defineProperty(event, "isTrusted", { value: true });
+  document.body.dispatchEvent(event);
+}
+
+// A burst of j beside the list moves the highlight at each key and switches the pane only for the
+// row it settles on. Each key starts the open of the row it selects; the row the burst steps past
+// never draws its pane, so its open ends when the next key supersedes it, with no mark and no
+// missed paint, and the settled row's open ends at the paint of its own pane.
+//
+// Control: the open keyed on the pane (useInboxOpenTiming given paneSelection.paneId as the
+// selection) drops the settled row's open before its pane draws, and the row fails on its mark.
+test("a column j burst ends one open, at the settled row's paint, and none for the row it stepped past", async () => {
+  restores.push(movableReadingPaneWidth(1440).restore);
+  serve(cases[0].row);
+  const visit = timedVisit();
+  const reads = spyOn(api, "getComment").mockImplementation(async (id) => ({
+    comment: { ...comment, body: `The words of ${id}.`, id },
+    replies: [],
+  }));
+  restores.push(() => reads.mockRestore());
+  const savedScheduler = Object.getOwnPropertyDescriptor(window, "scheduler");
+  const posted: (() => void)[] = [];
+  Object.defineProperty(window, "scheduler", {
+    configurable: true,
+    value: {
+      postTask: (run: () => void) => {
+        posted.push(run);
+        return Promise.resolve();
+      },
+    },
+  });
+  const { unmount, queryClient } = renderInbox("/?item=reply:also-not-opened", { main: true });
+  try {
+    await screen.findByText("The words of also-not-opened.");
+    for (const expected of ["reply:not-opened", `reply:${root}`]) {
+      act(() => {
+        flushSync(stepDown);
+      });
+      expect(selectedIds()).toEqual([expected]);
+    }
+    const [stepped, settled] = visit.begin.mock.results.map(
+      (result) => result.value as timings.NamedPress | undefined
+    );
+    expect(visit.begin).toHaveBeenCalledTimes(2);
+    expect(stepped).toBeDefined();
+    expect(settled).toBeDefined();
+    act(() => {
+      const landing = posted.at(-1);
+      posted.length = 0;
+      landing?.();
+    });
+    await screen.findByText(`The words of ${root}.`);
+    expect(screen.queryByText("The words of not-opened.")).toBeNull();
+    const targets = await waitFor(() => {
+      const drawn = [
+        ...document.querySelectorAll<HTMLElement>(
+          `[elementtiming^="inbox-open:"][elementtiming*=":${root}:"]`
+        ),
+      ];
+      expect(drawn.length).toBeGreaterThan(0);
+      return drawn;
+    });
+    screen.getByTestId("inbox-pane-scroller").getBoundingClientRect = () =>
+      new DOMRect(0, 0, 400, 600);
+    for (const target of targets) {
+      target.getBoundingClientRect = () => new DOMRect(0, 0, 200, 20);
+      const body = target.closest<HTMLElement>("[data-inbox-open-body]");
+      if (body !== null) body.getBoundingClientRect = () => new DOMRect(0, 0, 200, 20);
+    }
+    visit.paint(targets.map((target) => elementPaint(target, performance.now())));
+    expect(visit.mark).toHaveBeenCalledTimes(1);
+    expect(visit.mark).toHaveBeenCalledWith(
+      "dispatch.inbox.open",
+      expect.objectContaining({ render_source: "element" })
+    );
+    expect(stepped?.marked).toBeUndefined();
+    expect(settled?.marked).toBe(true);
+  } finally {
+    unmount();
+    queryClient.clear();
+    if (savedScheduler === undefined) {
+      Reflect.deleteProperty(window, "scheduler");
+    } else {
+      Object.defineProperty(window, "scheduler", savedScheduler);
+    }
+  }
+});
