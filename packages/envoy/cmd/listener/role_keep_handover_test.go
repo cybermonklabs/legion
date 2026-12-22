@@ -180,10 +180,16 @@ func passHandoverPause(t *testing.T, clk *clocktest.Fake, pause time.Duration) {
 
 // startDrain starts a handover of role's kept lane (drainKeptRole) on cfg under ctx, with now as
 // the walk's clock (the clock a copy's hour and another walk's claim are judged on), on a goroutine
-// of its own, and returns the channel its error comes on once it has returned.
+// of its own, and returns the channel its error comes on once it has returned. ctx ends where the
+// waits give up: a handover that returns once it has (testwait.PastGiveUp) returned because they
+// gave up, nil included, so it sends nothing and each wait on the channel names its own give-up.
 func startDrain(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, now func() time.Time) <-chan error {
 	ended := make(chan error, 1)
-	go func() { ended <- drainKeptRole(ctx, cfg, role, now) }()
+	go func() {
+		if err := drainKeptRole(ctx, cfg, role, now); !testwait.PastGiveUp(ctx) {
+			ended <- err
+		}
+	}()
 	return ended
 }
 
@@ -199,7 +205,9 @@ type handoverEnd struct {
 // its pause of pause on clk (awaitHandoverPause), whichever it does, and reports which. No pause
 // on clk ends until the test moves clk, so a handover that returned took no pause; and pause is
 // not a bound a read can arm at the same moment. Use endedOrClaimPaused for a claim pause when
-// the handover discovers lanes. A handover found paused is still waiting in that pause.
+// the handover discovers lanes. A handover found paused is still waiting in that pause. An end
+// that comes once the test's give-up has passed counts as none, since a handover on a give-up
+// context returns then because the waits gave up, nil included, so the wait names its give-up.
 func endedOrPaused(t *testing.T, clk *clocktest.Fake, pause time.Duration, ended <-chan error) handoverEnd {
 	t.Helper()
 	if pause == roleHolderReadTimeout {
@@ -209,7 +217,9 @@ func endedOrPaused(t *testing.T, clk *clocktest.Fake, pause time.Duration, ended
 	return testwait.Until(t, fmt.Sprintf("the handover to end or to arm its pause of %s", pause), func() (handoverEnd, bool) {
 		select {
 		case err := <-ended:
-			return handoverEnd{err: err}, true
+			if testwait.UntilGiveUp(t) > 0 {
+				return handoverEnd{err: err}, true
+			}
 		default:
 		}
 		armed := clk.Armed()
@@ -240,13 +250,17 @@ func (c *claimPauseClock) Sleep(ctx context.Context, pause time.Duration) error 
 }
 
 // endedOrClaimPaused is for a test that cancels the handover once it starts its busy-claim
-// pause. The clock signals entry into Sleep, before arming its timer.
+// pause. The clock signals entry into Sleep, before arming its timer. An end that comes once the
+// test's give-up has passed counts as none, as endedOrPaused's does.
 func endedOrClaimPaused(t *testing.T, clk *claimPauseClock, ended <-chan error) handoverEnd {
 	t.Helper()
 	return testwait.Until(t, "the handover to end or begin its busy-claim pause", func() (handoverEnd, bool) {
 		select {
 		case err := <-ended:
-			return handoverEnd{err: err}, true
+			if testwait.UntilGiveUp(t) > 0 {
+				return handoverEnd{err: err}, true
+			}
+			return handoverEnd{}, false
 		case <-clk.paused:
 			return handoverEnd{paused: true}, true
 		default:

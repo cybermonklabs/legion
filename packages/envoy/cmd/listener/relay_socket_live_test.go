@@ -242,25 +242,21 @@ type tradeAnswer struct {
 	description string
 }
 
-// trade trades the session's device login for a token of the session listing relayLiveProject,
-// renewing the login's own token first when it is near its 30 s end.
-func (r *relayLiveRig) trade(t *testing.T, s *relayLiveSession) tradeAnswer {
-	t.Helper()
-	answer, gaveUp := r.tradeInWait(t, s)
-	if gaveUp != nil {
-		t.Fatalf("trade %s's device login: %v", s.id, gaveUp)
-	}
-	return answer
-}
-
-// tradeInWait is trade for a wait's trade, on a context that ends where the waits give up: a trade
-// that fails from that moment on answers its error, for the wait to report its give-up
-// (testwait.PastGiveUp). An earlier failure fails the row at once, as trade's does.
+// tradeInWait trades the session's device login for a token of the session listing
+// relayLiveProject, renewing the login's own token first when it is near its 30 s end, on a
+// context that ends where the waits give up: a trade that fails from that moment on answers its
+// error, for the wait to report its give-up (testwait.PastGiveUp). An earlier failure fails the
+// row at once.
 func (r *relayLiveRig) tradeInWait(t *testing.T, s *relayLiveSession) (tradeAnswer, error) {
 	t.Helper()
+	ctx := testwait.Context(t)
 	if time.Since(s.renewed) > relayLiveTokenLife/2 {
+		// Refresh sends on a context of its own with ctx's deadline.
 		renewed, err := s.login.Refresh(t, s.key, s.machine)
 		if err != nil {
+			if testwait.PastGiveUp(ctx) {
+				return tradeAnswer{}, err
+			}
 			t.Fatalf("renew %s's device login: %v", s.id, err)
 		}
 		s.machine, s.renewed = renewed, time.Now()
@@ -273,7 +269,6 @@ func (r *relayLiveRig) tradeInWait(t *testing.T, s *relayLiveSession) (tradeAnsw
 		"session":              {s.id},
 		oauthwire.FormProjects: {relayLiveProject},
 	}
-	ctx := testwait.Context(t)
 	request, err := http.NewRequestWithContext(
 		ctx,
 		http.MethodPost,
@@ -308,14 +303,28 @@ func (r *relayLiveRig) tradeInWait(t *testing.T, s *relayLiveSession) (tradeAnsw
 		expires: asked.Add(time.Duration(answer.ExpiresIn) * time.Second), description: answer.Description}, nil
 }
 
-// mustTrade is trade, failing the row unless the broker minted the token.
+// mustTrade is tradeInWait, failing the row on any failure and unless the broker minted the token.
 func (r *relayLiveRig) mustTrade(t *testing.T, s *relayLiveSession) tradeAnswer {
 	t.Helper()
-	answer := r.trade(t, s)
+	answer, gaveUp := r.mustTradeInWait(t, s)
+	if gaveUp != nil {
+		t.Fatalf("trade %s's device login: %v", s.id, gaveUp)
+	}
+	return answer
+}
+
+// mustTradeInWait is mustTrade for a wait's trade: a trade that fails from the give-up on answers
+// its error, as tradeInWait's does.
+func (r *relayLiveRig) mustTradeInWait(t *testing.T, s *relayLiveSession) (tradeAnswer, error) {
+	t.Helper()
+	answer, gaveUp := r.tradeInWait(t, s)
+	if gaveUp != nil {
+		return tradeAnswer{}, gaveUp
+	}
 	if answer.status != http.StatusOK || answer.token == "" {
 		t.Fatalf("the trade of %s was answered %d %q", s.id, answer.status, answer.description)
 	}
-	return answer
+	return answer, nil
 }
 
 // revoke ends token at the broker, as Dispatch relays a person's revoke.
@@ -455,12 +464,29 @@ func (r *relayLiveRig) dial(t *testing.T, s *relayLiveSession, edge *listenerPro
 // does, returning once a ping sent after the sub has its pong: once the subscription is held.
 func (r *relayLiveRig) open(t *testing.T, s *relayLiveSession, token string) *relaySocketClient {
 	t.Helper()
+	client, gaveUp := r.openInWait(t, s, token)
+	if gaveUp != nil {
+		t.Fatalf("open the relay socket of %s on B: %v", s.id, gaveUp)
+	}
+	return client
+}
+
+// openInWait is open for a wait's reopen: a dial or a ping that fails from the test's give-up on
+// answers its error, for the wait to report its give-up. An earlier failure fails the row at once,
+// as open's does.
+func (r *relayLiveRig) openInWait(t *testing.T, s *relayLiveSession, token string) (*relaySocketClient, error) {
+	t.Helper()
 	client, response, err := r.dial(t, s, r.b, token)
 	if err != nil {
+		if testwait.UntilGiveUp(t) <= 0 {
+			return nil, err
+		}
 		t.Fatalf("open the relay socket of %s on B: %v (%s)", s.id, err, describeUpgrade(response))
 	}
 	client.sub(1, bus.DeliverSubject(s.id))
-	client.ping()
+	if err := client.pingInWait(); err != nil {
+		return nil, err
+	}
 	select {
 	case <-client.pongs:
 	case err := <-client.closed:
@@ -468,7 +494,7 @@ func (r *relayLiveRig) open(t *testing.T, s *relayLiveSession, token string) *re
 	case <-time.After(listenerWaitBound(t)):
 		t.Fatalf("the socket of %s answered no ping in time", s.id)
 	}
-	return client
+	return client, nil
 }
 
 // publish stores a message to s's agent subject as Dispatch's user, and answers it.
@@ -565,7 +591,13 @@ func TestARelaySocketCarriesFramesAndReceiptsUnderTheEdgeGrant(t *testing.T) {
 			if !errors.As(err, &closed) || closed.Code != relaySocketCloseExpired {
 				t.Fatalf("the socket closed %v while the row watched for the frame again, want only its token's expiry", err)
 			}
-			client = rig.open(t, s, rig.mustTrade(t, s).token)
+			traded, gaveUp := rig.mustTradeInWait(t, s)
+			if gaveUp == nil {
+				client, gaveUp = rig.openInWait(t, s, traded.token)
+			}
+			if gaveUp != nil {
+				t.Fatalf("gave up watching for the message %s sent again: the reopen after its token's expiry had no answer by the give-up: %v", sent.EventID, gaveUp)
+			}
 		case <-time.After(time.Until(until)):
 		}
 	}

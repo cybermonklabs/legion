@@ -5,6 +5,7 @@ package main
 // write.
 
 import (
+	"context"
 	"encoding/binary"
 	"runtime"
 	"strings"
@@ -46,8 +47,13 @@ func awaitControlWriteWaiting(t *testing.T, what string) {
 // A row reads each recorded call as it is made: for each call it sends on calls what the call asks
 // and the real time it was made, then passes the call on to gorilla, then sends the call's error on
 // that call's own err. calls holds more calls than a row's socket makes, so no control write waits
-// for the row to read it.
-type controlWrites struct{ calls chan controlWrite }
+// for the row to read it. A call made at or after giveUp's deadline is made but not recorded: the
+// socket's asks of the broker end at the test's give-up, so such a call can be a close the give-up
+// caused, and a row's wait on calls then names its give-up instead.
+type controlWrites struct {
+	calls  chan controlWrite
+	giveUp context.Context
+}
 
 // controlWrite is one control write a socket made.
 type controlWrite struct {
@@ -60,11 +66,16 @@ type controlWrite struct {
 	err chan error
 }
 
-func newControlWrites() *controlWrites { return &controlWrites{calls: make(chan controlWrite, 8)} }
+func newControlWrites(giveUp context.Context) *controlWrites {
+	return &controlWrites{calls: make(chan controlWrite, 8), giveUp: giveUp}
+}
 
 // write is relaySockets.writeControl's: it records the call, makes it through gorilla, and
-// records its error.
+// records its error. A call made at or after rec.giveUp's deadline it only makes.
 func (rec *controlWrites) write(conn *websocket.Conn, kind int, data []byte, deadline time.Time) error {
+	if testwait.PastGiveUp(rec.giveUp) {
+		return conn.WriteControl(kind, data, deadline)
+	}
 	call := controlWrite{kind: kind, origin: time.Now(), deadline: deadline, err: make(chan error, 1)}
 	if kind == websocket.CloseMessage && len(data) >= 2 {
 		call.code = int(binary.BigEndian.Uint16(data))

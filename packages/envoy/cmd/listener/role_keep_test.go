@@ -472,9 +472,14 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 			err  error
 		}
 		done := make(chan keepResult, 1)
+		giveUp := testwait.Context(t)
 		go func() {
-			kept, err := storeKeptRoleCopy(testwait.Context(t), cfg, role, item, publish, bus.Keep{})
-			done <- keepResult{kept: kept, err: err}
+			kept, err := storeKeptRoleCopy(giveUp, cfg, role, item, publish, bus.Keep{})
+			// giveUp ends where the waits give up: a keep that fails from then on failed because
+			// they gave up and answers nothing, so each wait on done names its give-up.
+			if deadline, bounded := giveUp.Deadline(); err == nil || !bounded || time.Now().Before(deadline) {
+				done <- keepResult{kept: kept, err: err}
+			}
 		}()
 		// After each refusal the keep pauses inProcessPause on its clock before it publishes again:
 		// the pause is armed there, the keep publishes nothing more until the test moves the clock
@@ -531,12 +536,17 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 		// moment in either order, so the window ends half a pause before the fourth pause would.
 		window := 4*inProcessPause - inProcessPause/2
 		end := clk.Now().Add(window)
-		ctx, cancel := clk.WithTimeout(testwait.Context(t), window)
+		giveUp := testwait.Context(t)
+		ctx, cancel := clk.WithTimeout(giveUp, window)
 		defer cancel()
 		done := make(chan error, 1)
 		go func() {
 			_, err := storeKeptRoleCopy(ctx, cfg, role, item, publish, bus.Keep{})
-			done <- err
+			// A keep that fails once giveUp has ended failed because the waits gave up and answers
+			// nothing, so the wait on done names its give-up.
+			if deadline, bounded := giveUp.Deadline(); err == nil || !bounded || time.Now().Before(deadline) {
+				done <- err
+			}
 		}()
 		// Each refusal is followed by a pause on the keep's clock while its window is open. The
 		// row moves the clock past each pause that ends inside the window, and to the window's end

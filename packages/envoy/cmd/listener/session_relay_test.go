@@ -237,7 +237,8 @@ func (f relayedFrame) listener() string {
 // cancellation do not fail the test (closedUnder). All live errors and all other errors after
 // close still fail it. Its subscription and reply flushes wait for the
 // server's answer up to the shared give-up (flushes, testnats.Context), made once on the test's
-// goroutine since the replies run on the subscription's.
+// goroutine since the replies run on the subscription's; a reply flush that ends at the give-up
+// does not fail the test either, since the wait that sent the reply names that give-up.
 type sessionStandIn struct {
 	t          *testing.T
 	conn       *natsgo.Conn
@@ -317,12 +318,12 @@ func (s *sessionStandIn) closedUnder(err error) bool {
 }
 
 // reply sends word as the answer to frame, and fails the test when it cannot, unless the stand-in
-// was closed under it (closedUnder).
+// was closed under it (closedUnder) or its flush ended at the give-up (testwait.PastGiveUp).
 func (s *sessionStandIn) reply(frame relayedFrame, word string) {
 	if err := s.conn.Publish(frame.msg.Reply, []byte(word)); err != nil && !s.closedUnder(err) {
 		s.t.Errorf("reply %s to a frame: %v", word, err)
 	}
-	if err := s.conn.FlushWithContext(s.flushes); err != nil && !s.closedUnder(err) {
+	if err := s.conn.FlushWithContext(s.flushes); err != nil && !s.closedUnder(err) && !testwait.PastGiveUp(s.flushes) {
 		s.t.Errorf("flush the reply %s: %v", word, err)
 	}
 }
@@ -1034,7 +1035,11 @@ func TestARestartWhoseSettleOutlivesItsCallBudgetStillPulls(t *testing.T) {
 	ctx := testwait.Context(t)
 	go func() {
 		_, pull, outcome := rig.relays.restart(ctx, run)
-		done <- restarted{pull: pull, outcome: outcome}
+		// A restart the give-up ended answers nothing, so the Receive below names its own give-up
+		// rather than the nil pull the give-up caused.
+		if pull != nil || !testwait.PastGiveUp(ctx) {
+			done <- restarted{pull: pull, outcome: outcome}
+		}
 	}()
 	settle := testwait.Receive(t, "the restart's consumer read of "+sessionID, withheld)
 	defer settle.Release()
@@ -1179,12 +1184,18 @@ func testPausedRelayProbeRewinds(t *testing.T, resume string) {
 	original := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{original}, first)
 	testwait.Receive(t, "the relay to stop before publishing the role frame", reached)
-	testwait.Until(t, "the server to prefetch the message the relay has not read", func() (uint64, bool) {
-		info, err := rig.consumers.Info(testwait.Context(t), sessionID)
+	prefetch := testwait.Context(t)
+	prefetched := "no read of the consumer answered"
+	testwait.Until(t, "the server to prefetch the message the relay has not read", func() (string, bool) {
+		info, err := rig.consumers.Info(prefetch, sessionID)
 		if err != nil {
+			if testwait.PastGiveUp(prefetch) {
+				return fmt.Sprintf("%s; the next read of the consumer had no answer by the give-up: %v", prefetched, err), false
+			}
 			t.Fatal(err)
 		}
-		return info.Delivered.Stream, info.Delivered.Stream >= hiddenSeq
+		prefetched = fmt.Sprintf("delivered through stream sequence %d", info.Delivered.Stream)
+		return prefetched, info.Delivered.Stream >= hiddenSeq
 	})
 	fake.Advance(relayReceiptWait)
 	letGo()
@@ -2527,12 +2538,17 @@ func openNextOwnerPull(t *testing.T, consumers *bus.SessionConsumers, sessionID 
 	if err != nil {
 		t.Fatalf("pull the session's consumer as its next owner: %v", err)
 	}
+	last := fmt.Sprintf("NumWaiting %d before the pull", before.NumWaiting)
 	testwait.Until(t, fmt.Sprintf("the server to report the next owner's pull request on the consumer of %s waiting beside the %d waiting before it", sessionID, before.NumWaiting), func() (string, bool) {
 		info, err := consumers.Info(ctx, sessionID)
 		if err != nil {
+			if testwait.PastGiveUp(ctx) {
+				return fmt.Sprintf("%s; the next read of the consumer had no answer by the give-up: %v", last, err), false
+			}
 			t.Fatalf("read the consumer of %s: %v", sessionID, err)
 		}
-		return fmt.Sprintf("NumWaiting %d", info.NumWaiting), info.NumWaiting == before.NumWaiting+1
+		last = fmt.Sprintf("NumWaiting %d", info.NumWaiting)
+		return last, info.NumWaiting == before.NumWaiting+1
 	})
 	return pull
 }
@@ -2752,12 +2768,17 @@ func keepTheDurableReading(t *testing.T, rig *relayRig, topic string) string {
 func awaitFanoutFinished(t *testing.T, rig *relayRig, durable string, seq uint64) {
 	t.Helper()
 	ctx := testwait.Context(t)
+	last := "no read of the durable answered"
 	testwait.Until(t, fmt.Sprintf("the durable %s to have acked through %d with no pending acks", durable, seq), func() (string, bool) {
 		info, err := rig.harness.client.JS().ConsumerInfo(bus.Stream, durable, natsgo.Context(ctx))
 		if err != nil {
+			if testwait.PastGiveUp(ctx) {
+				return fmt.Sprintf("%s; the next read of the durable had no answer by the give-up: %v", last, err), false
+			}
 			t.Fatalf("read the durable %s: %v", durable, err)
 		}
-		return fmt.Sprintf("%d pending ack, ack floor %d", info.NumAckPending, info.AckFloor.Stream), info.NumAckPending == 0 && info.AckFloor.Stream >= seq
+		last = fmt.Sprintf("%d pending ack, ack floor %d", info.NumAckPending, info.AckFloor.Stream)
+		return last, info.NumAckPending == 0 && info.AckFloor.Stream >= seq
 	})
 }
 
@@ -3303,13 +3324,20 @@ func testPausedProbeNakPacing(t *testing.T, phase string) {
 	if !roleRefusal {
 		standIn.reply(frame, relayReplyNak)
 	}
-	testwait.Until(t, "the existing NAK delay to guard the full rewind", func() ([]time.Time, bool) {
-		after := readConsumer()
+	rewind := testwait.Context(t)
+	testwait.Until(t, "the existing NAK delay to guard the full rewind", func() (string, bool) {
+		after, err := rig.consumers.Info(rewind, sessionID)
+		if err != nil {
+			if testwait.PastGiveUp(rewind) {
+				return fmt.Sprintf("armed %v; the next read of the consumer had no answer by the give-up: %v", fake.Armed(), err), false
+			}
+			t.Fatal(err)
+		}
 		if after.Name != before.Name || !after.Created.Equal(before.Created) {
 			t.Fatalf("%s: a paused probe's NAK recreated the consumer before its %s delay", phase, thirdDelay)
 		}
 		armed := fake.Armed()
-		return armed, slices.ContainsFunc(armed, until.Equal)
+		return fmt.Sprintf("armed %v", armed), slices.ContainsFunc(armed, until.Equal)
 	})
 	select {
 	case got := <-naks:

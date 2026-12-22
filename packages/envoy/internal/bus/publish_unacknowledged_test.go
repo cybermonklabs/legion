@@ -157,7 +157,11 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		ctx := testwait.Context(t)
 		go func() {
 			ack, err := client.PublishAckWithin(ctx, unacknowledgedEnvelope(topic))
-			answered <- answer{ack, err}
+			// A publish that fails from ctx's end at the give-up on answers nothing, so each wait on
+			// answered names its own give-up rather than a failure the give-up caused.
+			if err == nil || !testwait.PastGiveUp(ctx) {
+				answered <- answer{ack, err}
+			}
 		}()
 		// The send has reached the stream, its request waiting for an answer the relay holds, when
 		// the connection closes: the running client's close is the request's loss
@@ -209,7 +213,11 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		ctx := testwait.Context(t)
 		go func() {
 			ack, err := reconnecting.PublishAckWithin(ctx, unacknowledgedEnvelope(topic))
-			answered <- answer{ack, err}
+			// A publish that fails from ctx's end at the give-up on answers nothing, so each wait on
+			// answered names its own give-up rather than a failure the give-up caused.
+			if err == nil || !testwait.PastGiveUp(ctx) {
+				answered <- answer{ack, err}
+			}
 		}()
 		testwait.Until(t, "the publish to reach the server before reconnecting", func() (string, bool) {
 			failIfReturnedWithin(ctx, t, "the publish", "the stream stored it", answered)
@@ -255,8 +263,11 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 		ctx := testwait.Context(t)
 		go func() {
-			_, err := reconnecting.PublishCursorAt(ctx, subject, body, 0)
-			answered <- err
+			// A write that fails from ctx's end at the give-up on answers nothing, so each wait on
+			// answered names its own give-up rather than a failure the give-up caused.
+			if _, err := reconnecting.PublishCursorAt(ctx, subject, body, 0); err == nil || !testwait.PastGiveUp(ctx) {
+				answered <- err
+			}
 		}()
 		testwait.Until(t, "the cursor write to be stored before reconnecting (the last read is how many writes the stream held on the subject)",
 			func() (uint64, bool) {
@@ -310,7 +321,11 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 		ctx := testwait.Context(t)
 		go func() {
-			answered <- reconnecting.WriteTakeoverRecord(ctx, subject, record)
+			// A write that fails from ctx's end at the give-up on answers nothing, so each wait on
+			// answered names its own give-up rather than a failure the give-up caused.
+			if err := reconnecting.WriteTakeoverRecord(ctx, subject, record); err == nil || !testwait.PastGiveUp(ctx) {
+				answered <- err
+			}
 		}()
 		testwait.Until(t, "the takeover record to be stored before reconnecting (the last read is how many records the stream held on the subject)",
 			func() (uint64, bool) {
@@ -357,7 +372,11 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 		ctx := testwait.Context(t)
 		go func() {
-			answered <- reconnecting.WriteHandoverRecord(ctx, subject, record)
+			// A write that fails from ctx's end at the give-up on answers nothing, so each wait on
+			// answered names its own give-up rather than a failure the give-up caused.
+			if err := reconnecting.WriteHandoverRecord(ctx, subject, record); err == nil || !testwait.PastGiveUp(ctx) {
+				answered <- err
+			}
 		}()
 		testwait.Until(t, "the handover record to be stored before reconnecting (the last read is how many records the stream held on the subject)",
 			func() (uint64, bool) {

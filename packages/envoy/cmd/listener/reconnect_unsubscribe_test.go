@@ -151,14 +151,19 @@ func serveReconnectRequest(ctx context.Context, rig *sessionConsumerRig, method,
 	return recorder
 }
 
+// serveReconnectRoute serves the request under testwait.Context and returns the route's answer. An
+// answer the route gives once that context has ended at the give-up counts as none, so the wait
+// names its give-up rather than the answer the give-up caused.
 func serveReconnectRoute(t *testing.T, rig *sessionConsumerRig, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	ctx := testwait.Context(t)
-	var answer *httptest.ResponseRecorder
-	testwait.Returns(t, method+" "+path+" to answer", func() {
-		answer = serveReconnectRequest(ctx, rig, method, path, body)
-	})
-	return answer
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		if answer := serveReconnectRequest(ctx, rig, method, path, body); !testwait.PastGiveUp(ctx) {
+			answered <- answer
+		}
+	}()
+	return testwait.Receive(t, method+" "+path+" to answer", answered)
 }
 
 func registerReconnectSession(t *testing.T, rig *sessionConsumerRig, body string) {
@@ -210,7 +215,11 @@ func (rig *consumerCallCutRig) unsubscribeInOutage(t *testing.T, body string) *h
 	from := rig.harness.logs.Len()
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		answered <- serveReconnectRequest(ctx, rig.sessionConsumerRig, http.MethodPost, "/v1/interests/unsubscribe", body)
+		// An answer the route gives once ctx has ended at the give-up counts as none, so the wait
+		// below names its give-up.
+		if answer := serveReconnectRequest(ctx, rig.sessionConsumerRig, http.MethodPost, "/v1/interests/unsubscribe", body); !testwait.PastGiveUp(ctx) {
+			answered <- answer
+		}
 	}()
 	waitConsumerConnectionEvent(t, rig.sessionConsumerRig, from, "envoy nats disconnected")
 	close(disconnected)

@@ -465,11 +465,14 @@ type relaySocketClient struct {
 	// ended the read without one.
 	closed  chan error
 	writeMu sync.Mutex
+	// giveUp ends at the test's give-up, where the rig's asks of the broker end too: a close read
+	// past it can be the 1013 broker_unavailable that caused, and a failure on it names the give-up.
+	giveUp context.Context
 }
 
 func startRelaySocketClient(t *testing.T, conn *websocket.Conn) *relaySocketClient {
 	t.Helper()
-	client := &relaySocketClient{t: t, conn: conn, frames: make(chan relayFrameRead, 64), pongs: make(chan time.Time, 8), closed: make(chan error, 1)}
+	client := &relaySocketClient{t: t, conn: conn, frames: make(chan relayFrameRead, 64), pongs: make(chan time.Time, 8), closed: make(chan error, 1), giveUp: testwait.Context(t)}
 	stopping := make(chan struct{})
 	stopped := make(chan struct{})
 	conn.SetPongHandler(func(string) error {
@@ -566,11 +569,25 @@ func (c *relaySocketClient) pub(subject, data string) {
 // ping sends a ping, as the client's flush() does.
 func (c *relaySocketClient) ping() {
 	c.t.Helper()
+	if err := c.pingInWait(); err != nil {
+		c.t.Fatalf("send a ping: %v", err)
+	}
+}
+
+// pingInWait is ping for a wait's ping, whose write is bounded by the test's give-up: a ping that
+// fails from that moment on answers its error, for the wait to report its give-up. An earlier
+// failure fails the test at once, as ping's does.
+func (c *relaySocketClient) pingInWait() error {
+	c.t.Helper()
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	if err := c.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(testwait.UntilGiveUp(c.t))); err != nil {
+		if testwait.UntilGiveUp(c.t) <= 0 {
+			return err
+		}
 		c.t.Fatalf("send a ping: %v", err)
 	}
+	return nil
 }
 
 // next is the next frame within the bound, failing the test when none arrives. A frame the reader
@@ -596,6 +613,9 @@ func (c *relaySocketClient) next(within time.Duration) relayFrameRead {
 			c.closed <- err
 			return frame
 		default:
+		}
+		if testwait.PastGiveUp(c.giveUp) {
+			c.t.Fatalf("the next frame: gave up at the test's give-up; the socket closed past it: %v", err)
 		}
 		c.t.Fatalf("the socket closed (%v) before a frame arrived", err)
 	case <-time.After(within):
@@ -634,6 +654,9 @@ func (c *relaySocketClient) closeCode(within time.Duration) (int, string) {
 	case err := <-c.closed:
 		var closed *websocket.CloseError
 		if !errors.As(err, &closed) {
+			if testwait.PastGiveUp(c.giveUp) {
+				c.t.Fatalf("the socket's close frame: gave up at the test's give-up; the socket closed past it: %v", err)
+			}
 			c.t.Fatalf("the socket ended with %v, not a close frame", err)
 		}
 		return closed.Code, closed.Text
@@ -650,6 +673,9 @@ func (c *relaySocketClient) stillOpen(window time.Duration, what string) {
 	c.t.Helper()
 	select {
 	case err := <-c.closed:
+		if testwait.PastGiveUp(c.giveUp) {
+			c.t.Fatalf("%s: gave up at the test's give-up; the socket closed past it: %v", what, err)
+		}
 		c.t.Fatalf("%s: the socket closed within %s (%v), want it open", what, window, err)
 	case <-time.After(window):
 	}

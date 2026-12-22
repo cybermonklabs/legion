@@ -355,11 +355,18 @@ func openStampRig(t *testing.T, client *bus.Client, options ...store.OpenOption)
 	return stampRig{registry: registry, sessions: sessions, interests: interests}
 }
 
+// startStamp makes sender's stamp under testwait.Context on clk on a goroutine of its own. A stamp
+// made once that context reached the give-up is the give-up's and comes on no channel, so the wait
+// on it names its own give-up.
 func (r stampRig) startStamp(t *testing.T, clk clock.Clock, sender string) <-chan *contracts.EnvelopeSender {
 	t.Helper()
 	ctx := testwait.Context(t)
 	answered := make(chan *contracts.EnvelopeSender, 1)
-	go func() { answered <- senderStamp(ctx, clk, r.registry, r.sessions, sender) }()
+	go func() {
+		if stamp := senderStamp(ctx, clk, r.registry, r.sessions, sender); !testwait.PastGiveUp(ctx) {
+			answered <- stamp
+		}
+	}()
 	return answered
 }
 

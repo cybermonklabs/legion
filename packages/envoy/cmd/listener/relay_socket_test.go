@@ -349,6 +349,9 @@ func TestAnOpenSocketClosesByTheBrokersAnswer(t *testing.T) {
 			}
 			code, text := client.closeCode(time.Second)
 			if code != row.want.code || text != row.want.text {
+				if testwait.PastGiveUp(client.giveUp) {
+					t.Fatalf("its close %d %q: gave up at the test's give-up; the socket closed past it: %d %q\n%s", row.want.code, row.want.text, code, text, rig.logs.String())
+				}
 				t.Fatalf("the socket closed %d %q, want %d %q\n%s", code, text, row.want.code, row.want.text, rig.logs.String())
 			}
 		})
@@ -424,6 +427,9 @@ func TestARelaySocketUpgradeIsRefusedAsTheWireSays(t *testing.T) {
 	rig.sockets.stop()
 	for _, client := range open {
 		if code, text := client.closeCode(2 * time.Second); code != websocket.CloseServiceRestart || text != relaySocketReasonStopping {
+			if testwait.PastGiveUp(client.giveUp) {
+				t.Fatalf("the stop's close %d %q: gave up at the test's give-up; the socket closed past it: %d %q", websocket.CloseServiceRestart, relaySocketReasonStopping, code, text)
+			}
 			t.Fatalf("a socket the listener's stop closed got %d %q, want %d %q", code, text, websocket.CloseServiceRestart, relaySocketReasonStopping)
 		}
 	}
@@ -545,11 +551,11 @@ func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			fake := clocktest.New(time.Unix(0, 0))
-			rec := newControlWrites()
-			held := &heldWrites{}
 			// Read once, here: each call registers a cleanup, which the watch's goroutine must not
 			// do once the row has ended.
 			giveUp := testwait.Context(t)
+			rec := newControlWrites(giveUp)
+			held := &heldWrites{}
 			brokerTransport := &http.Transport{DialContext: (&net.Dialer{}).DialContext}
 			t.Cleanup(brokerTransport.CloseIdleConnections)
 			rig := newRelaySocketRig(t, withSocketClock(fake), withControlWrites(rec), withHeldWrites(held), withCloseGrace(closeGrace),
@@ -1037,6 +1043,9 @@ func TestARelaySocketClosesWhenItsSubscriptionIsLost(t *testing.T) {
 	client.subscribeOwn(session)
 	rig.client.Close()
 	if code, text := client.closeCode(2 * time.Second); code != websocket.CloseTryAgainLater || text != relaySocketReasonNATSUnavailable {
+		if testwait.PastGiveUp(client.giveUp) {
+			t.Fatalf("the close %d %q of a socket whose subscription was lost: gave up at the test's give-up; the socket closed past it: %d %q", websocket.CloseTryAgainLater, relaySocketReasonNATSUnavailable, code, text)
+		}
 		t.Fatalf("a socket whose subscription was lost closed %d %q, want %d %q", code, text, websocket.CloseTryAgainLater, relaySocketReasonNATSUnavailable)
 	}
 }
@@ -1222,6 +1231,9 @@ func TestARelaySocketClosesOnAFrameItCannotRead(t *testing.T) {
 	select {
 	case <-client.pongs:
 	case err := <-client.closed:
+		if testwait.PastGiveUp(client.giveUp) {
+			t.Fatalf("no pong after a well-formed sub by the test's give-up; the socket closed past it: %v", err)
+		}
 		t.Fatalf("a well-formed sub closed the socket: %v", err)
 	case <-time.After(listenerWaitBound(t)):
 		t.Fatal("no pong within the time this package gives a wait, after a well-formed sub")
