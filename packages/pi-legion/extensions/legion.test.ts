@@ -4137,7 +4137,27 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     });
 
     test("a root architect is never reminded", async () => {
-      const pane = await bootPane({ role: "architect", issue: "REPO-42", sessionId: "ses_stall" });
+      // The daemon's record of REPO-42, read for the root architect's claim, says the claim
+      // serves no retro, so its completion is refused after that read.
+      const pane = await bootPane({
+        role: "architect",
+        issue: "REPO-42",
+        sessionId: "ses_stall",
+        extraRoutes: (url) =>
+          url.pathname === "/legion/v1/issues/REPO-42/record"
+            ? Response.json({
+                key: "REPO-42",
+                generation: 1,
+                phase: "planning",
+                status: "in_progress",
+                repo: "acme/widgets",
+                defaultBranch: "main",
+                workers: {},
+                completionPhase: "planning",
+                completionRetroReport: false,
+              })
+            : undefined,
+      });
       const root = session(pane.handlers, pane.context);
       await root.arrives(assignment);
 
@@ -4158,7 +4178,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         content: [
           {
             type: "text",
-            text: "handoff_complete is not available to a root architect session, which runs no phase, but for the report of the retro it does as the owner of a task that merges with no implementation step, which carries plan_rating and plan_reason",
+            text: "handoff_complete is not available to a root architect session, which runs no phase, but for the report of the retro it does as the owner of a task that merges with no implementation step, sent with no check_opened_at while the daemon's record says this claim serves that retro",
           },
         ],
       });
