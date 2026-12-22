@@ -41,8 +41,10 @@ func (f *timelineFixture) dispatchOn(project, issue, kind, when string, actor mo
 //   - The merge bot's groups, by judgement: 1 leaves #41 out behind the layer below it, #40, at
 //     10:00; 2 again at 10:30; 3 leaves nothing out at 11:00. 4 leaves #43 out behind #42 at 13:00,
 //     and 5, stamped 12:30 by a clock that runs behind, leaves nothing out. 6 leaves #44 out behind
-//     #43 at 14:00, and 7, at the same 14:00, leaves nothing out. #43 and #44 are credited to no
-//     issue, so their waits make no edge.
+//     #43 at 14:00, and 7, at the same 14:00, leaves nothing out. Then two runs of clocks running
+//     further behind: 8 (16:00) and 9 (15:00) leave #45 out behind #44, and 10 (14:30) leaves
+//     nothing out; 11 (18:00), 12 (17:30) and 13 (17:00) leave #46 out behind #45, and 14 (16:30)
+//     leaves nothing out. #43 to #46 are credited to no issue, so their waits make no edge.
 //   - The merge window's stack lending at 12:00, pass 20: #42 lends its rank to #40, and #41 to #50.
 func prerequisiteEdgesFixture(t *testing.T) *timelineFixture {
 	f := newTimelineFixture(t)
@@ -74,6 +76,13 @@ func prerequisiteEdgesFixture(t *testing.T) *timelineFixture {
 	group(5, "12:30", none)
 	group(6, "14:00", []mergebotstore.GroupRecordedWait{{Number: 44, Behind: 43}})
 	group(7, "14:00", none)
+	group(8, "16:00", []mergebotstore.GroupRecordedWait{{Number: 45, Behind: 44}})
+	group(9, "15:00", []mergebotstore.GroupRecordedWait{{Number: 45, Behind: 44}})
+	group(10, "14:30", none)
+	group(11, "18:00", []mergebotstore.GroupRecordedWait{{Number: 46, Behind: 45}})
+	group(12, "17:30", []mergebotstore.GroupRecordedWait{{Number: 46, Behind: 45}})
+	group(13, "17:00", []mergebotstore.GroupRecordedWait{{Number: 46, Behind: 45}})
+	group(14, "16:30", none)
 	lending := mergewindow.StackLendingChangedPayload{Repo: "acme/widgets", Pass: 20, PassAt: f.at(d("12:00")),
 		Lending: []mergewindow.StackLendingEdge{{Lower: 40, Lender: 42, Stack: 4, Trunk: "main"}, {Lower: 50, Lender: 41, Stack: 5, Trunk: "main"}}}
 	for _, project := range []string{"TL", "PV"} {
@@ -93,14 +102,17 @@ func prerequisiteEdgesStore(t *testing.T) *telemetrytest.Store {
 // The waits of acme/widgets against a hand count, each record once though both projects hold it:
 // #41 behind #40 from 10:00 to 11:00 (the 10:30 group keeps it and changes nothing); #43 behind #42
 // from 13:00, ended by judgement 5, whose 12:30 is behind the 13:00 it ends, so at 13:00; #44
-// behind #43 at 14:00, ended by judgement 7 at the same 14:00, a record of its own; and from 12:00
-// #42 waiting for #40 and #41 for #50. As edges between the credited issues, with no blocked_by
-// link on any of them: TL-41 blocked by TL-40 from 10:00 to 11:00 and by PV-7 from 12:00, and TL-42
-// by TL-40 from 12:00. The controls: the edges view made again with no recorded wait gives TL-41
-// and TL-42 no edge, as #11926's view read from blocked_by alone; a waits view that reads the newest
-// record alone loses TL-41's ended edge to TL-40; one that orders records by their pass time first
-// ends #43's wait at 14:00, after judgement 5; and the two records of 14:00 are two only by their
-// judgements, one by their repository, source and time.
+// behind #43 at 14:00, ended by judgement 7 at the same 14:00, a record of its own; #45 behind #44
+// from 16:00, and #46 behind #45 from 18:00, each ended at its start, the latest pass of the run
+// that held it, though every later record of the run reads earlier; and from 12:00 #42 waiting for
+// #40 and #41 for #50. No wait ends before it starts. As edges between the credited issues, with no
+// blocked_by link on any of them: TL-41 blocked by TL-40 from 10:00 to 11:00 and by PV-7 from 12:00,
+// and TL-42 by TL-40 from 12:00. The controls: the edges view made again with no recorded wait gives
+// TL-41 and TL-42 no edge, as #11926's view read from blocked_by alone; a waits view that reads the
+// newest record alone loses TL-41's ended edge to TL-40; one that orders records by their pass time
+// first ends #43's wait at 14:00, after judgement 5; one that clamps an end to the record before it
+// alone ends #45's and #46's waits an hour before they start; and the two records of 14:00 are two
+// only by their judgements, one by their repository, source and time.
 func TestAStackedPullRequestIsABlockedByEdgeWithNoLink(t *testing.T) {
 	store := prerequisiteEdgesStore(t)
 
@@ -112,6 +124,8 @@ func TestAStackedPullRequestIsABlockedByEdgeWithNoLink(t *testing.T) {
 		"acme/widgets\twaits_for_layer\t41\t40\t10:00\t11:00\t0\t1\t1",
 		"acme/widgets\twaits_for_layer\t43\t42\t13:00\t13:00\t0\t1\t1",
 		"acme/widgets\twaits_for_layer\t44\t43\t14:00\t14:00\t0\t1\t1",
+		"acme/widgets\twaits_for_layer\t45\t44\t16:00\t16:00\t0\t1\t1",
+		"acme/widgets\twaits_for_layer\t46\t45\t18:00\t18:00\t0\t1\t1",
 	}, "\n")
 	if got := timelineRows(t, store, waitsQuery); got != wantWaits {
 		t.Errorf("events.pull_request_prerequisites:\n got %s\nwant %s", got, wantWaits)
@@ -119,6 +133,21 @@ func TestAStackedPullRequestIsABlockedByEdgeWithNoLink(t *testing.T) {
 	restore := changedViewOf(t, store, prerequisiteEdgesMigration, "pull_request_prerequisites", "arraySort(x -> (x.4, x.1, x.5)", "arraySort(x -> (x.1, x.4, x.5)")
 	if got := timelineRows(t, store, waitsQuery); got == wantWaits {
 		t.Errorf("control: events.pull_request_prerequisites that orders records by their pass time first still gives the waits")
+	}
+	restore()
+	const spans = "SELECT pull_request, dateDiff('second', from_at, to_at) FROM events.pull_request_prerequisites " +
+		"WHERE source = 'waits_for_layer' AND pull_request IN (45, 46) ORDER BY pull_request"
+	if got, want := timelineRows(t, store, spans), "45\t0\n46\t0"; got != want {
+		t.Errorf("the seconds of #45's and #46's waits are %q, want %q", got, want)
+	}
+	if got := timelineRows(t, store, "SELECT countIf(to_at < from_at) FROM events.pull_request_prerequisites"); got != "0" {
+		t.Errorf("%s waits end before they start, want none", got)
+	}
+	restore = changedViewOf(t, store, prerequisiteEdgesMigration, "pull_request_prerequisites",
+		"greatest(sets[ik.2].1,\n                        arrayMax(x -> x.1, arraySlice(sets, ik.1, greatest(ik.2 - ik.1, 1))))",
+		"greatest(sets[ik.2].1, sets[ik.2 - 1].1)")
+	if got, want := timelineRows(t, store, spans), "45\t-3600\n46\t-3600"; got != want {
+		t.Errorf("control: the waits view that clamps an end to the record before it alone gives %q, want %q", got, want)
 	}
 	restore()
 	const sameTime = "SELECT count(), uniqExact(repo, source, pass_at) FROM events.pull_request_prerequisite_records FINAL WHERE pass_at = '2026-12-15 14:00:00'"
