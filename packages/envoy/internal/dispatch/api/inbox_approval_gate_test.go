@@ -206,8 +206,9 @@ func createGateProjects(t *testing.T, handler http.Handler) {
 	createReferenceAPIProject(t, handler, "FREE")
 }
 
-// backlinkCountStatementStart begins each statement refs.BacklinkCounts sends.
-const backlinkCountStatementStart = "select to_id, count(*)::int from ("
+// askCountStatementStart begins each statement refs.QueueAskBacklinkCounts sends, the kept count's
+// read (refs.keptAskCountStatement).
+const askCountStatementStart = "with pending_rows as materialized ("
 
 // Each surface reads the same kinds at 3 and 12 rows, including an answer row in both Replies
 // pages. Every row's gate has the expected steps and states, and exactly the issue read's bytes.
@@ -262,7 +263,7 @@ func TestTheInboxReadsCarryTheGateInAFixedNumberOfStatements(t *testing.T) {
 			for _, trip := range trips {
 				if !strings.HasPrefix(trip, "batch of ") {
 					statements = append(statements, trip)
-					if strings.HasPrefix(trip, backlinkCountStatementStart) {
+					if strings.HasPrefix(trip, askCountStatementStart) {
 						t.Fatalf("GET %s sent a count statement alone, want it in its slice's batch", target)
 					}
 					continue
@@ -273,9 +274,9 @@ func TestTheInboxReadsCarryTheGateInAFixedNumberOfStatements(t *testing.T) {
 				}
 				batch := batched[batchAt : batchAt+size]
 				batchAt += size
-				if slices.ContainsFunc(batch, func(statement string) bool { return strings.HasPrefix(statement, backlinkCountStatementStart) }) &&
+				if slices.ContainsFunc(batch, func(statement string) bool { return strings.HasPrefix(statement, askCountStatementStart) }) &&
 					strings.HasPrefix(target, "/api/v1/inbox") {
-					if size != 2 || batch[0] != inboxCountPlanMode || !strings.HasPrefix(batch[1], backlinkCountStatementStart) {
+					if size != 2 || batch[0] != inboxCountPlanMode || !strings.HasPrefix(batch[1], askCountStatementStart) {
 						t.Fatalf("GET %s sent a count slice as %q, want its plan setting and then one count statement", target, batch)
 					}
 					countSlices++
