@@ -151,7 +151,7 @@ func TestAcquireAgreesWithLean(t *testing.T) {
 	}
 
 	caught := make([]int, len(acquirePlants))
-	compare := func(where string, r AcquireRequest) {
+	compare := func(where string, r AcquireRequest) AcquireDecision {
 		cases++
 		lean := acquireWithLean(t, r)
 		goDecision := Acquire(r)
@@ -169,6 +169,7 @@ func TestAcquireAgreesWithLean(t *testing.T) {
 				}
 			}
 		}
+		return lean
 	}
 	for _, row := range acquireRows() {
 		compare("row "+row.name, row.request())
@@ -192,6 +193,27 @@ func TestAcquireAgreesWithLean(t *testing.T) {
 	compare("an old acknowledgement with no current receipt is stale", wrongRevision)
 	wrongRevision.Acknowledgements = append(wrongRevision.Acknowledgements, otherSession)
 	compare("a current receipt for a different session does not authorize the manager", wrongRevision)
+	children := AcquireRequest{Tree: acquireTree, Children: []string{"ACME-3"}}
+	for _, row := range []struct {
+		name string
+		req  AcquireRequest
+		want AcquireDecision
+	}{
+		{"open children before any work", children, AcquireDecision{Outcome: AcquireChildren, Holder: "ACME-3"}},
+		{"open children with a started worker", AcquireRequest{
+			Tree: children.Tree, Children: children.Children, Claims: []AcquireClaim{{Kind: AcquireWorks}},
+		}, AcquireDecision{Outcome: AcquireChildren, Holder: "ACME-3", ExistingWork: true}},
+		{"open children with an acting worker start", AcquireRequest{
+			Tree: children.Tree, Children: children.Children, Starts: []AcquireStart{{Kind: AcquireWorks, Acting: true}},
+		}, AcquireDecision{Outcome: AcquireChildren, Holder: "ACME-3", ExistingWork: true}},
+		{"takeover with a started worker", AcquireRequest{
+			Tree: children.Tree, Children: children.Children, Claims: []AcquireClaim{{Kind: AcquireWorks}}, IncludeChildren: true,
+		}, AcquireDecision{Outcome: AcquireTakeOver}},
+	} {
+		if got := compare(row.name, row.req); got != row.want {
+			differ("%s: Lean %+v, want %+v", row.name, got, row.want)
+		}
+	}
 	forEachAcquireRequest(func(r AcquireRequest) { compare("domain", r) })
 	ackCaught := make([]int, len(acknowledgementPlants))
 	compareAcknowledgement := func(where string, r AcquireRequest, session string, revision uint64) AcknowledgeOutcome {
@@ -350,10 +372,11 @@ func acquireWithLean(t *testing.T, r AcquireRequest) AcquireDecision {
 	rd := leancodec.NewReader(b)
 	outcome := AcquireOutcome(rd.String())
 	holder := rd.String()
+	existingWork := rd.Bool()
 	if err := rd.Done(); err != nil {
 		t.Fatalf("read the copy's decision of %+v: %v", r, err)
 	}
-	return AcquireDecision{Outcome: outcome, Holder: holder}
+	return AcquireDecision{Outcome: outcome, Holder: holder, ExistingWork: existingWork}
 }
 
 // acknowledgeTakeoverWithLean checks a request, session and revision: type number 2 of Cores.Workflow.Acquire.Link.
