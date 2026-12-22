@@ -57,6 +57,37 @@ WHERE stream = 'ENVOY_CI_EVENTS'
     AND NOT JSONHas(github, 'body_omitted')
     AND job_id > 0;
 
+-- GitHub's time of each run attempt's request: the updated_at of its requested delivery, which
+-- GitHub sets when the attempt is requested. events.ci_runs keeps one row for each run attempt, the
+-- newest action's, so once a merge folds the requested row into a later one the request's time is
+-- gone from it; this table keeps the earliest through every merge, as its engine adds rows of one
+-- key by min. Its view reads each row inserted into events.ci_runs, before any merge. An attempt
+-- requested before this migration has no row.
+CREATE TABLE IF NOT EXISTS events.ci_run_requests (
+    repository String,
+    run_id UInt64,
+    run_attempt UInt32,
+    requested_at SimpleAggregateFunction(min, DateTime64(3, 'UTC'))
+) ENGINE = ReplicatedAggregatingMergeTree
+ORDER BY (repository, run_id, run_attempt)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, replicated_deduplication_window = 0;
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS events.ci_run_requests_mv TO events.ci_run_requests
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT repository, run_id, run_attempt, assumeNotNull(ifNull(updated_at, received_at)) AS requested_at
+FROM events.ci_runs
+WHERE action = 'requested';
+
+-- The request times legion_reader reads: those of a repository that no project not marked public
+-- names, as events.ci_runs_public keeps a row.
+CREATE OR REPLACE VIEW events.ci_run_requests_public
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT repository, run_id, run_attempt, min(requested_at) AS requested_at
+FROM events.ci_run_requests
+WHERE (SELECT count() FROM events.project_visibility WHERE is_snapshot = 1) > 0
+    AND repository NOT IN (SELECT repository FROM events.private_repositories)
+GROUP BY repository, run_id, run_attempt;
+
 -- A view's column list is fixed when it is made, so the public view is made again to carry the
 -- columns above.
 CREATE OR REPLACE VIEW events.ci_jobs_public
@@ -166,12 +197,15 @@ SELECT j.repository AS repository, j.run_id AS run_id, j.run_attempt AS run_atte
     toUInt64(if(ran, ceil(dateDiff('millisecond', j.started_at, j.completed_at) / 60000), 0)) AS runner_minutes,
     toUInt8(ran AND j.conclusion = 'cancelled' AND job_seconds >= 21600) AS timed_out,
     toUInt8(ran AND (j.conclusion != 'cancelled' OR timed_out)) AS counted,
-    j.steps_read AS steps_read, j.steps AS steps
+    j.steps_read AS steps_read,
+    CAST(j.steps AS Array(Tuple(UInt32, String, String, String, Nullable(DateTime64(3, 'UTC')), Nullable(DateTime64(3, 'UTC'))))) AS steps
 FROM (
     SELECT * FROM events.ci_jobs FINAL
     WHERE repository = lower({repository:String}) AND run_id IN (
-        SELECT run_id
-        FROM events.repository_ci_runs(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')})
+        SELECT run_id FROM events.ci_runs
+        WHERE repository = lower({repository:String})
+            AND if(run_attempt > 1, ifNull(run_started_at, created_at), created_at) >= {since:DateTime64(3, 'UTC')}
+            AND if(run_attempt > 1, ifNull(run_started_at, created_at), created_at) < {until:DateTime64(3, 'UTC')}
     )
 ) AS j
 INNER JOIN events.repository_ci_runs(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')}) AS r
@@ -321,12 +355,12 @@ FROM (
                 if(path_jobs[i].8 = 0, [],
                     if(path_jobs[i].9 = 0, [('job', path_jobs[i].3, path_jobs[i].4, '', dateDiff('millisecond', path_jobs[i].6, path_jobs[i].7) / 1000)],
                         arrayConcat(
-                            arrayMap(s -> ('step', path_jobs[i].3, path_jobs[i].4, s.name,
-                                    dateDiff('millisecond', assumeNotNull(s.started_at), assumeNotNull(s.completed_at)) / 1000),
-                                arrayFilter(s -> s.started_at IS NOT NULL AND s.completed_at IS NOT NULL AND s.completed_at >= s.started_at, path_jobs[i].10)),
+                            arrayMap(s -> ('step', path_jobs[i].3, path_jobs[i].4, s.2,
+                                    dateDiff('millisecond', assumeNotNull(s.5), assumeNotNull(s.6)) / 1000),
+                                arrayFilter(s -> s.5 IS NOT NULL AND s.6 IS NOT NULL AND s.6 >= s.5, path_jobs[i].10)),
                             [('outside steps', path_jobs[i].3, path_jobs[i].4, '', dateDiff('millisecond', path_jobs[i].6, path_jobs[i].7) / 1000
-                                - arraySum(arrayMap(s -> dateDiff('millisecond', assumeNotNull(s.started_at), assumeNotNull(s.completed_at)) / 1000,
-                                    arrayFilter(s -> s.started_at IS NOT NULL AND s.completed_at IS NOT NULL AND s.completed_at >= s.started_at,
+                                - arraySum(arrayMap(s -> dateDiff('millisecond', assumeNotNull(s.5), assumeNotNull(s.6)) / 1000,
+                                    arrayFilter(s -> s.5 IS NOT NULL AND s.6 IS NOT NULL AND s.6 >= s.5,
                                         path_jobs[i].10))))])))),
                 arrayEnumerate(path_jobs)))) AS parts
     FROM events.repository_ci_heads(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')},
@@ -408,6 +442,31 @@ SELECT lower({repository:String}) AS repository, pull_request, at AS removed_at,
 FROM events.repository_ci_queue_moves(repository = {repository:String})
 WHERE action = 'dequeued' AND is_merge = 0 AND at >= {since:DateTime64(3, 'UTC')} AND at < {until:DateTime64(3, 'UTC')};
 
+-- Each job that ran in a pull request's merge group after a job of the same workflow file and name
+-- ran on that pull request, with over_ten where that job's 90th percentile on pull requests in the
+-- window is over 10 minutes, which INFRA-4858's R5 forbids. events.repository_ci_rework and
+-- events.repository_ci_r5_counts read it.
+CREATE OR REPLACE VIEW events.repository_ci_double_runs
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+WITH jobs AS (
+    SELECT * FROM events.repository_ci_jobs(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')})
+    WHERE ran = 1 AND pull_request > 0 AND kind IN ('pull_request', 'merge_group')
+)
+SELECT g.run_id AS run_id, g.run_attempt AS run_attempt, g.job_id AS job_id, g.workflow AS workflow, g.path AS path, g.name AS name,
+    g.head_sha AS head_sha, g.pull_request AS pull_request, g.runner_minutes AS runner_minutes, toUInt8(ifNull(t.p90 > 600, false)) AS over_ten
+FROM (SELECT * FROM jobs WHERE kind = 'merge_group') AS g
+INNER JOIN (
+    SELECT pull_request, path, name, arraySort(groupArrayIf(assumeNotNull(job_seconds), counted = 1)) AS times
+    FROM jobs WHERE kind = 'pull_request' GROUP BY pull_request, path, name
+) AS p ON p.pull_request = g.pull_request AND p.path = g.path AND p.name = g.name
+LEFT JOIN (
+    SELECT path, name, toNullable(times[toUInt64(ceil(0.9 * length(times)))]) AS p90
+    FROM (
+        SELECT path, name, arraySort(groupArray(assumeNotNull(job_seconds))) AS times
+        FROM jobs WHERE kind = 'pull_request' AND counted = 1 GROUP BY path, name
+    )
+) AS t ON t.path = g.path AND t.name = g.name;
+
 -- The work done again, one row for each item with its runner-minutes and its jobs: each re-run
 -- attempt (an attempt after the first at the same head), each run attempt that ended cancelled, a
 -- run with no job included (its jobs 0), each job that ran in a pull request's merge group after a
@@ -440,19 +499,9 @@ FROM (
     FROM attempts
     WHERE status = 'completed' AND conclusion = 'cancelled'
     UNION ALL
-    SELECT 'double run', g.run_id, g.run_attempt, g.job_id, g.workflow, g.path, g.name, g.head_sha, g.pull_request, toUInt64(1), g.runner_minutes,
-        toUInt8(0), toUInt8(ifNull(t.p90 > 600, false))
-    FROM (SELECT * FROM jobs WHERE kind = 'merge_group' AND ran = 1 AND pull_request > 0) AS g
-    INNER JOIN (
-        SELECT pull_request, path, name FROM jobs WHERE kind = 'pull_request' AND ran = 1 AND pull_request > 0 GROUP BY pull_request, path, name
-    ) AS p ON p.pull_request = g.pull_request AND p.path = g.path AND p.name = g.name
-    LEFT JOIN (
-        SELECT path, name, toNullable(times[toUInt64(ceil(0.9 * length(times)))]) AS p90
-        FROM (
-            SELECT path, name, arraySort(groupArray(assumeNotNull(job_seconds))) AS times
-            FROM jobs WHERE kind = 'pull_request' AND counted = 1 GROUP BY path, name
-        )
-    ) AS t ON t.path = g.path AND t.name = g.name
+    SELECT 'double run', run_id, run_attempt, job_id, workflow, path, name, head_sha, pull_request, toUInt64(1), runner_minutes,
+        toUInt8(0), over_ten
+    FROM events.repository_ci_double_runs(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')})
     UNION ALL
     SELECT 'cancelled job', run_id, run_attempt, job_id, workflow, path, name, head_sha, pull_request, toUInt64(1), runner_minutes, timed_out, toUInt8(0)
     FROM jobs
@@ -556,8 +605,8 @@ WITH
 SELECT lower({repository:String}) AS repository, figure, items, runner_minutes
 FROM (
     SELECT 'double run over 10 minutes' AS figure, count() AS items, toUInt64(ifNull(sum(runner_minutes), 0)) AS runner_minutes
-    FROM events.repository_ci_rework(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')})
-    WHERE item = 'double run' AND over_ten = 1
+    FROM events.repository_ci_double_runs(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')})
+    WHERE over_ten = 1
     UNION ALL
     SELECT 'run by hand of a pull-request workflow', count(), toUInt64(ifNull(sum(m.minutes), 0))
     FROM runs AS r LEFT JOIN run_minutes AS m ON m.run_id = r.run_id AND m.run_attempt = r.run_attempt
@@ -729,6 +778,6 @@ SELECT * FROM events.repository_ci_completeness(repository = {repository:String}
 WHERE (SELECT count() FROM events.project_visibility WHERE is_snapshot = 1) > 0
     AND lower({repository:String}) NOT IN (SELECT repository FROM events.private_repositories);
 
-GRANT ON CLUSTER events SELECT ON events.ci_job_steps, SELECT ON events.repository_ci_heads, SELECT ON events.repository_ci_r5_counts, SELECT ON events.repository_ci_ceilings, SELECT ON events.repository_ci_completeness, SELECT ON events.repository_ci_job_times, SELECT ON events.repository_ci_jobs, SELECT ON events.repository_ci_merges, SELECT ON events.repository_ci_queue_moves, SELECT ON events.repository_ci_queue_removals, SELECT ON events.repository_ci_queue_times, SELECT ON events.repository_ci_rework, SELECT ON events.repository_ci_rework_summary, SELECT ON events.repository_ci_runner_minutes, SELECT ON events.repository_ci_runs, SELECT ON events.repository_ci_wait_part_ranks, SELECT ON events.repository_ci_wait_parts, SELECT ON events.repository_ci_wait_summary, SELECT ON events.repository_ci_waits TO legion_dispatch_reader;
+GRANT ON CLUSTER events SELECT ON events.ci_run_requests, SELECT ON events.ci_job_steps, SELECT ON events.repository_ci_heads, SELECT ON events.repository_ci_double_runs, SELECT ON events.repository_ci_r5_counts, SELECT ON events.repository_ci_ceilings, SELECT ON events.repository_ci_completeness, SELECT ON events.repository_ci_job_times, SELECT ON events.repository_ci_jobs, SELECT ON events.repository_ci_merges, SELECT ON events.repository_ci_queue_moves, SELECT ON events.repository_ci_queue_removals, SELECT ON events.repository_ci_queue_times, SELECT ON events.repository_ci_rework, SELECT ON events.repository_ci_rework_summary, SELECT ON events.repository_ci_runner_minutes, SELECT ON events.repository_ci_runs, SELECT ON events.repository_ci_wait_part_ranks, SELECT ON events.repository_ci_wait_parts, SELECT ON events.repository_ci_wait_summary, SELECT ON events.repository_ci_waits TO legion_dispatch_reader;
 
-GRANT ON CLUSTER events SELECT ON events.ci_job_steps_public, SELECT ON events.repository_ci_runs_public, SELECT ON events.repository_ci_jobs_public, SELECT ON events.repository_ci_job_times_public, SELECT ON events.repository_ci_waits_public, SELECT ON events.repository_ci_wait_summary_public, SELECT ON events.repository_ci_wait_parts_public, SELECT ON events.repository_ci_wait_part_ranks_public, SELECT ON events.repository_ci_queue_times_public, SELECT ON events.repository_ci_queue_removals_public, SELECT ON events.repository_ci_rework_public, SELECT ON events.repository_ci_rework_summary_public, SELECT ON events.repository_ci_runner_minutes_public, SELECT ON events.repository_ci_merges_public, SELECT ON events.repository_ci_r5_counts_public, SELECT ON events.repository_ci_ceilings_public, SELECT ON events.repository_ci_completeness_public TO legion_reader, legion_dispatch_reader;
+GRANT ON CLUSTER events SELECT ON events.ci_job_steps_public, SELECT ON events.repository_ci_runs_public, SELECT ON events.repository_ci_jobs_public, SELECT ON events.repository_ci_job_times_public, SELECT ON events.repository_ci_waits_public, SELECT ON events.repository_ci_wait_summary_public, SELECT ON events.repository_ci_wait_parts_public, SELECT ON events.repository_ci_wait_part_ranks_public, SELECT ON events.repository_ci_queue_times_public, SELECT ON events.repository_ci_queue_removals_public, SELECT ON events.repository_ci_rework_public, SELECT ON events.repository_ci_rework_summary_public, SELECT ON events.repository_ci_runner_minutes_public, SELECT ON events.repository_ci_merges_public, SELECT ON events.ci_run_requests_public, SELECT ON events.repository_ci_r5_counts_public, SELECT ON events.repository_ci_ceilings_public, SELECT ON events.repository_ci_completeness_public TO legion_reader, legion_dispatch_reader;
