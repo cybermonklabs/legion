@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -745,6 +746,79 @@ func TestLegionIssueLiveRefusesMissingAndHiddenBeforeResume(t *testing.T) {
 			})
 		}
 	}
+}
+
+type legionAdmissionProbe struct {
+	resolutions atomic.Int32
+	failNext    atomic.Bool
+	failed      atomic.Bool
+}
+
+func (p *legionAdmissionProbe) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if data.SQL != access.VisibleProjectsSQL {
+		return ctx
+	}
+	p.resolutions.Add(1)
+	if p.failNext.CompareAndSwap(true, false) {
+		p.failed.Store(true)
+		canceled, cancel := context.WithCancel(ctx)
+		cancel()
+		return canceled
+	}
+	return ctx
+}
+
+func (*legionAdmissionProbe) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestLegionIssueAdmissionResolvesSightForMissingAndHiddenKeys(t *testing.T) {
+	t.Parallel()
+	probe := &legionAdmissionProbe{}
+	handler, database, deps := newTestServer(t, testServerOptions{tracer: probe})
+	rig := hubOn(t, handler, database, deps, newNoonHubClock(), nil)
+	issue := createInteractionIssue(t, handler, "VAULT", "Private issue", "Private issue notes")
+	seedExec(t, database, "make Legion issue private", `update projects set owner='alice', visibility='private' where key='VAULT'`)
+	for _, key := range []string{issue.Key, "VAULT-999"} {
+		conn := newFakeLiveConn()
+		frame := subscribeFrame(legionIssueSub, legionIssueSubscription(key))
+		frame.caller = model.BrowserActor("bob")
+		before := probe.resolutions.Load()
+		if rig.hub.Subscribe(conn, frame) {
+			t.Fatalf("%s took a subscription", key)
+		}
+		conn.refusal(t, legionIssueSub, "ISSUE_NOT_FOUND")
+		if reads := probe.resolutions.Load() - before; reads != 1 {
+			t.Errorf("%s resolved access %d times, want once", key, reads)
+		}
+	}
+}
+
+func TestLegionIssueReconnectRecoversFromAdmissionFailure(t *testing.T) {
+	t.Parallel()
+	probe := &legionAdmissionProbe{}
+	handler, database, deps := newTestServer(t, testServerOptions{tracer: probe})
+	rig := hubOn(t, handler, database, deps, newNoonHubClock(), nil)
+	issue := createInteractionIssue(t, handler, "VAULT", "Private issue", "Private issue notes")
+	seedExec(t, database, "make Legion issue private", `update projects set owner='alice', visibility='private' where key='VAULT'`)
+	first := newFakeLiveConn()
+	frame := subscribeFrame(legionIssueSub, legionIssueSubscription(issue.Key))
+	if !rig.hub.Subscribe(first, frame) {
+		t.Fatal("owner could not subscribe before reconnect")
+	}
+	held := first.snapshot(t, legionIssueSub)
+	rig.hub.Close(first)
+	frame.Resume = &DeliveryLiveResume{Seq: held.Seq, Revs: held.Revs}
+	probe.failNext.Store(true)
+	reconnected := newFakeLiveConn()
+	accepted := rig.hub.Subscribe(reconnected, frame)
+	if !probe.failed.Load() {
+		t.Fatal("control did not fail the reconnect's access read")
+	}
+	if !accepted {
+		t.Fatal("one failed access read ended the reconnect subscription")
+	}
+	recovered := reconnected.snapshot(t, legionIssueSub)
+	requireSameBody(t, "recovered Legion snapshot", recovered.Body,
+		getBody(t, handler, "/api/v1/issues/"+issue.Key+"/legion"))
 }
 
 // TestAnIssuesLegionLiveViewOfAnIssueTheDaemonDoesNotRecordAnswersNullThenItsState: a view of an

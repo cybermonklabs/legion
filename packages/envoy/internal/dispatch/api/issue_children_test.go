@@ -333,6 +333,23 @@ func TestIssueChildrenHidePrivateBlockerDetails(t *testing.T) {
 			})
 		}
 	}
+	t.Run("historical oracle requires blocker sight", func(t *testing.T) {
+		// The reference walk may differ, but the common blocker lookup must never be unscoped.
+		query := boundAtCut(t, mainCutIssueChildren, cut)
+		viewer := access.VisibilityArgument(model.Viewer{Sees: []string{"OPEN"}})
+		rows, err := database.Pool.Query(t.Context(), query, root.Key, viewer)
+		if err != nil {
+			t.Fatalf("read historical child oracle with project sight: %v", err)
+		}
+		defer rows.Close()
+		got, err := scanIssueChildren(rows)
+		if err != nil {
+			t.Fatalf("scan historical child oracle: %v", err)
+		}
+		if len(got) != 1 || !slices.Equal(got[0].Blockers, []model.IssueBlocker{visible}) {
+			t.Errorf("historical child oracle returned %+v, want only public blocker details", got)
+		}
+	})
 	// V2 detail has no historical contract; the historical child statement is exercised via V1.
 	for _, login := range []string{"alice", "bob"} {
 		response := dispatchRequest(t, handler, http.MethodGet, withAsOf(t, v2, cut), nil, login)
