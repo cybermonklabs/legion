@@ -129,8 +129,9 @@ const slowCleanFilter = "sleep 300; cat"
 // never reaches. That the git left on its SIGTERM, and not on a SIGKILL, is read from the git's
 // own wait status: git's lockfile handler removes its lock and raises the signal again, so a git
 // its SIGTERM ended ends signaled SIGTERM, and one a SIGKILL ended ends signaled SIGKILL.
+//
+//nolint:paralleltest // it sets exitedHook, a package variable every runner's command calls.
 func TestARealGitStoppedAtItsBudgetLeavesNoLock(t *testing.T) {
-	// Not parallel: it sets exitedHook, a package variable every runner's command calls.
 	git := realTool(t, "git")
 	root := t.TempDir()
 	repository := filepath.Join(root, "repository")
@@ -237,9 +238,9 @@ const jjSnapshotAttempts = 3
 // and how long the stop took — into the test's own output, where a reader of a `-v` run sees it,
 // and the sweep that removes such a lock when the pod's workspace is provisioned is what the tree
 // relies on (`workspace-init provision`, cmd/legion/workspace_init.go).
+//
+//nolint:paralleltest // its poll must see a lock jj holds for about 6 ms (jjSnapshotAttempts), and the commands of tests run beside it in this process would keep the poll off a core more often.
 func TestARealJJStoppedAtItsBudgetIsRecorded(t *testing.T) {
-	// Not parallel: its poll must see a lock jj holds for about 6 ms (jjSnapshotAttempts), and the
-	// commands of tests run beside it in this process would keep the poll off a core more often.
 	jj := realTool(t, "jj")
 	root := t.TempDir()
 	work := filepath.Join(root, "work")

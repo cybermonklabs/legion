@@ -5,11 +5,10 @@
 // whatever its subject has left. Each row moves the process's clock (`setSystemTime`) a fixed step
 // at a time, calls `token()` at each step, and fails at the first call after which the client has
 // traded, or the login has refreshed, more often in the last life than the bounds the row states:
-// a token is held to the moment the renewal corpus names (`testdata/renewal.json`, never before
-// half its life), and a device login's read trade asks for no more than half the life a refresh
-// gives (the cap, `DeviceLoginIdentity.spend`). The clients are a device login's read client and
-// its plain client, and a person's read client whose sign-in credential nears its end, which a
-// read trade does not move.
+// a token is held to half its life (`renewalAt`), and a device login's read trade asks for no
+// more than half the life a refresh gives (the cap, `DeviceLoginIdentity.spend`). The clients are
+// a device login's read client and its plain client, and a person's read client whose sign-in
+// credential nears its end, which a read trade does not move.
 //
 // The clock stands still between steps, so a row's counts are those of a stepped clock: a trade
 // made at exactly the moment a rule names is made there, where real time would have moved on a few
@@ -229,47 +228,47 @@ const PERSON_CLIENT: Client = {
 };
 
 // Fifteen rows: each access-token life S against each of the three clients, with the bounds each
-// row states and the rule it follows. A token of S s renews after the corpus's moment m for S
-// under the client's 300 s window. A device login spends a kept access token with at least its
-// least life left (`leastAccessLifeMs`): the read ask of 301 s, capped at S/2 and never under the
-// minute, and for a plain trade the minute alone; a refresh leaves S, so refreshes come more than
-// S less that least life apart, ceil(S / (S - least)) a life. A plain token lives S and is held to
-// m: ceil(S / m) trades a life. A read token traded from a fresh access token lives S and is held
+// row states and the rule it follows. A token of S s renews at its half life, m = S/2. A device
+// login spends a kept access token with at least its least life left (`leastAccessLifeMs`): the
+// read ask of 301 s, capped at S/2 and never under the minute, and for a plain trade the minute
+// alone; a refresh leaves S, so refreshes come more than S less that least life apart,
+// ceil(S / (S - least)) a life. A plain token lives S and is held to m: ceil(S / m) trades a
+// life. A read token traded from a fresh access token lives S and is held
 // to m; one traded with exactly the least life left, which `spend`'s strict `<` spends, lives that
 // and brings one more trade, refreshed at the next, wherever S - m is under twice the least life:
 // ceil(S / m) + 1 a life. A person's read token is held to m while the credential has S or more
 // left, and then lives what is left and is held to half of it, so calls 10 s apart see at most
 // floor(log2(S / 10)) + 1 more: ceil(S / m) + floor(log2(S / 10)) + 1 a life.
 test.each([
-  // Corpus 120 → 60 s; least 60 s (S/2): trades 2 + 1, refreshes ceil(120/60), gap 120 - 60.
+  // Half life 120 → 60 s; least 60 s (S/2): trades 2 + 1, refreshes ceil(120/60), gap 120 - 60.
   { client: READ, life: 120, tradesPerLife: 3, refreshesPerLife: 2, refreshGap: 60 },
-  // Corpus 120 → 60 s; least 60 s: trades ceil(120/60), refreshes ceil(120/60), gap 120 - 60.
+  // Half life 120 → 60 s; least 60 s: trades ceil(120/60), refreshes ceil(120/60), gap 120 - 60.
   { client: PLAIN, life: 120, tradesPerLife: 2, refreshesPerLife: 2, refreshGap: 60 },
-  // Corpus 120 → 60 s: trades ceil(120/60) + floor(log2(12)) + 1 = 2 + 3 + 1; no refresh.
+  // Half life 120 → 60 s: trades ceil(120/60) + floor(log2(12)) + 1 = 2 + 3 + 1; no refresh.
   { client: PERSON_CLIENT, life: 120, tradesPerLife: 6, refreshesPerLife: 0, refreshGap: 0 },
-  // Corpus 300 → 150 s; least 150 s (S/2): trades 2 + 1, refreshes ceil(300/150), gap 300 - 150.
+  // Half life 300 → 150 s; least 150 s (S/2): trades 2 + 1, refreshes ceil(300/150), gap 300 - 150.
   { client: READ, life: 300, tradesPerLife: 3, refreshesPerLife: 2, refreshGap: 150 },
-  // Corpus 300 → 150 s; least 60 s: trades ceil(300/150), refreshes ceil(300/240), gap 300 - 60.
+  // Half life 300 → 150 s; least 60 s: trades ceil(300/150), refreshes ceil(300/240), gap 300 - 60.
   { client: PLAIN, life: 300, tradesPerLife: 2, refreshesPerLife: 2, refreshGap: 240 },
-  // Corpus 300 → 150 s: trades ceil(300/150) + floor(log2(30)) + 1 = 2 + 4 + 1; no refresh.
+  // Half life 300 → 150 s: trades ceil(300/150) + floor(log2(30)) + 1 = 2 + 4 + 1; no refresh.
   { client: PERSON_CLIENT, life: 300, tradesPerLife: 7, refreshesPerLife: 0, refreshGap: 0 },
-  // Corpus 302 → 151 s; least 151 s (S/2): trades 2 + 1, refreshes ceil(302/151), gap 302 - 151.
+  // Half life 302 → 151 s; least 151 s (S/2): trades 2 + 1, refreshes ceil(302/151), gap 302 - 151.
   { client: READ, life: 302, tradesPerLife: 3, refreshesPerLife: 2, refreshGap: 151 },
-  // Corpus 302 → 151 s; least 60 s: trades ceil(302/151), refreshes ceil(302/242), gap 302 - 60.
+  // Half life 302 → 151 s; least 60 s: trades ceil(302/151), refreshes ceil(302/242), gap 302 - 60.
   { client: PLAIN, life: 302, tradesPerLife: 2, refreshesPerLife: 2, refreshGap: 242 },
-  // Corpus 302 → 151 s: trades ceil(302/151) + floor(log2(30.2)) + 1 = 2 + 4 + 1; no refresh.
+  // Half life 302 → 151 s: trades ceil(302/151) + floor(log2(30.2)) + 1 = 2 + 4 + 1; no refresh.
   { client: PERSON_CLIENT, life: 302, tradesPerLife: 7, refreshesPerLife: 0, refreshGap: 0 },
-  // Corpus 600 → 300 s; least 300 s (S/2): trades 2 + 1, refreshes ceil(600/300), gap 600 - 300.
+  // Half life 600 → 300 s; least 300 s (S/2): trades 2 + 1, refreshes ceil(600/300), gap 600 - 300.
   { client: READ, life: 600, tradesPerLife: 3, refreshesPerLife: 2, refreshGap: 300 },
-  // Corpus 600 → 300 s; least 60 s: trades ceil(600/300), refreshes ceil(600/540), gap 600 - 60.
+  // Half life 600 → 300 s; least 60 s: trades ceil(600/300), refreshes ceil(600/540), gap 600 - 60.
   { client: PLAIN, life: 600, tradesPerLife: 2, refreshesPerLife: 2, refreshGap: 540 },
-  // Corpus 600 → 300 s: trades ceil(600/300) + floor(log2(60)) + 1 = 2 + 5 + 1; no refresh.
+  // Half life 600 → 300 s: trades ceil(600/300) + floor(log2(60)) + 1 = 2 + 5 + 1; no refresh.
   { client: PERSON_CLIENT, life: 600, tradesPerLife: 8, refreshesPerLife: 0, refreshGap: 0 },
-  // Corpus 900 → 600 s; least 301 s (ask): trades 2 + 1, refreshes ceil(900/599), gap 900 - 301.
+  // Half life 900 → 450 s; least 301 s (ask): trades 2 + 1, refreshes ceil(900/599), gap 900 - 301.
   { client: READ, life: 900, tradesPerLife: 3, refreshesPerLife: 2, refreshGap: 599 },
-  // Corpus 900 → 600 s; least 60 s: trades ceil(900/600), refreshes ceil(900/840), gap 900 - 60.
+  // Half life 900 → 450 s; least 60 s: trades ceil(900/450), refreshes ceil(900/840), gap 900 - 60.
   { client: PLAIN, life: 900, tradesPerLife: 2, refreshesPerLife: 2, refreshGap: 840 },
-  // Corpus 900 → 600 s: trades ceil(900/600) + floor(log2(90)) + 1 = 2 + 6 + 1; no refresh.
+  // Half life 900 → 450 s: trades ceil(900/450) + floor(log2(90)) + 1 = 2 + 6 + 1; no refresh.
   { client: PERSON_CLIENT, life: 900, tradesPerLife: 9, refreshesPerLife: 0, refreshGap: 0 },
 ])(
   "$client.name trades and refreshes within its bounds at an access-token life of $life s",
@@ -281,8 +280,8 @@ test.each([
 
 // Under a minute of life every trade refreshes, plain or read, by the minute every trade keeps
 // alone: the read trade's ask may add no refresh to the plain client's. Both are held to the
-// same bounds: the least life, the minute, is over S, so every trade refreshes; corpus 30 → 15 s:
-// trades ceil(30/15), refreshes as many, and no gap (30 - 60).
+// same bounds: the least life, the minute, is over S, so every trade refreshes; half life 30 →
+// 15 s: trades ceil(30/15), refreshes as many, and no gap (30 - 60).
 test(
   "at an access-token life of 30 s a device login's read client refreshes no more than its plain client",
   async () => {
@@ -302,9 +301,9 @@ test(
 // token is not clamped. Both are held to the bounds of one life, with the minute as the least
 // life: at 120 s that is S/2 too, so the bounds are those of the rows above at 120 s.
 test.each([
-  // Corpus 120 → 60 s; least 60 s (the minute): trades 2 + 1, refreshes ceil(120/60), gap 120 - 60.
+  // Half life 120 → 60 s; least 60 s (the minute): trades 2 + 1, refreshes ceil(120/60), gap 120 - 60.
   { client: deviceLoginClient(true, true), tradesPerLife: 3, refreshesPerLife: 2, refreshGap: 60 },
-  // Corpus 120 → 60 s; least 60 s: trades ceil(120/60), refreshes ceil(120/60), gap 120 - 60.
+  // Half life 120 → 60 s; least 60 s: trades ceil(120/60), refreshes ceil(120/60), gap 120 - 60.
   { client: deviceLoginClient(false, true), tradesPerLife: 2, refreshesPerLife: 2, refreshGap: 60 },
 ])(
   "at an access-token life of 120 s $client.name trades and refreshes within its bounds",
