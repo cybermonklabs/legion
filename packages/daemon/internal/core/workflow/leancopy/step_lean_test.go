@@ -6258,6 +6258,33 @@ func TestStepAgreesWithLean(t *testing.T) {
 			}
 		}
 	})
+	t.Run("ci_attester_records_already_merged_input_as_defect", func(t *testing.T) {
+		for _, marked := range []bool{false, true} {
+			start := integrationWithD()
+			start.LeavesCI = true
+			if marked {
+				start.Told = []workflow.Told{{Kind: workflow.ToldCIAttester, Key: "LEG-7:3:t:t1:unit"}}
+			}
+			report := integrationFails()
+			report.FailedTasks = []string{"a"}
+			report.Serial, report.SerialKnown = 10, true
+			events := []workflow.Event{workflow.NewReport(300, report)}
+			_, effects := goAnswers(start, events)
+			found := slices.ContainsFunc(effects[0], func(e workflow.Effect) bool {
+				if marked {
+					return e.Kind == workflow.EffectCIMergedDefect
+				}
+				return e.Kind == workflow.EffectRefuse && e.Refuse.Code == "FAILED_INPUTS_ON_MAIN"
+			})
+			if !found {
+				t.Fatalf("marked=%t: no expected defect or refusal: %+v", marked, effects[0])
+			}
+			d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil)
+			if err != nil || d != nil {
+				t.Fatalf("marked=%t: disagreement=%v error=%v", marked, d, err)
+			}
+		}
+	})
 	for _, c := range stepCases() {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

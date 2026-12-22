@@ -43,7 +43,9 @@ instance (s : State) (t : Task) : Decidable (AttestationComplete s t) := by
 
 /-- `T` made done where it passed and its attestation is complete in `s`. -/
 def finished (s : State) (T : Task) : Task :=
-  if T.state = TaskPassed ∧ AttestationComplete s T then { T with state := TaskDone, wait := "" } else T
+  if T.state = TaskPassed ∧ (ciBlocked s T = false ∧ AttestationComplete s T) then
+    { T with state := TaskDone, wait := "" }
+  else T
 
 /-! ## The rounds that make tasks done -/
 
