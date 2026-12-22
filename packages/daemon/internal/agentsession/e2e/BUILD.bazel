@@ -23,6 +23,7 @@ go_test(
         "actors_test.go",
         "footprint_test.go",
         "hooks_test.go",
+        "interceptor_test.go",
         "mcp_test.go",
         "mcp_tooluser_test.go",
         "model_test.go",

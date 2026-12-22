@@ -1,0 +1,14 @@
+rules:
+  - name: bash-interceptor
+    match: e2e-bash-interceptor
+    steps:
+      - calls:
+          - name: bash
+            input: {command: 'cat notes.txt'}
+      - calls:
+          - name: bash
+            input: {command: 'ps | grep x'}
+      - calls:
+          - name: bash
+            input: {command: "sed -i 's/a/b/' f"}
+      - text: interceptor turn finished
