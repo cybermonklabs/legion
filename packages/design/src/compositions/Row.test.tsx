@@ -23,7 +23,7 @@ function part(root: HTMLElement, name: string): HTMLElement {
 
 test("general Row changes only the words in its reserved status place", () => {
   const press = mock(() => {});
-  const draw = (state: RowStatusState) => (
+  const draw = (state: RowStatusState | { state: "failed"; word: string; detail: string }) => (
     <Row
       actions={[{ kind: "button", label: "Edit requirement", onPress: press }]}
       author={{ kind: "person", name: "Robin Diaz" }}
@@ -55,6 +55,13 @@ test("general Row changes only the words in its reserved status place", () => {
   expect(press).toHaveBeenCalledTimes(1);
   expect(part(container, "attribution").textContent).toContain("Robin Diaz");
   expect(part(container, "attribution").querySelector("time")?.textContent).toBe("2 d");
+  const refusal = "Refused: the node moved.";
+  rerender(draw({ state: "failed", word: refusal, detail: "Read the moved node first." }));
+  expect(within(status).getByText(refusal).classList.contains("text-danger")).toBe(true);
+  const details = within(status).getByRole("button", { name: `Details: ${refusal}` });
+  fireEvent.click(details);
+  expect(within(status).getByText("Read the moved node first.")).toBeDefined();
+  expect(part(container, "words")).toBe(words);
 });
 
 test("general Row keeps the host's tree attributes, ref, fold and linked words", () => {
