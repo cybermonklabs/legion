@@ -952,6 +952,11 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
+		// Before the compare, so a repeat of the person's own close through their token is the
+		// same actor's and answers as it stands.
+		if actor, ok = s.askCloser(w, r, actor, body.Actor, func() (model.Actor, error) { return ask.Author, nil }); !ok {
+			return
+		}
 		if resolution := ask.Resolution; ask.State == "resolved" && resolution != nil && resolution.Kind == body.State {
 			// The reasons compared with line feeds alone: the sent one as recordResolution stores
 			// it, trimmed, and the stored one as every reader of it reads it, so a reason an
