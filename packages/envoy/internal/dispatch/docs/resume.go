@@ -44,7 +44,7 @@ const settlementResumptionLease = "settlement-resumption"
 // It picks untried documents first and then the oldest tried_at, recording each try in
 // doc_settlements_pending.tried_at so the next lease holder reads the same order.
 func (s *Service) RunSettlementResumption(ctx context.Context, leases duty.Leases) {
-	period := s.settlementResumePeriod
+	period := s.resumePeriod
 	if period <= 0 {
 		period = SettlementResumeInterval
 	}
