@@ -17,11 +17,16 @@ fi
 printf '%s\n' "$changed"
 
 check_e2e=false
+check_web_test=false
 while IFS= read -r line; do
   case "$line" in
     "patching file packages/dispatch/e2e/"*.ts|"patching file packages/dispatch/e2e/"*.tsx)
       check_e2e=true
-      break
+      ;;
+    "patching file packages/dispatch/web/src/"*.ts|"patching file packages/dispatch/web/src/"*.tsx)
+      case "/${line#patching file packages/dispatch/web/src/}" in
+        */__tests__/*|*.test.ts|*.test.tsx) check_web_test=true ;;
+      esac
       ;;
   esac
 done <<< "$changed"
@@ -33,16 +38,25 @@ if ! (cd packages/dispatch && bun x --bun tsc -p web/tsconfig.app.json --noEmit 
   echo "planted fault $fault leaves a tree the app program does not type-check" >&2
   status=1
 fi
-if "$check_e2e"; then
-  echo "type-checking e2e patch $fault"
-  if ! (
-    cd packages/dispatch
-    mv typecheck_declarations .tsbuild &&
-      chmod -R u+w .tsbuild &&
-      bun x --bun tsc -p e2e/tsconfig.json --noEmit
-  ); then
-    echo "planted fault $fault leaves a tree the e2e program does not type-check" >&2
+if "$check_e2e" || "$check_web_test"; then
+  if ! (cd packages/dispatch && mv typecheck_declarations .tsbuild && chmod -R u+w .tsbuild); then
+    echo "planted fault $fault could not prepare TypeScript declarations" >&2
     status=1
+  else
+    if "$check_web_test"; then
+      echo "type-checking web test patch $fault"
+      if ! (cd packages/dispatch && bun x --bun tsc -p web/tsconfig.test.json --noEmit); then
+        echo "planted fault $fault leaves a tree the web test program does not type-check" >&2
+        status=1
+      fi
+    fi
+    if "$check_e2e"; then
+      echo "type-checking e2e patch $fault"
+      if ! (cd packages/dispatch && bun x --bun tsc -p e2e/tsconfig.json --noEmit); then
+        echo "planted fault $fault leaves a tree the e2e program does not type-check" >&2
+        status=1
+      fi
+    fi
   fi
 fi
 printf 'type-check of %s took %d s\n' "$fault" "$((SECONDS - started))"

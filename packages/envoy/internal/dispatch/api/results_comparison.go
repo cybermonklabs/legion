@@ -148,6 +148,7 @@ func (s *server) resultsNow() time.Time {
 // request alone (answers, carried).
 type comparisonReader struct {
 	server *server
+	words  checkWordsMemo
 	// log is the server's logger naming the read's log_id (resultsLog).
 	log *slog.Logger
 	// causes is the read's causes (results_causes.go).
@@ -463,37 +464,37 @@ const noDefaultBranchNamed = ""
 // each carrying its retraction where one stands against it (loadCheckResultRetractions).
 //
 // The two facts a result states are kept apart and read apart. Where its commit stands is one
-// question, answered against the bases, and whether the check's words moved is another,
-// answered by the digest and the changed version the result recorded beside those the check
-// carries now: the words moved when the digests differ and the versions differ too. A check's
-// changed version moves with every change of its words. The one case where its digest moves
-// while its changed version stays is refs.BlockIndexing.KeepRespelled keeping a block whose text
-// recorded at that version another renderer version spelled and which reads as its text now, the
-// same words in a new spelling. A result at the compared commit under an older wording is both,
-// and one word for both would hide which of the two a reader is looking at.
+// question, answered against the bases, and whether the check's words moved is another.
+// A change of branches can change the first answer without changing the second.
 //
 // Where restsOnNotKnownRead holds for the answered check, the causes its answer met, and those
 // deriveCIResults kept for its CI (ciCauses), are served to it (serve).
-func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.CheckBlock) {
+func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.CheckBlock) error {
+	var err error
 	causes := c.capture(func() {
 		compared := c.comparedWith(ctx, *check)
 		compared.ci = c.headCI[check.BlockID]
 		check.ComparedWith = compared.served()
 		check.ComparedNothing = compared.reason
 		c.prefetchDefaultBranch(ctx, *check, compared)
+		if err = c.words.annotate(ctx, c.server.deps.Store.Pool, check); err != nil {
+			return
+		}
 		for index := range check.Results {
 			result := &check.Results[index]
-			moved := checkWordsMoved(check, result)
-			result.CheckWordsMoved = &moved
 			stands := c.commitStands(ctx, *check, compared, *result)
 			result.CommitStands = &stands
 		}
 		markNotCounted(check, compared)
 		check.PassStands = passStandsOf(*check, compared)
 	})
+	if err != nil {
+		return err
+	}
 	if restsOnNotKnownRead(*check) {
 		c.serve(slices.Concat(causes, c.ciCauses[check.BlockID]), check.BlockID)
 	}
+	return nil
 }
 
 // prefetchDefaultBranch covers the independent historical walk: exactly one relevant basis,
@@ -580,14 +581,6 @@ func fetchSideBySide(ctx context.Context, limit, count int, refused func(index i
 		ended(next)
 	}
 	_ = group.Wait()
-}
-
-// checkWordsMoved reports whether check's words moved after result was recorded: both the digest
-// and the changed version differ, so a check that another renderer version spelled and whose
-// version stayed (refs.BlockIndexing.KeepRespelled) reads false. A read at a cut leaves it out
-// (checksAtTheCut).
-func checkWordsMoved(check *displaymodel.CheckBlock, result *displaymodel.CheckResult) bool {
-	return check.SHA256 != result.CheckSHA256 && check.Version != result.CheckVersion
 }
 
 // comparedWith returns a check's bases, memoized by issue, when, repository scope and, for a

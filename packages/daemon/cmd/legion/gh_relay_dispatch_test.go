@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // ghRelayDispatchPath is the dispatch route of the workflow the dispatch tests send: by its id, as
@@ -458,7 +460,7 @@ func TestTwoIdenticalDispatchesAtOnceStartTwoRuns(t *testing.T) {
 	case <-time.After(10 * time.Second):
 	}
 	close(release)
-	a, b := <-runs, <-runs
+	a, b := testwait.Receive(t, "the first dispatch's run", runs), testwait.Receive(t, "the second dispatch's run", runs)
 
 	if !arrived {
 		t.Fatalf("the second dispatch did not reach GitHub while the first's answer was pending: the second run = exit %d, stderr %q",
@@ -811,7 +813,7 @@ func TestADispatchDuringAnUnkeyedResendIsJournaledAsNoKeyedAttempt(t *testing.T)
 	}
 	ghRelayRun(t, env, args...)
 	close(release)
-	if run := <-first; run.code != 0 || !strings.Contains(run.stdout, `"workflow_run_id":914`) {
+	if run := testwait.Receive(t, "the refused dispatch's run", first); run.code != 0 || !strings.Contains(run.stdout, `"workflow_run_id":914`) {
 		t.Fatalf("the refused dispatch = exit %d, stdout %q; want GitHub's answer to its unkeyed resend, run 914", run.code, run.stdout)
 	}
 	attempts := ghRelayJournalAttempts(t, env)
