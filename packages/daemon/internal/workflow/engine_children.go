@@ -177,6 +177,9 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	if err := e.CarryOpenRequests(ctx, tx, child.Key, next); err != nil {
 		return err
 	}
+	if err := e.queueBoundParentsProgress(ctx, tx, child.Key, e.now()); err != nil {
+		return err
+	}
 	return e.notice(ctx, tx, child.Key, ChildReenteredNotice(child.Key, root.Key))
 }
 

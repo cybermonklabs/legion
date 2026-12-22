@@ -454,8 +454,8 @@ func TestBoundChildReportsThenAcceptsItsPullRequest(t *testing.T) {
 	})
 }
 
-// The compare read is held while a later tester revokes the work's attestation. The replacement
-// keeps the same commit, so testing only head equality would accept an obsolete attempt.
+// A person's todo starts a new run of the bound child while the old report is reading.
+// The old report must not write a receipt for work of the new generation.
 func TestBoundChildReportIsStaleWhenWorkReturnsDuringCompare(t *testing.T) {
 	t.Parallel()
 	var target atomic.Pointer[string]
@@ -482,12 +482,19 @@ func TestBoundChildReportIsStaleWhenWorkReturnsDuringCompare(t *testing.T) {
 	plan.steps["input"] = "implementer tester"
 	plan.needs = map[string][]string{"work": {"input"}}
 	w.runChild(plan, false, nil)
-	old := w.r.lasts["work"]
-	path := "/repos/" + liveRepo + "/compare/" + w.r.lasts["input"] + "..." + old
-	target.Store(&path)
 	w.owner.ownTurn()
-	grant := w.owner.grant()
-	req := w.reportBody(grant, old)
+	plan.order = append(plan.order, "returning-test")
+	plan.steps["returning-test"] = "tester"
+	plan.needs["returning-test"] = []string{"work"}
+	plan.attests = map[string][]string{"returning-test": {"work"}}
+	version := w.r.writeComposition(plan)
+	status, body := w.r.registerPlanAs(w.owner, w.child, w.childPlan, version)
+	wantWorkflowRefusal(t, status, body, "PLAN_REFUSED", "task work is running, so a later version can change only its text.")
+	w.waitReportHeads()
+	joined := w.r.lasts["work"]
+	path := "/repos/" + liveRepo + "/compare/" + w.r.lasts["input"] + "..." + joined
+	target.Store(&path)
+	req := w.reportBody(w.owner.grant(), joined)
 	type answer struct {
 		status int
 		body   string
@@ -504,29 +511,29 @@ func TestBoundChildReportIsStaleWhenWorkReturnsDuringCompare(t *testing.T) {
 	case <-time.After(stepRecordsWait):
 		t.Fatal("the report never reached its ancestry read")
 	}
-	w.addReturningAttester(plan, "work")
+	movedByPerson(t, w.r.dispatch.base, w.child, "todo")
+	testwait.Eventually(t, "the person's todo to start a new generation of the bound child", func() bool {
+		return w.r.workflowCount(`select count(*) from issues where key=$1 and generation=$2`, w.child, w.generation+1) == 1
+	})
+	// Keep the same selected plan and the binding in the new run. Without those
+	// prerequisites the report would read stale even without the generation fence.
+	w.r.giveComposition(w.owner, w.child, w.childPlan, w.version)
+	if w.r.workflowCount(`select count(*) from issue_plans where issue=$1 and generation=$2 and version=$3`,
+		w.child, w.generation+1, w.version) != 1 ||
+		w.r.workflowCount(`select count(*) from sub_workflows where issue=$1 and child=$2 and started`,
+			w.parent, w.child) != 1 {
+		t.Fatal("the new generation must have the same plan version and active binding")
+	}
 	release()
 	select {
 	case got := <-answers:
-		wantWorkflowRefusal(t, got.status, got.body, "REPORT_STALE", "work")
+		wantWorkflowRefusal(t, got.status, got.body, "REPORT_STALE", "read the current sub-workflow generation and plan")
 	case <-time.After(stepRecordsWait):
 		t.Fatal("the fenced report did not answer")
 	}
 	w.owner.endTurn()
 	if w.r.workflowCount(`select count(*) from sub_workflows where child=$1 and reported_version > 0`, w.child) != 0 {
 		t.Fatal("the stale report updated the binding")
-	}
-	head := w.passReturnedWorkAtSameHead("work", old)
-	w.takeReport(head)
-	w.owner.ownTurn()
-	status, body := w.r.d.request(http.MethodPost, "/legion/v1/sub-workflows/report", w.reportBody(w.owner.grant(), head), false)
-	w.owner.endTurn()
-	var repeated struct {
-		Taken     bool `json:"taken"`
-		Unchanged bool `json:"unchanged"`
-	}
-	if status != http.StatusOK || json.Unmarshal(body, &repeated) != nil || repeated.Taken || !repeated.Unchanged {
-		t.Fatalf("retry of the same current attempt changed the binding: %d %s", status, body)
 	}
 }
 
@@ -1031,7 +1038,7 @@ func (w *boundWorkflow) reportBody(grant, head string) map[string]any {
 		"heads": []map[string]string{{"repo": liveRepo, "head": head}}, "tasks": tasks, "nested": nested}
 }
 
-func (w *boundWorkflow) takeReport(head string) {
+func (w *boundWorkflow) waitReportHeads() {
 	r := w.r
 	r.t.Helper()
 	// The final handoff queues a branch-head read. Send the report only after that read is
@@ -1048,6 +1055,12 @@ func (w *boundWorkflow) takeReport(head string) {
 				w.child, w.generation, task, record.HeadReadKey(task), passed) == 1
 		})
 	}
+}
+
+func (w *boundWorkflow) takeReport(head string) {
+	r := w.r
+	r.t.Helper()
+	w.waitReportHeads()
 	w.owner.ownTurn()
 	status, body := r.d.request(http.MethodPost, "/legion/v1/sub-workflows/report", w.reportBody(w.owner.grant(), head), false)
 	w.owner.endTurn()
