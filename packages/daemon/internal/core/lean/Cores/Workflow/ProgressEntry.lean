@@ -2196,7 +2196,7 @@ theorem clearRejoinedRound_keeps {P : List (String × Int64)} {st : Stepping} (h
 theorem grows_clearRejoinedRound (st : Stepping) (t : Task) (place : Int64) (step : LineStep) :
     Grows st (clearRejoinedRound st t place step) := (fr_clearRejoinedRound st t place step).2
 
-theorem grows_rejoinAttester (st : Stepping) (ti : Nat) : Grows st (rejoinAttester st ti) := by
+theorem grows_rejoinAttester (st : Stepping) (ti : Nat) (c : Bool) : Grows st (rejoinAttester st ti c) := by
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
   split
@@ -2213,10 +2213,10 @@ theorem grows_rejoinAttester (st : Stepping) (ti : Nat) : Grows st (rejoinAttest
 
 /-- `rejoinAttester` keeps the invariant: the rejoined task waits for its join at its first attesting step, its owed
 starts withdrawn, and its open round's moot, where it held one, is an effect alone. -/
-theorem rejoinAttester_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (ti : Nat) :
-    Keeps P (rejoinAttester st ti) := by
+theorem rejoinAttester_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (ti : Nat) {c : Bool} :
+    Keeps P (rejoinAttester st ti c) := by
   rcases h with hb | hI
-  · exact Or.inl (hb.grows (grows_rejoinAttester st ti))
+  · exact Or.inl (hb.grows (grows_rejoinAttester st ti c))
   have hc := (invAt_iff.mp hI).1
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]

@@ -5583,13 +5583,14 @@ func TestReviewRerunGuardsAgreeWithLean(t *testing.T) {
 		name    string
 		number  int64
 		held    bool
-		sameOwe bool
+		owe     int64
 		refusal string
 	}{
 		{name: "unbound replacement", number: 8, refusal: "REVIEW_PULL_REQUEST_MOVED"},
 		{name: "run held for its agent", number: 7, held: true, refusal: "HANDOFF_STALE_ENTRY"},
+		{name: "newer entry owed but not raised", number: 7, owe: 3, refusal: "HANDOFF_RUN_SUPERSEDED"},
 		{name: "raised run", number: 7},
-		{name: "raised run before delivery is acknowledged", number: 7, sameOwe: true},
+		{name: "raised run before delivery is acknowledged", number: 7, owe: 2},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s := startAt("h2", c.number)
@@ -5597,9 +5598,9 @@ func TestReviewRerunGuardsAgreeWithLean(t *testing.T) {
 				s.AgentWaiters = []workflow.AgentWaiter{{Generation: s.Generation, Task: "a", Place: 4,
 					Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer), Episode: 9}}
 			}
-			if c.sameOwe {
+			if c.owe != 0 {
 				s.Owed = append(s.Owed, workflow.Owed{Effect: 9, Task: "a", Place: 4,
-					Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer), Entry: 2})
+					Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer), Entry: c.owe})
 			}
 			r := caseReport("review-rerun-guard", workflow.Reviewer, 2, workflow.VerdictPass, "reviewed", caseReviewBody)
 			e := workflow.NewReport(400, r)
