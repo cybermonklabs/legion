@@ -1755,6 +1755,10 @@ func TestARequestJoinedToASocketChecksIntrospectionGetsTheBrokersAnswer(t *testi
 	rig := newDocumentSocketTokenRig(t, check, fake, brokerTokenOptions(func(o *ciphertoken.Options) {
 		o.HTTP = &http.Client{Transport: transport}
 	}))
+	// Only the check's own deadline, one check after the kept answer's end, may close the socket:
+	// the real-clock bound on a check's wait is set past the row, which a loaded machine's real
+	// clock could otherwise pass first while the broker stand-in holds the flight.
+	rig.served.socketCheckBound = time.Hour
 	caller := newBrokerCaller(t)
 	const token = "a-token-whose-socket-check-opens-the-flight"
 	rig.broker.Says(token, liveNamedTokenAt(caller.jkt, opened))
