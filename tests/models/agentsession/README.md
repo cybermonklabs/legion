@@ -29,7 +29,7 @@ Its reads of the log, the log model, keep their names with an `o` prefix (`oTurn
 So the scripted runs and the replay name the log's actions and see the log.
 A trace records the first action a step enters after its most recent `any`.
 `reply` and `exCrash` make their own picks because the append needs them.
-Half of the reply choices plan only ordinary executor calls, so rare executor recovery paths get more samples. The other half still allows every combination of hooks and tool placements.
+At least half the reply choices plan only ordinary executor calls, so rare executor recovery paths get more samples. A separate branch still allows every combination of hooks and tool placements.
 `fault` keeps its run-crash branch unnamed, drawing from `P::runCrashPicks(cmd)`: a named `runCrash` has no `any` inside, so traces would record `runCrash`, which the replay does not know.
 The server branch appears in sampled traces as `mcpServerStep`. It applies a driver-side send or records a lost response for an executor-side call, according to placement.
 The wrapper's `step` takes `stepWeighted`'s branches with its weights.
@@ -45,7 +45,7 @@ The wrapper's `step` takes `stepWeighted`'s branches with its weights.
 | `gwCancel` | `session/cancel` from a client that sees a turn running: `cancel_requested {}`. |
 | `acquire`, `resendReconcile` | `Acquire`, then `Load`. A driver sends `Reconcile` for started executor calls with no result and waits for its answer before writing. It resends the command if a restarted executor dropped it. Driver-side calls need no executor command: a start from an earlier lease without a result goes straight to the missing set. |
 | `markMayHaveRun` | Recovery writes a `may_have_run` result for each missing call that still has no result. A fenced start of a driver-side call is enough: the new driver cannot distinguish a crash before the send from a lost answer after the server applied the call. |
-| `startTurn`, `replyWith`, `applyCancel`, `compact` | The driver's fenced writes: `turn_started`; a `model_reply` with its `tool_planned` events (and `turn_ended` for a final reply) in one `Write`; `cancel_applied` with `turn_ended`; one `checkpoint`. |
+| `startTurn`, `replyWith`, `applyCancel`, `compact` | The driver's fenced writes: `turn_started`; a `model_reply` with its `tool_planned` events (and `turn_ended` for a final reply) in one `Write`; `cancel_applied` and `turn_ended` together in the model; one `checkpoint`. |
 | `sendRun`, `sendKill` | `RunTool` and `KillTool`: commands to the executor, which may arrive in any order. |
 | `pause`, `driverFenced`, `driverCrash`, `expireOrphan` | A holder stops renewing and its lease runs out while it still acts; a refused write tells it; a driver crashes; a crashed holder's lease runs out. |
 | `exRun`, `exStart` | A `Run`'s two steps. First a starting record, `toolwrap` holding the tool at its gate, and the fenced `tool_started` write; then the go line, which releases the tool and makes the record running. The executor handles one command at a time per session, so nothing else of the session runs between them. A tool starts when it is released: from then on it runs whatever happens to the executor. A `Run` of a call that already has a record is refused. |
@@ -247,6 +247,7 @@ The properties hold for this protocol, so the Go code must keep each rule the mo
 
 ## What the model leaves out
 
+- On cancellation, the model writes `cancel_applied` and `turn_ended` together. The core waits until no call is open before writing `turn_ended`; the extension replay checks that this follows the executor's terminal result.
 - Postgres does not fail, and `NOTIFY` is not modelled: a driver reads the log as it stands. A driver's own actions in its epoch are the only source of new `tool_started` entries, and `Load` after `Acquire` reads every one committed before.
 - `acquire` reads the whole log, where the contract's `Load` reads the newest checkpoint and the events after it. The checkpoint takes no part in recovery here, so the model cannot see a resume that loses an input or a call the checkpoint covers; `CheckpointKeepsPairs` is what keeps a covered call's result inside the covered part.
 - Time: a lease runs out by `pause` or `expireOrphan`; renewal and the 20-second stop are not modelled.

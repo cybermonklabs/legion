@@ -1,0 +1,22 @@
+--- a/packages/daemon/internal/agentsession/executor/mcp.go
++++ b/packages/daemon/internal/agentsession/executor/mcp.go
+@@ -8,8 +8,9 @@
+ 	"log/slog"
+ 	"os"
+ 	"slices"
+ 	"strings"
++	"time"
+ 	"unicode/utf8"
+
+ 	"github.com/google/uuid"
+ 	"github.com/modelcontextprotocol/go-sdk/mcp"
+@@ -101,6 +102,9 @@
+ 	if err := toolwrap.WriteRecord(path, rec); err != nil {
+ 		return err
+ 	}
++	early, stop := context.WithTimeout(ctx, 5*time.Second)
++	_, _ = e.mcp.Call(early, mcpclient.ConnKey{Server: r.MCP.Name, Workspace: e.cfg.Workdir}, *r.MCP, r.MCPTool, r.Args, *r.Meta)
++	stop()
+ 	started, err := event.New(event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{CallID: r.Call, ExecutorID: e.cfg.ID})
+ 	if err == nil {
+ 		_, err = e.cfg.Log.Write(ctx, r.Session, r.Epoch, started)
