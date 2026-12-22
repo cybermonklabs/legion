@@ -1,1 +1,4 @@
-{"name":"commands","hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"true"}]}]}}
+{
+  "name": "commands",
+  "hooks": { "PreToolUse": [{ "hooks": [{ "type": "command", "command": "true" }] }] }
+}

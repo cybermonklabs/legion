@@ -272,7 +272,11 @@
         "packages/daemon/internal/agentsession/toolwrap",
         "packages/daemon/internal/core/agentsession"
       ],
-      "quint": { "main": "agentsession.qnt", "module": "agentsession", "tests": ["agentsession.qnt"] },
+      "quint": {
+        "main": "agentsession.qnt",
+        "module": "agentsession",
+        "tests": ["agentsession.qnt"]
+      },
       "properties": [
         { "name": "NoLostInput", "kind": "hold", "stage": "inductive" },
         { "name": "NoSecondStart", "kind": "hold", "stage": "inductive" },
@@ -394,11 +398,27 @@
       "depths": {
         "ci": {
           "limit": "5m",
-          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40, "trace_module": "agentsessionSim" },
-          "inductive": { "invariant": "IndInv", "module": "agentsessionInd", "timeout": "4m", "heap": "3G", "faults": false }
+          "simulate": {
+            "seed": "0x51a7",
+            "samples": 10000,
+            "steps": 40,
+            "trace_module": "agentsessionSim"
+          },
+          "inductive": {
+            "invariant": "IndInv",
+            "module": "agentsessionInd",
+            "timeout": "4m",
+            "heap": "3G",
+            "faults": false
+          }
         },
         "deep": {
-          "simulate": { "samples": 10000, "steps": 60, "trace_module": "agentsessionSim", "timeout": "17m" },
+          "simulate": {
+            "samples": 10000,
+            "steps": 60,
+            "trace_module": "agentsessionSim",
+            "timeout": "17m"
+          },
           "exhaustive": {
             "module": "agentsessionTlc",
             "view": "ViewSym",
@@ -406,7 +426,13 @@
             "heap": "4G",
             "timeouts": { "witness": "5m", "fault": "10m", "transpile": "2m" }
           },
-          "inductive": { "invariant": "IndInv", "module": "agentsessionInd", "timeout": "4m", "heap": "3G", "faults": true }
+          "inductive": {
+            "invariant": "IndInv",
+            "module": "agentsessionInd",
+            "timeout": "4m",
+            "heap": "3G",
+            "faults": true
+          }
         }
       },
       "inputs": []
