@@ -434,13 +434,16 @@ bun_test(
 
 # The replay tests run offline and read the built parsers and oracles from :served_parsers and
 # :repository_parsers. The latter also supplies the docs sources for the glue-selection check;
-# the replay does not need the pmdoc sources that the rest of the rig receives.
+# the replay does not use the rig's pmdoc sources or its end-to-end helper library.
 bun_test(
     name = "bun_test_replay",
     srcs = _REPLAY_TESTS,
     before = _LANES_BEFORE + "\n",
     bun_args = ["--parallel=4"] + _REPLAY_TESTS,
-    data = [label for label in _RIG_DATA if label != "//packages/envoy/internal/dispatch/pmdoc:reads_pi_legion"] + [
+    data = [label for label in _RIG_DATA if label not in [
+        "//packages/envoy/internal/dispatch/pmdoc:reads_pi_legion",
+        "//scripts/e2e/lib:all_files",
+    ]] + [
         ":repository_parser_docs_sources",
         ":repository_parsers",
         ":served_parsers",
