@@ -33,8 +33,9 @@ const (
 	// webhookRedeliveryKeyEnv is the App's private key, a PEM or the base64 of one (auth.AppKey).
 	webhookRedeliveryKeyEnv = "ENVOY_WEBHOOK_REDELIVERY_APP_KEY"
 	// webhookRedeliveryKeyFileEnv is the path of a file holding the App's private key in either form
-	// webhookRedeliveryKeyEnv takes, which the sweep reads again at each request (appKeyFile), so a
-	// key rotated in the file needs no restart. The key comes from one of the two settings alone.
+	// webhookRedeliveryKeyEnv takes, which the sweep reads again at the start of each sweep
+	// (appKeyFile), so a key rotated in the file needs no restart. The key comes from one of the two
+	// settings alone.
 	webhookRedeliveryKeyFileEnv = "ENVOY_WEBHOOK_REDELIVERY_APP_KEY_FILE"
 	// webhookRedeliveryHookEnv names the hook whose state the sweep keeps (redeliver.Sweeper.Hook);
 	// unset keeps the bucket's unprefixed keys.
@@ -94,13 +95,21 @@ type webhookRedelivery struct {
 	sweeps    *metrics.Counter
 }
 
-// gitHub is the sweep's GitHub: github, or with the key in a file, the client of the key the file
-// holds at each request (keyFileGitHub), which logs the file's changes on logger.
-func (r *webhookRedelivery) gitHub(logger *slog.Logger) redeliver.GitHub {
+// gitHub is the sweep's GitHub: github, or with the key in a file, the client of the key the last
+// refreshKey read (keyFileGitHub).
+func (r *webhookRedelivery) gitHub() redeliver.GitHub {
 	if r.keyFile != nil {
-		return keyFileGitHub{file: r.keyFile, logger: logger}
+		return keyFileGitHub{file: r.keyFile}
 	}
 	return r.github
+}
+
+// refreshKey reads the key file again (appKeyFile.refresh), logging its changes on logger; a key
+// from webhookRedeliveryKeyEnv is read once, at the start.
+func (r *webhookRedelivery) refreshKey(logger *slog.Logger) {
+	if r.keyFile != nil {
+		r.keyFile.refresh(logger)
+	}
 }
 
 // keyAttrs are the start line's attributes of the App's key, none of its bytes: key_from, env or
@@ -232,11 +241,13 @@ func gitHubAPIBaseRefusal(raw string) error {
 // connection opens the bucket on the new one. It waits for the gate (redeliver.Sweeper.Gate): it
 // sends GitHub nothing unless a Dispatch of this release holds the lease of the sweep an earlier
 // Dispatch ran, and has carried that Dispatch's limits into the sweep's hold
-// (cmd/dispatch, redelivery_gate.go). Its GitHub client is settings.gitHub's, so with the key in a
-// file each request signs with the key the file holds then, and the file's changes are logged on
-// logger.
+// (cmd/dispatch, redelivery_gate.go). Its Open reads the key file again first (refreshKey), at the
+// start of each sweep and before the sweep reads its hold or its gate or sends GitHub anything, so
+// a rotated key signs the next sweep's requests and no request reads the file between the gate's
+// check and its send (keyFileGitHub); the file's changes are logged on logger.
 func newWebhookRedeliverySweeper(settings *webhookRedelivery, client *bus.Client, replicas int, logger *slog.Logger) *redeliver.Sweeper {
 	open := func(ctx context.Context) (bus.KeyValue, error) {
+		settings.refreshKey(logger)
 		conn := client.ConnectedConn()
 		if conn == nil {
 			return bus.KeyValue{}, errors.New("NATS is not connected, so the sweep's state cannot be opened yet")
@@ -244,7 +255,7 @@ func newWebhookRedeliverySweeper(settings *webhookRedelivery, client *bus.Client
 		return redeliver.OpenState(ctx, conn, client.JS(), replicas)
 	}
 	return &redeliver.Sweeper{
-		GitHub:      settings.gitHub(logger),
+		GitHub:      settings.gitHub(),
 		Hook:        settings.hook,
 		Gate:        true,
 		Open:        open,

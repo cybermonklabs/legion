@@ -16,11 +16,14 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/redeliver"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // redeliveryEnv is a getenv over settings, answering "" for any other name, as os.Getenv answers
@@ -494,11 +497,22 @@ func TestWebhookRedeliveryRefusesAKeyFileItCannotReadNamingThePathAndNoKey(t *te
 	}
 }
 
-// The sweep reads its key file again at its requests: once the file holds another key, the next
-// request is signed with it, with no restart, and one INFO line says the key changed, naming the
-// file and the two keys by their public halves' SHA-256, and no byte of either key. Fails if the
-// sweep keeps the key it read at the start, says nothing of the change, says it twice, or logs a
-// key.
+// openKeySweep runs what the start of each sweep runs, the sweeper's Open (redeliver.Sweeper.Open,
+// before the sweep reads its hold or its gate or sends GitHub anything), over a client that never
+// connected, as a sweep that finds NATS down runs it: it fails, and the sweep sends GitHub nothing.
+func openKeySweep(t *testing.T, sweeper *redeliver.Sweeper) {
+	t.Helper()
+	if _, err := sweeper.Open(context.Background()); err == nil {
+		t.Fatalf("the sweep's Open over a client that never connected succeeded")
+	}
+}
+
+// The sweep reads its key file again at the start of each sweep: once the file holds another key,
+// a request of the sweep under way keeps the key it started with, and the requests of the next
+// sweep are signed with the new one, with no restart; one INFO line says the key changed, naming
+// the file and the two keys by their public halves' SHA-256, and no byte of either key. Fails if
+// the sweep keeps the key it read at the start, reads the file between its requests, says nothing
+// of the change, says it twice, or logs a key.
 func TestWebhookRedeliveryRereadsItsKeyFileAndSignsWithARotatedKey(t *testing.T) {
 	t.Parallel()
 	oldKey, oldPEM := githubtest.Key(t)
@@ -511,9 +525,10 @@ func TestWebhookRedeliveryRereadsItsKeyFileAndSignsWithARotatedKey(t *testing.T)
 		t.Fatalf("read the sweep's settings: %v", err)
 	}
 	logger, logs := sweepLogger()
-	gh := newWebhookRedeliverySweeper(settings, nil, 1, logger).GitHub
+	sweeper := newWebhookRedeliverySweeper(settings, &bus.Client{}, 1, logger)
 	for range 2 {
-		if by := signedBy(listThrough(t, gh, github), oldKey, newKey); by != 0 {
+		openKeySweep(t, sweeper)
+		if by := signedBy(listThrough(t, sweeper.GitHub, github), oldKey, newKey); by != 0 {
 			t.Fatalf("before the rotation a request is signed by key %d, want 0, the key the file held at the start", by)
 		}
 	}
@@ -523,9 +538,13 @@ func TestWebhookRedeliveryRereadsItsKeyFileAndSignsWithARotatedKey(t *testing.T)
 	}
 	// The file now holds the new key, as the base64 of its PEM.
 	writeAppKeyFile(t, path, base64.StdEncoding.EncodeToString([]byte(newPEM)))
+	if by := signedBy(listThrough(t, sweeper.GitHub, github), oldKey, newKey); by != 0 {
+		t.Fatalf("a request of the sweep under way when the file changed is signed by key %d, want 0: it read the file between the sweep's gate check and its send", by)
+	}
 	for i := range 3 {
-		if by := signedBy(listThrough(t, gh, github), oldKey, newKey); by != 1 {
-			t.Fatalf("request %d after the rotation is signed by key %d, want 1, the key the file holds now", i+1, by)
+		openKeySweep(t, sweeper)
+		if by := signedBy(listThrough(t, sweeper.GitHub, github), oldKey, newKey); by != 1 {
+			t.Fatalf("the request of sweep %d after the rotation is signed by key %d, want 1, the key the file holds now", i+1, by)
 		}
 	}
 	lines := keyLines(t, logs, "INFO", changed)
@@ -556,8 +575,9 @@ func TestWebhookRedeliveryKeepsTheLastGoodKeyWhileItsKeyFileHoldsNone(t *testing
 		t.Fatalf("read the sweep's settings: %v", err)
 	}
 	logger, logs := sweepLogger()
-	gh := newWebhookRedeliverySweeper(settings, nil, 1, logger).GitHub
-	if by := signedBy(listThrough(t, gh, github), oldKey, newKey); by != 0 {
+	sweeper := newWebhookRedeliverySweeper(settings, &bus.Client{}, 1, logger)
+	openKeySweep(t, sweeper)
+	if by := signedBy(listThrough(t, sweeper.GitHub, github), oldKey, newKey); by != 0 {
 		t.Fatalf("the first request is signed by key %d, want 0", by)
 	}
 	const kept = "webhook redelivery App key file holds no key the sweep can read"
@@ -576,7 +596,8 @@ func TestWebhookRedeliveryKeepsTheLastGoodKeyWhileItsKeyFileHoldsNone(t *testing
 	} {
 		change.apply()
 		for range 3 {
-			if by := signedBy(listThrough(t, gh, github), oldKey, newKey); by != 0 {
+			openKeySweep(t, sweeper)
+			if by := signedBy(listThrough(t, sweeper.GitHub, github), oldKey, newKey); by != 0 {
 				t.Fatalf("with %s a request is signed by key %d, want 0, the last key the file held", change.name, by)
 			}
 		}
@@ -589,7 +610,8 @@ func TestWebhookRedeliveryKeepsTheLastGoodKeyWhileItsKeyFileHoldsNone(t *testing
 		}
 	}
 	writeAppKeyFile(t, path, newPEM)
-	if by := signedBy(listThrough(t, gh, github), oldKey, newKey); by != 1 {
+	openKeySweep(t, sweeper)
+	if by := signedBy(listThrough(t, sweeper.GitHub, github), oldKey, newKey); by != 1 {
 		t.Fatalf("once the file holds a key again a request is signed by key %d, want 1", by)
 	}
 	for _, part := range []string{"U0VDUkVUS0VZTUFURVJJQUw", "SECRETKEYMATERIAL", "not a key"} {
@@ -600,9 +622,10 @@ func TestWebhookRedeliveryKeepsTheLastGoodKeyWhileItsKeyFileHoldsNone(t *testing
 }
 
 // The sweep's GitHub client is swapped while requests use it: requests from many goroutines while
-// the file changes key every few of them each go out signed with one of the two keys, and the race
-// detector finds no unsynchronised read of the client. Fails, under -race, if the swap and a request
-// touch the client without a lock between them, or if a request goes out with no key.
+// sweeps start and the file changes key every few of them each go out signed with one of the two
+// keys, and the race detector finds no unsynchronised read of the client. Fails, under -race, if
+// the swap and a request touch the client without synchronisation, or if a request goes out with no
+// key.
 func TestWebhookRedeliveryKeyFileSwapIsSafeUnderConcurrentRequests(t *testing.T) {
 	t.Parallel()
 	oldKey, oldPEM := githubtest.Key(t)
@@ -615,14 +638,14 @@ func TestWebhookRedeliveryKeyFileSwapIsSafeUnderConcurrentRequests(t *testing.T)
 		t.Fatalf("read the sweep's settings: %v", err)
 	}
 	logger, _ := sweepLogger()
-	gh := newWebhookRedeliverySweeper(settings, nil, 1, logger).GitHub
+	sweeper := newWebhookRedeliverySweeper(settings, &bus.Client{}, 1, logger)
 	const workers, each, swaps = 8, 25, 40
 	failures := make(chan error, workers*each)
 	var wg sync.WaitGroup
 	for range workers {
 		wg.Go(func() {
 			for range each {
-				if _, err := gh.DeliveryPage(context.Background(), "failure", ""); err != nil {
+				if _, err := sweeper.GitHub.DeliveryPage(context.Background(), "failure", ""); err != nil {
 					failures <- err
 				}
 			}
@@ -630,6 +653,7 @@ func TestWebhookRedeliveryKeyFileSwapIsSafeUnderConcurrentRequests(t *testing.T)
 	}
 	for i := range swaps {
 		writeAppKeyFile(t, path, []string{newPEM, oldPEM}[i%2])
+		openKeySweep(t, sweeper)
 	}
 	wg.Wait()
 	close(failures)
@@ -646,7 +670,74 @@ func TestWebhookRedeliveryKeyFileSwapIsSafeUnderConcurrentRequests(t *testing.T)
 		}
 	}
 	writeAppKeyFile(t, path, newPEM)
-	if by := signedBy(listThrough(t, gh, github), oldKey, newKey); by != 1 {
+	openKeySweep(t, sweeper)
+	if by := signedBy(listThrough(t, sweeper.GitHub, github), oldKey, newKey); by != 1 {
 		t.Errorf("after the last change a request is signed by key %d, want 1", by)
+	}
+}
+
+// A request reads no key file: redeliver's gate check (limitHeld) is the last thing before each
+// listing and redelivery request, and the gate's send bound covers the request alone, so a read
+// that stalled between the two would send after the gate closed and an older Dispatch's sweep
+// resumed. With the file turned into a FIFO no writer opens, which stalls every read of it, a
+// listing and a redelivery request through the sweep's GitHub are each sent at once, signed with
+// the key read before. The test sees a read as a reader blocked in the FIFO's open, which lets a
+// non-blocking writer open it; it waits for no span. Fails if either request opens the key file.
+func TestWebhookRedeliveryRequestReadsNoKeyFileBetweenTheGateAndTheSend(t *testing.T) {
+	t.Parallel()
+	key, keyPEM := githubtest.Key(t)
+	github := newSigningGitHub(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "private-key.pem")
+	writeAppKeyFile(t, path, keyPEM)
+	settings, err := webhookRedeliverySetting(redeliveryEnv(appKeyFileOn(t, path, github.URL())))
+	if err != nil {
+		t.Fatalf("read the sweep's settings: %v", err)
+	}
+	logger, _ := sweepLogger()
+	gh := newWebhookRedeliverySweeper(settings, &bus.Client{}, 1, logger).GitHub
+	fifo := filepath.Join(dir, "stalled.pem")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatalf("make the FIFO: %v", err)
+	}
+	if err := os.Rename(fifo, path); err != nil {
+		t.Fatalf("move the FIFO over the key file: %v", err)
+	}
+	for i, request := range []struct {
+		name string
+		send func()
+	}{
+		// The stand-in answers a redelivery request 404, so its error is GitHub's answer, not a
+		// request that was never sent; the count of requests GitHub got says it went out.
+		{"a listing request", func() { _, _ = gh.DeliveryPage(context.Background(), "failure", "") }},
+		{"a redelivery request", func() { _ = gh.Redeliver(context.Background(), 7) }},
+	} {
+		sent := make(chan struct{})
+		go func() {
+			request.send()
+			close(sent)
+		}()
+		var opened bool
+		testwait.Until(t, request.name+" to be sent, or to open the key file", func() (string, bool) {
+			select {
+			case <-sent:
+				return "sent", true
+			default:
+			}
+			// A writer's non-blocking open of a FIFO succeeds only while a reader waits in its open,
+			// and its close lets that read end.
+			if writer, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+				_ = writer.Close()
+				opened = true
+				return request.name + " opened the key file", true
+			}
+			return request.name + " neither sent nor waiting on the key file", false
+		})
+		if opened {
+			t.Fatalf("%s through the sweep's GitHub opened the key file between the gate's check and the send: a read that stalls there sends after the gate closed", request.name)
+		}
+		if tokens := github.Tokens(); len(tokens) != i+1 || signedBy(tokens[i], key) != 0 {
+			t.Errorf("after %s GitHub got %d requests; want %d, each signed with the key read before the file stalled", request.name, len(tokens), i+1)
+		}
 	}
 }
