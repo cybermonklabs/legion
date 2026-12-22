@@ -123,8 +123,9 @@ type Tell struct {
 
 // LateReview is the report of a review whose request for changes returned its inputs before the
 // reviewer completed, sent to the worker of each input it failed: the Claim and Role of that
-// input's implementation step, the input Task, the Reviewed task, the Report, and the review's
-// head and body.
+// input's implementation step, the input Task, the Reviewed task, the Report with its record, and
+// the review's head and body. It carries all its carrier tells, since the step that emits it may
+// join the reviewed task again and clear the reviewer's row (rejoinedRow) before the carrier runs.
 type LateReview struct {
 	Claim      string
 	Role       string
@@ -543,6 +544,16 @@ func failedInputs(s State, t Task, place, entry int64) []string {
 		}
 	}
 	return failed
+}
+
+// retriesListedInput identifies a failed attestation step that must run again after other work
+// passes, including when the task first returned to repair its own work.
+func retriesListedInput(s State, t Task, role string) bool {
+	if len(t.AttestationTargets) == 0 || !implements(t) || onMain(t) {
+		return false
+	}
+	entry, _ := entryRun(s.Runs, t.ID, t.At, role)
+	return slices.ContainsFunc(failedInputs(s, t, t.At, entry.Entry), func(id string) bool { return id != t.ID })
 }
 
 // putAttestation keeps a, unless the evidence of its step is of a later join attempt or entry,
@@ -1031,36 +1042,30 @@ func (st *stepping) waitAttestation(ti int) {
 	}
 }
 
-// returnAttested returns, for the task at index ti that implements nothing and attests inputs, the
-// work of each input its failure failed whose steps passed, done or not, to that input's last
-// implementation step, telling the tasks that need the input, and holds the task in its attestation
-// wait until the inputs pass again; false where the task returns as any step does.
-//
-// A failed attestation is revoked on the implementation task it attested, which goes back to its
-// implementer by the ordinary entry (the owner's rule, INFRA-3570): a done or verifying input
-// returns as a passed one does (revocable), and is done again only once finishAttested makes it so.
-// An input whose work is already on main by its own pull request (onMainByOwnPullRequest) stays,
-// since no return can take that work back; a failure every one of whose failed inputs is such an
-// input is refused before it is taken (attestationOf, FAILED_INPUTS_ON_MAIN). The tasks that need a
-// failed input are told its failed head only where it can go back: an input whose work is on main is
-// told to nobody (main's returnable, workflow/attestation.go:427-436 at cybermonklabs/legion#9982's
-// 22fa0ba1). A failure that holds
-// no failed input of its run's entry and join attempt claims nothing (false): it falls to
-// returnPlace, which enters the step the report names or runs the attester's own step again. A
-// failed input still at work holds the wait, which that input's own pass releases.
+// returnAttested sends each failed implementation input other than the attester itself back to its
+// last implementation step, provided it passed and is not on main. It reports whether the attester
+// waits at this step for those inputs. When its own work failed as well, returnWork returns it
+// separately by the ordinary return rule.
 func (st *stepping) returnAttested(ti int, carried Handoff) bool {
 	t := st.s.Tasks[ti]
-	if !st.s.Attests || implements(t) || len(attestedInputs(st.s, t, t.At)) == 0 {
+	step, ok := stepAt(t, t.At)
+	if !ok {
 		return false
 	}
-	role := t.Line[t.At-1].Role
+	role := step.Role
 	row := rowAt(st.s.Rows, t.ID, t.At, role)
 	entry, _ := entryRun(st.s.Runs, t.ID, t.At, role)
 	failed := failedInputs(st.s, t, t.At, entry.Entry)
 	if len(failed) == 0 {
 		return false
 	}
-	st.waitAttestation(ti)
+	// The task itself, if failed, is first. It is running, not a passed input.
+	ownFailed := failed[0] == t.ID
+	if ownFailed {
+		failed = failed[1:]
+	} else {
+		st.waitAttestation(ti)
+	}
 	for _, id := range failed {
 		if input, _ := taskOf(st.s.Tasks, id); onMain(input) {
 			continue
@@ -1078,7 +1083,7 @@ func (st *stepping) returnAttested(ti int, carried Handoff) bool {
 		why := FailedInput{Task: t.ID, Place: t.At, Input: id, Head: input.PassedHead, ReviewHead: row.Decision.Head, ReviewBody: row.Decision.Body}
 		st.returnInput(ii, place, why, carried)
 	}
-	return true
+	return !ownFailed
 }
 
 // returnInput sends the task at index ii back to place, its last implementation step: running, its
@@ -1267,6 +1272,12 @@ func (st *stepping) settlePass() {
 		if t.State != TaskRunning || t.Wait != WaitAttestation || !ready || !ok {
 			continue
 		}
+		if retriesListedInput(settled, t, step.Role) {
+			if _, ready := completionInputs(settled, t, t.At); ready {
+				st.rejoinAttester(ti, false)
+			}
+			continue
+		}
 		// A step's work stands once its row completed, or on a reviewer's own approval (doc.go): a row
 		// of any role not completed, or no row at all (the zero row rowAt answers), stands not yet.
 		row := rowAt(st.s.Rows, t.ID, t.At, step.Role)
@@ -1307,7 +1318,7 @@ func (st *stepping) settlePass() {
 		}
 		owed := len(st.effects)
 		st.moveOn(ti, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
-			Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked)
+			Verdict: row.Verdict, Summary: row.Summary, Body: row.Report, Record: row.Record}, ended, worked)
 		st.acceptedMove(step.Phase, t, owed)
 	}
 }
@@ -1419,10 +1430,10 @@ func (st *stepping) queueAttestationRead(s State, t Task) {
 	st.emit(Effect{Kind: EffectReadInputs, Inputs: read})
 }
 
-// rejoinAttester sends the task at index ti, which attests and implements nothing, back to its
-// first attesting step to read its inputs' corrected work: a pass is counted, the task's owed
-// tasks are withdrawn, the step's start waits for the join of its needs at the next attempt, and a
-// mark as carried unmerged ends (Task.EndedUnmerged), since the rejoin is the task's own work again.
+// rejoinAttester joins corrected work before starting the step again. An implementing task stays
+// at the step that needs the repair. A task that only attests restarts at its first attesting step.
+// The rejoin counts a pass, withdraws owed tasks, joins at the next attempt, and clears the mark
+// of work carried unmerged (Task.EndedUnmerged).
 // The rejoin enters that step, so it clears the step's round as an entry does (clearRejoinedRound:
 // as enteredRow does, and at the reviewer's step every linked pull request's decision), but its
 // row keeps of the report it held the completion's time and verdict, which this settle's rejoin
@@ -1436,9 +1447,12 @@ func (st *stepping) queueAttestationRead(s State, t Task) {
 // it (waitVerifying).
 func (st *stepping) rejoinAttester(ti int, carried bool) {
 	t := st.s.Tasks[ti]
-	place := firstAttesting(t)
+	place := t.At
+	if !implements(t) {
+		place = firstAttesting(t)
+	}
 	step, ok := stepAt(t, place)
-	if implements(t) || !ok {
+	if !ok {
 		return
 	}
 	if aTaskVerifies(st.s.Tasks) {

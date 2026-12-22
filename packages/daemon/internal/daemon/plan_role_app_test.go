@@ -13,8 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The boot builds the one reader of a claim's App once its store is open (run's claimApps,
@@ -42,7 +42,7 @@ func TestTheBootHandsTheRuntimeTheAppOfEachRoleOfAPlan(t *testing.T) {
 	}
 
 	putPreviousRun(t, cfg, previousRun{issues: []record.Issue{runningRoot(planned, phase.Implementing)}})
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}

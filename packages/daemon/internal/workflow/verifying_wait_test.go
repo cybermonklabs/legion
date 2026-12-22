@@ -40,7 +40,7 @@ func TestATaskTheVerifyingHoldsWaitsForItAndMovesWhenItEnds(t *testing.T) {
 			t.Parallel()
 			rig, _, gen := walkedMergeBesideTasks(t, []planTask{
 				{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
-				{id: "t", steps: []string{"tester"}, agents: []claim.Agent{"test-t"}, needs: []string{"a"}, state: tc.state, place: stepPlace(1)},
+				{id: "t", steps: []string{"tester"}, agents: []claim.Agent{"test-t"}, needs: []string{"a"}, attests: []string{"a"}, state: tc.state, place: stepPlace(1)},
 			}, []string{"t"})
 			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 				ctx, store := t.Context(), record.NewStore()

@@ -266,12 +266,17 @@ webhook or a separate read:
   branch that the daemon records as the head of another Legion issue's pull request in the same
   project and repository, or whose name is another issue's Legion branch (`legion/<KEY>`, a
   task's branch of it, or the join branch of either), whether or not that issue has a pull
-  request yet, and whether or not this daemon's project holds that issue. A change merged into
-  another issue's join branch, directly or through another base, does not reach its task's branch
-  on its own: nothing Legion records merges the join into that branch again unless the task's join
-  row runs again (a retry, a repair or a later join). Legion opens no production check, records no
-  wait and closes no other task's pull request for this path, including when such a run carries
-  the change on. The notice names the pull request that merged into the join branch. A merge into
+  request yet, and whether or not this daemon's project holds that issue. A merge into any join
+  branch closes nothing and moves no phase in the same way, the issue's own join branch
+  (`legion/<KEY>.join`, or a task's branch of it with `.join`) among them, since its change is not
+  on the issue's base. A change merged into a join branch, directly or through another base, does
+  not reach its task's branch on its own: nothing Legion records merges the join into that branch
+  again unless the task's join row runs again (a retry, a repair or a later join). Legion opens no
+  production check, records no wait and closes no other task's pull request for this path,
+  including when such a run carries the change on. A merge into the join branch made of the pull
+  request's own head is different: the head still holds the change, so a production check waits
+  for a later merge of that head. The notice names the pull request that merged into the join
+  branch. A merge into
   any other branch moves an issue waiting on it in `merging` to `verifying` once no other pull
   request of the issue holds its close, where its close waits for its checks and for the issues
   beneath it ([the close](/legion/legion/concepts/#the-close)), and tells the architect
@@ -1402,6 +1407,14 @@ What each part is for:
   `controller_wake_interval_seconds` also sets the period of the daemon's status repair, which
   puts back the Dispatch status of every issue it works whose status is not the status of the
   phase that issue stands in, so raising it to quiet the controller slows that repair with it.
+- **`fact_scope`** (`tree`) is how the daemon serializes its writes within the project. Under
+  `tree`, a write the daemon scopes to its issue trees holds the project barrier shared and its
+  trees' keys, so it runs beside the writes of other trees; a write that spans trees holds the
+  barrier exclusive. Under `serial`, every write holds the barrier exclusive and the daemon applies
+  one write of the project at a time. Until the daemon scopes its writes to their trees, every
+  write holds the barrier exclusive under either value, so `tree` behaves as `serial`. Once it
+  does, `serial` is the way back from `tree` without a rollback of the image: set it and restart
+  the daemon.
 - **`worker_wakes_per_minute`** (8) and **`worker_wake_burst`** (1) pace the wakes the daemon
   causes: the role processes it starts, and the tasks and notices it queues to wake a session that
   already runs. Each wake has its session read its whole context again, which the provider charges
