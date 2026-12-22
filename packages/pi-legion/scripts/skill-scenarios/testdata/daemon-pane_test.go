@@ -7,6 +7,7 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"slices"
@@ -242,5 +243,93 @@ func TestTheToolJoinsAPromptAsTheDaemonDoes(t *testing.T) {
 	}
 	if compared == 0 || compared != 2*len(claim.Roles) {
 		t.Errorf("compared %d prompts, want two for each of the %d roles of claim.Roles, and more than none", compared, len(claim.Roles))
+	}
+	t.Run("role-replay", testRoleReplayPromptBytes)
+}
+
+func testRoleReplayPromptBytes(t *testing.T) {
+	approve, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	comment, err := prompts.NewForReview(t.TempDir(), prompts.ReviewComment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(args []string, parts prompts.Parts, err error) {
+		t.Run(strings.Join(args, "/"), func(t *testing.T) {
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(parts.RolePromptPaths) != 1 {
+				t.Fatalf("want one composed prompt file, got %v", parts.RolePromptPaths)
+			}
+			path := parts.RolePromptPaths[0]
+			file, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := bytes.TrimRight(file, "\n")
+			if len(want) == 0 {
+				t.Fatalf("empty composed prompt: %s", path)
+			}
+			var got bytes.Buffer
+			if err := writeComposedPrompt(&got, args); err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got.Bytes(), want) {
+				t.Fatalf("output differs from %s after the runtime's final-newline trim: got %d bytes, want %d", path, got.Len(), len(want))
+			}
+		})
+	}
+	for _, launch := range []struct {
+		role  claim.Role
+		place string
+	}{
+		{claim.RoleArchitect, "root"},
+		{claim.RoleArchitect, "child"},
+		{claim.RolePlanner, "child"},
+		{claim.RoleImplementer, "child"},
+		{claim.RoleTester, "child"},
+		{claim.RoleReviewer, "child"},
+		{claim.RoleMerger, "child"},
+	} {
+		parts, err := approve.Compose(launch.role, launch.place == "root")
+		check([]string{string(launch.role), launch.place}, parts, err)
+	}
+	for _, role := range []claim.Role{claim.RoleReviewer, claim.RoleMerger} {
+		parts, err := approve.Compose(role, false)
+		check([]string{string(role), "child", "approve"}, parts, err)
+		parts, err = comment.Compose(role, false)
+		check([]string{string(role), "child", "comment"}, parts, err)
+	}
+	for _, launch := range []string{"headless", "interactive"} {
+		paths, err := approve.ControllerPromptPaths(launch == "headless")
+		check([]string{"controller", launch}, prompts.Parts{RolePromptPaths: paths}, err)
+		check([]string{"controller", launch, "overlay"}, prompts.Parts{RolePromptPaths: paths}, err)
+		paths, err = approve.ControllerReplacedPromptPaths(launch == "headless")
+		check([]string{"controller", launch, "replace"}, prompts.Parts{RolePromptPaths: paths}, err)
+	}
+	for _, role := range []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer} {
+		parts, err := approve.ComposeSubOwner(role)
+		check([]string{"sub-owner", string(role)}, parts, err)
+	}
+	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer} {
+		parts, err := approve.ComposeReplaced(role)
+		check([]string{"replaced", string(role)}, parts, err)
+	}
+	for _, args := range [][]string{
+		{"controller", "child"},
+		{"controller", "headless", "unknown"},
+		{"reviewer", "child", "unknown"},
+		{"sub-owner", "merger"},
+		{"replaced", "controller"},
+	} {
+		t.Run("refuses/"+strings.Join(args, "/"), func(t *testing.T) {
+			var got bytes.Buffer
+			if err := writeComposedPrompt(&got, args); err == nil || got.Len() != 0 {
+				t.Fatalf("want refusal and no prompt, got %v and %d stdout bytes", err, got.Len())
+			}
+		})
 	}
 }

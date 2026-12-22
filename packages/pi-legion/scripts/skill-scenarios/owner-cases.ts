@@ -162,16 +162,9 @@ export const ARMS: Record<OwnerCasesArm, OwnerCasesArmTexts> = {
 const OWNER_PROMPT_PARTS = [
   "packages/daemon/internal/prompts/roles/architect.md",
   "packages/daemon/internal/prompts/roles/architect-root.md",
-  "packages/daemon/internal/prompts/go/architect.md",
-  "packages/daemon/internal/prompts/go/architect-root.md",
-  "packages/daemon/internal/prompts/go/architect-common.md",
 ] as const;
-/** The texts of an arm in the case's checkout, each a path from the checkout's root: the owner's
- * prompt parts (OWNER_PROMPT_PARTS) and the architect's skill. The arms differ in these texts alone,
- * so the owner's working directory, a checkout of the case's commit, holds the arm's own copy of
- * each, its label's (owner-cases.sh owner_cases_texts): a text the arm leaves out is not there
- * either. A read of one of them is recorded on the run's row (owner-text-reads.ts). */
-export const OWNER_TEXTS = [...OWNER_PROMPT_PARTS, "skills/legion-architect"] as const;
+/** The owner prompt parts the label supplies to an arm's case checkout. */
+export const OWNER_TEXTS = OWNER_PROMPT_PARTS;
 
 /** The question an owner of H or N answers after its plan, word for word from the check. */
 export const QUESTION =

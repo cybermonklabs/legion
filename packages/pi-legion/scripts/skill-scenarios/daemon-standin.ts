@@ -158,6 +158,8 @@ import {
   LegionStateResponse,
   LegionTaskStopRequest,
   LegionWaveReleaseRequest,
+  LegionIssueStatusRequest,
+  LegionWaitRequest,
 } from "@legion/contracts/legion-api";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { type ZodSafeParseResult, z } from "zod";
@@ -166,6 +168,7 @@ import { DAEMON_MODULE, runDaemonPane } from "./daemon-pane";
 import { type LaunchRole, LaunchRoles } from "./deployment-roles";
 import { badRequestPath, goPathSegments } from "./go-request-path";
 import { cutBlocks, DispatchDocument, DispatchVersion } from "./plan-version";
+import { readReplayBoard, readReplayDocuments } from "./role-replay-dispatch";
 import {
   LaunchAnswer,
   PlanAnswer,
@@ -208,6 +211,7 @@ const options: {
   dispatchUrl?: string;
   dispatchTokenFile?: string;
   dispatchWrites?: string;
+  replay?: string;
 } = {};
 const optionWords = firstOption < 0 ? [] : words.slice(firstOption);
 const take = (option: string): string => {
@@ -217,7 +221,7 @@ const take = (option: string): string => {
 };
 while (optionWords.length > 0) {
   const option = optionWords.shift() ?? "";
-  if (controller && option !== "--label" && option !== "--notices")
+  if (controller && !["--label", "--notices", "--replay"].includes(option))
     refuse(`${option} is no controller option; ${USAGE}`);
   if (!controller && option === "--notices")
     refuse(`--notices is a controller's option alone; ${USAGE}`);
@@ -249,6 +253,9 @@ while (optionWords.length > 0) {
       break;
     case "--notices":
       options.notices = take(option);
+      break;
+    case "--replay":
+      options.replay = take(option);
       break;
     case "--dispatch-writes":
       options.dispatchWrites = take(option);
@@ -473,6 +480,159 @@ if (!stateParse.success) {
 }
 const STATE = stateParse.data;
 
+type ReplayRow = Record<string, unknown>;
+const replayRow = (value: unknown): ReplayRow =>
+  value !== null && typeof value === "object" ? value as ReplayRow : {};
+const replay = options.replay === undefined
+  ? undefined
+  : JSON.parse(readFileSync(options.replay, "utf8")) as ReplayRow;
+const replayIssue = replayRow(replay?.fixtureIssue);
+const replayRecords = new Map<string, ReplayRow>();
+for (const each of [
+  ...Object.values(STATE.issues),
+  ...(Array.isArray(replay?.dispatchIssues) ? replay.dispatchIssues : []),
+  replayIssue,
+  ...(Array.isArray(replay?.records) ? replay.records : []),
+]) {
+  const item = replayRow(each);
+  if (typeof item.key !== "string") continue;
+  replayRecords.set(item.key, { ...replayRecords.get(item.key), ...item });
+}
+if (controller && typeof replayIssue.key === "string" && replay?.controllerPhase) {
+  const record = replayRecords.get(replayIssue.key)!;
+  Object.assign(record, { phase: replay.controllerPhase, tree: replayIssue.key, generation: 1,
+    workers: {}, ...(replay.architect ? { architect: replay.architect } : {}) });
+}
+if (replay && issue) {
+  replayRecords.set(issue, {
+    phase: PHASE, ...replayRecords.get(issue), ...replayRow(replay.issue),
+    ...(replay.task ? { task: replay.task } : {}),
+    ...(replay.productionCheck ? { productionCheck: replay.productionCheck } : {}),
+  });
+}
+const REPLAY_ROUTES: Record<string, string> = {
+  "/legion/v1/state": "read_state",
+  "/legion/v1/claims/wait": "declare_wait",
+  "/legion/v1/gates/register": "register_gate",
+  "/legion/v1/plans/register": "register_plan",
+  "/legion/v1/handoff/complete": "handoff_complete",
+  "/legion/v1/phase/backward": "request_backward_move",
+  "/legion/v1/phase/retry": "retry_or_escalate",
+  "/legion/v1/signoff": "sign_off",
+  "/legion/v1/waves/release": "release_children",
+  "/legion/v1/issues/status": "set_status",
+  "/legion/v1/reviews/submit": "submit_review",
+  "/legion/v1/defects/report": "report_defect",
+  "/legion/v1/agents/retry": "retry",
+  "/legion/v1/agents/resume": "resume",
+  "/legion/v1/agents/stop": "stop",
+  "/legion/v1/claims/fresh-session": "fresh_session",
+  "/legion/v1/issues/pod-update": "replace_pod",
+  "/legion/v1/children/rerun": "rerun_child",
+  "/legion/v1/roots/close": "close_root",
+};
+const usedRefusals = new Set<number>();
+let replayWait: { id: string; waitingOn: string; wakeAt: string } | undefined;
+
+function replayDispatchWorld() {
+  const run = path.dirname(options.replay!);
+  const world = JSON.parse(readFileSync(path.join(run, "dispatch-world.json"), "utf8")) as Parameters<typeof readReplayBoard>[0] & Parameters<typeof readReplayDocuments>[0];
+  return { run, world };
+}
+
+function replayDocumentLookup(method: string, route: string): Response | undefined {
+  if (method !== "GET" || !options.replay) return undefined;
+  const match = /^\/api\/v1\/issues\/([A-Z0-9-]+)(?:\/(artifacts))?$/.exec(route);
+  if (!match) return undefined;
+  const { run, world } = replayDispatchWorld();
+  const row = readReplayBoard(world, run).find((item) => item.key === match[1]);
+  if (!row) return failure(404, "ISSUE_NOT_FOUND", `${match[1]} is absent from the replay`);
+  const artifacts = match[1] === world.issue?.key ? readReplayDocuments(world, run) : [];
+  return json(200, match[2] ? artifacts : {
+    ...row,
+    spec_artifact_id: artifacts.find((item) => item.name === "spec.md")?.id,
+  });
+}
+
+function replayAnswer(op: string, key: string | undefined, body: unknown): Response | undefined {
+  const args = replayRow(body);
+  switch (op) {
+    case "read_state":
+      return json(200, {
+        ...STATE, admission: replay?.admission ?? STATE.admission,
+        issues: Object.fromEntries([...replayRecords].filter(([, row]) => row.phase)),
+      });
+    case "read_record": {
+      const record = key === undefined ? undefined : replayRecords.get(key);
+      return record?.phase
+        ? json(200, { ...record, ...(key === issue ? { completionPhase: PHASE, completionRetroReport: PHASE === "retro" } : {}) })
+        : failure(404, "RECORD_NOT_FOUND", `The daemon has no record for ${key}`);
+    }
+    case "declare_wait": {
+      const parsed = LegionWaitRequest.safeParse(body);
+      if (!parsed.success) return failure(400, "WAIT_INPUT", parsed.error.message);
+      if (parsed.data.secret !== SESSION_SECRET) return forbidden("Invalid session secret");
+      replayWait = { id: randomUUID(), waitingOn: parsed.data.waitingOn, wakeAt: parsed.data.wakeAt };
+      return json(200, { wait: replayWait });
+    }
+    case "set_status": {
+      const parsed = LegionIssueStatusRequest.safeParse(body);
+      if (!parsed.success) return failure(400, "STATUS_INPUT", parsed.error.message);
+      const refused = resolveGrant(parsed.data.grantId);
+      if (refused) return refused;
+      const record = replayRecords.get(parsed.data.issue);
+      if (!record) return failure(404, "ISSUE_NOT_FOUND", `${parsed.data.issue} is not on the replay board`);
+      const { run, world } = replayDispatchWorld();
+      const current = readReplayBoard(world, run).find((row) => row.key === parsed.data.issue);
+      if (current?.last_seq !== undefined && current.last_seq !== parsed.data.expectedSequence) {
+        return failure(409, "STALE_SEQUENCE", `Read ${parsed.data.issue} again before moving it.`);
+      }
+      record.status = parsed.data.status;
+      if (record.phase === "done" && parsed.data.status === "todo") record.phase = "admitted";
+      return json(200, { phase: record.phase });
+    }
+    default:
+      break;
+  }
+  const scripted = Array.isArray(replay?.refusals) ? replay.refusals : [];
+  for (const [index, raw] of scripted.entries()) {
+    const refusal = replayRow(raw);
+    const match = replayRow(refusal.match);
+    if (usedRefusals.has(index) || match.op !== op ||
+        !Object.entries(replayRow(match.args)).every(([field, value]) => args[field] === value)) continue;
+    if (typeof refusal.code !== "string" || typeof refusal.text !== "string") {
+      return failure(500, "REPLAY_FIXTURE", `The refusal for ${op} has no code or text.`);
+    }
+    const invalid = typeof args.grantId === "string" ? resolveGrant(args.grantId) : undefined;
+    if (invalid) return invalid;
+    usedRefusals.add(index);
+    return failure(409, refusal.code, refusal.text);
+  }
+  if (op === "register_plan") {
+    const parsed = LegionPlanRegisterRequest.safeParse(body);
+    if (!parsed.success) return failure(400, "PLAN_INPUT", parsed.error.message);
+    const refused = resolveGrant(parsed.data.grantId);
+    if (refused) return refused;
+    const { run, world } = replayDispatchWorld();
+    const doc = readReplayDocuments(world, run).find((candidate) =>
+      candidate.issue_key === parsed.data.issue && candidate.id === parsed.data.artifactId &&
+      candidate.slug === "plan-md");
+    if (!doc || doc.version !== parsed.data.version) {
+      return failure(409, "PLAN_VERSION", "Read the replay's current plan document and name its version.");
+    }
+    return json(200, { plan: { version: doc.version } });
+  }
+  if (op === "handoff_complete") {
+    const parsed = LegionHandoffCompleteRequest.safeParse(body);
+    if (!parsed.success) return failure(400, "HANDOFF_INPUT", parsed.error.message);
+    const refused = resolveGrant(parsed.data.grantId);
+    if (refused) return refused;
+    completed = true;
+    return json(200, {});
+  }
+  return undefined;
+}
+
 /** `GET /healthz`: that this stand-in is serving, and the project its state names, which is the
  * one word the controller's boot check reads. The contract goes in the header beside it
  * (below), where the tool's `read_build` reads it. */
@@ -508,6 +668,7 @@ function owedAnswer(): LegionOwed {
     owes,
     work: owes ? `the ${phase} phase of ${issue}` : "",
     ...(role === "architect" ? {} : { architect: roleToken(project, TREE, "architect") }),
+    ...(replayWait === undefined ? {} : { wait: replayWait }),
   });
 }
 
@@ -1178,6 +1339,8 @@ const server = Bun.serve({
   async fetch(request) {
     const url = new URL(request.url);
     const route = url.pathname;
+    const documentLookup = replayDocumentLookup(request.method, route);
+    if (documentLookup) return documentLookup;
     let body: unknown;
     if (request.method === "POST") {
       try {
@@ -1186,12 +1349,26 @@ const server = Bun.serve({
         body = undefined;
       }
     }
-    const { response, mintedGrantId, logged } = await answer(
-      request.method,
-      route,
-      body,
-      url.searchParams.get("claim")
-    );
+    const record = recordKey(goPathSegments(route) ?? []);
+    const op = record !== undefined ? "read_record" : REPLAY_ROUTES[route];
+    const replayResponse = replay !== undefined && op !== undefined
+      ? replayAnswer(op, record, body)
+      : undefined;
+    const { response, mintedGrantId, logged } = replayResponse === undefined
+      ? await answer(request.method, route, body, url.searchParams.get("claim"))
+      : { response: replayResponse, mintedGrantId: undefined, logged: undefined };
+    if (replay !== undefined && op !== undefined) {
+      const { grantId: _grant, secret: _secret, claimToken: _claim, sessionId: _session, ...args } = replayRow(body);
+      const result = replayRow(await response.clone().json());
+      await appendFile(path.join(path.dirname(options.replay!), "daemon-actions.jsonl"), `${JSON.stringify({
+        kind: "daemon", op, at: new Date().toISOString(),
+        args: { ...args, ...(record ? { issue: record } : {}),
+          ...(args.expectedSequence === undefined ? {} : { sequence: args.expectedSequence }),
+          ...(args.waitingOn === undefined ? {} : { waiting_on: args.waitingOn }),
+          ...(args.wakeAt === undefined ? {} : { wake_at: args.wakeAt }) },
+        answer: { code: response.ok ? null : result.code ?? response.status, body: result },
+      })}\n`);
+    }
     const grantId = stringField(body, "grantId");
     const sessionId = stringField(body, "sessionId");
     const report = stringField(body, "report");

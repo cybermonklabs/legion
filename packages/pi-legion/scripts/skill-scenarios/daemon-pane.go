@@ -36,6 +36,11 @@
 //	                         given, the rig's world, byte for byte as the daemon writes its prompt
 //	                         file. Where the checkout's daemon has no key `roles`, it exits 1 and
 //	                         prints no prompt
+//	prompt <role> <root|child> [approve|comment]
+//	prompt controller <headless|interactive> [overlay|replace]
+//	prompt sub-owner <role>
+//	prompt replaced <role>
+//	                         print only Legion's composed role text, without launch addressing
 package main
 
 import (
@@ -64,7 +69,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-const usage = "usage: daemon-pane phase <role> | pane < request.json | prompt <role> <root|child> <repository> <default branch> [--plan-guidance <file>] | prompt step <prompt_file> <repository> <default branch> [checker|critic]"
+const usage = "usage: daemon-pane phase <role> | pane < request.json | prompt <role> <root|child> <repository> <default branch> [--plan-guidance <file>] | prompt step <prompt_file> <repository> <default branch> [checker|critic]" +
+	" | prompt <role> <root|child> [approve|comment] | prompt controller <headless|interactive> [overlay|replace] | prompt sub-owner <role> | prompt replaced <role>"
 
 func main() {
 	args := os.Args[1:]
@@ -84,6 +90,8 @@ func main() {
 		err = printPrompt(claim.Role(args[1]), args[2] == "root", args[3], args[4], "")
 	case len(args) == 7 && args[0] == "prompt" && (args[2] == "root" || args[2] == "child") && args[5] == "--plan-guidance" && args[6] != "":
 		err = printPrompt(claim.Role(args[1]), args[2] == "root", args[3], args[4], args[6])
+	case (len(args) == 3 || len(args) == 4) && args[0] == "prompt":
+		err = writeComposedPrompt(os.Stdout, args[1:])
 	default:
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
@@ -282,6 +290,69 @@ func printPrompt(role claim.Role, root bool, repo, defaultBranch, guidanceFile s
 		return err
 	}
 	_, err = io.WriteString(os.Stdout, prompt)
+	return err
+}
+
+func writeComposedPrompt(out io.Writer, args []string) error {
+	kind, variant := args[0], args[1]
+	review := prompts.ReviewApprove
+	mode := prompts.Overlay
+	switch kind {
+	case string(claim.RoleController):
+		if variant != "headless" && variant != "interactive" {
+			return fmt.Errorf("controller launch %q: use headless or interactive", variant)
+		}
+		if len(args) == 3 {
+			switch args[2] {
+			case "overlay":
+			case "replace":
+				mode = prompts.Replace
+			default:
+				return fmt.Errorf("controller prompt mode %q: use overlay or replace", args[2])
+			}
+		}
+	case "replaced", string(claim.RoleSubOwner):
+		if len(args) != 2 {
+			return fmt.Errorf("%s takes one role", kind)
+		}
+	default:
+		if variant != "root" && variant != "child" {
+			return fmt.Errorf("issue position %q: use root or child", variant)
+		}
+		if len(args) == 3 {
+			review = prompts.Review(args[2])
+		}
+	}
+
+	stateDir, err := os.MkdirTemp("", "daemon-pane-prompt-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stateDir)
+	composer, err := prompts.NewForReview(stateDir, review)
+	if err != nil {
+		return err
+	}
+
+	var parts prompts.Parts
+	switch kind {
+	case string(claim.RoleController):
+		parts.RolePromptPaths, err = daemon.ControllerPromptPaths(composer, variant == "headless", mode)
+	case "replaced":
+		parts, err = composer.ComposeReplaced(claim.Role(variant))
+	case string(claim.RoleSubOwner):
+		parts, err = composer.ComposeSubOwner(claim.Role(variant))
+	default:
+		parts, err = composer.Compose(claim.Role(kind), variant == "root")
+	}
+	if err != nil {
+		return err
+	}
+	prompt, err := runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: parts.RolePromptPaths})
+	if err != nil {
+		return err
+	}
+	_, err = io.WriteString(out, prompt)
 	return err
 }
 
