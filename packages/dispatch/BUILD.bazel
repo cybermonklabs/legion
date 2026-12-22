@@ -1216,7 +1216,7 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
             "e2e-shard:%d" % group["number"],
             "exclusive-if-local",
             "no-sandbox",
-        ],
+        ] + (["merge-group-excluded"] if group["number"] == 32 else []),
         test = ":e2e_group_command",
         tools = [
             "bun",
