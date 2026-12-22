@@ -154,7 +154,7 @@ func openDocsSeriesTestRunFiles(t *testing.T, r openDocsReport, samples []string
 func openDocsSeriesTestExtract(t *testing.T, lines ...openDocsExtractLine) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "lines.jsonl")
-	openDocsTestWriteExtract(t, path, lines, false)
+	openDocsTestWriteExtract(t, path, lines)
 	return path
 }
 
@@ -581,7 +581,7 @@ func TestOpenDocsSeriesRefusesLinesWithNoCallerForADrive(t *testing.T) {
 	noCaller := openDocsSeriesTestLine("doc-0", "", s.Add(-time.Second), s.Add(20*time.Second))
 	noCaller.Caller = nil
 	extract := filepath.Join(dir, "kept.jsonl")
-	openDocsTestWriteExtract(t, extract, []openDocsExtractLine{noCaller}, false)
+	openDocsTestWriteExtract(t, extract, []openDocsExtractLine{noCaller})
 	stderrText := openDocsSeriesTestFile(t, dir, "dispatch-pod-b.log", []string{
 		`time=2026-12-01T10:00:20Z level=INFO msg="dispatch: request" method=GET route=/ws/doc/{room} path=/ws/doc/doc-0 caller_kind=user status=101 elapsed_ms=21000`,
 	})
@@ -826,7 +826,7 @@ func TestOpenDocsSeriesWritesTheRunForm(t *testing.T) {
 		openDocsSeriesTestLine("doc-1", "opendocs-1-0", sec(20), sec(55)),
 		openDocsSeriesTestLine("doc-2", "opendocs-2-0", sec(65), sec(95)),
 		openDocsSeriesTestLine("doc-9", "person-2", sec(-30), sec(100)),
-	}, false)
+	})
 	files := append(openDocsSeriesTestRunFiles(t, report, samples), "-lines", lines)
 	cgroup := files[1]
 
