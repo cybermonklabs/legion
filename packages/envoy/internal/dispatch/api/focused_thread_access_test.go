@@ -375,3 +375,89 @@ func TestAProjectsDefaultAssigneeReadsItsDocumentsOpenAskByItsID(t *testing.T) {
 	}
 	answersAsWhilePublic(t, "bob's read of the open ask that waits on him as the project's default assignee", ask, public, read())
 }
+
+// TestAPrivateDocumentsAskAnswersItsPartiesWhoDoNotReadItsProjectAsAMissingOne: a private project's
+// document ask answers each of its parties who does not read the project exactly as an ask that
+// does not exist (answerDifferences), read by its id and in the asked person's answer, which writes
+// nothing: every ask is held to its project for such a caller (withinSeenTarget), with no exception
+// for a party. bob, a full member off the project's access list, is each kind of party: the person
+// an ask waits on by name, the project's default assignee whom an ask naming no recipient waits on,
+// and a person whose own thread row holds an ask he replied on (the rows GET /api/v1/me/replies
+// lists). TestARequestForAPrivateProjectsAskAnswersAsAMissingOne holds a caller who is no party the
+// same way.
+func TestAPrivateDocumentsAskAnswersItsPartiesWhoDoNotReadItsProjectAsAMissingOne(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	seedMember(t, rig.database, rig.deps, unlistedPerson, "full", "")
+	send := func(login, method, path string, body any, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		response := dispatchRequest(t, rig.handler, method, path, body, login)
+		if response.Code != want {
+			t.Fatalf("%s %s as %s: status=%d body=%s, want %d", method, path, login, response.Code, response.Body.String(), want)
+		}
+		return response
+	}
+	send(brokerTestPerson, http.MethodPut, "/api/v1/projects/"+privateTestProject+"/default-assignee", map[string]any{"assignee": unlistedPerson}, http.StatusOK)
+	document := createProjectDocument(t, rig.handler, privateTestProject, "Notes that turn private", "# Notes\n\nDesign.\n")
+	documentPath := "/api/v1/artifacts/" + document.ID
+	askID := func(response *httptest.ResponseRecorder) string {
+		return decodeBody[struct {
+			ID string `json:"id"`
+		}](t, response).ID
+	}
+	replied := askID(send(brokerTestPerson, http.MethodPost, documentPath+"/asks", map[string]any{"question": "Ready?"}, http.StatusCreated))
+	send(unlistedPerson, http.MethodPost, documentPath+"/comments", map[string]any{"body": "Not yet.", "ask_id": replied}, http.StatusCreated)
+	send(brokerTestPerson, http.MethodPost, "/api/v1/asks/"+replied+"/answer", map[string]any{"text": "Ready now."}, http.StatusOK)
+	waiting := askID(send(brokerTestPerson, http.MethodPost, documentPath+"/asks", map[string]any{
+		"question": "Ship it?", "asked_of": unlistedPerson,
+	}, http.StatusCreated))
+	defaulted := askID(send(brokerTestPerson, http.MethodPost, documentPath+"/asks", map[string]any{"question": "Merge it?"}, http.StatusCreated))
+	read := func(login, id string) *httptest.ResponseRecorder {
+		return dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/asks/"+id, nil, login)
+	}
+	waits := func(id string) (askedOf *string, waitingOn string) {
+		t.Helper()
+		ask := decodeBody[struct {
+			Ask struct {
+				AskedOf         *string `json:"asked_of"`
+				WaitingOnPerson string  `json:"waiting_on_person"`
+			} `json:"ask"`
+		}](t, send(unlistedPerson, http.MethodGet, "/api/v1/asks/"+id, nil, http.StatusOK)).Ask
+		return ask.AskedOf, ask.WaitingOnPerson
+	}
+	if askedOf, waitingOn := waits(waiting); askedOf == nil || *askedOf != unlistedPerson || waitingOn != unlistedPerson {
+		t.Fatalf("the ask %s names %v and waits on %q, want bob by name", waiting, askedOf, waitingOn)
+	}
+	if askedOf, waitingOn := waits(defaulted); askedOf != nil || waitingOn != unlistedPerson {
+		t.Fatalf("the ask %s names %v and waits on %q, want no recipient and bob by the project's default", defaulted, askedOf, waitingOn)
+	}
+	rig.makePrivate(t)
+	send(unlistedPerson, http.MethodGet, documentPath+"/asks", nil, http.StatusNotFound)
+	if !listsThread(getMyReplies(t, rig.handler, unlistedPerson, "?state=inbox"), replied) {
+		t.Fatalf("bob's Inbox holds no Reply row of the answered ask %s he replied on", replied)
+	}
+
+	missing := uuid.NewString()
+	for _, party := range []struct{ name, ask string }{
+		{"the ask that waits on him by name", waiting},
+		{"the ask that waits on him as the project's default assignee", defaulted},
+		{"the answered ask whose thread row he holds", replied},
+	} {
+		for _, difference := range answerDifferences(read(unlistedPerson, party.ask), read(unlistedPerson, missing), strings.NewReplacer(missing, party.ask)) {
+			t.Errorf("bob's read of %s %s", party.name, difference)
+		}
+	}
+	answer := func(id string) *httptest.ResponseRecorder {
+		return dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/asks/"+id+"/answer", map[string]any{"text": "Ship it."}, unlistedPerson)
+	}
+	for _, difference := range answerDifferences(answer(waiting), answer(missing), strings.NewReplacer(missing, waiting)) {
+		t.Errorf("bob's answer to the ask that waits on him by name %s", difference)
+	}
+	if state := decodeBody[struct {
+		Ask struct {
+			State string `json:"state"`
+		} `json:"ask"`
+	}](t, send(brokerTestPerson, http.MethodGet, "/api/v1/asks/"+waiting, nil, http.StatusOK)).Ask.State; state != "open" {
+		t.Errorf("after bob's answer the ask that waits on him is %q, want it still open", state)
+	}
+}
