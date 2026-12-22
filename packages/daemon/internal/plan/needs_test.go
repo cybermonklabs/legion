@@ -223,8 +223,14 @@ func TestWaitsOfPartsAndAttestersAreCheckedForCycles(t *testing.T) {
 			[]string{"task f last-step pass waits for task f1 finish", "task f1 start waits for task f last-step pass"}},
 		{"a task needs its own part", []Block{fNeedsPart, part("f1", "implementer reviewer")}, "f",
 			[]string{"task f start waits for task f1 last-step pass", "task f1 start waits for task f start"}},
+		// x's reviewer attests x. The finish of f1 waits for that report because
+		// f1 needs x, yielding a cycle that does not go through the start of f1.
 		{"a part needs a task that needs its own task", []Block{f, part("f1", "implementer reviewer", "x"), taskNeeding("x", "f")}, "f",
-			[]string{"task f last-step pass waits for task f1 finish", "task f1 start waits for task x last-step pass", "task x start waits for task f last-step pass"}},
+			[]string{"task f last-step pass waits for task f1 finish",
+				"task f1 finish waits for task x step 2 (reviewer) report",
+				"task x step 2 (reviewer) report waits for task x step 1 (implementer) report",
+				"task x step 1 (implementer) report waits for task x start",
+				"task x start waits for task f last-step pass"}},
 		{"two parts create one set of waits", []Block{f, part("f1", "implementer reviewer", "f"), part("f2", "implementer reviewer", "f")}, "f",
 			[]string{"task f last-step pass waits for task f1 finish", "task f1 start waits for task f last-step pass"}},
 		{"an attester also needs work blocked on the merge", attestation, "f1",

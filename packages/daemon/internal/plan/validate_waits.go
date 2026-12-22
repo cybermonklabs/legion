@@ -177,6 +177,7 @@ func (g *waitGraph) needAndAttestationWaits(tasks []Task, at map[string]int, lin
 			if w.done != w.finish {
 				g.waits(w.done, need.done)
 			}
+			// A task waits for its needs' attesters without becoming a target of those attestations.
 			g.waits(w.buildReports, need.workReports)
 			g.waits(w.workReports, need.workReports)
 		}
@@ -204,6 +205,8 @@ func waitCycleReasons(tasks []Task, roles map[string]RoleDef, partsOnly bool, fo
 		}
 	}
 	var parent []int
+	// Vertex and edge insertion order comes from the plan's slices, not map iteration,
+	// so the same plan gets the same witness when a component has several cycles.
 	for node, event := range g.events {
 		c := component[node]
 		if named[c] || members[c] < 2 || event.kind == waitGroup {
