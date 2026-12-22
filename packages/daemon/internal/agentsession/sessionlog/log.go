@@ -71,6 +71,8 @@ type Log interface {
 	PutAgentDefinition(ctx context.Context, name string, body []byte) (digest string, err error)
 	// AgentDefinition reads the definition stored under digest; ErrNoDefinition for none.
 	AgentDefinition(ctx context.Context, digest string) (name string, body []byte, err error)
+	// MCPServers reads client-supplied servers, including headers only the driver may read.
+	MCPServers(ctx context.Context, sid uuid.UUID) ([]mcpspec.ServerSpec, error)
 	// RegisterExecutor replaces the registration of e.ID and returns a new incarnation,
 	// regardless of e.Incarnation.
 	RegisterExecutor(ctx context.Context, e Executor) (uuid.UUID, error)

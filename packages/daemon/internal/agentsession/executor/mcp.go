@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -49,6 +50,13 @@ func (c *keptClient) ListTools(ctx context.Context, l ListTools) ([]mcpclient.Se
 }
 
 func (e *Executor) ListTools(ctx context.Context, l ListTools) ([]mcpclient.ServerTools, error) {
+	if e.cfg.Logger.Enabled(ctx, slog.LevelDebug) {
+		names := make([]string, 0, len(l.Servers))
+		for _, spec := range l.Servers {
+			names = append(names, spec.Name)
+		}
+		e.cfg.Logger.DebugContext(ctx, "executor MCP ListTools", "session", l.Session, "servers", names)
+	}
 	if err := e.checkMCPWorkdir(l.Workspace); err != nil {
 		return nil, err
 	}
@@ -61,14 +69,11 @@ func (e *Executor) ListTools(ctx context.Context, l ListTools) ([]mcpclient.Serv
 	if err != nil {
 		return nil, err
 	}
-	names := make([]string, 0, len(l.Servers))
 	for _, spec := range l.Servers {
 		if !executorServer(spec) {
 			return nil, fmt.Errorf("MCP server %q cannot run on the executor", spec.Name)
 		}
-		names = append(names, spec.Name)
 	}
-	e.cfg.Logger.Debug("executor MCP ListTools", "session", l.Session, "servers", names)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(e.ctx, cancel)
@@ -93,6 +98,7 @@ func (e *Executor) checkMCPWorkdir(dir string) error {
 
 // The caller holds the session command slot until the call is live in this executor.
 func (e *Executor) runMCP(ctx context.Context, s *session, r Run, path string) error {
+	e.cfg.Logger.DebugContext(ctx, "executor MCP Run", "session", r.Session, "server", r.MCP.Name, "tool", r.Name)
 	if err := e.checkMCPWorkdir(r.Workdir); err != nil {
 		return err
 	}
@@ -134,7 +140,6 @@ func (e *Executor) runMCP(ctx context.Context, s *session, r Run, path string) e
 	go func() {
 		defer e.wg.Done()
 		defer cancel()
-		e.cfg.Logger.Debug("executor MCP Run", "session", r.Session, "server", r.MCP.Name, "tool", r.Name)
 		out, err := e.mcp.Call(callCtx, mcpclient.ConnKey{Server: r.MCP.Name, Workspace: e.cfg.Workdir}, *r.MCP, r.MCPTool, r.Args, *r.Meta)
 		if callCtx.Err() != nil && out.Status == mcpclient.StatusMayHaveRun && e.ctx.Err() == nil {
 			out.Status = string(event.StatusCancelled)

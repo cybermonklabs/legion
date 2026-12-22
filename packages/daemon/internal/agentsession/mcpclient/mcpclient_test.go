@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/hooks"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/mcpclient/testserver"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -794,7 +795,7 @@ func (r *oauthRig) tokens(t *testing.T, role string) TokenStore {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	return NewPGTokenStore(pool)
+	return NewTokenStore(pg.Wrap(pool))
 }
 
 // browse is a person's browser: it opens the authorization URL and follows its redirects, to the

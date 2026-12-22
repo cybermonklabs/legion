@@ -12,8 +12,9 @@ const (
 	TypeHTTP  = "http"
 )
 
-// ServerSpec is one MCP server of a session's extensions. An HTTP server can carry credentials in
-// Headers. A stdio server is started from Command and gets only Env in its environment.
+// ServerSpec is one MCP server of a session's extensions. Type is TypeStdio for a server started
+// from Command, TypeHTTP for one at URL. A stdio server gets exactly Env as its environment.
+// Auth applies to an http server only.
 type ServerSpec struct {
 	Name, Type      string
 	Command         string
@@ -30,7 +31,12 @@ type ServerSpec struct {
 	CallTimeout     time.Duration
 }
 
-// OAuthSpec names a pre-registered client. CallbackPort is 0 when the login can bind any free port.
+// OAuthSpec is the pre-registered client an http server's OAuth authorization uses: the
+// authorization code flow with PKCE for Auth oauth, the client credentials grant for Auth
+// client_credentials (which needs ClientSecretFile). Scopes, when set, replace the scopes the
+// server's metadata suggests; Resource, when set, must be the resource the server's protected
+// resource metadata names, so a token is never obtained for another one. CallbackPort is the
+// loopback port `legion harness mcp login` waits on, 0 for any free port.
 type OAuthSpec struct {
 	ClientID         string
 	ClientSecretFile string

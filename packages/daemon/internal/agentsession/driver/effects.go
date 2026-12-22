@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
@@ -117,7 +118,10 @@ func (s *session) planCall(item event.Item) event.ToolPlanned {
 			return plan
 		}
 	}
-	plan, _ := s.d.tools.Plan(item.CallID, item.Name, json.RawMessage(item.Arguments), s.allowed)
+	plan, err := s.d.tools.Plan(item.CallID, item.Name, json.RawMessage(item.Arguments), s.allowed)
+	if err == nil {
+		plan.EndsTurn = plan.EndsTurn || slices.Contains(s.def.EndsTurn, item.Name)
+	}
 	return plan
 }
 

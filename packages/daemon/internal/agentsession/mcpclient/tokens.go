@@ -7,7 +7,6 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -36,12 +35,7 @@ type TokenStore interface {
 // ErrNoToken is Refresh's and RefreshRejected's answer for a key that holds no token.
 var ErrNoToken = errors.New("mcpclient: no token stored")
 
-// NewPGTokenStore is a TokenStore on the harness database's table mcp_tokens, which only the
-// driver's login may read and write.
-func NewPGTokenStore(pool *pgxpool.Pool) TokenStore {
-	return &pgTokens{pool: pg.Wrap(pool)}
-}
-
+// NewTokenStore uses the harness database's mcp_tokens table, which only the driver may read and write.
 func NewTokenStore(pool *pg.Pool) TokenStore { return &pgTokens{pool: pool} }
 
 type pgTokens struct {

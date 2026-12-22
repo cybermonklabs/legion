@@ -191,7 +191,7 @@ func parseServer(src hooks.Source, name string, raw json.RawMessage) (ServerSpec
 	return s, refused
 }
 
-// problems is every reason the harness cannot run s as it stands.
+// serverProblems is every reason the harness cannot run s as it stands.
 func serverProblems(s ServerSpec) []string {
 	var p []string
 	switch s.Type {

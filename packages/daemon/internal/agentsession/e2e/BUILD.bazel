@@ -229,3 +229,19 @@ go_control_test(
     library = "//packages/daemon/cmd/legion:legion_lib",
     patch = "controls/driver-tool-user-skips-start-check.patch",
 )
+
+# keep
+go_control_test(
+    name = "control_e2e_driver_ignores_mcp_ends_turn_wildcard",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/driver-ignores-mcp-ends-turn-wildcard.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_driver_sends_http_mcp_to_executor",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/driver-sends-http-mcp-to-executor.patch",
+)

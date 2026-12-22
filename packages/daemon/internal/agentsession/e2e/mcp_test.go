@@ -202,6 +202,20 @@ func TestMCPPlacement(t *testing.T) {
 	c := r.dial()
 	sid := r.session(c)
 	c.prompt(sid, "e2e-mcp-echo", "").wait(t, 15*time.Second)
+	log, err := os.ReadFile(r.proc("executor").log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(log), "\n") {
+		if strings.Contains(line, "executor MCP ") && strings.Contains(line, "http") {
+			t.Fatalf("executor received the driver's HTTP server: %s", line)
+		}
+	}
+	for _, command := range []string{"executor MCP ListTools", "executor MCP Run"} {
+		if !bytes.Contains(log, []byte(command)) {
+			t.Fatalf("did not observe %s in the executor log", command)
+		}
+	}
 	sid = openMCP(t, r, c, "")
 	c.prompt(sid, "e2e-mcp-stdio", "").wait(t, 15*time.Second)
 	lines := mcpLines(t, stdio, testserver.KindStarted)
@@ -211,20 +225,58 @@ func TestMCPPlacement(t *testing.T) {
 	if got := mcpLines(t, remote, testserver.KindCall); len(got) != 1 {
 		t.Fatalf("HTTP MCP calls: %+v", got)
 	}
-	log, err := os.ReadFile(r.proc("executor").log)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, command := range []string{"executor MCP ListTools", "executor MCP Run"} {
-		if !bytes.Contains(log, []byte(command)) {
-			t.Fatalf("did not observe %s in the executor log", command)
+	t.Run("explicit_driver_placement", func(t *testing.T) {
+		r := newRig(t, apart)
+		record := filepath.Join(r.dir, "driver-mcp.jsonl")
+		r.harnessConfig = r.file("mcp.yaml", fmt.Sprintf(`harness:
+  extensions:
+    mcp_servers:
+      stdio:
+        command: %q
+        args: ["--record", %q, "--tools", "echo"]
+        legionPlacement: driver
+`, binary(t, "mcptestserver"), record))
+		r.start("executor")
+		driver := r.spawnCommand("driver", r.dir, r.args("driver"))
+		r.start("gateway")
+		c := r.dial()
+		withWorkspace := r.session(c)
+		withoutWorkspace := openMCP(t, r, c, "")
+		for _, sid := range []uuid.UUID{withWorkspace, withoutWorkspace} {
+			c.prompt(sid, "e2e-mcp-stdio", "").wait(t, 15*time.Second)
 		}
-	}
-	for _, line := range strings.Split(string(log), "\n") {
-		if strings.Contains(line, "executor MCP ") &&
-			(strings.Contains(line, "servers=[http") || strings.Contains(line, " http]") || strings.Contains(line, "server=http") || strings.Contains(line, "mcp__http__")) {
-			t.Fatalf("executor received the driver's HTTP server: %s", line)
+		starts := mcpLines(t, record, testserver.KindStarted)
+		if len(starts) != 1 || starts[0].PPID != driver.pid() || starts[0].Cwd != r.dir {
+			t.Fatalf("the explicitly driver-placed MCP server must share one process in the driver's working directory: %+v", starts)
 		}
+		calls := mcpLines(t, record, testserver.KindCall)
+		for _, sid := range []uuid.UUID{withWorkspace, withoutWorkspace} {
+			if !slices.ContainsFunc(calls, func(l testserver.Line) bool { return l.Meta[legionacp.KeySessionID] == sid.String() }) {
+				t.Fatalf("the driver-placed MCP server did not serve %s", sid)
+			}
+		}
+	})
+}
+
+func TestMCPDefinitionEndsTurn(t *testing.T) {
+	r := newRig(t, together)
+	r.mcpConfig("echo", nil)
+	r.file("agents/worker.md", "---\nname: worker\nmodel: mock/mock-model\nends_turn: [BASH, 'mcp__stdio__*']\n---\nRun the scenario.\n")
+	r.startAll()
+	c := r.dial()
+	for _, tc := range []struct{ rule, tool string }{{"mcp-stdio", "mcp__stdio__echo"}, {"tools", "bash"}} {
+		t.Run(tc.rule, func(t *testing.T) {
+			sid := r.session(c)
+			c.prompt(sid, "e2e-"+tc.rule, "").wait(t, 15*time.Second)
+			evs := r.events(sid)
+			call := mcpPlan(t, evs, tc.tool)
+			_, result, ok := resultOf(t, evs, call)
+			end := r.waitTurnEnd(sid, 1)
+			if !ok || result.Status != event.StatusOK || end.Code != event.CodeDone || end.EndedBy != call {
+				t.Fatalf("tool %s did not end the turn after its result: status=%s code=%s ended_by=%s", tc.tool, result.Status, end.Code, end.EndedBy)
+			}
+			mcpRequests(t, r, tc.rule, 1)
+		})
 	}
 }
 

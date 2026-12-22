@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/google/uuid"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -37,15 +36,9 @@ func WithMCP(manager *mcpclient.Manager) Option {
 }
 
 func (s *session) loadMCPServers() error {
-	reader, ok := s.log().(interface {
-		MCPServers(context.Context, uuid.UUID) ([]mcpclient.ServerSpec, error)
-	})
-	if !ok {
-		return nil
-	}
 	// ACP starts roots. Children and forks inherit those servers subject to their narrower tool lists.
 	var err error
-	s.clientServers, err = reader.MCPServers(s.ctx(), s.head.Spec.Root)
+	s.clientServers, err = s.log().MCPServers(s.ctx(), s.head.Spec.Root)
 	return err
 }
 
@@ -68,9 +61,6 @@ func (s *session) serverPlacement(spec mcpclient.ServerSpec) event.Placement {
 
 func (s *session) mcpKey(spec mcpclient.ServerSpec) mcpclient.ConnKey {
 	key := mcpclient.ConnKey{Server: spec.Name}
-	if spec.Type == mcpclient.TypeStdio && s.workspace != nil {
-		key.Workspace = s.workspace.Dir
-	}
 	if spec.Auth == mcpclient.AuthSession || spec.Source.Kind == mcpclient.SourceClient {
 		key.Session = s.id
 	}

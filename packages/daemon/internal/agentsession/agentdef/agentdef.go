@@ -185,19 +185,12 @@ func parse(data []byte, inheritModels bool) (Definition, error) {
 		Prompt:      string(body),
 		Hooks:       fm.Hooks,
 		MCPServers:  fm.MCPServers,
-		EndsTurn:    dedupe(fm.EndsTurn),
+		EndsTurn:    toolNames(fm.EndsTurn),
 		Bundles:     fm.Bundles,
 		Raw:         data,
 	}
 	if fm.Tools != nil {
-		tools := make([]string, len(*fm.Tools))
-		for i, name := range *fm.Tools {
-			if !strings.HasPrefix(name, "mcp__") {
-				name = strings.ToLower(name)
-			}
-			tools[i] = name
-		}
-		def.Tools = dedupe(tools)
+		def.Tools = toolNames(*fm.Tools)
 	}
 	if len(def.Models) == 0 && !inheritModels {
 		return Definition{}, errors.New("the definition names no model: the harness uses only a model its definition lists")
@@ -219,6 +212,17 @@ func parse(data []byte, inheritModels bool) (Definition, error) {
 		}
 	}
 	return def, nil
+}
+
+func toolNames(names []string) []string {
+	tools := make([]string, len(names))
+	for i, name := range names {
+		if !strings.HasPrefix(name, "mcp__") {
+			name = strings.ToLower(name)
+		}
+		tools[i] = name
+	}
+	return dedupe(tools)
 }
 
 func dedupe(in []string) []string {
