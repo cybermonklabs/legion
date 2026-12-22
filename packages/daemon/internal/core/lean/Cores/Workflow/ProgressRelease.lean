@@ -135,12 +135,15 @@ theorem completedRow_completed (s : State) («at» : Core.Time) (r : Report) :
 
 /-- **M3**: the worker's report of the open run, where rule 17 takes it (`Taken`), is the core's answer from rule 17 on
 (`report_afterTaken`: `afterTaken` starts from `takenSt`, which writes `completedRow` into the rows and closes the run's
-owe as advanced), some stepping rule 17 reaches (`report_taken`), and meets R9 read from doc.go, the settle read
-through `settle_moves` (`valid_report_advances_rule_settle`); the row it writes is completed at the report's time, so
-not at 0 where that time is not 0. -/
+owe as advanced), its attestations settled, then the `answered` close of the round episode it answered, if any
+(`closeAnswered`, S3's Go c2101c3a `core/workflow/step.go:293-299`); some stepping rule 17 reaches (`report_taken`); and
+meets R9 read from doc.go, the settle read through `settle_moves` (`valid_report_advances_rule_settle`); the row it
+writes is completed at the report's time, so not at 0 where that time is not 0. Restated for c2101c3a (old form: the
+first conjunct `step s (NewReport «at» r) = report.settleStep (afterTaken s «at» r)`), which a reviewer's completion
+whose task held a round episode makes false (`Faults/RoundCloseRouted.lean`). -/
 theorem report_releases (s : State) (t : Task) («at» : Core.Time) (r : Report) (_hown : ReportOwed s t)
     (hT : Taken s r) :
-    step s (NewReport «at» r) = report.settleStep (afterTaken s «at» r) ∧
+    step s (NewReport «at» r) = closeAnswered s «at» r (settleAttestations (afterTaken s «at» r)) ∧
       Finishes s «at» r (step s (NewReport «at» r)) ∧
       ValidReportAdvancesRuleSettleOn (step s (NewReport «at» r)) s «at» r ∧
       (completedRow s «at» r).completed = «at» ∧ («at» ≠ 0 → (completedRow s «at» r).completed ≠ 0) ∧
@@ -530,12 +533,13 @@ theorem pullRequestElsewhere_releases (s : State) (i : Nat) («at» : Core.Time)
         exact endingOf_task _ _ _ _ _
 
 /-- **M7, the review round**: the reviewer's next report of the open run, where rule 17 takes it, is decided as M3
-decides it (`report_releases`): its round is judged again on the row it completes. `NoticeOwed` has no round case on
-#10082, whose runner drops the round effect: a review idle with its report taken is the SHARED stall
+decides it (`report_releases`): its round is judged again on the row it completes, and since S3's Go c2101c3a the
+episode it answers closes last (`closeAnswered`; old form: `report.settleStep (afterTaken s «at» r)`). `NoticeOwed` has
+no round case on #10082, whose runner drops the round effect: a review idle with its report taken is the SHARED stall
 `Close.ReviewRoundOpen` (row "Review round"). -/
 theorem reviewRound_releases (s : State) (t : Task) («at» : Core.Time) (r : Report) (_hrev : phaseAt t = Reviewing)
     (hT : Taken s r) :
-    step s (NewReport «at» r) = report.settleStep (afterTaken s «at» r) ∧
+    step s (NewReport «at» r) = closeAnswered s «at» r (settleAttestations (afterTaken s «at» r)) ∧
       Finishes s «at» r (step s (NewReport «at» r)) ∧
       ValidReportAdvancesRuleSettleOn (step s (NewReport «at» r)) s «at» r := by
   rw [step_report]

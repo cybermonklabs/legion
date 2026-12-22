@@ -210,7 +210,10 @@ theorem runOver_iff (s : State) (r : OpenRun) (starting : Option StartPlace) :
 /-- A settle with no start keeps the run of the first stale step of a task that stands at its merge (S3; INFRA-3570 spec
 R13: that step runs again in place there; Go `settle.go`'s `runOver` at CoreDeletions-2's fa84a527, `rerunsAt`): a run
 of the state's generation and no retro run, the tree not lingering, whose task runs that step again in place
-(`RerunsAt`) is not over. -/
+(`RerunsAt`) is not over. Since S3's Go c2101c3a the loader no longer marks the run of an ordinary stale step
+`retroOpen` (`corerun/workflowcore/settle_inputs.go:52-58`, `rerunOpen` deleted), so this clause alone keeps that run,
+and a lingering tree whose merge cannot land ends it (`LeftItsStep`; Go `TestSettleEndsOrdinaryRerunWhenMergeCannotLand`;
+`Faults/RerunRunMarked.lean`). The copy's `runOver` is unchanged, and no statement here reads the loader's marking. -/
 def RerunRunKept (over : State → OpenRun → Option StartPlace → Bool) : Prop :=
   ∀ (s : State) (r : OpenRun) (t : Task), r.retroOpen = false → r.generation = s.generation → s.lingers = false →
     taskWithId s r.task = some t → RerunsAt t r.place → over s r none = false

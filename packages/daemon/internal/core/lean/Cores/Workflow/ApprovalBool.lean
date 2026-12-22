@@ -967,7 +967,12 @@ theorem roundEvent_review (s : State) (t : Core.Time) (p : PullRequestEvent) (hc
     cases found
     · left
       simp only [Bool.not_false, ↓reduceIte, Id.run, id_pure, id_run]
-      exact ⟨Or.inl rfl, trivial⟩
+      first
+        | exact ⟨Or.inl rfl, rfl⟩
+        | exact ⟨Or.inl trivial, trivial⟩
+        | exact ⟨Or.inl rfl, trivial⟩
+        | exact ⟨Or.inl trivial, rfl⟩
+        | simp
     · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Id.run, id_pure, id_bind, id_run, hc, hxb,
         roundOnly_review, beq_self_eq_true, Bool.true_or, Bool.true_and, hib, Bool.and_false]
       by_cases hr : (roundStands (s.tasks.getD ti default) || roundHeld (s.tasks.getD ti default)) = true
@@ -976,14 +981,20 @@ theorem roundEvent_review (s : State) (t : Core.Time) (p : PullRequestEvent) (hc
           cases roundStands (s.tasks.getD ti default) <;> cases roundHeld (s.tasks.getD ti default) <;> simp
         simp only [hn, Bool.false_eq_true, ↓reduceIte]
         right
-        refine ⟨rfl, by unfold RoundReached; rw [hti]; exact hr, _, rfl, fun A h => ?_⟩
+        refine ⟨by first | trivial | rfl, by unfold RoundReached; rw [hti]; exact hr, _, rfl, fun A h => ?_⟩
         exact ak_ite h (Ak.roundAfter h)
       · have hn : (!roundStands (s.tasks.getD ti default) && !roundHeld (s.tasks.getD ti default)) = true := by
           revert hr
           cases roundStands (s.tasks.getD ti default) <;> cases roundHeld (s.tasks.getD ti default) <;> simp
         simp only [hn, ↓reduceIte]
         left
-        exact ⟨Or.inr (by unfold RoundReached; rw [hti]; exact hr), rfl⟩
+        have hR : ¬ RoundReached s p := by unfold RoundReached; rw [hti]; exact hr
+        first
+          | exact ⟨Or.inr hR, rfl⟩
+          | exact ⟨Or.inr hR, trivial⟩
+          | exact ⟨hR, rfl⟩
+          | exact ⟨hR, trivial⟩
+          | simp [hR]
 
 theorem pullRequestStep_review (s : State) (t : Core.Time) (p : PullRequestEvent) (hc : p.cause = CauseReview) :
     ∃ A', KeptAs ⟨A', s.pullRequest.mergerTold, s.tasks.map (·.line)⟩ (pullRequestStep s t p) ∧

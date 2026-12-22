@@ -1755,7 +1755,7 @@ def rejoinedFrom (X : Stepping) (k : Nat) : Stepping :=
   let R : List Effect := if T.round != 0 then
       [{ (default : Effect) with
           id := L + 1, kind := EffectMoot,
-          moot := { kind := "round", subject := roundSubject X.s.issue T.id, episode := T.round,
+          moot := { kind := ObligationRound, subject := roundSubject X.s.issue T.id, episode := T.round,
                     by_ := Core.NoLongerWanted } }]
     else []
   let L' := if T.round != 0 then L + 1 else L

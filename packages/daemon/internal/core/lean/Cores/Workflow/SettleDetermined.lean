@@ -16,9 +16,10 @@ These read the settle's pass; `ReportRuleSettle.settleRepeatsTo_iff` fixes the r
 or the tree lingers, the relation names its output, the input.
 Elsewhere the chain of the pass's steps (`SettleAttest.SettleChain`) names it, each part whole: it starts from the
 rounds whole (`RoundsWrite`, which the copy's finish is, `finishAttested_eq`); a rejoin is `rejoinedFrom`; a move
-starts from the pass recorded (`passedFrom`) and leaves its whole output at the input's time (`MovesFrom`: past the
-last place an `EntryOutput` whose task's state reads the input's Attests, else the whole `Entry`); a held move is the
-gate read, then the wait (`HeldMove`); any other task is left (`chain_determines`).
+starts from the pass recorded (`passedFrom`), binds a review step's approval there (`bindFrom`, since S3's Go
+c2101c3a), and leaves its whole output at the input's time (`MovesFrom`: past the last place an `EntryOutput` whose
+task's state reads the input's Attests, else the whole `Entry`); a held move is the gate read, then the wait
+(`HeldMove`); any other task is left (`chain_determines`).
 
 ## The relation before the restatement, kept as a record
 
@@ -49,6 +50,14 @@ OpenChildren, ChildrenWait, PullRequest and CloseHeld, which the stepping `passe
 move tied the output's time to the input's; `MovedStep` now keeps it. The old `RoundsWrite` (now `RoundsFrame`, a
 frame) and `AttestFrame` admitted tells and reads the rule does not ask for; `RoundsWrite` is now the rounds whole and
 `HeldMove` the gate read whole.
+
+Since S3's Go c2101c3a a settle that moves a review step on an approval first binds it (`EffectBindApproval`; Go
+`core/workflow/attest.go:1095-1107`, `step.go:344-346`), so a move starts from the stepping before it with that bind
+(`bindFrom`), in the old relation as in the new: `OldMovedOn` and `OldMovedStep` read `OldMovesFrom` from
+`bindFrom B T (settleHead st X T) …` of the `B` they choose, as `MovedOn` and `MovedStep` read `MovesFrom` from that of
+`passedFrom X k`. Before c2101c3a both read the move from `B` itself, which no move that binds meets
+(`Faults/ApprovalUnbound.lean`, `Faults/SettleBindsTaskPull.lean`); a move that binds nothing reads as before
+(`bindFrom_unbound`).
 -/
 
 namespace Workflow.SettleDetermined
@@ -128,14 +137,18 @@ def OldMovesFrom (B : Stepping) (i : Nat) (c : Handoff) (ended : Notice) (w : St
   (¬ T.«at» + 1 > Int64.ofNat T.line.length →
     Entry L i { T with «at» := T.«at» + 1 } false c "" ended tail s' effs)
 
-/-- `MovedOn` before the restatement: the stepping `B` the move starts from was any that `AttestFrame` allows. -/
+/-- `MovedOn` before the restatement: the stepping `B` the move starts from was any that `AttestFrame` allows. Since
+S3's Go c2101c3a the move starts from `B` once the approval it binds is bound (`bindFrom`, as `MovedOn` reads it).
+Restated (old form: `OldMovesFrom B k …`), false of every move that binds an approval (`Faults/ApprovalUnbound.lean`,
+`Faults/SettleBindsTaskPull.lean`). -/
 def OldMovedOn (st : Stepping) (k : Nat) (outT : Task) (outEffs : List Effect) : Prop :=
   let X := settleAt st k
   let T := st.s.tasks.getD k default
   let step := (stepAt T T.«at»).1
   let ending := endingOf X.s T step.phase (stepRow st.s T) (entryRun X.s.runs T.id T.«at» step.role).1
   ∃ B s' effs, X.s.tasks.getD k default = T ∧ AttestFrame X B ∧ B.s.tasks.getD k default = { T with wait := "" } ∧
-    OldMovesFrom B k (rowHandoff step.phase (stepRow st.s T)) ending.1 ending.2 s' effs ∧
+    OldMovesFrom (bindFrom B T (settleHead st X T) (workedEnd ending.2) (settlePull X T)) k
+      (rowHandoff step.phase (stepRow st.s T)) ending.1 ending.2 s' effs ∧
     (∃ l, outEffs = effs ++ l) ∧ DoneOrSame (s'.tasks.getD k default) outT
 
 /-- `HeldMove` before the restatement: the rounds' frame and the tasks the rounds leave, then the task waiting (the
@@ -143,14 +156,18 @@ wait withdraws the starts still owed at its place, LEGION 2026-12-16 17:05Z, so 
 def OldHeldMove (X : Stepping) (k : Nat) (Y : Stepping) : Prop :=
   ∃ M, RoundsFrame X M ∧ M.s.tasks = finishedTasks X.s ∧ Y = waitAttestation M k
 
-/-- `MovedStep` before the restatement: a move's `B` chosen, its time free, its held move a frame. -/
+/-- `MovedStep` before the restatement: a move's `B` chosen, its time free, its held move a frame. Since S3's Go c2101c3a
+the move starts from `B` once the approval it binds is bound (`bindFrom`, as `MovedStep` reads it). Restated (old form:
+`OldMovesFrom B k …`), false of every move that binds an approval (`Faults/ApprovalUnbound.lean`,
+`Faults/SettleBindsTaskPull.lean`). -/
 def OldMovedStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
   let T := st.s.tasks.getD k default
   let step := (stepAt T T.«at»).1
   let ending := endingOf X.s T step.phase (stepRow st.s T) (entryRun X.s.runs T.id T.«at» step.role).1
   ((¬ GateRead T ∨ GateOpensAt X k) →
     ∃ B, AttestFrame X B ∧ B.s.tasks.getD k default = { T with wait := "" } ∧
-      OldMovesFrom B k (rowHandoff step.phase (stepRow st.s T)) ending.1 ending.2 Y.s Y.effects) ∧
+      OldMovesFrom (bindFrom B T (settleHead st X T) (workedEnd ending.2) (settlePull X T)) k
+        (rowHandoff step.phase (stepRow st.s T)) ending.1 ending.2 Y.s Y.effects) ∧
   (GateRead T → ¬ GateOpensAt X k →
     (∃ M, AttestFrame X M ∧ Y = waitAttestation M k) ∧ (Y.s.tasks.getD k default).wait = WaitAttestation ∧
       (Y.s.tasks.getD k default).state ≠ TaskPassed ∧ OldHeldMove X k Y)
@@ -243,7 +260,8 @@ theorem oldMovedStep_of {st : Stepping} {k : Nat} {X Y : Stepping} (h : MovedSte
   dsimp only at h ⊢
   refine ⟨fun g => ?_, fun g1 g2 => ?_⟩
   · obtain ⟨h1, h2, -, h4⟩ := h.1 g
-    exact ⟨passedFrom X k, h1, h2, oldMovesFrom_of h4 ((passedFrom_attests X k).trans hX)⟩
+    exact ⟨passedFrom X k, h1, h2,
+      oldMovesFrom_of h4 ((bindFrom_attests _ _ _ _ _).trans ((passedFrom_attests X k).trans hX))⟩
   · obtain ⟨h1, h2, h3, h4⟩ := h.2 g1 g2
     exact ⟨h1, h2, h3, oldHeld_of h4⟩
 
@@ -313,7 +331,7 @@ theorem step_attests {st : Stepping} {k : Nat} {X Y : Stepping} (h : SettleStep 
       dsimp only at hM
       by_cases hg : ¬ GateRead (st.s.tasks.getD k default) ∨ GateOpensAt X k
       · obtain ⟨-, -, -, m⟩ := hM.1 hg
-        exact (movesFrom_attests m).trans (passedFrom_attests X k)
+        exact ((movesFrom_attests m).trans (bindFrom_attests _ _ _ _ _)).trans (passedFrom_attests X k)
       · have hg1 : GateRead (st.s.tasks.getD k default) := Decidable.byContradiction fun h => hg (Or.inl h)
         have hg2 : ¬ GateOpensAt X k := fun h => hg (Or.inr h)
         have e : Y = waitAttestation (gateRead X k) k := (hM.2 hg1 hg2).2.2.2
@@ -336,7 +354,8 @@ theorem oldMovedOn_of {st : Stepping} {k : Nat} {outT : Task} {effs : List Effec
     OldMovedOn st k outT effs := by
   obtain ⟨s', effs', h1, h2, h3, h4, h5, h6⟩ := h
   exact ⟨passedFrom (settleAt st k) k, s', effs', h1, h2, h3,
-    oldMovesFrom_of h4 ((passedFrom_attests _ k).trans (settleAt_attests st k)), h5, h6⟩
+    oldMovesFrom_of h4 ((bindFrom_attests _ _ _ _ _).trans ((passedFrom_attests _ k).trans (settleAt_attests st k))),
+    h5, h6⟩
 
 theorem oldRule_of {st : Stepping} {j : Nat} {outT : Task} {m : List Effect} (h : AttestRule st j outT m) :
     OldAttestRule st j outT m := by
@@ -398,12 +417,23 @@ def OneMove (st : Stepping) : Prop :=
 
 instance (st : Stepping) : Decidable (OneMove st) := by unfold OneMove; infer_instance
 
+/-- Where a task's move binds nothing (`settleHead` empty: no review step moved on an approval), the stepping it moves
+from once bound is that stepping (`bindFrom_empty`). -/
+theorem bindFrom_unbound {st B : Stepping} {k : Nat} {w : StepRecord}
+    (hH : settleHead st (settleAt st k) (st.s.tasks.getD k default) = "") :
+    bindFrom B (st.s.tasks.getD k default) (settleHead st (settleAt st k) (st.s.tasks.getD k default)) w
+      (settlePull (settleAt st k) (st.s.tasks.getD k default)) = B := by
+  rw [hH, bindFrom_empty]
+
 /-- On such an input, an output is in the old relation where its task's move starts from a stepping `B` that
-`AttestFrame` allows, the move from `B` meets `OldMovesFrom`, the output keeps the applied keys, `MovedAt` and the task
-ids, and its effects end the task's step. -/
+`AttestFrame` allows, the move from `B` once its approval is bound (`bindFrom`, since S3's Go c2101c3a) meets
+`OldMovesFrom`, the output keeps the applied keys, `MovedAt` and the task ids, and its effects end the task's step. -/
 theorem one_move {st A B : Stepping} (hO : OneMove st) (hAF : AttestFrame (settleAt st 0) B)
     (hB : B.s.tasks.getD 0 default = { st.s.tasks.getD 0 default with wait := "" })
-    (hMF : OldMovesFrom B 0 (carried0 st) (ending0 st).1 (ending0 st).2 A.s A.effects)
+    (hMF : OldMovesFrom (bindFrom B (st.s.tasks.getD 0 default)
+        (settleHead st (settleAt st 0) (st.s.tasks.getD 0 default)) (workedEnd (ending0 st).2)
+        (settlePull (settleAt st 0) (st.s.tasks.getD 0 default)))
+      0 (carried0 st) (ending0 st).1 (ending0 st).2 A.s A.effects)
     (happ : A.s.applied = st.s.applied) (hmv : A.s.movedAt = st.s.movedAt)
     (hids : A.s.tasks.map (·.id) = st.s.tasks.map (·.id))
     (hends : EndsStep st.s (st.s.tasks.getD 0 default) A.effects) :
@@ -551,7 +581,9 @@ theorem solo_ends : EndsStep soloCase.s soloTask [endStepOf (workedEnd (ending0 
 /-- Each output of the shape `SoloShape` is in the relation `settle_moves` stated before the restatement. -/
 theorem solo_moves {A : Stepping} {b : Bool} {extra : List Effect} (h : SoloShape A b extra) :
     OldMovesBody soloCase A :=
-  one_move (by decide +kernel) (solo_frame h) rfl (solo_movesFrom h) h.2.2.1 h.2.2.2.1
+  one_move (by decide +kernel) (solo_frame h) rfl
+    (by rw [bindFrom_unbound (st := soloCase) (k := 0) (by decide +kernel)]; exact solo_movesFrom h)
+    h.2.2.1 h.2.2.2.1
     (by rw [h.2.2.2.2.1]; cases b <;> decide +kernel)
     (endsStep_unId h.2.2.2.2.2.2 (endsStep_append _ solo_ends))
 
@@ -947,7 +979,9 @@ theorem retro_movesFrom :
 
 theorem retro_settled : OldSettled retroCase holdOut :=
   ⟨by decide +kernel,
-    one_move (by decide +kernel) retro_frame rfl retro_movesFrom (by decide +kernel) (by decide +kernel)
+    one_move (by decide +kernel) retro_frame rfl
+      (by rw [bindFrom_unbound (st := retroCase) (k := 0) (by decide +kernel)]; exact retro_movesFrom)
+      (by decide +kernel) (by decide +kernel)
       (by decide +kernel) (by decide +kernel)⟩
 
 /-- Runs and Owed: doc.go:94-98 and 106-107. Entering the retro keeps a run of its role and claim at a new entry,

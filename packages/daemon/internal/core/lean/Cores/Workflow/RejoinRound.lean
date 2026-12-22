@@ -63,7 +63,8 @@ theorem rejoin_rows (st : Stepping) (ti : Nat) (hi : implements (st.s.tasks.getD
 
 theorem decisionHeld_default : decisionHeld default = false := by decide
 
-/-- No linked pull request holds a decision after `withoutLinkedDecisions`. -/
+/-- No linked pull request holds a decision after `withoutLinkedDecisions` (since S3's Go c2101c3a it clears the list
+where any decision mark stands, not only a held decision: `Faults/LinkedMarksKept.lean`). -/
 theorem withoutLinkedDecisions_holds_none (linked : List PullRequest) :
     ∀ pr ∈ withoutLinkedDecisions linked, decisionHeld pr.decision = false := by
   intro pr hpr
@@ -71,7 +72,10 @@ theorem withoutLinkedDecisions_holds_none (linked : List PullRequest) :
   split at hpr
   · rename_i h
     simp only [Bool.not_eq_true', List.any_eq_false] at h
-    simpa using h pr hpr
+    have hx := h pr hpr
+    cases hd : decisionHeld pr.decision
+    · rfl
+    · exact absurd (by simp [hd]) hx
   · obtain ⟨q, -, rfl⟩ := List.mem_map.1 hpr
     exact decisionHeld_default
 

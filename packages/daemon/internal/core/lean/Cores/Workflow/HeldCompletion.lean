@@ -355,6 +355,13 @@ theorem taskIndex_named {s : State} {p : PullRequestEvent} {ti : Nat}
   unfold PullRequestRules.namedTask at hn
   rw [hn]
 
+/-- Where the task's round stands or is held, `roundEvent`'s guard for a review or a fact only the round reads (Go
+`core/workflow/approval.go:621-623` at c2101c3a) does not skip it. -/
+theorem reached_guard {u : Task} (h : (roundStands u || roundHeld u) = true) :
+    (!roundStands u && !roundHeld u) = false := by
+  revert h
+  cases roundStands u <;> cases roundHeld u <;> decide
+
 /-- **Off implementing, the gate's own event tells the merger** (A8; Go `core/workflow/held.go:43-46` at
 CoreDeletions-2's fa84a527, before the passed guard of lines 50-52): the pull request is recorded (`gatePull`) and
 `tellMerger` runs on it, so a passed task off implementing gets a message only at its merge, from its merger
@@ -809,163 +816,6 @@ def Kept (rows : List Row) (ti : Nat) (T : Task) (Y : Stepping) : Prop :=
   ti < Y.s.tasks.length ∧ (∃ reruns round, Y.s.tasks.getD ti default = { T with reruns, round }) ∧
     implRow Y.s.rows T = implRow rows T
 
-variable {rows : List Row} {ti : Nat} {T : Task}
-
-theorem kept_upd {Y Y' : Stepping} (h : Kept rows ti T Y) (ht : Y'.s.tasks = Y.s.tasks)
-    (hr : Y'.s.rows = Y.s.rows) : Kept rows ti T Y' := by
-  obtain ⟨h1, h2, h3⟩ := h
-  refine ⟨?_, ?_, ?_⟩
-  · rw [ht]; exact h1
-  · rw [ht]; exact h2
-  · rw [hr]; exact h3
-
-theorem kept_ite {c : Prop} [Decidable c] {a b : Id Stepping} (ha : Kept rows ti T a) (hb : Kept rows ti T b) :
-    Kept rows ti T (@ite (Id Stepping) c _ a b) := by
-  split
-  · exact ha
-  · exact hb
-
-theorem kept_ite' {c : Prop} [Decidable c] {a b : Stepping} (ha : Kept rows ti T a) (hb : Kept rows ti T b) :
-    Kept rows ti T (if c then a else b) := by
-  split
-  · exact ha
-  · exact hb
-
-/-- The task at `ti` stands where `T` stands: `standing` reads neither the reruns nor the round. -/
-theorem standing_of_kept {Y : Stepping} (h : Kept rows ti T Y) :
-    standing (Y.s.tasks.getD ti default) = standing T := by
-  obtain ⟨-, ⟨rr, rd, hg⟩, -⟩ := h
-  rw [hg]
-  rfl
-
-theorem find_set_of_false {α : Type} (p : α → Bool) {v : α} (hv : p v = false) :
-    ∀ (l : List α) (i : Nat), (∀ h : i < l.length, p l[i] = false) → (l.set i v).find? p = l.find? p
-  | [], _, _ => rfl
-  | a :: l, 0, h => by
-    have ha : p a = false := h (by simp)
-    simp [ha, hv]
-  | a :: l, i + 1, h => by
-    simp only [List.set_cons_succ, List.find?_cons]
-    rw [find_set_of_false p hv l i fun hi => h (by simp; omega)]
-
-/-- A row written of another role than the implementer's leaves every implementer's row as it was. -/
-theorem implRow_putRow (rs : List Row) {w : Row} (U : Task) (hw : w.role ≠ Implementer) :
-    implRow (putRow rs w) U = implRow rs U := by
-  have hp : (w.task == U.id && w.place == CaseRules.rolePlaceOf U Implementer && w.role == Implementer) = false := by
-    simp [hw]
-  unfold implRow putRow put
-  have hf := @binarySearchFunc_found _ _ _ rs w
-    (fun x y => (compare x.task y.task).then <| (compare x.place y.place).then (compare x.role y.role))
-  generalize binarySearchFunc rs w
-    (fun x y => (compare x.task y.task).then <| (compare x.place y.place).then (compare x.role y.role)) = q at hf
-  obtain ⟨i, found⟩ := q
-  cases found
-  · simp only [Bool.false_eq_true, ↓reduceIte, List.find?_append, List.find?_cons, hp]
-    rw [← List.find?_append, List.take_append_drop]
-  · obtain ⟨hi, hc⟩ := hf rfl
-    simp only [↓reduceIte]
-    refine find_set_of_false (fun x : Row =>
-      x.task == U.id && x.place == CaseRules.rolePlaceOf U Implementer && x.role == Implementer) hp rs i fun hi' => ?_
-    have hk := (rowOrder_eq hc).2.2
-    simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi', Option.getD_some] at hk
-    simp [hk, hw]
-
-theorem kept_putRow {Y Y' : Stepping} (h : Kept rows ti T Y) (w : Row) (ht : Y'.s.tasks = Y.s.tasks)
-    (hr : Y'.s.rows = putRow Y.s.rows w) (hw : w.role ≠ Implementer) : Kept rows ti T Y' := by
-  obtain ⟨h1, h2, h3⟩ := h
-  refine ⟨?_, ?_, ?_⟩
-  · rw [ht]; exact h1
-  · rw [ht]; exact h2
-  · rw [hr, implRow_putRow _ _ hw]; exact h3
-
-/-- The reviewer's row is no implementer's row. -/
-theorem reviewerRow_ne (rs : List Row) (id : String) (place : Int64) :
-    (rowAt rs id place Reviewer).role ≠ Implementer := by
-  rw [(rowAt_key rs id place Reviewer).2.2]
-  decide
-
-/-- A write of the task at `ti` that keeps it but for its reruns or its round keeps it. -/
-theorem kept_putTask {Y Y' : Stepping} (h : Kept rows ti T Y) (f : Task → Task)
-    (hf : ∀ rr rd, ∃ rr' rd', f { T with reruns := rr, round := rd } = { T with reruns := rr', round := rd' })
-    (ht : Y'.s.tasks = putTask Y.s.tasks ti (f (Y.s.tasks.getD ti default))) (hr : Y'.s.rows = Y.s.rows) :
-    Kept rows ti T Y' := by
-  obtain ⟨h1, ⟨rr, rd, hg⟩, h3⟩ := h
-  obtain ⟨rr', rd', hf'⟩ := hf rr rd
-  refine ⟨?_, ⟨rr', rd', ?_⟩, ?_⟩
-  · rw [ht]; simp only [putTask, List.length_set]; exact h1
-  · rw [ht]; simp only [putTask]; rw [getD_set_self_proof h1, hg, hf']
-  · rw [hr]; exact h3
-
-theorem oweRerun_off {Y : Stepping} {why : String} (h : standing (Y.s.tasks.getD ti default) ≠ Merging) :
-    oweRerun Y ti why = Y := by
-  have hb : (standing (Y.s.tasks.getD ti default) == Merging) = false := by simpa using h
-  unfold oweRerun
-  dsimp only
-  split
-  · rfl
-  · simp only [hb, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
-
-theorem tellMerger_off {Y : Stepping} (h : standing (Y.s.tasks.getD ti default) ≠ Merging) :
-    tellMerger Y ti = Y := by
-  have hb : (standing (Y.s.tasks.getD ti default) != Merging) = true := by simpa using h
-  unfold tellMerger
-  simp only [id_pure, id_run, hb, Bool.true_or, ↓reduceIte]
-
-theorem kept_oweRerun {Y : Stepping} {why : String} (hM : standing T ≠ Merging) (h : Kept rows ti T Y) :
-    Kept rows ti T (oweRerun Y ti why) := by
-  rw [oweRerun_off fun he => hM ((standing_of_kept h).symm.trans he)]
-  exact h
-
-theorem kept_tellMerger {Y : Stepping} (hM : standing T ≠ Merging) (h : Kept rows ti T Y) :
-    Kept rows ti T (tellMerger Y ti) := by
-  rw [tellMerger_off fun he => hM ((standing_of_kept h).symm.trans he)]
-  exact h
-
-theorem kept_rerunAgain {Y : Stepping} {why : String} {stale : List Int64} {newCommit : Bool}
-    (hM : standing T ≠ Merging) (h : Kept rows ti T Y) : Kept rows ti T (rerunAgain Y ti why stale newCommit) := by
-  have hP : ∀ (Y' : Stepping), Y'.s.tasks = putTask Y.s.tasks ti
-      { Y.s.tasks.getD ti default with reruns := joinReruns (Y.s.tasks.getD ti default) stale } →
-      Y'.s.rows = Y.s.rows → Kept rows ti T Y' := fun Y' ht hr =>
-    kept_putTask h (fun u => { u with reruns := joinReruns u stale }) (fun _ rd => ⟨_, rd, rfl⟩) ht hr
-  unfold rerunAgain
-  obtain ⟨ow, L, ws, E, -, hs⟩ := supersedeReruns_eq Y (Y.s.tasks.getD ti default)
-  simp only [hs]
-  have key : ∀ (c : Bool) (X : Stepping), Kept rows ti T X →
-      Kept rows ti T (if c = true then oweRerun X ti why else X) := by
-    intro c X hX
-    split
-    · exact kept_oweRerun hM hX
-    · exact hX
-  exact kept_tellMerger hM (key _ _ (hP _ rfl rfl))
-
-theorem kept_resetApproval {Y : Stepping} {why : String} {stale : List Int64} {newCommit : Bool}
-    (hM : standing T ≠ Merging) (h : Kept rows ti T Y) : Kept rows ti T (resetApproval Y ti why stale newCommit) := by
-  unfold resetApproval
-  split
-  · exact h
-  · dsimp only
-    split
-    · exact kept_rerunAgain hM (kept_upd h rfl rfl)
-    · exact kept_upd h rfl rfl
-
-theorem kept_resetOn {Y : Stepping} {x : OwnEvent} (hM : standing T ≠ Merging) (h : Kept rows ti T Y) :
-    Kept rows ti T (resetOn Y ti x) := by
-  unfold resetOn
-  split
-  · dsimp only
-    split
-    · exact kept_resetApproval hM h
-    · split
-      · exact kept_rerunAgain hM h
-      · exact h
-  · exact h
-
-theorem kept_loop {α : Type} (l : List α) (init : Stepping × Nat)
-    (f : α → Stepping × Nat → Id (ForInStep (Stepping × Nat))) (h0 : Kept rows ti T init.1)
-    (hf : ∀ a b, Kept rows ti T b.1 → Kept rows ti T (ForInStep.run (f a b)).1) :
-    Kept rows ti T (forIn l init f).1 :=
-  forIn_invariant l init f (fun b => Kept rows ti T b.1) h0 hf
-
 /-- A task at implementing stands in no review round: neither at its review step nor at its review step's rerun at its
 merge. -/
 theorem roundStands_off {u : Task} (h : standing u = Implementing) : roundStands u = false := by
@@ -989,79 +839,17 @@ theorem roundHeld_off {u : Task} (h : standing u = Implementing) : roundHeld u =
       exact absurd h (by decide)
   simp only [roundHeld, hs, Bool.false_and]
 
-/-- The review of a task at implementing: it records the review, may reset the approval, which joins stale steps to
-the task's reruns, and moves nothing. -/
-theorem reviewOn_kept (X : Stepping) (rv : Review) (hI : standing T = Implementing) (hX : Kept rows ti T X) :
-    Kept rows ti T (reviewOn X ti rv) := by
-  have hst : standing (X.s.tasks.getD ti default) = Implementing := (standing_of_kept hX).trans hI
-  have hrs : roundStands (X.s.tasks.getD ti default) = false := roundStands_off hst
-  have hrh : roundHeld (X.s.tasks.getD ti default) = false := roundHeld_off hst
-  have hsm : (standing (X.s.tasks.getD ti default) != Merging) = true := by rw [hst]; decide
-  have hM : standing T ≠ Merging := by rw [hI]; decide
-  unfold reviewOn
-  by_cases ho : (X.s.pullRequest.state != "" && rv.repo == X.s.pullRequest.repo &&
-      rv.number == X.s.pullRequest.number) = true
-  · simp only [ho, hrs, hrh, hsm, Id.run, id_pure, id_bind, Bool.not_true, Bool.not_false, Bool.and_self,
-      Bool.false_and, Bool.false_eq_true, ↓reduceIte]
-    repeat' (first | with_reducible apply kept_ite | with_reducible apply kept_ite')
-    all_goals first
-      | exact hX
-      | exact kept_upd hX rfl rfl
-      | exact kept_putRow (kept_upd hX rfl rfl) _ rfl rfl (reviewerRow_ne _ _ _)
-      | exact kept_putRow hX _ rfl rfl (reviewerRow_ne _ _ _)
-      | exact kept_resetOn hM (kept_upd hX rfl rfl)
-      | exact kept_resetOn hM hX
-      | (refine kept_resetOn hM (kept_loop _ _ _ ?_ fun a b hb => ?_)
-         · first | exact hX | exact kept_putRow hX _ rfl rfl (reviewerRow_ne _ _ _)
-         · split <;> first | exact hb | exact kept_upd hb rfl rfl)
-  · have hf : (X.s.pullRequest.state != "" && rv.repo == X.s.pullRequest.repo &&
-        rv.number == X.s.pullRequest.number) = false := by simpa using ho
-    simp only [hf, hrs, hrh, Id.run, id_pure, id_bind, Bool.not_false, Bool.and_self, Bool.true_and, Bool.false_and,
-      Bool.false_eq_true, ↓reduceIte]
-    repeat' (first | with_reducible apply kept_ite | with_reducible apply kept_ite')
-    all_goals first
-      | exact hX
-      | exact kept_upd hX rfl rfl
-      | (refine kept_loop _ _ _ ?_ fun a b hb => ?_
-         · first | exact hX | exact kept_putRow hX _ rfl rfl (reviewerRow_ne _ _ _)
-         · split <;> first | exact hb | exact kept_upd hb rfl rfl)
-
-theorem kept_emit {Y : Stepping} (f : Effect) (h : Kept rows ti T Y) : Kept rows ti T (emit Y f).2 := by
-  rw [emit_eq]
-  exact kept_upd h rfl rfl
-
-/-- The round obligation ended (`endRound`): the task alike but for its round. -/
-theorem kept_endRound {Y : Stepping} (h : Kept rows ti T Y) : Kept rows ti T (endRound Y ti) := by
-  unfold endRound
-  dsimp only
-  split
-  · exact kept_putTask (kept_emit _ h) (fun u => { u with round := 0 }) (fun rr _ => ⟨rr, 0, rfl⟩) rfl rfl
-  · exact h
-
-/-- The round after the review, at a task in no round: the end of its obligation alone (`endRound`), which clears at
-most the task's round. -/
-theorem roundAfter_kept (X : Stepping) (by_ : String) (hI : standing T = Implementing) (hX : Kept rows ti T X) :
-    Kept rows ti T (roundAfter X ti by_) := by
-  have hrs : roundStands (X.s.tasks.getD ti default) = false :=
-    roundStands_off ((standing_of_kept hX).trans hI)
-  unfold roundAfter
-  simp only [hrs, Bool.false_and, Bool.false_eq_true, ↓reduceIte, Id.run, id_pure]
-  exact kept_endRound hX
-
 end ReviewAtImplementing
 
 open ReviewAtImplementing in
 /-- The companion of the premise `p.cause ≠ CauseReview` of `AppliesAtOwnHead`, `HoldEndsRule` and `NextMoveAfterEnd`: a
 review event (`cause` `review`) whose named task `T` stands at implementing, with or without a held completion, moves
 nothing of `T`. S3's widened event hands a change of the pull request of a task at implementing to the implementing
-gate (`Step.lean:1134`, `standing t == Implementing && p.cause != CauseReview`), so a review event takes the round's
-path instead (`reviewOn`, then `roundAfter`). At implementing `T` stands in no round (`roundStands` is false), so
-`reviewOn` only records the review, or resets the approval, and `roundAfter` settles nothing; what follows is the
-round's wait on GitHub. After the event the task at `T`'s index stands where `T` stood (`«at»`, `state` and `wait`),
-differs from `T` at most in its reruns and its round, and its implementer's row, the held completion
-(`PullRequestRules.implementerRow`), is unchanged. The reruns and the round are not claimed kept, though a person's
-request for changes while the approval reads yes resets the approval and, since Go 095e77b9, joins no stale steps to
-the reruns of a task off its merge (`resetApproval`); the wait on GitHub may end the round obligation (`endRound`). -/
+gate (`standing t == Implementing && p.cause != CauseReview`), so a review event takes the round's path instead; since
+Go c2101c3a a review where no round stands or is held changes nothing (`core/workflow/approval.go:621-623`), and at
+implementing `T` stands in no round (`roundStands_off`) and is not held from one (`roundHeld_off`). After the event the
+task at `T`'s index stands where `T` stood (`«at»`, `state` and `wait`), differs from `T` at most in its reruns and its
+round, and its implementer's row, the held completion (`PullRequestRules.implementerRow`), is unchanged. -/
 theorem review_at_implementing_keeps (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat)
     (hc : p.cause = CauseReview) (hn : PullRequestRules.namedTask s p = some ti)
     (hI : standing (s.tasks.getD ti default) = Implementing) :
@@ -1081,18 +869,17 @@ theorem review_at_implementing_keeps (s : State) (t : Core.Time) (p : PullReques
     rw [hc]; decide
   have h0 : ReviewAtImplementing.Kept s.rows ti T ({ s, effects := [], «at» := t } : Stepping) :=
     ⟨hlt, ⟨T.reruns, T.round, rfl⟩, rfl⟩
+  have hrs : roundStands (s.tasks.getD ti default) = false := roundStands_off hI
+  have hrh : roundHeld (s.tasks.getD ti default) = false := roundHeld_off hI
+  have hxb : (CauseReview == CauseDeferredReviewExpired) = false := by decide
   have hZ : ∃ Z : Stepping, (step s (NewPullRequest t p)).1 = Z.s ∧ ReviewAtImplementing.Kept s.rows ti T Z := by
     rw [pull_request_round_event s (NewPullRequest t p) rfl hne]
     show ∃ Z : Stepping, (roundEvent s t p).1 = Z.s ∧ _
     unfold roundEvent
     rw [hT]
-    simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Id.run, id_pure, hc, roundOnly_review, Bool.false_and,
-      bne_self_eq_false, Bool.and_false, beq_self_eq_true]
-    refine ⟨_, rfl, ?_⟩
-    have h1 := reviewOn_kept _ p.review hI h0
-    split
-    · exact h1
-    · exact roundAfter_kept _ _ hI h1
+    simp only [Id.run, id_pure, hc, hxb, hrs, hrh, beq_self_eq_true, Bool.true_or, Bool.not_true, Bool.not_false,
+      Bool.and_self, Bool.true_and, Bool.and_true, Bool.false_eq_true, ↓reduceIte]
+    exact ⟨{ s, effects := [], «at» := t }, rfl, h0⟩
   obtain ⟨Z, hZs, -, ⟨rr, rd, hg⟩, hr⟩ := hZ
   have hT' : T' = { T with reruns := rr, round := rd } := by
     show (step s (NewPullRequest t p)).1.tasks.getD ti default = _
@@ -1137,6 +924,24 @@ theorem round_only_at_implementing (s : State) (t : Core.Time) (p : PullRequestE
     (hn : PullRequestRules.namedTask s p = some ti) (hro : roundOnly p.cause = true)
     (hI : standing (s.tasks.getD ti default) = Implementing) : step s (NewPullRequest t p) = (s, []) :=
   round_only_keeps s t p ti hn hro (ReviewAtImplementing.roundStands_off hI) (ReviewAtImplementing.roundHeld_off hI)
+
+/-- S3's Go c2101c3a: the expiry of a deferred merge-state read (`CauseDeferredReviewExpired`) of a task at
+implementing changes nothing. `roundEvent` answers the expiry first, and tells only of a round that stands
+(`core/workflow/approval.go:609-616`); no task at implementing stands in one (`roundStands_off`). The companion of the
+premise `p.cause ≠ CauseDeferredReviewExpired` of `AppliesAtOwnHead`, `PassedHolds`, `HoldEndsRule` and
+`NextMoveAfterEnd`. -/
+theorem expiry_at_implementing (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat)
+    (hn : PullRequestRules.namedTask s p = some ti) (hx : p.cause = CauseDeferredReviewExpired)
+    (hI : standing (s.tasks.getD ti default) = Implementing) : step s (NewPullRequest t p) = (s, []) := by
+  have he : (NewPullRequest t p).pullRequest.cause ≠ "" := by
+    show p.cause ≠ ""
+    rw [hx]; decide
+  rw [pull_request_round_event s (NewPullRequest t p) rfl he]
+  show roundEvent s t p = (s, [])
+  have hrs : roundStands (s.tasks.getD ti default) = false := ReviewAtImplementing.roundStands_off hI
+  unfold roundEvent
+  simp only [Id.run, id_pure, taskIndex_named hn, hx, beq_self_eq_true, hrs, Bool.not_true, Bool.and_false,
+    Bool.false_eq_true, ↓reduceIte]
 
 /-! ## The table cases -/
 

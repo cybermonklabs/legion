@@ -158,7 +158,7 @@ theorem settleInput_keeps (s : State) («at» : Core.Time) (hN : (s.tasks.map (�
     exact (SettleFrame.settled_settle { s, effects := [], «at» := «at» } hN).2.2.1
   have h3 := Ok.releaseHeldRetro h2 he fun _ => hids2
   have h4 := Ok.joinCarried h3
-  refine ⟨?_, h4.lines, h4.settings⟩
+  refine ⟨?_, h4.linesPlain (by rw [he]; decide), h4.settings⟩
   unfold settleInput
   rw [joinCarried_ids, releaseHeldRetro_ids _ (by rw [hids2]; exact hN), hids2]
 

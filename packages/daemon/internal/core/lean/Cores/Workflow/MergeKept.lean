@@ -135,8 +135,10 @@ theorem free_waitAttestation {st : Stepping} {ti : Nat} (h : NoReruns id st.s.ta
     exact h.set (FreeOf.fields (h.getD ti) rfl rfl)
   · exact h
 
-theorem free_returnInputStep {p : Stepping} {t : Task} {row : Row} {c : Handoff} {i : String}
-    (h : NoReruns id p.s.tasks) : NoReruns id (returnInputStep p t row c i).s.tasks := by
+/-- One failed input's return keeps every task of an id that owes no rerun free of reruns. Since S3's Go c2101c3a the
+input's owe carries the return's review words (`reviewBody`), which write no task. -/
+theorem free_returnInputStep {p : Stepping} {t : Task} {row : Row} {c : Handoff} {reviewBody : String} {i : String}
+    (h : NoReruns id p.s.tasks) : NoReruns id (returnInputStep p t row c reviewBody i).s.tasks := by
   unfold returnInputStep
   dsimp only
   split
@@ -152,13 +154,15 @@ theorem free_returnInputStep {p : Stepping} {t : Task} {row : Row} {c : Handoff}
     generalize enter { L with s.tasks := putTask L.s.tasks (taskIndex p.s.tasks i).1 mv } mv true c "" default
       = P at h1 ⊢
     obtain ⟨ws, hws⟩ := markAgentWait_eq
-      { P with effects := (oweFailedFrom P.effects L.effects.length i (returnWhy p.s t row i)) }
-      L.effects.length i (returnWhy p.s t row i)
+      { P with effects := (oweFailedFrom P.effects L.effects.length i (returnWhy p.s t row reviewBody i)) }
+      L.effects.length i (returnWhy p.s t row reviewBody i)
     rw [hws]
     exact h1
 
-theorem free_returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : NoReruns id st.s.tasks) :
-    NoReruns id (returnAttested st ti c).2.s.tasks := by
+/-- Since S3's Go c2101c3a `returnAttested` takes the return's `reason`, which a return that carries no report gives
+each failed input as its review words. -/
+theorem free_returnAttested {st : Stepping} {ti : Nat} {c : Handoff} {reason : String} (h : NoReruns id st.s.tasks) :
+    NoReruns id (returnAttested st ti c reason).2.s.tasks := by
   by_cases hg : (!st.s.attests || implements (st.s.tasks.getD ti default) ||
       (attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).length == 0) = true
   · unfold Workflow.returnAttested
@@ -175,7 +179,7 @@ theorem free_returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : NoReru
   obtain ⟨⟨ha, himp⟩, hins⟩ := hg'
   have hf' : failedFor st ti ≠ [] := by
     intro hn; rw [hn] at hf; exact hf rfl
-  rw [returnAttested_input_trace st ti c ha himp hins hf']
+  rw [returnAttested_input_trace st ti c reason ha himp hins hf']
   rw [returnInputTrace_loop]
   refine forIn_keep (fun q : Stepping => NoReruns id q.s.tasks) ?_ fun _ _ p hp => free_returnInputStep hp
   unfold failedTells
@@ -190,15 +194,15 @@ read at that index (`returnInput`, `enter`). -/
 theorem free_returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
     {n : Notice} {w : StepRecord} (h : NoReruns id st.s.tasks) :
     NoReruns id (returnWork st ti rt c reason n w).s.tasks := by
-  have hr := free_returnAttested (ti := ti) (c := c) h
+  have hr := free_returnAttested (ti := ti) (c := c) (reason := reason) h
   unfold returnWork
   dsimp only [Id.run, pure, bind]
-  generalize hra : returnAttested st ti c = p at hr ⊢
+  generalize hra : returnAttested st ti c reason = p at hr ⊢
   obtain ⟨returned, P⟩ := p
   dsimp only at hr ⊢
   cases returned
   · have hP : P = st := by
-      have := returnAttested_false (c := c) (st := st) (ti := ti) (by rw [hra])
+      have := returnAttested_false (c := c) (reason := reason) (st := st) (ti := ti) (by rw [hra])
       rw [hra] at this
       exact this
     subst hP
@@ -326,14 +330,16 @@ theorem settleRound_keeps_merge : SettleKeepsMerge settleRound := by
   have hrt : (rejectedAttestation st (st.s.tasks.getD ti default) row).2.s.tasks = st.s.tasks := by rw [hrej.2]
   have hat : (approveAttestation st (st.s.tasks.getD ti default) row).2.s.tasks = st.s.tasks := by rw [happ.2]
   have keepO : ∀ (Y : Stepping) (b : String), Y.s.tasks = st.s.tasks →
-      KeepsMerge ((roundOpens Y ti b w).s.tasks.getD ti default) := by
+      KeepsMerge ((roundOpens Y ti b).s.tasks.getD ti default) := by
     intro Y b hY
-    obtain ⟨y, hy⟩ := (roundOpens_tasks Y ti b w).getD ti
+    obtain ⟨y, hy⟩ := (roundOpens_tasks Y ti b).getD ti
     rw [hy, hY]
     exact Or.inl ((standing_round _ _).trans hstand)
-  have back : ∀ (X : Stepping) (rt : Int64) (reason : String), X.s.tasks = st.s.tasks →
-      KeepsMerge ((returnWork (clearReruns X ti) ti rt c reason n w).s.tasks.getD ti default) :=
-    fun X rt reason hX => Or.inr (returnWork_cleared X ti rt c reason n w (by rw [hX]; exact hN)
+  -- Since S3's Go c2101c3a a rejection carries no handoff where the reviewer's row holds neither commit nor record
+  -- (`review.go:429-432`), so the return is read for any handoff.
+  have back : ∀ (X : Stepping) (rt : Int64) (c' : Handoff) (reason : String), X.s.tasks = st.s.tasks →
+      KeepsMerge ((returnWork (clearReruns X ti) ti rt c' reason n w).s.tasks.getD ti default) :=
+    fun X rt c' reason hX => Or.inr (returnWork_cleared X ti rt c' reason n w (by rw [hX]; exact hN)
       (by rw [hX]; exact hti))
   unfold settleRound
   dsimp only [Id.run, pure, bind]
@@ -342,12 +348,13 @@ theorem settleRound_keeps_merge : SettleKeepsMerge settleRound := by
     | with_reducible exact keep _ (tellRejection_tasks _ _ _ _ _)
     | with_reducible exact keepP _ _ (tellRejection_tasks _ _ _ _ _)
     | with_reducible exact keepP _ _ rfl
-    | with_reducible exact back _ _ _ hrt
+    | with_reducible exact back _ _ _ _ hrt
     | (with_reducible refine keepO _ _ ?_; rw [tellRejection_tasks, hrt]; done)
-    | (with_reducible refine keepO _ _ ?_; rw [tellStuckMergeState_tasks]; done)
-    | (with_reducible refine keepO _ _ ?_; rw [stuckRound_tasks]; done)
+    | (with_reducible refine keepO _ _ ?_; rw [tellStuck_tasks]; done)
     | (with_reducible refine keepO _ _ ?_; rw [hat]; done)
     | (with_reducible refine keepO _ _ ?_; rfl)
+    -- A branch where the review step does not run again at the merge contradicts `hrr`.
+    | exact absurd hrr (by assumption)
     | (rename_i h; exfalso; simp only [hrr, Bool.not_true, Bool.false_eq_true, not_true_eq_false] at h)
 
 /-- LEGION 2026-12-18 16:27Z (decision (b)) over an entry: an entry (`enterReady`) of a task at its merge that owes a

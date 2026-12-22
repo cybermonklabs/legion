@@ -4435,11 +4435,12 @@ theorem changeOn_ids (st : Stepping) (ti : Nat) (p : PullRequestEvent) :
   unfold changeOn
   dsimp only [Id.run, pure, bind]
   repeat' split
+  -- The merger's tell first: a plain `rfl` on a goal that names `tellMerger` unfolds it to a timeout.
   all_goals first
+    | (rw [Rows.tellMerger_tasks]
+       first | exact resetOn_ids _ _ _ | exact carryLegacyApproval_ids _ _ _ | rfl)
+    | with_reducible rfl
     | rfl
-    | (rw [Rows.tellMerger_tasks]; exact resetOn_ids _ _ _)
-    | (rw [Rows.tellMerger_tasks]; exact carryLegacyApproval_ids _ _ _)
-    | (rw [Rows.tellMerger_tasks]; rfl)
 
 theorem reviewOn_ids (st : Stepping) (ti : Nat) (rv : Review) (hN : (st.s.tasks.map (·.id)).Nodup)
     (hti : ti < st.s.tasks.length) : (reviewOn st ti rv).s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
@@ -4538,11 +4539,11 @@ theorem good_roundEvent {t : Core.Time} (he : e.kind = EventPullRequest) (hc : e
           exact Ok.reviewOn (hpr (by simpa using hcr)) he hr0 (Or.inr (Or.inl he))
         · rename_i hcr
           exact ok_changeOn he (by simpa using hcr) hd hround
-      · intro hd
-        refine ⟨(hr0 hd).1, ?_⟩
+      · intro hdt
+        refine ⟨(hr0 hdt).1, ?_⟩
         have hti := (C5Frames.taskIndex_found hf).1
         split
-        · exact reviewOn_ids _ _ _ hd hti
+        · exact reviewOn_ids _ _ _ hdt hti
         · exact changeOn_ids _ _ _
 
 /-! ## The held starts' events -/
@@ -4942,7 +4943,8 @@ theorem good_awaitAgent {t : Core.Time} (he : e.kind = EventAwaitAgent) :
       exact Or.inr (Or.inr (Or.inr (Or.inl ⟨he, hid, hat, _, hmem, rfl, rfl, hrun,
         by rw [hat, hst]; simpa using hok2, by rw [hat, hst]; exact hrole, by rw [hat, hst]; exact hph,
         by rw [hat]; exact hcl⟩)))
-    · have h := C5Frames.role_named (C5Frames.linked_getD (C5Frames.lines_refl s) ti) (s.tasks.getD ti default).«at»
+    · have h := C5Frames.role_named
+        (C5Frames.linked_getD (C5Frames.lines_refl (R := fun _ _ => False) s) ti) (s.tasks.getD ti default).«at»
       simp only [hat, hst] at h
       rw [hat]
       exact h

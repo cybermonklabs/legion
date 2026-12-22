@@ -277,7 +277,8 @@ theorem resetApproval_owes_undelivered : ResetOwesUndelivered resetApproval := b
   dsimp only
   intro hti hstand hyes hp hok hm hund
   rw [Rows.resetApproval_merging hyes hstand]
-  exact rerunAgain_owes { st with s.pullRequest.approval.yes := false, s.pullRequest.resetWhy := why } ti why stale
+  exact rerunAgain_owes
+    { st with s.pullRequest.approval := { yes := false, head := "" }, s.pullRequest.resetWhy := why } ti why stale
     newCommit p hti hstand hp hok hm hund
 
 theorem resetApproval_keeps_delivered : ResetKeepsDelivered resetApproval := by
@@ -289,7 +290,8 @@ theorem resetApproval_keeps_delivered : ResetKeepsDelivered resetApproval := by
   · exact ⟨[], (List.append_nil _).symm, fun ⟨_, h, _⟩ => absurd h List.not_mem_nil⟩
   · dsimp only
     split
-    · exact rerunAgain_keeps_delivered { st with s.pullRequest.approval.yes := false, s.pullRequest.resetWhy := why }
+    · exact rerunAgain_keeps_delivered
+        { st with s.pullRequest.approval := { yes := false, head := "" }, s.pullRequest.resetWhy := why }
         ti why stale p hp hin hdel
     · exact ⟨[], (List.append_nil _).symm, fun ⟨_, h, _⟩ => absurd h List.not_mem_nil⟩
 
@@ -311,15 +313,18 @@ theorem resetOn_owes_newCommit : NewCommitOwesRerun resetOn := by
   · rename_i hy
     simp [hno] at hy
   · split
-    · exact rerunAgain_owes st ti _ _ true p hti hstand hp hok hm (Or.inl rfl)
+    · -- Since c2101c3a the arm first keeps the reason the approval last reset, or else takes this one.
+      by_cases hw : (st.s.pullRequest.resetWhy == "") = true
+      · simp only [hw, ↓reduceIte]
+        exact rerunAgain_owes { st with s.pullRequest.resetWhy := why } ti _ _ true p hti hstand hp hok hm
+          (Or.inl rfl)
+      · simp only [hw, Bool.false_eq_true, ↓reduceIte]
+        exact rerunAgain_owes st ti _ _ true p hti hstand hp hok hm (Or.inl rfl)
     · rename_i hc
       exfalso
       apply hc
-      simp only [Bool.true_and, Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq]
-      refine ⟨?_, hstand⟩
-      cases hr : (st.s.tasks.getD ti default).reruns with
-      | nil => exact absurd hr hre
-      | cons _ _ => rfl
+      simp only [Bool.true_and, beq_iff_eq]
+      exact hstand
 
 /-- info: 'Workflow.ResetRerun.resetApproval_owes_undelivered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms resetApproval_owes_undelivered
