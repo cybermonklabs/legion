@@ -5,14 +5,15 @@
   `legion start` boots against a local Postgres, serves `/healthz` and `GET /legion/v1/state`, answers `GET /readyz` 200 once it serves, read after `/healthz` at the first boot and again after the restart, since the readiness latch is one-way and the booting process's own, so a daemon that answers `/healthz` while it never latches is what each of the two reads catches;
   answers `legion state` with the 22-row capability report on it (`resource-limits` open under tmux, carrying the `capabilities.decided` line to write;
   `pool-capacity` present, since tmux runs no probe pod; `repository-cache-room` present with `source` `caches`, since tmux runs no repository cache), registers itself in the Go daemon's own legions registry, survives a restart against the same store with its first boot time intact, refuses a wrong Postgres password at once by the host and never by the password, and, as a second daemon behind a proxy that resets its first two connections to that Postgres, opens its store by trying again 1 s and then 2 s later, and serves;
-  a second `legion start` of the project, while its daemon serves, waits on the project's hold and does not serve, and boots once the first daemon has stopped, which frees the hold
+  a second `legion start` of the project, while its daemon serves, waits on the project's hold and does not serve, and boots once the first daemon has stopped, which frees the hold.
+  The first boot also scrapes `GET /metrics` and checks that it serves every eager family in the daemon's catalogue.
 
 ```sh
 bazel test --config=ci //scripts:stage1_skeleton_test
 ```
 
 Bazel runs the `legion` binary it built, with a declared tmux, the pinned `psql` and a PostgreSQL service of its own.
-It does not need a checkout at runtime, a job database, Docker or a host Go compiler.
+It reads that catalogue from its declared runfiles; it does not need a checkout at runtime, a job database, Docker or a host Go compiler.
 The host's Python and libpq read the service's URL ([`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy)).
 
 The hosted end-to-end workflow also runs `bash scripts/e2e/stage1-skeleton.sh` directly.

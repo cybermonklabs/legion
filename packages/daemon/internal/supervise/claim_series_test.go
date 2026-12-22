@@ -44,7 +44,7 @@ func TestLivePluginContractGaugesFollowTheLiveClaims(t *testing.T) {
 		harnesses = append(harnesses, h)
 		machines = append(machines, h.m)
 	}
-	r.RegisterClaims(ClaimSeries(func() []*Machine { return machines }))
+	r.SetClaimSource(ClaimSeries(func() []*Machine { return machines }))
 	machines[0].mu.Lock()
 	done := make(chan string, 1)
 	go func() { done <- scrapeClaims(r) }()
@@ -125,7 +125,7 @@ func TestTurnsCountByRoleAndOutcome(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.start(c)
-	r.RegisterClaims(ClaimSeries(func() []*Machine { return []*Machine{h.m} }))
+	r.SetClaimSource(ClaimSeries(func() []*Machine { return []*Machine{h.m} }))
 	h.reach(StateReady)
 	h.must(StreamTurnStart{Claim: testToken})
 	if body := scrapeClaims(r); !strings.Contains(body, `legion_turns_active{project="TEST"} 1`) {

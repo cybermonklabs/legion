@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/metrics/metricstest"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
@@ -284,7 +285,7 @@ func TestEachLockRecordsWaitAndHold(t *testing.T) {
 func testFactGateRecordsWaitAndHold(t *testing.T, exclusive bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	obs := &lockRecorder{}
+	obs := metricstest.NewLockObserver(testProject, "fact_turn")
 	st := openObservedStore(t, emptyDatabase(t), obs)
 	pool := st.Pool()
 	// A shared waiter meets an exclusive holder; an exclusive waiter meets a
@@ -303,21 +304,18 @@ func testFactGateRecordsWaitAndHold(t *testing.T, exclusive bool) {
 		next, err := pool.FactGate(ctx, exclusive)
 		answered <- result{next, err}
 	}()
-	testwait.WithinPolling(t, 3*time.Second, testwait.Poll, "one fact gate waiter", func() bool {
-		return pool.FactGateWaiting() == 1
-	})
-	time.Sleep(lockSeriesDelay)
-	requireLockCounts(t, obs, "fact_turn", 1, 0)
+	blocked := func() bool { return pool.FactGateWaiting() == 1 }
+	testwait.WithinPolling(t, 3*time.Second, testwait.Poll, "one fact gate waiter", blocked)
+	heldWait := obs.AssertBlockedGrowth(t, lockSeriesDelay, blocked, 1, 0)
 	release()
 	got := <-answered
 	if got.err != nil {
 		t.Fatal(got.err)
 	}
 	defer got.release()
-	requireLockCounts(t, obs, "fact_turn", 2, 1)
-	waits, holds := obs.events("fact_turn")
-	if !waits[1].took || waits[1].duration < lockSeriesDelay || holds[0].duration < lockSeriesDelay {
-		t.Fatalf("second gate take = %+v, first hold = %+v, want both at least %s", waits[1], holds[0], lockSeriesDelay)
+	open := obs.AssertCounts(t, 2, 1)
+	if open.Wait < heldWait.Wait || open.Hold < lockSeriesDelay.Seconds() {
+		t.Fatalf("held wait=%g, open metrics=%+v; want the wait preserved and the first hold >= %s", heldWait.Wait, open, lockSeriesDelay)
 	}
 	if !exclusive {
 		// A second shared take must fit while the observed shared take still
@@ -329,15 +327,15 @@ func testFactGateRecordsWaitAndHold(t *testing.T, exclusive bool) {
 			t.Fatalf("another shared take while the first is held: %v", err)
 		}
 		defer peer()
-		requireLockCounts(t, obs, "fact_turn", 3, 1)
+		obs.AssertCounts(t, 3, 1)
 		peer()
 	}
 	got.release()
 	got.release()
 	if exclusive {
-		requireLockCounts(t, obs, "fact_turn", 2, 2)
+		obs.AssertCounts(t, 2, 2)
 	} else {
-		requireLockCounts(t, obs, "fact_turn", 3, 3)
+		obs.AssertCounts(t, 3, 3)
 	}
 }
 

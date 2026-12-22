@@ -84,7 +84,7 @@ func populateInventory(r *Registry, s Sets) {
 			r.OutboxRows(OutboxKind(kind), OutboxState(state), 1)
 		}
 	}
-	r.RegisterClaims(func() []ClaimSnapshot {
+	r.SetClaimSource(func() []ClaimSnapshot {
 		return []ClaimSnapshot{{Role: s.Roles[0], State: s.ClaimStates[0], RecordsContract: true, PluginContract: 275}}
 	})
 	for _, stage := range []string{"prompts", "store", "config", "appauth", "intake", "launcher", "admission", "outbox", "api"} {

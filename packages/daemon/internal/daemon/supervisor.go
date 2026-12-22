@@ -103,7 +103,7 @@ func newSupervisor(ctx context.Context, st *store.Store, project, dispatchProjec
 		stepClock: reg.StepClock(), restored: make(chan struct{}),
 		claimCall: plan{}.claimCall,
 	}
-	reg.RegisterClaims(supervise.ClaimSeries(s.supervised))
+	reg.SetClaimSource(supervise.ClaimSeries(s.supervised))
 	return s
 }
 

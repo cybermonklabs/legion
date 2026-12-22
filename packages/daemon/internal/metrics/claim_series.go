@@ -2,7 +2,7 @@ package metrics
 
 import (
 	"context"
-	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -22,6 +22,7 @@ type ClaimSnapshot struct {
 func (r *Registry) TurnRefused(role Role) { r.TurnWithoutDuration(role, TurnRefused) }
 
 // ClaimSource reads the supervisor's current machines without taking their locks.
+// Concurrent scrapes may call it at the same time.
 type ClaimSource func() []ClaimSnapshot
 
 // StepClock pairs committed step ends with the start rows that follow them.
@@ -66,37 +67,36 @@ func ObserveStepAgentWait(ctx context.Context, issue string, generation uint64, 
 }
 
 type claimCollector struct {
-	mu       sync.Mutex
 	registry *Registry
-	source   ClaimSource
-	vectors  []*vector
+	source   atomic.Pointer[ClaimSource]
+
+	live, turns, machines    *prometheus.Desc
+	contractMin, contractMax *prometheus.Desc
 }
 
 func (c *claimCollector) Describe(ch chan<- *prometheus.Desc) {
-	for _, v := range c.vectors {
-		v.gauge.Describe(ch)
+	for _, desc := range [...]*prometheus.Desc{c.live, c.turns, c.machines, c.contractMin, c.contractMax} {
+		if desc != nil {
+			ch <- desc
+		}
 	}
 }
 
 func (c *claimCollector) Collect(ch chan<- prometheus.Metric) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	r := c.registry
-	for _, role := range r.sets.Roles {
-		for _, state := range r.sets.ClaimStates {
-			r.set("live_claims", 0, role, state)
-		}
+	var claims []ClaimSnapshot
+	if source := c.source.Load(); source != nil {
+		claims = (*source)()
 	}
-	r.families["legion_live_claim_plugin_contract_min"].gauge.Reset()
-	r.families["legion_live_claim_plugin_contract_max"].gauge.Reset()
-	claims := c.source()
+	r := c.registry
 	active, min, max := 0, 0, 0
 	counts := make(map[[2]string]int)
 	for _, claim := range claims {
 		if claim.Retired {
 			continue
 		}
-		counts[[2]string{claim.Role, claim.State}]++
+		if c.live != nil && r.vectorFor("live_claims", claim.Role, claim.State) != nil {
+			counts[[2]string{claim.Role, claim.State}]++
+		}
 		if claim.OpenTurn {
 			active++
 		}
@@ -109,34 +109,38 @@ func (c *claimCollector) Collect(ch chan<- prometheus.Metric) {
 			}
 		}
 	}
-	for key, n := range counts {
-		r.set("live_claims", float64(n), key[0], key[1])
+	if c.live != nil {
+		for _, role := range r.sets.Roles {
+			for _, state := range r.sets.ClaimStates {
+				count := counts[[2]string{role, state}]
+				ch <- prometheus.MustNewConstMetric(c.live, prometheus.GaugeValue, float64(count), role, state)
+			}
+		}
 	}
-	r.set("turns_active", float64(active))
-	r.set("supervisor_machines", float64(len(claims)))
+	if c.turns != nil {
+		ch <- prometheus.MustNewConstMetric(c.turns, prometheus.GaugeValue, float64(active))
+	}
+	if c.machines != nil {
+		ch <- prometheus.MustNewConstMetric(c.machines, prometheus.GaugeValue, float64(len(claims)))
+	}
 	if min != 0 {
-		r.set("live_claim_plugin_contract_min", float64(min))
-		r.set("live_claim_plugin_contract_max", float64(max))
-	}
-	for _, v := range c.vectors {
-		v.gauge.Collect(ch)
+		if c.contractMin != nil {
+			ch <- prometheus.MustNewConstMetric(c.contractMin, prometheus.GaugeValue, float64(min))
+		}
+		if c.contractMax != nil {
+			ch <- prometheus.MustNewConstMetric(c.contractMax, prometheus.GaugeValue, float64(max))
+		}
 	}
 }
 
-// RegisterClaims replaces the snapshot gauge vectors with a collector that reads source on scrape.
-// It must be called once, before the registry is served.
-func (r *Registry) RegisterClaims(source ClaimSource) {
-	if r == nil || r.registry == nil || source == nil {
+// SetClaimSource installs the claim snapshot source. A nil source detaches it.
+func (r *Registry) SetClaimSource(source ClaimSource) {
+	if r == nil || r.claims == nil {
 		return
 	}
-	reg := prometheus.WrapRegistererWith(prometheus.Labels{"project": r.Project()}, r.registry)
-	c := &claimCollector{registry: r, source: source}
-	for _, name := range []string{"live_claims", "turns_active", "supervisor_machines", "live_claim_plugin_contract_min", "live_claim_plugin_contract_max"} {
-		v := r.families["legion_"+name]
-		if !reg.Unregister(v.gauge) {
-			panic("claim metric already registered by another collector: " + name)
-		}
-		c.vectors = append(c.vectors, v)
+	if source == nil {
+		r.claims.source.Store(nil)
+		return
 	}
-	reg.MustRegister(c)
+	r.claims.source.Store(&source)
 }

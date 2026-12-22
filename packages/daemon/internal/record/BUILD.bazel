@@ -417,6 +417,7 @@ go_test(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/metrics/metricstest",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
         "//packages/daemon/internal/platform/pg",

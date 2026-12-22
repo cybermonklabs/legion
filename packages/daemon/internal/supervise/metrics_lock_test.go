@@ -23,7 +23,7 @@ func TestScrapeDoesNotWaitForMachineLock(t *testing.T) {
 		states = append(states, string(state))
 	}
 	r := metrics.New("TEST", metrics.BuildInfo{}, metrics.Sets{Roles: []string{"implementer"}, ClaimStates: states})
-	r.RegisterClaims(func() []metrics.ClaimSnapshot {
+	r.SetClaimSource(func() []metrics.ClaimSnapshot {
 		c := h.m.Published()
 		return []metrics.ClaimSnapshot{{Role: string(c.Role), State: string(c.State)}}
 	})

@@ -480,7 +480,7 @@ awk '
     }
     exit missing
   }
-' internal/metrics/testdata/catalogue.txt "$work/metrics.txt" ||
+' "$root/packages/daemon/internal/metrics/testdata/catalogue.txt" "$work/metrics.txt" ||
   fail "GET /metrics did not expose the eager catalogue"
 "$work/legion" state --json --port "$port" --operator-token-file "$work/operator-token" >"$work/state1.json"
 jq -e --arg p "$project" \

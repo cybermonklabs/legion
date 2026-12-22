@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/metrics/metricstest"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -58,10 +59,15 @@ func backendPID(tx pgx.Tx) int32 { return int32(tx.Conn().PgConn().PID()) }
 func waitForSeriesBlocker(t *testing.T, ctx context.Context, p *store.Pool, waiter, holder int32) {
 	t.Helper()
 	testwait.WithinPolling(t, 4*time.Second, testwait.Poll, "PostgreSQL waiter blocked by the record lock holder", func() bool {
-		var blocked bool
-		must(t, p.QueryRow(ctx, "select $1::int = any(pg_blocking_pids($2))", holder, waiter).Scan(&blocked))
-		return blocked
+		return seriesWaiterIsBlocked(t, ctx, p, waiter, holder)
 	})
+}
+
+func seriesWaiterIsBlocked(t *testing.T, ctx context.Context, p *store.Pool, waiter, holder int32) bool {
+	t.Helper()
+	var blocked bool
+	must(t, p.QueryRow(ctx, "select $1::int = any(pg_blocking_pids($2))", holder, waiter).Scan(&blocked))
+	return blocked
 }
 
 func TestEachLockRecordsWaitAndHold(t *testing.T) {
@@ -98,7 +104,8 @@ func TestEachLockRecordsWaitAndHold(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 				defer cancel()
-				st, obs := openSeriesStore(t)
+				obs := metricstest.NewLockObserver("TEST", row.label)
+				st := migratedStore(t, pg.WithLockObserver(obs))
 				records := NewStore()
 				var id int64
 				if row.payload != nil {
@@ -144,11 +151,11 @@ func TestEachLockRecordsWaitAndHold(t *testing.T) {
 				case <-ctx.Done():
 					t.Fatal(ctx.Err())
 				}
-				waitForSeriesBlocker(t, ctx, st.Pool(), backend, backendPID(holder))
-				time.Sleep(seriesLockDelay)
-				if takes, holds, _ := obs.values(row.label); takes != 0 || holds != 0 {
-					t.Fatalf("blocked: takes=%d holds=%d, want none", takes, holds)
+				blocked := func() bool {
+					return seriesWaiterIsBlocked(t, ctx, st.Pool(), backend, backendPID(holder))
 				}
+				testwait.WithinPolling(t, 4*time.Second, testwait.Poll, "PostgreSQL waiter blocked by the record lock holder", blocked)
+				heldWait := obs.AssertBlockedGrowth(t, seriesLockDelay, blocked, 0, 0)
 				must(t, holder.Commit(ctx))
 				select {
 				case <-entered:
@@ -157,17 +164,15 @@ func TestEachLockRecordsWaitAndHold(t *testing.T) {
 				case <-ctx.Done():
 					t.Fatal(ctx.Err())
 				}
-				if takes, holds, wait := obs.values(row.label); takes != 1 || holds != 0 || wait < seriesLockDelay {
-					t.Fatalf("open: takes=%d holds=%d wait=%s", takes, holds, wait)
+				if open := obs.AssertCounts(t, 1, 0); open.Wait < heldWait.Wait {
+					t.Fatalf("wait shrank on acquisition: blocked=%g open=%g", heldWait.Wait, open.Wait)
 				}
 				close(finish)
 				err = <-done
 				if (!rollback && err != nil) || (rollback && !errors.Is(err, errSeriesRollback)) {
 					t.Fatalf("ended: %v", err)
 				}
-				if takes, holds, _ := obs.values(row.label); takes != 1 || holds != 1 {
-					t.Fatalf("ended: takes=%d holds=%d", takes, holds)
-				}
+				obs.AssertCounts(t, 1, 1)
 			})
 		}
 	}

@@ -3,7 +3,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 # keep
 exports_files(
     ["testdata/catalogue.txt"],
-    visibility = ["//packages/daemon/internal/api:__pkg__"],
+    visibility = [
+        "//packages/daemon/internal/api:__pkg__",
+        "//scripts:__pkg__",
+    ],
 )
 
 go_library(
@@ -39,6 +42,7 @@ go_test(
     srcs = [
         "catalogue_bounds_test.go",
         "catalogue_test.go",
+        "claim_series_test.go",
         "fixed_labels_test.go",
         "github_rate_test.go",
         "github_test.go",

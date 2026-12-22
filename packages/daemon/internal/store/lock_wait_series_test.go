@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/metrics"
+	"github.com/sjawhar/legion/daemon/internal/metrics/metricstest"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -48,7 +49,7 @@ func testLeaderOpeningRecordsWaitAndHold(t *testing.T) {
 			defer cancel()
 			dsn := migratedStoreTemplate.Clone(t, "legion_leader_opening")
 			st := openObservedStore(t, dsn, nil)
-			obs := &lockRecorder{}
+			obs := metricstest.NewLockObserver(testProject, "leader")
 			gated, err := OpenGated(ctx, dsn, pg.Gate{Project: "LEGION"}, nil, pg.WithLockObserver(obs))
 			if err != nil {
 				t.Fatal(err)
@@ -58,7 +59,7 @@ func testLeaderOpeningRecordsWaitAndHold(t *testing.T) {
 				t.Fatal(err)
 			}
 			// The initial epoch take has already ended; count opening after it.
-			requireLockCounts(t, obs, "leader", 1, 1)
+			obs.AssertCounts(t, 1, 1)
 			holder := startLockBlocker(t, ctx, st.Pool(), "select pg_advisory_xact_lock(1208002, hashtext('LEGION'))")
 			entered := make(chan int32, 1)
 			finish := make(chan struct{})
@@ -78,25 +79,24 @@ func testLeaderOpeningRecordsWaitAndHold(t *testing.T) {
 				})
 			}()
 			waiter := advisoryWaiter(t, ctx, st.Pool(), backendPID(holder), "ShareLock")
-			time.Sleep(lockSeriesDelay)
-			requireLockCounts(t, obs, "leader", 1, 1)
+			heldWait := obs.AssertBlockedGrowth(t, lockSeriesDelay, func() bool {
+				return lockSeriesBlocked(t, ctx, st.Pool(), waiter, backendPID(holder))
+			}, 1, 1)
 			if err := holder.Commit(ctx); err != nil {
 				t.Fatal(err)
 			}
 			if pid := lockWaiterPID(t, ctx, entered, done); pid != waiter {
 				t.Fatalf("write entered on backend %d; blocked opening was backend %d", pid, waiter)
 			}
-			requireLockCounts(t, obs, "leader", 2, 1)
-			waits, _ := obs.events("leader")
-			if !waits[1].took || waits[1].duration < lockSeriesDelay {
-				t.Fatalf("opening leader wait = %+v, want a take after at least %s", waits[1], lockSeriesDelay)
+			if open := obs.AssertCounts(t, 2, 1); open.Wait < heldWait.Wait {
+				t.Fatalf("opening leader wait shrank: blocked=%g open=%g", heldWait.Wait, open.Wait)
 			}
 			close(finish)
 			err = <-done
 			if (!rollback && err != nil) || (rollback && !errors.Is(err, errLockSeriesRollback)) {
 				t.Fatalf("write: %v, rollback=%t", err, rollback)
 			}
-			requireLockCounts(t, obs, "leader", 2, 2)
+			obs.AssertCounts(t, 2, 2)
 		})
 	}
 }
@@ -109,7 +109,7 @@ func testTakeEpochRecordsWaitAndHold(t *testing.T) {
 	if _, err := st.Pool().Exec(ctx, "insert into leader (project, epoch) values ('LEGION', 1)"); err != nil {
 		t.Fatal(err)
 	}
-	obs := &lockRecorder{}
+	obs := metricstest.NewLockObserver(testProject, "leader")
 	gated, err := OpenGated(ctx, dsn, pg.Gate{Project: "LEGION"}, nil, pg.WithLockObserver(obs))
 	if err != nil {
 		t.Fatal(err)
@@ -127,16 +127,15 @@ func testTakeEpochRecordsWaitAndHold(t *testing.T) {
 		done <- result{epoch, err}
 	}()
 	waiter := advisoryWaiter(t, ctx, st.Pool(), backendPID(holder), "ExclusiveLock")
-	time.Sleep(lockSeriesDelay)
-	requireLockCounts(t, obs, "leader", 0, 0)
+	heldWait := obs.AssertBlockedGrowth(t, lockSeriesDelay, func() bool {
+		return lockSeriesBlocked(t, ctx, st.Pool(), waiter, backendPID(holder))
+	}, 0, 0)
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
 	waitForLockSeries(t, ctx, st.Pool(), waiter, backendPID(row))
-	requireLockCounts(t, obs, "leader", 1, 0)
-	waits, _ := obs.events("leader")
-	if !waits[0].took || waits[0].duration < lockSeriesDelay {
-		t.Fatalf("standalone leader wait = %+v, want a take after at least %s", waits[0], lockSeriesDelay)
+	if open := obs.AssertCounts(t, 1, 0); open.Wait < heldWait.Wait {
+		t.Fatalf("standalone leader wait shrank: blocked=%g open=%g", heldWait.Wait, open.Wait)
 	}
 	if err := row.Commit(ctx); err != nil {
 		t.Fatal(err)
@@ -145,7 +144,7 @@ func testTakeEpochRecordsWaitAndHold(t *testing.T) {
 	if got.err != nil || got.epoch != (pg.Epoch{Project: "LEGION", Epoch: 2, Previous: 1}) {
 		t.Fatalf("epoch take = %+v, %v; want LEGION epoch 2 after 1", got.epoch, got.err)
 	}
-	requireLockCounts(t, obs, "leader", 1, 1)
+	obs.AssertCounts(t, 1, 1)
 }
 
 func testRegistryXactLock(t *testing.T, label, holderSQL string, take func(context.Context, pgx.Tx) error) {
@@ -158,7 +157,7 @@ func testRegistryXactLock(t *testing.T, label, holderSQL string, take func(conte
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
-			obs := &lockRecorder{}
+			obs := metricstest.NewLockObserver(testProject, label)
 			st := openObservedStore(t, emptyDatabase(t), obs)
 			holder := startLockBlocker(t, ctx, st.Pool(), holderSQL)
 			pid := make(chan int32, 1)
@@ -185,8 +184,9 @@ func testRegistryXactLock(t *testing.T, label, holderSQL string, take func(conte
 			}()
 			backend := lockWaiterPID(t, ctx, pid, done)
 			waitForLockSeries(t, ctx, st.Pool(), backend, backendPID(holder))
-			time.Sleep(lockSeriesDelay)
-			requireLockCounts(t, obs, label, 0, 0)
+			heldWait := obs.AssertBlockedGrowth(t, lockSeriesDelay, func() bool {
+				return lockSeriesBlocked(t, ctx, st.Pool(), backend, backendPID(holder))
+			}, 0, 0)
 			if err := holder.Commit(ctx); err != nil {
 				t.Fatal(err)
 			}
@@ -197,17 +197,15 @@ func testRegistryXactLock(t *testing.T, label, holderSQL string, take func(conte
 			case <-ctx.Done():
 				t.Fatal(ctx.Err())
 			}
-			requireLockCounts(t, obs, label, 1, 0)
-			waits, _ := obs.events(label)
-			if !waits[0].took || waits[0].duration < lockSeriesDelay {
-				t.Fatalf("%s wait = %+v, want a take after at least %s", label, waits[0], lockSeriesDelay)
+			if open := obs.AssertCounts(t, 1, 0); open.Wait < heldWait.Wait {
+				t.Fatalf("%s wait shrank: blocked=%g open=%g", label, heldWait.Wait, open.Wait)
 			}
 			close(finish)
 			err := <-done
 			if (!rollback && err != nil) || (rollback && !errors.Is(err, errLockSeriesRollback)) {
 				t.Fatalf("transaction: %v, rollback=%t", err, rollback)
 			}
-			requireLockCounts(t, obs, label, 1, 1)
+			obs.AssertCounts(t, 1, 1)
 		})
 	}
 }
@@ -247,12 +245,17 @@ func lockWaiterPID(t *testing.T, ctx context.Context, pid <-chan int32, done <-c
 func waitForLockSeries(t *testing.T, ctx context.Context, p *Pool, waiter, holder int32) {
 	t.Helper()
 	testwait.WithinPolling(t, 4*time.Second, testwait.Poll, "PostgreSQL waiter blocked by the lock holder", func() bool {
-		var waiting bool
-		if err := p.QueryRow(ctx, "select $1::int = any(pg_blocking_pids($2))", holder, waiter).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		return waiting
+		return lockSeriesBlocked(t, ctx, p, waiter, holder)
 	})
+}
+
+func lockSeriesBlocked(t *testing.T, ctx context.Context, p *Pool, waiter, holder int32) bool {
+	t.Helper()
+	var waiting bool
+	if err := p.QueryRow(ctx, "select $1::int = any(pg_blocking_pids($2))", holder, waiter).Scan(&waiting); err != nil {
+		t.Fatal(err)
+	}
+	return waiting
 }
 
 // advisoryWaiter observes a blocked opening (which has not returned a tx)
@@ -275,7 +278,7 @@ func advisoryWaiter(t *testing.T, ctx context.Context, p *Pool, holder int32, mo
 func testMigrationLockRecordsWaitAndHold(t *testing.T, rollback bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	obs := &lockRecorder{}
+	obs := metricstest.NewLockObserver(testProject, "migrate")
 	st := openObservedStore(t, emptyDatabase(t), obs)
 	// A separate test key pauses the migration after it took the real lock.
 	holder := startLockBlocker(t, ctx, st.Pool(), "select pg_advisory_xact_lock(1208001)")
@@ -300,16 +303,15 @@ func testMigrationLockRecordsWaitAndHold(t *testing.T, rollback bool) {
 		done <- result{applied, err}
 	}()
 	backend := advisoryWaiter(t, ctx, st.Pool(), backendPID(holder), "ExclusiveLock")
-	time.Sleep(lockSeriesDelay)
-	requireLockCounts(t, obs, "migrate", 0, 0)
+	heldWait := obs.AssertBlockedGrowth(t, lockSeriesDelay, func() bool {
+		return lockSeriesBlocked(t, ctx, st.Pool(), backend, backendPID(holder))
+	}, 0, 0)
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
 	waitForLockSeries(t, ctx, st.Pool(), backend, backendPID(gate))
-	requireLockCounts(t, obs, "migrate", 1, 0)
-	waits, _ := obs.events("migrate")
-	if !waits[0].took || waits[0].duration < lockSeriesDelay {
-		t.Fatalf("migration wait = %+v, want a take after at least %s", waits[0], lockSeriesDelay)
+	if open := obs.AssertCounts(t, 1, 0); open.Wait < heldWait.Wait {
+		t.Fatalf("migration wait shrank: blocked=%g open=%g", heldWait.Wait, open.Wait)
 	}
 	if err := gate.Commit(ctx); err != nil {
 		t.Fatal(err)
@@ -323,7 +325,7 @@ func testMigrationLockRecordsWaitAndHold(t *testing.T, rollback bool) {
 	} else if got.applied != 1 || got.err != nil {
 		t.Fatalf("migration: applied=%d, %v; want one migration and no error", got.applied, got.err)
 	}
-	requireLockCounts(t, obs, "migrate", 1, 1)
+	obs.AssertCounts(t, 1, 1)
 }
 
 func lockMetricFor(t *testing.T, reg *metrics.Registry, family, label string) float64 {

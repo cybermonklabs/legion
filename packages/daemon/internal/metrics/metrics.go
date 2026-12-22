@@ -46,6 +46,7 @@ type Registry struct {
 	installationLimit int
 	pool              *poolCollector
 	classes           *classCollector
+	claims            *claimCollector
 	unreadable        *unreadableCollector
 	pods              *podCollector
 	stepClock         atomic.Pointer[stepClockCell]
@@ -223,6 +224,7 @@ func newRegistry(project string, build BuildInfo, sets Sets, catalogue []Family)
 	reg := prometheus.WrapRegistererWith(prometheus.Labels{"project": project}, r.registry)
 	reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	classes := &classCollector{}
+	claims := &claimCollector{registry: r}
 	for _, family := range catalogue {
 		labels := make([]string, len(family.Labels))
 		for i, label := range family.Labels {
@@ -240,6 +242,16 @@ func newRegistry(project string, build BuildInfo, sets Sets, catalogue []Family)
 				reg.MustRegister(r.pool)
 			case "legion_db_connections_in_use":
 				classes.inUse = prometheus.NewDesc(family.Name, family.Help, labels, nil)
+			case "legion_live_claims":
+				claims.live = prometheus.NewDesc(family.Name, family.Help, labels, nil)
+			case "legion_turns_active":
+				claims.turns = prometheus.NewDesc(family.Name, family.Help, labels, nil)
+			case "legion_supervisor_machines":
+				claims.machines = prometheus.NewDesc(family.Name, family.Help, labels, nil)
+			case "legion_live_claim_plugin_contract_min":
+				claims.contractMin = prometheus.NewDesc(family.Name, family.Help, labels, nil)
+			case "legion_live_claim_plugin_contract_max":
+				claims.contractMax = prometheus.NewDesc(family.Name, family.Help, labels, nil)
 			case "legion_outbox_unreadable_rows":
 				r.unreadable = &unreadableCollector{desc: prometheus.NewDesc(family.Name, family.Help, labels, nil), kinds: sets.OutboxKinds}
 				reg.MustRegister(r.unreadable)
@@ -278,6 +290,10 @@ func newRegistry(project string, build BuildInfo, sets Sets, catalogue []Family)
 	if classes.inUse != nil || classes.wait != nil {
 		r.classes = classes
 		reg.MustRegister(classes)
+	}
+	if claims.live != nil || claims.turns != nil || claims.machines != nil || claims.contractMin != nil || claims.contractMax != nil {
+		r.claims = claims
+		reg.MustRegister(claims)
 	}
 	r.families["legion_build_info"].gauge.WithLabelValues(build.Version, build.Commit).Set(1)
 	return r
