@@ -57,8 +57,17 @@ func wfEventKind(e daemon.WorkflowEvent) string {
 
 // wfCompare applies evs from start to step and to lean under l, and answers the first event after
 // which their encodings differ, or nil. answered, where not nil, is given each event both agree on with
-// Go's answer.
+// Go's answer. The whole comparison runs as one leanlink.Batch: a hand-off to the Lean thread per
+// event made the fixed-seed tests wait on the scheduler for most of their time under load.
 func wfCompare(lean leanlink.Module, step wfStepFunc, l daemon.Limits, start daemon.WorkflowState,
+	evs []daemon.WorkflowEvent,
+	answered func(before daemon.WorkflowState, e daemon.WorkflowEvent, after daemon.WorkflowState, effects []daemon.WorkflowEffect),
+) (d *wfDisagreement, err error) {
+	leanlink.Batch(lean.Name+" comparison", func() { d, err = wfCompareInPlace(lean, step, l, start, evs, answered) })
+	return d, err
+}
+
+func wfCompareInPlace(lean leanlink.Module, step wfStepFunc, l daemon.Limits, start daemon.WorkflowState,
 	evs []daemon.WorkflowEvent,
 	answered func(before daemon.WorkflowState, e daemon.WorkflowEvent, after daemon.WorkflowState, effects []daemon.WorkflowEffect),
 ) (*wfDisagreement, error) {
@@ -89,6 +98,11 @@ func wfCompare(lean leanlink.Module, step wfStepFunc, l daemon.Limits, start dae
 	}
 	return nil, nil
 }
+
+// wfSeedsPerBatch is how many seeds the seed loop compares in one leanlink.Batch: enough that the
+// hand-off to the Lean thread costs little beside the comparisons, few enough that another test's
+// Lean call waits on one batch for a fraction of a second.
+const wfSeedsPerBatch = 32
 
 // stepDiffer decodes Go's answer and the copy's with decode and walks the two, the next state as state
 // and then the effects, to the first field where they differ.
@@ -1016,19 +1030,18 @@ func TestWorkflowStepAgreesWithLean(t *testing.T) {
 		}
 	}
 	began := time.Now()
-	for seed := plan.base; ; seed++ {
-		if plan.duration > 0 && time.Since(began) >= plan.duration || plan.duration == 0 && seeds == plan.count {
-			break
-		}
+	stop := func() bool {
+		return plan.duration > 0 && time.Since(began) >= plan.duration || plan.duration == 0 && seeds == plan.count
+	}
+	compareSeed := func(seed uint64) {
 		step := wfStepFunc(daemon.StepWorkflow)
 		if plan.plant && seeds == 0 {
 			step = wfPlantedStep()
 		}
 		l, start, evs := generateWorkflow(seed)
 		d, err := wfCompare(leancopy.Workflow, step, l, start, evs, agreed)
-		seeds++
 		if err == nil && d == nil {
-			continue
+			return
 		}
 		if d != nil {
 			t.Errorf("seed %d: %v", seed, d)
@@ -1038,6 +1051,16 @@ func TestWorkflowStepAgreesWithLean(t *testing.T) {
 		if err := wfRecordFailure(failures, seed); err != nil {
 			t.Errorf("LEANCOPY_FAILURES: %v", err)
 		}
+	}
+	for seed := plan.base; !stop(); {
+		// wfSeedsPerBatch seeds share one hand-off to the Lean thread (leanlink.Batch).
+		leanlink.Batch("workflow seed comparisons", func() {
+			for i := 0; i < wfSeedsPerBatch && !stop(); i++ {
+				compareSeed(seed)
+				seed++
+				seeds++
+			}
+		})
 	}
 	t.Logf("compared %d seeds from %d and the fixed cases: %d events agreed, in %s", seeds, plan.base, events,
 		time.Since(began))

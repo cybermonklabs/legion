@@ -1415,7 +1415,7 @@ func TestTheFirstRateReadingStartsWithoutLiveRepositories(t *testing.T) {
 	}()
 	defer func() {
 		cancel()
-		<-done
+		testwait.Receive(t, "the rate reader to return after its cancel", done)
 	}()
 
 	select {

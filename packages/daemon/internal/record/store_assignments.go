@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // Assignment is what one unit ran one experiment under: the arm drawn for it, the mode in force
@@ -233,6 +234,9 @@ func (s *Postgres) AssignmentsFor(ctx context.Context, tx pgx.Tx, issues []strin
 // another's rows. The state's projection asks this rather than AssignmentsFor over every issue it
 // has in hand: the join selects the same rows and costs no parameter the size of the table.
 func (s *Postgres) Assignments(ctx context.Context, tx pgx.Tx, project string) (map[string][]Assignment, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select `+assignmentColumns+`, selected.issue_key is not null
 		from experiment_assignments
 		join issues on issues.key = experiment_assignments.issue_key

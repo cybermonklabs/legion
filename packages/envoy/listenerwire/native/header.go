@@ -1,6 +1,7 @@
 package native
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
@@ -220,6 +221,18 @@ func ValidStreamID(value string) bool {
 	return streamIDPattern.MatchString(value)
 }
 
+// ValidGapContextHeader reports whether value is an Envoy-Gap-Context value: a context id, exactly
+// 64 lowercase hexadecimal characters.
+func ValidGapContextHeader(value string) bool {
+	return ValidContextID(value)
+}
+
+// ValidGapLossHeader reports whether value is an Envoy-Gap-Loss value: exactly 64 lowercase
+// hexadecimal characters.
+func ValidGapLossHeader(value string) bool {
+	return isDigestHex(value)
+}
+
 // validOriginSubject reports whether value is an Envoy-Origin-Subject: a subject of at most
 // SubjectMaxBytes bytes whose every token ValidSubjectToken takes.
 func validOriginSubject(value string) bool {
@@ -386,23 +399,34 @@ func BuildFanoutCopyHeader(in FanoutCopy) (Headers, error) {
 // sequence names no input.
 type FanoutMarker struct {
 	// Kind is MarkerRegistration, MarkerRebuildComplete, or a session gap kind (GapKindRetention,
-	// GapKindStreamReplaced, GapKindRepositoryWithheld), which a gap marker carries in
-	// Envoy-Gap-Kind under Envoy-Marker MarkerGap.
+	// GapKindStreamReplaced, GapKindRepositoryWithheld, GapKindContextUnknown), which a gap marker
+	// carries in Envoy-Gap-Kind under Envoy-Marker MarkerGap.
 	Kind            string
 	MailboxSubject  string
 	MailboxStreamID string
-	// SourceStreamID and SourceSeq are a registration marker's registration record: its position
-	// in ENVOY_NOTIFICATIONS, which the marker carries in Envoy-Source-Stream-Id and
-	// Envoy-Source-Seq (MarkerSource).
+	// SourceStreamID and SourceSeq are a registration marker's resolved pair, the pair
+	// ResolveRegistration returns for its registration: a position in ENVOY_NOTIFICATIONS, which
+	// the marker carries in Envoy-Source-Stream-Id and Envoy-Source-Seq (MarkerSource).
 	SourceStreamID string
 	SourceSeq      uint64
+	// RegistrationOrigin and RegistrationRevision are a registration marker's registration
+	// identity, its origin and the positive revision it names (never null and never 0), and
+	// NotificationsStreamID the identity of ENVOY_NOTIFICATIONS under which fan-out resolved the
+	// pair it carries. Its id derives from these and the pair (FanoutMarkerID).
+	RegistrationOrigin    string
+	RegistrationRevision  uint64
+	NotificationsStreamID string
 	// RecoveryID is a rebuild_complete marker's recovery: the recovery id of the restore whose
 	// boundary the partition's rebuild passed.
 	RecoveryID string
 	// GapStreamID and GapFirstSeq are a gap marker's stream identity and the first sequence the
-	// gap covers.
+	// gap covers, for each session gap kind but GapKindContextUnknown.
 	GapStreamID string
 	GapFirstSeq uint64
+	// GapContext and GapLoss are a context_unknown marker's context id and loss identity, which it
+	// carries in Envoy-Gap-Context and Envoy-Gap-Loss.
+	GapContext string
+	GapLoss    string
 	// FencePartition is the partition whose mailbox fence the publish checks, at FenceSeq.
 	FencePartition uint64
 	FenceSeq       uint64
@@ -417,25 +441,30 @@ func checkFanoutMarker(m FanoutMarker) error {
 	if _, _, isSession := parseSessionMailbox(m.MailboxSubject); !isSession {
 		return errors.New("native: a fan-out marker goes to a session mailbox")
 	}
-	registration := m.SourceStreamID != "" || m.SourceSeq != 0
+	registration := m.SourceStreamID != "" || m.SourceSeq != 0 || m.RegistrationOrigin != "" || m.RegistrationRevision != 0 || m.NotificationsStreamID != ""
 	rebuild := m.RecoveryID != ""
 	gap := m.GapStreamID != "" || m.GapFirstSeq != 0
+	loss := m.GapContext != "" || m.GapLoss != ""
 	switch {
 	case m.Kind == MarkerRegistration:
-		if !ValidStreamID(m.SourceStreamID) || m.SourceSeq < 1 || rebuild || gap {
-			return errors.New("native: a registration marker names its registration record's stream identity and a sequence above 0, and no recovery or gap")
+		if !ValidStreamID(m.SourceStreamID) || m.SourceSeq < 1 || !ValidStreamID(m.RegistrationOrigin) || m.RegistrationRevision < 1 || m.RegistrationRevision > JSONSequenceMax || !ValidStreamID(m.NotificationsStreamID) || rebuild || gap || loss {
+			return errors.New("native: a registration marker names its registration's resolved pair, a stream identity and a sequence above 0, its registration's origin and a revision from 1 to JSONSequenceMax, and the ENVOY_NOTIFICATIONS identity it was resolved under, and no recovery, gap or loss")
 		}
 	case m.Kind == MarkerRebuildComplete:
 		// A recovery id is one word of characters that print, with no white space.
 		printable := utf8.ValidString(m.RecoveryID) && !strings.ContainsFunc(m.RecoveryID, func(r rune) bool {
 			return unicode.IsSpace(r) || !unicode.IsGraphic(r)
 		})
-		if m.RecoveryID == "" || !printable || registration || gap {
-			return errors.New("native: a rebuild_complete marker names its recovery id, and no registration record or gap")
+		if m.RecoveryID == "" || !printable || registration || gap || loss {
+			return errors.New("native: a rebuild_complete marker names its recovery id, and no registration record, gap or loss")
+		}
+	case m.Kind == GapKindContextUnknown:
+		if !ValidGapContextHeader(m.GapContext) || !ValidGapLossHeader(m.GapLoss) || registration || rebuild || gap {
+			return errors.New("native: a context_unknown marker names its context id and its loss identity, each 64 lowercase hex characters, and no registration record, recovery or gap position")
 		}
 	case slices.Contains(sessionGapKinds, m.Kind):
-		if !ValidStreamID(m.GapStreamID) || m.GapFirstSeq < 1 || registration || rebuild {
-			return errors.New("native: a gap marker names its stream identity and a first sequence above 0, and no registration record or recovery")
+		if !ValidStreamID(m.GapStreamID) || m.GapFirstSeq < 1 || registration || rebuild || loss {
+			return errors.New("native: a gap marker names its stream identity and a first sequence above 0, and no registration record, recovery or loss")
 		}
 	default:
 		return fmt.Errorf("native: %q is no kind of fan-out marker", m.Kind)
@@ -443,25 +472,39 @@ func checkFanoutMarker(m FanoutMarker) error {
 	return nil
 }
 
-// FanoutMarkerID is the id of m: SHA-256 over FanoutMarkerIDTag, the marker's kind, the inputs of
-// its kind and its mailbox subject, in lowercase hex, framed as every native digest is. A
-// registration marker's inputs are its registration record's stream identity and sequence, a
-// rebuild_complete marker's its recovery id, and a gap marker's its stream identity and first
-// sequence. So a retried registration, rebuild or gap writes the same id into the same mailbox, and
-// the duplicate window stores it once, while each mailbox's marker has an id of its own. Fan-out
-// stores the marker under Nats-Msg-Id FanoutMsgIDPrefix and this id.
+// FanoutMarkerID is the id of m, in lowercase hex. A registration marker's is SHA-256 over
+// RegistrationMarkerIDTag, its registration identity's origin and revision, the pair it carries
+// (SourceStreamID and SourceSeq), the identity of ENVOY_NOTIFICATIONS under which fan-out resolved
+// that pair and its mailbox subject. Every other marker's is SHA-256 over FanoutMarkerIDTag, the
+// marker's kind, the inputs of its kind and its mailbox subject: a rebuild_complete marker's
+// recovery id, a context_unknown marker's loss identity, as its 32 bytes in one length-prefixed
+// field, as CopyID takes a publication digest, and any other gap marker's stream identity and
+// first sequence. Each is framed as every native digest is. So a retried registration, rebuild or
+// gap writes the same id into the same mailbox, and the duplicate window stores it once, while each
+// mailbox's marker has an id of its own, a change of a registration's pair or a later loss of one
+// context another. Fan-out stores the marker under Nats-Msg-Id FanoutMsgIDPrefix and this id.
 func FanoutMarkerID(m FanoutMarker) (string, error) {
 	if err := checkFanoutMarker(m); err != nil {
 		return "", err
 	}
+	if m.Kind == MarkerRegistration {
+		w := newDigestWriter(RegistrationMarkerIDTag)
+		w.text(m.RegistrationOrigin)
+		w.seq(m.RegistrationRevision)
+		w.text(m.SourceStreamID)
+		w.seq(m.SourceSeq)
+		w.text(m.NotificationsStreamID)
+		w.text(m.MailboxSubject)
+		return w.hexSum()
+	}
 	w := newDigestWriter(FanoutMarkerIDTag)
 	w.text(m.Kind)
 	switch m.Kind {
-	case MarkerRegistration:
-		w.text(m.SourceStreamID)
-		w.seq(m.SourceSeq)
 	case MarkerRebuildComplete:
 		w.text(m.RecoveryID)
+	case GapKindContextUnknown:
+		loss, _ := hex.DecodeString(m.GapLoss)
+		w.raw(loss)
 	default:
 		w.text(m.GapStreamID)
 		w.seq(m.GapFirstSeq)
@@ -476,7 +519,8 @@ func FanoutMarkerID(m FanoutMarker) (string, error) {
 // mailbox fence's Nats-Expected-Last-Subject-Sequence and
 // Nats-Expected-Last-Subject-Sequence-Subject), then Envoy-Mailbox-Stream-Id, Envoy-Marker, and a
 // registration marker's Envoy-Source-Stream-Id and Envoy-Source-Seq or a gap marker's
-// Envoy-Gap-Kind. It carries no Envoy-Publication-Digest, origin or Envoy-Session-Contexts line, so
+// Envoy-Gap-Kind, which a context_unknown marker follows with Envoy-Gap-Context and Envoy-Gap-Loss.
+// It carries no Envoy-Publication-Digest, origin or Envoy-Session-Contexts line, so
 // DecodeFrame takes it as the marker it is, republished or in a service frame, and its block keeps
 // CopyHeaderMaxBytes of every context cap. It refuses a marker checkFanoutMarker refuses, a
 // mailbox stream id that is no stream id and a nonce that is no random id before it writes a line.
@@ -495,7 +539,7 @@ func BuildFanoutMarkerHeader(m FanoutMarker) (Headers, error) {
 	if slices.Contains(sessionGapKinds, m.Kind) {
 		marker = MarkerGap
 	}
-	headers := appendFanoutWriterHeaders(make(Headers, 0, 8), id, m.Nonce, m.FencePartition, m.FenceSeq)
+	headers := appendFanoutWriterHeaders(make(Headers, 0, 9), id, m.Nonce, m.FencePartition, m.FenceSeq)
 	headers = append(headers,
 		HeaderField{HeaderMailboxStreamID, m.MailboxStreamID},
 		HeaderField{HeaderMarker, marker},
@@ -508,6 +552,9 @@ func BuildFanoutMarkerHeader(m FanoutMarker) (Headers, error) {
 		)
 	case marker == MarkerGap:
 		headers = append(headers, HeaderField{HeaderGapKind, m.Kind})
+		if m.Kind == GapKindContextUnknown {
+			headers = append(headers, HeaderField{HeaderGapContext, m.GapContext}, HeaderField{HeaderGapLoss, m.GapLoss})
+		}
 	}
 	return headers, nil
 }

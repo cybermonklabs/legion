@@ -208,7 +208,7 @@ exit 97
 	stop := func() {
 		if !stopped {
 			stopped = true
-			stopLegion(start, exited)
+			stopLegion(t, start, exited)
 			kill := exec.Command(tmuxPath, "-L", "legion-"+strings.ToLower(cfg.Project), "kill-server")
 			kill.Env = append(fixtureenv.Isolated(home), "TMUX_TMPDIR="+cfg.StateDir)
 			_ = kill.Run()

@@ -211,7 +211,7 @@ func treeSequences() []sequence {
 	})
 	retroBy := func(claim, key string) Report {
 		return Report{Key: key, Claim: claim, Role: Implementer, Task: "b", Generation: 3, Serving: 3, Entry: 1, Commit: "h2", Summary: "retro",
-			Rating: 4, Reason: "fit", MustRate: true}
+			Rating: 4, Reason: "fit"}
 	}
 	const notTheOwner = "LEG-7/implementer is a claim of the implementer of LEG-7, and LEG-7/architect works its step: only that claim's completion reports the step; this completion changed nothing"
 	ownersRetroUnstarted := with(auditedBy, func(s *State) { s.Tasks[0].At = 2 })

@@ -37,12 +37,11 @@ const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's 
 // on step_starts, so it cannot apply before this one; 20261217084900_step_sign_off_time, which
 // adds a column to step_sign_offs, a table this one makes; 20261217084908_no_round_count, which
 // drops the round columns of plan_tasks that this one copies, so it cannot apply before this one
-// either; 20261221115720_experiment_owner_plan_selections, which reads each run's generation
-// and plan version, columns this one adds to step_starts, so it cannot apply before this one
-// either; and 20261222065143_obsolete_holds, which reads issues.issue_state, a column this one
-// adds. A test of main's order migrates every other embedded migration first, and the upgrade
-// then applies these, as the daemon that merges them does.
-var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion, noRoundCountVersion, ownerPlanSelectionVersion, obsoleteHoldsVersion}
+// either; 20261221115720_experiment_owner_plan_selections, whose backfill reads the generation and
+// plan version the step runs add; the tree fence, which protects sign-offs and selections; and
+// 20261222065143_obsolete_holds, which reads issues.issue_state, a column this one adds. A test of
+// main's order migrates every other embedded migration first, then applies these.
+var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion, noRoundCountVersion, ownerPlanSelectionVersion, treeFenceVersion, obsoleteHoldsVersion}
 
 // notOnMain says whether migration is one a database main migrated never ran (notOnMainVersions).
 func notOnMain(migration migrations.Migration) bool {
@@ -475,8 +474,6 @@ func TestTheStepRunMigrationNamesEachRunsTaskOwnPullRequest(t *testing.T) {
 			if _, err := store.migrate(ctx, mains); err != nil {
 				t.Fatalf("migrate as main did, every migration but %v: %v", notOnMainVersions, err)
 			}
-			// This one, the legacy reviewer runs, which read its rows, and the generation bounds,
-			// which replace its check (notOnMainVersions).
 			return len(notOnMainVersions)
 		}},
 	} {

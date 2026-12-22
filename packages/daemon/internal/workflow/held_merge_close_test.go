@@ -172,7 +172,7 @@ const heldDoneSetBack = " Its pull request merged, but it stays held with its ta
 // in this generation, stands the child in verifying at that merge in the same move, as a merge in
 // merging does (entryStands): the status testing, the merge snapshot of that merge, the stored
 // wait with the entry's moment and the read it waits for, one row for close-wait.md, one read of
-// its checks and one close-waits notice of the entry. Its status rows are the move's testing,
+// its checks and no notice on entry. Its status rows are the move's testing,
 // observed at the done, and then the set-back of the done, the daemon's testing re-asserted over
 // it at the done's sequence. The child holds no hold, its task is done at its merge, and the
 // set-back of the done is told on the root, whose architect wrote it.

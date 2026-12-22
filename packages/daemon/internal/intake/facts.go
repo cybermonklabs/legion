@@ -11,8 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/steprecord"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
@@ -42,7 +40,9 @@ type Fact interface{ namedIssue() (string, bool) }
 // the raw list rides on the fact as well (Labels), for the copy of Dispatch's issues, which is
 // its one reader (blockers.Mirror).
 type DispatchIssue struct {
-	Key          string
+	Key string
+	// CreatedAt is Dispatch's immutable issue creation time, not the event time.
+	CreatedAt    time.Time
 	Seq          int64
 	RankRevision *int64
 	Type         string
@@ -362,7 +362,7 @@ func ObservedIssue(issue dispatch.Issue) DispatchIssue {
 		parent = *issue.Parent
 	}
 	links, linksKnown := DetailLinks(issue)
-	return DispatchIssue{Key: issue.Key, Seq: issue.LastSeq, RankRevision: issue.RankRevision, Status: issue.Status, Title: issue.Title, Parent: parent,
+	return DispatchIssue{Key: issue.Key, CreatedAt: issue.CreatedAt, Seq: issue.LastSeq, RankRevision: issue.RankRevision, Status: issue.Status, Title: issue.Title, Parent: parent,
 		Rank: issue.Rank, Priority: dispatchPriority(issue.Priority), Resolved: dispatchResolved(issue.Resolved), HandedOver: issue.HandedOver,
 		Labels: issue.Labels, ResolvedRepo: issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.Claim.Holder(),
 		ClaimKnown: !issue.ClaimUnread, Links: links, LinksKnown: linksKnown, Observed: true}
@@ -415,7 +415,7 @@ func ListedIssue(issue dispatch.IssueSummary) DispatchIssue {
 	if issue.Parent != nil {
 		parent = *issue.Parent
 	}
-	return DispatchIssue{Key: issue.Key, Seq: issue.LastSeq, RankRevision: issue.RankRevision, Status: issue.Status, Title: issue.Title, Parent: parent,
+	return DispatchIssue{Key: issue.Key, CreatedAt: issue.CreatedAt, Seq: issue.LastSeq, RankRevision: issue.RankRevision, Status: issue.Status, Title: issue.Title, Parent: parent,
 		Rank: issue.Rank, Priority: dispatchPriority(issue.Priority), Resolved: dispatchResolved(issue.Resolved), HandedOver: issue.HandedOver,
 		ResolvedRepo: issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.ClaimedBy, ClaimKnown: !issue.ClaimUnread}
 }
@@ -2153,16 +2153,10 @@ type HandoffComplete struct {
 	Session        string
 	// PlanRating is the rating of the plan the issue ran, as the completion named it: the route held
 	// it to the scale and to a reason (api's planRatingOf, its one producer), and nil is a
-	// completion that named none. Only the completion that ends the retro carries one, and which
-	// completion that is the workflow judges where it ends the retro, on the issue as the fact's
-	// own transaction reads it (workflow's planRatingRefusal); it writes the rating onto the
-	// retro's record as it stands.
+	// completion that named none. The workflow writes it onto the retro's record where the
+	// completion ends the retro, on the issue as the fact's own transaction reads it, and drops it on
+	// every other completion; a completion that ends the retro with none ends it unrated.
 	PlanRating *record.PlanRating
-	// MustRate is whether the completion that ends the retro must carry PlanRating: the claim's
-	// plugin declared the contract that added the rating (api.PlanRatingContract) or a later one,
-	// whose tool takes it. The route reads it from the claim, which no state of the issue changes;
-	// a plugin before that contract sends no rating, and its retro ends with none.
-	MustRate bool
 	// ReturnTo is the step of the issue's running task that a failed step names as the one the
 	// task returns to: the place of that step in the task, 1 for its first. The route takes
 	// it only on a completion whose verdict is fail, and holds it to 1 or above; which step it may
@@ -3164,18 +3158,18 @@ type CheckBound struct {
 
 func (f CheckBound) namedIssue() (string, bool) { return f.Issue, true }
 
-// RetroReport is the report of the retro Legion runs after issue Issue's close: the `legion`
-// tool's `handoff_complete` on a `done` issue, from the claim that serves the retro, carrying a
-// plan rating and its reason and no verdict and no commit (api/handoff.go). Generation is the
-// run the route read the claim as serving, so a report of a retro that a later run replaced is
-// refused rather than recorded against the newer one. The workflow ends the retro's row as passed
-// and writes the rating onto the retro's step record, and writes no status (workflow's
+// RetroReport is the report of the retro Legion runs after issue Issue's close, or beside its
+// merge: the `legion` tool's `handoff_complete` from the claim that serves the retro, carrying no
+// verdict (api/handoff.go). Generation is the run the route read the claim as serving, so a report
+// of a retro that a later run replaced is refused rather than recorded against the newer one. The
+// workflow ends the retro's row as passed, writes PlanRating onto the retro's step record where the
+// report gives one (nil for a report that gives none), and writes no status (workflow's
 // retroReported).
 type RetroReport struct {
 	Issue      string
 	Claim      claim.Token
 	Generation uint64
-	PlanRating record.PlanRating
+	PlanRating *record.PlanRating
 }
 
 func (f RetroReport) namedIssue() (string, bool) { return f.Issue, true }
@@ -3673,24 +3667,6 @@ func NoStepOfPlan(role claim.Role, issue string) *Refusal {
 func InvalidReturnTo(returnTo int64) *Refusal {
 	return &Refusal{Status: 400, Code: "INVALID_RETURN_TO", Message: fmt.Sprintf(
 		"returnTo is %d, and it names a step of the task by its place, 1 for its first; nothing was recorded", returnTo)}
-}
-
-// PlanRatingRequired is the 400 PLAN_RATING_REQUIRED refusal of what, the completion that ends the
-// retro, which carries no rating of the plan though its caller must rate (HandoffComplete.MustRate).
-// The completion route answers it before the fact, and records nothing.
-func PlanRatingRequired(what string) *Refusal {
-	return &Refusal{Status: 400, Code: "PLAN_RATING_REQUIRED", Message: fmt.Sprintf(
-		"%s carries no rating of the plan, and the completion that ends the retro rates it: rate the plan the issue ran from %d (the plan cost the work) to %d (the plan fit the work) in planRating, say why in planReason, and send it again; nothing was recorded", what, steprecord.RatingLeast, steprecord.RatingMost)}
-}
-
-// PlanRatingUnexpected is the 400 PLAN_RATING_UNEXPECTED refusal of what, a completion or a report
-// that names planRating or planReason and does not end the retro, which alone rates the plan.
-// Dropping them unread would let an agent believe it had rated the plan. The completion route
-// answers it, for a report on a look of a production check (api's checkReport) among them, and
-// records nothing.
-func PlanRatingUnexpected(what string) *Refusal {
-	return &Refusal{Status: 400, Code: "PLAN_RATING_UNEXPECTED", Message: fmt.Sprintf(
-		"%s names planRating or planReason, and only the completion that ends the retro rates the plan; send it again without both, and nothing was recorded", what)}
 }
 
 // LookIDRule is the rule each refusal of a report's look names: the look id, as the check's opening

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -258,7 +259,7 @@ func newLookIDFixture(t *testing.T, sent bool) *lookIDFixture {
 	if ready.Code != http.StatusNoContent {
 		t.Fatalf("ready %s = %d: %s", token, ready.Code, ready.Body)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	c := machine.Claim()
 	if c.Pending == nil || c.Pending.DeliveredAt.IsZero() || c.Pending.LookID != hiddenLookID {
 		t.Fatalf("sent fixture pending = %+v, want sent delivery carrying %q", c.Pending, hiddenLookID)

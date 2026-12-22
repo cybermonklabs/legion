@@ -299,7 +299,7 @@ func retroEndSparesSecondClaim(t *testing.T) {
 	})
 	mark := lastOutboxID(t, rig.pool)
 	if res := rig.apply("retro-report", intake.RetroReport{Issue: child.Key, Claim: want, Generation: child.Generation,
-		PlanRating: record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}}); res.Refusal != nil {
+		PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}}); res.Refusal != nil {
 		t.Fatalf("the retro's report = %+v, want it taken", res.Refusal)
 	}
 	if row, found := runRetroOf(t, rig.pool, child.Key, child.Generation); !found || row.ended == nil || row.endedBy != record.RetroEndReport {

@@ -18,6 +18,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // sandboxNamespace is the namespace every object of these tests' cluster lives in, the one
@@ -256,10 +258,16 @@ func (a *issueSandboxAPI) loop(t *testing.T, pass func()) func() {
 			}
 		}
 	}()
-	stopController := sync.OnceFunc(func() {
+	// Not a sync.OnceFunc: a FailNow inside one panics instead of ending the test.
+	stopped := false
+	stopController := func() {
+		if stopped {
+			return
+		}
+		stopped = true
 		close(stop)
-		<-done
-	})
+		testwait.Receive(t, "the controller stand-in to stop", done)
+	}
 	t.Cleanup(stopController)
 	return stopController
 }

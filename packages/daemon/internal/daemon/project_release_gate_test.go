@@ -333,9 +333,11 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 // does. The reconcile of a tree's news (design_changes), the two reads of Dispatch for a root's
 // design-gate basis and for a re-parented root (pending_basis_seed, reparent_seed), the read of an
 // issue's checks for its close (close_read), the read of whether a closed issue's work merged
-// (merge_read) and the read through Dispatch of whether a head seen in merging is a forward merge
-// alone (forward_merge_read) run: each tells a role only through a start or a notice, which waits,
-// and the last records its answer and queues nothing. The
+// (merge_read), the read through Dispatch of whether a head seen in merging is a forward merge
+// alone (forward_merge_read) and the read of GitHub of whether a merge into the default branch
+// holds the change a done issue's production check waits for (stacked_carry_read) run: each tells
+// a role only through a start or a notice, which waits, and forward_merge_read records its answer
+// and queues nothing. The
 // project's three state events run too
 // (state_change, state_admission and state_boot): they publish to Dispatch
 // what it observes of the daemon and start or prompt no role, and the release's own stops write
@@ -437,6 +439,7 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		record.OutboxKindForwardMergeRead:         {{"a read through Dispatch of whether a head seen in merging is a forward merge alone", record.ForwardMergeRead{}, false}},
 		record.OutboxKindPullRequestLinkRead:      {{"a read of a pull request the issue links, which applies what it read as a fact", record.PullRequestLinkRead{}, false}},
 		record.OutboxKindPullRequestBranchRead:    {{"a read of the open pull requests on a task's branch, which applies what it read as a fact", record.PullRequestBranchRead{}, false}},
+		record.OutboxKindStackedCarryRead:         {{"a read of whether a merge into the default branch holds a done issue's waiting change, which applies what it read as a fact", record.StackedCarryRead{}, false}},
 		record.OutboxKindStateChange:              {{"a state change's event", record.StateChange{}, false}},
 		record.OutboxKindStateAdmission:           {{"an admission block's event", record.StateAdmission{}, false}},
 		record.OutboxKindStateBoot:                {{"a boot's event", record.StateBoot{}, false}},
