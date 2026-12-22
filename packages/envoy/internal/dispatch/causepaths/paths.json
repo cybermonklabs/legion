@@ -490,7 +490,7 @@
       "wait": "head-link-read",
       "kinds": [],
       "statements": ["hashtextextended\\s*\\(\\s*'pull-request-link-read:'"],
-      "frames": ["delivery.WindowReconcile.parkLinkReads", "mergebotstore.Store.RetireStagingHalf", "cireconcile.Reconciler.writeUnderHeadLock", "delivery.writeStoredSlice", "delivery.Attributor.storeCompletedPullRequestOnce", "delivery.upsertPullRequestHeadOnce"]
+      "frames": ["delivery.WindowReconcile.parkLinkReads", "delivery.WindowReconcile.headRow", "mergebotstore.Store.RetireStagingHalf", "cireconcile.Reconciler.writeUnderHeadLock", "delivery.writeStoredSlice", "delivery.Attributor.storeCompletedPullRequestOnce", "delivery.upsertPullRequestHeadOnce"]
     },
     {
       "id": "post-budget-lock",
@@ -1112,6 +1112,7 @@
       "delivery.RecordMergedHeadCI",
       "delivery.WindowReconcile.answerApprovalCheckAsks",
       "delivery.WindowReconcile.answerState",
+      "delivery.WindowReconcile.headRow",
       "delivery.WindowReconcile.keepChecksFailure",
       "delivery.WindowReconcile.markApprovalsUnread",
       "delivery.WindowReconcile.markHeadApart",
