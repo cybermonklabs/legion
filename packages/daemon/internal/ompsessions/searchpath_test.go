@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -172,7 +173,7 @@ func startupPinned(ctx context.Context, dsn string) (*Conn, error) {
 		return nil, err
 	}
 	config.RuntimeParams["search_path"] = pinnedPath
-	conn, err := pgx.ConnectConfig(ctx, config)
+	conn, err := pg.DialSessionStore(ctx, config, nil)
 	if err != nil {
 		return nil, err
 	}

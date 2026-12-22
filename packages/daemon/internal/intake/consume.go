@@ -87,9 +87,9 @@ const WindowsPerLimit = boundedReadsPerFact + 1
 // So the bounded reads never take more than two thirds of the limit.
 //
 // That one window of headroom is a judgement, and what it is a judgement about is the lock wait:
-// ApplyFact's wait on pg_advisory_xact_lock(hashtext('legion.apply_fact')) cannot be derived from
-// the window at all, because Run works three durable consumers at once and the daemon's own
-// lifecycle writes take the same lock, so what a fact waits for is what else is applying, not how
+// ApplyFact's wait on the project barrier (treelock) cannot be derived from the window at all,
+// because Run works three durable consumers at once and the daemon's own lifecycle writes take the
+// same barrier, so what a fact waits for is what else is applying, not how
 // long a read is given. The limit therefore states a share — a third of it left for the
 // unbounded part — instead of a duration.
 //
@@ -2119,17 +2119,17 @@ func normalizedSpec(spec ConsumerSpec) (ConsumerSpec, error) {
 // no filter would hear every subject of the stream.
 const githubHearsNoRepository = "notifications.github.-.-"
 
-// githubFilters are the GitHub consumer's filters of repositories: for each, every kind of GitHub's
-// lane under the repository's prefix but the copies of CI deliveries
-// (subjectforms.GithubFiltersWithoutCI), which carry each CI delivery's body whole and of which no
-// fact of the daemon reads one.
+// githubFilters hear webhook and settlement topics for each repository, plus an explicit
+// Event Streams follow for the conflict, read and unwatched facts. Raw CI copies are not decoded.
 func githubFilters(repositories []ghrepo.Repository) []string {
 	if len(repositories) == 0 {
 		return []string{githubHearsNoRepository}
 	}
 	var filters []string
 	for _, repo := range repositories {
-		filters = append(filters, subjectforms.GithubFiltersWithoutCI(GitHubRepositoryPrefix(repo))...)
+		prefix := GitHubRepositoryPrefix(repo)
+		filters = append(filters, subjectforms.GithubFiltersWithoutNamedOnly(prefix)...)
+		filters = append(filters, prefix+"."+subjectforms.GithubEventStreamsKind+".>")
 	}
 	return filters
 }
