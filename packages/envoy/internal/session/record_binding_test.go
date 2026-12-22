@@ -73,7 +73,7 @@ func untilGiveUp(t testing.TB) time.Duration {
 // from the stream's leader.
 func storedValue(t *testing.T, conn *natsgo.Conn, key string) []byte {
 	t.Helper()
-	js, err := conn.JetStream()
+	js, err := jetStreamUntilGiveUp(t, conn)
 	if err != nil {
 		t.Fatalf("JetStream: %v", err)
 	}
@@ -232,14 +232,8 @@ func TestASessionsOwnInterestRowReadsAbsentAtItsSessionKey(t *testing.T) {
 // row) store the forged key of both bodies that name no key.
 func TestARegistrationCarriesUnknownKeysOnlyFromARecordBoundToItsKey(t *testing.T) {
 	t.Parallel()
-	// Each registration below runs under the test's deadline, which -timeout 0 leaves out, and
-	// each call under it then waits its own default unless set: a direct get waits the registry's
-	// legacy handle's (WithSessionRequestWait), a marker read and a write the client's request wait
-	// (bus.WithRequestWait), and the leader read after a lost write the client's bucket-read bound
-	// (bus.WithBucketReadTimeout). Each waits until the test's give-up, not its 10 s default. No row
-	// here judges an age, so the registry sets no TTL that could expire a record a row needs.
-	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)))
-	r := openBindingRegistry(t, client, WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
+	client := givenUpClient(t)
+	r := openBindingRegistry(t, client)
 	now := strconv.FormatInt(time.Now().UnixMilli(), 10)
 	// unknownAfter registers sessionID over what the bucket holds and answers the stored record's
 	// value of key, "" when it holds none.
@@ -275,7 +269,11 @@ func TestARegistrationCarriesUnknownKeysOnlyFromARecordBoundToItsKey(t *testing.
 	}
 	t.Run("a writer's record bound to the key", func(t *testing.T) {
 		const sessionID = "ses_unknown_bound"
-		kv, err := client.JS().KeyValue(bus.SessionBucket)
+		js, err := jetStreamUntilGiveUp(t, client.Conn)
+		if err != nil {
+			t.Fatalf("JetStream: %v", err)
+		}
+		kv, err := js.KeyValue(bus.SessionBucket)
 		if err != nil {
 			t.Fatalf("open %s: %v", bus.SessionBucket, err)
 		}

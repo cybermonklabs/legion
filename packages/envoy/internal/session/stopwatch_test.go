@@ -21,12 +21,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// openWatchedRegistry opens a session registry on conn, with options, whose KV watcher has finished
-// its initial scan. conn is a fixture's (bustest.Fixture), so the registry creates the session
-// bucket it finds missing.
-func openWatchedRegistry(t *testing.T, conn *natsgo.Conn, options ...SessionRegistryOption) *SessionRegistry {
+// openWatchedRegistry opens a session registry on conn with the registry fixture's options
+// (givenUpRegistryOptions), whose KV watcher has finished its initial scan. conn is a fixture's
+// (bustest.Fixture), so the registry creates the session bucket it finds missing.
+func openWatchedRegistry(t *testing.T, conn *natsgo.Conn) *SessionRegistry {
 	t.Helper()
-	registry, err := OpenSessionRegistry(t.Context(), conn, append([]SessionRegistryOption{WithSessionReplicas(1)}, options...)...)
+	registry, err := OpenSessionRegistry(t.Context(), conn, givenUpRegistryOptions(t)...)
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
@@ -128,17 +128,13 @@ func (w *consumeNotingWatcher) Updates() <-chan jetstream.KeyValueEntry {
 func TestStopWatchIsFinal(t *testing.T) {
 	_, uri := testnats.Start(t)
 	client := bustest.Client(t, uri, bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)), bus.WithStartHangGuard(untilGiveUp(t)))
-	registry := openWatchedRegistry(t, bustest.Fixture(client.Conn), requestWaitUntilGiveUp(t))
+	registry := openWatchedRegistry(t, bustest.Fixture(client.Conn))
 
 	timers := clocktest.New(time.Now())
 	after := func(d time.Duration, f func()) kvwatch.Timer { return timers.AfterFunc(d, f) }
 	consumes := make(chan uint64, 1)
 	base := registry.watch().KV()
-	// The rebuilt watcher's handles wait until the test's give-up: its legacy handle, the registry's
-	// (requestWaitUntilGiveUp), and a Rewatch's, through the wait it keeps; the jetstream handle's
-	// requests with no deadline of their own, the bucket open below among them, through
-	// jetstream.WithDefaultTimeout; and each watcher's consumer create, through bus.WithRequestWait.
-	streams, err := jetstream.New(client.Conn, jetstream.WithDefaultTimeout(untilGiveUp(t)))
+	streams, err := newJetStreamUntilGiveUp(t, client.Conn)
 	if err != nil {
 		t.Fatalf("open the rebuilt watcher's jetstream handle: %v", err)
 	}

@@ -89,12 +89,13 @@ func TestADeleteOverARepublishedRecordDeletesItAtItsTrueSequence(t *testing.T) {
 // heals.
 func TestARegistrationOverARepublishedRecordHealsAtItsTrueSequence(t *testing.T) {
 	t.Parallel()
-	// Each call waits until the test's give-up, not its 10 s default, under a context that
-	// -timeout 0 leaves with no deadline (TestARegistrationCarriesUnknownKeysOnlyFromARecordBoundToItsKey
-	// names the option of each call); no row here judges an age.
-	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)))
-	r := openBindingRegistry(t, client, WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
-	kv, err := client.JS().KeyValue(bus.SessionBucket)
+	client := givenUpClient(t)
+	r := openBindingRegistry(t, client)
+	js, err := jetStreamUntilGiveUp(t, client.Conn)
+	if err != nil {
+		t.Fatalf("JetStream: %v", err)
+	}
+	kv, err := js.KeyValue(bus.SessionBucket)
 	if err != nil {
 		t.Fatalf("open %s: %v", bus.SessionBucket, err)
 	}
@@ -123,7 +124,7 @@ func TestARegistrationOverARepublishedRecordHealsAtItsTrueSequence(t *testing.T)
 	if _, own, err := r.StoredByWriter(context.Background(), victim); err != nil || !own {
 		t.Fatalf("StoredByWriter(%s) after the registration = %t, %v; want true", victim, own, err)
 	}
-	entry, err := r.Refresh(context.Background(), victim)
+	entry, err := r.Refresh(testwait.Context(t), victim)
 	if err != nil || entry.MachineID != "edge-a" || entry.SessionID != victim || !slices.Equal(entry.Projects, []string{"PRIV"}) {
 		t.Fatalf("Refresh(%s) after the registration = %+v, %v; want the victim's own registration", victim, entry, err)
 	}
@@ -140,7 +141,7 @@ func TestARegistrationOverARepublishedRecordHealsAtItsTrueSequence(t *testing.T)
 // the leader read does not.
 func TestADirectGetAndTheLeaderReadCanReturnDifferentProjects(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
+	client := givenUpClient(t)
 	r := openBindingRegistry(t, client)
 	const victim = "ses_two_read_race"
 	if err := r.Put(victim, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV", "PUB"}}); err != nil {
@@ -153,7 +154,7 @@ func TestADirectGetAndTheLeaderReadCanReturnDifferentProjects(t *testing.T) {
 	}
 	seam := &interleavingSessionGetKeyValue{KeyValue: r.watcher.KV().Legacy(), key: victim, value: writer, interleaves: 1}
 	rebuildWatcher(t, r, wrappedHandle(r, seam), sessionCache{r})
-	if _, err := r.Refresh(context.Background(), victim); err != nil {
+	if _, err := r.Refresh(testwait.Context(t), victim); err != nil {
 		t.Fatalf("Refresh(%s): %v", victim, err)
 	}
 	// Assert on the record the direct get itself returned, not on Refresh's answer: Refresh returns
@@ -359,7 +360,7 @@ func TestSessionRegistryDeleteIf_Q6ChangedOutcomes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			client := setupNATS(t)
+			client := givenUpClient(t)
 			r := openBindingRegistry(t, client)
 			ctx := context.Background()
 			if err := r.Put(tc.key, SessionEntry{MachineID: "edge-a", ClientInstanceID: "instance-victim", Projects: []string{"PRIV"}}); err != nil {
@@ -400,7 +401,7 @@ func TestSessionRegistryDeleteIf_Q6ChangedOutcomes(t *testing.T) {
 // to EntryUnanswered with an error.
 func TestSessionRegistryDeleteIf_AKeyThatBecameAMarkerReReadsAndAnswersDeleted(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
+	client := givenUpClient(t)
 	r := openBindingRegistry(t, client)
 	ctx := context.Background()
 	const key = "ses_deleteif_marker_race"
@@ -468,7 +469,7 @@ func (kv *raceOnFirstUpdate) beforeUpdate() {
 // the record ends with none.
 func TestPutClearingGapKeepsAWritersGapMarkThatLandsOnALostRace(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
+	client := givenUpClient(t)
 	r := openBindingRegistry(t, client)
 	other := openBindingRegistry(t, client)
 	ctx := context.Background()
@@ -517,12 +518,9 @@ func TestPutClearingGapKeepsAWritersGapMarkThatLandsOnALostRace(t *testing.T) {
 // the fast cache path, or a keep of only the gap mark and Delivery, drops the rest.
 func TestPutClearingGapKeepsTheStandingWritersRecordWhenTheCacheHasCaughtUp(t *testing.T) {
 	t.Parallel()
-	// Each call waits until the test's give-up, not its 10 s default, under a context that
-	// -timeout 0 leaves with no deadline (TestARegistrationCarriesUnknownKeysOnlyFromARecordBoundToItsKey
-	// names the option of each call); no row here judges an age.
-	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)))
-	r := openBindingRegistry(t, client, WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
-	other := openBindingRegistry(t, client, WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
+	client := givenUpClient(t)
+	r := openBindingRegistry(t, client)
+	other := openBindingRegistry(t, client)
 	ctx := testwait.Context(t)
 	const sessionID, mark = "ses_clear_gap_cached", "relay-mark"
 	if _, _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}, Delivery: DeliveryConsumer, Epoch: "e1", ConsumerStart: 3}, nil); err != nil {
@@ -611,11 +609,8 @@ func requireNoOwnRecord(t *testing.T, prior SessionEntry, own bool, what string)
 // record's fields.
 func TestPutClearingGapKeepsNothingFromAWritersRecordNamingAnotherSession(t *testing.T) {
 	t.Parallel()
-	// Each call waits until the test's give-up, not its 10 s default, under a context that
-	// -timeout 0 leaves with no deadline (TestARegistrationCarriesUnknownKeysOnlyFromARecordBoundToItsKey
-	// names the option of each call); no row here judges an age.
-	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)))
-	r := openBindingRegistry(t, client, WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
+	client := givenUpClient(t)
+	r := openBindingRegistry(t, client)
 	ctx := testwait.Context(t)
 	const sessionID = "ses_clear_foreign"
 	if _, _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}, nil); err != nil {
@@ -647,11 +642,8 @@ func TestPutClearingGapKeepsNothingFromAWritersRecordNamingAnotherSession(t *tes
 // second pass writes the first pass's delivery.
 func TestPutClearingGapDecidesFromEachPassRecord(t *testing.T) {
 	t.Parallel()
-	// Each call waits until the test's give-up, not its 10 s default, under a context that
-	// -timeout 0 leaves with no deadline (TestARegistrationCarriesUnknownKeysOnlyFromARecordBoundToItsKey
-	// names the option of each call); no row here judges an age.
-	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)))
-	r := openBindingRegistry(t, client, WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
+	client := givenUpClient(t)
+	r := openBindingRegistry(t, client)
 	ctx := testwait.Context(t)
 	const sessionID = "ses_clear_perpass"
 	if _, _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}, Delivery: DeliveryConsumer, Epoch: "e1", ConsumerStart: 5}, nil); err != nil {
@@ -695,11 +687,8 @@ func TestPutClearingGapDecidesFromEachPassRecord(t *testing.T) {
 // forged_key.
 func TestPutClearingGapAnswersNoRecordOverNoneAndOverOneNamingNoKey(t *testing.T) {
 	t.Parallel()
-	// Each call waits until the test's give-up, not its 10 s default, under a context that
-	// -timeout 0 leaves with no deadline (TestARegistrationCarriesUnknownKeysOnlyFromARecordBoundToItsKey
-	// names the option of each call); no row here judges an age.
-	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)))
-	r := openBindingRegistry(t, client, WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
+	client := givenUpClient(t)
+	r := openBindingRegistry(t, client)
 	ctx := testwait.Context(t)
 	const none, noKey = "ses_clear_none", "ses_clear_no_key"
 	prior, own, _, err := r.PutClearingGap(ctx, none, "edge-a", true, []string{"PRIV"})
@@ -760,13 +749,10 @@ func TestPutClearingGapThatLosesEveryWriteAnswersTheOwnRecordCarryingTheChange(t
 	for name, stale := range map[string]bool{"a record stamped as the call began": false, "a record stamped before the call": true} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			// Each call waits until the test's give-up, not its 10 s default, under a context that
-			// -timeout 0 leaves with no deadline (TestARegistrationCarriesUnknownKeysOnlyFromARecordBoundToItsKey
-			// names the option of each call); no row here judges an age. The cancel is
-			// losingUpdateKV's escape from a loop that keeps losing past its bound.
-			client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)))
+			client := givenUpClient(t)
 			now := clocktest.New(time.Date(2026, 11, 6, 9, 30, 0, 0, time.UTC))
-			r := openBindingRegistry(t, client, WithSessionClock(now.Now), WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
+			r := openBindingRegistry(t, client, WithSessionClock(now.Now))
+			// The cancel is losingUpdateKV's escape from a loop that keeps losing past its bound.
 			ctx, cancel := context.WithCancel(testwait.Context(t))
 			defer cancel()
 			const sessionID = "ses_clear_every_write_lost"
