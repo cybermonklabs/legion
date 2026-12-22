@@ -5340,8 +5340,8 @@ test("the state reader accepts the project release", () => {
   );
 });
 
-// The release asks, and stops the claims of, every role its pods run, a role the deployment
-// defines among them, and its entry follows the deployment roles' contract entry, so the daemon
+// The release asks, and stops the claims of, every role its pods run, a role of the issue's plan
+// among them, and its entry follows the deployment roles' contract entry, so the daemon
 // declares neither role field an enumeration and this module reads both by the role grammar
 // (`legionStepRole`): a checker asked and a checker's claim stopped are read, and so is the
 // controller's claim stopped. The controller asked, and a name outside the grammar on either

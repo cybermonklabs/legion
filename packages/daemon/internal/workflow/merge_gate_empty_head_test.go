@@ -24,8 +24,8 @@ import (
 // gate passes with no head check.
 //
 //   - The planner names no commit, as its role completes (the route asks a commit of the
-//     implementer, the merger and a deployment's roles alone, api/handoff.go): B's last step passes
-//     at no commit and no pull request, an empty passed head.
+//     implementer, the merger and the roles of the issue's plan alone, api/handoff.go): B's last
+//     step passes at no commit and no pull request, an empty passed head.
 //   - The control: the planner names its branch's head, so B's passed head is not empty.
 //
 // B must leave its merge's gate and the issue its merging: B's last step's pass is taken, and after

@@ -2053,7 +2053,7 @@ const legionConsumerLag = z.object({
  * neither while it may still answer, and neither on a dry run, which names the claims a release
  * would ask. Every field is optional to the reader, as the pause's are. Its `role` is read by the
  * role grammar (`legionStepRole`), not `LEGION_ROLES`: the release asks every role its pods run, a
- * role the deployment defines among them, so the daemon declares the field no enumeration. */
+ * role of the issue's plan among them, so the daemon declares the field no enumeration. */
 const legionReleasedAsk = z.object({
   token: nonEmptyString.optional(),
   role: stepRole.optional(),

@@ -24,8 +24,9 @@ import (
 
 // The stop of a task holds its issue and leaves the role of the step it stopped stopped until the
 // task starts again (workflow.StoppedStepRole), whether its architect stopped it (stop_task) or a
-// boot did, for a role the deployment no longer defines (stopLostRoles). A claim of that role the
-// project release stopped is left to the task's restart (workflow.LeftToTaskRestart): the
+// boot did, for a role the issue's plan defines on a model the deployment no longer lists
+// (stopLostRoles). A claim of that role the project release stopped is left to the task's restart
+// (workflow.LeftToTaskRestart): the
 // release's line and the dry run's say that the next boot does not start it (bootLeaves), and a
 // role message for it waits for no boot's start, so it meets the rule for a role nobody holds:
 // published once, refused, and finished undelivered. The implementer, whose step the stop did not

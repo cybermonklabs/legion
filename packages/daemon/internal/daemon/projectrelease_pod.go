@@ -109,10 +109,10 @@ func (r *projectReleaser) launcherRead(ctx context.Context, issue string) releas
 // the issue, whether its pull request merged, the stored heads of its merged pull requests,
 // and the session names of its claims. The shim excludes those heads and their ancestors
 // regardless of attribution. Session names are sorted and deduplicated. Every stored claim is
-// read (projectReleaseStore.IssueClaims), whatever its role or state: a deployment-defined role's
-// claim, two keyed agents of one role and a retired claim's session each made commits of the issue
-// too. A name of kind `session` or `file-id` is a session id; a `file-name` is a file's base name,
-// never a trailer's value, so it is left out, and so is a name that claim.SessionIDRule refuses,
+// read (projectReleaseStore.IssueClaims), whatever its role or state: the claim of a role of the
+// issue's plan, two keyed agents of one role and a retired claim's session each made commits of the
+// issue too. A name of kind `session` or `file-id` is a session id; a `file-name` is a file's base
+// name, never a trailer's value, so it is left out, and so is a name that claim.SessionIDRule refuses,
 // since `legion git` and jj's trailer writer give such an id no trailer. Claims that hold more
 // names than the frame carries (shimwire.MaxReadUnpushedSessions) are an error, as a claims, names
 // or record read that failed is: the release reads nothing then, and the refusal asks the pod's
