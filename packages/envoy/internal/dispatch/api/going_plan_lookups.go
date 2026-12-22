@@ -246,7 +246,7 @@ func (b *planBackend) document(ctx context.Context, issueRef, artifactRef string
 		if artifactRef == "" {
 			artifactRef = issue.PrimaryArtifactID
 		}
-		artifact, err = b.server.loadAnchorArtifact(ctx, b.q, issueOwner(issue.Key), artifactRef)
+		artifact, err = liveArtifact(b.server.readAnchorArtifact(ctx, b.q, issueOwner(issue.Key), artifactRef))
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return issue, artifact, planTargetRefusal()
