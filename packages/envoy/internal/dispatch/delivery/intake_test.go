@@ -85,11 +85,13 @@ func copyTuning(from *intakeTuning) *intakeTuning {
 		maxAckPending:           from.maxAckPending,
 		ackLanding:              from.ackLanding,
 		stopBudget:              from.stopBudget,
+		takeDeadline:            from.takeDeadline,
 		clock:                   from.clock,
 		callClock:               from.callClock,
 		headWriteMaxDeliveries:  from.headWriteMaxDeliveries,
 		headWriteRedeliverAfter: from.headWriteRedeliverAfter,
 		createDurable:           from.createDurable,
+		fallbackRetry:           from.fallbackRetry,
 		log:                     from.log,
 	}
 	to.callWait.Store(from.callWait.Load())

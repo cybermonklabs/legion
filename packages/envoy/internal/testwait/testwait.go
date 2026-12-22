@@ -69,7 +69,8 @@
 // its failure prints the last value it read, so a condition that can say what it saw returns that.
 // UntilChanged is Until for a reading whose source signals each change of what it reads, such as
 // clocktest's fake: it reads again at each change rather than at the package's pace, so it returns
-// at the change itself.
+// at the change itself. UntilBeforeAnswer is Until for a fact that a call made on a goroutine of
+// its own must bring about before it can answer: it fails the test where the call answers first.
 // Receive waits for one receive from a channel. Next waits for an item of a Stream, such as a line
 // of a captured log, and reads a stream in order: the items before the one it returns, which did
 // not match, are passed over, and no later Next reads them, so two calls prove their two items came
@@ -195,6 +196,32 @@ func Until[T any](t testing.TB, what string, read func() (T, bool)) T {
 		value, holds = read()
 		return holds
 	}, func() string { return shared.Describe(value) })
+	return value
+}
+
+// UntilBeforeAnswer is Until for a fact that call, the call a test made on a goroutine of its own,
+// must bring about before it can answer on answered, as a request must reach the server before its
+// reply can come: it fails the test where call answers first. Such an answer makes the fact
+// impossible, so a wait that could not see it would run to the give-up and fail every test after
+// it in the binary. answered must be buffered: the wait reads that an answer is queued (len)
+// without taking it, so the test still reads an answer that came after the fact. Where an answer is
+// queued and the fact is not read, read is asked once more, since the fact may have come just
+// before the answer; the failure is made after the wait, so it names the caller's line, and it
+// prints the answer with %v.
+func UntilBeforeAnswer[T, A any](t testing.TB, fact, call string, answered <-chan A, read func() (T, bool)) T {
+	t.Helper()
+	early := false
+	value := Until(t, fact, func() (T, bool) {
+		value, holds := read()
+		if !holds && len(answered) > 0 {
+			value, holds = read()
+			early = !holds
+		}
+		return value, holds || early
+	})
+	if early {
+		t.Fatalf("%s answered %v before %s", call, <-answered, fact)
+	}
 	return value
 }
 
@@ -598,9 +625,13 @@ func lessMargin(deadline time.Time, bounded bool) (time.Time, bool) {
 	return deadline.Add(-margin), true
 }
 
-// flagDeadline is the -timeout flag's span from the process's start, and false when the flag is
-// absent or 0.
+// flagDeadline is when go test's alarm rings as Run recorded it (shared.AlarmDeadline), once the
+// TestMain has run its tests through Run; before that, or in a binary whose TestMain does not, the
+// -timeout flag's span from the process's start. It is false when the flag is absent or 0.
 func flagDeadline() (time.Time, bool) {
+	if at, set := shared.AlarmDeadline(); set {
+		return at, true
+	}
 	timeout := flag.Lookup("test.timeout")
 	if timeout == nil {
 		return time.Time{}, false

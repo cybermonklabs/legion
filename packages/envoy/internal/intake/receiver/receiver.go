@@ -59,14 +59,10 @@ const (
 	TooLarge Reason = "too_large"
 	// Method is a 405 with Allow: POST: any method but POST.
 	Method Reason = "method"
-	// HeadersTooLarge is a 431: a request line and headers above the public server's bound
-	// (maxRequestHeaderBytes) or above net/http's 500 header values, which net/http answers before
-	// any handler runs (Server).
+	// HeadersTooLarge is an HTTP/1 431 from net/http before a handler runs.
 	HeadersTooLarge Reason = "headers_too_large"
-	// Malformed is any other answer net/http writes before any handler runs, to a request it
-	// cannot read as HTTP: 400 for a malformed request line or header, 417 for an Expect other
-	// than 100-continue, 501 for a transfer coding it does not support and 505 for a protocol
-	// version it does not serve (Server).
+	// Malformed is another HTTP/1 response net/http writes before a handler runs
+	// (400, 417, 501 or 505).
 	Malformed Reason = "malformed"
 )
 
@@ -218,7 +214,7 @@ func (r *Receiver) Handler() http.Handler {
 }
 
 func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route delivery.Route) {
-	start := firstByte(request.Context(), r.config.Clock)
+	start := requestStart(request, r.config.Clock)
 	defer func() {
 		r.answers.Observe(r.config.Clock.Now().Sub(start).Seconds(), [2]string{"route", string(route)})
 	}()
@@ -293,7 +289,7 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 		var payload map[string]json.RawMessage
 		err := json.Unmarshal(body, &payload)
 		if err != nil || payload == nil {
-			identity, _ := delivery.NewIdentity(route, "", digest)
+			identity, _ := (delivery.Delivery{Route: route, Digest: digest}).Identity()
 			sender = identity.Token()
 			refuse(BadRequest, errors.New("the signed Slack body is not a JSON object"))
 			return
@@ -310,28 +306,28 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 		}
 		sender = stringField(payload, "event_id")
 	}
-	identity, err := delivery.NewIdentity(route, sender, digest)
-	if err != nil {
-		refuse(StoreError, err)
-		return
+	// The identity and object name must use the same event metadata as the receipt.
+	if !delivery.HeaderKeeps(event) {
+		event = ""
 	}
 	d := delivery.Delivery{Route: route, Attempt: nuid.Next(), SenderID: sender, Hook: hook,
 		Event: event, Received: start, Digest: digest, Size: int64(len(body)), Body: body}
-	if sender == "" {
-		sender = identity.Token()
-	}
+	var targetAppID string
 	if route == delivery.GitHub {
 		d.TargetType = request.Header.Get("X-GitHub-Hook-Installation-Target-Type")
+		targetAppID = request.Header.Get("X-GitHub-Hook-Installation-Target-ID")
+		d.SetTargetAppID(targetAppID)
 	}
-	if len(body) > delivery.InlineLimit {
-		d.Object = delivery.ObjectName(identity, d.Attempt)
+	if sender == "" {
+		identity, err := d.Identity()
+		if err != nil {
+			refuse(StoreError, err)
+			return
+		}
+		sender = identity.Token()
 	}
-	// R6 keeps the event in a header only where a header carries it whole.
-	if !delivery.HeaderKeeps(d.Event) {
-		d.Event = ""
-	}
-	msg, err := d.Message()
-	if errors.Is(err, delivery.ErrHeaderBlock) && d.Event != "" {
+	msg, err := d.PrepareMessage()
+	if errors.Is(err, delivery.ErrHeaderBlock) && d.Event != "" && d.TargetAppID == "" {
 		d.Event = ""
 		msg, err = d.Message()
 	}
@@ -406,8 +402,9 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 	r.count(route, hook, outcome)
 	if route == delivery.GitHub {
 		r.config.Logger.Info("intake stored", "sender_id", sender, "outcome", outcome,
-			"X-GitHub-Hook-ID", request.Header.Get("X-GitHub-Hook-ID"),
-			"X-GitHub-Hook-Installation-Target-Type", request.Header.Get("X-GitHub-Hook-Installation-Target-Type"))
+			"X-GitHub-Hook-ID", hook,
+			"X-GitHub-Hook-Installation-Target-Type", d.TargetType,
+			"X-GitHub-Hook-Installation-Target-ID", targetAppID)
 	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte("ok"))
