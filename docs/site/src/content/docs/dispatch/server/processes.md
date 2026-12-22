@@ -29,7 +29,7 @@ the first one checks its keys again before it counts as live once more, and besi
 **Every release keeps the build before it working** (see [Two builds at once](#two-builds-at-once)):
 a rolling update runs the old build and the new build against one database and one NATS at once, and the page and the `dispatch` command of either build reach either process.
 A release is an exception to it only where this document says so, and each exception is named here or in the section that owns it.
-Each crossing before this rule is named where it happened rather than counted here:
+A deployment crosses each of these with no server of the earlier release running:
 the migrations the [Dispatch store's rolling-release rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md) mark as deployed with no server of the earlier release running, which a deployment still on a release before them crosses with Dispatch stopped;
 the release that introduced the process registry (`server.started`, below), deployed with no process of the release before it serving beside it;
 and the release that moves live updates to `/ws/live` and adds keyed writes (immediately below), which deploys with no server of the earlier release running because of its API.

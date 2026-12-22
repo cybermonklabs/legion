@@ -163,7 +163,8 @@ Where that actor token is live and the request's DPoP proof fails, the broker an
 For every other exchange requesting `read`, the broker keeps the session, person or service, and projects the original exchange would have named.
 It uses the narrowed project scope `read-named`, `read-person` or `read-none` and can include a cut (`as_of`), the past time the token reads at.
 `brokerTokenVerifier` builds the verifier with `ciphertoken.Options.ServesReadOnly` set, so Dispatch accepts such a token and marks its credential read-only (`model.Credential.ReadOnly`), with its cut (`model.Credential.Cut`).
-A `read-person` token that names its person holds the `person` scope alone, never `approve` or `p0`, and every other read-only broker token holds no OAuth scope.
+Dispatch gives a `read-person` token that names its person the `person` scope alone, never `approve` or `p0`, and every other read-only broker token no scope (`brokerTokenActor` in `internal/dispatch/api/broker_token.go`).
+The broker grants every read-only token the OAuth scope `read`, and a `read-person` token that names its person `person` beside it; Dispatch carries `read` as the credential's read-only mark, never as a scope a route could require.
 A personal token minted with `read` is read-only too (`POST /api/v1/me/agent-tokens` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
 Dispatch serves a read-only token on the reads of its read class that do not set `RefuseReadOnly` (`readEntry.RefuseReadOnly` in `internal/dispatch/api/read_classes.go`) and on the [caller-introspection routes](#caller-introspection), and on no other route.
 Every GET route declares a read class (`routeDecl.Read` in `internal/dispatch/api/routes_table.go`, or `routeRow.Read` in `internal/dispatch/api/routes_versions.go`): a read or a GET that writes.
@@ -201,8 +202,8 @@ Of a head's runs of ci-ok's, the newest that started before then decides, whatev
 It reads the default branch where the process's cached answer is older than five minutes or the newest read of the repository failed, however fresh that failure is (`delivery.Branches.DefaultBranchOf`).
 A read of results [at a cut](/legion/dispatch/server/reads-at-a-past-time/) asks GitHub nothing.
 It answers the results as they stood at the cut and refuses `?at=` with `400 AS_OF_NOT_SERVED`.
-A read at the present time that names a commit with `?at=` makes only the reads of GitHub for a check CI proves:
-its check runs, and, where the issue has no open pull request, the read of a merged one Dispatch holds no time of merge for (`fillMergeTimes`), which orders the merged heads.
+A read at the present time that names a commit with `?at=` asks GitHub only what a check CI proves needs:
+its check runs, and, where no pull request in scope is open, a refresh of each merged one that Dispatch holds no time of merge for and whose row an attribution rule older than this build's judged, so that the read can order the merged heads (`fillMergeTimes`): a read of the pull request and, where its attribution needs it, of its commit list.
 Those reads spend the GitHub App installation's rate limit, the one the writers' reads and both reconciles spend.
 GitHub gives an installation at least 5,000 REST requests an hour and reports the budget in `X-RateLimit-Limit`.
 A poll every N seconds of an issue whose read makes R of those reads costs R × 3600 / N of them an hour.
@@ -215,7 +216,7 @@ Otherwise a nonempty answer holds for an hour and an empty answer holds for five
 After a rename, the writer records a new answer under those short deadlines unless the old hold is already in its final hour.
 When GitHub answers with a rate limit, the client records the wait from `Retry-After` in seconds or as an HTTP date, then `X-RateLimit-Reset` when the answer has no requests remaining, then a default of one minute.
 The client does not cut GitHub's wait to one hour (`githubrate.LimitWait`).
-While the hold lasts, the REST transport refuses calls with that installation token in every process, except the rate reading's `ReadPastHold`.
+While the hold lasts, the REST transport refuses calls with that installation's token in every process, except the rate reading's `ReadPastHold` and a call whose read of the recorded limit failed, which it sends (`githubapp.Client.heldLimit`).
 The App's own installation lookups and token mints use the separate `app` scope.
 While it holds, a results read cannot read the repository or a commit's pull requests, which is a failed discovery:
 each check it could change reads `unknown` for `read_failed`, never another commit (`GET /api/v1/issues/{key}/results`, described in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
@@ -269,7 +270,7 @@ A verifier that has not opted in refuses it whole.
 It may call every semantic session read under the route's ordinary scopes, visibility and handler checks.
 That includes the computations that store nothing which a session's token calls: the markdown and file round trips, the related search, a result's dry run (`POST /api/v1/issues/{key}/results/dry-run`, `POST /api/v2/issues/{key}/results/dry-run`), the delivery rank (`POST /api/v1/projects/{key}/delivery-rank`, `POST /api/v2/projects/{key}/delivery-rank`) and the delivery rank across projects (`POST /api/v1/delivery-rank`, `POST /api/v2/delivery-rank`).
 A dry run records no result and appends no event.
-The delivery rank of one project answers for the token's own project and for any public project, and another private project is `403 PROJECT_SCOPE`.
+The delivery rank of one project answers only for the token's own project: any other key, a public project's included, is `403 PROJECT_SCOPE` (`postDeliveryRank`).
 The delivery rank across projects reads only the issues of the projects the subject may see, as it does for any caller.
 The write restriction does not narrow those reads to the delegated project: they read as the subject's token scoped to that project would, which reaches no other private project.
 State-writing GETs remain closed, because each writes a row a read may not: the going-request stream (`GET /api/v1/going/requests/{id}/stream`, `GET /api/v2/going-requests/{id}/stream`) and `GET /api/v1/delivery/{timeline,measures,pipeline}` with their `/api/v2` twins.
@@ -429,8 +430,8 @@ For a retraction of a result, it reads, in a second read, the project of the res
 It fails closed, so a target that resolves to no project at all (an object belonging to none) or to nothing at all (no such row, or an id Postgres will not read as a uuid) is still refused: `403 PROJECT_SCOPE`, or, for a [delegated token](#delegated-tokens)'s write on a route not marked `DelegationRead`, `403 DELEGATION_ONLY_TOKEN` (`projectScopeRefusal` in `internal/dispatch/api/delegation_policy.go`).
 The project check's `403 PROJECT_SCOPE` names the project the credential names, and nothing of the credential.
 An object of a private project that the credential does not name gets the same refusal, with the same message.
-A write whose path names a document by its id is held to the caller's own projects too: when the person that the credential acts for is not on the access list of a private project that the credential names, a document of that project gets `403 PROJECT_SCOPE` from every credential that names one project and reaches the check (`callerProject`), a delegated token's included.
-Every such credential but a delegated token gets that same answer for an id no document has.
+A write whose path names a document by its id is held to the caller's own projects too: when the person that the credential acts for is not on the access list of a private project that the credential names, a document of that project gets the refusal of a target that resolves to nothing (above) from every credential that names one project and reaches the check (`callerProject`), a delegated token's included.
+So each such credential gets the same answer for such a document as for an id no document has.
 Apart from those three writes, of a document or an ask named by its id and of a comment's create on an issue, every write that the credential's list covers passes the project check, whatever its person reads.
 A document that such a write names by its issue's or its project's key is then answered by the document check with the `404` of a document, an issue or a project that does not exist, while a key nobody holds is refused by the project check.
 So a scoped caller can tell an object that it may write from an id nobody holds: a write to the one reaches its handler, and a write to the other is refused.
@@ -483,11 +484,13 @@ It does not move or unlink those issues, and neither its answer nor its dry run 
 The parent status rule still judges an issue of such a project, and the `issues` of a `409 PARENT_STATUS_CONFLICT` leave it out.
 An acceptance write of `PATCH /api/v1/issues/{key}` (`refuse_open_foreign_children`) is still refused while such an issue is an open child of the issue, and the `issues` and `error` of its `409 FOREIGN_CHILD_OPEN` leave that child out.
 
-The sight gate holds every route, read or write, to what its caller sees (`internal/dispatch/api/sight.go`).
+The sight gate (`internal/dispatch/api/sight.go`) holds each route to the sight class the route states, except a write of a project's row by a broker token that names a project, which the project check holds (below).
+Under `sightUntilPrivate`, `sightOwn` and `sightDeployment`, the gate holds no row to what its caller sees; the list below says what each class holds.
 Every route states a sight class, and the server refuses to start with a route that states none.
 It resolves the caller's viewer once a request (`access.Resolve`) and carries it to the prefix layer, the gate and the handler.
 Every class but `sightOwn` and `sightDeployment` reads that viewer, and refuses a caller whose credential does not resolve or whose lookup fails, such as `503 SIGNIN_UNAVAILABLE` while the identity service cannot answer, with that refusal: no request reaches a handler with a viewer nobody read.
-`GET /ws/doc/{room}` refuses a sign-in it could not read as the document service does, `401`, or `503` where the sign-in issuer cannot be reached.
+`GET /ws/doc/{room}` with no Authorization header, or a blank one, refuses a sign-in it could not read as the API refuses one: `401 NO_IDENTITY`, `503 SIGNIN_UNAVAILABLE` where the sign-in issuer cannot be reached, or `500 IDENTITY_ERROR` with no identity configured.
+Beside any other Authorization header that is not a DPoP presentation, it reads the sign-in alone and answers every failure `401 DOC_SOCKET_CREDENTIAL_REFUSED` (`refuseDocumentSocketCredential` in `internal/dispatch/api/document_socket.go`).
 A broker token that names a project writes a project's row under the project check, not the gate: its list decides the write, a write that names a private project's document by its id is held to what its person reads too, and a restricted member's token writes the projects it lists alone, so a public project it does not list answers `403 PROJECT_SCOPE`.
 The gate still reads what such a write's person sees, once, in front of the project check, and refuses a caller it could not read, a store error or a timeout among the causes, with that failure, never falling back to the list.
 The project check and every hold of its handler that names another row take that one read, the holds seeing the project the token lists beside it, so such a write is told no more of another project's row its person does not see than of a row nobody holds.
@@ -501,7 +504,8 @@ A deployment that holds no private project and no restricted member answers ever
   A check result is also held to the project of the issue its check belongs to.
   A route that admits a bearer alone answers a browser its own refusal, whatever row its path names.
 
-- `sightFiltered`: the handler's statements bind the viewer themselves: search, the search records, the search coverage and the answerer; or each member of a batch read runs its own route's gate.
+- `sightFiltered`: the handler's own statements hold what the route reads to the caller's viewer, or each member of a batch read runs its own route's gate.
+  The routes of the class, search among them, are those whose declaration states `Sight: sightFiltered` in its file under `internal/dispatch/api`.
 
 - `sightUntilPrivate`: no statement holds the route's rows to the viewer yet.
   The gate admits every full member, whatever is private, and answers a restricted member `403 RESTRICTED_MEMBER`, so the class refuses no caller this deployment serves today and the route answers a full member as it did before the gate; what the route's own reads hold they still hold, such as the prefix layer's document clause.

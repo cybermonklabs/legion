@@ -786,12 +786,12 @@ its first reading, and after GitHub no longer has the repository it read before.
   by the part of Dispatch that made them. Those are `architecture_import`, `delivery_reconcile`
   and `ci_reconcile` (three of the loops above; the import a push of a source's branch starts
   counts as `architecture_import` too), `ci_verify` (the CI verify loop), `merge_window` (the
-  merge window's reconcile and its evaluator, including the reads that confirm the conflict
-  worker's token mints), `merge_group_cancel` (the cancel worker), `merge_bot` (the merge bot's
+  merge window's reconcile and its evaluator, the evaluator's token mints among them, the conflict
+  worker's included), `merge_group_cancel` (the cancel worker), `merge_bot` (the merge bot's
   reads and its writes, such as check posts and merges), `webhook_intake` (the delivery intakes),
   `results` (the results read, whichever route reads it), `proxy` (the GitHub proxy), `api` (every
-  other route of the API), `rate_reading` (the reading itself) and `other` (a call no part of
-  Dispatch names, which none makes).
+  other route of the API), `rate_reading` (the reading itself) and `other` (a call whose code path
+  names no kind: the merge-state reads of `cmd/dispatch/merge_state.go` count here).
   `webhook_redelivery` does not appear, since the sweep calls GitHub with the App's own credential
   alone. The merge-group cancel calls with the cancel
   App's tokens, so its calls count under the cancel App's installations, which the reading never
@@ -802,7 +802,9 @@ its first reading, and after GitHub no longer has the repository it read before.
   to an installation, since its `/user` read spends the person's own limit and its token requests
   and revocation the App's OAuth client's.
   The first counted call from each code path that names no kind logs a JSON `github_call_untagged`
-  warning with the request's method, path, installation and caller stack.
+  warning with the request's method, path, installation and caller stack, for as many paths as
+  `githubrate.UntaggedPathLimit` allows; the next such path logs one `github_call_untagged_limit`
+  line, and later paths log nothing.
 - `graphql_points_own` and `graphql_points_bound`: the GraphQL points of this server's own calls
   since the counter's last reset, by the part of Dispatch that made them. `graphql_points_own`
   holds the measured points: how far each answer raised GitHub's used count over the largest that

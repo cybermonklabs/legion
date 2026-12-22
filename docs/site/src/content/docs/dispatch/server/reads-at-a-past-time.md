@@ -8,8 +8,8 @@ A read route of kind *answers* takes `as_of`, a past time, and answers what exis
 A fraction of a second follows a period: RFC 3339 does not allow a comma there, though Go's `time.Parse` reads one.
 The time in UTC is in the year 1 or later: PostgreSQL does not read an earlier year in a `timestamptz` literal.
 Dispatch rounds it down to the microsecond, the precision of PostgreSQL (`asof.ParseCut`).
-The description of each GET row in the generated API reference says how its declared read class handles `as_of` and tokens with a cut (`asOfDescription` in `internal/dispatch/api/read_classes.go`), other than the reads of several records, which answer no `as_of` themselves: their row's own description says how each member read answers `as_of` and a token that carries a cut (`asOfMemberReadsDescription`).
-A decoded row that declares no history does not document `as_of`.
+In the generated API reference, the description of each GET row whose query `asOfGate` reads says how its declared read class handles `as_of` and tokens with a cut (`asOfDescription` in `internal/dispatch/api/read_classes.go`, which `routes()` in `internal/dispatch/api/routes_table.go` adds).
+A row whose query the decoder reads gets no such sentence: the two reads of several records are such rows, and their row's own description says how each member read answers `as_of` and a token that carries a cut (`asOfMemberReadsDescription`).
 The [HTTP API](/legion/dispatch/reference/api/) and [HTTP API v1](/legion/dispatch/reference/api-v1/) references are generated from the mounted declarations; a route's own read class, not its version or an assumed successor policy, decides whether it serves a cut.
 For a route of kind answers it also says what the route answers at a cut (`readEntry.AtACut`), and names each member that its answer can leave out.
 A route that is not a GET row does not document `as_of` and [refuses it](#request-refusals).

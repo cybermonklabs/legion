@@ -758,10 +758,12 @@ gone horizon, `gone` past it) and its `last_seen`. Such a claim stands: the publ
 nothing to its holder and releases nothing, and an `unresponsive` holder is not dead and keeps
 its role, so the sender starts no replacement for it. The role claim reaper frees the claim after
 the holder's session reads `gone` ("Session state", above). It answers `404` with `reason` `unclaimed` or
-`holder_lapsed` when no live session holds the role and nothing was kept: the sender asked for
-that with `keep: false`, the publish names no `source_session`, no Dispatch post and no keep time
-(`keep_for`) while `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION` is unset, or the keep was refused or
-failed, but for two keeps of a role's kept lane that the deployed stream does not capture. A keep
+`holder_lapsed` when no live session holds the role, nothing was handed off and nothing was kept:
+the sender asked for that with `keep: false`; or `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION` is unset
+and the publish names no `source_session`, delivers no Dispatch post and asks for no keep time
+under the source `dispatch` (a Legion daemon's `keep_for` is no exception); or the keep was
+refused or failed, but for three failed keeps: a keep too large to store is the `413`, and two
+keeps of a role's kept lane that the deployed stream does not capture are `503`s. A keep
 the bus refused before it sent anything, as a read of its subjects made for the request confirms
 (`bus.ErrSubjectNotDeployed`), is the not-sent `503` recorded `subject_not_deployed` ("Send and
 publish answers"), with no wake reported when the listener found the refusal before the wake
@@ -779,10 +781,11 @@ role has no live holder from the role bucket stream's leader and the holder's re
 the session bucket stream's leader, never from a copy (`roleSend.resolve`).
 `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1` keeps such a publish all the same, for a daemon of an
 earlier release, and hands it to a stopped agent's daemon only when it sets `"handoff": true`; its
-copy ends telling no one. Two publishes that name no `source_session` are kept whatever that
-setting says: one that asks for a keep time (`keep_for`, below), and one that
-names a Dispatch post (`dispatch_post`, `{"kind":"comment"|"message","id":"<uuid>"}`,
-`listenerwire.DispatchPost`). The route takes that field from Dispatch's own verified principal
+copy ends telling no one. Two publishes under the source `dispatch` that name no `source_session`
+are kept whatever that setting says: one that asks for a keep time (`keep_for`, below; a Legion
+daemon's keep time is no such exception), and one that names a Dispatch post (`dispatch_post`,
+`{"kind":"comment"|"message","id":"<uuid>"}`, `listenerwire.DispatchPost`). The route takes that
+field from Dispatch's own verified principal
 alone (`ENVOY_DISPATCH_PRINCIPAL`), as it takes a send's `role` (`refuseDispatchPost`). It
 answers `403` naming the field to every other caller that carries it, and to every caller of a
 listener that names no Dispatch principal. It answers `400` naming the field to a publish that
@@ -801,11 +804,15 @@ the holder, within 3.5 s of the request's arrival, fails (see "Send and publish 
 with `reason: "capability"` when the holder does not take the
 payload's delivery mode; and `504` with `reason`, `event_id`, `dedupe_key`, `holder` and
 `attempts` once the four seconds passed, which keeps nothing, since keeping is the 202 answer
-above. That reason is always `delivery_failed`, the one 504 reason the route gives: the message
-is not known to have been stored for its holder (no live holder to forward to, a holder lookup
-that failed or ran out of time, a publish or flush to the server that failed or timed out, or the
-stream did not acknowledge storing the forward,
-`bus.ErrForwardNotStored`). A forward a send stored itself - a new copy, or a duplicate of a send
+above. That reason is always `delivery_failed`, the one 504 reason the route gives: no forward of
+the send may have stored the message. That is so when no live holder was found to forward to, a
+holder lookup failed or ran out of time, a forward was never sent (its window ended first, NATS
+was reconnecting, or its connection was lost before it left), nothing captured a forward, or the
+stream answered a forward with its error
+(`forwardMayHaveStored`). When a forward went out and the stream did not acknowledge it, or a
+forward ended while an earlier one under its `Nats-Msg-Id` was still in process, the send whose
+window then ends is answered `503` with `code: "maybe_stored"` and `Retry-After: 1` instead. A
+forward a send stored itself - a new copy, or a duplicate of a send
 of its own that went out unanswered - later than `roles.ForwardFenceAge` and the route's 3.5 s
 budget after the resolution that chose its holder (`roles.ForwardStoredTooLate`) may sit on a
 holder that lost the role. The route first judges that by the listener's clock when the stream
@@ -822,9 +829,11 @@ forward. It publishes a withdrawal mark to the role's kept lane under the `Nats-
 takeover pass's or the session relay's copy of that frame takes, and the stream's own duplicate
 window (72 hours, longer than any takeover record's life) decides which landed first; a mark the
 stream answers as a duplicate is read back at the sequence it names. When the mark landed first,
-no copy of the frame can store, and the send is answered `504 delivery_failed` with an error that
-wraps `roles.ErrForwardStoredTooLate`; the sender's retry resolves the holder again and is the
-message's delivery. When a copy landed first, the mark comes back a duplicate, the copy is
+no copy of the frame can store. The send then resolves the role's holder again and forwards the
+frame past the withdrawal to it (`pastWithdrawn`), in a window of its own, and answers as that
+window's send ends, by the rules above: `200` once that forward is stored, and the `504` when the
+window ends with no forward that may have stored it. A second late store and withdrawal in the
+same send is the `503` `maybe_stored`. When a copy landed first, the mark comes back a duplicate, the copy is
 already on the kept lane, and the send is answered `200`. When the forward cannot be read back,
 the claim cannot be read, or no mark can be published at all, the send is answered `503` with
 `code: "maybe_stored"` and `Retry-After: 1`. That branch can give the role's holder a second copy

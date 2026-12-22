@@ -8,7 +8,8 @@ migration `0032_refs_provenance` gives each edge a `kind`, `created_at`, and `so
 A tab of an issue that is a view of the issue, as the dashboard's pages file (`packages/contracts/src/dashboard-pages.json`, which the server embeds as the copy `internal/dispatch/text/dashboard-pages.json`) names them, is a mention of the issue: its page (`/issues/<KEY>/activity`) and its reference (`dispatch://<KEY>/activity`, and `dispatch://<KEY>/log` for the Conversation tab) are each an edge to the issue, and a document's page by the singular `/issues/<KEY>/artifact/<slug>` names the document as the plural does.
 The name of a typed block's `block[]` attribute is an edge kind too:
 each block the attribute points at is an edge of that kind from the typed block ([migration `20261101144855`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261101144855_block_pointer_links.up.sql)).
-`GET /api/v1/references?to=<ref>` lists everything that points at a node and `?from=<ref>` everything it points to, cross-project.
+`GET /api/v1/references?to=<ref>` lists the edges that point at a node and `?from=<ref>` the edges out of it, across projects.
+It leaves out an edge whose other end no longer exists, and one whose other end is reserved for its author, for every reader but that author (`refs.Edges`).
 A row whose other end is a node kind the running build does not know (a newer build's, read during a rolling deploy) is left out of every list and every count that build serves (`nodeRegistry`, `refs/visibility.go`, names the kinds it knows).
 The [provenance migration header](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/0032_refs_provenance.up.sql) owns its anchor precondition.
 

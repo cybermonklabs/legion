@@ -514,12 +514,13 @@ receipt, is named by its event id alone. The listener also sends one when it dro
 inside its hour because the live holder does not take the message's delivery mode, and
 `envoy_role_dead_letters_total` counts both. A kept message is dropped one hour after it was first
 kept, also when a takeover copied it from a holder that did not read it: the copy keeps that time.
-A Legion daemon's role publish under its own session also asks for a receipt: once the role
-holder's session answers the message done to the listener that relays it, which is the message
-delivered into that session, the listener stores an Envoy message on the daemon's report subject,
-`notifications.legion.<project>.reports`, under the key `envoy.receipt.<role>.<forward id>`,
-naming the session that took the message, the role, the message's event id, its first line, when
-Envoy kept it or stored it for that session, and when the session took it. The daemon's dead
+A Legion daemon's role publish under its own session that does not send `keep: false` also asks
+for a receipt: once the role holder's session answers the message done to the listener that
+relays it, which is the message delivered into that session, the listener stores an Envoy message
+on the daemon's report subject, `notifications.legion.<project>.reports`, under the key
+`envoy.receipt.<role>.<forward id>`, naming the session that took the message, the role, the
+message's event id, its first line, when Envoy kept it or stored it for that session, and when the
+session took it. A publish with `keep: false` gets no receipt. The daemon's dead
 letters go to that subject too; every other sender's dead letter stays on its agent subject. A
 shared listener may publish every project's report subject and an edge listener only those of the
 projects it serves. No session's own grant may publish one, though the host user that a host's
@@ -531,9 +532,11 @@ holder's session every message on its subject, at least once under one event id,
 No other sender gets a receipt. A dead letter's key opens with `envoy.dead-letter.`, so a sender
 tells the two apart, and
 a daemon's dead letter and receipt each carry the key the daemon gave the message in
-`source_dedupe_key`. A copy that Dispatch answers for sends neither. A role publish whose forward
-the stream may hold is never answered `504`: it is answered `200`, or `503` with code
-`maybe_stored`. A publish that repeats a dedupe key while its first copy is still kept stores
+`source_dedupe_key`. A copy that Dispatch answers for sends neither. A role publish whose window
+ends with no forward stored, after a forward went out that the stream did not acknowledge or that
+ended while an earlier forward under the same message id was still in process, is answered `503`
+with code `maybe_stored`, not `504`: the stream may still store that forward. A publish that
+repeats a dedupe key while its first copy is still kept stores
 nothing new, and is answered with that first copy.
 While a kept message has at least 20 minutes of its hour left and no live session holds the
 role, the listener raises the role's wake report again every five minutes, so a released Legion
@@ -541,7 +544,8 @@ role comes back to take it. A sender that keeps its own queue can send `keep: fa
 With no live holder and no successful handoff, the listener then returns `404` with reason
 `unclaimed` or `holder_lapsed`. A keep that fails usually returns the same refusal.
 By default, an otherwise eligible role publish receives `404` when no live session holds the role,
-no handoff succeeds, and the request names no `source_session`, no `dispatch_post` and no `keep_for`.
+no handoff succeeds, and the request names no `source_session`, delivers no `dispatch_post` and
+asks for no `keep_for` under the source `dispatch`; a Legion daemon's `keep_for` is no exception.
 The error says why the listener kept nothing: no session could receive a dead letter.
 For these publishes the listener reads the holder from the leaders of the role and session buckets.
 A lagging copy of either bucket cannot cause a refusal of a message that a live holder can take.
@@ -586,7 +590,9 @@ listener finds. It answers `200` when the role's claim still names that holder, 
 forward itself, and `200` when the role's next holder already has a copy on its way. When the
 claim names another session or none and the listener withdrew the forward, the listener forwards
 the message past the withdrawal to the role's holder as it resolves it now, in a window of its
-own, and answers that forward, never a `504`. It answers `503` with `code: "maybe_stored"` when it
+own, and answers as that window's send ends, by the rules above: `200` once that forward is
+stored, and the `504` when the window ends with no forward that may have stored it. It answers
+`503` with `code: "maybe_stored"` when it
 could not read the claim or make the withdrawal, where a retry may give the holder the message
 twice under two event ids. It answers the same `503` when it could not read the forward back, and
 when the forward past a withdrawal was itself stored late and withdrawn. A retry under the same
@@ -604,9 +610,10 @@ restarts or loses its connection gets the forward once when it is back. No sessi
 receipt for one.
 Dispatch can ask for a keep time of its own on a role publish and on a send it marks with a role:
 `keep_for`, a Go duration such as `3h` or `90m`, a whole number of minutes from 1 minute to 3
-hours. A Legion daemon can ask for one on a role publish to a role of its own project too, of at
-most one hour, Envoy's keep: its notice core keeps no message of its own and asks Envoy to keep
-each notice for the time it waits on the notice's recipient. The listener takes that field from
+hours. A Legion daemon can ask for one on a role publish to a role of its own project too, no
+longer than Envoy's default keep (`roleKeepWindow`), though its notice publisher sends none: it
+publishes each notice with `keep: true` or `keep: false` and holds it in its own outbox row,
+which retries. The listener takes that field from
 Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`) and from a Legion daemon's own broker
 token alone, and answers `403` naming it to every other caller, and to a daemon for another
 project's role. A listener that names no Dispatch principal takes it from a Legion daemon's token
