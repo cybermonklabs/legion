@@ -29,12 +29,11 @@ func init() { Register(StatusHandler()) }
 // context's newest status (plan D5, D17):
 //
 //   - Every state is kept, pending included. A newer status by cievidence.CompareStatus (created_at,
-//     then GitHub's status id) replaces the row whole, its creator included: no earlier creator
-//     carries over. The backfill's answer carries the REST list's ids, so it is ordered as a delivery
+//     then GitHub's status id) replaces the row whole. The backfill's answer carries the REST list's ids, so it is ordered as a delivery
 //     is. The marker repair's answer is GitHub's GraphQL read, which gives no id: at the held
 //     status's created_at, one begun at or after the held position replaces it and keeps its id.
-//   - The creator is a delivery's sender or the status list's creator; GitHub's ghost placeholder,
-//     or none, is an unknown creator, both columns null.
+//   - The record keeps no creator: neither a delivery's sender nor the status list's creator
+//     (INFRA-7179's spec v29 dropped it, since nothing reads it).
 //   - A marker stores the context body_omitted: a context with no status held yet gets a row with no
 //     status; a held one keeps its status. A later delivery of the context, or an answer that holds
 //     a status of it from a read begun at or after the marker, clears the mark; a failed read, or an
@@ -109,16 +108,13 @@ func applyStatus(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
 }
 
 // statusState is one status of a context: its id (null where the message gave none), its state and
-// created_at (both null on a marker row of a context with no status held), and its creator (null
-// where unknown).
+// created_at (both null on a marker row of a context with no status held), and its texts.
 type statusState struct {
-	StatusID     *int64
-	State        *string
-	CreatedAt    *time.Time
-	TargetURL    string
-	Description  string
-	CreatorLogin *string
-	CreatorID    *int64
+	StatusID    *int64
+	State       *string
+	CreatedAt   *time.Time
+	TargetURL   string
+	Description string
 }
 
 // statusRow is a ci_commit_statuses row.
@@ -134,31 +130,31 @@ type statusRow struct {
 
 // statusColumns are ci_commit_statuses's columns in statusRow's order (scan, values).
 const statusColumns = `repo, repository_id, head_sha, context, status_id, state, created_at, target_url, description,
-	creator_login, creator_id, body_omitted, read_at, read_status, read_phase, first_stored_at, last_delivery_at,
-	last_message_at, stream_seq, stream_epoch, delivery`
+	body_omitted, read_at, read_status, read_phase, first_stored_at, last_delivery_at, last_message_at, stream_seq,
+	stream_epoch, delivery`
 
 // upsertStatus writes a row whole; its last argument says whether the apply read the row for update
 // (upsertRun says why).
 const upsertStatus = `insert into ci_commit_statuses (` + statusColumns + `)
-	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
 	on conflict (lower(repo), head_sha, context) do update set repo = excluded.repo, repository_id = excluded.repository_id,
 		status_id = excluded.status_id, state = excluded.state, created_at = excluded.created_at,
-		target_url = excluded.target_url, description = excluded.description, creator_login = excluded.creator_login,
-		creator_id = excluded.creator_id, body_omitted = excluded.body_omitted, read_at = excluded.read_at,
+		target_url = excluded.target_url, description = excluded.description, body_omitted = excluded.body_omitted,
+		read_at = excluded.read_at,
 		read_status = excluded.read_status, read_phase = excluded.read_phase, first_stored_at = excluded.first_stored_at,
 		last_delivery_at = excluded.last_delivery_at, last_message_at = excluded.last_message_at,
 		stream_seq = excluded.stream_seq, stream_epoch = excluded.stream_epoch, delivery = excluded.delivery
-	where $22::boolean`
+	where $20::boolean`
 
 func (r *statusRow) scanTargets() []any {
 	return []any{&r.Repo, &r.RepositoryID, &r.HeadSHA, &r.Context, &r.StatusID, &r.State, &r.CreatedAt, &r.TargetURL,
-		&r.Description, &r.CreatorLogin, &r.CreatorID, &r.BodyOmitted, &r.ReadAt, &r.ReadStatus, &r.ReadPhase,
+		&r.Description, &r.BodyOmitted, &r.ReadAt, &r.ReadStatus, &r.ReadPhase,
 		&r.FirstStoredAt, &r.LastDeliveryAt, &r.LastMessageAt, &r.StreamSeq, &r.StreamEpoch, &r.Delivery}
 }
 
 func (r *statusRow) values() []any {
 	return []any{r.Repo, r.RepositoryID, r.HeadSHA, r.Context, r.StatusID, r.State, r.CreatedAt, r.TargetURL,
-		r.Description, r.CreatorLogin, r.CreatorID, r.BodyOmitted, r.ReadAt, r.ReadStatus, r.ReadPhase,
+		r.Description, r.BodyOmitted, r.ReadAt, r.ReadStatus, r.ReadPhase,
 		r.FirstStoredAt, r.LastDeliveryAt, r.LastMessageAt, r.StreamSeq, r.StreamEpoch, r.Delivery}
 }
 
@@ -195,8 +191,8 @@ func statusRowsEqual(a, b statusRow) bool {
 	return a.served() == b.served() && a.Repo == b.Repo && a.RepositoryID == b.RepositoryID && factsEqual(a.rowFacts, b.rowFacts)
 }
 
-// status is the state as cievidence orders it and the reader serves it; a null id is 0, an unknown
-// creator empty, and a marker row's missing status the zero state at the zero time.
+// status is the state as cievidence orders it and the reader serves it; a null id is 0, the creator
+// is empty, and a marker row's missing status is the zero state at the zero time.
 func (s statusState) status(statusContext string) cievidence.Status {
 	status := cievidence.Status{Context: statusContext, TargetURL: s.TargetURL, Description: s.Description}
 	if s.StatusID != nil {
@@ -207,12 +203,6 @@ func (s statusState) status(statusContext string) cievidence.Status {
 	}
 	if s.CreatedAt != nil {
 		status.CreatedAt = s.CreatedAt.UTC()
-	}
-	if s.CreatorLogin != nil {
-		status.CreatorLogin = *s.CreatorLogin
-	}
-	if s.CreatorID != nil {
-		status.CreatorID = *s.CreatorID
 	}
 	return status
 }
@@ -317,8 +307,8 @@ func (in incomingStatus) ofAnswer(r *contracts.CIRepair) (incomingStatus, error)
 	return in, nil
 }
 
-// statusStateOf is observation's status as the record stores it: its id and creator id as numbers,
-// an unknown creator as nulls.
+// statusStateOf is observation's status as the record stores it, its id a number; any creator the
+// observation names is not kept.
 func statusStateOf(observation contracts.StatusObservation) (statusState, error) {
 	var s statusState
 	if observation.ID != "" {
@@ -335,14 +325,6 @@ func statusStateOf(observation contracts.StatusObservation) (statusState, error)
 	state, at := clean(observation.State), created.UTC()
 	s.State, s.CreatedAt = &state, &at
 	s.TargetURL, s.Description = clean(observation.URL), clean(observation.Description)
-	if observation.CreatorLogin != "" && observation.CreatorID != "" {
-		id, err := strconv.ParseInt(observation.CreatorID, 10, 64)
-		if err != nil {
-			return statusState{}, fmt.Errorf("the creator id %q: %w", observation.CreatorID, err)
-		}
-		login := clean(observation.CreatorLogin)
-		s.CreatorLogin, s.CreatorID = &login, &id
-	}
 	return s, nil
 }
 

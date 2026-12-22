@@ -1,8 +1,8 @@
 kind: Added
 body: |-
   Dispatch's CI record now stores commit statuses from the `status` copies on the GitHub lane
-  (`ci_commit_statuses`): the newest status of each context in every state, `pending` included, with
-  its creator. The build replays the `status` messages an earlier build parked. A context whose last message was
+  (`ci_commit_statuses`): the newest status of each context in every state, `pending` included, and
+  no creator. The build replays the `status` messages an earlier build parked. A context whose last message was
   a marker, or, at an open pull request's current head or a merge-group head, whose last status was
   stored before a recorded lane gap, reads as an incomplete read until a newer status or a backfill
   answer of it arrives.
