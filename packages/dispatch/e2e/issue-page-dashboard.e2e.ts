@@ -136,7 +136,7 @@ import { expectHeaderDrawn, waitingCount } from "./issue-page-p";
 import { decisionsBody } from "./issue-page-q";
 import { expectThreadsDrawn, openedRecord } from "./issue-page-threads";
 import { expect, type Locator, type Page, test } from "./test";
-import { expectLoadSettled, watchApiRequests } from "./traffic";
+import { expectNothingLater, watchLoad } from "./traffic";
 import { asUser } from "./users";
 
 /** Whether the head holds part M's Details facts of a focused node, which
@@ -688,7 +688,7 @@ test("Details on a focused ask reads that ask and its references", async ({ brow
   await phase(browser, seeded, async (page, seed) => {
     const ask = seed.asks.byOption.id;
     const reference = `dispatch://${seed.key}/ask/${ask}`;
-    const reads = watchApiRequests(page);
+    const reads = await watchLoad(page);
     const askReads = () =>
       reads.requests.filter((sent) => sent.method === "GET" && sent.path === `/api/v1/asks/${ask}`)
         .length;
@@ -711,8 +711,7 @@ test("Details on a focused ask reads that ask and its references", async ({ brow
     const answer = itemOf(waiting, { id: ask, kind: "question" }).locator("[data-ask-answer]");
     await expect(answer, "the question's item draws no answer box").toHaveCount(1);
     await answer.focus();
-    await expect(answer).toBeFocused();
-    await expectLoadSettled(reads);
+    await expectNothingLater(page, reads, () => expect(answer).toBeFocused());
     expect(askReads(), "Dashboard read the focused question before Details opened").toBe(0);
 
     // Details, opened by its control, which leaves the focus where it is, reads the ask and draws
@@ -802,16 +801,16 @@ test("pressing Dashboard from Spec sends only R8's reads, and a cold load stays 
 }) => {
   test.setTimeout(120_000);
   await phase(browser, seeded, async (page, seed) => {
-    const reads = watchApiRequests(page);
-    await gotoIssue(page, presetPath(seed.key, "spec"));
-    await expectLoadSettled(reads);
+    const reads = await watchLoad(page);
+    await expectNothingLater(page, reads, () => gotoIssue(page, presetPath(seed.key, "spec")));
     // The same view in another tab, with no Dashboard, over the same time: what it sends is the
     // shell's own.
     const control = await page.context().newPage();
     await control.setViewportSize(viewportAt(DESKTOP_WIDTH));
-    const shell = watchApiRequests(control);
-    await gotoIssue(control, presetPath(seed.key, "spec"));
-    await expectLoadSettled(shell);
+    const shell = await watchLoad(control);
+    await expectNothingLater(control, shell, () =>
+      gotoIssue(control, presetPath(seed.key, "spec"))
+    );
     // The shell's own polls repeat on their own clock in either tab (`shellPollsOf`).
     const shellPolls = shellPollsOf(shell);
 
@@ -821,8 +820,9 @@ test("pressing Dashboard from Spec sends only R8's reads, and a cold load stays 
     shell.reset();
     await dashboard.click();
     await expectDashboard(page, "the Dashboard control on Spec");
-    await expect(itemsOf(waitingOf(issuePage(page)))).toHaveCount(5);
-    await expectLoadSettled(reads);
+    await expectNothingLater(page, reads, () =>
+      expect(itemsOf(waitingOf(issuePage(page)))).toHaveCount(5)
+    );
     expect(
       reads.requests
         .filter((sent) => sent.method === "GET")
@@ -847,11 +847,12 @@ test("pressing Dashboard from Spec sends only R8's reads, and a cold load stays 
     // A cold load of Dashboard's own address, in a tab of its own.
     const cold = await page.context().newPage();
     await cold.setViewportSize(viewportAt(DESKTOP_WIDTH));
-    const coldReads = watchApiRequests(cold);
+    const coldReads = await watchLoad(cold);
     await gotoIssue(cold, presetPath(seed.key, "dashboard"));
     await expectDashboard(cold, "a cold load of /dashboard");
-    await expect(itemsOf(waitingOf(issuePage(cold)))).toHaveCount(5);
-    await expectLoadSettled(coldReads);
+    await expectNothingLater(cold, coldReads, () =>
+      expect(itemsOf(waitingOf(issuePage(cold)))).toHaveCount(5)
+    );
     expect(
       coldReads.total(),
       `a cold load of /dashboard sent more than ${COLD_LOAD_AT_MOST} requests under /api/: ${JSON.stringify(coldReads.byRoute())}`
@@ -1206,7 +1207,7 @@ test("pressing a counted phase opens its newest handoff in Details @phone", asyn
     const width = test.info().project.name === "iphone" ? PHONE_WIDTH : DESKTOP_WIDTH;
     const at = `at ${width} px`;
     await page.setViewportSize(viewportAt(width));
-    const reads = watchApiRequests(page);
+    const reads = await watchLoad(page);
     await gotoIssue(page, presetPath(key, "dashboard"));
     const view = issuePage(page).locator("[data-dashboard]");
     const track = await trackBeforePress(view, reads, key, rounds);
@@ -1249,7 +1250,7 @@ test("with the setting off, a press from ?issue_page=new keeps the new page", as
   try {
     const page = await context.newPage();
     await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
-    const reads = watchApiRequests(page);
+    const reads = await watchLoad(page);
     await gotoIssue(page, `${presetPath(key, "dashboard")}?issue_page=new`);
     const view = issuePage(page).locator("[data-dashboard]");
     const track = await trackBeforePress(view, reads, key, rounds, "?issue_page=new");

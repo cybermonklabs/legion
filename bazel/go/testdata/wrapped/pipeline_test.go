@@ -81,16 +81,17 @@ func TestDocker(t *testing.T) {
 	}
 }
 
-// TestFullDeadline runs in full_deadline_test, whose deadline is 480 s: deadline.sh exports it as
-// TEST_TIMEOUT, from which rules_go sets the Go timeout that t.Deadline() reports and the tests'
-// waits budget from, so the tests have the whole deadline.
+// TestFullDeadline runs in full_deadline_test, whose deadline is 480 s: deadline.sh exports its
+// budget, the deadline less its 5 s lead, as TEST_TIMEOUT, from which rules_go sets the Go timeout
+// that t.Deadline() reports and the tests' waits budget from, so the tests have the whole budget and
+// go test's alarm rings 5 s before deadline.sh's TERM.
 func TestFullDeadline(t *testing.T) {
 	userEnv(t)
-	if got := os.Getenv("TEST_TIMEOUT"); got != "480" {
-		t.Fatalf("TEST_TIMEOUT = %q, want 480, the deadline deadline.sh exports", got)
+	if got := os.Getenv("TEST_TIMEOUT"); got != "475" {
+		t.Fatalf("TEST_TIMEOUT = %q, want 475, the budget deadline.sh exports for a deadline of 480 s", got)
 	}
-	if got := flag.Lookup("test.timeout").Value.String(); got != "8m0s" {
-		t.Fatalf("Go timeout = %q, want 8m0s, the whole 480 s deadline", got)
+	if got := flag.Lookup("test.timeout").Value.String(); got != "7m55s" {
+		t.Fatalf("Go timeout = %q, want 7m55s, the whole 475 s budget", got)
 	}
 }
 
@@ -109,6 +110,24 @@ func TestServicesTools(t *testing.T) {
 	if os.Getenv("LEGION_DEADLINE_END") == "" {
 		t.Fatal("whole-run deadline missing")
 	}
+}
+
+// TestServicesDocker runs in docker_service_test and docker_shared_service_part_test (contract.bzl,
+// docker_contract): a requires-docker service owner, whose image with-tools.sh has loaded, as
+// TestDocker holds, and whose Postgres answers on the runner's loopback, which the owner shares
+// with Docker rather than taking a network namespace of its own.
+func TestServicesDocker(t *testing.T) {
+	TestDocker(t)
+	dsn := os.Getenv("LEGION_TEST_PG_DSN")
+	u, err := url.Parse(dsn)
+	if err != nil || u.Host == "" {
+		t.Fatalf("service DSN %q: %v", dsn, err)
+	}
+	conn, err := net.Dial("tcp", u.Host)
+	if err != nil {
+		t.Fatalf("service is not reachable at %s: %v", u.Host, err)
+	}
+	conn.Close()
 }
 
 // underSampler reports whether a process above this one runs bazel/tools/race_memory.py, the
