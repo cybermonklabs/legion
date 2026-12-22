@@ -109,13 +109,19 @@ var jsonPointerToken = strings.NewReplacer("~", "~0", "/", "~1")
 // presence it holds where that entry says so, and an ETag by its presence alone:
 // both answers carry one or neither does, and its value is each build's own validator; and the
 // body, byte for byte where base is not JSON, and where it is, decoded and compared but for route's
-// unreadMembers (versionJSONDifference). No header is an addition.
+// unreadMembers (versionJSONDifference). No header is an addition. Across builds, a /api/v2 refusal
+// this build answers as an RFC 9457 problem, where the previous release answered application/json,
+// is held as that JSON (problemOfARefusal): a deployed client reads either type as JSON, and the
+// problem's own members are additions.
 func answerDifference(route string, base, other versionAnswer, builds readingBuilds) (string, []string) {
 	if base.status != other.status {
 		return fmt.Sprintf("it answered %d %s, where the manifest holds %d %s",
 			other.status, abbreviatedBody(other.body), base.status, abbreviatedBody(base.body)), nil
 	}
 	baseHeader, otherHeader := base.header.Clone(), other.header.Clone()
+	if builds == acrossBuilds && problemOfARefusal(route, base, other) {
+		otherHeader.Set("Content-Type", base.header.Get("Content-Type"))
+	}
 	for _, unread := range unreadHeaders {
 		if unread.presence {
 			name := http.CanonicalHeaderKey(unread.name)
@@ -176,6 +182,14 @@ func answerDifference(route string, base, other versionAnswer, builds readingBui
 		}
 	}
 	return versionJSONDifference(baseDoc, otherDoc, builds)
+}
+
+// problemOfARefusal reports whether other is a /api/v2 refusal of route that this build answers as
+// application/problem+json where the previous release's base answered application/json.
+func problemOfARefusal(route string, base, other versionAnswer) bool {
+	return strings.Contains(route, " /api/v2/") && base.status >= http.StatusBadRequest &&
+		strings.HasPrefix(base.header.Get("Content-Type"), "application/json") &&
+		other.header.Get("Content-Type") == "application/problem+json"
 }
 
 // decodeVersionJSON is body as JSON, its numbers kept as written.
@@ -561,5 +575,63 @@ func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRout
 		!names(lines[1], reads[3]) || !strings.Contains(lines[1], ": /members/0/versions/0/approved ") || len(additions) != 0 {
 		t.Errorf("two readings of one build, the later of which holds /text_form of %s, %s, and /members/0/versions/0/approved of %s, %s, which the earlier lacks, compare with the lines %q and the additions %q; want one line naming each of those members, and no addition",
 			reads[1].subject, reads[1], reads[3].subject, reads[3], lines, additions)
+	}
+}
+
+// Across builds, a /api/v2 refusal that this build answers as an RFC 9457 problem reads as the
+// previous release's application/json refusal of the same code and words, the problem's own members
+// named as additions. Between two readings of one build the type differs, and so does a /api/v1
+// refusal answered as a problem, a /api/v2 success answered as one, or a problem whose code changed.
+func TestAV2RefusalAnsweredAsAProblemReadsAsThePreviousReleasesRefusal(t *testing.T) {
+	t.Parallel()
+	v2 := versionRead{subject: "plan.md at the cut", route: "GET /api/v2/artifacts/{id}/versions", target: "/api/v2/artifacts/a1/versions?as_of=2026-12-04T05%3A00%3A00Z"}
+	v1 := versionRead{subject: "plan.md", route: "GET /api/v1/artifacts/{id}/versions", target: "/api/v1/artifacts/a1/versions?as_of=2026-12-04T05%3A00%3A00Z"}
+	answer := func(status int, contentType, body string) versionAnswer {
+		return versionAnswer{status: status, header: http.Header{"Content-Type": {contentType}}, body: []byte(body)}
+	}
+	refusal := answer(http.StatusBadRequest, "application/json", `{"code":"AS_OF_NOT_SERVED","error":"this route reads no cut"}`)
+	problem := answer(http.StatusBadRequest, "application/problem+json",
+		`{"type":"https://example.com/problems/#as_of_not_served","title":"Bad Request","status":400,"detail":"this route reads no cut","code":"AS_OF_NOT_SERVED","error":"this route reads no cut"}`)
+	reads := []versionRead{v2, v1}
+	manifest := readEvery(reads, func(versionRead) versionAnswer { return refusal })
+	current := readEvery(reads, func(r versionRead) versionAnswer {
+		if r == v2 {
+			return problem
+		}
+		return refusal
+	})
+	var wantAdditions []string
+	for _, member := range []string{"detail", "status", "title", "type"} {
+		wantAdditions = append(wantAdditions, v2.subject+", "+v2.String()+", member /"+member)
+	}
+	lines, additions := manifest.differences(current, acrossBuilds)
+	slices.Sort(additions)
+	if len(lines) != 0 || !slices.Equal(additions, wantAdditions) {
+		t.Fatalf("a /api/v2 refusal answered as a problem compares across builds with the lines %q and the additions %q; want no line and the additions %q", lines, additions, wantAdditions)
+	}
+	success := readEvery(reads, func(versionRead) versionAnswer {
+		return answer(http.StatusOK, "application/json", `{"versions":[]}`)
+	})
+	for _, change := range []struct {
+		name     string
+		read     versionRead
+		builds   readingBuilds
+		manifest versionManifest
+		reading  versionManifest
+	}{
+		{"two readings of one build, the later a problem", v2, oneBuild, manifest, current},
+		{"a /api/v1 refusal answered as a problem", v1, acrossBuilds, manifest,
+			current.withAnswer(v1, func(a *versionAnswer) { *a = problem })},
+		{"a /api/v2 success answered as a problem", v2, acrossBuilds, success,
+			success.withAnswer(v2, func(a *versionAnswer) { a.header.Set("Content-Type", "application/problem+json") })},
+		{"a problem whose code changed", v2, acrossBuilds, manifest,
+			current.withAnswer(v2, func(a *versionAnswer) {
+				a.body = bytes.Replace(a.body, []byte(`"code":"AS_OF_NOT_SERVED"`), []byte(`"code":"INVALID_AS_OF"`), 1)
+			})},
+	} {
+		lines, _ := change.manifest.differences(change.reading, change.builds)
+		if len(lines) != 1 || !strings.HasPrefix(lines[0], change.read.subject+", "+change.read.String()+": ") {
+			t.Errorf("%s compares with the lines %q; want one line naming %s, %s", change.name, lines, change.read.subject, change.read)
+		}
 	}
 }
