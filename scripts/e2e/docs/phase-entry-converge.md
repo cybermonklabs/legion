@@ -60,7 +60,7 @@ The supervisor can handle the turn start before the prompt response, so confirma
 The implementer keeps that task's turn open until both completions and the tester's stale completion finish.
 An untaken initial task could otherwise remain pending in implementing and prevent the backward entry's task from being queued.
 
-The daemon sends no role a task that adopts the issue's working copy while another role of the issue is in a turn (`internal/supervise`'s `sendPending`), so the implementer, which goes on in the turn its first completion was made from, keeps the task of entry 1 on the tester's claim once the launch has run, and the tester makes its backward move from a turn of its own.
+The tester's agent is in a turn of its own when its claim comes ready, as an Envoy message would put it, so it answers the daemon's send of the task of entry 1 busy, and the claim holds that task unsent and unconfirmed (`internal/supervise`'s `recordBusyTurn`); the driver's agent answers every prompt busy while a turn runs, as the pinned Oh My Pi does, and the tester makes its backward move from that turn.
 The engine takes a backward move from no role but the one running the issue's phase (`internal/workflow`'s `Engine.backward`, `BACKWARD_REFUSED`), so the move back of run one is the tester's, in `testing`, and the move back of run two is the reviewer's, in `reviewing`, each over `POST /legion/v1/phase/backward`.
 
 Run one takes the issue-lane advisory transaction lock only after the implementing entry's start is consumed.
