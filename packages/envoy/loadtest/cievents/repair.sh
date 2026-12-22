@@ -22,7 +22,11 @@ PHASES=1x=1h,10x=3h,1x-after=2h
 # -tail). A smoke run gives it less than the full run's 90 minutes, and the Job's deadline must
 # hold the seed, the phases and the tail together.
 TAIL=90m
-USAGE="usage: repair.sh [--phases NAME=DURATION,…] [--tail DURATION]"
+# --explain-only seeds the record, EXPLAINs the repair's queries over it (explain_only, below) and
+# stops before any traffic: the 35-minute preflight of the step's query time.
+EXPLAIN_ONLY=0
+EXPLAIN_RUNS=${EXPLAIN_RUNS:-3}
+USAGE="usage: repair.sh [--phases NAME=DURATION,…] [--tail DURATION] [--explain-only]"
 while [ "$#" -gt 0 ]; do
   case $1 in
     --phases)
@@ -35,6 +39,7 @@ while [ "$#" -gt 0 ]; do
       TAIL=$2
       shift
       ;;
+    --explain-only) EXPLAIN_ONLY=1 ;;
     *) echo "$USAGE" >&2; exit 2 ;;
   esac
   shift
@@ -62,6 +67,53 @@ unknown() {
   exit 2
 }
 failed() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+
+# explain_only EXPLAINs, over the seeded record, the repair's queries as the checkout's source holds
+# them (sim query), never copies: RepairStep.dueNeeds EXPLAIN_RUNS times with the step's binds at
+# now (W 10 min, G and GJob 2 min, cutoff and now, longestWait 6 h; route D's 7th, cutoff less
+# contracts.GitHubCICopyTTL, where dueNeeds takes it); the needs view's three costliest parts alone
+# (needs 3, 2 and 6); and route D's dueReceiptDebts, where the source holds it, as
+# expiredReceiptNeeds binds it (cutoff less the TTL, 100 reads a pass). Each time goes to the Job's
+# log and each plan to $OUT.
+explain_only() {
+  local src=$ENVOY/internal/dispatch/cievents binds types args ttl i need
+  "$DATA/bin/sim" query -source "$src/repair.go" -func dueNeeds > "$OUT/due-needs.sql" || unknown "sim query could not read dueNeeds"
+  binds=$(grep -o '\$[0-9]\+' "$OUT/due-needs.sql" | tr -d '$' | sort -n | tail -1)
+  ttl=$(sed -n 's/^const GitHubCICopyTTL = \([0-9]\+\) \* time\.Hour$/\1/p' "$ENVOY/internal/contracts/github_ci.go" 2> /dev/null)
+  types="bigint, bigint, bigint, timestamptz, timestamptz, bigint"
+  args="600000000, 120000000, 120000000, now(), now(), 21600000000"
+  case $binds in
+    6) ;;
+    7)
+      [ -n "$ttl" ] || unknown "dueNeeds takes a 7th bind and contracts.GitHubCICopyTTL is not N * time.Hour"
+      types="$types, timestamptz"
+      args="$args, now() - interval '$ttl hours'"
+      ;;
+    *) unknown "dueNeeds takes $binds binds; the preflight binds 6 or 7" ;;
+  esac
+  echo "explain: dueNeeds with $binds binds ($args)"
+  for i in $(seq 1 "$EXPLAIN_RUNS"); do
+    { printf 'PREPARE due(%s) AS\n' "$types"; cat "$OUT/due-needs.sql"; printf ';\nEXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE due(%s);\n' "$args"; } |
+      psql "$DATABASE" -X -qAt -v ON_ERROR_STOP=1 > "$OUT/explain-due-needs-$i.json" 2> "$OUT/explain-due-needs-$i.err" ||
+      unknown "the EXPLAIN of dueNeeds failed; see $OUT/explain-due-needs-$i.err"
+    echo "explain: dueNeeds run $i: $(jq '.[0]["Execution Time"]' "$OUT/explain-due-needs-$i.json") ms, $(jq '.[0].Plan["Actual Rows"]' "$OUT/explain-due-needs-$i.json") rows"
+  done
+  for need in 3 2 6; do
+    psql "$DATABASE" -X -qAt -v ON_ERROR_STOP=1 -c "EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM ci_repair_needs WHERE need = $need" \
+      > "$OUT/explain-need-$need.txt" 2>&1 || unknown "the EXPLAIN of need $need failed; see $OUT/explain-need-$need.txt"
+    echo "explain: need $need alone: $(grep -o 'Execution Time: .*' "$OUT/explain-need-$need.txt")"
+  done
+  if [ -f "$src/repair_receipts.go" ] && "$DATA/bin/sim" query -source "$src/repair_receipts.go" -const dueReceiptDebts > "$OUT/due-receipt-debts.sql" 2> /dev/null; then
+    [ -n "$ttl" ] || unknown "dueReceiptDebts is in the source and contracts.GitHubCICopyTTL is not N * time.Hour"
+    { printf 'PREPARE debts(timestamptz, int) AS\n'; cat "$OUT/due-receipt-debts.sql"
+      printf ";\nEXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE debts(now() - interval '%s hours', 100);\n" "$ttl"; } |
+      psql "$DATABASE" -X -qAt -v ON_ERROR_STOP=1 > "$OUT/explain-receipt-debts.json" 2> "$OUT/explain-receipt-debts.err" ||
+      unknown "the EXPLAIN of dueReceiptDebts failed; see $OUT/explain-receipt-debts.err"
+    echo "explain: dueReceiptDebts: $(jq '.[0]["Execution Time"]' "$OUT/explain-receipt-debts.json") ms, $(jq '.[0].Plan["Actual Rows"]' "$OUT/explain-receipt-debts.json") rows"
+  else
+    echo "explain: dueReceiptDebts: not in this source (no route D)"
+  fi
+}
 cleanup() {
   local p
   for p in "${PIDS[@]}"; do kill "$p" 2> /dev/null || :; done
@@ -244,6 +296,11 @@ mark activated
 "$DATA/bin/sim" seed -database "$DATABASE" -out "$OUT/seed.json" > "$OUT/seed.log" 2>&1 ||
   unknown "the seed failed; see $OUT/seed.log"
 ASKABLE=$(jq -r '.askable_heads | "an estimate: \(.estimate) (total \(.total)), read at \(.read_at)"' "$OUT/seed.json")
+if [ "$EXPLAIN_ONLY" = 1 ]; then
+  explain_only
+  mark explained
+  exit 0
+fi
 "$DATA/bin/sim" explain -database "$DATABASE" -repair-source "$ENVOY/internal/dispatch/cievents/repair.go" \
   -record-source "$ENVOY/internal/dispatch/cievents/record.go" -out "$OUT/explain-before.json" > "$OUT/explain-before.log" 2>&1 || unknown "the first EXPLAIN failed; see $OUT/explain-before.log"
 mark seeded
