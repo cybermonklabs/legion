@@ -97,7 +97,11 @@ func (e *Engine) assignIndependentAttester(ctx context.Context, tx pgx.Tx, s *Ta
 		return nil
 	}
 	step, ok := s.walk.stepAt(s.walk.Place)
-	if !ok || !s.plan.MayReplaceAttester(step) {
+	if !ok {
+		return nil
+	}
+	targets := s.plan.ReplacementAttestationTargets(step)
+	if len(targets) == 0 {
 		return nil
 	}
 	issue := s.issue
@@ -122,6 +126,7 @@ func (e *Engine) assignIndependentAttester(ctx context.Context, tx pgx.Tx, s *Ta
 		}
 		s.plan.ExcludeCurrentOwnerInputs(ownerRuns)
 	}
+	attestsOwn := slices.Contains(targets, step.Task)
 	head := headOf(pull.row)
 	if head == "" && pull.legacy {
 		head, err = e.taskHead(ctx, tx, s.taskID)
@@ -137,7 +142,7 @@ func (e *Engine) assignIndependentAttester(ctx context.Context, tx pgx.Tx, s *Ta
 		if head == "" {
 			head = task.PassedHead
 		}
-		if head == "" && !s.plan.Implements(task.Task) {
+		if head == "" && !attestsOwn {
 			head = task.JoinedHead
 		}
 	}
@@ -148,17 +153,14 @@ func (e *Engine) assignIndependentAttester(ctx context.Context, tx pgx.Tx, s *Ta
 		return e.reserveAttester(ctx, tx, s, step)
 	}
 	history := record.AttesterHistory{DefaultBranch: issue.DefaultBranch, Session: session, Roles: roles, OwnerRuns: ownerRuns}
-	inputs, ready := s.plan.KnownJoinInputs(step.Task)
+	inputs, complete := s.plan.AttestedInputHeads(step.Task, targets)
 	switch {
-	case head != "":
-		history.Heads = []string{head}
-		history.Inputs = s.plan.CarriedInputHeads(step.Task, slices.Collect(maps.Values(inputs)))
-		slices.Sort(history.Inputs)
-		history.Inputs = slices.Compact(history.Inputs)
-	case pull.row == nil && ready && !s.plan.Implements(step.Task):
-		// The first integration step is told these inputs rather than a head
-		// for a join that its agent has not made yet.
-		history.Heads = slices.Compact(slices.Sorted(maps.Values(inputs)))
+	case attestsOwn && head != "":
+		history.Heads, history.Inputs = []string{head}, inputs
+	case !attestsOwn && complete:
+		// An integration step and an early review both attest the named
+		// inputs, not the complete diff of a branch that may join other needs.
+		history.Heads = inputs
 	}
 	if len(history.Heads) == 0 {
 		// This session did implementation work, but the start has no head
@@ -172,10 +174,6 @@ func (e *Engine) assignIndependentAttester(ctx context.Context, tx pgx.Tx, s *Ta
 	if e.cfg.CompareAttesterHistory == nil {
 		return fmt.Errorf("read authors of %s task %s: GitHub comparison is unavailable", issue.Key, step.Task)
 	}
-	history.Base, err = s.plan.BaseOf(issue, step.Task)
-	if err != nil {
-		return err
-	}
 	if pull.row != nil && pull.row.Repo != "" && !strings.EqualFold(repo.String(), pull.row.Repo) {
 		repo, err = ghrepo.Parse("the pull request the attester reads", pull.row.Repo)
 		if err != nil {
@@ -183,8 +181,16 @@ func (e *Engine) assignIndependentAttester(ctx context.Context, tx pgx.Tx, s *Ta
 		}
 		history.DefaultBranch = ""
 	}
-	if pull.row != nil && pull.row.Base != "" {
-		history.Base = pull.row.Base
+	history.Base = history.DefaultBranch
+	if attestsOwn {
+		if pull.row != nil && pull.row.Base != "" {
+			history.Base = pull.row.Base
+		} else {
+			history.Base, err = s.plan.BaseOf(issue, step.Task)
+			if err != nil {
+				return err
+			}
+		}
 	}
 	var proof strings.Builder
 	for _, word := range slices.Concat(history.Heads, history.Inputs, roles) {

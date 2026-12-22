@@ -47,7 +47,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - Every start of a step an agent holds (any step but a merge or a step the owner does), a re-admitted tree's promoted worker included, waits until the step's logical agent and its actual claim are free, so a phase worker's agent does one step at a time.
 
 - When a plan names a testing or review step that attests work, the step does not reuse the session that implemented that work.
-  Legion checks the same pull request and head the start records, or the inputs the agent is told to join. Git reads the trailers outside the fact lock.
+  For its own task, Legion checks the pull request and head the start records. For other tasks it checks the named attestation inputs, not every dependency.
+  Git reads the trailers outside the fact lock.
   A commit without session and role trailers does not identify its author. A commit marked `architect` counts only inside an implementation run recorded for that session.
   If the check cannot read the work, Legion starts an independent agent instead of holding the start.
   The replacement belongs to that step on later runs, not to the shared key.

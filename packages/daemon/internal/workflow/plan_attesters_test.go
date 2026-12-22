@@ -138,10 +138,13 @@ func TestAttesterChecksJoinedWorkWhileAnotherInputIsBackInImplementation(t *test
 			t.Fatalf("invalid control premise: the named tester did not share the implementation claim: %+v", step)
 		}
 		s.plan.Tasks[0].Needs = []string{"returned", "ready"}
+		s.plan.Tasks[0].Attests = []string{"returned", "ready"}
 		s.plan.Tasks[0].JoinedInputs = map[string]string{"returned": headEarlier, "read:a": headThree}
 		s.plan.Tasks = append(s.plan.Tasks,
 			record.PlanTask{Task: "returned", State: record.TaskRunning},
 			record.PlanTask{Task: "ready", State: record.TaskPassed, PassedHead: headOne})
+		s.plan.Steps["returned"] = []record.PlanStep{{Role: "implementer", Type: "implementation", Position: 1}}
+		s.plan.Steps["ready"] = []record.PlanStep{{Role: "implementer", Type: "implementation", Position: 1}}
 		pull := taskPull{row: &record.PullRequest{State: record.PullRequestOpen, HeadSHA: headTwo, Base: "stack-base"}}
 		if err := engine.assignIndependentAttester(ctx, tx, &s, &pull, record.OwnerImplementationReport{}); err != nil {
 			return err
@@ -152,5 +155,86 @@ func TestAttesterChecksJoinedWorkWhileAnotherInputIsBackInImplementation(t *test
 	})
 	if err != nil || assigned == "" || !slices.Equal(checked, []string{headOne, headEarlier}) {
 		t.Fatalf("attestation with a returned input: compared %v, assigned %q, error %v; want both input heads and a fresh agent", checked, assigned, err)
+	}
+}
+
+func TestNamedInputAtAnEarlyReviewKeepsANonAuthor(t *testing.T) {
+	t.Parallel()
+	testNamedAttesterHistory(t, true, false)
+}
+
+func TestNamedAttesterDoesNotReadOtherNeeds(t *testing.T) {
+	t.Parallel()
+	testNamedAttesterHistory(t, false, true)
+}
+
+func testNamedAttesterHistory(t *testing.T, beforeImplementation, needsAuthorWork bool) {
+	t.Helper()
+	pool := attestationPool(t)
+	engine := returnEngine()
+	issue := stepRoot(t, pool, phase.Step)
+	steps := []string{"reviewer:k"}
+	agents := []claim.Agent{"implementer"}
+	needs := []string{"b"}
+	if beforeImplementation {
+		steps = append(steps, "implementer", "reviewer")
+		agents = append(agents, "implementer-2", "reviewer")
+	}
+	if needsAuthorWork {
+		needs = append(needs, "a")
+	}
+	seedTasks(t, pool, issue.Key, issue.Generation,
+		planTask{id: "a", steps: []string{"implementer:k"}, agents: []claim.Agent{"implementer"}, state: record.TaskPassed},
+		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, state: record.TaskPassed},
+		planTask{id: "c", steps: steps, agents: agents, needs: needs, attests: []string{"b"}, state: record.TaskRunning, place: stepPlace(1)})
+	const session = "keyed-session"
+	token := claim.Token(treeRoleToken(t, issue.Key, claim.RoleImplementer))
+	seedRunClaim(t, pool, issue.Key, claim.RoleImplementer, issue.Generation, string(supervise.StateReady), "", session)
+	ctx := t.Context()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		if err := engine.store.MarkRunStarted(ctx, tx, issue.Key, issue.Generation, issue.Tree, stepClock, true); err != nil {
+			return err
+		}
+		if beforeImplementation {
+			if _, err := tx.Exec(ctx, `update plan_steps set role = 'critic'
+				where issue = $1 and generation = $2 and task = 'c' and position = 1`, issue.Key, int64(issue.Generation)); err != nil {
+				return err
+			}
+		}
+		_, err := engine.store.StartRun(ctx, tx, storedTaskID(t, tx, engine.store, issue.Key, issue.Generation, "a"), stepPlace(1),
+			record.RunStart{Claim: token, StartedAt: stepClock, Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: StepID(issue.Key, issue.Generation, ref.Place(), ref.Starts()), Task: "a", Step: 1,
+					Kind: record.PlaceStep, Generation: issue.Generation, Role: "implementer", Type: "implementation", StartedAt: new(stepClock)}
+			}})
+		return err
+	})
+	var checked []string
+	engine.cfg.CompareAttesterHistory = func(_ context.Context, _ ghrepo.Repository, h record.AttesterHistory) (bool, error) {
+		if h.Session != session {
+			t.Fatalf("author check used session %q, want %q", h.Session, session)
+		}
+		checked = slices.Concat(h.Heads, h.Inputs)
+		return slices.Contains(checked, "head-a"), nil
+	}
+	var independent claim.Agent
+	err := intake.TransactSettling(ctx, testpg.ForProject(pool), "prepare a named review", nil, func(ctx context.Context, tx pgx.Tx, _ func(context.Context, pgx.Tx) error) error {
+		scope, err := engine.scopeOf(ctx, tx, issue, "c")
+		if err != nil {
+			return err
+		}
+		scope.walk.Place = stepPlace(1)
+		step, ok := scope.walk.stepAt(scope.walk.Place)
+		if !ok || step.AgentName() != "implementer" || !slices.Equal(scope.plan.AttestedInputs("c", 1), []string{"b"}) {
+			t.Fatalf("test premise: C must review only B with A's key, got %+v", step)
+		}
+		if err := engine.assignIndependentAttester(ctx, tx, &scope, &taskPull{}, record.OwnerImplementationReport{}); err != nil {
+			return err
+		}
+		step, _ = scope.walk.stepAt(scope.walk.Place)
+		independent = step.IndependentAgent
+		return nil
+	})
+	if err != nil || !slices.Equal(checked, []string{"head-b"}) || independent != "" {
+		t.Fatalf("C checked %v and assigned independent agent %q, error %v; want only B's head and the original keyed agent", checked, independent, err)
 	}
 }

@@ -24,15 +24,21 @@ func AttestingStep(step PlanStep) bool {
 // MayReplaceAttester includes owner-authored test and review work before it is
 // delegated. The owner's acceptance is never delegated.
 func (p *StoredPlan) MayReplaceAttester(step PlanStep) bool {
+	return len(p.ReplacementAttestationTargets(step)) != 0
+}
+
+// ReplacementAttestationTargets is the same attestation scope the replacement
+// will have when it starts. The initial owner assignment is not itself an attester.
+func (p *StoredPlan) ReplacementAttestationTargets(step PlanStep) []string {
 	if p == nil || !p.TaskAttestations || step.AgentKey == "" || step.IndependentAgent != "" || !attestingRole(step) {
-		return false
+		return nil
 	}
 	if step.PlanAgent().Owner() {
 		// The owner cannot supply an independent pass, but the tester or
 		// reviewer assigned in its place must attest the same target.
-		return len(p.attestedImplementationWork(step.Task, step.Position)) != 0
+		return p.attestedImplementationWork(step.Task, step.Position)
 	}
-	return len(p.AttestedInputs(step.Task, step.Position)) != 0
+	return p.AttestedInputs(step.Task, step.Position)
 }
 
 func attestingRole(step PlanStep) bool {
@@ -145,8 +151,8 @@ func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 }
 
 // KnownJoinInputs returns the available inputs and whether the whole join is
-// ready. An attester can read a known input its own head actually contains
-// even when a different input has returned and a new join cannot start.
+// ready. Owner implementation ranges exclude inherited input commits even
+// when a different input has returned and a new join cannot start.
 func (p *StoredPlan) KnownJoinInputs(task string) (map[string]string, bool) {
 	return p.joinInputs(task, true)
 }
@@ -175,19 +181,38 @@ func (p *StoredPlan) joinInputs(task string, partial bool) (map[string]string, b
 	return inputs, ready
 }
 
-// CarriedInputHeads adds the commits a task already joined. The read markers
-// in this map describe the ancestry check, not inputs to the change.
-func (p *StoredPlan) CarriedInputHeads(task string, heads []string) []string {
+// AttestedInputHeads returns the known heads of the named targets other than
+// the task itself. A target that has returned may still be in the task's join.
+// A missing target head is distinct from an empty list of external targets.
+func (p *StoredPlan) AttestedInputHeads(task string, targets []string) (heads []string, complete bool) {
 	row, ok := p.TaskOf(task)
 	if !ok {
-		return heads
+		return nil, false
 	}
-	for key, head := range row.JoinedInputs {
-		if head != "" && isImplementationInputKey(key) {
-			heads = append(heads, head)
+	complete = true
+	for _, id := range targets {
+		if id == task {
+			continue
+		}
+		target, ok := p.TaskOf(id)
+		carried := row.JoinedInputs[id]
+		var passed string
+		if ok && target.State.StepsPassed() {
+			passed = target.PassedHead
+		}
+		if carried == "" && passed == "" {
+			complete = false
+			continue
+		}
+		if carried != "" {
+			heads = append(heads, carried)
+		}
+		if passed != "" && passed != carried {
+			heads = append(heads, passed)
 		}
 	}
-	return heads
+	slices.Sort(heads)
+	return slices.Compact(heads), complete
 }
 
 func isImplementationInputKey(key string) bool {
