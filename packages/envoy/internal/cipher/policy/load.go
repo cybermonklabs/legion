@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -368,7 +369,27 @@ func ValidGroupOwner(owner string) bool {
 }
 
 type OwnerProblem struct {
-	Name, Reason string
+	Name, Reason, Value string
+}
+
+func (p OwnerProblem) DiagnosticName() string {
+	const limit = 160
+	if len(p.Name) > limit {
+		return fmt.Sprintf("<omitted %d bytes>", len(p.Name))
+	}
+	for _, r := range p.Name {
+		if !(r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || strings.ContainsRune("_.:/-", r)) {
+			quoted := strconv.QuoteToASCII(p.Name)
+			if len(quoted) > limit {
+				return fmt.Sprintf("<omitted %d bytes>", len(p.Name))
+			}
+			return quoted
+		}
+	}
+	if p.Name == "" {
+		return `""`
+	}
+	return p.Name
 }
 
 func CanonicalConversionOwner(owner string) string {

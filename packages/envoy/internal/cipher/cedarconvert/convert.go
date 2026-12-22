@@ -40,10 +40,14 @@ func (e *InvalidOwnersError) Error() string {
 		if i != 0 {
 			message.WriteString("; ")
 		}
-		message.WriteString(problem.Name)
+		message.WriteString(problem.DiagnosticName())
 		message.WriteString(" (")
 		message.WriteString(problem.Reason)
 		message.WriteByte(')')
+		if problem.Value != "" {
+			message.WriteString(", value ")
+			message.WriteString(problem.Value)
+		}
 	}
 	return message.String()
 }
@@ -54,23 +58,33 @@ func CheckOwners(in Inputs) error {
 		if !policy.ActsAsGitHubApp(source.Type()) {
 			continue
 		}
-		owner, listed := in.Owners[name]
-		owner = policy.CanonicalConversionOwner(owner)
+		value, listed := in.Owners[name]
+		owner := policy.CanonicalConversionOwner(value)
 		legacy := policy.CanonicalConversionOwner(source.Owner)
 		reason := policy.ConversionOwnerProblem(owner)
 		switch {
 		case !listed:
 			reason = "missing from the owner table"
-		case reason == "" && policy.ConversionOwnerProblem(legacy) == "" && legacy != owner:
+		case owner == "":
+			reason = "owner table value is empty"
+		case strings.HasPrefix(owner, "group:") && (value != owner || reason != ""):
+			reason = "group owner must use group:<lowercase email>"
+		case reason == "" && legacy != owner && policy.ConversionOwnerProblem(legacy) == "":
 			reason = "owner-table-differs"
 		}
 		if reason != "" {
-			problems = append(problems, policy.OwnerProblem{Name: name, Reason: reason})
+			problem := policy.OwnerProblem{Name: name, Reason: reason}
+			if listed {
+				problem.Value = describeOwnerValue(value)
+			}
+			problems = append(problems, problem)
 		}
 	}
-	for name := range in.Owners {
+	for name, value := range in.Owners {
 		if !policy.ActsAsGitHubApp(in.Sources[name].Type()) {
-			problems = append(problems, policy.OwnerProblem{Name: name, Reason: "owner table key does not name a listed GitHub App"})
+			problems = append(problems, policy.OwnerProblem{
+				Name: name, Reason: "owner table key does not name a listed GitHub App", Value: describeOwnerValue(value),
+			})
 		}
 	}
 	if len(problems) == 0 {
@@ -78,6 +92,16 @@ func CheckOwners(in Inputs) error {
 	}
 	slices.SortFunc(problems, func(a, b policy.OwnerProblem) int { return cmp.Compare(a.Name, b.Name) })
 	return &InvalidOwnersError{Problems: problems}
+}
+
+func describeOwnerValue(value string) string {
+	const displayLimit = 256
+	if len(value) <= displayLimit {
+		if quoted := strconv.Quote(value); len(quoted) <= displayLimit {
+			return quoted
+		}
+	}
+	return fmt.Sprintf("<%d bytes omitted>", len(value))
 }
 
 type conversion struct {

@@ -150,6 +150,68 @@ func TestOwnerTableCanonicalizesMatchingPersonAndGroup(t *testing.T) {
 	}
 }
 
+func TestOwnerTableRejectsNoncanonicalGroupSpellings(t *testing.T) {
+	for _, value := range []string{"Group:eng@example.com", "group:ENG@example.com", " group:eng@example.com", "group:eng@example.com "} {
+		t.Run(value, func(t *testing.T) {
+			in := fixture("group:eng@example.com")
+			source := in.Sources[testApp]
+			source.Owner = "Group:Eng@Example.com "
+			in.Sources[testApp] = source
+			in.Owners[testApp] = value
+			err := CheckOwners(in)
+			if err == nil || !strings.Contains(err.Error(), testApp) ||
+				!strings.Contains(err.Error(), `"`+value+`"`) || !strings.Contains(err.Error(), "group:<lowercase email>") {
+				t.Fatalf("owner check = %v; want credential, rejected spelling, and group syntax", err)
+			}
+		})
+	}
+}
+
+func TestOwnerTableDiagnosticsQuoteAndBoundRejectedValues(t *testing.T) {
+	for _, tc := range []struct{ name, value, want, forbidden string }{
+		{name: "empty", want: `(owner table value is empty), value ""`},
+		{name: "shortcut", value: "me", want: `"me"`},
+		{name: "embedded newline", value: "not\nan owner", want: `"not\nan owner"`, forbidden: "\n"},
+		{name: "long value", value: strings.Repeat("not-an-owner", 1024), want: "bytes", forbidden: "not-an-owner"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := fixture(policy.OwnerShared)
+			in.Owners[testApp] = tc.value
+			in.Values[testApp] = "stored-value-do-not-print"
+			_, err := Convert(in)
+			var refused *InvalidOwnersError
+			if !errors.As(err, &refused) || len(refused.Problems) != 1 {
+				t.Fatalf("Convert = %v; want one owner problem", err)
+			}
+			message := err.Error()
+			if !strings.Contains(message, testApp) || !strings.Contains(message, tc.want) ||
+				strings.Contains(message, "stored-value-do-not-print") ||
+				(tc.forbidden != "" && strings.Contains(message, tc.forbidden)) || len(message) > 512 {
+				t.Errorf("unsafe or incomplete diagnostic (%d bytes): %.128q", len(message), message)
+			}
+		})
+	}
+}
+
+func TestOwnerTableDiagnosticsTreatUnknownKeysAsData(t *testing.T) {
+	for _, tc := range []struct{ key, want string }{
+		{"not\nan App", `"not\nan App"`},
+		{strings.Repeat("unknown-name", 1024), ""},
+	} {
+		in := fixture(policy.OwnerShared)
+		in.Owners[tc.key] = "ada@example.com"
+		err := CheckOwners(in)
+		if err == nil {
+			t.Fatal("owner check accepted unknown key")
+		}
+		message := err.Error()
+		if !strings.Contains(message, tc.want) || !strings.Contains(message, `value "ada@example.com"`) ||
+			strings.Contains(message, tc.key) || len(message) > 512 {
+			t.Errorf("unsafe or incomplete diagnostic (%d bytes): %.128q", len(message), message)
+		}
+	}
+}
+
 func TestLegacyUnservedAppGetsCredentialAndAdministrationOnly(t *testing.T) {
 	in := operationsFixture("321")
 	in.Profiles = policytest.Profiles(t, policytest.ProfilesFile(policytest.AppProfile(testApp)))
