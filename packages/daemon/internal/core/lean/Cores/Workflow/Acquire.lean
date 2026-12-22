@@ -1,16 +1,13 @@
 /-!
 # `Workflow.Acquire`: the copy of `workflow.Acquire` and `workflow.TakenInMayStart`
 
-`acquire` decides an architect's take-in of an issue into its tree (`internal/core/workflow/acquire.go`),
-its checks in the Go's order: done work is closed; an issue the taking tree holds is taken; a take-in
-that waits for its receipt fences a second; the first claim that has started holds the issue, whether
-its session is live or silent; the first start a lane runs now holds it; the first plan another tree's
-owner gave makes it planned work; open children need `includeChildren`. Each refusal's holder is the
-Go's text, byte for byte. `takenInMayStart` lets an issue a take-in brought into its tree start only
-from a plan an owner of that tree selected.
-
-Each property is stated of any rule (`StartedClaimRefuses` and the rest), so each planted rule of
-`Faults/Acquire.lean` is refuted against the statement its dropped check upholds.
+`acquire` decides an architect's take-in or takeover of an issue into its tree
+(`internal/core/workflow/acquire.go`). After the done, already taken and pending checks, the first
+blocking claim or acting start supplies the holder, byte for byte. Workers keep their work; a
+manager's claim blocks unless its session acknowledges the exact operation, issue, tree, parent
+and revision. If the children check passes, running work or a plan from another tree makes the
+decision a takeover, not a take-in. `takenInMayStart` lets an issue a take-in brought into its tree
+start only from a plan an owner of that tree selected.
 -/
 
 namespace Workflow.Acquire
@@ -23,6 +20,7 @@ structure Claim where
   session : String
   state : String
   unstarted : Bool
+  kind : String
   deriving DecidableEq
 
 /-- `workflow.AcquireStart`. -/
@@ -30,7 +28,18 @@ structure Start where
   issue : String
   role : String
   acting : Bool
+  kind : String
   deriving DecidableEq
+
+/-- `workflow.AcquireAcknowledgement`. -/
+structure Acknowledgement where
+  operation : String
+  issue : String
+  tree : String
+  parent : String
+  session : String
+  revision : UInt64
+  deriving BEq
 
 /-- `workflow.AcquireRequest`. -/
 structure Request where
@@ -44,25 +53,31 @@ structure Request where
   includeChildren : Bool
   claims : List Claim
   starts : List Start
+  operation : String
+  parent : String
+  revision : UInt64
+  acknowledgements : List Acknowledgement
 
 /-- `workflow.AcquireOutcome`, whose strings are `Outcome.text`. -/
 inductive Outcome where
   | take
+  | takeOver
   | taken
   | closed
   | pending
   | held
-  | planned
+  | unacknowledged
   | children
   deriving DecidableEq
 
 def Outcome.text : Outcome → String
   | .take => "take"
+  | .takeOver => "take_over"
   | .taken => "taken"
   | .closed => "closed"
   | .pending => "pending"
   | .held => "held"
-  | .planned => "planned"
+  | .unacknowledged => "unacknowledged"
   | .children => "children"
 
 /-- `workflow.AcquireDecision`. -/
@@ -79,27 +94,48 @@ def claimHolder (c : Claim) : String :=
 def startHolder (s : Start) : String :=
   "the start of the " ++ s.role ++ " of " ++ s.issue ++ ", which runs now"
 
-/-- `workflow.Acquire`. The Go's loop over the starts returns at the first one a lane runs now, which
-is `find?`. -/
+/-- `workflow.acknowledged`. An empty session cannot acknowledge, even if a record names it. -/
+def acknowledged (r : Request) (session : String) : Bool :=
+  session != "" && r.acknowledgements.contains
+    { operation := r.operation, issue := r.issue, tree := r.tree, parent := r.parent,
+      session, revision := r.revision }
+
+/-- Whether this claim stops the Go loop. A started worker or acknowledged manager instead counts
+as existing work. Kinds are strings: an unrecognized kind blocks just as `holds` does. -/
+def claimBlocks (r : Request) (c : Claim) : Bool :=
+  !c.unstarted && c.kind != "works" && (c.kind != "manages" || !acknowledged r c.session)
+
+def startBlocks (s : Start) : Bool :=
+  s.acting && s.kind != "works"
+
+/-- `workflow.Acquire`. If neither loop returns, every started claim and acting start it saw
+counts as existing work, so finding any of them gives the Go loop's final `existing` flag. -/
 def acquire (r : Request) : Decision :=
   if r.done then { outcome := .closed, holder := r.issue ++ " is done" }
   else if r.tree != "" && r.within == r.tree then { outcome := .taken }
   else if r.pending != "" then
     { outcome := .pending, holder := "the take-in of " ++ r.issue ++ " into the tree of " ++ r.pending }
   else
-    match r.claims.find? (fun c => !c.unstarted) with
-    | some c => { outcome := .held, holder := claimHolder c }
+    match r.claims.find? (claimBlocks r) with
+    | some c =>
+      if c.kind == "manages" then { outcome := .unacknowledged, holder := claimHolder c }
+      else { outcome := .held, holder := claimHolder c }
     | none =>
-      match r.starts.find? (fun s => s.acting) with
+      match r.starts.find? startBlocks with
       | some s => { outcome := .held, holder := startHolder s }
       | none =>
-        match r.plannedBy.find? (fun tree => tree != r.tree) with
-        | some tree =>
-          { outcome := .planned, holder := "the plan the owner of the tree of " ++ tree ++ " gave " ++ r.issue }
-        | none =>
-          if !r.children.isEmpty && !r.includeChildren then
-            { outcome := .children, holder := ", ".intercalate r.children }
-          else { outcome := .take }
+        if !r.children.isEmpty && !r.includeChildren then
+          { outcome := .children, holder := ", ".intercalate r.children }
+        else
+          match r.plannedBy.find? (fun tree => tree != r.tree) with
+          | some _ => { outcome := .takeOver }
+          | none =>
+            match r.claims.find? (fun c => !c.unstarted) with
+            | some _ => { outcome := .takeOver }
+            | none =>
+              match r.starts.find? (fun s => s.acting) with
+              | some _ => { outcome := .takeOver }
+              | none => { outcome := .take }
 
 /-- `workflow.TakenInMayStart`. -/
 def takenInMayStart (takenIn selected : Bool) : Bool :=
@@ -107,16 +143,16 @@ def takenInMayStart (takenIn selected : Bool) : Bool :=
 
 /-! ## The properties, of any rule -/
 
-/-- A claim that has started refuses the take-in, whatever its session and its state: a silent
-holder holds the issue as a live one does. -/
+/-- A started claim rules out a fresh take-in, whether it blocks acquisition or makes it a
+takeover. -/
 def StartedClaimRefuses (f : Request → Decision) : Prop :=
   ∀ r, ∀ c ∈ r.claims, c.unstarted = false → (f r).outcome ≠ .take
 
-/-- A start a lane runs now refuses the take-in. -/
+/-- An acting start rules out a fresh take-in. -/
 def ActingStartRefuses (f : Request → Decision) : Prop :=
   ∀ r, ∀ s ∈ r.starts, s.acting = true → (f r).outcome ≠ .take
 
-/-- A plan another tree's owner gave refuses the take-in. -/
+/-- Another tree's plan rules out a fresh take-in. -/
 def OtherPlanRefuses (f : Request → Decision) : Prop :=
   ∀ r, ∀ tree ∈ r.plannedBy, tree ≠ r.tree → (f r).outcome ≠ .take
 
@@ -152,13 +188,15 @@ theorem started_claim_refuses : StartedClaimRefuses acquire := by
   have := take_leaves_no_started_claim h c hc
   simp [hu] at this
 
-/-- Past the done, taken and waiting checks, the first claim that has started refuses the take-in
-and is named its holder. -/
+/-- Past the done, taken and pending checks, the first blocking claim supplies the refusal and
+its holder. -/
 theorem started_claim_holds {r : Request} {c : Claim} (hd : r.done = false)
     (ht : (r.tree != "" && r.within == r.tree) = false) (hp : r.pending = "")
-    (hc : r.claims.find? (fun c => !c.unstarted) = some c) :
-    acquire r = { outcome := .held, holder := claimHolder c } := by
-  simp only [acquire, hd, ht, hp, hc, Bool.false_eq_true, bne_self_eq_false, ↓reduceIte]
+    (hc : r.claims.find? (claimBlocks r) = some c) :
+    acquire r =
+      { outcome := if c.kind == "manages" then .unacknowledged else .held, holder := claimHolder c } := by
+  by_cases hm : (c.kind == "manages") = true <;>
+    simp only [acquire, hd, ht, hp, hc, hm, Bool.false_eq_true, bne_self_eq_false, ↓reduceIte]
 
 theorem acting_start_refuses : ActingStartRefuses acquire := by
   unfold ActingStartRefuses
@@ -166,11 +204,11 @@ theorem acting_start_refuses : ActingStartRefuses acquire := by
   have := List.find?_eq_none.mp (take_path h).2.1 s hs
   simp [ha] at this
 
-/-- Past the claims, the first start a lane runs now refuses the take-in and is named its holder. -/
+/-- With no blocking claim, the first acting non-worker start holds the issue. -/
 theorem acting_start_holds {r : Request} {s : Start} (hd : r.done = false)
     (ht : (r.tree != "" && r.within == r.tree) = false) (hp : r.pending = "")
-    (hc : r.claims.find? (fun c => !c.unstarted) = none)
-    (hs : r.starts.find? (fun s => s.acting) = some s) :
+    (hc : r.claims.find? (claimBlocks r) = none)
+    (hs : r.starts.find? startBlocks = some s) :
     acquire r = { outcome := .held, holder := startHolder s } := by
   simp only [acquire, hd, ht, hp, hc, hs, Bool.false_eq_true, bne_self_eq_false, ↓reduceIte]
 
@@ -184,7 +222,10 @@ theorem own_plan_stands (r : Request) (h : ∀ tree ∈ r.plannedBy, tree = r.tr
     acquire r = acquire { r with plannedBy := [] } := by
   have hf : r.plannedBy.find? (fun tree => tree != r.tree) = none :=
     List.find?_eq_none.mpr fun tree ht => by simp [h tree ht]
-  simp only [acquire, hf, List.find?_nil]
+  have hc : claimBlocks { r with plannedBy := [] } = claimBlocks r := by
+    funext c
+    unfold claimBlocks acknowledged <;> rfl
+  simp only [acquire, hf, List.find?_nil, hc]
 
 /-! ## The start of a taken-in issue -/
 

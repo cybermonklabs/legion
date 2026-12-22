@@ -1,7 +1,7 @@
 import Lean
 import Cores.Workflow.Faults.Acquire
 
-/-! The take-in's theorems and refuted plants rest on no axiom beyond the standard three, and on no
+/-! The acquisition theorems and refuted plants rest on no axiom beyond the standard three, and on no
 `sorry`: `lake build` of this module fails otherwise. -/
 
 open Lean in
@@ -14,6 +14,8 @@ run_cmd do
       ``Workflow.Acquire.taken_in_starts_only_selected, ``Workflow.Acquire.takenInMayStart_truth_table,
       ``Workflow.Acquire.takenInMayStart_iff, ``Workflow.Faults.Acquire.refutes_ignore_silent,
       ``Workflow.Faults.Acquire.refutes_ignore_acting, ``Workflow.Faults.Acquire.refutes_ignore_plan,
+      ``Workflow.Faults.Acquire.refutes_ignore_acknowledged_tree, ``Workflow.Faults.Acquire.refutes_ignore_revision,
+      ``Workflow.Faults.Acquire.refutes_worker_holds, ``Workflow.Faults.Acquire.acting_worker_takes_over,
       ``Workflow.Faults.Acquire.refutes_start_unselected, ``Workflow.Faults.Acquire.copy_at_plants] do
     for ax in ← collectAxioms theoremName do
       unless allowed.contains ax do

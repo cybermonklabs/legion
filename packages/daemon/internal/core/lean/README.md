@@ -54,10 +54,11 @@ Every fuzz run runs `<id>_fuzz_binary`: the fuzz package's test built with `-d=l
 Each fuzz run names its workers: two beside the entry's tests, and four for `<id>_fuzz_test` on any machine, the CPUs of the hosted runner the scheduled run takes. Left to itself, the engine starts a worker for every CPU Go counts, each a process with the Lean runtime, which on a large machine is far too many: 288 workers filled 24 GiB and stalled a 30-minute run. `nproc` is no bound either: it reads 288 on a dev box with no CPU limit.
 The deep runs, `<id>_seeded_test` (the comparison over seeds of its own for 20 minutes) and `<id>_fuzz_test` (30 minutes of the fuzz target), run on CI's scheduled run alone; by hand, `bazel test` them by name.
 
-The take-in rule (`workflow.Acquire` and `workflow.TakenInMayStart`, `Cores/Workflow/Acquire.lean`) is a stateless comparison, not an event step.
-`models_test` checks its proofs and refutes its planted rules (`Cores/Workflow/Faults/Acquire.lean`) through the model entry `entries/models/acquire.json`.
-`bazel test //packages/daemon/internal/core/workflow:acquire_compare_test` links `Cores.Workflow.Acquire.Link` and compares both functions with the Go on every row of the take-in's table, every request of a small domain and seeded random requests, and fails where a planted rule agrees with the copy on every input.
-`bazel run //packages/daemon/internal/core/workflow:acquire_compare` prints its machine-readable result; with `LEANCOMPARE_PLANT=1` it counts the planted rules' differences too, so it fails.
+The take-in and takeover rules (`workflow.Acquire` and `workflow.TakenInMayStart`, `Cores/Workflow/Acquire.lean`) are compared as functions, not as event steps.
+Running workers keep their steps through a takeover. A manager's claim blocks until its session acknowledges the exact operation, issue, destination tree, parent and management revision.
+`models_test` checks the proofs and refutes the planted rules (`Cores/Workflow/Faults/Acquire.lean`) through `entries/models/acquire.json`.
+`bazel test //packages/daemon/internal/core/workflow:acquire_compare_test` links `Cores.Workflow.Acquire.Link` and compares both functions with Go on the table of take-ins and takeovers, every request of a small domain, and seeded random requests. It fails if any planted rule agrees with the copy on every input.
+`bazel run //packages/daemon/internal/core/workflow:acquire_compare` prints the comparison result; with `LEANCOMPARE_PLANT=1` it counts the planted differences too, so it fails.
 
 By hand, from the repository root, with the toolchain `lean-toolchain` names on PATH:
 
