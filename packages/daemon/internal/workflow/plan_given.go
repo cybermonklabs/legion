@@ -604,15 +604,9 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 			}
 		}
 	}
-	// Before PutPlan: the open run of a removed running step ends on the plan it ran under, and a
-	// started task that keeps no base yet, one that started under a release before the kept base,
-	// keeps the base the plan in force gives it, so the version's needs move none of its pull
-	// requests (record.StoredPlan.BaseOf).
+	// Before PutPlan: the open run of a removed running step ends on the plan it ran under.
 	if given.recorded {
 		if err := e.endRemovedRuns(ctx, tx, fact, given); err != nil {
-			return writtenVersion{}, err
-		}
-		if err := e.keepStartedBases(ctx, tx, *given.issue, given.stored); err != nil {
 			return writtenVersion{}, err
 		}
 	}

@@ -210,9 +210,9 @@ func (e *Engine) moveRevised(ctx context.Context, tx pgx.Tx, given givenVersion)
 // startRevisedStep starts each running task that starts again on its new steps (revision.restarts)
 // at its new place (revision.at): the next new step after the one the version removed, or the step
 // whose owed start the version moved. It runs there and that step's role starts on the task's own
-// branch and base (start), with the version as its reason, and the task keeps its counts and its
-// branch. A need the version added does not hold this start back, as it holds back no later step
-// of a running task. It writes the move itself rather than through arrive, which would name the end
+// branch (start), with the version as its reason, and the task keeps its counts and its branch. A
+// need the version added does not hold this start back, as it holds back no later step of a
+// running task. It writes the move itself rather than through arrive, which would name the end
 // of the step the task's old position names on the new steps; the attempt there ended before the
 // version was written (endRemovedRuns).
 func (e *Engine) startRevisedStep(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion) error {
@@ -265,28 +265,6 @@ func (e *Engine) startRevisedStep(ctx context.Context, tx pgx.Tx, fact intake.Pl
 			return err
 		}
 		if err := e.queueMovedNews(ctx, tx, s.issue); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// keepStartedBases writes, for each task of stored that started and keeps no base (record.PlanTask.Base),
-// the base stored gives it now (record.Store.KeepTaskBase): a task that started under a release
-// before the kept base, whose base a later version's needs would otherwise move.
-func (e *Engine) keepStartedBases(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan) error {
-	if stored == nil {
-		return nil
-	}
-	for _, task := range stored.Tasks {
-		if task.Base != "" || task.Branch == "" || task.State == record.TaskWaiting {
-			continue
-		}
-		base, err := stored.BaseOf(issue, task.Task)
-		if err != nil {
-			return err
-		}
-		if err := e.store.KeepTaskBase(ctx, tx, task.ID, base); err != nil {
 			return err
 		}
 	}

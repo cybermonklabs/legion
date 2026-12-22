@@ -320,7 +320,6 @@ A later version may change a task that started: its steps, needs, merge or text.
 Legion pairs the task's old and new steps by role and key, and pairs the steps left between those pairs in order.
 A paired step keeps its attempts: the attempt that runs goes on with its agent, session and role, and the next attempt of that step follows the new definition.
 A step the version adds runs when the task reaches it.
-A started task keeps its pull request's base when a version changes its needs; the work of a new need reaches it when its next step joins its needs.
 If the version removes the step that runs, or gives it another role, Legion ends that attempt, tells its agent once, and starts the task's next new step, or the step's new role; a later report of the ended attempt is refused.
 Legion refuses a version that removes the last step of a running task while that step runs, since the task would have no step to stand at.
 Legion also refuses a version that adds a step after the steps of a task that is past them, passed or at its retro or merge, since that step would never run.

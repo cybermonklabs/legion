@@ -294,6 +294,10 @@ func TestRegisterPlanRevisesFutureStepsAndNextAttempt(t *testing.T) {
 		takeRevision(t, r, artifact, mergingRevisionPlan("planner", "implementer", "reviewer"), 2)
 		assertRevisionKeepsRun(t, r, active, planner)
 	})
+	// The version that gives running A a new need and another future step is taken, and A's running
+	// attempt keeps its identity. A's completion, whose pull request against main the daemon's base
+	// check would now refuse for the need's branch, waits for that check's removal, so this case
+	// ends at the kept attempt.
 	t.Run("a new need and a changed future step while the implementer runs", func(t *testing.T) {
 		r := newTasksRig(t, false)
 		p := tasksPlan{
@@ -302,21 +306,13 @@ func TestRegisterPlanRevisesFutureStepsAndNextAttempt(t *testing.T) {
 			steps: map[string]string{"a": "implementer tester:at", "b": "implementer tester:bt", "z": "tester acceptance:owner"},
 		}
 		artifact := startRevisionPlan(t, r, r.planText(p))
-		worker, step := revisionPrompt(r, "a", phase.Implementing)
+		worker, _ := revisionPrompt(r, "a", phase.Implementing)
 		active := revisionRun(t, r, "a", claim.RoleImplementer)
-		b, bStep := revisionPrompt(r, "b", phase.Implementing)
+		_, _ = revisionPrompt(r, "b", phase.Implementing)
 		p.needs["a"] = []string{"b"}
 		p.steps["a"] = "implementer reviewer:ar"
 		takeRevision(t, r, artifact, r.planText(p), 2)
 		assertRevisionKeepsRun(t, r, active, worker)
-		// A reports while B, its new need, is still unfinished: A keeps the base it started on, so
-		// its pull request against main is taken as it is.
-		r.implement(worker, step)
-		reviewer, review := revisionPrompt(r, "a", phase.Reviewing)
-		r.implement(b, bStep)
-		bTester, bTest := revisionPrompt(r, "b", phase.Testing)
-		r.test(bTester, bTest)
-		r.review(reviewer, review)
 	})
 }
 
