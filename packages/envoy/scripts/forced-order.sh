@@ -120,7 +120,12 @@ command -v jq >/dev/null || die "jq is not installed, and the script reads go's 
 cd "$module"
 [ -f go.mod ] || die "$module holds no go.mod"
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+workfile=""
+cleanup() {
+  if [ -n "$workfile" ]; then rm -f -- "$workfile" "$workfile.sum"; fi
+  rm -rf -- "$work"
+}
+trap cleanup EXIT
 
 # The workspace and its `use` paths, decoded from go's own JSON and made absolute. A module under
 # a workspace that does not use it, or a workspace that replaces a module with a directory (whose
@@ -151,12 +156,21 @@ fi
 # go.sum. Even reading the linked version can record checksums (a go.mod moved to a version whose
 # checksums go.work.sum lacks), so that read goes to the copy too.
 if [ -n "$in_workspace" ]; then
-  cp "$workspace" "$work/go.work"
-  [ ! -f "$workspace.sum" ] || cp "$workspace.sum" "$work/go.work.sum"
-  for use in "${uses[@]}"; do
-    go work edit -dropuse="$use" -use="$(cd "$workspace_dir" && cd "$use" && pwd)" "$work/go.work"
-  done
-  go_cmd=(env "GOWORK=$work/go.work" go)
+  if [ -n "$output" ]; then
+    # The build action owns this source tree. Keep the workspace relative to it, so Go
+    # does not rebase its use paths through the build sandbox's temporary directories.
+    workfile="$(mktemp "$workspace_dir/.forced-order.XXXXXX.work")"
+  else
+    workfile="$work/go.work"
+  fi
+  cp "$workspace" "$workfile"
+  [ ! -f "$workspace.sum" ] || cp "$workspace.sum" "$workfile.sum"
+  if [ -z "$output" ]; then
+    for use in "${uses[@]}"; do
+      go work edit -dropuse="$use" -use="$(cd "$workspace_dir" && cd "$use" && pwd)" "$workfile"
+    done
+  fi
+  go_cmd=(env "GOWORK=$workfile" go)
   modflags=()
   build="a copy of $workspace"
 else
@@ -241,7 +255,7 @@ for point in ${drops[@]+"${drops[@]}"}; do
 done
 
 if [ -n "$in_workspace" ]; then
-  go work edit -replace="$nats_server=$copy" "$work/go.work"
+  go work edit -replace="$nats_server=$copy" "$workfile"
 else
   go mod edit -replace="$nats_server=$copy" "$work/go.mod"
 fi
