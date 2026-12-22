@@ -21,7 +21,9 @@
 #                                  values, for every command the daemon runs that calls the real
 #                                  broker (lib/github-apps.sh's github_apps_client_preamble)
 # The legion.yaml of the daemon sets dispatch_token_broker: true. Under tmux it keeps
-# dispatch_token_file, which is then the panes' bearer alone.
+# dispatch_token_file, which is then the bearer of Claude Code panes alone: the daemon registers
+# each Oh My Pi pane's session and key at this broker before the pane opens, and the pane trades
+# here for a token of its own session (packages/dispatch/e2e/fake-broker-pane.ts).
 
 dispatch_broker_url=
 dispatch_broker_dispatch_env=()
