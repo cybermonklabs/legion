@@ -1,0 +1,23 @@
+kind: Fixed
+body: |-
+  `agent-secrets-helper` no longer signs a command that omp's service broker runs as the session
+  that started the broker. That broker (`omp __omp_worker_daemon_broker`) is one long-lived process
+  per project that runs the `bash` services of every omp session there, and every service descends
+  from it, so the walk from a service reached the session that had started the broker and signed
+  its `sign` and `sign-request` calls, and took its `unregister`, as that session (INFRA-9483).
+  Below such a broker the caller's own `OMP_SERVICE_REQUESTER`, read from `/proc/<pid>/environ`,
+  now names the omp process that asked for the service (`<boot id>:<pid>:<start ticks>`, which
+  omp's `startService` sets), and the caller signs as that process's session, by the same ancestry
+  rule from it: a session switch or branch in that process keeps its identity, and an omp inside
+  another session's tree has that session's. The helper pins that process, and refuses with the
+  new code `SERVICE_SESSION_UNKNOWN`, which stops the command, and with a reason naming the broker,
+  a caller whose variable is missing or malformed, or names a process of another boot, one that
+  exited (a zombie included) or is another one, one that itself runs under the broker, or one in no
+  registered session. A registered root between the caller and the broker still takes the caller,
+  and every caller outside a broker keeps the ancestry rule. The broker is told by its argv, its
+  executable and that argument alone, and an executable whose base name is `omp` or
+  `omp.<suffix>`; a broker of an omp run from source or of a renamed binary is not, and its
+  services keep the ancestry rule.
+time: 2026-12-22T06:25:00Z
+custom:
+    Issue: INFRA-9483

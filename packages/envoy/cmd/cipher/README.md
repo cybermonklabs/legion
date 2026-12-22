@@ -226,7 +226,17 @@ this order, and needs no registered agent session:
    helper unit installed), or the helper answers `NOT_A_SESSION`, as it does for a process that
    only inherited `AGENT_SECRETS_HELPER_SOCK`. A stopped helper (no socket where that variable
    names one or the unit is installed), a socket that does not answer, `NO_CREDENTIAL` or any
-   other refusal stops the command.
+   other refusal stops the command. The session is the one registered at the caller or its
+   nearest ancestor, except under omp's service broker (`omp __omp_worker_daemon_broker`, which
+   runs the `bash` services of every omp session in a project): there it is the session of the
+   omp process that asked for the service, which the caller's own `OMP_SERVICE_REQUESTER` names
+   (`<boot id>:<pid>:<start ticks>`, set by omp's `startService`), by the same rule from that
+   process. The helper refuses (`SERVICE_SESSION_UNKNOWN`) a caller whose variable is missing or
+   malformed, names another boot's process, a process that exited or is another one, one that
+   itself runs under the broker, or one in no registered session. It knows the broker by its
+   argv, an executable and that argument alone, and an executable named `omp` or `omp.<suffix>`:
+   the broker a compiled omp starts. A broker of an omp run from source, or of a renamed binary,
+   is not known, and its services keep the ancestry rule.
 4. `machine`: the machine's own cloud identity, found with no setting from the Google exchange
    audience the broker answers in `GET /v1/settings`: an `external_account` file
    `GOOGLE_APPLICATION_CREDENTIALS` names, of any `credential_source` (an X.509 certificate's

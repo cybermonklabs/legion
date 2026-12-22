@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -181,6 +182,101 @@ func procComm(pid int) (string, error) {
 		return "", err
 	}
 	return strings.TrimSuffix(string(data), "\n"), nil
+}
+
+// serviceBrokerArg is the argument omp starts its service broker with, alone after the executable
+// (`omp __omp_worker_daemon_broker`, DAEMON_BROKER_WORKER_ARG in cybermonklabs/oh-my-pi): the one
+// long-lived process per project that runs the `bash` services of every omp session there.
+const serviceBrokerArg = "__omp_worker_daemon_broker"
+
+// requesterVar names, in a service's environment, the omp process that asked omp's service broker
+// for the service: `<boot id>:<pid>:<start ticks>`, the boot it ran in (readBootID), its pid and
+// its start time in clock ticks since boot (StartTicks), which cybermonklabs/oh-my-pi's
+// startService sets in every service spec it builds. The pid is in the pid namespace omp and this
+// helper share, as /proc reads it here; nothing translates it.
+const requesterVar = "OMP_SERVICE_REQUESTER"
+
+// procServiceBroker reports whether pid is an omp service broker: its argv is an executable and
+// serviceBrokerArg alone, and the executable the kernel names for it (/proc/<pid>/exe) is omp's
+// (ompExecutable). The argv is read first, so a process that is no broker is answered from it
+// alone, and one whose argv cannot be read (it exited, which the walk's parent read then reports)
+// is no broker. A process whose argv names the broker's argument but whose executable cannot be
+// read is an error, never a guess either way.
+//
+// It knows a broker that a compiled omp binary named `omp` or `omp.<suffix>` started, the one way
+// omp starts it from a release (resolveWorkerSpawnCmd: `[process.execPath, arg]`). A broker of an
+// omp run from source (`bun … src/cli.ts __omp_worker_daemon_broker`) or of a renamed binary is not
+// one here, and its services keep the ancestry rule, as before this check. The name is a
+// convention, not a boundary: a process of the same user can start any copy named omp.
+func procServiceBroker(pid int) (bool, error) {
+	cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+	if err != nil {
+		return false, nil
+	}
+	args := strings.Split(strings.TrimSuffix(string(cmdline), "\x00"), "\x00")
+	if len(args) != 2 || args[1] != serviceBrokerArg {
+		return false, nil
+	}
+	exe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
+	if err != nil {
+		return false, fmt.Errorf("reading the executable of pid %d, started as %s: %w", pid, serviceBrokerArg, err)
+	}
+	return ompExecutable(exe), nil
+}
+
+// ompExecutable reports whether exe, a /proc/<pid>/exe target, is an omp binary: its base name is
+// `omp`, or `omp.` and a suffix (`omp.real`, the binary under an `omp` wrapper script). The kernel
+// adds " (deleted)" once the file was replaced, as an upgrade does under a broker that runs on.
+func ompExecutable(exe string) bool {
+	base := filepath.Base(strings.TrimSuffix(exe, " (deleted)"))
+	return base == "omp" || strings.HasPrefix(base, "omp.")
+}
+
+// procEnvValue is the value of name in pid's own environment, as it was started with
+// (/proc/<pid>/environ): the first entry of that name, and "" when there is none.
+func procEnvValue(pid int, name string) (string, error) {
+	environ, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
+	if err != nil {
+		return "", err
+	}
+	for _, entry := range strings.Split(string(environ), "\x00") {
+		if value, ok := strings.CutPrefix(entry, name+"="); ok {
+			return value, nil
+		}
+	}
+	return "", nil
+}
+
+// errNotTheRequester is pinLiveProcess's answer for a pid that is not, or is no longer, the live
+// process its start ticks name: it exited (a zombie included), or its pid is another process's.
+var errNotTheRequester = errors.New("it is not the live process started at those start ticks")
+
+// pinLiveProcess pins pid and checks that it is a live process started at ticks: it is no zombie
+// (state Z or X), its start ticks are ticks, and the pin still names it after those reads. Its
+// answer, on success, checks the same again and releases the pin, for a caller that read the
+// process's ancestry meanwhile: the pid named the same live process for the whole of that read
+// only if the pin still names it at the end of the check.
+func pinLiveProcess(pid int, ticks uint64) (recheck func() bool, err error) {
+	pin, err := PinPID(pid)
+	if err != nil {
+		return nil, err
+	}
+	live := func() bool {
+		fields, err := statFields(pid)
+		if err != nil || len(fields) < 20 || fields[0] == "Z" || fields[0] == "X" {
+			return false
+		}
+		started, err := strconv.ParseUint(fields[19], 10, 64)
+		return err == nil && started == ticks && pin.PID() == pid
+	}
+	if !live() {
+		pin.Close()
+		return nil, errNotTheRequester
+	}
+	return func() bool {
+		defer pin.Close()
+		return live()
+	}, nil
 }
 
 // PID is the pinned pid, or 0 once the process has been reaped: the kernel writes `Pid: -1`
