@@ -130,6 +130,7 @@ go_library(
         "contract_20261221110851_experiment-owner-plan-selection.go",
         "contract_20261221143320_live-launches-complete.go",
         "contract_20261221154702_working-copy-command.go",
+        "contract_20261221195623_blocker-merge-ends-wait.go",
         "contract_20261222003224_retro-rating-optional.go",
         "contract_20261222014317_merge-report.go",
         "contract_20261222015927_wait-time-and-id-taken.go",
