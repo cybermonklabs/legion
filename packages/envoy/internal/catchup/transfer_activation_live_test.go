@@ -216,7 +216,7 @@ func TestARegistrationWhoseSessionHeadsReadAnswersNoMessageIsUnavailable(t *test
 		first, answer := g.register(0, nil)
 		g.activation(first, answer, key)
 		heads := "$KV." + native.ContextRecordsBucket + "." + native.ContextHeadKeyToken + "." + sid + ".*"
-		missed, restore := missPinnedReads(t, a, subjectMisses(t, catchuptest.ContextRecordsStream, heads, 0, newest))
+		missed, restore := missPinnedReads(t, a, subjectMisses(t, heads, 0, newest))
 		second, answer := g.register(1, nil)
 		if missed.Load() == 0 {
 			t.Fatalf("the second registration, answered %+v, read none of the session's heads", answer)
