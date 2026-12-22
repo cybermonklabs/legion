@@ -8,6 +8,7 @@ go run ./cmd/merge-bot-check required-set
 git fetch origin main && go run ./cmd/merge-bot-check writer --day YYYY-MM-DD
 go run ./cmd/merge-bot-check private-names --day YYYY-MM-DD --record private-names.json
 go run ./cmd/merge-bot-check goal --from <the cutover time, RFC 3339> --days 7
+go run ./cmd/merge-bot-check verdict-time --day YYYY-MM-DD --record verdict-time.json
 ```
 
 These commands only read. The default repository is `cybermonklabs/legion`.
@@ -40,20 +41,25 @@ Both help forms accept `-h` and exit successfully without reading an API.
   the size GitHub declares, or says the download passed 2 GiB. Recorded cache endpoints retain only
   scheme and host, not credentials or URL suffixes.
   Without `--sha`, it finds the staging whose push names the run.
-- `required-set` checks that ruleset 12331919 is active and requires exactly
-  `ci-ok`, `pr-title` and `private-names` from App 15368 and `merge-bot` from
-  App 5341240, with `Legion verification` from App 5341240 once it is
-  required. Another ruleset, any enforcement but `active`, any other required
-  check, a check pinned to another App and a check that names no App fail; a
-  record with no enforcement, no rules or no required checks gives UNKNOWN.
+- `required-set` checks that ruleset 12331919 is active and requires `ci-ok`
+  and `pr-title` from App 15368 and `merge-bot` from App 5341240. It accepts
+  `Dispatch verification` from App 5341305, the App named by `DISPATCH_APP_ID`.
+  Another ruleset, any enforcement but `active`,
+  any other required check, a check pinned to another App and a check that
+  names no App fail. A record with no enforcement, no rules or no required
+  checks gives UNKNOWN.
+  `private-names` is one such other check: `private-names.yaml` posts it on
+  pull requests into `main` as an advisory check, which the ruleset must not
+  require.
   The ruleset must hold no `merge_queue` rule, set
   `strict_required_status_checks_policy` to false, keep its
   `required_linear_history` rule, and allow squash alone in its `pull_request`
-  rule's `allowed_merge_methods`. That rule's `required_approving_review_count`
-  must be at least 1 while `Legion verification` is not required, since the
-  approving review goes only when that check becomes required. A ruleset with
-  no `pull_request` rule fails, and a record that lacks the policy, the merge
-  methods or the review count gives UNKNOWN. The
+  rule's `allowed_merge_methods`. The ruleset must require one approving review
+  with or without `Dispatch verification`, or zero approving reviews with
+  `Dispatch verification`. With zero approving reviews, both the ruleset and the
+  rules GitHub applies to `main` must require the check from App 5341305.
+  A ruleset with no `pull_request` rule fails. A record that lacks the policy,
+  the merge methods or the review count gives UNKNOWN. The
   ruleset's `bypass_actors` must be empty, or hold only entries of `actor_type`
   `RepositoryRole`, `actor_id` 5 (the repository Admin role) and `bypass_mode`
   `pull_request`. Any other actor type (`Integration`, `Team`, `DeployKey`,
@@ -158,16 +164,16 @@ Both help forms accept `-h` and exit successfully without reading an API.
   redacts checks and cannot give a clean result.
 - `goal` checks R10 over `--days` days (7) from `--from`, the cutover's time in RFC 3339
   (`2026-12-09T05:00:00Z`): the windows start at that time, not at a day boundary. A pull
-  request is ready at a time when the latest recorded group at or before it lists the pull
-  request as a member or leaves it out `beyond_size`, or
-  when it is a member of a staging in flight then. The latest group at or before a time is, in the
+  request is ready when the latest recorded group lists it as a member, leaves it out
+  `beyond_size`, or leaves it out `stack_not_proven` with `own_readiness: "ready"`. A staging in
+  flight also makes each of its members ready. The latest group at or before a time is, in the
   order Dispatch's own lookup orders groups, the highest of the groups whose `pass_at` is at or
   before it: the highest `judgement`, then the latest `pass_at` and the highest id, since `pass_at`
-  is a pod's clock; a group with no judgement gives UNKNOWN. Where no staging in flight holds a pull
-  request and the latest group leaves it out `fact_not_read`, `not_judged` or `stack_not_proven`
-  (given before the bot judges any readiness fact), that group made no readiness judgement of the
-  pull request, so its readiness then is unknown, never "not ready". Every other reason, a window
-  wait such as `waits_for_cap` among them, makes it not ready. A
+  is a pod's clock. A group with no judgement gives UNKNOWN. If no staging in flight holds the
+  pull request, `fact_not_read` and `not_judged` mean its readiness is unknown. For a
+  `stack_not_proven` row, apply that distinction to `own_readiness`: a failed readiness check
+  means not ready, but an unread fact or an absent field means unknown. Other reasons, including
+  a window wait such as `waits_for_cap`, mean not ready. A
   pull request ready at no time in the window whose readiness is unknown at one gives UNKNOWN, and
   so does one with a record of unknown readiness before its first ready record. An hourly reading
   is UNKNOWN when one of the
@@ -309,6 +315,44 @@ Both help forms accept `-h` and exit successfully without reading an API.
   search's total, so no count request is sent. A search waits for that budget's reset when the last
   search response said no call was left, and a search GitHub refuses because another session spent
   the budget is sent again after the reset.
+- `verdict-time` checks that Dispatch decides each event that can change a pull request's
+  verdict within 30 seconds at the 95th percentile. It reads each event of the UTC day from its
+  own source: GitHub's repository activity (and a fork's, for a pull request whose head is in
+  one), each pull request's issue events (a move in GitHub's merge queue is no such event),
+  reviews (approvals and requests for changes) and the runs of the checks `main`'s rulesets
+  required at each run's time, at the heads it held, and
+  Dispatch's event log, its writes of issues' plans and acceptance runs
+  (`GET /api/v2/workflow-changes`), design-gate changes and stagings by start and by end day.
+  Each event needs a decided row in `GET /api/v2/merge-window/decisions`, joined by `source_id`
+  or else by number, kind, head and time within 2 seconds, and a Dispatch row must carry
+  Dispatch's time: its source's own, or for a plan or acceptance write up to 2 seconds after it,
+  since the journal's trigger stamps the row a moment after the write. On a day the CI gate wrote
+  labels, a changed verdict that `merge-window:held` does not match needs that label's write by
+  App 5341240 after the decision. The labels route is read every day, and its writes are judged
+  whenever it answers. A 404 from it is read by cybermonklabs/legion#11123, which adds the label
+  writer: where #11123 had not merged when the day ended, no label write is judged; where it
+  merged before, or closed unmerged, the day is UNKNOWN. Any other failure of the route is UNKNOWN.
+  An unread source, a fork that no longer exists or a day with no event gives
+  UNKNOWN, and the check reads every source whatever another's read gave, so one run names each
+  source it could not read. A Dispatch change of an issue is checked for the one pull request
+  `GET /api/v1/issues/{key}` names, the issue's newest open one, else its newest merged or closed
+  one (`GET /api/v2/issues/{key}` names none): where the issue holds other open pull requests, or
+  a pull request only its links name, the journal's rows of those go unchecked. The required
+  checks are those of the version of each branch ruleset in force at a run's time. A ruleset last
+  written at or before the day began is read as it stands (`GET .../rulesets/{id}`), which a
+  GitHub App token may read. A ruleset written later is read from its history
+  (`GET .../rulesets/{id}/history`), which GitHub keeps for 180 days and gives only to a token that
+  can read the administration of the ruleset's source, the repository's or the organization's: a
+  GitHub App token without it was refused (HTTP 403, 2026-12-20), and such a run reads the day as
+  UNKNOWN. A ruleset read as it stands is read through the repository's endpoint, which answers an
+  organization's ruleset that applies to it. A ruleset deleted since the day, or an
+  organization's ruleset that no longer applies to the repository, is in no list, so the check
+  cannot see it. A pattern with `**` reads as UNKNOWN, since GitHub matches it across path
+  segments. A plan or acceptance write's time comes from Dispatch's process and its row's time
+  from the database's clock, so a skew between them larger than the write itself reads as a row on
+  another clock. The
+  design-gate and workflow reads leave out projects the caller does not see, so run the check with
+  a Dispatch token that sees every project: a narrower one reads a subset as the whole day.
 
 ## In ci.yaml: a failure the group did not cause
 
@@ -379,6 +423,6 @@ every workflow file that runs on more than `workflow_call`. It holds each name o
 required-check list in force (the ruleset's, `cutoverChecks`, with `ci-ok` and
 `private-names`) to the jobs it pins by file, job id, `name:` and `if:`. It fails a second
 job that can carry one of those names, by its id or a literal of its `name:`; any job of a
-name an App posts (`merge-bot`, `Legion verification`); a carrier whose `name:` or `if:`
+name an App posts (`merge-bot`, `Dispatch verification`); a carrier whose `name:` or `if:`
 differs from its pin; a carrier that is gone; and a workflow it cannot read. A change to a
 carrier changes its pin in the same pull request.

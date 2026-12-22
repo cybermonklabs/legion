@@ -2,7 +2,6 @@ package main
 
 import (
 	"archive/zip"
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -37,89 +36,6 @@ type apiClient struct {
 	// again at tokenRenewAt, after a hold for a rate-limit reset and on a 401 (renewToken).
 	tokenCommand string
 	tokenRenewAt time.Time
-}
-
-// request is respond with renewal, and reads the response body, at most inputLimit bytes.
-func (c *apiClient) request(ctx context.Context, method, path string, body any) ([]byte, http.Header, error) {
-	resp, sent, err := c.respond(ctx, method, path, body, true)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, inputLimit+1))
-	if err != nil || len(b) > inputLimit {
-		return nil, nil, fmt.Errorf("GitHub %s: response unreadable or exceeds %d bytes", sent, inputLimit)
-	}
-	return b, resp.Header, nil
-}
-
-// respond sends a request and gives GitHub's 2xx response, whose body the caller reads and closes,
-// with the path of the request it sent. With a token command, a token past its renewal time, or a
-// hold for a rate-limit reset, renews the token before the request is sent, and where renew holds a
-// 401 renews it and sends the request once more.
-func (c *apiClient) respond(ctx context.Context, method, path string, body any, renew bool) (*http.Response, string, error) {
-	held, err := c.budget.pace(ctx, path)
-	if err != nil {
-		return nil, "", err
-	}
-	if c.tokenCommand != "" && (held || !time.Now().Before(c.tokenRenewAt)) {
-		if err := c.renewToken(ctx); err != nil {
-			return nil, "", err
-		}
-	}
-	var reader io.Reader
-	if body != nil {
-		b, err := json.Marshal(body)
-		if err != nil {
-			return nil, "", err
-		}
-		reader = bytes.NewReader(b)
-	}
-	u := path
-	if !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://") {
-		u = c.github + path
-	}
-	req, err := http.NewRequestWithContext(ctx, method, u, reader)
-	if err != nil {
-		return nil, "", fmt.Errorf("GitHub request URL is invalid")
-	}
-	if c.githubToken != "" {
-		req.Header.Set("Authorization", "Bearer "+c.githubToken)
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, "", fmt.Errorf("GitHub %s %s: request failed", method, req.URL.Path)
-	}
-	c.budget.note(resp.Header)
-	if c.budget.refused(resp) {
-		_ = resp.Body.Close()
-		return c.respond(ctx, method, path, body, renew)
-	}
-	if resp.StatusCode == http.StatusUnauthorized && renew && c.tokenCommand != "" {
-		_ = resp.Body.Close()
-		if err := c.renewToken(ctx); err != nil {
-			return nil, "", err
-		}
-		return c.respond(ctx, method, path, body, false)
-	}
-	if resp.StatusCode == http.StatusUnauthorized && c.tokenCommand != "" {
-		_ = resp.Body.Close()
-		return nil, "", fmt.Errorf("GitHub %s %s: HTTP 401 again with the new token --github-token-command gave (exit 0)", method, req.URL.Path)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		var answer struct {
-			Message string `json:"message"`
-		}
-		_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&answer)
-		_ = resp.Body.Close()
-		return nil, "", &statusError{method: method, path: req.URL.Path, status: resp.StatusCode, message: answer.Message}
-	}
-	return resp, req.URL.Path, nil
 }
 
 func (c *apiClient) get(ctx context.Context, path string, dst any) error {
@@ -288,7 +204,7 @@ var artifactLimit int64 = 2 << 30
 // blocks are freed when it is closed, however the process ends; read must not keep the archive or
 // its entries.
 func (c *apiClient) artifactArchive(ctx context.Context, repo string, a artifact, read func(*zip.Reader) error) error {
-	resp, sent, err := c.respond(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/actions/artifacts/%d/zip", repo, a.ID), nil, true)
+	resp, sent, err := c.respond(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/actions/artifacts/%d/zip", repo, a.ID), nil)
 	if err != nil {
 		return err
 	}
