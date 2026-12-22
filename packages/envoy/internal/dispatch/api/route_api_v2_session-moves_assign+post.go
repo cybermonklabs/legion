@@ -13,7 +13,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"and issuer DISPATCH_SESSION_MOVE_CONSUMERS lists can record an assignment. Send the generation from the watch's " +
 			"record, not the report's send time. The person must match the recorded owner. Without a reservation or prior " +
 			"assignment, Dispatch verifies the owner from the live Envoy registration or the authenticated record of a " +
-			"stopped session. If Envoy cannot confirm the owner, retry. A retry of the current assignment returns it unchanged. " +
+			"stopped session. If Envoy cannot confirm the owner, retry after 503 ENVOY_UNAVAILABLE. A confirmed registration " +
+			"that is neither a person nor a service is a final 403 NOT_AUTHOR, not the service-only 403 SESSION_MOVE_NON_PERSON. " +
+			"A retry of the current assignment returns it unchanged. " +
 			"A different Sandbox requires a strictly later generation.",
 		Handler: s.assignSessionMove, Resource: "assign", Kind: kindCollection,
 		Body:  requestBody{Kind: bodyJSON, Type: sessionMoveAssignInput{}},
@@ -24,6 +26,7 @@ var _ = declareRow(func(s *server) routeRow {
 			undeclaredKeyRefusal, askInvalidRefusal, sessionMoveConsumerRefusal, sessionMoveAssignedRefusal,
 			sessionMoveOwnerRefusal, sessionMoveStaleRefusal,
 			{Condition: apicode.SessionMoveRegistrationNonPerson, Code: apicode.SessionMoveNonPerson},
+			{Condition: apicode.SessionMoveRegistrationUnsupported, Code: apicode.NotAuthor},
 			{Condition: apicode.SessionMoveRegistrationUnavailable, Code: apicode.EnvoyUnavailable},
 		},
 	}

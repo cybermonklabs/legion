@@ -626,12 +626,14 @@ type StoppedSessionInfo struct {
 // StoppedMoveOwnerView asks for the stopped session's authenticated owner for its first move.
 const StoppedMoveOwnerView = "stopped-move-owner"
 
-// StoppedMoveOwner is visible only to Dispatch. NonPerson distinguishes a verified service
-// registration from a missing owner without revealing the service identity.
+// StoppedMoveOwner is visible only to Dispatch. Exactly one of Person, NonPerson
+// (a service registration), and Unsupported (any other authenticated principal type)
+// is set. The flags do not reveal the principal's identity.
 type StoppedMoveOwner struct {
-	SessionID string `json:"session_id"`
-	Person    string `json:"person,omitempty"`
-	NonPerson bool   `json:"non_person,omitempty"`
+	SessionID   string `json:"session_id"`
+	Person      string `json:"person,omitempty"`
+	NonPerson   bool   `json:"non_person,omitempty"`
+	Unsupported bool   `json:"unsupported,omitempty"`
 }
 
 // SessionRegistration is what GET /v1/registry/<session_id>?view=registration answers: what the

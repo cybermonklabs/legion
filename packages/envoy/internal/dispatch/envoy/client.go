@@ -1085,7 +1085,8 @@ func (c *Client) StoppedMoveOwner(ctx context.Context, sessionID string) (listen
 	if err := json.NewDecoder(response.Body).Decode(&owner); err != nil {
 		return listenerwire.StoppedMoveOwner{}, fmt.Errorf("%w: decode stopped move owner: %v", ErrUnavailable, err)
 	}
-	if owner.SessionID != sessionID || (owner.Person != "") == owner.NonPerson {
+	if owner.SessionID != sessionID || (owner.NonPerson && owner.Unsupported) ||
+		(owner.Person != "") == (owner.NonPerson || owner.Unsupported) {
 		return listenerwire.StoppedMoveOwner{}, fmt.Errorf("%w: ambiguous stopped move owner", ErrUnavailable)
 	}
 	return owner, nil

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/session"
 )
 
 const (
@@ -275,6 +276,46 @@ func TestStoppedMoveOwnerIsVisibleOnlyToDispatch(t *testing.T) {
 		if _, present := registrationKeyFields(t, normal.Body.Bytes())[key]; present {
 			t.Errorf("the ordinary stopped view returned %s", key)
 		}
+	}
+
+	for _, tc := range []struct {
+		name, principal, field string
+	}{
+		{"service", "service:stopped-service-identity", "non_person"},
+		{"unsupported", "oidc:stopped-unsupported-identity", "unsupported"},
+		{"no principal", "", ""},
+		{"service without name", "service:", ""},
+		{"principal without separator", "untyped-source", ""},
+		{"principal without kind", ":untyped-source", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := registrationKeySession + "_" + strings.ReplaceAll(tc.name, " ", "_")
+			ctx := t.Context()
+			admission, err := rig.deps.known.AdmitRegistration(ctx, id, tc.principal, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = rig.deps.known.RecordRegistrationWithin(ctx, admission, session.KnownSession{
+				SessionID: id, Principal: tc.principal, KeyThumbprint: "private-key-thumbprint", ProofHash: "private-proof-hash",
+			}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := "/v1/registry/" + id + "?view=stopped-move-owner"
+			answer := read(path)
+			if tc.field == "" {
+				requireStatus(t, answer, http.StatusNotFound, "a missing or malformed principal does not prove a stopped owner")
+				return
+			}
+			requireStatus(t, answer, http.StatusOK, "Dispatch reads the stopped principal classification")
+			fields := registrationKeyFields(t, answer.Body.Bytes())
+			if len(fields) != 2 || string(fields["session_id"]) != `"`+id+`"` || string(fields[tc.field]) != "true" {
+				t.Fatalf("classification must contain only the session id and %s flag; got %s", tc.field, answer.Body)
+			}
+			other := httptest.NewRecorder()
+			rig.handler.ServeHTTP(other, brokerTokenRequest(t, rig.caller, http.MethodGet, path, "sandbox-attested-takeover-token", ""))
+			requireStatus(t, other, http.StatusForbidden, "only Dispatch may read the stopped principal classification")
+		})
 	}
 }
 

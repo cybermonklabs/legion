@@ -353,12 +353,13 @@ func (s *server) requireSessionMoveWatch(w http.ResponseWriter, r *http.Request)
 }
 
 var (
-	sessionMoveGenerationPattern  = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|\+00:00)$`)
-	errStaleSessionMoveGeneration = errors.New("the current assignment supersedes this move")
-	errSessionMoveOwnerConflict   = errors.New("the move must match the session's recorded owner")
-	errSessionMoveSessionMismatch = errors.New("the expected session id does not match the reservation")
-	errSessionMoveNonPerson       = errors.New("the authenticated registration names a service principal")
-	errSessionMoveRegistry        = errors.New("Dispatch cannot confirm the session's Envoy registration owner")
+	sessionMoveGenerationPattern       = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|\+00:00)$`)
+	errStaleSessionMoveGeneration      = errors.New("the current assignment supersedes this move")
+	errSessionMoveOwnerConflict        = errors.New("the move must match the session's recorded owner")
+	errSessionMoveSessionMismatch      = errors.New("the expected session id does not match the reservation")
+	errSessionMoveNonPerson            = errors.New("the authenticated registration names a service principal")
+	errSessionMoveUnsupportedPrincipal = errors.New("the authenticated registration uses an unsupported principal type")
+	errSessionMoveRegistry             = errors.New("Dispatch cannot confirm the session's Envoy registration owner")
 )
 
 // Both inputs are canonical logins. A Sandbox's label is only a consistency check,
@@ -389,6 +390,9 @@ func (s *server) initialSessionMoveOwner(ctx context.Context, tx pgx.Tx, session
 		if owner.NonPerson {
 			return "", errSessionMoveNonPerson
 		}
+		if owner.Unsupported {
+			return "", errSessionMoveUnsupportedPrincipal
+		}
 		if person := model.CanonicalLogin(owner.Person); person != "" {
 			return person, nil
 		}
@@ -397,14 +401,18 @@ func (s *server) initialSessionMoveOwner(ctx context.Context, tx pgx.Tx, session
 	if err != nil || registration.SessionID != sessionID || registration.State != dispatchenvoy.StateLive {
 		return "", errSessionMoveRegistry
 	}
-	if strings.HasPrefix(registration.RegistrationPrincipal, "service:") {
-		return "", errSessionMoveNonPerson
-	}
-	person, ok := strings.CutPrefix(registration.RegistrationPrincipal, "person:")
-	if !ok || model.CanonicalLogin(person) == "" {
+	kind, name, tagged := strings.Cut(registration.RegistrationPrincipal, ":")
+	if !tagged || kind == "" || strings.TrimSpace(name) == "" {
 		return "", errSessionMoveRegistry
 	}
-	return person, nil
+	switch kind {
+	case "person":
+		return name, nil
+	case "service":
+		return "", errSessionMoveNonPerson
+	default:
+		return "", errSessionMoveUnsupportedPrincipal
+	}
 }
 
 func (s *server) assignSessionMove(w http.ResponseWriter, r *http.Request) {
@@ -476,7 +484,7 @@ func (s *server) assignSessionMove(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, errSessionMoveNonPerson):
 		writeError(w, r, apicode.SessionMoveNonPerson, err.Error())
 		return
-	case errors.Is(err, errSessionMoveOwnerConflict):
+	case errors.Is(err, errSessionMoveOwnerConflict), errors.Is(err, errSessionMoveUnsupportedPrincipal):
 		writeError(w, r, apicode.NotAuthor, err.Error())
 		return
 	case errors.Is(err, errStaleSessionMoveGeneration):

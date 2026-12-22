@@ -2398,9 +2398,9 @@ func writeStoppedMoveOwner(ctx context.Context, w http.ResponseWriter, r *http.R
 		return
 	}
 	owner := listenerwire.StoppedMoveOwner{SessionID: sessionID}
-	kind, name, _ := strings.Cut(known.Principal, ":")
+	kind, name, tagged := strings.Cut(known.Principal, ":")
 	switch {
-	case !found || !known.PrincipalRecorded || name == "":
+	case !found || !known.PrincipalRecorded || !tagged || kind == "" || strings.TrimSpace(name) == "":
 		writeJSONError(w, http.StatusNotFound, "no authenticated stopped move owner is recorded")
 		return
 	case kind == "person":
@@ -2408,8 +2408,7 @@ func writeStoppedMoveOwner(ctx context.Context, w http.ResponseWriter, r *http.R
 	case kind == "service":
 		owner.NonPerson = true
 	default:
-		writeJSONError(w, http.StatusNotFound, "no authenticated stopped move owner is recorded")
-		return
+		owner.Unsupported = true
 	}
 	// Confirm absence after reading the owner, so a registration that appeared meanwhile
 	// cannot be mistaken for a stopped source. Treat an unanswered read as no evidence.

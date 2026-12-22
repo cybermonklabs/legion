@@ -182,18 +182,30 @@ func TestFirstSessionMoveAssignmentUsesRegistrationOwner(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, state, principal, stoppedPerson, label, code string
-		stoppedNonPerson                                   bool
-		status                                             int
+		stoppedNonPerson, stoppedUnsupported               bool
+		status, registryStatus, stoppedStatus              int
 	}{
-		{"matching live owner", "live", "person:Sami@Theorem.Dev", "", "SAMI", "", false, 200},
-		{"different live owner", "live", "person:sami@theorem.dev", "", "bob", "NOT_AUTHOR", false, 403},
-		{"live owner not recorded", "live", "", "", "sami", "ENVOY_UNAVAILABLE", false, 503},
-		{"stopped matching owner", "", "", "sami@theorem.dev", "sami", "", false, 200},
-		{"stopped foreign owner", "", "", "sami@theorem.dev", "bob", "NOT_AUTHOR", false, 403},
-		{"released registration", "gone", "person:sami@theorem.dev", "", "sami", "ENVOY_UNAVAILABLE", false, 503},
-		{"absent registration", "", "", "", "sami", "ENVOY_UNAVAILABLE", false, 503},
-		{"non-person registration", "live", "service:system:serviceaccount:agent-sessions:agent-session", "", "sami", "SESSION_MOVE_NON_PERSON", false, 403},
-		{"stopped non-person registration", "", "", "", "sami", "SESSION_MOVE_NON_PERSON", true, 403},
+		{name: "matching live owner", state: "live", principal: "person:Sami@Theorem.Dev", label: "SAMI", status: 200},
+		{name: "different live owner", state: "live", principal: "person:sami@theorem.dev", label: "bob", code: "NOT_AUTHOR", status: 403},
+		{name: "live owner not recorded", state: "live", label: "sami", code: "ENVOY_UNAVAILABLE", status: 503},
+		{name: "live service without name", state: "live", principal: "service:", label: "sami", code: "ENVOY_UNAVAILABLE", status: 503},
+		{name: "live principal without separator", state: "live", principal: "untyped-source", label: "sami", code: "ENVOY_UNAVAILABLE", status: 503},
+		{name: "live principal without kind", state: "live", principal: ":untyped-source", label: "sami", code: "ENVOY_UNAVAILABLE", status: 503},
+		{name: "stopped matching owner", stoppedPerson: "sami@theorem.dev", label: "sami", status: 200},
+		{name: "stopped foreign owner", stoppedPerson: "sami@theorem.dev", label: "bob", code: "NOT_AUTHOR", status: 403},
+		{name: "released registration", state: "gone", principal: "oidc:registered-source", label: "sami", code: "ENVOY_UNAVAILABLE", status: 503},
+		{name: "absent registration", label: "sami", code: "ENVOY_UNAVAILABLE", status: 503},
+		{name: "live service registration", state: "live", principal: "service:system:serviceaccount:agent-sessions:agent-session", label: "sami", code: "SESSION_MOVE_NON_PERSON", status: 403},
+		{name: "stopped service registration", stoppedNonPerson: true, label: "sami", code: "SESSION_MOVE_NON_PERSON", status: 403},
+		{name: "unsupported live principal", state: "live", principal: "oidc:registered-source", label: "sami", code: "NOT_AUTHOR", status: 403},
+		{name: "unsupported live named principal", state: "live", principal: "named:INFRA:sami@theorem.dev", label: "sami", code: "NOT_AUTHOR", status: 403},
+		{name: "unsupported stopped principal", stoppedUnsupported: true, label: "sami", code: "NOT_AUTHOR", status: 403},
+		{name: "ambiguous stopped person and unsupported principal", stoppedPerson: "sami@theorem.dev", stoppedUnsupported: true, label: "sami", code: "ENVOY_UNAVAILABLE", status: 503},
+		{name: "ambiguous stopped service and unsupported principal", stoppedNonPerson: true, stoppedUnsupported: true, label: "sami", code: "ENVOY_UNAVAILABLE", status: 503},
+		{name: "empty stopped answer", stoppedStatus: 200, label: "sami", code: "ENVOY_UNAVAILABLE", status: 503},
+		{name: "transient live read", registryStatus: 503, stoppedUnsupported: true, label: "sami", code: "ENVOY_UNAVAILABLE", status: 503},
+		{name: "transient stopped read", stoppedStatus: 503, label: "sami", code: "ENVOY_UNAVAILABLE", status: 503},
+		{name: "stopped service flag and person conflict", stoppedNonPerson: true, stoppedPerson: "sami@theorem.dev", label: "sami", code: "ENVOY_UNAVAILABLE", status: 503},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const destination = "019a0000-1234-7000-8000-000000000003"
@@ -204,16 +216,25 @@ func TestFirstSessionMoveAssignmentUsesRegistrationOwner(t *testing.T) {
 					return
 				}
 				if r.URL.Query().Get("view") == "stopped-move-owner" {
-					if tc.state == "live" {
-						t.Error("a live registration must not use the stopped owner's view")
+					if tc.state != "" || tc.registryStatus != 0 {
+						t.Error("only a not-found live read may use the stopped owner's view")
 					}
-					if tc.stoppedPerson == "" && !tc.stoppedNonPerson {
+					if tc.stoppedStatus == http.StatusServiceUnavailable {
+						http.Error(w, "known registration read did not answer", tc.stoppedStatus)
+						return
+					}
+					if tc.stoppedStatus == 0 && tc.stoppedPerson == "" && !tc.stoppedNonPerson && !tc.stoppedUnsupported {
 						http.NotFound(w, r)
 						return
 					}
 					WriteJSON(w, http.StatusOK, map[string]any{
 						"session_id": brokerTestSession, "person": tc.stoppedPerson, "non_person": tc.stoppedNonPerson,
+						"unsupported": tc.stoppedUnsupported,
 					})
+					return
+				}
+				if tc.registryStatus != 0 {
+					http.Error(w, "session read did not answer", tc.registryStatus)
 					return
 				}
 				if tc.state == "" {
