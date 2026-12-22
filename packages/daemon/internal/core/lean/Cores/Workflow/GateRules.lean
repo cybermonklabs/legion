@@ -213,7 +213,7 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
   let (ended, worked) := endingOf st.s t step.phase row entry
   return .yield (moveOn st ti { word, version := row.version, role := row.role, session := row.session,
                                 head := row.commit, verdict := row.verdict, summary := row.summary,
-                                body := row.report } ended worked)
+                                body := row.report, record := row.record } ended worked)
 
 /-- The stepping one pass of the loop leaves. -/
 def settleStep (settled : State) (t : Task) (st : Stepping) : Stepping :=
@@ -344,12 +344,12 @@ def EndsStep (s : State) (t : Task) (l : List Effect) : Prop :=
     f.step.role = (stepAt t t.«at»).1.role ∧ f.step.claim = (stepRow s t).claim ∧
     f.step.record = (stepRow s t).record ∧ f.step.result = ResultPassed
 
-/-- doc.go line 557's report a move on carries: its row's Version, Role, Session, Commit as Head, Verdict, Summary
-and Report as Body, under its phase's handoff word where the row's role writes that phase. -/
+/-- doc.go line 557's report a move on carries: its row's Version, Role, Session, Commit as Head, Verdict, Summary,
+Report as Body and Record, under its phase's handoff word where the row's role writes that phase. -/
 def rowHandoff (p : Phase) (row : Row) : Handoff :=
   { word := if (handoffOf p).2 = row.role then (handoffOf p).1 else "", version := row.version,
     role := row.role, session := row.session, head := row.commit, verdict := row.verdict, summary := row.summary,
-    body := row.report }
+    body := row.report, record := row.record }
 
 /-! ## The ancestry read the rounds ask -/
 

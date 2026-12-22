@@ -122,8 +122,9 @@ type Tell struct {
 
 // LateReview is the report of a review whose request for changes returned its inputs before the
 // reviewer completed, sent to the worker of each input it failed: the Claim and Role of that
-// input's implementation step, the input Task, the Reviewed task, the Report, and the review's
-// head and body.
+// input's implementation step, the input Task, the Reviewed task, the Report with its record, and
+// the review's head and body. It carries all its carrier tells, since the step that emits it may
+// join the reviewed task again and clear the reviewer's row (rejoinedRow) before the carrier runs.
 type LateReview struct {
 	Claim      string
 	Role       string
@@ -695,11 +696,19 @@ func attestationOf(s State, t Task, row Row, entry Run, r Report, current, late 
 	if !ready {
 		return nil, "ATTESTATION_INPUT_RUNNING", inputRunningWords
 	}
+	// The read's entry is the entry of the run r is read against, as the route read it (the route's
+	// roleEntry). r's own entry, the one its claim serves, is held to that run only where both are
+	// above 0, as rule 8 holds it (step.go's r.Entry != 0 && entry.Entry != 0): it stands for the
+	// run where it is the run's entry, or where it is below it and is the entry of no run of another
+	// step (entryStale). Rule 8 took such a report as this run's, a verdict on the head the pull
+	// request stands at of an entry no move back raised. A claim that serves no entry, and a run
+	// whose start raised none (the boot's open of an uncounted run, record.RunEntry), are compared
+	// with nothing, here as there: no completion of theirs is refused at every try.
 	read := r.Read
 	proved := read.Head != ""
-	if proved && (read.Task != t.ID || read.Position != t.At || read.Entry != entry.Entry ||
+	if proved && (read.Task != t.ID || read.Position != t.At || read.Entry != entry.Entry || entryStale(s.Runs, entry, r) ||
 		read.Attempt != t.JoinAttempt || read.Head != r.Commit || !slices.Equal(read.Inputs, expected)) {
-		return nil, "ATTESTATION_STALE_READ", staleReadWords
+		return nil, "ATTESTATION_STALE_READ", staleReadWords(s.Runs, t, entry, r, expected)
 	}
 	for _, in := range expected {
 		if r.Commit == "" || !(r.Commit == in.Head || t.JoinedHead == r.Commit && headOf(t.JoinedInputs, in.Key) == in.Head || proved) {
@@ -719,6 +728,33 @@ func attestationOf(s State, t Task, row Row, entry Run, r Report, current, late 
 			SourceHead: headOf(expected, id), ReadHead: r.Commit, Verdict: verdict, Report: r.Record})
 	}
 	return kept, "", ""
+}
+
+// entryStale says whether r's entry, the entry r's claim serves, stands for no entry of run, the run
+// of the step r is read against: both entries are above 0, as rule 8 requires, r's is not run's, and
+// it is not one below it that no run of another step raised (otherStepOfEntry). Entries count per
+// issue and role, so a claim's earlier entry can be its run of another task or place.
+func entryStale(runs []Run, run Run, r Report) bool {
+	e := r.Entry
+	_, _, other := otherStepOfEntry(runs, r, e, run)
+	return e != 0 && run.Entry != 0 && e != run.Entry && !(e < run.Entry && !other)
+}
+
+// otherStepOfEntry is the task and the step of the run of another step than run whose start raised
+// entry e, the entry r's claim serves: the step the route resolved for r (r.Task and r.Place, from
+// record.Store.RunOfEntry) where it is not run's, else, where e is above 0, the run in runs of r's
+// claim and role at e whose task or place is not run's (a claim that serves no entry serves no
+// run's); false where neither is.
+func otherStepOfEntry(runs []Run, r Report, e int64, run Run) (string, int64, bool) {
+	if r.Place != 0 && (r.Task != run.Task || r.Place != run.Place) {
+		return r.Task, r.Place, true
+	}
+	for _, other := range runs {
+		if e != 0 && other.Claim == r.Claim && other.Role == r.Role && other.Entry == e && (other.Task != run.Task || other.Place != run.Place) {
+			return other.Task, other.Place, true
+		}
+	}
+	return "", 0, false
 }
 
 // attestationReport is the inputs a report of task's step fails, failed naming them and fails
@@ -1213,7 +1249,7 @@ func (st *stepping) settlePass() {
 		entry, _ := entryRun(st.s.Runs, t.ID, t.At, step.Role)
 		ended, worked := endingOf(st.s, t, step.Phase, row, entry)
 		st.moveOn(ti, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
-			Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked)
+			Verdict: row.Verdict, Summary: row.Summary, Body: row.Report, Record: row.Record}, ended, worked)
 	}
 }
 

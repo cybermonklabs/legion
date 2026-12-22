@@ -724,7 +724,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 // daemonContractHeader is the response header this daemon states its own contract in
 // (DaemonAPIVersion), so a caller reads the number the body it just received was written at
 // rather than inferring it from the body's keys.
-const daemonContractHeader = "Legion-Daemon-Contract"
+const daemonContractHeader = dispatch.DaemonContractHeader
 
 // statingContract is the one handler every request of this daemon passes through: it states the
 // daemon's contract and hands the request on to handler, the handler NewServer wraps. It is a
@@ -1139,7 +1139,7 @@ func (s *server) describeCompletion(ctx context.Context, tx pgx.Tx, issue *Issue
 	if err != nil || stored == nil {
 		return err
 	}
-	position, err := s.completionStanding(ctx, tx, stored, c.Token)
+	position, err := s.completionStanding(ctx, tx, stored, c.Token, &c)
 	if err != nil {
 		return err
 	}

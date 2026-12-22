@@ -9337,6 +9337,26 @@
       "valid_test": "TestLean_Faults_AttestNamesOnly_controls"
     },
     {
+      "id": "stale-read-other-step",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.StaleReadOtherStep",
+      "refutes": "Workflow.AttestRules.attestationOf_code",
+      "witness": "Workflow.Faults.StaleReadOtherStep.refutes",
+      "test": "TestLean_Faults_StaleReadOtherStep_refutes",
+      "valid": "Workflow.Faults.StaleReadOtherStep.controls",
+      "valid_test": "TestLean_Faults_StaleReadOtherStep_controls"
+    },
+    {
+      "id": "stale-read-run-zero",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.StaleReadRunZero",
+      "refutes": "Workflow.AttestRules.attestationOf_code",
+      "witness": "Workflow.Faults.StaleReadRunZero.refutes",
+      "test": "TestLean_Faults_StaleReadRunZero_refutes",
+      "valid": "Workflow.Faults.StaleReadRunZero.controls",
+      "valid_test": "TestLean_Faults_StaleReadRunZero_controls"
+    },
+    {
       "id": "round-stuck-opened",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.RoundStuckOpened",
