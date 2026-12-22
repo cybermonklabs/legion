@@ -32,7 +32,7 @@ The Go side:
 - `internal/core/daemon/lean_test.go`: `TestStepAgreesWithLean` compares the bytes of the whole next table and every effect after each event, over 16 fixed seeds of 400 events from three starts: the empty table and two counter-edge tables.
   A Go list that is empty and not nil counts as a difference, since the bytes cannot tell it from nil.
   It names the first event at which the two differ and the first field of the next table, or else of an effect, where they do (`TestTableComparisonNamesTheField` holds it to this). Its subtests are the Go planted faults, and each must first differ from the copy at the first event where it answers otherwise than `StepTable`; one more, `a change of no behaviour`, answers `StepTable`'s answer in lists of its own and must differ nowhere.
-  `FuzzStepAgreesWithLean` is the same comparison over seeds a fuzzer draws, for the deep run.
+  `FuzzStepAgreesWithLean` is the same comparison over seeds a fuzzer draws; the step-daemon entry's fuzz target, `FuzzWorkflowStepAgreesWithLean`, which `step_daemon_fuzz_compare` runs (`cores.bzl`), runs it from each start before the routed step's comparison.
   `TestTableCodecRoundTrip` sends each type's values to the copy and back.
 - `internal/core/daemon/generate_test.go`: the generator, and `TestFixedSeedsReachEveryInput`, which fails when the fixed sequences stop reaching an input of the table, the zero skip of the outage item count, or one of its effects.
 - `internal/core/daemon/leancopy/*lean_test.go`: `TestLean_<theorem>` for each theorem, witness and fault refutation.

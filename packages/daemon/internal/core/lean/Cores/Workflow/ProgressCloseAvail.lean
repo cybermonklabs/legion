@@ -515,6 +515,10 @@ theorem Fields.returnMoved {st : Stepping} {id : String} {why : FailedInput} (h 
   exact Fields.markAgentWait (fields_mk (Fields.enter (fields_tasks (Fields.leftFrom h))
     (reruns_returned st _ id (SettleFrame.same_leftFrom _ _ _).1) rfl))
 
+theorem Fields.readForward {st : Stepping} {t : Task} {head : String} (h : Fields a st) :
+    Fields a (readForward st t head) :=
+  readForward_of (P := Fields a) h (fun _ _ => fields_emit h) t head
+
 theorem Fields.lackingStep {s0 : State} {t : Task} {p : Stepping} (h : Fields a p) :
     Fields a (lackingStep s0 t p) := by
   fields_unfold [Workflow.lackingStep]

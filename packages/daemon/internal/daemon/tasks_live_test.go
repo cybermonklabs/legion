@@ -175,9 +175,9 @@ type tasksLive struct {
 // walks that case first: a control tasks.sh makes in the daemon's code reaches the four issues'
 // plans too (step-waits-for-agent's z needs two tasks of one step each, as the joined case's c
 // does), and the check the control names must be the one that fails.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newTasksLive).
 func TestTasksLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does
-	// (fixtureenv.Live, in newTasksLive).
 	l := newTasksLive(t)
 	if strings.HasPrefix(l.runsControl, joinedControlPrefix) {
 		l.joinedCase()
@@ -1269,14 +1269,13 @@ func (l *liveTasksRun) issuePart(issue string) string {
 }
 
 // onePodOf fails the check unless every launch of an agent of issue (launches) went into the one pod
-// the runtime created for the issue's Sandbox (creates), every adoption of a working copy by a
-// claim of the issue (calls) went to a process in that pod, each claim that took a step of the
-// issue (played) was launched once, and once more for each restart of a reviewer at a new head in
-// the session of the agent the rig plays (reviewerRestart, each launch of the claim in calls read
+// the runtime created for the issue's Sandbox (creates), each claim that took a step of the issue
+// (played) was launched once, and once more for each restart of a reviewer at a new head in the
+// session of the agent the rig plays (reviewerRestart, each launch of the claim in calls read
 // against the one before it), so every step it took, in every task, ran in that one session, and
 // Legion asked the runtime to replace no pod. Any other launch again of such a claim fails it, as
-// the process of an implementer the runtime reported gone launched again does. A read of no
-// launch or no adoption of the issue is no observation: the check ends UNKNOWN.
+// the process of an implementer the runtime reported gone launched again does. A read of no launch
+// of the issue is no observation: the check ends UNKNOWN.
 func (l *liveTasksRun) onePodOf(issue string, launches []tasksPodLaunch, creates []string, calls []fake.Call) {
 	l.t.Helper()
 	part := l.issuePart(issue)
@@ -1299,15 +1298,12 @@ func (l *liveTasksRun) onePodOf(issue string, launches []tasksPodLaunch, creates
 			launched[launch.claim]++
 		}
 	}
-	var adoptions []fake.Call
 	restarts := map[claim.Token]int{}
 	before := map[claim.Token]runtime.SpawnSpec{}
 	for _, call := range calls {
 		switch {
 		case call.Method == "ReplacePod" || call.Method == "ReplaceIssuePod" || call.Method == "ReplaceRoundPodAtLaunch":
 			l.t.Fatalf("Legion asked the runtime for another pod: %s of %s %s", call.Method, call.Issue, call.PodUID)
-		case call.Method == "AdoptWorkingCopy" && ofIssue(call.Locator.Claim):
-			adoptions = append(adoptions, call)
 		case (call.Method == "Spawn" || call.Method == "Resume") && ofIssue(call.Spec.Claim):
 			token := call.Spec.Claim
 			if from, seen := before[token]; seen && l.claims[token] != nil && reviewerRestart(l.claims[token].session, from, call.Spec) {
@@ -1316,8 +1312,8 @@ func (l *liveTasksRun) onePodOf(issue string, launches []tasksPodLaunch, creates
 			before[token] = call.Spec
 		}
 	}
-	if len(mine) == 0 || len(adoptions) == 0 {
-		l.nothingRead("the runtime recorded %d launches and %d adoptions of a working copy of %s", len(mine), len(adoptions), issue)
+	if len(mine) == 0 {
+		l.nothingRead("the runtime recorded no launch of %s", issue)
 	}
 	if len(pods) != 1 {
 		l.t.Fatalf("the runtime created the pods %v for %s's Sandbox %s, want its one pod", pods, issue, sandbox)
@@ -1328,11 +1324,6 @@ func (l *liveTasksRun) onePodOf(issue string, launches []tasksPodLaunch, creates
 			l.t.Fatalf("%s of %s went into %s, not %s's one pod %s", launch.method, launch.claim, launch.pod, issue, pod)
 		}
 	}
-	for _, adoption := range adoptions {
-		if adoption.Locator.Sandbox == nil || adoption.Locator.Sandbox.PodUID != pod {
-			l.t.Fatalf("the adoption of %q by %s went to the process %+v, not one in %s's one pod %s", adoption.Branch, adoption.Locator.Claim, adoption.Locator.Sandbox, issue, pod)
-		}
-	}
 	restarted := 0
 	for _, token := range slices.Sorted(maps.Keys(l.played[issue])) {
 		if n, want := launched[token], 1+restarts[token]; n != want {
@@ -1341,6 +1332,6 @@ func (l *liveTasksRun) onePodOf(issue string, launches []tasksPodLaunch, creates
 		}
 		restarted += restarts[token]
 	}
-	l.note("%s: %d launches of %d claims, each in its one pod %s; %d adoptions of a working copy, each to a process in that pod; each of the %d agents that took a step launched once, and once more for each of the %d restarts of a reviewer at a new head in its session",
-		issue, len(mine), len(launched), pod, len(adoptions), len(l.played[issue]), restarted)
+	l.note("%s: %d launches of %d claims, each in its one pod %s; each of the %d agents that took a step launched once, and once more for each of the %d restarts of a reviewer at a new head in its session",
+		issue, len(mine), len(launched), pod, len(l.played[issue]), restarted)
 }

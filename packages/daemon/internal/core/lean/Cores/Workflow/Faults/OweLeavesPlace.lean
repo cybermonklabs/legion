@@ -223,7 +223,8 @@ def reportWith (rule7a place9a : Bool) (runs : State → Phase → String → Bo
   if !takes then
     word := ""
   let carried : Handoff := { word, version := row.version, role := row.role, session := row.session,
-                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report }
+                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report,
+                             record := row.record }
   if lateReview then
     let (run, _) := reportedRun s r
     st := tellLateReview st ti run.entry carried row

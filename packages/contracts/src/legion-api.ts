@@ -962,15 +962,15 @@ const legionWakeWaiting = z.object({
  * daemon adds must be read rather than refuse the whole state. The daemon always writes
  * `experiment`, `variant` and `mode`; the reader takes them as optional, since no plugin code reads
  * them (LEGION_ANSWER_READS). `plan` (contract 220) is the group the arm set at the draw, `owner`
- * or `default`, which the issue runs on for its whole life whatever the settings say later; it is
- * absent where the arm named none, and a string rather than an enum, so a group a later daemon
- * carries out is read rather than refuse the state. */
+ * or `default`, and is absent where the arm named none. `ownerPlanSelected` marks a default draw
+ * whose first step selected an owner's plan in any generation. It does not change the draw. */
 const legionAssignment = z.object({
   experiment: nonEmptyString.optional(),
   variant: z.string().optional(),
   mode: z.string().optional(),
   drawnAt: timestamp.optional(),
   plan: nonEmptyString.optional(),
+  ownerPlanSelected: z.boolean().optional(),
 });
 
 /** `api.PodHoldView` — the standing hold of an issue's pod (contract 246): why the daemon's idle
@@ -1376,6 +1376,14 @@ const legionIssue = z.object({
    * is the issue's own or none. */
   priorityFrom: issueKey.optional(),
   workers: z.partialRecord(z.string(), legionPhaseView).optional(),
+  /** Every claim of the issue, keyed by claim token, including claims sharing a role.
+   * An older daemon or a caller below the claim-identities entry does not receive this key. */
+  claims: z
+    .partialRecord(
+      z.string(),
+      z.object({ role: stepRole.optional(), claim: legionClaimView.optional() })
+    )
+    .optional(),
   /** The task's own pull request (the issue's merge), open or merged, with the decision of its own
    * round, and where the issue has none, the newest open pull request of its set, the one GitHub
    * changed last, then the higher number (entry 20261204221307 (pull-requests)). For an issue with
@@ -1554,9 +1562,8 @@ const legionIssue = z.object({
    * daemon's `withoutClaimLeft`), which is why a reader takes it as optional. */
   claimLeft: legionClaimLeft.optional(),
   /** `api.Issue.StartWaitsForPod`: each start that waits for the issue's pod, built before the
-   * deployment defined the role of its step or without the slot of its claim, or, for a start on a
-   * task's own branch, by a daemon whose shim cannot adopt that branch, which runs no process of
-   * the start's claim yet, by the role of its step and the token of the claim it acts on, one for
+   * deployment defined the role of its step or without the slot of its claim, which runs no process
+   * of the start's claim yet, by the role of its step and the token of the claim it acts on, one for
    * each role and claim (the start-wait token's contract entry). The role alone does not name a start,
    * since a second agent of the role, such as `implementer-2`, names its own claim, as a claim view's
    * `token` names them apart. Absent for an issue no start waits on. A daemon before entry
@@ -2991,6 +2998,7 @@ const legionSuspendedBy = z.enum([
  * caller below that entry is served the answer without it. */
 export const LegionAgentActionResponse = z.object({
   state: z.enum(LEGION_CLAIM_STATES).optional(),
+  claim: nonEmptyString.optional(),
   suspendedBy: legionSuspendedBy.optional(),
   suspensionHeld: z.literal(true).optional(),
   suspensionHeldBy: legionSuspendedBy.optional(),
@@ -3931,7 +3939,11 @@ export const LegionStallStoppedRequest = z.strictObject({
  * of the one task at `accepting`, and the daemon answers `409 TASK_REQUIRED`, naming the tasks,
  * where two or more tasks of the issue each have a step that started and has not ended (entry
  * 20261214162916, open-steps-task-required) or two or more stand at `accepting`, and
- * `409 TASK_NOT_AT_PHASE` for a named task that does not stand there. A sign-off that accepts
+ * `409 TASK_NOT_AT_PHASE` for a named task that does not stand there. Since entry 20261219113849
+ * (signoff-joined-head) a task at `accepting` that still waits for the join of its needs is refused
+ * `409 SIGNOFF_JOIN_WAITING`, changing nothing: the architect signs it off once that join lands; and
+ * a task that implements nothing, where neither the step before the acceptance nor its pull
+ * request names a head, is signed off on the head it joined. A sign-off that accepts
  * the issue writes `retro` in Dispatch before the daemon records it, and the daemon records nothing
  * where that write is refused or not made: `409 SIGNOFF_CHILD_OPEN`, `409 ISSUE_CHANGED`,
  * `500 RECORD_UNAVAILABLE`, or a `502` that carries `DISPATCH_FAILED` or Dispatch's own code. The
@@ -4144,6 +4156,12 @@ const ISSUE_RECORD_READS = [
   "workers{}.claim.state",
   "workers{}.claim.lastTurnStart",
   "workers{}.claim.lastTurnEnd",
+  "claims",
+  "claims{}.role",
+  "claims{}.claim",
+  "claims{}.claim.state",
+  "claims{}.claim.lastTurnStart",
+  "claims{}.claim.lastTurnEnd",
   "designGate",
   "designGate.currentVersion",
   "designGate.approvedVersion",

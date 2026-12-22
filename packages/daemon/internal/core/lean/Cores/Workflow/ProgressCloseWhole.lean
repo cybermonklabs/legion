@@ -463,9 +463,9 @@ theorem agentAvailable_midKeeps (X : State) (at_ : Core.Time) (g : Int64) (hN : 
       · rw [hw] at hw'; exact absurd hw' (by decide)
 
 /-- **The close's result stands to the state its settle's last pass read** as `CloseRel` says, and keeps the rows of
-each of its attesting tasks. While a task verifies, the last pass only writes tasks; otherwise it writes rows only
-for a return or a rejoin into a step. The engine's acts and the release of agents preserve the attesters' rows
-from the last pass's result (`MidKeeps`). -/
+each of its attesting tasks. While a task verifies, the last pass keeps the rows and may emit forward-read effects;
+otherwise it writes rows only for a return or a rejoin into a step. The engine's acts and the release of agents
+preserve the attesters' rows from the last pass's result (`MidKeeps`). -/
 theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : Inv s)
     (hS : Inv (closeFact step s «at» mid post)) (hM : CloseOK step «at» mid post s) :
     CloseRel (settleInput s «at»).s (closeFact step s «at» mid post) ∧
@@ -599,8 +599,8 @@ theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : In
       obtain ⟨hret, hrej⟩ := (hlp j).2 haA6 (hlp0 hv j).2
       rw [(hLeaves j).view.1]
       exact hrows6 j hj5 hret hrej p r
-    · obtain ⟨L, hL, -, -⟩ := SettleAttest.returnLacking_verifying A5 hc5.1 hv
-      rw [← hResult, hL]
+    · obtain ⟨-, -, hrows, -, -, -⟩ := SettleAttest.returnLacking_verifying A5 hc5.1 hv
+      rw [← hResult, hrows]
 
 /-- A task the carried joins wrote is moved from the settle's stepping's (`CloseMoved`): of the same view, running,
 waiting for its join. -/

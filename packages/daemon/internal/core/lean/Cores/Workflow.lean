@@ -102,6 +102,8 @@ import Cores.Workflow.Witnesses.MergedGate
 import Cores.Workflow.MergedGate
 import Cores.Workflow.Faults.MergedGateWaits
 import Cores.Workflow.Witnesses.MergedGateUnloaded
+import Cores.Workflow.MergesOfMain
+import Cores.Workflow.Faults.MergeOfMainWaits
 import Cores.Workflow.Witnesses.UnreadReturn
 import Cores.Workflow.UnreadRules
 import Cores.Workflow.Faults.UnreadWaits
@@ -117,6 +119,7 @@ import Cores.Workflow.Faults.LackingNamesNothing
 import Cores.Workflow.Faults.MergedGateReads
 import Cores.Workflow.Faults.MergedInputTold
 import Cores.Workflow.GateUnreadRules
+import Cores.Workflow.Witnesses.VerifyingForward
 import Cores.Workflow.Witnesses.GateUnreadable
 import Cores.Workflow.Faults.GateUnreadableWaits
 import Cores.Workflow.EntryZeroRuns
@@ -239,6 +242,13 @@ import Cores.Workflow.RoundMembers
 import Cores.Workflow.Witnesses.RoundMembers
 import Cores.Workflow.Faults.SharesOutsideRound
 import Cores.Workflow.Faults.WaitsOutsideRound
+import Cores.Workflow.OwnPullChange
+import Cores.Workflow.Faults.LateCloseCleared
+import Cores.Workflow.Faults.LateMergeCleared
+import Cores.Workflow.Faults.LateOwnMergeDropped
+import Cores.Workflow.SignOffJoined
+import Cores.Workflow.Faults.SignOffRefused
+import Cores.Workflow.Faults.SignOffJoinedReplaces
 import Cores.Workflow.LoadedPlan
 import Cores.Workflow.SettleFixpoint
 import Cores.Workflow.Witnesses.SettleAgain

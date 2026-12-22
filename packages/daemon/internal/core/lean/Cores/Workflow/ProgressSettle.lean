@@ -633,7 +633,10 @@ theorem returnLacking_keeps_of
       · by_cases hl : (taskIndex b.s.tasks t.id).1 < b.s.tasks.length
         · exact hRJ P b _ hb hl
         · rw [rejoinAttester_past b _ (Nat.le_of_not_lt hl)]; exact hb
-      · exact hb
+      · split
+        · exact readForward_of (P := ProgressEntry.Keeps P) hb
+            (fun f _ => hb.frame (by constructor <;> rfl) (ProgressEntry.grows_emit b f)) _ _
+        · exact hb
 
 /-! ## `Settle` -/
 

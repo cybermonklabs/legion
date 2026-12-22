@@ -441,11 +441,11 @@ theorem finishedAttester_stalls :
 /-! ## A pull request that moved after the pass (row: Pull request moved after the pass) -/
 
 /-- Task `a` implements, passed at `h1`, joined at `h1`, and the read of its own head `h1` stands; its own pull request
-is open at `h2`; its run stands. -/
+is closed at `h2`; its run stands. -/
 def movedTask : Task :=
   { (default : Task) with
     id := "a", line := [implStep], «at» := 1, state := TaskPassed, passedHead := "h1", joinedHead := "h1",
-    joinedInputs := [{ key := "head:a", head := "h1" }], pullState := PullRequestOpen, pullHead := "h2",
+    joinedInputs := [{ key := "head:a", head := "h1" }], pullState := PullRequestClosed, pullHead := "h2",
     readComparedKnown := true }
 
 def pullMoved : State :=
@@ -455,11 +455,11 @@ def pullMoved : State :=
 /-- **Stall: `PullMovedAfterPass`** (the classification's row "Pull request moved after the pass; review approved
 behind the head"; after-cutover PR: pull moved after its pass and the approval re-entry,
 `infra-6532/pull-moved-after-pass`). Task `a` passed at `h1` and the read of its own head stands, while its own pull
-request is open at `h2` (a push after the pass, which the engine's GitHub write records). The close changes nothing:
-`finishAttested` needs its pull request at its joined head (`passedHeadCurrent`), and #10082's `returnLacking` returns
-only a read that lacks an input or a head no read can serve (`returnsLacking`, `Step.lean:961-964`). Its read stands,
-so none is due, and it waits for no task. With the rule (`ProgressCloseCx.pullMoved_control` on b66fed97) the settle
-returns `a` to its implementation (M1). -/
+request stands closed at `h2`. The close changes nothing: `finishAttested` needs its pull request at its joined head or
+at a head to which only merges of main lead from it (`passedHeadCurrent`, `carriedTo`); the read of whether they do is
+asked, and a pass it finds stale is returned, only of an open pull request (`forwardDue`, `movedFrom`). Its
+read stands, so none is due, and it waits for no task. Of an open pull request the settle asks that read
+(`MergesOfMain.passed_unanswered_asks`). -/
 theorem pullMoved_stalls :
     Stalls pullMoved [] 300 [] [] movedTask ∧ factOf step pullMoved [] 300 [] [] = pullMoved ∧ Kept pullMoved ∧
       Close.PullMovedAfterPass pullMoved := by

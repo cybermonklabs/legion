@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 const acceptingCheck = "ci"
@@ -86,7 +87,7 @@ func TestSignOffIsRefusedOutsideAccepting(t *testing.T) {
 			pool := migratedPool(t)
 			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: at, Generation: 1, Status: PhaseStatus(at), Rank: "U"}, at)
 			engine := testEngine(config.DesignGateRootIssues, nil)
-			result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", "signoff", rootsSignOff(t, pool, engine, "LEGION-208"), engine, admissionStub{})
+			result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "signoff", rootsSignOff(t, pool, engine, "LEGION-208"), engine, admissionStub{})
 			if err != nil || result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != "SIGNOFF_OUTSIDE_ACCEPTING" {
 				t.Fatalf("sign-off in %s = %+v, %v; want 409 SIGNOFF_OUTSIDE_ACCEPTING", at, result.Refusal, err)
 			}
@@ -142,7 +143,7 @@ func TestTheArchitectsCompletionInAcceptingIsRefused(t *testing.T) {
 	pool := migratedPool(t)
 	seedAccepting(t, pool)
 	engine := testEngine(config.DesignGateRootIssues, nil)
-	result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", "architect-complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleArchitect, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleArchitect), Summary: "accepted", Commit: "head"},
+	result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "architect-complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleArchitect, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleArchitect), Summary: "accepted", Commit: "head"},
 		completion(pool, engine, "architect-complete"), engine, admissionStub{})
 	if err != nil || result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != "ACCEPTANCE_IS_SIGN_OFF" {
 		t.Fatalf("the architect's completion = %+v, %v; want 409 ACCEPTANCE_IS_SIGN_OFF", result.Refusal, err)
@@ -217,7 +218,7 @@ func TestAPlannersBackwardMoveFromAcceptingIsRefused(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedAccepting(t, pool)
-	result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", "planner-backward",
+	result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "planner-backward",
 		intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RolePlanner, To: phase.Planning, Reason: "replan"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{})
 	if err != nil || refusalCode(result) != "BACKWARD_REFUSED" {
 		t.Fatalf("the planner's move = %+v, %v; want BACKWARD_REFUSED", result.Refusal, err)
@@ -246,7 +247,7 @@ func TestArchitectUnchangedByABackwardMoveFromAdmitted(t *testing.T) {
 			if requester == claim.RoleArchitect {
 				move = rootsMoveBack(t, pool, engine, "LEGION-208", phase.Planning, "replan")
 			}
-			result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", string(requester)+"-backward", move, engine, admissionStub{})
+			result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", string(requester)+"-backward", move, engine, admissionStub{})
 			if err != nil || refusalCode(result) != "BACKWARD_REFUSED" {
 				t.Fatalf("the %s's move = %+v, %v; want BACKWARD_REFUSED", requester, result.Refusal, err)
 			}
