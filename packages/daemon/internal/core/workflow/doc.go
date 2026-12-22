@@ -533,15 +533,15 @@
 //     unless Attests and that step Attests; T itself where T implements and p is at or past T's
 //     last implementing place, since a step before it reads no implementation of T yet; else T's
 //     explicit targets, or the implementation inputs resolved through its needs if none are specified.
-//     a. current, reported is planning, testing, reviewing, step or retro, PullRequest holds a
-//     merge forward, and r.Commit is not PullRequest.Head: where a merge forward of the record's
-//     stretch of work (its ask, else the newest that landed before it) replaced r.Commit, or where
-//     r.Commit is "" and one landed, refuse 409 HANDOFF_HEAD_MERGED_FORWARD; spent. Its words tell
-//     r.Role to work at the head the pull request stands at now, unless the record's ask still owes
-//     its merge and its hold reaches r.Role (the worker of PullRequest.Task at reported, where that
-//     is neither the role asked nor the architect nor an implementer): then to wait for the merge
-//     to land, or, where T's worker of r.Role is also its worker of the role asked, to make that
-//     merge itself.
+//     a. A landed merge-forward ask is not proof that a head carries: the next push could
+//     include new work. An active rerun of the task's own open pull request can report its
+//     earlier head once the exact comparison shows only forward merges of main. If the
+//     comparison is pending, ask for it and refuse unspent so the same report can be retried.
+//     Otherwise, a current planning, testing, reviewing, step, or retro report at a head
+//     a recorded merge forward replaced (or a report with no head after one landed) is
+//     refused with HANDOFF_HEAD_MERGED_FORWARD. The refusal does not spend an active rerun.
+//     Its words direct an ordinary worker to the current head, to wait for an owed merge,
+//     or to make the merge when the same worker was asked to do it.
 //     b. r is a late review where it is the first report of the reviewer's run whose request for
 //     changes already returned T's inputs: current, Attests, T implements nothing, entry is the
 //     reviewer's run of T's place, given, a step place, T waits for attestation, row is of that

@@ -15,6 +15,7 @@ These steps follow the steps above.
    - At your first head, run every such check yourself on its real surface, with its negative control. Earlier implementer proof replaces no run.
    - After any new commit that is not a forward merge of main, run every applicable check and its negative control again.
    - A forward merge of main keeps each pass, even when it resolves conflicts. Do not rerun a passing check for such a merge.
+   - If Legion is still comparing the head of your rerun after a requested forward merge, retry the same completion at the head you tested once the comparison answers.
    - Record results with `dispatch result --issue <issue> --check <id> --commit <head>`, with no `--role`. An actual failure or a wrongly succeeding control needs a fail result, evidence and a `failures` entry. Outside the one pass after the third round, it also needs a failed round.
    - A missing implementer pass rejects `implementerProof`, not your behaviour run. Explain it in `implementerProof.how`, and let your own result decide the check. Whole-suite check wording goes to the architect. Run no local suite and fabricate no behaviour failure for that wording.
    - If this rerun only reads another step's cleanup, commit and push nothing. Otherwise use the neutral-cleanup procedure of "In an issue's pod" after testing the original head. Fail the round when that procedure returns the change to implementation; in the one pass after the third round, give the change to the implementer on Envoy instead.

@@ -12,6 +12,9 @@ package api
 // returns 409 REVIEW_HEAD_CHECK_PENDING and signoff returns 409
 // SIGNOFF_HEAD_CHECK_PENDING without recording the report or acceptance.
 // If the comparison finds new work, the route refuses the earlier head.
+// A request to merge main forward does not settle this comparison, even after
+// it lands. A tester's active rerun can retry the same completion if it gets
+// HANDOFF_HEAD_MERGED_FORWARD while Legion checks the carry.
 const staleStepsPendingContract = 20261222092719
 
 func init() {

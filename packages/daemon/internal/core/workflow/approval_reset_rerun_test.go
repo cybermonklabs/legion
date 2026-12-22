@@ -128,7 +128,15 @@ func TestReviewRerunTakesTheReadHeadAfterAForwardMergeOfMain(t *testing.T) {
 		t.Fatal("new work did not start the review rerun")
 	}
 	s, _ = rrStep(t, s, NewDelivered(260, owe))
-	s, _ = rrStep(t, s, abChange(abGitHub("h4"), "synchronize", false))
+	s.PullRequest.MergeForward = MergeForward{Head: "h3", Base: "main", Role: Merger, Phase: Merging}
+	landed := abGitHub("h4")
+	landed.MergeForward = s.PullRequest.MergeForward
+	landed.MergeForward.Landed = landed.Head
+	s, effects = rrStep(t, s, abChange(landed, "synchronize", false))
+	original, present := entryRun(s.Runs, "a", 4, Reviewer)
+	if !present || original.Entry != 2 || rrOwed(effects, Reviewer, 4) != 0 || s.PullRequest.MergeForward.Landed != "h4" {
+		t.Fatalf("the merger-requested forward merge must keep the delivered review entry: run %+v, effects %+v", original, effects)
+	}
 	task := &s.Tasks[0]
 	task.PullHead, task.PullState = "h4", PullRequestOpen
 	s.Attests = true
@@ -137,6 +145,20 @@ func TestReviewRerunTakesTheReadHeadAfterAForwardMergeOfMain(t *testing.T) {
 	report := reviewerCompletion(VerdictPass)
 	report.Key, report.Entry, report.Commit, report.Body = "reviewer-rerun-original", 2, "h3", `{"head":"h3"}`
 	report.Read = AttestationRead{Task: "a", Position: 4, Entry: 2, Head: "h3", Inputs: []Input{{Key: "a", Head: "h3"}}}
+	merge := Report{Key: "merge-after-rerun", Claim: cMerger, Role: Merger, Task: "a", Generation: 3, Serving: 3, Entry: 1, Commit: "h4", Summary: "ready to merge"}
+	assertPassed := func(t *testing.T, next State, effects []Effect) {
+		t.Helper()
+		evidence, found := evidenceOf(next.Evidence, "a", "a", 4)
+		if refusalOf(effects) != "" || !rrSpent(next, report.Key) || !rrEndsAt(effects, 4) ||
+			len(next.Tasks[0].Reruns) != 0 || next.PullRequest.Approval != (Approval{Yes: true, Head: "h3"}) ||
+			rrOwed(effects, Reviewer, 4) != 0 || !found || evidence.Verdict != VerdictPass || evidence.ReadHead != "h3" {
+			t.Fatalf("the original review did not pass across the merger's forward merge: refusal %q, approval %+v, reruns %v, effects %+v",
+				refusalOf(effects), next.PullRequest.Approval, next.Tasks[0].Reruns, effectKinds(effects))
+		}
+		if merged, effects := Step(next, NewReport(402, merge)); refusalOf(effects) != "" || !rrSpent(merged, merge.Key) {
+			t.Fatalf("the original review passed but the merger's report still waits: %q", refusalOf(effects))
+		}
+	}
 	for _, tc := range []struct {
 		name    string
 		forward Forward
@@ -151,23 +173,66 @@ func TestReviewRerunTakesTheReadHeadAfterAForwardMergeOfMain(t *testing.T) {
 			input := with(s, func(s *State) { s.Tasks[0].Forward = tc.forward })
 			next, effects := Step(input, NewReport(400, report))
 			if tc.passes {
-				evidence, found := evidenceOf(next.Evidence, "a", "a", 4)
-				if !rrSpent(next, report.Key) || !rrEndsAt(effects, 4) || len(next.Tasks[0].Reruns) != 0 ||
-					next.PullRequest.Approval != (Approval{Yes: true, Head: "h3"}) || rrOwed(effects, Reviewer, 4) != 0 ||
-					!found || evidence.Verdict != VerdictPass || evidence.ReadHead != "h3" {
-					t.Fatalf("review at h3 did not pass across the merge to h4: %s, approval %+v, reruns %v",
-						refusalOf(effects), next.PullRequest.Approval, next.Tasks[0].Reruns)
-				}
+				assertPassed(t, next, effects)
 				return
 			}
 			wantsRead := slices.ContainsFunc(effects, func(e Effect) bool {
 				return e.Kind == EffectReadForward && e.Forward == (ReadForward{Task: "a", From: "h3", To: "h4"})
 			})
-			if rrSpent(next, report.Key) || refusalOf(effects) == "" || wantsRead != tc.pending ||
-				!slices.Equal(next.Tasks[0].Reruns, []int64{4}) || rrOwed(effects, Reviewer, 4) != 0 {
-				t.Fatalf("a head without proven carry should refuse unspent and ask only for an unknown comparison: %v", effects)
+			want := "REVIEW_HEAD_MOVED: "
+			if tc.pending {
+				want = "REVIEW_HEAD_CHECK_PENDING: "
+			}
+			kept, found := entryRun(next.Runs, "a", 4, Reviewer)
+			if rrSpent(next, report.Key) || !strings.HasPrefix(refusalOf(effects), want) || wantsRead != tc.pending ||
+				!slices.Equal(next.Tasks[0].Reruns, []int64{4}) || rrOwed(effects, Reviewer, 4) != 0 ||
+				!found || kept.Entry != original.Entry || !kept.Given {
+				_, blocked := Step(next, NewReport(401, merge))
+				t.Fatalf("the pending review must be refused unspent and keep its original entry: refusal %q, spent %t, read %t, run %+v, merger %q",
+					refusalOf(effects), rrSpent(next, report.Key), wantsRead, kept, refusalOf(blocked))
+			}
+			if _, blocked := Step(next, NewReport(401, merge)); !strings.HasPrefix(refusalOf(blocked), "STALE_STEPS_PENDING: ") {
+				t.Fatalf("the merger should wait for the outstanding review: %q", refusalOf(blocked))
+			}
+			if tc.pending {
+				// Apply the worker's comparison to the record and resend the same report.
+				// A spent refusal would make this retry inert and leave the merger waiting.
+				next.Tasks[0].Forward = Forward{From: "h3", To: "h4", Carries: true}
+				retried, effects := Step(next, NewReport(402, report))
+				assertPassed(t, retried, effects)
 			}
 		})
+	}
+}
+
+func TestTesterRerunKeepsItsReadAfterTheMergersForwardMerge(t *testing.T) {
+	t.Parallel()
+	s, effects := rrStep(t, abAtMerge(abYes("h2")), abChange(abGitHub("h3"), "synchronize", true))
+	owe := rrOwed(effects, Tester, 3)
+	if owe == 0 {
+		t.Fatal("new work did not start the tester rerun")
+	}
+	s, _ = rrStep(t, s, NewDelivered(260, owe))
+	landed := abGitHub("h4")
+	landed.MergeForward = MergeForward{Head: "h3", Landed: "h4", Base: "main", Role: Merger, Phase: Merging}
+	s, _ = rrStep(t, s, abChange(landed, "synchronize", false))
+	s.Tasks[0].PullHead, s.Tasks[0].PullState = "h4", PullRequestOpen
+	report := testerPass()
+	report.Key, report.Entry, report.Commit, report.Body = "tester-rerun-original", 2, "h3", `{"head":"h3"}`
+	pending, effects := Step(s, NewReport(400, report))
+	asked := slices.ContainsFunc(effects, func(e Effect) bool {
+		return e.Kind == EffectReadForward && e.Forward == (ReadForward{Task: "a", From: "h3", To: "h4"})
+	})
+	if rrSpent(pending, report.Key) || !asked || refusalOf(effects) == "" || rrOwed(effects, Tester, 3) != 0 {
+		t.Fatalf("the tester's report should wait unspent for the comparison without reopening the run: refusal %q, spent %t, effects %v",
+			refusalOf(effects), rrSpent(pending, report.Key), effectKinds(effects))
+	}
+	pending.Tasks[0].Forward = Forward{From: "h3", To: "h4", Carries: true}
+	next, effects := Step(pending, NewReport(401, report))
+	if refusalOf(effects) != "" || !rrSpent(next, report.Key) || !rrEndsAt(effects, 3) ||
+		rrOwed(effects, Tester, 3) != 0 || !slices.Equal(next.Tasks[0].Reruns, []int64{4}) {
+		t.Fatalf("the original tester rerun did not pass after the forward merge: refusal %q, reruns %v, effects %v",
+			refusalOf(effects), next.Tasks[0].Reruns, effectKinds(effects))
 	}
 }
 
