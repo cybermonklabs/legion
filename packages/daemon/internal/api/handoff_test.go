@@ -1782,6 +1782,8 @@ func TestAMoveBacksCompletionIsTheNewPassesAndNotTheLastOnes(t *testing.T) {
 	// It fixes the head, pushes, and completes with the move back's report, which moves the issue
 	// on.
 	github.set(func(g *handoffGitHub) { g.pullHead = "fixed" })
+	applyEntryFact(t, h, engine, "synchronize-fixed", intake.PullRequestSynchronized{Repo: "acme/widgets", Number: 42,
+		Branch: "legion/LEGION-208", Base: "main", Before: "head", HeadSHA: "fixed"})
 	if recorder := complete("fixed", implementer.report("implement", 2)); recorder.Code != http.StatusOK || phaseNow() != phase.Testing {
 		t.Fatalf("the move back's completion = %d (%s), phase %s; want 200 and testing", recorder.Code, recorder.Body, phaseNow())
 	}
