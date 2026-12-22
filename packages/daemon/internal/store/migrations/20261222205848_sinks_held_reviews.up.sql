@@ -1,4 +1,4 @@
--- 20261222151715_sinks_held_reviews.up.sql — a review of an issue held for its plan's unrecorded needs waits for the version.
+-- 20261222205848_sinks_held_reviews.up.sql — a review of an issue held for its plan's unrecorded needs waits for the version.
 --
 -- The workflow core steps no event of an issue held for its plan's unrecorded needs, a review
 -- among them. A review that arrived while the issue was held, by GitHub's webhook or by the review
@@ -15,7 +15,7 @@
 --
 -- begin;
 -- drop table if exists sinks_held_reviews;
--- delete from schema_version where version = 20261222151715;
+-- delete from schema_version where version = 20261222205848;
 -- commit;
 create table sinks_held_reviews (
   id bigserial primary key,

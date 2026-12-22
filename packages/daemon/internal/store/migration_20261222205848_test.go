@@ -8,7 +8,7 @@ import (
 
 // sinksHeldReviewsVersion is the version of the migration this file tests, which adds
 // sinks_held_reviews.
-const sinksHeldReviewsVersion = 20261222151715
+const sinksHeldReviewsVersion = 20261222205848
 
 // sinksHeldReviewsRelease names the release whose way back the migration's header carries, as a
 // failure to read that block names it.
@@ -18,7 +18,7 @@ const sinksHeldReviewsRelease = "the release that keeps a review of an issue hel
 const sinksHeldReview = `insert into sinks_held_reviews (issue, generation, review_key, entry, review, kept_at)
 	values ('LEGION-208', 3, 'pull_request:review:sjawhar/legion#45:1', 0, '{"ID": 1}', now())`
 
-// 20261222151715 adds sinks_held_reviews, where the hold of an issue for its plan's unrecorded
+// 20261222205848 adds sinks_held_reviews, where the hold of an issue for its plan's unrecorded
 // needs keeps a review for the version that ends the hold: a database migrated through it takes a
 // review of a recorded issue, once for its issue's generation, key and entry, and the delete of
 // the issue deletes its reviews. The control is the database before the migration, where the
@@ -49,7 +49,7 @@ func TestTheHoldOfAPlansNeedsKeepsItsReviews(t *testing.T) {
 	}
 }
 
-// The way back of 20261222151715, the last paragraph of its header (migrations.WayBack), leaves
+// The way back of 20261222205848, the last paragraph of its header (migrations.WayBack), leaves
 // the schema the release before runs: a store migrated through this migration, holding a kept
 // review, and then run through its way back holds the schema of a store migrated through the
 // migration before it. It runs twice with no error, and the roll forward reaches the schema the

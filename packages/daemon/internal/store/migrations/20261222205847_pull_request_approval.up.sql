@@ -1,4 +1,4 @@
--- 20261221053235_pull_request_approval.up.sql — the workflow core's approval and a task's reruns.
+-- 20261222205847_pull_request_approval.up.sql — the workflow core's approval and a task's reruns.
 --
 -- The approval column is null on existing rows. A prior review can supply approval only
 -- when it recorded an approval at the head from which a forward merge started. The reruns
@@ -49,7 +49,7 @@
 --   select jsonb_agg(highest order by ord) from jsonb_array_elements(t.state->'Table'->'Highest')
 --     with ordinality as h(highest, ord) where highest->>'Kind' is distinct from 'round'), 'null'::jsonb))
 --   where t.core = 'workflow' and t.state @> '{"Table":{"Highest":[{"Kind":"round"}]}}';
--- delete from schema_version where version = 20261221053235;
+-- delete from schema_version where version = 20261222205847;
 -- commit;
 alter table pull_requests add column approval jsonb;
 alter table plan_tasks add column reruns bigint[] default '{}';
