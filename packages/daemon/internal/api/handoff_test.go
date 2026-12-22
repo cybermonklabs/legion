@@ -458,6 +458,163 @@ func TestHandoffCompleteRecordsTheImplementersRecordAndTheOpenPullRequestGitHubS
 	}
 }
 
+func TestAStartAfterAReturnRecordsTheHeadTheFixPushed(t *testing.T) {
+	const key = "LEGION-208"
+	github := newHandoffGitHub(t)
+	h := newWorkflowHandoffHarness(t, github, io.Discard)
+	seedIssueAt(t, h, key, phase.Implementing)
+	implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
+
+	checkStart := func(wantHead string, wantEntry int64) {
+		t.Helper()
+		run := entryRunOf(t, h, key, claim.RoleTester)
+		if run.Mark != record.RunOpen || run.Entry.Entry != wantEntry {
+			t.Fatalf("tester run = %+v, want open entry %d", run, wantEntry)
+		}
+		if run.StartCommit != wantHead {
+			t.Errorf("tester entry %d start_commit = %q, want %q", wantEntry, run.StartCommit, wantHead)
+		}
+		for _, payload := range stepRecordPayloads(t, h, key) {
+			var written record.StepRecord
+			if err := json.Unmarshal([]byte(payload), &written); err != nil {
+				t.Fatalf("read Dispatch step record: %v", err)
+			}
+			if written.ID == run.Kept.ID && written.StartedAt != nil && written.EndedAt == nil {
+				if written.StartCommit == nil || *written.StartCommit != wantHead {
+					t.Errorf("Dispatch tester entry %d start record = %s, want start commit %q", wantEntry, payload, wantHead)
+				}
+				return
+			}
+		}
+		t.Fatalf("Dispatch has no start record for tester entry %d (%s)", wantEntry, run.Kept.ID)
+	}
+
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented",
+		Commit: headSHA, Report: implementer.report("implement", 1)}))
+	assertIssuePhase(t, h, phase.Testing)
+	tester := newLiveClaim(t, h, key, claim.RoleTester)
+	firstEntry := takeStart(t, h, tester.token, key, claim.RoleTester)
+	checkStart(headSHA, firstEntry)
+
+	applyEntryFact(t, h, handoffEngine(), "tester-return", intake.BackwardMove{
+		Issue: key, Requester: claim.RoleTester, To: phase.Implementing, Reason: "The fix does not cover the empty list",
+	})
+	assertIssuePhase(t, h, phase.Implementing)
+	takeStart(t, h, implementer.token, key, claim.RoleImplementer)
+	if _, _, pr := handoffRecord(t, h, key); pr == nil || pr.Number != 42 || pr.HeadSHA != headSHA {
+		t.Fatalf("before the second completion, want the old head on #42, got %+v", pr)
+	}
+	// GitHub has the corrected head, but its push and synchronize have not reached the daemon.
+	github.set(func(g *handoffGitHub) {
+		g.pullHead = pushedSHA
+		g.pullUpdatedAt = g.pullUpdatedAt.Add(time.Second)
+	})
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "covered the empty list",
+		Commit: pushedSHA, Report: implementer.report("implement", 2)}))
+	assertIssuePhase(t, h, phase.Testing)
+	checkStart(pushedSHA, firstEntry+1)
+}
+
+func TestACompletionWaitsWhenItsConfirmedHeadCouldNotBeRecorded(t *testing.T) {
+	const key = "LEGION-208"
+	github := newHandoffGitHub(t)
+	before := github.pullUpdatedAt
+	after := before.Add(time.Second)
+	github.set(func(g *handoffGitHub) {
+		g.pullHead, g.pullUpdatedAt = pushedSHA, after
+	})
+	engine := handoffEngine()
+	var h *harness
+	h = newWorkflowHandoffHarness(t, github, io.Discard, func(opts *Options) {
+		opts.StreamPoint = func(ctx context.Context) (intake.StreamPoint, error) {
+			// The completion has read the stored PR. Let a delayed webhook naming the old head
+			// advance its clock before the request reads GitHub and tries to synchronize.
+			_, err := intake.ApplyFact(ctx, h.store.Pool(), "github", "delayed-old-head", intake.PullRequestSynchronized{
+				Repo: "acme/widgets", Number: 42, Branch: "legion/" + key, HeadSHA: headSHA, UpdatedAt: after,
+			}, engine)
+			return intake.StreamPoint{}, err
+		}
+	})
+	seedIssueAt(t, h, key, phase.Implementing)
+	seedPullRequestAt(t, h, key, headSHA, before)
+	implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
+
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "fixed",
+		Commit: pushedSHA, Report: implementer.report("implement", 1)}))
+	at, row, pr := handoffRecord(t, h, key)
+	if pr == nil || pr.HeadSHA != headSHA || !pr.HeadUpdatedAt.Equal(after) {
+		t.Fatalf("the stale read must leave the intervening webhook's head and clock, got %+v", pr)
+	}
+	if at != phase.Implementing || row == nil || row.HandoffCommit != pushedSHA {
+		t.Fatalf("want the accepted completion held in implementing at %s, got phase %s and report %+v", pushedSHA, at, row)
+	}
+
+	applyEntryFact(t, h, engine, "corrected-head", intake.PullRequestSynchronized{
+		Repo: "acme/widgets", Number: 42, Branch: "legion/" + key, HeadSHA: pushedSHA, UpdatedAt: after,
+	})
+	assertIssuePhase(t, h, phase.Testing)
+	if run := entryRunOf(t, h, key, claim.RoleTester); run.StartCommit != pushedSHA {
+		t.Errorf("tester start commit after synchronization = %q, want %q", run.StartCommit, pushedSHA)
+	}
+}
+
+type beforeHandoffWrite struct {
+	dispatch.Client
+	before func(context.Context) error
+}
+
+func (d beforeHandoffWrite) WriteHandoff(ctx context.Context, write dispatch.HandoffWrite) (dispatch.Handoff, error) {
+	if err := d.before(ctx); err != nil {
+		return dispatch.Handoff{}, err
+	}
+	return d.Client.WriteHandoff(ctx, write)
+}
+
+func TestTheWebhookReleasesACompletionAfterItsReadSawTheSameHead(t *testing.T) {
+	const key = "LEGION-208"
+	const intermediate = "a0de0000000000000000000000000000000000dd"
+	github := newHandoffGitHub(t)
+	before := github.pullUpdatedAt
+	after := before.Add(time.Second)
+	github.set(func(g *handoffGitHub) {
+		g.pullHead, g.pullUpdatedAt = pushedSHA, after
+	})
+	engine := handoffEngine()
+	var h *harness
+	h = newWorkflowHandoffHarness(t, github, io.Discard, func(opts *Options) {
+		opts.Dispatch = beforeHandoffWrite{Client: opts.Dispatch, before: func(ctx context.Context) error {
+			if _, _, pr := handoffRecord(t, h, key); pr == nil || pr.HeadSHA != pushedSHA || !pr.HeadUpdatedAt.Equal(after) {
+				t.Fatalf("the completion read should have recorded the new head before the report, got %+v", pr)
+			}
+			// The webhook for the preceding head arrives in the same GitHub second.
+			_, err := intake.ApplyFact(ctx, h.store.Pool(), "github", "intermediate-head", intake.PullRequestSynchronized{
+				Repo: "acme/widgets", Number: 42, Branch: "legion/" + key, Before: headSHA, HeadSHA: intermediate, UpdatedAt: after,
+			}, engine)
+			return err
+		}}
+	})
+	seedIssueAt(t, h, key, phase.Implementing)
+	seedPullRequestAt(t, h, key, headSHA, before)
+	implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
+
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "fixed",
+		Commit: pushedSHA, Report: implementer.report("implement", 1)}))
+	if at, row, pr := handoffRecord(t, h, key); at != phase.Implementing || row == nil || row.HandoffCommit != pushedSHA ||
+		pr == nil || pr.HeadSHA != intermediate {
+		t.Fatalf("want the accepted completion held for its own head, got phase %s, report %+v, pull request %+v", at, row, pr)
+	}
+
+	applyEntryFact(t, h, engine, "corrected-head-webhook", intake.PullRequestSynchronized{
+		Repo: "acme/widgets", Number: 42, Branch: "legion/" + key, Before: intermediate, HeadSHA: pushedSHA, UpdatedAt: after,
+	})
+	if at, _, pr := handoffRecord(t, h, key); pr == nil || pr.HeadSHA != pushedSHA || at != phase.Testing {
+		t.Fatalf("the webhook should release the held completion at %s, got phase %s and pull request %+v", pushedSHA, at, pr)
+	}
+	if run := entryRunOf(t, h, key, claim.RoleTester); run.StartCommit != pushedSHA {
+		t.Errorf("tester start commit after the webhook = %q, want %q", run.StartCommit, pushedSHA)
+	}
+}
+
 // One call finishes a step: the implementer's completion carries its report and names no record,
 // and the daemon writes the record itself under the claim's session, keyed by the completion, then
 // applies the completion naming that record. The step moves on, and the tester's task carries the

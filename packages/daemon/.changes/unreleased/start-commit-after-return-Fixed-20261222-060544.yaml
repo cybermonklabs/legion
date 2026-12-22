@@ -1,0 +1,5 @@
+kind: Fixed
+body: A workflow step records the pull request head GitHub confirmed for the implementer's completion, even if the synchronize webhook has not arrived.
+time: 2026-12-22T06:05:44Z
+custom:
+    Issue: INFRA-3570

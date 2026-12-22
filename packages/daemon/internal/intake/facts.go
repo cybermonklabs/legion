@@ -1414,6 +1414,9 @@ type PullRequestSynchronized struct {
 	// Webhooks leave them empty and keep the lifecycle-clock rule alone.
 	ReadHeadSHA       string
 	ReadHeadUpdatedAt time.Time
+	// CompletionRead applies before the completion that prompted it. It uses a different workflow
+	// event key from the webhook, which may later release a held completion at that same head.
+	CompletionRead bool `json:",omitempty"`
 	// Draft is GitHub's draft flag, nil where an older listener sent none.
 	Draft *bool
 }
@@ -2097,14 +2100,11 @@ type HandoffComplete struct {
 	// round, the tester and the reviewer the head their report names, empty where a planner's, a
 	// tester's or a reviewer's report names none; and the commit retro and merging stand on.
 	Commit string
-	// GitHubUnread is whether the route could not read GitHub's open pull request on the branch of
-	// an implementer completing implementing (api's implementationPullRequest: a repository the
-	// record cannot name, a failed token mint or a failed read), so that only the record says where
-	// that pull request stands. The workflow core then moves the issue on a pull request the record
-	// holds open only at Commit, and holds the completion otherwise. A
-	// completion the route read GitHub for found its pull request open at Commit, a push the
-	// record's head can lag, or found none open with the record holding it merged, and it moves
-	// on the record as it stands.
+	// GitHubUnread makes an implementation completion depend on the recorded pull request head.
+	// The route sets it when GitHub could not be read or when its read had to synchronize a
+	// different head. That synchronize can lose a race with another observation. The workflow
+	// core holds a completion at a different head from an open pull request until the record
+	// names its commit.
 	GitHubUnread bool
 	// HandoffRecord and HandoffVersion name the Dispatch handoff record the completion of a phase
 	// with a handoff ends with (phase.Handoff): the record the route wrote of Report, under

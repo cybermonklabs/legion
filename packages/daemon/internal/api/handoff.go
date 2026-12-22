@@ -573,18 +573,17 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		return
 	}
 	var proof *intake.AttestationRead
-	githubUnread := false
+	requireRecordedHead := false
 	if works {
 		var goesOn bool
 		if proof, goesOn = s.readAttestation(w, r, position, req.Commit, role); !goesOn {
 			return
 		}
-		// A completion the route could not read GitHub for says so on its fact
-		// (intake.HandoffComplete.GitHubUnread), which the workflow core holds to the record. The
-		// implementer's completion of implementing that carries no report is one the core refuses
-		// whatever GitHub shows (HANDOFF_REPORT_REQUIRED), so it reads nothing.
+		// A completion the route could not read GitHub for, or one whose read had to
+		// synchronize the head, relies on the record to match the report before moving.
+		// The workflow core refuses a missing report, so the route reads nothing for it.
 		if role == claim.RoleImplementer && stands == phase.Implementing && !position.lingers && req.Report != "" {
-			if goesOn, githubUnread = s.implementationPullRequest(w, r, position, req.Commit, eventID); !goesOn {
+			if goesOn, requireRecordedHead = s.implementationPullRequest(w, r, position, req.Commit, eventID); !goesOn {
 				return
 			}
 		}
@@ -606,7 +605,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// its rating leaves the key unspent, so the same completion, corrected, applies.
 	fact := intake.HandoffComplete{Generation: issue.Generation, Serving: serving, ClaimHolds: notCurrent,
 		OwnClaim: ownClaim(*issue, role, grant.Claim), Issue: grant.Issue, Role: role, Claim: grant.Claim, Task: position.task,
-		Summary: req.Summary, Verdict: req.Verdict, Commit: req.Commit, GitHubUnread: githubUnread,
+		Summary: req.Summary, Verdict: req.Verdict, Commit: req.Commit, GitHubUnread: requireRecordedHead,
 		HandoffRecord: wrote.ID, HandoffVersion: wrote.Version, Report: req.Report, Session: recordedSession(wrote, c.Session),
 		PlanRating: rating, MustRate: c.PluginContract >= PlanRatingContract,
 		ReturnTo: returnTo, Entry: entry, FailedTasks: req.FailedTasks, AttestationRead: proof, Received: receivedAt}
@@ -915,10 +914,9 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 //     completion's commit is newer, carry it with an empty commit, push it and complete there.
 //     Its jj commands name the completing
 //     task's working copy (Options.WorkingCopyArg).
-//   - one open at commit and against the task's base, where it has one: when the record does not
-//     already hold it open, apply the intake.PullRequestOpened its webhook would have carried,
-//     using the read's stable id (intake.OpenedRead). A failure to apply it is FACT_APPLY_FAILED,
-//     with the completion not applied.
+//   - one open at commit and against the task's base, where it has one: record the open pull
+//     request or synchronize its changed head before applying the completion. The next step
+//     selects its head from that record. A failure to apply the read leaves the completion unapplied.
 //   - none, with the record holding the pull request merged: the completion is applied and moves
 //     the issue to its task's next step. The work landed, its merge told the architect
 //     (pr-merged), and the workflow runs on.
@@ -937,9 +935,9 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 // A completion the workflow refuses whatever GitHub shows reads nothing: the route calls this only
 // for one that is not already applied (eventID, its key, read with intake.Applied) and whose tree
 // does not linger. It answers whether the completion goes on, false when it wrote the
-// answer, and whether it goes on with GitHub unread. Its mint and its read count as
-// handoffPullRequestCaller's (githubrate.WithCaller).
-func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Request, position completionPosition, commit, eventID string) (goesOn, unread bool) {
+// answer, and whether the recorded head must match the report before the task moves. Its mint and
+// its read count as handoffPullRequestCaller's (githubrate.WithCaller).
+func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Request, position completionPosition, commit, eventID string) (goesOn, requireRecordedHead bool) {
 	issue, branch, recorded := position.issue, position.branch, position.pullRequest
 	ctx := githubrate.WithCaller(r.Context(), handoffPullRequestCaller)
 	applied, err := intake.Applied(ctx, s.pool, "api", []string{eventID})
@@ -1060,20 +1058,32 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 			pull.Number, issue.GitHubRepo, branch, pull.Head.SHA, commit, pull.Head.SHA, commit, working, working, jjrevset.OneOriginShell(branch), pull.Head.SHA, commit, working, issue.Key))
 		return false, false
 	}
-	if recorded != nil && recorded.State == record.PullRequestOpen && recorded.Number == pull.Number {
+	sameOpen := recorded != nil && recorded.State == record.PullRequestOpen && recorded.Number == pull.Number
+	if sameOpen && recorded.HeadSHA == pull.Head.SHA {
 		return s.recordOtherPullRequests(ctx, w, r, issue, branch, pulls, pull.Number, at), false
 	}
-	// The completion that follows in this request decides the issue, so the opened its read
-	// stands for tells nothing of a completion held at another head: OpenedRead marks it for the
-	// completion (intake.PullRequestOpened.ForCompletion).
-	fact, read := intake.OpenedRead(issue.Project, issue.GitHubRepo, branch, pull, issue.Generation, recorded)
-	fact.StreamAt = at
+	opened, read := intake.OpenedRead(issue.Project, issue.GitHubRepo, branch, pull, issue.Generation, recorded)
+	var fact intake.Fact
+	if sameOpen {
+		// This is a head observation, not a reopen. Fence it against the row read before GitHub.
+		fact = intake.PullRequestSynchronized{
+			Repo: opened.Repo, Number: opened.Number, Branch: opened.Branch, Base: opened.Base,
+			HeadSHA: opened.HeadSHA, Body: opened.Body, UpdatedAt: opened.UpdatedAt, Draft: opened.Draft,
+			ReadHeadSHA: recorded.HeadSHA, ReadHeadUpdatedAt: recorded.HeadUpdatedAt, CompletionRead: true,
+		}
+		read = "synchronize:" + read + ":" + recorded.HeadSHA
+	} else {
+		opened.StreamAt = at
+		fact = opened
+	}
 	if _, err := s.apply(ctx, "github", read, fact); err != nil {
 		s.logRequestFailure(r, err, "api: apply the open pull request a completing implementer's branch shows", "issue", issue.Key, "pullRequest", pull.Number)
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", openedApplyFailure(err, "could not apply the open pull request read from GitHub", "this completion changed nothing"))
 		return false, false
 	}
-	return s.recordOtherPullRequests(ctx, w, r, issue, branch, pulls, pull.Number, at), false
+	// A synchronize can lose its fence while succeeding as a fact. Check the recorded head
+	// inside the completion's own transaction even if the previous apply returned no error.
+	return s.recordOtherPullRequests(ctx, w, r, issue, branch, pulls, pull.Number, at), sameOpen
 }
 
 // taskPullRequest is the task's own pull request among pulls, the open pull requests GitHub lists

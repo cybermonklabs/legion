@@ -647,7 +647,11 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 		}
 		return intake.Result{}, nil
 	case s.at() == phase.Implementing:
-		return intake.Result{}, e.ownPullRequestReady(ctx, tx, s, "synchronize", *pr, moved, fact.UpdatedAt)
+		kind := "synchronize"
+		if fact.CompletionRead {
+			kind = "synchronize-completion-read"
+		}
+		return intake.Result{}, e.ownPullRequestReady(ctx, tx, s, kind, *pr, moved, fact.UpdatedAt)
 	}
 	return intake.Result{}, nil
 }
