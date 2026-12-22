@@ -33,8 +33,8 @@ func TestCrossProjectMeaningWalkKeepsExactSortReach(t *testing.T) {
 	// The exact reads are reference work, not a production latency check, so they run under a
 	// minute's bounds rather than the server's, as "short exact scope reads distance once" does in
 	// TestPerKindMeaningWalksKeepExactSortReach: they read this build's statement, whose walk is
-	// gated against its transaction's deadline, 5 s from its start where it sets no
-	// transaction_timeout (searchWalkDeadline). The walks keep the server's bounds.
+	// gated against the deadline its transaction records, its bound past its start
+	// (searchDeadlineSetting, searchWalkDeadline). The walks keep the server's bounds.
 	exactSettings := append(searchScanSettings(searchMeaningScan, time.Minute),
 		"set local enable_indexscan = off", "set local enable_bitmapscan = off", "set local jit = off")
 	arguments := relatedOtherProjectsArguments(fixture.embedder.vectors["quokka"], "OTHER", fixture.embedder.Identity(), everyProjectViewer)

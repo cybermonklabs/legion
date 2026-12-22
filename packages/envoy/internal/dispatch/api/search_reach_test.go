@@ -46,9 +46,9 @@ func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 		searchWithoutApproximateIndexes, "set local jit = off")
 	// exactPlanSettings turn every index and bitmap scan off instead: "short exact scope reads
 	// distance once" holds the plan of this build's statement read that way, not only its rows. That
-	// statement's walks are gated against their transaction's deadline, which is 5 s from its start
-	// where it sets no transaction_timeout (searchWalkDeadline), so this read runs under a minute's
-	// bounds, past every gate, rather than none.
+	// statement's walks are gated against the deadline their transaction records, its bound past its
+	// start (searchDeadlineSetting, searchWalkDeadline), which searchReferenceUnbounded leaves in
+	// place, so this read runs under a minute's bounds, past every gate.
 	exactPlanSettings := append(searchScanSettings(searchMeaningScan, time.Minute),
 		"set local enable_indexscan = off", "set local enable_bitmapscan = off", "set local jit = off")
 	requireWalk := func(t *testing.T, statement string, arguments []any, indexName string) {
