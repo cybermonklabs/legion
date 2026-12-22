@@ -19,6 +19,7 @@ go_library(
 go_test(
     name = "treelock_test",
     srcs = [
+        "composed_test.go",
         "fallback_test.go",
         "lock_order_test.go",
         "treelock_test.go",
