@@ -1,6 +1,8 @@
 package api
 
 import (
+	"errors"
+	"net/http"
 	"testing"
 	"time"
 
@@ -31,5 +33,30 @@ func TestCommandBarRunGrantResolvesWithAnActingMark(t *testing.T) {
 	unmarked.Act = nil
 	if !actor.SameCredential(unmarked) {
 		t.Fatal("the acting mark changed the credential")
+	}
+}
+
+func TestCommandBarRunGrantEndsWhenItsTokenExpires(t *testing.T) {
+	t.Parallel()
+	handler, db, _, served := newRegisteredTestServer(t, testServerOptions{})
+	token := mintPersonalToken(t, handler, "alice", "command runner", []string{model.ScopePerson})
+	res := agentRequest(t, handler, http.MethodPost, commandBarRuns, map[string]string{"words": "What changed?"}, token.Token)
+	if res.Code != http.StatusCreated {
+		t.Fatalf("token starts run: HTTP %d %s", res.Code, res.Body)
+	}
+	run := decodeBody[struct{ ID string }](t, res).ID
+	budgetEnds := time.Now().Add(time.Hour)
+	caller, err := served.goingGrantCaller(t.Context(), run, budgetEnds)
+	if err != nil || caller.actor.Credential == nil || caller.actor.Credential.TokenID != token.ID {
+		t.Fatalf("live token grant did not resolve the run's credential: %v", err)
+	}
+	tag, err := db.Pool.Exec(t.Context(), "update agent_tokens set expires_at = statement_timestamp() where id = $1", token.ID)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("expire one token: %v (%v)", tag, err)
+	}
+	_, err = served.goingGrantCaller(t.Context(), run, budgetEnds)
+	var ended goingGrantEnded
+	if !errors.As(err, &ended) || ended.Reason != "TOKEN_EXPIRED" {
+		t.Fatalf("expired token grant: got %v, want TOKEN_EXPIRED", err)
 	}
 }
