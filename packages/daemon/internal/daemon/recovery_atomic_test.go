@@ -249,9 +249,18 @@ func TestAProjectReleaseAfterTheRecoveryLeaseSpendsNoAttempt(t *testing.T) {
 	out.now = func() time.Time { return at }
 	effects, err := api.NewRecoveries(api.Options{
 		Supervisor: sup, Decisions: api.NewRouteDecisions(),
-		// The lane sees the mark clear before it claims and begins the effect.
-		// Set it at the route's first release check, before a fresh session acts.
+		// Set the mark at the effect's first check, after the lane has taken a lease.
 		ProjectReleaseHolds: func() bool {
+			f.transact(func(ctx context.Context, tx pgx.Tx) error {
+				var lease string
+				if err := tx.QueryRow(ctx, `select lease_token from outbox where id = $1`, f.row.ID).Scan(&lease); err != nil {
+					return err
+				}
+				if lease == "" || lease == f.row.LeaseToken {
+					t.Fatalf("the effect did not reach a new lease of recovery row %d", f.row.ID)
+				}
+				return nil
+			})
 			release.mark()
 			return release.held()
 		},
