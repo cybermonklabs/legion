@@ -2850,6 +2850,31 @@ unread var context.Canceled	api.server.writeUnrecordedImport var context.Cancele
 unread var github.com/reearth/ygo/provider/websocket.ErrInjectRefused	docs.Service.readFork var github.com/reearth/ygo/provider/websocket.ErrInjectRefused	16
 unread var github.com/reearth/ygo/provider/websocket.ErrNoChanges	docs.Service.applyLiveOperation var github.com/reearth/ygo/provider/websocket.ErrNoChanges	12
 unread var github.com/reearth/ygo/provider/websocket.ErrNoChanges	docs.mergeUpdates var github.com/reearth/ygo/provider/websocket.ErrNoChanges	17
+value bus.severableConn.Write	bus.severableConn.Write calls net.Conn.Write	1
+value bus.severableConn.Write	bus.severableConn.Write runs bus.severableConn.Write	1
+value bus.severableConn.Write	bus.severableConn.Write runs docs.processHeaderConn.Write	1
+value bus.severableConn.Write	bus.severableConn.Write runs docs.socketEndConn.Write	1
+value docs.awarenessLimitConn.Read	docs.awarenessLimitConn.Read calls bufio.Reader.Read	1
+value docs.awarenessLimitConn.Read	docs.awarenessLimitConn.collect calls github.com/reearth/ygo/encoding.Decoder.ReadVarBytes through github.com/sjawhar/envoy/internal/dispatch/docs.awarenessLimitConn.allowed	1
+value docs.awarenessLimitConn.Read	docs.awarenessLimitConn.collect calls github.com/reearth/ygo/encoding.Encoder.WriteVarBytes through github.com/sjawhar/envoy/internal/dispatch/docs.awarenessLimitConn.writeAwareness	1
+value docs.awarenessLimitConn.Read	docs.awarenessLimitConn.collect calls io.ReadFull	1
+value docs.awarenessLimitConn.Read	docs.awarenessLimitConn.completeMessage calls bufio.Reader.ReadByte	1
+value docs.awarenessLimitConn.Read	docs.awarenessLimitConn.decide calls io.ReadFull	1
+value docs.awarenessLimitConn.Read	docs.awarenessLimitConn.decide runs the methods fmt runs	1
+value docs.awarenessLimitConn.Read	docs.awarenessLimitConn.discard calls io.Copy	1
+value docs.awarenessLimitConn.Read	docs.awarenessLimitConn.drop calls io.CopyN	1
+value docs.awarenessLimitConn.Read	docs.awarenessLimitConn.readFrame calls io.ReadFull	2
+value docs.awarenessLimitConn.Read	docs.awarenessLimitConn.readFrame runs the methods log/slog runs	1
+value docs.awarenessLimitConn.Read	docs.awarenessLimitConn.skip calls github.com/reearth/ygo/encoding.Encoder.WriteVarBytes through github.com/sjawhar/envoy/internal/dispatch/docs.awarenessLimitConn.writeAwareness	1
+value docs.processHeaderConn.Write	docs.processHeaderConn.Write calls net.Conn.Write	3
+value docs.processHeaderConn.Write	docs.processHeaderConn.Write runs bus.severableConn.Write	3
+value docs.processHeaderConn.Write	docs.processHeaderConn.Write runs docs.processHeaderConn.Write	3
+value docs.processHeaderConn.Write	docs.processHeaderConn.Write runs docs.socketEndConn.Write	3
+value docs.socketEndConn.Write	docs.socketEndConn.Write calls net.Buffers.WriteTo	1
+value docs.socketEndConn.Write	docs.socketEndConn.Write calls net.Conn.Write	1
+value docs.socketEndConn.Write	docs.socketEndConn.Write runs bus.severableConn.Write	1
+value docs.socketEndConn.Write	docs.socketEndConn.Write runs docs.processHeaderConn.Write	1
+value docs.socketEndConn.Write	docs.socketEndConn.Write runs docs.socketEndConn.Write	1
 walk api.blockContent	caller the function literal #1 in api.visitTypedBlocks	1
 walk api.blockContent	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 walk api.blockContent	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2

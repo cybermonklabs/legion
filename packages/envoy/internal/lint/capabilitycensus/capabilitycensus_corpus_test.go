@@ -375,10 +375,12 @@ type corpusTable struct {
 	joins        map[corpusSite]string
 	results      map[corpusSite]string
 	// docsReads and outboundReads name the reads of docs.Service and of outbound clients (r3-writes);
-	// depsFields each func-typed Deps field that only main stores (r3-closed), with its reason;
-	// calls each call r3-writes' walk names a read or follows.
+	// valueMethods the methods the writes walk does not enter where it reaches them through a value
+	// alone; depsFields each func-typed Deps field that only main stores (r3-closed), with its
+	// reason; calls each call r3-writes' walk names a read or follows.
 	docsReads     map[string]string
 	outboundReads map[string]string
+	valueMethods  map[string]string
 	depsFields    map[string]string
 	calls         map[corpusSite]corpusCall
 	// contexts name each module function on a judge's walk that returns a context.Context it
@@ -455,11 +457,13 @@ var (
 		reason: "a read of a row the request names that no row holds, which the judge reads as the target"}
 )
 
-// writesResultOnly is the writes tree's standard-library list: frameResultOnly, and a judge's
-// fmt.Fprintf into the writer it makes, whose Write the walk enters all the same.
+// writesResultOnly is the writes tree's standard-library list: frameResultOnly, a judge's
+// fmt.Fprintf into the writer it makes, and slog, whose Write and handler methods the walk enters
+// all the same.
 var writesResultOnly = func() map[string]string {
 	held := maps.Clone(frameResultOnly)
 	held["api.server.noteStepJudged fmt.Fprintf"] = "it formats into the note log the function makes"
+	held["log/slog"] = "a log line, which the logger hands its handler"
 	return held
 }()
 
@@ -704,6 +708,12 @@ var corpusRows = []corpusRow{
 	{task: "r3-writes", kind: "writes", form: "fmt-sprint-module-writer", check: ckWrites},
 	{task: "r3-writes", kind: "writes", form: "errors-is-module-writer", check: ckWrites},
 	{task: "r3-writes", kind: "writes", form: "fprintf-module-writer", check: ckWrites},
+	{task: "r3-writes", kind: "writes", form: "slog-handler-module-writer", check: ckWrites},
+	{task: "r3-writes", kind: "writes", form: "value-method-unpinned-write", check: ckHeld},
+	{task: "r3-writes", kind: "writes", form: "value-method-called-directly", check: ckWrites},
+	{task: "r3-writes", kind: "writes", form: "admitted-value-method", check: ckAdmitted},
+	{task: "r3-writes", kind: "writes", form: "admitted-value-method-through-interface", check: ckAdmitted},
+	{task: "r3-writes", kind: "writes", form: "admitted-builtin-handed-a-func", check: ckAdmitted},
 	{task: "r3-corpus", kind: "writes", form: "admitted-detached-store", check: ckAdmitted},
 	{task: "r3-corpus", kind: "writes", form: "admitted-write-of-a-repair", check: ckAdmitted},
 	{task: "r3-corpus", kind: "writes", form: "admitted-writer-never-converted", check: ckAdmitted},
@@ -1087,6 +1097,12 @@ var corpusTables = map[string]corpusTable{
 		},
 		outboundReads: map[string]string{
 			"net/http.Client.Head": "a HEAD request reads the hook host's headers and changes nothing there",
+		},
+		valueMethods: map[string]string{
+			"api.stepSocket.Write": "it writes a step's socket, which a package-level declaration makes at the start and only the socket's own connection writes",
+			"api.stepRelay.Write":  "it writes a step's relay, which a package-level declaration makes at the start and only the relay's own connection writes",
+			"api.stepEcho.Write":   "it writes a step's echo, which a package-level declaration makes at the start; a judge's call of it by name is walked",
+			"api.stepTap.Deliver":  "it delivers to a step's tap, which a package-level declaration makes at the start and only the tap's own feed reads",
 		},
 		calls: map[corpusSite]corpusCall{
 			{"api.server.readStoredFile", "Get", 1}: {read: true,

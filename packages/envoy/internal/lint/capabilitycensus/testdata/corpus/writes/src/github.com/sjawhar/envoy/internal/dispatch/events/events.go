@@ -25,3 +25,14 @@ func (b *Broker) Publish(e Event) error {
 	b.published = append(b.published, e)
 	return nil
 }
+
+// Hooks are the functions a subscriber runs on each event.
+type Hooks struct {
+	run []func(Event)
+}
+
+// A call of the builtin append that is handed a func value, which it keeps and runs none of.
+// corpus: writes/admitted-builtin-handed-a-func
+func (h Hooks) Then(run func(Event)) Hooks {
+	return Hooks{run: append(h.run, run)}
+}
