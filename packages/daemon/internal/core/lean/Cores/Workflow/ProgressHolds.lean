@@ -100,13 +100,15 @@ or passed. The last premise `hV` excludes the case `heldByVerifying` (the task w
 verifies); where it is not given, `decide +kernel` decides it on the concrete state. -/
 theorem stopped_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hr : t.state ≠ TaskRunning)
     (hp : t.state ≠ TaskPassed)
-    (hV : ¬ (t.wait = WaitVerifying ∧ ∃ u ∈ s.tasks, u.state = TaskVerifying) := by decide +kernel) :
+    (hV : ¬ (t.wait = WaitVerifying ∧ ∃ u ∈ s.tasks, u.state = TaskVerifying) := by decide +kernel)
+    (hFix : NoRepairMove s t := by decide +kernel) :
     ¬ NextMove reaches s t := by
   intro h
   cases h with
   | owed hi _ => exact hr hi.1
   | held _ hs _ _ _ _ _ => exact hr hs
   | report hi _ => exact hr hi.1
+  | ciRepair p h => exact hFix.not_at p h
   | read ha _ =>
     rcases ha with ha | ha
     · exact hp ha
@@ -125,7 +127,8 @@ theorem stopped_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hr :
 /-- A running task that waits for nothing has no next move where it has started (its place is not 0), nothing is owed
 to it, no run of its step is open, and it stands at neither an acceptance nor a merge. -/
 theorem idle_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hI : Idle t) (h0 : t.«at» ≠ 0)
-    (hO : ¬ StartOwed s t) (hR : ¬ OpenRunAt s t) (hAcc : phaseAt t ≠ Accepting) (hM : phaseAt t ≠ Merging) :
+    (hO : ¬ StartOwed s t) (hR : ¬ OpenRunAt s t) (hAcc : phaseAt t ≠ Accepting) (hM : phaseAt t ≠ Merging)
+    (hFix : NoRepairMove s t := by decide +kernel) :
     ¬ NextMove reaches s t := by
   have hw : t.wait = "" := hI.2
   have hs : t.state = TaskRunning := hI.1
@@ -136,6 +139,7 @@ theorem idle_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hI : Id
   | report _ hr =>
     obtain ⟨r, hr, h1, h2, h3, _⟩ := hr
     exact hR ⟨r, hr, h1, h2, h3⟩
+  | ciRepair p h => exact hFix.not_at p h
   | read ha _ =>
     rcases ha with ha | ha
     · rw [hs] at ha; exact absurd ha (by decide)
@@ -162,7 +166,8 @@ theorem idle_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hI : Id
 /-- A task that waits for its agent has no next move where no held start of it is blocked (`Blocked`): its only move
 would be M2, which needs a blocker. -/
 theorem held_free_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hs : t.state = TaskRunning)
-    (hw : t.wait = WaitAgent) (hB : ∀ i, HeldStart s t i → ¬ Blocked s i) : ¬ NextMove reaches s t := by
+    (hw : t.wait = WaitAgent) (hB : ∀ i, HeldStart s t i → ¬ Blocked s i)
+    (hFix : NoRepairMove s t := by decide +kernel) : ¬ NextMove reaches s t := by
   have hni : ¬ Idle t := fun h => absurd (hw.symm.trans h.2) (by decide)
   have hu : ¬ Unstarted t := fun h => absurd (hw.symm.trans h.2.1) (by decide)
   have hna : ¬ Attesting t := fun h => by
@@ -174,6 +179,7 @@ theorem held_free_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hs
   | owed hi _ => exact hni hi
   | held i _ _ hH hb _ _ _ => exact hB i hH hb
   | report hi _ => exact hni hi
+  | ciRepair p h => exact hFix.not_at p h
   | read ha _ => exact hna ha
   | join _ hj => exact absurd (hw.symm.trans hj) (by decide)
   | waitsOn ha _ _ => exact hna ha

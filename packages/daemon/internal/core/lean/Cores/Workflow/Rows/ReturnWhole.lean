@@ -372,7 +372,7 @@ theorem enteredAs_put (st : Stepping) (k : Nat) (u t : Task) (c : Handoff) (reas
   simp only [mootOf_put st k u t _ _ hid hat] at h
   dsimp only at h ⊢
   rw [hCH, hs, hid, hat] at h
-  simpa only [hid] using h
+  simpa only [hid, nextEntry] using h
 
 /-! ## The place a return leaves -/
 

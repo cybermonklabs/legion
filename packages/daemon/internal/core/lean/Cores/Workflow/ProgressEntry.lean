@@ -851,35 +851,55 @@ theorem forgetRunningAgent_sub (q : Stepping) (task : String) :
     · exact List.Sublist.refl _
   · exact List.Sublist.refl _
 
-/-- Where the running steps are in task order, `forgetRunningAgent` leaves no occupant of the task. -/
+/-- `agent_wait.go:76–91`: removal leaves every matching active repair and deletes the unique non-repair primary. -/
 theorem forgetRunningAgent_gone (q : Stepping) (task : String) (hk : q.s.runningAgentsKnown = true)
-    (hs : q.s.runningAgents.Pairwise (fun a b => a.task < b.task)) :
-    ∀ o ∈ (forgetRunningAgent q task).s.runningAgents, o.task ≠ task := by
-  unfold forgetRunningAgent
-  simp only [hk, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-  rw [C5Frames.taskIndex_eq, List.findIdx?_map]
-  rcases hf : q.s.runningAgents.findIdx?
-      ((fun t : Task => t.id == task) ∘ fun a : AgentOccupant => { (default : Task) with id := a.task }) with _ | i
-  · simp only [Bool.false_eq_true, ↓reduceIte]
-    intro o ho he
-    have := (List.findIdx?_eq_none_iff.mp hf) o ho
-    simp [he] at this
-  · simp only [↓reduceIte]
-    obtain ⟨hi, hp, hj⟩ := List.findIdx?_eq_some_iff_getElem.mp hf
-    have hit : q.s.runningAgents[i].task = task := by simpa using hp
-    intro o ho he
-    rcases List.mem_append.mp ho with ho | ho
-    · obtain ⟨j, hj', rfl⟩ := List.mem_iff_getElem.mp ho
-      simp only [List.length_take] at hj'
-      have := hj j (by omega)
-      simp only [List.getElem_take] at he
-      simp [he] at this
-    · obtain ⟨j, hj', rfl⟩ := List.mem_iff_getElem.mp ho
-      simp only [List.length_drop] at hj'
-      simp only [List.getElem_drop] at he
-      have hlt := List.pairwise_iff_getElem.mp hs i (i + 1 + j) hi (by omega) (by omega)
-      rw [hit, he] at hlt
-      exact String.lt_irrefl _ hlt
+    (hs : q.s.runningAgents.Pairwise OccupantBefore)
+    (unique : ∀ a ∈ q.s.runningAgents, ∀ b ∈ q.s.runningAgents,
+      forgettableOccupant (taskFix q.s task) task a = true →
+      forgettableOccupant (taskFix q.s task) task b = true → a = b) :
+    ∀ o ∈ (forgetRunningAgent q task).s.runningAgents,
+      forgettableOccupant (taskFix q.s task) task o = false := by
+  classical
+  simp only [forgetRunningAgent, leftAgents, hk, ↓reduceIte, forgotten]
+  cases hf : q.s.runningAgents.findIdx? (forgettableOccupant (taskFix q.s task) task) with
+  | none => exact List.findIdx?_eq_none_iff.mp hf
+  | some i =>
+    obtain ⟨hi, hp, _⟩ := List.findIdx?_eq_some_iff_getElem.mp hf
+    intro o ho
+    obtain ⟨j, hj, hij, rfl⟩ := List.mem_eraseIdx_iff_getElem.mp ho
+    apply Bool.eq_false_iff.mpr
+    intro hq
+    have he := unique _ (List.getElem_mem _) _ (List.getElem_mem _) hp hq
+    rcases Nat.lt_or_gt_of_ne hij with hl | hl
+    · have hlt := List.pairwise_iff_getElem.mp hs j i hj hi hl
+      rw [he] at hlt
+      exact absurd hlt (by
+        unfold OccupantBefore
+        rw [compareOccupants_eq.mpr rfl]
+        decide)
+    · have hlt := List.pairwise_iff_getElem.mp hs i j hi hj hl
+      rw [he] at hlt
+      exact absurd hlt (by
+        unfold OccupantBefore
+        rw [compareOccupants_eq.mpr rfl]
+        decide)
+
+theorem forgetRunningAgent_keeps_repair (q : Stepping) (task : String) (a : AgentOccupant)
+    (ha : a ∈ q.s.runningAgents) (hr : CIFix.runsAt (taskFix q.s task) a.place 0 = true) :
+    a ∈ (forgetRunningAgent q task).s.runningAgents := by
+  unfold forgetRunningAgent leftAgents
+  split
+  · unfold forgotten
+    split
+    next i hfind =>
+      obtain ⟨hi, hp, _⟩ := List.findIdx?_eq_some_iff_getElem.mp hfind
+      obtain ⟨j, hj, rfl⟩ := List.mem_iff_getElem.mp ha
+      refine List.mem_eraseIdx_iff_getElem.mpr ⟨j, hj, ?_, rfl⟩
+      intro h
+      subst j
+      simp only [forgettableOccupant, hr, Bool.not_true, Bool.and_false, Bool.false_eq_true] at hp
+    next => exact ha
+  · exact ha
 
 theorem forgetRunningAgent_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (task : String) :
     Keeps P (forgetRunningAgent st task) := by
@@ -889,7 +909,11 @@ theorem forgetRunningAgent_keeps {P : List (String × Int64)} {st : Stepping} (h
   refine h.step (grows_of_eq rfl rfl) fun hi => Or.inr ?_
   have hc := (invAt_iff.mp hi).1
   refine core_running hc (by same_rfl) ⟨hc.occupants.1.sublist hsub, fun o ho => ?_⟩
-  exact hc.occupants.2 o (hsub.subset ho)
+  obtain ⟨t, ht, hid, h⟩ := hc.occupants.2 o (hsub.subset ho)
+  refine ⟨t, ht, hid, ?_⟩
+  rcases h with ⟨hp, hnr, hU⟩ | hR
+  · exact Or.inl ⟨hp, hnr, fun b hb hbt hn => hU b (hsub.subset hb) hbt hn⟩
+  · exact Or.inr (by cases hf : t.ciFix <;> simpa only [RepairCanMoveAt, hf] using hR)
 
 theorem grows_forgetRunningAgent (st : Stepping) (task : String) : Grows st (forgetRunningAgent st task) := by
   obtain ⟨ra, hra⟩ := forgetRunningAgent_eq st task

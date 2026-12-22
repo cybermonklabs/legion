@@ -1607,6 +1607,7 @@ MODULES = {
     "Cores.Workflow.ProofsSettle": [
         "Cores.Workflow.ProofsAttest",
         "Cores.Workflow.ProofsBase",
+        "Cores.Workflow.ProofsReturn",
         "Cores.Workflow.SettleRepeat",
     ],
     "Cores.Workflow.PullRequestMergeWitness": [

@@ -99,6 +99,27 @@ instance (s : State) (t : Task) (place : Int64) : Decidable (RepairCanMoveAt s t
   unfold RepairCanMoveAt
   split <;> infer_instance
 
+/-- The task has no matching repair delivery or report; the only possible repair place is the recorded one. -/
+def NoRepairMove (s : State) (t : Task) : Prop :=
+  match t.ciFix with
+  | none => True
+  | some f => ¬ RepairCanMoveAt s t f.place
+
+instance (s : State) (t : Task) : Decidable (NoRepairMove s t) := by
+  unfold NoRepairMove
+  split <;> infer_instance
+
+theorem NoRepairMove.not_at {s : State} {t : Task} (h : NoRepairMove s t) (p : Int64) :
+    ¬ RepairCanMoveAt s t p := by
+  intro hP
+  cases hf : t.ciFix with
+  | none => simpa only [RepairCanMoveAt, hf] using hP
+  | some f =>
+    have hp : f.place = p := by
+      simp only [RepairCanMoveAt, hf, CIFix.runsAt, Option.any_some, Bool.and_eq_true, beq_iff_eq] at hP
+      exact hP.1.1.1.1
+    exact (show ¬ RepairCanMoveAt s t f.place by simpa only [NoRepairMove, hf] using h) (hp.symm ▸ hP)
+
 
 /-! ## M2: a held start and what holds its agent -/
 
@@ -767,13 +788,15 @@ verifying while a task of `s` verifies); where it is not given, `decide +kernel`
 theorem not_nextMove {reaches : Notice → Prop} {s : State} {t : Task} (hI : ¬ Idle t)
     (hA : ¬ (t.state = TaskRunning ∧ t.wait = WaitAgent)) (hJ : ¬ (t.state = TaskRunning ∧ t.wait = WaitJoin))
     (hR : ¬ (Attesting t ∧ ReadDue s t)) (hW : ∀ u ∈ s.tasks, ¬ WaitsForCases s t u)
-    (hV : ¬ (t.wait = WaitVerifying ∧ ∃ u ∈ s.tasks, u.state = TaskVerifying) := by decide +kernel) :
+    (hV : ¬ (t.wait = WaitVerifying ∧ ∃ u ∈ s.tasks, u.state = TaskVerifying) := by decide +kernel)
+    (hFix : NoRepairMove s t := by decide +kernel) :
     ¬ NextMove reaches s t := by
   intro h
   cases h with
   | owed hi _ => exact hI hi
   | held _ hs hw _ _ _ _ => exact hA ⟨hs, hw⟩
   | report hi _ => exact hI hi
+  | ciRepair place h => exact hFix.not_at place h
   | read ha hr => exact hR ⟨ha, hr⟩
   | join hs hw => exact hJ ⟨hs, hw⟩
   | waitsOn _ hw _ => exact hW _ (waitsFor_cases hw).1 (waitsFor_cases hw).2
