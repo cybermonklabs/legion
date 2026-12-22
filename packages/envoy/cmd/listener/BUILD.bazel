@@ -547,6 +547,7 @@ go_test(
         "merge_state_rename_test.go",
         "merge_state_start_test.go",
         "merge_state_test.go",
+        "message_ttl_test.go",
         "missing_bucket_writes_test.go",
         "missing_buckets_healthz_test.go",
         "missing_buckets_known_grant_test.go",
