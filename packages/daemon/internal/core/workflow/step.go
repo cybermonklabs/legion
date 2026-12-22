@@ -289,7 +289,7 @@ func handoffOfRow(p Phase, row Row) Handoff {
 		word = ""
 	}
 	return Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
-		Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}
+		Verdict: row.Verdict, Summary: row.Summary, Body: row.Report, Record: row.Record}
 }
 
 // moveOn moves the task at index ti to its next place and enters it, or finishes the task past its

@@ -1222,7 +1222,6 @@ func (st *stepping) settlePass() {
 		carried := handoffOfRow(step.Phase, row)
 		entry, _ := entryRun(st.s.Runs, t.ID, t.At, step.Role)
 		ended, worked := endingOf(st.s, t, step.Phase, row, entry)
-		carried.Record = row.Record
 		st.moveOn(ti, carried, ended, worked)
 	}
 }

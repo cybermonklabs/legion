@@ -73,6 +73,7 @@ func TestPullRequestWorkReviewDecisionAfterReport(t *testing.T) {
 	} {
 		t.Run(tc.decision, func(t *testing.T) {
 			start := existingPullReview(true, "")
+			start.Tasks[0].Line = []LineStep{msReviewStep, msTestStep, msMergeStep}
 			before, _ := Step(start, NewReport(200, msReviewerReport("m", "m1", "review")))
 			if before.Tasks[0].At != 1 {
 				t.Fatalf("review moved before a decision: %+v", before.Tasks[0])
@@ -81,7 +82,13 @@ func TestPullRequestWorkReviewDecisionAfterReport(t *testing.T) {
 			got, effects := Step(before, NewPullRequest(201, PullRequestEvent{Task: "m", PullRequest: before.PullRequest}))
 			checkPullRequestWorkEffects(t, effects)
 			if got.Tasks[0].At != 2 || len(got.Evidence) != 1 || got.Evidence[0].Verdict != tc.want || got.Evidence[0].SourceHead != "m1" {
-				t.Errorf("decision left the task at %d with evidence %+v; want acceptance and %s at m1", got.Tasks[0].At, got.Evidence, tc.want)
+				t.Errorf("decision left the task at %d with evidence %+v; want testing and %s at m1", got.Tasks[0].At, got.Evidence, tc.want)
+			}
+			if !slices.ContainsFunc(effects, func(e Effect) bool {
+				return e.Kind == EffectOweTask && e.Owe.Role == Tester && e.Owe.Report.Record == "rec-rev" &&
+					e.Owe.Report.Body == `{"review":1}`
+			}) {
+				t.Errorf("effects = %+v; want the tester owed the saved review and its record", effects)
 			}
 		})
 	}
@@ -233,7 +240,7 @@ func TestPullRequestWorkMergeGateTable(t *testing.T) {
 				}
 			} else if len(starts) != 1 || starts[0].Role != tc.owed || starts[0].Place != tc.place ||
 				starts[0].MovedBack != (tc.owed == Reviewer) ||
-				(tc.owed == Reviewer && (starts[0].Entry != 2 || starts[0].Report.Body != `{"review":1}`)) {
+				(tc.owed == Reviewer && (starts[0].Entry != 2 || starts[0].Report.Body != `{"review":1}` || starts[0].Report.Record != "rec-rev")) {
 				t.Errorf("starts = %+v; want only %s at place %d", starts, tc.owed, tc.place)
 			}
 		})
@@ -309,6 +316,8 @@ func TestPullRequestWorkTerminalReviewSettlesAtTheMergeGate(t *testing.T) {
 				}
 			} else if len(starts) != 1 || starts[0].Role != tc.owed || starts[0].MovedBack != (tc.pass != 0) {
 				t.Errorf("starts = %+v; want only %s", starts, tc.owed)
+			} else if starts[0].Report.Record != "rec-rev" || starts[0].Report.Body != `{"review":1}` {
+				t.Errorf("start carries %+v; want the saved review and its record", starts[0].Report)
 			}
 			if !reflect.DeepEqual(got.Evidence, held.Evidence) {
 				t.Errorf("the gate rewrote recorded evidence: got %+v, want %+v", got.Evidence, held.Evidence)
