@@ -608,8 +608,7 @@ func TestTheBootGivesEveryOpenCheckItsGeneration(t *testing.T) {
 	}
 }
 
-// The look-task repair passes over a role that cannot hold an issue claim. Replacing its old
-// open-run reader with checkWorker must not turn that case into a failed boot.
+// A controller holds no issue claim, so its role has no saved look task for the boot to replace.
 func TestTheBootReadsNoTaskOfARoleThatCannotHoldAnIssueClaim(t *testing.T) {
 	t.Parallel()
 	rig := newCheckRig(t)
@@ -618,12 +617,12 @@ func TestTheBootReadsNoTaskOfARoleThatCannotHoldAnIssueClaim(t *testing.T) {
 	seedAt(t, rig.pool, lookBootRoot(), phase.Implementing)
 	seedAt(t, rig.pool, issue, phase.Done)
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-		other, err := rig.engine.lookTaskGivesAnotherID(t.Context(), tx, &issue, &check)
+		why, err := rig.engine.lookTaskRepairReason(t.Context(), tx, &issue, &check)
 		if err != nil {
 			return err
 		}
-		if other {
-			t.Fatal("the controller has no issue claim, so it holds no look task to replace")
+		if why != "" {
+			t.Fatalf("the controller has no issue claim, but the boot would replace its task: %s", why)
 		}
 		return nil
 	})
