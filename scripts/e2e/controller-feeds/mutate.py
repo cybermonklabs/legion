@@ -41,12 +41,12 @@ def drop_role(source: str) -> str:
         source,
         '\t\trole := contracts.ControllerRoleToken(strings.ToLower(event.Project))\n'
         '\t\td.addRole(role, "controller feed", role)\n',
-        f'\t\tif !strings.Contains(payloadString(event.Payload, "text"), {CREATED}) {{\n'
+        '\t\ttext := payloadString(event.Payload, "text")\n'
+        f'\t\tif event.Project != "FEEDA" || !strings.Contains(text, {CREATED}) || !strings.Contains(text, "was created") {{\n'
         '\t\t\trole := contracts.ControllerRoleToken(strings.ToLower(event.Project))\n'
         '\t\t\td.addRole(role, "controller feed", role)\n'
         '\t\t}\n',
     )
-
 
 
 def drop_copy(source: str, match: str) -> str:
@@ -84,6 +84,7 @@ def change_text(source: str, message: str) -> str:
         "\t\t\treturn\n"
         "\t\t}\n",
     )
+
 
 def add_issue_route(source: str) -> str:
     return replace_once(

@@ -69,14 +69,18 @@ status=0
 ) || status=$?
 case $control in
   creation) marker='feed delivery: FEEDA creation copy dispatch-[0-9]+ reached no controller input' ;;
-  deletion|deletion-audience-after) marker='feed audience: FEEDA has 8 copies, want 9:' ;;
-  copy-twice) marker='feed publication: FEEDA controller inbox contains 2 copies of dispatch-[0-9]+, want one' ;;
+  deletion|deletion-audience-after) marker='feed deletion: FEEDA has 0 copies for priority retired-priority, want one' ;;
+  copy-twice) marker='feed publication: FEEDA controller inbox contains 2 copies of dispatch-[0-9]+, want one: .*Publish the integration report.*was created' ;;
   no-name) marker='feed content: FEEDA copy 1 is missing "FEEDA-[0-9]+":' ;;
   no-change) marker='feed content: FEEDA copy 1 is missing "created":' ;;
   ordinary-route) marker='ordinary issue route: FEEDA also carried feed ' ;;
   *) marker="feed audience: FEEDA $control copy missing after [0-9]+: no rows in result set" ;;
 esac
-if [ "$status" -ne 1 ] || ! grep -q '^--- FAIL: TestControllerFeedsLive (' "$evidence_dir/proof.log" || ! grep -E "$marker" "$evidence_dir/proof.log"; then
+if [ "$status" -ne 1 ] ||
+  ! grep -q '^   the driver exited 1$' "$evidence_dir/transcript.log" ||
+  ! grep -q '^ok teardown (' "$evidence_dir/transcript.log" ||
+  ! grep -q '^--- FAIL: TestControllerFeedsLive (' "$evidence_dir/proof.log" ||
+  ! grep -E "$marker" "$evidence_dir/proof.log"; then
   say "FAIL negative control $control: missing expected failure (evidence: $evidence_dir)" >&2
   exit 1
 fi
@@ -84,7 +88,7 @@ if [ "$control" = deletion ] && ! grep -q 'FEEDB: 4 controller feed messages sta
   say "FAIL negative control $control: the other project did not receive all of its copies (evidence: $evidence_dir)" >&2
   exit 1
 fi
-if [ "$control" = deletion-audience-after ] && ! grep -q 'feed audience: FEEDB has 3 copies, want 4:' "$evidence_dir/proof.log"; then
+if [ "$control" = deletion-audience-after ] && ! grep -q 'feed deletion: FEEDB has 0 copies for priority retired-priority, want one' "$evidence_dir/proof.log"; then
   say "FAIL negative control $control: missing the second project's deleted-priority failure (evidence: $evidence_dir)" >&2
   exit 1
 fi
