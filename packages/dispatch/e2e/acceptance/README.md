@@ -830,6 +830,51 @@ who has signed in, so the project may name her.
 The browser suite starts its stacks through Playwright's own global setup, which no shell driver
 can reach.
 
+`e2e/acceptance/ci-reconcile-reads.sh` drives Dispatch's CI reconcile pass as an operator reads
+it: the real `envoy-dispatch`'s `ci reconcile pass` lines and its GitHub requests for each head,
+beside the real GitHub webhook listener, which marks the records it writes, across a real process
+restart (INFRA-3663). It starts the two fakes `e2e/run-server.sh` needs, `packages/envoy`'s
+`natsd` (`lib-processes.sh`'s `start_nats`) and the real `envoy-listener` over it
+(`start_ci_listener`, healthy before it takes a signed `check_run` delivery through
+`post_github_webhook`), seeds the fake GitHub with seven heads of `acme/widgets` and their check
+runs and check suites, boots the server with a CI reconcile pass every 20 s from its start
+(`DISPATCH_TEST_CI_RECONCILE_INTERVAL`, `DISPATCH_TEST_CI_RECONCILE_AT_START`), and stages the
+seven open rows of `pull_request_heads` with `psql`. Its header names each head and each row.
+Its inputs are `DATABASE_URL` (an empty database on this machine that the run created and may
+drop), and optionally `DISPATCH_E2E_SERVER_BIN` (the `envoy-dispatch` it serves, default
+`$TMPDIR/bin/envoy-dispatch`; the fakes, `natsd` and the listener are always this tree's) and
+`CI_RECONCILE_READS_EVIDENCE_DIR`. From the repository root:
+
+```bash
+go -C packages/envoy build -o "$TMPDIR/bin/envoy-dispatch" ./cmd/dispatch
+createdb -h 127.0.0.1 -U postgres ci_reconcile_reads
+DATABASE_URL=postgres://postgres@127.0.0.1:5432/ci_reconcile_reads?sslmode=disable \
+  CI_RECONCILE_READS_EVIDENCE_DIR="$TMPDIR/ci-reconcile-reads" \
+  bash packages/dispatch/e2e/acceptance/ci-reconcile-reads.sh
+```
+
+Its rows are `beside-marking-listener`, `named-stamped`, `empty-stamped`, `head-branch-stamped`,
+`fork-waits`, `parent-pr-waits`, `running-waits`, `pass-line`, `no-read-within-process`,
+`restart-keeps-stamps` and `restart-forgets-waits`, the last a control that shows the fake's
+counts see a read after the restart. Each row prints `== <row>`, then `ok <row>` or
+`FAIL <row> at <assertion>`, every row runs whatever an earlier row did, and the driver exits 1
+after the last row where any failed. The evidence directory gets `requests-<row>.json`, the
+fake's `GET /__fixture/requests` after each row, `heads.txt`, the seven rows after each process,
+and `process-1.log`, `process-2.log`, `listener.log` and `nats.log`.
+
+Three negative controls show that the rows can fail:
+
+1. `DISPATCH_E2E_SERVER_BIN` set to main's `envoy-dispatch`, built from a checkout at main with
+   `go -C <main>/packages/envoy build -o "$TMPDIR/bin/envoy-dispatch-main" ./cmd/dispatch`, the
+   driver and the rig this tree's: it fails at `named-stamped`, `empty-stamped`,
+   `head-branch-stamped`, `pass-line` and `restart-keeps-stamps`, where main reads every head
+   whose record no webhook marked again after its wait, and is `ok` at the other rows.
+2. This tree's server with `headAnswer.namesPull` comparing the pull request's number alone,
+   whatever its base repository: it fails at `parent-pr-waits`, since a parent repository's pull
+   request listed on the head's suites stamps H6.
+3. This tree's server with `stampAnswered` writing no deadline for a head with no record: it
+   fails at `no-read-within-process` on H2, which every pass then reads again.
+
 `e2e/acceptance/lib.sh` is the preamble and the check vocabulary the drivers in `e2e/acceptance/`
 share: it refuses an unset input or a missing command with exit 2, reads the bearer from
 `DISPATCH_TOKEN` or `DISPATCH_TOKEN_FILE` without printing it, unsetting both so no process the
@@ -864,7 +909,7 @@ Every driver sources it, most of them directly, except those the list after "The
 none of it" names.
 `answer-attribute-removal.sh`, `answered-decisions.sh`, `decision-nodes.sh` and
 `restore-redirects.sh` source `lib-baseline.sh` beside it, and `lens-schema.sh`,
-`node-visibility-census.sh` and `results-commit-pulls.sh` source it through `lib-processes.sh`,
+`node-visibility-census.sh`, `results-commit-pulls.sh`, and `ci-reconcile-reads.sh` source it through `lib-processes.sh`,
 which sources `lib-baseline.sh`, which sources `lib.sh`.
 These drivers source none of it:
 `document-roundtrip.sh` and `omp-roundtrip.sh` check with functions of their own,
