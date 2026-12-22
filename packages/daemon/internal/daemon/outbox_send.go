@@ -101,10 +101,18 @@ func (r *outbox) beforeRoleSend(ctx context.Context, row record.OutboxRow) error
 // notice whose issue left verifying) and now commits its logical terminal end in one transaction
 // with its leased finish (endNotice), as the end of a notice a final answer refused does
 // (finishRefused): a lost finish loses that end with it, and the row's next run evaluates it
-// again. Bare record.ErrNoticeEnded instead marks a row that observed state.Ended: a surviving
-// continuation, which still must run its own kept-claim hand-over before finishing, or the same
-// row run again after its re-hold committed the end and its finish was lost, whose end stands.
-type noticeEndedLocally struct{}
+// again. A notice of a pod no path can read writes how it ended on the store's record of that
+// read in that same transaction (noReader): a re-hold of an earlier publish clears that record
+// while the logical notice is open, so a record written before the end could be cleared after
+// it, with no row left to write it again. Bare record.ErrNoticeEnded instead marks a row that
+// observed state.Ended: a surviving continuation, which still must run its own kept-claim
+// hand-over before finishing, or the same row run again after its re-hold committed the end and
+// its finish was lost, whose end stands.
+type noticeEndedLocally struct {
+	// noReader writes the outcome of a notice of a pod no path can read on the store's record of
+	// that read (endNoticeLocally), nil for any other notice.
+	noReader func(context.Context, pgx.Tx) error
+}
 
 func (noticeEndedLocally) Error() string { return record.ErrNoticeEnded.Error() }
 func (noticeEndedLocally) Unwrap() error { return record.ErrNoticeEnded }
@@ -189,16 +197,21 @@ func (r *outbox) leasedSettle(ctx context.Context, row record.OutboxRow, lock se
 	return store.Transact(ctx, r.pool, settle)
 }
 
-// finishEndedNotice preserves a surviving continuation's existing claim hand-over before
-// finalizing its own lease. The settlement of what its catch-up named (settleTold, and for a
-// surviving continuation supersededKeptIn), its terminal marker and its physical finish commit in
-// one transaction, in the settlement's lock order (lockSettlement), then the decisions the row
-// claims, its logical key and the row itself under its lease (EndNotice). A lease another run
-// holds by then, or a row gone, rolls the whole transaction back, so a stale lease changes no
-// decision, claim, marker or row; a successful send never enters this path and remains eligible
-// for the existing receipt-timeout/exception rehold.
-func (r *outbox) finishEndedNotice(ctx context.Context, row record.OutboxRow, handOverKept bool) error {
-	err := r.endNotice(ctx, row, handOverKept, nil, nil)
+// finishEndedNotice finishes row on ended, the end of its logical notice that its run returned or
+// its retry found committed (settle). A local end (noticeEndedLocally) owes no hand-over, and its
+// write on the record of a read of a pod no path can read goes first in the finish's transaction
+// (endNotice's follow); a bare record.ErrNoticeEnded preserves a surviving continuation's existing
+// claim hand-over before finalizing its own lease. The settlement of what its catch-up named
+// (settleTold, and for a surviving continuation supersededKeptIn), its terminal marker and its
+// physical finish commit in one transaction, in the settlement's lock order (lockSettlement), then
+// the decisions the row claims, its logical key and the row itself under its lease (EndNotice). A
+// lease another run holds by then, or a row gone, rolls the whole transaction back, so a stale
+// lease changes no decision, claim, marker, record or row; a successful send never enters this
+// path and remains eligible for the existing receipt-timeout/exception rehold.
+func (r *outbox) finishEndedNotice(ctx context.Context, row record.OutboxRow, ended error) error {
+	var local noticeEndedLocally
+	handOverKept := !errors.As(ended, &local)
+	err := r.endNotice(ctx, row, handOverKept, local.noReader, nil)
 	if errors.Is(err, record.ErrOutboxLeaseLost) {
 		return nil
 	}
@@ -208,13 +221,13 @@ func (r *outbox) finishEndedNotice(ctx context.Context, row record.OutboxRow, ha
 // endNotice is the one transaction of a notice row's local end (finishEndedNotice, for each local
 // end a run returns, the drop of a close-wait notice whose issue left verifying among them, and the
 // end of a notice a final answer refused, finishRefused), so a finish that is lost loses the end
-// with it: follow where set, a write that takes the project barrier (noReaderRefusalEnd,
-// store.EndNoReaderNoticeTx), then the settlement's locks, the terminal marker under the row's
-// lease (EndNotice), the settlement of what its catch-up named and the physical finish; told runs
-// once it commits. Where follow is set or the settlement takes kept rows, the transaction is the
-// runner's, with the project barrier held exclusive before every other lock
-// (store.TransactScoped); otherwise it is a plain one. A lease another run holds, or a row gone,
-// answers record.ErrOutboxLeaseLost and rolls the whole transaction back.
+// with it: follow where set, a write that takes the project barrier (noReaderRefusalEnd, or a
+// local end's endNoticeLocally; store.EndNoReaderNoticeTx), then the settlement's locks, the
+// terminal marker under the row's lease (EndNotice), the settlement of what its catch-up named and
+// the physical finish; told runs once it commits. Where follow is set or the settlement takes kept
+// rows, the transaction is the runner's, with the project barrier held exclusive before every
+// other lock (store.TransactScoped); otherwise it is a plain one. A lease another run holds, or a
+// row gone, answers record.ErrOutboxLeaseLost and rolls the whole transaction back.
 func (r *outbox) endNotice(ctx context.Context, row record.OutboxRow, handOverKept bool, follow func(context.Context, pgx.Tx) error, told func()) error {
 	payload, err := record.DecodeOutboxPayload(row)
 	if err != nil {

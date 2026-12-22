@@ -2627,14 +2627,13 @@ func (r *keptRun) settleRow(row record.OutboxRow, runErr error) error {
 		}
 		return nil
 	}
-	handOverKept := true
-	if errors.Is(runErr, record.ErrNoticeEnded) {
-		var local noticeEndedLocally
-		handOverKept = !errors.As(runErr, &local)
-	} else if err := r.retryRow(row, runErr); !errors.Is(err, record.ErrNoticeEnded) {
-		return err
+	ended := runErr
+	if !errors.Is(runErr, record.ErrNoticeEnded) {
+		if ended = r.retryRow(row, runErr); !errors.Is(ended, record.ErrNoticeEnded) {
+			return ended
+		}
 	}
-	if err := r.runner.finishEndedNotice(r.ctx, row, handOverKept); err != nil {
+	if err := r.runner.finishEndedNotice(r.ctx, row, ended); err != nil {
 		r.tracef("finish-lost id=%d: the finish of its ended notice failed and left its lease: %v", row.ID, err)
 		r.noteCrash(row)
 	}

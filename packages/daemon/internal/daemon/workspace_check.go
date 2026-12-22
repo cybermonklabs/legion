@@ -920,8 +920,8 @@ func noReaderAsk(issue, pod, quote string) []string {
 // keeps no work: the day's report names the pod, its issue and any ask about it, and the
 // controller reads the pod's observation again then. The store queues the two notices once for
 // each pod (store's recordNoReader), and how the architect's copy ended stays only on the record of
-// the read (noReaderNoticeEnded), so that read is how a later end of that copy, or a later read of
-// the pod, reaches the controller.
+// the read (store.EndNoReaderNoticeTx), so that read is how a later end of that copy, or a later
+// read of the pod, reaches the controller.
 func noReaderDaily(issue, pod string) []string {
 	return []string{
 		fmt.Sprintf("While the pod stays, name pod %s, issue %s and any ask about the pod in the day's report.", pod, issue),
