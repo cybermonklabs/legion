@@ -146,6 +146,12 @@ type hooks struct {
 	sendHeld func(ctx context.Context, msg bus.SubjectWrite)
 	// flushHeld holds a sending connection's flush, named connection.
 	flushHeld func(ctx context.Context, connection string)
+	// passApplied is told of each pass record the replica applies, with the identity of
+	// ENVOY_NOTIFICATIONS it was read under and its sequence, once the replica's decisions read it.
+	passApplied func(identity string, seq uint64)
+	// passReading is called by the replica's follower of the pass records before each of its reads,
+	// so a test whose check reads every request a connection sends holds the follower off it.
+	passReading func(ctx context.Context)
 }
 
 func (h hooks) runStarted(ctx context.Context, request listenerwire.CatchupQueuedRequest) {
@@ -239,6 +245,18 @@ func (h hooks) admissionReads(ctx context.Context) {
 func (h hooks) landingReads(ctx context.Context, subject string, revision uint64) {
 	if h.landingReading != nil {
 		h.landingReading(ctx, subject, revision)
+	}
+}
+
+func (h hooks) passAppliedTo(identity string, seq uint64) {
+	if h.passApplied != nil {
+		h.passApplied(identity, seq)
+	}
+}
+
+func (h hooks) passReads(ctx context.Context) {
+	if h.passReading != nil {
+		h.passReading(ctx)
 	}
 }
 

@@ -217,7 +217,7 @@ func (s *Service) scopeOf(ctx context.Context, sid, cid string) (contextScope, e
 
 // subjectVisible reports whether a context of session sid under scope may read subject, and which of
 // the subject's items its read keeps, nil for every one, reading what the scope decision needs of a
-// project's visibility into v (originVisibility) on conn. A subject that reaches another session's
+// project's visibility into v (permitted) on conn. A subject that reaches another session's
 // private subject (bus.ReachesPrivateStreamSubject, read with no roles) is not visible, nor is one
 // that is no notification topic. A GitHub subject is visible when its key's set in force lists a
 // repository the scope sees (visibleRepositories), and its read keeps the copies of those
@@ -242,15 +242,12 @@ func (s *Service) subjectVisible(ctx context.Context, conn *bus.Client, scope co
 	if project == contracts.NoProject {
 		project = ""
 	}
-	visibility, err := s.originVisibility(ctx, conn, v, project)
-	if err != nil {
-		return false, nil, fmt.Errorf("read the visibility of project %s: %w", project, err)
-	}
-	return scope.permits(project, subject, visibility), nil, nil
+	visible, err := s.permitted(ctx, conn, v, scope, project, subject)
+	return visible, nil, err
 }
 
 // visibleRepositories is each repository, owner/name, that the set in force of a GitHub subject's
-// key lists with a project the scope permits, with that project's visibility (originVisibility),
+// key lists with a project the scope permits, with that project's visibility (permitted),
 // and fresh, read at the leader of ENVOY_NOTIFICATIONS on conn. The key is the subject's
 // notifications.github.<owner>.<repo> (native.RepositoryAuthoritySubject), and its set in force
 // the newest record of the key, which a validation record that is the key's newest message names
@@ -282,11 +279,11 @@ func (s *Service) visibleRepositories(ctx context.Context, conn *bus.Client, sco
 	var repositories []string
 	for _, repository := range set.Record.Repositories {
 		for _, project := range repository.Projects {
-			visibility, err := s.originVisibility(ctx, conn, v, project)
+			visible, err := s.permitted(ctx, conn, v, scope, project, subject)
 			if err != nil {
-				return nil, fmt.Errorf("read the visibility of project %s: %w", project, err)
+				return nil, err
 			}
-			if !scope.permits(project, subject, visibility) {
+			if !visible {
 				continue
 			}
 			read, err := s.lastRead(ctx, conn, v, project)

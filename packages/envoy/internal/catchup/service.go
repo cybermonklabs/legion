@@ -76,6 +76,10 @@ type Config struct {
 	// Chain reads each session's predecessor chain. A nil reader leaves the service healthy but
 	// makes every tail check and inherited read unavailable.
 	Chain ChainReader
+	// SweepWatermarks reads the sweep watermark of a role mailbox subject. A nil reader leaves a
+	// role predecessor that only the watermark explains unexplained, so its read answers
+	// unavailable.
+	SweepWatermarks SweepWatermarkReader
 	// Step reads whether Dispatch reports its native removal step on, which the start check
 	// reads; nil is the program's reader of Dispatch's /healthz at Settings.DispatchHealthURL
 	// (dispatchHealthStep).
@@ -115,6 +119,9 @@ type Service struct {
 	hooks    hooks
 	history  ProfileHistory
 	chain    ChainReader
+	// sweepWatermarks is nil in the program, which binds no reader, so a role predecessor that
+	// only the watermark explains answers unavailable (sweepWatermark).
+	sweepWatermarks SweepWatermarkReader
 	// step and ownership are the facts the start check reads (startCheck), and startWaiting the
 	// envoy_catchup_start_waiting gauge.
 	step         DispatchStep
@@ -151,6 +158,10 @@ type Service struct {
 	// claims are the claims of chain records, term markers and validation records the replica has
 	// settled (settleClaim).
 	claims settledClaims
+	// passes is the replica's applied position in the pass records of ENVOY_NOTIFICATIONS
+	// (applied), and passStarts counts each start of it by cause.
+	passes     appliedPasses
+	passStarts *metrics.Counter
 	// readers holds one token for each request this replica runs, and for the one pull that waits
 	// for a request while a reader is free: at most topology.CatchupReadersPerReplica. The queue's
 	// consumption puts one in before each pull (bus.WithSlots) and takes it back once that request's
@@ -259,6 +270,7 @@ func New(cfg Config) (*Service, error) {
 		hooks:               cfg.hooks,
 		history:             cfg.ProfileHistory,
 		chain:               cfg.Chain,
+		sweepWatermarks:     cfg.SweepWatermarks,
 		step:                cfg.Step,
 		ownership:           cfg.Ownership,
 		retentionTTL:        retentionTTL,
@@ -292,6 +304,10 @@ func New(cfg Config) (*Service, error) {
 	for _, reason := range []string{withheldNotInProject, withheldAmbiguousKey, withheldPrototypeKey} {
 		s.githubWithheld.Declare([2]string{"reason", reason})
 	}
+	s.passStarts = s.registry.NewCounter(PassStartsSeries, "Starts of the replica's applied position in the pass records of ENVOY_NOTIFICATIONS, by cause: start, at the first pass record the replica applies, and identity, at the first it reads under another identity of the stream.")
+	for _, cause := range []string{passCauseStart, passCauseIdentity} {
+		s.passStarts.Declare([2]string{"cause", cause})
+	}
 	s.transferKeyMissing = s.registry.NewCounter("envoy_catchup_transfer_key_missing_total", "Registrations of a moved session refused transfer_pending because its transfer key is missing or names another transfer than its newest move from legacy to native.")
 	s.noticeNonceTaken = s.registry.NewCounter("envoy_catchup_dead_letter_notice_nonce_taken_total", "Dead letters whose notice's nonce another message held, each stored again under a new nonce that its notice was published under.")
 	s.unfinishedPasses = s.registry.NewCounter(CollectionPassesUnfinishedSeries, "Collection passes still running at their hour mark, each counted once and gone on to its end.")
@@ -317,7 +333,8 @@ func (r *startRefusal) Error() string { return r.err.Error() }
 func (r *startRefusal) Unwrap() error { return r.err }
 
 // Start connects the service's three clients, waits for each to connect and for each store the
-// service reads, and reports healthy. Then it runs its start check once (startCheck): where
+// service reads, reports healthy, and starts following the pass records of ENVOY_NOTIFICATIONS
+// (followPasses) before it serves anything. Then it runs its start check once (startCheck): where
 // Dispatch reports its native removal step on and fan-out owns its partitions, it serves its
 // endpoints, starts taking requests from the queue's durable (consume) and owner retirements from
 // catchup-retirements, begins its collection, and returns nil once it does; where either fails, it
@@ -394,6 +411,7 @@ func (s *Service) start(ctx context.Context) error {
 		return err
 	}
 	s.report(listenerwire.HealthHealthy, "")
+	s.startFollowingPasses(ctx)
 	if !s.startCheck(ctx) {
 		s.waitAtStart(ctx)
 		return nil
@@ -777,16 +795,16 @@ func (s *Service) Handler() http.Handler {
 }
 
 // Stop drains the service: it reports that it stops, closes the stop channel, so Start, every
-// request's waits, every run, every sender of a dead letter's notice and the collection end at once
-// (a stored read's wait answers its page with its bound ended, and a run hands its request back to
-// the durable, so another replica takes it at once), and waits for Start and the start check's loop
-// (waitAtStart) to return; then it stops the endpoints, so no new request reaches a handler, waits
-// for each request's handler to answer, for each notice sender and for the collection to return,
-// stops the queue's and the owner retirements' consumptions, which pull no more and return once each
-// handler has acknowledged its message or handed it back to the durable, waits for the pinned watcher
-// (keepPinned), and drains the three clients. ctx bounds it: once Start has returned, at ctx's end
-// it closes each client and returns ctx's error; a pinned dial still running then installs nothing
-// and closes the client it gets.
+// request's waits, every run, every sender of a dead letter's notice, the pass records' follower and
+// the collection end at once (a stored read's wait answers its page with its bound ended, and a run
+// hands its request back to the durable, so another replica takes it at once), and waits for Start
+// and the start check's loop (waitAtStart) to return; then it stops the endpoints, so no new request
+// reaches a handler, waits for each request's handler to answer, for each notice sender, for the
+// follower and for the collection to return, stops the queue's and the owner retirements'
+// consumptions, which pull no more and return once each handler has acknowledged its message or
+// handed it back to the durable, waits for the pinned watcher (keepPinned), and drains the three
+// clients. ctx bounds it: once Start has returned, at ctx's end it closes each client and returns
+// ctx's error; a pinned dial still running then installs nothing and closes the client it gets.
 // A second Stop waits for the requests the first left running.
 func (s *Service) Stop(ctx context.Context) error {
 	s.mu.Lock()

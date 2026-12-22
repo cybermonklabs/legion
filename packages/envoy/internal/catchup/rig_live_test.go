@@ -183,6 +183,9 @@ type replicaConfig struct {
 	histories catchup.ProfileHistory
 	chain     catchup.ChainReader
 	noChain   bool
+	// sweepWatermarks is the replica's reader of role mailbox subjects' sweep watermarks, none
+	// when nil.
+	sweepWatermarks catchup.SweepWatermarkReader
 	// logger takes the replica's lines, slog.Default() when nil.
 	logger *slog.Logger
 	// env is more of the program's environment, after the rig's.
@@ -211,6 +214,7 @@ func (r *rig) start(name string, member int, config replicaConfig) *replica {
 		if config.histories != nil {
 			c.ProfileHistory = config.histories
 		}
+		c.SweepWatermarks = config.sweepWatermarks
 		catchup.SetHooks(c, config.hooks)
 	}, env...)
 	if config.responseThreshold != 0 {

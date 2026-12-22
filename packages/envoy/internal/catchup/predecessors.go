@@ -40,6 +40,29 @@ type ChainReader interface {
 
 var errNoChainReader = errors.New("catchup: no chain reader is bound")
 
+// SweepWatermarkReader reads the sweep watermark of a role mailbox subject from the role service's
+// catch-up endpoint: the sequence at or below which the role service committed to delete, before it
+// deleted anything there.
+type SweepWatermarkReader interface {
+	ReadSweepWatermark(ctx context.Context, roleSubject string) (uint64, error)
+}
+
+var errNoSweepWatermarkReader = errors.New("catchup: no sweep-watermark reader is bound")
+
+// sweepWatermark is roleSubject's sweep watermark as the bound reader answers it. With no reader
+// bound it answers errNoSweepWatermarkReader, never 0, so a role predecessor that only the
+// watermark explains stays unexplained and its read answers unavailable.
+func (s *Service) sweepWatermark(ctx context.Context, roleSubject string) (uint64, error) {
+	if s.sweepWatermarks == nil {
+		return 0, errNoSweepWatermarkReader
+	}
+	watermark, err := s.sweepWatermarks.ReadSweepWatermark(ctx, roleSubject)
+	if err != nil {
+		return 0, fmt.Errorf("read the sweep watermark of %s: %w", roleSubject, err)
+	}
+	return watermark, nil
+}
+
 func (s *Service) readChain(ctx context.Context, sid string) ([]ChainRow, error) {
 	if s.chain == nil {
 		return nil, errNoChainReader
@@ -255,11 +278,7 @@ func (s *Service) inheritable(ctx context.Context, in *inheritance, pred string,
 	if err != nil || frame.Sequence <= floor {
 		return false, err
 	}
-	visibility, err := s.originVisibility(ctx, in.conn, &in.visibilities, item.OriginProject)
-	if err != nil {
-		return false, fmt.Errorf("read the visibility of project %s: %w", item.OriginProject, err)
-	}
-	return in.scope.permits(item.OriginProject, item.OriginSubject, visibility), nil
+	return s.permitted(ctx, in.conn, &in.visibilities, in.scope, item.OriginProject, item.OriginSubject)
 }
 
 func (s *Service) nextCopy(ctx context.Context, in *inheritance, p *predecessor, from uint64) (bus.SubjectMessage, bool, bool, error) {

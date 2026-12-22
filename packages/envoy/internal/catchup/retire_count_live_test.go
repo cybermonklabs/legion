@@ -30,7 +30,9 @@ import (
 // so work moved from one connection to the other, or added to either, shows. Each retirement's
 // answering attempt reads the head key twice on its uncontended path, on both connections together:
 // the read of its value, from which step 2 classifies, and R7's second look at the head key's
-// revision once the evidence is read, which shows no write came between the evidence's reads.
+// revision once the evidence is read, which shows no write came between the evidence's reads. The
+// replica's follower of the pass records is held before its first read (parkFollower), since its
+// reads each second on the reconnecting connection are no retirement's.
 func TestRetiringOneOr256TopicsSendsTheSameJetStreamRequestsAndNoConsumerRequest(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	var retiring atomic.Pointer[contextClient]
@@ -47,7 +49,9 @@ func TestRetiringOneOr256TopicsSendsTheSameJetStreamRequestsAndNoConsumerRequest
 			}
 		}
 	}}
+	parked := parkFollower(t, &hooks)
 	a := r.start("a", 0, replicaConfig{hooks: hooks})
+	parked()
 	topics := make([]string, listenerwire.CatchupTopicsMax)
 	for i := range topics {
 		topics[i] = fmt.Sprintf("notifications.team.topic%03d", i)

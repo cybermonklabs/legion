@@ -102,6 +102,11 @@ type Hooks struct {
 	SocketClosed func(connection string, at time.Time)
 	SendHeld     func(ctx context.Context, msg bus.SubjectWrite)
 	FlushHeld    func(ctx context.Context, connection string)
+	// PassApplied is told of each pass record the replica applies, with the identity of
+	// ENVOY_NOTIFICATIONS it was read under and its sequence, once the replica's decisions read it.
+	PassApplied func(identity string, seq uint64)
+	// PassReading is called by the replica's follower of the pass records before each of its reads.
+	PassReading func(ctx context.Context)
 }
 
 // SetHooks gives cfg the hooks h, which the service New makes of cfg calls, and a count of its
@@ -144,6 +149,8 @@ func SetHooks(cfg *Config, h Hooks) {
 		socketClosed:        h.SocketClosed,
 		sendHeld:            h.SendHeld,
 		flushHeld:           h.FlushHeld,
+		passApplied:         h.PassApplied,
+		passReading:         h.PassReading,
 		pinnedURLs:          slices.Clone(h.PinnedURLs),
 		owedObserving:       new(atomic.Int64),
 	}
@@ -258,7 +265,8 @@ func NewestPassForTest(ctx context.Context, s *Service) (newest, seq uint64, err
 // OriginVisibilityForTest is project's visibility as s reads it for a request of its own, on its
 // storage connection (originVisibility).
 func OriginVisibilityForTest(ctx context.Context, s *Service, project string) (native.ProjectVisibility, error) {
-	return s.originVisibility(ctx, storeOf(s), &visibilities{}, project)
+	visibility, _, err := s.originVisibility(ctx, storeOf(s), &visibilities{}, project)
+	return visibility, err
 }
 
 // LastReadForTest is project's last successful authority read as s reads it for a request of its
@@ -297,6 +305,55 @@ func ScopePermits(scope string, readOnly, approveOnly bool, projects []string, o
 // ReadSettle is how long a waiting read waits, after a read that followed its setup or a
 // notification and found nothing, to read the store once more (readSettle).
 const ReadSettle = readSettle
+
+// SweepWatermarkForTest is roleSubject's sweep watermark as s reads it (sweepWatermark).
+func SweepWatermarkForTest(s *Service, ctx context.Context, roleSubject string) (uint64, error) {
+	return s.sweepWatermark(ctx, roleSubject)
+}
+
+// ErrNoSweepWatermarkReader is what a read of a sweep watermark answers where no reader is bound
+// (errNoSweepWatermarkReader).
+var ErrNoSweepWatermarkReader = errNoSweepWatermarkReader
+
+// PassState is a replica's applied position in the pass records of ENVOY_NOTIFICATIONS (passState);
+// the zero value has applied none.
+type PassState struct{ state passState }
+
+// PassApplyResult is what a replica's apply of a pass record did (applyResult).
+type PassApplyResult = applyResult
+
+// The results of an apply.
+const (
+	PassInOrder   = applyInOrder
+	PassHeld      = applyHeld
+	PassRestarted = applyRestart
+	PassBehind    = applyBehind
+)
+
+// PassVerdict is what a replica's applied pass record decides of a project (passVerdict).
+type PassVerdict = passVerdict
+
+// The verdicts of an applied pass record.
+const (
+	PassDecided = passDecided
+	PassUnknown = passUnknown
+	PassStale   = passStale
+)
+
+// Apply is p's apply of the pass record rec at seq, read under identity with floor the
+// restored_through of ENVOY_NOTIFICATIONS' newest recovery record (passState.apply).
+func (p PassState) Apply(identity string, seq uint64, rec listenerwire.CatchupPassRecord, floor uint64) (PassState, PassApplyResult) {
+	next, result := p.state.apply(identity, seq, rec, floor)
+	return PassState{next}, result
+}
+
+// Position is the identity and the sequence of the pass record p applied last.
+func (p PassState) Position() (string, uint64) { return p.state.identity, p.state.seq }
+
+// Visibility is what p decides of project (passView.visibility).
+func (p PassState) Visibility(project string) (native.ProjectVisibility, PassVerdict) {
+	return p.state.view().visibility(project)
+}
 
 // DeadLetterOperationWait is how long a permanent-refusal request waits for its dead letter and
 // its notice before it answers unavailable (deadLetterOperationWait).

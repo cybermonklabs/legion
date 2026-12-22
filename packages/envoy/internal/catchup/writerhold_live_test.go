@@ -505,7 +505,10 @@ func (h *holdRun) readsOnThePinnedConnectionAlone() {
 // readerHold is a holdRun for a reader whose write the replica holds: build leaves c's head as the
 // reader's state, and the replica's admission readings wait at a gate, so no reading crosses either
 // proxy while the reader's attempt runs. The test opens the gate (holdRun.ungate) before the next
-// attempt, whose landing wait's sync is an ordinary write, or at its end.
+// attempt, whose landing wait's sync is an ordinary write, or at its end. The replica's follower of
+// the pass records is held before its first read (parkFollower): its reads of ENVOY_NOTIFICATIONS
+// on the reconnecting connection are no attempt's, and readsOnThePinnedConnectionAlone reads every
+// request that connection sends.
 func readerHold(t *testing.T, build func(t *testing.T, r *rig, c *contextClient)) *holdRun {
 	t.Helper()
 	r := newRig(t, rigConfig{})
@@ -528,7 +531,10 @@ func readerHold(t *testing.T, build func(t *testing.T, r *rig, c *contextClient)
 	}
 	var opened sync.Once
 	ungate := func() { opened.Do(func() { close(gate) }) }
-	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{BucketWriting: hold.writing, AdmissionReading: readings}, logger: slog.New(logs)})
+	hooks := catchup.Hooks{BucketWriting: hold.writing, AdmissionReading: readings}
+	parked := parkFollower(t, &hooks)
+	a := r.start("a", 0, replicaConfig{hooks: hooks, logger: slog.New(logs)})
+	parked()
 	t.Cleanup(hold.end)
 	t.Cleanup(ungate)
 	c := r.contextOf(1, rigSession, 0)

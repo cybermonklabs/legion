@@ -62,57 +62,80 @@ type passRead struct {
 	at time.Time
 }
 
-// originVisibility is the visibility of originProject that a scope decision of the request v
-// belongs to passes to the predicate (contextScope.permits): the visibility that the newest pass
-// record's line names for the project, Dispatch's read of it, whatever that pass's Cipher read of
-// the project gave, when the record was stored at most visibilityFreshness, or a test's window,
-// before the newest message ENVOY_NOTIFICATIONS holds, both read at the stream's leader on conn. In
-// every other case it is unknown: a copy of no project, no pass record, one that names no line for
-// the project, a line that names no visibility, as where fan-out's read of the project's record
-// failed, and one stored longer before the newest message. Only the newest pass record decides, as
-// the catch-up spec's R1 rules: an older one never stands in for it. A read that fails is the
-// request's error.
-func (s *Service) originVisibility(ctx context.Context, conn *bus.Client, v *visibilities, originProject string) (native.ProjectVisibility, error) {
-	if originProject == "" {
-		return native.ProjectVisibilityUnknown, nil
+// permitted reports whether scope permits a copy, or a stored subject, of project ("" for none) on
+// subject (contextScope.permits): with no read where the decision does not turn on the project's
+// visibility, and otherwise with the visibility originVisibility gives. A project that the
+// replica's applied pass record decides nothing of (passStale) decides no copy whose decision needs
+// it: the decision answers errVisibilityWait, so the read ends before the copy and answers
+// unavailable, rather than withhold mail that may be public.
+func (s *Service) permitted(ctx context.Context, conn *bus.Client, v *visibilities, scope contextScope, project, subject string) (bool, error) {
+	public := scope.permits(project, subject, native.ProjectVisibilityPublic)
+	if public == scope.permits(project, subject, native.ProjectVisibilityUnknown) {
+		return public, nil
 	}
-	pass, err := s.newestPass(ctx, conn, v)
-	if err != nil || pass.Seq == 0 {
-		return native.ProjectVisibilityUnknown, err
+	visibility, verdict, err := s.originVisibility(ctx, conn, v, project)
+	switch {
+	case err != nil:
+		return false, fmt.Errorf("read the visibility of project %s: %w", project, err)
+	case verdict == passStale:
+		return false, fmt.Errorf("project %s: %w", project, errVisibilityWait)
 	}
-	line, ok := passLine(pass.Record, originProject)
-	if !ok || line.Visibility == native.ProjectVisibilityUnknown {
-		return native.ProjectVisibilityUnknown, nil
-	}
-	newest, held, err := s.newestStored(ctx, conn, v)
-	if err != nil || !held || pass.Time.Before(newest.Add(-s.visibilityFreshness)) {
-		return native.ProjectVisibilityUnknown, err
-	}
-	return line.Visibility, nil
+	return scope.permits(project, subject, visibility), nil
 }
 
-// newestPass is the newest message on native.AuthorityPassSubject, read at the leader of
-// ENVOY_NOTIFICATIONS on conn once for the request v, as it resolves to a pass record
-// (readChained): a validation record that is the newest message passes over to the record it
-// names. Its Seq is 0 where the subject holds none, or where the newest message names none or does
-// not decode, which names no project's read and is logged.
+// originVisibility is the visibility of originProject that a scope decision of the request v
+// belongs to passes to the predicate (contextScope.permits), with what the replica's applied pass
+// record (applied) decides of the project: R1's freshness verdict of the request's own read joined
+// with that record. The request reads the newest pass record at the leader of ENVOY_NOTIFICATIONS
+// on conn, which it applies (newestPass), and the newest message the stream holds; the read is
+// fresh where the record was stored at most visibilityFreshness, or a test's window, before that
+// message. The visibility is the one the applied record decides (passView.visibility) where the read
+// is fresh; one the applied record decides nothing of is stale, whatever the read; and every other
+// case is unknown: a copy of no project, no pass record, a line that names no visibility, as where
+// fan-out's read of the project's record failed, and a read stored longer before the newest message.
+// A project the applied record names no line for is decided, and not public. A read that fails is
+// the request's error.
+func (s *Service) originVisibility(ctx context.Context, conn *bus.Client, v *visibilities, originProject string) (native.ProjectVisibility, passVerdict, error) {
+	if originProject == "" {
+		return native.ProjectVisibilityUnknown, passUnknown, nil
+	}
+	pass, err := s.newestPass(ctx, conn, v)
+	if err != nil {
+		return native.ProjectVisibilityUnknown, passUnknown, err
+	}
+	visibility, verdict := s.applied().visibility(originProject)
+	switch {
+	case verdict != passDecided:
+		return native.ProjectVisibilityUnknown, verdict, nil
+	case pass.Seq == 0:
+		return native.ProjectVisibilityUnknown, passUnknown, nil
+	case visibility == native.ProjectVisibilityUnknown:
+		return visibility, passDecided, nil
+	}
+	newest, held, err := s.newestStored(ctx, conn, v)
+	if err != nil {
+		return native.ProjectVisibilityUnknown, passUnknown, err
+	}
+	if !held || pass.Time.Before(newest.Add(-s.visibilityFreshness)) {
+		return native.ProjectVisibilityUnknown, passUnknown, nil
+	}
+	return visibility, passDecided, nil
+}
+
+// newestPass is the newest pass record of the pass subject of ENVOY_NOTIFICATIONS, read at its
+// leader on conn once for the request v, which the replica applies as its follower does
+// (learnPass): a validation record that is the newest message passes over to the record it names.
+// Its Seq is 0 where the subject holds none, or where the newest message names none or does not
+// decode, which names no project's read and is logged.
 func (s *Service) newestPass(ctx context.Context, conn *bus.Client, v *visibilities) (chainLink[listenerwire.CatchupPassRecord], error) {
 	if v.passRead {
 		return v.pass, nil
 	}
-	newest, err := conn.LastBySubject(ctx, bus.Stream, native.AuthorityPassSubject)
-	switch {
-	case errors.Is(err, bus.ErrNoMessage):
-	case err != nil:
+	pass, err := s.learnPass(ctx, conn)
+	if err != nil {
 		return chainLink[listenerwire.CatchupPassRecord]{}, err
-	default:
-		pass, err := readChained[listenerwire.CatchupPassRecord](ctx, s, conn, native.AuthorityPassSubject, newest)
-		if err != nil {
-			return chainLink[listenerwire.CatchupPassRecord]{}, err
-		}
-		v.pass = pass
 	}
-	v.passRead = true
+	v.pass, v.passRead = pass, true
 	return v.pass, nil
 }
 
