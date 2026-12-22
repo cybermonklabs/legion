@@ -513,6 +513,56 @@ func TestAStoreAtAVersionAStandaloneTableNamesSkipsAndDropsNothing(t *testing.T)
 	}
 }
 
+// A store at a version whose partition's name a standalone table holds never attaches that table
+// again, which waits for the table's locks: with another session reading the table in an open
+// transaction, the store answers ErrTextTreeStoreSkipped without waiting for a lock and stores
+// nothing. Once the reader ends, the fill pass's ensure attaches the table again with its rows, and
+// the next store at the version stores.
+func TestAStoreAtAVersionAStandaloneTableNamesSkipsWithoutWaitingAndTheFillsEnsureAttachesItAgain(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	ensure(t, store, 12)
+	insertTextTrees(t, store, 12, 3, "before the detach")
+	if err := detachTextTreePartition(ctx, store.Pool, "text_trees_v12", detachConcurrently); err != nil {
+		t.Fatalf("detach text_trees_v12: %v", err)
+	}
+	reader := connectForTest(t, ctx, store)
+	read, err := reader.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := read.Exec(ctx, `select from public.text_trees_v12 limit 0`); err != nil {
+		t.Fatalf("read text_trees_v12: %v", err)
+	}
+
+	inserted, waited, err := storeBesideAHolder(t, store, 12, "%attach partition%")
+	if waited {
+		t.Errorf("a store of version 12 beside a reader of the standalone text_trees_v12 waited for a lock on it")
+	}
+	if !errors.Is(err, ErrTextTreeStoreSkipped) || inserted {
+		t.Errorf("a store of version 12 beside the standalone text_trees_v12 answered %v and inserted=%t, want ErrTextTreeStoreSkipped and no insert", err, inserted)
+	}
+	if err := read.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	ensure(t, store, 12)
+	if p := partitionNamed(t, store, "text_trees_v12"); p.DetachPending || p.From != 12 || p.To != 13 {
+		t.Errorf("text_trees_v12 is %+v after the fill's ensure, want it attached from 12 to 13", p)
+	}
+	if got := countAtVersion(t, store, 12); got != 3 {
+		t.Errorf("a read at version 12 answers %d rows after the fill's ensure, want the standalone table's 3", got)
+	}
+	inserted = false
+	if err := InsertTextTrees(ctx, otherProcessPool(t, store, 1), 12, func(context.Context) error {
+		inserted = true
+		return nil
+	}); err != nil || !inserted {
+		t.Errorf("a store of version 12 after the fill's ensure answered %v and inserted=%t, want it stored", err, inserted)
+	}
+}
+
 // A detach of a table that is no partition any more - someone else finished it (42P01, "is not a
 // partition of relation") - is no error: the pass goes on to the guarded drop.
 func TestADetachOfATableNoLongerAPartitionIsNoError(t *testing.T) {

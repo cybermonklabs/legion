@@ -290,12 +290,12 @@ func (e *ensuredVersions) forget(version int) {
 // makes the partition again and runs once more.
 //
 // It serves the request path's stores and the fill's, and its ensure waits for nothing another
-// session holds (ensureTextTreePartition without waits): where the partition key or the ATTACH's
-// lock is held, or a standalone table holds the partition's name, it answers ErrTextTreeStoreSkipped
-// at once. It never repairs a detach-pending partition either: where only such a partition covers
-// version it returns at once with an error that names it, since FINALIZE waits for every older
-// snapshot in the database and would hold a connection of pool for as long. The boot and the fill
-// pass make and repair partitions (EnsureTextTreePartition).
+// session holds (tryTextTreePartition): where the partition key or the ATTACH's lock is held, or a
+// standalone table holds the partition's name, it answers ErrTextTreeStoreSkipped at once. It never
+// repairs a detach-pending partition either: where only such a partition covers version it returns
+// at once with an error that names it, since FINALIZE waits for every older snapshot in the
+// database and would hold a connection of pool for as long. The boot and the fill pass make and
+// repair partitions (EnsureTextTreePartition).
 func InsertTextTrees(ctx context.Context, pool *Pool, version int, insert func(context.Context) error) error {
 	if err := ensureTextTreePartitionOnce(ctx, pool, version); err != nil {
 		return err
@@ -305,19 +305,19 @@ func InsertTextTrees(ctx context.Context, pool *Pool, version int, insert func(c
 		return err
 	}
 	pool.textTreeVersions().forget(version)
-	if err := ensureTextTreePartition(ctx, pool, version, false); err != nil {
+	if err := tryTextTreePartition(ctx, pool, version); err != nil {
 		return err
 	}
 	return insert(ctx)
 }
 
-// ensureTextTreePartitionOnce is a store's ensure (ensureTextTreePartition without waits) for a
-// version pool's set of ensured versions does not hold, and nothing for one it holds.
+// ensureTextTreePartitionOnce is a store's ensure (tryTextTreePartition) for a version pool's set of
+// ensured versions does not hold, and nothing for one it holds.
 func ensureTextTreePartitionOnce(ctx context.Context, pool *Pool, version int) error {
 	if pool.textTreeVersions().holds(version) {
 		return nil
 	}
-	return ensureTextTreePartition(ctx, pool, version, false)
+	return tryTextTreePartition(ctx, pool, version)
 }
 
 // errTextTreeNameHeld rolls an ensure's transaction back when a standalone table holds the name of
@@ -358,8 +358,8 @@ func coveringTextTreePartition(partitions []TextTreePartition, version int) (Tex
 // attached partition covers version already, and records version in pool's set of ensured versions.
 // It is the plain ensure (ensureTextTreePartition, below), waiting for the locks it takes, with the
 // repair of a detach-pending partition on top, so only the boot and the fill pass call it, work that
-// is already single and off the request path; a store runs the plain ensure alone, trying every
-// lock (InsertTextTrees).
+// is already single and off the request path; a store runs a try of its own, which waits for no
+// lock (tryTextTreePartition, InsertTextTrees).
 //
 // Where only a partition whose detach is pending covers version - a newer build's retention was
 // interrupted detaching it, and a rollback brought back a build at that version - the plain ensure
@@ -382,7 +382,7 @@ const textTreeRepairsPerEnsure = 3
 // partition, repair.
 func ensureTextTreePartitionRepairing(ctx context.Context, pool *Pool, version int, repair func(context.Context, *Pool, TextTreePartition) error) error {
 	for repairs := 0; ; repairs++ {
-		err := ensureTextTreePartition(ctx, pool, version, true)
+		err := ensureTextTreePartition(ctx, pool, version)
 		var pending textTreePendingError
 		if !errors.As(err, &pending) || repairs == textTreeRepairsPerEnsure {
 			return err
@@ -393,10 +393,11 @@ func ensureTextTreePartitionRepairing(ctx context.Context, pool *Pool, version i
 	}
 }
 
-// ensureTextTreePartition is the plain ensure: it records version in pool's set of ensured versions
-// where an attached partition covers it or once it has made one. Where only a pending partition
-// covers version it answers at once with an error wrapping textTreePendingError, naming the
-// partition, taking no key and running no FINALIZE.
+// ensureTextTreePartition is the plain ensure of the boot and the fill pass: it records version in
+// pool's set of ensured versions where an attached partition covers it or once it has made one,
+// waiting for the partition key and the ATTACH's lock under textTreeEnsureLockTimeout. Where only a
+// pending partition covers version it answers at once with an error wrapping textTreePendingError,
+// naming the partition, taking no key and running no FINALIZE.
 //
 // It first reads the partitions from the catalog, and returns at once where an attached one covers
 // version. Otherwise it runs under TextTreePartitionLockKey (withTextTreePartitionKey) and makes the
@@ -409,43 +410,60 @@ func ensureTextTreePartitionRepairing(ctx context.Context, pool *Pool, version i
 // used: it takes ACCESS EXCLUSIVE on text_trees.
 //
 // A standalone table of the partition's name - retention detached it and its pass ended before the
-// DROP, and a rollback needs the version again - holds rows of the version, a cache: where waits
-// holds, the ensure rolls its transaction back and attaches that table again with its rows
+// DROP, and a rollback needs the version again - holds rows of the version, a cache: the ensure
+// rolls its transaction back and attaches that table again with its rows
 // (attachPendingTextTreePartitionAgain), holding no transaction meanwhile, and starts again, at most
 // three tries. The detach left on it the CHECK constraint of its bound, so the attach reads no row.
 // Only the display tree fill's retention drops a table (dropDetachedTextTreeTable).
-//
-// Without waits - a store's ensure, which runs on the request path - it waits for nothing another
-// session holds, in its transaction or out of it: it tries the key and takes the ATTACH's lock under
-// a 1 ms lock_timeout, and drops no table, whose DROP waits for the table's locks and unlinks its
-// files at its commit. A refusal or a standalone table of the name answers ErrTextTreeStoreSkipped.
-func ensureTextTreePartition(ctx context.Context, pool *Pool, version int, waits bool) error {
+func ensureTextTreePartition(ctx context.Context, pool *Pool, version int) error {
 	name := textTreePartitionName(version)
 	for range 3 {
-		err := ensureTextTreePartitionTry(ctx, pool, version, name, waits)
-		switch {
-		case err == nil:
-			pool.textTreeVersions().add(version)
-			return nil
-		case errors.As(err, new(textTreePendingError)):
-			return fmt.Errorf("make the partition of display tree version %d: %w: the boot or the display tree fill finishes its detach", version, err)
-		case !waits && (errors.Is(err, errTextTreeNameHeld) || errors.Is(err, errTextTreeKeyHeld) || IsLockNotAvailable(err)):
-			return fmt.Errorf("make the partition of display tree version %d: %w: %w", version, err, ErrTextTreeStoreSkipped)
-		case errors.Is(err, errTextTreeNameHeld):
-			if err := attachPendingTextTreePartitionAgain(ctx, pool, TextTreePartition{Name: name, From: version, To: version + 1}); err != nil {
-				return fmt.Errorf("make the partition of display tree version %d: attach again the standalone table %s that holds its name: %w", version, name, err)
-			}
-		default:
-			return fmt.Errorf("make the partition of display tree version %d: %w", version, err)
+		err := ensureTextTreePartitionTry(ctx, pool, version, name, true)
+		if !errors.Is(err, errTextTreeNameHeld) {
+			return ensuredTextTreePartition(pool, version, err)
+		}
+		if err := attachPendingTextTreePartitionAgain(ctx, pool, TextTreePartition{Name: name, From: version, To: version + 1}); err != nil {
+			return fmt.Errorf("make the partition of display tree version %d: attach again the standalone table %s that holds its name: %w", version, name, err)
 		}
 	}
 	return fmt.Errorf("make the partition of display tree version %d: no attached partition covers it after three tries", version)
 }
 
-// ensureTextTreePartitionTry is one try of ensureTextTreePartition: nil where an attached
-// partition covers version, a textTreePendingError where only a pending one does, and otherwise
-// the keyed make (ensureTextTreePartitionInTx). The first read of the partitions takes no key, so a
-// store at a covered or pending version never meets the key or a repair that holds it.
+// tryTextTreePartition is a store's ensure, which runs on the request path: one try of the plain
+// ensure that waits for nothing another session holds, in its transaction or out of it. It tries
+// the key and takes the ATTACH's lock under a 1 ms lock_timeout, and it neither attaches again nor
+// drops a standalone table of the partition's name: the attach waits for that table's locks, and a
+// DROP waits for them too and unlinks the table's files at its commit. A refusal or a standalone
+// table of the name answers ErrTextTreeStoreSkipped, and the fill pass's ensure attaches the table
+// again.
+func tryTextTreePartition(ctx context.Context, pool *Pool, version int) error {
+	err := ensureTextTreePartitionTry(ctx, pool, version, textTreePartitionName(version), false)
+	if errors.Is(err, errTextTreeNameHeld) || errors.Is(err, errTextTreeKeyHeld) || IsLockNotAvailable(err) {
+		return fmt.Errorf("make the partition of display tree version %d: %w: %w", version, err, ErrTextTreeStoreSkipped)
+	}
+	return ensuredTextTreePartition(pool, version, err)
+}
+
+// ensuredTextTreePartition is what an ensure of version answers after a try that answered err: nil
+// where err is nil, once version is in pool's set of ensured versions, and otherwise err with the
+// version it was made for.
+func ensuredTextTreePartition(pool *Pool, version int, err error) error {
+	switch {
+	case err == nil:
+		pool.textTreeVersions().add(version)
+		return nil
+	case errors.As(err, new(textTreePendingError)):
+		return fmt.Errorf("make the partition of display tree version %d: %w: the boot or the display tree fill finishes its detach", version, err)
+	default:
+		return fmt.Errorf("make the partition of display tree version %d: %w", version, err)
+	}
+}
+
+// ensureTextTreePartitionTry is one try of an ensure (ensureTextTreePartition,
+// tryTextTreePartition): nil where an attached partition covers version, a textTreePendingError
+// where only a pending one does, and otherwise the keyed make (ensureTextTreePartitionInTx). The
+// first read of the partitions takes no key, so a store at a covered or pending version never meets
+// the key or a repair that holds it.
 func ensureTextTreePartitionTry(ctx context.Context, pool *Pool, version int, name string, waits bool) error {
 	partitions, err := TextTreePartitions(ctx, pool)
 	if err != nil {
