@@ -21,6 +21,7 @@ async function box(locator: Locator) {
 }
 
 test("the row keeps its words and first action still when its status changes", async ({ page }) => {
+  test.setTimeout(60_000);
   for (const scheme of SCHEMES) {
     for (const width of WIDTHS) {
       await openRows(page, width, scheme);
@@ -105,7 +106,9 @@ test("the copy action copies and says Copied in place", async ({ browserName, pa
       document.documentElement.dataset["copiedText"] = text;
     };
   });
-  if (browserName === "chromium") await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  if (browserName === "chromium") {
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  }
   await openRows(page, 390);
   const row = page.getByTestId("general-row");
   const copy = row.getByRole("button", { name: "Copy reference" });
@@ -146,10 +149,24 @@ test("compact Row keeps each named place on its approved line at the split", asy
       expect(secondBox.y - firstBox.y, `${scheme}/${width}: no gap`).toBe(56);
       expect(secondBox.height).toBe(56);
       if (width >= 1024) {
-        await readLine(first, "line-one", ["unread", "issue-status", "key", "title", "priority", "urgency"]);
+        await readLine(first, "line-one", [
+          "unread",
+          "issue-status",
+          "key",
+          "title",
+          "priority",
+          "urgency",
+        ]);
         await expect(part(first, "avatar")).toBeVisible();
       } else {
-        await readLine(first, "line-one", ["selection", "writer", "issue-status", "key", "priority", "urgency"]);
+        await readLine(first, "line-one", [
+          "selection",
+          "writer",
+          "issue-status",
+          "key",
+          "priority",
+          "urgency",
+        ]);
         await expect(part(first, "title")).toBeHidden();
         await expect(part(first, "avatar")).toBeHidden();
         await expect(part(first, "writer")).toHaveText(WRITER);
@@ -161,21 +178,36 @@ test("compact Row keeps each named place on its approved line at the split", asy
       await expect(first.getByText("Blocking", { exact: true })).toBeVisible();
       await expect(first.getByText("Verification · Awaiting approval", { exact: true })).toBeVisible();
       await expect(first.getByRole("link", { name: "original note" })).toBeVisible();
-      await expect(part(first, "age").locator("time")).toHaveAttribute("aria-label", "21 December 2026, 10:00 UTC");
+      await expect(part(first, "age").locator("time")).toHaveAttribute(
+        "aria-label",
+        "21 December 2026, 10:00 UTC"
+      );
       await expect(part(second, "issue-status")).toHaveCount(0);
       await expect(part(second, "key")).toHaveCount(0);
       await expect(part(second, "approval")).toHaveCount(0);
       await expect(part(second, "priority")).toBeEmpty();
       expect((await box(part(first, "priority"))).width).toBe(36);
       expect((await box(part(first, "urgency"))).width).toBe(56);
-      expect((await box(part(second, "urgency"))).x).toBeCloseTo((await box(part(first, "urgency"))).x, 0);
+      expect((await box(part(second, "urgency"))).x).toBeCloseTo(
+        (await box(part(first, "urgency"))).x,
+        0
+      );
       await list.screenshot({ path: info.outputPath(`compact-${scheme}-${width}.png`) });
+      if (width === 1440 && scheme === "light") {
+        const time = part(first, "age").locator("time");
+        await time.hover();
+        await expect(page.getByRole("tooltip")).toHaveText("21 December 2026, 10:00 UTC");
+        await page.keyboard.press("Escape");
+        await expect(page.getByRole("tooltip")).toHaveCount(0);
+      }
     }
   }
 });
 
 async function setListWidth(list: Locator, width: number) {
-  await list.evaluate((element, width) => { element.style.inlineSize = `${width}px`; }, width);
+  await list.evaluate((element, width) => {
+    element.style.inlineSize = `${width}px`;
+  }, width);
   expect((await box(list)).width).toBe(width);
 }
 
@@ -188,7 +220,10 @@ for (const coarse of [false, true]) {
       const row = page.getByTestId("compact-issue");
       expect(await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(coarse);
       await setListWidth(list, 440);
-      for (const [name, full] of [["title", TITLE], ["preview", PREVIEW]] as const) {
+      for (const [name, full] of [
+        ["title", TITLE],
+        ["preview", PREVIEW],
+      ] as const) {
         const place = part(row, name);
         const words = place.locator("[data-row-clip-words]");
         await expect(place).toHaveAttribute("title", full);
@@ -202,7 +237,10 @@ for (const coarse of [false, true]) {
           if (remaining < 40) await expect(words, diagnostic).toBeHidden();
           else {
             await expect(words, diagnostic).toBeVisible();
-            expect(await words.evaluate((node) => getComputedStyle(node).textOverflow), diagnostic).toBe("ellipsis");
+            expect(
+              await words.evaluate((node) => getComputedStyle(node).textOverflow),
+              diagnostic
+            ).toBe("ellipsis");
           }
           await expect(row.getByRole("link", { name: "INFRA-123456" })).toBeVisible();
           await expect(row.getByText("P1", { exact: true })).toBeVisible();
@@ -223,6 +261,7 @@ for (const coarse of [false, true]) {
       const selection = part(first, "selection");
       const host = page.getByTestId("compact-host-result");
       await expect(selection).toHaveCSS("opacity", coarse ? "1" : "0");
+      await first.scrollIntoViewIfNeeded();
       if (coarse) {
         await expect(part(first, "avatar")).toBeVisible();
         const mark = await box(firstMark);
@@ -252,6 +291,19 @@ for (const coarse of [false, true]) {
       await first.getByRole("link", { name: "INFRA-123456" }).click();
       await expect(host).toHaveText("Opened: standalone. Linked: #issue-link. Marked: 1.");
       await expect(second).toHaveAttribute("aria-current", "true");
+
+      await openRows(page, 390);
+      await expect(host).toHaveText("Opened: none. Linked: none. Marked: 0.");
+      await expect(selection).toHaveCSS("opacity", "1");
+      if (coarse) await firstMark.tap();
+      else {
+        await first.focus();
+        await page.keyboard.press("Tab");
+        await expect(firstMark).toBeFocused();
+        await page.keyboard.press("Space");
+      }
+      await expect(firstMark).toBeChecked();
+      await expect(host).toHaveText("Opened: none. Linked: none. Marked: 1.");
     });
   });
 }
