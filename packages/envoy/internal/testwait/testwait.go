@@ -622,9 +622,10 @@ func MainGiveUpAt() (time.Time, bool) {
 // (shared.ByOuterDeadline), and false when there is neither. Code that runs after m.Run, which turns
 // testing's alarm off once the tests have run, has no use for MainGiveUpAt's margin and may wait up
 // to it. The budget's end is LEGION_DEADLINE_END, which deadline.sh exports for a target given a
-// deadline, 5 s before the TERM it sends the target, and a runner that starts the binary late,
-// such as the services a service test starts first, does not move it. It parses the command line
-// as MainGiveUpAt does.
+// deadline, its lead before the TERM it sends the target (5 s, or less for a deadline under 6 s,
+// whose budget it floors at 1 s; the end is rounded down to the second), and a runner that starts
+// the binary late, such as the services a service test starts first, does not move it. It parses
+// the command line as MainGiveUpAt does.
 func MainDeadline() (time.Time, bool) {
 	if !flag.Parsed() {
 		flag.Parse()

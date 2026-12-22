@@ -264,8 +264,9 @@ func TestAnUnboundServersStopAfterTheGiveUpWaitsForItsShutdown(t *testing.T) {
 // MainRun's shutdown of the package's shared server after the last test waits past the give-up
 // too. The row sets the shared server aside, starts one for a test whose give-up then passes, and
 // has MainRun shut it down, with every cleanup the shared server registers.
+//
+//nolint:paralleltest // it takes the package's shared server aside and sets shared and sharedCleanup, which every other test's URL reads.
 func TestMainRunShutsTheSharedServerDownAfterTheGiveUp(t *testing.T) {
-	// Not parallel: it sets the package's shared server aside, which every other test's URL reads.
 	sharedMu.Lock()
 	aside, asideCleanup := shared, sharedCleanup
 	shared, sharedCleanup = nil, nil
@@ -299,8 +300,9 @@ func TestMainRunShutsTheSharedServerDownAfterTheGiveUp(t *testing.T) {
 // the give-up checks the shutdown just after that step, so it finds the shutdown held unless its
 // goroutine stalls 2 s in between, the gap TestAStopWaitsForAShutdownLongerThanTheCleanupShare has
 // too. A stop that did not wait at all returns before the shutdown was let go.
+//
+//nolint:paralleltest // it sets the package's shared server and sharedCleanup (afterTheTests), which every other test's URL reads.
 func TestMainRunWaitsForAShutdownPastTheGiveUpAfterTheTests(t *testing.T) {
-	// Not parallel: it sets the package's shared server, which every other test's URL reads.
 	server, _, letGo := heldShutdown(t)
 	ran := afterTheTests(t, server, letGo, testwait.DeadlineGivingUpAt(time.Now().Add(-time.Second)))
 	testwait.Until(t, "MainRun's stop to take the server off (the last read is whether it runs)", func() (bool, bool) {
@@ -330,11 +332,14 @@ func TestMainRunWaitsForAShutdownPastTheGiveUpAfterTheTests(t *testing.T) {
 }
 
 // A shutdown after the last test that has not ended at the test binary's deadline fails the binary
-// then, naming the server (stop), rather than holding it to a TERM that prints nothing: under
-// Bazel, the TERM bazel/sh/deadline.sh sends 5 s after its budget's end. Here the server's
-// shutdown never ends, and the deadline is 2 s ahead.
+// then, naming the server (stop), with exit code 1, rather than leaving it to the watchdog of the
+// shared testwait package, which prints every goroutine's stack 2 s past the end of
+// bazel/sh/deadline.sh's budget, and to the TERM the script sends its lead after that end (5 s, or
+// less for a deadline under 6 s, whose budget it floors at 1 s). Here the server's shutdown never
+// ends, and the deadline is 2 s ahead.
+//
+//nolint:paralleltest // it sets the package's shared server and sharedCleanup (afterTheTests), which every other test's URL reads.
 func TestMainRunFailsAShutdownAfterTheTestsThatOutlastsTheDeadline(t *testing.T) {
-	// Not parallel: it sets the package's shared server, which every other test's URL reads.
 	server, _, letGo := heldShutdown(t)
 	meter := testwait.StartStallMeter(t)
 	began := time.Now()
@@ -377,9 +382,10 @@ func TestASharedTBAfterTheTestsGivesUpAtTheDeadlineATestMainCounts(t *testing.T)
 }
 
 // The deadline a TestMain counts is no later than the end of bazel/sh/deadline.sh's budget, which
-// it exports as LEGION_DEADLINE_END, 5 s before its TERM: a runner that starts the binary late,
-// such as a service test starting its services first, moves the -timeout span's end past it. Here
-// that end is 5 s ahead, before the binary's own deadline.
+// it exports as LEGION_DEADLINE_END, its lead before its TERM (5 s, or less for a deadline under
+// 6 s): a runner that starts the binary late, such as a service test starting its services first,
+// moves the -timeout span's end past it. Here that end is 5 s ahead, before the binary's own
+// deadline.
 func TestTheDeadlineATestMainCountsIsNoLaterThanTheRunsDeadlineEnd(t *testing.T) {
 	// Not parallel: it sets LEGION_DEADLINE_END, which MainDeadline reads.
 	end := time.Unix(time.Now().Add(5*time.Second).Unix(), 0)

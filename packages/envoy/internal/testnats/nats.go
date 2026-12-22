@@ -216,8 +216,9 @@ func (s *sharedTB) Errorf(format string, args ...any) {
 // alarm, which m.Run has turned off by then. That deadline is the earlier of the test's, where it
 // has one (a benchmark has none), and the one a TestMain counts (testwait.MainDeadline): when go
 // test's alarm rings, or, for a Bazel target given a deadline, the end of bazel/sh/deadline.sh's
-// budget where that comes first, 5 s before the TERM the script sends. So a shutdown that has not
-// ended by then is reported, naming the server, before that TERM.
+// budget where that comes first, which ends the script's lead before the TERM it sends (5 s, or
+// less for a deadline under 6 s, whose budget it floors at 1 s; the exported end is rounded down).
+// So a shutdown that has not ended by then is reported, naming the server, before that TERM.
 func (s *sharedTB) Deadline() (time.Time, bool) {
 	var deadline time.Time
 	bounded := false
@@ -528,9 +529,9 @@ func (s *Server) Stop(t testing.TB) {
 // stop shuts the running server down and waits for the shutdown to end, up to the moment every
 // wait for a fact gives up: the test binary's deadline less testwait's margin (testwait.GiveUpAt),
 // or the deadline itself after the last test, when testing's alarm no longer runs
-// (sharedTB.runAfterTests). Where no wait has an end, under -timeout 0 with no Bazel deadline after
-// the last test (testwait.MainDeadline) and under -timeout 0 while tests run, it waits for as long
-// as the shutdown takes.
+// (sharedTB.runAfterTests). Where no wait has an end, under -timeout 0 with no bazel/sh/deadline.sh
+// budget (LEGION_DEADLINE_END), whether tests still run or not, it waits for as long as the
+// shutdown takes.
 // nats-server's Shutdown waits for every goroutine of the server's own, each client's read loop
 // among them, with no bound: on a loaded machine a shutdown that ends takes as long as the machine
 // gives it, and one that never returns would hold the test to go test's alarm. At that moment
