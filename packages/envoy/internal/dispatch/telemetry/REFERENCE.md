@@ -1601,6 +1601,7 @@ A parameterized view (`issues`, `since`, `until`) over the stored rows, so as fa
 | `open_visit_minutes` | `Array(Float64)` | As `events.issue_type_summaries`. |
 | `largest_segment` | `Nullable(String)` | As `events.issue_type_summaries`. |
 | `largest_share` | `Nullable(Float64)` | As `events.issue_type_summaries`. |
+| `waiting_visits` | `UInt64` | As `events.issue_type_summaries`. |
 
 ## Queries
 

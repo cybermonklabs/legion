@@ -4,7 +4,7 @@
 -- (its attach_handoff and waits_of). REFERENCE.md says what each column holds.
 --
 -- Every statement can run again over what it made: ALTER ... IF NOT EXISTS, a MODIFY COLUMN to the
--- type it already has, CREATE OR REPLACE VIEW. The views keep the grants 20261222010854_issue_timeline
+-- type it already has, CREATE OR REPLACE VIEW. The views keep the grants 20261222030000_issue_timeline
 -- gave them, by name.
 
 -- What a hand-off waits for: handoff.recorded's waits_for, sorted as the fill sorts it, empty for
@@ -27,7 +27,7 @@ ALTER TABLE events.issue_timeline_rows
         working_source String, working_minutes Nullable(Float64), idle_minutes Nullable(Float64), starting_minutes Nullable(Float64),
         wait_at Array(DateTime64(3, 'UTC')), waits_for Array(Array(String))));
 
--- Each stage visit of each issue, as 20261222010854_issue_timeline's view of this name gives it,
+-- Each stage visit of each issue, as 20261222030000_issue_timeline's view of this name gives it,
 -- with one change: a hand-off that names what it waits for (events.issue_facts' waits_for) is a
 -- wait inside the visit it joins or makes, never its end. So:
 --   - a visit ends at the last of its own end and the hand-offs that joined it naming no wait, and
@@ -42,7 +42,7 @@ ALTER TABLE events.issue_timeline_rows
 --     it waits for, as the fill's columns of these names do;
 --   - a visit with no start takes its place among the issue's visits at its end, else at its first
 --     wait.
--- The rest of the rule, and why the view is written as it is, is as 20261222010854_issue_timeline
+-- The rest of the rule, and why the view is written as it is, is as 20261222030000_issue_timeline
 -- says above its view of this name.
 CREATE OR REPLACE VIEW events.stage_visits
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
@@ -325,7 +325,7 @@ ARRAY JOIN visits AS v, arrayEnumerate(visits) AS i, visit_returns AS r, next_st
     next_ranks AS next_rank
 );
 
--- As 20261222010854_issue_timeline's view of this name, with one change: a visit that waits (an
+-- As 20261222030000_issue_timeline's view of this name, with one change: a visit that waits (an
 -- open visit with a hand-off that names a wait, events.stage_visits' wait_at) is no stuck work, as
 -- the fill's events.workflow_type_summary keeps it out of its stuck visits: open_visits and the
 -- ages leave it out, and waiting_visits counts the open visits that wait, of issues not done.
