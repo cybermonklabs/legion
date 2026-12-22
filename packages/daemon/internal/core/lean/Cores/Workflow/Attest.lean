@@ -78,22 +78,18 @@ theorem aTaskVerifies_eq_false {tasks : List Task} :
 
 /-- Go's `onMainByOwnPullRequest`: `t`'s own pull request merged to main, whoever merged it: merged (`PullState`), and
 not into another issue's branch (`PullMergedIntoIssueBase`, which the engine decides when it records the merge), which
-is no merge of the task's work. Since LEGION's decisions of 2026-12-17 23:45Z and 2026-12-18 00:51Z this is no longer
-what "on main" means (`onMain`): a merge of the task's own pull request is one of the two ways its work reaches main. -/
+is no merge of the task's work. This reads the branch-ranked pull request, not necessarily the run's selection. -/
 def onMainByOwnPullRequest (t : Task) : Bool :=
   t.pullState == PullRequestMerged && !t.pullMergedIntoIssueBase
 
-/-- Go's `onMain`: `t`'s work is already on main, by either way R7 names ("it merged by itself, or a person merged it
-outside Legion's merge"): its own pull request merged to main (`onMainByOwnPullRequest`), or its last passed head is an
-ancestor of the head of the issue's base branch (`passedHeadOnMain`, the fact the loader reads with each task from the
-engine's ancestry read). LEGION's decision of 2026-12-18 00:51Z: one per-task fact in one place, read by `revocable`,
-`standsOnMain`, `onMainFailure`, `ownOnMainFailure`, the merge's gate, the settle's rejoins and holds, the late review,
-`returnsLacking` and `rejoinsUnread`. A squash merge leaves the passed head off main, so the merged own pull request
-counts on its own. The gate reads it because `revocable` does: once a task's work is on main no failure of an attester
-returns it, so holding it at its gate for an attestation that can change nothing is a wait with no effect (LEGION,
-2026-12-18 03:00Z). The merge that a move takes is still the task's own (`takesMergeAtMove`). -/
+/-- A take records the selected pull request even if the branch ranks a different row. -/
+def takenOwnMerge (t : Task) : Bool :=
+  t.takenMerge.repo != "" && t.takenMerge.number > 0
+
+/-- Go's `onMain`: the branch-ranked pull request merged to main, the passed head is on main, or the
+task took its own selected merge. The merge take itself reads the selected pull request, not this evidence. -/
 def onMain (t : Task) : Bool :=
-  onMainByOwnPullRequest t || t.passedHeadOnMain
+  onMainByOwnPullRequest t || t.passedHeadOnMain || takenOwnMerge t
 
 /-- A task whose own pull request merged to main is on main. -/
 theorem onMain_of_own {t : Task} (h : onMainByOwnPullRequest t = true) : onMain t = true := by

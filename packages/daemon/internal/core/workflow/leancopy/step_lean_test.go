@@ -506,7 +506,7 @@ func generateMergeTake(seed uint64) (workflow.State, []workflow.Event) {
 	s.PullRequest = workflow.PullRequest{Repo: own.Repo, Number: own.Number, Task: "a", State: ownState, Head: "h2",
 		MergedIntoIssueBase: ownStacked, MergeState: workflow.MergeStateClean}
 	causes := []string{workflow.CauseMerge, workflow.CauseMergeBatch, workflow.CauseMergeBatchRound, workflow.CauseMergeRecheck,
-		workflow.CauseMergeEntry, ""}
+		workflow.CauseMergeEntry, workflow.CauseMergeFinal, ""}
 	var events []workflow.Event
 	at := core.Time(200)
 	for range 1 + r.IntN(4) {
@@ -7345,6 +7345,166 @@ func TestStepAgreesWithLean_StepOrder(t *testing.T) {
 				})
 			if err != nil || d != nil {
 				t.Fatalf("Go and Lean differ: %v, %v", d, err)
+			}
+		})
+	}
+}
+
+func TestCustomImplementationPullGateAgreesWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	for _, implements := range []bool{true, false} {
+		s := caseAt(2, false)
+		const role = "coder"
+		s.Tasks[0].Line[1] = workflow.LineStep{
+			Phase: workflow.StepPhase, Role: role, Claim: genClaim(role), Implements: implements,
+		}
+		s.Runs[1] = caseRun("a", 2, role, 1)
+		s.Rows = append(s.Rows, workflow.Row{Task: "a", Place: 2, Role: role, Claim: genClaim(role),
+			Commit: "h2", Verdict: workflow.VerdictPass, Record: "rec-coder", Completed: 150})
+		s.PullRequest = workflow.PullRequest{Repo: "o/r", Number: 7, Head: "h1", State: workflow.PullRequestOpen}
+		pr := s.PullRequest
+		pr.Head = "h2"
+		e := workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "a", PullRequest: pr})
+		want := int64(2)
+		if implements {
+			want = 3
+		}
+		d, err := compareWithLean(leancopy.Copy, goWorkflow, s, []workflow.Event{e},
+			func(_ workflow.State, _ workflow.Event, next workflow.State, _ []workflow.Effect) {
+				if next.Tasks[0].At != want {
+					t.Errorf("implements=%t: event left task at %d, want %d", implements, next.Tasks[0].At, want)
+				}
+			})
+		if d != nil || err != nil {
+			t.Errorf("implements=%t: gate mismatch: %v, %v", implements, d, err)
+		}
+	}
+}
+
+func TestS5MergeTakeAgreesWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	key := workflow.PullRequestKey{Repo: "o/r", Number: 7}
+	merged := workflow.PullRequest{Repo: key.Repo, Number: key.Number, Task: "a", State: workflow.PullRequestMerged, Head: "h2"}
+	open := workflow.PullRequest{Repo: key.Repo, Number: 8, Task: "a", State: workflow.PullRequestOpen, Head: "open-head"}
+	event := func(cause string, pr workflow.PullRequest) workflow.Event {
+		return workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "a", PullRequest: pr, Cause: cause})
+	}
+	atMerge := func(place int64) workflow.State {
+		s := caseAt(place, false)
+		s.PullRequest = merged
+		a := &s.Tasks[0]
+		a.PullRepo, a.PullNumber, a.PullState, a.PullHead = open.Repo, open.Number, open.State, open.Head
+		a.DepartingPull = workflow.MergeEntryPull{Known: true, Key: key, State: merged.State}
+		return s
+	}
+	standing := atMerge(6)
+	standing.OpenRuns = []workflow.OpenRun{
+		{Task: "a", Place: 6, Role: workflow.Merger, Claim: "older-generation", Entry: 99, Generation: 2},
+		{Task: "a", Place: 6, Role: workflow.Merger, Claim: "older-entry", Entry: 4, Generation: 3},
+		{Task: "a", Place: 6, Role: workflow.Merger, Claim: "merge-run", Entry: 5, Generation: 3},
+	}
+	standing.Owed = []workflow.Owed{{Task: "a", Place: 6, Role: workflow.Merger, Claim: "merge-run", Entry: 5, Effect: 1}}
+	standing.LastEffect, standing.CloseHeld = 1, true
+	standing.Tasks = append(standing.Tasks, workflow.Task{ID: "b", At: 1, State: workflow.TaskRunning,
+		Line: []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester}}})
+	retroStart := func() workflow.State {
+		s := atMerge(5)
+		s.PullRequest = open
+		s.Runs[4] = caseRun("a", 5, workflow.Implementer, 2)
+		return s
+	}
+	atRetro := retroStart()
+	retro := caseReport("s5-retro", workflow.Implementer, 2, "", "review finished", "")
+	retro.Rating, retro.Reason = 4, "fit"
+	held := atMerge(2)
+	held.Implementer = genClaim(workflow.Implementer)
+	held.Rows = append(held.Rows, workflow.Row{Task: "a", Place: 2, Role: workflow.Implementer,
+		Claim: held.Implementer, Commit: "h2", Record: "implementation", Version: 1, Completed: 150})
+	held.Tasks[0].MergeNoticePhase = workflow.Implementing
+	heldFinal := atMerge(6)
+	heldFinal.CloseHeld = true
+	back := workflow.NewBackward(400, workflow.Backward{Task: "a", Role: workflow.Merger,
+		To: workflow.Implementing, ReturnTo: 2, By: genClaim(workflow.Merger), Reason: "redo"})
+	atTesting := atMerge(3)
+	atTesting.Tasks[0].MergeNoticePhase = workflow.Testing
+	failure := caseReport("after-early-merge", workflow.Tester, 1, workflow.VerdictFail, "tests fail", caseFailBody)
+	done := atMerge(6)
+	done.Tasks[0].State, done.Tasks[0].MergeNoticePhase, done.OutOfWorkflow = workflow.TaskDone, workflow.Done, true
+	previous := retroStart()
+	previous.Tasks[0].TakenMerge = key
+	previous.Tasks[0].DepartingPull = workflow.MergeEntryPull{
+		Known: true, Key: workflow.PullRequestKey{Repo: open.Repo, Number: open.Number}, State: open.State,
+	}
+	stacked := atMerge(6)
+	stacked.Tasks[0].DepartingPull.MergedIntoIssueBase = true
+	handed := atMerge(6)
+	handed.Tasks[0].DepartingPull = workflow.MergeEntryPull{}
+	final := atMerge(6)
+	final.Tasks[0].State, final.Tasks[0].TakenMerge = workflow.TaskDone, key
+	witnessOnly := workflow.Task{ID: "b", At: 1, State: workflow.TaskDone, TakenMerge: key,
+		Line: []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester}}}
+	final.Tasks = append(final.Tasks, witnessOnly)
+	noTake := final
+	noTake.Tasks = []workflow.Task{witnessOnly}
+	finalHeld := final
+	finalHeld.CloseHeld = true
+	unnamed := atMerge(6)
+	unnamed.Tasks[0].ID = ""
+	unnamedRecheck := workflow.NewPullRequest(300, workflow.PullRequestEvent{Cause: workflow.CauseMergeRecheck})
+	unnamedDone := unnamed
+	unnamedDone.Tasks = slices.Clone(unnamed.Tasks)
+	unnamedDone.Tasks[0].State, unnamedDone.Tasks[0].TakenMerge = workflow.TaskDone, key
+	finalWithUnfinishedUnnamed := final
+	finalWithUnfinishedUnnamed.Tasks = append(slices.Clone(final.Tasks), unnamed.Tasks[0])
+	finalEvent := workflow.NewPullRequest(300, workflow.PullRequestEvent{Cause: workflow.CauseMergeFinal})
+	for _, c := range []struct {
+		name   string
+		start  workflow.State
+		events []workflow.Event
+		want   workflow.EffectKind
+	}{
+		{"only_the_standing_task_takes", standing, []workflow.Event{event(workflow.CauseMerge, merged),
+			event(workflow.CauseMergeRecheck, merged)}, workflow.EffectTakeMerge},
+		{"the_take_keeps_nonranked_evidence", atRetro, []workflow.Event{workflow.NewReport(300, retro)}, workflow.EffectTakeMerge},
+		{"a_prior_take_does_not_authorize_a_second", previous, []workflow.Event{workflow.NewReport(300, retro),
+			event(workflow.CauseMergeRecheck, open)}, workflow.EffectOweTask},
+		{"a_batch_tells_before_applying_the_gate", held, []workflow.Event{event(workflow.CauseMergeBatch, merged),
+			event(workflow.CauseMergeBatchRound, merged)}, workflow.EffectNotice},
+		{"a_held_final_merge_keeps_its_witness", heldFinal, []workflow.Event{event(workflow.CauseMerge, merged),
+			back}, workflow.EffectTellCloseHolds},
+		{"early_merge_prevents_testing_return", atTesting, []workflow.Event{event(workflow.CauseMerge, merged),
+			workflow.NewReport(400, failure)}, workflow.EffectNotice},
+		{"a_first_merge_at_done_tells_without_moving", done, []workflow.Event{event(workflow.CauseMerge, merged)}, workflow.EffectNotice},
+		{"a_merge_into_the_issue_base_is_not_taken", stacked, []workflow.Event{event(workflow.CauseMergeRecheck, merged)}, ""},
+		{"a_handed_entry_reads_its_row", handed, []workflow.Event{event(workflow.CauseMergeEntry, merged)}, workflow.EffectTakeMerge},
+		{"a_handed_absence_stays_absent", handed, []workflow.Event{event(workflow.CauseMergeEntry, workflow.PullRequest{})}, ""},
+		{"issue_final_uses_a_completed_take", final, []workflow.Event{finalEvent}, workflow.EffectEnterVerifying},
+		{"issue_final_does_not_use_a_witness_alone", noTake, []workflow.Event{finalEvent}, ""},
+		{"issue_final_waits_for_the_close_hold", finalHeld, []workflow.Event{finalEvent}, workflow.EffectMergeWaiting},
+		{"recheck_can_take_the_unnamed_task", unnamed, []workflow.Event{unnamedRecheck}, workflow.EffectTakeMerge},
+		{"issue_final_can_stand_over_the_unnamed_task", unnamedDone, []workflow.Event{finalEvent}, workflow.EffectEnterVerifying},
+		{"unfinished_unnamed_task_holds_issue_final", finalWithUnfinishedUnnamed, []workflow.Event{finalEvent}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			seen := false
+			first := true
+			d, err := compareWithLean(leancopy.Copy, goWorkflow, c.start, c.events,
+				func(_ workflow.State, _ workflow.Event, _ workflow.State, effects []workflow.Effect) {
+					if !first {
+						return
+					}
+					first = false
+					if c.want == "" {
+						seen = len(effects) == 0
+					} else {
+						seen = slices.ContainsFunc(effects, func(f workflow.Effect) bool { return f.Kind == c.want })
+					}
+				})
+			if err != nil || d != nil || !seen {
+				t.Fatalf("control did not agree and exercise the intended effect %q: difference=%v error=%v exercised=%t", c.want, d, err, seen)
 			}
 		})
 	}

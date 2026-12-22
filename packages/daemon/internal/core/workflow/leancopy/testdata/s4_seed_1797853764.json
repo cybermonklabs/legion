@@ -157,7 +157,10 @@
         "ReadComparedKnown": false,
         "PullRepo": "",
         "PullNumber": 0,
-        "Forward": { "From": "", "To": "", "Carries": false }
+        "Forward": { "From": "", "To": "", "Carries": false },
+        "DepartingPull": { "Known": false, "Key": { "Repo": "", "Number": 0 }, "State": "", "MergedIntoIssueBase": false },
+        "TakenMerge": { "Repo": "", "Number": 0 },
+        "MergeNoticePhase": ""
       },
       {
         "ID": "c",
@@ -210,7 +213,10 @@
         "ReadComparedKnown": false,
         "PullRepo": "acme/widgets",
         "PullNumber": 42,
-        "Forward": { "From": "", "To": "", "Carries": false }
+        "Forward": { "From": "", "To": "", "Carries": false },
+        "DepartingPull": { "Known": false, "Key": { "Repo": "", "Number": 0 }, "State": "", "MergedIntoIssueBase": false },
+        "TakenMerge": { "Repo": "", "Number": 0 },
+        "MergeNoticePhase": ""
       },
       {
         "ID": "d",
@@ -275,7 +281,10 @@
         "ReadComparedKnown": false,
         "PullRepo": "o/r",
         "PullNumber": 42,
-        "Forward": { "From": "", "To": "", "Carries": false }
+        "Forward": { "From": "", "To": "", "Carries": false },
+        "DepartingPull": { "Known": false, "Key": { "Repo": "", "Number": 0 }, "State": "", "MergedIntoIssueBase": false },
+        "TakenMerge": { "Repo": "", "Number": 0 },
+        "MergeNoticePhase": ""
       },
       {
         "ID": "s",
@@ -352,7 +361,10 @@
         "ReadComparedKnown": false,
         "PullRepo": "acme/widgets",
         "PullNumber": 42,
-        "Forward": { "From": "", "To": "", "Carries": false }
+        "Forward": { "From": "", "To": "", "Carries": false },
+        "DepartingPull": { "Known": false, "Key": { "Repo": "", "Number": 0 }, "State": "", "MergedIntoIssueBase": false },
+        "TakenMerge": { "Repo": "", "Number": 0 },
+        "MergeNoticePhase": ""
       }
     ],
     "Runs": [
