@@ -48,6 +48,18 @@ def implements (t : Task) : Bool :=
 def stepsPassed (t : Task) : Bool :=
   t.state == TaskPassed || t.state == TaskVerifying || t.state == TaskDone
 
+def merges (t : Task) : Bool :=
+  t.line.any fun step => step.phase == Merging
+
+/-- The last attesting step holds a task short of its merge. -/
+def waitsAtMergeGate (t : Task) : Bool :=
+  t.wait == WaitAttestation && merges t && isStepPlace t t.«at» && !isStepPlace t (t.«at» + 1) &&
+    t.«at» < Int64.ofNat t.line.length
+
+/-- Go's `attestationInputPassed`, which also counts work held by the merge gate. -/
+def inputPassed (t : Task) : Bool :=
+  stepsPassed t || (t.state == TaskRunning && waitsAtMergeGate t)
+
 def isDone (t : Task) : Bool :=
   t.state == TaskVerifying || t.state == TaskDone
 
@@ -99,7 +111,7 @@ def neverReturns (t : Task) : Bool :=
 verifying or done) and its work is not on main (`onMain`, LEGION 2026-12-18 00:51Z; a merge into another issue's branch
 leaves it revocable, spec v105). -/
 def revocable (t : Task) : Bool :=
-  stepsPassed t && !neverReturns t
+  inputPassed t && !neverReturns t
 
 def taskOf (tasks : List Task) (id : String) : Task × Bool :=
   let (i, ok) := taskIndex tasks id
@@ -164,23 +176,61 @@ def attestationTargets (tasks : List Task) (t : Task) : List String :=
   let listed := integrationAttestationTargets tasks t
   if implements t then t.id :: listed else listed
 
+abbrev plannedAttestedInputs (tasks : List Task) (t : Task) (place : Int64) : List String :=
+  let (step, ok) := stepAt t place
+  let (first, last) := attestationWindow t
+  if !ok || !attestationStep step || place < first then []
+  else if last != 0 && place >= last then attestationTargets tasks t
+  else integrationAttestationTargets tasks t
+
 def attestedInputs (s : State) (t : Task) (place : Int64) : List String :=
-  if !s.attests then []
-  else
-    let (step, ok) := stepAt t place
-    let (first, last) := attestationWindow t
-    if !ok || !attestationStep step || place < first then []
-    else if last != 0 && place >= last then attestationTargets s.tasks t
-    else integrationAttestationTargets s.tasks t
+  if !s.attests then [] else plannedAttestedInputs s.tasks t place
+
+/-- Each input still has the read's head and belongs to this attestation. -/
+def auxiliaryInputsCurrent (s : State) (attester : Task) (place : Int64) (read : AuxiliaryRead) : Bool :=
+  let targets := attestedInputs s attester place
+  (read.inputs.getD []).all fun i =>
+    let (t, found) := taskOf s.tasks i.key
+    found && i.head == t.passedHead && targets.contains i.key
+
+/-- The auxiliary arm of the agent-wait check; an ordinary step uses its own claim. -/
+def auxiliaryWaitCurrent (s : State) (w : AgentWaiter) (read : AuxiliaryRead) : Bool :=
+  let (t, found) := taskOf s.tasks w.task
+  let (step, _) := stepAt t w.place
+  w.generation == s.generation && found && isStepPlace t w.place && step.attests &&
+    step.role == w.role && step.claim == w.claim && auxiliaryInputsCurrent s t w.place read &&
+    !s.lingers && !s.outOfWorkflow
+
+/-- Place zero searches the whole task, including open and owed auxiliary runs. -/
+def auxiliaryPending (s : State) (task : String) (place : Int64) : Bool :=
+  s.agentWaiters.any (fun w =>
+    w.task == task && (place == 0 || w.place == place) &&
+      w.start.auxiliaryRead.any (auxiliaryWaitCurrent s w)) ||
+    s.owed.any (fun o => o.auxiliary && o.task == task && (place == 0 || o.place == place)) ||
+    s.openRuns.any (fun r => r.auxiliary && r.generation == s.generation &&
+      r.task == task && (place == 0 || r.place == place))
+
+def taskAttestsInput (tasks : List Task) (t : Task) (id : String) : Bool := Id.run do
+  let mut place : Int64 := 1
+  for _ in t.line do
+    if (plannedAttestedInputs tasks t place).contains id then return true
+    place := place + 1
+  return false
+
+def joinIds (tasks : List Task) (t : Task) : List String :=
+  (t.needs ++ implementationInputs tasks t).filter fun id =>
+    let need := (taskOf tasks id).1
+    !(need.endedUnmerged && stepsPassed need)
 
 def putInput (inputs : List Input) («in» : Input) : List Input :=
   put inputs «in» fun x y => compare x.key y.key
 
 def joinInputs (tasks : List Task) (t : Task) : List Input × Bool := Id.run do
   let mut inputs : List Input := []
-  for id in t.needs ++ implementationInputs tasks t do
+  for id in joinIds tasks t do
     let (need, ok) := taskOf tasks id
-    if !ok || !stepsPassed need || need.passedHead == "" then
+    if !ok || need.passedHead == "" || !stepsPassed need &&
+        (!inputPassed need || !taskAttestsInput tasks t id) then
       return ([], false)
     inputs := putInput inputs { key := id, head := need.passedHead }
     if t.needs.contains id && need.joinedHead != "" && need.joinedHead != need.passedHead then
@@ -206,7 +256,7 @@ def completionInputs (s : State) (t : Task) (place : Int64) : List Input × Bool
       return ([], false)
   for id in attestedInputs s t place do
     let (input, _) := taskOf s.tasks id
-    if input.passedHead == "" || id != t.id && !stepsPassed input then
+    if input.passedHead == "" || id != t.id && !inputPassed input then
       return ([], false)
     inputs := putInput inputs { key := id, head := input.passedHead }
   return (inputs, true)
@@ -233,9 +283,6 @@ def retriesListedInput (s : State) (t : Task) (role : String) : Bool :=
   let (entry, _) := entryRun s.runs t.id t.«at» role
   !(t.attestationTargets.getD []).isEmpty && implements t && !onMain t &&
     (failedInputs s t t.«at» entry.entry).any (fun id => id != t.id)
-
-def merges (t : Task) : Bool :=
-  t.line.any fun step => step.phase == Merging
 
 def completedFallbackAttester (s : State) (t : Task) (first last : Int64) : Bool :=
   if first == 0 || first >= last then false
@@ -847,15 +894,19 @@ pull request merged at that head proves where the branch stood, not what it hold
 def ownHeadCovered (t : Task) : Bool :=
   t.joinedHead != "" && headOf t.joinedInputs ("head:" ++ t.id) == t.joinedHead
 
+/-- The current input head and the matching pass of this attester at this place. -/
+def attestationCovered (s : State) (t : Task) (place : Int64) (id : String) : Bool :=
+  let (input, _) := taskOf s.tasks id
+  let (a, ok) := evidenceOf s.evidence id t.id place
+  ok && input.passedHead != "" && (id == t.id || inputPassed input) &&
+    a.sourceHead == input.passedHead && a.verdict == VerdictPass && a.readHead != ""
+
 def attesterCovered (s : State) (t : Task) : Bool := Id.run do
   let mut p : Int64 := 1
   for _ in t.line do
     if isStepPlace t p then
       for id in attestedInputs s t p do
-        let (input, _) := taskOf s.tasks id
-        let (a, ok) := evidenceOf s.evidence id t.id p
-        if !ok || input.passedHead == "" || id != t.id && !stepsPassed input ||
-            a.sourceHead != input.passedHead || a.verdict != VerdictPass || a.readHead == "" then
+        if !attestationCovered s t p id then
           return false
     p := p + 1
   return true
@@ -1111,12 +1162,6 @@ def issueFinalDecision (st : Stepping) : Stepping :=
 def finishAttested (st : Stepping) : Stepping :=
   let after := finishRounds (st.s.tasks.length + 1) st
   if doneTasks after.s.tasks > doneTasks st.s.tasks then issueFinalDecision after else after
-
-/-- Go's `WaitsAtMergeGate`: `t` waits for attestation at its merge's gate: its line merges, its place is its last step
-with a place of its line after it, and its step waits for attestation. -/
-def waitsAtMergeGate (t : Task) : Bool :=
-  t.wait == WaitAttestation && merges t && isStepPlace t t.«at» && !isStepPlace t (t.«at» + 1) &&
-    t.«at» < Int64.ofNat t.line.length
 
 def doneState (s : State) (t : Task) : TaskState :=
   if s.attests && !merges t then TaskPassed else TaskDone

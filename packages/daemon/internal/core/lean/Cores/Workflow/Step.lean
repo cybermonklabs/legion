@@ -618,7 +618,7 @@ def completeAuxiliary (st : Stepping) (run : Run) (read : AuxiliaryRead) (r : Re
   let inputs := read.inputs.getD []
   if r.commit != read.head || r.read.head != read.head || r.read.task != run.task || r.read.position != run.place ||
       r.read.entry != run.entry || r.read.inputs != inputs then
-    return refuse st 409 "ATTESTATION_STALE_READ" staleReadWords
+    return refuse st 409 "ATTESTATION_STALE_READ" staleReadRemedy
   if r.verdict != VerdictPass && r.verdict != VerdictFail then
     return refuse st 400 "STEP_VERDICT_REQUIRED" "the extra attestation must report pass or fail"
   let ending : StepRecord :=
