@@ -1188,6 +1188,12 @@ function jjDigest(manifest: string): string {
   return row[1];
 }
 
+function jjVersion(manifest: string): string {
+  const row = /\n {2}- name: jj\n(?: {4}.*\n)*? {4}version: ([\w.-]+)\n/.exec(manifest);
+  if (!row) throw new Error("the manifest has no jj row with a version");
+  return row[1];
+}
+
 /** A client run of the fixture checkout's HEAD whose gcloud records its calls in `calls`, answers
  *  with `answers` first, and refuses the run pack's upload, so the run stops after config.json. */
 function jjClient(dir: string, repo: string, calls: string, answers = "") {
@@ -1233,8 +1239,7 @@ test("the client names in the Job's configuration the jj copy of the digest the 
   const manifest = join(repo, ".github/ci-tools.yaml");
   const text = readFileSync(manifest, "utf8");
   const pinned = jjDigest(text);
-  const version = /\n {2}- name: jj\n(?: {4}.*\n)*? {4}version: (\S+)\n/.exec(text)?.[1];
-  expect(version).toBeDefined();
+  const version = jjVersion(text);
   const other = "e".repeat(64);
   writeFileSync(manifest, text.replace(`    digest: ${pinned}\n`, `    digest: ${other}\n`));
   expect(jjDigest(readFileSync(manifest, "utf8"))).toBe(other);
@@ -2266,9 +2271,9 @@ test.each([
   const replay = scenario === "" || scenario === "template-change" || moduleRecovery;
   const unavailable = scenario === "snapshot" || scenario === "modules" ? scenario : "";
   const dir = scratch();
-  const jjContents = "fixture jj\n";
-  const jjSHA = new Bun.CryptoHasher("sha256").update(jjContents).digest("hex");
   const manifest = readFileSync(join(root, ".github/ci-tools.yaml"), "utf8");
+  const jjContents = `#!/bin/sh\n[ "$1" = --version ] || exit 1\nprintf '%s\\n' 'jj ${jjVersion(manifest)}'\n`;
+  const jjSHA = new Bun.CryptoHasher("sha256").update(jjContents).digest("hex");
   const repo = checkout(
     dir,
     moduleRecovery
