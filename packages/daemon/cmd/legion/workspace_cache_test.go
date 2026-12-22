@@ -324,9 +324,8 @@ func cacheGet(t *testing.T, ctx context.Context, url, bearer string) (int, http.
 // credential. With the variable unset it sends the double nothing and /packs is the mux's 404,
 // naming no repository. Either way no line it prints holds a signed address, a V4 parameter, its
 // bearer or the planted ref's contents.
-//
-//nolint:paralleltest // it sets STORAGE_EMULATOR_HOST for the whole process (startPacksCache), which the cache's bucket reads there as Google's clients do.
 func TestWorkspaceInitCacheUsesTheBucketWhenSet(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		bucket bool
@@ -335,6 +334,7 @@ func TestWorkspaceInitCacheUsesTheBucketWhenSet(t *testing.T) {
 		{"with the bucket unset it sends the double nothing and /packs is 404", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			v := newIssueVolume(t).withRemote(t, "main")
 			cache, planted := v.startPacksCache(t, tc.bucket)
 			ctx := testwait.Context(t)

@@ -132,6 +132,20 @@ oci.pull(
         "linux/arm64/v8",
     ],
 )
+
+# The playwright-v1.64.1-noble row: the container //packages/dispatch:e2e_visual runs Playwright in
+# (packages/dispatch/e2e/visual-run.sh), whose fonts, freetype and browser builds draw every pixel
+# of the visual baselines.
+oci.pull(
+    name = "ci_playwright_v1_64_1_noble",
+    digest = "sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64",
+    ],
+)
+
 use_repo(
     oci,
     "ci_busybox",
@@ -149,6 +163,9 @@ use_repo(
     "ci_pgvector_textsearch",
     "ci_pgvector_textsearch_linux_amd64",
     "ci_pgvector_textsearch_linux_arm64",
+    "ci_playwright_v1_64_1_noble",
+    "ci_playwright_v1_64_1_noble_linux_amd64",
+    "ci_playwright_v1_64_1_noble_linux_arm64",
     "ci_redpanda_connect",
     "ci_redpanda_connect_linux_amd64",
     "ci_redpanda_connect_linux_arm64",
@@ -654,6 +671,7 @@ npm_pinned_tarball(
 # root workspace (packages/daemon, packages/envoy, packages/envoy/infra and tools).
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
 go_sdk.from_file(go_work = "//:go.work")
+use_repo(go_sdk, "go_host_compatible_sdk_label")
 
 # The GOPROXY=file:// tree a test's go tool reads (bazel/go/module_proxy.bzl): the modules the
 # go.mod and go.sum files in `srcs` name, downloaded by a build action keyed on those files, in a
@@ -802,6 +820,36 @@ http_archive(
     urls = ["https://github.com/seaweedfs/seaweedfs/releases/download/3.97/linux_arm64.tar.gz"],
 )
 
+# Zig supplies CC for tests that run cgo inside a Bazel test.
+http_archive(
+    name = "zig_linux_amd64",
+    build_file_content = 'exports_files(["zig"])\nfilegroup(name = "lib", srcs = glob(["lib/**"]), visibility = ["//visibility:public"])',
+    sha256 = "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a",
+    strip_prefix = "zig-x86_64-linux-0.17.1",
+    urls = [
+        "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz",
+        "https://pkg.hexops.org/zig/zig-x86_64-linux-0.17.1.tar.xz",
+    ],
+)
+
+http_archive(
+    name = "zig_linux_arm64",
+    build_file_content = 'exports_files(["zig"])\nfilegroup(name = "lib", srcs = glob(["lib/**"]), visibility = ["//visibility:public"])',
+    sha256 = "a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795",
+    strip_prefix = "zig-aarch64-linux-0.17.1",
+    urls = [
+        "https://ziglang.org/download/0.17.1/zig-aarch64-linux-0.17.1.tar.xz",
+        "https://pkg.hexops.org/zig/zig-aarch64-linux-0.17.1.tar.xz",
+    ],
+)
+
+prepush_strace_source = use_repo_rule("//bazel/tools:prepush_strace.bzl", "prepush_strace_source")
+
+prepush_strace_source(
+    name = "prepush_strace_source",
+    pin = "//bazel/tools:prepush-strace/source.json",
+)
+
 chromium = use_extension("//bazel:chromium.bzl", "chromium")
 use_repo(chromium, "playwright_chromium_linux_amd64")
 
@@ -882,6 +930,11 @@ change_base(
     ],
 )
 
+# The move registry test reads the comparison's directory and history facts in the sandbox.
+registry_inputs = use_repo_rule("//tools/moves/registry:inputs.bzl", "registry_inputs")
+
+registry_inputs(name = "registry_inputs")
+
 # The servers //packages/envoy/cmd/dispatch-readme-guard:readme_guard compares below the working
 # tree, picked as the guard picks them and keyed on the change base (LEGION_BASE_SHA, REGISTRY_MODE,
 # REGISTRY_HEAD_SHA and CI_COMPARISON_KIND in Bazel's client environment), each built by a cached
@@ -890,12 +943,24 @@ dispatch_readme_revisions = use_repo_rule("//packages/envoy/cmd/dispatch-readme-
 
 dispatch_readme_revisions(name = "dispatch_readme_revisions")
 
-# tmux, Ubuntu 24.04's build that the runner images install, with the libevent and libutempter it
-# links, without a host apt install (bazel/tools/defs.bzl's tmux tool).
+# Ubuntu 24.04's tmux with its pinned libevent, libtinfo and libutempter packages.
 deb_package(
     name = "tmux",
     executables = {"tmux": "usr/bin/tmux"},
     package = "tmux",
+)
+
+# Git, with its pinned libraries and templates.
+alpine_tools = use_repo_rule("//bazel/tools:alpine_tools.bzl", "alpine_tools")
+
+alpine_tools(
+    name = "alpine_tools_linux_amd64",
+    arch = "x86_64",
+)
+
+alpine_tools(
+    name = "alpine_tools_linux_arm64",
+    arch = "aarch64",
 )
 
 # The commits of the earlier Dispatch builds the two-build tests run beside this tree, as

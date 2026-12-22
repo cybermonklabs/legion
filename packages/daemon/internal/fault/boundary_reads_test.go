@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -259,7 +260,19 @@ func listDaemonInventory() (daemonInventory, error) {
 		return daemonInventory{}, err
 	}
 	inv := daemonInventory{root: filepath.Join(dir, "..", "..")}
-	cmd := exec.Command("go", "list", "-f", "{{.ImportPath}}\t{{.Dir}}\t{{join .Imports \" \"}}", "./...")
+	goPath := "go"
+	if runfiles := os.Getenv("TEST_SRCDIR"); runfiles != "" {
+		prefix := filepath.Clean(runfiles) + string(os.PathSeparator)
+		goPath, err = exec.LookPath(goPath)
+		if err != nil || !strings.HasPrefix(filepath.Clean(goPath), prefix) {
+			return daemonInventory{}, fmt.Errorf("Bazel must provide go from runfiles: resolved %q (%v)", goPath, err)
+		}
+		cc, cgo := os.Getenv("CC"), os.Getenv("CGO_ENABLED")
+		if cgo != "1" || !strings.HasPrefix(filepath.Clean(cc), prefix) {
+			return daemonInventory{}, fmt.Errorf("Bazel must provide the C compiler from runfiles and enable cgo: CC=%q CGO_ENABLED=%q", cc, cgo)
+		}
+	}
+	cmd := exec.Command(goPath, "list", "-f", "{{.ImportPath}}\t{{.Dir}}\t{{join .Imports \" \"}}", "./...")
 	cmd.Dir = inv.root
 	out, err := testgo.Output(cmd)
 	if err != nil {
