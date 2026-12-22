@@ -576,7 +576,8 @@ func readFragmentForRendering(fragment *crdt.YXmlFragment) (*pmdoc.Node, error) 
 // without pmdoc.Read's copy and with neither its layout nor its tree, for a live write's shadow
 // (roomShadow.renderLocked), which compares one rendering of the room with the next and keeps
 // neither's blocks: both are written at their nodes' first choices, so two renderings differ
-// where the trees do.
+// where the trees do, but where a node no markdown spells has its nearest spelling as its first
+// choice, as an inline HTML value `~~~` writes the text `~~~`: those trees store the same bytes.
 func renderFragmentMarkdown(fragment *crdt.YXmlFragment) (string, error) {
 	tree, err := readFragmentForRendering(fragment)
 	if err != nil {
