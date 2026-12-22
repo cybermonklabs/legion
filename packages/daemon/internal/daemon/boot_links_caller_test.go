@@ -29,7 +29,7 @@ func TestTheBootsLinkReadCountsUnderItsOwnKind(t *testing.T) {
 		defer mu.Unlock()
 		kinds[call.Caller]++
 	})
-	githubrest.SetTransport(counter.Transport(nil))
+	githubrest.SetTransport(counter.Transport("", nil))
 	t.Cleanup(func() { githubrest.SetTransport(nil) })
 
 	if rig.w.readLinksAtBoot(t.Context()) == nil {
