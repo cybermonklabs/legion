@@ -1700,9 +1700,7 @@ get a trade out for minutes, such as one whose name lookups stall. While the tok
 the loop's waits are at most half of what is left of it, and at least a second, unless a 503's
 `Retry-After` asks for longer, which wins: read from the moment a failed trade ends, the next trade
 lands in time where the wait the loop takes, such a `Retry-After` included, and a trade the broker
-answers both fit in what the token has left. The client opens each trade's
-connections, the broker's and a person's sign-in issuer's, 20 s ahead of it (`WARM_LEAD_MS`), at
-once for a renewal nearer than that, so the trade finds the names looked up. A trade not answered
+answers both fit in what the token has left. A trade not answered
 within its 30 s is named by how far it got: still reading the identity, its request's body not yet
 read by this machine's runtime, that body read with no response headers back, or answered and still
 being read. So with the broker's default, a long-lived
