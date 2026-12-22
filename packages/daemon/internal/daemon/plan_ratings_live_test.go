@@ -73,8 +73,9 @@ type planRatingsLive struct {
 // four issues of one project: three walk to done and rate their plans, and the fourth walks to
 // its retro, whose completion with no rating is taken, and then to done with no rating. The read
 // by project of the first step lists the three alone: the fourth walks only in the second step.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newStepRecordsLive).
 func TestPlanRatingsLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newStepRecordsLive).
 	l := &planRatingsLive{newStepRecordsLive(t, "scripts/e2e/plan-ratings.sh", 4, "plans-reader")}
 	keys := make([]string, 0, len(l.issues))
 	for _, issue := range l.issues {
