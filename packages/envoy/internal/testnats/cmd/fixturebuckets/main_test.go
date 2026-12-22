@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"io"
 	"net/url"
 	"strings"
 	"testing"
@@ -146,5 +147,18 @@ func TestFixturebucketsReadsItsServersURLFromTheEnvironment(t *testing.T) {
 	}
 	if server := strings.TrimPrefix(uri, "nats://"); !strings.Contains(out.String(), "provisioned the server at "+server+":") {
 		t.Fatalf("fixturebuckets printed %q, want the server FIXTUREBUCKETS_URL names provisioned as %s", out.String(), server)
+	}
+}
+
+type refusedOutput struct{}
+
+func (refusedOutput) Write([]byte) (int, error) {
+	return 0, io.ErrClosedPipe
+}
+
+func TestFixturebucketsReportsOutputItCannotWrite(t *testing.T) {
+	_, uri := testnats.Start(t)
+	if err := run([]string{"-url", uri}, refusedOutput{}); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("provision with refused output: got %v, want %v", err, io.ErrClosedPipe)
 	}
 }
