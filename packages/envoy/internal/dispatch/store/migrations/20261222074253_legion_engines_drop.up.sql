@@ -3,14 +3,15 @@
 --
 -- Dispatch's board, Delivery and Pipeline numbers come from the event store's views, and the
 -- release before this one deleted the engines that wrote these tables: the Legion facts consumer
--- (issue_facts, issue_facts_cursor, issue_facts_computed and issue_filings). That release also
--- stopped writing legion_observations: the Legion state intake upserts legion_current itself, one
--- row per field with the moment its value changed (legion_current.changed_at, 20261222063004), so
--- no build that serves beside this migration inserts into legion_observations, and its trigger
+-- (issue_facts, issue_facts_cursor, issue_facts_computed and issue_filings). In that release the
+-- Legion state intake also upserts legion_current itself, one row per field with the moment its
+-- value changed (legion_current.changed_at, 20261222063004), and appends each row it moved to
+-- legion_observations after that, for the history's last readers; so the trigger
 -- legion_observations_current, which upserted legion_current from each insert (20261117022936,
--- 20261222063004), has nothing left to do. No statement of the release before this one reads or
--- writes the four facts tables, and that release is the oldest one that may serve beside this
--- migration during the roll (store README, "Rolling releases").
+-- 20261222063004), finds each such row already held and has nothing left to do. No statement of
+-- the release before this one reads or writes the four facts tables, and that release is the
+-- oldest one that may serve beside this migration during the roll (store README, "Rolling
+-- releases").
 --
 -- Dropped, with every row they hold, their indexes and their triggers:
 --   issue_facts            (20261117100000, 20261128041128) and its row trigger issue_facts_changed
@@ -22,9 +23,9 @@
 --                          (20261117100019). The function is dropped after it.
 -- And the trigger legion_observations_current on legion_observations, then its function.
 --
--- Kept: legion_observations itself. The release before this one still serves
--- GET /api/v{1,2}/projects/{key}/legion/observations, which reads it, during this migration's roll;
--- the release after this one drops it. Kept too: delivery_changes_pending and its functions
+-- Kept: legion_observations itself. The intake still appends to it for its two readers, GET
+-- /api/v{1,2}/projects/{key}/legion/observations and legion.ChildStartHistory; it is dropped once
+-- both read another source and a release has stopped writing it. Kept too: delivery_changes_pending and its functions
 -- delivery_change_log_pending and delivery_changes_drain (20261117100001). Their only writers were
 -- the two triggers dropped here, so no row is added to the outbox from this migration on; the rows
 -- it holds stay until a later change clears them.
@@ -39,7 +40,7 @@
 -- migration's commit. The drops read no row and rewrite nothing, so the locks are held for the
 -- catalog changes alone, but each waits behind every read of its table in flight, within
 -- pgmigrate.LockTimeout. Nothing is restored on a rollback: the release before this one reads none
--- of the dropped tables and inserts no row into legion_observations. Each table drop says so to
+-- of the dropped tables and writes legion_current itself. Each table drop says so to
 -- Squawk beside it, and so does each function drop: no build from the release before calls them.
 drop trigger legion_observations_current on legion_observations;
 -- squawk-ignore ban-drop-function
