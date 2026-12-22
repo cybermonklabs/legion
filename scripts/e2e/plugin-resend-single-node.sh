@@ -401,7 +401,9 @@ make_profiles() {
   install_pair b0 "$src_dir"
   # The PR 1 control: readTaskOf, the plugin's one read of claims/task, answers nothing without
   # asking, so the plugin never asks for its task (every reader of the answer sees a failed read).
-  cp -a "$src_dir" "$work/src-noask"
+  # The tree with its installed dependencies is gigabytes of small files: a reflink copy shares
+  # their blocks (each write after it is the copy's own), where the filesystem has reflinks.
+  cp -a --reflink=auto "$src_dir" "$work/src-noask"
   export_tree "$b2_tree"
   install_pair b2 "$src_dir"
   python3 - "$work/src-noask/packages/pi-shared/src/phase-reminder.ts" <<'EOF' || fail "the no-ask control could not be planted"
