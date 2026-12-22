@@ -1,4 +1,4 @@
-kind: Changed
+kind: Removed
 body: |-
     `//packages/envoy/internal/cipher/proxyrules:airlock_model`, the airlock model's Lean build test,
     is deleted: `//packages/envoy/internal/cipher/proxyrules:formal_model_airlock` already runs the
