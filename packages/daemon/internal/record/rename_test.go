@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
 // renameFixture records issue key of project on repo, with pull request number on prRepo and
@@ -615,6 +617,67 @@ func TestRenameIssueRepositoryMergesOnlyTheCollidingPullRequestAndFollowsTheLink
 		must(t, err)
 		if !reflect.DeepEqual(repos, []string{to, "", "acme/gadgets", to}) {
 			t.Fatalf("the repo of each outbox row after the rename = %q, want both reads of the old name updated", repos)
+		}
+	})
+}
+
+func TestRenameCensusIncludesStoredTaskWorkAndOpenedForPullRequests(t *testing.T) {
+	t.Parallel()
+	ctx, records := t.Context(), NewStore()
+	st := migratedStore(t)
+	const from, to = "acme/old", "acme/new"
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, key := range []string{"LEGION-1", "LEGION-2", "OTHER-1"} {
+			issue := issueFixture(key)
+			issue.Repo, issue.GitHubRepo = to, to
+			if key != "LEGION-2" {
+				issue.OpenedFor = plan.MustParsePullRequest("ACME/Old#7")
+			}
+			if key == "OTHER-1" {
+				issue.Project = "OTHER"
+			}
+			must(t, writeIssue(ctx, tx, records, issue))
+		}
+		for _, tc := range []struct {
+			key        string
+			generation uint64
+		}{{"LEGION-2", 1}, {"LEGION-3", 0}, {"OTHER-1", 1}} {
+			task := PlanTask{Issue: tc.key, Generation: tc.generation, Task: "dependency", State: TaskWaiting,
+				PullRequest: plan.MustParsePullRequest("ACME/Old#8")}
+			must(t, records.PutPlan(ctx, tx, PlanVersion{Issue: tc.key, Generation: tc.generation,
+				Source: PlanSourceDefault, GivenAt: time.Now()}, []PlanTask{task}, nil))
+			if tc.key == "LEGION-2" {
+				must(t, BindTaskPullRequest(ctx, tx, task, "deps/update", "head-8"))
+			}
+		}
+		candidates, err := RenameCandidates(ctx, tx, "LEGION", from, nil)
+		must(t, err)
+		want := []RenameCandidate{
+			{Issue: "LEGION-1", Rows: map[RenameTable]int{RenameTableIssues: 1}},
+			{Issue: "LEGION-2", Rows: map[RenameTable]int{RenameTable("plan_tasks"): 1}},
+			{Issue: "LEGION-3", Rows: map[RenameTable]int{RenameTable("plan_tasks"): 1}},
+		}
+		if !reflect.DeepEqual(candidates, want) {
+			t.Errorf("candidates = %+v, want %+v: binding-only rows must count as left", candidates, want)
+		}
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, key := range []string{"LEGION-1", "LEGION-2", "LEGION-3"} {
+			_, err := RenameIssueRepository(ctx, tx, key, from, to)
+			must(t, err)
+		}
+		left, err := RenameCandidates(ctx, tx, "LEGION", from, nil)
+		must(t, err)
+		if len(left) != 0 {
+			t.Errorf("candidates after rename = %+v, want none", left)
+		}
+		if got, want := rowsText(t, tx, `select key || ' ' || opened_for_repo || '#' || opened_for_number
+			from issues where opened_for_repo <> '' order by key`), []string{"LEGION-1 acme/new#7", "OTHER-1 ACME/Old#7"}; !reflect.DeepEqual(got, want) {
+			t.Errorf("opened-for pull requests = %q, want %q", got, want)
+		}
+		if got, want := rowsText(t, tx, `select issue || ' ' || work_repo || '#' || work_number || ' ' || branch || ' ' || passed_head
+			from plan_tasks order by issue`), []string{"LEGION-2 acme/new#8 deps/update head-8", "LEGION-3 acme/new#8  ", "OTHER-1 ACME/Old#8  "}; !reflect.DeepEqual(got, want) {
+			t.Errorf("task bindings = %q, want %q", got, want)
 		}
 	})
 }
