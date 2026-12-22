@@ -107,6 +107,12 @@ func (f inFixture) BeginHolding(ctx context.Context, _ pgx.TxOptions, _ ...store
 	return f.Begin(ctx)
 }
 
+// WaitForRefusedTry waits for nothing: the fixture's drains run alone in its transaction, where no
+// other transaction holds a row their tries take.
+func (f inFixture) WaitForRefusedTry(context.Context, error) (bool, error) {
+	return false, nil
+}
+
 // execAll runs each statement with args, as a build's index of a text runs them at the database.
 func execAll(t *testing.T, tx pgx.Tx, args []any, statements ...string) {
 	t.Helper()

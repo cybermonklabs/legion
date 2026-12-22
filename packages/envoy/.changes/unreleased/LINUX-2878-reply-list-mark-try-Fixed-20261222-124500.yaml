@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A write that changes the text a reply shows of a comment's or an ask's block no longer waits
+  inside its transaction for the watermark row of the reply's comment list, which another writer of
+  that list holds to its commit. The block index's reconciliation and re-index, the boot's and the
+  decisions step's restorations, and the comment, ask, document and approval routes try the row:
+  a held row rolls the write back, and the write waits for the row with no transaction open and
+  writes again. A document's settlement holds the rows of the lists its asks' replies are in before
+  its transaction begins.
+time: 2026-12-22T12:45:00Z
+custom:
+    Issue: LINUX-2878

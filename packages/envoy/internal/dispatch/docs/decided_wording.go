@@ -148,8 +148,12 @@ const decidedWordingRollbackTimeout = 5 * time.Second
 // from a read on the pool of the projects it restores asks of (decidedWordingProjects), so no
 // transaction stays open while it waits for them; the transaction's own takes of them are then
 // granted at once. If the transaction finds a project its hold missed, it rolls back and reads
-// fresh holds (store.ErrHoldStale). These retries have no attempt cap; only ctx ends them. The
-// documents it leaves owed are marked after every copy lock.
+// fresh holds (store.ErrHoldStale). The mark of the comment lists replying to a restored ask's
+// parts is a try (refs.ItemIndexing.Queue): where another transaction holds a list's watermark row
+// the write phase is refused, the attempt rolls back, and the restoration waits for that row
+// outside any transaction (store.Pool.WaitForRefusedTry) before it restores again. These retries
+// have no attempt cap; only ctx ends them. The documents it leaves owed are marked after every copy
+// lock.
 func (s *Service) RestoreDecidedWordings(ctx context.Context) (restored, copies int, err error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	for {
@@ -157,6 +161,15 @@ func (s *Service) RestoreDecidedWordings(ctx context.Context) (restored, copies 
 			return 0, 0, err
 		}
 		restored, copies, err := s.restoreDecidedWordingsOnce(ctx)
+		if errors.Is(err, store.ErrRowsBusy) {
+			refused, waitErr := s.store.Pool.WaitForRefusedTry(ctx, err)
+			if waitErr != nil {
+				return 0, 0, waitErr
+			}
+			if refused {
+				continue
+			}
+		}
 		if !errors.Is(err, store.ErrHoldStale) {
 			return restored, copies, err
 		}

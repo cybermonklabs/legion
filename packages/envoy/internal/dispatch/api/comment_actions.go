@@ -261,8 +261,7 @@ func (s *server) reopenCommentPrepared(w http.ResponseWriter, r *http.Request, a
 		return
 	}
 	if err := ledger.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return s.documentWriteError(w, r, err)
 	}
 	s.publish(r.Context(), *event)
 	WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
@@ -326,9 +325,9 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 }
 
 // editCommentPrepared is editCommentAs' transaction (docs.WithPrepared): it answers the edit
-// itself, whatever it answers, and returns nil, except where the preparation was stale
-// (docs.ErrPreparationStale), which it returns having answered nothing and rolled back, for
-// WithPrepared to run it again.
+// itself, whatever it answers, and returns nil, except where the preparation was stale or a try of
+// its writes was refused (documentWriteRetry), which it returns having answered nothing and rolled
+// back, for WithPrepared to run it again.
 func (s *server) editCommentPrepared(w http.ResponseWriter, r *http.Request, actor model.Actor, input editCommentInput, match *ifMatch) (stale error) {
 	// An edit stores line feeds alone, as a comment's creation does (writeComment): the
 	// display read ends a line at a carriage return too, but a body that holds one draws
@@ -473,8 +472,7 @@ func (s *server) editCommentPrepared(w http.ResponseWriter, r *http.Request, act
 			written, err = readCommentBody(ctx, tx, comment.ID)
 			return err
 		}); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+			return s.documentWriteError(w, r, err)
 		}
 		s.publish(r.Context(), *event)
 		s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
@@ -496,8 +494,7 @@ func (s *server) editCommentPrepared(w http.ResponseWriter, r *http.Request, act
 		return
 	}
 	if err := ledger.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return s.documentWriteError(w, r, err)
 	}
 	s.publish(r.Context(), *event)
 	s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
@@ -767,8 +764,7 @@ func (s *server) commentActionIn(w http.ResponseWriter, r *http.Request, actor m
 					}
 				}
 				if err := ledger.Commit(r.Context()); err != nil {
-					s.writeHandlerError(w, r, err)
-					return
+					return s.documentWriteError(w, r, err)
 				}
 				if orphaned != nil {
 					s.publish(r.Context(), *orphaned)
@@ -888,8 +884,7 @@ func (s *server) commentActionIn(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	if err := ledger.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return s.documentWriteError(w, r, err)
 	}
 	s.publish(r.Context(), appendedEvents(events...)...)
 	if action == "accept" {

@@ -16,12 +16,34 @@ import (
 
 // Pool is the part of the Dispatch connection pool a rebuild uses. BeginHolding is
 // store.Pool.BeginHolding, which a drain that reads a source under its owner's lock begins on
-// (BeginUnderSourceOwner).
+// (BeginUnderSourceOwner), and WaitForRefusedTry is store.Pool.WaitForRefusedTry, which a write
+// whose try was refused waits on before it writes again (writeAgainAfterRefusal).
 type Pool interface {
 	store.Queryer
 	Begin(ctx context.Context) (pgx.Tx, error)
 	BeginHolding(ctx context.Context, options pgx.TxOptions, steps ...store.HoldStep) (pgx.Tx, error)
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+	WaitForRefusedTry(ctx context.Context, err error) (bool, error)
+}
+
+// writeAgainAfterRefusal runs once, a transaction that rolls back on any error, and runs it again
+// each time a try of its write phase was refused (store.ErrRowsBusy carrying the try: the mark of
+// a reply's list, queueReplyListsRaise), once the refused lock has been waited for outside any
+// transaction (store.Pool.WaitForRefusedTry).
+func writeAgainAfterRefusal(ctx context.Context, pool Pool, once func() (bool, error)) (bool, error) {
+	for {
+		wrote, err := once()
+		if !errors.Is(err, store.ErrRowsBusy) {
+			return wrote, err
+		}
+		refused, waitErr := pool.WaitForRefusedTry(ctx, err)
+		if waitErr != nil {
+			return false, waitErr
+		}
+		if !refused {
+			return false, err
+		}
+	}
 }
 
 // Rebuild counts what RebuildAll reconciled.
@@ -820,7 +842,7 @@ func QueueSettleOwed(b *store.WriteBatch, source Owed) {
 // source that is gone has its edges deleted with its owed row, and its blocks and an ask's
 // parts are indexed with its text (planReindex).
 func ReindexOwed(ctx context.Context, pool Pool, source Owed, origins text.Origins) (bool, error) {
-	return reindexOwedOnce(ctx, pool, source, origins)
+	return writeAgainAfterRefusal(ctx, pool, func() (bool, error) { return reindexOwedOnce(ctx, pool, source, origins) })
 }
 
 // reindexOwedOnce is ReindexOwed's transaction.
@@ -986,7 +1008,7 @@ func (p reindexPlan) queue(b *store.WriteBatch) {
 // takes in a later tick. One that loses its `#id` between them is left alone by the locked read,
 // which is what the write that removed it already indexed.
 func ReindexScopeSource(ctx context.Context, pool Pool, kind, id string, origins text.Origins) (bool, error) {
-	return reindexScopeSourceOnce(ctx, pool, kind, id, origins)
+	return writeAgainAfterRefusal(ctx, pool, func() (bool, error) { return reindexScopeSourceOnce(ctx, pool, kind, id, origins) })
 }
 
 // reindexScopeSourceOnce is ReindexScopeSource's transaction.

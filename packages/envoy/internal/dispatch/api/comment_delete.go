@@ -58,8 +58,11 @@ func (s *server) deleteComment(w http.ResponseWriter, r *http.Request) {
 // locked without the closed refusal, then the author and a post already deleted. It answers the
 // comment as the delete leaves it, or the refusal. A delete whose write found one of the comment's
 // windows held (clearDeletedPostBody, store.ErrRowsBusy) rolled back and answered nothing, and it
-// deletes again, its hold waiting for the windows before it begins (refs.OwnerWindowsHold); each
-// such rewrite logs rowsHeldRewrite, with writer comment-delete and the comment's id as owner.
+// deletes again, its hold waiting for the windows before it begins (refs.OwnerWindowsHold). A
+// delete whose write met a try refused (the mark of a reply's comment list) rolled back the same
+// way, and the refused lock is waited for outside any transaction (store.Pool.WaitForRefusedTry)
+// before it deletes again. Each such rewrite logs rowsHeldRewrite, with writer comment-delete and
+// the comment's id as owner.
 func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
 	for {
 		err := s.withPreparedWrite(r.Context(), nil, func(ctx context.Context) error {
@@ -67,6 +70,10 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		})
 		if errors.Is(err, store.ErrRowsBusy) {
 			s.log().Info(rowsHeldRewrite, "writer", "comment-delete", "owner", r.PathValue("id"), "error", err)
+			if _, waitErr := s.deps.Store.Pool.WaitForRefusedTry(r.Context(), err); waitErr != nil {
+				s.writeHandlerError(w, r, waitErr)
+				return
+			}
 			continue
 		}
 		if err != nil {

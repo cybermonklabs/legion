@@ -60,7 +60,10 @@ type lastStatement struct {
 // statements, it would take those rows between two of them, before the batch had taken every
 // lock its other statements take, and the batch and a writer holding one of those later rows
 // could each wait on the other. Sent last, it takes them after every other lock of the batch, in
-// the one order its build gives.
+// the one order its build gives. It is sent as a try (QueueTry): a writer that holds no lock this
+// batch's transaction holds can hold such a row to its commit, so a row held ends Send with
+// ErrRowsBusy, and the caller rolls back, waits for it outside (Pool.WaitForRefusedTry) and
+// writes again.
 func (b *WriteBatch) QueueLast(key string, value any, build func(values []any) (what, sql string, args []any)) {
 	for _, last := range b.last {
 		if last.key == key {
@@ -274,7 +277,7 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 	b.last = nil
 	for _, statement := range last {
 		what, sql, args := statement.build(statement.values)
-		b.Queue(what, sql, args...)
+		b.QueueTry(what, sql, args...)
 	}
 	if b.batch.Len() == 0 {
 		return nil

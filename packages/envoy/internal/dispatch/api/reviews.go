@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -545,8 +546,9 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 }
 
 // recordReviewAttempt is one transaction of recordReview. It answers the request, or, where an
-// approval found the lock of a root's list of terms held (documentWriteRetry), returns that error
-// without answering once it has rolled back and discarded its ledger.
+// approval found the lock of a root's list of terms held or a try of its writes was refused
+// (documentWriteRetry), returns that error without answering once it has rolled back and
+// discarded its ledger.
 func (s *server) recordReviewAttempt(
 	w http.ResponseWriter, r *http.Request, actor model.Actor, state string, reason *string, readVersion *int,
 ) (retry error) {
@@ -639,8 +641,7 @@ func (s *server) recordReviewAttempt(
 	}
 	appended = append(appended, reviewEvents...)
 	if err := ledger.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return s.documentWriteError(w, r, err)
 	}
 	s.publish(r.Context(), appendedEvents(appended...)...)
 	// The reason the review gave, which every read of the document's reviews is shown
@@ -762,9 +763,27 @@ func (s *server) requestArtifactApproval(w http.ResponseWriter, r *http.Request)
 // for one that stood, and the answer as /api/v1 writes it, for the route to write in the shape of
 // its version; readBack reads on the write's transaction, before it commits, what the /api/v2 route
 // answers of the request's ask. A request it refuses it answers itself, and reports answered
-// false.
-func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input approvalRequestInput, readBack askReadBack) (
-	status int, answer approvalRequestResponse, answered bool,
+// false. An attempt whose write phase met a try refused (store.ErrRowsBusy carrying it: the mark of
+// a reply's comment list where the renewal rewords the request) has rolled back and answered
+// nothing, and the refused lock is waited for outside any transaction
+// (store.Pool.WaitForRefusedTry) before the request is written again (requestApprovalOnce).
+func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input approvalRequestInput, readBack askReadBack) (int, approvalRequestResponse, bool) {
+	for {
+		status, answer, answered, refused := s.requestApprovalOnce(w, r, input, readBack)
+		if refused == nil {
+			return status, answer, answered
+		}
+		if _, err := s.deps.Store.Pool.WaitForRefusedTry(r.Context(), refused); err != nil {
+			s.writeHandlerError(w, r, err)
+			return 0, approvalRequestResponse{}, false
+		}
+	}
+}
+
+// requestApprovalOnce is one transaction of requestApproval. It answers the request, or returns the
+// refusal of a try of its write phase (refused) once it has rolled back, having answered nothing.
+func (s *server) requestApprovalOnce(w http.ResponseWriter, r *http.Request, input approvalRequestInput, readBack askReadBack) (
+	status int, answer approvalRequestResponse, answered bool, refused error,
 ) {
 	// A summary is trimmed and must hold text, so "" below means the request named none. It
 	// becomes part of the request's question, which every reader is shown as the tree the server
@@ -896,7 +915,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		return http.StatusOK, approvalRequestResponse{Ask: nil, ArtifactID: artifact.ID, Version: version,
 			Approval:       newArtifactApprovalRead(*artifact.Approval, trees),
 			Coverage:       coverage,
-			CoverageUnread: coverageUnread}, true
+			CoverageUnread: coverageUnread}, true, nil
 	}
 	// The open request is found by any document this one names, not by the named document
 	// alone: a request already open over the issue's Verification document is renewed to cover
@@ -968,6 +987,9 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	// A /api/v2 route reads its answer between the write phase, which writes the request it
 	// reads, and the commit (askReadBack).
 	if err := readBack.commit(r.Context(), ledger, ask.ID); err != nil {
+		if errors.Is(err, store.ErrRowsBusy) {
+			return 0, approvalRequestResponse{}, false, err
+		}
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -1005,7 +1027,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		Approval:       newArtifactApprovalRead(approval, trees),
 		Coverage:       coverage,
 		CoverageUnread: coverageUnread,
-		SpecForm:       form.summary(artifact.ID)}, true
+		SpecForm:       form.summary(artifact.ID)}, true, nil
 }
 
 // approvalAfterRequest is the document's approval as this request's writes leave it: the approval

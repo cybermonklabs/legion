@@ -1333,8 +1333,7 @@ func (s *server) writeCommentPrepared(w http.ResponseWriter, r *http.Request, ow
 		}
 	}
 	if err := ledger.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return s.documentWriteError(w, r, err)
 	}
 	s.publish(r.Context(), appendedEvents(events...)...)
 	// Publishing stores the event's body tree. Store the full body only if the event cut it.

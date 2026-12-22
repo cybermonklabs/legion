@@ -986,11 +986,15 @@ func (d *preparedDocument) dropStored() {
 // WithPrepared runs one document-mutation transaction at a time. The attempt owns its transaction
 // and must roll back and return ErrPreparationStale without answering or publishing. Preparation
 // and discovery are then repeated outside its locks, with no attempt cap or new client refusal.
-// Other preparation failures are reported by the existing document operation, after its guards.
-// What a preparation read, and its admission, go when the transaction it served ends
-// (Ledger.endPreparation), and whatever is left when attempt returns. A caller already holding a
-// transaction or pooled connection gets no preparation admission. Discovery is kept across
-// stale-input attempts, and the preparation is released before any other error is returned.
+// An attempt whose write phase met a try refused (store.ErrRowsBusy carrying it: the mark of a
+// reply's comment list, refs.queueReplyListsRaise) returns that error the same way, and the
+// refused lock is waited for outside any transaction (store.Pool.WaitForRefusedTry) before the
+// attempt runs again. Other preparation failures are reported by the existing document operation,
+// after its guards. What a preparation read, and its admission, go when the transaction it served
+// ends (Ledger.endPreparation), and whatever is left when attempt returns. A caller already holding
+// a transaction or pooled connection gets no preparation admission, and an error of its attempt is
+// its own to answer. Discovery is kept across stale-input attempts, and the preparation is released
+// before any other error is returned.
 func (s *Service) WithPrepared(ctx context.Context, artifactIDs []string, attempt func(context.Context) error) error {
 	prepared, err := s.prepare(ctx, artifactIDs)
 	if err != nil {
@@ -999,6 +1003,16 @@ func (s *Service) WithPrepared(ctx context.Context, artifactIDs []string, attemp
 	defer prepared.Release()
 	for {
 		err := attempt(prepared.Context(ctx))
+		if errors.Is(err, store.ErrRowsBusy) && prepared.active() {
+			refused, waitErr := s.store.Pool.WaitForRefusedTry(ctx, err)
+			if waitErr != nil {
+				return waitErr
+			}
+			if refused {
+				s.log().Debug("dispatch: a try of a transaction's writes was refused; it writes again once the lock is free", "error", err)
+				continue
+			}
+		}
 		if !errors.Is(err, ErrPreparationStale) || !prepared.active() {
 			return err
 		}

@@ -261,7 +261,7 @@ func TestCommentAttemptWritersWaitForTheirListsOwnerOutsideTheirTransactions(t *
 // its update to its commit, and its list's watermark row at its commit. Here a transaction holds
 // one of those rows past storetest.HeldWaitSpan with no owner lock, while each writer of
 // commentAttemptWriters runs on a backend of its own: each waits for the row on its wait statement
-// (commentAttemptWait, commentWatermarkWait) with no transaction of its own older than
+// (commentAttemptWait, store.CommentWatermarkWait) with no transaction of its own older than
 // storetest.HeldWaitTransactionBound, and once the row is let go writes the attempt, holding the
 // list's owner, in another virtualtransaction than its waits.
 func TestCommentAttemptWritersWaitForAnOwnerlessSendersRowsOutsideTheirTransactions(t *testing.T) {
@@ -277,7 +277,7 @@ func TestCommentAttemptWritersWaitForAnOwnerlessSendersRowsOutsideTheirTransacti
 				return err
 			}
 		}},
-		{"watermark row", commentWatermarkWait, func(rig commentAttemptRig) func(context.Context, pgx.Tx) error {
+		{"watermark row", store.CommentWatermarkWait, func(rig commentAttemptRig) func(context.Context, pgx.Tx) error {
 			return func(ctx context.Context, tx pgx.Tx) error {
 				_, err := tx.Exec(ctx, `select 1 from comment_watermarks where issue_key = $1 for update`, rig.issue)
 				return err
@@ -325,9 +325,10 @@ func (r commentAttemptRig) dropWatermark(t *testing.T) {
 // its commit. A mention sender that holds no owner lock can hold that insert uncommitted, and every
 // other insert of the row waits for it. Here a transaction holds such an insert past
 // storetest.HeldWaitSpan while each writer of commentAttemptWriters runs on a backend of its own:
-// each waits for it where it makes the row before its transaction (commentWatermarkMade), with no
-// transaction of its own older than storetest.HeldWaitTransactionBound, and once the insert is let
-// go writes the attempt, holding the list's owner, in another virtualtransaction than its waits.
+// each waits for it where it makes the row before its transaction (store.CommentWatermarkMade),
+// with no transaction of its own older than storetest.HeldWaitTransactionBound, and once the
+// insert is let go writes the attempt, holding the list's owner, in another virtualtransaction
+// than its waits.
 func TestCommentAttemptWritersWaitForAnOwnerlessSendersInsertOfTheirListsWatermarkOutsideTheirTransactions(t *testing.T) {
 	// Not parallel: every row checks HeldWaitTransactionBound over a hold longer than 5 s.
 	for _, row := range commentAttemptWriters {
@@ -340,10 +341,10 @@ func TestCommentAttemptWritersWaitForAnOwnerlessSendersInsertOfTheirListsWaterma
 					_, err := tx.Exec(ctx, `insert into comment_watermarks (issue_key, seq) values ($1, 1)`, rig.issue)
 					return err
 				},
-				Statement: commentWatermarkMade,
+				Statement: store.CommentWatermarkMade,
 			}.Under(storetest.OwnerWitnessKey(t, rig.database, store.IssueOwner(rig.issue))).Writing("comment_deliveries")
 			wrote, samples := storetest.HoldPastTries(t, rig.database, pid, lock, func() bool { return row.write(t, context.Background(), call, rig) })
-			samples.RequireOutside(t, commentWatermarkMade)
+			samples.RequireOutside(t, store.CommentWatermarkMade)
 			if !wrote {
 				t.Fatal("the writer answered that it wrote nothing once the insert was let go")
 			}
@@ -468,10 +469,10 @@ func invocationName(prefix, boot string) *regexp.Regexp {
 // from another caller's of the same owner hold on a pooled connection; without the hooks neither
 // shows anything but the connection's own name, which is back once the write ends. Here a
 // transaction with no owner lock holds, in turn, each thing the hold waits for: the list's owner
-// lock (the owner hold), its watermark row (a row wait, commentWatermarkWait) and, where the list
-// has no such row, an uncommitted insert of it (commentWatermarkMade). The writer's backend is read
-// while it queues behind the holder, and again inside its transaction, just before its COMMIT
-// (store.WithBeforeCommit).
+// lock (the owner hold), its watermark row (a row wait, store.CommentWatermarkWait) and, where the
+// list has no such row, an uncommitted insert of it (store.CommentWatermarkMade). The writer's
+// backend is read while it queues behind the holder, and again inside its transaction, just before
+// its COMMIT (store.WithBeforeCommit).
 func TestCommentAttemptWritersNameTheirWaitsAndTransactionsOnlyUnderTestHooks(t *testing.T) {
 	t.Parallel()
 	const ownName = "comment-attempt-connection"

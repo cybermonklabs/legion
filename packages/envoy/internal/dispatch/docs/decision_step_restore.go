@@ -237,6 +237,12 @@ func (s *DecisionStep) restoreIssue(ctx context.Context, issue string, work []gr
 		}
 		waited, waitErr := s.documents.waitForBusyCarry(ctx, err)
 		if !waited {
+			// A try of the write the restore runs at once refused (store.ErrRowsBusy: the mark of a
+			// reply's comment list) rolled the attempt back too; the refused lock is waited for
+			// outside any transaction before the restore is made again.
+			waited, waitErr = s.database.Pool.WaitForRefusedTry(ctx, err)
+		}
+		if !waited {
 			return result, err
 		}
 		if waitErr == nil {
