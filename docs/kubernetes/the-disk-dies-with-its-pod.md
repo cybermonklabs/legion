@@ -268,14 +268,16 @@ A daemon of an earlier release that sends that frame still sends it to a shim of
 A `legion-v20.14.0` daemon then replaces the pod once every role it asked has answered and no turn runs, or at the round's bound, and it asks no role a second time: it reads no activity report.
 A daemon before `legion-v20.14.0` replaces the pod on its workers' answers, asking once more a worker whose standing answer was a turn's end.
 
-Before every replacement a round makes, the daemon reads the issue's workspace (R7 of #5285, `readPodWorkspace`): through the role whose process the pod is replaced through (`runtime.WorkspaceWorkReader`, the shim's `workspace-work` frame), and, where no role process runs in the pod (a replacement by issue, one a launch makes as the round's own, or one through a claim whose launch waits on the round's pod), through the pod's launcher (`runtime.PodWorkspaceReader`).
+Before every replacement a round makes, the daemon reads the issue's workspace (R7 of #5285, `readPodWorkspace`):
+through the role whose process the pod is replaced through (`runtime.WorkspaceWorkReader`, the shim's `workspace-work` frame), and, where no role process runs in the pod (a replacement by issue, one a launch makes as the round's own, or one through a claim whose launch waits on the round's pod), through the pod's launcher (`runtime.PodWorkspaceReader`).
 For a legacy or unrecorded-contract reviewer, a clean shim answer also requires the launcher's supplemental read described under [Contract discipline](contract-discipline.md#contract-discipline).
 No read goes through a claim whose launch waits on the round's pod, since that claim runs no process there ([The daemon's own Dispatch credential](the-daemons-own-dispatch-credential-dispatch_token_broker.md#the-daemons-own-dispatch-credential-dispatch_token_broker)).
 The read's moment is taken before the claims the replacement rests on are read, and the replacement's last word under the pod's launch turn refuses it where a role of the issue started a turn after that moment.
 The read counts as work a commit under a workspace's working copy, a local bookmark, a local tag or a side head the clone made that no branch or tag on `origin` holds, and a change in the working copy (`workspace.ReadWork`, `internal/workspace/work.go`).
 An empty commit with no description is no work, so the empty working copies that every issue pod's clone keeps count for nothing.
 A side head the clone made is a visible head no working copy and no bookmark reaches that `origin`'s branches and tags did not reach at the jj operation that made it, such as a role's change it left with `jj new <base>`.
-An otherwise-unreferenced commit that an origin fetch left visible is no work: the clone keeps unreachable commits (`git.abandon-unreachable-commits = false`), so after a role's `jj git fetch` the old commits of a branch `origin` rewrote or deleted stay visible with no bookmark, and `origin` held each of them when the fetch brought it in.
+An otherwise-unreferenced commit that an origin fetch left visible is no work:
+the clone keeps unreachable commits (`git.abandon-unreachable-commits = false`), so after a role's `jj git fetch` the old commits of a branch `origin` rewrote or deleted stay visible with no bookmark, and `origin` held each of them when the fetch brought it in.
 An older pod's reader can answer the ordinary read without counting side heads.
 When such a reader answers clean, the daemon asks that pod's launcher for the all-head read instead.
 A launcher that cannot affirm that scope makes the read fail.
@@ -283,7 +285,8 @@ A nonbreaking round keeps the pod for a failed read; breaking drift follows the 
 The all-head read also counts commits a fetch left visible, so it can keep a pod for those commits.
 The read is sent the same merged heads as the reads of the release of a pod no claim owns and of the close of a left pod, and leaves each and its ancestors out ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
 A read whose merged heads the daemon cannot read from its store is not made, and has failed.
-Which commits a branch or tag reaches is Git's answer, not jj's alone: jj records a commit that `.git/shallow` listed when jj first read it with no parent, and keeps that record after Git fetches the history under it, so after a role's `git fetch --depth=1 origin main` jj reads every older commit of `main` as one no branch reaches.
+Which commits a branch or tag reaches is Git's answer, not jj's alone:
+jj records a commit that `.git/shallow` listed when jj first read it with no parent, and keeps that record after Git fetches the history under it, so after a role's `git fetch --depth=1 origin main` jj reads every older commit of `main` as one no branch reaches.
 Where jj lists work, the pod's read asks jj for origin's known tag targets, then leaves out each listed commit that Git, reading each commit's own parents, reaches from an origin branch, an origin tag or a merged head.
 A local tag does not prove that origin holds its target.
 A failed origin-tag query fails the read.
@@ -292,23 +295,27 @@ That weighing comes before the daemon's read of `origin` below, whose tips name 
 The pod ordinarily fetches only the default branch and the issue's branches; its configuration does not fetch origin tags.
 A tag a role fetches into the clone with Git can count as local work even while origin holds it, since jj sees the tag but does not record origin as its source.
 A tag a role pushes directly to origin (`git push origin <commit>:refs/tags/preserve/<issue>/<name>`, which writes no ref in the clone), or a branch outside the clone's refspecs, is also absent from the clone's view of origin.
-So where a read lists work, the daemon reads `origin`'s branches and tags of the pod's repository as they stand (`workspace.NewOriginTips`: one git protocol v2 `ls-refs` request, limited to `refs/heads/` and `refs/tags/`, with the implement App's read lease of the repository, under `git_base_url` and `git_ca_file` where set), and reads the workspace again leaving out, with its ancestors, each listed commit one of them names (`leaveOutOriginHeld`, `internal/runtime/sandbox/origin_held.go`).
+So where a read lists work, the daemon reads `origin`'s branches and tags of the pod's repository as they stand (`workspace.NewOriginTips`:
+one git protocol v2 `ls-refs` request, limited to `refs/heads/` and `refs/tags/`, with the implement App's read lease of the repository, under `git_base_url` and `git_ca_file` where set), and reads the workspace again leaving out, with its ancestors, each listed commit one of them names (`leaveOutOriginHeld`, `internal/runtime/sandbox/origin_held.go`).
 It does so again for each commit the next read lists that `origin` names, while the read has room for more heads.
 The merged heads and the origin tips the daemon excludes share the request's limit of 100 heads.
 If a bulk tag fetch keeps a pod past that limit, verify that origin still holds each affected commit before deleting its local tag with `git tag -d <name>`.
 If jj still lists the fetched commit as a side head, use `jj abandon 'commit_id(<commit-id>)'` only after checking that no unpushed work descends from it, then let the next workspace read decide.
 It weighs only the commits each read lists, the first 20, so a commit held only through a ref that names a commit no read lists, such as a descendant past the list or a commit the clone does not hold, stays work.
 A read of `origin` that fails, or a read again that fails, leaves the read as the last read that succeeded made it.
-The daemon reads `origin` once for each workspace read that lists work: before a replacement, the release of a pod no claim owns, or the close of a left pod. A read that lists none reads nothing of `origin`.
+The daemon reads `origin` once for each workspace read that lists work: before a replacement, the release of a pod no claim owns, or the close of a left pod.
+A read that lists none reads nothing of `origin`.
 The round's workspace read has at least 30 minutes, or `slow_command_timeout_seconds` when that is longer, and one sweep interval more for the request and answer.
 A read that runs out of its bound has failed; the daemon never treats it as a clean read.
 Each replacement makes its read on the goroutine of its own that the scheduler starts for it after its walk, so a slow read holds no other issue's round and no pass of the scheduler or of the orphan sweep, and a launch into the round's pod makes its read under the pod's launch turn.
 A launcher built before the read says nothing of it in its hello, and the daemon sends it no read.
 For a shim built before the read, see [A pod no reader can read](a-pod-no-reader-can-read.md#a-pod-no-reader-can-read).
 The replacement's line, `supervise: the pod of this update round is replaced and the round is over`, names each claim with a session that the round did not wait for, that had not answered and whose work may be on the pod's disk (below), a failed claim or a claim the round passed over (`notWaitedFor`), under `waitingOnThePodNotWaitedFor` each claim whose launch waits on the round's pod, that had not answered and whose work may be on the pod's disk, whether or not it records the round (`unwaitedOnThePod`, [The daemon's own Dispatch credential](the-daemons-own-dispatch-credential-dispatch_token_broker.md#the-daemons-own-dispatch-credential-dispatch_token_broker)), and what the read found, with the merged heads it was sent (`workspaceMergedHeads`).
-A replacement through a process names only the claims with a session for what the round passed over: a claim the round passed over with no session is named on neither its line nor its notice, though the other ends name it (below).
+A replacement through a process names only the claims with a session for what the round passed over:
+a claim the round passed over with no session is named on neither its line nor its notice, though the other ends name it (below).
 The decision to replace the pod reads a claim whose machine is deciding at that read as one that has not answered, because the decision can delete the pod's disk (`masked`).
-The keep of the pod, the replacement's line and the architect's notice read each claim with the answer it holds (`noticeGroup`): the read stops nothing in the pod, and the line and the notice report what each claim answered.
+The keep of the pod, the replacement's line and the architect's notice read each claim with the answer it holds (`noticeGroup`):
+the read stops nothing in the pod, and the line and the notice report what each claim answered.
 So a claim that answered while its machine was deciding is named on neither the line nor the notice.
 
 A read that finds nothing lets the replacement go on.
@@ -424,10 +431,12 @@ Only a `ready_for_update` call answers the round.
 The migration drops two columns that every release from `legion-v19.16.0` on reads and writes, and it resets the open pod rounds of every project in the database, so deploy this release to every daemon that shares the database in the same change ([Rolling back the release whose update round ends at its bound](../rollbacks/20261113082214_outbox_kinds_with_the_update_ask.md#rolling-back-the-release-whose-update-round-ends-at-its-bound)).
 
 How many update rounds run at once is the project's to cap, with two optional top-level `legion.yaml` keys, each a positive integer (`beginPodUpdateSweep`, `podUpdateSweep`):
-`pod_update_max_open_rounds` is how many issues may hold an open round at once, counted over the whole project at the top of every sweep, and `pod_update_rounds_per_minute` how many rounds one sweep may open, where a sweep within 50 seconds of this daemon's last opening opens none (`podUpdateOpeningGap`); the controller's `replace_pod` is held to both limits and to that gap as a sweep's opening is (`requestPodUpdate`).
+`pod_update_max_open_rounds` is how many issues may hold an open round at once, counted over the whole project at the top of every sweep, and `pod_update_rounds_per_minute` how many rounds one sweep may open, where a sweep within 50 seconds of this daemon's last opening opens none (`podUpdateOpeningGap`);
+the controller's `replace_pod` is held to both limits and to that gap as a sweep's opening is (`requestPodUpdate`).
 An issue holds one of those slots while a claim of it holds the round over the pod its claims record, or while its claims record two pods with a round open, which is a replacement in flight (`holdsOpenRound`).
 A round over a pod the claims no longer record holds none, since that pod is gone and the same sweep ends the round, and neither does a round whose claims record no pod at all.
-A round this daemon opened at an earlier sweep that no claim of the issue records yet holds a slot too, since it is an opening all the same: the post that carries a round to a machine is asynchronous, and a machine in a relaunch can take minutes to take it (`podUpdateOpenings`).
+A round this daemon opened at an earlier sweep that no claim of the issue records yet holds a slot too, since it is an opening all the same:
+the post that carries a round to a machine is asynchronous, and a machine in a relaunch can take minutes to take it (`podUpdateOpenings`).
 A key the file leaves out is no limit at all, and there is no default:
 one change that breaks every pod of the project at once, such as a raised floor or a moved ServiceAccount, drifts them all, and the first sweep after it would otherwise ask every worker of the fleet to stop what it is doing and push.
 Neither limit ends a round, pauses one, or holds back the message of one that is open:
@@ -438,8 +447,10 @@ that lane relaunches one process at a time under a gate of its own, holds no pod
 Nothing of that pace is in the store, because neither key decides a round, so a daemon that has just booted opens its first round at its first sweep.
 The walk weighs every issue before any replacement starts, and the scheduler then starts each replacement the walk decided, in key order, on a goroutine of its own, outside the walk's turn (`schedulePodUpdates`, `replacePodForRound`):
 a replacement waits its pod out, its read up to the round's workspace-read budget (above) and its call up to a sweep interval, so one made where it is decided would hold every issue behind it in the walk for those minutes, and the limit a minute would open one round per slow walk rather than the rounds a minute the project asks for.
-A replacement reads the claims and the project's pause again before it decides, and its last word reads them again under the pod's launch turn before the suspension; the pod's launch turn still makes one act on a pod at a time.
-Quiet replacements enter the same issue operation registry as prompted replacements and standing-record recovery. They take it before reading the workspace, and neither a round nor another replacement can start for that issue before the operation ends.
+A replacement reads the claims and the project's pause again before it decides, and its last word reads them again under the pod's launch turn before the suspension;
+the pod's launch turn still makes one act on a pod at a time.
+Quiet replacements enter the same issue operation registry as prompted replacements and standing-record recovery.
+They take it before reading the workspace, and neither a round nor another replacement can start for that issue before the operation ends.
 That registration begins before the runtime takes its launch turn, so recovery cannot mistake a still-active call for an abandoned act that took nothing.
 Launches into a round's pod after its bound retain their existing behavior; timely decisions do not guarantee preservation of work from those later launches.
 What the last sweep decided under the two limits is one line of `legion claims list` ([Contract discipline](contract-discipline.md#contract-discipline)).

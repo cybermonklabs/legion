@@ -305,8 +305,8 @@ func (s *supervision) judgeQuietRow(ctx context.Context, d *store.QuietDue, rewa
 	if _, held := quietReading(live, deciding, round); held != "" {
 		return retry()
 	}
-	standing, err := s.supervisor.store.PodReplacements(ctx, s.plan.project)
-	if err != nil || slices.ContainsFunc(standing, func(r store.PodReplacement) bool { return r.Issue == d.Issue }) {
+	standing, err := s.supervisor.store.PodReplacementStands(ctx, s.plan.project, d.Issue)
+	if err != nil || standing {
 		if err != nil && ctx.Err() == nil {
 			s.log.Error("supervise: read the standing replacement records before the quiet replacement of this issue's pod; the daemon tries again", "issue", d.Issue, "pod", pod, "error", err)
 		}

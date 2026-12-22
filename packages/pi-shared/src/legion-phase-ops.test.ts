@@ -503,7 +503,6 @@ test("the description's HANDOFF_NO_PULL_REQUEST remedy runs jj in the task's wor
     "`<copy>` your task's working copy (the directory the `Working copy:` line of your task names, " +
       '`"$LEGION_WORKSPACE"` for the task that holds the issue\'s own branch) and `<branch>` its branch'
   );
-  expect(clause).not.toContain("LEGION_WORKSPACE");
 });
 
 test("each op refuses its arguments whole before any daemon request, naming every problem", async () => {

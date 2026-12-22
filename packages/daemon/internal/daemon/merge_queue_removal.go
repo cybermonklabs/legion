@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -142,7 +141,7 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 	if err != nil {
 		return err
 	}
-	issue, pr, left, err := r.mergingAt(ctx, row.Issue, payload.RepoOf, payload.Number, payload.Head)
+	_, pr, left, err := r.mergingAt(ctx, row.Issue, payload.RepoOf, payload.Number, payload.Head)
 	if err != nil {
 		return err
 	}
@@ -151,14 +150,14 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 		r.log.Info("outbox merge-queue removal finished undelivered: the issue left merging at that head", append(attributes, "why", left)...)
 		return nil
 	}
-	return r.deliverHeld(ctx, row, heldMessage{issue: issue, phase: issue.Phase, token: token, role: claim.RoleMerger,
+	return r.deliverHeld(ctx, row, heldMessage{token: token, role: claim.RoleMerger,
 		what: "the merge-queue removal of " + row.Issue, message: payload.Message(row.Issue, pr.Repo), attributes: attributes,
 		claimEnded: "outbox merge-queue removal finished undelivered: the merger's claim has failed",
 		delivered:  "outbox merge-queue removal delivered to the merger"})
 }
 
 // heldMessage is one message a row delivers to a role of its issue and holds until a session of
-// that role takes it (deliverHeld): the issue, the message's phase, the role's claim token and
+// that role takes it (deliverHeld): the role's claim token and
 // role, what names the message in the row's waits and errors ("the merge-queue removal of
 // LEGION-208"), the text published, the attributes of the row's log lines, and the two lines the
 // delivery itself logs: the row's end on a claim that failed, and the delivery. Each
@@ -177,8 +176,6 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 // reads once for this attempt (supervise.Deps.RoleCommits; mergeForwardMessage composes its text
 // by it), so the delivery reads no role's definition; the merger, one of Legion's roles, is none.
 type heldMessage struct {
-	issue               record.Issue
-	phase               phase.Phase
 	token               claim.Token
 	role                claim.Role
 	what                string

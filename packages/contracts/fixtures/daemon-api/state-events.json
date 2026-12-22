@@ -4887,7 +4887,6 @@
         },
         "pendingStatusWrites": [],
         "heldOutboxRows": [],
-        "strandedClaims": [],
         "wakesWaiting": [],
         "claimsToRefresh": 1,
         "capabilities": [
@@ -5338,7 +5337,6 @@
         },
         "pendingStatusWrites": [],
         "heldOutboxRows": [],
-        "strandedClaims": [],
         "wakesWaiting": [],
         "claimsToRefresh": 1,
         "capabilities": [

@@ -331,7 +331,6 @@ const schemas: Record<string, z.ZodType> = {
   "issue-record.json": LegionIssueRecordResponse,
   "issue-task-record.json": LegionIssueRecordResponse,
   "task-dirs.json": z.object({
-    agent: z.string(),
     cases: z.array(
       z.object({
         name: z.string(),
