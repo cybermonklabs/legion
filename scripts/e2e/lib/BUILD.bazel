@@ -224,10 +224,13 @@ filegroup(
 )
 
 # typed-block-parity.ts's imports of the proof editor: its strict reader and the server's block
-# schema fixture.
+# schema fixture, which reads the server's block schema.
 filegroup(
     name = "reads_typed_block_parity",
-    srcs = ["//packages/proof-editor:reads_scripts_e2e_lib"],
+    srcs = [
+        "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+        "//packages/proof-editor:reads_scripts_e2e_lib",
+    ],
     visibility = ["//scripts:__pkg__"],
 )
 

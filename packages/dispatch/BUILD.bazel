@@ -1629,7 +1629,8 @@ filegroup(
 
 # The harness stand-ins scripts/e2e's Dispatch proofs run under bun (their Bazel targets,
 # scripts/e2e/lib/proofs.bzl): the fake Envoy listener and the fake GitHub, with every module they
-# import and the provider fixtures the fake GitHub answers from.
+# import, the provider fixtures the fake GitHub answers from, and the listener account token the
+# Dispatch server presents to the fake Envoy listener.
 filegroup(
     name = "reads_scripts_e2e",
     srcs = glob(["e2e/testdata/github-provider/**"]) + [
@@ -1638,6 +1639,7 @@ filegroup(
         "e2e/fake-envoy-publish.ts",
         "e2e/fake-github.ts",
         "e2e/fake-github-oauth.ts",
+        "e2e/fake-listener-account-token",
         "e2e/harness-broker.ts",
         "e2e/harness-embedder.ts",
         "e2e/harness-github-events.ts",
