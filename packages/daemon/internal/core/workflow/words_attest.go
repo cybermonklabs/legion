@@ -11,7 +11,16 @@ const (
 	failedNeedRejectionWords = "an approval cannot report failed implementation inputs; nothing was recorded"
 	attestationWaitingWords  = "This step waits for its inputs or its gate. Nothing was recorded."
 	inputRunningWords        = "An implementation input has not passed at a recorded head. Nothing was recorded."
-	rejoinReason             = "Fetch the task branch and read the corrected joined inputs. Keep your own commits; do not reset the branch."
+	staleReadRemedy          = "The ancestry read does not match the current step or its inputs. Legion did not complete the step. " +
+		"Call `legion` with `op: read_record`. Find your current step and task branch in `record.tasks`. " +
+		"If you still owe the step, use the current head of its task branch. " +
+		"If the branch was deleted after its pull request merged, use the recorded `pullRequest.head`. " +
+		"To retry the same completion, resend its original `report` unchanged if it had one. " +
+		"For a new completion that takes `report`, set `head` in that JSON to the full commit hash you checked. " +
+		"If the step takes no `report`, omit it. The tool uses the task workspace's `@-` for the commit. " +
+		"Then call `legion` with `op: handoff_complete`. " +
+		"This lets the daemon check ancestry for the current entry, attempt and submitted head."
+	rejoinReason = "Fetch the task branch and read the corrected joined inputs. Keep your own commits; do not reset the branch."
 )
 
 func failedTaskInvalidWords(id, task string) string {
@@ -19,12 +28,26 @@ func failedTaskInvalidWords(id, task string) string {
 }
 
 // staleReadWords is the refusal of r, a report of t's step read against run, whose ancestry read is
-// not of what the step attests at r's commit (attestationOf), naming the first field that differs:
-// the read's task, its step, its entry, held to run's, then r's own entry where it stands for no
-// entry of run (entryStale, naming the run of another step that raised it, where one did), the
-// read's join attempt, its head, held to r's commit, and else the input heads it compared, held to
-// expected.
+// not of what the step attests at r's commit (attestationOf): the first field that differs
+// (staleReadField), then what the worker does. Where r is of the run of another step than run's
+// (otherStepOfEntry: the step the route resolved for r, or a run in runs of r's claim and role at
+// r's entry), the route reads a retry against that step again while the claim serves its entry, so
+// the refusal ends the turn as rule 9a's refusal of a report of another step does
+// (NotCurrentStepInstruction); else it says how to retry the completion (staleReadRemedy).
 func staleReadWords(runs []Run, t Task, run Run, r Report, expected []Input) string {
+	field := staleReadField(runs, t, run, r, expected)
+	if _, _, other := otherStepOfEntry(runs, r, r.Entry, run); other {
+		return field + ": " + NotCurrentStepInstruction
+	}
+	return field + ". " + staleReadRemedy
+}
+
+// staleReadField names the first field of what r read or serves that is not what t's step attests
+// at r's commit, r read against run: the read's task, its step, its entry, held to run's, then r's
+// own entry where it stands for no entry of run (entryStale, naming the run of another step that
+// raised it, where one did), the read's join attempt, its head, held to r's commit, and else the
+// input heads it compared, held to expected.
+func staleReadField(runs []Run, t Task, run Run, r Report, expected []Input) string {
 	read := r.Read
 	switch {
 	case read.Task != t.ID:

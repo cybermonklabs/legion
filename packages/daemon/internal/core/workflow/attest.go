@@ -684,14 +684,15 @@ func entryStale(runs []Run, run Run, r Report) bool {
 
 // otherStepOfEntry is the task and the step of the run of another step than run whose start raised
 // entry e, the entry r's claim serves: the step the route resolved for r (r.Task and r.Place, from
-// record.Store.RunOfEntry) where it is not run's, else the run in runs of r's claim and role at e
-// whose task or place is not run's; false where neither is.
+// record.Store.RunOfEntry) where it is not run's, else, where e is above 0, the run in runs of r's
+// claim and role at e whose task or place is not run's (a claim that serves no entry serves no
+// run's); false where neither is.
 func otherStepOfEntry(runs []Run, r Report, e int64, run Run) (string, int64, bool) {
 	if r.Place != 0 && (r.Task != run.Task || r.Place != run.Place) {
 		return r.Task, r.Place, true
 	}
 	for _, other := range runs {
-		if other.Claim == r.Claim && other.Role == r.Role && other.Entry == e && (other.Task != run.Task || other.Place != run.Place) {
+		if e != 0 && other.Claim == r.Claim && other.Role == r.Role && other.Entry == e && (other.Task != run.Task || other.Place != run.Place) {
 			return other.Task, other.Place, true
 		}
 	}

@@ -271,6 +271,16 @@ def passNamesFailedWords : String := "a passing report cannot name failedTasks. 
 def failedNeedRejectionWords : String := "an approval cannot report failed implementation inputs; nothing was recorded"
 def attestationWaitingWords : String := "This step waits for its inputs or its gate. Nothing was recorded."
 def inputRunningWords : String := "An implementation input has not passed at a recorded head. Nothing was recorded."
+def staleReadRemedy : String :=
+  "The ancestry read does not match the current step or its inputs. Legion did not complete the step. " ++
+  "Call `legion` with `op: read_record`. Find your current step and task branch in `record.tasks`. " ++
+  "If you still owe the step, use the current head of its task branch. " ++
+  "If the branch was deleted after its pull request merged, use the recorded `pullRequest.head`. " ++
+  "To retry the same completion, resend its original `report` unchanged if it had one. " ++
+  "For a new completion that takes `report`, set `head` in that JSON to the full commit hash you checked. " ++
+  "If the step takes no `report`, omit it. The tool uses the task workspace's `@-` for the commit. " ++
+  "Then call `legion` with `op: handoff_complete`. " ++
+  "This lets the daemon check ancestry for the current entry, attempt and submitted head."
 def rejoinReason : String :=
   "Fetch the task branch and read the corrected joined inputs. Keep your own commits; do not reset the branch."
 
@@ -288,13 +298,14 @@ def inputHeads (inputs : List Input) : String :=
   "[" ++ ", ".intercalate (inputs.map fun «in» => «in».key ++ " at " ++ «in».head) ++ "]"
 
 /-- Go's `otherStepOfEntry`: the task and the step of the run of another step than `run` whose start raised entry `e`,
-the entry `r`'s claim serves: the step the route resolved for `r` (`r.task` and `r.place`) where it is not `run`'s, else
-the run in `runs` of `r`'s claim and role at `e` whose task or place is not `run`'s; false where neither is. -/
+the entry `r`'s claim serves: the step the route resolved for `r` (`r.task` and `r.place`) where it is not `run`'s, else,
+where `e` is above 0, the run in `runs` of `r`'s claim and role at `e` whose task or place is not `run`'s (a claim that
+serves no entry serves no run's); false where neither is. -/
 def otherStepOfEntry (runs : List Run) (r : Report) (e : Int64) (run : Run) : String × Int64 × Bool := Id.run do
   if r.place != 0 && (r.task != run.task || r.place != run.place) then
     return (r.task, r.place, true)
   for other in runs do
-    if other.claim == r.claim && other.role == r.role && other.entry == e &&
+    if e != 0 && other.claim == r.claim && other.role == r.role && other.entry == e &&
         (other.task != run.task || other.place != run.place) then
       return (other.task, other.place, true)
   return ("", 0, false)
@@ -306,9 +317,9 @@ def entryStale (runs : List Run) (run : Run) (r : Report) : Bool :=
   r.entry != 0 && run.entry != 0 && r.entry != run.entry &&
     !(r.entry < run.entry && !(otherStepOfEntry runs r r.entry run).2.2)
 
-/-- Go's `staleReadWords`: the first field of what `r` read or serves that is not what `t`'s step attests at `r`'s
+/-- Go's `staleReadField`: the first field of what `r` read or serves that is not what `t`'s step attests at `r`'s
 commit, `r` read against `run`. -/
-def staleReadWords (runs : List Run) (t : Task) (run : Run) (r : Report) (expected : List Input) : String :=
+def staleReadField (runs : List Run) (t : Task) (run : Run) (r : Report) (expected : List Input) : String :=
   let read := r.read
   let other := otherStepOfEntry runs r r.entry run
   if read.task != t.id then
@@ -328,6 +339,16 @@ def staleReadWords (runs : List Run) (t : Task) (run : Run) (r : Report) (expect
     s!"the ancestry read is of head {read.head}, and this completion is at commit {r.commit}; nothing was recorded"
   else
     s!"the ancestry read compared the input heads {inputHeads read.inputs}, and step {t.«at»} of task {t.id} attests {inputHeads expected} now; nothing was recorded"
+
+/-- Go's `staleReadWords`: the first field that differs (`staleReadField`), then what the worker does: where `r` is of
+the run of another step than `run`'s (`otherStepOfEntry`), the route reads a retry against that step again while the
+claim serves its entry, so the turn ends, as rule 9a's refusal of a report of another step says
+(`notCurrentStepInstruction`); else how to retry the completion (`staleReadRemedy`). -/
+def staleReadWords (runs : List Run) (t : Task) (run : Run) (r : Report) (expected : List Input) : String :=
+  if (otherStepOfEntry runs r r.entry run).2.2 then
+    staleReadField runs t run r expected ++ ": " ++ notCurrentStepInstruction
+  else
+    staleReadField runs t run r expected ++ ". " ++ staleReadRemedy
 
 def inputHeadWords (input issue verdict head source task : String) : String :=
   s!"Task {input} of {issue} {verdict} attestation at head {head} (implementation head {source}). Task {task} needs its work. " ++

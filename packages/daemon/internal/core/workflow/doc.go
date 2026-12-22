@@ -566,11 +566,14 @@
 //     step raised, where the step r.Task and r.Place name, or else a run in Runs of r's Claim and
 //     Role at that entry, is of another task or place than entry. A claim that serves no entry,
 //     and a run whose start raised none, are compared with nothing, as rule 8 leaves them. Its
-//     words name the first that differs, and the run of another step that holds the entry; the
-//     inputs of a task that implements are its JoinedInputs but the keys of what was read of them,
-//     attestation:, head: and read:, as record.StoredPlan.CompletionInputs leaves them out) and
-//     ATTESTATION_OLD_HEAD (r.Commit is not an input's head, is not T's join holding it, and no read
-//     proves it).
+//     words name the first that differs, and the run of another step that holds the entry, then
+//     what the worker does: where r is of the run of another step than entry's (that step or that
+//     run), the turn ends, as HANDOFF_NOT_CURRENT_STEP's words say, since the route reads a retry
+//     against that step again while the claim serves its entry; else how to retry the completion;
+//     the inputs of a task that implements are its JoinedInputs but the keys of what was read of
+//     them, attestation:, head: and read:, as record.StoredPlan.CompletionInputs leaves them out)
+//     and ATTESTATION_OLD_HEAD (r.Commit is not an input's head, is not T's join holding it, and no
+//     read proves it).
 //     Else the evidence is one attestation of each input at entry's Entry (the entry of the run r
 //     is read against, not r's own) and T's join attempt, from the input's passed head to r.Commit:
 //     fail where failed names it, read where r.Role is the reviewer and does not fail, else pass.
@@ -778,8 +781,8 @@
 // A PullRequest event p at time t changes nothing where p is not Own. Otherwise PullRequest becomes
 // p's, the write its handler made, and T, the task p.Task names, is judged where it stands in
 // implementing, its steps not passed or its work not on main (a passed task
-// whose work is on main stands there, and its event moves nothing), and row, the implementer's
-// row at rolePlace(T, implementer), holds a
+// whose work is on main stands there, and its event moves nothing), and row, the row of the step
+// T stands at (that step's role's row at T's place, as the settle reads it), holds a
 // completion (a Commit or a Record): where PullRequest is closed without merging (a reopen is a new
 // pull request), or merged (into any branch) at another head than row's Commit, and the tree does not
 // linger, the event ends the hold: where T's work is on main

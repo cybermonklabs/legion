@@ -68,42 +68,48 @@ func TestTheAttestationRefusalsWords(t *testing.T) {
 }
 
 // A stale read is refused naming the first field that differs, so the worker reads what the read
-// was of, or what entry it served, and what it should have been. The step's run is c's tester run of
-// entry 2, whose entry the route reads (#11012), and the claim's run of task e's step 1 raised entry 1.
+// was of, or what entry it served, and what it should have been; then how to retry the completion
+// (staleReadRemedy), or, for a report of the run of another step, that the turn ends
+// (NotCurrentStepInstruction), since the route reads a retry against that step again. The step's
+// run is c's tester run of entry 2, whose entry the route reads (#11012), the claim's run of task
+// e's step 1 raised entry 1, and its run of task f's step 1 raised none (a restore left it
+// uncounted): a claim that serves no entry is told to retry, not tied to that run.
 func TestTheStaleReadWordsNameTheFieldThatDiffers(t *testing.T) {
 	t.Parallel()
 	s := attesting()
 	c := s.Tasks[2]
 	run := Run{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 2, Given: true}
-	s.Runs = []Run{{Task: "e", Place: 1, Role: Tester, Claim: cTester, Entry: 1, Given: true}, run}
+	s.Runs = []Run{{Task: "e", Place: 1, Role: Tester, Claim: cTester, Entry: 1, Given: true},
+		{Task: "f", Place: 1, Role: Tester, Claim: cTester, Given: true}, run}
 	at2 := func(r *Report) { r.Entry, r.Read.Entry = 2, 2 }
+	retry, ends := ". "+staleReadRemedy, ": "+NotCurrentStepInstruction
 	for _, tc := range []struct {
 		name   string
 		change func(*Report)
 		want   string
 	}{
 		{"another task", func(r *Report) { at2(r); r.Read.Task, r.Read.Position = "x", 2 },
-			"the ancestry read is of task x, and this completion is of task c; nothing was recorded"},
+			"the ancestry read is of task x, and this completion is of task c; nothing was recorded" + retry},
 		{"another step", func(r *Report) { at2(r); r.Read.Position, r.Read.Entry = 2, 3 },
-			"the ancestry read is of step 2 of task c, and the task stands at step 1; nothing was recorded"},
+			"the ancestry read is of step 2 of task c, and the task stands at step 1; nothing was recorded" + retry},
 		{"a read of another entry than the run's", func(r *Report) { at2(r); r.Read.Entry, r.Read.Attempt = 3, 0 },
-			"the ancestry read is of entry 3, and step 1 of task c runs at entry 2; nothing was recorded"},
+			"the ancestry read is of entry 3, and step 1 of task c runs at entry 2; nothing was recorded" + retry},
 		{"the entry of the claim's run of another task", func(r *Report) { r.Read.Entry = 2 },
-			"this completion is of entry 1, the entry of the run of step 1 of task e, and step 1 of task c runs at entry 2; nothing was recorded"},
+			"this completion is of entry 1, the entry of the run of step 1 of task e, and step 1 of task c runs at entry 2; nothing was recorded" + ends},
 		{"the entry of another step the route resolved", func(r *Report) { r.Read.Entry, r.Place = 2, 3 },
-			"this completion is of entry 1, the entry of the run of step 3 of task c, and step 1 of task c runs at entry 2; nothing was recorded"},
+			"this completion is of entry 1, the entry of the run of step 3 of task c, and step 1 of task c runs at entry 2; nothing was recorded" + ends},
 		{"an entry above the run's", func(r *Report) { r.Entry, r.Read.Entry = 3, 2 },
-			"this completion is of entry 3, and step 1 of task c runs at entry 2; nothing was recorded"},
-		{"a claim that serves no entry passes the entry", func(r *Report) { r.Entry, r.Read.Entry, r.Read.Attempt = 0, 2, 0 },
-			"the ancestry read is of join attempt 0 of task c, and its join is at attempt 1 now; nothing was recorded"},
+			"this completion is of entry 3, and step 1 of task c runs at entry 2; nothing was recorded" + retry},
+		{"a claim that serves no entry, beside its run of entry 0 at task f, passes the entry", func(r *Report) { r.Entry, r.Read.Entry, r.Read.Attempt = 0, 2, 0 },
+			"the ancestry read is of join attempt 0 of task c, and its join is at attempt 1 now; nothing was recorded" + retry},
 		{"another join attempt", func(r *Report) { at2(r); r.Read.Attempt, r.Read.Head = 0, "c0" },
-			"the ancestry read is of join attempt 0 of task c, and its join is at attempt 1 now; nothing was recorded"},
+			"the ancestry read is of join attempt 0 of task c, and its join is at attempt 1 now; nothing was recorded" + retry},
 		{"another head", func(r *Report) { at2(r); r.Read.Head, r.Read.Inputs = "c0", nil },
-			"the ancestry read is of head c0, and this completion is at commit c1; nothing was recorded"},
+			"the ancestry read is of head c0, and this completion is at commit c1; nothing was recorded" + retry},
 		{"no inputs", func(r *Report) { at2(r); r.Read.Inputs = nil },
-			"the ancestry read compared the input heads [], and step 1 of task c attests [a at a1, b at b1] now; nothing was recorded"},
+			"the ancestry read compared the input heads [], and step 1 of task c attests [a at a1, b at b1] now; nothing was recorded" + retry},
 		{"another input head", func(r *Report) { at2(r); r.Read.Inputs = []Input{{Key: "a", Head: "a1"}, {Key: "b", Head: "b0"}} },
-			"the ancestry read compared the input heads [a at a1, b at b0], and step 1 of task c attests [a at a1, b at b1] now; nothing was recorded"},
+			"the ancestry read compared the input heads [a at a1, b at b0], and step 1 of task c attests [a at a1, b at b1] now; nothing was recorded" + retry},
 	} {
 		kept, code, words := attestationOf(s, c, Row{}, run, cReport(tc.change), true, false)
 		if len(kept) != 0 || code != "ATTESTATION_STALE_READ" || words != tc.want {
@@ -254,6 +260,18 @@ var landed = MergeForward{Head: "h1", Base: "main", Landed: "h2"}
 var asked = MergeForward{Head: "h2", Base: "main", Earlier: []LandedMergeForward{{Head: "h1", Landed: "h2"}}}
 
 func attestSequences() []sequence {
+	// retryWords is #11618's retry instructions spelled out, so these sequences pin the text that
+	// the package's staleReadRemedy holds.
+	const retryWords = "The ancestry read does not match the current step or its inputs. Legion did not complete the step. " +
+		"Call `legion` with `op: read_record`. Find your current step and task branch in `record.tasks`. " +
+		"If you still owe the step, use the current head of its task branch. " +
+		"If the branch was deleted after its pull request merged, use the recorded `pullRequest.head`. " +
+		"To retry the same completion, resend its original `report` unchanged if it had one. " +
+		"For a new completion that takes `report`, set `head` in that JSON to the full commit hash you checked. " +
+		"If the step takes no `report`, omit it. The tool uses the task workspace's `@-` for the commit. " +
+		"Then call `legion` with `op: handoff_complete`. " +
+		"This lets the daemon check ancestry for the current entry, attempt and submitted head."
+
 	refusedC := func(code, words string, change func(*State), r Report) sequence {
 		start := with(attesting(), change)
 		return sequence{start: start, steps: []step{{NewReport(200, r), refused(start, 1), []Effect{refuse(1, 409, code, words)}}}}
@@ -312,6 +330,22 @@ func attestSequences() []sequence {
 		s.Tasks = append(s.Tasks, Task{ID: "e", Line: []LineStep{{Phase: Testing, Role: Tester, Claim: cTester}}, At: 1, State: TaskDone, PassedHead: "e1"})
 		s.Runs[2].Entry = 2
 		s.Runs = append(s.Runs, Run{Task: "e", Place: 1, Role: Tester, Claim: cTester, Entry: 1, Given: true})
+	})
+
+	// routedBack is attesting with c's line the tester's attesting step twice and c at step 2: the
+	// tester's claim ran step 1 at entry 1, step 1 was entered again at entry 2, the run the loader
+	// holds at that place in place of entry 1's, and the claim's run of step 2 stands on entry 3.
+	// The claim, whose task of entry 3 has not reached it, still serves entry 1, so the route
+	// resolves its report to the run that raised entry 1, step 1's (Place), and reads it there. The
+	// core holds no run of entry 1, so rule 9a reads the claim's run of step 2 as the report's and
+	// lets it through, and rule 14c refuses the read of step 1. The route reads a retry the same way
+	// while the claim serves entry 1, so the refusal ends the turn, as rule 9a's does.
+	routedBack := with(attesting(), func(s *State) {
+		s.Tasks[2].Line = []LineStep{{Phase: Testing, Role: Tester, Claim: cTester, Attests: true},
+			{Phase: Testing, Role: Tester, Claim: cTester, Attests: true}}
+		s.Tasks[2].At = 2
+		s.Runs[2].Entry = 2
+		s.Runs = append(s.Runs, Run{Task: "c", Place: 2, Role: Tester, Claim: cTester, Entry: 3, Given: true})
 	})
 
 	// returning is attesting with task d, which implements and needs a, at its implementation step.
@@ -565,7 +599,7 @@ func attestSequences() []sequence {
 			needsUnimplemented, cReport(nil)),
 			"a completion while a direct need that implements nothing runs is refused unspent",
 			"the join's inputs are taken while a need has not passed"),
-		named(refusedC("ATTESTATION_STALE_READ", "the ancestry read is of join attempt 0 of task c, and its join is at attempt 1 now; nothing was recorded",
+		named(refusedC("ATTESTATION_STALE_READ", "the ancestry read is of join attempt 0 of task c, and its join is at attempt 1 now; nothing was recorded. "+retryWords,
 			none, cReport(func(r *Report) { r.Read.Attempt = 0 })),
 			"a completion whose ancestry read is of another join attempt is refused unspent",
 			"an ancestry read of another attempt proves the head"),
@@ -582,20 +616,20 @@ func attestSequences() []sequence {
 			{ID: 3, Kind: EffectReadInputs, Inputs: ReadInputs{Task: "c", Attempt: 1, Position: 1, Entry: 3}}}}}},
 			"a pass of the entry behind its step's run, at the head the pull request stands at, is taken as that run's, its read proving the inputs",
 			"rule 14c holds the entry the claim serves to the run's, and so refuses every behind completion the entry fence takes"),
-		named(refusedBehind("ATTESTATION_STALE_READ", "the ancestry read is of head c0, and this completion is at commit c1; nothing was recorded",
+		named(refusedBehind("ATTESTATION_STALE_READ", "the ancestry read is of head c0, and this completion is at commit c1; nothing was recorded. "+retryWords,
 			behindReport(func(r *Report) { r.Read.Head = "c0" })),
 			"a behind pass whose ancestry read is of another head is refused unspent",
 			"the read's head is not held to the completion's commit"),
 		named(refusedBehind("ATTESTATION_STALE_READ",
-			"the ancestry read compared the input heads [a at a0, b at b1], and step 1 of task c attests [a at a1, b at b1] now; nothing was recorded",
+			"the ancestry read compared the input heads [a at a0, b at b1], and step 1 of task c attests [a at a1, b at b1] now; nothing was recorded. "+retryWords,
 			behindReport(func(r *Report) { r.Read.Inputs = []Input{{Key: "a", Head: "a0"}, {Key: "b", Head: "b1"}} })),
 			"a behind pass whose ancestry read compared other input heads is refused unspent",
 			"the read's inputs are not held to the ones the step attests now"),
-		named(refusedBehind("ATTESTATION_STALE_READ", "the ancestry read is of join attempt 0 of task c, and its join is at attempt 1 now; nothing was recorded",
+		named(refusedBehind("ATTESTATION_STALE_READ", "the ancestry read is of join attempt 0 of task c, and its join is at attempt 1 now; nothing was recorded. "+retryWords,
 			behindReport(func(r *Report) { r.Read.Attempt = 0 })),
 			"a behind pass whose ancestry read is of an older join attempt is refused unspent",
 			"the read's join attempt is not held to the task's"),
-		named(refusedBehind("ATTESTATION_STALE_READ", "the ancestry read is of entry 2, and step 1 of task c runs at entry 3; nothing was recorded",
+		named(refusedBehind("ATTESTATION_STALE_READ", "the ancestry read is of entry 2, and step 1 of task c runs at entry 3; nothing was recorded. "+retryWords,
 			behindReport(func(r *Report) { r.Read.Entry = 2 })),
 			"a behind pass whose ancestry read is of another entry than its run's is refused unspent",
 			"the read's entry is not held to the run's"),
@@ -619,9 +653,15 @@ func attestSequences() []sequence {
 			"a completion from a claim that serves no entry is taken on a read of the run's entry",
 			"the read is held to the entry the claim serves as well as the run's, so no read can pass"),
 		named(sequence{start: reentered, steps: []step{{NewReport(200, servingEntry(1, 1)), refused(reentered, 1),
-			[]Effect{refuse(1, 409, "ATTESTATION_STALE_READ", "the ancestry read is of entry 1, and step 1 of task c runs at entry 2; nothing was recorded")}}}},
+			[]Effect{refuse(1, 409, "ATTESTATION_STALE_READ", "the ancestry read is of entry 1, and step 1 of task c runs at entry 2; nothing was recorded. "+retryWords)}}}},
 			"a read of the entry before the one the run stands on, raised after the route's read, is refused unspent",
 			"the read is not held to the run's entry"),
+		named(refusedIn(routedBack, "ATTESTATION_STALE_READ",
+			"the ancestry read is of step 1 of task c, and the task stands at step 2; nothing was recorded: "+
+				"end this turn without completing; the daemon sends you any next task itself",
+			cReport(func(r *Report) { r.Place = 1 })),
+			"a pass the route resolved to the run of an earlier step, which the core no longer holds, is refused unspent and ends the turn",
+			"the refusal tells the worker to retry a completion the route reads against that step again"),
 
 		{
 			name: "an attester's pass keeps its evidence and the heads its read proved joined, and each input it completes is done",

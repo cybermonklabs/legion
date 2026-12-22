@@ -314,6 +314,7 @@ def ci_run_targets():
             "ci-targets/gate.py",
             "ci-targets/gate.sh",
             "ci-targets/pr-state.sh",
+            "ci-targets/select.sh",
             "ci-targets/targets.py",
             "gh-read.sh",
             "leg_selection.py",
@@ -361,6 +362,18 @@ def ci_run_targets():
         ],
     )
 
+    # The live test times (live-times.sh): fetch's choice of the newest table of a run on main and
+    # its fallbacks, and fold's runs, their order and the runs it leaves out, over a stand-in gh
+    # and a stand-in bazel.
+    harness_test(
+        name = "ci_live_times_test",
+        src = "ci-targets/live-times.test.sh",
+        data = [
+            "ci-targets/live-times.sh",
+            "test-lib.sh",
+        ],
+    )
+
     # Job test-arm64: graph-checks.sh, the one command of the graph checks, over stand-ins of the
     # programs it runs: their order, each ceiling, a failed and a stopped check, the ExecutedByCI
     # file it hands the graph-input checker, given or asked of Bazel, and the one rule-graph file
@@ -395,6 +408,5 @@ def ci_run_targets():
             "graph_inputs.py",
             "test-lib.sh",
             "//bazel:bazel_patterns.py",
-            "//bazel:tree_aggregates.py",
         ],
     )
