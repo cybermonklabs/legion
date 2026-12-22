@@ -64,6 +64,7 @@ func TestAStackedChildClosesOnlyOnACarrierThatContainsItsMerge(t *testing.T) {
 		{"divergent_with_production", "divergent", true, false, false},
 		{"unavailable_without_production", "unavailable", false, false, false},
 		{"unavailable_with_production", "unavailable", true, false, false},
+		{"two_merges_into_the_same_intermediate_base", "converging", false, false, false},
 		{"carrier_event_before_the_childs_merge", "containing", false, true, false},
 		{"merge_event_under_the_partner_name", "containing", false, false, true},
 	} {
@@ -214,6 +215,34 @@ func TestAStackedChildClosesOnlyOnACarrierThatContainsItsMerge(t *testing.T) {
 				t.Helper()
 				wantComparison := "ahead"
 				switch tc.carrier {
+				case "converging":
+					const middle = "LEGION-302"
+					middleBranch := claim.IssueBranch(middle)
+					middleTip := repo.Commit(t, middleBranch, map[string]string{"middle.txt": "middle\n"}, "middle work")
+					putOutboxIssue(t, pool, records, record.Issue{Key: middle, Tree: middle, Project: "LEGION", Repo: repoName, GitHubRepo: repoName,
+						DefaultBranch: "main", Title: "middle", Phase: phase.Implementing, Status: "in_progress", Generation: 1, Rank: "C"})
+
+					// The earlier merge into middle holds the child's merge. The later merge into the
+					// same base comes from a version of the root branch without the child's work.
+					putPull(record.PullRequest{Issue: root, Number: 44, Branch: rootBranch, Base: middleBranch, HeadSHA: childMerge})
+					good := merge(middleBranch, rootBranch)
+					assertContains(good, "ahead")
+					now = now.Add(time.Minute)
+					apply("first-hop-merged", intake.PullRequestMerged{Repo: repoName, Number: 44, HeadSHA: childMerge, MergeSHA: good,
+						Base: middleBranch, MergedAt: now})
+					carrier, carrierHead = 46, good
+					putPull(record.PullRequest{Issue: middle, Number: carrier, Branch: middleBranch, Base: "main", HeadSHA: middleTip})
+					carrierMerge = repo.Commit(t, "main", map[string]string{"root.txt": "root\n", "child.txt": "child\n", "middle.txt": "middle\n"}, "middle work (#46)")
+					wantComparison = "diverged"
+
+					git(http.MethodPost, "/git/refs", map[string]string{"ref": "refs/heads/stale-middle", "sha": middleTip}, http.StatusCreated)
+					badHead := repo.Commit(t, "stale-root", map[string]string{"other.txt": "other\n"}, "unrelated root work")
+					bad := merge("stale-middle", "stale-root")
+					assertContains(badHead, "diverged")
+					putPull(record.PullRequest{Issue: root, Number: 45, Branch: rootBranch, Base: middleBranch, HeadSHA: badHead})
+					now = now.Add(time.Minute)
+					apply("other-hop-merged", intake.PullRequestMerged{Repo: repoName, Number: 45, HeadSHA: badHead, MergeSHA: bad,
+						Base: middleBranch, MergedAt: now})
 				case "divergent":
 					carrierHead, carrierMerge, wantComparison = rootTip, merge("main", "stale-root"), "diverged"
 				case "squash":
