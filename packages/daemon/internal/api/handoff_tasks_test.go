@@ -681,7 +681,7 @@ func TestACompletionSentAgainIsRefusedNamingItsTask(t *testing.T) {
 
 func TestABranchHandoffRefusesAnAbsentOrUnreadableBranchBeforeRecording(t *testing.T) {
 	const key, task = "LEGION-208", "a"
-	ref := "git/ref/heads/" + claim.TaskBranch(key, task)
+	ref := "git/ref/heads/" + claim.IssueBranch(key)
 	for _, tc := range []struct {
 		name   string
 		role   claim.Role
