@@ -406,24 +406,15 @@ theorem startFrom_effects {B : Stepping} {j : Nat} {s' : State} {effs : List Eff
   dsimp only at h
   obtain ⟨h1, h2, h3, h4⟩ := h
   generalize B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default = T at h1 h2 h3 h4
-  rcases hr : (retroHoldOf B.s { T with wait := "" }).2 with _ | _
-  · -- The take rule (LEGION 2026-12-18 01:51Z): the move into a merge reads the moving task's own pull request.
-    rcases ht : ((stepAt T T.«at»).1.phase == Merging && takesMergeAtMove B.s
-        (if HoldPoint { T with wait := "" } then { T with wait := "", retroHeldTold := [] }
-          else { T with wait := "" })) with _ | _
-    · rcases hm : ((stepAt T T.«at»).1.phase == Merging &&
-          (if HoldPoint { T with wait := "" } then { T with wait := "", retroHeldTold := [] }
-            else { T with wait := "" }).pullState == PullRequestMerged &&
-          (if HoldPoint { T with wait := "" } then { T with wait := "", retroHeldTold := [] }
-            else { T with wait := "" }).pullMergedIntoIssueBase) with _ | _
-      · obtain ⟨-, he⟩ := h4 hr ht hm
-        exact ⟨_, he⟩
-      · obtain ⟨-, he⟩ := h3 hr ht hm
-        exact ⟨_, he⟩
-    · obtain ⟨-, he⟩ := h2 hr ht
-      exact ⟨_, he⟩
-  · obtain ⟨-, he⟩ := h1 hr
-    exact ⟨_, he⟩
+  let W : Task := { T with wait := "" }
+  let phase := (stepAt T T.«at»).1.phase
+  cases hr : terminalHold B.s W
+  · cases ht : (phase == Merging && takesMergeAtMove B.s W)
+    · cases hm : (phase == Merging && W.pullState == PullRequestMerged && W.pullMergedIntoIssueBase)
+      · exact ⟨_, (h4 hr ht hm).2⟩
+      · exact ⟨_, (h3 hr ht hm).2⟩
+    · exact ⟨_, (h2 hr ht).2⟩
+  · exact ⟨_, (h1 hr).2⟩
 
 /-- A starting pass keeps every effect it starts with. -/
 theorem startPass_keeps {p : Option WorkPoint} :
@@ -462,13 +453,13 @@ before it starts at that fact, the fact closes it `started`. -/
 theorem migrated_released (s : State) (at' : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) (hM : Migrated s)
     {t : Task} (ht : t ∈ s.tasks) (hw : AgentWaiting t) :
     ∃ j < (reconciled s at').s.agentWaiters.length, HeldStartOf (reconciled s at').s t j ∧
-      (s.lingers = false → WaitReady (reconciled s at').s j →
+      (WaitReady (reconciled s at').s j →
         (∀ i < j, ¬ StartReady (reconciled s at').s i) →
         startedClose (reconciled s at') j ∈ (step s (NewAgentAvailable at' s.generation)).2) := by
   obtain ⟨w, hwm, hh⟩ := (backed_iff s).1 (migrated_backed s hN hM) t ht hw
   obtain ⟨j, hj, hheld, -⟩ := reconciled_keeps hwm hh at'
-  refine ⟨j, hj, hheld, fun hl hready hfirst => ?_⟩
-  have hpass := (agent_available s (NewAgentAvailable at' s.generation) rfl rfl).2 hl
+  refine ⟨j, hj, hheld, fun hready hfirst => ?_⟩
+  have hpass := agent_available s (NewAgentAvailable at' s.generation) rfl rfl
   refine startPass_reaches _ 0 _ _ j hpass (Nat.zero_le j) (by rw [Nat.zero_add]; exact hj)
     (fun k _ hk => hfirst k hk) ?_
   exact ⟨hheld.2.2.2.1, hheld.2.2.2.2.1, hheld.2.2.2.2.2, hready⟩

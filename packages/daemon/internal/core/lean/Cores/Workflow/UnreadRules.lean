@@ -51,19 +51,19 @@ set_option linter.unusedSimpArgs false
 
 /-! ## The cases and their statements -/
 
-/-- The part the decided cases share, of task `t` in state `s`: the plan attests and the tree does not linger, `t`'s
+/-- The part the cases share, of task `t` in state `s`: the plan attests, `t`'s
 needs are done and its join is ready (its read would be due; main's `unreadable` reads `ReadInputs` ready,
 `workflow/attestation.go:1045-1047` at 22fa0ba1), no read of its own current head stands for the inputs it needs now
 (`readStands`), no run of it at its place stands in the current generation (the runs `s` holds), its work is not on
 main, and no task of `s` verifies (`aTaskVerifies`: nothing returns or re-attests while a task verifies, LEGION's
 rule). -/
 def Unread (s : State) (t : Task) : Prop :=
-  s.attests = true ∧ s.lingers = false ∧ inputsDone s.tasks t = true ∧ (readInputs s t).2 = true ∧
+  s.attests = true ∧ inputsDone s.tasks t = true ∧ (readInputs s t).2 = true ∧
     readStands s t = false ∧ (latestRunAt s.runs t.id t.«at»).2 = false ∧ onMain t = false ∧
     aTaskVerifies s.tasks = false
 
 /-- No task verifies where a task is `Unread`. -/
-theorem Unread.calm {s : State} {t : Task} (h : Unread s t) : aTaskVerifies s.tasks = false := h.2.2.2.2.2.2.2
+theorem Unread.calm {s : State} {t : Task} (h : Unread s t) : aTaskVerifies s.tasks = false := h.2.2.2.2.2.2
 
 /-- LEGION's case of 2026-12-17 06:33Z: `t` is `Unread`, passed, and implements. -/
 def UnreadCase (s : State) (t : Task) : Prop :=
@@ -108,7 +108,7 @@ def RejoinsIn (case : State → Task → Prop) (pass : Stepping → Stepping) : 
     (pass st).s.tasks.getD j default = Rejoined (st.s.tasks.getD j default)
 
 theorem unreadable_of_unread {s : State} {t : Task} (h : Unread s t) : unreadable s t = true := by
-  obtain ⟨-, -, hd, hj, ho, hr, -, -⟩ := h
+  obtain ⟨-, hd, hj, ho, hr, -, -⟩ := h
   unfold unreadable
   simp [hd, hj, ho, hr]
 
@@ -116,36 +116,36 @@ theorem unreadable_of_unread {s : State} {t : Task} (h : Unread s t) : unreadabl
 theorem returnsLacking_of_unreadCase {s : State} {t : Task} (h : UnreadCase s t) : returnsLacking s t = true := by
   obtain ⟨hU, hp, hi⟩ := h
   have hu := unreadable_of_unread hU
-  obtain ⟨ha, hl, -, -, -, -, hm, hv⟩ := hU
+  obtain ⟨ha, -, -, -, -, hm, hv⟩ := hU
   unfold returnsLacking
-  simp [ha, hl, hp, hi, hu, hm, hv]
+  simp [ha, hp, hi, hu, hm, hv]
 
 /-- The copy's pass names each task of the gate's case. -/
 theorem returnsLacking_of_unreadGateCase {s : State} {t : Task} (h : UnreadGateCase s t) :
     returnsLacking s t = true := by
   obtain ⟨hU, hr, hw, hmg, hi⟩ := h
   have hu := unreadable_of_unread hU
-  obtain ⟨ha, hl, -, -, -, -, hm, hv⟩ := hU
+  obtain ⟨ha, -, -, -, -, hm, hv⟩ := hU
   unfold returnsLacking
-  simp [ha, hl, hr, hw, hmg, hi, hu, hm, hv]
+  simp [ha, hr, hw, hmg, hi, hu, hm, hv]
 
 /-- The copy's pass rejoins each task of the attester's case. -/
 theorem rejoinsUnread_of_unreadAttesterCase {s : State} {t : Task} (h : UnreadAttesterCase s t) :
     rejoinsUnread s t = true := by
   obtain ⟨hU, hp, hi, -⟩ := h
   have hu := unreadable_of_unread hU
-  obtain ⟨ha, hl, -, -, -, -, hm, hv⟩ := hU
+  obtain ⟨ha, -, -, -, -, hm, hv⟩ := hU
   unfold rejoinsUnread
-  simp [ha, hl, hp, hi, hu, hm, hv]
+  simp [ha, hp, hi, hu, hm, hv]
 
 /-- The copy's pass rejoins each task of the gate attester's case. -/
 theorem rejoinsUnread_of_unreadGateAttesterCase {s : State} {t : Task} (h : UnreadGateAttesterCase s t) :
     rejoinsUnread s t = true := by
   obtain ⟨hU, hr, hw, hmg, hi, -⟩ := h
   have hu := unreadable_of_unread hU
-  obtain ⟨ha, hl, -, -, -, -, hm, hv⟩ := hU
+  obtain ⟨ha, -, -, -, -, hm, hv⟩ := hU
   unfold rejoinsUnread
-  simp [ha, hl, hr, hw, hmg, hi, hu, hm, hv]
+  simp [ha, hr, hw, hmg, hi, hu, hm, hv]
 
 /-- The copy's settle returns each passed task that implements and that it cannot read (06:33Z). -/
 theorem unread_returns : ReturnsIn UnreadCase returnLacking := fun st hc j hj hu =>
@@ -167,23 +167,23 @@ theorem gate_attester_unread_rejoins : RejoinsIn UnreadGateAttesterCase returnLa
 
 /-! ## Every other case is as it was -/
 
-/-- The case of the pass before the decisions (the copy at 953bf344): the plan attests, the tree does not linger, the
+/-- The case of the earlier pass, projected onto the current state: the plan attests, the
 task's own head's read stands and lacks an input, its own pull request did not merge to main, and it passed or waits
 for attestation at the merge's gate (LEGION's decisions of 2026-12-16 22:36Z and 22:53Z; "to main", the spec's v105). -/
 def lackingCase (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && readLacksInput s t && !onMain t &&
+  s.attests && readLacksInput s t && !onMain t &&
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t)
 
 /-- The return cases the decisions add (06:33Z passed, 08:05Z at the merge's gate), as the copy reads them. -/
 def unreadCase (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && !onMain t &&
+  s.attests && !onMain t &&
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
     implements t && unreadable s t
 
 /-- The settle's last pass before the decisions: the copy's `returnLacking` at 953bf344, whose case is `lackingCase`,
 with no rejoin. -/
 def lackingPass (st : Stepping) : Stepping := Id.run do
-  if !st.s.attests || st.s.lingers then
+  if !st.s.attests then
     return st
   let s0 := st.s
   let mut st := st
@@ -201,14 +201,13 @@ theorem returnsLacking_iff (s : State) (t : Task) (hm : passMoved s t = false) :
   rw [hm]
   simp only [Bool.and_false, Bool.or_false]
   generalize s.attests = a
-  generalize s.lingers = l
   generalize readLacksInput s t = r
   generalize unreadable s t = u
   generalize implements t = i
   generalize onMain t = m
   generalize (t.state == TaskPassed) = p
   generalize (t.state == TaskRunning && t.wait == WaitAttestation && merges t) = g
-  revert a l r u i m p g
+  revert a r u i m p g
   decide
 
 /-- No task is in both return cases: a read of its own current head stands for the inputs it needs now in the first and

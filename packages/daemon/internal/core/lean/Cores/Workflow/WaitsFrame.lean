@@ -95,9 +95,6 @@ theorem remember_tasks (st : Stepping) (t : Task) (step : LineStep) (claim : Str
     (rememberRunningAgent st t step claim).s.tasks = st.s.tasks :=
   (same_rememberRunningAgent st t step claim).1
 
-theorem rememberHeld_tasks (st : Stepping) (task : String) : (rememberHeldRetroAgent st task).s.tasks = st.s.tasks :=
-  (same_rememberHeldRetroAgent st task).1
-
 theorem mootAgentTask_tasks' (st : Stepping) (task : String) (by_ : Core.Withdrawal) :
     (mootAgentTask st task by_).s.tasks = st.s.tasks := (same_mootAgentTask st task by_).1
 
@@ -120,7 +117,7 @@ set_option hygiene false in
 /-- Closes a `WaitsIn` goal on a list the step helpers build from a `WaitsIn` list. -/
 macro "waitsin_close" : tactic => `(tactic| (
   (try simp only [emit_tasks, tellEnded_tasks, mootOwed_tasks', owe_tasks, forget_tasks, remember_tasks,
-    rememberHeld_tasks, mootAgentTask_tasks', putTask])
+    mootAgentTask_tasks', putTask])
   repeat (first
     | assumption
     | (apply WaitsIn.set (by assumption); waitin)
@@ -128,7 +125,7 @@ macro "waitsin_close" : tactic => `(tactic| (
 
 theorem waits_holdsStart {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} {reason : String}
     (h : WaitsIn l0 x.s.tasks) (ht : WaitIn l0 t) : WaitsIn l0 (holdsStart x t mb c n reason).2.s.tasks := by
-  unfold holdsStart holdRetro awaitChildren
+  unfold holdsStart awaitChildren
   dsimp only [Id.run, pure, bind]
   repeat' split
   all_goals waitsin_close
@@ -229,7 +226,6 @@ theorem waits_enter {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason 
       | with_reducible exact waits_waitAgent (by (try simp only [mootOwed_tasks']); exact h1)
       | with_reducible exact waits_enterReady h1
   · simp only [↓reduceIte]
-    rw [rememberHeld_tasks]
     exact h1
 
 /-- **A move on leaves its task waiting for its attestation only where the merge's gate held it**: the gate is the one

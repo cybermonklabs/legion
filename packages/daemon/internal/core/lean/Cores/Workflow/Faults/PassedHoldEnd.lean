@@ -66,7 +66,7 @@ theorem endsPassed_at : endsPassed passedCase event = refusedOut := by
 
 /-- The facts the refutations read: the event is own at `passedCase` and names task `a`, at index 0, whose steps
 passed, so it is not judged held by its step's row, the implementer's (`PullRequestRules.Judged` leaves out a passed
-task), and whose work is not on main; the tree does not linger; the pull request is closed, and settled against `a1`,
+task), and whose work is not on main; the pull request is closed and settled against `a1`,
 the row's commit, which is where f38f8114 ended the hold; and f38f8114's answer leaves `a` passed with its
 implementer's start owed, which is neither the rule's answer there nor Guarantee 1's shape. -/
 theorem facts :
@@ -74,7 +74,6 @@ theorem facts :
       stepsPassed (passedCase.tasks.getD 0 default) = true ∧ onMain (passedCase.tasks.getD 0 default) = false ∧
       ¬ PullRequestRules.Judged (passedCase.tasks.getD 0 default)
         (stepRow passedCase (passedCase.tasks.getD 0 default)) ∧
-      passedCase.lingers = false ∧
       (event.pullRequest.pullRequest.state = PullRequestMerged ∨
         event.pullRequest.pullRequest.state = PullRequestClosed) ∧
       PullRequestRules.SettledAt event.pullRequest.pullRequest
@@ -87,7 +86,7 @@ theorem facts :
 /-- The plant ends the hold of a passed task, which holds no completion. -/
 theorem refutes_passed_holds : ¬ PassedHolds endsPassed := by
   intro h
-  obtain ⟨ho, hn, hp, -, -, -, -, -, -, -, hne⟩ := facts
+  obtain ⟨ho, hn, hp, -, -, -, -, -, -, hne⟩ := facts
   have h1 := h passedCase 5 event.pullRequest 0 ho hn hp
   rw [show NewPullRequest 5 event.pullRequest = event from rfl, endsPassed_at] at h1
   exact hne h1
@@ -95,7 +94,7 @@ theorem refutes_passed_holds : ¬ PassedHolds endsPassed := by
 /-- The plant's answer is not the rule's. -/
 theorem refutes_rule : ¬ PullRequestEventRule endsPassed := by
   intro h
-  obtain ⟨ho, hn, hp, -, -, -, -, -, -, -, hne⟩ := facts
+  obtain ⟨ho, hn, hp, -, -, -, -, -, -, hne⟩ := facts
   have hs := passed_holds passedCase 5 event.pullRequest 0 ho hn hp
   have h1 := h passedCase event rfl
   rw [← pull_request_event_rule passedCase event rfl, endsPassed_at] at h1

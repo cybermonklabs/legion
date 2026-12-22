@@ -50,7 +50,7 @@ def BeneathHolds (s : State) : Prop := childrenAreTaskInputs s = true ∧ s.bene
 
 def OpenChildrenHold (s : State) : Prop := childrenAreTaskInputs s = true ∧ s.openChildren ≠ []
 
-def AcceptanceHeld (s : State) : Prop := BeneathHolds s ∨ s.resting ≠ [] ∨ OpenChildrenHold s
+def AcceptanceHeld (s : State) : Prop := BeneathHolds s ∨ OpenChildrenHold s
 
 /-- `T` stands signed off at its owner's acceptance: running at a place of its line whose step is the acceptance, with
 no wait, and the acceptance's row completed (the owner's sign-off). Go's `SignedOff` (`core/workflow/settle.go`): an
@@ -71,7 +71,7 @@ def Accepted (s : State) (T : Task) : Handoff :=
   if (stepAt T (T.«at» - 1)).2 = true then
     { word := if (handoffOf step.phase).2 = step.role then (handoffOf step.phase).1 else "",
       version := row.version, role := row.role, session := row.session, head := row.commit, verdict := row.verdict,
-      summary := row.summary, body := row.report }
+      summary := row.summary, body := row.report, record := row.record }
   else default
 
 /-- The run the move ends, as every move names the run it leaves (`endingOf`): the acceptance's task, place and role,
@@ -98,13 +98,13 @@ def SignOffOne (k : Nat) (X Y : Stepping) : Prop :=
       Y = (emit (passAttested X k).2 (endStepOf (workedEnd (AcceptanceEnd X.s (X.s.tasks.getD k default))))).2)) ∧
   (¬ SignedOff X.s (X.s.tasks.getD k default) → Y = X)
 
-/-- S4's rule, the sign-off pass from `st` to `out` (Go's `settleSignOffs`, `core/workflow/settle.go`): where the tree
-lingers or a hold on the acceptance holds, `out` is `st` (a hold refuses every sign-off); otherwise each task, in task
+/-- The sign-off pass (Go's `settleSignOffs`, `core/workflow/settle.go`) leaves the stepping unchanged under an
+acceptance hold. Otherwise each task, in task
 order, signs off by `SignOffOne` from the stepping the task before it left, and `out` is the last. Each round of the
 attestation settle runs this pass (`attestRound`, `settleAttestations`). -/
 def SignOffsSettled (st out : Stepping) : Prop :=
-  ((st.s.lingers = true ∨ AcceptanceHeld st.s) → out = st) ∧
-  (st.s.lingers = false → ¬ AcceptanceHeld st.s →
+  (AcceptanceHeld st.s → out = st) ∧
+  (¬ AcceptanceHeld st.s →
     ∃ X : Nat → Stepping, X 0 = st ∧
       (∀ k < st.s.tasks.length, SignOffOne k (X k) (X (k + 1))) ∧ out = X st.s.tasks.length)
 
@@ -118,7 +118,7 @@ def SignOffsFor (p : Stepping → Stepping) : Prop :=
 theorem signOffHeld_iff (s : State) : signOffHeld s = true ↔ AcceptanceHeld s := by
   unfold signOffHeld acceptanceHoldOf AcceptanceHeld BeneathHolds OpenChildrenHold
   cases hc : childrenAreTaskInputs s <;> by_cases h1 : s.beneath = [] <;>
-    by_cases h2 : s.resting = [] <;> by_cases h3 : s.openChildren = [] <;> simp [hc, h1, h2, h3]
+    by_cases h3 : s.openChildren = [] <;> simp [hc, h1, h3]
 
 theorem signedOff_iff (s : State) (T : Task) : signedOff s T = true ↔ SignedOff s T := by
   unfold signedOff SignedOff
@@ -246,9 +246,9 @@ theorem signOffAt_one {b : Stepping} {k : Nat} (hk : k < b.s.tasks.length) (hN :
   rw [signOffAt_eq hs, acceptedMove_accepting rfl]
   exact ⟨_, moveOn_moves b k _ default _ (s := b.s) (passAttested_attests b k) hk hN hp, rfl⟩
 
-/-- Where the tree does not linger and no hold holds, the copy's pass is the chain of sign-offs over every task,
+/-- Without an acceptance hold, the copy's pass is the chain of sign-offs over every task,
 keeping every task's id and the time. -/
-theorem signOffs_soFar (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (hl : st.s.lingers = false)
+theorem signOffs_soFar (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup)
     (hh : ¬ AcceptanceHeld st.s) : SoFar st st.s.tasks.length (settleSignOffs st) := by
   have hh' : signOffHeld st.s = false := by
     cases hc : signOffHeld st.s
@@ -258,7 +258,7 @@ theorem signOffs_soFar (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (hl
   dsimp only [Id.run, pure, bind]
   split
   · rename_i hc
-    simp [hl, hh'] at hc
+    simp [hh'] at hc
   rw [Std.Legacy.Range.forIn_eq_forIn_range']
   have hr : (List.range' [0:st.s.tasks.length].start [0:st.s.tasks.length].size
       [0:st.s.tasks.length].step).length = st.s.tasks.length := by simp [Std.Legacy.Range.size]
@@ -292,29 +292,24 @@ theorem signOffs_soFar (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (hl
     obtain ⟨hR, hI, hA⟩ := signOffAt_one hbl hbN ((signedOff_iff _ _).mp hs')
     exact ⟨_, rfl, hb.extend hR hI hA⟩
 
-/-- Where the tree lingers or a hold holds, the copy's pass changes nothing. -/
-theorem signOffs_idle (st : Stepping) (h : st.s.lingers = true ∨ AcceptanceHeld st.s) : settleSignOffs st = st := by
-  have hg : (st.s.lingers || signOffHeld st.s) = true := by
-    rcases h with h | h
-    · simp [h]
-    · simp [(signOffHeld_iff st.s).mpr h]
-  exact SignOffRest.settleSignOffs_idle st hg
+/-- An acceptance hold leaves the stepping unchanged. -/
+theorem signOffs_idle (st : Stepping) (h : AcceptanceHeld st.s) : settleSignOffs st = st :=
+  SignOffRest.settleSignOffs_idle st ((signOffHeld_iff st.s).mpr h)
 
 /-- The copy's sign-off pass meets the rule, at every stepping whose tasks' ids are distinct. -/
 theorem signOffs_settled (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     SignOffsSettled st (settleSignOffs st) := by
-  refine ⟨fun h => signOffs_idle st h, fun hl hh => ?_⟩
-  obtain ⟨X, h0, hX, hR, -, -⟩ := signOffs_soFar st hN hl hh
+  refine ⟨fun h => signOffs_idle st h, fun hh => ?_⟩
+  obtain ⟨X, h0, hX, hR, -, -⟩ := signOffs_soFar st hN hh
   exact ⟨X, h0, hR, hX.symm⟩
 
 /-- The copy's sign-off pass keeps every task's id and the time. -/
 theorem signOffs_frame (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     (settleSignOffs st).s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧ (settleSignOffs st).«at» = st.«at» := by
-  by_cases h : st.s.lingers = true ∨ AcceptanceHeld st.s
+  by_cases h : AcceptanceHeld st.s
   · rw [signOffs_idle st h]
     exact ⟨rfl, rfl⟩
-  · simp only [not_or, Bool.not_eq_true] at h
-    obtain ⟨-, -, -, -, hI, hA⟩ := signOffs_soFar st hN h.1 h.2
+  · obtain ⟨-, -, -, -, hI, hA⟩ := signOffs_soFar st hN h
     exact ⟨hI, hA⟩
 
 /-- The copy's sign-off pass meets the rule. -/
@@ -336,11 +331,10 @@ theorem signOffOne_unique {k : Nat} {X Y Z : Stepping} (h1 : SignOffOne k X Y) (
 /-- The rule fixes the pass's output. -/
 theorem signOffs_unique {st out out' : Stepping} (h1 : SignOffsSettled st out) (h2 : SignOffsSettled st out') :
     out = out' := by
-  by_cases hg : st.s.lingers = true ∨ AcceptanceHeld st.s
+  by_cases hg : AcceptanceHeld st.s
   · rw [h1.1 hg, h2.1 hg]
-  · simp only [not_or, Bool.not_eq_true] at hg
-    obtain ⟨X, hX0, hXn, hXe⟩ := h1.2 hg.1 hg.2
-    obtain ⟨Y, hY0, hYn, hYe⟩ := h2.2 hg.1 hg.2
+  · obtain ⟨X, hX0, hXn, hXe⟩ := h1.2 hg
+    obtain ⟨Y, hY0, hYn, hYe⟩ := h2.2 hg
     have key : ∀ k, k ≤ st.s.tasks.length → X k = Y k := by
       intro k
       induction k with
@@ -380,7 +374,7 @@ theorem entry_at {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} 
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
-  cases hh : (retroHoldOf B.s T').2
+  cases hh : terminalHold B.s T'
   · cases hc : childrenHold B T' ended.phase
     · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
       · exact hout _ (h3 hh hc ha) rfl rfl
@@ -493,14 +487,14 @@ theorem signOffOne_frame {k : Nat} {X Y : Stepping} (h : SignOffOne k X Y) :
 /-- Exactly once: in the pass's chain, a task signed off when the pass reaches it stands, after the whole pass, no
 longer at the acceptance whose sign-off moved it (at another place, or not running), or waits there for its
 attestation; either way a later pass reads that sign-off no more. -/
-theorem signed_place_left {st out : Stepping} (h : SignOffsSettled st out) (hl : st.s.lingers = false)
+theorem signed_place_left {st out : Stepping} (h : SignOffsSettled st out)
     (hh : ¬ AcceptanceHeld st.s) :
     ∃ X : Nat → Stepping, X 0 = st ∧
       ∀ k < st.s.tasks.length, SignedOff (X k).s ((X k).s.tasks.getD k default) →
         ((X st.s.tasks.length).s.tasks.getD k default).«at» ≠ ((X k).s.tasks.getD k default).«at» ∨
           ((X st.s.tasks.length).s.tasks.getD k default).state ≠ TaskRunning ∨
           ((X st.s.tasks.length).s.tasks.getD k default).wait = WaitAttestation := by
-  obtain ⟨X, h0, hX, -⟩ := h.2 hl hh
+  obtain ⟨X, h0, hX, -⟩ := h.2 hh
   have hlen : ∀ m, m ≤ st.s.tasks.length → (X m).s.tasks.length = st.s.tasks.length := by
     intro m
     induction m with
@@ -530,10 +524,9 @@ theorem signed_place_left {st out : Stepping} (h : SignOffsSettled st out) (hl :
 /-- Where no task stands signed off, the rule leaves the stepping. -/
 theorem signOffs_none {st out : Stepping} (h : SignOffsSettled st out)
     (hn : ∀ k < st.s.tasks.length, ¬ SignedOff st.s (st.s.tasks.getD k default)) : out = st := by
-  by_cases hg : st.s.lingers = true ∨ AcceptanceHeld st.s
+  by_cases hg : AcceptanceHeld st.s
   · exact h.1 hg
-  · simp only [not_or, Bool.not_eq_true] at hg
-    obtain ⟨X, h0, hR, hX⟩ := h.2 hg.1 hg.2
+  · obtain ⟨X, h0, hR, hX⟩ := h.2 hg
     rw [hX]
     have key : ∀ k, k ≤ st.s.tasks.length → X k = st := by
       intro k
@@ -582,9 +575,6 @@ def signedAt : Stepping := { s := signedState, effects := [], «at» := 300 }
 
 /-- `signedState` with an issue beneath `L-7` still in the workflow. -/
 def beneathState : State := { signedState with beneath := ["L-9"] }
-
-/-- `signedState` with a root resting on `L-7`'s approval still in the workflow. -/
-def restingState : State := { signedState with resting := [{ key := "L-20", steps := ["spec"], phase := Implementing }] }
 
 /-- `signedState` with an open Dispatch child. -/
 def openChildState : State := { signedState with openChildren := [{ key := "L-8", status := "todo", cycle := "" }] }

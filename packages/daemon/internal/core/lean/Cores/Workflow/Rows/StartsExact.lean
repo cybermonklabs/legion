@@ -80,7 +80,7 @@ theorem starts_enterReady_le (i : String) (st : Stepping) (t : Task) (step : Lin
   all_goals
     unfold enterReady
     simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite_emit', count_ite_emit_id', count_ite,
-      count_ite', count_emit, count_tellEnded, count_forget, count_remember, count_rememberHeld, starts_mootOwed,
+      count_ite', count_emit, count_tellEnded, count_forget, count_remember, starts_mootOwed,
       starts_mootAgentTask, starts_owe, count_mk, Bool.not_false, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     kinds
     simp only [beq_of_one]
@@ -103,12 +103,7 @@ theorem holdsStart_le (i : String) (st : Stepping) (t : Task) (mb : Bool) (c : H
     have hr' : ((stepAt t t.«at»).1.phase == Retro) = false := by simpa using hr
     have hm' : ((stepAt t t.«at»).1.phase == Merging) = false := by simpa using hm
     simp [hr', hm']
-  have hretro : (retroHoldOf st.s t).2 = false := by
-    unfold retroHoldOf
-    simp [hheld]
-  unfold holdsStart
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, hretro, Bool.false_eq_true, ↓reduceIte, hheld,
-    Bool.false_and]
+  simp only [holdsStart, terminalHold, hheld, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
   split
   · exact Or.inl ⟨rfl, starts_awaitChildren_le _ _ _ _ _ _ _⟩
   · exact Or.inr ⟨rfl, rfl⟩
@@ -135,7 +130,7 @@ theorem starts_enter_le (i : String) (st : Stepping) (t : Task) (mb : Bool) (c :
   have hid : (st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default).id = t.id := congrArg Prod.fst hkey
   generalize st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default = u at hid ⊢
   rcases hs with ⟨rfl, hc⟩ | ⟨rfl, hc⟩
-  · simp only [↓reduceIte, count_rememberHeld]
+  · simp only [↓reduceIte]
     exact hc
   · simp only [Bool.false_eq_true, ↓reduceIte]
     rw [← hid]
@@ -322,12 +317,7 @@ theorem wrong_holdsStart (sp : StartSpec) (st : Stepping) (t : Task) (c : Handof
     have hr' : ((stepAt t t.«at»).1.phase == Retro) = false := by simpa using hr
     have hm' : ((stepAt t t.«at»).1.phase == Merging) = false := by simpa using hm
     simp [hr', hm']
-  have hretro : (retroHoldOf st.s t).2 = false := by
-    unfold retroHoldOf
-    simp [hheld]
-  unfold holdsStart
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, hretro, Bool.false_eq_true, ↓reduceIte, hheld,
-    Bool.false_and]
+  simp only [holdsStart, terminalHold, hheld, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
   split
   · exact wrong_awaitChildren sp st _ t c ended hr hp hro hc hph hrep
   · rfl
@@ -413,7 +403,7 @@ theorem wrong_enter (st : Stepping) (t : Task) (c : Handoff) (reason : String) (
     · rw [wrong_enterReady sp st2 u _ _ c reason ended default hp hro hc hph e6 e7
         (by unfold nextEntry; rw [e5, hstep, hruns, hentries]; rfl)]
       exact hs
-  · simp only [↓reduceIte, count_rememberHeld]
+  · simp only [↓reduceIte]
     exact hs
 
 /-- info: 'Workflow.Rows.wrong_enter' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -585,13 +575,6 @@ theorem opensAfter_remember (st : Stepping) (t : Task) (step : LineStep) (claim 
   unfold rememberRunningAgent
   split <;> exact h
 
-theorem opensAfter_rememberHeld (st : Stepping) (task : String) (h : OpensAfter st.effects) :
-    OpensAfter (rememberHeldRetroAgent st task).effects := by
-  unfold rememberHeldRetroAgent
-  simp only [Id.run_bind, Id.run_pure]
-  repeat' split
-  all_goals first | exact h | exact opensAfter_remember _ _ _ _ h
-
 theorem opensAfter_ite {c : Prop} [Decidable c] {a b : Stepping} (ha : OpensAfter a.effects)
     (hb : OpensAfter b.effects) : OpensAfter (if c then a else b).effects := by
   split
@@ -613,7 +596,6 @@ macro "opens" : tactic =>
     | with_reducible refine opensAfter_mootAgentTask _ _ _ ?_
     | with_reducible refine opensAfter_waitAgent _ _ _ _ _ ?_
     | with_reducible refine opensAfter_remember _ _ _ _ ?_
-    | with_reducible refine opensAfter_rememberHeld _ _ ?_
     | dsimp only))
 
 theorem opensAfter_takeMerge (st : Stepping) (t : Task) (step : LineStep) (claim : String) (ended : Notice)
@@ -629,25 +611,16 @@ theorem opensAfter_awaitChildren (st : Stepping) (ti : Nat) (t : Task) (mb : Boo
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
   opens
 
-theorem opensAfter_holdRetro (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (ended : Notice)
-    (h : OpensAfter st.effects) : OpensAfter (holdRetro st ti t hold ended).effects := by
-  unfold holdRetro
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
-  opens
-
 theorem opensAfter_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice)
     {reason : String} (h : OpensAfter st.effects) : OpensAfter (holdsStart st t mb c ended reason).2.effects := by
-  cases hr : (retroHoldOf st.s t).2
-  · cases hc : childrenHold st t ended.phase
-    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
-      split <;> exact h
-    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
-      exact opensAfter_awaitChildren st (taskIndex st.s.tasks t.id).1 t mb c ended h
-  · simp only [holdsStart, hr, ↓reduceIte, Id.run_pure]
-    split
-    · exact opensAfter_holdRetro st (taskIndex st.s.tasks t.id).1 { t with retroHeldMovedBack := mb } _ ended h
-    · exact opensAfter_awaitChildren (tellEnded st ended) (taskIndex st.s.tasks t.id).1 t mb c ended
-        (opensAfter_tellEnded st ended h)
+  unfold holdsStart
+  dsimp only
+  split
+  · exact opensAfter_awaitChildren (tellEnded st ended) (taskIndex st.s.tasks t.id).1 t mb c ended
+      (opensAfter_tellEnded st ended h)
+  · split
+    · exact opensAfter_awaitChildren st (taskIndex st.s.tasks t.id).1 t mb c ended h
+    · exact h
 
 theorem opensAfter_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
     (c : Handoff) (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput)

@@ -215,12 +215,6 @@ theorem KeepsStarts.rememberRunningAgent {a x : Stepping} {t : Task} {step : Lin
   rw [hra]
   exact KeepsStarts.mk h rfl rfl rfl
 
-theorem KeepsStarts.rememberHeldRetroAgent {a x : Stepping} {task : String} (h : KeepsStarts a x) :
-    KeepsStarts a (rememberHeldRetroAgent x task) := by
-  obtain ⟨ra, hra⟩ := rememberHeldRetroAgent_eq x task
-  rw [hra]
-  exact KeepsStarts.mk h rfl rfl rfl
-
 /-- The return's rewrite of an emitted owe's failed input keeps every effect up to `strip`. -/
 theorem KeepsStarts.oweFailedFrom {a x : Stepping} {«from» : Nat} {id : String} {why : FailedInput}
     (h : KeepsStarts a x) : KeepsStarts a { x with effects := oweFailedFrom x.effects «from» id why } := by
@@ -707,11 +701,6 @@ elab "keeps_step" : tactic => withMainContext do
 
 /-! ### The functions of the copy, through their bodies -/
 
-theorem KeepsStarts.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n : Notice}
-    (h : KeepsStarts a x) : KeepsStarts a (holdRetro x ti t hold n) := by
-  ok_unfold [Workflow.holdRetro]
-  repeat' keeps_step
-
 theorem KeepsStarts.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
     {reason : String} {kids : List OpenChild}
     (h : KeepsStarts a x) : KeepsStarts a (awaitChildren x ti t mb c n reason kids) := by
@@ -830,10 +819,6 @@ theorem KeepsStarts.settleAttestations {a x : Stepping} (h : KeepsStarts a x) :
     KeepsStarts a (settleAttestations x) :=
   SettleRepeat.settle_inv_of (KeepsStarts a) (fun _ hx => KeepsStarts.settlePass hx)
     (fun _ hx => KeepsStarts.settleSignOffs hx) x h
-
-theorem KeepsStarts.releaseHeldRetro {a x : Stepping} (h : KeepsStarts a x) : KeepsStarts a (releaseHeldRetro x) := by
-  ok_unfold [Workflow.releaseHeldRetro]
-  repeat' keeps_step
 
 theorem KeepsStarts.joinCarried {a x : Stepping} (h : KeepsStarts a x) : KeepsStarts a (joinCarried x) := by
   ok_unfold [Workflow.joinCarried]
@@ -1215,9 +1200,9 @@ theorem step_keptBy (s : State) (e : Event) : KeptBy s (step s e) := by
   by_cases h8 : (e.kind == EventSettle) = true
   · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
-    exact keptBy_of (KeepsStarts.returnLacking (KeepsStarts.joinCarried (KeepsStarts.releaseHeldRetro
+    exact keptBy_of (KeepsStarts.returnLacking (KeepsStarts.joinCarried
       (KeepsStarts.endOverRuns (KeepsStarts.settleAttestations
-        (KeepsStarts.releaseVerifying (KeepsStarts.refl _)))))))
+        (KeepsStarts.releaseVerifying (KeepsStarts.refl _))))))
       (by rfl) (by rfl)
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]

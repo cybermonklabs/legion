@@ -50,21 +50,21 @@ theorem lw_ite {a b : Stepping} {c : Prop} [Decidable c] (ha : Lw W a) (hb : Lw 
   · exact hb
 
 /-- A write of a stepping that keeps its kept points, whatever else it writes. -/
-theorem lw_update {x : Stepping} {issue tree owner : String} {generation : Int64} {lingers mergerOwed : Bool}
+theorem lw_update {x : Stepping} {issue tree owner : String} {generation : Int64} {mergerOwed : Bool}
     {receipts : List MergerReceipt} {attests : Bool} {evidence : List Attestation} {told : List Told}
     {pullRequest : PullRequest} {implementer : String} {movedAt : Core.Time} {tasks : List Task} {runs : List Run}
     {rows : List Row} {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
     {outOfWorkflow : Bool} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {explicitPlan : Bool}
-    {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
+    {openChildren : List OpenChild} {beneath : List String} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
-    {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand : Bool}
+    {runningAgents : List AgentOccupant} {openRuns : List OpenRun}
     {openStep : StepEntry} {awaitingPerson : Bool} {ownState : String} {effects : List Effect} {at' : Core.Time}
     (h : Lw W x) :
-    Lw W ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
+    Lw W ⟨⟨issue, tree, generation, owner, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
-      ownArchitect, childrenWait, childrenWaitedAt, explicitPlan, openChildren, beneath, resting, linked, closeHeld,
-      entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, openStep,
+      ownArchitect, childrenWait, childrenWaitedAt, explicitPlan, openChildren, beneath, linked, closeHeld,
+      entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, openStep,
       x.s.lostWorkers, awaitingPerson, ownState⟩,
       effects, at'⟩ :=
   h
@@ -309,12 +309,6 @@ theorem Lw.rememberRunningAgent {st : Stepping} {t : Task} {step : LineStep} {cl
   rw [rememberRunningAgent_spec]
   exact h
 
-theorem Lw.rememberHeldRetroAgent {st : Stepping} {task : String} (h : Lw W st) :
-    Lw W (rememberHeldRetroAgent st task) := by
-  obtain ⟨ra, hr⟩ := rememberHeldRetroAgent_eq st task
-  rw [hr]
-  exact h
-
 theorem Lw.setAgentWaitFailure {st : Stepping} {episode : Core.EffectID} {failed : FailedInput} (h : Lw W st) :
     Lw W (setAgentWaitFailure st episode failed) := by
   obtain ⟨ws, hr⟩ := setAgentWaitFailure_eq st episode failed
@@ -372,11 +366,6 @@ theorem Lw.waitAttestation {st : Stepping} {ti : Nat} (h : Lw W st) : Lw W (wait
 theorem Lw.mergerCompleted {st : Stepping} {r : Report} {entry : Run} (h : Lw W st) :
     Lw W (mergerCompleted st r entry) := by
   ok_unfold [Workflow.mergerCompleted]
-  repeat' lw_step
-
-theorem Lw.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n : Notice} (h : Lw W st) :
-    Lw W (holdRetro st ti t hold n) := by
-  ok_unfold [Workflow.holdRetro]
   repeat' lw_step
 
 theorem Lw.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
@@ -561,10 +550,6 @@ theorem Lw.endOverRuns {st : Stepping} {p : Option StartPlace} (h : Lw W st) : L
   rw [hB]
   exact h
 
-theorem Lw.releaseHeldRetro {st : Stepping} (h : Lw W st) : Lw W (releaseHeldRetro st) := by
-  ok_unfold [Workflow.releaseHeldRetro, Std.Legacy.Range.forIn_eq_forIn_range']
-  repeat' lw_step
-
 theorem Lw.joinCarried {st : Stepping} (h : Lw W st) : Lw W (joinCarried st) := by
   ok_unfold [Workflow.joinCarried, Std.Legacy.Range.forIn_eq_forIn_range']
   repeat' lw_step
@@ -584,7 +569,9 @@ theorem Lw.returnLacking {st : Stepping} (h : Lw W st) : Lw W (returnLacking st)
         exact Lw.returnInput hy
     · split
       · exact Lw.rejoinAttester hy
-      · exact hy
+      · split
+        · exact readForward_of (P := Lw W) hy (fun _ _ => lw_emit hy) _ _
+        · exact hy
 
 /-- The release of the waits for a verifying, where no task verifies, writes the tasks alone
 (`StepVerifying.releaseVerifying_eq`). -/
@@ -706,17 +693,12 @@ theorem agentAvailable_lwKept (s : State) (t : Core.Time) (generation : Int64) (
   · exact lwKept_same s
   · simp only [id_bind, id_pure, id_run]
     split
-    · split
-      · refine lwKept_fst rfl (forIn_inv (fun b : Stepping × Nat => Lw s.lostWorkers b.1) h0 ?_)
-        lw_pass
-      · refine lwKept_fst rfl (forIn_inv (fun b : Stepping × Nat => Lw s.lostWorkers b.1)
-          (forIn_inv (fun b : Stepping × Nat => Lw s.lostWorkers b.1) h0 ?_) ?_)
-        · lw_pass
-        · lw_pass
-    · split
-      · exact lwKept_fst rfl h0
-      · refine lwKept_fst rfl (forIn_inv (fun b : Stepping × Nat => Lw s.lostWorkers b.1) h0 ?_)
-        lw_pass
+    · refine lwKept_fst rfl (forIn_inv (fun b : Stepping × Nat => Lw s.lostWorkers b.1)
+        (forIn_inv (fun b : Stepping × Nat => Lw s.lostWorkers b.1) h0 ?_) ?_)
+      · lw_pass
+      · lw_pass
+    · refine lwKept_fst rfl (forIn_inv (fun b : Stepping × Nat => Lw s.lostWorkers b.1) h0 ?_)
+      lw_pass
 
 theorem awaitAgent_lwKept (s : State) (t : Core.Time) (start : Owe) : LwKept s (awaitAgent s t start) := by
   have h0 : Lw s.lostWorkers { s, effects := [], «at» := t } := lw_init s t
@@ -727,8 +709,8 @@ theorem awaitAgent_lwKept (s : State) (t : Core.Time) (start : Owe) : LwKept s (
   · exact lwKept_of (Lw.waitAgent (Lw.forgetRunningAgent (Lw.mootOwed h0)))
 
 theorem settle_lwKept (s : State) (t : Core.Time) : LwKept s (settle s t) :=
-  lwKept_of (Lw.returnLacking (Lw.joinCarried (Lw.releaseHeldRetro (Lw.endOverRuns
-    (Lw.settleAttestations (Lw.releaseVerifying (lw_init s t)))))))
+  lwKept_of (Lw.returnLacking (Lw.joinCarried (Lw.endOverRuns
+    (Lw.settleAttestations (Lw.releaseVerifying (lw_init s t))))))
 
 theorem settleStart_lwKept (s : State) (t : Core.Time) (p : StartPlace) : LwKept s (settleStart s t p) :=
   lwKept_of (Lw.endOverRuns (lw_init s t))

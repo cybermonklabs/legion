@@ -4,23 +4,14 @@ import Cores.Workflow.SignOffRules
 import Cores.Workflow.SettleFixpoint
 
 /-!
-# The six passes of a `Settle`, in the order doc.go gives them
+# The five passes of a `Settle`
 
-doc.go "A Settle at time t" (lines 671-695): the attestations settle; then each open run that is over ends; then,
-where the issue is in the workflow and its tree neither lingers nor waits, each task held for its children at its
-retro (or at its merge on the line of the retro beside the merge) is released; then, where the tree does not linger,
-each carried join is made again. `settle_passes` states that a `Settle` is these four passes in this order, each one
-from the stepping the one before it left: `AttestationsRepeated` (the settle of the attestations: its round,
-`RoundSettled`, the owner's sign-off pass, `SignOffRules.SignOffsSettled`, then the pass of the attestations,
-`AttestationsSettled`, what `settle_moves` states, keeping the time, the open runs and the settings, repeated until a
-round changes nothing), `RunsEnded`, `HeldReleased` and `JoinedAgain`, then the return of the tasks a read cannot
-serve (`returnLacking`). A release enters the task's place as a move enters it (`Entry` of Proofs.lean), and a hold
-that still holds the task is told as a move tells it.
+Release waits for a verifier (`VerifyingReleased`), then repeat each round's sign-off and attestation passes
+(`AttestationsRepeated`). End runs that are over (`RunsEnded`), rejoin carried waits (`JoinedAgain`), then
+return tasks whose own head lacks an input (`returnLacking`). Each pass starts from the preceding output.
 
-The settle repeats its round (`attestRound`: `settleSignOffs`, then `settlePass`) from the stepping the release of the
-waits for a verifying leaves (`VerifyingReleased`), so the first pass is `AttestationsRepeated`, the chain of
-`RoundSettled` rounds. `copy_repeated` proves the copy meets it, and `AttestationsRepeated.is_the_copy` that it names
-the copy's settle of the attestations (each round is the copy's, `round_eq`).
+`copy_repeated` shows the model meets the round relation; `AttestationsRepeated.is_the_copy` shows the
+relation fixes the model's result.
 -/
 
 namespace Workflow
@@ -30,65 +21,6 @@ namespace SettlePasses
 open SettleRules SettleKeeps
 
 set_option linter.unusedSimpArgs false
-
-/-- doc.go: a task held for its children at its retro, or at its merge on a line that holds no retro, at a place of
-its line. -/
-def HeldAtRetro (t : Task) : Prop := (stepAt t t.«at»).2 = true ∧ t.state = TaskHeldForChildren ∧ HoldPoint t
-
-instance (t : Task) : Decidable (HeldAtRetro t) := by unfold HeldAtRetro; infer_instance
-
-/-- doc.go: the report of `t`'s last step, at the place that counts its steps (steps stand first on a line): that
-step's row's Version, Role, Session, Commit as Head, Verdict, Summary, Report as Body and Record, under its phase's
-handoff word where the step's role writes that record; none where that place is no place of its line. -/
-def lastStepReport (s : State) (t : Task) : Handoff :=
-  if (stepAt t (stepCount t)).2 = true then
-    let step := (stepAt t (stepCount t)).1
-    let row := rowAt s.rows t.id (stepCount t) step.role
-    { word := if (handoffOf step.phase).2 = step.role then (handoffOf step.phase).1 else "",
-      version := row.version, role := row.role, session := row.session, head := row.commit, verdict := row.verdict,
-      summary := row.summary, body := row.report, record := row.record }
-  else default
-
-/-- doc.go:697-699, a hold on the acceptance that still holds the task at index `k` of `X`, told as a move tells it,
-with no phase-finished notice before it, from `X` to `Y`, whole: the task held for its children, the hold's code
-added to its told codes where they lack it, and then the retro-held notice numbered after `X`'s last effect id;
-nothing else. A move's hold also updates the running agents (`Entry`); a release does not move the task. -/
-def HoldTold (X : Stepping) (k : Nat) (Y : Stepping) : Prop :=
-  let T := X.s.tasks.getD k default
-  let hold := retroHoldOf X.s T
-  let fresh := !T.retroHeldTold.contains hold.1.code
-  let held := { T with
-    state := TaskHeldForChildren,
-    retroHeldTold := if fresh = true then sortStrings (T.retroHeldTold ++ [hold.1.code]) else T.retroHeldTold }
-  Y.s = { X.s with
-    tasks := X.s.tasks.set k held,
-    lastEffect := if fresh = true then X.s.lastEffect + 1 else X.s.lastEffect } ∧
-  Y.effects = X.effects ++ (if fresh = true then [{ retroHeldOf X.s T hold.1 with id := X.s.lastEffect + 1 }] else [])
-
-/-- doc.go's release of the task at index `k` of `X`, giving `Y`. A task not held for its children at its retro is
-left. Where one of the three holds on the acceptance still holds it, that hold is told as a move tells it, with no
-phase-finished notice before it (`HoldTold`). Where none does, the task runs again where it stands, the move that held
-it cleared (`retroHeldMovedBack`), MovedAt is the event's time, and its place is entered as a move enters it, not moved
-back, with no reason and no notice of the move, carrying the report of its last step. -/
-def ReleaseOne (k : Nat) (X Y : Stepping) : Prop :=
-  (¬ HeldAtRetro (X.s.tasks.getD k default) → Y = X) ∧
-  (HeldAtRetro (X.s.tasks.getD k default) → (retroHoldOf X.s (X.s.tasks.getD k default)).2 = true →
-    Y.«at» = X.«at» ∧ HoldTold X k Y) ∧
-  (HeldAtRetro (X.s.tasks.getD k default) → (retroHoldOf X.s (X.s.tasks.getD k default)).2 = false →
-    Y.«at» = X.«at» ∧ Y.s.movedAt = X.«at» ∧
-      Entry { X with s.movedAt := X.«at» } k
-        { X.s.tasks.getD k default with state := TaskRunning, retroHeldMovedBack := false } false
-        (lastStepReport X.s { X.s.tasks.getD k default with state := TaskRunning, retroHeldMovedBack := false })
-        "" default [] Y.s Y.effects)
-
-/-- doc.go's third pass from the stepping `B`: where OutOfWorkflow, Lingers or TreeWaits holds, nothing; else each
-task, in task order, released by `ReleaseOne` from the stepping the task before it left. -/
-def HeldReleased (B C : Stepping) : Prop :=
-  SettleKeeps.Kept B C ∧
-  (B.s.outOfWorkflow = true ∨ B.s.lingers = true ∨ B.s.treeWaits = true → C = B) ∧
-  (B.s.outOfWorkflow = false → B.s.lingers = false → B.s.treeWaits = false →
-    ∃ X : Nat → Stepping, X 0 = B ∧ X B.s.tasks.length = C ∧
-      ∀ k < B.s.tasks.length, ReleaseOne k (X k) (X (k + 1)))
 
 /-- doc.go "A Settle at time t", its first pass: where no task verifies, each task that waits for a verifying waits
 again as it did before the hold, a running task for its attestation and a passed one for nothing (`releaseVerifying`;
@@ -177,48 +109,34 @@ theorem AttestationsRepeated.still {st A : Stepping} (h : AttestationsRepeated s
     rw [h0] at h1 hne
     exact hne (hs _ h1)
 
-/-- Where the tree lingers, or the plan does not attest and no task stands signed off, `AttestationsRepeated` names
-its input: the round's sign-off pass moves nothing there (a lingering tree holds every sign-off), and its pass of the
-attestations changes nothing, so the chain has no round. -/
+/-- If the plan does not attest and no task stands signed off, the round moves nothing. -/
 theorem AttestationsRepeated.idle {st A : Stepping} (h : AttestationsRepeated st A)
-    (hi : st.s.lingers = true ∨
-      (st.s.attests = false ∧
-        ∀ k < st.s.tasks.length, ¬ SignOffRules.SignedOff st.s (st.s.tasks.getD k default))) :
+    (hi : st.s.attests = false ∧
+      ∀ k < st.s.tasks.length, ¬ SignOffRules.SignedOff st.s (st.s.tasks.getD k default)) :
     A = st := by
   refine h.still fun y hy => ?_
   obtain ⟨-, -, P, hS, hP⟩ := hy
-  have hP0 : P = st := by
-    rcases hi with hl | ⟨-, hn⟩
-    · exact hS.1 (Or.inl hl)
-    · exact SignOffRules.signOffs_none hS hn
+  have hP0 : P = st := SignOffRules.signOffs_none hS hi.2
   rw [hP0] at hP
-  rcases hi with hl | ⟨ha, -⟩
-  · exact hP.2.1 (Or.inr hl)
-  · exact hP.2.1 (Or.inl ha)
+  exact hP.2.1 hi.1
 
 /-- `AttestationsRepeated` ends at a stepping its round leaves. -/
 theorem AttestationsRepeated.last {st A : Stepping} (h : AttestationsRepeated st A) : RoundSettled A A := by
   obtain ⟨-, -, -, -, -, -, h⟩ := h
   exact h
 
-/-- `settle_moves`' relation fixes its output: two outputs of one input are one. Where the plan does not attest or the
-tree lingers the relation names the input; elsewhere the chain of the pass's steps fixes the output
-(`SettleAttest.chain_determines`). -/
+/-- The relation names the input on a plan that does not attest; otherwise the chain fixes the output. -/
 theorem moves_determines {st A A' : Stepping} (hA : Acceptance.Settle.MovesBody st A)
     (hA' : Acceptance.Settle.MovesBody st A') : A = A' := by
-  by_cases h : st.s.attests = false ∨ st.s.lingers = true
+  by_cases h : st.s.attests = false
   · exact (hA.1 h).trans (hA'.1 h).symm
   · have ha : st.s.attests = true := by
       cases hx : st.s.attests
-      · exact absurd (Or.inl hx) h
+      · exact absurd hx h
       · rfl
-    have hl : st.s.lingers = false := by
-      cases hx : st.s.lingers
-      · rfl
-      · exact absurd (Or.inr hx) h
     obtain ⟨-, -, -, -, _m, -, -, hr⟩ := hA
     obtain ⟨-, -, -, -, _m', -, -, hr'⟩ := hA'
-    exact SettleAttest.chain_determines (hr ha hl).2 (hr' ha hl).2
+    exact SettleAttest.chain_determines (hr ha).2 (hr' ha).2
 
 /-- Where the tasks' ids are distinct, `AttestationsSettled` names the copy's pass: its pass's relation fixes the
 output (`moves_determines`), and the copy's pass meets it (`settle_moves`). -/
@@ -271,7 +189,7 @@ rule makes it done. -/
 theorem identity_does_not_settle :
     ¬ AttestationsSettled SettleAttest.completeCase SettleAttest.completeCase := by
   rintro ⟨-, -, -, -, -, m, -, -, hr⟩
-  have hA := ((hr rfl rfl).1 0 (by decide)).1 rfl (by decide +kernel)
+  have hA := ((hr rfl).1 0 (by decide)).1 rfl (by decide +kernel)
   have h1 := congrArg Task.state hA
   exact absurd h1 (by decide)
 
@@ -301,149 +219,6 @@ info: 'Workflow.SettlePasses.identity_does_not_settle' depends on axioms: [prope
 info: 'Workflow.SettlePasses.AttestationsRepeated.is_the_copy' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms AttestationsRepeated.is_the_copy
-
-/-! ## The copy's release meets the rule -/
-
-theorem heldAtRetro_bool (t : Task) :
-    HeldAtRetro t ↔ (!(stepAt t t.«at»).2 || t.state != TaskHeldForChildren) = false ∧ (heldBefore t).2 = true := by
-  rw [heldBefore_iff_holdPoint]
-  unfold HeldAtRetro
-  by_cases h1 : (stepAt t t.«at»).2 = true <;> by_cases h2 : t.state = TaskHeldForChildren <;> simp [h1, h2]
-
-theorem lastReport_eq (s : State) (t : Task) : lastReport s t = lastStepReport s t := by
-  unfold lastReport lastStepReport
-  by_cases h : (stepAt t (stepCount t)).2 = true
-  · simp only [h, Bool.not_true, Bool.false_eq_true, ↓reduceIte, bne_iff_ne, ne_eq, ite_not]
-  · simp only [h, Bool.not_false, ↓reduceIte, Bool.false_eq_true]
-
-theorem default_notice_kind : (default : Notice).kind = "" := rfl
-
-/-- A hold that still holds the task at index `k` is told as a move tells it (`HoldTold`). -/
-theorem holdRetro_told {X : Stepping} {k : Nat} {hold : RetroHold}
-    (hr : retroHoldOf X.s (X.s.tasks.getD k default) = (hold, true)) :
-    HoldTold X k (holdRetro X k (X.s.tasks.getD k default) hold default) := by
-  unfold HoldTold
-  dsimp only
-  generalize X.s.tasks.getD k default = T at hr ⊢
-  rw [hr, holdRetro_eq, tellEnded_spec]
-  have hl : afterTold (default : Notice) X.s.lastEffect = X.s.lastEffect := by
-    simp [afterTold, default_notice_kind]
-  have he : toldAt (default : Notice) (X.s.lastEffect + 1) = [] := by
-    simp [toldAt, default_notice_kind]
-  by_cases hf : (!T.retroHeldTold.contains hold.code) = true
-  · simp only [hf, ↓reduceIte, emit_eq, hl, he, List.append_nil]
-    constructor <;> first | trivial | rfl
-  · have hf0 : (!T.retroHeldTold.contains hold.code) = false := by simpa using hf
-    simp only [hf0, Bool.false_eq_true, ↓reduceIte, hl, he, List.append_nil]
-    constructor <;> first | trivial | rfl
-
-/-- The release loop after the tasks before `k`: a chain of releases from `B`, keeping what `Kept` names and every
-task's id. -/
-def ReleasedSoFar (B : Stepping) (k : Nat) (b : Stepping) : Prop :=
-  ∃ X : Nat → Stepping, X 0 = B ∧ X k = b ∧ (∀ j < k, ReleaseOne j (X j) (X (j + 1))) ∧
-    SettleKeeps.Kept B b ∧ b.s.tasks.map (·.id) = B.s.tasks.map (·.id)
-
-theorem ReleasedSoFar.extend {B b b' : Stepping} {k : Nat} (h : ReleasedSoFar B k b) (hR : ReleaseOne k b b')
-    (hK : SettleKeeps.Kept b b') (hI : b'.s.tasks.map (·.id) = b.s.tasks.map (·.id)) :
-    ReleasedSoFar B (k + 1) b' := by
-  obtain ⟨X, h0, hk, hX, hKb, hIb⟩ := h
-  refine ⟨fun j => if j ≤ k then X j else b', by simp [h0], by simp only [show ¬ k + 1 ≤ k by omega, ↓reduceIte],
-    fun j hj => ?_, hKb.trans hK, hI.trans hIb⟩
-  by_cases hjk : j < k
-  · simp only [Nat.le_of_lt hjk, ↓reduceIte, show j + 1 ≤ k by omega]
-    exact hX j hjk
-  · have hj' : j = k := by omega
-    subst hj'
-    simp only [Nat.le_refl, ↓reduceIte, show ¬ j + 1 ≤ j by omega]
-    rw [hk]
-    exact hR
-
-/-- The task at index `k` of `b`, running again, the move that held it cleared. -/
-def runningAt (b : Stepping) (k : Nat) : Task :=
-  { b.s.tasks.getD k default with state := TaskRunning, retroHeldMovedBack := false }
-
-/-- `b` with the task at index `k` running again and `MovedAt` the stepping's time, as the release enters it. -/
-def releasedFrom (b : Stepping) (k : Nat) : Stepping :=
-  { { b with s.tasks := putTask b.s.tasks k (runningAt b k) } with s.movedAt := b.«at» }
-
-theorem heldReleased_releaseHeldRetro (B : Stepping) (hN : (B.s.tasks.map (·.id)).Nodup) :
-    HeldReleased B (releaseHeldRetro B) := by
-  refine ⟨SettleKeeps.Kept.releaseHeldRetro (SettleKeeps.Kept.refl B), fun h => ?_, fun h1 h2 h3 => ?_⟩
-  · unfold releaseHeldRetro
-    rcases h with h | h | h <;> simp [h]
-  · unfold releaseHeldRetro
-    simp only [h1, h2, h3, Bool.or_false, Bool.false_eq_true, ↓reduceIte, Std.Legacy.Range.forIn_eq_forIn_range',
-      Id.run_bind, Id.run_pure]
-    have hsize : [:B.s.tasks.length].size = B.s.tasks.length := by simp [Std.Legacy.Range.size]
-    rw [hsize]
-    generalize hres : (forIn (List.range' 0 B.s.tasks.length) B _ : Id Stepping) = res
-    have hP : ReleasedSoFar B B.s.tasks.length res := by
-      rw [← hres]
-      refine forIn_range_induct _ _ _ (ReleasedSoFar B)
-        ⟨fun _ => B, rfl, rfl, fun _ h => absurd h (Nat.not_lt_zero _), SettleKeeps.Kept.refl B, rfl⟩ ?_
-      intro k b hk hb
-      have hbl : k < b.s.tasks.length := by
-        obtain ⟨-, -, -, -, -, hI⟩ := hb
-        rw [SettleFrame.length_of_ids hI]; exact hk
-      have hbN : (b.s.tasks.map (·.id)).Nodup := by
-        obtain ⟨-, -, -, -, -, hI⟩ := hb
-        rw [hI]; exact hN
-      by_cases hH : HeldAtRetro (b.s.tasks.getD k default)
-      · obtain ⟨hc1, hc2⟩ := (heldAtRetro_bool _).mp hH
-        have hc2' : (!(heldBefore (b.s.tasks.getD k default)).2) = false := by rw [hc2]; rfl
-        cases hr : (retroHoldOf b.s (b.s.tasks.getD k default)).2
-        · simp only [hc1, hc2', hr, Bool.false_eq_true, ↓reduceIte]
-          have hKX : SettleKeeps.Kept b (releasedFrom b k) := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-          have hids2 : (releasedFrom b k).s.tasks.map (·.id) = b.s.tasks.map (·.id) := SettleFrame.map_id_set rfl
-          have hti : taskIndex b.s.tasks (runningAt b k).id = (k, true) := SettleFrame.taskIndex_nodup hbN hbl
-          have hti2 : taskIndex (releasedFrom b k).s.tasks (runningAt b k).id = (k, true) := by
-            rw [taskIndex_map hids2, hti]
-          have hFr := SettleFrame.frame_enter (releasedFrom b k) (runningAt b k) false
-            (lastReport (releasedFrom b k).s (runningAt b k)) "" default (by rw [hti2]) (by rw [hids2]; exact hbN)
-          have hE := (enters (B := { b with s.movedAt := b.«at» }) (i := k) (T' := runningAt b k) rfl
-            (by show (taskIndex b.s.tasks (runningAt b k).id).1 = k; rw [hti]) hbl false
-            (lastStepReport b.s (runningAt b k)) "" default).2.2.2
-          have hY : enter (releasedFrom b k) (runningAt b k) false (lastReport (releasedFrom b k).s (runningAt b k))
-              "" default = enter { { b with s.movedAt := b.«at» } with
-                s.tasks := ({ b with s.movedAt := b.«at» } : Stepping).s.tasks.set k (runningAt b k) }
-              (runningAt b k) false (lastStepReport b.s (runningAt b k)) "" default := by
-            rw [lastReport_eq]
-            rfl
-          refine ⟨enter (releasedFrom b k) (runningAt b k) false (lastReport (releasedFrom b k).s (runningAt b k))
-            "" default, rfl, hb.extend ⟨fun h => absurd hH h, fun _ h => by rw [hr] at h; exact absurd h (by decide),
-            fun _ _ => ⟨(SettleKeeps.Kept.enter hKX).1, hFr.1.2.1, ?_⟩⟩ (SettleKeeps.Kept.enter hKX)
-            (hFr.1.2.2.1.trans hids2)⟩
-          rw [hY]
-          exact hE
-        · simp only [hc1, hc2', hr, Bool.false_eq_true, ↓reduceIte]
-          have hrr : retroHoldOf b.s (b.s.tasks.getD k default) =
-              ((retroHoldOf b.s (b.s.tasks.getD k default)).1, true) := Prod.ext rfl hr
-          have hK := SettleKeeps.Kept.holdRetro (ti := k) (t := b.s.tasks.getD k default)
-            (hold := (retroHoldOf b.s (b.s.tasks.getD k default)).1) (n := default) (SettleKeeps.Kept.refl b)
-          refine ⟨_, rfl, hb.extend ⟨fun h => absurd hH h, fun _ _ => ⟨hK.1, holdRetro_told hrr⟩,
-            fun _ h => by rw [hr] at h; exact absurd h (by decide)⟩ hK
-            (SettleFrame.frame_holdRetro b k _ _ default rfl).1.2.2.1⟩
-      · have hb' : (!(stepAt (b.s.tasks.getD k default) (b.s.tasks.getD k default).«at»).2 ||
-            (b.s.tasks.getD k default).state != TaskHeldForChildren) = true ∨
-            (!(heldBefore (b.s.tasks.getD k default)).2) = true := by
-          rw [heldAtRetro_bool] at hH
-          cases h1 : (!(stepAt (b.s.tasks.getD k default) (b.s.tasks.getD k default).«at»).2 ||
-            (b.s.tasks.getD k default).state != TaskHeldForChildren)
-          · right
-            have h2 : (heldBefore (b.s.tasks.getD k default)).2 = false := by
-              cases h2 : (heldBefore (b.s.tasks.getD k default)).2
-              · rfl
-              · exact absurd ⟨h1, h2⟩ hH
-            rw [h2]; rfl
-          · left; rfl
-        refine ⟨b, ?_, hb.extend ⟨fun _ => rfl, fun h => absurd h hH, fun h => absurd h hH⟩
-          (SettleKeeps.Kept.refl b) rfl⟩
-        rcases hb' with h | h
-        · simp only [h, ↓reduceIte]; rfl
-        · simp only [h, ↓reduceIte, Bool.or_eq_true]
-          split <;> rfl
-    obtain ⟨X, h0, hX, hR, -, -⟩ := hP
-    exact ⟨X, h0, hX, hR⟩
 
 /-! ## A pass only adds effects -/
 
@@ -484,7 +259,7 @@ theorem Entry.prefix {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hando
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
-  cases hh : (retroHoldOf B.s T').2
+  cases hh : terminalHold B.s T'
   · cases hc : childrenHold B T' ended.phase
     · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
       · exact prefix_of_out (by simp [List.prefix_append]) (output_prefix (h3 hh hc ha))
@@ -510,7 +285,7 @@ theorem entry_attests {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
-  cases hh : (retroHoldOf B.s T').2
+  cases hh : terminalHold B.s T'
   · cases hc : childrenHold B T' ended.phase
     · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
       · exact (hout (h3 hh hc ha)).trans rfl
@@ -524,99 +299,12 @@ theorem entry_attests {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
     · exact (hout (h2 hh hc)).trans rfl
   · exact (hout (h1 hh)).trans (by split <;> rfl)
 
-/-- A release only adds effects. -/
-theorem ReleaseOne.prefix {k : Nat} {X Y : Stepping} (h : ReleaseOne k X Y) :
-    ∃ l, Y.effects.map unId = X.effects.map unId ++ l := by
-  obtain ⟨h1, h2, h3⟩ := h
-  by_cases hH : HeldAtRetro (X.s.tasks.getD k default)
-  · cases hr : (retroHoldOf X.s (X.s.tasks.getD k default)).2
-    · obtain ⟨l, hl⟩ := Entry.prefix (h3 hH hr).2.2
-      exact ⟨l, hl⟩
-    · obtain ⟨-, -, he⟩ := h2 hH hr
-      rw [he]
-      exact ⟨_, List.map_append⟩
-  · rw [h1 hH]
-    exact ⟨[], by simp⟩
-
-/-- A release keeps whether the plan attests. -/
-theorem ReleaseOne.attests {k : Nat} {X Y : Stepping} (h : ReleaseOne k X Y) : Y.s.attests = X.s.attests := by
-  obtain ⟨h1, h2, h3⟩ := h
-  by_cases hH : HeldAtRetro (X.s.tasks.getD k default)
-  · cases hr : (retroHoldOf X.s (X.s.tasks.getD k default)).2
-    · have he := entry_attests (h3 hH hr).2.2
-      exact he
-    · obtain ⟨-, hs, -⟩ := h2 hH hr
-      rw [hs]
-  · rw [h1 hH]
-
-/-- The release pass only adds effects. -/
-theorem HeldReleased.prefix {B C : Stepping} (h : HeldReleased B C) :
-    ∃ l, C.effects.map unId = B.effects.map unId ++ l := by
-  obtain ⟨-, h1, h2⟩ := h
-  cases ho : B.s.outOfWorkflow
-  · cases hl : B.s.lingers
-    · cases ht : B.s.treeWaits
-      · obtain ⟨X, h0, hn, hX⟩ := h2 ho hl ht
-        suffices ∀ k ≤ B.s.tasks.length, ∃ l, (X k).effects.map unId = B.effects.map unId ++ l by
-          rw [← hn]; exact this _ (Nat.le_refl _)
-        intro k
-        induction k with
-        | zero => intro _; rw [h0]; exact ⟨[], by simp⟩
-        | succ k ih => intro hk; exact prefix_trans (ih (by omega)) (hX k (by omega)).prefix
-      · rw [h1 (Or.inr (Or.inr ht))]; exact ⟨[], by simp⟩
-    · rw [h1 (Or.inr (Or.inl hl))]; exact ⟨[], by simp⟩
-  · rw [h1 (Or.inl ho)]; exact ⟨[], by simp⟩
-
-/-- The release pass keeps whether the plan attests. -/
-theorem HeldReleased.attests {B C : Stepping} (h : HeldReleased B C) : C.s.attests = B.s.attests := by
-  obtain ⟨-, h1, h2⟩ := h
-  by_cases hc : B.s.outOfWorkflow = true ∨ B.s.lingers = true ∨ B.s.treeWaits = true
-  · rw [h1 hc]
-  · simp only [not_or, Bool.not_eq_true] at hc
-    obtain ⟨X, h0, hn, hX⟩ := h2 hc.1 hc.2.1 hc.2.2
-    suffices ∀ k ≤ B.s.tasks.length, (X k).s.attests = B.s.attests by rw [← hn]; exact this _ (Nat.le_refl _)
-    intro k
-    induction k with
-    | zero => intro _; rw [h0]
-    | succ k ih => intro hk; exact (hX k (by omega)).attests.trans (ih (by omega))
-
-/-- Where no task is held at its retro, the release pass changes nothing. -/
-theorem later_same {B C : Stepping} (hC : HeldReleased B C)
-    (hn : ∀ k, k < B.s.tasks.length → ¬ HeldAtRetro (B.s.tasks.getD k default)) : C = B := by
-  obtain ⟨-, h1, h2⟩ := hC
-  by_cases hc : B.s.outOfWorkflow = true ∨ B.s.lingers = true ∨ B.s.treeWaits = true
-  · exact h1 hc
-  · simp only [not_or, Bool.not_eq_true] at hc
-    obtain ⟨X, hX0, hXn, hXr⟩ := h2 hc.1 hc.2.1 hc.2.2
-    have key : ∀ j, j ≤ B.s.tasks.length → X j = B := by
-      intro j
-      induction j with
-      | zero => intro _; exact hX0
-      | succ j ih =>
-        intro hj
-        have hXj := ih (by omega)
-        rw [(hXr j (by omega)).1 (by rw [hXj]; exact hn j (by omega)), hXj]
-    rw [← hXn]
-    exact key _ (Nat.le_refl _)
-
-/-- The release pass keeps the linger the first pass kept. -/
-theorem lingers_released {st A B C : Stepping} (hK : SettleKeeps.Kept st A) (hl : st.s.lingers = false)
-    (hB : RunsEnded none A B) (hC : HeldReleased B C) : C.s.lingers = false := by
-  have hBl : B.s.lingers = A.s.lingers := by rw [hB]
-  rw [hC.1.2.2.2.1, hBl, hK.2.2.2.1, hl]
-
-/-- Where nothing is held at its retro, the later passes' effects and owed tasks are the run end's after the first
-pass's, then the carried joins. -/
-theorem later_effects {st A B C D : Stepping} (hK : SettleKeeps.Kept st A) (hl : st.s.lingers = false)
-    (hB : RunsEnded none A B) (hC : HeldReleased B C) (hD : JoinedAgain C D)
-    (hn : ∀ k, k < A.s.tasks.length → ¬ HeldAtRetro (A.s.tasks.getD k default)) :
+/-- The later passes append the run ends and carried joins, in that order. -/
+theorem later_effects {A B D : Stepping} (hB : RunsEnded none A B) (hD : JoinedAgain B D) :
     D.effects = A.effects ++ (runEnds A.s A.effects none).1 ++ numbered B.s.lastEffect (carriedJoins A.s.tasks) ∧
       D.s.owed = (runEnds A.s A.effects none).2.1 := by
   have hBt : B.s.tasks = A.s.tasks := by rw [hB]
-  have hCB : C = B := later_same hC (fun k hk => by rw [hBt] at hk ⊢; exact hn k hk)
-  have hCl := lingers_released hK hl hB hC
-  rw [hD.2 hCl, hCB]
-  rw [hCB] at hCl
+  rw [hD]
   refine ⟨?_, ?_⟩
   · show B.effects ++ numbered B.s.lastEffect (carriedJoins B.s.tasks) = _
     rw [hBt]
@@ -624,28 +312,22 @@ theorem later_effects {st A B C D : Stepping} (hK : SettleKeeps.Kept st A) (hl :
   · show B.s.owed = _
     rw [hB]
 
-/-- Where nothing is held at its retro, the later passes keep whether the plan attests as the first pass left it. -/
-theorem later_attests {st A B C D : Stepping} (hK : SettleKeeps.Kept st A) (hl : st.s.lingers = false)
-    (hB : RunsEnded none A B) (hC : HeldReleased B C) (hD : JoinedAgain C D)
-    (hn : ∀ k, k < A.s.tasks.length → ¬ HeldAtRetro (A.s.tasks.getD k default)) :
+/-- The later passes keep whether the plan attests as the first pass left it. -/
+theorem later_attests {A B D : Stepping} (hB : RunsEnded none A B) (hD : JoinedAgain B D) :
     D.s.attests = A.s.attests := by
-  have hBt : B.s.tasks = A.s.tasks := by rw [hB]
-  have hCB : C = B := later_same hC (fun k hk => by rw [hBt] at hk ⊢; exact hn k hk)
-  have hCl := lingers_released hK hl hB hC
-  rw [hD.2 hCl, hCB]
+  rw [hD]
   show B.s.attests = A.s.attests
   rw [hB]
 
 /-! ### Fixtures -/
 
-/-- Task `a` is held for its children at its retro, place 2, with no hold left on the acceptance, and an open run of
-its own retro's place that is not the retro of no phase; task `c` runs at its testing place waiting for a join a
-re-admission carried. -/
+/-- Task `a` has a saved native retro wait and an obsolete open run. Task `c` waits for a carried join. -/
 def settleState : State := { (default : State) with
   issue := "L-7", tree := "L-1", generation := 3, owner := "L-1/architect", lastEffect := 4,
+  childrenWait := { (default : ChildrenWait) with owner := "a", start := Retro, children := ["L-9"], since := 200 },
   tasks := [
     { (default : Task) with
-      id := "a", «at» := 2, state := TaskHeldForChildren,
+      id := "a", «at» := 2, state := TaskAwaitingChildren,
       line := [lineStep Implementing Implementer "i" true, lineStep Retro Implementer "i"] },
     { (default : Task) with
       id := "c", «at» := 1, state := TaskRunning, wait := WaitJoin, joinUnqueued := true, joinAttempt := 2,
@@ -664,10 +346,8 @@ doc.go "A Settle at time t": where no task verifies, each task that waits for a 
 the hold (`VerifyingReleased`); then the attestations settle (`AttestationsRepeated`: its round, the owner's sign-off
 pass, `SignOffRules.SignOffsSettled`, then its pass, `AttestationsSettled`, what `settle_moves` states, keeping the
 event's time, `OpenRuns` and the settings, repeated until a round changes nothing); then each open run that is over
-ends, in `OpenRuns`' order
-(`RunsEnded`); then each task held for its children at its retro, or at its merge on the line of the retro beside
-the merge, is released where OutOfWorkflow, Lingers and TreeWaits are false (`HeldReleased`); then each carried join
-is made again where Lingers is false (`JoinedAgain`); then each task whose own head's read lacks an input, and each
+ends, in `OpenRuns`' order (`RunsEnded`); then each carried join is made again
+(`JoinedAgain`); then each task whose own head's read lacks an input, and each
 task that implements, passed or at the merge's gate, no run of which stands at its place in the current generation
 (LEGION's decisions of 2026-12-17 06:33Z and 08:05Z), returns to its last implementation step, and each such passed
 task that implements nothing is rejoined (08:05Z) (`returnLacking`, whose rule `LackingRules.returnLacking_spec`
@@ -677,40 +357,31 @@ one's.
 `hN` is the input's distinct-task-ids contract, as `settle_moves` takes it: the step finds a task by its id.
 -/
 theorem settle_passes (s : State) (t : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) :
-    ∃ R A B C D : Stepping,
+    ∃ R A B D : Stepping,
       VerifyingReleased { s, effects := [], «at» := t } R ∧
-      AttestationsRepeated R A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ settle s t = ((returnLacking D).s, (returnLacking D).effects) := by
+      AttestationsRepeated R A ∧ RunsEnded none A B ∧
+        JoinedAgain B D ∧ settle s t = ((returnLacking D).s, (returnLacking D).effects) := by
   have hNR : ((releaseVerifying { s, effects := [], «at» := t }).s.tasks.map (·.id)).Nodup := by
     rw [releaseVerifying_ids]
     exact hN
   have hR := runsEnded_endOverRuns (settleAttestations (releaseVerifying { s, effects := [], «at» := t })) none
-  have hNB : ((endOverRuns (settleAttestations (releaseVerifying { s, effects := [], «at» := t }))
-      none).s.tasks.map (·.id)).Nodup := by
-    rw [hR]
-    show ((settleAttestations (releaseVerifying { s, effects := [], «at» := t })).s.tasks.map (·.id)).Nodup
-    rw [(SettleFrame.settled_settle _ hNR).2.2.1]
-    exact hNR
-  exact ⟨_, _, _, _, _, rfl, copy_repeated _ hNR, hR, heldReleased_releaseHeldRetro _ hNB,
-    joinedAgain_joinCarried _, rfl⟩
+  exact ⟨_, _, _, _, rfl, copy_repeated _ hNR, hR, joinedAgain_joinCarried _, rfl⟩
 
-/-- `settle_passes` over a step function `f`: doc.go "A Settle at time t", at every input with distinct task ids and
-every event of kind `Settle`, whatever its other fields, `f`'s answer to it is the six passes in their order from the
-event's time, the run end ending only the runs that are over. -/
+/-- A `Settle` at the event's time runs the five passes in order. The run-end pass ends only runs that are over. -/
 def SettlePassesAt (f : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventSettle → (s.tasks.map (·.id)).Nodup →
-    ∃ R A B C D : Stepping,
+    ∃ R A B D : Stepping,
       VerifyingReleased { s, effects := [], «at» := e.«at» } R ∧
-      AttestationsRepeated R A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ f s e = ((returnLacking D).s, (returnLacking D).effects)
+      AttestationsRepeated R A ∧ RunsEnded none A B ∧
+        JoinedAgain B D ∧ f s e = ((returnLacking D).s, (returnLacking D).effects)
 
 /-- `SettlePassesAt` read at `NewSettle t`. -/
 theorem SettlePassesAt.at_newSettle {f : State → Event → State × List Effect} (h : SettlePassesAt f) (s : State)
     (t : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) :
-    ∃ R A B C D : Stepping,
+    ∃ R A B D : Stepping,
       VerifyingReleased { s, effects := [], «at» := t } R ∧
-      AttestationsRepeated R A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ f s (NewSettle t) = ((returnLacking D).s, (returnLacking D).effects) :=
+      AttestationsRepeated R A ∧ RunsEnded none A B ∧
+        JoinedAgain B D ∧ f s (NewSettle t) = ((returnLacking D).s, (returnLacking D).effects) :=
   h s (NewSettle t) rfl hN
 
 theorem step_settle_at (s : State) (t : Core.Time) : step s (NewSettle t) = settle s t := by
@@ -723,8 +394,8 @@ theorem step_settle_kind {s : State} {e : Event} (he : e.kind = EventSettle) : s
 
 /-- The copy's `step` meets `SettlePassesAt`. -/
 theorem settle_passes_step : SettlePassesAt step := fun s e he hN => by
-  obtain ⟨R, A, B, C, D, hR0, hA, hB, hC, hD, hE⟩ := settle_passes s e.«at» hN
-  exact ⟨R, A, B, C, D, hR0, hA, hB, hC, hD, (step_settle_kind he).trans hE⟩
+  obtain ⟨R, A, B, D, hR0, hA, hB, hD, hE⟩ := settle_passes s e.«at» hN
+  exact ⟨R, A, B, D, hR0, hA, hB, hD, (step_settle_kind he).trans hE⟩
 
 /-- The return pass changes nothing where the plan does not attest. -/
 theorem returnLacking_not_attests {st : Stepping} (h : st.s.attests = false) : returnLacking st = st := by
@@ -863,21 +534,20 @@ theorem returnLacking_read {st : Stepping}
       · simp [h1, hw]
       · simp [h1, hw]
 
-/-- A `Settle` of `settleState`: no attestation settle, as the plan does not attest; the run of `a`'s retro place is
-over, as `a` is held for its children and stands in no step, and ends first; then `a` is released and its retro
-entered, its task owed, `MovedAt` the event's time; then `c` is joined again at its attempt 2, Carried. -/
+/-- `Settle` ends `a`'s over run, then restarts `c`'s carried join. It leaves the saved terminal wait
+for admission to reconcile. -/
 theorem settle_passes_coverage :
     (settleState.tasks.map (·.id)).Nodup ∧
-    HeldAtRetro (settleState.tasks.getD 0 default) ∧ (retroHoldOf settleState (settleState.tasks.getD 0 default)).2 = false ∧
+    settleState.openChildren = [] ∧
     RunOver settleState none (settleState.openRuns.getD 0 default) ∧
     JoinsAgain (settleState.tasks.getD 1 default) ∧
     let out := step settleState (NewSettle 300)
-    out.2.map (·.kind) = [EffectEndStep, EffectOweTask, EffectOpen, EffectJoin] ∧
+    out.2.map (·.kind) = [EffectEndStep, EffectJoin] ∧
     (out.2.getD 0 default).step.task = "a" ∧ (out.2.getD 0 default).step.result = ResultStopped ∧
-    (out.2.getD 1 default).owe.task = "a" ∧ (out.2.getD 1 default).owe.place = 2 ∧
-    (out.2.getD 3 default).join.task = "c" ∧ (out.2.getD 3 default).join.attempt = 2 ∧
-    (out.2.getD 3 default).join.carried = true ∧
-    (out.1.tasks.getD 0 default).state = TaskRunning ∧ out.1.movedAt = 300 ∧
+    (out.2.getD 1 default).join.task = "c" ∧ (out.2.getD 1 default).join.attempt = 2 ∧
+    (out.2.getD 1 default).join.carried = true ∧
+    (out.1.tasks.getD 0 default).state = TaskAwaitingChildren ∧ (out.1.tasks.getD 0 default).«at» = 2 ∧
+    out.1.childrenWait = settleState.childrenWait ∧ out.1.movedAt = settleState.movedAt ∧
     (out.1.tasks.getD 1 default).joinUnqueued = false ∧ out.1.openRuns = [] := by
   decide +kernel
 
@@ -885,24 +555,8 @@ theorem settle_passes_coverage :
 #guard_msgs in #print axioms settle_passes
 /-- info: 'Workflow.settle_passes_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settle_passes_coverage
-/--
-info: 'Workflow.SettlePasses.heldReleased_releaseHeldRetro' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms heldReleased_releaseHeldRetro
-/-- info: 'Workflow.SettlePasses.holdRetro_told' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms holdRetro_told
-/-- info: 'Workflow.SettlePasses.HeldReleased.prefix' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms HeldReleased.prefix
 /-- info: 'Workflow.SettlePasses.entry_attests' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms entry_attests
-/-- info: 'Workflow.SettlePasses.ReleaseOne.attests' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms ReleaseOne.attests
-/-- info: 'Workflow.SettlePasses.HeldReleased.attests' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms HeldReleased.attests
-/-- info: 'Workflow.SettlePasses.later_same' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms later_same
-/-- info: 'Workflow.SettlePasses.lingers_released' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms lingers_released
 /-- info: 'Workflow.SettlePasses.later_effects' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms later_effects
 /-- info: 'Workflow.step_settle_at' depends on axioms: [propext, Classical.choice, Quot.sound] -/

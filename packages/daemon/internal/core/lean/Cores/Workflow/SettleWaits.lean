@@ -80,21 +80,14 @@ theorem holdsStart_wait (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (en
     simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run, Rows.id_bind]
     repeat' split
     all_goals simp only [Rows.emit_tasks, hq, putTask_getD hkl]
-  cases hr : (retroHoldOf st.s t).2
-  · cases hc : childrenHold st t ended.phase
-    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_bind, Id.run_pure, hkk]
-      split <;> dsimp only [Id.run, pure, bind]
-      · simp only [putTask_getD hkl]
-      · rw [hget]
-    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_bind, Id.run_pure, hkk]
-      exact haw st _ rfl
-  · simp only [holdsStart, hr, ↓reduceIte, Id.run_pure, hkk]
-    split
-    · unfold holdRetro
-      simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run]
-      split <;> simp only [Rows.emit_tasks, Rows.tellEnded_tasks, Rows.ite_s_tasks, Rows.ite_id_s_tasks,
-        putTask_getD hkl, ite_self]
-    · exact haw (tellEnded st ended) _ (Rows.tellEnded_tasks _ _)
+  unfold holdsStart
+  dsimp only
+  rw [hkk]
+  split
+  · exact haw (tellEnded st ended) _ (Rows.tellEnded_tasks _ _)
+  · split
+    · exact haw st _ rfl
+    · rw [hget]
 
 /-- `enterReady` leaves the task it enters, at its index, waiting as it did. -/
 theorem enterReady_wait (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
@@ -140,7 +133,7 @@ theorem enter_wait (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason 
     rw [← hi]; exact Rows.taskIndex_getD_self st2.s.tasks t.id
   rw [hi]
   split
-  · rw [Rows.rememberHeldRetroAgent_tasks]; exact Or.inl hH
+  · exact Or.inl hH
   · split
     · simp only [Rows.tellEnded_tasks]; exact Or.inl hH
     · split
