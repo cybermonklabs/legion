@@ -537,7 +537,6 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
   - This build reads and creates `check`'s `subject` and `program`, which manifest version 6 reads and version 7 creates.
     This build reads and creates `plan_task`'s `parent` (read from version 7, created from 8), `owner` (read from 8, created from 9) and `merges` (read from 11, created from 12).
-    This build serves manifest version 20.
 
   - Task attributes.
     Block schema version 16 reads three optional `plan_task` values: `skills` and `docs`, each a list of strings, which it creates, and `size`, the task's estimate, a whole number of minutes from 1 to 10000.

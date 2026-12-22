@@ -145,8 +145,14 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 		t.Fatalf("plan_task issue = %+v (declared %v), want the issue scalar read from 17 and created from 19", issue, declared)
 	}
 
-	// plan_task's pull_request and attests are read from version 20 and created from 22.
+	// plan_task's pull_request and attests are read from version 20 and created from 22; its
+	// needs keep document scope, and needs into the issue tree are created from 22.
 	attrs := served.Types[3].Attributes
+	needs, declared := attrs.Lookup("needs")
+	if !declared || needs.Kind != pmdoc.BlockAttributeBlockList || needs.Scope != pmdoc.BlockAttributeScopeDocument ||
+		!slices.Equal(needs.Targets, []string{"plan_task"}) || needs.IssueTreeCreatableSince != 22 {
+		t.Errorf("plan_task.needs = %+v (declared %v), want task pointers with document scope and tree writes staged to 22", needs, declared)
+	}
 	pr, declared := attrs.Lookup("pull_request")
 	if !declared || pr.Kind != pmdoc.BlockAttributeString || pr.Since != 20 || pr.CreatableSince != 22 {
 		t.Errorf("plan_task.pull_request = %+v (declared %v), want a string read from 20 and created from 22", pr, declared)
