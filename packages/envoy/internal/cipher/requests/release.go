@@ -99,29 +99,28 @@ func mintedFromOf(secretType, value string, scope *secrets.GitHubScope) mintedFr
 // logMinted writes one MintMessage line for each slot of a value a minter made for name (its
 // split, or the split a release that holds nothing back would take of it, as redact.go takes it),
 // with why the release holds it, minted or served its scope's token, and what the release minted
-// it from: a GitHub account's slot names that account, and the repositories of it alone, since
-// each account's token names its own repositories.
+// it from: a GitHub account's slot names that account and the repositories of it alone.
 func (m *Machine) logMinted(grantID, enrollmentID, name, way string, released releasedName) {
 	split := released.split
 	if !released.behindAirlock() {
 		split, _ = airlockSplitOf("", released.secretType, released.gitHubValue, released.value)
 	}
 	from := released.from
-	reason := "release-minted"
-	if from.scope == scopeServed {
-		reason = "release-cache"
-	}
 	var permissions string
 	for _, permission := range slices.Sorted(maps.Keys(from.permissions)) {
 		permissions = strings.TrimSpace(permissions + " " + permission + ":" + from.permissions[permission])
 	}
+	reason := "release-minted"
+	if from.scope == scopeServed {
+		reason = "release-cache"
+	}
 	for _, slot := range split.slots() {
 		sum := sha256.Sum256([]byte(split.values[slot]))
-		fields := []any{"enrollment", enrollmentID, "grant", grantID, "secret", name, "way", way, "reason", reason, "type", released.secretType, "slot", slot}
 		account := from.account
 		if owner, ok := strings.CutPrefix(slot, SlotGitHubPrefix); ok {
 			account = owner
 		}
+		fields := []any{"enrollment", enrollmentID, "grant", grantID, "secret", name, "way", way, "reason", reason, "type", released.secretType, "slot", slot}
 		if from.app != "" {
 			fields = append(fields, "app", from.app)
 		}
@@ -258,6 +257,9 @@ type releasedName struct {
 	// installation holds left out, by account (secrets.Minted.LeftOut); nil for any other name
 	// and where the cut left nothing out.
 	leftOut map[string][]string
+	// scopes is, for a GitHub name, the installation each account's token is of, by account
+	// (secrets.Minted.Scopes); nil for any other name.
+	scopes map[string]secrets.TokenScope
 	// from is what a minter minted the value from (mintedFromOf), which its MintMessage lines
 	// name; zero for a stored value.
 	from mintedFrom
@@ -313,14 +315,14 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 		if want.narrowing != nil {
 			served = narrowedServed(served, *want.narrowing)
 		}
-		minted, from, err := m.readValue(ctx, grantID, checked.enrollmentID, g, served, checked.repositories, entry != nil)
+		minted, from, err := m.readValue(ctx, grantID, checked.enrollmentID, g, served, entry != nil)
 		if err != nil {
 			return nil, err
 		}
 		// Held for the give-back as soon as it is read, so a split that refuses this value gives
 		// it back as well as every value before it.
 		read = append(read, releasedName{name: g.name, value: minted.Value, expires: minted.Expires, secretType: served.Type(),
-			gitHubValue: gitHubValueOf(served), leftOut: minted.LeftOut, from: from})
+			gitHubValue: gitHubValueOf(served), leftOut: minted.LeftOut, scopes: minted.Scopes, from: from})
 		released := &read[len(read)-1]
 		way := ""
 		if entry != nil {

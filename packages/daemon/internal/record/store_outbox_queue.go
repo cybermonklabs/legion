@@ -106,8 +106,8 @@ func (s *Postgres) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish De
 const outboxColumns = `id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until,
 	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, state_seq, state_at, state_tx`
 
-// enqueueOutboxSQL is enqueue's insert of an outbox row, created_at its $7 or the column's own now()
-// where $7 is null, and enqueueGatewayClassConflictSQL the clause a gateway_class row adds to it.
+// enqueueOutboxSQL is EnqueueID's insert of an outbox row, created_at its $7 or the column's own
+// now() where $7 is null, and enqueueGatewayClassConflictSQL the clause a gateway_class row adds to it.
 const (
 	enqueueOutboxSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
 		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), $8, $9)`
@@ -116,38 +116,29 @@ const (
 		do update set next_at = least(outbox.next_at, excluded.next_at), lease_token = ` + queueAgainLeaseSQL
 )
 
-// Enqueue inserts row (enqueue) with row.CreatedAt as its created_at, or the column's now() where
-// row.CreatedAt is zero, so a caller that dates the row by its own clock, as
-// NameUndeliveredHookPrompt dates the message whose window it reads again, keeps that date.
+// Enqueue inserts row as EnqueueID does.
+func (s *Postgres) Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
+	_, err := s.EnqueueID(ctx, tx, row)
+	return err
+}
+
+// EnqueueID inserts row and answers its id. It refuses a payload that is not JSON, writes row with
+// row.CreatedAt as its created_at, the column's own now() where row.CreatedAt is zero, and hands the
+// row to noticelog.Queued, which logs a notice once tx's transaction commits. A task_branch row
+// first takes the kept heads off the rows of its task it is newer than (supersedeTaskBranchHeads).
 //
 // It keeps one unfinished gateway_class row per issue and payload under the unique partial index
 // outbox_gateway_class_payload_unique. A trigger of the same target and Sandbox uid moves that row
 // to the earlier next_at rather than starting another retry chain. A trigger during a leased run
 // marks its lease queued again (queueAgainLeaseSQL): the run may have read the record before the
 // trigger committed, so finishLease frees the row due at once instead of deleting the trigger. The
-// lease stays that run's until it finishes.
-func (s *Postgres) Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
+// lease stays that run's until it finishes. A gateway_class upsert answers the existing row's id
+// when it coalesces a trigger, including while that row runs under its lease.
+func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, error) {
 	var createdAt *time.Time
 	if !row.CreatedAt.IsZero() {
 		createdAt = &row.CreatedAt
 	}
-	_, err := s.enqueue(ctx, tx, row, createdAt)
-	return err
-}
-
-// EnqueueID inserts row (enqueue) and answers its id. It passes no created_at, whatever
-// row.CreatedAt holds, so the row takes the column's now(). A gateway_class upsert answers the
-// existing row's id when it coalesces a trigger, including while that row runs under its lease.
-func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, error) {
-	return s.enqueue(ctx, tx, row, nil)
-}
-
-// enqueue is the one insert of an outbox row that Enqueue and EnqueueID make: it refuses a payload
-// that is not JSON, writes row with createdAt as its created_at, the column's own now() where
-// createdAt is nil, answers the row's id, and hands the row to noticelog.Queued, which logs a
-// notice once tx's transaction commits. A task_branch row first takes the kept heads off the rows
-// of its task it is newer than (supersedeTaskBranchHeads).
-func (s *Postgres) enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow, createdAt *time.Time) (int64, error) {
 	if !json.Valid(row.Payload) {
 		return 0, fmt.Errorf("enqueue %s for %s: payload is not JSON", row.Kind, row.Issue)
 	}
@@ -229,10 +220,7 @@ const phaseStartRow = `kind = 'supervise'
 // plan task or a task the plan no longer holds, and one of any other pair of roles, such as a
 // critic's start under a checker's, both of the phase step, where the later step's start takes the
 // earlier's place. Either start also takes out a pending start of a task the plan of row's
-// generation no longer holds (plan_tasks): a version that removes a task deletes its rows before
-// the start of the task that replaces it (workflow's writeVersion, then afterVersion), so that
-// start takes the removed task's place in the waiting line, and the removed task's step never
-// starts.
+// generation no longer holds (plan_tasks), whose step never starts.
 //
 // Two start rows of one issue the outbox cannot tell apart start that issue's worker twice for
 // one piece of work, and that is what this keeps to one row. The outbox's fences end a row that
@@ -335,10 +323,11 @@ const phaseStartRow = `kind = 'supervise'
 // a row of the same generation whose payload names no place, so the place stays on the row that
 // replaces it: the start at the branch is part of the wait the replaced row held, which the row
 // written takes over. The replaced row may already have been queued to its worker — RetryOutbox
-// hands a row back after a failure that follows its delivery — so its start at the branch may
-// have run. That costs nothing: the send reads the issue's mark of the generation whose start at
-// the branch ran (Issue.BranchStartedGeneration) and skips a start that already ran. It rides over
-// whatever role the row written starts, since every role of the issue works the one working copy.
+// hands a row back after a failure that follows its delivery — so its role may already have
+// started its working copy at the branch. That costs nothing: `legion working-copy` moves nothing
+// in a working copy already at the branch (workspace.StartAtBranch). It rides over whatever role
+// the row written starts, since every phase worker's start of the generation on the issue's own
+// branch carries it.
 // A row that names a place of its own keeps it, and a replaced row of another generation gives
 // none.
 //

@@ -74,7 +74,10 @@ func RefusesSetting(name string) bool {
 			return false
 		}
 	}
+	// Cloud Run metadata is not part of the receiver settings or the NATS lookup.
 	switch name {
+	case "PORT", "K_SERVICE", "K_CONFIGURATION", "K_REVISION":
+		return false
 	case "HOME", "PATH", "TMPDIR", "USER", "LOGNAME", "SHELL", "PWD", "OLDPWD", "HOSTNAME", "LANG", "LANGUAGE", "TZ", "TERM", "SHLVL", "_",
 		"APPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "NO_PROXY", "no_proxy", "HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy",
 		"SSL_CERT_DIR", "SSL_CERT_FILE", "GCE_METADATA_HOST", "GOMAXPROCS", "GOGC", "GOMEMLIMIT", "GODEBUG", "GOEXPERIMENT", "GOTRACEBACK":
@@ -171,6 +174,14 @@ func ReadSettings(environ []string) (Values, error) {
 			}
 		}
 	}
+	var platformPort uint16
+	if value, set := supplied["PORT"]; set {
+		platformPort, err = serviceboot.ParsePort("PORT", value)
+		if err != nil {
+			return Values{}, fmt.Errorf("invalid PORT: want a decimal port from 1 to 65535")
+		}
+		v.Listen = ":" + strconv.Itoa(int(platformPort))
+	}
 	if value, set := values["ENVOY_INTAKE_LISTEN"]; set {
 		v.Listen = value
 	}
@@ -178,8 +189,12 @@ func ReadSettings(environ []string) (Values, error) {
 	if err != nil {
 		return Values{}, fmt.Errorf("invalid ENVOY_INTAKE_LISTEN: want host:port")
 	}
-	if _, err := serviceboot.ParsePort("ENVOY_INTAKE_LISTEN", publicPort); err != nil {
+	port, err := serviceboot.ParsePort("ENVOY_INTAKE_LISTEN", publicPort)
+	if err != nil {
 		return Values{}, err
+	}
+	if platformPort != 0 && port != platformPort {
+		return Values{}, fmt.Errorf("ENVOY_INTAKE_LISTEN port must match PORT")
 	}
 	if value, set := values["ENVOY_INTAKE_METRICS_LISTEN"]; set {
 		v.MetricsListen = value

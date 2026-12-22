@@ -83,14 +83,9 @@ import {
   NOT_YET_DUE_LABEL,
   NOT_YET_DUE_REASON,
 } from "./check-facts";
-import {
-  freeze,
-  HELP_LINES,
-  KEY_REPORTS,
-  MARGIN_SECTION_NAMES,
-  PROPERTY_LABELS,
-} from "./page-structure";
+import { freeze, HELP_LINES, KEY_REPORTS, MARGIN_SECTION_NAMES } from "./page-structure";
 import { joinWords, PART_ANSWER_SOURCES, PART_UNASKED_SOURCES } from "./page-words-parts";
+import { NO_VALUE_WORD, PROPERTY_LABELS } from "./property-labels";
 
 export * from "./page-words-dashboard";
 export * from "./page-words-j";
@@ -1109,7 +1104,7 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   new_document: "New document",
   /** What a row of Details says of a property the issue has no value for (R13): the row is
    *  drawn, and the one add control lists the property. */
-  none: "None",
+  none: NO_VALUE_WORD,
   /** What the approval control says of a document nobody has asked anyone to approve: no
    *  approval, or a draft one (R31). The gated steps' entries say the same word. */
   not_requested: "Not requested",

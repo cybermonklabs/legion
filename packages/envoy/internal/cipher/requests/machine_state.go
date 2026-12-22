@@ -97,6 +97,7 @@
 package requests
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -181,8 +182,10 @@ var (
 	// a Google login that needs a new sign-in or a GitHub App GitHub refuses. Its returned error
 	// carries the minter's own message, which never holds the stored value or a token.
 	ErrMintFailed = errors.New("the broker could not mint a token from this secret")
-	// ErrRequestPending means this session already has a person deciding one of the requested
-	// names. Its returned error names that pending request.
+	// ErrRequestPending means the enrollment already has a person deciding one of the requested
+	// names: a request of the asking session, or of another session that signs with the same key,
+	// as every session of one person's sign-in does. Create returns it as a *SessionRefusal naming
+	// that pending request and whose it is.
 	ErrRequestPending = errors.New("a request for one or more of these secrets is already pending")
 	// ErrTargetRefused is the refusal of the target a request's signed locations name
 	// (record.AuthorizationDetail.Target) that its profile cannot serve: one outside its profile,
@@ -224,6 +227,36 @@ type LifetimeBoundError struct {
 func (e *LifetimeBoundError) Error() string { return e.err.Error() }
 
 func (e *LifetimeBoundError) Unwrap() error { return e.err }
+
+// SessionRefusal names a pending request of the asking enrollment, its session and its reason.
+type SessionRefusal struct {
+	// RequestID is the pending request. SessionID is its enrollment's session id, or the id
+	// the request body sent if the enrollment names none.
+	RequestID, SessionID string
+	// Reason is the reason the request's signed request object gave.
+	Reason string
+	// ThisSession reports a known match. If either id is unknown, the broker cannot tell.
+	ThisSession        bool
+	callerSessionKnown bool
+}
+
+func (e *SessionRefusal) Unwrap() error { return ErrRequestPending }
+
+// Error names the session by id. It says whether the session ids match only when both are known.
+func (e *SessionRefusal) Error() string {
+	who := "a session that named no session id"
+	if e.SessionID != "" {
+		who = "session " + e.SessionID
+	}
+	words := fmt.Sprintf("%s: request %s is still pending", ErrRequestPending, e.RequestID)
+	if e.ThisSession {
+		return words + fmt.Sprintf("; it is this session's request, made by %s for %q: ask again once it is decided", who, e.Reason)
+	}
+	if e.SessionID == "" || !e.callerSessionKnown {
+		return words + fmt.Sprintf("; it was made by %s for %q: ask again once it is decided", who, e.Reason)
+	}
+	return words + fmt.Sprintf("; it was made by %s for %q, and it is not this session's: ask again once it is decided", who, e.Reason)
+}
 
 // notOwnerError is ErrNotOwner: its own words, and ErrNotYours to errors.Is.
 type notOwnerError struct{}
@@ -335,6 +368,12 @@ type Request struct {
 	// judge_until lies ahead. The broker's answer then names no approval page, since no person
 	// may decide it until the judge has given it up.
 	JudgeDeciding bool `json:"-"`
+	// SessionID is the session of the enrollment holding the request, or its body's session id
+	// if the enrollment names none. Reason comes from the signed request; CreatedAt is when the
+	// broker wrote it. Get reads all three.
+	SessionID *string   `json:"-"`
+	Reason    string    `json:"-"`
+	CreatedAt time.Time `json:"-"`
 }
 
 // Decision is ApplyPageDecision's and ApplyJudgeDecision's result: the request's new state and,
@@ -474,12 +513,10 @@ type Machine struct {
 	// enrollment records while that namespace's roster group lists them. A pod enrollment's
 	// operator is the person its pod acts for only while that answer still names that person
 	// (unmappedPersonPod). While it does, the pod asks as that person (requester), and its
-	// requests are that person's to read and cancel (owner). It is read on every request,
-	// decision, release, read of a request and cancel, as ServicesByAccount is, and an enrolled
-	// pod's calls prove its enrollment key and never its login, so this is where a change of the
-	// settings or of the roster reaches a pod already enrolled: at its next call it acts as its
-	// account's own, and from then on its requests are its own enrollment's alone. Nil maps no pod
-	// to a person.
+	// requests are that person's to read and cancel (owner). The broker checks this mapping
+	// on every request, decision, release, read and cancel. An enrolled pod proves its key,
+	// not its login, so changes to the settings or roster take effect on its next call.
+	// Nil maps no pod to a person.
 	Persons *enroll.Service
 	// AzureLoginSecret is BROKER_AZURE_LOGIN_SECRET: the stored azure-login secret whose release,
 	// and each profile's, needs a person's approval (release), since its minter releases the
@@ -557,15 +594,6 @@ type Machine struct {
 	// before any transaction. nil on a broker with no such client, which asks nothing and serves
 	// no tagged secret (policy.Configuration.ProjectChecks).
 	Projects projectaccess.Access
-	// ProjectRepositories reads which repositories the issues of a project resolve to
-	// (projectrepos.Client, BROKER_PROJECT_REPOSITORIES_URL), fresh on every call. Create, an
-	// approval and every release of a GitHub profile in the project form
-	// (policy.RepositoriesProject) ask it about each project the requesting credential names, on
-	// the pool and before any mint (readProjectRepositories): Create and an approval before any
-	// transaction, a release after its fenced preflight transaction commits. nil on a broker that
-	// reads none, which refuses every request and release of such a profile
-	// ErrProjectAccessUnavailable.
-	ProjectRepositories ProjectRepositoriesReader
 	// Exchange is the broker's token exchange configuration, read for the project an operator's
 	// entry maps a pod's account to (exchange.Set.Listed, oidc.NamesIssuer and MappedProjects, for
 	// the issuer the pod's enrollment recorded) or a machine's account to
@@ -639,9 +667,7 @@ type Machine struct {
 	// process starts with none.
 	permissionsLeftOutMu sync.Mutex
 	permissionsLeftOut   map[string]map[string][]string
-	// scopeTokens is the GitHub installation token this machine holds for each scope a release of
-	// an airlock name of a value-token profile minted, which every such release of the scope is
-	// served while it lives (scope_tokens.go).
+	// scopeTokens shares an installation token among Airlock releases of the same value-token scope.
 	scopeTokens scopeTokens
 	// testAdoptionHook, when set, runs in applyDecisionAttempt between the read that locks the
 	// requesting enrollment and the read that locks the request. It exists only so a test can
@@ -1073,8 +1099,9 @@ func (m *Machine) create(ctx context.Context, enrollmentID, compactRequest, sess
 		return Request{}, fmt.Errorf("%w: replayed jti", record.ErrRequestInvalid)
 	}
 	// One run of the request under one captured policy set, fenced in each transaction that
-	// decides or reuses (fenced): a head that moved ahead of it takes the request's one catch-up
-	// load, its miss-path reread's included, and asks again under the new set.
+	// decides or reuses (fenced): a head that moved ahead of it asks again under the set this
+	// process publishes where that set is at the head's revision already, and otherwise takes the
+	// request's one catch-up load, its miss-path reread's included, and asks again under the new set.
 	req, err := fenced(ctx, m, func(ctx context.Context) (Request, error) {
 		return m.createChecked(ctx, enr, enrollmentID, sessionID, obj, names, narrowing, replaces)
 	})
@@ -1141,13 +1168,6 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	if err != nil {
 		return Request{}, err
 	}
-	// What Dispatch answers of the repositories the issues of the credential's projects resolve
-	// to, for a name whose profile is in the project form: read here on the pool, as the facts
-	// are, and held to the target by every check below (the reuse of a live grant, the profile
-	// check and the transaction's checkTarget). A target that names no repository is refused for
-	// that alone (gitHubScope), so Dispatch is not asked for it; and a github_app field's choice
-	// reads it only for the project-form profile it chooses (gitHubAppProfile).
-	var repositories *projectRepositories
 	if narrowing != nil {
 		// The facts above were read for the stored secret the body names, which the policy
 		// serves under no name of its own where the profiles file gives it none
@@ -1159,17 +1179,13 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 		if err != nil {
 			return Request{}, err
 		}
-		chosen, read, err := m.gitHubAppProfile(ctx, enr, set, candidateFacts, names[0], *narrowing, obj.Reason)
+		chosen, err := m.gitHubAppProfile(ctx, enr, set, candidateFacts, names[0], *narrowing, obj.Reason)
 		if err != nil {
 			return Request{}, err
 		}
-		names, target, facts, repositories = []string{chosen}, narrowing.target(), candidateFacts, read
+		names, target, facts = []string{chosen}, narrowing.target(), candidateFacts
 		lifetime = defaultLifetime(set, names, obj.LifetimeSeconds)
 		answer.FromContext(ctx).NoteSecrets(chosen)
-	} else if len(target.Repositories) > 0 {
-		if repositories, err = m.readProjectRepositories(ctx, enr, set, names); err != nil {
-			return Request{}, err
-		}
 	}
 	judgeBounded := false
 	var judgeLifetimeErr error
@@ -1226,7 +1242,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 		if attempt > maxReplaceReads {
 			return Request{}, fmt.Errorf("replace grant %s: a grant it could reuse appeared under its locks on each of %d reads", replaces, maxReplaceReads)
 		}
-		existing, ok, read, err := m.reuseLiveGrant(ctx, enr, sorted, lifetime, named, set, target, facts, repositories, narrowing, replaces)
+		existing, ok, read, err := m.reuseLiveGrant(ctx, enr, sorted, lifetime, named, set, target, facts, narrowing, replaces)
 		if err != nil {
 			return Request{}, err
 		} else if ok {
@@ -1242,7 +1258,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 			// asked for. A request narrowed by a github_app field is never put to a person
 			// (below), so it needs none.
 			if narrowing == nil {
-				if err := m.checkProfiles(ctx, enr, names, set, facts, obj.Reason, target, repositories); err != nil {
+				if err := m.checkProfiles(ctx, enr, names, set, facts, obj.Reason, target); err != nil {
 					return Request{}, err
 				}
 			}
@@ -1284,7 +1300,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 			allowed = append(allowed, d.Name)
 		}
 	}
-	if err := checkTarget(set, allowed, target, repositories); err != nil {
+	if err := checkTarget(set, allowed, target); err != nil {
 		return Request{}, err
 	}
 	// A target narrows the request's one name, so every decision of it carries the target, which
@@ -1330,7 +1346,14 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 			existing.Coalesced = true
 			return existing, err
 		}
-		refused := fmt.Errorf("%w: request %s is still pending", ErrRequestPending, kept.ID)
+		// The enrollment's session id takes precedence over an id sent in the request body.
+		owning := cmp.Or(enr.SessionID, kept.SessionID)
+		caller := cmp.Or(enr.SessionID, sessionID)
+		refused := &SessionRefusal{
+			RequestID: kept.ID, SessionID: owning, Reason: kept.Reason,
+			ThisSession:        owning != "" && owning == caller,
+			callerSessionKnown: caller != "",
+		}
 		if len(ended) == 0 {
 			return Request{}, refused
 		}
@@ -1973,23 +1996,11 @@ func lockPendingNames(ctx context.Context, tx pgx.Tx, enrollmentID string, sorte
 	return nil
 }
 
-// Cancel ends a still-pending request the requesting session no longer wants, writing the
-// transition, its audit row, and — when the request has a credential-request record — the
-// record's cancelled event, all in one transaction (endPendingRequests).
-// The owner check compares the caller's owner with the owner of the enrollment the request hangs
-// off now (Machine.owner, as OwnerAndState reads it), which an adoption rewrites: any enrollment
-// of the same person, Legion claim or machine cancels it, and an enrollment that records no owner
-// cancels its own requests alone, so the moved session cancels the request that moved with it and
-// a box it moved off that records no owner is ErrNotOwner. A person's pod cancels its person's
-// requests only while it acts for that person (unmappedPersonPod): while BROKER_POD_OPERATORS
-// maps its account to them, or, for a person's pod of a role namespace, while a read of its
-// namespace's roster group two hours old or newer lists them. Otherwise the pod cancels its own
-// requests alone, and its person cancels none of the pod's requests.
-//
-// The audit row endPendingRequests writes names the enrollment the request hangs off, and the
-// grant-log line names it too, since the line carries the ids its row names; the actor on both is
-// the caller's session. The request's detail says which of the two cancelled it: its own session,
-// or another session of its owner.
+// Cancel ends a pending request for a caller with the same owner, writing its state, audit row
+// and cancelled event in one transaction (endPendingRequests). The owner is read from the
+// enrollment that now holds the request, so an adoption followed by a cancellation uses the
+// current holder. An enrollment that records no owner can cancel only its own requests.
+// The audit row and grant log name that enrollment; their actor is the caller's enrollment.
 //
 // Before the owner check, on the pool and since it may ask Dispatch, a session that does not hold
 // the request is answered as for an id no request has, pgx.ErrNoRows, when the request touches a
@@ -2576,8 +2587,9 @@ func (m *Machine) judgeLifetime(set *policy.Set, names, requested []string, sign
 // applyDecision is the retry loop both entry points share: one attempt, made again when the
 // request moves to another enrollment under it (applyDecisionAttempt's moved), all of it one
 // fenced operation (fenced): an attempt whose fence finds the committed head ahead of the set it
-// captured rolls back, and the decision takes its one catch-up load and decides again under the
-// set that publishes, or answers policy.ErrPolicyStale.
+// captured rolls back. A denial whose process already publishes the head's revision decides again
+// under that set with no load (errRevisionBehind); otherwise the decision takes its one catch-up
+// load and decides again under the set that publishes, or answers policy.ErrPolicyStale.
 func (m *Machine) applyDecision(ctx context.Context, recordID string, approve bool, who decider) (Decision, error) {
 	return fenced(ctx, m, func(ctx context.Context) (Decision, error) {
 		const maxAttempts = 3
@@ -3057,14 +3069,8 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	// name is refused as ever: ErrRestrictedDecider for a restricted member, and the
 	// *projectaccess.MemberKindUncheckable when Dispatch could not be asked, deciding nothing.
 	//
-	// An approval of a GitHub profile in the project form reads Dispatch's answer of the
-	// repositories the issues of the request's credential's projects resolve to, after the person
-	// rule, so a person the rule hides the record from learns nothing of it here, and holds the
-	// request's target to it in the transaction (checkTarget): a repository Dispatch has stopped
-	// listing since the request was made refuses the approval, which grants nothing.
 	var restricted bool
 	var facts projectFacts
-	var repositories *projectRepositories
 	var deciderRestricted bool
 	var deciderUnread error
 	reads, cancel := m.decisionReads(ctx, who)
@@ -3078,11 +3084,6 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	case approve || !who.isJudge():
 		if facts, err = m.decisionFacts(reads, recordID, who, pre, set); err != nil {
 			return Decision{}, false, err
-		}
-		if approve {
-			if repositories, err = m.readProjectRepositories(reads, pre.holder, set, pre.names); err != nil {
-				return Decision{}, false, err
-			}
 		}
 		if !who.isJudge() {
 			deciderRestricted, deciderUnread = m.restrictedPerson(reads, record.CanonicalLogin(who.login))
@@ -3316,7 +3317,7 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 		for i, g := range requested {
 			names[i] = g.name
 		}
-		if err := checkTarget(set, names, obj.Details[0].Target(), repositories); err != nil {
+		if err := checkTarget(set, names, obj.Details[0].Target()); err != nil {
 			return Decision{}, false, err
 		}
 	}
@@ -3887,7 +3888,7 @@ func (m *Machine) rosterOf(e enrollmentRow) (podperson.RosterSnapshot, bool) {
 // that same person, both compared through record.CanonicalLogin; BROKER_POD_OPERATORS' accounts
 // are read there and ask no roster. Otherwise the pod acts for no person. It is false for every
 // other enrollment. requester and owner both read this one test, so the person a pod asks as and
-// the person whose requests it reads and cancels cannot differ.
+// the person whose requests it may read or cancel cannot differ.
 func (m *Machine) unmappedPersonPod(enr enrollmentRow) bool {
 	if !personPodGrant(enr) {
 		return false

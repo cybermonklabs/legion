@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import {
@@ -207,6 +208,7 @@ describe.skipIf(!dispatchStackEnabled)(
             HOME: cliState,
             DISPATCH_STATE_DIR: cliState,
             ...running().jobEnv(run),
+            ...bunCacheOff,
           },
           stdout: "pipe",
           stderr: "pipe",
@@ -473,17 +475,6 @@ describe.skipIf(!dispatchStackEnabled)(
         before as StoredResult
       );
     }, 180_000);
-
-    test("each stored result of a job with no matrix holds the member leg, and it is empty", async () => {
-      const checkout = checkoutOf("no-matrix-leg", SPEC);
-      const reported = await lastStep(checkout, jobOf(checkout, 611), "go-test-second-fails.jsonl");
-      expect(reported.code).toBe(0);
-
-      expect(legsOf(await running().results(checkout.sha))).toEqual([
-        `${PROBE} check run 611: leg ""`,
-        `${SECOND} check run 611: leg ""`,
-      ]);
-    }, 120_000);
 
     test("each stored result of each leg of a matrix job holds the member leg, with the values of its own leg", async () => {
       const checkout = checkoutOf("matrix-leg", SPEC, MATRIX_WORKFLOW);

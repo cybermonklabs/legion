@@ -11,17 +11,26 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// sweepClock is the time a sweep test runs on: the wall clock, moved on by the test, so a pass,
-// a write and the pass after it are each later than the one before by at least the step.
-type sweepClock struct{ ahead atomic.Int64 }
+// sweepClock is the time a sweep test runs on (ConsumerSpec.Clock): the wall clock, moved on by
+// the test, so a pass, a write and the pass after it are each later than the one before by at
+// least the step. Every deadline it gives is the wall clock's own (clock.Real): these rows move
+// the time the records keep, not a bound.
+type sweepClock struct {
+	clock.Clock
+	ahead atomic.Int64
+}
 
-func (c *sweepClock) now() time.Time { return time.Now().Add(time.Duration(c.ahead.Load())) }
+func newSweepClock() *sweepClock { return &sweepClock{Clock: clock.Real()} }
+
+func (c *sweepClock) Now() time.Time { return c.Clock.Now().Add(time.Duration(c.ahead.Load())) }
 
 // step moves the clock a second on.
 func (c *sweepClock) step() { c.ahead.Add(int64(time.Second)) }
@@ -79,14 +88,14 @@ func TestASweepGivesUpAFailingMessageItsConsumerWasMadeAgainPast(t *testing.T) {
 			pool := migratedPool(t)
 			createWrites(t, pool)
 			js, stream := testJetStream(t)
-			clock := &sweepClock{}
+			clock := newSweepClock()
 			spec := consumerSpec(&lockedBuffer{})
-			spec.Now = clock.now
+			spec.Clock = clock
 			// The fake Dispatch the facts are read back from: the captured events, and each failing
 			// message's event of its own.
 			feed := capturedFeed(t)
 			spec.ReadDispatchEvent = feed.read
-			consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
+			consumers, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec)
 			if err != nil {
 				t.Fatalf("OpenConsumers: %v", err)
 			}
@@ -109,7 +118,7 @@ func TestASweepGivesUpAFailingMessageItsConsumerWasMadeAgainPast(t *testing.T) {
 					AckPolicy: jetstream.AckExplicitPolicy, AckWait: spec.AckWait, DeliverPolicy: jetstream.DeliverNewPolicy}); err != nil {
 					t.Fatalf("make the Dispatch durable again at the next message: %v", err)
 				}
-			} else if consumers, err = OpenConsumers(context.Background(), js, countedFixturePool(pool), spec); err != nil {
+			} else if consumers, err = OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec); err != nil {
 				t.Fatalf("OpenConsumers at the stored position: %v", err)
 			}
 			waitAckFloor(t, stream, dispatch, applied.Sequence-1)
@@ -125,7 +134,7 @@ func TestASweepGivesUpAFailingMessageItsConsumerWasMadeAgainPast(t *testing.T) {
 			clock.step()
 			touch, _ := intakeRecordOf(t, pool, dispatch, touched.Sequence)
 			if err := pgx.BeginFunc(context.Background(), pool, func(tx pgx.Tx) error {
-				_, err := record.NewStore().NoteRedelivery(context.Background(), tx, touch.IntakeMessage, touch.Deliveries+1, clock.now())
+				_, err := record.NewStore().NoteRedelivery(context.Background(), tx, touch.IntakeMessage, touch.Deliveries+1, clock.Now())
 				return err
 			}); err != nil {
 				t.Fatalf("note a delivery of message %d: %v", touched.Sequence, err)
@@ -141,7 +150,7 @@ func TestASweepGivesUpAFailingMessageItsConsumerWasMadeAgainPast(t *testing.T) {
 			}
 
 			// Run's own sweep, at a period a test can wait out.
-			again, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
+			again, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec)
 			if err != nil {
 				t.Fatalf("OpenConsumers: %v", err)
 			}
@@ -158,8 +167,9 @@ func TestASweepGivesUpAFailingMessageItsConsumerWasMadeAgainPast(t *testing.T) {
 // sweep, which finds it below the consumer's ack floor: with the retention margin at a nanosecond
 // the early give-up does not take it first, and the consumers are stopped while the stream
 // deletes it, so no delivery finds it gone.
+//
+//nolint:paralleltest // it stops the consumers between the first failure and the 500 ms nak delay, so its one delivery holds only inside a margin the load of tests beside it can eat.
 func TestASweepGivesUpAFailingMessageTheStreamDeleted(t *testing.T) {
-	// Not parallel: it stops the consumers between the first failure and the 500 ms nak delay, so its one delivery holds only inside a margin the load of tests beside it can eat.
 	pool := migratedPool(t)
 	js := testnats.JetStream(t)
 	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}, MaxAge: 3 * time.Second})
@@ -177,7 +187,7 @@ func TestASweepGivesUpAFailingMessageTheStreamDeleted(t *testing.T) {
 		return errors.Is(err, jetstream.ErrMsgNotFound)
 	})
 	waitAckFloor(t, stream, dispatch, sent.Sequence)
-	consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
+	consumers, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -207,7 +217,7 @@ func TestAFilterChangeDeliversAPendingMessageAgainAndLeavesNoOpenFailure(t *test
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
 	spec.NakDelay = time.Second
-	consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
+	consumers, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}

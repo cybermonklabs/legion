@@ -152,6 +152,18 @@ func (r *RunPullRequest) Names(repo string, number int) bool {
 	return r != nil && r.Number == number && strings.EqualFold(r.Repo, repo)
 }
 
+// RunPullRequestOf selects the pull request for the run's end record. The pull request the run
+// names can change while it is open, so it takes precedence over the saved selection.
+func RunPullRequestOf(run Run) *StepPullRequest {
+	if own := run.PullRequest; own != nil {
+		return (*StepPullRequest)(own)
+	}
+	if given := run.Entry.GivenPull; given.Known && given.Repo != "" && given.Number > 0 {
+		return &StepPullRequest{Repo: given.Repo, Number: given.Number}
+	}
+	return nil
+}
+
 // PullRequestOfRunIn is the row of prs, each of an issue's pull requests as one read of them gave
 // them (Store.TaskPullRequestRows), that named, a run's pull request (Run.PullRequest), names: the
 // row PullRequestRowOfRun reads for that run, taken from rows already read. It is nil where named

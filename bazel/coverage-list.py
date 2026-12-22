@@ -107,7 +107,9 @@ testResult events are the targets the leg ran; its canonical command line, which
 settings each --config expands to (`--@@rules_go+//go/config:race=true`), says the tags and race
 those Go targets ran under, with each target's own gotags and race. The tests each target holds
 are read from the head's graph, as --from-graph reads them (`bazel query` of those labels and of
-the inner tests in their data).
+the inner tests in their data). A pull request's run also keeps its gate's record (add
+`-p 'ci-gate-*'` to the download): one whose gate decided that it tests nothing started no leg and
+lists nothing, with the line that says why (leg_selection.py).
 
 --from-graph: the head's list from its graph, in one query: `bazel query
 --output=streamed_jsonproto 'tests("//...") except labels(binaries, kind("^rig_binaries rule$", //...))'`
@@ -165,10 +167,8 @@ module of that name in the checkout declares its class and test. Then one line o
 when any test is MISSING.
 
 Both lists read the checkout at --root (default: the root this script is in), which is the head the
-comparison is about. BAZEL names the Bazel command (default: bazel). Its harnesses are
-bazel/coverage-list.test.sh and, for --from-bep and the graph's wrappers,
-bazel/coverage-list-bep.test.sh; how to run it on a scheduled run is in
-.github/ci-notes/ci-job-targets.md#reading-a-scheduled-runs-coverage.
+comparison is about. BAZEL names the Bazel command (default: bazel). How to run it on a scheduled
+run is in .github/ci-notes/ci-job-targets.md#reading-a-scheduled-runs-coverage.
 """
 
 import argparse
@@ -1435,7 +1435,7 @@ def from_bep(directory, run_id, checkout, units_file):
         print(f"coverage-list: {older}", file=sys.stderr)
     # A pull request's run whose gate decided that it tests nothing ran no leg: it covers nothing,
     # which is what it means, not a partial sample (leg_selection.gate_decision).
-    if not started and leg_selection.gate_decision(directory, run_id) not in (None, "test"):
+    if not started and leg_selection.gate_decision(directory, run_id) not in (None, *leg_selection.GATE_TESTED):
         return Listing()
     legs = []
     for where, leg in bep_legs(directory, units, started):

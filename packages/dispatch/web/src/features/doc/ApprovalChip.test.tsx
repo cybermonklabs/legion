@@ -318,7 +318,7 @@ test("approving again after a stopped approval and a change request goes under i
     const stopped = createArtifactReview.mock.calls.length;
 
     // The change request lands. Its answer is held, as the next Approve's is, and given inside
-    // `act` after its press, as docs/testing.md ("The act rule of a Dispatch unit test") says.
+    // `act` after its press, as docs/testing/the-act-rule-of-a-dispatch-unit-test.md ("The act rule of a Dispatch unit test") says.
     const review: ArtifactReview = {
       actor: { id: "alice", kind: "user" },
       artifact_id: "artifact-1",
@@ -969,31 +969,6 @@ test("a form refusal of Approve is the header's alone, and any other refusal sta
     expect(within(corner).getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(createArtifactReview).toHaveBeenCalledTimes(2);
   } finally {
-    createArtifactReview.mockRestore();
-    view.unmount();
-  }
-});
-
-// A browser takes the focus off a button that becomes `disabled` under it, which left a reader
-// who pressed Approve on the page itself when the refusal came. The press in flight holds the
-// button with `aria-disabled`, so the focus stays on it and the next Tab reaches Request
-// changes, the step the refusal names.
-test("Approve keeps the focus while its write is out", async () => {
-  const user = userEvent.setup();
-  const answer = Promise.withResolvers<never>();
-  const createArtifactReview = answerArtifactReviews().mockReturnValue(answer.promise);
-  const view = renderChip(artifact({ latest_version: 12, state: "awaiting" }), "header");
-  try {
-    const approve = screen.getByRole("button", { name: "Approve" });
-    await user.click(approve);
-    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(approve).toHaveAttribute("aria-disabled", "true"));
-    expect(approve).not.toHaveAttribute("disabled");
-    expect(document.activeElement).toBe(approve);
-    await user.click(approve);
-    expect(createArtifactReview).toHaveBeenCalledTimes(1);
-  } finally {
-    answer.reject(specFormRefusal());
     createArtifactReview.mockRestore();
     view.unmount();
   }

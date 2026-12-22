@@ -19,7 +19,6 @@ import (
 	"authelia.com/provider/oauth2/handler/rfc9449"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -398,17 +397,6 @@ func TestAPIAuthBrokerToken(t *testing.T) {
 			wantReason: "not_a_session",
 		},
 		{
-			// R9: with none of the broker variables set the listener takes no such credential,
-			// so the header is one it does not know and the open listener serves the request
-			// as it served every unauthenticated one before this credential existed. Refusing
-			// it would lock out every client that holds a broker route of its own — the
-			// no-bearer listeners a GCP VM and the clustered hub run, one on loopback and one
-			// off it behind its NetworkPolicy, are called by exactly those clients.
-			name:       "serves a DPoP presentation to a listener that takes none, as it always did",
-			token:      personToken,
-			wantStatus: http.StatusOK,
-		},
-		{
 			name:       "answers a DPoP presentation while the spent-proof bucket is still opening with the starting 503",
 			configured: true,
 			token:      personToken,
@@ -583,8 +571,9 @@ func TestAPIAuthAnswersTheBrokersRetryAfterWhenItCouldNotCheckAToken(t *testing.
 // A spent-proof store that did not answer is not a refusal of the caller's token either: the
 // listener could not run its own half of the check, so nothing was decided about the token. It
 // is the same 503 with the same Retry-After the broker's silence gets, and for the same reason
-// Dispatch answers that failure 503 BROKER_UNAVAILABLE: a client does not retry a 401, so a
-// NATS fault of a few seconds answered as one would fail every send a live token makes.
+// Dispatch answers the same failure of its own proof store 503 PROOF_STORE_UNAVAILABLE: a client
+// does not retry a 401, so a NATS fault of a few seconds answered as one would fail every send a
+// live token makes.
 func TestAPIAuthAnswers503WhenTheSpentProofStoreCannotAnswer(t *testing.T) {
 	t.Parallel()
 	broker := ciphertokentest.NewStubBroker(t)
@@ -639,9 +628,11 @@ func TestAPIAuthDoesNotRetryADPoPPresentationAsABearer(t *testing.T) {
 	}
 }
 
-// Configuring broker tokens opens nothing and closes nothing: a request presenting no token at
-// all is judged exactly as it was before the credential existed. The open listener serves it,
-// and the Host fence it serves under still refuses a host it does not serve.
+// On a listener that does not require a broker token (brokerRequired unset: on loopback, or where
+// ENVOY_API_ALLOW_UNAUTHENTICATED=1), configuring broker tokens opens nothing and closes nothing: a
+// request presenting no token at all is judged exactly as it was before the credential existed.
+// The open listener serves it, and the Host fence it serves under still refuses a host it does not
+// serve. TestAListenerRequiresABrokerTokenOffLoopbackWithoutTheFlag holds the one that requires it.
 func TestAPIAuthLeavesARequestWithNoTokenToTheRuleItAlwaysHad(t *testing.T) {
 	t.Parallel()
 	broker := ciphertokentest.NewStubBroker(t)
@@ -663,13 +654,6 @@ func TestAPIAuthLeavesARequestWithNoTokenToTheRuleItAlwaysHad(t *testing.T) {
 	handler.ServeHTTP(refused, rebinding)
 	if refused.Code != http.StatusMisdirectedRequest {
 		t.Fatalf("a rebinding host on a listener that takes broker tokens: status = %d, want 421", refused.Code)
-	}
-
-	// The fence that refuses a non-loopback listener with no bearer counts no broker token
-	// either, for the same reason: this credential says who is calling, never whether /v1 may be
-	// reached at all.
-	if err := validateListenerAPIAuth(config.Service{ListenHost: "0.0.0.0"}, listenerAPIAuth{brokers: tokens}, ""); err == nil {
-		t.Fatal("a non-loopback listener with no bearer was allowed to start")
 	}
 }
 
@@ -885,8 +869,7 @@ func TestAProofNamingAnOriginTheListenerIsReachedAtIsAdmitted(t *testing.T) {
 }
 
 // An unreadable Authorization header is no DPoP presentation: the scheme comparison is the
-// library's, and a bearer, an empty scheme and a DPoP header with no token all reach the
-// credential they always did.
+// library's, and a bearer and a DPoP header with no token reach the credential they always did.
 func TestAPIAuthReadsOnlyTheDPoPSchemeAsABrokerToken(t *testing.T) {
 	t.Parallel()
 	broker := ciphertokentest.NewStubBroker(t)
@@ -894,12 +877,10 @@ func TestAPIAuthReadsOnlyTheDPoPSchemeAsABrokerToken(t *testing.T) {
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	handler := apiAuth(listenerAPIAuth{brokers: tokens, logger: logging.NewWithWriter("test-machine", io.Discard)}, next)
 
-	for _, authorization := range []string{"", "DPoP", "DPoP ", "Bearer something"} {
+	for _, authorization := range []string{"DPoP", "DPoP ", "Bearer something"} {
 		request := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 		request.Host = "127.0.0.1:9020"
-		if authorization != "" {
-			request.Header.Set("Authorization", authorization)
-		}
+		request.Header.Set("Authorization", authorization)
 		recorder := httptest.NewRecorder()
 		handler.ServeHTTP(recorder, request)
 		if recorder.Code != http.StatusNoContent {
