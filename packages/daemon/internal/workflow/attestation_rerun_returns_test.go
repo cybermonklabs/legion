@@ -38,6 +38,35 @@ func TestSameHeadAttestersReturnBothReportsWhenOnlyOwnRerunFails(t *testing.T) {
 	}
 }
 
+func TestSupersededFailureAtTheSameHeadDoesNotReturnPassingWork(t *testing.T) {
+	t.Parallel()
+	w, peer, own := openReturnPlan(t, true, false)
+	before := w.tasks()
+	seedRecord(t, w.pool, func(tx pgx.Tx) error {
+		ctx := t.Context()
+		if err := w.engine.store.PutAttestation(ctx, tx, record.Attestation{
+			Issue: w.issue.Key, Generation: w.issue.Generation, Task: returnsInput, Attester: returnsSink,
+			Position: 1, Entry: peer.Entry.Entry, Attempt: before[returnsSink].JoinAttempt,
+			SourceHead: returnsHead1, ReadHead: returnsHead1, Verdict: "fail", Report: "failure-before-rejoin",
+		}); err != nil {
+			return err
+		}
+		_, err := w.engine.store.WaitForJoin(ctx, tx, w.issue.Key, w.issue.Generation, returnsSink, stepClock)
+		return err
+	})
+	integration := w.tasks()[returnsSink]
+	if integration.JoinAttempt != before[returnsSink].JoinAttempt+1 || integration.StepWait != record.StepWaitJoin {
+		t.Fatalf("the earlier failure was not superseded by a new join: %+v", integration)
+	}
+	w.pass(returnsInput, own, "own-pass-after-peer-rejoined")
+	after := w.tasks()[returnsInput]
+	if after.State != record.TaskPassed || after.Place != before[returnsInput].Place ||
+		after.Counts.Pass != before[returnsInput].Counts.Pass || len(after.Reruns) != 0 {
+		t.Fatalf("the earlier attempt returned the passing input: state %s, place %+v, returns %d (was %d), reruns %v",
+			after.State, after.Place, after.Counts.Pass, before[returnsInput].Counts.Pass, after.Reruns)
+	}
+}
+
 func TestPassedTaskRerunAcceptsRewrittenOwnHead(t *testing.T) {
 	t.Parallel()
 	const base, work, integration = "base", "work", "integration"

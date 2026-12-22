@@ -245,14 +245,19 @@ func (st *stepping) oweRerun(ti int) {
 }
 
 // A later own attester's pass can advance the read without advancing the
-// implementation it attests. A new implementation source supersedes that run.
+// implementation it attests. At the merge, the replacement moves PassedHead
+// first; JoinedHead still names the implementation the cleanup pass read.
 func readsCleanupOnly(s State, t Task, place int64) bool {
 	if t.PassedHead == "" || t.JoinedHead == "" || t.PassedHead == t.JoinedHead {
 		return false
 	}
+	source, head := t.PassedHead, t.JoinedHead
+	if standing(t) == Merging && head != t.PullHead {
+		source, head = t.JoinedHead, t.PassedHead
+	}
 	for _, a := range s.Evidence {
 		if a.Task != t.ID || a.Attester != t.ID || a.Position <= place || a.Attempt != t.JoinAttempt ||
-			a.SourceHead != t.PassedHead || a.ReadHead != t.JoinedHead || a.Verdict != VerdictPass {
+			a.SourceHead != source || a.ReadHead != head || a.Verdict != VerdictPass {
 			continue
 		}
 		step, ok := stepAt(t, a.Position)

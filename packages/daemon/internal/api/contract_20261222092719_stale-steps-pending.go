@@ -6,8 +6,12 @@ package api
 // without its own merge can complete a stale-step rerun while it stays passed.
 // A rerun that only reads cleanup cannot pass after pushing a commit
 // (409 RERUN_CLEANUP_PUSH). The signoff request's optional head is required
-// when acceptance runs again at its merge (409 SIGNOFF_HEAD_REQUIRED), and
-// it must match the head the task is merging (409 SIGNOFF_HEAD_MOVED).
+// when acceptance runs again at its merge (409 SIGNOFF_HEAD_REQUIRED).
+// Both review and acceptance reruns can report the earlier head across forward
+// merges of the default branch. While Legion reads the comparison, review
+// returns 409 REVIEW_HEAD_CHECK_PENDING and signoff returns 409
+// SIGNOFF_HEAD_CHECK_PENDING without recording the report or acceptance.
+// If the comparison finds new work, the route refuses the earlier head.
 const staleStepsPendingContract = 20261222092719
 
 func init() {

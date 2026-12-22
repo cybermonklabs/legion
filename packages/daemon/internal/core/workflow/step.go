@@ -192,18 +192,22 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 			return st.refuse(400, "REVIEWER_VERDICT_REQUIRED", "a review completion must report approve or changes")
 		}
 	}
+	lateReview := current && lateReviewReport(s, t, row, entry, r)
+	decides := reviews && current && !lateReview
+	pr := s.PullRequest
+	pendingPush := (decides || rerun && r.Verdict == VerdictPass) && pr.State == PullRequestOpen && codeOnItsWay(pr)
+	carryReview := decides && rerun && stands == Merging && pr.Task == t.ID &&
+		pr.State == PullRequestOpen && pr.Head != r.Commit && pr.Head == t.PullHead && !pendingPush
 	if rerun && r.Verdict == VerdictPass && readsCleanupOnly(s, t, place) {
 		head := t.JoinedHead
-		pr := s.PullRequest
+		// The review's head check below decides whether an earlier read carries.
 		if pr.Task == t.ID && pr.State == PullRequestOpen {
 			head = pr.Head
 		}
-		if r.Commit != head || (pr.Task == t.ID && codeOnItsWay(pr)) {
+		if (!carryReview && r.Commit != head) || (pr.Task == t.ID && pendingPush) {
 			return st.refuse(409, "RERUN_CLEANUP_PUSH", "a rerun that only reads cleanup cannot pass after a push; nothing was recorded. Wait for Legion to take the new head.")
 		}
 	}
-	lateReview := current && lateReviewReport(s, t, row, entry, r)
-	decides := reviews && current && !lateReview
 	if d := row.Decision; decides && d.Entry == entry.Entry && d.State != "" && d.Review == 0 && !d.Person {
 		return st.refuse(409, "REVIEW_ALREADY_DECIDED", reviewAlreadyDecidedWords(d))
 	}
@@ -225,11 +229,15 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		return st.refuseSpent(r, "HANDOFF_HEAD_MERGED_FORWARD", words)
 	}
 	if decides {
-		pr := s.PullRequest
 		if entry.PullRequest != 0 && entry.PullRequest != pr.Number {
 			return st.refuse(409, "REVIEW_PULL_REQUEST_MOVED", "the review run names a different pull request; nothing was recorded")
 		}
-		if pr.State != "" && pr.Head != "" && (r.Commit != pr.Head || pr.State == PullRequestOpen && codeOnItsWay(pr)) {
+		if carryReview && forwardDue(t, r.Commit) {
+			st.readForward(t, r.Commit)
+			return st.refuse(409, "REVIEW_HEAD_CHECK_PENDING", "Legion is checking whether the reviewed head carries to the current head; nothing was recorded. Retry the same report once the comparison answers.")
+		}
+		if pr.State != "" && pr.Head != "" && (r.Commit != pr.Head || pendingPush) &&
+			!(carryReview && carriedTo(t, r.Commit)) {
 			return st.refuse(409, "REVIEW_HEAD_MOVED", fmt.Sprintf("the review reported %s, but that is no longer the pull request's standing head; nothing was recorded", r.Commit))
 		}
 		state := DecisionApproved
@@ -270,7 +278,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if decides {
 		row = reviewedHead(s, row, entry, r)
 		st.recordLinkedReview(t, entry, row.Decision)
-		if pr := st.s.PullRequest; pr.State != "" && pr.Task == t.ID && pr.Head == r.Commit {
+		if pr.Task == t.ID && pr.State != "" && (pr.Head == r.Commit || carryReview) {
 			if r.Verdict == VerdictPass {
 				st.s.PullRequest.Approval = Approval{Yes: true, Head: r.Commit}
 			} else {

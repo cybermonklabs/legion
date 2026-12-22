@@ -3935,7 +3935,10 @@ export const LegionStallStoppedRequest = z.strictObject({
  * it, and a run that started before the retro moved beside the merge to `retro`. The daemon
  * refuses sign-off outside `accepting` (`SIGNOFF_OUTSIDE_ACCEPTING`) unless an owner step is
  * running again at its merge. For that renewed acceptance, `head` names the commit the owner
- * accepted. Omitting it gives `SIGNOFF_HEAD_REQUIRED`; a different head gives `SIGNOFF_HEAD_MOVED`.
+ * accepted. Omitting it gives `SIGNOFF_HEAD_REQUIRED`. A forward merge of the default branch
+ * keeps the head the owner accepted. If Legion must check how the head moved, it asks for that
+ * read and returns `SIGNOFF_HEAD_CHECK_PENDING`; retry the same head once the read has answered.
+ * A head not carried by forward merges gives `SIGNOFF_HEAD_MOVED`.
  * The daemon judges it again when it applies it, and refuses it, changing nothing,
  * where the architect no longer owns the issue (`ISSUE_NOT_OWNED`, or `ISSUE_OUTSIDE_TREE` once
  * the issue left its tree), where the run of the issue it read has ended

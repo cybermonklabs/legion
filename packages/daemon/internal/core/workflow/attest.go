@@ -1194,7 +1194,7 @@ func (st *stepping) finishStaleTester(ti int, worked StepRecord, passed bool) bo
 	}
 	row := rowAt(st.s.Rows, t.ID, worked.Place, worked.Role)
 	own, ok := evidenceOf(st.s.Evidence, t.ID, t.ID, worked.Place)
-	if !ok || own.Entry != worked.Entry || passed && !sameHeadFailure(st.s, t, own.ReadHead) {
+	if !ok || own.Entry != worked.Entry || passed && !sameHeadFailure(st.s, own) {
 		return false
 	}
 	// Retain the queue until the last related report arrives; it keeps the task from
@@ -1209,10 +1209,34 @@ func (st *stepping) finishStaleTester(ti int, worked StepRecord, passed bool) bo
 	return true
 }
 
-func sameHeadFailure(s State, t Task, head string) bool {
-	return slices.ContainsFunc(s.Evidence, func(a Attestation) bool {
-		return a.Task == t.ID && a.Attester != t.ID && a.SourceHead == t.PassedHead && a.ReadHead == head && a.Verdict == VerdictFail
-	})
+func sameHeadFailure(s State, own Attestation) bool {
+	for _, other := range s.Evidence {
+		if other.Verdict == VerdictFail {
+			if _, ok := groupedPeerRole(s, own, other); ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// A same-head report joins the return only if its attester still holds the
+// attempt and entry that reported it. It comes from the step of this role.
+func groupedPeerRole(s State, own, other Attestation) (string, bool) {
+	if other.Task != own.Task || other.Attester == own.Task ||
+		other.SourceHead != own.SourceHead || other.ReadHead != own.ReadHead {
+		return "", false
+	}
+	peer, found := taskOf(s.Tasks, other.Attester)
+	step, atStep := stepAt(peer, other.Position)
+	if !found || !atStep || other.Attempt != peer.JoinAttempt {
+		return "", false
+	}
+	run, ran := entryRun(s.Runs, peer.ID, other.Position, step.Role)
+	if !ran || other.Entry != run.Entry {
+		return "", false
+	}
+	return step.Role, true
 }
 
 func waitsForSameHead(s State, t Task, head string) bool {
@@ -1247,19 +1271,11 @@ func (st *stepping) settleStaleReturn(ti int, own Attestation, row Row) {
 	}
 	reason := strings.TrimSpace(row.Summary + "\n" + row.Report)
 	for _, other := range st.s.Evidence {
-		if other.Task != t.ID || other.Attester == t.ID || other.SourceHead != own.SourceHead || other.ReadHead != own.ReadHead {
+		role, ok := groupedPeerRole(st.s, own, other)
+		if !ok {
 			continue
 		}
-		peer, found := taskOf(st.s.Tasks, other.Attester)
-		step, atStep := stepAt(peer, other.Position)
-		if !found || !atStep || other.Attempt != peer.JoinAttempt {
-			continue
-		}
-		run, ran := entryRun(st.s.Runs, peer.ID, other.Position, step.Role)
-		if !ran || other.Entry != run.Entry {
-			continue
-		}
-		report := rowAt(st.s.Rows, peer.ID, other.Position, step.Role)
+		report := rowAt(st.s.Rows, other.Attester, other.Position, role)
 		if report.Commit == own.ReadHead {
 			if note := strings.TrimSpace(report.Summary + "\n" + report.Report); note != "" {
 				reason += "\n" + note
@@ -1288,7 +1304,7 @@ func (st *stepping) settleStaleReturns() {
 			continue
 		}
 		own, ok := evidenceOf(st.s.Evidence, t.ID, t.ID, place)
-		if ok && own.Entry == run.Entry && (own.Verdict == VerdictFail || sameHeadFailure(st.s, t, own.ReadHead)) {
+		if ok && own.Entry == run.Entry && (own.Verdict == VerdictFail || sameHeadFailure(st.s, own)) {
 			st.settleStaleReturn(ti, own, rowAt(st.s.Rows, t.ID, place, step.Role))
 		}
 	}

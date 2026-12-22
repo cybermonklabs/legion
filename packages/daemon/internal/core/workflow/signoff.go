@@ -11,26 +11,28 @@ import (
 // by this judgement on a state it loads read-only before it writes in Dispatch (SignOffJudgement),
 // and the fact applies the same Step, so one rule decides the sign-off.
 
-// signOff is the owner's sign-off of task, "" where the call names none, at time at (the engine's
-// signOff): refused, 409, by its judgement (signOffJudged), changing nothing but the effect
-// counter; otherwise the acceptance's row completes at at, keeping a completion it holds (the
-// store's MarkSignedOff keeps the first moment), and the attestation settle runs, each of its rounds
-// beginning with the settle's sign-off pass (settleAttestations): one rule, with one guard, for the event
-// and the settle. An acceptance that is the task's first step accepts no step's report and hands on
-// none (acceptedReport).
-//
-// Obligations (C5): those of the move the sign-off pass makes; a refusal opens, closes and
-// withdraws none.
+// SignOffHeadCheckPending asks the shell to apply the fact so the core can
+// queue a head comparison without writing an acceptance to Dispatch.
+const SignOffHeadCheckPending = "SIGNOFF_HEAD_CHECK_PENDING"
+
+// signOff judges the owner's acceptance. A refusal can ask for a head comparison
+// without changing the acceptance. An accepted report completes the existing row
+// and lets the attestation settle advance the task.
 func signOff(s State, at core.Time, task, head string) (State, []Effect) {
 	st := &stepping{s: s, at: at}
 	code, words, ti := signOffJudged(s, task, head)
 	if code != "" {
+		if code == SignOffHeadCheckPending {
+			st.readForward(s.Tasks[ti], head)
+		}
 		return st.refuse(409, code, words)
 	}
 	t := s.Tasks[ti]
 	if place := rerunAcceptance(t); place != 0 {
 		step, _ := stepAt(t, place)
-		t.JoinedHead = head
+		if t.JoinedHead != t.PullHead {
+			t.JoinedHead = head
+		}
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 		st.closeOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == place && o.Role == step.Role }, core.Advanced)
 		st.rerunPassed(ti, place, StepRecord{Task: t.ID, Place: place, Role: step.Role, Claim: claimOf(s, t, place), Commit: head})
@@ -89,7 +91,10 @@ func signOffJudged(s State, task, head string) (code, words string, ti int) {
 		if head == "" {
 			return "SIGNOFF_HEAD_REQUIRED", "name the head you accepted; this sign-off changed nothing", ti
 		}
-		if head != t.PullHead {
+		if forwardDue(t, head) {
+			return SignOffHeadCheckPending, "Legion is checking whether the accepted head carries to the current head; nothing was recorded. Retry sign_off with the same head once the comparison answers.", ti
+		}
+		if !carriedTo(t, head) {
 			return "SIGNOFF_HEAD_MOVED", fmt.Sprintf("task %s now stands at head %s, not the head %s you accepted; this sign-off changed nothing", t.ID, t.PullHead, head), ti
 		}
 	}

@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -256,6 +257,10 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 		return intake.Result{}, err
 	}
 	s, refusal, err := e.signOffScope(ctx, tx, *issue, fact.Task, fact.Head)
+	if err == nil && refusal != nil && refusal.Code == coreflow.SignOffHeadCheckPending {
+		refusal, err = e.applySignOff(ctx, tx, fact)
+		return intake.Result{Refusal: refusal, Unspent: refusal != nil && refusal.Code == coreflow.SignOffHeadCheckPending}, err
+	}
 	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}
@@ -277,8 +282,12 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	// MarkSignedOff, keeping a generation's first moment), which the move into merging this sign-off
 	// owes takes (followsSignOff), wherever it comes: the next move, one past later steps, or a held
 	// parent's release. The core moves the task on with its sign-off pass, on every plan.
-	refusal, err = e.coreEvents.SignOff(ctx, tx, s.issue.Key, "sign_off:"+s.issue.Key, fact.Task, fact.Head)
+	refusal, err = e.applySignOff(ctx, tx, fact)
 	return intake.Result{Refusal: refusal}, err
+}
+
+func (e *Engine) applySignOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (*intake.Refusal, error) {
+	return e.coreEvents.SignOff(ctx, tx, fact.Issue, "sign_off:"+fact.Issue, fact.Task, fact.Head)
 }
 
 // signOffScope is the workflow core's judgement of the owner's sign-off of task, "" where the call
@@ -355,6 +364,10 @@ func (e *Engine) SignOffRefusal(ctx context.Context, tx pgx.Tx, fact intake.Sign
 		return refusal, false, nil
 	}
 	s, refusal, err := e.signOffScope(ctx, tx, *issue, fact.Task, fact.Head)
+	if err == nil && refusal != nil && refusal.Code == coreflow.SignOffHeadCheckPending {
+		// Apply the fact to queue the comparison, but write no acceptance to Dispatch.
+		return nil, false, nil
+	}
 	if err != nil || refusal != nil {
 		return refusal, false, err
 	}
