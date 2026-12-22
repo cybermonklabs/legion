@@ -65,7 +65,7 @@ func TestBlockersWaitForDoneUntilDeployCutoverLive(t *testing.T) {
 	t.Run("deploy-dependent-starts-at-done", func(t *testing.T) { r.wantStarted(t, d1) })
 	t.Run("code-dependent-starts-at-done", func(t *testing.T) { r.wantStarted(t, d2) })
 
-	client := dispatch.New(r.base, dispatch.BearerTransport(r.token, nil))
+	client := dispatch.New(r.base, api.DaemonAPIVersion(), dispatch.BearerTransport(r.token, nil))
 	before, err := client.IssueRow(t.Context(), d1)
 	if err != nil || before.LastSeq == 0 || !slices.Equal(before.BlockedBy, []string{b1}) {
 		t.Fatalf("read before deploy-only link removal: %+v, %v", before, err)
@@ -678,7 +678,7 @@ func (r *blockerCutoverLive) mergeAttributed(t *testing.T, number int) {
 }
 
 func (r *blockerCutoverLive) client() *dispatch.HTTPClient {
-	return dispatch.New(r.base, dispatch.BearerTransport(r.token, nil))
+	return dispatch.New(r.base, api.DaemonAPIVersion(), dispatch.BearerTransport(r.token, nil))
 }
 
 func (r *blockerCutoverLive) putPlan(t *testing.T, blocker string) {
