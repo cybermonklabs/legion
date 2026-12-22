@@ -305,10 +305,10 @@ webhook or a separate read:
   a head conflicting with its base is read from, and what an approval waits on in `reviewing`.
 - **A review.** A deciding review whose webhook never arrived is applied, whatever phase the issue
   is in.
-- **A missing pull request.** An issue in `implementing` whose implementer completed, with no open
-  or merged pull request recorded and none GitHub lists on its branch, is told to its architect as
-  `pull-request-missing`, once per handoff commit
-  ([Troubleshooting](/legion/legion/troubleshooting/#an-architect-is-told-pull-request-missing)).
+- **A missing pull request.** If an implementation completion is waiting for its task's pull
+  request and GitHub lists none open, the daemon sends `pull-request-missing` directly to the
+  implementation step's worker, once per handoff commit
+  ([Troubleshooting](/legion/legion/troubleshooting/#an-implementation-worker-gets-pull-request-missing)).
 
 Each read's facts have event ids of their own.
 Replaying an id applies nothing twice, and the workflow deduplicates a merge observed by another

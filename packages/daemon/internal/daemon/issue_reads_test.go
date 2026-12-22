@@ -86,9 +86,10 @@ func TestThePerIssueReadFindsThePullRequestOfTheIssuesBranch(t *testing.T) {
 
 // An implementer that completed with no pull request open on its branch leaves its issue waiting in
 // implementing with nobody told. The per-issue read, the one its completion queues, finds no open
-// pull request there and tells the issue's architect - once per handoff commit, however often the
-// read runs.
-func TestThePerIssueReadTellsTheArchitectOfAMissingPullRequest(t *testing.T) {
+// pull request there and sends the implementer, on its claim legion-capture-capture-1-implementer,
+// the pull-request-missing recovery - once per handoff commit, however often the read runs - and
+// tells the issue's architect nothing.
+func TestThePerIssueReadTellsTheWorkerOfAMissingPullRequest(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	seedUnrecorded(t, pool, "handoff")
@@ -106,10 +107,7 @@ func TestThePerIssueReadTellsTheArchitectOfAMissingPullRequest(t *testing.T) {
 			t.Fatalf("read the issue's pull request: %v", err)
 		}
 	}
-	reasons := noticeReasons(t, pool, "pull-request-missing")
-	if len(reasons) != 1 || !strings.Contains(reasons[0], "legion/CAPTURE-1") || !strings.Contains(reasons[0], "handoff") {
-		t.Fatalf("two reads told pull-request-missing %q, want one naming the branch and the handoff commit", reasons)
-	}
+	wantMissingRecovery(t, pool, captureImplementer, claim.RoleImplementer, "legion/CAPTURE-1", "handoff")
 }
 
 // The daemon reads an issue's pull request when one of its agents hands off: the completion is the

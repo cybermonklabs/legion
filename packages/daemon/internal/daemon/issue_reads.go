@@ -251,10 +251,8 @@ func (w *workflowRuntime) issuePullRequest(ctx context.Context, key, task string
 // nothing, and only then is the handoff commit read, in a read-only transaction of its own, off the
 // row of the step the task runs (issueRecords.implementing, record.StepRowOf). The selected
 // task's standing is computed from its plan and the issue's own waits, not the copied phase.
-// A step that has recorded no handoff commit there is
-// told nothing either. The event id names the issue's generation and the handoff commit, so the
-// architect is told once per handoff commit, whichever read finds it, and again only for a
-// completion at another commit. A failed apply is logged, and the next read of the issue tells it.
+// If no completion is recorded, there is no worker to tell. The event ID lets either read
+// report the same missing pull request without sending its worker duplicate instructions.
 func (w *workflowRuntime) tellMissing(ctx context.Context, recorded issueRecords, pr *record.PullRequest) {
 	step, role, implementing := recorded.implementing()
 	if !implementing || record.LetsImplementationMove(pr) {
@@ -279,7 +277,7 @@ func (w *workflowRuntime) tellMissing(ctx context.Context, recorded issueRecords
 	}
 	branch := recorded.branch
 	eventID := fmt.Sprintf("pull-request-missing:%s:%s:%d:%s", w.dispatchProject, issue.Key, issue.Generation, commit)
-	w.log.Warn("workflow: GitHub lists no open pull request on the branch of a task whose implementation step completed; telling its architect",
+	w.log.Warn("workflow: GitHub lists no open pull request on the branch of a task whose implementation step completed",
 		"repo", issue.GitHubRepo, "issue", issue.Key, "task", recorded.task, "branch", branch, "handoff", commit)
 	fact := intake.PullRequestMissing{Issue: issue.Key, Repo: issue.GitHubRepo, Branch: branch, HandoffCommit: commit}
 	if _, err := intake.ApplyFact(ctx, w.pool, "github", eventID, fact, w.handlers...); err != nil {

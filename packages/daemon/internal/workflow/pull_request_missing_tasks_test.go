@@ -5,29 +5,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Of a plan of several tasks, the notice that a task's pull request is missing names the topic of
-// the agent of that task's open implementer run (taskWorkerOf), not the role's first run.
-// The issue's tasks a and b stand at their implementer's steps under two
-// agents (impl-a and impl-b); b's implementer completed at head-b, and a's started since, so the
-// implementer's row now is a's, which names impl-a. Where GitHub shows no open pull request on b's
-// branch (intake.PullRequestMissing), and where b's pull request opens at another head than b's
-// completion (intake.PullRequestOpened, the workflow core's held notice, pullRequestAtAnotherHeadWords), the architect is told once,
-// in the notice kind pull-request-missing, to tell the implementer on impl-b's topic, and the
-// notice names impl-a's nowhere. Task z, needing a and b and not started, is the plan's one task
-// that no task needs, as intake requires (record.HoldPlanSinks).
-//
-// The faults it catches are the notices naming another task's worker. In pullRequestMissing,
-// replace e.taskWorkerOf(ctx, tx, s, claim.RoleImplementer) with the claim of the issue's first
-// open run the implementer works (e.store.OpenRuns), keeping its error handling.
-// The first subtest then names impl-a. The same mutation in the implementer the workflow core's
-// held notice names (pullRequestAtAnotherHeadWords) makes the second subtest name impl-a.
+// Both sources of recovery instructions must tell the worker of task b, not its architect
+// or the same role on task a, which started after b's worker reported.
 func TestAMissingPullRequestNamesTheTopicOfItsOwnTasksImplementer(t *testing.T) {
 	t.Parallel()
 	const repo, branch = "sjawhar/legion", "legion/LEGION-208.b"
@@ -68,17 +55,26 @@ func TestAMissingPullRequestNamesTheTopicOfItsOwnTasksImplementer(t *testing.T) 
 				t.Fatalf("%s = %+v (refusal %+v), want it spent with no refusal", tc.name, result, result.Refusal)
 			}
 
-			reasons := outboxStrings(t, pool, `select payload->>'reason' from outbox where kind = 'notice' and issue = $1
-				and payload->>'kind' = 'pull-request-missing' order by id`, root.Key)
-			if len(reasons) != 1 {
-				t.Fatalf("%s told the architect pull-request-missing %d times, want once: %q", tc.name, len(reasons), reasons)
+			workers := outboxStrings(t, pool, `select payload->>'claim' from outbox where kind = 'cap_prompt'
+				and issue = $1 and payload->>'body' like 'pull-request-missing: %' order by id`, root.Key)
+			owners := outboxStrings(t, pool, `select payload->>'reason' from outbox where kind = 'notice'
+				and issue = $1 and payload->>'kind' = 'pull-request-missing' order by id`, root.Key)
+			if len(workers) != 1 || workers[0] != string(implB) || len(owners) != 0 {
+				t.Fatalf("%s queued recovery for workers %v and %d architects, want only %s", tc.name, workers, len(owners), implB)
 			}
-			if want := "`" + notify.RoleTopicPrefix + string(implB) + "`"; !strings.Contains(reasons[0], want) {
-				t.Errorf("the notice names no topic %q, b's implementer: %q", want, reasons[0])
+			reasons := pullRequestRecoveryMessages(t, pool, root.Key)
+			if len(reasons) != 1 || !strings.Contains(reasons[0], "head-b") || !strings.Contains(reasons[0], branch) {
+				t.Fatalf("recovery for %s = %q, want one message naming its branch and report", implB, reasons)
 			}
-			if strings.Contains(reasons[0], string(implA)) {
-				t.Errorf("the notice names %s, the agent the implementer's row now names, though b's step is another agent's: %q", implA, reasons[0])
+			if strings.Contains(reasons[0], "envoy_publish") || strings.Contains(reasons[0], string(implA)) {
+				t.Errorf("the recovery asks a relay or names task a's worker: %q", reasons[0])
 			}
 		})
 	}
+}
+
+func pullRequestRecoveryMessages(t *testing.T, pool *pgxpool.Pool, issue string) []string {
+	t.Helper()
+	return outboxStrings(t, pool, `select payload->>'body' from outbox where kind = 'cap_prompt'
+		and issue = $1 and payload->>'body' like 'pull-request-missing: %' order by id`, issue)
 }

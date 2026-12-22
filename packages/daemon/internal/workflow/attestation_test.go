@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -1871,34 +1870,28 @@ func TestAnImplementationTypeStepBeforeTheImplementerPassesOnItsOwnPullRequest(t
 	}
 }
 
-// The architect is told of a missing pull request of a step of the type implementation as of the
-// implementer's. The coder's pass at coderHead waits for the task's pull request; GitHub's list of
-// the task's branch, read after it, shows none (intake.PullRequestMissing at coderHead), so the
-// architect is told pull-request-missing once, naming the commit, the branch and the topic of the
-// coder to tell. A list read for a pass at another commit tells nothing.
-//
-// The fault it catches is the notice kept to the built-in implementer standing in implementing
-// (its control: workflow/pullrequest.go's pullRequestMissing returning unless s.at() is
-// phase.Implementing, and reading the row of claim.RoleImplementer), so a coder's held pass waits
-// for a pull request with nobody told.
+// A held custom completion gets its recovery on the custom worker's claim, just as a
+// built-in implementation does. A read for a different completion tells nobody.
 func TestAMissingPullRequestOfAStepOfTheTypeImplementationIsTold(t *testing.T) {
 	t.Parallel()
 	pool, engine, root := coderBeforeImplementer(t)
 	branch := claim.IssueBranch(root.Key)
 	applyRefusingNothing(t, pool, engine, intake.PullRequestMissing{Issue: root.Key, Repo: root.GitHubRepo, Branch: branch, HandoffCommit: coderHead})
-	told := noticesOf(t, pool, root.Key, "pull-request-missing")
-	if len(told) != 1 {
-		t.Fatalf("the architect was told pull-request-missing %d times after the coder's held pass, want once: %+v", len(told), told)
-	}
+	told := pullRequestRecoveryMessages(t, pool, root.Key)
 	coder := wakeTokenOf(t, root.Key, "coder")
-	for _, want := range []string{coderHead, branch, "`" + notify.RoleTopicPrefix + string(coder) + "`"} {
-		if !strings.Contains(told[0].Reason, want) {
-			t.Fatalf("the pull-request-missing notice says %q, want it to name %q", told[0].Reason, want)
+	workers := outboxStrings(t, pool, `select payload->>'claim' from outbox where kind = 'cap_prompt'
+		and issue = $1 and payload->>'body' like 'pull-request-missing: %' order by id`, root.Key)
+	if len(told) != 1 || len(workers) != 1 || workers[0] != string(coder) {
+		t.Fatalf("pull-request-missing for %v = %q, want one to %s", workers, told, coder)
+	}
+	for _, want := range []string{coderHead, branch, "Open the task's pull request"} {
+		if !strings.Contains(told[0], want) {
+			t.Fatalf("the recovery says %q, want it to say %q", told[0], want)
 		}
 	}
 	applyRefusingNothing(t, pool, engine, intake.PullRequestMissing{Issue: root.Key, Repo: root.GitHubRepo, Branch: branch, HandoffCommit: "other"})
-	if again := noticesOf(t, pool, root.Key, "pull-request-missing"); len(again) != 1 {
-		t.Fatalf("a missing pull request at a commit no pass reported told the architect again: %+v", again)
+	if again := pullRequestRecoveryMessages(t, pool, root.Key); len(again) != 1 {
+		t.Fatalf("a missing pull request at a commit no pass reported sent more recovery: %q", again)
 	}
 }
 

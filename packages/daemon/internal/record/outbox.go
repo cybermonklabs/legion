@@ -147,10 +147,7 @@ const (
 	// OutboxKindAgentMessage is for giving an agent of the issue whose claim the daemon released
 	// a message its answer loop does not answer for it, waking the claim for it (AgentMessage).
 	OutboxKindAgentMessage OutboxKind = "agent_message"
-	// OutboxKindCapPrompt is a kept prompt to one agent of a task (CapPrompt): an attestation
-	// message to a task's agent (workflow's tellInputHead, clarifyAttestationFailure, and the
-	// workflow core's late_review), which the outbox publishes with keep, as it publishes a hook
-	// prompt.
+	// OutboxKindCapPrompt keeps a task worker's prompt for delivery to its exact claim (CapPrompt).
 	OutboxKindCapPrompt OutboxKind = "cap_prompt"
 	// OutboxKindGatewayClass writes or removes the gateway-class mark and its fencing counter on
 	// one Sandbox pod template (GatewayClass).

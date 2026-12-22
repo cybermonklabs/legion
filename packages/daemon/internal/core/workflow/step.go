@@ -262,9 +262,8 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	case implementationCompletion(t, stands, r.Verdict):
 		switch {
 		case pr.State == PullRequestOpen && pr.Head != r.Commit:
-			// The record may be behind GitHub or ahead of the route's read of it; when it is ahead,
-			// the read after the completion finds nothing new and raises no event, so the owner is
-			// told either way.
+			// The record can be ahead of the route's read. Then the next read raises no event
+			// to tell the worker why the step is still held.
 			st.tellPullRequestAtAnotherHead(t, stands, row, pr, r.GitHubUnread)
 		case appliesImplementation(pr):
 			st.moveOn(ti, carried, ended, worked)

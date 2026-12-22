@@ -7,6 +7,8 @@ body: |-
     head holds the step. The loader names the task's own pull request under the configured
     repository renames, so a pull request opened or moved under a renamed repository moves the
     held completion on as it does under the repository's own name.
+    The recorded worker of an implementation step gets `pull-request-missing` and its recovery
+    instructions directly, without the architect relaying the notice.
 time: 2026-12-20T01:17:43Z
 custom:
     Issue: INFRA-3570

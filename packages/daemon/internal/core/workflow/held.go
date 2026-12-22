@@ -145,8 +145,10 @@ func (st *stepping) tellPullRequestAtAnotherHead(t Task, stands Phase, row Row, 
 	if worker == "" {
 		worker = row.Claim
 	}
-	why := pullRequestAtAnotherHeadWords(st.s.Issue, t.ID, row, pr, worker, stands == Implementing, unread)
-	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticePullRequestMissing, Task: t.ID, Place: t.At, Why: why}})
+	if worker != "" {
+		st.emit(Effect{Kind: EffectTell, Tell: Tell{Claim: worker, Role: row.Role, Task: t.ID,
+			Why: pullRequestAtAnotherHeadWords(st.s.Issue, t.ID, row, pr, stands == Implementing, unread)}})
+	}
 }
 
 // OwnsPullRequest says whether pr, a pull request event's, is the task's own pull request: the one

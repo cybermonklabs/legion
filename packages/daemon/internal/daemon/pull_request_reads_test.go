@@ -416,9 +416,9 @@ func TestTheReadRecordsAnOpenPullRequestWhoseOpenedHasNotArrived(t *testing.T) {
 					[]string{string(record.OutboxKindNotice), string(record.OutboxKindControllerNotice)}).Scan(&told); err != nil {
 					t.Fatalf("read the notices of CAPTURE-1: %v", err)
 				}
-				if applied := headReads(t, pool, "pull-request-missing"); told != 0 || applied != 0 {
-					t.Fatalf("the read queued %d notices of CAPTURE-1 and applied %d missing pull requests, want none: its implementer has not completed",
-						told, applied)
+				if applied, sent := headReads(t, pool, "pull-request-missing"), missingRecoveries(t, pool); told != 0 || applied != 0 || len(sent) != 0 {
+					t.Fatalf("the read queued %d notices of CAPTURE-1, applied %d missing pull requests and sent the recoveries %+v, want none: its implementer has not completed",
+						told, applied, sent)
 				}
 			}
 		})

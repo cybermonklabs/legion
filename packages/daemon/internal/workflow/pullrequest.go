@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -2863,19 +2862,15 @@ func (e *Engine) pullRequestMissing(ctx context.Context, tx pgx.Tx, fact intake.
 	if err != nil {
 		return intake.Result{}, err
 	}
-	var reason string
-	if role == claim.RoleImplementer {
-		reason = fmt.Sprintf("%s's implementer completed at %s, and GitHub shows no open pull request on %s %s, so %s stays in implementing. "+
-			"Tell its implementer (envoy_publish to `%s%s`) to open the pull request from %s; the daemon records it and moves %s to the next step of its task once it is open at %s. "+
-			"When the work should not go on, decide %s's phase as for a pull request closed without merging.",
-			issue.Key, fact.HandoffCommit, fact.Repo, fact.Branch, issue.Key, notify.RoleTopicPrefix, worker, fact.Branch, issue.Key, fact.HandoffCommit, issue.Key)
-	} else {
-		reason = fmt.Sprintf("Task %s of %s stays at its %s step: the %s passed at %s, and GitHub shows no open pull request on %s %s. "+
-			"Tell the %s (envoy_publish to `%s%s`) to open the task's pull request from %s; the daemon records it and moves the task to its next step once it is open at %s. "+
-			"When the work should not go on, decide %s's phase as for a pull request closed without merging.",
-			s.walk.Task, issue.Key, role, role, fact.HandoffCommit, fact.Repo, fact.Branch, role, notify.RoleTopicPrefix, worker, fact.Branch, fact.HandoffCommit, issue.Key)
+	which := issue.Key
+	if s.walk.Task != "" {
+		which += " task " + s.walk.Task
 	}
-	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: reason})
+	body := fmt.Sprintf(coreworkflow.NoticePullRequestMissing+": You completed %s's %s step at %s, but GitHub lists no open pull request on %s %s. "+
+		"Open the task's pull request from %s. The daemon moves the task on when it records the pull request open at %s. "+
+		"If the work should not go on, ask the architect to decide the issue's phase.",
+		which, role, fact.HandoffCommit, fact.Repo, fact.Branch, fact.Branch, fact.HandoffCommit)
+	return intake.Result{}, e.enqueue(ctx, tx, issue.Key, record.CapPrompt{Role: role, Claim: worker, Body: body})
 }
 
 // implementationRole is the role whose pass s's task waits on for the task's own pull request
