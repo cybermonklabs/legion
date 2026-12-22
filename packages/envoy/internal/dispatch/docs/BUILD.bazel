@@ -694,6 +694,8 @@ block_path_coverage(
 # keep
 deadline_test(
     name = "docs_block_path_test",
+    size = "medium",
+    timeout = "moderate",
     src = "run_block_path_test.sh",
     args = [
         "$(rootpath //bazel/tools:race_memory.py)",
@@ -706,7 +708,7 @@ deadline_test(
         "//packages/envoy/internal/dispatch/pmdoc:go_files",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
     ],
-    deadline = 3600,
+    deadline = 300,
     env = {
         "GODEBUG": "checkfinalizers=1",
         "RACE_MEM_LIMIT_KB": "8388608",
