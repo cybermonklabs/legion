@@ -6,7 +6,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"maps"
 	"net/http"
 	"os"
@@ -532,11 +531,15 @@ func verifyV87Continuation(t *testing.T, r *stepRecordsRig, old earlyV87Issue) {
 	} else {
 		r.waitPhase(phase.Implementing)
 		r.implement()
+		resumeV87Claim(t, r, old.Issue, claim.RoleTester)
 		r.test()
+		resumeV87Claim(t, r, old.Issue, claim.RoleReviewer)
 		r.review("APPROVED", phase.Accepting)
 	}
-	resumeV87Owner(t, r, old.Issue)
+	resumeV87Claim(t, r, old.Issue, claim.RoleArchitect)
 	r.accept()
+	// The retro is the implementer's, which an issue carried in reviewing has not registered yet.
+	resumeV87Claim(t, r, old.Issue, claim.RoleImplementer)
 	r.retro()
 	r.merge()
 	r.waitPhase(phase.Done)
@@ -576,24 +579,22 @@ func v87CLIStatus(t *testing.T, shell cliShell, key string) string {
 	return ""
 }
 
-// resumeV87Owner registers the owner of issue that an earlier release launched, which this release
-// resumes in that same session, as the resumed session's own process does; a respawn in another
-// session is refused (`Worker respawn must resume the same agent session`).
-func resumeV87Owner(t *testing.T, r *stepRecordsRig, issue string) {
+// resumeV87Claim registers role's claim on issue, the walk's issue, where this release resumed a
+// session an earlier release recorded: in the session the launch's Resume spec names
+// (runtime.SpawnSpec.ResumeSessionID), as the resumed session's own process does, since a respawn
+// in another session is refused (`Worker respawn must resume the same agent session`). A claim the
+// walk already holds, or one this release spawned afresh, is left to the walk's next step, which
+// registers a session of its own (workerOf).
+func resumeV87Claim(t *testing.T, r *stepRecordsRig, issue string, role claim.Role) {
 	t.Helper()
-	token := r.tokenOf(issue, claim.RoleArchitect)
+	token := r.tokenOf(issue, role)
 	if _, ok := r.claims[token]; ok {
 		return
 	}
-	var session string
-	err := r.st.Pool().QueryRow(t.Context(), `select coalesce(session, '') from claims where token = $1`, string(token)).Scan(&session)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && session == "" {
-		return
+	r.awaitLaunch(token)
+	if session := lastLaunch(t, r.rt, token).ResumeSessionID; session != "" {
+		r.workerForObsoleteHoldsClaim(obsoleteHoldsEntry{Claim: token, Role: role, Session: session})
 	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.workerForObsoleteHoldsClaim(obsoleteHoldsEntry{Claim: token, Role: claim.RoleArchitect, Session: session})
 }
 
 func assertV87Pause(t *testing.T, pool *store.Pool, rig *stepRecordsRig, db earlyV87Databases, boot string) {
