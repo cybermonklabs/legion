@@ -121,6 +121,7 @@ func Open(ctx context.Context, conn *nats.Conn, opts ...Option) (*Store, error) 
 	if err != nil {
 		return nil, fmt.Errorf("open legion agent registry JetStream: %w", err)
 	}
+	_, _ = conn.RequestWithContext(ctx, "$JS.API.STREAM.INFO."+bus.Stream, nil)
 	if _, err := bus.EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{
 		Bucket:   bus.LegionAgentBucket,
 		History:  1,
