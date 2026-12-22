@@ -494,7 +494,7 @@ func (r *statusRecorder) SetAcceptanceStatus(_ context.Context, write dispatch.A
 	}
 	written := r.write(issue.Key, write.Status)
 	r.acceptances = append(r.acceptances, issue.Key+"="+write.Status)
-	store(written, nil)
+	_, _ = store(written, nil)
 	if r.lostAnswer != nil {
 		return dispatch.Issue{}, r.lostAnswer
 	}
@@ -705,6 +705,10 @@ func (r *statusRecorder) PutStepCommits(_ context.Context, key, _ string, _ disp
 }
 func (r *statusRecorder) PutPlan(_ context.Context, key, _ string, _ dispatch.PlanWrite) error {
 	r.taken = append(r.taken, "PutPlan "+key)
+	return nil
+}
+func (r *statusRecorder) PutAttestation(_ context.Context, key string, _ dispatch.AttestationKey, _ dispatch.AttestationWrite) error {
+	r.taken = append(r.taken, "PutAttestation "+key)
 	return nil
 }
 func (r *statusRecorder) PutDesignGates(_ context.Context, key string, _ []dispatch.DesignGateDocument, _ *bool) error {

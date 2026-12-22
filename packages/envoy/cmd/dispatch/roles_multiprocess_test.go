@@ -2783,19 +2783,18 @@ func (r *workerAloneRig) openEventGap() {
 
 const workerAloneCursorSQL = `select coalesce((select event_id from suggestion_outcome_cursor), 0),
 	coalesce((select position from issue_facts_cursor where name = 'events'), 0),
-	coalesce((select updated_at > $1 from issue_facts_cursor where name = 'events'), false),
 	exists (select from write_suggestions where actor_id = 'sweep-witness' and swept)`
 
 func (r *workerAloneRig) checkHeldCursors() {
 	r.waitFor("both worker jobs to pass while the lower event is still open", func() bool {
 		var suggestions, facts int64
-		var factsRan, suggestionsRan bool
-		r.scan(workerAloneCursorSQL, []any{r.highAt}, &suggestions, &facts, &factsRan, &suggestionsRan)
+		var suggestionsRan bool
+		r.scan(workerAloneCursorSQL, nil, &suggestions, &facts, &suggestionsRan)
 		if suggestions >= r.low || facts >= r.low {
 			r.t.Fatalf("cursors passed uncommitted event %d (later event %d is committed): suggestion=%d Legion facts=%d",
 				r.low, r.high, suggestions, facts)
 		}
-		return suggestionsRan && factsRan
+		return suggestionsRan && r.factsPassedSince(r.highAt)
 	})
 	var higherVisible, lowerVisible bool
 	var outcome string
@@ -2806,6 +2805,24 @@ func (r *workerAloneRig) checkHeldCursors() {
 		r.t.Fatalf("before the lower commit: higher event %d visible=%t, lower event %d visible=%t, suggestion=%q; want true, false, ignored",
 			r.high, higherVisible, r.low, lowerVisible, outcome)
 	}
+}
+
+// factsPassedSince is whether a Legion facts pass that started after since ended without failing.
+// It reads the pass's end line, not the events cursor's stamp: a pass that finds every feed at its
+// head writes nothing (legionfacts' idlePass), which is what a pass does while the lower event is
+// open.
+func (r *workerAloneRig) factsPassedSince(since time.Time) bool {
+	for _, line := range r.p.logLines(" msg="+strconv.Quote("dispatch: Legion facts pass")+" ", " failed=false ") {
+		for _, field := range roleLogField.FindAllStringSubmatch(line, -1) {
+			if field[1] != "started" {
+				continue
+			}
+			if started, err := time.Parse(time.RFC3339Nano, field[2]); err == nil && started.After(since) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (r *workerAloneRig) checkSuggestion() {

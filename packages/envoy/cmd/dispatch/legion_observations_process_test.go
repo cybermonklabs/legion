@@ -267,7 +267,7 @@ func observationsBuild(t *testing.T) (string, string) {
 	binary, declared := declaredCheckoutBuild(t, "envoy-dispatch-observations")
 	if !declared {
 		commit := defectsCheckoutCommit(t)
-		return cmdtest.BuildStamped(t, "envoy-dispatch-observations", commit), commit
+		return cmdtest.BuildStamped(t, "envoy-dispatch-observations", commit, serverTag), commit
 	}
 	path, _ := declaredCheckoutBuild(t, "COMMIT")
 	body, err := os.ReadFile(path)

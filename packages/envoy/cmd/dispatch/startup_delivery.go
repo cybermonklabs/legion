@@ -90,8 +90,8 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		if runner.allows(jobDeliveryIntakes) {
 			// The intake records each merge group event of a repository DISPATCH_MERGE_GROUP_CANCELS
 			// lists, apart from the merge window's list, before it acknowledges the message, for the
-			// merge-group cancel (mergecancel.RecordEvent). The window's journal reads a check run's
-			// completed_at through the reader the window reconcile reads the CI records with.
+			// merge-group cancel (mergecancel.RecordEvent). The window's journal needs the plain
+			// CI reader because it does not retry and uses the incoming message's deadline.
 			// Held duties with a woken settings cache.
 			stop, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, leases.deliveryIntakes, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, state.windowRecords, boot.MergeGroupCancels)
 			if err != nil {

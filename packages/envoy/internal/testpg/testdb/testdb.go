@@ -87,7 +87,7 @@ func databaseOn(t testing.TB, pool *pgxpool.Pool, adminURL, template, prefix str
 	conn := acquireAdmin(t, pool, adminURL, server.Host, name)
 	defer conn.release()
 	// A copy of the source's files: created the default way, through the write-ahead log, an empty
-	// database costs 4.4 MB of log (docs/testing.md, "A database a Go test creates").
+	// database costs 4.4 MB of log (docs/testing/a-database-a-go-test-creates.md, "A database a Go test creates").
 	adminExec(t, conn.Conn, server.Host, "create database "+pgx.Identifier{name}.Sanitize()+from+" strategy file_copy")
 	t.Cleanup(func() {
 		ctx, cancel := DropContext(t)
@@ -241,7 +241,7 @@ func DropContext(t testing.TB) (context.Context, context.CancelFunc) {
 // package's time. The setting is the database's, so it reaches every pool and process a test opens
 // there, and it goes with the database: no setting of the server changes. A clone does not copy
 // its template's settings, so every database takes it when it is made, a template included, so a
-// migration runs as production's does too (docs/testing.md, "A database a Go test creates").
+// migration runs as production's does too (docs/testing/a-database-a-go-test-creates.md, "A database a Go test creates").
 //
 // name is the database's name as Postgres holds it: the statement quotes it, so a capital in it
 // names that database rather than its lowercase form.
@@ -251,7 +251,7 @@ func WithoutJIT(name string) string {
 
 // WithRoleStatementTimeout is the statement that gives the role of the login that runs it a
 // default statement_timeout of d, in whole milliseconds, for every session of that role on the
-// database name from then on: Dispatch's migration 20261221120000_role_statement_timeout gives the
+// database name from then on: Dispatch's migration 20261221223000_role_statement_timeout gives the
 // server's role its default in its own database the same way (store.RoleStatementTimeout). It
 // names the role current_user, so the connection that runs it signs in as the login the test's own
 // sessions use, as an admin connection to the same server does. A copy of a database keeps none of

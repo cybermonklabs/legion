@@ -68,8 +68,8 @@
 # tar-build image even with its recipe unchanged, for a pin that main did not build.
 # A row whose image a loader of //bazel/images loads also keeps its oci.pull in MODULE.bazel,
 # its tag in bazel/images/tags.bzl and the test constant its test holds that tag to
-# (testpg.go's Image, nats-server.ts's NATS_IMAGE_DIGEST) together in that push, because
-# rules 11 and 12 of check-ci-images.sh refuse any of them left behind.
+# (testpg.go's Image, nats-server.ts's NATS_IMAGE_DIGEST, rig.sh's judge_image) together in that
+# push, because rules 11 and 12 of check-ci-images.sh refuse any of them left behind.
 #
 # To move a copied image to a new version, push two commits. The first adds the new version's
 # row and leaves every consumer on the row it has. Dispatch image-publish.yaml to copy the new
@@ -111,7 +111,7 @@ images:
 
   # That image with pg_textsearch 1.5.1 preloaded, an index for linux/amd64 and linux/arm64, since
   # CI's jobs run on runners of both: the `services:` Postgres of CI's jobs, the server
-  # LEGION_TEST_PG_DSN names for the daemon's tests in CI and on a development box (docs/testing.md,
+  # LEGION_TEST_PG_DSN names for the daemon's tests in CI and on a development box (docs/testing/the-server-legion_test_pg_dsn-names.md,
   # "The server LEGION_TEST_PG_DSN names"), Envoy's testpg.Image, and the development, end-to-end
   # and load-test scripts.
   - built: .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
@@ -184,11 +184,12 @@ images:
     tag: node-v1.37.0-a1ed56cf
     digest: sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
 
-  # The judge container of pi-legion's skill scenarios: rig.sh's judge_image. Ubuntu 24.04, an index
-  # whose linux/amd64 and linux/arm64 images are the base of .github/ci-tools/ci-tools.Dockerfile,
-  # the CI tools image, which .github/workflows/ci-tools-image.yaml publishes from main. That image
-  # has no row: no job of this repository runs in it, and agent-infra pins the digest each run
-  # prints.
+  # The judge container of pi-legion's skill scenarios: rig.sh's judge_image, which
+  # //bazel/images:ci_ubuntu_24_04 loads for //packages/pi-legion:bun_test_judge_docker. Ubuntu
+  # 24.04, an index whose linux/amd64 and linux/arm64 images are the base of
+  # .github/ci-tools/ci-tools.Dockerfile, the CI tools image, which
+  # .github/workflows/ci-tools-image.yaml publishes from main. That image has no row: no job of
+  # this repository runs in it, and agent-infra pins the digest each run prints.
   - upstream: docker.io/library/ubuntu@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
     tag: ubuntu-534baea6
     digest: sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
@@ -219,12 +220,21 @@ images:
     digest: sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb
 
   # The base of the tar-build image (.github/tar-build/tar-build.Dockerfile), in which the worker
-  # image's tar stage builds static GNU tar on musl. Rule 7 of check-ci-images.sh ties the golang
-  # row to ARG GO_VERSION, so sharing it would move tar's toolchain and change the binary's bytes
-  # with every Go bump. This row pins the multi-platform index digest. The build uses linux/amd64.
+  # image's tar stage builds static GNU tar on musl, and of the front-door Tailscale image's build
+  # stage (packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile). Rule 7 of
+  # check-ci-images.sh ties the golang row to ARG GO_VERSION, so sharing it would move tar's
+  # toolchain and change the binary's bytes, and push a new front-door image, with every Go bump.
+  # This row pins the multi-platform index digest. The builds use linux/amd64.
   - upstream: docker.io/library/alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
     tag: alpine-3.24.4-f59abe65
     digest: sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+
+  # The base of the front-door Tailscale image
+  # (packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile), which replaces only
+  # its tailscaled. The version is the one that Dockerfile patches, and the two move together.
+  - upstream: docker.io/tailscale/tailscale:v1.104.7@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4
+    tag: tailscale-v1.104.7-72c1e19e
+    digest: sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4
 
   # The Envoy listener image's runtime stage and the worker image's tools stage.
   - upstream: docker.io/library/debian:bookworm-slim
@@ -329,5 +339,5 @@ images:
   # Nothing copies it. scripts/e2e/tar-pin.sh compiles packages/daemon/docker/tar/openat2-enosys.c
   # in it, as the tar stage does.
   - built: .github/tar-build/tar-build.Dockerfile
-    tag: tar-build-47667228
-    digest: sha256:4766722817b3ff0481853feed2bfd20d4275cfd114313013105d6e54b26d7700
+    tag: tar-build-50cf277a
+    digest: sha256:50cf277aa7cece98e4b857322b723a7f6d258da610edadb5cc8d65dc67c38ec5
