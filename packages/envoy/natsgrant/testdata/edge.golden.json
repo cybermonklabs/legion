@@ -4,6 +4,7 @@
   "publish": [
     "notifications.agent.>",
     "notifications.role.PRIV.>",
+    "notifications.legion.PRIV.reports",
     "notifications.envoy.deliver.*",
     "notifications.envoy.relayreply.>",
     "notifications.envoy.resume.>",

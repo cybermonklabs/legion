@@ -1255,8 +1255,14 @@ test("a closed document's Comment on a selection with no text to quote says so a
   }
 });
 
-test("a highlight click focuses its margin item and hover identifies its matching margin item", async () => {
-  const { editors, margin, sync, view } = renderProofDocument();
+test("a highlight click focuses its margin item and hover does not redraw the document", async () => {
+  const queryClient = createQueryClient();
+  const normalise = spyOn(queryClient, "defaultQueryOptions");
+  const documentReads = () =>
+    normalise.mock.calls.filter(
+      ([options]) => options.queryKey[0] === "artifact" && options.queryKey[1] === artifact.id
+    ).length;
+  const { editors, margin, sync, view } = renderProofDocument({ queryClient });
 
   try {
     await sync();
@@ -1272,16 +1278,20 @@ test("a highlight click focuses its margin item and hover identifies its matchin
 
     act(() => onMarkClick("m-9"));
     expect(margin.current?.focusRequest?.markId).toBe("m-9");
+    expect(documentReads()).toBeGreaterThan(0);
+    normalise.mockClear();
 
     act(() => onMarkHover("m-9"));
     expect(margin.current?.hoveredMarkId).toBe("m-9");
     act(() => onMarkHover(null));
     expect(margin.current?.hoveredMarkId).toBeUndefined();
+    expect(documentReads()).toBe(0);
 
     act(() => margin.current?.documentBridge?.focusMark("m-9"));
     expect(editors[0]?.focused).toEqual(["m-9"]);
   } finally {
     view.unmount();
+    normalise.mockRestore();
   }
 });
 
