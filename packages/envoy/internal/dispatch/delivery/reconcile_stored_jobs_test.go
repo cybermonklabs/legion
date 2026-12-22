@@ -182,9 +182,9 @@ func requireStoredJob(t *testing.T, ctx context.Context, pool *store.Pool, run i
 // reads the jobs of each of three completed runs, finished every one, and the next pass, whose
 // listing holds the same three runs, reads none of them again. Each pass's jobs line counts the
 // runs it read and the runs it skipped.
+//
+//nolint:paralleltest // it reads the pass's jobs line through the default logger (logtest.SetDefault), which the reconcile logs to.
 func TestAPassReadsNoJobsOfACompletedRunWhoseJobsAreStored(t *testing.T) {
-	// Not parallel: it reads the pass's jobs line through the default logger (logtest.SetDefault),
-	// which the reconcile logs to.
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	github := newStoredJobsGitHub(t, 940, 941, 942)

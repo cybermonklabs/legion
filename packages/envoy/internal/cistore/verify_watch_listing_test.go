@@ -80,6 +80,7 @@ func TestAListingForgetsARequestOlderThanTheBucketsMaxAge(t *testing.T) {
 // again since the listing included; no request once the delete of it has reached the watch; and
 // none for a request the bucket stored longer ago than its MaxAge, which a listing forgets.
 func TestALookupOfAVerifyRequestAnswersTheWatchsCopyAsItIsNow(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openVerifyingStore(t, conn, verifyFake())

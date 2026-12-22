@@ -225,6 +225,7 @@ func TestProxyCacheReplacesAChangedAnswer(t *testing.T) {
 // client's conditional reads: a read its cache holds nothing for sends no If-None-Match, though
 // the same client read the same path before and GitHub gave that answer an ETag.
 func TestAProxyMissReadSendsNoClientETag(t *testing.T) {
+	t.Parallel()
 	client, fake := newProxyRig(t)
 	var validators []string
 	fake.read = func(w http.ResponseWriter, r *http.Request) {

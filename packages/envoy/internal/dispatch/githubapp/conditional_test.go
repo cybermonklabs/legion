@@ -276,8 +276,9 @@ func TestAnAnswerWithNoETagIsNotKept(t *testing.T) {
 
 // The architecture import's branch read (Ref) of a branch that has not moved is answered 304 the
 // second time, and answers the head both times, and the client logs that 304 in its count of
-// them (`github conditional reads`, not_modified). Not parallel: it replaces the process's
-// default logger to read that line.
+// them (`github conditional reads`, not_modified).
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault) to read that line.
 func TestAnUnchangedBranchReadIsANotModified(t *testing.T) {
 	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))

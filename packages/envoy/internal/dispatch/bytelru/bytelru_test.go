@@ -145,6 +145,7 @@ func TestTheCacheChargesAtLeastTheValuesOwnBytes(t *testing.T) {
 // GitHub's does: a cache that counted the old charge beside the new would believe itself full of
 // answers it no longer holds, and one that evicted by the old charge would pass its limit.
 func TestReplacingAKeyChargesItsNewValueAlone(t *testing.T) {
+	t.Parallel()
 	cache := New[string, []byte](64)
 	consistent := func(when string) {
 		t.Helper()

@@ -190,6 +190,7 @@ func TestReadConditionalWithinSendsTheETagAndReadsA304(t *testing.T) {
 // commit is conditional on the answer the client kept (ConditionalReads): GitHub answers it 304
 // and the read gives the same typed runs.
 func TestCommitCheckRunsReadsEveryAttemptAndRevalidatesItsSecondRead(t *testing.T) {
+	t.Parallel()
 	answer := &revalidating{body: checkObjects("check_runs", []map[string]any{
 		{"id": 11, "name": "unit", "status": "completed", "conclusion": "success"},
 		{"id": 12, "name": "lint", "status": "completed", "conclusion": "failure"},
@@ -227,6 +228,7 @@ func TestCommitCheckRunsAFullPageWithoutALinkIsLast(t *testing.T) {
 // second read of an unchanged commit is conditional on the answer the client kept
 // (ConditionalReads): GitHub answers it 304 and the read gives the same typed suite.
 func TestCommitCheckSuitesReadsTheListingAndRevalidatesItsSecondRead(t *testing.T) {
+	t.Parallel()
 	answer := &revalidating{body: checkObjects("check_suites", []map[string]any{
 		{"id": 21, "status": "completed", "conclusion": "success", "app": map[string]any{"slug": "github-actions"}},
 	})}
@@ -249,6 +251,7 @@ func TestCommitCheckSuitesReadsTheListingAndRevalidatesItsSecondRead(t *testing.
 // client kept (ConditionalReads), GitHub answers it 304, and the read gives the same statuses. It
 // keeps the repository refusal and missing-key errors.
 func TestCommitStatusesReadsTheListingAndRevalidatesItsSecondRead(t *testing.T) {
+	t.Parallel()
 	answer := &revalidating{body: `{"state":"failure","sha":"c0ffee","total_count":2,"statuses":[` +
 		`{"id":1,"context":"ci/build","state":"success","created_at":"2026-11-17T05:00:00Z","target_url":"https://ci.example.com/1","description":"built"},` +
 		`{"id":2,"context":"ci/lint","state":"failure","created_at":"2026-11-17T05:01:00Z","target_url":null,"description":null}]}`}
