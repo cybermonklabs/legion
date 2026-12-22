@@ -1252,6 +1252,9 @@ func (c *HTTPClient) PlanDocument(ctx context.Context, artifactID string, versio
 		}
 		attributes := make(map[string]string, len(block.Attributes))
 		for _, attribute := range block.Attributes {
+			if attribute.Name == "issue" {
+				continue
+			}
 			attributes[attribute.Name] = string(attribute.Value)
 		}
 		document.Blocks = append(document.Blocks, DocumentBlock{ID: block.ID, Type: block.Type, Attributes: attributes, Text: rest[:closing]})
