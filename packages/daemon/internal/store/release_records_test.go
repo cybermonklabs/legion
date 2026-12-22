@@ -240,7 +240,7 @@ func TestAnUnrecordedReleaseSettlesTheWakeUnderItsMarkUnlessARecordNamesIt(t *te
 			}
 
 			gaveUp := at.Add(time.Hour)
-			recorded, err := store.SettleUnrecordedRelease(ctx, "legion", rootIssue, mark, gaveUp, nil)
+			recorded, _, err := store.SettleUnrecordedRelease(ctx, PodRelease{Project: "legion", Issue: rootIssue, Release: mark, At: gaveUp})
 			if err != nil || recorded != tc.recorded {
 				t.Fatalf("the settle answered recorded %t, %v; want %t", recorded, err, tc.recorded)
 			}
@@ -370,7 +370,7 @@ func TestAReleaseThatGaveUpOnItsRecordEndsThePausesStopBeforeIt(t *testing.T) {
 			stopping, owed, first)
 	}
 
-	if recorded, err := st.SettleUnrecordedRelease(ctx, "legion", rootIssue, 0, at, nil); err != nil || recorded {
+	if recorded, _, err := st.SettleUnrecordedRelease(ctx, PodRelease{Project: "legion", Issue: rootIssue, At: at}); err != nil || recorded {
 		t.Fatalf("SettleUnrecordedRelease = recorded %t, %v; want the give-up settled", recorded, err)
 	}
 	if stopping, owed, latest := reads(); stopping != 0 || owed != 0 || latest != earlier {
