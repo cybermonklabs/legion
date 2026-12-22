@@ -66,7 +66,9 @@ func TestAReinstallRefreshesThisProcesssRegistryRow(t *testing.T) {
 	// Not parallel: it installs pmdoc's process-wide block schema.
 	ctx := context.Background()
 	database := storetest.Open(t)
-	server := startDispatchProcess(t, database.Pool.Config().ConnString())
+	server := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
+		Env: map[string]string{"DISPATCH_CREATE_TASK_PULL_REQUEST": "on"},
+	})
 	server.waitHealthy(t)
 	built := pmdoc.BuiltSchemaVersion()
 	before := registeredSchema(t, ctx, database.Pool)

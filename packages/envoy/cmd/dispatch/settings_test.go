@@ -776,16 +776,14 @@ func TestTheNATSSOCKS5ProxyCarriesTheConnect(t *testing.T) {
 }
 
 // TestAProcessCreatesAStagedElementOnlyWhenTold checks that a real Dispatch process of this build
-// creates four of the five elements the raise to 19 writes and the one the raise to 23 writes, with
-// DISPATCH_TEST_CREATE_STAGED=1 or without it: check's ci_repo and branches and plan_task's size,
-// issue and pull_request, each in a document of its own that holds none before. It creates each
-// element this build stages only with the setting: plan_task's workspace, which the shipped
-// manifest reads and does not create, and plan_role, which the test holds back in the store, so
-// that the setting's reader is shown on a staged element whatever the shipped manifest stages: the
-// test moves plan_role's creatable_since in the store to the version after this build's, as an
-// unrelated later raise would leave it, and the process installs its schema from the store's
-// nodes. Without the setting the process refuses a document that puts any of them into a document
-// that holds none, and with it the process stores the document and keeps the element. It is the
+// creates four of the five elements the raise to 19 writes, with DISPATCH_TEST_CREATE_STAGED=1 or
+// without it: check's ci_repo and branches and plan_task's size and issue, each in a document of its
+// own that holds none before. The test setting alone creates plan_task's workspace, which the
+// shipped manifest stages, and plan_role, which the test holds back in the store so the test
+// still has a staged element when workspace becomes creatable. It moves plan_role's
+// creatable_since in the store to the version after this build's, which the process reads from
+// the store's nodes. Without the setting the process refuses a document that introduces either.
+// With it the process stores the document and keeps the element. It is the
 // half of TestEverySettingReachesItsReader's case for that setting that starts Dispatch processes,
 // apart so that it runs beside the other tests: it reads no process environment and no log. The
 // hook on a made-up element is pmdoc's TestATestProcessCreatesAStagedElementOnlyWhenTold. The
@@ -807,7 +805,6 @@ func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 		{"a check block naming branches", "verification.md", ":::check{#part branches=\"legion/ACME-1-p1\"}\nCheck the part.\n:::\n"},
 		{"a plan task carrying size", "sized.md", ":::plan_task{#sized size=\"90\"}\nShip it.\n:::\n"},
 		{"a plan task carrying issue", "assigned.md", ":::plan_task{#assigned issue=\"dispatch://ACME-1\"}\nShip it.\n:::\n"},
-		{"a plan task carrying pull_request", "imported.md", ":::plan_task{#imported pull_request=\"acme/widgets#41\"}\nShip it.\n:::\n"},
 	}
 	for _, run := range []struct {
 		env     map[string]string
@@ -874,12 +871,21 @@ func TestAProcessCreatesTaskPullRequestsOnlyWhenEnabled(t *testing.T) {
 	const plan = `{"name":"plan.md","content":":::plan_task{#imported pull_request=\"acme/widgets#41\"}\nReview it.\n:::\n"}`
 	const refusal = `this Dispatch build reads attribute "pull_request" of typed block "plan_task" but cannot write it yet`
 	login := asUser(dispatchTestLogin)
-	denied := off.send(t, http.MethodPost, path, plan, login)
-	var answer struct{ Error string }
-	if err := json.Unmarshal(denied.body, &answer); err != nil ||
-		denied.status != http.StatusBadRequest || !strings.Contains(answer.Error, refusal) {
-		t.Fatalf("write with no setting: got %s, want 400 with %q", denied, refusal)
+	checkOff := func() {
+		t.Helper()
+		denied := off.send(t, http.MethodPost, path, plan, login)
+		var answer struct{ Error string }
+		if err := json.Unmarshal(denied.body, &answer); err != nil ||
+			denied.status != http.StatusBadRequest || !strings.Contains(answer.Error, refusal) {
+			t.Fatalf("write with no setting: got %s, want 400 with %q", denied, refusal)
+		}
 	}
+	checkOff()
+	moveStoreAboveTheBuild(t, t.Context(), database.Pool, pmdoc.BuiltSchemaVersion())
+	off.waitForServedSchema(t, "the reloaded store schema", func(schema pmdoc.BlockSchema) bool {
+		return servedType(schema, "claim")
+	})
+	checkOff()
 
 	on := startDispatchProcessWith(t, dsn, dispatchOptions{Env: map[string]string{"DISPATCH_CREATE_TASK_PULL_REQUEST": "on"}})
 	on.waitHealthy(t)
@@ -891,8 +897,13 @@ func TestAProcessCreatesTaskPullRequestsOnlyWhenEnabled(t *testing.T) {
 		written.status != http.StatusCreated || created.Artifact.ID == "" {
 		t.Fatalf("write with the setting on: got %s, want 201 and the document ID", written)
 	}
-	if text := off.documentText(t, created.Artifact.ID); !strings.Contains(text, `pull_request="acme/widgets#41"`) {
-		t.Fatalf("read with the setting off lost the stored pull_request: %s", text)
+	const edit = `{"ops":[{"op":"insert","after":"end","markdown":"The reviewer can start."}]}`
+	if answer := off.send(t, http.MethodPost, path+"/plan-md/edits", edit, login); answer.status != http.StatusOK {
+		t.Fatalf("edit with the setting off: got %s, want 200", answer)
+	}
+	if text := off.documentText(t, created.Artifact.ID); !strings.Contains(text, `pull_request="acme/widgets#41"`) ||
+		!strings.Contains(text, "The reviewer can start.") {
+		t.Fatalf("the edit with the setting off did not keep both the stored pull_request and the new prose: %s", text)
 	}
 }
 

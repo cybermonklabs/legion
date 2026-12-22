@@ -1,8 +1,8 @@
--- Writer raise: block schema 23 creates plan_task.pull_request, which schema 20 reads and
--- 20261222062556_graph_supertags_plan_task_workspace stages at 23, so a write of version 23 may
--- put a task's pull request into a plan that holds none. Every other element keeps its numbers:
--- plan_task.attests, plan_task.workspace and the issue-tree form of plan_task.needs stay staged at
--- 24, for the writer raise that lands with the daemon that reads each.
+-- Block schema 23 makes plan_task.pull_request creatable where
+-- DISPATCH_CREATE_TASK_PULL_REQUEST=on. Schema 20 reads it, and
+-- 20261222062556_graph_supertags_plan_task_workspace stages its creation at 23.
+-- plan_task.attests, plan_task.workspace and the issue-tree form of plan_task.needs stay
+-- staged at 24.
 --
 -- This file follows 20261222062556_graph_supertags_plan_task_workspace and requires it to be
 -- applied first. It changes only the version of each block type, from 22 to 23; the
@@ -16,21 +16,13 @@
 -- TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema cover the stored result.
 -- A second run by hand raises no type and writes no tuple.
 --
--- Before this writer merges, production must have served a Dispatch image at schema 20, 21
--- or 22 from an earlier merge group, and every Legion daemon that reads plans from production
--- Dispatch must run a release that reads a task's pull_request. An older daemon runs the task
--- as new work beside the pull request the plan names. Once this writer serves, do not roll a
--- daemon back below that reader while any plan holds a pull_request.
--- Roll Dispatch back only to a build that reads pull_request. A build below schema 20 answers
--- DOC_NEWER_CONTENT for a plan that holds one and admits no writable page while it runs
--- beside this build, whose creation number 20 is above its version.
+-- Enable the setting in production only after the release check confirms every daemon
+-- reading production Dispatch contains the pull-request task reader. Turning the setting
+-- off preserves reads and edits that keep a stored pull_request. Do not roll a daemon
+-- below the reader while any plan holds one: the old daemon starts new work beside it.
 --
--- Rolling deploy and rollback: the roll from 22 to 23 makes no page read-only; a process of 23
--- registers 23/20 and a process of 22 registers 22/18. A build of 22 installs this store's
--- schema at its own version (pmdoc.Install, asOfVersion): it reads a stored pull_request, keeps it
--- on an edit, and refuses a write that puts one into a document that holds none. Roll back the
--- image alone, leaving the tuples and the migration record; a return to this image applies
--- nothing. One transaction publishes the new schema at commit. All tuples retain history, use
+-- A process of 23 registers 23/18 with the setting off and 23/20 with it on. One
+-- transaction publishes the new schema at commit. The tuples retain history and use
 -- sentinel source_event 0 and this migration's writer; now() orders them after earlier
 -- migrations.
 

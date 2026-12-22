@@ -41,8 +41,9 @@ func (startup *startupState) startStoreLoops() {
 	registered := &startup.registered
 	// Woken loop.
 	go (&schemanodes.Installer{
-		Store: database.Pool,
-		Wake:  schemaWake,
+		Store:   database.Pool,
+		Options: boot.blockSchemaOptions(),
+		Wake:    schemaWake,
 		OnSwitch: func() {
 			if registration := registered.Load(); registration != nil {
 				refreshRegistrySchema(ctx, registration)

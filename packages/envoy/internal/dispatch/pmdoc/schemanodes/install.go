@@ -29,7 +29,8 @@ const RetryInterval = 30 * time.Second
 //
 // RegisterWake registers a wake, not a handler: the store read must not block the hub.
 type Installer struct {
-	Store Beginner
+	Store   Beginner
+	Options pmdoc.InstallOptions
 	// Wake is signalled when a supertag write announces itself. An installer with no wake
 	// reads the store once.
 	Wake <-chan struct{}
@@ -60,18 +61,18 @@ func RegisterWake(hub *pglisten.Hub) <-chan struct{} {
 	return hub.Wake(Channel)
 }
 
-// InstallFromStore reads the schema from the store and installs it. The server calls it at boot,
-// beside the migration run, and so does every subcommand that reads or writes documents after
-// its own migration run; a failure there fails the boot or the command: a process serving on a
-// schema that is not the store's would validate writes against types the deployment has moved
-// on from. A store a newer build migrated is no failure: this build installs it at its own
-// version (pmdoc.Install).
+// InstallFromStore reads and installs the schema for a command outside the server.
 func InstallFromStore(ctx context.Context, db Beginner) error {
-	value, err := Read(ctx, db)
+	return (&Installer{Store: db}).Install(ctx)
+}
+
+// Install reads and installs the schema before the server starts serving.
+func (i *Installer) Install(ctx context.Context) error {
+	value, err := Read(ctx, i.Store)
 	if err != nil {
 		return err
 	}
-	return pmdoc.Install(value)
+	return i.Options.Install(value)
 }
 
 // Run installs the store's schema at once, then each time the wake is signalled, until ctx ends.
@@ -103,7 +104,7 @@ func (i *Installer) reload(ctx context.Context) bool {
 		return false
 	}
 	before := pmdoc.SchemaJSON()
-	if err := pmdoc.Install(value); err != nil {
+	if err := i.Options.Install(value); err != nil {
 		slog.Error("dispatch: the store's block schema was not installed; this process keeps the schema it has and reads the store again",
 			"error", err, "store_version", value.Version, "built_version", pmdoc.BuiltSchemaVersion(), "retry_in", i.retryInterval())
 		return false

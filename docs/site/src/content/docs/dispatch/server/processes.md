@@ -547,12 +547,14 @@ So for each surface the two builds share, this is what build N+1 may change whil
     An omitted `size` stays absent; an empty list records no extra skills or documents.
 
   - A task's pull request and attestation targets.
-    Version 20 reads a task's optional `pull_request`, a string such as `acme/widgets#41`, and version 23 creates it: a write of 23 or later may put one into a plan that holds none.
-    Version 20 also reads `attests`, references to `plan_task` blocks in the same plan.
-    Versions 20 to 22 preserve both attributes on an edit and refuse to introduce them; version 23 refuses to introduce `attests`, whose creation is staged for version 24, provisionally, until the daemon release that reads it.
-    The writer merges only once every Legion daemon that reads plans from production Dispatch runs a release that reads a task's `pull_request` ([Legion pull request #11898](https://github.com/cybermonklabs/legion/pull/11898)) or a later one.
-    An older daemon runs the task as new work, with an implementer, a branch and a pull request of its own, beside the pull request the plan names.
-    Once this build serves, do not roll any of those daemons back below that release while any plan holds a `pull_request`.
+    Version 20 reads a task's optional `pull_request`, a string such as `acme/widgets#41`, and version 23 creates it only when `DISPATCH_CREATE_TASK_PULL_REQUEST=on`.
+    With the setting off or unset, Dispatch still serves schema 23, but the editor does not offer the attribute and a write cannot introduce it into a plan that holds none.
+    Version 20 also reads `attests`, references to `plan_task` blocks in the same plan; its creation is staged at version 24.
+    Before enabling this setting in production, run `legion/checks/daemon-release-read.sh` in `theorem-labs/agent-infra` with a commit that no released daemon holds.
+    The control must end with `K of N members failed`, with `K` greater than zero.
+    Then run the same check with the merge commit of [the daemon's pull-request reader (#11898)](https://github.com/cybermonklabs/legion/pull/11898) and require `all N members passed`.
+    To disable new writes, turn the setting off and restart Dispatch with the same image; every stored `pull_request` stays readable and an edit can keep it.
+    Do not downgrade a daemon below that reader while any plan holds a `pull_request`: the older daemon starts new work beside the pull request the plan names.
 
   - Where a task works.
     Version 22 reads a task's optional `workspace`, where the task works: `issue`, its issue's working copy, which its steps share; `worktree`, a working copy of its own; or `pod`, a pod of its own.
@@ -592,11 +594,9 @@ So for each surface the two builds share, this is what build N+1 may change whil
     The three at 24 are provisional: each moves to the writer raise that lands with the daemon release that reads it, and a later unrelated raise moves each still-staged element's creation to its own version plus one.
     A rollback is the image alone: a build of 19, 20 or 21 installs the store's schema at its own version, without what it does not read, reads and writes every document that holds none of that, and answers `409 DOC_NEWER_CONTENT` for a document that holds it; no build before 23 creates `pull_request`, and none before 24 creates `attests`, `workspace` or an issue-tree need, outside a test process, so no document a deployment serves holds one before then.
     The roll from 21 to 22 makes no page read-only: a process of 22 registers 22/18, since it creates no element that 21 does not, and a process of 21 registers 21/18.
-    [Migration `20261222065058`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261222065058_graph_supertags_plan_task_pull_request_creatable.up.sql) moves every block type from 22 to 23, the version that creates `pull_request`; `attests`, `workspace` and the issue-tree form of `needs` stay staged at 24.
-    A rollback is the image alone: a build of 22 installs the store's schema at its own version, reads a stored `pull_request`, keeps it on an edit, and refuses a write that puts one into a document that holds none.
-    The roll from 22 to 23 makes no page read-only: a process of 23 registers 23/20, since `pull_request`, read from 20, is the newest element it creates, and a process of 22 registers 22/18.
-    Before the writer merges, production must have served a Dispatch image at schema 20, 21 or 22 from an earlier merge group, so operators have a rollback image that reads `pull_request`.
-    A build below 20 answers `409 DOC_NEWER_CONTENT` for a plan that holds a `pull_request`, and its version is below this build's creation number, 20, so no page is writable while both live.
+    [Migration `20261222065058`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261222065058_graph_supertags_plan_task_pull_request_creatable.up.sql) moves every block type from 22 to 23.
+    Schema 23 registers 23/18 with `DISPATCH_CREATE_TASK_PULL_REQUEST` off and 23/20 with it on; schema 22 registers 22/18.
+    The setting changes what Dispatch can create, not what it reads or what the migration records.
 
   - An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
     A build that still meets an element it does not know answers `409 DOC_NEWER_CONTENT` for that document, and its document socket closes with `4425` (`contracts.DocumentNewerContentCloseCode`; `DocNewerContent` in the [API error codes](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/apicode/codes.go)).
