@@ -3391,9 +3391,9 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `broker: an enrollment took a session name from the account paired with its own session=<session> from=<principal> to=<principal> enrollment=<id>` | At WARN, once the enrollment has committed: a pod of an account `BROKER_SESSION_ACCOUNT_PAIRS` pairs with the name's holder enrolled under that name while the holder's claim on it had not run out (90 days past its last lease or token), and took the name. `from` is the holder and `to` the enrolling pod's account, each a principal, `account:` and the service account. Where a login of the same account enrolled both pods, the enrollment also took what the holder's enrollments of that name held: their grants, pending requests and withheld names ([Concepts](/legion/broker/concepts/#requests-and-grants)). The line alone does not say that anything moved: where another daemon's login enrolled the new pod, the line is written and nothing moves, and the old enrollment keeps what it holds, dormant, until `BROKER_SESSION_CARRY_SECONDS` runs out or a pod its own daemon's login enrols takes it. It is expected while a deployment moves its pods to another account; outside such a move it is a pod of one account of a pair taking a session of the other's. |
 | `broker: the token exchange took a session name from the account paired with its own session=<session> from=<principal> to=<principal>` | At WARN, once the exchange has committed: the same take, made by a pod's token exchange rather than its enrollment. The pod's next enrollment under the name takes what the holder's enrollments of it hold that a login of the same account enrolled, and nothing where another daemon's login enrols it. |
 | `broker: the token exchange handed a session name over as BROKER_SESSION_HANDOVERS declares session=<session> from=<principal> to=<principal> registrar=<account>` | At INFO, only after the exchange commits a declared handover of a retained name. `from` is the replaced holder, `to` is the destination principal, and `registrar` is the ServiceAccount subject whose registration the exchange proved. Only the name claim changes. No grant, request, login or withheld name moves, and later trades by the same account write no second handover line. |
-| `broker: the token exchange refused a declared session handover: the name's holder is not the one BROKER_SESSION_HANDOVERS declares session=<session> declared_from=<principal> holder=<principal> to=<principal> registrar=<account>` | At WARN, when the destination and proved registrar match a declaration but the locked name claim refuses the take because its holder is not `from`. `declared_from` is the configured holder and `holder` is the actual holder read under the row lock. These principals stay in the operator log. The caller gets the ordinary held-name `invalid_grant` response, with neither holder disclosed, and no name or token changes. |
+| `broker: the token exchange refused a declared session handover: the name's holder is not the one BROKER_SESSION_HANDOVERS declares session=<session> declared_from=<principal> holder=<principal> to=<principal> registrar=<account>` | At WARN, when the destination and proved registrar match a declaration but the locked name claim refuses the take because its holder is not `from`. `declared_from` is the configured holder and `holder` is the actual holder read under the row lock. These principals stay in the operator log. The caller gets the held-name `invalid_grant` response, which names the holder by its kind alone (a pod's holder as a Kubernetes service account's pods), and no name or token changes. |
 | `broker: the token exchange wrote under a session name with the key of its holder's own enrollment of it session=<session> holder=<principal> principal=<principal> enrollment=<id>` | At INFO, once for each such trade after it commits: a machine's own trade whose token names no person and no project, with a DPoP proof signed with the key of `holder`'s own live session enrollment `enrollment` of the name, was answered a token under it, though `holder` holds the name and the trade decided `principal`. A person's agent box trading its machine's identity under its session's name writes this line at each renewal of its token. The name stays `holder`'s, and the token names `principal` and its fleet, and is held to `holder`'s Dispatch hold at every introspection ([Concepts](/legion/broker/concepts/#requests-and-grants)). The key alone is the credential: `principal` may be any listed machine whose entry names no person, so a line whose `principal` is not the box's own machine names a key used from elsewhere. |
-| `broker: the token exchange offered no enrolled key's write under a session name whose holder Dispatch holds session=<session> holder=<principal> principal=<principal> enrollment=<id>` | At WARN: a machine's trade proved with the key of `holder`'s live session enrollment `enrollment` of the name asked to write under it while Dispatch holds `holder`, a person. The rule was not offered, so the trade met the ordinary claim, which refuses a live name with the held-name `invalid_grant` naming no holder. A trade without that key asks Dispatch nothing and writes no line. It stops once Dispatch serves the person again, or once the box stops trading. |
+| `broker: the token exchange offered no enrolled key's write under a session name whose holder Dispatch holds session=<session> holder=<principal> principal=<principal> enrollment=<id>` | At WARN: a machine's trade proved with the key of `holder`'s live session enrollment `enrollment` of the name asked to write under it while Dispatch holds `holder`, a person. The rule was not offered, so the trade met the ordinary claim, which refuses a live name with the held-name `invalid_grant` naming the holder by its kind alone. A trade without that key asks Dispatch nothing and writes no line. It stops once Dispatch serves the person again, or once the box stops trading. |
 | `broker: the assignee of a Legion pod's issue could not be read; its request is listed for everyone issue=… enrollment=… error=… bound_reached=…` | At WARN, once for a Legion worker pod's request for a shared secret whose issue's assignee the broker could not read: Dispatch refused the read or answered nothing it could decode, the read ran past its three seconds (`bound_reached=true`), or the broker could not read the pod's own requester first. `issue` is the issue the pod's claim names and `enrollment` the pod's enrollment. The request is listed in every person's Inbox, as when the issue has no assignee, which logs nothing ([Concepts](/legion/broker/concepts/#approvals)). A line on every such request means that step is off: check the token file `BROKER_JUDGE_DISPATCH_TOKEN_FILE` names and that `BROKER_JUDGE_DISPATCH_URL` answers. The error names no token. |
 | `an approver's list leaves out a row whose project Dispatch could not be asked about; it is listed again once Dispatch answers list=<pending or grants> record=… grant=… error=…` | At WARN: a reader's own Inbox or Settings list left out a row of a private project, or one whose reason names an issue, because Dispatch did not answer whether the reader may see it (`grant` appears on the grants list only), or because the broker's own read of it panicked (the ERROR line below). The row is listed again once Dispatch answers. Written at most once every 30 seconds for each row, however often the list is read. |
 | `requests: a read of whose request this is panicked, and the row it was read for fails closed error=… stack=…` | At ERROR: a read of whether a person may see a request or a grant panicked, a defect in the broker. The read's row fails closed: a list leaves it out, with the WARN line above, or the one below for a request whose responsible person is someone else, and goes on; a decision or a record's page answers as though Dispatch could not be asked. `stack` is the stack of the goroutine that panicked; report the line with it. |
@@ -3581,7 +3581,7 @@ Its fields:
   and only when the request sent one. On the airlock's proxy port a placeholder in it is written
   as `[placeholder]`, as it is in every other field of that port's lines (below).
 
-An `invalid_grant` refusal of the token route (`POST /v1/oauth/token`) has three more fields, each
+An `invalid_grant` refusal of the token route (`POST /v1/oauth/token`) has more fields, each
 only where the broker knows it. `invalid_grant` is the code of every refusal of a sound token that
 the broker's own state refuses, so the code alone does not say which state:
 
@@ -3596,6 +3596,10 @@ the broker's own state refuses, so the code alone does not say which state:
   name the caller chose.
 - `subject`: who the trade was decided for: an exchange's principal, or the subject of a refresh
   or device grant.
+- `holder`: for a session name another identity holds, the principal that holds it, as the broker
+  records it (`person:`, `consented:`, `google:`, `account:`, `workflow:` or `workflow-results:`
+  and the identity). The answer names that holder by its kind alone, and by its person only to
+  that same person, so this field is the operator's one record of whose the name is.
 
 No other refusal of the API port names these fields.
 
@@ -3621,7 +3625,10 @@ A refusal of the airlock's proxy port has more fields:
   is proved and only where the enrollment names one, as the `airlock proxy: a tunnel` line names
   them. A pod's enrollment's runtime is the pod's uid. A minted capability's grant names its
   session alone. A `GRANT_NOT_LIVE` of a password whose row the broker still holds names the
-  session and the runtime of the ended grant's enrollment too.
+  session and the runtime of the ended grant's enrollment too. Where the proxy credential's user
+  names a caller (`agent-secrets+<session>+<machine>+<invocation>`), `session` is that caller's
+  session instead, beside `machine` and `invocation`: a grant's enrollment names every session of
+  its box alike.
 - `slot`: which of the secret's values the call used, where the line names one.
 - `placeholder_grant`: the grant a placeholder was minted for. It is on the refusal of a request
   that still carried a whole placeholder after the swap (`PLACEHOLDER_NOT_SWAPPED`): a release's
@@ -3648,14 +3655,16 @@ A refusal of the airlock's proxy port has more fields:
   whose grant ended after its connection opened names the grant as `caller` and these three
   beside it. The broker keeps an ended grant's placeholders a day, so a command that keeps sending
   one is named by its grant's session for that long, even where `client_address` names a front
-  door; after the sweep deletes them, the refusal names the password by
-  `placeholder_sha256_prefix` alone.
+  door, unless its proxy user names a session of its own, which the line names instead as the
+  caller's claim; `placeholder_grant` and `runtime` still name the grant's. After the sweep
+  deletes them, the refusal names the password by `placeholder_sha256_prefix` alone.
 
 The proxy port's `method`, `path`, `host`, `reason` and `correlation_id` are the command's own
 text, and each has a placeholder in it written as `[placeholder]` (below). Its `client_address`,
-`session`, `runtime`, `placeholder_grant`, `placeholder_sha256_prefix`, `not_live`, `ended_at` and
+`runtime`, `placeholder_grant`, `placeholder_sha256_prefix`, `not_live`, `ended_at` and
 `revoked_by` are the broker's own reading of the connection, of the grant and its enrollment, and
-of the password.
+of the password; its `session` is too, except where the proxy credential's user names a caller,
+whose `session`, `machine` and `invocation` are that caller's own claim.
 
 The proxy answers `403 APP_TOKEN_REFUSED` when a request spends an App token placeholder
 outside the allowed host, methods or paths. The rule allows only `GET` and `HEAD` at or under
@@ -3677,6 +3686,28 @@ A GitHub request bound to an App installation slot also logs `account`, the acco
 and `account_source`, where the account came from: `header`, `path`, `graphql`, `search`,
 `node-id`, `resource_url`, `subscription` or `only-installation`. When the release identifies
 the token's installation, the line also has `installation`.
+
+When the proxy credential’s user has the form
+`agent-secrets+<session>+<machine>+<invocation>` (`cipheraddr.AirlockProxyUserFor`), the call log
+records those three fields. These fields are optional: the default user `agent-secrets` does
+not supply them. A grant’s enrollment can cover several sessions of a box, so it cannot
+identify an individual caller. The proxy user is the caller’s own claim and grants no access.
+A refusal line uses a supplied caller `session` in place of the enrollment’s. This includes a refusal of
+`CONNECT` or of a plain request as well as one on a decrypted connection. A call to the GitHub API
+host also names its `route`: the path with the owner and the repository, each number, each
+40-hex commit, and what follows `contents`, `compare`, `branches`, `git/refs`, `git/ref`,
+`git/matching-refs` and `releases/tags` made placeholders
+(`/repos/{owner}/{repo}/actions/runs/{id}/jobs`); any other segment, a branch after `commits` or a
+label's name, stays as the path writes it. A GraphQL call's route is `graphql <operation> <field>`
+(`graphql mutation addComment`), the operation the body's `operationName` names, or the
+document's one operation where it names none. If neither App binding nor an operation rule reads
+the GraphQL body, it streams to GitHub and the proxy names its route from the bytes it forwards.
+If the body has not ended when GitHub answers or exceeds 1 MiB, its route is `graphql` alone. A
+call to the GitHub API host whose answer carried GitHub's rate headers names `ratelimit_resource`,
+`ratelimit_remaining` and `ratelimit_used`. An owner lookup's line (`owner_lookup`)
+names the caller of the call it was sent for, the route `/repositories/{id}`, and the rate headers
+GitHub answered the lookup with. Like every text field of the line, `route` is cut to its first
+256 bytes.
 
 A carried call whose answer stopped before its end still writes its one call line, with
 `aborted` `true`: the command went away, the service broke off its answer, or the grant stopped
