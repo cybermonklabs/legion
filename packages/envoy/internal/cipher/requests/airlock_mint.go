@@ -208,7 +208,7 @@ func (m *Machine) mintForCheck(ctx context.Context, grantID string, checked gran
 	if err != nil {
 		return releasedName{}, m.readFailed(grantID, checked.enrollmentID, released.name, err)
 	}
-	released.value, released.expires, released.leftOut = token.Value, token.Expires, token.LeftOut
+	released.value, released.expires, released.leftOut, released.scopes = token.Value, token.Expires, token.LeftOut, token.Scopes
 	released.from, released.checkMinted = from, true
 	if err := released.takeSplit(way, token); err != nil {
 		return released, err

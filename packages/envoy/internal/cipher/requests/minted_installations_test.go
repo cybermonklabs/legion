@@ -153,8 +153,8 @@ func TestAMintedInstallationsValueSplitsAsAGitHubAppValue(t *testing.T) {
 }
 
 // TestAnInstallationsSlotIsTheOneTheProxyReadsForItsOwner: the release writes each installation's
-// slot with GitHubSlot, the function the proxy reads the slot of the account a request's path
-// names with (proxy's accountSlot), so an owner GitHub answered in capitals has the slot a path
+// slot with GitHubSlot, the function the proxy reads the slot of the account a request names with
+// during installation binding, so an owner GitHub answered in capitals has the slot a request
 // naming it in any case reads. The fold is ASCII's alone: an owner written with U+212A KELVIN SIGN
 // keeps it, where strings.ToLower, which the release folded with before, would fold it onto "k"
 // and give it the slot of the ASCII login "kelvin-org".

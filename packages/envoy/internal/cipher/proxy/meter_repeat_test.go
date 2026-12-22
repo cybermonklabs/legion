@@ -445,16 +445,18 @@ func TestTheMeterCountsARepeatedGetOfOneURL(t *testing.T) {
 // TestRepeatLabelsUseTrustedInstallationAndProfile: a call's installation label is the
 // installation of the slot whose token the proxy swapped in, as the value generation it selected
 // names it, and its profile label is the configured name the call was handled for. On a github-app
-// name of two installations the path's account selects the slot (accountSlot). A path parameter,
-// an account the grant holds no installation on, and a slot the generation names no installation
-// for never become an installation: the call is labelled with the carried slot's installation, or
-// with none. A stored token of no installation is labelled with none. The broker's own release of
-// a GitHub profile, in each value form, labels its calls with the installation GitHub's mint
-// answered. Each sample carries installation, profile and repeat alone, and no label holds a
-// credential, a placeholder, a grant id, a URL or an account name.
+// name of two installations the account the call names selects the slot (bindGitHubAccount). A
+// path parameter and an account the grant holds no installation on never become an installation.
+// On that name such a call names no account the grant holds, so it is refused before it leaves and
+// counted under no label; on a bare token's name, one slot that no account binding reads, it is
+// forwarded and labelled with that slot's installation. A slot the generation names no
+// installation for is labelled with none, and so is a stored token of no installation. The
+// broker's own release of a GitHub profile, in each value form, labels its calls with the
+// installation GitHub's mint answered. Each sample carries installation, profile and repeat alone,
+// and no label holds a credential, a placeholder, a grant id, a URL or an account name.
 //
 // The negative control: label a call with the installation of the slot the carried placeholder
-// names, before accountSlot selects (serveBound), and the zed rows fail.
+// names, before bindGitHubAccount selects (serveBound), and the zed rows fail.
 func TestRepeatLabelsUseTrustedInstallationAndProfile(t *testing.T) {
 	t.Run("the fake broker's value generations", func(t *testing.T) {
 		r, registry := newRepeatRig(t, Options{})
@@ -474,16 +476,29 @@ func TestRepeatLabelsUseTrustedInstallationAndProfile(t *testing.T) {
 		for _, row := range []struct {
 			grant                     repeatGrant
 			path, token, installation string
+			status                    int
+			code                      string
 		}{
-			{installations, "/repos/zed/widgets", githubZedToken, "22"},
-			{installations, "/repos/acme/widgets", githubAcmeToken, "11"},
-			{installations, "/app/installations/987654321", githubAcmeToken, "11"},
-			{installations, "/repos/ghost/widgets", githubAcmeToken, "11"},
-			{partial, "/repos/zed/widgets", githubZedToken, ""},
-			{partial, "/repos/acme/widgets", githubAcmeToken, "33"},
-			{pat, "/user", patToken, ""},
-			{readA, repeatURL, repeatToken, strconv.Itoa(repeatInstallation)},
+			{installations, "/repos/zed/widgets", githubZedToken, "22", 0, ""},
+			{installations, "/repos/acme/widgets", githubAcmeToken, "11", 0, ""},
+			{installations, "/app/installations/987654321", "", "", http.StatusBadRequest, refusedUnnamed},
+			{installations, "/repos/ghost/widgets", "", "", http.StatusForbidden, refusedNotServed},
+			{partial, "/repos/zed/widgets", githubZedToken, "", 0, ""},
+			{partial, "/repos/acme/widgets", githubAcmeToken, "33", 0, ""},
+			{pat, "/user", patToken, "", 0, ""},
+			{readA, repeatURL, repeatToken, strconv.Itoa(repeatInstallation), 0, ""},
+			{readA, "/app/installations/987654321", repeatToken, strconv.Itoa(repeatInstallation), 0, ""},
+			{readA, "/repos/ghost/widgets", repeatToken, strconv.Itoa(repeatInstallation), 0, ""},
 		} {
+			if row.code != "" {
+				sent := len(r.requests())
+				answer, body := r.do(row.grant.client(r, r.addr), http.MethodGet, "https://"+conditionalHost+row.path, "", "Authorization", "Bearer "+row.grant.placeholder)
+				checkRefused(t, r, row.grant.id+"'s GET "+row.path, answer, body, row.status, row.code)
+				if len(r.requests()) != sent {
+					t.Fatalf("%s's GET %s reached GitHub; want it refused before it leaves", row.grant.id, row.path)
+				}
+				continue
+			}
 			row.grant.get(t, r, row.grant.client(r, r.addr), row.path)
 			if got := sentAuthorization(r); got != "Bearer "+row.token {
 				t.Fatalf("%s's GET %s reached GitHub with Authorization %q; want the token of the slot the call selects", row.grant.id, row.path, got)
