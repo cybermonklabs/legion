@@ -164,8 +164,8 @@ begin
           and g.position > w.position and g.position <= s.position and not g.together)
       order by s.position limit 1;
       if found then
-        raise exception 'obsolete hold has a joined member this release cannot restart: %/%/% (role %)',
-          w.issue,w.task,v_member,v_member_role;
+        raise exception 'obsolete hold has a joined member this release cannot restart: %/%/% (role %, generation %)',
+          w.issue,w.task,v_member,v_member_role,w.generation;
       end if;
     end if;
     if w.running_kind = '' or w.kept_child_wait or w.step_wait not in ('', 'agent')
@@ -301,10 +301,11 @@ begin
       end if;
       if w.sinks_held then
         -- The issue's hold for its plan's unrecorded needs stands: the task is released below, and
-        -- the version that ends the hold starts what then stands with no open run. A group's lead on
-        -- its open run under a claim the hold failed, or one the idle rule released that is owed its
-        -- run's entry (v_released_owed), is still the member the hold stopped, as without that hold.
-        if v_has_run and r.run = 'open' and v_group_end > w.position and m.position = w.position
+        -- the version that ends the hold starts what then stands with no open run. A group's lead,
+        -- the one member that gets here (every member past it reported, above), on its open run
+        -- under a claim the hold failed, or one the idle rule released that is owed its run's entry
+        -- (v_released_owed), is still the member the hold stopped, as without that hold.
+        if v_has_run and r.run = 'open' and v_group_end > w.position
           and (v_claim_state = 'failed' or v_released_owed) then
           v_join_recovered := true;
         end if;
@@ -357,7 +358,8 @@ begin
           and (v_claim_state is distinct from 'failed' or not coalesce((v_start.payload->>'ruleResume')::boolean,false))
           and (coalesce(v_given,0) < r.entry or coalesce((v_start.payload->>'resendEntry')::boolean,false));
         if v_group_end > w.position and coalesce(v_claim_state,'') <> 'failed' and not v_released_owed and not v_keep_queue then
-          -- A task-wide hold does not say to take work from a sibling still on its own entry.
+          -- A group's lead still on its own entry, under a claim the hold did not stop, keeps it: a
+          -- task-wide hold does not say to take that work back.
           continue;
         end if;
         v_join_recovered := true;
@@ -374,7 +376,9 @@ begin
         v_agent := case when m.agent_position is null or m.agent_key = 'owner' then null
           when m.agent_key <> '' then 'key:' || m.agent_key else format('step:%s:%s',m.agent_position,w.task) end;
       else
-        if v_group_end > w.position and (v_has_member_run or m.position <> w.position) then
+        if v_group_end > w.position and v_has_member_run then
+          -- A group's lead with no run of its own while a run of its group stays open: every member
+          -- past it reported (above), and the lead gets no wait of its own.
           continue;
         end if;
         if w.running_kind not in ('step','retro') or (w.step_wait = '' and w.start_task = '' and w.start_reason = ''
@@ -577,8 +581,9 @@ begin
             and member_run.run='open' and (c.state in ('ready','working','idle','launching','registered','shim_connected')
               or c.state='suspended' and c.suspended_by='released'
                 and (g.given>member_run.entry or c.tree=w.tree and g.given=member_run.entry)))) then
-      -- Every unreported member has a live claim, or one the idle rule released that holds its
-      -- entry; no claim needs a new start.
+      -- The lead, the one member whose report the join may lack (every member past it reported,
+      -- above), holds its open run under a live claim, or one the idle rule released that holds its
+      -- entry, or the join took its report too; no claim needs a new start.
       continue;
     elsif v_group_end>w.position and v_has_member_run and not v_join_recovered then
       -- No member is the one the hold stopped, yet the lead, the one member the join has not taken a
