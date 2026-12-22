@@ -1,7 +1,6 @@
 package gitfs
 
 import (
-	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
@@ -28,10 +27,13 @@ func TestReadFetchesTheBlobsAPartialCloneLacksInOneFetch(t *testing.T) {
 	if got := fetches(t, clone) - before; got != 1 {
 		t.Fatalf("Read made %d fetches for the %d blobs the clone lacked, want 1", got, fileCount)
 	}
+}
 
-	files, err = Read(src, base, "migrations")
+func TestReadReadsARepositoryThatIsNoPartialClone(t *testing.T) {
+	src, base := history(t)
+	files, err := Read(src, base, "migrations")
 	if err != nil {
-		t.Fatalf("read a repository that is no partial clone: %v", err)
+		t.Fatal(err)
 	}
 	assertBaseFiles(t, files)
 }
@@ -71,6 +73,31 @@ func TestReadRefusesADirectoryInsideDir(t *testing.T) {
 
 	if _, err := Read(src, head, "migrations"); err == nil || !strings.Contains(err.Error(), "nested") {
 		t.Fatalf("Read of a directory holding a directory: err = %v, want an error naming nested", err)
+	}
+}
+
+// Each git command Read runs fails in turn, through a git on PATH that refuses that one command and
+// runs every other, and Read's error names the directory and git's reason, as Read's doc says.
+func TestReadNamesTheDirectoryAndGitsReasonWhenAGitCommandFails(t *testing.T) {
+	src, base := history(t)
+	installed, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []string{"ls-tree", "hash-object", "diff", "cat-file"} {
+		t.Run(command, func(t *testing.T) {
+			bin := t.TempDir()
+			reason := "refused " + command
+			script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = %s ]; then echo %q >&2; exit 1; fi\nexec %q \"$@\"\n", command, reason, installed)
+			if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			_, err := Read(src, base, "migrations")
+			if err == nil || !strings.Contains(err.Error(), "migrations at "+base) || !strings.Contains(err.Error(), reason) {
+				t.Fatalf("Read where git %s fails: err = %v, want an error naming migrations at %s and %q", command, err, base, reason)
+			}
+		})
 	}
 }
 
@@ -156,13 +183,9 @@ func commit(t *testing.T, repository, message string) {
 // gitIn runs git with args in dir and answers its standard output, trimmed.
 func gitIn(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	var stderr bytes.Buffer
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	out, err := git(dir, nil, args...)
 	if err != nil {
-		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, stderr.Bytes())
+		t.Fatal(err)
 	}
 	return strings.TrimSpace(string(out))
 }

@@ -13,7 +13,12 @@ test("a test of this package started with a Legion pod's environment holds none 
   const home = scratch()
   writeFileSync(join(home, "machine-token"), `${fixtureSecret("tok")}\n`)
   const origin = refusingOrigin()
-  const pod = {
+  // The variables the probe starts with, each of which it reports if the test process still holds
+  // it: a Legion pod's broker, Dispatch, Envoy and NATS variables; for each of the preload's four
+  // families, an invented name that no list holds, so only the family rule removes it; two fixture
+  // inputs; and names that stay beside those: the home directories, a name of no family, and a name
+  // that holds a family's word but does not start with it.
+  const environment = {
     DISPATCH_URL: origin,
     DISPATCH_TOKEN_BROKER: "1",
     AGENT_SECRETS_URL: origin,
@@ -38,10 +43,12 @@ test("a test of this package started with a Legion pod's environment holds none 
     ACTIONS_ID_TOKEN_REQUEST_TOKEN: fixtureSecret("actions"),
     PERSON_SIGNIN_TRADE: "0",
     GCE_METADATA_HOST: new URL(origin).host,
+    AGENT_SECRETS_UNLISTED: origin,
+    DISPATCH_UNLISTED: origin,
+    ENVOY_UNLISTED: origin,
+    NATS_UNLISTED: origin,
     DISPATCH_TEST_DATABASE_URL: `postgres://${new URL(origin).host}/test`,
     DISPATCH_E2E_FIRST_ROLLOUT_COMMIT: "0".repeat(40),
-  }
-  const others = {
     HOME: home,
     XDG_STATE_HOME: join(home, "state"),
     PROBE_UNRELATED: "kept",
@@ -54,9 +61,8 @@ test("a test of this package started with a Legion pod's environment holds none 
       env: {
         ...NO_TRANSPILER_CACHE,
         PATH: process.env["PATH"] ?? "",
-        PROBE_NAMES: [...Object.keys(pod), ...Object.keys(others)].join(","),
-        ...others,
-        ...pod,
+        PROBE_NAMES: Object.keys(environment).join(","),
+        ...environment,
       },
     },
   )
