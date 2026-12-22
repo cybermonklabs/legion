@@ -1194,7 +1194,8 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 					t.Errorf("the stored pairs again, in another order, answered revision %d, want %d", again, revision)
 				}
 				// The daemon's own token republishes the stored pairs and changes no pair; the route
-				// writes no daemon_proven, so each pair keeps its default, false.
+				// writes the by-session pairs' daemon_proven from its credential but no daemon_proven
+				// of issue_role_holders, so each pair there keeps its default, false.
 				if republished := stores(t, daemon, issue, first); republished != revision {
 					t.Errorf("the stored pairs again on the daemon's own token answered revision %d, want %d", republished, revision)
 				}
