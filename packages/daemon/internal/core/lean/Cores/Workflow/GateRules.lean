@@ -512,7 +512,8 @@ theorem gate_iff (st : Stepping) (ti : Nat) : (mergeAttested st ti).1 = true ↔
         (onMain t = true ∨ ciBlocked F.s t = false ∧ AttestationComplete F.s t) := by
       rcases hGs with h | h
       · rw [h]
-      · rw [h, complete_lastEffect]
+      · have hb : ciBlocked { F.s with lastEffect := F.s.lastEffect + 1 } t = ciBlocked F.s t := rfl
+        rw [h, complete_lastEffect, hb]
     rw [hQ]
     exact ⟨fun h => ⟨hall, h⟩, fun h => h.2⟩
 

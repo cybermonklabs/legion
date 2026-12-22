@@ -235,7 +235,8 @@ theorem returnWork_eq (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (rea
           { worked with result := ResultFailed, returnedTo := P } := by
   have hne' : (returnPlace (st.s.tasks.getD ti default) rt == 0) = false := by simpa using hne
   cases hCI : deferCITransition st ti (returnPlace (st.s.tasks.getD ti default) rt) c worked <;>
-    simp [returnWork, tailOf, hCI, hret, hne', Id.run_bind, id_pure, id_run, id_bind]
+    simp only [returnWork, tailOf, hCI, hret, hne', Id.run_bind, id_pure, id_run, id_bind,
+      Bool.false_eq_true, ↓reduceIte]
 
 theorem ids_put {a : List Task} {k : Nat} {u : Task} (h : (a.getD k default).id = u.id) :
     (putTask a k u).map (·.id) = a.map (·.id) := by

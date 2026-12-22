@@ -605,16 +605,6 @@ def stampedLast : Core.EffectID → List Effect → Core.EffectID
   | last, [] => last
   | last, _ :: es => stampedLast (last + 1) es
 
-/-- doc.go:114-118 and 397, "the task leaves RunningAgents": the snapshot without the occupant of task `task`, where the
-snapshot was read (the copy's `forgetRunningAgent`). -/
-def leftAgents (s : State) (task : String) : List AgentOccupant :=
-  if !s.runningAgentsKnown then s.runningAgents
-  else if (taskIndex (s.runningAgents.map fun a => { (default : Task) with id := a.task }) task).2 then
-    s.runningAgents.take (taskIndex (s.runningAgents.map fun a => { (default : Task) with id := a.task }) task).1 ++
-      s.runningAgents.drop
-        ((taskIndex (s.runningAgents.map fun a => { (default : Task) with id := a.task }) task).1 + 1)
-  else s.runningAgents
-
 /-- The running agents once the step `step` of `t` starts under `claim` (doc.go "State": RunningAgents is the
 running-step snapshot, by task, with each step's planned agent and actual claim agent, which each move updates inside
 the step): where `s` knows its running agents and the step is one that waits for its own agent (doc.go "A step or retro
@@ -625,7 +615,7 @@ def startedAgents (s : State) (t : Task) (step : LineStep) (claim : String) : Li
     put s.runningAgents
       { task := t.id, place := t.«at», agent := (startIdentity s t step claim).planned,
         claimAgent := (startIdentity s t step claim).claim, childrenHeld := false }
-      (fun a b => compare a.task b.task)
+      compareOccupants
   else s.runningAgents
 
 /-- The running agents once the retro's hold holds `t` (doc.go "State": the snapshot holds held steps too; "a retro's
@@ -1895,26 +1885,20 @@ theorem agentBusy_runningAgents (s : State) (t : Task) (step : LineStep) (claim 
 theorem forgetRunningAgent_any (q : Stepping) (task : String) (c : AgentOccupant → Bool)
     (hc : ∀ a, a.task = task → c a = false) :
     (forgetRunningAgent q task).s.runningAgents.any c = q.s.runningAgents.any c := by
-  unfold forgetRunningAgent
+  unfold forgetRunningAgent leftAgents forgotten
   split
-  · rfl
-  · generalize hti : taskIndex (q.s.runningAgents.map fun a => { (default : Task) with id := a.task }) task = p
-    rcases p with ⟨i, found⟩
-    cases found
-    · rfl
-    · have hfound := taskIndex_found_proof (l := q.s.runningAgents.map fun a => { (default : Task) with id := a.task })
-        (id := task) (by rw [hti])
-      rw [hti] at hfound
-      obtain ⟨hlt, hid⟩ := hfound
-      simp only [List.length_map] at hlt
-      have hx : (q.s.runningAgents[i]'hlt).task = task := by
-        simpa [List.getD_eq_getElem?_getD, hlt] using hid
-      show (List.take i q.s.runningAgents ++ List.drop (i + 1) q.s.runningAgents).any c = _
+  · split
+    next i hi =>
+      obtain ⟨hlt, hp, -⟩ := List.findIdx?_eq_some_iff_getElem.mp hi
+      simp only [forgettableOccupant, Bool.and_eq_true, beq_iff_eq] at hp
+      rw [List.eraseIdx_eq_take_drop_succ]
       have hl : q.s.runningAgents =
           List.take i q.s.runningAgents ++ q.s.runningAgents[i] :: List.drop (i + 1) q.s.runningAgents := by
         rw [← List.drop_eq_getElem_cons hlt, List.take_append_drop]
       conv => rhs; rw [hl]
-      simp only [List.any_append, List.any_cons, hc _ hx, Bool.false_or]
+      simp only [List.any_append, List.any_cons, hc _ hp.1, Bool.false_or]
+    next => rfl
+  · rfl
 
 /-- `enter` forgets `t`'s running agent before it asks whether `t`'s agent is busy, and the answer is the same. -/
 theorem agentBusy_forgetRunningAgent (q : Stepping) (t : Task) (tasks : List Task) (step : LineStep) (claim : String) :
@@ -2968,12 +2952,7 @@ theorem enters_extend {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
 
 /-- `forgetRunningAgent` changes only the running agents, to what `leftAgents` states. -/
 theorem forgetRunningAgent_left (q : Stepping) (task : String) :
-    forgetRunningAgent q task = { q with s.runningAgents := leftAgents q.s task } := by
-  unfold forgetRunningAgent leftAgents
-  cases hk : q.s.runningAgentsKnown
-  · simp only [Bool.not_false, ↓reduceIte]
-  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-    split <;> rename_i h <;> simp only [h, ↓reduceIte, Bool.false_eq_true]
+    forgetRunningAgent q task = { q with s.runningAgents := leftAgents q.s task } := rfl
 
 theorem childKeys_forIn (cs : List OpenChild) (acc : List String) :
     (forIn (m := Id) cs acc fun child r =>

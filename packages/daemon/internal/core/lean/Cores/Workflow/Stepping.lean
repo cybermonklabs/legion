@@ -344,14 +344,24 @@ instance (a b : AgentOccupant) : Decidable (OccupantBefore a b) := by
   unfold OccupantBefore
   infer_instance
 
+/-- `agent_wait.go:76-91`: forget the first primary occupant, not an active repair's occupant. -/
+def forgettableOccupant (fix : Option CIFix) (task : String) (a : AgentOccupant) : Bool :=
+  a.task == task && !CIFix.runsAt fix a.place 0
+
+def taskFix (s : State) (task : String) : Option CIFix :=
+  let (j, found) := taskIndex s.tasks task
+  if found then (s.tasks.getD j default).ciFix else none
+
+def forgotten (agents : List AgentOccupant) (task : String) (fix : Option CIFix) : List AgentOccupant :=
+  match agents.findIdx? (forgettableOccupant fix task) with
+  | some i => agents.eraseIdx i
+  | none => agents
+
+def leftAgents (s : State) (task : String) : List AgentOccupant :=
+  if s.runningAgentsKnown then forgotten s.runningAgents task (taskFix s task) else s.runningAgents
+
 def forgetRunningAgent (st : Stepping) (task : String) : Stepping :=
-  if !st.s.runningAgentsKnown then st
-  else
-    let (j, found) := taskIndex st.s.tasks task
-    let t := if found then st.s.tasks.getD j default else default
-    match st.s.runningAgents.findIdx? (fun a => a.task == task && !CIFix.runsAt t.ciFix a.place 0) with
-    | some i => { st with s.runningAgents := st.s.runningAgents.take i ++ st.s.runningAgents.drop (i + 1) }
-    | none => st
+  { st with s.runningAgents := leftAgents st.s task }
 
 def refuse (st : Stepping) (status : Int64) (code words : String) : State × List Effect :=
   let (_, st) := emit st { (default : Effect) with kind := EffectRefuse, refuse := { status, code, words } }

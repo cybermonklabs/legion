@@ -6285,6 +6285,32 @@ func TestStepAgreesWithLean(t *testing.T) {
 			}
 		}
 	})
+	t.Run("ci_repair_report_precedes_passed_task_refusal", func(t *testing.T) {
+		claim := genClaim(workflow.Implementer)
+		start := workflow.State{Issue: genIssue, Generation: 3, LeavesCI: true,
+			Tasks: []workflow.Task{{ID: "a", State: workflow.TaskPassed, At: 1, BranchHead: "h",
+				Line:  []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: claim, Implements: true}},
+				CIFix: &workflow.CIFix{Place: 1, Entry: 2, Claim: claim, Head: "h"}}}}
+		for _, entry := range []int64{2, 3} {
+			r := workflow.Report{Key: "fix-report", Task: "a", Role: workflow.Implementer, Claim: claim,
+				Generation: 3, Serving: 3, Entry: entry, Commit: "h", Verdict: workflow.VerdictPass}
+			events := []workflow.Event{workflow.NewReport(300, r)}
+			_, effects := goAnswers(start, events)
+			found := slices.ContainsFunc(effects[0], func(e workflow.Effect) bool {
+				if entry == 2 {
+					return e.Kind == workflow.EffectEndStep && e.Step.Entry == 2 && e.Step.Commit == "h"
+				}
+				return e.Kind == workflow.EffectRefuse && e.Refuse.Code == "HANDOFF_NOT_CURRENT_PHASE"
+			})
+			if !found {
+				t.Fatalf("entry=%d: expected repair completion or primary refusal: %+v", entry, effects[0])
+			}
+			d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil)
+			if err != nil || d != nil {
+				t.Fatalf("entry=%d: disagreement=%v error=%v", entry, d, err)
+			}
+		}
+	})
 	for _, c := range stepCases() {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
