@@ -469,23 +469,51 @@ func (r turnDuringRead) WorkspaceWork(ctx context.Context, issue string, token c
 	return work, err
 }
 
-// A turn that starts while the workspace is read refuses the replacement at its last word.
+// A turn that starts while the workspace is read refuses the replacement at its last word, by the
+// last word's turn check (turnsSince against read.at): the refusal names the role that started a
+// turn after the read began. Where the turn still runs at the last word, the quiet reading
+// (quietReading) would refuse the replacement too. Where the turn ends before the last word and its
+// session reports nothing running, the claim is idle again and the pod reads as quiet, so the turn
+// check alone refuses: a last word without it replaces the pod over work the read did not see.
+// That case is the control of the turn check.
 func TestATurnDuringTheReadRefusesTheQuietReplacement(t *testing.T) {
 	t.Parallel()
-	rig := quietRig(t)
-	rig.startsWithANewImage()
-	rig.reportsNothingRunning(claim.RoleImplementer)
-	rig.reportsNothingRunning(claim.RoleTester)
-	rig.s.runtime = turnDuringRead{Runtime: rig.rt, during: func() {
-		rig.clock.advance(time.Second)
-		rig.envoyTurn(claim.RoleTester)
-	}}
-	rig.passes()
-	if replaced := rig.rt.CallsOf("ReplacePod"); len(replaced) != 0 {
-		t.Fatalf("a turn that started during the read left the replacements %+v, want none", replaced)
-	}
-	if refused := rig.rt.CallsOf("ReplacePodNotDue"); len(refused) != 1 {
-		t.Fatalf("the last word refused %d calls, want the one the turn made no longer due", len(refused))
+	for _, tc := range []struct {
+		name string
+		ends bool
+	}{
+		{name: "the turn still runs at the last word"},
+		{name: "the turn ended before the last word", ends: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := quietRig(t)
+			rig.startsWithANewImage()
+			rig.reportsNothingRunning(claim.RoleImplementer)
+			rig.reportsNothingRunning(claim.RoleTester)
+			var between supervise.ClaimState
+			rig.s.runtime = turnDuringRead{Runtime: rig.rt, during: func() {
+				rig.clock.advance(time.Second)
+				rig.envoyTurn(claim.RoleTester)
+				if tc.ends {
+					rig.clock.advance(time.Second)
+					rig.handle(claim.RoleTester, supervise.StreamTurnEnd{Claim: rig.tokens[claim.RoleTester]})
+					rig.reportsNothingRunning(claim.RoleTester)
+				}
+				between = rig.claimOf(claim.RoleTester).State
+			}}
+			rig.passes()
+			if idle := between == supervise.StateIdle || between == supervise.StateReady; idle != tc.ends {
+				t.Fatalf("the tester was %s before the last word, want it between turns = %t", between, tc.ends)
+			}
+			if replaced := rig.rt.CallsOf("ReplacePod"); len(replaced) != 0 {
+				t.Fatalf("a turn that started during the read left the replacements %+v, want none", replaced)
+			}
+			if refused := rig.rt.CallsOf("ReplacePodNotDue"); len(refused) != 1 {
+				t.Fatalf("the last word refused %d calls, want the one the turn made no longer due", len(refused))
+			}
+			rig.wantRefusedUnderTurn(quietNotDueLine, string(claim.RoleTester)+" started a turn after the read of the workspace")
+		})
 	}
 }
 

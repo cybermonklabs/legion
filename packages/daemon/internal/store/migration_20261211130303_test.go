@@ -363,6 +363,7 @@ func TestTheWayBackOfPhaseWorkRevisionRemovesUnjudgeableEvidence(t *testing.T) {
 	applyVersion(t, st, claimWakePlaceVersion)
 	applyVersion(t, st, claimAnsweredModelVersion)
 	applyVersion(t, st, quietReplacementsVersion)
+	applyVersion(t, st, claimsOverVersion)
 	applyVersion(t, st, endKeptTaskVersion)
 	applyVersion(t, st, backgroundSinceVersion)
 	c := tmuxClaim("legion-LEGION-209-tester")

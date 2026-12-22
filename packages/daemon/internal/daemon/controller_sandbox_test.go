@@ -1196,8 +1196,6 @@ func (s *controllerSandboxShim) answer(writer *shimwire.Writer, frame shimwire.F
 				return err
 			}
 		}
-	case shimwire.AdoptWorkingCopy:
-		return writer.WriteFrame(shimwire.AdoptWorkingCopyResult{ID: f.ID, OK: true})
 	case shimwire.Shutdown:
 		return s.pods.die(s.generation)
 	}
