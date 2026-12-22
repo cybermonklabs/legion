@@ -1748,6 +1748,10 @@
       "uncached_seconds": 28.8,
       "uncached_runs": ["50592398535", "50601219288"]
     },
+    "//packages/dispatch:census_structure": {
+      "uncached_seconds": 200.8,
+      "uncached_runs": ["50592398535", "50601219288"]
+    },
     "//packages/dispatch:check_clones": {
       "uncached_seconds": 6.8,
       "uncached_runs": ["50592398535", "50601219288"]
@@ -1758,6 +1762,10 @@
     },
     "//packages/dispatch:check_editor_imports": {
       "uncached_seconds": 21.7,
+      "uncached_runs": ["50592398535", "50601219288"]
+    },
+    "//packages/dispatch:check_programs": {
+      "uncached_seconds": 9.8,
       "uncached_runs": ["50592398535", "50601219288"]
     },
     "//packages/dispatch:e2e_chromium_alone": {
