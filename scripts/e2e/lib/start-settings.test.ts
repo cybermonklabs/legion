@@ -2492,9 +2492,9 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "leftovers.sh:84-85 and :123-124 capture a numeric process owner from a run directory; the reader carries it into owner, stat and start. repository-cache-burst-probe.sh:1028-1029 captures the numeric streams count, used as streams_now and streams_max (:1209).",
+        why: "leftovers.sh:85-86 and :124-125 capture a numeric process owner from a run directory; the reader carries it into owner, stat and start. repository-cache-burst-probe.sh:1028-1029 captures the numeric streams count, used as streams_now and streams_max (:1209).",
         refused: [
-          ...[130, 67].map(
+          ...[131, 68].map(
             (line) =>
               "scripts/e2e/lib/leftovers.sh:" +
               line +
