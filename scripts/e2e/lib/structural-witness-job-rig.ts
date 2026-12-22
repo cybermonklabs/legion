@@ -281,7 +281,19 @@ interface Verdict {
     rows: { side: Side; processes: number; exhaustive: boolean; reason?: string }[];
     comparisons: { processes: number; exit: number | null; reason?: string }[];
     jobs: { part: string; verdict: string; reasons: string[]; results_generation: string | null }[];
-    regressions?: { processes: number; title: string; head: string; class?: string }[] | null;
+    regressions?:
+      | {
+          processes: number;
+          title: string;
+          head: string;
+          class?: string;
+          lost?: { surface: string; kind: string; what: string }[];
+          duplicated?: { surface: string; kind: string; text: string }[];
+          extra?: { surface: string; kind: string; text: string }[];
+          order?: { surface: string; head: string[]; base: string[] }[];
+          judgement?: null;
+        }[]
+      | null;
     unmatched?: { processes: number; title: string; base: string }[] | null;
     unjudged?: { processes: number; title: string; base?: string; head?: string }[] | null;
   };
