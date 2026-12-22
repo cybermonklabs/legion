@@ -384,7 +384,8 @@ A manual CI run on `main` is a merged-range run too, whose base is the supplied 
 That base must be on the tested commit's first-parent history.
 The registry test checks each registry-changing commit against its own first parent.
 A map `main` has merged is never edited: fix one with a new move.
-Bazel declares the range's registry facts as test inputs and supplies complete base and head trees for new maps.
+Bazel uses the Go software development kit selected by `go.work` to collect the range's registry facts and complete base and head trees for new maps.
+The test reads these declared inputs in the sandbox, not the live Git checkout.
 Set `CI_COMPARISON_KIND=none` only for a run with no comparison base; it skips the comparison, not the registry unit tests.
 
 ## Take `main` forward in a move

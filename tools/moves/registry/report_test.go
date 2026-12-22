@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -37,7 +38,7 @@ func asksMove() manifest.Manifest {
 // do not read origin/main. A native run with no range uses origin/main and the checkout's head.
 func TestRegistryReportChecksAMergeGroupByEntryAndABranchByItsHead(t *testing.T) {
 	testrepo.Isolate(t)
-	script := selectorScript(t)
+	projector := fixtureProjector(t)
 	ctx := context.Background()
 	dir := testrepo.Init(t, map[string]string{
 		"go.mod":                "module example.com/m\n\ngo 1.27\n",
@@ -85,6 +86,10 @@ func TestRegistryReportChecksAMergeGroupByEntryAndABranchByItsHead(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
+	octopus, err := r.CommitTree(ctx, nil, branch+"^{tree}", []string{mainTip, before, branch}, "merge one move from a third parent\n")
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	asks := []string{asksMoveID}
 	for _, tc := range []struct {
@@ -99,6 +104,7 @@ func TestRegistryReportChecksAMergeGroupByEntryAndABranchByItsHead(t *testing.T)
 		{name: "a merge group with unrelated entries before and after the move", mode: "merged-range", originMain: mainTip, head: around, moves: asks},
 		{name: "a merge orders two maps by its second parent", mode: "merged-range", originMain: mainTip, head: merge,
 			moves: []string{asksMoveID, earlierID}, problem: "outside the map", problems: 2},
+		{name: "a three-parent merge regenerates its move against the first parent's complete tree", mode: "merged-range", originMain: mainTip, head: octopus, moves: asks},
 		{name: "a merge group entry that is the move with an unrelated edit", mode: "merged-range", originMain: mainTip, head: mixed, moves: asks, problem: "README.md"},
 		{name: "a merge group entry that edits a map main has merged", mode: "merged-range", originMain: move, head: editsMerged, problem: registry + "/manifest.json"},
 		{name: "a merge group entry that adds a malformed map", mode: "merged-range", originMain: mainTip, head: malformed, refusal: "bad-move-map"},
@@ -115,7 +121,7 @@ func TestRegistryReportChecksAMergeGroupByEntryAndABranchByItsHead(t *testing.T)
 			testrepo.Git(t, dir, "update-ref", "refs/remotes/origin/main", originMain)
 			testrepo.Git(t, dir, "checkout", "-q", "--detach", tc.head)
 			report, err := registryReport(ctx)
-			matchDeclared(t, script, dir, tc.mode, tc.originMain, tc.head, report, err)
+			matchDeclared(t, projector, dir, tc.mode, tc.originMain, tc.head, report, err)
 			if tc.refusal != "" {
 				var refusal *refuse.Refusal
 				if !errors.As(err, &refusal) || refusal.Kind != tc.refusal {
@@ -146,7 +152,7 @@ func TestRegistryReportChecksAMergeGroupByEntryAndABranchByItsHead(t *testing.T)
 
 func TestRegistryReportPreservesRangeHistoryAndReadFailures(t *testing.T) {
 	testrepo.Isolate(t)
-	script := selectorScript(t)
+	projector := fixtureProjector(t)
 	ctx := context.Background()
 	dir := testrepo.Init(t, map[string]string{"README.md": "base\n"})
 	mainTip := testrepo.Git(t, dir, "rev-parse", "HEAD")
@@ -170,8 +176,8 @@ func TestRegistryReportPreservesRangeHistoryAndReadFailures(t *testing.T) {
 	if !errors.As(err, &refusal) || refusal.Kind != "base-not-first-parent" {
 		t.Fatalf("registryReport with a second-parent base = %v; want base-not-first-parent", err)
 	}
-	if _, err := projectFixture(t, script, dir, "merged-range", side, head); err == nil || !strings.Contains(err.Error(), "not on the first-parent history") {
-		t.Fatalf("Python selector with a second-parent base = %v; want a first-parent error", err)
+	if _, err := projectFixture(t, projector, dir, "merged-range", side, head); err == nil || !strings.Contains(err.Error(), "not on the first-parent history") {
+		t.Fatalf("projector with a second-parent base = %v; want a first-parent error", err)
 	}
 
 	const missing = "0123456789abcdef0123456789abcdef01234567"
@@ -180,9 +186,31 @@ func TestRegistryReportPreservesRangeHistoryAndReadFailures(t *testing.T) {
 		if _, err := registryReport(ctx); err == nil || !strings.Contains(err.Error(), missing) {
 			t.Fatalf("registryReport of a %s range from a base the checkout lacks = %v; want a read failure naming %s", mode, err, missing)
 		}
-		if _, err := projectFixture(t, script, dir, mode, missing, head); err == nil || !strings.Contains(err.Error(), missing) {
-			t.Fatalf("Python selector with a missing base = %v; want an error naming %s", err, missing)
+		if _, err := projectFixture(t, projector, dir, mode, missing, head); err == nil || !strings.Contains(err.Error(), missing) {
+			t.Fatalf("projector with a missing base = %v; want an error naming %s", err, missing)
 		}
+	}
+	testrepo.Git(t, dir, "checkout", "-q", "--detach", mainTip)
+	other := testrepo.Commit(t, dir, map[string]string{"README.md": "other\n"}, nil, "a different side commit")
+	left, err := r.CommitTree(ctx, nil, side+"^{tree}", []string{side, other}, "merge right into left\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	right, err := r.CommitTree(ctx, nil, other+"^{tree}", []string{other, side}, "merge left into right\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bases, err := r.MergeBases(ctx, left, right)
+	slices.Sort(bases)
+	want := []string{side, other}
+	slices.Sort(want)
+	if err != nil || !slices.Equal(bases, want) {
+		t.Fatalf("criss-cross fixture has merge bases %v, %v; want %v", bases, err, want)
+	}
+	testrepo.Git(t, dir, "checkout", "-q", "--detach", left)
+	if _, err := projectFixture(t, projector, dir, "head", right, left); err == nil ||
+		!strings.Contains(err.Error(), side) || !strings.Contains(err.Error(), other) {
+		t.Fatalf("selector with two merge bases = %v; want both bases in the error", err)
 	}
 }
 
@@ -190,7 +218,7 @@ func TestRegistryReportPreservesRangeHistoryAndReadFailures(t *testing.T) {
 // head it names is the one the checkout stands on: anything else fails, and checks no map.
 func TestRegistryReportRefusesARangeItCannotHoldTheCheckoutTo(t *testing.T) {
 	testrepo.Isolate(t)
-	script := selectorScript(t)
+	projector := fixtureProjector(t)
 	ctx := context.Background()
 	dir := testrepo.Init(t, map[string]string{"README.md": "base\n"})
 	mainTip := testrepo.Git(t, dir, "rev-parse", "HEAD")
@@ -208,8 +236,8 @@ func TestRegistryReportRefusesARangeItCannotHoldTheCheckoutTo(t *testing.T) {
 			t.Errorf("registryReport of mode %q, base %q and head %q = %+v, %v; want a failure naming %s", tc.mode, tc.base, tc.head, report, err, tc.names)
 		}
 	}
-	if _, err := projectFixture(t, script, dir, "head", mainTip, mainTip); err == nil || !strings.Contains(err.Error(), "the checkout's head is "+head) {
-		t.Fatalf("Python selector with a mismatched head = %v; want an error naming %s", err, head)
+	if _, err := projectFixture(t, projector, dir, "head", mainTip, mainTip); err == nil || !strings.Contains(err.Error(), "the checkout's head is "+head) {
+		t.Fatalf("projector with a mismatched head = %v; want an error naming %s", err, head)
 	}
 }
 
@@ -227,22 +255,30 @@ func setRange(t *testing.T, mode, base, head string) {
 	}
 }
 
-func selectorScript(t *testing.T) string {
+func fixtureProjector(t *testing.T) []string {
 	t.Helper()
-	path, err := filepath.Abs("inputs.py")
+	if os.Getenv("TEST_SRCDIR") != "" {
+		return []string{runfile(t, "LEGION_REGISTRY_PROJECTOR")}
+	}
+	source, err := filepath.Abs("../internal/registryinputs/main.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return path
+	goExe := "go"
+	if runtime.GOOS == "windows" {
+		goExe += ".exe"
+	}
+	return []string{filepath.Join(runtime.GOROOT(), "bin", goExe), "run", source}
 }
 
-func projectFixture(t *testing.T, script, dir, mode, base, head string) (check.Report, error) {
+func projectFixture(t *testing.T, projector []string, dir, mode, base, head string) (check.Report, error) {
 	t.Helper()
 	if mode == "" {
 		mode = "head"
 	}
 	out := t.TempDir()
-	cmd := exec.CommandContext(t.Context(), "python3", "-I", script, dir, out)
+	args := append(slices.Clone(projector[1:]), dir, out)
+	cmd := exec.CommandContext(t.Context(), projector[0], args...)
 	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(variable string) bool {
 		name, _, _ := strings.Cut(variable, "=")
 		switch name {
@@ -265,9 +301,9 @@ func projectFixture(t *testing.T, script, dir, mode, base, head string) (check.R
 	return compareDeclared(t.Context(), repo, data.Entries)
 }
 
-func matchDeclared(t *testing.T, script, dir, mode, base, head string, native check.Report, nativeErr error) {
+func matchDeclared(t *testing.T, projector []string, dir, mode, base, head string, native check.Report, nativeErr error) {
 	t.Helper()
-	got, err := projectFixture(t, script, dir, mode, base, head)
+	got, err := projectFixture(t, projector, dir, mode, base, head)
 	if nativeErr != nil || err != nil {
 		var wantRefusal, gotRefusal *refuse.Refusal
 		if !errors.As(nativeErr, &wantRefusal) || !errors.As(err, &gotRefusal) || wantRefusal.Kind != gotRefusal.Kind {
