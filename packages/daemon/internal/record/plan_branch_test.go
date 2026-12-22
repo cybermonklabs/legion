@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // putTasks puts version of the plan of issue at generation, giving one waiting task of each id with
@@ -345,7 +346,7 @@ func TestTwoTasksThatStartAtOnceNeverShareTheIssuesBranch(t *testing.T) {
 	case <-time.After(500 * time.Millisecond):
 	}
 	must(t, first.Commit(ctx))
-	got := <-second
+	got := testwait.Receive(t, "task b's start to return", second)
 	if got.err != nil || got.branch != "legion/LEGION-208.b" {
 		t.Fatalf("task b's start = %q, %v; want legion/LEGION-208.b", got.branch, got.err)
 	}

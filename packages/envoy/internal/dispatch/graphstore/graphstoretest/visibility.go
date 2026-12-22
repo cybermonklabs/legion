@@ -6,8 +6,7 @@ import (
 )
 
 // The visibilities a node is written under, copies of graphstore.VisibilityProject and
-// graphstore.VisibilityAuthor, which graphstore's TestGraphstoretestVisibilitiesAreTheStoresOwn
-// holds equal to them through what VisibilityFor answers.
+// graphstore.VisibilityAuthor.
 const (
 	visibilityProject = "project"
 	visibilityAuthor  = "author"

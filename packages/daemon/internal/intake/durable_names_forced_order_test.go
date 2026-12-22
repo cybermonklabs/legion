@@ -520,7 +520,7 @@ func TestForcedOrderACreateNobodyAnsweredIsRetiredAndNeverSelected(t *testing.T)
 	}()
 	parked := held.Reached(t)
 	cancel()
-	if err := <-stopped; err == nil {
+	if err := testwait.Receive(t, "the paused boot to stop", stopped); err == nil {
 		t.Fatal("the boot whose create was held opened, want it stopped with no answer")
 	} else {
 		t.Logf("the paused boot stopped: %v", err)

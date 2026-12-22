@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // standInImageGit points imageGit at a stand-in for the image's git wrapper, a script in a new
@@ -102,7 +103,7 @@ func TestShellPrefixResolvesLegionsLauncherAheadOfAnRcsDirectories(t *testing.T)
 		prefix + " command -v gh\n" +
 		"before=$PATH\n" +
 		prefix + ` test "$PATH" = "$before" && echo stable`
-	out, err := exec.Command("bash", "-c", script).CombinedOutput()
+	out, err := exec.CommandContext(testwait.Context(t), "bash", "-c", script).CombinedOutput()
 	if err != nil {
 		t.Fatalf("bash: %v: %s", err, out)
 	}

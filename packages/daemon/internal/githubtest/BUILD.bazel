@@ -14,6 +14,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
+        "//packages/daemon/internal/testwait",
         "//packages/envoy/programfile",
     ],
 )

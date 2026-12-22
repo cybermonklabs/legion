@@ -1,33 +1,25 @@
 # shellcheck shell=bash
-# Sourced by autodeploy_test.sh and up-dispatch_test.sh: Docker Compose 2.12.2, the oldest release
-# the deploy scripts are held to. The binary comes out of this repository's own copy of
-# docker:20.10.20-cli (.github/ci-images.yaml), pulled by digest, so no run downloads it from
-# GitHub: that image's Compose plugin is the v2.12.2 release asset byte for byte, on amd64 and on
-# arm64. .github/scripts/check-ci-images.sh reads this file and holds the reference to
-# ghcr.io/cybermonklabs/legion/ci and a digest.
-# No step pulls the image beforehand: take_compose_2_12's `docker create` pulls it by its digest
-# where the runner does not hold it.
-compose_2_12_image=ghcr.io/cybermonklabs/legion/ci@sha256:466edff9fbc8e1326259d04412f55684c2e0f79c574eb9782c252011a87d8046
+# Both deploy harnesses use real, pinned Compose binaries to resolve configuration. Their Docker
+# stand-ins handle container and image commands. A Compose binary gets no Docker daemon.
 
-# take_compose_2_12 DOCKER DEST copies the Compose plugin out of that image into DEST with DOCKER,
-# the real docker CLI, and fails, naming the step, where it cannot or where DEST does not answer
-# 2.12.2. The container is created and never started, and it is removed by its own ID.
-take_compose_2_12() {
-  local docker=$1 dest=$2 container failed=
-  container=$("$docker" create "$compose_2_12_image") || {
-    printf 'could not create a container of %s\n' "$compose_2_12_image" >&2
-    return 1
-  }
-  "$docker" cp "$container:/usr/libexec/docker/cli-plugins/docker-compose" "$dest" ||
-    failed="could not copy Compose out of $compose_2_12_image"
-  "$docker" rm "$container" >/dev/null ||
-    failed="${failed:+$failed; }could not remove the container $container of $compose_2_12_image"
-  if [[ -n "$failed" ]]; then
-    printf '%s\n' "$failed" >&2
+# make_test_compose BINARY VERSION WRAPPER [LOG] makes the docker CLI-shaped adapter for BINARY.
+# The old-release cases record the adapter's calls so they cannot pass on the current release.
+make_test_compose() {
+  local binary=$1 version=$2 wrapper=$3 log=${4:-}
+  if [[ "$binary" != /* || ! -x "$binary" || "$("$binary" version --short)" != "$version" ]]; then
+    printf 'expected the declared executable for Compose %s, got %s\n' "$version" "${binary:-no path}" >&2
     return 1
   fi
-  if [[ "$("$dest" version --short)" != 2.12.2 ]]; then
-    printf 'the Compose in %s does not answer 2.12.2\n' "$compose_2_12_image" >&2
-    return 1
-  fi
+  {
+    printf '%s\n' '#!/usr/bin/env bash' \
+      '[[ ${1:-} == compose ]] || { printf "unexpected command outside Compose: %s\n" "$*" >&2; exit 2; }' \
+      'shift'
+    if [[ -n "$log" ]]; then
+      printf 'printf "%%s\\n" "$*" >>%q\n' "$log"
+    fi
+    printf '%s\n' 'unset DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH'
+    printf 'DOCKER_CONFIG=%q DOCKER_HOST=%q exec %q "$@"\n' \
+      "$wrapper.config" "unix://$wrapper.sock" "$binary"
+  } >"$wrapper"
+  chmod +x "$wrapper"
 }

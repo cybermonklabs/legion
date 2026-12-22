@@ -82,7 +82,7 @@ func TestAMergeReadHasOneDatabaseWideSlot(t *testing.T) {
 			}
 		}()
 	}
-	readersDone.Wait()
+	testwait.Returns(t, "the two readers' slot-guarded requests to end", readersDone.Wait)
 	close(failures)
 	for err := range failures {
 		t.Fatalf("a reader's request: %v", err)
