@@ -347,10 +347,11 @@ _ROW_PROGRAMS_ENV = dict(
 # server (LEGION_TEST_NATS_URLS) the two stream cases of controller-start-omp.test.ts need and fail
 # under GITHUB_ACTIONS without. Its inputs leave out the daemon's and Envoy's Go and the rig's
 # programs, so a change to those alone serves it from the cache.
+# Seed the loader cache once before concurrent panes start with their own copies.
 bun_test(
     name = "bun_test_plugin",
     srcs = _PLUGIN_TESTS,
-    before = _LANES_BEFORE + "\n",
+    before = _LANES_BEFORE + "\n" + "bun packages/pi-legion/test/warm-omp-parse-cache.ts packages/pi-envoy/extensions/envoy.ts packages/pi-legion/extensions/legion.ts\n",
     bun_args = ["--parallel=12", "--update-timings"],
     data = _PLUGIN_DATA,
     deadline = 300,
