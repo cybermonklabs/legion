@@ -140,8 +140,6 @@ type Task struct {
 	Needs []string
 	// Attests is the explicit list of attestation target IDs; nil selects the default.
 	Attests []string
-	// UnresolvedAttests holds references that name no task of this plan.
-	UnresolvedAttests []string
 	// ElementNeeds are the `needs` words that name an element of the plan (Plan.Elements), in the
 	// block's order, as FromBlocks leaves them. Legion does not carry out an element, so no task
 	// waits for one, and Validate refuses each one.

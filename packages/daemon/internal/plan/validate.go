@@ -128,17 +128,11 @@ const (
 	elementNeed
 	unresolvedNeed
 	outsideIssueNeed
-	unresolvedAttest
-	unneededAttest
 	undefinedRole
 	longKey
 	joinKey
 	needsItself
 	unattested
-	attesterKey
-	attesterOfDone
-	implementerAttests
-	attestsNonImplementer
 	causes // how many kinds there are
 )
 
@@ -172,17 +166,11 @@ var causeWords = [causes]string{
 	elementNeed:            "needs that name an element",
 	unresolvedNeed:         "needs that name no task of this plan",
 	outsideIssueNeed:       "needs that name another issue",
-	unresolvedAttest:       "attests references that name no task of this plan",
-	unneededAttest:         "attests references that are not in the task's needs",
 	undefinedRole:          "roles that neither the deployment nor the plan defines",
 	longKey:                "keys longer than an agent's name",
 	joinKey:                "keys that two steps of one join name",
 	needsItself:            "sets of tasks that need each other",
 	unattested:             "tasks with a step of the type implementation that no step attests",
-	attesterKey:            "steps whose key is used by an implementation step they attest",
-	attesterOfDone:         "new steps that attest tasks that are done",
-	implementerAttests:     "implementation tasks that name attests",
-	attestsNonImplementer:  "attests references to tasks with no implementation step",
 }
 
 // reasons is the reasons of one refusal of a plan, as Supported and Validate find them: of each
@@ -321,26 +309,6 @@ func Validate(p Plan, d Deployment) []Refusal {
 			found.add(outsideIssueNeed, task.ID, func() string {
 				return fmt.Sprintf("task %s needs %s, which names another issue, %s: "+
 					"a task can need only a task of this plan, and an issue waits for another issue by a blocked_by link between the two, which dispatch issue blocker add makes.", task.ID, quoted(word), quoted(issueOf(word)))
-			})
-		}
-		for _, word := range task.UnresolvedAttests {
-			found.add(unresolvedAttest, task.ID, func() string {
-				return fmt.Sprintf("task %s lists %s in attests, which names no task of this plan.", task.ID, quoted(word))
-			})
-		}
-		var needed map[string]bool
-		if len(task.Attests) > 1 {
-			needed = make(map[string]bool, len(task.Needs))
-			for _, id := range task.Needs {
-				needed[id] = true
-			}
-		}
-		for _, id := range task.Attests {
-			if needed[id] || (needed == nil && slices.Contains(task.Needs, id)) {
-				continue
-			}
-			found.add(unneededAttest, task.ID, func() string {
-				return fmt.Sprintf("task %s lists task %s in attests but does not need it.", task.ID, id)
 			})
 		}
 		refused := map[string]bool{}
@@ -769,7 +737,6 @@ func cycles(tasks []Task) (found [][]string) {
 // components numbers the strongly connected components of the graph in which task i needs each
 // task of needs[i], by Tarjan's algorithm kept on explicit stacks, so a chain of 10,000 needs
 // costs no call stack: component[i] is task i's component, of count in all.
-// An edge between components goes from a higher component number to a lower one.
 func components(needs [][]int) (component []int, count int) {
 	const unvisited = -1
 	// order is the order each task was first reached in, and low the earliest order reached from

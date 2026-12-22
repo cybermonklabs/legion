@@ -726,22 +726,33 @@ func TestARegisteredPlanStoresItsNeedsAsTaskIds(t *testing.T) {
 
 func TestRegisterPlanStoresAndUsesOnlySelectedAttestationTargets(t *testing.T) {
 	for _, tc := range []struct {
-		name, attribute string
-		targets         []string
-		explicit        []string
+		name      string
+		steps     string
+		attribute *string
+		targets   [][]string
+		explicit  []string
 	}{
-		{name: "explicit", attribute: childRef("a") + "@v2 a", targets: []string{"a"}, explicit: []string{"a"}},
-		{name: "absent", targets: []string{"a", "b"}},
+		{name: "explicit", attribute: new(childRef("a") + "@v2 a"), targets: [][]string{{"a"}, {"a"}}, explicit: []string{"a"}},
+		{name: "absent", targets: [][]string{{"a", "b"}, {"a", "b"}}},
+		{name: "empty", attribute: new(""), targets: [][]string{{}, {}}, explicit: []string{}},
+		{name: "missing entry", attribute: new("missing a"), targets: [][]string{{"a"}, {"a"}}, explicit: []string{"a"}},
+		{name: "foreign document", attribute: new("dispatch://LEGION-209/spec#b-a"), targets: [][]string{{}, {}}, explicit: []string{}},
+		{name: "not a need", attribute: new("c a"), targets: [][]string{{"a"}, {"a"}}, explicit: []string{"c", "a"}},
+		{name: "implements", steps: "implementer tester", attribute: new("a"), targets: [][]string{nil, {"integration"}}, explicit: []string{"a"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newPlanWorld(t, true)
 			w.givesWithSlug()
-			integration := needing(taskBlock("integration", "tester reviewer"), childRef("a")+" "+childRef("b"))
-			if tc.attribute != "" {
-				integration.Attributes["attests"] = tc.attribute
+			steps := tc.steps
+			if steps == "" {
+				steps = "tester reviewer"
+			}
+			integration := needing(taskBlock("integration", steps), childRef("a")+" "+childRef("b"))
+			if tc.attribute != nil {
+				integration.Attributes["attests"] = *tc.attribute
 			}
 			w.h.handoffs.givePlan(childDoc, 1, taskBlock("a", "implementer reviewer"),
-				taskBlock("b", "implementer reviewer"), integration)
+				needing(taskBlock("b", "implementer reviewer"), "c"), taskBlock("c", "implementer reviewer"), integration)
 			answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1)
 			if answer.Code != http.StatusOK {
 				t.Fatalf("register plan = %d: %s", answer.Code, answer.Body)
@@ -772,9 +783,9 @@ func TestRegisterPlanStoresAndUsesOnlySelectedAttestationTargets(t *testing.T) {
 			if at < 0 || !reflect.DeepEqual(coreState.Tasks[at].AttestationTargets, tc.explicit) {
 				t.Errorf("workflow core did not load %q as explicit targets: %+v", tc.explicit, coreState.Tasks)
 			}
-			for _, position := range []int{1, 2} {
-				if got := p.AttestedInputs("integration", position); !slices.Equal(got, tc.targets) {
-					t.Errorf("step %d attests %q, want %q", position, got, tc.targets)
+			for i, want := range tc.targets {
+				if got := p.AttestedInputs("integration", i+1); !slices.Equal(got, want) {
+					t.Errorf("step %d attests %q, want %q", i+1, got, want)
 				}
 			}
 			var response PlanRegisterResponse
@@ -792,31 +803,6 @@ func TestRegisterPlanStoresAndUsesOnlySelectedAttestationTargets(t *testing.T) {
 	}
 }
 
-func TestRegisterPlanRefusesInvalidExplicitAttestationTargets(t *testing.T) {
-	for _, tc := range []struct {
-		name, steps, target, cause string
-	}{
-		{name: "unknown", steps: "tester", target: "missing", cause: "names no task of this plan"},
-		{name: "not needed", steps: "tester", target: "c", cause: "does not need"},
-		{name: "wrong document", steps: "tester", target: "dispatch://LEGION-209/spec#b-a", cause: "names no task of this plan"},
-		{name: "implements", steps: "implementer tester", target: "a", cause: "attests its own work"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			w := newPlanWorld(t, true)
-			w.givesWithSlug()
-			integration := needing(taskBlock("integration", tc.steps), "a b")
-			integration.Attributes["attests"] = tc.target
-			w.h.handoffs.givePlan(childDoc, 1, taskBlock("a", "implementer reviewer"),
-				needing(taskBlock("b", "implementer reviewer"), "c"), taskBlock("c", "implementer reviewer"), integration)
-			answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1)
-			requireAttestationRefusal(t, answer, "integration", tc.target, tc.cause)
-			if versions := w.versionsOf(t, 1); len(versions) != 0 {
-				t.Errorf("the refused plan recorded versions %+v", versions)
-			}
-		})
-	}
-}
-
 func TestRegisterPlanRefusesToAttestANonImplementingDependency(t *testing.T) {
 	w := newPlanWorld(t, true)
 	w.givesWithSlug()
@@ -829,6 +815,27 @@ func TestRegisterPlanRefusesToAttestANonImplementingDependency(t *testing.T) {
 	requireAttestationRefusal(t, answer, "review", "task b", "has no implementation step", "Remove b from attests")
 	if versions := w.versionsOf(t, 1); len(versions) != 0 {
 		t.Errorf("the refused plan recorded versions %+v", versions)
+	}
+}
+
+func TestRegisterPlanChecksOnlyTargetsTheTaskWouldAttest(t *testing.T) {
+	for _, tc := range []struct{ name, steps, needs string }{
+		{"not a direct need", "reviewer", "through"},
+		{"no attesting step", "planner", "b through"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newPlanWorld(t, true)
+			w.givesWithSlug()
+			a := taskBlock("a", "implementer reviewer")
+			b := needing(taskBlock("b", "tester"), "a")
+			through := needing(taskBlock("through", "planner"), "b")
+			last := needing(taskBlock("last", tc.steps), tc.needs)
+			last.Attributes["attests"] = "b"
+			w.h.handoffs.givePlan(childDoc, 1, a, b, through, last)
+			if answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1); answer.Code != http.StatusOK {
+				t.Fatalf("register plan = %d: %s", answer.Code, answer.Body)
+			}
+		})
 	}
 }
 
@@ -875,7 +882,7 @@ func TestRegisterPlanRefusesToRemoveTheImplementationAnOngoingStepAttests(t *tes
 	}
 }
 
-func TestRegisterPlanDoesNotSilentlyIgnoreAttestsInAStartedRun(t *testing.T) {
+func TestRegisterPlanStoresAttestsWithoutChangingItsStartedRunMode(t *testing.T) {
 	for _, mode := range []string{"legacy", "legacy without a run row", "current"} {
 		t.Run(mode, func(t *testing.T) {
 			legacy := mode != "current"
@@ -921,81 +928,34 @@ func TestRegisterPlanDoesNotSilentlyIgnoreAttestsInAStartedRun(t *testing.T) {
 			}
 			precheck.Attributes["attests"] = "b"
 			integration.Attributes["attests"] = "a"
+			a.Attributes["attests"] = "b"
 			w.h.handoffs.givePlan(childDoc, 2, a, b, precheck, integration)
 			answer := registerPlan(w.h, grant, "LEGION-209", childDoc, 2)
-			if legacy {
-				if answer.Code != http.StatusConflict {
-					t.Fatalf("register later plan = %d, want 409: %s", answer.Code, answer.Body)
-				}
-				var refusal PlanRefusal
-				decodeInto(t, answer, &refusal)
-				want := []string{"precheck", "integration"}
-				if refusal.Code != "PLAN_REFUSED" || len(refusal.Reasons) != len(want) {
-					t.Fatalf("register later plan refused with %s and reasons %+v, want PLAN_REFUSED naming %v in plan order", refusal.Code, refusal.Reasons, want)
-				}
-				for i, task := range want {
-					reason := refusal.Reasons[i]
-					if reason.Task != task || !strings.Contains(reason.Reason, "task "+task+" names attests") ||
-						!strings.Contains(reason.Reason, "run started without task attestations") ||
-						!strings.Contains(reason.Reason, "Remove attests from the plan. Give the revised version.") {
-						t.Errorf("reason %d must name %s and say to give the plan without attests: %+v", i+1, task, reason)
-					}
-				}
-				if versions := w.versionsOf(t, 1); len(versions) != 1 {
-					t.Errorf("the refused plan recorded versions %+v", versions)
-				}
-				return
-			}
 			if answer.Code != http.StatusOK {
 				t.Fatalf("register later plan = %d: %s", answer.Code, answer.Body)
 			}
 			after := read()
-			if got := after.AttestedInputs("precheck", 1); !slices.Equal(got, []string{"b"}) {
-				t.Errorf("later plan's precheck task attests %q, want [b]", got)
+			if after.TaskAttestations != before.TaskAttestations {
+				t.Fatal("giving a plan version changed the run's attestation mode")
 			}
-			if got := after.AttestedInputs("integration", 1); !slices.Equal(got, []string{"a"}) {
-				t.Errorf("later plan's integration task attests %q, want [a]", got)
+			for _, tc := range []struct{ task, target string }{{"precheck", "b"}, {"integration", "a"}} {
+				row, ok := after.TaskOf(tc.task)
+				want := []string{tc.target}
+				if !ok || !slices.Equal(row.Attests, want) {
+					t.Errorf("later plan's %s stored %q, want %q", tc.task, row.Attests, want)
+				}
+				if legacy {
+					want = nil
+				}
+				if got := after.AttestedInputs(tc.task, 1); !slices.Equal(got, want) {
+					t.Errorf("later plan's %s attests %q, want %q", tc.task, got, want)
+				}
+			}
+			implementing, _ := after.TaskOf("a")
+			if !slices.Equal(implementing.Attests, []string{"b"}) {
+				t.Errorf("the running implementer's plan row stored %q, want [b]", implementing.Attests)
 			}
 		})
-	}
-}
-
-func TestRegisterPlanRefusesAnImplementationTaskExcludedByExplicitAttests(t *testing.T) {
-	w := newPlanWorld(t, true)
-	w.givesWithSlug()
-	integration := needing(taskBlock("integration", "tester"), "a b")
-	integration.Attributes["attests"] = "a"
-	w.h.handoffs.givePlan(childDoc, 1, taskBlock("a", "implementer"), taskBlock("b", "implementer"), integration)
-	answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1)
-	requireAttestationRefusal(t, answer, "b", "task b has no step that attests its work")
-	if versions := w.versionsOf(t, 1); len(versions) != 0 {
-		t.Errorf("the refused plan recorded versions %+v", versions)
-	}
-}
-
-func TestRegisterPlanRefusesTheCycleBetweenTwoExplicitAttesters(t *testing.T) {
-	w := newPlanWorld(t, true)
-	w.givesWithSlug()
-	a, b := taskBlock("a", "implementer"), taskBlock("b", "implementer")
-	a.Attributes["merges"], b.Attributes["merges"] = "true", "true"
-	ta, tb := needing(taskBlock("ta", "tester"), "a b"), needing(taskBlock("tb", "tester"), "a b")
-	ta.Attributes["attests"], tb.Attributes["attests"] = "a", "b"
-	w.h.handoffs.givePlan(childDoc, 1, a, b, ta, tb)
-	answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1)
-	if answer.Code == http.StatusConflict {
-		var refusal PlanRefusal
-		if err := json.Unmarshal(answer.Body.Bytes(), &refusal); err != nil {
-			t.Fatal(err)
-		}
-		if slices.ContainsFunc(refusal.Reasons, func(reason PlanReason) bool {
-			return strings.Contains(reason.Reason, "this release merges one task of an issue")
-		}) {
-			t.Skip("the single-merge limit must be lifted before this plan can reach the wait-cycle check")
-		}
-	}
-	requireAttestationRefusal(t, answer, "a", "waits of the plan form a cycle", "task a", "task b", "task ta", "task tb")
-	if versions := w.versionsOf(t, 1); len(versions) != 0 {
-		t.Errorf("the refused plan recorded versions %+v", versions)
 	}
 }
 

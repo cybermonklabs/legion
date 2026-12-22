@@ -98,14 +98,15 @@ func (e *Engine) groupOf(ctx context.Context, tx pgx.Tx, issue string) (record.A
 	return experiment.GroupOf(rows[issue]), nil
 }
 
-// takesNoPlan says whether the issue's group always runs the project's default steps rather
-// than an owner's plan. Its owner can still edit the text of the task default (versionRefusal).
+// takesNoPlan says whether group, an issue's row of groupOf, sets how the issue is done: the arm
+// runs the project's default steps, and the issue takes from its owner no plan but a version that
+// changes nothing but the text of its running task default (versionRefusal). It is the one answer
+// the three readers of the group read — the first step (planFirstStep), register_plan (planGiven)
+// and stop_task (taskStopped) —
+// and it holds only the word this release carries out: the loader refuses `owner-alone`
+// (config's readVariants), so no draw of this release writes it.
 func takesNoPlan(group record.Assignment) bool {
 	return config.PlanGroup(group.Plan) == config.PlanGroupDefault
-}
-
-func ownerAlone(group record.Assignment) bool {
-	return config.PlanGroup(group.Plan) == config.PlanGroupOwnerAlone
 }
 
 // planFirstStep settles the plan the first step of issue's run walks, in the transaction that

@@ -314,9 +314,10 @@ func TestAGateMoveTellsASharedKeyedClaimOnce(t *testing.T) {
 	})
 }
 
-// Each step of a shared key runs on its role's claim and keeps design news on that claim's record.
-// Seed `implementer:a tester:a reviewer`: register_plan refuses the tester's shared key.
-// Key a is named implementer, and the tree's gate stands approved at version 3. The implementer's entry writes
+// One key on two roles runs each of its steps on the claim of that step's role, and the entry of
+// each keeps its worker's design news on the record of that claim's name, for that claim's
+// session. The owner's plan `implementer:a tester:a reviewer` names key a implementer, the role of
+// its first step, and the tree's gate stands approved at version 3. The implementer's entry writes
 // the record implementer for the session of the implementer's claim; the implementer's completion
 // starts the tester on the tester's claim, whose entry writes the record tester for that claim's
 // session, from the implementer's before it, and leaves the implementer's record to the
@@ -327,6 +328,7 @@ func TestOneKeyOnTwoRolesKeepsEachStepsNewsOnTheRecordOfItsOwnClaim(t *testing.T
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
+	apply := applyFacts(t, pool, engine)
 	root := stepRoot(t, pool, phase.Admitted)
 	key, gen := root.Key, root.Generation
 	seedGate(t, pool, record.DesignGate{Issue: key, ArtifactID: gateDoc, LatestVersion: 3, ApprovedVersion: new(3), EverOpened: true})
@@ -337,7 +339,7 @@ func TestOneKeyOnTwoRolesKeepsEachStepsNewsOnTheRecordOfItsOwnClaim(t *testing.T
 	for _, c := range claims {
 		seedClaimSession(t, pool, seedPhaseWorker(t, pool, key, c.role, ""), c.session)
 	}
-	seedStepsPlan(t, pool, key, gen, "implementer:a", "tester:a", "reviewer")
+	mustTake(t, "the owner's plan", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget.", "implementer:a", "tester:a", "reviewer"))))
 	if got := storedAgentNames(t, planStandingOf(t, pool, engine, key, gen).plan, "a"); !slices.Equal(got, []claim.Agent{"implementer", "implementer", "reviewer"}) {
 		t.Fatalf("premise: the agents of the plan are named %q, want key a named implementer at steps 1 and 2", got)
 	}

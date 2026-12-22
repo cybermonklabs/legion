@@ -222,13 +222,13 @@ func resolveTaskReferences(p Plan, document string) Plan {
 	issue := issueOf(document)
 	tasks := make([]Task, len(p.Tasks))
 	for i, task := range p.Tasks {
-		task.Needs, task.Unresolved, task.OutsideIssue = resolved(task.Needs, ids, document, issue)
+		task.Needs, task.Unresolved, task.OutsideIssue = resolved(task.Needs, ids, document, issue, true)
 		if task.Attests != nil {
-			targets, unresolved, outside := resolved(task.Attests, ids, document, issue)
+			targets, _, _ := resolved(task.Attests, ids, document, issue, false)
 			if targets == nil {
 				targets = []string{}
 			}
-			task.Attests, task.UnresolvedAttests = targets, append(unresolved, outside...)
+			task.Attests = targets
 		}
 		tasks[i] = task
 	}
@@ -248,32 +248,28 @@ func idInDocument(word, document string) string {
 	return neededID(word)
 }
 
-// resolved is one task's `needs` words as the ids of the tasks of ids they name, read against
-// document (idInDocument), the words that name none, and the references into an issue other than
-// issue, document's own (issueOf), each kept once in the block's order. Each word is looked up in a
-// set of what is kept already, so the read takes time linear in the words, where a scan of the
-// kept list for each word would be quadratic in the words of one block, and one `needs` attribute
-// within Dispatch's document limit holds hundreds of thousands of words.
-// TestEachNeedOfAPlanIsReadInLinearTime holds the read to its thread's CPU time, since no count
-// kept here would see a scan. A word is a reference into another issue or it is not, so one set
-// holds the words kept in either list.
-func resolved(words []string, ids map[string]bool, document, issue string) (needs, unresolved, outside []string) {
+// resolved keeps the task IDs the words name in document, in order and without repeats.
+// For needs it also reports unknown words, separating references to a different issue.
+// The sets keep the work linear in the number of words even for a large attribute.
+func resolved(words []string, ids map[string]bool, document, issue string, reportUnknown bool) (needs, unresolved, outside []string) {
 	if len(words) == 0 {
 		return nil, nil, nil
 	}
 	needed, left := map[string]bool{}, map[string]bool{}
 	for _, word := range words {
-		if other := issueOf(word); other != "" && other != issue {
-			if !left[word] {
-				left[word] = true
-				outside = append(outside, word)
+		if reportUnknown {
+			if other := issueOf(word); other != "" && other != issue {
+				if !left[word] {
+					left[word] = true
+					outside = append(outside, word)
+				}
+				continue
 			}
-			continue
 		}
 		id := idInDocument(word, document)
 		switch {
 		case !ids[id]:
-			if !left[word] {
+			if reportUnknown && !left[word] {
 				left[word] = true
 				unresolved = append(unresolved, word)
 			}
@@ -460,7 +456,6 @@ func sameBesideText(a, b Task) bool {
 	return a.PartOf == b.PartOf && sameParent(a.ParentRef, b.ParentRef) && a.IssueRef == b.IssueRef && a.Owner == b.Owner && a.Merges == b.Merges &&
 		slices.Equal(a.Needs, b.Needs) && slices.Equal(a.ElementNeeds, b.ElementNeeds) &&
 		(a.Attests == nil) == (b.Attests == nil) && slices.Equal(a.Attests, b.Attests) &&
-		slices.Equal(a.UnresolvedAttests, b.UnresolvedAttests) &&
 		slices.Equal(a.OutsideIssue, b.OutsideIssue) && slices.Equal(a.Unresolved, b.Unresolved) && slices.Equal(a.Steps, b.Steps)
 }
 

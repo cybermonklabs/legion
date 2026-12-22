@@ -42,8 +42,8 @@ func TestARegisteredVersionThatWouldRenameAKeyTakesItAndNumbersTheOtherAgent(t *
 	}).Handler
 	seedIssueAt(t, h, "LEGION-208", phase.Admitted)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	statuses.givePlan(planDoc, 1, taskBlock("a", "implementer:a planner:a reviewer"))
-	statuses.givePlan(planDoc, 2, taskBlock("a", "implementer planner:a reviewer"))
+	statuses.givePlan(planDoc, 1, taskBlock("a", "implementer:a tester:a reviewer"))
+	statuses.givePlan(planDoc, 2, taskBlock("a", "implementer tester:a reviewer"))
 
 	if recorder := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1); recorder.Code != http.StatusOK {
 		t.Fatalf("register version 1 = %d %s, want 200", recorder.Code, recorder.Body)

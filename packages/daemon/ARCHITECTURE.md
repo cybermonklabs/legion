@@ -89,24 +89,16 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   It may hold several tasks, but one task needs every other task, directly or through the tasks it needs, and only that task's work merges.
   Legion refuses a task that names an owner or is a part of another task, so it starts no sub-owner.
   A tester, reviewer or acceptance step reads a pull request, so in a task with an implementer it comes after the implementer's step, whose pull request it reads.
-  A task with no implementer must need other tasks and have no step of the type implementation.
-  Legion opens the pull request of an integration task, whose testing and review steps attest the implementation tasks selected by `attests`, or the implementation inputs from `needs` when the selection is absent.
-  Acceptance never attests.
-  The engine moves a task to done once every step that attests it passed.
-  Where no step attests the task, that condition holds at once.
-  The workflow refuses a new or newly unattested implementation task when it records a version, against the plan in force under the fact lock, and takes one the plan in force holds unchanged, logging each (`compareVersion`, `plan.Unattested`, `plan.UnattestedSince`, events `plan_refused_unattested` and `plan_would_refuse`).
-  Under the fact lock, the workflow refuses an attester that shares an implementation key with work it attests, unless the version can change neither task and the attester already attested that work.
-  A version also cannot give an existing attester a done input it did not attest before.
-  These refusals leave the plan in force and start no steps.
-  They do not apply to Legion's generated plan in the owner-alone experiment group.
-  Configuration loading applies the key refusal to `default_steps` before any plan can run those steps.
-  The engine and these checks judge which step attests by one rule, `plan.StepAttests`.
+  A task with no implementer must need other tasks and have no implementation step; Legion opens its pull request from the joined work.
+  Each task with a step of the type implementation needs a step that attests its work, a testing or review step but acceptance after its last implementation step, or such a step of a task with none of that type that needs it: the engine moves a task to done once every step that attests it passed, which holds nothing where no step attests it, so the workflow refuses a new or newly unattested task when it records a version, against the plan in force under the fact lock, and takes one the plan in force holds unchanged, logging each (`compareVersion`, `plan.Unattested`, `plan.UnattestedSince`, events `plan_refused_unattested` and `plan_would_refuse`).
+  The engine's attestation and that check judge which step attests by one rule, `plan.StepAttests`.
 
 - The tasks of an issue each keep their own state, and independent tasks run at the same time, each in a working copy of its own; the issue's phase sums up where its tasks stand rather than naming one task its only work.
   A task that needs others joins their work before its first step starts.
-  A dependency's own last step can pass before the task is done.
-  Integration steps record evidence for their attestation targets, even if their branch contains other dependencies.
-  A failed attestation sends back only the attested inputs it names, and the integration task joins their corrected work again.
+  An input's pass of its own last step lets that start happen but does not make the input done.
+  In a task with no implementation step, testing and review steps record evidence for the direct needs selected by `attests`, or the implementation inputs found through `needs` when `attests` is absent.
+  A failed attestation sends back only the inputs it names, then the attester joins their corrected work again.
+  A task with implementation steps attests only its own work.
 
 - A task's branch is given under a lock on its generation's task rows: the first task to start takes the issue's branch, and each other task a branch named for its slug.
   GitHub keeps a branch and its commits after its task is stopped and removed from the plan, so a generation never gives one name twice.

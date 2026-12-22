@@ -53,27 +53,6 @@ func TestTheDefaultStepsStaySerialUntilJoinsAreEnabled(t *testing.T) {
 	}
 }
 
-func TestDefaultStepsRefuseAnAttesterWithTheImplementersKey(t *testing.T) {
-	t.Parallel()
-	for _, key := range []string{"maker", "reader"} {
-		t.Run(key, func(t *testing.T) {
-			_, err := Load(writeConfigFile(t, defaultStepsFile(
-				"{default_steps: [implementer:maker, tester:"+key+", reviewer, acceptance:owner]}")), noEnv)
-			if key == "reader" {
-				if err != nil {
-					t.Fatal(err)
-				}
-				return
-			}
-			for _, word := range []string{"projects.ACME.default_steps", "task default", "step 2", "tester:maker", "key"} {
-				if err == nil || !strings.Contains(err.Error(), word) {
-					t.Errorf("Load = %v, want a refusal naming %q", err, word)
-				}
-			}
-		})
-	}
-}
-
 // `default_steps` is read with the plan's grammar and held to the checks a plan of one task with
 // those steps passes, so the steps a task with none runs are steps Legion carries out. Each
 // refusal names the key, then gives each reason of each check, in the plan's own words; an entry

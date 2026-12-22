@@ -258,9 +258,9 @@ def ReadmittedFresh (s s' : State) : Prop :=
     s'.lastEffect = s.lastEffect ∧ s'.childrenWaitedAt = s.childrenWaitedAt ∧ s'.applied = s.applied ∧
     s'.runningAgentsKnown = s.runningAgentsKnown
 
-/-- The first step's write of a run's plan where its generation holds none (`workflow/plan.go:163-189`
-`takeFirstPlan`, from `planFirstStep` `:114-145`, from `gateOpened` `workflow/engine_phase_start.go:415-418`): the owner's
-newest plan of another generation, carried without `carried` (`plan.go:183-186`;
+/-- The first step's write of a run's plan where its generation holds none (`workflow/plan.go:158-190`
+`takeFirstPlan`, from `planFirstStep` `:115-146`, from `gateOpened` `workflow/engine_phase_start.go:415-418`, at
+#10082's head 0d2156a2): the owner's newest plan of another generation, carried without `carried` (`plan.go:184-187`;
 `record/plan.go:1554-1556`: each task waiting, its runtime state cleared), or the project's default steps
 (`plan.go:166-183`, `defaultRows`). The loader reads each task running at place 0 waiting for nothing
 (`corerun/workflowcore/line.go:203-224`, `place` `:78-90`), its agent held by no children (`load.go:96-98`), its id,

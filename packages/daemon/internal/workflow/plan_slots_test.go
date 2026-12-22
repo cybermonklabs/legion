@@ -173,8 +173,8 @@ func TestAWorkflowStartOfASharedKeysOtherRoleHasAnInventoriedSlot(t *testing.T) 
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	given := ownersPlan(t, root.Key, root.Generation, 1,
-		givenTask(t, "Build and probe.", "implementer:a", "prober:a", "reviewer"))
-	given.Plan.Roles = []plan.PlanRole{{Name: "prober", Type: plan.TypeDesign, Prompt: "Probe the design."}}
+		givenTask(t, "Build and probe.", "implementer:a", "prober:a"))
+	given.Plan.Roles = []plan.PlanRole{{Name: "prober", Type: plan.TypeTesting, Prompt: "Probe."}}
 	mustTake(t, "the shared-key plan", applyFacts(t, pool, engine)(planID(root.Key, root.Generation, 1), given))
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	reportsAtEntry(t, pool, engine, "impl-1", root.Key, root.Generation, claim.RoleImplementer, "", stepCommitW, 0)
@@ -193,7 +193,7 @@ func TestAWorkflowStartOfASharedKeysOtherRoleHasAnInventoriedSlot(t *testing.T) 
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	want := map[claim.Agent]claim.Role{"implementer": claim.RoleImplementer, "prober": "prober", "reviewer": claim.RoleReviewer}
+	want := map[claim.Agent]claim.Role{"implementer": claim.RoleImplementer, "prober": "prober"}
 	if got, err := st.PlanAgents(t.Context(), "legion", root.Key); err != nil || !maps.Equal(got, want) {
 		t.Fatalf("the production inventory of the workflow's plan = %v, %v, want %v", got, err, want)
 	}
@@ -231,12 +231,11 @@ func TestDefaultingWorkflowRolesKeepsConfiguredPlanValidation(t *testing.T) {
 		{name: "tmux keeps the shared role grammar", role: "probe-",
 			deployment: plan.Deployment{GHDirBesideFiles: true}},
 		{name: "a fresh cross-role key cannot hide the reviewer directory", role: "reviewer",
-			steps:      []string{"implementer", "tester:k", "reviewer:k", "reviewer-gh"},
+			steps:      []string{"implementer:k", "reviewer:k", "reviewer-gh"},
 			deployment: besideReviewer, refuse: true},
 		{name: "a noncolliding cross-role key leaves unused configured pairs alone", role: "tester",
-			steps: []string{"implementer", "tester:k", "reviewer-gh"}, deployment: besideReviewer,
-			heldName: "implementer", heldKey: "k",
-			wantNames: []claim.Agent{"implementer-2", "implementer", "reviewer-gh"}, wantClaim: "tester"},
+			steps: []string{"implementer:k", "tester:k", "reviewer-gh"}, deployment: besideReviewer,
+			wantNames: []claim.Agent{"implementer", "implementer", "reviewer-gh"}, wantClaim: "tester"},
 		{name: "a numbered reviewer does not use the canonical reviewer slot", role: "reviewer",
 			steps: []string{"implementer", "reviewer:k", "reviewer-gh"}, deployment: besideReviewer,
 			heldName: "reviewer", heldKey: "j", keep: true,
