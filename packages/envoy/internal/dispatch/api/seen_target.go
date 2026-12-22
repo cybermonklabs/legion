@@ -31,11 +31,13 @@ import (
 //
 // It sits just inside the prefix layer, so the name it resolves is the whole one the handler reads,
 // and outside every other layer, so the approve-only gate's read and the project check see the mark
-// too. It reads the caller's viewer first (requestViewer, once for the request), and nothing more
-// for a viewer that sees every row (viewerSeesEveryRow). A credential that does not resolve, a name
-// no row holds and a row the caller sees pass unmarked, to be answered as they were. The row is
-// read as it stands now (asof.WithoutCut), whatever cut the request reads at, since nothing moves
-// an ask or an issue between projects, and a failed read is a 500.
+// too. It reads the caller's viewer first, as the hidden-row check reads it (hiddenRowViewer): the
+// credential's projects, once for the request, and an approve-only token's person's, so the
+// approval requests of a private project its person reads stay its to answer. It reads nothing
+// more for a viewer that sees every row (viewerSeesEveryRow). A credential that does not resolve, a
+// name no row holds and a row the caller sees pass unmarked, to be answered as they were. The row
+// is read as it stands now (asof.WithoutCut), whatever cut the request reads at, since nothing
+// moves an ask or an issue between projects, and a failed read is a 500.
 func (s *server) withinSeenTarget(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	target, hidden := s.seenTargetOf(route, handler)
 	if target == seenNothing {
@@ -49,7 +51,7 @@ func (s *server) withinSeenTarget(route apiRoute, handler http.HandlerFunc) http
 			return
 		}
 		r = requestWithViewer(r, caller)
-		viewer, err := s.requestViewer(r.Context())
+		viewer, err := s.hiddenRowViewer(r, caller)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
