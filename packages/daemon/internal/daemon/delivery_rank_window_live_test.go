@@ -320,6 +320,7 @@ type rankWindowStack struct {
 type rankWindowPull struct {
 	Number                        int
 	Head, HeadRef, BaseRef, Title string
+	Body                          string
 	Stack                         *rankWindowStack
 	ApprovedAt                    time.Time
 	ChangesRequestedAt            time.Time
@@ -328,11 +329,13 @@ type rankWindowPull struct {
 // open puts pull request number of issue at head on the fake GitHub, its head branch
 // legion/<issue> into baseRef, approved at head by an account that can write to the repository,
 // with its required check passed at head in the listener's CI record. The title names the issue,
-// as a Legion pull request's does, which is how Dispatch's attribution links it.
+// which is how Dispatch's attribution links it, and the body names it on a standalone
+// `Dispatch: <issue>` line, which is how the merge bot and its window find the issue of a pull
+// request no issue links; a Legion pull request names its issue both ways.
 func (w *rankWindow) open(number int, issue scratchIssue, head, baseRef string, stack *rankWindowStack) rankWindowPull {
 	w.t.Helper()
 	pull := rankWindowPull{Number: number, Head: head, HeadRef: "legion/" + issue.Key, BaseRef: baseRef,
-		Title: issue.Key + ": the change of " + issue.Key, Stack: stack, ApprovedAt: time.Now().UTC()}
+		Title: issue.Key + ": the change of " + issue.Key, Body: "Dispatch: " + issue.Key, Stack: stack, ApprovedAt: time.Now().UTC()}
 	w.github.put(pull)
 	w.passed(number, head)
 	w.board.note("opened #%d of %s at %s, %s into %s, approved and %s passed at its head", number, issue.Key, head[:7], pull.HeadRef, baseRef, rankWindowRequired)
@@ -711,7 +714,7 @@ func (g *rankWindowGitHub) pull(w http.ResponseWriter, rest string) {
 		g.encode(w, http.StatusOK, []any{})
 	default:
 		g.encode(w, http.StatusOK, map[string]any{
-			"number": n, "title": p.Title, "body": "", "html_url": fmt.Sprintf("https://github.com/%s/pull/%d", g.repo, n),
+			"number": n, "title": p.Title, "body": p.Body, "html_url": fmt.Sprintf("https://github.com/%s/pull/%d", g.repo, n),
 			"state": "open", "merged": false, "updated_at": p.ApprovedAt.Format(time.RFC3339),
 			"head": map[string]any{"ref": p.HeadRef, "sha": p.Head, "repo": map[string]any{"full_name": g.repo}},
 			"base": map[string]any{"ref": p.BaseRef, "repo": map[string]any{"full_name": g.repo}},

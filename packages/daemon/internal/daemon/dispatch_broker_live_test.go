@@ -1967,7 +1967,9 @@ func daemonPlan() dispatch.PlanWrite {
 // each run of the script, the first write of its run (daemonStep); PutStepRating rates that same
 // record, a retro's, PutStepExperiment writes its issue's experiment and variant onto it,
 // PutStepCommits writes onto it the commits its run started and ended at, rigCommit both, and
-// PutPlan writes a fresh default plan of the run. PutProjectController publishes P's controller
+// PutPlan writes a fresh default plan of the run.
+// PutAttestation writes a pass of that plan's tester, its task's third step, on the task at
+// rigCommit under that step record's id. PutProjectController publishes P's controller
 // as the daemon's boot with none registered publishes it, no session at revision 0
 // (TestBrokerDaemonPublishesProjectController); Dispatch refuses the same clear from a credential
 // that is neither its project's daemon's nor a person's. SetAcceptanceStatus is sign_off's
@@ -2081,6 +2083,10 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		return client.PutStepCommits(ctx, issueKey, stepID, step, dispatch.StepCommits{StartCommit: rigCommit, EndCommit: rigCommit})
 	})
 	call("PutPlan", false, func() error { return client.PutPlan(ctx, issueKey, uuid.NewString(), daemonPlan()) })
+	call("PutAttestation", false, func() error {
+		return client.PutAttestation(ctx, issueKey, dispatch.AttestationKey{Generation: 1, Task: "default", Attester: "default", Place: 3},
+			dispatch.AttestationWrite{Step: stepID, Entry: 1, Attempt: 1, SourceHead: rigCommit, ReadHead: rigCommit, Verdict: "pass"})
+	})
 	call("ReleaseClaim", false, func() error { return client.ReleaseClaim(ctx, issueKey) })
 	call("IssueRow", true, readIssue)
 	call("SetAcceptanceStatus", false, func() error {
@@ -2241,9 +2247,10 @@ func holdsReply(replies []dispatch.Comment, session, text string) error {
 // session other-project-worker. A token that names one project writes another project's objects
 // (INFRA-4799's R8), so each write of the control on P's objects is accepted, but for the records
 // only a Legion daemon's session writes: the daemon's script's step record, its rating, its
-// experiment, its commits and its plan are refused 403 STEP_WRITER, and its role holders 403
-// ROLE_HOLDER_FORBIDDEN, because other-project-worker is no daemon's session; its clear of P's
-// controller is refused 403 ROLE_HOLDER_FORBIDDEN, because only P's daemon or a person clears it;
+// experiment, its commits, its plan and its attestation are refused 403 STEP_WRITER, and its
+// role holders 403 ROLE_HOLDER_FORBIDDEN, because other-project-worker is no daemon's session;
+// its clear of P's controller is refused 403 ROLE_HOLDER_FORBIDDEN, because only P's daemon or a
+// person clears it;
 // its join and end of P's outage are refused 403 PROJECT_SCOPE, because P's /api/v2 outage route
 // takes a token of P alone; its step handoff, which names a step's session, is refused 403
 // HANDOFF_FORBIDDEN, because only the daemon of the issue's own project writes one; and its four
@@ -2354,7 +2361,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	scoped.ok, scoped.outcome = intoP.OK, intoP.outcome()
 
 	report := r.report("K4: a role writes every kind with its own token")
-	report.say("Every write on %s, the issue of %s the role %s's session addresses, on %s, the daemon's issue of %s, and the role's three writes on %s, an issue of %s. The role is a registered session of an ExchangeRolesAccount pod of %s; the daemon's identity is the rig's DaemonExchangeAccount; the control's is OtherProjectAccount, whose entry fixes the session %s of %s, which writes the objects of %s as a credential that names no project does, but for the six records only a Legion daemon's session writes, the clear of %s's controller, which only %s's daemon or a person makes, and the four replies the daemon's script makes as %s, a session its token does not prove. A row whose names column says no issue is one this control cannot tell apart.", r.pIssue, rigP, role.session, r.pDaemon, rigP, r.qIssue, rigQ, rigP, other.session, rigQ, rigP, rigP, rigP, daemon.replier)
+	report.say("Every write on %s, the issue of %s the role %s's session addresses, on %s, the daemon's issue of %s, and the role's three writes on %s, an issue of %s. The role is a registered session of an ExchangeRolesAccount pod of %s; the daemon's identity is the rig's DaemonExchangeAccount; the control's is OtherProjectAccount, whose entry fixes the session %s of %s, which writes the objects of %s as a credential that names no project does, but for the seven records only a Legion daemon's session writes, the clear of %s's controller, which only %s's daemon or a person makes, and the four replies the daemon's script makes as %s, a session its token does not prove. A row whose names column says no issue is one this control cannot tell apart.", r.pIssue, rigP, role.session, r.pDaemon, rigP, r.qIssue, rigQ, rigP, other.session, rigQ, rigP, rigP, rigP, daemon.replier)
 	report.say("The rank-cue reads use the daemon's broker credential: ProjectEvent reads %s's real project.updated, event %d; IssueEvent on %s reads the foreign issue's event %d. Both fixtures were written by the privileged setup.", rigP, projectEvent, r.qIssue, foreignEvents[0].ID)
 	report.say("The daemon's script replies as %s, the session its broker token proves: to attempt %d of the person's message %s to the role %s on %s and to attempt %d of the mention of that role in the person's comment %s there, each of which Dispatch recorded for that session, since the rig's listener names it the role's holder; in that comment's thread; and on the thread of the plugin's ask %s.", daemon.replier, daemon.messageAttempt, daemon.message, rigDaemonRole, r.pDaemon, daemon.mentionAttempt, daemon.comment, daemon.ask)
 	report.writes("With the tokens of "+rigP, withP, time.Time{})
@@ -2394,7 +2401,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 		}
 	}
 	// The control's refused rows, each with the code it is refused with and the rule that
-	// refuses it: only a Legion daemon's session writes the six records, only P's daemon or a person
+	// refuses it: only a Legion daemon's session writes the seven records, only P's daemon or a person
 	// clears P's controller, and other-project-worker is none of them; and each of the four replies
 	// names P's daemon's session, which other-project-worker's token does not prove.
 	daemonOnly := fmt.Sprintf("only a Legion daemon's session writes it, and %s is none", other.session)
@@ -2405,6 +2412,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 		"PutStepExperiment":    {steprecord.CodeWriter, daemonOnly},
 		"PutStepCommits":       {steprecord.CodeWriter, daemonOnly},
 		"PutPlan":              {steprecord.CodeWriter, daemonOnly},
+		"PutAttestation":       {steprecord.CodeWriter, daemonOnly},
 		"PutRoleHolders":       {"ROLE_HOLDER_FORBIDDEN", daemonOnly},
 		"PutProjectController": {"ROLE_HOLDER_FORBIDDEN", fmt.Sprintf("only %s's daemon or a person may clear %s's controller, and %s is neither", rigP, rigP, other.session)},
 		"ReplyOnAsk":           {"ACTOR_SESSION_MISMATCH", notItsSession},
