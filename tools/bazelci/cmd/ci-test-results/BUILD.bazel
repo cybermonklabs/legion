@@ -5,6 +5,10 @@ go_library(
     name = "ci-test-results_lib",
     srcs = [
         "adapter.go",
+        "analyze.go",
+        "bun.go",
+        "collection.go",
+        "daily.go",
         "main.go",
         "manifest.go",
         "measurement.go",
@@ -12,12 +16,15 @@ go_library(
         "readers.go",
         "reading.go",
         "reports.go",
+        "results.go",
         "runs.go",
         "samesuite.go",
         "source.go",
         "sources.go",
     ],
     embedsrcs = [
+        "pinned/bun_test_record.py",
+        "pinned/bun_test_reports.py",
         "pinned/ci-reading-v18.py",
         "pinned/ci-reading-v23.py",
         "pinned/go_legs.py",
@@ -33,6 +40,7 @@ go_library(
         "//packages/envoy/programfile",
         "//tools/bazelci/bep",
         "//tools/bazelci/github",
+        "//tools/bazelci/results",
         "@com_github_bazelbuild_buildtools//build",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
@@ -48,23 +56,42 @@ go_test(
     name = "ci-test-results_test",
     srcs = [
         "adapter_test.go",
+        "analyze_test.go",
+        "bun_test.go",
+        "daily_test.go",
         "measurement_test.go",
         "reading_test.go",
         "reports_test.go",
+        "results_test.go",
         "runs_test.go",
         "samesuite_test.go",
+        "sources_test.go",
     ],
     # The reading test runs this repository's check-private-names.sh over a summary, read from its
-    # runfiles (reading_test.go's realPrivateNamesScript).
-    data = glob(["testdata/**"]) + ["//.github/scripts:check-private-names.sh"],  # keep
+    # runfiles (reading_test.go's realPrivateNamesScript); the Bun tests compare the embedded Bun
+    # reader copies with the two scripts they are made from, and read .github/scripts' BUILD file
+    # and the family files it loads, beside them (bun_test.go's treeScripts). The report test lays
+    # out legs from Bazel's captured outputs (//tools:bazelci_testdata).
+    data = glob(["testdata/**"]) + [
+        "//.github/scripts:build_files",
+        "//.github/scripts:bun_test_record.py",
+        "//.github/scripts:bun_test_reports.py",
+        "//.github/scripts:check-private-names.sh",
+        "//tools:bazelci_testdata",
+    ],  # keep
     embed = [":ci-test-results_lib"],
-    env = {"CHECK_PRIVATE_NAMES_SCRIPT": "$(rlocationpath //.github/scripts:check-private-names.sh)"},  # keep
+    env = {
+        "BUN_TEST_REPORTS_SCRIPT": "$(rlocationpath //.github/scripts:bun_test_reports.py)",
+        "CHECK_PRIVATE_NAMES_SCRIPT": "$(rlocationpath //.github/scripts:check-private-names.sh)",
+    },  # keep
     # The reader converts each test.log with `go tool test2json`.
     tools = ["go"],  # keep
     deps = [
         "//packages/envoy/dispatchbody",
         "//packages/envoy/testexec",
         "//tools/bazelci/bep",
+        "//tools/bazelci/github",
+        "//tools/bazelci/results",
     ],
 )
 

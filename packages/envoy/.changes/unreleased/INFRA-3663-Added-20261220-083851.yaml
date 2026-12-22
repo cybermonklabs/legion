@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `scripts/airlock-check.sh bound-github` verifies with stock GitHub CLI 2.104.0 that the
+  proxy uses the requested installation of the granted App and never substitutes a
+  separate stored token. The local GitHub stand records calls and can simulate a lost
+  comment response through `AIRLOCK_GITHUB_DROP_URL`.
+time: 2026-12-20T08:38:51Z
+custom:
+  Issue: INFRA-3663

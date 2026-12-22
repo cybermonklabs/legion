@@ -32,9 +32,9 @@ import (
 // — the scratch Dispatch binary (internal/daemon/outbox_scratch_dispatch_test.go) and the Envoy
 // listener (internal/daemon/idle_rig_listener_test.go) — so the server sees those sockets close
 // after the cleanup that killed the process has run, and on a loaded machine that can be seconds
-// after it. So the check waits for the connections to be gone and sets no span of its own
-// (settled). A test that left nothing reads once and returns. A test's own server
-// (armServerLeakCheck) is waited on the same way.
+// after it. So the check waits for the connections to be gone with testwait.Context (settled). A
+// test that left nothing reads once and returns. A test's own server (armServerLeakCheck) is
+// waited on the same way.
 const leakPoll = 50 * time.Millisecond
 
 // leakMu guards each server's record (server.fixtureConns, leftOpen and leftOpenBy), which the test
@@ -183,12 +183,11 @@ func leftByTheLastTest(s *server, found []Connection) (string, bool) {
 
 // settled waits for the server read reads to hold no connection that was absent when the check
 // was armed, asking at leakPoll, and answers what is left with the last read's error. Its one
-// bound is testwait.Context's: it ends when that read holds none, or 30 s before the
-// test binary's deadline, asking once more then, whichever comes first, and under -timeout 0 it
-// ends only when the read holds none. That has the cost testwait's package comment names for a
-// wait with no cap: a test that truly leaves a connection open holds its test binary until 30 s
-// before the deadline and then fails at its leak check, a failure that names the connection, and
-// every later wait in that binary begins with that moment passed.
+// bound is testwait.Context's: it ends when that read holds none or when that context ends, asking
+// once more then. A test that truly leaves a connection open so holds its test binary until that
+// end and then fails at its leak check, a failure that names the connection; where the context
+// ended at the test binary's deadline less testwait.Margin, every later wait in that binary begins
+// with that moment passed (testwait's package comment).
 func settled(t testing.TB, read func() ([]Connection, error), armed map[uint64]bool) ([]Connection, error) {
 	end := testwait.Context(t)
 	for {

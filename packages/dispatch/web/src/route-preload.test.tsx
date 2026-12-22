@@ -3,7 +3,7 @@ import { act, render, screen } from "@testing-library/react";
 import { type ReactNode, Suspense } from "react";
 
 import { ROUTES } from "./route-data";
-import { preloadableLazy, preloadRouteAt, ROUTE_LOADERS } from "./route-table";
+import { preloadableLazy, preloadRoute, ROUTE_LOADERS, routeAt } from "./route-table";
 
 // A fresh document draws the shell after its sign-in read, and the page at the address inside it.
 // A lazy page whose code has not loaded then shows the route's loading view, and React reveals the
@@ -59,13 +59,12 @@ test("a lazy page whose load answered draws in its first render, and one still l
 
 // The preload loads what the router would draw at the address, with the router's own matcher: the
 // lazy page of the entry whose path ranks first, and nothing for an eager entry's page.
-test("preloadRouteAt loads the lazy page the router draws at an address, and nothing for an eager one", async () => {
-  expect(await preloadRouteAt("/projects/CORE/issues")).toBe(await ROUTE_LOADERS.project());
-  expect(await preloadRouteAt("/issues/CORE-1/conversation")).toBe(await ROUTE_LOADERS.issue());
-  expect(await preloadRouteAt("/projects/CORE/documents/spec")).toBe(
-    await ROUTE_LOADERS["project-document"]()
-  );
-  expect(preloadRouteAt("/")).toBeUndefined();
-  expect(preloadRouteAt("/credentials/machine")).toBeUndefined();
-  expect(preloadRouteAt("/no/such/page")).toBeUndefined();
+test("preloadRoute loads the lazy page the router draws at an address, and nothing for an eager one", async () => {
+  const at = (pathname: string) => preloadRoute(routeAt(pathname));
+  expect(await at("/projects/CORE/issues")).toBe(await ROUTE_LOADERS.project());
+  expect(await at("/issues/CORE-1/conversation")).toBe(await ROUTE_LOADERS.issue());
+  expect(await at("/projects/CORE/documents/spec")).toBe(await ROUTE_LOADERS["project-document"]());
+  expect(at("/")).toBeUndefined();
+  expect(at("/credentials/machine")).toBeUndefined();
+  expect(at("/no/such/page")).toBeUndefined();
 });

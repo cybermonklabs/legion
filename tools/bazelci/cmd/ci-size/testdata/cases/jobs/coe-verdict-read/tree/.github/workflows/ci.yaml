@@ -1,0 +1,106 @@
+on: pull_request
+jobs:
+  pr-title:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Fetch HEAD's and main's history, without their files
+        continue-on-error: ${{ github.event_name == 'pull_request' }}
+        run: .github/scripts/fetch-main-history.sh
+      - name: Check the pull request's title, body, branch name, commits, comments and reviews
+        run: '"$GITHUB_WORKSPACE/.github/scripts/pr-title-check.sh"'
+      - name: Find the commit the quality report measures the change against
+        id: quality-base
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        continue-on-error: true
+        run: .github/scripts/edited-migrations-base.sh > "$RUNNER_TEMP/base.txt"
+      - id: setup-go
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        continue-on-error: true
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+      - name: Restore the quality report's native Go cache
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - name: Setup Bun
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        continue-on-error: true
+        uses: ./.github/actions/setup-bun
+      - name: Install the dependencies the quality report's tools read
+        id: quality-dependencies
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        continue-on-error: true
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Check the whole tree with Biome
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && !github.event.pull_request.draft }}
+        run: .github/scripts/check-biome-tree.sh
+      - name: Start the quality report on the base and the head
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.quality-base.outcome == 'success' && steps.setup-go.outcome == 'success' && steps.quality-dependencies.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          if [ "$QUALITY_REPORT" = off ]; then echo "The repository variable QUALITY_REPORT is off: no report"; exit 0; fi
+          go -C tools/quality/cmd/quality build .
+      - name: Wait for the quality report and judge it
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        continue-on-error: true
+        run: HARNESS_POOL_DIR="$RUNNER_TEMP/harness-pool/quality" exec .github/scripts/harness-pool.sh wait --allow-none
+      - name: Record the run, attempt and head the quality report is of
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        continue-on-error: true
+        run: mkdir -p "$RUNNER_TEMP/quality"
+      - name: Keep the quality report for its publisher
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && vars.QUALITY_REPORT != 'off' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+  targets:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Warn about added changelog fragments
+        continue-on-error: true
+        run: .github/scripts/check-changelog-fragments.py "$(cat "$RUNNER_TEMP/ci-targets/base.txt")" HEAD
+  test-arm64:
+    needs: [targets]
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Run this leg's tests
+        run: bazel test --config=ci //...
+      - name: Keep this leg's evidence
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+  test-x86_64:
+    needs: [targets]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Run this leg's tests
+        run: bazel test --config=ci //...
+      - name: Keep this leg's evidence
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+  daily-report:
+    if: github.event_name == 'schedule'
+    uses: ./.github/workflows/ci-job-daily-report.yaml
+  test-browser:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Run this leg's ordinary bazel test
+        id: ordinary
+        run: bash .github/scripts/ci-leg.sh ordinary
+      - name: Judge this leg
+        id: verdict
+        continue-on-error: true
+        run: bash .github/scripts/ci-leg.sh verdict
+      - name: Keep the verdict's report
+        if: ${{ !cancelled() }}
+        run: echo kept
+      - name: Fail the leg on its verdict
+        if: steps.verdict.outcome != 'success'
+        run: |
+          echo "::error::the leg's verdict ended ${{ steps.verdict.outcome }}"
+          exit 1
+  ci-ok:
+    needs: [daily-report, pr-title, targets, test-arm64, test-browser, test-x86_64]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo judge

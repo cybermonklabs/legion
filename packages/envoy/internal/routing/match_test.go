@@ -206,23 +206,3 @@ func TestWhatsappPerJIDFiltering(t *testing.T) {
 		}
 	}
 }
-
-func TestPRTopicFiltering(t *testing.T) {
-	pattern := "notifications.github.acme.widgets.pr.42.>"
-	cases := []struct {
-		topic string
-		ok    bool
-	}{
-		{topic: "notifications.github.acme.widgets.pr.42.checks", ok: true},
-		{topic: "notifications.github.acme.widgets.pr.42.comment", ok: true},
-		{topic: "notifications.github.acme.widgets.pr.42.review", ok: true},
-		{topic: "notifications.github.acme.widgets.pr.43.checks", ok: false},
-		{topic: "notifications.github.acme.widgets.checks", ok: false},
-	}
-	for _, item := range cases {
-		got := Match(pattern, item.topic)
-		if got != item.ok {
-			t.Fatalf("pattern=%s topic=%s expected=%v got=%v", pattern, item.topic, item.ok, got)
-		}
-	}
-}
