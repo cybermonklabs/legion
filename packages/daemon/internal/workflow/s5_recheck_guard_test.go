@@ -1,8 +1,14 @@
 package workflow
 
 import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -134,6 +140,95 @@ func TestAnIssueAPersonMovedOutOfTheWorkflowTakesNoMergeAtALinkOrTheBoot(t *test
 					t.Fatalf("after the door task a stands %q, want running at its merge: an issue moved out of the workflow takes no merge", a)
 				}
 			}
+		})
+	}
+}
+
+// recordedMerges is a door to the workflow core that keeps the key of each merge event the engine
+// raises (CoreEvents.Merge) and hands every event on to the door it wraps.
+type recordedMerges struct {
+	CoreEvents
+	keys []string
+}
+
+func (r *recordedMerges) Merge(ctx context.Context, tx pgx.Tx, issue, key, task string, pr *record.PullRequest, cause string, at time.Time) (record.MergeDecision, error) {
+	r.keys = append(r.keys, key)
+	return r.CoreEvents.Merge(ctx, tx, issue, key, task, pr, cause, at)
+}
+
+// rechecksOf is each key of keys that names a merge_recheck of issue (recheckMerges).
+func rechecksOf(keys []string, issue string) []string {
+	var rechecks []string
+	for _, key := range keys {
+		if strings.HasPrefix(key, "merge_recheck:"+issue+":") {
+			rechecks = append(rechecks, key)
+		}
+	}
+	return rechecks
+}
+
+// S5 (INFRA-3570): a change of the links of an issue at work, no task of which stands at its merge
+// and whose tasks have not all finished their steps, asks the workflow core nothing (recheckMerges):
+// no task's merge is to recheck, and the core's issue-final decision decides nothing while a task is
+// unfinished, so the engine loads no core for it. a and b both work at their first steps; the link of
+// acme/deploy#6990 and its read each judge the issue's merge wait again (judgeMergeWait).
+//
+// Control: the same door once every selected task is finished, a done at its merge after its early
+// take and b dropped by version 2, asks the core's issue-final decision (the merge_recheck that names
+// no task), which enters the issue into verifying once: the recorder sees the ask the case at work
+// must not make.
+//
+// The fault it catches: a recheck that asks the issue-final decision of every issue no task of which
+// stands at its merge, under which the link and its read of the issue at work each load the core.
+func TestALinkChangeOfAnIssueAtWorkAsksTheCoreNoMergeRecheck(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		finished bool
+	}{
+		{name: "at-work"},
+		{name: "every-task-finished", finished: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, engine := migratedPool(t), noCheckEngine()
+			door := &recordedMerges{CoreEvents: engine.coreEvents}
+			engine.coreEvents = door
+			root := stepRoot(t, pool, phase.Implementing)
+			apply := applyFacts(t, pool, engine)
+			if !tc.finished {
+				s5Merges(t, pool, root, s5TaskA(record.TaskRunning, stepPlace(1)), s5Siblings()[0])
+				linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
+				if a, b := mergeTaskState(t, pool, root, "a"), mergeTaskState(t, pool, root, "b"); a != record.TaskRunning || b != record.TaskRunning {
+					t.Fatalf("premise: after the link a stands %q and b %q, want both running at their first steps", a, b)
+				}
+				if asked := rechecksOf(door.keys, root.Key); len(asked) != 0 {
+					t.Fatalf("the link of %s and its read asked the workflow core %v, want nothing: no task of %s stands at its merge and its tasks still work",
+						linkedPR, asked, root.Key)
+				}
+				return
+			}
+			pulls := s5Merges(t, pool, root, s5TaskA(record.TaskRunning, s5AtMergePlace), s5Siblings()[0])
+			linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
+			own := pulls["a"]
+			mustSpend(t, "GitHub's merge of a's own pull request", apply("s5-asks-a-merged", intake.PullRequestMerged{Repo: own.Repo,
+				Number: own.Number, MergeSHA: "merge-a", HeadSHA: "head-a", MergedAt: stepClock.Add(30 * time.Minute)}))
+			stopTasks(t, pool, root.Key, root.Generation, "b")
+			mustTake(t, "version 2, which drops b", apply("s5-asks-version-2", laterVersion(t, root.Key, root.Generation, 2,
+				plan.Task{ID: "a", Text: "Do a.", Steps: []plan.Step{{Role: "implementer"}}})))
+			if a, n := mergeTaskState(t, pool, root, "a"), s5PlanTasks(t, pool, root, "b"); a != record.TaskDone || n != 0 {
+				t.Fatalf("premise: a stands %q and version 2 left %d rows of b, want a done at its merge and b dropped", a, n)
+			}
+			asked, mark := len(door.keys), lastOutboxID(t, pool)
+			merged := deployMerged
+			merged.MergedAt = stepClock.Add(time.Hour)
+			mustSpend(t, "the merge of "+linkedPR, apply("s5-asks-link-merged", merged))
+			final := fmt.Sprintf("merge_recheck:%s:%d:", root.Key, root.Generation)
+			if got := rechecksOf(door.keys[asked:], root.Key); !slices.Contains(got, final) {
+				t.Fatalf("the merge of %s asked the workflow core %v, want its issue-final decision %s: every selected task of %s is finished",
+					linkedPR, got, final, root.Key)
+			}
+			s5VerifiesOnce(t, pool, root, mark, "the merge of the link that held the issue-final decision")
 		})
 	}
 }
