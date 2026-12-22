@@ -5,13 +5,13 @@ import type { Artifact, ExternalLink, IssueDetails } from "../../../api/types";
 import { CappedGroup } from "../../../components/CappedGroup";
 import { dsGhostControlStart } from "../../../components/design-controls";
 import { linkHoverText, linkText, textMutedOnSurface } from "../../../theme/shell-classes";
+import { PROPERTY_LABELS as SHARED_PROPERTY_LABELS } from "../../issue-page/property-labels";
 import { buildIssuePath } from "../../refs/page-routes";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { GitHubLink, isPullRequestLink } from "../GitHubLink";
 import { IssueComponentsLine } from "../IssueComponentsLine";
 import { CODE_GROUP_ID, EmptyValue, SidebarGroup, SidebarRow } from "../IssueSidebar";
 import { RepoControl, type RepoControlFailure } from "../RepoControl";
-import { SHARED_PROPERTY_LABELS } from "../shared-page-words";
 
 /** The issue's documents and files: the count, as the control that opens them, and the list it
  *  opens (the design's 11.2, Code; step 9's review, fix 29). The control's words are the count,

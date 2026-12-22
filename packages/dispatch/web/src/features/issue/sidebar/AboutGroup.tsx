@@ -3,9 +3,9 @@ import type { ReactNode } from "react";
 import type { IssueDetails } from "../../../api/types";
 import { Timestamp } from "../../../components/list/age";
 import { usePageWords, useTooltips } from "../../../components/tooltips";
+import { PROPERTY_LABELS as SHARED_PROPERTY_LABELS } from "../../issue-page/property-labels";
 import { AgentName, useAgentText } from "../../refs/AgentName";
 import { EmptyValue, SidebarGroup, SidebarRow } from "../IssueSidebar";
-import { SHARED_PROPERTY_LABELS } from "../shared-page-words";
 
 /** The sidebar's About group (the design's Part 2, 11.2): who opened the issue and when, and
  *  when it was last updated. */
