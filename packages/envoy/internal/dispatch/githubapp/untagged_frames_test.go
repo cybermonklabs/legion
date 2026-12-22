@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -27,6 +28,12 @@ func TestAnUntaggedReadNamesNoTransportFrame(t *testing.T) {
 	if _, status, _, err := client.Read(t.Context(), token, "/repos/acme/web/pulls/1"); err != nil || status != http.StatusOK {
 		t.Fatalf("read with no caller: status %d, %v", status, err)
 	}
+	// The fake's URL has a path of its own (githubtest.Serve), which the read's path starts with.
+	fake, err := url.Parse(client.base)
+	if err != nil {
+		t.Fatalf("parse the fake GitHub's URL: %v", err)
+	}
+	path := fake.Path + "/repos/acme/web/pulls/1"
 	var stack []string
 	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
 		var record struct {
@@ -37,12 +44,12 @@ func TestAnUntaggedReadNamesNoTransportFrame(t *testing.T) {
 		if err := json.Unmarshal([]byte(line), &record); err != nil {
 			t.Fatalf("an untagged-path line is not JSON: %q: %v", line, err)
 		}
-		if record.Msg == githubrate.UntaggedMsg && record.Path == "/repos/acme/web/pulls/1" {
+		if record.Msg == githubrate.UntaggedMsg && record.Path == path {
 			stack = record.Stack
 		}
 	}
 	if len(stack) == 0 {
-		t.Fatalf("the untagged read logged no github_call_untagged line naming its path: %q", out.String())
+		t.Fatalf("the untagged read logged no github_call_untagged line naming its path %s: %q", path, out.String())
 	}
 	for _, frame := range stack {
 		function, _, _ := strings.Cut(frame, " ")
