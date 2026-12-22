@@ -111,7 +111,7 @@ git apply -R packages/proof-editor/tests/controls/<id>.patch
 | fix-H3 | `where the carry.s write of a copy letter reads before` |
 | fix-H4 | `a letter Bob typed that the record deletes and holds no entry` |
 | fix-H5 | `seed 183: on every surface` |
-| fix-paste | `an item Carol.s edit reused vouches for none` |
+| fix-paste | `an item Carol.s edit reused vouches for none\|seed 861, its own delivery, a named finding of class 5` |
 | fix-S3own | `in the third-writer order no item vouches for its own pair\|seed 631 reads a break\|a carried letter away from its place` |
 | fix-S7 | `an order finding against the run with no structural edit lists only` |
 | fix-carolsame | `a letter Carol typed vouches for no letter of the same edit\|seed 1023 reads` |
