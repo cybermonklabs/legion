@@ -64,3 +64,9 @@ harness_test(
     src = "compare.test.sh",
     data = ["compare.sh"],
 )
+
+harness_test(
+    name = "smlean_runtime_check",
+    src = "smlean-runtime-check.sh",
+    data = [":Cores.Workflow.AgentWaitRules", ":Cores.Workflow.PullRequestRules", ":Cores.Workflow.ProofsBase"],
+)
