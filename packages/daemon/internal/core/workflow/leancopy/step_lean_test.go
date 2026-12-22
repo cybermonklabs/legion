@@ -4270,9 +4270,11 @@ func stepCases() []stepCase {
 			}(),
 			events: []workflow.Event{workflow.NewReport(200, testerPass)},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				refusedNotCurrentStep(t, states, effects)
-				if s := states[0]; s.Tasks[0].At != 3 || !slices.EqualFunc(s.Applied, caseAt(3, false).Applied,
-					func(a, b workflow.Applied) bool { return a.Key == b.Key && a.Report == b.Report }) {
+				if e := effects[0]; len(e) != 1 || e[0].Kind != workflow.EffectRefuse ||
+					e[0].Refuse.Status != 409 || e[0].Refuse.Code != "HANDOFF_NOT_CURRENT_STEP" {
+					t.Fatalf("want one 409 HANDOFF_NOT_CURRENT_STEP refusal, got %+v", e)
+				}
+				if s := states[0]; s.Tasks[0].At != 3 || !reflect.DeepEqual(s.Applied, caseAt(3, false).Applied) {
 					t.Fatalf("refused report moved the task or spent its key: place=%d, applied=%+v", s.Tasks[0].At, s.Applied)
 				}
 			},
