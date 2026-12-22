@@ -75,6 +75,25 @@ func TestGivenRowsStoresOnlyInlineSubOwnerSteps(t *testing.T) {
 	}
 }
 
+func TestGivingSubOwnerStepsKeepsTheStandInAgent(t *testing.T) {
+	t.Parallel()
+	fact := intake.PlanGiven{Issue: "LEGION-203", Generation: 2, Plan: plan.Plan{Version: 2, Tasks: []plan.Task{
+		{ID: "f", Owner: "architect", Steps: []plan.Step{{Role: "acceptance", Key: "owner"}}},
+	}}}
+	given := givenVersion{source: record.PlanSourceOwner, changed: []string{"f"}, stored: &record.StoredPlan{
+		Steps: map[string][]record.PlanStep{"f": {{Task: "f", Position: 1, Role: string(claim.RoleSubOwner), Agent: "sub-owner-2"}}},
+	}}
+	_, _, kept := givenRows(fact, given, nil, plan.Deployment{}, time.Time{})
+	if len(kept) != 2 || kept[0].Agent != "sub-owner-2" || kept[1].Role != "acceptance" || kept[1].Position != 2 {
+		t.Fatalf("later plan rows = %+v; want the same stand-in followed by the new acceptance", kept)
+	}
+	given.stagedReplacements = []string{"f"}
+	_, _, replaced := givenRows(fact, given, nil, plan.Deployment{}, time.Time{})
+	if len(replaced) != 2 || replaced[0].Agent != "" {
+		t.Fatalf("replacement rows = %+v; want an unnamed new stand-in", replaced)
+	}
+}
+
 // A queued start is not live work. Leasing that same row makes it an acting
 // start; a selection that ignores the take-in census will take both versions.
 func TestSubWorkflowSelectionRefusesAnActingIndependentStart(t *testing.T) {

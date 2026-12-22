@@ -175,7 +175,7 @@ func TestStagedChildBindingFencesAnOldStartAndReplaysItsOutcome(t *testing.T) {
 			var outcome stagedWorkflowAnswer
 			testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the operation to retain its terminal outcome", func() bool {
 				status, body, reply := readStatus(1)
-				if status != http.StatusAccepted || reply.Staged.Operation != first.Staged.Operation {
+				if status != reply.status() || reply.Staged.Operation != first.Staged.Operation {
 					t.Fatalf("the staged retry lost its operation: %d %s", status, body)
 				}
 				outcome = reply
@@ -198,7 +198,7 @@ func TestStagedChildBindingFencesAnOldStartAndReplaysItsOutcome(t *testing.T) {
 			owner.ownTurn()
 			status, body, again := readStatus(1)
 			owner.endTurn()
-			if status != http.StatusAccepted || again != outcome {
+			if status != http.StatusOK || again != outcome {
 				t.Fatalf("restart lost the operation's %s receipt: %d %s", final, status, body)
 			}
 			var events []scratchEvent
@@ -738,6 +738,13 @@ type stagedWorkflowAnswer struct {
 	} `json:"staged"`
 }
 
+func (a stagedWorkflowAnswer) status() int {
+	if a.Staged.State == "pending" {
+		return http.StatusAccepted
+	}
+	return http.StatusOK
+}
+
 func (r *tasksRig) selectStagedWorkflow(c *stepClaimant, issue, artifact string, version int) {
 	r.t.Helper()
 	c.ownTurn()
@@ -751,7 +758,7 @@ func (r *tasksRig) awaitStagedWorkflow(c *stepClaimant, issue, artifact string, 
 	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, "the staged child binding to settle on the same operation", func() bool {
 		status, body := r.registerPlanAs(c, issue, artifact, version)
 		var reply stagedWorkflowAnswer
-		if status != http.StatusAccepted || json.Unmarshal([]byte(body), &reply) != nil || reply.Staged.Operation == "" {
+		if json.Unmarshal([]byte(body), &reply) != nil || status != reply.status() || reply.Staged.Operation == "" {
 			r.t.Fatalf("register the staged workflow plan of %s: %d %s", issue, status, body)
 		}
 		if operation != "" && reply.Staged.Operation != operation {

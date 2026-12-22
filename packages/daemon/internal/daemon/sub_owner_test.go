@@ -465,7 +465,7 @@ func (r *tasksRig) openInlinePull(f taskStep) int {
 
 func (r *tasksRig) finishInlineReport(c *stepClaimant, head string) (int, string) {
 	r.t.Helper()
-	return r.complete(c, api.HandoffCompleteRequest{Summary: "joined f's parts", Verdict: "pass", Commit: head, Report: r.report(c.session, "step")})
+	return r.complete(c, api.HandoffCompleteRequest{Summary: "joined f's parts", Commit: head, Report: r.report(c.session, "step")})
 }
 
 func (r *tasksRig) takeInlineReport(c *stepClaimant, head string) {

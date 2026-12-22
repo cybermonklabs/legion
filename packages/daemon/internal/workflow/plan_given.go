@@ -969,8 +969,14 @@ func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, 
 		}
 		line := planSteps(roles, fact.Issue, fact.Generation, task.ID, plan.StepsOf(task, defaults))
 		if task.Owner != "" && task.IssueRef == "" {
-			steps = append(steps, record.PlanStep{Issue: fact.Issue, Generation: fact.Generation, Task: task.ID, Position: 1,
-				Role: string(claim.RoleSubOwner)})
+			standIn := record.PlanStep{Issue: fact.Issue, Generation: fact.Generation, Task: task.ID, Position: 1, Role: string(claim.RoleSubOwner)}
+			if given.stored != nil && !given.replaces(task.ID) {
+				before := given.stored.Steps[task.ID]
+				if len(before) > 0 && before[0].Role == standIn.Role {
+					standIn.Agent = before[0].Agent
+				}
+			}
+			steps = append(steps, standIn)
 			for i := range line {
 				line[i].Position++
 			}
