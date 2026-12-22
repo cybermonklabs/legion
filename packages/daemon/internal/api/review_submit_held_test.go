@@ -22,9 +22,9 @@ import (
 // headSHA, and whose task b, `implementer`, waits. a's reviewer's run is open at entry 1 under the
 // reviewer's claim, which serves that entry. Where held, a and b are the plan's two tasks and no
 // task needs either, so the plan holds its issue for its unrecorded needs (record.SinksHold); else
-// task c, `implementer`, needs a and b, so c alone is needed by no task and nothing holds the issue.
-// The issue's copy is written at reviewing with no hold, so the hold is the load's to write. It
-// answers the reviewer.
+// task c, `implementer tester`, needs a and b, so c alone is needed by no task and nothing holds
+// the issue. The issue's copy is written at reviewing with no hold, so the hold is the load's to
+// write. It answers the reviewer.
 func seedReviewOfTaskA(t *testing.T, h *harness, held bool) liveClaim {
 	t.Helper()
 	const key = "LEGION-208"
@@ -49,8 +49,9 @@ func seedReviewOfTaskA(t *testing.T, h *harness, held bool) liveClaim {
 	if !held {
 		tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: "c", PlanVersion: 1, BlockText: "Do c.", Needs: []string{"a", "b"},
 			State: record.TaskWaiting})
-		steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "c", Position: 1, Role: "implementer", Type: "implementation",
-			Agent: "implementer-3"})
+		steps = append(steps,
+			record.PlanStep{Issue: key, Generation: 1, Task: "c", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-3"},
+			record.PlanStep{Issue: key, Generation: 1, Task: "c", Position: 2, Role: "tester", Type: "testing", Agent: "tester-3"})
 	}
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
@@ -194,7 +195,7 @@ func TestASubmittedReviewOfAnIssueHeldForItsPlansNeedsIsTakenByTheVersionThatEnd
 			for _, task := range []struct {
 				id, steps string
 				needs     []string
-			}{{"a", "implementer reviewer", nil}, {"b", "implementer", nil}, {"c", "implementer", []string{"a", "b"}}} {
+			}{{"a", "implementer reviewer", nil}, {"b", "implementer", nil}, {"c", "implementer tester", []string{"a", "b"}}} {
 				parsed, err := plan.ParseSteps(task.steps)
 				if err != nil {
 					t.Fatal(err)

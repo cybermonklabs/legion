@@ -22,9 +22,9 @@ import (
 // 1 under the claim of its agent, reviewer-2. Each of a and b runs a step of its own role: two
 // tasks whose steps share a role share that role's phases row. Where held, a and b are the plan's
 // two tasks and no task needs either, so the plan holds its issue for its unrecorded needs
-// (record.SinksHold); else task c, `implementer`, needs a and b and waits, so c alone is needed by
-// no task and nothing holds the issue. The issue's copy is written at reviewing with no hold, so the
-// hold is the load's to write. It answers the engine, logging to the answered log.
+// (record.SinksHold); else task c, `implementer tester`, needs a and b and waits, so c alone is
+// needed by no task and nothing holds the issue. The issue's copy is written at reviewing with no
+// hold, so the hold is the load's to write. It answers the engine, logging to the answered log.
 func seedReviewOfB(t *testing.T, held bool) (*pgxpool.Pool, *Engine, *lockedLog, record.Issue) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -37,7 +37,7 @@ func seedReviewOfB(t *testing.T, held bool) (*pgxpool.Pool, *Engine, *lockedLog,
 		{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(2)},
 	}
 	if !held {
-		tasks = append(tasks, planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, needs: []string{"a", "b"},
+		tasks = append(tasks, planTask{id: "c", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer-3", "tester-3"}, needs: []string{"a", "b"},
 			state: record.TaskWaiting})
 	}
 	seedTasks(t, pool, root.Key, root.Generation, tasks...)
@@ -165,7 +165,7 @@ func TestAReviewOfAnIssueHeldForItsPlansNeedsIsTakenOnceByTheVersionThatEndsTheH
 
 			mustTake(t, "version 2, which ends the hold", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
 				keyed(t, "a", "", []string{"implementer", "tester"}), keyed(t, "b", "", []string{"implementer", "reviewer"}),
-				keyed(t, "c", "", []string{"implementer"}, "a", "b"))))
+				keyed(t, "c", "", []string{"implementer", "tester"}, "a", "b"))))
 			if issue := issueOf(t, pool, engine, root.Key); issue.Hold != nil {
 				t.Fatalf("%s after version 2 stands %s, want no hold", root.Key, sinksSeen(t, pool, engine, root.Key))
 			}
