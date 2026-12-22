@@ -273,7 +273,7 @@ func assertSchemaInvariants(t *testing.T, database *store.Store, sc registration
 }
 
 // insertEarlierBuildProcess inserts a server_processes row as an earlier build writes it (no row
-// in either registration table), with heartbeat_at aged by age before now().
+// in any registration table), with heartbeat_at aged by age before now().
 func insertEarlierBuildProcess(t *testing.T, database *store.Store, age time.Duration) string {
 	t.Helper()
 	var id string
@@ -289,18 +289,20 @@ func insertEarlierBuildProcess(t *testing.T, database *store.Store, age time.Dur
 	return id
 }
 
-// registryRows reports in one read whether the process and its three registration tables hold id.
-func registryRows(t *testing.T, q store.Queryer, id string) (process, excerpt, keyword, fence bool) {
+// registryRows reports in one read whether the process and each registration table this test
+// holds to it hold id.
+func registryRows(t *testing.T, q store.Queryer, id string) (process, excerpt, keyword, forms, fence bool) {
 	t.Helper()
 	if err := q.QueryRow(context.Background(), `
 		select exists (select from server_processes where instance = $1),
 			exists (select from server_process_excerpts_owed_by_document where instance = $1),
 			exists (select from server_process_keyword_spec_vectors where instance = $1),
+			exists (select from server_process_version_forms where instance = $1),
 			exists (select from server_process_fence_protocols where instance = $1)`,
-		id).Scan(&process, &excerpt, &keyword, &fence); err != nil {
+		id).Scan(&process, &excerpt, &keyword, &forms, &fence); err != nil {
 		t.Fatalf("read process %s's registry rows: %v", id, err)
 	}
-	return process, excerpt, keyword, fence
+	return process, excerpt, keyword, forms, fence
 }
 
 // rolledBack runs change in a transaction of database's pool and rolls the transaction back, also
@@ -414,11 +416,11 @@ func TestExcerptRegistrationLiveAndFleetReadOnFreshAndUpgradedSchemas(t *testing
 	}
 }
 
-// TestRegistrationRollbackKeepsAllFourRowsAndCommitWritesOrDeletesAll checks, on fresh and
+// TestRegistrationRollbackKeepsEveryRowAndCommitWritesOrDeletesThemAll checks, on fresh and
 // upgraded schemas, that rolled-back admission, deregistration and prune leave the process's
-// server_processes, excerpt, keyword and fence protocol rows as they were, and a committed change
-// writes or deletes all four.
-func TestRegistrationRollbackKeepsAllFourRowsAndCommitWritesOrDeletesAll(t *testing.T) {
+// server_processes row and its excerpt, keyword, version forms and fence protocol rows as they
+// were, and a committed change writes or deletes them all.
+func TestRegistrationRollbackKeepsEveryRowAndCommitWritesOrDeletesThemAll(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
@@ -432,9 +434,9 @@ func TestRegistrationRollbackKeepsAllFourRowsAndCommitWritesOrDeletesAll(t *test
 			}
 			requireRows := func(q store.Queryer, id, what string, want bool) {
 				t.Helper()
-				process, excerpt, keyword, fence := registryRows(t, q, id)
-				if process != want || excerpt != want || keyword != want || fence != want {
-					t.Fatalf("%s: process=%t excerpt=%t keyword=%t fence=%t, want all %t", what, process, excerpt, keyword, fence, want)
+				process, excerpt, keyword, forms, fence := registryRows(t, q, id)
+				if process != want || excerpt != want || keyword != want || forms != want || fence != want {
+					t.Fatalf("%s: process=%t excerpt=%t keyword=%t forms=%t fence=%t, want all %t", what, process, excerpt, keyword, forms, fence, want)
 				}
 			}
 
