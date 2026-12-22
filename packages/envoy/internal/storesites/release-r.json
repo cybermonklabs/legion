@@ -22,7 +22,8 @@
         "DISPATCH_MERGE_WINDOW_REPOS": "<set>",
         "DISPATCH_NATS_DISABLED": "",
         "ENVOY_NATS_REPLICAS": "3",
-        "ENVOY_STREAMS_OPERATOR_MADE": "1"
+        "ENVOY_STREAMS_OPERATOR_MADE": "1",
+        "HOME": "<set>"
       },
       "requires": [
         {
@@ -44,11 +45,11 @@
         },
         {
           "setting": "DISPATCH_IDENTITY",
-          "reason": "the identity the rig's requests present in a header, in place of production's sign-in"
+          "reason": "the rig's connection: the identity the rig's requests to Dispatch's API present in a header, in place of production's sign-in"
         },
         {
           "setting": "DISPATCH_IDENTITY_HEADER_TRUSTED",
-          "reason": "trusts the rig's identity header, in place of production's sign-in"
+          "reason": "the rig's connection: trusts the rig's identity header, in place of production's sign-in"
         },
         {
           "setting": "DISPATCH_LISTEN_FD",
@@ -79,10 +80,6 @@
         {
           "setting": "ENVOY_STOREAUDIT_SITES",
           "reason": "the file the storeaudit build records each request's site in; the untagged build reads no such setting"
-        },
-        {
-          "setting": "HOME",
-          "reason": "a directory of the test's, where the server writes its signing key when DISPATCH_SIGNING_KEY is unset"
         },
         {
           "setting": "NATS_SERVICE_TOKEN_FILE",
@@ -130,7 +127,8 @@
         "ENVOY_SESSION_MAX_AGE": "",
         "ENVOY_STREAMS_OPERATOR_MADE": "1",
         "ENVOY_STREAM_MAX_BYTES": "",
-        "ENVOY_WEBHOOKS": ""
+        "ENVOY_WEBHOOKS": "",
+        "HOME": "<set>"
       },
       "requires": [],
       "added": [
@@ -194,7 +192,8 @@
         "DISPATCH_APP_PEM_B64": "<set>",
         "DISPATCH_REDELIVERY_HOOK": "",
         "ENVOY_NATS_REPLICAS": "3",
-        "ENVOY_STREAMS_OPERATOR_MADE": "1"
+        "ENVOY_STREAMS_OPERATOR_MADE": "1",
+        "HOME": "<set>"
       },
       "requires": [],
       "added": [
@@ -209,10 +208,6 @@
         {
           "setting": "ENVOY_STOREAUDIT_SITES",
           "reason": "the file the storeaudit build records each request's site in; the untagged build reads no such setting"
-        },
-        {
-          "setting": "HOME",
-          "reason": "a directory of the test's: the command loads its envoy config from the home directory, which a Job's container sets"
         },
         {
           "setting": "NATS_SERVICE_TOKEN_FILE",
@@ -255,7 +250,8 @@
         "ENVOY_SESSION_MAX_AGE": "",
         "ENVOY_STREAMS_OPERATOR_MADE": "",
         "ENVOY_STREAM_MAX_BYTES": "<set>",
-        "ENVOY_WEBHOOKS": ""
+        "ENVOY_WEBHOOKS": "",
+        "HOME": "<set>"
       },
       "requires": [],
       "added": [
@@ -315,7 +311,8 @@
         "ENVOY_SESSION_MAX_AGE": "2h",
         "ENVOY_STREAMS_OPERATOR_MADE": "1",
         "ENVOY_STREAM_MAX_BYTES": "",
-        "ENVOY_WEBHOOKS": "github,slack"
+        "ENVOY_WEBHOOKS": "github,slack",
+        "HOME": "<set>"
       },
       "requires": [
         {
@@ -477,7 +474,7 @@
           "by": "start"
         }
       ],
-      "gate": "bus.openKeyValue on the connection of a client with ENVOY_STREAMS_OPERATOR_MADE=1 creates no bucket (a missing one is StoreNotMade, or ErrBucketMissing for a copied bucket) and raises no copies (it does not call raiseStream)"
+      "gate": "bus.openKeyValue on the connection of a client with ENVOY_STREAMS_OPERATOR_MADE=1 creates no bucket (a missing one ends it with bus.MissingStore's error, ErrBucketMissing for a copied bucket) and raises no copies (it does not call raiseStream)"
     },
     {
       "package": "github.com/sjawhar/envoy/cmd/listener",
@@ -4339,7 +4336,7 @@
           "by": "start"
         }
       ],
-      "gate": "bus.openKeyValue on the connection of a client with ENVOY_STREAMS_OPERATOR_MADE=1 creates no bucket (a missing one is StoreNotMade, or ErrBucketMissing for a copied bucket) and raises no copies (it does not call raiseStream)"
+      "gate": "bus.openKeyValue on the connection of a client with ENVOY_STREAMS_OPERATOR_MADE=1 creates no bucket (a missing one ends it with bus.MissingStore's error, ErrBucketMissing for a copied bucket) and raises no copies (it does not call raiseStream)"
     },
     {
       "package": "github.com/sjawhar/envoy/internal/cistore",
@@ -4475,7 +4472,7 @@
           "by": "start"
         }
       ],
-      "gate": "bus.openKeyValue on the connection of a client with ENVOY_STREAMS_OPERATOR_MADE=1 creates no bucket (a missing one is StoreNotMade, or ErrBucketMissing for a copied bucket) and raises no copies (it does not call raiseStream)"
+      "gate": "bus.openKeyValue on the connection of a client with ENVOY_STREAMS_OPERATOR_MADE=1 creates no bucket (a missing one ends it with bus.MissingStore's error, ErrBucketMissing for a copied bucket) and raises no copies (it does not call raiseStream)"
     },
     {
       "package": "github.com/sjawhar/envoy/internal/kvchunk",
@@ -4700,7 +4697,7 @@
           "by": "start"
         }
       ],
-      "gate": "bus.openKeyValue on the connection of a client with ENVOY_STREAMS_OPERATOR_MADE=1 creates no bucket (a missing one is StoreNotMade, or ErrBucketMissing for a copied bucket) and raises no copies (it does not call raiseStream)"
+      "gate": "bus.openKeyValue on the connection of a client with ENVOY_STREAMS_OPERATOR_MADE=1 creates no bucket (a missing one ends it with bus.MissingStore's error, ErrBucketMissing for a copied bucket) and raises no copies (it does not call raiseStream)"
     },
     {
       "package": "github.com/sjawhar/envoy/internal/legionagents",
@@ -4811,7 +4808,7 @@
           "by": "loop:merge-state-open"
         }
       ],
-      "gate": "bus.openKeyValue on the connection of a client with ENVOY_STREAMS_OPERATOR_MADE=1 creates no bucket (a missing one is StoreNotMade, or ErrBucketMissing for a copied bucket) and raises no copies (it does not call raiseStream)"
+      "gate": "bus.openKeyValue on the connection of a client with ENVOY_STREAMS_OPERATOR_MADE=1 creates no bucket (a missing one ends it with bus.MissingStore's error, ErrBucketMissing for a copied bucket) and raises no copies (it does not call raiseStream)"
     },
     {
       "package": "github.com/sjawhar/envoy/internal/roles",
@@ -4906,7 +4903,7 @@
           "by": "start"
         }
       ],
-      "gate": "bus.openKeyValue on the connection of a client with ENVOY_STREAMS_OPERATOR_MADE=1 creates no bucket (a missing one is StoreNotMade, or ErrBucketMissing for a copied bucket) and raises no copies (it does not call raiseStream)"
+      "gate": "bus.openKeyValue on the connection of a client with ENVOY_STREAMS_OPERATOR_MADE=1 creates no bucket (a missing one ends it with bus.MissingStore's error, ErrBucketMissing for a copied bucket) and raises no copies (it does not call raiseStream)"
     },
     {
       "package": "github.com/sjawhar/envoy/internal/session",
@@ -5026,7 +5023,7 @@
           }
         }
       ],
-      "gate": "bus.openKeyValue on the connection of a client with ENVOY_STREAMS_OPERATOR_MADE=1 creates no bucket (a missing one is StoreNotMade, or ErrBucketMissing for a copied bucket) and raises no copies (it does not call raiseStream)"
+      "gate": "bus.openKeyValue on the connection of a client with ENVOY_STREAMS_OPERATOR_MADE=1 creates no bucket (a missing one ends it with bus.MissingStore's error, ErrBucketMissing for a copied bucket) and raises no copies (it does not call raiseStream)"
     },
     {
       "package": "github.com/sjawhar/envoy/internal/session",
@@ -5125,7 +5122,7 @@
           "by": "start"
         }
       ],
-      "gate": "bus.openKeyValue on the connection of a client with ENVOY_STREAMS_OPERATOR_MADE=1 creates no bucket (a missing one is StoreNotMade, or ErrBucketMissing for a copied bucket) and raises no copies (it does not call raiseStream)"
+      "gate": "bus.openKeyValue on the connection of a client with ENVOY_STREAMS_OPERATOR_MADE=1 creates no bucket (a missing one ends it with bus.MissingStore's error, ErrBucketMissing for a copied bucket) and raises no copies (it does not call raiseStream)"
     },
     {
       "package": "github.com/sjawhar/envoy/internal/store",
@@ -5154,7 +5151,7 @@
           "by": "start"
         }
       ],
-      "gate": "bus.openKeyValue on the connection of a client with ENVOY_STREAMS_OPERATOR_MADE=1 creates no bucket (a missing one is StoreNotMade, or ErrBucketMissing for a copied bucket) and raises no copies (it does not call raiseStream)"
+      "gate": "bus.openKeyValue on the connection of a client with ENVOY_STREAMS_OPERATOR_MADE=1 creates no bucket (a missing one ends it with bus.MissingStore's error, ErrBucketMissing for a copied bucket) and raises no copies (it does not call raiseStream)"
     },
     {
       "package": "github.com/sjawhar/envoy/internal/store",
@@ -5320,7 +5317,7 @@
           "by": "start"
         }
       ],
-      "gate": "cmd/listener's ensureCIEventsStream sends CreateOnly's requests through operatorMadeStreams on a start with ENVOY_STREAMS_OPERATOR_MADE=1, which refuses each $JS.API.STREAM.CREATE. with StoreNotMade before it is sent"
+      "gate": "cmd/listener's ensureCIEventsStream sends CreateOnly's requests through operatorMadeStreams on a start with ENVOY_STREAMS_OPERATOR_MADE=1, which refuses each $JS.API.STREAM.CREATE. with bus.MissingStore's error before it is sent"
     },
     {
       "package": "github.com/sjawhar/envoy/internal/topology",

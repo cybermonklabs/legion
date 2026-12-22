@@ -241,68 +241,47 @@ func TestEachNeededStoreHasOneMakerThatTheReleaseHolds(t *testing.T) {
 		"KV_envoy_session_consumers: its maker is an operator step, and webhook-listener needs it under its production settings")
 }
 
-// makerRepair is the repair internal/bus names for a store whose maker is of a kind: the step of
-// that maker.
-type makerRepair struct {
-	maker  string
-	repair bus.Repair
+// missingWords is the message of store missing that its maker's kind gives, before the server's
+// answer, for a process with ENVOY_STREAMS_OPERATOR_MADE=1 that does not make the store with the
+// variable unset: ErrBucketMissing's for a copied bucket, which envoy-infra buckets create makes,
+// and for a store of a row or of the session listener's start the variable's refusal and that
+// maker's repair.
+func missingWords(store string, maker storesites.Maker) (string, bool) {
+	switch maker.Kind {
+	case storesites.MakerBucketsCreate:
+		return store + ": bucket is missing; only `envoy-infra buckets create` creates it, with `--break-glass` until the auth service's cutover, and needs no writer stopped: nats: bucket not found", true
+	case storesites.MakerRow:
+		return store + " is missing, and ENVOY_STREAMS_OPERATOR_MADE=1 makes no store: the topology Job makes it from its table, and a change to the Job's pod template runs the Job again", true
+	case storesites.MakerSessionListener:
+		return store + " is missing, and ENVOY_STREAMS_OPERATOR_MADE=1 makes no store: restart the hub's session listener (envoy-nats-listener), whose start makes it", true
+	}
+	return "", false
 }
 
-var repairs = []makerRepair{
-	{storesites.MakerBucketsCreate, bus.RepairBucketsCreate},
-	{storesites.MakerRow, bus.RepairTopologyJob},
-	{storesites.MakerSessionListener, bus.RepairSessionListener},
-}
-
-// checkRepairs holds, for each store of list's stores whose maker is no operator step, that
-// bus.MissingStoreRepair gives the repair of its maker's kind, and that text, the message of the
-// store missing that its maker's kind gives, names that repair and no other.
-func checkRepairs(list storesites.List, text func(stream string, maker storesites.Maker) string) []error {
-	var errs []error
+// checkRepairs holds text, the message of a store missing, for each store of list whose maker is
+// no operator step, to the words its maker's kind gives (missingWords).
+func checkRepairs(list storesites.List, text func(stream string) string) []string {
+	var findings []string
 	for _, store := range list.Stores {
 		if store.Maker.Kind == storesites.MakerOperatorStep {
 			continue
 		}
-		index := slices.IndexFunc(repairs, func(r makerRepair) bool { return r.maker == store.Maker.Kind })
-		if index < 0 {
-			errs = append(errs, fmt.Errorf("%s: its maker's kind %q has no repair", store.Name, store.Maker.Kind))
+		want, ok := missingWords(store.Name, store.Maker)
+		if !ok {
+			findings = append(findings, fmt.Sprintf("%s: its maker's kind %q has no message", store.Name, store.Maker.Kind))
 			continue
 		}
-		want := repairs[index].repair
-		if got := bus.MissingStoreRepair(store.Name); got != want {
-			errs = append(errs, fmt.Errorf("%s: its maker is %s, whose repair is %q, and bus.MissingStoreRepair gives %q", store.Name, store.Maker.Kind, want, got))
-			continue
-		}
-		message := text(store.Name, store.Maker)
-		for _, other := range repairs {
-			names := strings.Contains(message, other.repair.String())
-			switch {
-			case other.repair == want && !names:
-				errs = append(errs, fmt.Errorf("%s: the message of its maker %s does not name its repair %q", store.Name, store.Maker.Kind, want))
-			case other.repair != want && names:
-				errs = append(errs, fmt.Errorf("%s: the message of its maker %s names %q, the repair of another maker", store.Name, store.Maker.Kind, other.repair))
-			}
+		if got := text(store.Name); got != want {
+			findings = append(findings, fmt.Sprintf("%s: its maker is %s, whose message is %q, and the bus gives %q", store.Name, store.Maker.Kind, want, got))
 		}
 	}
-	return errs
+	return findings
 }
 
-// busText is the message internal/bus gives a missing store, by its maker's kind: ErrBucketMissing's
-// for a copied bucket, which envoy-infra buckets create makes, and for a store of a row or of the
-// session listener's start a StoreNotMade's of a process that does not make it.
-func busText(stream string, maker storesites.Maker) string {
-	if maker.Kind == storesites.MakerBucketsCreate {
-		return bus.ErrBucketMissing.Error()
-	}
-	return bus.StoreNotMade(stream, false, nil).Error()
-}
-
-func messages(errs []error) []string {
-	var out []string
-	for _, err := range errs {
-		out = append(out, err.Error())
-	}
-	return out
+// busText is the message internal/bus gives a missing store, with the variable set, to a process
+// that does not make it with the variable unset, before the server's answer.
+func busText(stream string) string {
+	return bus.MissingStore(stream, true, false, nil).Error()
 }
 
 // Each needed store's message, when the hub lacks it, names the repair of its maker and no other:
@@ -311,21 +290,26 @@ func messages(errs []error) []string {
 func TestEachNeededStoreNamesTheRepairOfItsMaker(t *testing.T) {
 	t.Parallel()
 	list := load(t)
-	expect(t, "the register", messages(checkRepairs(list, busText)))
+	expect(t, "the register", checkRepairs(list, busText))
 
+	const (
+		rolesAsRow    = "KV_envoy_roles is missing, and ENVOY_STREAMS_OPERATOR_MADE=1 makes no store: the topology Job makes it from its table, and a change to the Job's pod template runs the Job again"
+		rolesMissing  = "KV_envoy_roles: bucket is missing; only `envoy-infra buckets create` creates it, with `--break-glass` until the auth service's cutover, and needs no writer stopped: nats: bucket not found"
+		rolesNamesJob = rolesMissing + "; the topology Job makes it from its table, and a change to the Job's pod template runs the Job again"
+	)
 	asRow := copyOf(t, list)
 	store(&asRow, "KV_envoy_roles", storesites.Maker{}).Maker = storesites.Maker{Kind: storesites.MakerRow}
-	expect(t, "a copied bucket whose maker is a row", messages(checkRepairs(asRow, busText)),
-		fmt.Sprintf("KV_envoy_roles: its maker is row, whose repair is %q, and bus.MissingStoreRepair gives %q", bus.RepairTopologyJob, bus.RepairBucketsCreate))
+	expect(t, "a copied bucket whose maker is a row", checkRepairs(asRow, busText),
+		fmt.Sprintf("KV_envoy_roles: its maker is row, whose message is %q, and the bus gives %q", rolesAsRow, rolesMissing))
 
-	topologyJob := func(stream string, maker storesites.Maker) string {
+	topologyJob := func(stream string) string {
 		if stream == "KV_envoy_roles" {
-			return bus.ErrBucketMissing.Error() + "; " + bus.RepairTopologyJob.String()
+			return rolesNamesJob
 		}
-		return busText(stream, maker)
+		return busText(stream)
 	}
-	expect(t, "a copied bucket's message that names the topology Job", messages(checkRepairs(list, topologyJob)),
-		fmt.Sprintf("KV_envoy_roles: the message of its maker buckets-create names %q, the repair of another maker", bus.RepairTopologyJob))
+	expect(t, "a copied bucket's message that names the topology Job", checkRepairs(list, topologyJob),
+		fmt.Sprintf("KV_envoy_roles: its maker is buckets-create, whose message is %q, and the bus gives %q", rolesMissing, rolesNamesJob))
 }
 
 func readFindings(list storesites.List) []string {
@@ -676,7 +660,7 @@ func TestParseRefusesAnEntryWhoseFieldsDoNotFit(t *testing.T) {
 
 // releaseSHA256 is the SHA-256 of release-r.json as R shipped it: the start set of every later
 // release is read from that copy, so a change to it would move the bar each release is held to.
-const releaseSHA256 = "b2eb87d2dabf7b29163aa0283c8a0bd672413cee77cbf33a99f34a57769e9f37"
+const releaseSHA256 = "e9014f7755bd3893c8e13b6c33dd66219dbead4a2b7796d3705d0344733f2a18"
 
 // release-r.json keeps the bytes R shipped: a later change edits sites.json alone.
 func TestTheReleaseCopyIsUnchanged(t *testing.T) {

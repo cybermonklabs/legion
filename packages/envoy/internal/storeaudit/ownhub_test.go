@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -121,7 +120,7 @@ func ownHubPart(units []ownHubUnit, k, parts int) []ownHubUnit {
 }
 
 // The parts below, and the partition test after them, are in the shard deal's order (audit_test.go):
-// the last four share their shards with audit_test.go's first four.
+// the partition test shares its shard with audit_test.go's first test.
 
 func TestTheWebhookListenerServesOnItsOwnHubPart1(t *testing.T) {
 	servesOnItsOwnHub(t, storesites.WebhookListener, 1)
@@ -301,6 +300,9 @@ func (c *cluster) fillOwnHub(t *testing.T, list storesites.List, release storesi
 		if !ok {
 			t.Fatalf("the own hub %s lacks %s after its makers ran", acc.name, name)
 		}
+		if name == bus.Stream && cfg.Retention != nats.LimitsPolicy {
+			t.Fatalf("the session listener's start made %s on the own hub %s at %s retention, where production's is limits", name, acc.name, cfg.Retention)
+		}
 		testnats.AwaitStreamCopies(t, js, name, cfg.Replicas)
 	}
 	return held, did
@@ -402,8 +404,7 @@ func lessAbsentGrants(t *testing.T, list storesites.List, release storesites.Rel
 }
 
 // ownHubWatch is what an own-hub run reads while it runs: when each start began, its output and the
-// durables bound in it, and the messages of Dispatch's issue subjects, which its outbox publishes.
-// conn is the account admin's, whose consumer lists read the durables.
+// durables bound in it. conn is the account admin's, whose consumer lists read the durables.
 type ownHubWatch struct {
 	acc  *runAccount
 	held []string
@@ -412,8 +413,6 @@ type ownHubWatch struct {
 	// start's window.
 	pulled map[string]bool
 	starts []watchedStart
-	mu     sync.Mutex
-	events []watchedEvent
 }
 
 // watchedStart is one start as the watch saw it, at the end of its window.
@@ -423,33 +422,10 @@ type watchedStart struct {
 	output string
 }
 
-// watchedEvent is one message of the outbox's subjects, with the time the admin received it.
-type watchedEvent struct {
-	subject string
-	at      time.Time
-}
-
-// outboxSubjects are the subjects Dispatch's outbox publishes an event of Dispatch's own on
-// (outbox.OwnerSubjects).
-const outboxSubjects = "notifications.dispatch.>"
-
-// watch subscribes acc's admin to the outbox's subjects, once the account is filled, and answers
-// the watch whose sample and during the run calls.
+// watch answers the watch of acc, whose stores held are, whose sample and during the run calls.
 func (c *cluster) watch(t *testing.T, acc *runAccount, held []string) *ownHubWatch {
 	t.Helper()
-	conn := c.admin(t, acc, 0)
-	w := &ownHubWatch{acc: acc, held: held, conn: conn, pulled: map[string]bool{}}
-	if _, err := conn.Subscribe(outboxSubjects, func(msg *nats.Msg) {
-		w.mu.Lock()
-		defer w.mu.Unlock()
-		w.events = append(w.events, watchedEvent{subject: msg.Subject, at: time.Now()})
-	}); err != nil {
-		t.Fatalf("subscribe %s in %s: %v", outboxSubjects, acc.name, err)
-	}
-	if err := conn.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	return w
+	return &ownHubWatch{acc: acc, held: held, conn: c.admin(t, acc, 0), pulled: map[string]bool{}}
 }
 
 // sampleEvery is how often a watch reads, through a start's window, the durables a pull
@@ -521,15 +497,7 @@ func (w *ownHubWatch) servedAt(res *result, i int) (time.Time, bool) {
 	return w.starts[i].began.Add(after), true
 }
 
-// outboxEvents are the outbox's messages, in the order the admin received them.
-func (w *ownHubWatch) outboxEvents() []watchedEvent {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return slices.Clone(w.events)
-}
-
-// report is the watch's line beside the run's report line: the durables bound in each start and
-// the outbox's subjects.
+// report is the watch's line beside the run's report line: the durables bound in each start.
 func (w *ownHubWatch) report(res *result) string {
 	line := struct {
 		Process string     `json:"process"`
@@ -537,13 +505,9 @@ func (w *ownHubWatch) report(res *result) string {
 		Account string     `json:"account"`
 		Grant   string     `json:"grant"`
 		Bound   [][]string `json:"bound_each_start"`
-		Outbox  []string   `json:"outbox_published"`
 	}{Process: res.Process, Build: res.Build, Account: res.Account, Grant: res.Grant}
 	for _, s := range w.starts {
 		line.Bound = append(line.Bound, s.bound)
-	}
-	for _, e := range w.outboxEvents() {
-		line.Outbox = append(line.Outbox, fmt.Sprintf("%s at %s", e.subject, e.at.Format(time.RFC3339Nano)))
 	}
 	raw, err := json.Marshal(line)
 	if err != nil {
@@ -598,24 +562,35 @@ func bindMatches(bind, bound string) bool {
 	return ok && suffix != "" && !strings.ContainsAny(suffix, "~/")
 }
 
-// judgeOwnHub fails t on each condition of an own-hub run that res and w do not show: each start
-// serves and passes each readiness read after it; each store the process opens after readiness and
-// the hub lacks is named in each start's output; each bind under run is bound in each start, and
-// Dispatch's outbox publishes an issue event after its serving point; no durable or publisher the
-// register does not record; each store requested is one the register names for the process; and,
-// in the storeaudit pass, each open site of a held store reached, and each site's mark of start or
-// after-readiness what the run shows.
+// judgeOwnHub fails t on each condition of an own-hub run that res and w do not show. In the
+// storeaudit pass, which records sites: each open site of a held store reached, and each site's
+// mark of start or after-readiness what the run shows. In the untagged pass: each start serves;
+// each store the process opens after readiness and the hub lacks is waited for and named in each
+// start's output, with its maker's message where it has one (missingMessages), else as missing or
+// waited for (waitWords); each bind under run is bound in each start, and Dispatch's outbox
+// publishes an issue event after its serving point; no durable or publisher the register does not
+// record. judgeRun judges the readiness reads and the stores requested.
 func judgeOwnHub(t *testing.T, list storesites.List, release storesites.Release, p storesites.Process, run storesites.Settings, held []string, res *result, w *ownHubWatch) {
 	t.Helper()
 	at := fmt.Sprintf("%s %s %s on %s", p.Name, res.Build, res.Grant, res.Account)
+	if res.Build == storeaudit {
+		for _, site := range list.Sites {
+			if !slices.Contains(held, site.Store) || !slices.ContainsFunc(site.Verbs, func(v storesites.Verb) bool { return !v.Write() }) {
+				continue
+			}
+			if slices.ContainsFunc(reachesOf(site, p.Name, run), func(r storesites.Reach) bool { return r.Use == storesites.UseOpen }) && !res.reached[site.SiteKey] {
+				t.Errorf("%s reached no open site %s, whose store the hub holds", at, site.SiteKey)
+			}
+		}
+		judgeMarks(t, at, list, release, p, run, held, res)
+		return
+	}
 	for i := range res.Starts {
 		if _, ok := w.servedAt(res, i); !ok {
 			t.Errorf("%s served no point at start %d", at, i+1)
 		}
 	}
-	for _, failure := range res.Readiness {
-		t.Errorf("%s failed a readiness read: %s", at, failure)
-	}
+	messages := missingMessages(t, list, p.Name, run)
 	for _, store := range neededStores(list, p.Name, run) {
 		if slices.Contains(held, store) || !slices.ContainsFunc(list.Sites, func(site storesites.Site) bool {
 			return site.Store == store && slices.ContainsFunc(reachesOf(site, p.Name, run), func(r storesites.Reach) bool {
@@ -625,8 +600,9 @@ func judgeOwnHub(t *testing.T, list storesites.List, release storesites.Release,
 			continue
 		}
 		for i, s := range w.starts {
-			if len(namingLines(s.output, namesOf(store))) == 0 {
-				t.Errorf("%s never named %s at start %d, a store it opens after readiness that the hub lacks", at, store, i+1)
+			if !waitedFor(s.output, store, messages) {
+				t.Errorf("%s never waited for %s and named it at start %d, a store it opens after readiness that the hub lacks; its lines that name it:\n%s",
+					at, store, i+1, strings.Join(namingLines(s.output, namesOf(store)), "\n"))
 			}
 		}
 	}
@@ -655,36 +631,16 @@ func judgeOwnHub(t *testing.T, list storesites.List, release storesites.Release,
 			}
 		}
 	}
-	events := w.outboxEvents()
-	if !outbox && len(events) > 0 {
-		t.Errorf("%s published %s, and the register records no outbox of it", at, events[0].subject)
+	if !outbox && len(res.outbox) > 0 {
+		t.Errorf("%s published %s, and the register records no outbox of it", at, res.outbox[0].subject)
 	}
 	if served, ok := w.servedAt(res, 0); outbox && ok {
-		if !slices.ContainsFunc(events, func(e watchedEvent) bool {
+		if !slices.ContainsFunc(res.outbox, func(e watchedEvent) bool {
 			return strings.HasPrefix(e.subject, "notifications.dispatch.issue.") && e.at.After(served)
 		}) {
-			t.Errorf("%s's outbox published no issue event after its serving point (published: %d)", at, len(events))
+			t.Errorf("%s's outbox published no issue event after its serving point (published: %d)", at, len(res.outbox))
 		}
 	}
-	for request := range res.requested {
-		if !slices.ContainsFunc(list.Sites, func(site storesites.Site) bool {
-			return site.Store == request.store && len(reachesOf(site, p.Name, run)) > 0
-		}) {
-			t.Errorf("%s requested %s, a store the register names for no site %s reaches under the run's settings", at, request, p.Name)
-		}
-	}
-	if res.Build != storeaudit {
-		return
-	}
-	for _, site := range list.Sites {
-		if !slices.Contains(held, site.Store) || !slices.ContainsFunc(site.Verbs, func(v storesites.Verb) bool { return !v.Write() }) {
-			continue
-		}
-		if slices.ContainsFunc(reachesOf(site, p.Name, run), func(r storesites.Reach) bool { return r.Use == storesites.UseOpen }) && !res.reached[site.SiteKey] {
-			t.Errorf("%s reached no open site %s, whose store the hub holds", at, site.SiteKey)
-		}
-	}
-	judgeMarks(t, at, list, release, p, run, held, res)
 }
 
 // judgeMarks fails t where a site's mark differs from what the run shows. Marks are judged only on

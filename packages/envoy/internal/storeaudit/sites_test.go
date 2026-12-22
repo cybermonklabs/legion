@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -74,38 +75,46 @@ func (r siteRecord) verbs() []storesites.Verb {
 	return nil
 }
 
-// unrecorded is each store request a server showed that no record holds: no record on that store
-// whose call can send that verb (a cross-check by store and verb, not by count).
-func unrecorded(requested map[storeVerb]bool, records []siteRecord) []string {
+// unrecorded is each store request the servers showed that no record answers for. Each record's
+// call answers for one request of each verb it can send on its store, so where the servers show a
+// store and verb sent more often than the records hold calls on that store that can send it, a
+// request came from a path no hook recorded, even beside a listed site that asks the same.
+func unrecorded(sent map[storeVerb]int, records []siteRecord) []string {
 	var missing []string
-	for request := range requested {
-		if !slices.ContainsFunc(records, func(r siteRecord) bool {
-			return r.Store == request.store && slices.Contains(r.verbs(), request.verb)
-		}) {
-			missing = append(missing, request.String())
+	for request, n := range sent {
+		calls := 0
+		for _, r := range records {
+			if r.Store == request.store && slices.Contains(r.verbs(), request.verb) {
+				calls++
+			}
+		}
+		if n > calls {
+			missing = append(missing, fmt.Sprintf("the servers saw %d %s, and the records hold %d calls on that store that can send that verb", n, request, calls))
 		}
 	}
 	slices.Sort(missing)
 	return missing
 }
 
-// recordsOn is each distinct call path of records on store, one a line: the record's call, then its
-// frames' functions outward, for a failure that names a site no record reached.
+// recordsOn is each distinct call path of records on store, one a line, for a failure that names a
+// site no record reached.
 func recordsOn(records []siteRecord, store string) string {
 	var paths []string
 	for _, r := range records {
-		if r.Store != store {
-			continue
-		}
-		path := []string{r.Package + "." + r.Type + "." + r.Method + r.Subject}
-		for _, frame := range r.Frames {
-			path = append(path, frame.Function)
-		}
-		if line := strings.Join(path, " <- "); !slices.Contains(paths, line) {
+		if line := r.callPath(); r.Store == store && !slices.Contains(paths, line) {
 			paths = append(paths, line)
 		}
 	}
 	return strings.Join(paths, "\n")
+}
+
+// callPath is r's call on its store, then its frames' functions outward.
+func (r siteRecord) callPath() string {
+	path := []string{r.Package + "." + r.Type + "." + r.Method + r.Subject + " on " + r.Store}
+	for _, frame := range r.Frames {
+		path = append(path, frame.Function)
+	}
+	return strings.Join(path, " <- ")
 }
 
 const modulePath = "github.com/sjawhar/envoy"
@@ -143,8 +152,9 @@ func calleeName(call string) string {
 // with the ordinal of that call among the function's calls of that callee, read from the
 // function's syntax alone. A request reaches each such site on its stack: the register lists a
 // call that leads to a request in the function that makes it, at each level. It answers each site
-// found.
-func attribute(t *testing.T, list storesites.List, p storesites.Process, records []siteRecord) map[storesites.SiteKey]bool {
+// found, and the call path of each record none of whose frames holds a listed site, once each: a
+// request from a path the register does not list.
+func attribute(t *testing.T, list storesites.List, p storesites.Process, records []siteRecord) (map[storesites.SiteKey]bool, []string) {
 	t.Helper()
 	mainPackage := modulePath + "/cmd/listener"
 	if p.Command[0] == "envoy-dispatch" {
@@ -152,7 +162,9 @@ func attribute(t *testing.T, list storesites.List, p storesites.Process, records
 	}
 	sources := &syntax{files: map[string]*ast.File{}, fset: token.NewFileSet()}
 	reached := map[storesites.SiteKey]bool{}
+	var unlisted []string
 	for _, r := range records {
+		listed := false
 		for _, frame := range r.Frames {
 			pkg, fn := frameFunction(frame.Function, mainPackage)
 			var candidates []storesites.Site
@@ -182,10 +194,14 @@ func attribute(t *testing.T, list storesites.List, p storesites.Process, records
 			}
 			if found != nil {
 				reached[found.SiteKey] = true
+				listed = true
 			}
 		}
+		if path := r.callPath(); !listed && !slices.Contains(unlisted, path) {
+			unlisted = append(unlisted, path)
+		}
 	}
-	return reached
+	return reached, unlisted
 }
 
 // syntax reads the module's sources for attribute.

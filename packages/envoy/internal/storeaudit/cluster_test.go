@@ -3,10 +3,12 @@ package storeaudit_test
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -93,7 +95,41 @@ authorization {
 		Authorization: authorization,
 		AdminSeed:     hubSeed,
 	})
+	for _, acc := range c.accounts {
+		c.requireProductionLimits(t, acc)
+	}
 	return c
+}
+
+// requireProductionLimits fails t unless acc's JetStream has the limits of production's account.
+// Production's hub declares no account (infra/core's Authorization.Render writes no accounts block),
+// so its clients' $G takes JetStream with no account limit, each of which $JS.API.INFO answers as -1;
+// a run account declared with `jetstream: enabled` and nothing else answers the same.
+func (c *cluster) requireProductionLimits(t *testing.T, acc *runAccount) {
+	t.Helper()
+	conn := c.admin(t, acc, 0)
+	defer conn.Close()
+	msg, err := conn.Request("$JS.API.INFO", nil, 30*time.Second)
+	if err != nil {
+		t.Fatalf("read %s's JetStream account info: %v", acc.name, err)
+	}
+	var info struct {
+		Limits map[string]any `json:"limits"`
+	}
+	if err := json.Unmarshal(msg.Data, &info); err != nil || len(info.Limits) == 0 {
+		t.Fatalf("%s's JetStream account info %s: %v", acc.name, msg.Data, err)
+	}
+	for limit, value := range info.Limits {
+		if limit == "max_bytes_required" {
+			if value != false {
+				t.Fatalf("%s's JetStream requires max_bytes on each stream, which production's account does not: %s", acc.name, msg.Data)
+			}
+			continue
+		}
+		if value != float64(-1) {
+			t.Fatalf("%s's JetStream limit %s is %v, where production's account has none (-1): %s", acc.name, limit, value, msg.Data)
+		}
+	}
 }
 
 // account is a run account no run has taken yet.
@@ -239,12 +275,14 @@ func (c *cluster) outputMarks() []int {
 	return marks
 }
 
-// listening is the admin's two subscriptions of a run: the account's audit events and its stream
-// requests, each message as it came.
+// listening is the admin's subscriptions of a run: the account's audit events and its stream
+// requests, each message as it came, and the messages of Dispatch's outbox subjects, each with the
+// time it came.
 type listening struct {
 	conn     *nats.Conn
 	events   *capture
 	requests *capture
+	outbox   *outboxCapture
 }
 
 // capture keeps the messages of one subscription.
@@ -264,17 +302,50 @@ func (cp *capture) all() []*nats.Msg {
 	}
 }
 
-// listen subscribes acc's admin to its audit events and its stream requests, and returns once each
-// subscription is present on each member: a server sends no audit event while it has no
-// subscriber, and a member a process reaches holds the subscription or a route's interest in it.
+// outboxSubjects are the subjects Dispatch's outbox publishes an event of Dispatch's own on
+// (outbox.OwnerSubjects).
+const outboxSubjects = "notifications.dispatch.>"
+
+// outboxCapture keeps each message of the outbox's subjects with the time the admin received it.
+type outboxCapture struct {
+	mu     sync.Mutex
+	events []watchedEvent
+}
+
+// watchedEvent is one message of the outbox's subjects, with the time the admin received it.
+type watchedEvent struct {
+	subject string
+	at      time.Time
+}
+
+func (o *outboxCapture) add(msg *nats.Msg) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.events = append(o.events, watchedEvent{subject: msg.Subject, at: time.Now()})
+}
+
+// all are the outbox's messages, in the order the admin received them.
+func (o *outboxCapture) all() []watchedEvent {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return slices.Clone(o.events)
+}
+
+// listen subscribes acc's admin to its audit events, its stream requests and the outbox's subjects,
+// and returns once the first two are present on each member: a server sends no audit event while it
+// has no subscriber, and a member a process reaches holds the subscription or a route's interest in
+// it.
 func (c *cluster) listen(t *testing.T, acc *runAccount) *listening {
 	t.Helper()
 	conn := c.admin(t, acc, 0)
-	l := &listening{conn: conn, events: &capture{messages: make(chan *nats.Msg, 1<<16)}, requests: &capture{messages: make(chan *nats.Msg, 1<<16)}}
+	l := &listening{conn: conn, events: &capture{messages: make(chan *nats.Msg, 1<<16)}, requests: &capture{messages: make(chan *nats.Msg, 1<<16)}, outbox: &outboxCapture{}}
 	for subject, into := range map[string]*capture{"$JS.EVENT.ADVISORY.API": l.events, "$JS.API.STREAM.>": l.requests} {
 		if _, err := conn.ChanSubscribe(subject, into.messages); err != nil {
 			t.Fatalf("subscribe %s in %s: %v", subject, acc.name, err)
 		}
+	}
+	if _, err := conn.Subscribe(outboxSubjects, l.outbox.add); err != nil {
+		t.Fatalf("subscribe %s in %s: %v", outboxSubjects, acc.name, err)
 	}
 	if err := conn.Flush(); err != nil {
 		t.Fatal(err)
@@ -292,9 +363,9 @@ func (c *cluster) listen(t *testing.T, acc *runAccount) *listening {
 				}
 				continue
 			}
-			routed, err := c.Routed(i)
+			routed, err := c.RoutedIn(i, acc.name)
 			if err != nil || !routed["$JS.EVENT.ADVISORY.API"] || !routed["$JS.API.STREAM.>"] {
-				return fmt.Sprintf("n%d's routed interest: %v", i+1, err), false
+				return fmt.Sprintf("n%d's routed interest in %s: %v, %v", i+1, acc.name, slices.Sorted(maps.Keys(routed)), err), false
 			}
 		}
 		return "", true

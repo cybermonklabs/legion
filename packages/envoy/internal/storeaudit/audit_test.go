@@ -10,7 +10,6 @@ import (
 
 	"github.com/nats-io/nats-server/v2/server"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/storesites"
@@ -90,15 +89,49 @@ func (c *cluster) withGrant(t *testing.T, list storesites.List, acc *runAccount,
 	return r, fill
 }
 
-// judgeRun fails t on what fails every run: a connection the account read refuses, and in the
-// storeaudit pass a store request a server showed that no record holds.
+// judgeRun fails t on what fails every run. The storeaudit pass records sites, so on it judgeRun
+// judges only those: a store request a server showed that no record holds, a record from a path
+// the register lists no site of, and, for a process with no serving point, a site reached that the
+// register does not mark reached at start by it, since each of such a process's sites counts as
+// reached at start (judgeNoWrites judges the pass's writes). On the untagged pass it judges the
+// rest: a connection the account read refuses, a readiness read after a serving point that did not
+// pass as production's probe passes it, and a store requested that the register names for no site
+// the process reaches under the run's settings.
 func judgeRun(t *testing.T, res *result) {
 	t.Helper()
+	list := register(t)
+	run := storesites.Settings(res.Settings)
+	if res.Build == storeaudit {
+		for _, request := range res.Unrecorded {
+			t.Errorf("%s %s on %s: %s", res.Process, res.Build, res.Account, request)
+		}
+		for _, path := range res.Unlisted {
+			t.Errorf("%s %s on %s sent a request from a path the register lists no site of: %s", res.Process, res.Build, res.Account, path)
+		}
+		if processNamed(t, list, res.Process).ServingPoint != "" {
+			return
+		}
+		for _, site := range list.Sites {
+			if res.reached[site.SiteKey] && !slices.ContainsFunc(reachesOf(site, res.Process, run), func(r storesites.Reach) bool {
+				return r.When == storesites.WhenStart || r.Use == storesites.UseRead || r.Use == storesites.UseNone
+			}) {
+				t.Errorf("%s %s on %s reached %s, which the register does not mark reached at start by %s, a process with no serving point", res.Process, res.Build, res.Account, site.SiteKey, res.Process)
+			}
+		}
+		return
+	}
 	for _, problem := range res.AccountProblems {
 		t.Errorf("%s %s on %s: %s", res.Process, res.Build, res.Account, problem)
 	}
-	for _, request := range res.Unrecorded {
-		t.Errorf("%s %s on %s: the servers saw %s, and no recorded site holds a call on that store that can send that verb", res.Process, res.Build, res.Account, request)
+	for _, failure := range res.Readiness {
+		t.Errorf("%s %s on the %s hub %s failed a readiness read: %s", res.Process, res.Build, res.Hub, res.Account, failure)
+	}
+	for request := range res.requested {
+		if !slices.ContainsFunc(list.Sites, func(site storesites.Site) bool {
+			return site.Store == request.store && len(reachesOf(site, res.Process, run)) > 0
+		}) {
+			t.Errorf("%s %s on the %s hub %s requested %s, a store the register names for no site %s reaches under the run's settings", res.Process, res.Build, res.Hub, res.Account, request, res.Process)
+		}
 	}
 }
 
@@ -131,14 +164,14 @@ func opensOf(list storesites.List, p string, run storesites.Settings) []storesit
 }
 
 // The repository's shards split a target by top-level test, so each test of the audit is one
-// process's, and a process's own-hub runs are split over parts (ownHubParts). rules_go's test main
-// gives shard k of the target's 39 the tests whose place in the binary's list, file by file in name
-// order and each file in source order, is k modulo 39 (testsInShard): this file's 23 tests, then
-// launch_added_test.go's 7, ownhub_test.go's 13 and stores_missing_test.go's 4, 47 in all. So the
-// first eight below, each a short test, share their shards with the last eight of the list, and every
-// other test has a shard of its own. Each shard's measured time stays under 450 s; a test added,
-// moved or removed moves every later test to another shard, and the shard count follows the test
-// count less eight.
+// process's, and a process's own-hub runs and its runs of a store missing alone are split over parts
+// (ownHubParts, missingAloneParts). rules_go's test main gives shard k of the target's 42 the tests
+// whose place in the binary's list, file by file in name order and each file in source order, is k
+// modulo 42 (testsInShard): this file's 23 tests, then launch_added_test.go's 7, ownhub_test.go's 13
+// and stores_missing_test.go's 7, 50 in all. So the first eight below, each a short test, share
+// their shards with the last eight of the list, and every other test has a shard of its own. Each
+// shard's measured time stays under 450 s; a test added, moved or removed moves every later test to
+// another shard, and the shard count follows the test count less eight.
 
 // TestNoProcessMaySubscribeOnTheTargetsInboxes holds targetInbox to the release, without a hub: the
 // grant it renders for each process the variable switches allows no subscription that a reply
@@ -274,8 +307,9 @@ func noSwitchedProcessWritesOnTheFirstHub(t *testing.T, name string, grants []st
 }
 
 // eachSwitchedProcessNamesAStoreOnTheEmptyHub: on a hub that holds no store, the process with the
-// variable stops or waits, and a line of its output names a store it needs with the message of
-// that store's maker's repair (missingMessages), under each grant.
+// variable writes no store, and in the untagged pass it stops or waits and a line of its output
+// names a store it needs with the message of that store's maker's repair (missingMessages), under
+// each grant.
 func eachSwitchedProcessNamesAStoreOnTheEmptyHub(t *testing.T, name string) {
 	eachRun(t, name, grants, func(t *testing.T, c *cluster, list storesites.List, p storesites.Process, b build, grant string) {
 		acc := c.account(t)
@@ -283,6 +317,11 @@ func eachSwitchedProcessNamesAStoreOnTheEmptyHub(t *testing.T, name string) {
 		r.serving = r.window(t)
 		res := c.execute(t, list, acc, r, fill)
 		judgeRun(t, res)
+		judgeNoWrites(t, res)
+		c.clearAccount(t, acc)
+		if b != untagged {
+			return
+		}
 		for i, start := range res.Starts {
 			if start.ServedAfter != "" {
 				t.Errorf("%s %s on the empty hub served its point at start %d, %s after it: it neither stopped nor waited", name, b, i+1, start.ServedAfter)
@@ -293,15 +332,13 @@ func eachSwitchedProcessNamesAStoreOnTheEmptyHub(t *testing.T, name string) {
 			t.Errorf("%s %s on the empty hub named no store it needs with the message of its maker's repair %q; its lines that name a store:\n%s",
 				name, b, messages, strings.Join(res.Waited, "\n"))
 		}
-		judgeNoWrites(t, res)
-		c.clearAccount(t, acc)
 	})
 }
 
 // theMakersMakeEveryNeededStore: on an account `envoy-infra buckets create`, the table's Apply and
-// the session listener filled with the variable unset, the process with the variable opens each
-// store it needs and waits for none, with zero writes, under each of grants: no line of its output
-// names a store it needs as missing or waited for.
+// the session listener filled with the variable unset, the process with the variable writes no
+// store, and in the untagged pass it opens each store it needs and waits for none, under each of
+// grants: no line of its output names a store it needs as missing or waited for.
 func theMakersMakeEveryNeededStore(t *testing.T, name string, grants []string) {
 	eachRun(t, name, grants, func(t *testing.T, c *cluster, list storesites.List, p storesites.Process, b build, grant string) {
 		acc := c.account(t)
@@ -309,13 +346,14 @@ func theMakersMakeEveryNeededStore(t *testing.T, name string, grants []string) {
 		res := c.execute(t, list, acc, r, fill)
 		judgeRun(t, res)
 		judgeNoWrites(t, res)
+		c.clearAccount(t, acc)
+		if b != untagged {
+			return
+		}
 		for i, start := range res.Starts {
 			if p.ServingPoint != "" && start.ServedAfter == "" {
 				t.Errorf("%s %s on the applied hub reached no serving point at start %d: it waits for a store", name, b, i+1)
 			}
-		}
-		for _, failure := range res.Readiness {
-			t.Errorf("%s %s on the applied hub failed a readiness read: %s", name, b, failure)
 		}
 		needed := neededStores(list, name, r.settings)
 		for _, store := range needed {
@@ -326,46 +364,47 @@ func theMakersMakeEveryNeededStore(t *testing.T, name string, grants []string) {
 		for _, line := range waitedLines(res.Waited, needed) {
 			t.Errorf("%s %s on the applied hub named a store it needs as missing or waited for: %s", name, b, line)
 		}
-		c.clearAccount(t, acc)
 	})
 }
 
 // missingMessages are the messages p with the variable gives each store it needs under run that is
-// missing, by store: for a copied bucket, the command that makes it, which main's messages name
-// (bus.ErrBucketMissing's, and the listener's missing-bucket line), and otherwise the error of a
-// store the variable leaves unmade, which names the variable's removal too where p makes the store
-// with the variable unset, and is followed by the server's answer. It fails t where the repair the
-// bus names for a store is not that of the store's maker in the register. A store an operator step
-// makes keeps the message of its own code, which names no repair, so it has none.
+// missing, by store, in the words of the spec's Design, "The messages", chosen by the store's maker
+// in the register: for a copied bucket, the command that makes it, which main's messages name; for
+// a store of a row or of the session listener's start, the message that names that maker's repair,
+// and the variable's removal too where p makes the store with the variable unset, followed by the
+// server's answer. A store an operator step makes keeps the message of its own code, which names no
+// repair, so it has none.
 func missingMessages(t *testing.T, list storesites.List, p string, run storesites.Settings) map[string]missingMessage {
 	t.Helper()
 	unset := run.With(storesites.Settings{operatorMade: ""})
 	messages := map[string]missingMessage{}
 	for _, store := range neededStores(list, p, run) {
 		maker, _ := makerOf(list, store)
-		var want bus.Repair
 		switch maker.Kind {
 		case storesites.MakerBucketsCreate:
-			want = bus.RepairBucketsCreate
-		case storesites.MakerRow:
-			want = bus.RepairTopologyJob
-		case storesites.MakerSessionListener:
-			want = bus.RepairSessionListener
-		default:
-			continue
-		}
-		missing := bus.StoreNotMade(store, createsStore(list, p, unset, store), nil)
-		if got := missing.Repair(); got != want {
-			t.Errorf("the bus names %q as the repair of a missing %s, whose maker in the register is %s", got, store, maker.Kind)
-		}
-		if want == bus.RepairBucketsCreate {
 			messages[store] = missingMessage{text: bucketsCreate}
-		} else {
-			messages[store] = missingMessage{text: missing.Error(), answered: true}
+		case storesites.MakerRow:
+			messages[store] = missingMessage{text: store + notMadeByTheVariable + topologyJobRepair, answered: true}
+		case storesites.MakerSessionListener:
+			text := store + notMadeByTheVariable + sessionListenerRepair
+			if createsStore(list, p, unset, store) {
+				text += variableRemoval
+			}
+			messages[store] = missingMessage{text: text, answered: true}
 		}
 	}
 	return messages
 }
+
+// The words of the spec's Design, "The messages": a missing store's message is its name, then
+// notMadeByTheVariable, then its maker's repair, a copied bucket's naming bucketsCreate.
+const (
+	notMadeByTheVariable  = " is missing, and ENVOY_STREAMS_OPERATOR_MADE=1 makes no store: "
+	topologyJobRepair     = "the topology Job makes it from its table, and a change to the Job's pod template runs the Job again"
+	sessionListenerRepair = "restart the hub's session listener (envoy-nats-listener), whose start makes it"
+	variableRemoval       = ", or remove ENVOY_STREAMS_OPERATOR_MADE from this process"
+	bucketsCreate         = "envoy-infra buckets create"
+)
 
 // missingMessage is the message a process gives a missing store, and whether the server's answer
 // follows it as " (<answer>)".
@@ -381,8 +420,15 @@ func (m missingMessage) String() string {
 	return m.text
 }
 
-// bucketsCreate is the command that makes a copied bucket, as a missing one's message names it.
-const bucketsCreate = "envoy-infra buckets create"
+// waitedFor is whether out holds a line that names store as missing or waited for: with its
+// maker's message where messages holds one (namesMissing), and otherwise with a word of waitWords.
+func waitedFor(out, store string, messages map[string]missingMessage) bool {
+	lines := namingLines(out, namesOf(store))
+	if message, ok := messages[store]; ok {
+		return slices.ContainsFunc(lines, func(line string) bool { return namesMissing(line, map[string]missingMessage{store: message}) })
+	}
+	return len(waitedLines(lines, []string{store})) > 0
+}
 
 // namesMissing is whether line names one of the stores of messages and holds that store's message
 // whole, not as the head of the longer message that names the variable's removal too, and, where

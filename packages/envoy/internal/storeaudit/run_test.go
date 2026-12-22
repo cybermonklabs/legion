@@ -57,15 +57,22 @@ type run struct {
 	// withoutAdded leaves the register's added settings out of the launch, but for the rig's
 	// connection settings (connectionSetting).
 	withoutAdded bool
+	// unread reads no readiness probe after the serving point: a run on a hub that lacks a store the
+	// process needs judges none.
+	unread bool
 	// hold, where set, is how long a served start runs after its serving point, in place of the
 	// window after its events.
 	hold time.Duration
-	// until, where set, ends each start once it answers true of the process's output, in place of
-	// the rest of the wait for the serving point and the window.
-	until func(out string) bool
+	// until, where set, ends each start's wait for the serving point and its window once it answers
+	// true of the process's output; the start then runs on for untilHold and ends.
+	until     func(out string) bool
+	untilHold time.Duration
 	// drives, where set, names the events of the register the run drives (drive): each other is left
 	// undriven. Unset, it drives each one.
 	drives func(event string) bool
+	// notes are the run's lines of how it departs from a run's usual shape, such as one start in
+	// place of a start and a restart, for the report.
+	notes []string
 }
 
 // operatorMade is the setting the switch reads.
@@ -105,39 +112,56 @@ const keeperPass = 30 * time.Second
 
 // result is what a run showed, its report line's fields.
 type result struct {
-	Process     string              `json:"process"`
-	Build       build               `json:"build"`
-	Command     []string            `json:"command"`
-	Settings    map[string]string   `json:"settings"`
-	Hub         string              `json:"hub"`
-	Account     string              `json:"account"`
-	AccountRead []string            `json:"account_read"`
-	Grant       string              `json:"grant"`
-	Starts      []startReport       `json:"starts"`
-	Events      []string            `json:"events"`
-	Writes      map[string][]string `json:"writes"`
-	Requested   []string            `json:"requested"`
-	Sites       []string            `json:"sites,omitempty"`
-	Unrecorded  []string            `json:"unrecorded,omitempty"`
-	Readiness   []string            `json:"failed_readiness_reads"`
-	Waited      []string            `json:"stores_named"`
-	Binds       []string            `json:"binds"`
-	Fill        []string            `json:"fill,omitempty"`
+	Process     string            `json:"process"`
+	Build       build             `json:"build"`
+	Command     []string          `json:"command"`
+	Settings    map[string]string `json:"settings"`
+	Hub         string            `json:"hub"`
+	Account     string            `json:"account"`
+	AccountRead []string          `json:"account_read"`
+	Grant       string            `json:"grant"`
+	Starts      []startReport     `json:"starts"`
+	Events      []string          `json:"events"`
+	// Tasks are the periodic tasks the register names for the run's sites, which the run drives by
+	// running through their periods, each with, in the storeaudit pass, whether a site of it was
+	// reached.
+	Tasks      []string            `json:"periodic_tasks"`
+	Writes     map[string][]string `json:"writes"`
+	Requested  []string            `json:"requested"`
+	Sites      []string            `json:"sites,omitempty"`
+	Unrecorded []string            `json:"unrecorded,omitempty"`
+	// Unlisted are the storeaudit pass's records none of whose callers holds a site the register
+	// lists, each as its call path.
+	Unlisted  []string `json:"records_with_no_listed_site,omitempty"`
+	Readiness []string `json:"failed_readiness_reads"`
+	Waited    []string `json:"stores_named"`
+	Binds     []string `json:"binds"`
+	// Outbox is each message of the outbox's subjects the run's process published, with when the
+	// admin received it: Dispatch's outbox events.
+	Outbox []string `json:"outbox_published"`
+	Fill   []string `json:"fill,omitempty"`
+	Notes  []string `json:"notes,omitempty"`
 	// AccountProblems are the connections the account read refuses.
 	AccountProblems []string `json:"account_problems,omitempty"`
 	// Took is the run's time, from its listen to its report.
 	Took      string `json:"took"`
 	reached   map[storesites.SiteKey]bool
 	requested map[storeVerb]bool
+	// sent counts each store request the request subscriber saw and each the servers' violation
+	// lines show the grant refused: every request of the run's process, each once.
+	sent map[storeVerb]int
 	// records are the storeaudit pass's records, nil in the untagged pass.
 	records []siteRecord
+	outbox  []watchedEvent
 }
 
 // startReport is one start of a run's process.
 type startReport struct {
 	ServedAfter string `json:"served_after,omitempty"`
-	Exited      bool   `json:"exited_before_stop"`
-	ExitCode    int    `json:"exit_code"`
+	// NamedAfter is how long after the start the run's until answered true, where it has one.
+	NamedAfter string `json:"named_after,omitempty"`
+	Exited     bool   `json:"exited_before_stop"`
+	ExitCode   int    `json:"exit_code"`
 }
 
 // storeVerb is one store request: its store ("" for the names and the list) and its verb.
@@ -172,7 +196,7 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 		grant = "release"
 	}
 	res := &result{Process: r.process.Name, Build: r.build, Command: r.process.Command, Settings: r.settings, Hub: r.hub,
-		Account: acc.name, Grant: grant, Writes: map[string][]string{}, Fill: fill}
+		Account: acc.name, Grant: grant, Writes: map[string][]string{}, Fill: fill, Notes: r.notes}
 	ran := time.Now()
 	defer func() {
 		res.Took = time.Since(ran).Round(time.Second).String()
@@ -208,6 +232,7 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 	if starts == 0 {
 		starts = 2
 	}
+	var startedAt []time.Time
 	for i := range starts {
 		name := fmt.Sprintf("%s %s %s start %d", r.process.Name, r.build, acc.name, i+1)
 		s := l.start(t, name)
@@ -225,7 +250,7 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 		}
 		stop := make(chan struct{})
 		var failures <-chan []string
-		if !served.IsZero() {
+		if !served.IsZero() && !r.unread {
 			failures = l.readiness(t, s, stop)
 		}
 		if i == 0 && !served.IsZero() {
@@ -266,9 +291,16 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 						r.sample(t)
 					}
 				case <-checks:
-					if until() {
+					if !until() {
+						continue
+					}
+					report.NamedAfter = time.Since(s.began).Round(time.Millisecond).String()
+					if r.untilHold <= 0 {
 						break window
 					}
+					wait.Reset(r.untilHold)
+					check.Stop()
+					checks = nil
 				}
 			}
 			samples.Stop()
@@ -290,6 +322,7 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 			report.ExitCode = state.ExitCode()
 		}
 		res.Starts = append(res.Starts, report)
+		startedAt = append(startedAt, s.began)
 		res.Waited = append(res.Waited, namingLines(s.Output.String(), stores)...)
 		t.Logf("%s, its output's last lines:\n%s", name, lastLines(s.Output.String(), 60))
 	}
@@ -299,45 +332,91 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 		t.Fatal(err)
 	}
 	time.Sleep(2 * time.Second)
-	c.readAccount(t, res, acc, id, began)
-	res.requested = map[storeVerb]bool{}
+	c.readAccount(t, res, acc, id, began, startedAt)
+	res.requested, res.sent = map[storeVerb]bool{}, map[storeVerb]int{}
 	c.readWrites(t, res, listening, marks, acc)
 	for request := range res.requested {
 		res.Requested = append(res.Requested, request.String())
 	}
 	slices.Sort(res.Requested)
+	res.outbox = listening.outbox.all()
+	for _, e := range res.outbox {
+		res.Outbox = append(res.Outbox, fmt.Sprintf("%s at %s", e.subject, e.at.Format(time.RFC3339Nano)))
+	}
 	if r.build == storeaudit {
 		records := readRecords(t, conn.sitesFile)
 		res.records = records
-		res.Unrecorded = unrecorded(res.requested, records)
-		res.reached = attribute(t, list, r.process, records)
+		res.Unrecorded = unrecorded(res.sent, records)
+		res.reached, res.Unlisted = attribute(t, list, r.process, records)
 		for key := range res.reached {
 			res.Sites = append(res.Sites, key.String())
 		}
 		slices.Sort(res.Sites)
 	}
+	res.Tasks = periodicTasks(list, r.process.Name, r.settings, r.build, res.reached)
 	res.Binds = c.consumersOf(t, acc)
 	return res
 }
 
-// readAccount reads each connection of every account opened since the run's calloutd started, and
-// keeps each one of the run's process or of the run's account: a connection of the process in
-// another account, or one in the account that is neither the process's nor of the target's own
-// user, the account's admin, fails the run.
-func (c *cluster) readAccount(t *testing.T, res *result, acc *runAccount, id identity, since time.Time) {
+// periodicTasks are the periodic tasks (storesites.ByLoop) that reach p's sites under run, sorted,
+// each followed in the storeaudit pass by whether the run reached a site it reaches.
+func periodicTasks(list storesites.List, p string, run storesites.Settings, b build, reached map[storesites.SiteKey]bool) []string {
+	tasks := map[string]bool{}
+	for _, site := range list.Sites {
+		for _, reach := range reachesOf(site, p, run) {
+			if task, ok := strings.CutPrefix(reach.By, storesites.ByLoop); ok {
+				tasks[task] = tasks[task] || reached[site.SiteKey]
+			}
+		}
+	}
+	var out []string
+	for _, task := range slices.Sorted(maps.Keys(tasks)) {
+		switch {
+		case b != storeaudit:
+			out = append(out, task)
+		case tasks[task]:
+			out = append(out, task+": a site reached")
+		default:
+			out = append(out, task+": no site reached")
+		}
+	}
+	return out
+}
+
+// readAccount reads each connection of every account opened since the run's calloutd started, open
+// or closed, and keeps each one of the run's process or of the run's account: a connection of the
+// process in another account, or one in the account that is neither the process's nor of the
+// target's own user, the account's admin, fails the run. Where the process connected at all, the read
+// must hold a connection of each of its starts (startedAt, by when each began): a start that exits by
+// itself, as the reach-back Job does, and the first start before a restart are read too.
+func (c *cluster) readAccount(t *testing.T, res *result, acc *runAccount, id identity, since time.Time, startedAt []time.Time) {
 	t.Helper()
+	var processStarts []time.Time
 	for _, conn := range c.connections(t, since) {
 		ours := conn.User == acc.public
 		process := conn.User == id.user()
 		if !process && conn.Account != acc.name {
 			continue
 		}
-		res.AccountRead = append(res.AccountRead, fmt.Sprintf("%s cid %d %q user %s in %s", conn.Server, conn.CID, conn.Name, conn.User, conn.Account))
+		res.AccountRead = append(res.AccountRead, fmt.Sprintf("%s cid %d %q user %s in %s at %s", conn.Server, conn.CID, conn.Name, conn.User, conn.Account, conn.Start.Format(time.RFC3339Nano)))
 		switch {
 		case process && conn.Account != acc.name:
 			res.AccountProblems = append(res.AccountProblems, fmt.Sprintf("the process's connection %d on %s is in %s", conn.CID, conn.Server, conn.Account))
 		case !process && !ours:
 			res.AccountProblems = append(res.AccountProblems, fmt.Sprintf("connection %d on %s (%q, user %s) is neither the process's nor the target's own", conn.CID, conn.Server, conn.Name, conn.User))
+		}
+		if process {
+			processStarts = append(processStarts, conn.Start)
+		}
+	}
+	if len(processStarts) == 0 {
+		return
+	}
+	for i, began := range startedAt {
+		if !slices.ContainsFunc(processStarts, func(at time.Time) bool {
+			return !at.Before(began) && (i+1 == len(startedAt) || at.Before(startedAt[i+1]))
+		}) {
+			res.AccountProblems = append(res.AccountProblems, fmt.Sprintf("the account read holds no connection of the process's start %d, though it holds one of another start", i+1))
 		}
 	}
 }
@@ -379,6 +458,7 @@ func (c *cluster) readWrites(t *testing.T, res *result, l *listening, marks []in
 		}
 		if request, ok := streamRequest(msg.Subject); ok {
 			res.requested[request] = true
+			res.sent[request]++
 			if request.verb.Write() {
 				res.Writes[sourceSubscriber] = append(res.Writes[sourceSubscriber], request.String())
 			}
@@ -395,6 +475,7 @@ func (c *cluster) readWrites(t *testing.T, res *result, l *listening, marks []in
 		}
 		if request, ok := streamRequest(subject); ok {
 			res.requested[request] = true
+			res.sent[request]++
 			if request.verb.Write() {
 				res.Writes[sourceViolations] = append(res.Writes[sourceViolations], line)
 			}

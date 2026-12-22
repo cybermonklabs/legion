@@ -261,14 +261,22 @@ func (h *Hub) Monitor(i int, path string, into any) error {
 }
 
 // Route is one route connection of a member's /routez, with the fields a hub reads. Account names
-// the account nats-server pins the route to, empty for a route of the pool, and Subjects come only
-// with ?subs=1.
+// the account nats-server pins the route to, empty for a route of the pool, and Subscriptions come
+// only with ?subs=detail.
 type Route struct {
-	Rid        uint64    `json:"rid"`
-	RemoteName string    `json:"remote_name"`
-	Account    string    `json:"account"`
-	Start      time.Time `json:"start"`
-	Subjects   []string  `json:"subscriptions_list"`
+	Rid           uint64      `json:"rid"`
+	RemoteName    string      `json:"remote_name"`
+	Account       string      `json:"account"`
+	Start         time.Time   `json:"start"`
+	Subscriptions []RoutedSub `json:"subscriptions_list_detail"`
+}
+
+// RoutedSub is one subscription a route carries interest in. A route of the pool names the
+// subscription's account in its sid, just before its subject ("R <account> <subject>" or
+// "<account> <subject>", nats-server's processRemoteSub).
+type RoutedSub struct {
+	Subject string `json:"subject"`
+	Sid     string `json:"sid"`
 }
 
 // Routes reads member i's route connections from /routez with query.
@@ -280,13 +288,35 @@ func (h *Hub) Routes(i int, query string) ([]Route, error) {
 	return info.Routes, err
 }
 
-// Routed is every subject member i's routes carry interest in.
+// Routed is every subject member i's routes carry interest in, in any account.
 func (h *Hub) Routed(i int) (map[string]bool, error) {
-	routes, err := h.Routes(i, "?subs=1")
+	routes, err := h.Routes(i, "?subs=detail")
 	subjects := map[string]bool{}
 	for _, route := range routes {
-		for _, subject := range route.Subjects {
-			subjects[subject] = true
+		for _, sub := range route.Subscriptions {
+			subjects[sub.Subject] = true
+		}
+	}
+	return subjects, err
+}
+
+// RoutedIn is every subject member i's routes carry interest in within account: each subscription
+// of a route pinned to account, and each of a route of the pool whose sid names account.
+func (h *Hub) RoutedIn(i int, account string) (map[string]bool, error) {
+	routes, err := h.Routes(i, "?subs=detail")
+	subjects := map[string]bool{}
+	for _, route := range routes {
+		for _, sub := range route.Subscriptions {
+			owner := route.Account
+			if owner == "" {
+				fields := strings.Fields(sub.Sid)
+				if at := slices.Index(fields, sub.Subject); at > 0 {
+					owner = fields[at-1]
+				}
+			}
+			if owner == account {
+				subjects[sub.Subject] = true
+			}
 		}
 	}
 	return subjects, err

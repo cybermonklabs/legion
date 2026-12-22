@@ -170,7 +170,6 @@ func newLaunch(t *testing.T, p storesites.Process, run storesites.Settings, b bu
 		"DISPATCH_LISTEN_HOST":              "127.0.0.1",
 		"DISPATCH_IDENTITY":                 "header:X-Dispatch-User",
 		"DISPATCH_IDENTITY_HEADER_TRUSTED":  "1",
-		"HOME":                              conn.home,
 		"DISPATCH_TEST_REDELIVERY_INTERVAL": conn.redelivery,
 	}
 	switch p.Command[0] {
@@ -181,7 +180,15 @@ func newLaunch(t *testing.T, p storesites.Process, run storesites.Settings, b bu
 			l.fd = "DISPATCH_LISTEN_FD"
 		}
 	}
-	env, err := environment(p, run, func(key string) string { return setValue(t, key, l.id) }, rig, conn.withAdded, l.fd)
+	set := func(key string) string {
+		// Production's HOME is the image user's home directory, which the container runtime sets;
+		// the rig's is a directory of the test's.
+		if key == "HOME" {
+			return conn.home
+		}
+		return setValue(t, key, l.id)
+	}
+	env, err := environment(p, run, set, rig, conn.withAdded, l.fd)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,6 +235,9 @@ func environment(p storesites.Process, run storesites.Settings, set func(string)
 		if _, setting := p.Settings[a.Setting]; setting {
 			return nil, fmt.Errorf("the register's %s adds %s, a setting of the process itself", p.Name, a.Setting)
 		}
+		if !connectionSetting(a.Setting) && !soonerSetting(a.Setting) {
+			return nil, fmt.Errorf("the register's %s adds %s, which is neither a setting of the rig's connection nor one that only brings periodic work sooner", p.Name, a.Setting)
+		}
 		allowed[a.Setting] = true
 		if !added && !connectionSetting(a.Setting) {
 			continue
@@ -252,12 +262,24 @@ func environment(p storesites.Process, run storesites.Settings, set func(string)
 }
 
 // connectionSetting is a setting of the rig's connection, which a run without the added settings
-// keeps: the servers, the token, the ports and sockets, the database and the stand-in GitHub.
+// keeps: the servers, the token, the ports and sockets, the database, the stand-in GitHub, the
+// rig's sign-in to Dispatch's API and the listeners', in place of production's, and the storeaudit
+// build's record file, which the untagged build has none of.
 func connectionSetting(key string) bool {
 	switch key {
 	case "NATS_URLS", "NATS_SERVICE_TOKEN_FILE", "PORT", "ENVOY_LISTEN_FD", "ENVOY_API_TOKEN", "ENVOY_STOREAUDIT_SITES",
 		"DATABASE_URL", "DISPATCH_GITHUB_API_BASE", "DISPATCH_LISTEN_FD", "DISPATCH_PORT", "DISPATCH_LISTEN_HOST",
-		"DISPATCH_IDENTITY", "DISPATCH_IDENTITY_HEADER_TRUSTED", "HOME":
+		"DISPATCH_IDENTITY", "DISPATCH_IDENTITY_HEADER_TRUSTED":
+		return true
+	}
+	return false
+}
+
+// soonerSetting is a setting that only brings periodic work sooner: Dispatch's test hooks, which a
+// run without the added settings leaves out.
+func soonerSetting(key string) bool {
+	switch key {
+	case "DISPATCH_TEST_HOOKS", "DISPATCH_TEST_REDELIVERY_INTERVAL", "DISPATCH_TEST_CI_RECONCILE_AT_START":
 		return true
 	}
 	return false
