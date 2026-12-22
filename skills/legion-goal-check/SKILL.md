@@ -14,18 +14,17 @@ The check is not finished without that document version.
 ## Steps
 
 1. **Read the records.**
-   Read the links in the notice.
+   Read the notice's links.
    Use `dispatch doc-read --issue <ROOT>` to find the approved version in the `Approval:` line.
-   If that line gives no approved version, use the `legion` tool's `read_record` operation on the root.
-   In that case, use `record.designGate.artifactId` and `record.designGate.approvedVersion` for the document and version.
+   If the line gives no approved version, use the root's `read_record` in the `legion` tool.
+   Take its document and version from `record.designGate.artifactId` and `record.designGate.approvedVersion`.
    Read the approved text with `dispatch doc-read --issue <ROOT> --version <N>`, not the latest draft.
-   If the approval came from `read_record`, include `--artifact <SPEC_DOCUMENT>` in the version read.
-   Start at the root and repeat `dispatch read --ref dispatch://<ISSUE>/children` at each level until every descendant is found.
+   For that fallback, add `--artifact <SPEC_DOCUMENT>` to the version read.
+   Start at the root and recurse with `dispatch read --ref dispatch://<ISSUE>/children`.
    Use `read_record` on each issue to get its plan in force from `record.plan.document` and `record.plan.version`.
    Read that version with `dispatch doc-read --issue <ISSUE> --artifact <DOCUMENT> --version <VERSION>`.
-   If `read_record` shows the default task with no plan document, use its task records instead.
-   Use `record.tasks` for current task states.
-   Read the root's and each descendant's step states and run history with `dispatch steps --issue <ISSUE>`.
+   Use `record.tasks` for current task states and in place of a default task's plan document.
+   Run `dispatch steps --issue <ISSUE>` for each issue's step states and runs.
 
 2. **Start the council.**
    Start three `task(agent="goal-council")` subagents together, one for each perspective below.
@@ -68,11 +67,13 @@ The check is not finished without that document version.
 4. **Decide from the evidence.**
    An approved outcome outranks speed.
    Never narrow or drop an approved outcome to save time.
-   Add only work that serves the approved spec, regardless of who proposes it.
+   Add only work that serves the approved spec.
    Send a person's request outside the approved spec to the person as a proposed spec change, not as plan work.
    Do not change the approved spec.
    Repeat step 1's reads of the `Approval:` line and of each issue's plan version.
    If a version changed, read its new text before you decide.
+   Remove each `needs` without a recorded technical reason, such as an output, interface or file the later task uses,
+   so independent tasks have no `needs` between them even when the edge delays nothing.
 
 5. **Read the current state.**
    Read the running plan and current records after the plan decision.
