@@ -2,7 +2,6 @@
 
 The daemon's Go tests run against the server `LEGION_TEST_PG_DSN` names.
 In CI, a test target that names `services = ["postgres"]` starts its own server, `//bazel/postgres:server` (PostgreSQL 18 with `pg_textsearch` preloaded, `bazel/postgres/pg_server.sh`), which gives it `LEGION_TEST_PG_DSN`.
-External Bazel Go tests that start no service, such as the daemon launcher and command tests, can still inherit the job's PostgreSQL URL instead.
 For plain `go test` on a development box, start the `pgvector-textsearch` image with the three lines the daemon's skip message prints (`testdb.SkipMessage`, `packages/daemon/internal/testpg/testdb/testdb.go`):
 a daemon test skips with it where `LEGION_TEST_PG_DSN` is unset, which `go test -v` shows, and its `docker run` line names the image by digest.
 The rows of `daemon_nats_grant_servers_test` and the session-database rows of `tmux_test`, whose targets start their server (`services = ["postgres"]`), call `testdb.RequireUnderBazel` first: where Bazel runs them without the variable, it fails them instead of letting them skip, since there a missing `LEGION_TEST_PG_DSN` means the target lost its server, and a skip would report the target passed with the test not run.

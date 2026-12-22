@@ -102,15 +102,6 @@ alias(
     visibility = ["//visibility:public"],
 )
 
-# Keep only the connection count in test runfiles, not the program that computes it.
-genrule(
-    name = "test_connection_count",
-    outs = ["test_connection_count.txt"],
-    cmd = "$(execpath //packages/envoy/internal/dispatch/store/cmd/connections) > $@",
-    tools = ["//packages/envoy/internal/dispatch/store/cmd/connections"],
-    visibility = ["//tools/testservices/porttaker:__pkg__"],
-)
-
 sh_binary(
     name = "pg_server",
     srcs = ["pg_server.sh"],

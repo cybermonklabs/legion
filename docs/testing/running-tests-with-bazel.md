@@ -111,6 +111,7 @@ Its report names each call it converts, pins or refuses, and why; `//scripts:con
 The PostgreSQL 18 service starts with pinned `en_US.utf8` and `C.utf8` locale data, lists only those locales when it initializes its catalog, and uses the pinned UTC timezone.
 `bazel/seaweedfs:weed` supplies checksum-pinned SeaweedFS.
 `//packages/envoy/cmd/listener:listener_natslive_test` starts the pinned `nats-server` from `bazel/tools` with the grants under test and takes PostgreSQL from `services = ["postgres"]`.
+For a plain `go test -tags=natslive` run of that package, set `TESTNATS_SERVER_2_15_4` to the absolute path of the pinned NATS 2.15.4 server binary.
 Cipher's `storetest` can read `BROKER_TEST_POSTGRES` as the runfiles path of `//bazel/postgres:bin_postgres`, with `//bazel/postgres:postgres` in `data`.
 Without that variable, its own-server helper keeps the host `pg_config`/`PATH` lookup.
 The daemon's `internal/ompsessions` takes its owned servers from its runfiles alone: `LEGION_TEST_POSTGRES16`, `LEGION_TEST_POSTGRES18` and `LEGION_TEST_PGBOUNCER` are the runfiles paths of `//bazel/postgres:bin_postgres16`, `:bin_postgres` and `:bin_pgbouncer`, with `:postgres16`, `:postgres` and `:pgbouncer` in `data`.

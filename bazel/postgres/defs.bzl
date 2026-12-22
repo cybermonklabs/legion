@@ -5,10 +5,11 @@ load("@rules_itest//:itest.bzl", "itest_service")
 def postgres_server(name, args = [], deps = [], scram_iterations = 1, visibility = None):
     """An itest_service of a PostgreSQL 18 server, a new cluster on the port svcinit assigns it.
 
-    The full-size connection budget comes from Dispatch's Go code; pg_server.sh describes the
-    other settings. The port is svcinit's choice, not a fixed one: svcinit holds it from assignment
-    until it exits (the rules_itest patch in MODULE.bazel). On Linux, SO_REUSEADDR lets PostgreSQL
-    bind beside that hold. SIGTERM is a smart shutdown, which waits for every client, and svcinit sends it
+    The settings are those of CI's job services (pg_server.sh says which). The port is svcinit's
+    choice, not a fixed one: the job's own server holds 5432 on a runner where linux-sandbox is not
+    in use. svcinit holds that port from its assignment until it exits (the rules_itest patch
+    MODULE.bazel applies), and the server binds it beside that hold, which PostgreSQL's SO_REUSEADDR
+    allows on Linux. SIGTERM is a smart shutdown, which waits for every client, and svcinit sends it
     after the test process ended, so none is left; 10 seconds leaves the checkpoint of a shutdown
     room before the SIGKILL.
 
@@ -29,7 +30,6 @@ def postgres_server(name, args = [], deps = [], scram_iterations = 1, visibility
             "//bazel/postgres:bin_pg_isready",
             "//bazel/postgres:bin_postgres",
             "//bazel/postgres:locale_ctype",
-            "//bazel/postgres:test_connection_count",
         ],
         deps = deps,
         env = {
@@ -37,7 +37,6 @@ def postgres_server(name, args = [], deps = [], scram_iterations = 1, visibility
             "PORT": "$${PORT}",
             "POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
             "SCRAM_ITERATIONS": str(scram_iterations),
-            "TEST_CONNECTION_COUNT": "$(rlocationpath //bazel/postgres:test_connection_count)",
         },
         exe = "//bazel/postgres:pg_server",
         health_check = "//bazel/postgres:pg_ready",

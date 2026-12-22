@@ -15,7 +15,6 @@ go_binary(
     name = "connections",
     embed = [":connections_lib"],
     visibility = [
-        "//bazel/postgres:__pkg__",
         "//packages/envoy:__subpackages__",
         "//packages/pi-legion:__pkg__",
     ],

@@ -14,8 +14,7 @@ A binary asks for one slot for each test it runs at once (its `-test.parallel`),
 Where the command line names no `-parallel`, a binary counts at most `testdb.TestsAtWork` (8) tests and sets its `-test.parallel` to that, because go test's default, GOMAXPROCS, would make each binary on a many-core machine take every slot.
 
 The slot count is the server's `max_connections`, less `superuser_reserved_connections`, `reserved_connections` and `testdb.OtherClients` (2: the server's health checks beside the tests, `pg_isready` in CI and `legion-testpg`'s `ensure` in a pod), over `SlotConnections`, and at least 1 (`testdb`'s `slotCount`); a binary reads the three settings from its server when it takes its slots.
-A target's full-size Postgres server takes its limit from `testlimits.FullSizeServerConnections` plus the three superuser slots.
-The `postgres_pg_stat` service sets 200 connections instead, which gives `api_pg_stat_test` nine slots.
+So it is the server's own: with Postgres's default superuser reserve of 3, a CI job's Postgres service (`.github/workflows/ci.yaml`) and a Bazel target's own server (`bazel/postgres/pg_server.sh`) at `max_connections=1255` have 62 slots, a pod's `legion-testpg` (`packages/daemon/docker/legion-testpg`) at 1047 has 52, and `//bazel/postgres:server_pg_stat` at 200, which `api_pg_stat_test` reads through `DISPATCH_TEST_DATABASE_URL_FROM`, has 9.
 `DISPATCH_TEST_SLOTS=<n>` sets the count in place of the server's, and a value that is not a positive integer fails the binary.
 `DISPATCH_TEST_SLOTS_DIR=<dir>` sets the budget's root directory; unset or empty, it falls back to `<os.TempDir()>/dispatch-test-slots`.
 The take sets the root's mode to 1777, so it must name a directory of the budget's own, never `$HOME` or another private directory.

@@ -415,15 +415,7 @@ _PUBLIC_ATTRS = ["env", "env_inherit", "size", "timeout", "shard_count", "flaky"
 _SHARED_ATTRS = ["env", "visibility"]
 _TAGGED_TESTS = "//tools/bazelci/cmd/tagged-tests"
 
-def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cacheable, attrs, services = [], images = [], inherited = [], keep_inner_args = True, shards = None, race_memory_limit_kb = None):
-    """Declare one public test, or with shards one a shard; its inner Go test is never independently selected."""
-    if shards != None and (type(shards) != "int" or shards < 2):
-        fail("%s: shards is the count of the test's shards, a whole number of 2 or more, not %r" % (name, shards))
-    if shards != None and "shard_count" in attrs:
-        fail("%s: give it shards or shard_count, not both: Bazel would shard each of its shards again" % name)
-    docker_images_check("go_test " + _label(name), tags, images, env = attrs.get("env", {}))
-    env = attrs.get("env", {})
-    env_inherit = attrs.get("env_inherit", [])
+def _test_service_env(name, tags, services, images, cacheable, env, env_inherit, inherited):
     if "env_inherit" in inherited:
         # A part takes no job URL through its base and no test Docker settings without images.
         env_inherit = [key for key in env_inherit if key not in JOB_URLS and (images or key not in DOCKER_ENV)]
@@ -431,13 +423,32 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
         given = no_services_env(_label(name), services, env, env_inherit, inherited)
         if given.error:
             fail(given.error)
-        env, env_inherit = given.env, given.env_inherit
-    elif not services and "external" in test_tags(tags, cacheable = cacheable):
+        return given.env, given.env_inherit
+    if not services and "external" in test_tags(tags, cacheable = cacheable):
         # A target's fixed value wins over a job URL, including an empty value.
         env_inherit = with_job_urls(
             [key for key in env_inherit if key not in env],
             [key for key in JOB_URLS if key not in env],
         )
+    return env, env_inherit
+
+def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cacheable, attrs, services = [], images = [], inherited = [], keep_inner_args = True, shards = None, race_memory_limit_kb = None):
+    """Declare one public test, or with shards one a shard; its inner Go test is never independently selected."""
+    if shards != None and (type(shards) != "int" or shards < 2):
+        fail("%s: shards is the count of the test's shards, a whole number of 2 or more, not %r" % (name, shards))
+    if shards != None and "shard_count" in attrs:
+        fail("%s: give it shards or shard_count, not both: Bazel would shard each of its shards again" % name)
+    docker_images_check("go_test " + _label(name), tags, images, env = attrs.get("env", {}))
+    env, env_inherit = _test_service_env(
+        name,
+        tags,
+        services,
+        images,
+        cacheable,
+        attrs.get("env", {}),
+        attrs.get("env_inherit", []),
+        inherited,
+    )
     attrs["env"] = env
     attrs["env_inherit"] = env_inherit
     if deadline == None and check == None and tagged == None and not tools and not services and not images and not shards and race_memory_limit_kb == None:
@@ -757,24 +768,13 @@ def _shared_part(name, of, public, build, args, data, deadline, check, tools, ca
     env = dict(attrs.pop("env", None) or {}, GO_TEST_RUN_FROM_BAZEL = "1")
     given_images = _image_inheritance(public) if images == None else images
     env_inherit = attrs.pop("env_inherit", None) or []
-    if "env_inherit" in inherited:
-        env_inherit = [key for key in env_inherit if key not in JOB_URLS and (given_images or key not in DOCKER_ENV)]
     tags = attrs.pop("tags", [])
     if not given_images:
         tags = without_docker(tags)
     docker_images_check("go_test_part " + _label(name), tags, given_images, env = env)
     of_services = _service_inheritance(public)
     given_services = part_services(services, tags, of_services)
-    if NO_TEST_SERVICES in tags:
-        given = no_services_env(_label(name), given_services, env, env_inherit, inherited)
-        if given.error:
-            fail(given.error)
-        env, env_inherit = given.env, given.env_inherit
-    elif not given_services and "external" in test_tags(tags, cacheable = cacheable):
-        env_inherit = with_job_urls(
-            [key for key in env_inherit if key not in env],
-            [key for key in JOB_URLS if key not in env],
-        )
+    env, env_inherit = _test_service_env(name, tags, given_services, given_images, cacheable, env, env_inherit, inherited)
     part_data = build["data"] if data == None else merge_data(data, build["data"])
     if given_services:
         part_data = service_data(given_services, part_data)
