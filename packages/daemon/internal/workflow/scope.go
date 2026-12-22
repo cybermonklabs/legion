@@ -33,6 +33,13 @@ type TaskScope struct {
 	taskID record.TaskID
 	run    record.StepRef
 	join   phase.Phase
+	// takeBeforeLast is set by the workflow core's early take (writeTake, final false): the core
+	// chose that take as one before the issue's last, since a task of the issue is not done yet
+	// (core's lastToFinish: a passed task that still waits for its attestation keeps the issue
+	// running, R24). putScopeAt then keeps the issue where it stood rather than starting its
+	// verification on a merged run whose other tasks only passed, so the write follows the core's
+	// choice (tookAsChosen).
+	takeBeforeLast bool
 }
 
 // standing is where s's task stands: for a run with plan rows the phase and the hold its walk's
@@ -1055,7 +1062,9 @@ func (e *Engine) putScopeAt(ctx context.Context, tx pgx.Tx, s *TaskScope, at pha
 			if err != nil {
 				return record.Issue{}, err
 			}
-			if merged {
+			if merged && s.takeBeforeLast {
+				at, hold = issue.Phase, issue.Hold
+			} else if merged {
 				issue.OwnState = record.IssueVerifying
 				at, enterWait = phase.Verifying, true
 			}
