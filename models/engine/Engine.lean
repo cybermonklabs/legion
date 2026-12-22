@@ -1,7 +1,8 @@
-import Engine.Authority
-import Engine.CloseSafety
+import Engine.ProgressV7
+import Engine.ControlsV7
+import Engine.WorkExchangeV7
+import Engine.AdmissionV19
 import Engine.V6Controls
-import Engine.Fleet
 
 #print axioms Engine.V6.everyWriteUsesFactOwner
 #print axioms Engine.V6.onlyAuthorizedCloseWritesDone
@@ -14,21 +15,38 @@ import Engine.Fleet
 #print axioms Engine.V6.crashAfterGrantControl
 #print axioms Engine.V6.reportWhileArchitectAbsentControl
 #print axioms Engine.V6.acceptingWaitDoesNotReleaseIssueSlot
-#print axioms Engine.V6.fleetWriteUsesFactOwner
-#print axioms Engine.V6.fleetProjectsIssueStep
-#print axioms Engine.V6.projectedRunStartsAtAdmittedSlice
-#print axioms Engine.V6.slotHeldUntilOutcome
-#print axioms Engine.V6.oldReleaseCompletionCannotReopen
-#print axioms Engine.V6.exhaustedOlderCannotBePassed
-#print axioms Engine.V6.unboundedRankCanStarveFresh
-#print axioms Engine.V6.rankRevisionDoesNotRefreshPasses
-#print axioms Engine.V6.oneSlotCapacityControl
-#print axioms Engine.V6.removedCapacityNoticeControl
-#print axioms Engine.V6.duplicateDeadlockSamplesDoNotNotifyTwice
-#print axioms Engine.V6.controllerDischargesCapacityObligation
-#print axioms Engine.V6.controllerDischargesRecoveryObligation
-#print axioms Engine.V6.askForSlotsLeavesParkOwed
-#print axioms Engine.V6.recordedParkCanFreeSlot
-#print axioms Engine.V6.mixedChildWaitReopensOnRecordedDeadline
-#print axioms Engine.V6.mixedTraceWithChildObligationRemoved
-#print axioms Engine.V6.controllerDischargesChildCapacity
+#print axioms Engine.V7.noControllerObligation
+#print axioms Engine.V7.projectsWorldStep
+#print axioms Engine.V7.backoffIsCapped
+#print axioms Engine.V7.r9A_engineOwnedDutyDischarged
+#print axioms Engine.V7.r9A_personAnswerEnablesWake
+#print axioms Engine.V7.r9B_noStrandingAtIssue
+#print axioms Engine.V7.otherActivityDoesNotResetDeadline
+#print axioms Engine.V7.silentArchitectReplacementEnabled
+#print axioms Engine.V7.r9A_parentDutyReceivesDisposition
+#print axioms Engine.V7.r9A_deliverToLiveArchitect
+#print axioms Engine.V7.r9B_noReplacementDuringPersonWait
+#print axioms Engine.V7.r9A_terminalRequestAnswered
+#print axioms Engine.V7.r9B_refusedTerminalRequestLeavesArchitect
+#print axioms Engine.V7.r9C_durableFinalRequestTerminates
+#print axioms Engine.V7.rootFailureRetriesWithoutNotice
+#print axioms Engine.V7.parentDutyMixedHolderAndRearms
+#print axioms Engine.V7.mixedHolderRuleRemovalControl
+#print axioms Engine.V7.personWaitAndWakeControl
+#print axioms Engine.V7.finalRequestCommitAndRefusalControl
+#print axioms Engine.V7.r9C_conditionalTermination
+#print axioms Engine.V7.r9A_startAttemptDisposition
+#print axioms Engine.V7.freshAttemptIsAvailable
+#print axioms Engine.V7.r9A_durableWorkRequestAnswered
+#print axioms Engine.V7.r9A_answeredAskWakes
+#print axioms Engine.V7.v7PreservesOtherOwners
+#print axioms Engine.V7.r9A_wantedArchitectGetsAttempt
+#print axioms Engine.V7.parentRequestWithoutDispatchFairness
+#print axioms Engine.V7.answeredPersonWaitWithoutWakeFairness
+#print axioms Engine.V7.authorizedCloseHasFairInfiniteWitness
+#print axioms Engine.V7.Admission.r9A_admissionGrantAnswered
+#print axioms Engine.V7.Admission.wantedProjectsAdmittedSlot
+#print axioms Engine.V7.Admission.alreadyWorkingReservesWithoutStatusWrite
+#print axioms Engine.V7.Admission.todoReservationStaysHeldUntilGrantDisposition
+#print axioms Engine.V7.Admission.admissionPreservesOtherOwners
+#print axioms Engine.V7.Admission.stopRacingGrantRefusesAndReleases

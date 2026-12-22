@@ -131,7 +131,7 @@ private theorem noWait (n : Nat) : (stallState n).toldPersonWait 0 = false := by
   match n with
   | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | _ + 14 => rfl
 
-theorem stalledRunReports : RunningAgentEventuallyReports stalledRun := by
+theorem stalledRunReports : SessionReportEventuallyPresent stalledRun := by
   intro n a i role live
   have same : a = 0 := onlySession live
   subst a
@@ -176,7 +176,7 @@ theorem stalledRunNeverDoneOrTold : ¬ DoneOrToldPerson stalledRun := by
   · have impossible := (noWait n).symm.trans waiting
     cases impossible
 
-theorem progressFalse : ¬ (∀ run, RunningAgentEventuallyReports run →
+theorem progressFalse : ¬ (∀ run, SessionReportEventuallyPresent run →
     DispatchEventuallyPublishes run → StatusRequestsEventuallyAnswered run → Progress run) :=
   fun claim => stalledRunDoesNotProgress
     (claim stalledRun stalledRunReports stalledRunPublishes stalledRunAnswers)

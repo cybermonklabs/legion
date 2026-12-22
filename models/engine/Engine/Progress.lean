@@ -8,8 +8,9 @@ structure Run where
   event : Nat → Action
   valid : ∀ n, Step (state n) (owner n) (event n) (state (n + 1))
 
-/-- Each live assignment eventually has an outgoing report, not necessarily received. -/
-def RunningAgentEventuallyReports (run : Run) : Prop :=
+/-- Each live assignment eventually has a report present. An earlier report
+    can satisfy this predicate; it promises neither a new event nor receipt. -/
+def SessionReportEventuallyPresent (run : Run) : Prop :=
   ∀ n a i role, (run.state n).daemon.sessions a = some ⟨i, role, .running⟩ →
     ∃ m ≥ n, ∃ r, (run.state m).agent.reports a = some r
 

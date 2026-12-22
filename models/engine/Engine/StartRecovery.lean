@@ -104,8 +104,8 @@ private theorem finishHasEffect {s t : World} {p : Part} {e : Event} {id : Sessi
 /-- Pending intents survive reboot. The daemon schedules a resend (or retirement)
     and the runtime responds on that attempt (or its failure is recorded). The
     fairness hypotheses name the two enabled actions; neither assumes a receipt. -/
-theorem pendingAttemptSettlesAfterReboot (run : FleetRun) (n : Nat) (id : SessionId) (a : Attempt)
-    (reboot : run.event n = .reboot) (known : (run.state n).daemon.attempts id = some a)
+theorem pendingAttemptSettles (run : FleetRun) (n : Nat) (id : SessionId) (a : Attempt)
+    (known : (run.state n).daemon.attempts id = some a)
     (pending : a.phase = .pending) (daemonFair : run.weakFair (ReplayIntent id))
     (runtimeFair : run.weakFair (FinishIntent id)) :
     ∃ m > n, AttemptSettled (run.state m) id := by
@@ -113,17 +113,13 @@ theorem pendingAttemptSettlesAfterReboot (run : FleetRun) (n : Nat) (id : Sessio
   intro h
   have never (m : Nat) (later : n < m) : ¬ AttemptSettled (run.state m) id :=
     fun settled => h ⟨m, later, settled⟩
-  have atReboot : (run.state (n + 1)).daemon.attempts id = some a := by
-    have move := run.valid n
-    rw [reboot] at move
-    exact pendingPersists move known (never (n + 1) (by omega))
-  have still {m : Nat} (later : n + 1 ≤ m) : (run.state m).daemon.attempts id = some a := by
+  have still {m : Nat} (later : n ≤ m) : (run.state m).daemon.attempts id = some a := by
     obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
     clear later
     induction k with
-    | zero => exact atReboot
-    | succ k ih => exact pendingPersists (run.valid (n + 1 + k)) ih (never _ (by omega))
-  obtain ⟨m, afterBoot, replay⟩ := daemonFair (n + 1)
+    | zero => exact known
+    | succ k ih => exact pendingPersists (run.valid (n + k)) ih (never _ (by omega))
+  obtain ⟨m, afterBoot, replay⟩ := daemonFair n
     (fun t later => replayEnabled _ id a (still later) pending)
   have sent : (run.state (m + 1)).daemon.runtimeOutbox id = some a.key := by
     rcases replayHasEffect (run.valid m) (still afterBoot) replay with written | settled
@@ -138,6 +134,12 @@ theorem pendingAttemptSettlesAfterReboot (run : FleetRun) (n : Nat) (id : Sessio
   obtain ⟨t, later, ack⟩ := runtimeFair (m + 1)
     (fun u afterSend => finishEnabled _ id a (still (by omega)) pending (retains afterSend))
   exact never _ (by omega) (finishHasEffect (run.valid t) ack)
+
+theorem pendingAttemptSettlesAfterReboot (run : FleetRun) (n : Nat) (id : SessionId) (a : Attempt)
+    (_reboot : run.event n = .reboot) (known : (run.state n).daemon.attempts id = some a)
+    (pending : a.phase = .pending) (daemonFair : run.weakFair (ReplayIntent id))
+    (runtimeFair : run.weakFair (FinishIntent id)) : ∃ m > n, AttemptSettled (run.state m) id :=
+  pendingAttemptSettles run n id a known pending daemonFair runtimeFair
 
 private def fixtureIssue : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
 private def pendingAttempt : Attempt := ⟨⟨0, 0⟩, .architect, .pending⟩
