@@ -36,7 +36,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"acts for no person, such as the shared token, can name the session of the issue's project's daemon; a " +
 			"credential that acts for a person, a sign-in, a personal agent token or a broker token that holds person, " +
 			"is 403 STEP_WRITER whatever session it names. A broker token that proves the session of the issue's " +
-			"project's daemon writes only while it holds legion-status. A closed issue takes it too, and no write appends an issue event. Answers 200 the plan " +
+			"project's daemon writes only while it holds legion-status. " + planEventText + " Answers 200 the plan " +
 			"as it stands after the write, artifact_id " +
 			"and version null for a default plan. A value outside its form, a need or an attester that names no task " +
 			"of the plan, an attester's place below 1 and an attester named twice among them, is 400 PLAN_INPUT naming the field, a " +
