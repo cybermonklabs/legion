@@ -223,12 +223,8 @@ func (s *Store) PutClaimActivity(ctx context.Context, token claim.Token, generat
 		).Scan(&known, &issue, &project); err != nil {
 			return err
 		}
-		// A report can end the reason the claim's silence was judged later (a background job, a
-		// reminder), or make its pod quiet, so its rows come due at once and the daemon judges them
-		// again.
-		if _, err := tx.Exec(ctx, `update silence_deadlines set due = 'epoch', pulls = nextval('deadline_pulls') where token = $1`, string(token)); err != nil {
-			return err
-		}
+		// A report can make its pod quiet, so the issue's quiet replacement row comes due at once
+		// and the daemon judges it again.
 		if err := pullQuietReplacement(ctx, tx, project, issue); err != nil {
 			return err
 		}
@@ -409,7 +405,7 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) erro
 	if err := s.putClaimRow(ctx, tx, c); err != nil {
 		return err
 	}
-	if err := keepSilenceDeadline(ctx, tx, c); err != nil {
+	if err := pullQuietReplacement(ctx, tx, c.Project, c.Issue); err != nil {
 		return fmt.Errorf("put claim %s: %w", c.Token, err)
 	}
 	s.claimEventOnCommit(ctx, c.Issue)

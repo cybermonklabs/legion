@@ -227,7 +227,7 @@ type supervision struct {
 	// ids it minted can be read against what this daemon has applied in one query rather than one
 	// transaction each. The workflow sets it where it attaches, before supervision restores or
 	// launches any claim, as it sets the supervisor's durable-state callback there.
-	applySweepFacts func(ctx context.Context, facts []sweptFact) (map[string]bool, error)
+	applySweepFacts func(ctx context.Context, facts []sweptFact) error
 	// openRuns reads, for each of issues, every run of a step that started and has not ended
 	// (workflowRuntime.openRuns), in one read-only transaction; nil in a deployment with no
 	// workflow. The silence sweep reads it for the issues of the architects it finds idle, so the
@@ -239,10 +239,9 @@ type supervision struct {
 	// final is kept (workflow.(*Engine).CountLateFinal). It runs under the fact lock; nil when no
 	// workflow exists. The workflow sets it before the stream pump starts.
 	finalKept func(ctx context.Context, tx pgx.Tx) error
-	// Claim writes wake the silence timer and the scheduler's quiet-image timer. Silence never
-	// waits for a replacement. A nil channel leaves its timer disabled.
-	silenceWoken chan struct{}
-	quietWoken   chan struct{}
+	// Claim writes wake the scheduler's quiet-image timer. A nil channel leaves the timer
+	// disabled.
+	quietWoken chan struct{}
 	// quietOpenings is the quiet replacements made in the window of the last opening
 	// (podUpdateOpenedAt), zero where the walk opened that window, guarded by podUpdateMu
 	// (takeQuietOpening).
@@ -713,10 +712,10 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 	if err != nil {
 		return fmt.Errorf("observe the runtime: %w", err)
 	}
-	// Each committed claim event wakes the scheduler's quiet-image timer and the independent silence timer.
-	s.quietWoken, s.silenceWoken = make(chan struct{}, 1), make(chan struct{}, 1)
+	// Each committed claim event wakes the scheduler's quiet-image timer.
+	s.quietWoken = make(chan struct{}, 1)
 	s.supervisor.store.TrackClaimEvents(s.claimEvent)
-	s.wg.Add(5)
+	s.wg.Add(4)
 	go func() {
 		defer s.wg.Done()
 		for observation := range observations {
@@ -739,10 +738,6 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 		// The update rounds run on a goroutine of their own, so no step of the orphan sweep and no
 		// replacement holds back a round's ask or its decision (schedulePodUpdates).
 		s.schedulePodUpdates(pg.Worker(s.supervisor.ctx, pg.ClassSupervise))
-	}()
-	go func() {
-		defer s.wg.Done()
-		s.runSilenceDeadlines(pg.Worker(s.supervisor.ctx, pg.ClassSupervise))
 	}()
 	s.endPluginRounds(s.claims)
 	// A claim whose record says its end is decided is relaunched for that end in the boot's pass

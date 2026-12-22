@@ -95,9 +95,6 @@ type projectRecords struct {
 	catchUps     *catchUpPacing
 	gateSteps    []record.DesignStep
 	publishGates bool
-	// deadlines is the store whose silence deadlines a cleared wait mark makes due at once
-	// (ClearReleasedForWait, ReleaseTreeSlots); nil pulls none.
-	deadlines *store.Store
 	// log says when a row was written outside a commit scope, and when a write of a row keyed by
 	// another project's issue was refused; nil is the default logger.
 	log *slog.Logger
@@ -192,26 +189,8 @@ func (s projectRecords) ReleaseTreeSlots(ctx context.Context, tx pgx.Tx, tree st
 	if err != nil {
 		return nil, err
 	}
-	if s.deadlines != nil {
-		if err := s.deadlines.PullTreeSilences(ctx, tx, tree); err != nil {
-			return nil, err
-		}
-	}
 	s.liveOnCommit(ctx)
 	return released, nil
-}
-
-// ClearReleasedForWait clears issue's wait mark and makes the silence deadlines of its claims due
-// at once (store.Store.PullIssueSilences): their bound shrinks from workflow.WaitSilenceBound to the
-// deployment's, and no claim write says so.
-func (s projectRecords) ClearReleasedForWait(ctx context.Context, tx pgx.Tx, issue string) error {
-	if err := s.Store.ClearReleasedForWait(ctx, tx, issue); err != nil {
-		return err
-	}
-	if s.deadlines == nil {
-		return nil
-	}
-	return s.deadlines.PullIssueSilences(ctx, tx, issue)
 }
 
 // liveOnCommit asks for a read of the live records once the transaction that wrote one commits

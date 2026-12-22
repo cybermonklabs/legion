@@ -92,12 +92,10 @@ func quietKeptMessage(issue, pod string, claims store.ClaimStates, failed error)
 }
 
 // claimEvent is store.Store.TrackClaimEvents' callback: a write of a claim of issue committed, a
-// turn's end or a session's report among them, or a wait mark of issue cleared. Its own
-// transaction already made the issue's rows due; this only wakes the two timers. It runs on the
-// writer's goroutine, so it only queues.
+// turn's end or a session's report among them. Its own transaction already made the issue's row
+// due; this only wakes the timer. It runs on the writer's goroutine, so it only queues.
 func (s *supervision) claimEvent(string) {
 	wakeDeadlines(s.quietWoken)
-	s.wakeSilences()
 }
 
 // wakeDeadlines wakes the timer woken reaches without blocking; nil wakes nothing.
@@ -119,32 +117,6 @@ func (s *supervision) deadlineRetry() time.Duration {
 		return s.plan.orphanSweep
 	}
 	return orphanSweepInterval
-}
-
-// runDeadlines is the loop of one table of rows: it runs pass, which judges the rows due and
-// answers the earliest moment one is due next, and sleeps until that moment or until woken, until
-// ctx ends. A pass that answers no moment sleeps until woken.
-func (s *supervision) runDeadlines(ctx context.Context, woken <-chan struct{}, pass func(context.Context) (time.Time, bool)) {
-	for {
-		next, ok := pass(ctx)
-		var timer *time.Timer
-		var after <-chan time.Time
-		if ok {
-			timer = time.NewTimer(max(next.Sub(s.plan.clock.Now()), 0))
-			after = timer.C
-		}
-		select {
-		case <-ctx.Done():
-		case <-woken:
-		case <-after:
-		}
-		if timer != nil {
-			timer.Stop()
-		}
-		if ctx.Err() != nil {
-			return
-		}
-	}
 }
 
 // startQuietReplacements writes one row due at once for each issue with a live claim, and makes

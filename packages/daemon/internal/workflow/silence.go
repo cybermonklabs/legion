@@ -23,9 +23,8 @@ const workerSilentNotice record.NoticeKind = "worker-silent"
 //
 // Every store error is returned and never written over with a notice. intake.ApplyFact commits
 // the notice, the start row and the fact's applied mark together, so a returned error commits
-// none of them, and the claim's silence deadline retries the identical fact a minute on
-// (internal/daemon's wakeDueSilences). A notice written in place of the error would end this
-// silence for good, since its id does not move.
+// none of them and the next sweep applies the identical fact again, which is the retry. A notice
+// written in place of the error would end this silence for good, since its id does not move.
 //
 // A claim unpromptedPhaseWorker holds but whose own session's report explains its quiet
 // (ReportExplainsQuiet: background work running, or a reminder due later than now) leaves the
@@ -87,14 +86,13 @@ func (e *Engine) workerSilent(ctx context.Context, tx pgx.Tx, fact intake.Worker
 // waiting on another issue: one `worker-silent` notice to its architect that names
 // WaitSilenceBound, and no start row. workerSilent has already judged the worker silent against
 // that bound (SilentPhaseWorker, SilenceBound). The fact is spent once the notice is written, so
-// a later judgment, which skips an applied id (internal/daemon's applySweepFacts), writes no
-// second notice of the same silence. One fact cannot both wait for the day and tell, because a
-// fact left unspent is applied again at each judgment of its claim's deadline and Engine.notice
-// writes a notice at every application.
+// the next minute's sweep, which skips an applied id (internal/daemon's applySweepFacts), writes
+// no second notice of the same silence. One fact cannot both wait for the day and tell, because
+// a fact left unspent is applied again at every sweep and Engine.notice writes a notice at every
+// application.
 //
-// It writes nothing once the mark has cleared: the issue holds a slot again, the clear makes each
-// claim's deadline due at once (store.Store.PullIssueSilences), and the repair fact of the same
-// silence writes the start row and the notice at that judgment.
+// It writes nothing once the mark has cleared: the issue holds a slot again, and the repair fact
+// of the same silence writes the start row and the notice at the next sweep.
 func (e *Engine) workerSilentWaiting(ctx context.Context, tx pgx.Tx, s TaskScope, fact intake.WorkerSilent, now time.Time) error {
 	issue, current := s.issue, s.workPhase()
 	if issue.ReleasedForWaitAt == nil {

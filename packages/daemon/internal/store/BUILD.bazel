@@ -38,7 +38,6 @@ go_library(
         "release_cancel.go",
         "release_records.go",
         "role_holders.go",
-        "silence_deadlines.go",
         "start_queued.go",
         "state_events.go",
         "store.go",
