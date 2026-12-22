@@ -39,8 +39,8 @@ var shimHeldStarts = map[string]struct {
 // its Starter wherever code takes a procgroup.Starter): Oh My Pi, the secrets keygen and renewer,
 // every command the daemon asks for and the warm-up's codegraph. This check walks the call graph
 // from shim.Run, and from workspace.WarmCodegraphIndex, which `legion worker-shim` hands the shim
-// as Config.WarmCodegraph (cmd/legion's TestTheWorkerShimWarmsWithTheWorkspacesWarmUp holds it to
-// that function), since a function stored in a field the walk does not follow from the store; it
+// as Config.WarmCodegraph, since a function stored in a field the walk does not follow from the
+// store; it
 // fails on every start it reaches that shimHeldStarts does not hold, naming the call site and a
 // path to it. A start through procgroup.NoReaper counts as such a start.
 //

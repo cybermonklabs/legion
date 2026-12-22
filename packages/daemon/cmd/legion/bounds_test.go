@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"strings"
-	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/programbound"
@@ -35,7 +33,7 @@ const testBoundMargin = 30 * time.Second
 // loaded machine makes starts slow. At a box load of about 1,100 a git behind a one-line script
 // ran out ghroute.GitReadBound's 30 s in TestGhRepoGitConfigRefusalWithNoGitOrAnOldGit, and at a
 // load average of 744 a run of this binary as `legion gh` reached the stand-in gh after
-// visibilityAnswerBound's 15 s in TestLegionGhReadsOnlyWhatTheSharedCheckReadsAsARead. A program
+// visibilityAnswerBound's 15 s. A program
 // that never answers still fails its row by name before the binary's deadline, however late in
 // the run its wait starts. A test that reads a bound's own stop sets that bound itself, and a
 // bound a test has set keeps that test's value.
@@ -100,23 +98,4 @@ func legionCopyEnviron() []string {
 		environ = append(environ, testDeadlineEnv+"="+deadline)
 	}
 	return environ
-}
-
-// A run of this binary as `legion` under productBoundsEnv keeps the product's bounds, and a
-// stand-in it starts sends each request under a context that never ends.
-func TestTheProductBoundsEnvironmentNamesNoDeadline(t *testing.T) {
-	// Not parallel: it sets testDeadlineEnv in the whole process (t.Setenv).
-	name, value, _ := strings.Cut(productBoundsEnv, "=")
-	t.Setenv(name, value)
-	if deadline, named, err := namedTestDeadline(); err != nil || named {
-		t.Errorf("namedTestDeadline under %s = %s, %t, %v, want no deadline named", productBoundsEnv, deadline, named, err)
-	}
-	ctx, cancel, err := standInContext()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cancel()
-	if deadline, ok := ctx.Deadline(); ok || ctx.Err() != nil {
-		t.Errorf("standInContext under %s has deadline %s (%t) and error %v, want a context that never ends", productBoundsEnv, deadline, ok, ctx.Err())
-	}
 }

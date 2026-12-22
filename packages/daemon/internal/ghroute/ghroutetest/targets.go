@@ -18,8 +18,7 @@ import (
 // those tests that read no git remote, and the edited helps of gh's saved help some of them are
 // read under (EditedHelps). `legion gh` reads gh's help through its keep (cmd/legion's
 // ghHelpKeep), which cmd/legion's TestGhHelpKeepAnswersEveryPathAsGhsSavedHelp holds to answer
-// every path of gh's saved help as that help does, and cmd/legion's
-// TestGhHelpKeepAnswersEveryPathAsEachEditedHelp every path of each edited help as that help does.
+// every path of gh's saved help as that help does; the keep stores whatever help it is given.
 // TargetOf reads gh's help only through its help argument, so each row read under one of those
 // helps, one that reads git remotes included, is decided through the keep as it is decided here,
 // with no run through the keep of its own.

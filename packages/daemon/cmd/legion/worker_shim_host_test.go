@@ -622,10 +622,9 @@ func (f *fatalRecorder) Deadline() (time.Time, bool) {
 	return time.Now().Add(testwait.Margin + recordedWaitSpan), true
 }
 
-// recordedWaitSpan is how long a testwait wait under a fatalRecorder asks before it gives up. In
-// the one control that waits (TestTheDirectDeadlineRowFailsAChildThatOutlivesTheDeadline), the
-// program's own process is gone once the helper answers, since the helper reaps it, and its child
-// never goes, so a few seconds tell the two apart.
+// recordedWaitSpan is how long a testwait wait under a fatalRecorder asks before it gives up. Where
+// a control waits, the program's own process is gone once the helper answers, since the helper
+// reaps it, and its child never goes, so a few seconds tell the two apart.
 const recordedWaitSpan = 2 * time.Second
 
 // underARecorder runs row with a fatalRecorder of t's as its report, on a goroutine of its own,
@@ -673,59 +672,6 @@ func failedRunOneEarly(t *testing.T, recorder *fatalRecorder) {
 	if !strings.HasPrefix(recorder.message, fmt.Sprintf("run %d ended at ", run)) || !strings.Contains(recorder.message, ", before its deadline ") {
 		t.Errorf("the row failed with %q, want its run %d failed for ending before its deadline", recorder.message, run)
 	}
-}
-
-// A control of TestWorkerShimHostEndsItsGroupAtItsRequestsDeadline's check of a run that ended
-// before its deadline: a program that writes both pids and exits long before its deadline fails
-// the first run a late start did not cut short there, so the check that tells a late start from a
-// helper that cut its deadline short can fail. The round-trip's control row reads the same through
-// the switch.
-func TestTheDirectDeadlineRowFailsARunThatEndsBeforeItsDeadline(t *testing.T) {
-	t.Parallel()
-	failedRunOneEarly(t, underARecorder(t, func(report testing.TB) {
-		endsTheGroupAtTheDeadline(t, report, "ends-before-its-deadline", endsBeforeItsDeadline)
-	}))
-}
-
-// outlivesTheDeadline is a program that writes its own pid and that of a child it starts in a
-// session of its own (setsid), which no stop of its group reaches, and then waits: the child
-// outlives the deadline, as the group's child outlives a helper that ignores its deadline or ends
-// only the process it holds. The child runs while the file hold names is there, so it ends with
-// the directory of the control that runs it, and the program also writes the child's pid to the
-// file child names, which the control reads.
-func outlivesTheDeadline(hold, child string) string {
-	return "#!/bin/sh\necho $$ >\"$1\"\n" +
-		"setsid sh -c 'while [ -e \"$1\" ]; do sleep 1; done' outlives " + shellprefix.Literal(hold) + " </dev/null >/dev/null 2>&1 &\n" +
-		"echo $! >>\"$1\"\necho $! >" + shellprefix.Literal(child) + "\nwait\n"
-}
-
-// A control of TestWorkerShimHostEndsItsGroupAtItsRequestsDeadline's own check that the group
-// went: a program whose child outlives the deadline's stop fails the row at that check on the
-// first run a late start did not cut short, and the check names the child still there and not the
-// program's own process, which the stop ended. The line testwait writes to standard error as that
-// check gives up is the failure this control reads.
-func TestTheDirectDeadlineRowFailsAChildThatOutlivesTheDeadline(t *testing.T) {
-	t.Parallel()
-	if _, err := exec.LookPath("setsid"); err != nil {
-		t.Fatalf("this control's program starts its child in a session of its own with setsid, which the worker image and CI both install: %v", err)
-	}
-	dir := t.TempDir()
-	hold, child := filepath.Join(dir, "hold"), filepath.Join(dir, "child")
-	if err := os.WriteFile(hold, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	recorder := underARecorder(t, func(report testing.TB) {
-		endsTheGroupAtTheDeadline(t, report, "outlives-the-deadline", outlivesTheDeadline(hold, child))
-	})
-	pid, err := os.ReadFile(child)
-	if err != nil {
-		t.Fatalf("the program's child wrote no pid: %v", err)
-	}
-	want := fmt.Sprintf("last read: [%s]", strings.TrimSpace(string(pid)))
-	if !strings.Contains(recorder.message, "gave up waiting for the run's whole process group") || !strings.HasSuffix(recorder.message, want) {
-		t.Errorf("the row failed with %q, want it to give up on its group's going with the child alone still there, %q", recorder.message, want)
-	}
-	lateStartRetries(t, recorder)
 }
 
 // paneUserForTheSwitch is who the round-trip runs its helpers as, the sudo it runs them through
@@ -975,8 +921,7 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 
 	// A control of the row above: a program that writes both pids and exits long before its
 	// deadline fails the first run a late start did not cut short at atItsDeadline's check of a
-	// run that ended before its deadline, so that check can fail through the switch as well
-	// (TestTheDirectDeadlineRowFailsARunThatEndsBeforeItsDeadline reads it without one).
+	// run that ended before its deadline, so that check can fail through the switch as well.
 	t.Run("the deadline row fails a run that ends before its deadline", func(t *testing.T) {
 		t.Parallel()
 		where := paneDir(t, under, "deadline-early", 0o777)

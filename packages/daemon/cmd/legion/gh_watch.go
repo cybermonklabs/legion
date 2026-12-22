@@ -27,8 +27,7 @@ var ghRunWatchNotice = "legion gh: run watch polls at most once every " + strcon
 // interval and every argument the caller gave stays as given. A value pflag would refuse is left
 // for gh to refuse. No other option's value is read as an interval: the inherited -R/--repo is
 // the one other option of `run watch` that takes a value, and TargetOf refuses one that is no
-// OWNER/REPO. TestGhRunWatchHelpIsWhatGhRunWatchArgsReads holds gh's help to its options and its
-// default of 3.
+// OWNER/REPO.
 func ghRunWatchArgs(args []string) ([]string, bool) {
 	interval := int64(3)
 	end := len(args)

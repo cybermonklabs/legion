@@ -231,8 +231,8 @@ func prepushStepOf(ctx context.Context, guard *leakguard.Guard, dir, remote, url
 }
 
 // prepushStepStopBound is how long a push step a signal reached may take to end before it is
-// killed: the step's own bound (bound= in packages/daemon/docker/githooks/prepush-check, which
-// TestThePushStepsStopBoundIsTheStepsOwnBound holds this to), by which every process of the step
+// killed: the step's own bound (bound= in packages/daemon/docker/githooks/prepush-check), by
+// which every process of the step
 // has ended, its cleanup after a signal included, so the kill reaches only a step that broke that
 // bound.
 const prepushStepStopBound = 240 * time.Second

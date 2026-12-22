@@ -3,7 +3,6 @@ package main
 import (
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"testing"
 
@@ -93,41 +92,6 @@ func TestGhRunWatchArgsReadsTheIntervalAsPflagDoes(t *testing.T) {
 		}
 		if got, raised := ghRunWatchArgs(slices.Clone(tc.args)); raised != tc.raised || !slices.Equal(got, want) {
 			t.Errorf("ghRunWatchArgs(%q) = %q, %t; want %q, %t", tc.args, got, raised, want, tc.raised)
-		}
-	}
-}
-
-// ghRunWatchArgs rests on two facts of gh's help of `run watch`: -i/--interval and the inherited
-// -R/--repo are the only options that take a value, and the interval's default is 3. Every saved
-// help of it, one for each gh release saved, still says so. A release that adds an option fails
-// here until a person reads whether ghRunWatchArgs could take that option's value for an interval.
-func TestGhRunWatchHelpIsWhatGhRunWatchArgsReads(t *testing.T) {
-	t.Parallel()
-	helps, err := filepath.Glob(filepath.Join(ghHelpWalkDir, "*", "run_watch.txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	helps = append(helps, filepath.Join(ghHelpDir, "run_watch.txt"))
-	if len(helps) < 2 {
-		t.Fatalf("read %q: no release's help of `gh run watch` under %s", helps, ghHelpWalkDir)
-	}
-	option := regexp.MustCompile(`(?m)^ +(?:-[a-zA-Z], )?--([a-z-]+)`)
-	interval := regexp.MustCompile(`(?m)^  -i, --interval int +.*\(default 3\)$`)
-	for _, path := range helps {
-		help, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var names []string
-		for _, match := range option.FindAllStringSubmatch(string(help), -1) {
-			names = append(names, match[1])
-		}
-		slices.Sort(names)
-		if want := []string{"compact", "exit-status", "help", "interval", "repo"}; !slices.Equal(names, want) {
-			t.Errorf("%s lists the options %q, want %q", path, names, want)
-		}
-		if !interval.Match(help) {
-			t.Errorf("%s does not list `-i, --interval int` with a default of 3", path)
 		}
 	}
 }

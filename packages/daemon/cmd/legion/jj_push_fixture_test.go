@@ -90,7 +90,7 @@ var rolePushForms = []rolePushForm{rolePushPod, rolePushTmux}
 //     command word (podForces), and hands a line it read as a push to `legion jj --real <next jj>`.
 //   - tmux: workerbin.Install's bin/jj, `legion jj --after <bin> -- <args>`: legion jj expands the
 //     line itself, in Go (expandJJ, whose jjCommandWord skips the global options of jjWordValues
-//     and jjWordFlags, the pod's wrapper's lists, TestTheGlobalOptionListsAreTheImageWrappers),
+//     and jjWordFlags, the pod's wrapper's lists),
 //     reads the push's configuration itself (readConfiguration), and runs the next jj on PATH after
 //     bin.
 // Each form then runs the same step, cmd/legion/jj.go's, on the push line it was handed: the

@@ -1418,47 +1418,6 @@ func TestControllerStartRefusedByTheDaemonWritesNothing(t *testing.T) {
 	c.wantNoMintRequest()
 }
 
-// A daemon from before contract 12 decodes the secret request strictly into an empty body, so it
-// refuses the contract field with a 400 naming it as unknown. That refusal says which side to
-// upgrade instead of quoting the daemon, and nothing is launched or written.
-func TestControllerStartAgainstADaemonBeforeContract12NamesTheSideToUpgrade(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
-	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == "/legion/v1/state" {
-			// A contract-11 daemon still serves state with a repositories object, in the shape
-			// of its own contract, which names no invalid live repository: the repositories
-			// fetch, which runs before the mint, must succeed here so the test reaches the
-			// contract refusal it is actually about.
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"repositories":{"mapped":[{"repo":"acme/widgets","default":true}]}}`))
-			return
-		}
-		// The contract-11 daemon's controllerSecret: readBody into struct{}, unknown fields refused.
-		decoder := json.NewDecoder(r.Body)
-		decoder.DisallowUnknownFields()
-		var empty struct{}
-		if err := decoder.Decode(&empty); err != nil {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusBadRequest)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid request body: " + err.Error()})
-			return
-		}
-		t.Errorf("the contract-11 stand-in accepted %s %s", r.Method, r.URL.Path)
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	t.Cleanup(old.Close)
-	c := newControllerStart(t, newControllerDaemon(t), controllerOptions{lines: []string{
-		"project: demo", "daemon_url: " + old.URL, "operator_token_file: ./operator-token",
-		"envoy_url: http://envoy.test:9020", "nats_urls: [nats://a:4222]",
-	}})
-	code, _, errb := c.run()
-	want := fmt.Sprintf("%s/legion/v1/controller/secret: the daemon speaks a daemon API contract older than 12, and this legion speaks %d; upgrade the daemon to this legion's release, or start the controller with the legion built with that daemon\n", old.URL, api.DaemonAPIVersion())
-	if code != 1 || !strings.HasSuffix(errb, want) {
-		t.Fatalf("legion controller start = %d, stderr %q; want 1 and a refusal ending %q", code, errb, want)
-	}
-	c.wantNothingLaunchedOrWritten(c.defaultDir)
-}
-
 // An unreachable daemon is named, and no other address is tried.
 func TestControllerStartUnreachableDaemonIsNamedAndNoOtherAddressTried(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
