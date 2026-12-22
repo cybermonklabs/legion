@@ -663,21 +663,29 @@ var lineKinds = []EnumeratedValue{
 	{Value: "waiting_on_issue", Since: waitingOnIssueContract},
 }
 
+// heldChildrenBeforeRetro is the word of a held row's `reason` for a parent an earlier release held
+// before its retro for the issues beneath it. No writer of this release holds a parent so, and
+// store migration 20261221162813_obsolete_holds releases each such hold, so the record's ladder
+// gives the word to no issue and declares it no more (record.HeldReasons). The contract keeps it
+// among the values of `reason` from OwnerPlanContract, as holdReasons keeps the hold's own
+// `children`.
+const heldChildrenBeforeRetro record.HeldReason = "children_before_retro"
+
 // heldReasons is every word of a held row's `reason`. The field arrived at heldContract with
 // eleven words, and its list grew: `children_before_retro`, a parent whose task's last step is
-// not the owner's acceptance, held before its retro for the issues beneath it, and
-// `task_stopped`, a task its owner stopped, arrived at OwnerPlanContract (version.go's 219). So
-// it is written out value by value, sorted by value, as waitAnswers is. The gate-basis entry adds
-// `awaiting_children`, a parent waiting on its open children (record.HeldAwaitingChildren), in its
-// own file, and the defect-calls entry adds `close_waits`, a merged issue whose close waits in
-// verifying (record.HeldCloseWaits), in its own file. It names each constant rather than
-// reading record.HeldReasons, because a word added to the ladder later arrives at its own
-// contract.
+// not the owner's acceptance, held before its retro for the issues beneath it
+// (heldChildrenBeforeRetro), and `task_stopped`, a task its owner stopped, arrived at
+// OwnerPlanContract (version.go's 219). So it is written out value by value, sorted by value, as
+// waitAnswers is. The gate-basis entry adds `awaiting_children`, a parent waiting on its open
+// children (record.HeldAwaitingChildren), in its own file, and the defect-calls entry adds
+// `close_waits`, a merged issue whose close waits in verifying (record.HeldCloseWaits), in its
+// own file. It names each constant rather than reading record.HeldReasons, because a word added
+// to the ladder later arrives at its own contract.
 var heldReasons = []EnumeratedValue{
 	{Value: string(record.HeldAcceptedAncestor), Since: heldContract},
 	{Value: string(record.HeldAncestry), Since: heldContract},
 	{Value: string(record.HeldAtWork), Since: heldContract},
-	{Value: string(record.HeldChildrenBeforeRetro), Since: OwnerPlanContract},
+	{Value: string(heldChildrenBeforeRetro), Since: OwnerPlanContract},
 	{Value: string(record.HeldChildrenFirst), Since: heldContract},
 	{Value: string(record.HeldDesignGate), Since: heldContract},
 	{Value: string(record.HeldDispatchBlocker), Since: heldContract},

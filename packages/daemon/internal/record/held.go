@@ -54,17 +54,13 @@ const (
 	// HeldAcceptedAncestor is an issue beneath an ancestor the daemon has already accepted:
 	// nothing of it starts while that ancestor stands in retro or merging (HeldUnderAccepted).
 	HeldAcceptedAncestor HeldReason = "accepted_ancestor"
-	// HeldChildrenBeforeRetro is the historical state contract word. Current child waits use
-	// HeldAwaitingChildren.
-	HeldChildrenBeforeRetro HeldReason = "children_before_retro"
 	// HeldTaskStopped is an issue whose task was stopped, by its owner or by a failed step with no
 	// step to return to (HoldTaskStopped), and that keeps no slot where it stands: for example,
 	// one held from accepting, retro or merging with no live binding (SlotRule.KeepsSlotAt).
 	// No issue holds it, so heldBy is empty. A later plan version from its owner that changes the
 	// stopped task, or a person's todo on the root, ends the hold (workflow's startAtFirstStep and
 	// waitForFirstStep). A task stopped at a step keeps that step's slot and stands in the active
-	// set. A task that keeps its slot but holds none reads unclassified. The two hold reasons,
-	// task_stopped and children_before_retro, cannot apply to the same issue.
+	// set. A task that keeps its slot but holds none reads unclassified.
 	HeldTaskStopped HeldReason = "task_stopped"
 	// HeldCloseWaits is an issue whose pull request merged and whose close waits
 	// (record.Issue.CloseWait): for a check of its goal, its production check, a reported defect, an
@@ -86,9 +82,9 @@ const (
 	// SlotRule.KeepsSlotAt at the phase StandsAt reads. HeldList keeps only InWorkflow candidates,
 	// so the issues that read this word are in accepting, retro or merging with no live binding.
 	// Their sign-off, retro and merge run on no slot. An issue held from one of those phases can
-	// also keep no slot, but its hold stops its work, so it does not read this word: a parent held
-	// for its children reads children_before_retro, a stopped task reads task_stopped, and any
-	// other hold falls to unclassified (HeldReasonOf states why at the clause). Of the issues
+	// also keep no slot, but its hold stops its work, so it does not read this word: a stopped task
+	// reads task_stopped, and any other hold falls to unclassified (HeldReasonOf states why at the
+	// clause). Of the issues
 	// that read at_work, one whose tree runs is served no `why` (projection's atWorkInSlotlessPhase),
 	// so `why` serves this word's sentence only to a member in accepting, retro or merging with
 	// no live binding whose tree runs nothing.
