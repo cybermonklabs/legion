@@ -112,6 +112,11 @@ func (k noSweepCursor) Bucket() string { return k.bucket }
 func (noSweepCursor) Get(string) (natsgo.KeyValueEntry, error) {
 	return nil, natsgo.ErrKeyNotFound
 }
+
+// NewestFromLeader finds nothing either: the sweep reads its hold and gate from the leader.
+func (noSweepCursor) NewestFromLeader(context.Context, string) (natsgo.KeyValueEntry, error) {
+	return nil, natsgo.ErrKeyNotFound
+}
 func (noSweepCursor) Put(string, []byte) (uint64, error)    { return 1, nil }
 func (noSweepCursor) Create(string, []byte) (uint64, error) { return 1, nil }
 
