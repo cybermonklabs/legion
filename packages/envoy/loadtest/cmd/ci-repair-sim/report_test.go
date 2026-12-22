@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Every read of a head runs the gave-up gap's query (record.go readGaveUp), so the run times it
@@ -182,5 +183,55 @@ func TestTheRunsEndReadingTellsAStoppedRunFromACompleteOne(t *testing.T) {
 		if end.Verdict != c.want || !strings.Contains(end.Value, c.says) {
 			t.Errorf("%s: the run's end reads %s (%s), want %s naming %q", c.name, end.Verdict, end.Value, c.want, c.says)
 		}
+	}
+}
+
+// writeFiles writes each named file of files into a new directory and returns it.
+func writeFiles(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, text := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// The rig reading counts the sender's losses as sends.json writes them, a list of one line a lost
+// delivery: a run with losses fails and names the first, one with none passes. The forced-full
+// control (run 20261222T154840Z-46346261adb8-2e49) read UNKNOWN here, a list read as a map.
+func TestTheRigReadingCountsTheSendersLossesAsSendsJSONWritesThem(t *testing.T) {
+	parked := `{"parked":0}`
+	lost := rigReading(writeFiles(t, map[string]string{"parked.json": parked,
+		"sends.json": `{"losses":["2026-12-22T16:23:00Z check_run completed run 1 attempt 1: answered 503: service unavailable","x"]}`}))
+	if lost.Verdict != Fail || !strings.Contains(lost.Value, "2 deliveries lost") || !strings.Contains(lost.Value, "answered 503") {
+		t.Errorf("two losses read %s (%s), want FAIL naming 2 deliveries lost and the first", lost.Verdict, lost.Value)
+	}
+	for _, none := range []string{`{"losses":[]}`, `{"losses":null}`} {
+		if read := rigReading(writeFiles(t, map[string]string{"parked.json": parked, "sends.json": none})); read.Verdict != Pass {
+			t.Errorf("sends.json %s read %s (%s), want PASS", none, read.Verdict, read.Value)
+		}
+	}
+}
+
+// A reading whose population is empty has not passed: need 9 with no quiet head in the world, need
+// 10 with no need-10 call, and the intake lag with no whole 10x hour in the samples are UNKNOWN, as
+// the forced-full control showed them passing on nothing.
+func TestAReadingThatEnumeratedNothingIsUnknown(t *testing.T) {
+	dir := writeFiles(t, map[string]string{
+		"reads.jsonl":   `{"need":"1","read":1}` + "\n",
+		"samples.jsonl": `{"at":"2026-12-22T16:30:00Z","metrics":{"envoy_dispatch_ci_intake_lag_messages":"0"}}` + "\n",
+	})
+	if read := needNineReading(dir, WorldSummary{QuietHeads: map[string]int{}}); read.Verdict != Unknown {
+		t.Errorf("need 9 with no quiet head reads %s (%s), want UNKNOWN", read.Verdict, read.Value)
+	}
+	if read := needTenReading(dir); read.Verdict != Unknown {
+		t.Errorf("need 10 with no need-10 call reads %s (%s), want UNKNOWN", read.Verdict, read.Value)
+	}
+	start := time.Date(2026, 12, 22, 16, 0, 0, 0, time.UTC)
+	r := Report{TenXStart: start.Add(10 * time.Minute), TenXEnd: start.Add(30 * time.Minute)}
+	if read := lagReading(dir, r); read.Verdict != Unknown {
+		t.Errorf("the intake lag with a 20-minute 10x phase reads %s (%s), want UNKNOWN", read.Verdict, read.Value)
 	}
 }
