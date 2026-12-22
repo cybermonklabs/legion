@@ -3,13 +3,18 @@ import { readFileSync } from "node:fs";
 import { ruleDeclarations, topLevelBlocks, withoutComments } from "./css-source";
 import baseline from "./fixtures/colours-main.json";
 
-function declarations(css: string): [light: Map<string, string>, dark: Map<string, string>] {
+function declarations(
+  css: string,
+  modern: boolean
+): [light: Map<string, string>, dark: Map<string, string>] {
   const light = new Map<string, string>();
   const overrides = new Map<string, string>();
   function readRoots(body: string, values: Map<string, string>) {
     for (const rule of topLevelBlocks(body)) {
       const selector = rule.prelude.replace(/\s/g, "");
-      if (rule.prelude.startsWith("@supports (color:")) readRoots(rule.body, values);
+      if (modern && selector.startsWith("@supports(color:color-mix(")) {
+        readRoots(rule.body, values);
+      }
       if (selector !== ":root" && selector !== ":root,:host") continue;
       for (const { property, value } of ruleDeclarations(rule.body)) {
         if (property.startsWith("--color-")) values.set(property, value);
@@ -45,23 +50,39 @@ const css = built
   : ["built-theme-light.css", "built-theme-dark.css"]
       .map((file) => readFileSync(new URL(file, fixtures), "utf8"))
       .join("\n");
-const values = declarations(css);
+type Colours = Readonly<Record<string, readonly string[]>>;
+const frozen: Colours = baseline.values;
+const fallback: Colours = baseline.fallback;
+const modernValues = declarations(css, true);
+const fallbackValues = declarations(css, false);
 
-for (const [index, scheme] of ["light", "dark"].entries()) {
-  test(`the built ${scheme} theme keeps every main colour`, () => {
-    const current = values[index];
-    if (!current) throw new Error(`missing scheme ${scheme}`);
+for (const [index, scheme] of (["light", "dark"] as const).entries()) {
+  test(`the built ${scheme} theme keeps every main colour and package role`, () => {
+    const names = Object.keys(frozen);
+    expect(names).toHaveLength(282);
     const differences: string[] = [];
-    expect(Object.keys(baseline)).toHaveLength(254);
-    for (const name of new Set([...Object.keys(baseline), ...current.keys()])) {
-      const expected = (baseline as Record<string, readonly string[]>)[name]?.[index];
-      try {
-        const actual = resolve(current, name);
-        if (expected !== undefined && actual !== expected) {
-          differences.push(`${scheme} ${name}: expected ${expected}, got ${actual}`);
+    for (const [mode, values, expectedOverrides] of [
+      ["modern", modernValues, {}],
+      ["fallback", fallbackValues, fallback],
+    ] as const) {
+      const current = values[index];
+      if (!current) throw new Error(`missing scheme ${scheme}`);
+      expect(current.size).toBeGreaterThanOrEqual(names.length);
+      const overrides: Colours = expectedOverrides;
+      for (const name of new Set([...names, ...current.keys()])) {
+        const expected = (overrides[name] ?? frozen[name])?.[index];
+        if (frozen[name] !== undefined && expected === undefined) {
+          differences.push(`${scheme} ${name} (${mode}): missing frozen value`);
+          continue;
         }
-      } catch (error) {
-        differences.push(`${scheme} ${name}: ${String(error)}`);
+        try {
+          const actual = resolve(current, name);
+          if (expected !== undefined && actual !== expected) {
+            differences.push(`${scheme} ${name} (${mode}): expected ${expected}, got ${actual}`);
+          }
+        } catch (error) {
+          differences.push(`${scheme} ${name} (${mode}): ${String(error)}`);
+        }
       }
     }
     expect(differences).toEqual([]);

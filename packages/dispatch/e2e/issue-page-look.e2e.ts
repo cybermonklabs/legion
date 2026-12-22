@@ -1,4 +1,4 @@
-/** @stack real: route content, the served font asset and notices, and client-side navigation. */
+/** @stack real its rows read every route's content, the served font asset and notices, and client-side navigation. */
 
 import type { ArtifactUploadResponse } from "../web/src/api/types";
 import { ROUTES } from "../web/src/route-data";
@@ -57,6 +57,7 @@ test("the Inbox uses the shipped typeface @phone", async ({ page }) => {
   expectInter(await stackOf(page.locator("body")), "inbox (/)");
 });
 
+// SLOW(>=2s): seeds route data and loads all 22 routes to check each document and its font.
 test("every route uses the shipped typeface", async ({ page }) => {
   test.setTimeout(120_000);
   const seed = await seedReviewRoutes({ boundMs: 30_000 });
@@ -147,8 +148,6 @@ test("project document code keeps the monospace face", async ({ page }) => {
 // The row carries `@phone` for the first row's reason, and for one of the phone's own: at a phone
 // width the link back to the Inbox is the top bar's, which the shell draws below `xl` in place of
 // the navigation column the desktop width clicks.
-// SLOW(>=2s): the new issue page's own chunk and the typeface's file loaded and read, the build's
-// notices fetched, and a navigation back to the Inbox drawn and read again.
 test("the new issue page draws the whole document in the shipped typeface @phone", async ({
   context,
   page,

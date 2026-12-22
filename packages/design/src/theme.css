@@ -22,7 +22,7 @@
   --color-text-muted: var(--color-ink-secondary);
   --color-text-disabled: var(--color-ink-disabled);
   --color-on-primary: var(--color-on-accent);
-  --color-attention: var(--color-rail-needs-you);
+  --color-attention: var(--color-amber-500);
   --color-attention-text: var(--color-warning-ink);
   --color-attention-tint: var(--color-callout-warning);
   --color-progress: var(--color-status-in-progress);
@@ -130,7 +130,7 @@
   --color-rail-accent-hover: var(--color-sky-200);
   --color-rail-danger: var(--color-rose-300);
   --color-rail-badge: var(--color-sky-500);
-  --color-rail-needs-you: var(--color-amber-500);
+  --color-rail-needs-you: var(--color-attention);
   --color-selection-bar: var(--color-neutral-900);
   --color-selection-bar-ink: var(--color-neutral-100);
   --color-selection-bar-key-ink: var(--color-neutral-300);

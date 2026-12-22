@@ -1320,11 +1320,12 @@ function tokenProblems(
   return problems;
 }
 
-/** A class-role token's problems: it names its Tailwind shade as `var(--color-<shade>)`. */
+/** A class-role token names its Tailwind shade, or an equal package role for a retiring token. */
 function themeTokenProblems([token, light, dark]: TokenRow): string[] {
   const block = themeBlockOf(token);
   const darkValue = dark === undefined ? undefined : `var(--color-${dark})`;
-  return tokenProblems(token, block, `var(--color-${light})`, darkValue);
+  const source = token === "rail-needs-you" ? "attention" : light;
+  return tokenProblems(token, block, `var(--color-${source})`, darkValue);
 }
 
 // ------------------------------------------------------------------------------------------
@@ -1815,7 +1816,7 @@ describe("the colour tokens of the web app's classes", () => {
       "text-muted": "ink-secondary",
       "text-disabled": "ink-disabled",
       "on-primary": "on-accent",
-      attention: "rail-needs-you",
+      attention: "amber-500",
       "attention-text": "warning-ink",
       "attention-tint": "callout-warning",
       progress: "status-in-progress",
