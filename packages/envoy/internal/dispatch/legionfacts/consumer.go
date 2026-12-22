@@ -267,10 +267,11 @@ type process struct {
 //     A change row routinely pruned after the retention window is not a gap when a recent
 //     page read to the end. Each page judges that from its own clock.
 //  4. The issue's plans, woken by Deps.Workflow, which holds no cursor: a plan write appends no
-//     event and signals its issue on workflowstore.PlansChannel, and the first page of the next
-//     pass computes each signalled issue, and, at the consumer's start and after each connection
-//     of its listener, each issue whose stored plan_tuples differs from the count of its plans'
-//     tuples now (WorkflowSignals, workflowIssues).
+//     event of the issue (the plan.recorded its route appends carries no issue_key, so the event
+//     page counts it against no issue) and signals its issue on workflowstore.PlansChannel, and the
+//     first page of the next pass computes each signalled issue, and, at the consumer's start and
+//     after each connection of its listener, each issue whose stored plan_tuples differs from the
+//     count of its plans' tuples now (WorkflowSignals, workflowIssues).
 //  5. The issue's workflow runs, woken by Deps.Workflow on workflowstore.RunsChannel. A run
 //     affects phase work when its step belongs to a role the issue's plan defines; a failed run
 //     that returned its task can add a sent_back handoff. Like plans, the counts read with the

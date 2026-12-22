@@ -79,7 +79,7 @@ func TestAnOperatorsSuspensionThatHoldsAWaitingPodIsToldOnce(t *testing.T) {
 		if len(notices) != 1 {
 			t.Fatalf("the first pass queued %d pod-wait-held notices, want one", len(notices))
 		}
-		for _, want := range []string{"checker", rig.issue.Key, "The operator suspended implementer (suspended)."} {
+		for _, want := range []string{"checker", rig.issue.Key, "The operator suspended implementer " + string(rig.token) + " (suspended)."} {
 			if !strings.Contains(notices[0], want) {
 				t.Errorf("the notice's reason %q does not name %q", notices[0], want)
 			}
@@ -115,7 +115,7 @@ func TestAnOperatorsSuspensionThatHoldsAWaitingPodIsToldOnce(t *testing.T) {
 		if len(notices) != 1 {
 			t.Fatalf("the pass queued %d pod-wait-held notices, want one", len(notices))
 		}
-		if !strings.Contains(notices[0], "The controller suspended implementer (suspended).") || strings.Contains(notices[0], "The operator suspended") {
+		if !strings.Contains(notices[0], "The controller suspended implementer "+string(rig.token)+" (suspended).") || strings.Contains(notices[0], "The operator suspended") {
 			t.Errorf("the notice's reason %q, want it to name the controller's suspension of the implementer and no operator", notices[0])
 		}
 	})

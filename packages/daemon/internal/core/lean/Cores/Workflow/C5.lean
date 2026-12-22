@@ -636,20 +636,20 @@ theorem ok_ite {s : State} {e : Event} {A : List Applied} {a b : Stepping} {c : 
   · exact hb
 
 theorem ok_update {s : State} {e : Event} {A : List Applied} {x : Stepping} {tree : String}
-    {mergerOwed : Bool} {receipts : List MergerReceipt} {evidence : List Attestation}
+    {receipts : List MergerReceipt} {evidence : List Attestation}
     {told : List Told} {implementer : String} {movedAt : Core.Time} {tasks : List Task}
     {runs : List Run} {rows : List Row} {lastEffect : Core.EffectID} {outOfWorkflow : Bool}
     {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits : Bool}
-    {mergeCannotLand : Bool} {openStep : StepEntry} {lostWorkers : List LostWorker}
+    {mergeCannotLand : Bool} {mergerOwed : List MergerDebt} {openStep : StepEntry} {lostWorkers : List LostWorker}
     {at' : Core.Time}
     (h : Ok s e A x) (hlines : C5Frames.LinesFrom s tasks) :
-    Ok s e A ⟨⟨x.s.issue, tree, x.s.generation, x.s.owner, x.s.lingers, mergerOwed, receipts, x.s.attests, evidence, told,
+    Ok s e A ⟨⟨x.s.issue, tree, x.s.generation, x.s.owner, x.s.lingers, receipts, x.s.attests, evidence, told,
       x.s.pullRequest, implementer, movedAt, tasks, runs, rows, x.s.applied, x.s.owed, lastEffect, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      x.s.agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, x.s.awaitingPerson,
+      x.s.agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, mergerOwed, x.s.awaitingPerson,
       x.s.ownState, openStep, lostWorkers⟩, x.effects, at'⟩ :=
   ⟨h.issue, h.owner, h.applied, h.good, h.owed, hlines, h.pull, h.waiters, h.generation, h.settings⟩
 
@@ -1132,21 +1132,21 @@ theorem Pending.okIn {st : Stepping} {task : String} {by_ : Core.Withdrawal} {F 
 /-- `Pending` of a stepping whose `Ok` fields are `x`'s and whose task list is `x`'s. -/
 theorem pending_update {s : State} {e : Event} {A : List Applied} {task : String} {by_ : Core.Withdrawal}
     {x : Stepping} {tree : String}
-    {mergerOwed : Bool} {receipts : List MergerReceipt} {evidence : List Attestation}
+    {receipts : List MergerReceipt} {evidence : List Attestation}
     {told : List Told} {implementer : String} {movedAt : Core.Time}
     {runs : List Run} {rows : List Row} {lastEffect : Core.EffectID} {outOfWorkflow : Bool}
     {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits : Bool}
-    {mergeCannotLand : Bool} {openStep : StepEntry} {lostWorkers : List LostWorker}
+    {mergeCannotLand : Bool} {mergerOwed : List MergerDebt} {openStep : StepEntry} {lostWorkers : List LostWorker}
     {at' : Core.Time}
     (h : Pending s e A task by_ x) :
-    Pending s e A task by_ ⟨⟨x.s.issue, tree, x.s.generation, x.s.owner, x.s.lingers, mergerOwed, receipts, x.s.attests,
+    Pending s e A task by_ ⟨⟨x.s.issue, tree, x.s.generation, x.s.owner, x.s.lingers, receipts, x.s.attests,
       evidence, told, x.s.pullRequest, implementer, movedAt, x.s.tasks, runs, rows, x.s.applied, x.s.owed, lastEffect,
       outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting,
       linked, closeHeld, entries, x.s.agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits,
-      mergeCannotLand, x.s.awaitingPerson, x.s.ownState, openStep, lostWorkers⟩, x.effects, at'⟩ := by
+      mergeCannotLand, mergerOwed, x.s.awaitingPerson, x.s.ownState, openStep, lostWorkers⟩, x.effects, at'⟩ := by
   obtain ⟨a, ha, hm⟩ := h
   exact ⟨a, ha, hm.issue, hm.owner, hm.applied, hm.owed, hm.tasks, hm.pull, hm.generation, hm.waiters, hm.effects,
     hm.settings⟩
@@ -1538,6 +1538,11 @@ theorem Ok.queueAttestationRead {st : Stepping} {s' : State} {t : Task} (h : Ok 
   ok_unfold [Workflow.queueAttestationRead]
   repeat' ok_step
 
+theorem Ok.readForward {st : Stepping} {t : Task} {head : String} (h : Ok s e A st) :
+    Ok s e A (readForward st t head) := by
+  ok_unfold [Workflow.readForward]
+  repeat' ok_step
+
 theorem Ok.keepAttestations {st : Stepping} {ti : Nat} {r : Report} {kept : List Attestation} (h : Ok s e A st) :
     Ok s e A (keepAttestations st ti r kept) := by
   ok_unfold [Workflow.keepAttestations]
@@ -1548,8 +1553,8 @@ theorem Ok.tellLateReview {st : Stepping} {ti : Nat} {entry : Int64} {c : Handof
   ok_unfold [Workflow.tellLateReview]
   repeat' ok_step
 
-theorem Ok.mergerCompleted {st : Stepping} {r : Report} {entry : Run} (h : Ok s e A st) :
-    Ok s e A (mergerCompleted st r entry) := by
+theorem Ok.mergerCompleted {st : Stepping} {t : Task} {r : Report} {entry : Run} (h : Ok s e A st) :
+    Ok s e A (mergerCompleted st t r entry) := by
   ok_unfold [Workflow.mergerCompleted]
   repeat' ok_step
 
@@ -2165,7 +2170,8 @@ theorem ok_moot_takeMerge {st : Stepping} {t : Task} {line : LineStep} {claim : 
   · by_cases hn : ended.kind = "" <;>
       simpa [takeMerge, tellEnded, emit_eq, mootOwed_eq, hn] using
         (C5Frames.lines_putTask h.lines (C5Frames.linked_of_fields ht rfl rfl) :
-          C5Frames.LinesFrom s (putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with state := TaskVerifying }))
+          C5Frames.LinesFrom s (putTask st.s.tasks (taskIndex st.s.tasks t.id).1
+            { t with state := if lastToFinish st.s.tasks t.id then TaskVerifying else TaskDone }))
   · by_cases hn : ended.kind = "" <;> simp [takeMerge, tellEnded, emit_eq, mootOwed_eq, hn, h.pull]
 
 theorem id_pure {α : Type} (x : α) : (pure x : Id α) = x := rfl
@@ -2703,7 +2709,9 @@ theorem Ok.returnLacking {st : Stepping} (h : Ok s e A st) (he : e.kind = EventS
       exact Ok.returnMoved hp h0 fun _ => ⟨Or.inr he, hat⟩
     · split
       · exact Ok.rejoinAttester hp (Or.inr (Or.inl he)) hat hal
-      · exact hp
+      · split
+        · exact Ok.readForward hp
+        · exact hp
 
 theorem Ok.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Ok s e A st)
     (hin : InputsReturn s e st)
@@ -3223,7 +3231,7 @@ theorem Pre.ok {t : Core.Time} {st : Stepping} (hT : Taken s e.report) (he : e.k
   induction h with
   | base row h => subst h; exact ok_takenWith hT he
   | keep _ _ _ ih => exact Ok.keepAttestations ih
-  | merger _ _ ih => exact Ok.mergerCompleted (ok_update ih ih.lines)
+  | merger _ _ _ ih => exact Ok.mergerCompleted ih
   | plain f hq _ ih => exact ok_emit ih hq
   | rows _ _ ih => exact ok_update ih ih.lines
   | lateReview _ _ _ _ _ ih => exact Ok.tellLateReview ih
@@ -5021,19 +5029,23 @@ theorem RefusedLater.same {s s' : State} {r : Report} (hs : SameOwed s s') (h : 
     RefusedLater s' r := by
   rw [hs]; exact h
 
-/-- A run `entryRun` reads, or none. -/
+/-- An ordinary run `entryRun` reads, or none. -/
 theorem entryRun_mem_or (runs : List Run) (T : String) (P : Int64) (R : String) :
-    entryRun runs T P R = (default, false) ∨ (entryRun runs T P R).1 ∈ runs := by
+    entryRun runs T P R = (default, false) ∨
+      ((entryRun runs T P R).1 ∈ runs ∧ (entryRun runs T P R).1.auxiliaryRead.isNone = true) := by
   rw [EntryZeroRuns.entryRun_top]
   rcases h : CaseRules.topOf (EntryZeroRuns.atStep T P R) (fun a b => decide (a.entry > b.entry)) runs with _ | v
   · exact Or.inl rfl
-  · exact Or.inr (EntryZeroRuns.topOf_spec h).1
+  · obtain ⟨hm, hq, -⟩ := EntryZeroRuns.topOf_spec h
+    simp only [EntryZeroRuns.atStep, Bool.and_eq_true] at hq
+    exact Or.inr ⟨hm, hq.1.1.1⟩
 
-/-- No run of a task, place and role is above the one `entryRun` reads there. -/
+/-- No ordinary run of a task, place and role is above the one `entryRun` reads there. -/
 theorem entryRun_ge {runs : List Run} {T : String} {P : Int64} {R : String} {q : Run} (hq : q ∈ runs)
-    (ht : q.task = T) (hp : q.place = P) (hr : q.role = R) : q.entry ≤ (entryRun runs T P R).1.entry := by
+    (ht : q.task = T) (hp : q.place = P) (hr : q.role = R) (ha : q.auxiliaryRead.isNone = true) :
+    q.entry ≤ (entryRun runs T P R).1.entry := by
   rw [EntryZeroRuns.entryRun_top]
-  have hqa : EntryZeroRuns.atStep T P R q = true := by simp [ht, hp, hr]
+  have hqa : EntryZeroRuns.atStep T P R q = true := by simp [ht, hp, hr, ha]
   have hsome := EntryZeroRuns.topOf_isSome (q := EntryZeroRuns.atStep T P R) CaseRules.weak_entry runs
   rw [List.any_eq_true.2 ⟨q, hq, hqa⟩] at hsome
   obtain ⟨v, hv⟩ := Option.isSome_iff_exists.1 hsome
@@ -5043,14 +5055,16 @@ theorem entryRun_ge {runs : List Run} {T : String} {P : Int64} {R : String} {q :
   simp only [decide_eq_false_iff_not, gt_iff_lt, Int64.not_lt] at h
   exact h
 
-/-- The run a report is read against is a run of the state, or no run (place 0). -/
-theorem caseEntry_mem (s : State) (r : Report) : (Case.entry s r).place = 0 ∨ Case.entry s r ∈ s.runs := by
+/-- The run a report is read against is an ordinary run of the state, or no run (place 0). -/
+theorem caseEntry_mem (s : State) (r : Report) :
+    (Case.entry s r).place = 0 ∨ (Case.entry s r ∈ s.runs ∧ (Case.entry s r).auxiliaryRead.isNone = true) := by
   simp only [Case.entry, Case.entryOf]
   split
   · rw [CaseRules.roleEntryRun_rule]
     rcases h : CaseRules.latestOfRole s.runs r.role with _ | v
     · exact Or.inl rfl
-    · exact Or.inr (List.mem_of_find?_eq_some (by unfold CaseRules.latestOfRole at h; exact h))
+    · unfold CaseRules.latestOfRole at h
+      exact Or.inr ⟨List.mem_of_find?_eq_some h, (of_decide_eq_true (List.find?_some h)).1.1⟩
   · rcases entryRun_mem_or s.runs (Case.task s r).id (Case.place s r) r.role with h | h
     · left; simp only [Case.entryAt, h]; try rfl
     · exact Or.inr h
@@ -5100,7 +5114,7 @@ theorem runsAt_owe {s : State} {r : Report} {L : Core.EffectID} {x : Owed} (hx :
         have hk3 : (Case.entry s r).role = R := hx.2.2.1.symm.trans hr
         rw [hx.2.2.2, show (CaseRules.runThere s.runs u.id u.«at» R).getD default =
           (entryRun s.runs u.id u.«at» R).1 by rw [CaseRules.entryRun_rule]]
-        exact entryRun_ge hm hk1 hk2 hk3
+        exact entryRun_ge hm.1 hk1 hk2 hk3 hm.2
 
 /-- 8c's owe of the current entry keeps a stale report behind it: sent again, it is that case again. -/
 theorem StaleEntryBehind.owe {s : State} {r : Report} {L : Core.EffectID} {x : Owed} (hx : EntryOwed s r x)

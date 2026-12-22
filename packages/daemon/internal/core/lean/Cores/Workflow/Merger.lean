@@ -6,11 +6,16 @@ import Cores.Workflow.Stepping
 
 namespace Workflow
 
-def mergerCompleted (st : Stepping) (r : Report) (entry : Run) : Stepping :=
-  let receipt : MergerReceipt := { claim := r.claim, commit := r.commit, generation := st.s.generation, entry := entry.entry }
+def dropMergerDebt (debts : List MergerDebt) (task : String) : List MergerDebt :=
+  debts.filter (fun d => d.task != task)
+
+def mergerCompleted (st : Stepping) (t : Task) (r : Report) (entry : Run) : Stepping :=
+  let receipt : MergerReceipt :=
+    { claim := r.claim, commit := r.commit, generation := st.s.generation, entry := entry.entry, task := t.id }
+  let st := { st with s.mergerOwed := dropMergerDebt st.s.mergerOwed t.id }
   let st := { st with s.receipts := put st.s.receipts receipt fun x y =>
-    (compare x.claim y.claim).then <| (compare x.commit y.commit).then <|
-      (compare x.generation y.generation).then (compare x.entry y.entry) }
+      (compare x.claim y.claim).then <| (compare x.commit y.commit).then <|
+        (compare x.generation y.generation).then <| (compare x.entry y.entry).then (compare x.task y.task) }
   (emit st { (default : Effect) with kind := EffectJudgeClose }).2
 
 def newestReceipt (receipts : List MergerReceipt) (claim commit : String) : MergerReceipt := Id.run do
@@ -21,11 +26,17 @@ def newestReceipt (receipts : List MergerReceipt) (claim commit : String) : Merg
       newest := receipt
   return newest
 
+/-- A legacy receipt has no task of its own (`merger.go:75–81` at `3e34672a`). -/
+def receiptTask (receipt : MergerReceipt) (r : Report) : String :=
+  if receipt.task == "" then r.task else receipt.task
+
 def recoversByReceipt (s : State) (r : Report) : Bool :=
-  let (ti, found) := taskIndex s.tasks r.task
-  let g := (newestReceipt s.receipts r.claim r.commit).generation
-  r.serving == 0 && r.role == Merger && found && standing (s.tasks.getD ti default) == Verifying && g != 0 &&
-    g == s.generation
+  let receipt := newestReceipt s.receipts r.claim r.commit
+  let (ti, found) := taskIndex s.tasks (receiptTask receipt r)
+  r.serving == 0 && r.role == Merger && found && receipt.generation != 0 &&
+    receipt.generation == s.generation &&
+    (let phase := standing (s.tasks.getD ti default)
+     phase == Verifying || (phase == Done && s.tasks.any (fun t => t.state != TaskDone)))
 
 def noRunWords (issue : String) (generation : Int64) (p : Phase) (holds : String) : String :=
   s!"this completion belongs to no run of {issue}: {holds}; nothing was recorded. Push nothing further, end this turn without completing and tell the architect; if the daemon queues this claim a generation-{generation} {p} task (none may: this run's phase can be another claim's) and its work and handoff are already done, call the same handoff_complete in that task's turn, and never redo the work or write a second handoff"
@@ -38,10 +49,9 @@ answers `HANDOFF_ALREADY_RECORDED` in its own words (`api/handoff.go:593-594` at
 def alreadyRecordedWords (issue : String) (generation : Int64) : String :=
   s!"this completion of {issue} was already received: the daemon recorded it as the merger's completion of generation {generation}; this call changed nothing"
 
-/-- Go's `servesNoRun` (`merger.go`). A merger's repeat its receipt says was taken in this generation, its task still
-in verifying (`recoversByReceipt`), is refused 409 `HANDOFF_ALREADY_RECORDED`, unspent: the explicit refusal the
-route's `AnswerOf` reads, where at 0d2156a2 the step answered nothing and `AnswerOf` inferred the code from "unspent
-and no effects" (`corerun/workflowcore/workflowcore.go:264-266`; LEGION, 2026-12-18 23:12Z, INFRA-6532 (c)). -/
+/-- Go's `servesNoRun` (`merger.go`). A repeat of a merger's completion recorded in this generation is
+refused with 409 `HANDOFF_ALREADY_RECORDED` and remains unspent while the task named by the receipt
+verifies, or is done while another task is not done (`recoversByReceipt`). -/
 def servesNoRun (st : Stepping) (t : Task) (r : Report) : State × List Effect := Id.run do
   if recoversByReceipt st.s r then
     return refuse st 409 "HANDOFF_ALREADY_RECORDED" (alreadyRecordedWords st.s.issue st.s.generation)

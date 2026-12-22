@@ -12,20 +12,17 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// An owner's plan of one task starts with no branch of its own: at its first step the one task
-// holds the issue's own branch, legion/<KEY>, which the issue_branch row makes, its step is told
-// the working copy of the issue, and no task_branch row is queued for it. Each of the three is its
-// own assertion, so a start that gave the task a branch of its own fails all three.
-func TestTheOneTaskOfAPlanTakesTheIssuesBranchAndQueuesNoRow(t *testing.T) {
+func TestTheDefaultTaskTakesTheIssuesBranchAndQueuesNoJoin(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	mustTake(t, "version 1", applyFacts(t, pool, engine)(planID(root.Key, root.Generation, 1),
-		ownersPlan(t, root.Key, root.Generation, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))))
+		ownersPlan(t, root.Key, root.Generation, 1, keyed(t, "default", "Build the widget.", []string{"implementer", "reviewer"}))))
 
 	firstStep(t, pool, engine, root.Key)
 
@@ -44,13 +41,7 @@ func TestTheOneTaskOfAPlanTakesTheIssuesBranchAndQueuesNoRow(t *testing.T) {
 	}
 }
 
-// Each task that starts takes its branch (startTaskCopy), and each that does not hold the issue's
-// own branch, or that needs other tasks, waits for its join (moveTask) and queues one task_branch
-// row that names it (start): the row makes its branch on GitHub, at the work of its needs.
-// Each case writes the plan's rows through the record and starts each task on its scope itself, as
-// startReady does, so each task starts where the case puts it; the third is a state no start writes
-// (see the case).
-func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
+func TestTaskStartsQueueTheirOwnBranchRows(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
@@ -64,32 +55,25 @@ func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 		rows []string
 	}{
 		{
-			// Task z, needing a and b and never started, is the plan's one task that no task needs,
-			// as intake requires (record.HoldPlanSinks): without it the plan holds its issue, and
-			// the workflow core refuses the start of a (Events.Start answers the hold).
-			name:     "the second task takes the first give of its slug and queues its row",
+			name:     "both named tasks need their branches",
 			needs:    map[string][]string{"a": nil, "b": nil, "z": {"a", "b"}},
 			starts:   []string{"a", "b"},
-			branches: map[string]string{"a": "legion/LEGION-208", "b": "legion/LEGION-208.b", "z": ""},
-			rows:     []string{"b"},
+			branches: map[string]string{"a": "legion/LEGION-208.a", "b": "legion/LEGION-208.b", "z": ""},
+			rows:     []string{"a", "b"},
 		},
 		{
-			name:     "a task that needs another queues its row",
-			needs:    map[string][]string{"a": nil, "b": {"a"}},
-			starts:   []string{"a", "b"},
-			branches: map[string]string{"a": "legion/LEGION-208", "b": "legion/LEGION-208.b"},
-			rows:     []string{"b"},
-		},
-		{
-			// A state no start writes: once plans with needs run, a task starts after the tasks it
-			// needs, so the issue's branch, which the generation's first task to start takes, is
-			// given already. The case holds joinsNeeds's rule alone: a task that needs others
-			// queues its row whatever branch it holds, so its branch joins the work of its needs.
-			name:     "the task that holds the issue's branch and needs another queues its row, for the join",
-			needs:    map[string][]string{"a": {"b"}, "b": nil},
-			starts:   []string{"a"},
-			branches: map[string]string{"a": "legion/LEGION-208", "b": ""},
+			name:     "default does not need its own branch row even after another task starts",
+			needs:    map[string][]string{"a": nil, "default": nil, "z": {"a", "default"}},
+			starts:   []string{"a", "default"},
+			branches: map[string]string{"a": "legion/LEGION-208.a", "default": "legion/LEGION-208", "z": ""},
 			rows:     []string{"a"},
+		},
+		{
+			name:     "default waits for a join when it has a need",
+			needs:    map[string][]string{"default": {"b"}, "b": nil},
+			starts:   []string{"default"},
+			branches: map[string]string{"default": "legion/LEGION-208", "b": ""},
+			rows:     []string{"default"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -156,6 +140,131 @@ func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 			if !reflect.DeepEqual(named, tc.rows) {
 				t.Fatalf("the tasks the task_branch rows name = %v, want %v", named, tc.rows)
 			}
+		})
+	}
+}
+
+// The old collision refusal rejects version 2 with either spelling of the incumbent's record.
+func TestPlanAddsDefaultBesideALegacyTaskOnTheBareBranch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, branch string }{
+		{name: "assigned", branch: "legion/LEGION-208"},
+		{name: "implicit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := returnEngine()
+			root := stepRoot(t, pool, phase.Testing)
+			seedTasks(t, pool, root.Key, root.Generation,
+				planTask{id: "a", steps: []string{"tester:a"}, agents: []claim.Agent{"test-a"}, state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "z", steps: []string{"reviewer:z"}, agents: []claim.Agent{"rev-z"}, needs: []string{"a"}, state: record.TaskWaiting})
+			if tc.branch != "" {
+				seedTaskBranch(t, pool, root.Key, "a", tc.branch)
+			}
+			result := applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
+				keyed(t, "a", "", []string{"tester:a"}),
+				keyed(t, "default", "", []string{"implementer:default"}),
+				keyed(t, "z", "", []string{"reviewer:z"}, "a", "default")))
+			mustTake(t, "version 2 adds default beside a", result)
+			stored := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
+			if stored.Version.Version != 2 {
+				t.Fatalf("stored version = %d, want 2", stored.Version.Version)
+			}
+			task, ok := stored.TaskOf("default")
+			if !ok {
+				t.Fatal("the plan does not hold default")
+			}
+			if got := stored.PredictedTaskBranch(root.Key, task, nil); got != "legion/LEGION-208.default" {
+				t.Errorf("predicted branch for default = %q, want legion/LEGION-208.default", got)
+			}
+			if tasks := tasksOf(t, pool, engine, root.Key); tasks["a"].Branch != tc.branch {
+				t.Errorf("task a's branch changed from %q to %q", tc.branch, tasks["a"].Branch)
+			}
+		})
+	}
+}
+
+// The old refusal rejects the readmitted rows. Giving default the bare ref before the earlier
+// task starts also breaks the case where default starts first; the non-readmitted row is a control.
+func TestPlanAddsDefaultBesideAReadmittedTaskOnTheBareBranch(t *testing.T) {
+	t.Parallel()
+	const bare = "legion/LEGION-208"
+	for _, tc := range []struct {
+		name         string
+		readmitted   bool
+		defaultFirst bool
+		// unwritten leaves a's row with no branch, as a release before written task branches did.
+		unwritten bool
+	}{
+		{name: "legacy first", readmitted: true},
+		{name: "default first", readmitted: true, defaultFirst: true},
+		{name: "unwritten legacy branch, default first", readmitted: true, unwritten: true, defaultFirst: true},
+		{name: "not readmitted", defaultFirst: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := returnEngine()
+			root := stepRootAt(t, pool, "LEGION-208", phase.Admitted, 2)
+			legacy := planTask{id: "a", steps: []string{"tester:a"}, agents: []claim.Agent{"test-a"}, state: record.TaskRunning, place: stepPlace(1)}
+			seedTasks(t, pool, root.Key, 1, legacy)
+			if !tc.unwritten {
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					records := record.NewStore()
+					branch, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, root.Key, 1, "a"))
+					if err == nil && branch != bare {
+						t.Fatalf("the earlier task took branch %q, want %q", branch, bare)
+					}
+					return err
+				})
+			}
+			legacy.state, legacy.place = record.TaskWaiting, record.TaskPlace{}
+			seedTasks(t, pool, root.Key, root.Generation, legacy)
+			if tc.readmitted {
+				execSQL(t, pool, `update issues set readmitted_generation = 2, readmitted_seq = 10 where key = $1`, root.Key)
+			}
+			tasks := []plan.Task{
+				keyed(t, "a", "", []string{"tester:a"}),
+				keyed(t, "default", "", []string{"implementer:default"}),
+				keyed(t, "z", "", []string{"reviewer:z"}, "a", "default"),
+			}
+			if tc.defaultFirst {
+				tasks[0], tasks[1] = tasks[1], tasks[0]
+			}
+			result := applyFactsRaw(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2, tasks...))
+			mustTake(t, "version 2 with a and default", result)
+			stored := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
+			if stored == nil || stored.Version.Version != 2 {
+				t.Fatalf("registered plan = %+v, want version 2", stored)
+			}
+			wantDefault, wantA := bare, bare+".a"
+			if tc.readmitted {
+				wantDefault, wantA = bare+".default", bare
+			}
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				readmitted, err := record.ReadmittedTaskBranches(t.Context(), tx, root.Key, root.Generation)
+				if err != nil {
+					return err
+				}
+				task, ok := stored.TaskOf("default")
+				if !ok {
+					t.Fatal("the plan does not hold default")
+				}
+				if got := stored.PredictedTaskBranch(root.Key, task, readmitted); got != wantDefault {
+					t.Errorf("predicted branch for default = %q, want %s", got, wantDefault)
+				}
+				records := record.NewStore()
+				for _, task := range tasks[:2] {
+					want := wantA
+					if task.ID == "default" {
+						want = wantDefault
+					}
+					branch, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, task.ID))
+					if err != nil || branch != want {
+						t.Fatalf("assign %s: got %q, %v; want %q", task.ID, branch, err, want)
+					}
+				}
+				return nil
+			})
 		})
 	}
 }

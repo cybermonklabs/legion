@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	planmodel "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -105,14 +106,13 @@ func TestRepositoryCorrectionFollowsRerunChildIntoTheFirstLaunch(t *testing.T) {
 		t.Fatalf("the rerun child is at generation %d in %s, want its next run (generation 2) planning on the corrected repository",
 			rerun.Generation, rerun.Phase)
 	}
-	planners := 0
-	for _, start := range sweptStarts(t, r.pool, rerunChildKey) {
-		if start.role == claim.RolePlanner && start.task != "" {
-			planners++
-		}
-	}
-	if planners != 1 {
-		t.Fatalf("the rerun child holds %d planner starts carrying a task, want the one its promotion queued: the planner is its first worker", planners)
+	// rerun_child starts a new run, so the default task uses the issue's branch without a
+	// task join. Its planner start is already queued.
+	planners := roleStartRows(t, r.pool, rerunChildKey, claim.RolePlanner)
+	if len(planners) != 1 || planners[0].request.Task == "" || planners[0].request.PlanTask != planmodel.DefaultTask ||
+		planners[0].request.Generation != rerun.Generation || planners[0].request.Phase != phase.Planning {
+		t.Fatalf("the rerun child holds planner starts %+v, want one carrying the default task of generation %d in planning",
+			planners, rerun.Generation)
 	}
 
 	// The planner's launch, built as the daemon builds it from the record as it stands now.
@@ -127,7 +127,7 @@ func TestRepositoryCorrectionFollowsRerunChildIntoTheFirstLaunch(t *testing.T) {
 		repository: w.issueLaunchRepository,
 		appOwners:  func(appauth.AppRole, claim.Role) []string { return []string{"acme"} },
 	}
-	token, err := claim.NewToken(project, rerunChildKey, claim.RolePlanner)
+	token, err := planners[0].request.ClaimOf(project, rerunChildKey)
 	if err != nil {
 		t.Fatal(err)
 	}

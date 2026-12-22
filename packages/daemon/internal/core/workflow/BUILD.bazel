@@ -31,6 +31,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/core",
         "//packages/daemon/internal/core/jjrevset",
+        "//packages/daemon/internal/core/workflow/attesttarget",
     ],
 )
 
@@ -79,6 +80,7 @@ go_test(
         "several_merges_gate_test.go",
         "several_merges_merger_test.go",
         "smlean_auxiliary_snapshot_probe_test.go",
+        "smlean_mark_clear_probe_test.go",
         "start_handed_off_test.go",
         "step_accepted_test.go",
         "step_attest_test.go",

@@ -678,12 +678,12 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 		if err != nil {
 			return false, err
 		}
-		report, err := e.acceptedReport(ctx, tx, issue, w)
+		report, stepBefore, err := e.acceptedReport(ctx, tx, issue, w)
 		if err != nil {
 			return false, err
 		}
 		hold.Cause = "the head the step before accepting passed waited in accepting for the architect's sign-off"
-		if report.Role == "" {
+		if !stepBefore {
 			hold.Cause = "the task, whose first step is accepting, waited in accepting for the architect's sign-off"
 		}
 		hold.Task = task(issue, at, report, "")

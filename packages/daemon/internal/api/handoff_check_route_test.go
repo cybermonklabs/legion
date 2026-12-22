@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -37,6 +38,13 @@ import (
 // fact the routes applied.
 func newWorkflowHarness(t *testing.T, cfg workflow.Config) (*harness, *workflow.Engine, *factRecorder) {
 	t.Helper()
+	return newWorkflowHarnessWith(t, cfg, nil)
+}
+
+// newWorkflowHarnessWith is newWorkflowHarness whose server options with, where given, changes
+// before the server is made: a test's reader of a repository's role files (Options.RepositoryRoles).
+func newWorkflowHarnessWith(t *testing.T, cfg workflow.Config, with func(*Options)) (*harness, *workflow.Engine, *factRecorder) {
+	t.Helper()
 	h := newHarness(t)
 	h.handoffs = &statusRecorder{}
 	github := newHandoffGitHub(t)
@@ -44,14 +52,18 @@ func newWorkflowHarness(t *testing.T, cfg workflow.Config) (*harness, *workflow.
 	records := record.NewStore()
 	engine := workflow.New(records, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 	h.completions = workflowCompletions(h, records, engine)
-	h.handler = NewServer("127.0.0.1", 8437, Options{
+	options := Options{
 		Steps:      cfg.Steps,
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
 		Handlers: []intake.Handler{engine, facts}, Completions: h.completions, Dispatch: h.handoffs, Deployment: cfg.Deployment,
 		Acceptance: engine, AcceptanceRetryWait: time.Millisecond,
 		Tokens: handoffTokens{}, GitHubAPI: github.url, Log: slog.New(slog.NewTextHandler(h.serverLog, nil)),
-	}).Handler
+	}
+	if with != nil {
+		with(&options)
+	}
+	h.handler = NewServer("127.0.0.1", 8437, options).Handler
 	return h, engine, facts
 }
 
@@ -416,7 +428,7 @@ func closedBehindAnImplementingTurn(t *testing.T) (*harness, *factRecorder, live
 	h.handoffs.documents = map[string]string{planDoc: root}
 	h.handoffs.approvals = map[string]dispatch.Approval{planDoc: {State: "none", LatestVersion: 1}}
 	h.handoffs.plans = map[string]dispatch.DocumentVersion{}
-	h.handoffs.givePlan(planDoc, 1, taskBlock("a", "implementer reviewer"))
+	h.handoffs.givePlan(planDoc, 1, taskBlock(plan.DefaultTask, "implementer reviewer"))
 	architect := newLiveClaim(t, h, root, claim.RoleArchitect)
 	if given := registerPlan(h, architect.grant(t), root, planDoc, 1); given.Code != http.StatusOK {
 		t.Fatalf("the owner's plan = %d %s, want 200", given.Code, given.Body)

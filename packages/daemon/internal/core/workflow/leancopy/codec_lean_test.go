@@ -52,7 +52,7 @@ func (g *codecGen) text() string {
 
 func (g *codecGen) flag() bool { return g.r.IntN(2) == 0 }
 
-// codecList draws nil first and an empty list second: the two encode the same.
+// codecList draws nil first and an empty list second. A plain list encodes both alike.
 func codecList[T any](g *codecGen, some func(*codecGen) T) []T {
 	shape := g.r.IntN(5)
 	if g.lists < 2 {
@@ -180,8 +180,18 @@ func (g *codecGen) task() workflow.Task {
 		PassedHead: g.text(), JoinedHead: g.text(), JoinedInputs: codecList(g, (*codecGen).input),
 		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), PullState: g.text(), PullHead: g.text(),
 		PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(), AgentHeldByChildren: g.flag(),
-		RetroHeldMovedBack: g.flag(), PassedHeadOnMain: g.flag(), ReadCompared: codecList(g, (*codecGen).input),
-		ReadComparedKnown: g.flag()}
+		RetroHeldMovedBack: g.flag(), PassedHeadOnMain: g.flag(),
+		ReadCompared: codecList(g, (*codecGen).input), ReadComparedKnown: g.flag(),
+		PullRepo: g.text(), PullNumber: g.num(), Forward: g.forward(),
+		AttestationTargets: codecList(g, (*codecGen).text), EndedUnmerged: g.flag()}
+}
+
+func (g *codecGen) forward() workflow.Forward {
+	return workflow.Forward{From: g.text(), To: g.text(), Carries: g.flag()}
+}
+
+func (g *codecGen) readForward() workflow.ReadForward {
+	return workflow.ReadForward{Task: g.text(), From: g.text(), To: g.text()}
 }
 
 func (g *codecGen) input() workflow.Input {
@@ -293,7 +303,7 @@ func (g *codecGen) effect() workflow.Effect {
 		Close: core.Close{Kind: g.text(), Subject: g.text(), Episode: g.num(), Outcome: core.Outcome(g.text())},
 		Moot:  core.Moot{Kind: g.text(), Subject: g.text(), Episode: g.num(), By: core.Withdrawal(g.text())},
 		Step:  g.stepRecord(), Read: g.pullRequestKey(), Merge: g.pullRequestKey(), Tell: g.tell(), Late: g.lateReview(),
-		Inputs: g.readInputs(), Join: g.join(), AgentWait: g.agentWaitIdentity(), Message: g.message()}
+		Inputs: g.readInputs(), Join: g.join(), AgentWait: g.agentWaitIdentity(), Message: g.message(), Forward: g.readForward()}
 }
 
 func (g *codecGen) stepRecord() workflow.StepRecord {
@@ -337,7 +347,7 @@ func (g *codecGen) owe() workflow.Owe {
 
 func (g *codecGen) failedInput() workflow.FailedInput {
 	return workflow.FailedInput{Task: g.text(), Place: g.num(), Input: g.text(), Head: g.text(),
-		ReviewHead: g.text(), ReviewBody: g.text(), Lacking: codecList(g, (*codecGen).input), Unread: g.flag()}
+		ReviewHead: g.text(), ReviewBody: g.text(), Lacking: codecList(g, (*codecGen).input), Unread: g.flag(), Moved: g.text()}
 }
 
 func (g *codecGen) handoff() workflow.Handoff {
@@ -461,6 +471,10 @@ func TestCodecAgreesWithLean(t *testing.T) {
 			leancopy.GetAgentWaitIdentity, leancopy.MarkAgentWaitIdentity)},
 		{"MergerDebt", codecRoundTrip(leancopy.KindMergerDebt, (*codecGen).mergerDebt, leancopy.PutMergerDebt,
 			leancopy.GetMergerDebt, leancopy.MarkMergerDebt)},
+		{"Forward", codecRoundTrip(leancopy.KindForward, (*codecGen).forward, leancopy.PutForward,
+			leancopy.GetForward, leancopy.MarkForward)},
+		{"ReadForward", codecRoundTrip(leancopy.KindReadForward, (*codecGen).readForward, leancopy.PutReadForward,
+			leancopy.GetReadForward, leancopy.MarkReadForward)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -502,6 +516,45 @@ func TestCodecAgreesWithLean(t *testing.T) {
 				t.Error("Owe accepted a present auxiliary read with an empty head")
 			}
 		})
+	})
+	t.Run("AttestationTargets", func(t *testing.T) {
+		forward := workflow.Forward{From: "before-main", To: "after-main", Carries: true}
+		values := []workflow.Task{
+			{ID: "t", EndedUnmerged: true, Forward: forward},
+			{ID: "t", EndedUnmerged: true, AttestationTargets: []string{}, Forward: forward},
+			{ID: "t", EndedUnmerged: true, AttestationTargets: []string{"b", "c"}, Forward: forward},
+		}
+		if err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindTask, values,
+			leancopy.PutTask, leancopy.GetTask, leancopy.MarkTask); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("TaskMergerDebtAndReceipts", func(t *testing.T) {
+		values := []workflow.State{
+			{},
+			{
+				MergerOwed: []workflow.MergerDebt{{Task: "a", Entry: 1}, {Task: "z", Entry: 14}},
+				Receipts: []workflow.MergerReceipt{
+					{Claim: "merger-a", Commit: "done-a", Generation: 3, Entry: 1, Task: "a"},
+					{Claim: "merger-z", Commit: "done-z", Generation: 3, Entry: 14, Task: "z"},
+				},
+			},
+		}
+		if err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindState, values,
+			leancopy.PutState, leancopy.GetState, leancopy.MarkState); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("AuxiliaryHandoff", func(t *testing.T) {
+		values := []workflow.Handoff{
+			{Role: workflow.Tester},
+			{Role: workflow.Tester, Auxiliary: &workflow.AuxiliaryHandoff{}},
+			{Role: workflow.Tester, Auxiliary: &workflow.AuxiliaryHandoff{Phase: workflow.Testing, Record: "extra-report"}},
+		}
+		if err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindHandoff, values,
+			leancopy.PutHandoff, leancopy.GetHandoff, leancopy.MarkHandoff); err != nil {
+			t.Fatal(err)
+		}
 	})
 	t.Run("Load", func(t *testing.T) {
 		t.Parallel()

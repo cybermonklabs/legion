@@ -948,6 +948,9 @@ type Issue struct {
 	// `internal/claim`, which the runtime, the worker stream, and the supervisor all speak
 	// without importing this package.
 	Workers map[claim.Role]PhaseView `json:"workers"`
+	// Claims lists each claim of the issue by its token, with its current role and state.
+	// Older callers continue to receive the role-keyed Workers and Architect views.
+	Claims map[claim.Token]IssueClaimView `json:"claims,omitempty"`
 	// PullRequest is the issue's merge: the own pull request of the task that merges
 	// (record.Store.PullRequestsOf), open or merged, with the decision of its own review round; of a
 	// plan of several tasks that merge, the newest recorded merge of a task, by merge time and then
@@ -1232,6 +1235,7 @@ type TaskView struct {
 	ID             string           `json:"id"`
 	State          string           `json:"state"`
 	Needs          []string         `json:"needs"`
+	Attests        *[]string        `json:"attests,omitempty"`
 	Kind           string           `json:"kind,omitempty"`
 	Phase          string           `json:"phase,omitempty"`
 	Branch         string           `json:"branch,omitempty"`
@@ -1447,15 +1451,15 @@ func ClaimLeftViewOf(left *record.ClaimLeft) *ClaimLeftView {
 // is how a reader tells a unit settled at no arm from a unit never drawn, which is no row at all.
 // Carried, the record's mark of such a row, is no part of the view: what a reader of the state
 // measures is the arm the unit ran under, and a carried row names the arm as a drawn one does.
-// Plan is absent where the arm named none. It is the group the issue runs on for its whole life,
-// read from the record rather than from the settings, which can change an arm's plan or rename
-// the arm after the draw.
+// Plan is the immutable group drawn, absent where the arm named none. OwnerPlanSelected marks a
+// default draw for which a first step selected an owner's plan in any generation of the issue.
 type AssignmentView struct {
-	Experiment string     `json:"experiment"`
-	Variant    string     `json:"variant"`
-	Mode       string     `json:"mode"`
-	DrawnAt    *time.Time `json:"drawnAt,omitempty"`
-	Plan       string     `json:"plan,omitempty"`
+	Experiment        string     `json:"experiment"`
+	Variant           string     `json:"variant"`
+	Mode              string     `json:"mode"`
+	DrawnAt           *time.Time `json:"drawnAt,omitempty"`
+	Plan              string     `json:"plan,omitempty"`
+	OwnerPlanSelected bool       `json:"ownerPlanSelected,omitempty"`
 }
 
 // WaitingOnView is what a root in awaiting_person waits on from a person: record.WaitingOnView,
@@ -1489,6 +1493,12 @@ func (p *PriorityView) UnmarshalJSON(data []byte) error {
 	}
 	*p = PriorityView(priority)
 	return nil
+}
+
+// IssueClaimView identifies one claim independently of the role it currently holds.
+type IssueClaimView struct {
+	Role  claim.Role `json:"role"`
+	Claim ClaimView  `json:"claim"`
 }
 
 // MarshalJSON keeps `workers` an object on the wire for an issue that has no worker yet, and leaves

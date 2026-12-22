@@ -100,7 +100,8 @@ type Walk struct {
 	WaitSince *time.Time
 	// JoinAttempt is the attempt of the join the step waits for, or last waited for
 	// (record.PlanTask.JoinAttempt): the task_branch row of that join names it.
-	JoinAttempt int
+	JoinAttempt      int
+	BranchAllocation int64
 	// Version is the version of the plan in force (record.StoredPlan.Version): where the plan came
 	// from, its document and its number, which the run's plan node names (planNode); zero where
 	// the run has no plan rows.
@@ -172,8 +173,8 @@ func walkOfTask(key string, stored *record.StoredPlan, task record.PlanTask) Wal
 	w := Walk{Stored: true, Task: task.Task, ID: task.ID, Branch: task.BranchOf(key), Text: task.BlockText, Steps: stored.Steps[task.Task], Needs: task.Needs,
 		Merges: stored.MergesTask(task.Task), State: task.State, Place: task.Place, StoppedReason: task.StoppedReason,
 		HoldReason: task.HoldReason, HoldOriginUnknown: task.HoldOriginUnknown, VerifyingOver: task.VerifyingOver, Wait: task.StepWait,
-		WaitSince: task.StepWaitSince, JoinAttempt: task.JoinAttempt, Version: stored.Version, TaskAttestations: stored.TaskAttestations,
-		Roles: stored.Roles}
+		WaitSince: task.StepWaitSince, JoinAttempt: task.JoinAttempt, BranchAllocation: task.BranchAllocation,
+		Version: stored.Version, TaskAttestations: stored.TaskAttestations, Roles: stored.Roles}
 	w.walkLine(stored.RetroBesideMerge)
 	return w
 }
@@ -571,7 +572,7 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 		}
 		w.Place, w.State, w.HoldOriginUnknown, w.Wait, w.WaitSince = place, state, false, record.StepWaitNone, nil
 		s.run = record.StepRef{}
-		if starts && joinsNeeds(*w, issue.Key) {
+		if starts && (w.Branch != claim.IssueBranch(issue.Key) || len(w.Needs) != 0 || w.BranchAllocation != 0) {
 			since := e.now()
 			attempt, err := e.store.WaitForJoin(ctx, tx, issue.Key, issue.Generation, w.Task, since)
 			if err != nil {
@@ -670,11 +671,6 @@ func ownStateAfter(own record.IssueState, tasks []Walk) record.IssueState {
 // the one writer keeps (putStanding) is read or written here.
 func (e *Engine) runningAt(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase, hold *record.Hold) ([]record.RunningStep, error) {
 	return e.store.RunningSteps(ctx, tx, issue, record.PhaseCopy{Phase: at, Hold: hold})
-}
-
-// joinsNeeds includes a task's new branch and every task with prerequisites.
-func joinsNeeds(w Walk, key string) bool {
-	return w.Branch != claim.IssueBranch(key) || len(w.Needs) > 0
 }
 
 // readRunning refreshes the steps at the task's canonical standing.

@@ -9,14 +9,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// CheckpointTaskBranch writes heads, the commit each need's branch stood at when a task_branch row
-// first read it, and the commit its join branch stood at once the needs were merged into it (the
-// record's TaskBranch.Heads), over the heads of the task_branch outbox row id. held says whether
-// lease still holds the row, and kept whether the heads were written: they are not where a newer
-// task_branch row of the same issue, task and generation is queued, since that row joins the needs
-// as they stand when it runs, and this row must not join them again at heads read before it
-// (record's supersedeTaskBranchHeads). Only the heads field is written, so the generation and the
-// task the row serves stay as they were queued.
+// CheckpointTaskBranch stores the first-read need commits and the resulting join commit.
+// A newer row of the same issue, task, generation and allocation supersedes the checkpoint.
 //
 // The row is locked in a statement of its own, before the statement that looks for the newer row
 // and writes the heads. A queue of a newer row updates this row in its transaction before it
@@ -32,9 +26,9 @@ func CheckpointTaskBranch(ctx context.Context, tx pgx.Tx, id int64, lease string
 	if err != nil {
 		return false, false, fmt.Errorf("%s: %w", describe, err)
 	}
-	var issue, task, generation string
-	err = tx.QueryRow(ctx, `select issue, payload->>'task', payload->>'generation' from outbox
-		where id = $1 and lease_token = $2 and kind = 'task_branch' for update`, id, lease).Scan(&issue, &task, &generation)
+	var issue, task, generation, allocation string
+	err = tx.QueryRow(ctx, `select issue, payload->>'task', payload->>'generation', coalesce(payload->>'allocation', '0') from outbox
+		where id = $1 and lease_token = $2 and kind = 'task_branch' for update`, id, lease).Scan(&issue, &task, &generation, &allocation)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, false, nil
 	}
@@ -43,8 +37,9 @@ func CheckpointTaskBranch(ctx context.Context, tx pgx.Tx, id int64, lease string
 	}
 	tag, err := tx.Exec(ctx, `update outbox set payload = jsonb_set(payload, '{heads}', $2::jsonb)
 		where id = $1 and not exists (select 1 from outbox newer where newer.kind = 'task_branch' and newer.issue = $3
-			and newer.id > $1 and newer.payload->>'task' = $4 and newer.payload->>'generation' = $5)`,
-		id, string(encoded), issue, task, generation)
+			and newer.id > $1 and newer.payload->>'task' = $4 and newer.payload->>'generation' = $5
+			and coalesce(newer.payload->>'allocation', '0') = $6)`,
+		id, string(encoded), issue, task, generation, allocation)
 	if err != nil {
 		return false, false, fmt.Errorf("%s: %w", describe, err)
 	}

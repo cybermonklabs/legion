@@ -13,20 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// startTaskCopy gives s's task its branch at a start of the task at its first step, in the
-// transaction that starts it (record.Store.AssignTaskBranch: once, the issue's own branch for the
-// first task of the generation to start, else the first give of the task's slug the generation gave
-// no task, nor, from the issue's newest next change on, a generation before that change, and the
-// issue's own branch again for the one task a later version of a plan of one gives in place of its
-// stopped task). A task whose
-// branch is not the issue's own, or that needs other tasks, then waits for the join of its needs
-// (joinsNeeds): the move that starts it writes the wait (Engine.moveTask), and the start queues the
-// task's task_branch row (Engine.start). The task that holds the issue's own branch and needs none
-// waits for nothing: the issue_branch row its first step queues makes that branch (gateOpened). So
-// the one task of a plan of one takes legion/<KEY> and queues no row. Its callers are the two
-// starts of a task at its first step: the start of each ready task (startReady) and the start again
-// of a stopped one (startAtFirstStep). A task the plan does not hold is refused, naming it
-// (AssignTaskBranch).
+// startTaskCopy gives the task of s its branch at its first step (record.Store.AssignTaskBranch).
 //
 // The plan it reads after the give is s's plan from then on, and s's walk takes the branch the
 // plan's row of the task names (record.PlanTask.BranchOf), so the start's text names the task's
@@ -47,7 +34,7 @@ func (e *Engine) startTaskCopy(ctx context.Context, tx pgx.Tx, s *TaskScope) err
 	if !ok {
 		return fmt.Errorf("start the copy of task %s of %s: its plan holds no such task", task, issue.Key)
 	}
-	s.plan, s.walk.Branch = stored, row.BranchOf(issue.Key)
+	s.plan, s.walk.Branch, s.walk.BranchAllocation = stored, row.BranchOf(issue.Key), row.BranchAllocation
 	return nil
 }
 
@@ -77,7 +64,7 @@ func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoin
 		return intake.Result{}, err
 	}
 	joined, ok := stored.TaskOf(fact.Task)
-	if !ok {
+	if !ok || joined.BranchAllocation != fact.Allocation {
 		return intake.Result{}, nil
 	}
 	if fact.ReadAttestations {

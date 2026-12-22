@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -39,7 +40,7 @@ func TestAPlanGivenBeforeARecordParkedAtDoneRunsAgainIsItsFirstStep(t *testing.T
 		a.statuses.documents = map[string]string{doc: key}
 		a.statuses.approvals = map[string]dispatch.Approval{doc: {State: "none", LatestVersion: 1}}
 		a.statuses.plans = map[string]dispatch.DocumentVersion{}
-		a.statuses.givePlan(doc, 1, taskBlock("a", "planner implementer reviewer"))
+		a.statuses.givePlan(doc, 1, taskBlock(plan.DefaultTask, "planner implementer reviewer"))
 	}
 	// waits gives doc's version 1 for key and asserts it taken at generation 0.
 	waits := func(t *testing.T, a *adoptionHarness) {

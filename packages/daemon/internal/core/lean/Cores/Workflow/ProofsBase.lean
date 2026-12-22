@@ -99,6 +99,20 @@ def Serves : Prop :=
   Fresh s r ∧ (r.serving = 0 ∧ (taskIndex s.tasks r.task).2 = false ∨
     r.serving ≠ 0 ∧ r.serving = s.generation ∧ r.generation = s.generation)
 
+/-- The exact run resolved by the report is an auxiliary run. This lookup precedes the ordinary
+task lookup in `workflow/step.go` at `3981c903`. -/
+def AuxiliaryReport (s : State) (r : Report) (run : Run) (read : AuxiliaryRead) : Prop :=
+  exactReportRun s.runs r = some run ∧ run.auxiliaryRead = some read
+
+/-- The report does not address an auxiliary run. An ordinary exact run is still admitted. -/
+def NoAuxiliaryReport (s : State) (r : Report) : Prop :=
+  (exactReportRun s.runs r).all (fun run => run.auxiliaryRead.isNone) = true
+
+/-- A merger reporting while an extra read of its task is pending does not enter the ordinary
+report clauses. This is the guard between the task lookup and the ordinary passed-task check. -/
+def PendingAuxiliaryMerger (s : State) (r : Report) : Prop :=
+  (r.role == Merger && auxiliaryPending s (Case.task s r).id 0) = true
+
 def OfTask : Prop :=
   Serves s r ∧ r.role ≠ Architect ∧ (taskIndex s.tasks (scopeTask s r)).2 = true ∧
     (Case.task s r).state ≠ TaskPassed
@@ -502,8 +516,9 @@ theorem owe_eq (st : Stepping) (kind : EffectKind) (o : Owe) :
     owe st kind o =
       { s := { st.s with
           lastEffect := st.s.lastEffect + 1 + 1,
-          owed := st.s.owed ++ [{ effect := st.s.lastEffect + 1, claim := o.claim, task := o.task,
-                                  place := o.place, role := o.role, entry := o.entry }] },
+          owed := st.s.owed ++ [
+            { effect := st.s.lastEffect + 1, claim := o.claim, task := o.task, place := o.place
+              role := o.role, entry := o.entry, auxiliary := o.auxiliaryRead.isSome }] },
         effects := st.effects ++ owedEffects st.s kind (st.s.lastEffect + 1) o, «at» := st.«at» } := by
   simp [owe, emit, owedEffects]
 
@@ -748,8 +763,8 @@ inductive Reach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | base {st : Stepping} (row : Row) : st = takenWith s t r row → Reach s t r st
   | keep {st : Stepping} (ti : Nat) (kept : List Attestation) : Reach s t r st →
       Reach s t r (keepAttestations st ti r kept)
-  | merger {st : Stepping} (entry : Run) : Reach s t r st →
-      Reach s t r (mergerCompleted { st with s.mergerOwed := false } r entry)
+  | merger {st : Stepping} (T : Task) (entry : Run) : Reach s t r st →
+      Reach s t r (mergerCompleted st T r entry)
   | plain {st : Stepping} (f : Effect) : Quiet f → Reach s t r st → Reach s t r (emit st f).2
   | rows {st : Stepping} (rows : List Row) : Reach s t r st → Reach s t r { st with s.rows := rows }
   | moveOn {st : Stepping} (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord) : Reach s t r st →
@@ -925,6 +940,36 @@ theorem report_stale {s : State} {t : Core.Time} {r : Report} (h : StaleAttempt 
     simpa only [Bool.or_eq_true, bne_iff_ne] using h1
   navigate [f0, beq_eq_false_iff_ne.mpr h0, h1']
   split <;> exact ⟨_, rfl⟩
+
+/-- The live auxiliary callback is completed before any ordinary task or worker guard. -/
+theorem report_auxiliary {s : State} {t : Core.Time} {r : Report} {run : Run} {read : AuxiliaryRead}
+    (hs : Serves s r) (ha : r.role ≠ Architect) (hx : AuxiliaryReport s r run read)
+    (hm : run.task = r.task) :
+    report s t r = completeAuxiliary { s, effects := [], «at» := t } run read r := by
+  obtain ⟨hrun, hread⟩ := hx
+  navigate [↓ite_serves hs, Fresh.bools hs.1, beq_eq_false_iff_ne.mpr ha, hrun, hread, hm]
+
+/-- An auxiliary callback cannot finish another task's run. -/
+theorem report_auxiliary_other_task {s : State} {t : Core.Time} {r : Report} {run : Run} {read : AuxiliaryRead}
+    (hs : Serves s r) (ha : r.role ≠ Architect) (hx : AuxiliaryReport s r run read)
+    (hm : run.task ≠ r.task) :
+    report s t r = refuse { s, effects := [], «at» := t } 409 "HANDOFF_NOT_CURRENT_STEP"
+      "the extra attestation belongs to another task" := by
+  obtain ⟨hrun, hread⟩ := hx
+  navigate [↓ite_serves hs, Fresh.bools hs.1, beq_eq_false_iff_ne.mpr ha, hrun, hread, bne_iff_ne.mpr hm]
+
+/-- A merger with extra attestation pending is refused before checking its ordinary step. -/
+theorem report_pending_auxiliary {s : State} {t : Core.Time} {r : Report}
+    (hs : Serves s r) (ha : r.role ≠ Architect) (hx : NoAuxiliaryReport s r)
+    (hf : (taskIndex s.tasks (scopeTask s r)).2 = true) (hp : PendingAuxiliaryMerger s r) :
+    report s t r = refuse { s, effects := [], «at» := t } 409 "ATTESTATION_WAITING" attestationWaitingWords := by
+  have hp' : (r.role == Merger && auxiliaryPending s
+      (s.tasks.getD (taskIndex s.tasks (scopeTask s r)).1 default).id 0) = true := hp
+  rcases hr : exactReportRun s.runs r with _ | run
+  · navigate [↓ite_serves hs, Fresh.bools hs.1, beq_eq_false_iff_ne.mpr ha, hr, hf, hp']
+  · cases hd : run.auxiliaryRead
+    · navigate [↓ite_serves hs, Fresh.bools hs.1, beq_eq_false_iff_ne.mpr ha, hr, hd, hf, hp']
+    · simp [NoAuxiliaryReport, hr, hd] at hx
 
 theorem report_noTask {s : State} {t : Core.Time} {r : Report}
     (h : Serves s r ∧

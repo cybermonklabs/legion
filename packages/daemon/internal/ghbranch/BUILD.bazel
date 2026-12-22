@@ -8,13 +8,17 @@ go_library(
         "pull.go",
         "refusal.go",
         "reset.go",
+        "task_reuse.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/ghbranch",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/claim",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/leakguard",
+        "//packages/daemon/internal/record",
+        "//packages/envoy/commitid",
     ],
 )
 
@@ -39,5 +43,6 @@ go_test(
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/leakguard/leakguardtest",
         "//packages/daemon/internal/testport",
+        "//packages/daemon/internal/testwait",
     ],
 )

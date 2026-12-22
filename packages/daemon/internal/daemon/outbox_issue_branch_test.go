@@ -304,10 +304,10 @@ func TestABranchWithCommitsAfterTheMergeIsLeftAndTold(t *testing.T) {
 	}
 }
 
-// The issue's own branch goes to the first task to start, which need not be the task that merges:
-// after the merge of a plan of several tasks it stands at that task's head, which the task that
-// merges joined, so the merged head holds it. It holds nothing the merge left out, so the row moves
-// it to the base's head, only while it still points at that head, and nobody is told.
+// The issue's own branch can stand at the head of another task's branch that the task that merges
+// joined: after the merge of a plan of several tasks, the merged head holds it. It holds nothing the
+// merge left out, so the row moves it to the base's head, only while it still points at that head,
+// and nobody is told.
 //
 // The fault it catches is that branch left at its old head and the owning architect told after
 // every such merge (its control: TestABranchWithCommitsAfterTheMergeIsLeftAndTold, a tip the merged

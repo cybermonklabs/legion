@@ -36,7 +36,7 @@ func twoRunning(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Is
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskWaiting},
 		planTask{id: "b", steps: []string{"planner", "implementer:b"}, agents: []claim.Agent{"planner", "impl-b"}, state: record.TaskWaiting},
-		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, noAttests: true, state: record.TaskWaiting})
 	firstStep(t, pool, engine, root.Key)
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
@@ -173,6 +173,7 @@ func TestALaterVersionChangesTheTextOfOneOfTwoRunningTasks(t *testing.T) {
 		t.Fatalf("the stored start tasks after version 2 = %q and %q, want them as the starts of a and b wrote them", stored, storedPlanner)
 	}
 
+	seedTaskPRs(t, pool, root.Key, "a")
 	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
 	taskMoves(t, pool, engine, root.Key, "b", TriggerPlannerCompleted, "")
 
@@ -324,6 +325,7 @@ func TestTheNewTextOfOneOfTwoTasksReachesItsMoveBack(t *testing.T) {
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	twoRunning(t, pool, engine, root)
+	seedTaskPRs(t, pool, root.Key, "a")
 	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
 	retextA(t, pool, engine, root, 2)
 

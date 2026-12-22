@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -38,6 +39,60 @@ func (e *Engine) readForwardMerge(ctx context.Context, tx pgx.Tx, s TaskScope, p
 	return e.enqueue(ctx, tx, s.issue.Key, read)
 }
 
+// ReadForward queues the read a pass of task waits for (the workflow core's read_forward): of the
+// task's own open pull request at head to, whether only merges of main lead from from to it
+// (record.ForwardMergeRead.Carry), unless the pull request already holds an observation of that
+// pair whose answer Dispatch read and decided (dispatch.ForwardMergeAnswer.Carries), or a Carry
+// read still pending whose outbox row has not finished (record.Store.ForwardMergeReadQueued). The
+// core asks it at each settle until a decided answer names the pair. A Carry read whose row
+// finished with no answer, as when the fence dropped it while the pull request was closed, a
+// pending merging observation (which the fence drops once the issue leaves merging, queued or
+// not), and one Dispatch could not read or whose answer decides nothing, are asked again as a
+// Carry read.
+func (e *Engine) ReadForward(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.TaskID, from, to string) error {
+	own, err := e.store.PullRequestRowOfTask(ctx, tx, task)
+	if err != nil || own == nil || own.State != record.PullRequestOpen || own.HeadSHA != to || from == "" || own.Base == "" {
+		return err
+	}
+	if read := own.ForwardRead; read != nil && read.From == from && read.Head == to {
+		if answerDecided(read.Answer) {
+			return nil
+		}
+		if read.Carry && read.Answer == nil {
+			queued, err := e.store.ForwardMergeReadQueued(ctx, tx, issue.Key, read.ID)
+			if err != nil || queued {
+				return err
+			}
+		}
+	}
+	prs, err := e.store.TaskPullRequests(ctx, tx, issue.Key)
+	if err != nil {
+		return err
+	}
+	at := slices.IndexFunc(prs, func(pr record.PullRequest) bool { return pr.Repo == own.Repo && pr.Number == own.Number })
+	if at < 0 {
+		return nil
+	}
+	pr := prs[at]
+	read := record.ForwardMergeRead{ID: uuid.NewString(), Generation: issue.Generation, Task: pr.Task, Repo: pr.Repo,
+		Number: pr.Number, BaseBranch: pr.Base, From: from, Head: to, Carry: true}
+	pr.ForwardRead = &record.ForwardRead{ForwardMergeRead: read}
+	if err := e.putPullRequest(ctx, tx, pr); err != nil {
+		return err
+	}
+	return e.enqueue(ctx, tx, issue.Key, read)
+}
+
+// answerDecided says whether a forward-merge answer is held and decides whether only merges of
+// main lead between its pair (dispatch.ForwardMergeAnswer.Carries).
+func answerDecided(answer *dispatch.ForwardMergeAnswer) bool {
+	if answer == nil {
+		return false
+	}
+	_, decided := answer.Carries()
+	return decided
+}
+
 // forwardMergeComputed records the answer alone. In particular it queues no message, starts no
 // role, changes no approval and moves no workflow state. A completed observation is immutable.
 func (e *Engine) forwardMergeComputed(ctx context.Context, tx pgx.Tx, fact intake.ForwardMergeComputed) (intake.Result, error) {
@@ -60,7 +115,8 @@ func (e *Engine) forwardMergeComputed(ctx context.Context, tx pgx.Tx, fact intak
 // ForwardMergeReadAt is the executor's read-only fence for a queued forward-merge read. It loads
 // each task's pull request as its row alone (record.Store.TaskPullRequestRows), since the executor
 // writes nothing of the pull request back, and rejects closed, moved-away, superseded and answered
-// observations, including an ABA return to the same head.
+// observations, including an ABA return to the same head, and, but for a Carry read, observations
+// of an issue that no longer stands in merging.
 func ForwardMergeReadAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, row record.ForwardMergeRead) (*record.PullRequest, error) {
 	return forwardMergeReadAt(ctx, store, tx, store.TaskPullRequestRows, key, row)
 }
@@ -95,7 +151,7 @@ func forwardMergeReadAt(ctx context.Context, store record.Store, tx pgx.Tx,
 		return nil, nil
 	}
 	s, err := pullRequestScope(ctx, store, tx, *issue, *pr)
-	if err != nil || !s.awaitsMerge() {
+	if err != nil || !row.Carry && !s.awaitsMerge() {
 		return nil, err
 	}
 	if lingers, err := record.TreeLingers(ctx, store, tx, issue.Tree); err != nil || lingers {

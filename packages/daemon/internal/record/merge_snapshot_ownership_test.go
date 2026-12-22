@@ -71,9 +71,6 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 			}
 			return records.ClearChangeGeneration(ctx, tx, issue.Key, issue.Generation)
 		}},
-		{name: "DeleteBranchPullRequests", write: func(tx pgx.Tx, issue Issue, target PullRequest) error {
-			return records.DeleteBranchPullRequests(ctx, tx, issue.Key, target.Branch)
-		}},
 		{name: "PutPullRequest of another pull request on the branch", inserts: true, write: func(tx pgx.Tx, issue Issue, target PullRequest) error {
 			next := taskPullRequest(issue.Key, "not-the-stored-task", target.Branch, 10)
 			next.HeadUpdatedAt = at.Add(24 * time.Hour)
@@ -153,10 +150,10 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 						}
 						if removed {
 							wantClocks = append(wantClocks, strconv.Itoa(pr.Number))
-							clock, err := records.ClearedPullRequestClock(ctx, tx, pr.Repo, pr.Number)
+							clear, _, err := records.PullRequestOpening(ctx, tx, pr.Repo, "", pr.Number, pr.Issue, pr.Branch)
 							must(t, err)
-							if !clock.Equal(pr.HeadUpdatedAt) {
-								t.Fatalf("the kept clock of #%d = %s, want %s", pr.Number, clock, pr.HeadUpdatedAt)
+							if !clear.Clock.Equal(pr.HeadUpdatedAt) {
+								t.Fatalf("the kept clock of #%d = %s, want %s", pr.Number, clear.Clock, pr.HeadUpdatedAt)
 							}
 						}
 					}
@@ -235,10 +232,10 @@ func TestMergeSnapshotOwnershipUsesEachClearedIssuesGeneration(t *testing.T) {
 		for _, pr := range requests {
 			left, err := records.PullRequestRowOnBranch(ctx, tx, pr.Issue, pr.Branch)
 			must(t, err)
-			clock, err := records.ClearedPullRequestClock(ctx, tx, pr.Repo, pr.Number)
+			clear, _, err := records.PullRequestOpening(ctx, tx, pr.Repo, "", pr.Number, pr.Issue, pr.Branch)
 			must(t, err)
-			if left != nil || !clock.Equal(pr.HeadUpdatedAt) {
-				t.Fatalf("the clear of %s's #%d kept row %+v and clock %s, want no row and clock %s", pr.Issue, pr.Number, left, clock, pr.HeadUpdatedAt)
+			if left != nil || !clear.Clock.Equal(pr.HeadUpdatedAt) {
+				t.Fatalf("the clear of %s's #%d kept row %+v and clock %s, want no row and clock %s", pr.Issue, pr.Number, left, clear.Clock, pr.HeadUpdatedAt)
 			}
 		}
 	})

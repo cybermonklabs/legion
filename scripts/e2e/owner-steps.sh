@@ -8,7 +8,7 @@
 # project's default steps. The driver
 # (packages/daemon/internal/daemon/owner_steps_live_test.go, which this script builds with
 # `-tags e2e`) builds and starts the real Dispatch server from this checkout's
-# packages/envoy on a database of its own, boots the whole daemon with dispatch_url at it over five
+# packages/envoy on a database of its own, boots the whole daemon with dispatch_url at it over eight
 # issues of one project, drives the real `dispatch` CLI (packages/envoy-client/bin/dispatch.ts under
 # bun) as the owner's session and as a person of the project, and the daemon's API as each claim.
 # GitHub is a fake API the daemon reads on its own: the pull request it lists from the
@@ -69,6 +69,10 @@
 #   - control-ci-unsettled-keeps-the-wait: the seventh issue walks the same way and its tester
 #     declares the same wait, with no settlement published: for three seconds it is told nothing,
 #     its wait stands, it holds no slot, and its wake time is still ahead.
+#   - acceptance-wait-returns-to-testing: a pull request moves during acceptance. Sign-off leaves
+#     the task waiting for attestation and starts no merger. The architect sends the task back to
+#     testing without changing its branch or plan, and fresh testing, review and acceptance at the
+#     new head allow the merger to start.
 #
 # Run it from a checkout on a Linux host with go, git, jj 0.38 or later (the daemon's boot refuses
 # to start without them), bun (after `bun install` at the checkout's root), awk and python3, as

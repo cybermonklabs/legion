@@ -35,13 +35,16 @@ const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's 
 // applies them: this one; 20261210084214_legacy_reviewer_runs, which reads the rows this one makes;
 // 20261215102522_plan_run_generation_bounds, which replaces the generation check this one writes
 // on step_starts, so it cannot apply before this one; 20261217084900_step_sign_off_time, which
-// adds a column to step_sign_offs, a table this one makes; and 20261217084908_no_round_count, which
+// adds a column to step_sign_offs, a table this one makes; 20261217084908_no_round_count, which
 // drops the round columns of plan_tasks that this one copies, so it cannot apply before this one
-// either; 20261222033750_task_retros and 20261222043544_task_merger_debts, which read the runs of
-// step_starts by generation and entry, columns this one adds. A test of main's order migrates every
-// other embedded migration first, and the upgrade then applies these, as the daemon that merges
-// them does.
-var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion, noRoundCountVersion,
+// either; 20261221082259_fixed_task_branches, which drops plan_branches.one_task, which this
+// migration writes; 20261221115720_experiment_owner_plan_selections, which reads each run's
+// generation and plan version; and 20261222033750_task_retros and 20261222043544_task_merger_debts,
+// which read the runs of step_starts by generation and entry. Those columns come from the step runs.
+// A test of main's order migrates every other embedded migration first, and the upgrade then
+// applies these, as the daemon that merges them does.
+var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion,
+	signOffTimeVersion, noRoundCountVersion, fixedTaskBranchesVersion, ownerPlanSelectionVersion,
 	taskRetrosVersion, taskMergerDebtsVersion}
 
 // notOnMain says whether migration is one a database main migrated never ran (notOnMainVersions).
@@ -312,8 +315,8 @@ func TestTheStepRunMigrationBackfillsEachRunningStep(t *testing.T) {
 		from plan_tasks t join issues i on i.key = t.issue where t.issue = 'LEGION-209'`); !reflect.DeepEqual(got, []string{"held step 3 '' held testing"}) {
 		t.Fatalf("LEGION-209 after the migration = %q, want its task held at its tester's step and the issue held from testing", got)
 	}
-	if got := rowsAsText(t, store, `select issue || ' ' || generation || ' ' || branch || ' ' || one_task from plan_branches order by issue`); !reflect.DeepEqual(got,
-		[]string{"LEGION-205 1 legion/LEGION-205 true", "LEGION-206 1 legion/LEGION-206 true"}) {
+	if got := rowsAsText(t, store, `select issue || ' ' || generation || ' ' || branch from plan_branches order by issue`); !reflect.DeepEqual(got,
+		[]string{"LEGION-205 1 legion/LEGION-205", "LEGION-206 1 legion/LEGION-206"}) {
 		t.Fatalf("the branches given after the migration = %q, want the issue's branch of each plan of one task it wrote", got)
 	}
 	if got := rowsAsText(t, store, `select (count(*) filter (where issue = 'LEGION-207'))::text || ' ' || count(*) from issue_plans`); !reflect.DeepEqual(got, []string{"0 10"}) {
@@ -475,8 +478,8 @@ func TestTheStepRunMigrationNamesEachRunsTaskOwnPullRequest(t *testing.T) {
 			if _, err := store.migrate(ctx, mains); err != nil {
 				t.Fatalf("migrate as main did, every migration but %v: %v", notOnMainVersions, err)
 			}
-			// This one, the legacy reviewer runs, which read its rows, and the generation bounds,
-			// which replace its check (notOnMainVersions).
+			// This one, the legacy reviewer runs, which read its rows, the generation bounds,
+			// which replace its check, and the remaining migrations in notOnMainVersions.
 			return len(notOnMainVersions)
 		}},
 	} {

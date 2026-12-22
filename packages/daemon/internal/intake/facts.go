@@ -2419,6 +2419,15 @@ type PlanGiven struct {
 	GivenBy    claim.Token
 	Held       HeldPlan
 	Adopting   string
+	Readded    map[string]PlanRefRead
+}
+
+type PlanRefRead struct {
+	record.ReaddedRef
+	Unkept       []string
+	OpenPulls    []int
+	RetiredPulls []int
+	Repository   string
 }
 
 func (f PlanGiven) namedIssue() (string, bool) { return f.Issue, true }
@@ -2508,6 +2517,7 @@ type TaskJoined struct {
 	Conflicts  []string
 	Unmerged   bool
 	Attempt    int
+	Allocation int64
 	// Head and Inputs are the immutable snapshot the outbox merged, not moving branch names.
 	Head                string
 	Inputs              map[string]string
@@ -3358,8 +3368,9 @@ type Refusal struct {
 // PlanRefused is the 409 PLAN_REFUSED refusal of a plan the owner gave, with its reasons:
 // register_plan answers it for a plan that plan.FromBlocks cannot read, or that plan.Supported or
 // plan.Validate refuses, each naming the first plan.MostReasons causes of each kind and counting
-// the rest, and the workflow for a version that removes a running task or changes more of it than
-// its text (plan.RunningChange). The message holds every reason given, in its order, so a reader of
+// the rest, and the workflow for a version that removes a task with implementation work
+// (TaskWorkRemoved), removes a running task or changes more of it than its text
+// (plan.RunningChange). The message holds every reason given, in its order, so a reader of
 // the sentence alone reads every reason the list holds.
 func PlanRefused(reasons []plan.Refusal) *Refusal {
 	texts := make([]string, len(reasons))
@@ -3367,6 +3378,17 @@ func PlanRefused(reasons []plan.Refusal) *Refusal {
 		texts[i] = reason.Reason
 	}
 	return &Refusal{Status: 409, Code: "PLAN_REFUSED", Message: "Legion refused this plan and recorded nothing: " + strings.Join(texts, " "), Reasons: reasons}
+}
+
+// TaskWorkRemoved is the reason a later version of the plan, or a run's first plan, is refused when
+// it removes task, which has implementation work (work, each piece the record holds, among them
+// what an earlier run of the issue left under the task's id and did not merge). Such work leaves a
+// plan only with the owner's recorded disposition of it, a cancellation with its reason and an
+// archival tag of its head or a transfer of the work, and this release takes none, so a removal
+// would keep nothing of what became of the work.
+func TaskWorkRemoved(task string, work []string) plan.Refusal {
+	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s has implementation work (%s), and removing implementation work needs a recorded disposition of it, "+
+		"which this release of Legion cannot take yet. Keep task %s in the plan.", task, strings.Join(work, ", "), task)}
 }
 
 // PlanVersionOld is the 409 PLAN_VERSION_OLD refusal of version given of issue's plan document,

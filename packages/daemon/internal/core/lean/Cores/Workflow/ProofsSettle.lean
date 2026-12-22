@@ -342,14 +342,13 @@ theorem frame_takeMerge (st : Stepping) (t : Task) (line : LineStep) (claim : St
     have h := taskIndex_found (show (taskIndex st.s.tasks t.id).2 = true by rw [hti])
     rw [hti] at h
     exact h
+  obtain ⟨agents, hAgents⟩ := forgetRunningAgent_eq st t.id
   unfold takeMerge
-  dsimp only [Id.run, pure, bind]
+  simp only [hAgents, Id.run, pure, bind]
   rw [hti]
-  generalize entryRun st.s.runs t.id t.«at» line.role = er
-  obtain ⟨entry, ran⟩ := er
-  dsimp only
   refine Frame.same (Frame.same ?_ (same_tellEnded _ _)) (same_emit _ _)
-  exact frame_of_set { t with state := TaskVerifying } rfl hid rfl rfl ⟨[], by simp⟩
+  exact frame_of_set { t with state := if lastToFinish st.s.tasks t.id then TaskVerifying else TaskDone }
+    rfl hid rfl rfl ⟨[], by simp⟩
 
 theorem frame_waitAgent (st : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : Core.Time)
     (j : Nat) (hti : taskIndex st.s.tasks t.id = (j, true)) :
@@ -370,7 +369,8 @@ theorem frame_waitAgent (st : Stepping) (t : Task) (step : LineStep) (start : Ow
   · exact hM.2.2.1
   · exact (hM.trans (same_emit _ _)).2.2.2
 
-theorem same_queue (st : Stepping) (s : State) (T : Task) : Same st (queueAttestationRead st s T) := by
+theorem same_queue (st : Stepping) (s : State) (T : Task) (scoped : Bool := false) :
+    Same st (queueAttestationRead st s T scoped) := by
   unfold queueAttestationRead
   dsimp only
   repeat' split
@@ -530,29 +530,16 @@ theorem whole_finishRounds : ∀ (fuel : Nat) (st : Stepping), Whole st (finishR
 
 theorem whole_finishAttested (st : Stepping) : Whole st (finishAttested st) := whole_finishRounds _ st
 
-/-- The gate's read (`mergeAttested`): none for a task whose work is on main, else `queueAttestationRead`. -/
+/-- The gate's ancestry read, when its judgement asks for one, changes no task. -/
 theorem same_gateQueue (F : Stepping) (t : Task) :
-    Same F (if onMain t = true then F else queueAttestationRead F F.s t) := by
+    Same F (if (mergeGateJudgement F.s t.id).2 then queueGateAttestationRead F F.s t else F) := by
   split
+  · exact same_queue _ _ _ true
   · exact Same.refl _
-  · exact same_queue _ _ _
 
 theorem whole_mergeAttested (st : Stepping) (ti : Nat) : Whole st (mergeAttested st ti).2 := by
-  unfold mergeAttested
-  simp only [Id.run_bind]
-  split
-  · rename_i r heq
-    revert heq
-    refine forIn_inv' (fun x : Option (Bool × Stepping) × Unit => x.1 = some r → Whole st r.2) _ ?_ _ _ ?_
-    · intro _ x _
-      split
-      · refine ⟨_, Or.inr rfl, fun h => ?_⟩
-        cases h
-        exact (whole_finishAttested st).trans (same_gateQueue _ _).whole
-      · exact ⟨_, Or.inl rfl, fun h => by cases h⟩
-    · intro h
-      cases h
-  · exact (whole_finishAttested st).trans (same_gateQueue _ _).whole
+  exact (whole_finishAttested st).trans
+    (same_gateQueue (finishAttested st) ((finishAttested st).s.tasks.getD ti default)).whole
 
 /-! ### `passAttested`: the pass recorded, then the merge's gate -/
 

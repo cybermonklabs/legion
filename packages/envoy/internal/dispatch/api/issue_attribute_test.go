@@ -22,12 +22,10 @@ const qualifiedIssuePlan = ":::plan_task{#child steps=\"implementer\" issue=\"di
 // fixtures are. Each service stops before a different build's manifest is installed: the build
 // that creates issue, the build that first reads it, and the release before that one. Each version
 // is read off the manifest, so the test holds whatever version this build is.
+//
+//nolint:paralleltest // each process installs its build's process-wide manifest.
 func TestAVersionsBlocksCarryTheIssueOfATaskBlock(t *testing.T) {
-	// Not parallel: each process installs its build's process-wide manifest.
-	versions, declared := pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "plan_task", Name: "issue"}.Versions()
-	if !declared {
-		t.Fatal("the manifest declares no plan_task.issue")
-	}
+	versions := taskAttributeVersions(t, "issue")
 	database := storetest.Open(t)
 	seedPeople(t, database, "alice")
 	restoreWriter, err := pmdoc.UseManifestForTest(manifestAsOf(t, versions.CreatableSince))
@@ -81,12 +79,132 @@ func TestAVersionsBlocksCarryTheIssueOfATaskBlock(t *testing.T) {
 	testcleanup.Add(t, restoreOlder)
 	older, _ := versionBlocksProcess(t, database)
 	newer := dispatchRequest(t, older, http.MethodGet, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true", nil, "alice")
-	expectRefusal(t, "older reader", newer, http.StatusConflict, "DOC_NEWER_CONTENT", "issue")
+	expectRefusal(t, "older reader", newer, http.StatusConflict, "DOC_NEWER_CONTENT",
+		fmt.Sprintf("the version declares schema version %d, and this build reads schema version %d and below", versions.Since, versions.Since-1))
 	requireCommittedFixture(t, versionBlocksFixtures, "plan-with-issue.json", read.Body.Bytes(), sameVersionRead)
 	requireCommittedFixture(t, versionBlocksFixtures, "older-build-issue-newer-content.json", newer.Body.Bytes(), func(fixture, answer []byte) bool {
 		var a, b any
 		return json.Unmarshal(fixture, &a) == nil && json.Unmarshal(answer, &b) == nil && reflect.DeepEqual(a, b)
 	})
+}
+
+func taskAttributeVersions(t *testing.T, name string) pmdoc.BlockElementVersions {
+	t.Helper()
+	attribute := pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "plan_task", Name: name}
+	versions, declared := attribute.Versions()
+	if !declared {
+		t.Fatalf("the manifest declares no %s", attribute)
+	}
+	return versions
+}
+
+func TestAVersionsBlocksCarryATasksPullRequest(t *testing.T) {
+	// Not parallel: the writer swaps in the process-wide manifest of a future build.
+	const value = "acme/widgets#41"
+	const plain = ":::plan_task{#task}\nUpdate the dependency.\n:::\n"
+	withPullRequest := strings.Replace(plain, "#task", `#task pull_request="`+value+`"`, 1)
+	attribute := taskAttributeVersions(t, "pull_request")
+
+	database := storetest.Open(t)
+	seedPeople(t, database, "alice")
+	restore, err := pmdoc.UseManifestForTest(manifestAsOf(t, attribute.CreatableSince))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, restore)
+	writer, stopWriter := versionBlocksProcess(t, database)
+	issue := createPlainIssue(t, writer, "ACME")
+	plan := createIssueDocument(t, writer, issue, "plan.md", withPullRequest)
+	stopWriter()
+	restore()
+
+	reader, stopReader := versionBlocksProcess(t, database)
+	versions := "/api/v1/artifacts/" + plan.ID + "/versions/"
+	want := map[string]string{"task": value}
+	requireTaskAttribute(t, "writer's version", readVersionBlocks(t, reader, versions+"1?blocks=true"), "pull_request", pmdoc.BlockAttributeString, want)
+
+	uploadIssueDocument(t, reader, issue, "plan.md", strings.Replace(withPullRequest, "Update the dependency.", "Review the update.", 1))
+	requireTaskAttribute(t, "reader's prose edit", readVersionBlocks(t, reader, versions+"2?blocks=true"), "pull_request", pmdoc.BlockAttributeString, want)
+
+	notes := createIssueDocument(t, reader, issue, "notes.md", plain)
+	refused := issueDocumentUpload(t, reader, issue, "notes.md", withPullRequest)
+	expectRefusal(t, "reader introducing pull_request", refused, http.StatusBadRequest, "INVALID_MARKDOWN", `this Dispatch build reads attribute "pull_request" of typed block "plan_task" but cannot write it yet`)
+	if version := dispatchRequest(t, reader, http.MethodGet, "/api/v1/artifacts/"+notes.ID+"/versions/2", nil, "alice"); version.Code != http.StatusNotFound {
+		t.Fatalf("refused write left a version: %d %s", version.Code, version.Body.String())
+	}
+
+	stopReader()
+	restoreOlder, err := pmdoc.UseManifestForTest(manifestAsOf(t, attribute.Since-1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, restoreOlder)
+	older, _ := versionBlocksProcess(t, database)
+	expectRefusal(t, "earlier reader", dispatchRequest(t, older, http.MethodGet, versions+"1?blocks=true", nil, "alice"),
+		http.StatusConflict, "DOC_NEWER_CONTENT", "pull_request")
+	requireTaskAttribute(t, "earlier reader's existing plan", readVersionBlocks(t, older, "/api/v1/artifacts/"+notes.ID+"/versions/1?blocks=true"),
+		"pull_request", pmdoc.BlockAttributeString, map[string]string{"task": ""})
+}
+
+func TestAVersionsBlocksCarryATasksAttestationTargets(t *testing.T) {
+	// Not parallel: the writer swaps in the process-wide manifest of a future build.
+	const task = ":::plan_task{#build}\nBuild the parser.\n:::\n"
+	const plain = task + "\n:::requirement{#goal}\nParse the file.\n:::\n\n:::plan_task{#verify steps=\"reviewer\"}\nReview the parser.\n:::\n"
+	withTarget := func(ref string) string {
+		return strings.Replace(plain, `#verify steps="reviewer"`, `#verify steps="reviewer" attests="`+ref+`"`, 1)
+	}
+	attribute := taskAttributeVersions(t, "attests")
+
+	database := storetest.Open(t)
+	seedPeople(t, database, "alice")
+	restore, err := pmdoc.UseManifestForTest(manifestAsOf(t, attribute.CreatableSince))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, restore)
+	writer, stopWriter := versionBlocksProcess(t, database)
+	issue := createPlainIssue(t, writer, "ACME")
+	other := createIssueDocument(t, writer, issue, "other.md", task)
+	planRef := "dispatch://" + issue + "/artifact/plan-md"
+	theirTask := "dispatch://" + issue + "/artifact/" + other.Slug + "#b-build"
+	expectRefusal(t, "attests naming a task in another document", issueDocumentUpload(t, writer, issue, "plan.md", withTarget(theirTask)),
+		http.StatusBadRequest, "INVALID_MARKDOWN", `"attests"`, theirTask, "its own document")
+	wrongKind := planRef + "#b-goal"
+	expectRefusal(t, "attests naming a requirement", issueDocumentUpload(t, writer, issue, "plan.md", withTarget(wrongKind)),
+		http.StatusBadRequest, "INVALID_MARKDOWN", `"attests"`, wrongKind, "plan_task")
+	localTask := planRef + "#b-build"
+	plan := createIssueDocument(t, writer, issue, "plan.md", withTarget(localTask))
+	stopWriter()
+	restore()
+
+	reader, stopReader := versionBlocksProcess(t, database)
+	versions := "/api/v1/artifacts/" + plan.ID + "/versions/"
+	want := map[string]string{"build": "", "verify": localTask}
+	requireTaskAttribute(t, "writer's version", readVersionBlocks(t, reader, versions+"1?blocks=true"), "attests", pmdoc.BlockAttributeBlockList, want)
+	uploadIssueDocument(t, reader, issue, "plan.md", strings.Replace(withTarget(localTask), "Review the parser.", "Review the parser and the tests.", 1))
+	requireTaskAttribute(t, "reader's prose edit", readVersionBlocks(t, reader, versions+"2?blocks=true"), "attests", pmdoc.BlockAttributeBlockList, want)
+
+	notes := createIssueDocument(t, reader, issue, "notes.md", plain)
+	notesVersions := "/api/v1/artifacts/" + notes.ID + "/versions/"
+	requireTaskAttribute(t, "plain plan", readVersionBlocks(t, reader, notesVersions+"1?blocks=true"), "attests", pmdoc.BlockAttributeBlockList,
+		map[string]string{"build": "", "verify": ""})
+	refused := issueDocumentUpload(t, reader, issue, "notes.md", withTarget("dispatch://"+issue+"/artifact/"+notes.Slug+"#b-build"))
+	expectRefusal(t, "reader introducing attests", refused, http.StatusBadRequest, "INVALID_MARKDOWN", `this Dispatch build reads attribute "attests" of typed block "plan_task" but cannot write it yet`)
+	if version := dispatchRequest(t, reader, http.MethodGet, notesVersions+"2", nil, "alice"); version.Code != http.StatusNotFound {
+		t.Fatalf("refused write left a version: %d %s", version.Code, version.Body.String())
+	}
+
+	stopReader()
+	restoreOlder, err := pmdoc.UseManifestForTest(manifestAsOf(t, attribute.Since-1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, restoreOlder)
+	older, _ := versionBlocksProcess(t, database)
+	expectRefusal(t, "earlier reader", dispatchRequest(t, older, http.MethodGet, versions+"1?blocks=true", nil, "alice"),
+		http.StatusConflict, "DOC_NEWER_CONTENT", "attests")
+	requireTaskAttribute(t, "earlier reader's existing plan", readVersionBlocks(t, older, notesVersions+"1?blocks=true"),
+		"attests", pmdoc.BlockAttributeBlockList, map[string]string{"build": "", "verify": ""})
 }
 
 // This build creates plan_task's issue (pmdoc/schema/blocks.json), so under its own manifest, with
@@ -113,8 +231,9 @@ func TestThisBuildWritesATasksIssueIntoAPlanThatHoldsNone(t *testing.T) {
 // issue and plan_role staged one version further, as that release's migration would leave them.
 // Install reads those real nodes, and that release's document writes must keep refusing both,
 // while the elements this build creates stay creatable there.
+//
+//nolint:paralleltest // it installs the schema read from a real store.
 func TestAnUnrelatedSchemaRaiseKeepsIssueStaged(t *testing.T) {
-	// Not parallel: it installs the schema read from a real store.
 	database := storetest.Open(t)
 	seedPeople(t, database, "alice")
 	restore, err := pmdoc.UseManifestForTest(pmdoc.SchemaJSON())

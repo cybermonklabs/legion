@@ -65,6 +65,26 @@ func (r *waitRig) check(issue string) record.ProductionCheck {
 	return *check
 }
 
+func (r *waitRig) rootCheckAtTake() record.ProductionCheck {
+	r.t.Helper()
+	check := checkOfEachMerge(r.t, r.pool, waitRoot, "taking the root's merge",
+		record.Merge{Repo: waitRepo, Number: waitRootNumber, SHA: waitRootMerge})[0]
+	if !check.Open() || check.Generation != waitGeneration || check.Looks != 1 || !check.LookOpen {
+		r.t.Fatalf("the check at the take = %+v, want this generation's first open look", check)
+	}
+	return check
+}
+
+func (r *waitRig) sameRootCheckAfterRead(first record.ProductionCheck) record.ProductionCheck {
+	r.t.Helper()
+	check := checkOfEachMerge(r.t, r.pool, waitRoot, "reading the root's checks", rootsMerge)[0]
+	if !check.OpenedAt.Equal(first.OpenedAt) || !check.BoundAt.Equal(first.BoundAt) ||
+		check.Looks != 1 || check.CurrentLookID() != first.CurrentLookID() || len(r.lookStarts(waitRoot)) != 1 {
+		r.t.Fatalf("the read changed the root's check or started another look: first %+v, now %+v", first, check)
+	}
+	return check
+}
+
 // report is the tester's report of look on issue's check, as handoff_complete applies it with the
 // checkOpenedAt the look's own task named: the test reads that moment from the look's start row
 // and holds it to the check's, so the report names the check its task named.
@@ -97,25 +117,22 @@ func (r *waitRig) lastLook(issue string) {
 	}
 }
 
-// The first read after the entry opens the check of the issue's generation and recorded merge,
-// and starts its look 1. The look's task names each check of the read that runs after the merge and
-// names no ci_check, with the commit its result is recorded at. A proved descendant supplies only
-// the production target and after_merge result basis, even when only a CI check names it.
-// The start's fence is the one the outbox's checkLookHolds reads, which lets it run for an issue
-// in verifying (TestAProductionCheckFollowsAPlan in internal/daemon runs that row).
-func TestAProductionCheckOpensAtTheFirstReadAndItsLookStarts(t *testing.T) {
+// The take opens a check of the current generation and starts its first look. Later reads do
+// not start it again. If a child held the check at the take, the first look uses the evidence
+// already read when it eventually opens. Its task excludes CI checks, and a proved descendant
+// supplies only the production target and after_merge result basis, even if only CI names it.
+// The start carries the fence the outbox uses to dispatch its look in verifying.
+func TestAProductionCheckOpensAtTheTakeAndItsLookStarts(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
 	mergedRoot(t, rig)
-	if check := productionCheck(t, rig.pool, waitRoot); check != nil {
-		t.Fatalf("the production check at the merge = %+v, want none before the first read", check)
-	}
+	first := rig.rootCheckAtTake()
 	ci := noResult("c-ci", waitRootMerge)
 	ci.CICheck = "pr-checks"
 	live := noResult("c-live", waitRootMerge)
 	live.Subject = dispatch.CheckSubjectProduction
 	rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge), ci, live))
-	check := rig.check(waitRoot)
+	check := rig.sameRootCheckAfterRead(first)
 	if !check.Open() || check.Generation != waitGeneration || check.MergeSHA != waitRootMerge || check.Looks != 1 || !check.LookOpen {
 		t.Fatalf("the check after the first read = %+v, want generation %d's on %s, at look 1 open", check, waitGeneration, waitRootMerge)
 	}
@@ -138,7 +155,13 @@ func TestAProductionCheckOpensAtTheFirstReadAndItsLookStarts(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			rig := newWaitRig(t, claim.RoleTester)
-			mergedRoot(t, rig)
+			// Delay opening until after the child leaves, so the first look sees the read's basis.
+			rig.seedRoot(phase.Merging, "retro")
+			rig.seedChild(waitChild, phase.Implementing, "in_progress")
+			rig.mergeRoot()
+			checkOfEachMerge(t, rig.pool, waitRoot, "the merge while the child is unfinished")
+			rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.closed", Status: "done",
+				Title: waitChild, Parent: waitRoot, Rank: "V"})
 			recorded := rig.issue(waitRoot).Merge
 			after := noResult("c-later", waitLaterMerge)
 			branch := noResult("c-default", waitRootMerge)
@@ -554,50 +577,50 @@ func TestNothingOfThePodIsDeletedInVerifying(t *testing.T) {
 	}
 }
 
-// No check opens where a reason of the next change already waits at the read: the next change's
-// merge opens the check of its own merge.
-func TestAProductionCheckDoesNotOpenWhereAReasonWaits(t *testing.T) {
+// A next-change reason closes the check that opened at the take as not run, without opening
+// another check for that merge. A later merge gets its own check.
+func TestAProductionCheckClosesWhereAReasonWaits(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
 	mergedRoot(t, rig)
+	first := rig.rootCheckAtTake()
 	rig.seedDefect(waitRoot, "the retro found the cache key unchecked")
 	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
-	if check := productionCheck(t, rig.pool, waitRoot); check != nil {
-		t.Fatalf("the check where a reason waits = %+v, want none", check)
+	if check := rig.sameRootCheckAfterRead(first); check.Open() || check.LookOpen || check.Outcome != record.CheckNotRun {
+		t.Fatalf("the check where a reason waits = %+v, want the original check closed not_run", check)
 	}
 }
 
-// No check opens at a read that does not count, nor where a check Dispatch computes as failed waits
-// as a reason of the next change. A read whose basis names no merge commit of the newest merge is
-// unread, and a check opened on it would count its bound from before Dispatch read the merge. A
-// fail's next change opens the check of its own merge. The first read that counts, with no fail,
-// opens the check.
-func TestAProductionCheckDoesNotOpenAtAnUnreadReadOrAFail(t *testing.T) {
+// An unread read leaves the look started at the take alone. A counted failed read closes that
+// check as not run. No read opens a second check or resets the original check's bound.
+func TestAProductionCheckStandsThroughUnreadReadsAndClosesOnAFail(t *testing.T) {
 	t.Parallel()
 	t.Run("a basis names no merge commit of the newest merge", func(t *testing.T) {
 		rig := newWaitRig(t, claim.RoleTester)
 		mergedRoot(t, rig)
+		first := rig.rootCheckAtTake()
 		rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", "")))
 		if stored := rig.stored(waitRoot); stored.Unread == nil {
 			t.Fatalf("the stored wait after a read whose basis names no merge commit = %+v, want it unread", stored)
 		}
-		if check := productionCheck(t, rig.pool, waitRoot); check != nil {
-			t.Fatalf("the check after an unread read = %+v, want none", check)
+		if check := rig.sameRootCheckAfterRead(first); !check.LookOpen || !check.Open() {
+			t.Fatalf("the unread read changed the open check at the take: %+v", check)
 		}
 		rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
-		if check := rig.check(waitRoot); !check.Open() || check.MergeSHA != waitRootMerge {
+		if check := rig.sameRootCheckAfterRead(first); !check.Open() || check.MergeSHA != waitRootMerge {
 			t.Fatalf("the check after the first read that counts = %+v, want it open on %s", check, waitRootMerge)
 		}
 	})
 	t.Run("a check Dispatch computes as failed", func(t *testing.T) {
 		rig := newWaitRig(t, claim.RoleTester)
 		mergedRoot(t, rig)
+		first := rig.rootCheckAtTake()
 		rig.read(waitRoot, answerOf(waitRoot, nil, check("c-after", waitRootMerge, dispatch.PassStandsNo, dispatch.PassStandsReasonFail)))
 		if stored := rig.stored(waitRoot); stored.Unread != nil || len(stored.Checks) != 1 || stored.Checks[0].Reason != dispatch.PassStandsReasonFail {
 			t.Fatalf("the stored wait after the fail = %+v, want the read counted and c-after failed", stored)
 		}
-		if check := productionCheck(t, rig.pool, waitRoot); check != nil {
-			t.Fatalf("the check where a computed fail waits = %+v, want none", check)
+		if check := rig.sameRootCheckAfterRead(first); check.Open() || check.LookOpen || check.Outcome != record.CheckNotRun {
+			t.Fatalf("the check where a computed fail waits = %+v, want the original check closed not_run", check)
 		}
 	})
 	for _, tc := range []struct {
@@ -605,32 +628,38 @@ func TestAProductionCheckDoesNotOpenAtAnUnreadReadOrAFail(t *testing.T) {
 		proof  []record.MergeAncestry
 		answer string
 		reason string
-		opens  bool
+		unread bool
 	}{
-		{name: "a later basis without ancestry", answer: dispatch.PassStandsYes},
-		{name: "a later basis with the wrong bound pair", answer: dispatch.PassStandsYes,
+		{name: "a later basis without ancestry", answer: dispatch.PassStandsYes, unread: true},
+		{name: "a later basis with the wrong bound pair", answer: dispatch.PassStandsYes, unread: true,
 			proof: []record.MergeAncestry{{Repo: waitRepo, Base: "main", RecordedMerge: waitLaterMerge, BasisMerge: waitRootMerge}}},
 		{name: "a proved later fail", answer: dispatch.PassStandsNo, reason: dispatch.PassStandsReasonFail,
 			proof: []record.MergeAncestry{{Repo: waitRepo, Base: "main", RecordedMerge: waitRootMerge, BasisMerge: waitLaterMerge}}},
-		{name: "a proved later Dispatch unknown", answer: dispatch.PassStandsUnknown, reason: dispatch.PassStandsReasonNotPlaced, opens: true,
+		{name: "a proved later Dispatch unknown", answer: dispatch.PassStandsUnknown, reason: dispatch.PassStandsReasonNotPlaced,
 			proof: []record.MergeAncestry{{Repo: waitRepo, Base: "main", RecordedMerge: waitRootMerge, BasisMerge: waitLaterMerge}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newWaitRig(t, claim.RoleTester)
 			mergedRoot(t, rig)
+			first := rig.rootCheckAtTake()
 			answer := answerOf(waitRoot, nil, check("c-after", waitLaterMerge, tc.answer, tc.reason))
 			answer.MergeAncestry = tc.proof
 			rig.read(waitRoot, answer)
-			check := productionCheck(t, rig.pool, waitRoot)
-			if (check != nil) != tc.opens {
-				t.Fatalf("production check = %+v, want opens %t", check, tc.opens)
+			got := rig.sameRootCheckAfterRead(first)
+			wait := rig.stored(waitRoot)
+			if (wait.Unread != nil) != tc.unread {
+				t.Fatalf("unread after %s = %+v, want unread %t", tc.name, wait.Unread, tc.unread)
 			}
-			if tc.opens {
-				wait := rig.stored(waitRoot)
-				if wait.Unread != nil || len(wait.Checks) != 1 ||
-					wait.Checks[0].Answer != dispatch.PassStandsUnknown || wait.Checks[0].Reason != dispatch.PassStandsReasonNotPlaced {
-					t.Fatalf("proved later Dispatch unknown became unknown ancestry: %+v", wait)
+			if tc.reason == dispatch.PassStandsReasonFail {
+				if got.Open() || got.LookOpen || got.Outcome != record.CheckNotRun {
+					t.Fatalf("a proved later fail left the taken check %+v, want it closed not_run", got)
 				}
+			} else if !got.Open() || !got.LookOpen {
+				t.Fatalf("a read without a proved fail changed the open check: %+v", got)
+			}
+			if tc.reason == dispatch.PassStandsReasonNotPlaced &&
+				(len(wait.Checks) != 1 || wait.Checks[0].Answer != dispatch.PassStandsUnknown || wait.Checks[0].Reason != dispatch.PassStandsReasonNotPlaced) {
+				t.Fatalf("proved later Dispatch unknown became unknown ancestry: %+v", wait)
 			}
 		})
 	}

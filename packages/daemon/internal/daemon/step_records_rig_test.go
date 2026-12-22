@@ -2262,6 +2262,7 @@ type stepRecordsGitHub struct {
 	mu      sync.Mutex
 	// pulls is each pull request opened, in the order they were opened.
 	pulls []stepRecordsPull
+	refs  map[string]string
 	// repository is liveRepo as a real bare repository, nil where the walk serves none
 	// (serveRepository). It is read under mu.
 	repository *githubtest.GitRepo
@@ -2327,14 +2328,31 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 		case r.Method == http.MethodGet && isRepository && strings.HasPrefix(rest, "/git/ref/heads/"):
 			branch := strings.TrimPrefix(rest, "/git/ref/heads/")
 			g.mu.Lock()
-			opened := slices.ContainsFunc(g.pulls, func(pull stepRecordsPull) bool { return pull.branch == branch })
+			head := g.refs[branch]
+			if i := slices.IndexFunc(g.pulls, func(pull stepRecordsPull) bool { return pull.branch == branch }); i >= 0 {
+				head = cmp.Or(g.pulls[i].head, stepRecordsHead)
+			}
 			g.mu.Unlock()
-			if !opened {
+			if head == "" {
 				http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"ref": "refs/heads/" + branch, "object": map[string]string{"sha": stepRecordsHead, "type": "commit"}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"ref": "refs/heads/" + branch, "object": map[string]string{"sha": head, "type": "commit"}})
 		case r.Method == http.MethodPost && isRepository && rest == "/git/refs":
+			var create struct {
+				Ref string `json:"ref"`
+				SHA string `json:"sha"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&create); err != nil || !strings.HasPrefix(create.Ref, "refs/heads/") || create.SHA == "" {
+				http.Error(w, `{"message":"Invalid ref"}`, http.StatusBadRequest)
+				return
+			}
+			g.mu.Lock()
+			if g.refs == nil {
+				g.refs = make(map[string]string)
+			}
+			g.refs[strings.TrimPrefix(create.Ref, "refs/heads/")] = create.SHA
+			g.mu.Unlock()
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, `{}`)
 		case r.Method == http.MethodGet && isRepository && rest == "/pulls":

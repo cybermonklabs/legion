@@ -134,7 +134,7 @@
           ],
           "kind": "step",
           "phase": "implementing",
-          "branch": "legion/LEGION-208",
+          "branch": "legion/LEGION-208.a",
           "position": 1,
           "role": "implementer",
           "agent": "implementer",

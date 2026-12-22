@@ -17,15 +17,15 @@ every task of the state, with no filter.
    is `DoneOnlyThroughAttestation` (`DoneOnlyStep.lean`), proved there of the copy's `step`
    (`done_only_through_attestation`), and cited here; `Faults/DoneOnStalePass.lean` plants a settle that makes a task
    done on a pass at another head, which the statement without the head admits, and is refuted;
-2. where it merges: once its work is on main (`MergingDoneOnMain`). Done here is `isDone`, verifying or done: the
-   merge's take makes a task verifying (`takeMerge`), the move past a merging task's line makes it done (`moveOn`,
-   through `doneState`). "On main" is the copy's one predicate, `onMain` (the task's own pull request merged to main,
+2. where it merges: once its work is on main (`MergingDoneOnMain`). Done here means verifying or done (`isDone`):
+   taking a merge or moving past a merging task's line can leave it done (`takeMerge`, `moveOn`, `doneState`).
+   "On main" is the copy's one predicate, `onMain` (the task's own pull request merged to main,
    or its last passed head on main, LEGION's decision of 2026-12-18 00:51Z), read by its name. The merge's take decides
    from the moving task's own pull request (LEGION's decision of 2026-12-18 01:51Z); before it, the copy read the
    event's, and both traces of that defect are planted faults (`Faults/MergeTakenOffMain.lean`). The statement reads
    the loader's contract on tasks that merge (`MergeContract`), and no conjunct on how many merge;
-3. on a plan that does not attest: past its last step (`UnattestedDonePastLast`, `PastLast`: the move past the line,
-   `moveOn`'s first branch, `Step.lean:290`).
+3. on a plan that does not attest: past its last step (`UnattestedDonePastLast`, `PastLast`), on the loader's lines,
+   where a merge ends its line (`MergeContract.last`) and the line length fits the place arithmetic (`Rows.Contract`).
 
 A task is matched across the step by its id, as `DoneOnlyThroughAttestation` matches it; 8a's half below keeps every
 id and its place in the list.
@@ -88,6 +88,14 @@ instance (s : State) : Decidable (MergeContract s) :=
         t.wait ≠ WaitAttestation ∧ t.wait ≠ WaitVerifying))
     ⟨fun ⟨a, b, c, d⟩ => ⟨a, b, c, d⟩, fun h => ⟨h.1, h.2, h.3, h.4⟩⟩
 
+/-- The two facts about a line read by 7a(3): `Rows.Contract`'s line length bound and the loader's guarantee
+`MergeContract.last`, which follows from `workflowcore/line.go` appending the merge after the plan steps. -/
+def FinalMergeLine (line : List LineStep) : Prop :=
+  line.length < 2 ^ 62 ∧ ∀ k < line.length, (line.getD k default).phase = Merging → k + 1 = line.length
+
+def FinalMergeLines (s : State) : Prop :=
+  ∀ t ∈ s.tasks, FinalMergeLine t.line
+
 /-- 7a(2): over every event, from every state whose tasks meet the rows' contract and the loader's contract on tasks
 that merge, a task that merges is made verifying or done only once its own work is on main. -/
 def MergingDoneOnMain (stepFn : State → Event → State × List Effect) : Prop :=
@@ -99,10 +107,10 @@ def PastLastAt (s : State) (out : State × List Effect) : Prop :=
   s.attests = false → ∀ T ∈ out.1.tasks, T.state = TaskDone → (∀ U ∈ s.tasks, U.id = T.id → U.state ≠ TaskDone) →
     PastLast T
 
-/-- 7a(3): over every event, from every state with distinct task ids, on a plan that does not attest, a task is made
-done only past its last step. -/
+/-- 7a(3): over every event, from a state with distinct task ids and the loader's final-merge lines, on a plan
+that does not attest, a task is made done only past its last step. -/
 def UnattestedDonePastLast (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (e : Event), (s.tasks.map (·.id)).Nodup → PastLastAt s (stepFn s e)
+  ∀ (s : State) (e : Event), (s.tasks.map (·.id)).Nodup → FinalMergeLines s → PastLastAt s (stepFn s e)
 
 /-- 7a(1) at one step: `DoneOnlyThroughAttestation`'s statement at the input `s` and the output `out`, every attester's
 pass at the task's passed head in `out` (`DoneOnly.AttestedByAll`). -/
@@ -119,10 +127,10 @@ def runOf (stepFn : State → Event → State × List Effect) : State → List E
   | s, [] => s
   | s, e :: es => runOf stepFn (stepFn s e).1 es
 
-/-- 7a(1) and 7a(3) over every run from a state with distinct task ids: each step of the run, from the state the run
-reached before it. -/
+/-- 7a(1) and 7a(3) over every run from a state with distinct task ids and the loader's final-merge lines:
+each step of the run, from the state the run reached before it. -/
 def RunDoneAsR7 (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (es : List Event), (s.tasks.map (·.id)).Nodup → ∀ k < es.length,
+  ∀ (s : State) (es : List Event), (s.tasks.map (·.id)).Nodup → FinalMergeLines s → ∀ k < es.length,
     AttestedAt (runOf stepFn s (es.take k)) (stepFn (runOf stepFn s (es.take k)) (es.getD k default)) ∧
       PastLastAt (runOf stepFn s (es.take k)) (stepFn (runOf stepFn s (es.take k)) (es.getD k default))
 
@@ -155,12 +163,12 @@ def PlanCarriedOut (G1 : (State → Event → State × List Effect) → Prop)
 
 /-! ## 8a's kept-tasks half, over the copy
 
-`step_doneOut` (`DoneOnlyStep.lean`) is the frame: every event's output is a stepping that keeps the shape (id, needs
-and line) of every task, in order, from every state with distinct task ids. -/
+`step_doneOut` (`DoneOnlyStep.lean`) is the frame: every event of the copy keeps each task's shape in order
+from every state with distinct task ids. -/
 
 theorem idsLines_of_shapes {a b : List Task} (h : a.map DoneOnly.shape = b.map DoneOnly.shape) :
     a.map (fun t => (t.id, t.line)) = b.map (fun t => (t.id, t.line)) := by
-  have := congrArg (List.map fun p : String × List String × List LineStep => (p.1, p.2.2)) h
+  have := congrArg (List.map fun p : String × List String × List LineStep × Option (List String) => (p.1, p.2.2.1)) h
   simpa [List.map_map, Function.comp_def, DoneOnly.shape] using this
 
 /-- No event of the copy's `step` removes a task or changes a task's id or line. -/
@@ -177,6 +185,16 @@ theorem nodup_of_idsLines {s s' : State} (h : idsLines s' = idsLines s) (hN : (s
     have := congrArg (List.map Prod.fst) h
     simpa [idsLines, List.map_map, Function.comp_def] using this
   rw [e]; exact hN
+
+theorem FinalMergeLines.of_idsLines {s s' : State} (h : FinalMergeLines s) (he : idsLines s' = idsLines s) :
+    FinalMergeLines s' := by
+  intro t ht
+  have hm : (t.id, t.line) ∈ idsLines s' := List.mem_map_of_mem ht
+  rw [he] at hm
+  obtain ⟨u, hu, hk⟩ := List.mem_map.mp hm
+  have hline : u.line = t.line := congrArg Prod.snd hk
+  rw [← hline]
+  exact h u hu
 
 /-- A step keeps distinct task ids. -/
 theorem step_nodup {s : State} (e : Event) (hN : (s.tasks.map (·.id)).Nodup) : ((step s e).1.tasks.map (·.id)).Nodup :=

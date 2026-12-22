@@ -141,14 +141,15 @@ func droppedAt(t *testing.T, contract int) string {
 // caller's strip stands below, and then the `dropped` of every row of valueStrips that took a
 // value off state, which follow its restore. The bands are read from the table rather than
 // written out here, so a narrowing added above the contract a row below reads is counted by that
-// row rather than failing it. Two bands write no line where their contract alone says they
-// should: below assignmentsContract, assignmentPlanContract's band finds no assignment left to
-// take `plan` from, because the earlier band already took `assignments` whole, and so drops
-// nothing; below slotsReadingContract, workingHolderTimesContract's band finds no reading left
+// row rather than failing it. Some bands write no line where their contract alone says they
+// should: below assignmentsContract, the bands for `plan` and `ownerPlanSelected` find no
+// assignment left because the earlier band already took `assignments` whole. Below slotsReadingContract,
+// workingHolderTimesContract's band finds no reading left
 // to take `working.oldest` from, because the earlier band already took `admission.slots` whole;
-// and below whyAndLineFieldsContract, declaredWaitLineContract's band finds no `waitingOn` left
+// below whyAndLineFieldsContract, declaredWaitLineContract's band finds no `waitingOn` left
 // on the waiting line's member, because the earlier band rebuilt the member from its place and
-// its length.
+// its length; and below tasksContract, planAttestsContract's band finds no task left to take
+// `attests` from, because the earlier band already took `tasks` whole.
 //
 // Whether a value strip takes something turns on the values state carries as well as on
 // restore, so the strips are read from what the shaping itself reports it took off state
@@ -171,13 +172,17 @@ func narrowingsExpected(state State, contract int) []string {
 		if strip >= narrowing.contract {
 			continue
 		}
-		if narrowing.contract == assignmentPlanContract && strip < assignmentsContract {
+		if (narrowing.contract == assignmentPlanContract || narrowing.contract == entryNumber(experimentOwnerPlanSelectionContract)) &&
+			strip < assignmentsContract {
 			continue
 		}
 		if narrowing.contract == entryNumber(workingHolderTimesContract) && strip < entryNumber(slotsReadingContract) {
 			continue
 		}
 		if narrowing.contract == entryNumber(declaredWaitLineContract) && strip < whyAndLineFieldsContract {
+			continue
+		}
+		if narrowing.contract == entryNumber(planAttestsContract) && strip < entryNumber(tasksContract) {
 			continue
 		}
 		dropped = append(dropped, narrowing.dropped)
@@ -224,9 +229,8 @@ func wantNarrowings(t *testing.T, narrowings []narrowingLine, contract int, want
 func TestANarrowedBodySaysSo(t *testing.T) {
 	// A caller one contract below the mark is below that narrowing and below every row of
 	// stateNarrowings above it, so its request writes one line for each of them but
-	// assignmentPlanContract's, which finds no assignment left to take `plan` from
-	// (narrowingsExpected), the mark's own first, since the table is applied lowest contract first
-	// and the line below names the keys of that one arm.
+	// the assignment child bands, which find no assignment left after the whole field is removed
+	// (narrowingsExpected). The mark's own line is first, since the table is applied lowest contract first.
 	t.Run("a caller below the contract is told nothing, and the log says what was taken", func(t *testing.T) {
 		const remote = statePodAddr + ":41000"
 		state := narrowingState(t)
@@ -609,9 +613,9 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 
 	// The assignments narrowing is a row of the table like every other, so a caller below it is
 	// told what it lost: a caller one contract below assignmentsContract stands below that row and
-	// every row above it, so the log holds those rows' lines and nothing else, less the line of
-	// assignmentPlanContract's row, which finds no assignment left to take `plan` from
-	// (narrowingsExpected). This subtest does not catch a strip applied beside the loop, because
+	// every row above it, so the log holds those rows' lines and nothing else, except for the
+	// bands that take fields from the assignments already removed (narrowingsExpected).
+	// This subtest does not catch a strip applied beside the loop, because
 	// it reads both its expectation and its answer from stateNarrowings; the subtest below, which
 	// names the line as a literal, is what catches that.
 	t.Run("the narrowings above a caller write their own lines", func(t *testing.T) {
@@ -657,8 +661,9 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 	// carries either, since the band of heldContract took `admission.held` whole, and the `caches`
 	// source's line again; a caller at assignmentsContract is served the line of
 	// assignmentPlanContract's band, which no assignment is left for below that contract; and a
-	// caller at slotsReadingContract is served the line of workingHolderTimesContract's band, of the
-	// same kind, which no slots reading is left for below that contract.
+	// caller at tasksContract is served the line of workingHolderTimesContract's band, of the
+	// same kind, which no slots reading is left for below slotsReadingContract, and the line of
+	// planAttestsContract's band, which no task is left for below tasksContract.
 	// One line for all of them, or a line that named the contract and nothing else, would leave a
 	// reader of the log to find out elsewhere what left the body.
 	// Three checks share the work. The table check guards the table: no two rows of
@@ -671,13 +676,14 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 	// caller, where a band's line names the highest; the clause under `follows` is what tells an
 	// operator the two numbers of one request apart.
 	t.Run("each narrowing names its own keys", func(t *testing.T) {
-		// Below assignmentsContract the plan's band finds no assignment left, below
-		// slotsReadingContract workingHolderTimesContract's band, of the plan band's kind, finds no
-		// reading left, and below whyAndLineFieldsContract declaredWaitLineContract's band finds no
-		// `waitingOn` left, so none of the three writes one (narrowingsExpected).
-		if want := narrowingsExpected(narrowingState(t), supervise.PodUpdateContract-1); len(want) != len(stateNarrowings())-3+3 {
-			t.Fatalf("a caller below every row expects %d lines, want the %d rows but the plan's, the working holders' oldest's and the line member's declared wait's, the retired entries' own, the hold reason's and the caches source's: %v",
-				len(want), len(stateNarrowings())-3, want)
+		// Below assignmentsContract, both assignment child bands find no assignment. Below
+		// slotsReadingContract, the working-holder times band finds no reading, below
+		// whyAndLineFieldsContract, the declared wait band finds no waitingOn, and below
+		// tasksContract, planAttestsContract's band finds no task.
+		const shadowed, valueStrips = 5, 3
+		if want := narrowingsExpected(narrowingState(t), supervise.PodUpdateContract-1); len(want) != len(stateNarrowings())-shadowed+valueStrips {
+			t.Fatalf("a caller below every row expects %d lines, want %d band lines after parent removals and %d value strips: %v",
+				len(want), len(stateNarrowings())-shadowed, valueStrips, want)
 		}
 		namedBy := map[string]int{}
 		for _, narrowing := range stateNarrowings() {
@@ -715,16 +721,17 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 			}
 		}
 		// The three callers above are all below slotsReadingContract, where
-		// workingHolderTimesContract's band finds no reading left, so a caller at
-		// slotsReadingContract, which states it as every plugin from shapedAnswersContract on does,
-		// is the one that band's line reaches. It is held to its lines as the three are, outside
-		// their loop: no value strip stands above that contract, so its last line is a band's and
+		// workingHolderTimesContract's band finds no reading left, and below tasksContract, where
+		// planAttestsContract's band finds no task left. A caller at tasksContract, which states it
+		// as every plugin from shapedAnswersContract on does, stands above both, so it is the one
+		// those two bands' lines reach. It is held to its lines as the three are, outside their
+		// loop: no value strip stands above slotsReadingContract, so its last line is a band's and
 		// the loop's check of a value strip's line does not apply to it.
-		readingCaller := entryNumber(slotsReadingContract)
-		readingState := narrowingState(t)
-		_, readingNarrowings := stateNarrowedStating(t, readingState, statePodAddr+":41000", podClaims(0), readingCaller)
-		wantNarrowings(t, readingNarrowings, readingCaller, narrowingsExpected(readingState, readingCaller))
-		for _, line := range readingNarrowings {
+		entryCaller := entryNumber(tasksContract)
+		entryState := narrowingState(t)
+		_, entryNarrowings := stateNarrowedStating(t, entryState, statePodAddr+":41000", podClaims(0), entryCaller)
+		wantNarrowings(t, entryNarrowings, entryCaller, narrowingsExpected(entryState, entryCaller))
+		for _, line := range entryNarrowings {
 			told[line.Dropped] = true
 		}
 		for _, narrowing := range stateNarrowings() {

@@ -52,13 +52,22 @@ variable {a : Stepping}
 
 theorem kept_emit {st : Stepping} {f : Effect} (h : Kept a st) : Kept a (emit st f).2 := h
 
+theorem Kept.readForward {st : Stepping} {t : Task} {head : String} (h : Kept a st) :
+    Kept a (Workflow.readForward st t head) := by
+  unfold Workflow.readForward
+  dsimp only
+  split
+  · exact h
+  · exact kept_emit h
+
 theorem kept_ite {x y : Stepping} {c : Prop} [Decidable c] (hx : Kept a x) (hy : Kept a y) :
     Kept a (if c then x else y) := by
   split
   · exact hx
   · exact hy
 
-theorem kept_update {x : Stepping} {issue tree owner : String} {mergerOwed : Bool} {receipts : List MergerReceipt}
+theorem kept_update {x : Stepping} {issue tree owner : String}
+    {mergerOwed : List MergerDebt} {receipts : List MergerReceipt}
     {attests : Bool} {evidence : List Attestation} {told : List Told} {pullRequest : PullRequest}
     {implementer : String} {movedAt : Core.Time} {tasks : List Task} {runs : List Run} {rows : List Row}
     {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID}
@@ -68,10 +77,10 @@ theorem kept_update {x : Stepping} {issue tree owner : String} {mergerOwed : Boo
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openStep : StepEntry}
     {lostWorkers : List LostWorker} {effects : List Effect}
     (h : Kept a x) :
-    Kept a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, mergerOwed, receipts, attests, evidence, told,
+    Kept a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, x.s.outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, x.s.treeWaits, x.s.mergeCannotLand,
+      agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, x.s.treeWaits, x.s.mergeCannotLand, mergerOwed,
       x.s.awaitingPerson, x.s.ownState, openStep, lostWorkers⟩,
       effects, x.«at»⟩ :=
   h

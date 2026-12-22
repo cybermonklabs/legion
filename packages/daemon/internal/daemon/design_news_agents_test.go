@@ -294,6 +294,7 @@ func TestANewsOnlyStartOfATaskInAnotherPhaseNamesItsTasksBranch(t *testing.T) {
 
 	implToken := agentClaimToken(t, reconcileRoot, claim.Agent(claim.RoleImplementer))
 	revToken := agentClaimToken(t, reconcileRoot, claim.Agent(claim.RoleReviewer))
+	const taskABranch = "legion/" + reconcileRoot + ".a"
 	const taskBBranch = "legion/" + reconcileRoot + ".b"
 	r.inTx(func(tx pgx.Tx) error {
 		if _, err := tx.Exec(r.ctx, `delete from plan_branches where issue = $1`, reconcileRoot); err != nil {
@@ -360,7 +361,7 @@ func TestANewsOnlyStartOfATaskInAnotherPhaseNamesItsTasksBranch(t *testing.T) {
 	}
 	starts := r.newsStarts()
 	want := []record.SuperviseRequest{
-		{Op: "start", Tree: reconcileRoot, Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing, PlanTask: "a", News: true},
+		{Op: "start", Tree: reconcileRoot, Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing, PlanTask: "a", Branch: taskABranch, News: true},
 		{Op: "start", Tree: reconcileRoot, Role: claim.RoleReviewer, Generation: 1, Phase: phase.Reviewing, PlanTask: "b", Branch: taskBBranch, News: true},
 	}
 	got := make([]record.SuperviseRequest, len(starts))

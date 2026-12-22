@@ -90,6 +90,7 @@ func TestBothKindsOfSettledHeadReadBackAsTheyWerePut(t *testing.T) {
 	records := NewStore()
 	issue := issueFixture("LEGION-208")
 	pr := mixedPullRequest(issue.Key)
+	pr.Branch = "legion/LEGION-208.a"
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, writeIssue(ctx, tx, records, issue))
 		must(t, records.PutPullRequest(ctx, tx, pr))
@@ -252,6 +253,7 @@ func TestAListedPullRequestIsRefusedByPutPullRequest(t *testing.T) {
 	issue := issueFixture("LEGION-208")
 	pr := fencedPullRequest(issue.Key)
 	pr.Repo = issue.Repo
+	pr.Branch = "legion/LEGION-208.a"
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, writeIssue(ctx, tx, records, issue))
 		must(t, records.PutPullRequest(ctx, tx, pr))

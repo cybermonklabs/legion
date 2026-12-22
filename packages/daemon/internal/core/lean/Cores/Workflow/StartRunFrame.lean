@@ -80,21 +80,22 @@ theorem rf_ite {a b : Stepping} {c : Prop} [Decidable c] (ha : Rf X G a) (hb : R
   · exact hb
 
 /-- A write of a stepping that keeps its open runs and its generation, whatever else it writes. -/
-theorem rf_update {x : Stepping} {issue tree owner : String} {lingers mergerOwed : Bool}
+theorem rf_update {x : Stepping} {issue tree owner : String} {lingers : Bool}
     {receipts : List MergerReceipt} {attests : Bool} {evidence : List Attestation} {told : List Told}
     {pullRequest : PullRequest} {implementer : String} {movedAt : Core.Time} {tasks : List Task} {runs : List Run}
     {rows : List Row} {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID}
     {outOfWorkflow : Bool} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
-    {runningAgents : List AgentOccupant} {treeWaits mergeCannotLand awaitingPerson : Bool} {ownState : String}
+    {runningAgents : List AgentOccupant} {treeWaits mergeCannotLand : Bool} {mergerOwed : List MergerDebt}
+    {awaitingPerson : Bool} {ownState : String}
     {openStep : StepEntry} {lostWorkers : List LostWorker} {effects : List Effect} {at' : Core.Time}
     (h : Rf X G x) :
-    Rf X G ⟨⟨issue, tree, x.s.generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
+    Rf X G ⟨⟨issue, tree, x.s.generation, owner, lingers, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, treeWaits, mergeCannotLand, awaitingPerson,
-      ownState, openStep, lostWorkers⟩, effects, at'⟩ :=
+      agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, treeWaits, mergeCannotLand, mergerOwed,
+      awaitingPerson, ownState, openStep, lostWorkers⟩, effects, at'⟩ :=
   h
 
 theorem rf_bind {m : Id Stepping} {k : Stepping → Id Stepping} (hm : Rf X G m) (hk : ∀ y, Rf X G y → Rf X G (k y)) :
@@ -387,6 +388,11 @@ theorem Rf.queueAttestationRead {st : Stepping} {s' : State} {t : Task} (h : Rf 
   ok_unfold [Workflow.queueAttestationRead]
   repeat' rf_step
 
+theorem Rf.readForward {st : Stepping} {t : Task} {head : String} (h : Rf X G st) :
+    Rf X G (readForward st t head) := by
+  ok_unfold [Workflow.readForward]
+  repeat' rf_step
+
 theorem Rf.keepAttestations {st : Stepping} {ti : Nat} {r : Report} {kept : List Attestation} (h : Rf X G st) :
     Rf X G (keepAttestations st ti r kept) := by
   ok_unfold [Workflow.keepAttestations]
@@ -401,8 +407,8 @@ theorem Rf.waitAttestation {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (
   ok_unfold [Workflow.waitAttestation]
   repeat' rf_step
 
-theorem Rf.mergerCompleted {st : Stepping} {r : Report} {entry : Run} (h : Rf X G st) :
-    Rf X G (mergerCompleted st r entry) := by
+theorem Rf.mergerCompleted {st : Stepping} {t : Task} {r : Report} {entry : Run} (h : Rf X G st) :
+    Rf X G (mergerCompleted st t r entry) := by
   ok_unfold [Workflow.mergerCompleted]
   repeat' rf_step
 
@@ -622,7 +628,9 @@ theorem Rf.returnLacking {st : Stepping} (h : Rf X G st) : Rf X G (returnLacking
         exact Rf.returnInput hy
     · split
       · exact Rf.rejoinAttester hy
-      · exact hy
+      · split
+        · exact Rf.readForward hy
+        · exact hy
 
 /-! ## Every event -/
 
@@ -647,7 +655,7 @@ theorem Reach.rf {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
     unfold takenWith
     exact Rf.closeOwed ⟨List.Sublist.refl _, rfl⟩
   | keep _ _ _ ih => exact Rf.keepAttestations ih
-  | merger _ _ ih => exact Rf.mergerCompleted ih
+  | merger _ _ _ ih => exact Rf.mergerCompleted ih
   | plain f _ _ ih => exact rf_emit ih
   | rows _ _ ih => exact ih
   | moveOn _ _ _ _ _ ih => exact Rf.moveOn ih

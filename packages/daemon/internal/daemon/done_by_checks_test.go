@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -1821,7 +1822,8 @@ func TestANextChangesBranchWithLaterCommitsTellsTheOwnerToMergeItsBase(t *testin
 // assessment answers it and only the look's check without a pass keeps the repair open. The
 // admitted case awaits gate registration; the held case stops its planner's task through the
 // owner's route. Both keep the production failure and unfinished task at the read, then ordinary
-// gate registration or the owner's replan starts the repair on its own new PR.
+// gate registration, or the owner's replan that gives the stopped task new steps, starts the repair
+// on its own new PR.
 func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []struct {
@@ -1988,10 +1990,9 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 				t.Fatalf("the repair has %d production checks and %d queued looks, want the predecessor's failed check, the passed assessment and no new look", checks, looks)
 			}
 
+			branch := claim.IssueBranch(r.key)
 			if scenario.held {
-				// Replacing the stopped task is the supported release; no store edit or
-				// forced execution stands in for the owner's decision.
-				owner.givePlan("implementer", "tester")
+				owner.givePlanFor(planwords.DefaultTask, "implementer", "tester")
 			} else {
 				registerGate()
 				r.walkPlanning()
@@ -2003,10 +2004,10 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 			implementer := r.worker(claim.RoleImplementer)
 			r.taskOf(implementer)
 			base := r.standIn.head("main")
-			if head := r.standIn.head(claim.IssueBranch(r.key)); head != base {
+			if head := r.standIn.head(branch); head != base {
 				t.Fatalf("the repair's branch starts at %s, want main's %s before its new commit", head, base)
 			}
-			r.standIn.open(doneByChecksSecondPull, claim.IssueBranch(r.key), doneByChecksSecondHead)
+			r.standIn.open(doneByChecksSecondPull, branch, doneByChecksSecondHead)
 			opened := r.publishPull(doneByChecksSecondPull, "opened")
 			r.awaitProcessed("github", opened)
 			r.awaitIssue(r.key, "the repair's own nonempty pull request", func(issue api.Issue) error {

@@ -37,6 +37,16 @@ def implDone : Event := NewReport 200
 
 theorem early_nodup : (early.tasks.map (·.id)).Nodup := by decide
 
+theorem early_finalMergeLines : FinalMergeLines early := by
+  intro t ht
+  simp [early] at ht
+  subst t
+  refine ⟨by decide, ?_⟩
+  intro k hk hm
+  have hkt : k < 2 := hk
+  have hk' : k = 0 ∨ k = 1 := by omega
+  rcases hk' with rfl | rfl <;> exact absurd hm (by decide)
+
 /-- The control: the copy meets the statement over every event. -/
 theorem control : UnattestedDonePastLast step := unattested_done_past_last
 
@@ -68,7 +78,7 @@ theorem fires :
 theorem refuted : ¬ UnattestedDonePastLast doneEarly := by
   intro h
   obtain ⟨ha, hmem, hd, hU, hn⟩ := fires
-  exact hn (h early implDone early_nodup ha _ (by rw [at_early]; exact hmem) hd hU)
+  exact hn (h early implDone early_nodup early_finalMergeLines ha _ (by rw [at_early]; exact hmem) hd hU)
 
 /-- info: 'Workflow.Faults.DoneEarly.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control

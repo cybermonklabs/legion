@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
+	"github.com/sjawhar/legion/daemon/internal/core/workflow/attesttarget"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
@@ -22,12 +23,16 @@ func AttestingStep(step PlanStep) bool {
 }
 
 // ImplementationInputs resolves needs through tasks that do not implement. Each implementation
-// task occurs once, in plan order. An implementing task's own review reads its own diff, not its
-// upstream tasks' diffs.
+// task occurs once, in plan order.
 func (p *StoredPlan) ImplementationInputs(task string) []string {
-	if p == nil {
+	row, ok := p.TaskOf(task)
+	if !ok {
 		return nil
 	}
+	return p.implementationInputs(row.Needs)
+}
+
+func (p *StoredPlan) implementationInputs(needs []string) []string {
 	seen := map[string]bool{}
 	inputs := map[string]bool{}
 	var visit func(string)
@@ -46,10 +51,8 @@ func (p *StoredPlan) ImplementationInputs(task string) []string {
 			}
 		}
 	}
-	if row, ok := p.TaskOf(task); ok {
-		for _, need := range row.Needs {
-			visit(need)
-		}
+	for _, need := range needs {
+		visit(need)
 	}
 	var result []string
 	for _, row := range p.Tasks {
@@ -60,14 +63,42 @@ func (p *StoredPlan) ImplementationInputs(task string) []string {
 	return result
 }
 
-// AttestedInputs is the work this step reads: its own implementation, once the task's last step
-// of the type implementation (StepOfPlace of the retro) is behind it, or the resolved needs of a
-// task with no implementation. A testing or review step before that step, such as a deployment's
-// critic before the implementer, reads no implementation of its task yet, whose passed head the
-// last implementation step records, so it attests nothing. The immutable run flag is the only
-// mode selector. A task carried from an ended change whose work did not merge (EndedUnmerged) is
-// no attested input, as no join reads it once its steps passed (JoinInputs): the step attests what
-// its task joined, the base where nothing merged. The workflow core's attestedInputs reads the same.
+// AttestationTargets is the union of the inputs the task's attesting steps read.
+func (p *StoredPlan) AttestationTargets(task PlanTask) []string {
+	var inputs []string
+	for _, step := range p.Steps[task.Task] {
+		for _, id := range p.AttestedInputs(task.Task, step.Position) {
+			if !slices.Contains(inputs, id) {
+				inputs = append(inputs, id)
+			}
+		}
+	}
+	return inputs
+}
+
+func (p *StoredPlan) attestationTargets(task PlanTask, implementing bool) []string {
+	targets := attesttarget.Direct(task.Task, implementing, task.Attests, func(id string) bool {
+		_, known := p.TaskOf(id)
+		return known && p.Implements(id)
+	})
+	// As in the workflow core's attestationTargets, the skip of a task carried unmerged applies to
+	// the listed targets, never to the task's own work.
+	unmerged := func(id string) bool {
+		input, _ := p.TaskOf(id)
+		return id != task.Task && input.EndedUnmerged
+	}
+	if slices.ContainsFunc(targets, unmerged) {
+		targets = slices.DeleteFunc(slices.Clone(targets), unmerged)
+	}
+	if len(targets) == 0 {
+		return nil
+	}
+	return targets
+}
+
+// AttestedInputs is the work this step reads: its own task after the last implementation step,
+// plus any other implementing tasks listed in attests. A task carried from an ended
+// change whose work did not merge (EndedUnmerged) is not an evidence input.
 func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 	if p == nil || !p.TaskAttestations {
 		return nil
@@ -80,20 +111,12 @@ func (p *StoredPlan) plannedAttestedInputs(task string, position int) []string {
 	if !ok || !AttestingStep(step) {
 		return nil
 	}
-	if p.Implements(task) {
-		if last, _ := StepOfPlace(p.Steps[task], TaskPlace{Kind: PlaceRetro}); position < last.Position {
-			return nil
-		}
-		return []string{task}
+	last, implementing := StepOfPlace(p.Steps[task], TaskPlace{Kind: PlaceRetro})
+	row, ok := p.TaskOf(task)
+	if !ok {
+		return nil
 	}
-	var inputs []string
-	for _, id := range p.ImplementationInputs(task) {
-		if input, ok := p.TaskOf(id); ok && input.EndedUnmerged {
-			continue
-		}
-		inputs = append(inputs, id)
-	}
-	return inputs
+	return p.attestationTargets(row, implementing && position > last.Position)
 }
 
 // CurrentAttestationPass reports whether a still applies to its input at passedHead.
@@ -535,8 +558,9 @@ func (s *Postgres) TaskAttestationReadQueued(ctx context.Context, tx pgx.Tx, iss
 	err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = 'task_branch'
 		and payload->>'readAttestations' = 'true' and (payload->>'generation')::bigint = $2
 		and payload->>'task' = $3 and (payload->>'attempt')::int = $4
-		and (payload->>'attestationPosition')::int = $5 and coalesce((payload->>'attestationEntry')::bigint, 0) = $6)`,
-		issue, int64(read.Generation), read.Task, read.Attempt, read.AttestationPosition, read.AttestationEntry).Scan(&queued)
+		and (payload->>'attestationPosition')::int = $5 and coalesce((payload->>'attestationEntry')::bigint, 0) = $6
+		and coalesce((payload->>'allocation')::bigint, 0) = $7)`,
+		issue, int64(read.Generation), read.Task, read.Attempt, read.AttestationPosition, read.AttestationEntry, read.Allocation).Scan(&queued)
 	if err != nil {
 		return false, fmt.Errorf("read whether the attestation read of task %s of %s is queued: %w", read.Task, issue, err)
 	}

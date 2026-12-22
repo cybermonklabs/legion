@@ -22,7 +22,7 @@ variable (K : Stepping → Prop) {s : State} {t : Core.Time} {r : Report}
 theorem Pre.keeps_of
     (hbase : ∀ row, K (takenWith s t r row))
     (hkeep : ∀ st ti kept, K st → K (keepAttestations st ti r kept))
-    (hmerger : ∀ st entry, K st → K (mergerCompleted { st with s.mergerOwed := false } r entry))
+    (hmerger : ∀ st task entry, K st → K (mergerCompleted st task r entry))
     (hplain : ∀ st (f : Effect), K st → K (emit st f).2)
     (hrows : ∀ st rows, K st → K { st with s.rows := rows })
     (hlate : ∀ st ti entry c row, K st → K (tellLateReview st ti entry c row))
@@ -31,7 +31,7 @@ theorem Pre.keeps_of
   induction h with
   | base row h => subst h; exact hbase row
   | keep ti kept _ ih => exact hkeep _ ti kept ih
-  | merger entry _ ih => exact hmerger _ entry ih
+  | merger task entry _ ih => exact hmerger _ task entry ih
   | plain f _ _ ih => exact hplain _ f ih
   | rows rows _ ih => exact hrows _ rows ih
   | lateReview ti entry c row _ ih => exact hlate _ ti entry c row ih

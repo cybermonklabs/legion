@@ -307,13 +307,16 @@ func agentWaitReady(s State, index int) bool {
 	}
 	identity := agentIdentity{planned: w.Agent, claim: w.ClaimAgent}
 	step, found := stepAt(s.Tasks[ti], w.Place)
-	except := w.Task
+	var held bool
 	if auxiliary {
-		except = ""
-	} else if found {
-		identity = startIdentity(s, s.Tasks[ti], step, w.Claim)
+		held = auxiliaryStartHeld(s, step, identity)
+	} else {
+		if found {
+			identity = startIdentity(s, s.Tasks[ti], step, w.Claim)
+		}
+		held = agentHeld(s, w.Task, step, identity)
 	}
-	if agentHeld(s, except, step, identity) {
+	if held {
 		return false
 	}
 	for _, earlier := range s.AgentWaiters[:index] {

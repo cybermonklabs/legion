@@ -99,8 +99,7 @@ func (m mergingIssue) assertMerging(t *testing.T) {
 }
 
 // assertVerifyingOnB fails unless LEGION-209 took b's merge as its own: it stands in verifying, b
-// is done at its merge, its merge snapshot names #45 at merge-45, and no production check is open
-// yet, since the check opens at a read of the checks after the entry (openCheckAtRead).
+// is done at its merge, and its merge snapshot and open production check name #45 at merge-45.
 func (m mergingIssue) assertVerifyingOnB(t *testing.T) {
 	t.Helper()
 	if got := issueAt(t, m.pool, "LEGION-209"); got != phase.Verifying {
@@ -110,8 +109,10 @@ func (m mergingIssue) assertVerifyingOnB(t *testing.T) {
 	if merge := storedIssue(t, m.pool, "LEGION-209").Merge; merge.Number != 45 || merge.SHA != "merge-45" {
 		t.Fatalf("the merge snapshot of LEGION-209 = %+v, want #45 at merge-45, the merging task's pull request", merge)
 	}
-	if check := productionCheck(t, m.pool, "LEGION-209"); check != nil {
-		t.Fatalf("LEGION-209 has the production check %+v at its entry into verifying, want none before a read", check)
+	check := checkOfEachMerge(t, m.pool, "LEGION-209", "taking task b's merge",
+		record.Merge{Repo: "sjawhar/legion", Number: 45, SHA: "merge-45"})[0]
+	if check.Task != "b" || !check.LookOpen || check.Looks != 1 {
+		t.Fatalf("the production check at the take = %+v, want task b's first open look", check)
 	}
 }
 

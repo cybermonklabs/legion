@@ -21,7 +21,9 @@ import (
 )
 
 // Review history belongs to an agent on one task, not to a place that another agent can reuse.
-// A different agent's earlier review is distinct from the entering agent's own earlier review.
+// A different agent's earlier review is distinct from the entering agent's own earlier review. A
+// new task b, which a version gives beside the stopped task a and which a then needs, since a holds
+// implementation work and cannot leave the plan, inherits none of a's reviews.
 func TestReviewHistoryFollowsTheAgentWithinItsTask(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -72,24 +74,53 @@ func TestReviewHistoryFollowsTheAgentWithinItsTask(t *testing.T) {
 				given := ownersPlan(t, root.Key, root.Generation, version,
 					givenTask(t, fmt.Sprintf("Build and review revision %d.", version), steps...))
 				given.Plan.Tasks[0].ID = task
+				if task != "a" {
+					given.Plan.Tasks = append(given.Plan.Tasks, keyed(t, "a", "", []string{"implementer", "critic:one"}, task))
+				}
 				given.Plan.Roles = []plan.PlanRole{{Name: "critic", Type: typ, Prompt: "Review the change."}}
+				if version == 1 || task == "b" {
+					number := 42
+					if task == "b" {
+						number = 44
+					}
+					seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: root.Repo, Number: number,
+						Branch: plan.TaskBranch(root.Key, task), HeadSHA: "head", Failing: []string{}})
+				}
 				mustTake(t, "the updated critic plan", applyFacts(t, pool, engine)(planID(root.Key, root.Generation, version), given))
 				if version == 1 {
-					move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+					firstStep(t, pool, engine, root.Key)
 				}
-				reportsAtEntry(t, pool, engine, fmt.Sprintf("implement-%d", version), root.Key, root.Generation,
-					claim.RoleImplementer, "", commit, 0)
+				if task == "a" {
+					reportsAtEntry(t, pool, engine, fmt.Sprintf("implement-%d", version), root.Key, root.Generation,
+						claim.RoleImplementer, "", commit, 0)
+				} else {
+					held := tasksOf(t, pool, engine, root.Key)[task]
+					seedPR(t, pool, record.PullRequest{Issue: root.Key, Repo: root.Repo, Number: 43, Branch: held.Branch,
+						Base: "main", HeadSHA: commit, State: record.PullRequestOpen})
+					run := taskRoleRun(t, pool, engine, root.Key, task, claim.RoleImplementer)
+					id := fmt.Sprintf("implement-%d", version)
+					mustTake(t, "the new task's implementation", complete(t, pool, engine, id, intake.HandoffComplete{
+						Generation: root.Generation, Issue: root.Key, Task: task, Role: claim.RoleImplementer, Claim: run.Claim,
+						Entry: run.Entry.Entry, Summary: "implemented", Commit: commit, HandoffRecord: id, HandoffVersion: 1,
+					}))
+				}
 				for i := 1; i < len(steps)-1; i++ {
 					tester := roleEntryRowOf(t, pool, engine, root.Key, claim.RoleTester)
+					if task != "a" {
+						tester = reviewRunRow(taskRoleRow(t, pool, engine, root.Key, task, claim.RoleTester), taskRoleRun(t, pool, engine, root.Key, task, claim.RoleTester))
+					}
 					token := tester.Claim
 					if token == "" {
 						token = claim.Token(treeRoleToken(t, root.Key, claim.RoleTester))
 					}
 					id := fmt.Sprintf("tester-%d-%d", version, i)
 					mustTake(t, "tester pass", complete(t, pool, engine, id, intake.HandoffComplete{
-						Generation: root.Generation, Issue: root.Key, Role: claim.RoleTester, Claim: token,
+						Generation: root.Generation, Issue: root.Key, Task: task, Role: claim.RoleTester, Claim: token,
 						Verdict: "pass", Commit: commit, Entry: tester.Entry, HandoffRecord: id, HandoffVersion: 1,
 					}))
+				}
+				if task != "a" {
+					return reviewRunRow(taskRoleRow(t, pool, engine, root.Key, task, "critic"), taskRoleRun(t, pool, engine, root.Key, task, "critic"))
 				}
 				return roleEntryRowOf(t, pool, engine, root.Key, "critic")
 			}

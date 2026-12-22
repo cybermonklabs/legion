@@ -22,10 +22,10 @@ configuration. Every state is decided by the kernel (`decide +kernel`).
 - `gate_cycle`, `gate_no_moves`: the deadlock of `Stalls.gateDeadlock` (the stall `StaleOwnEvidence`).
 - The controls of rules #10082 carries, each read by the kernel: `gate_stale_control` (the settle's stale-join rejoin),
   `read_after_return_control` (a read answered after its need returned leaves no deadlock), `unreadableGate_control`
-  (the gate-unreadable rejoin of the merge task), `pullMoved_answer_refused` (E1's guard refuses a read answer at a
-  head the task's pull request has left), and `cx_mainUnjoined_rejoins` and `workNotStanding_unjoined_rejoins` (the
-  settle rejoins a wait before its first join whose work does not stand, `SettleAttest.RejoinsUnjoined`, on main and
-  off).
+  (the gate-unreadable rejoin of the merge task), `pullMoved_answer_taken` (E1's guard takes a read answer of the
+  joined head wherever the task's pull request stands), and `cx_mainUnjoined_rejoins` and
+  `workNotStanding_unjoined_rejoins` (the settle rejoins a wait before its first join whose work does not stand,
+  `SettleAttest.RejoinsUnjoined`, on main and off).
 
 Dropped from b66fed97, each a control of a SHARED fix #10082 lacks, whose state now stalls and is that stall's control
 in `ProgressStalls.lean`: `pullMoved_control` (`Stalls.pullMoved_stalls`), `approvalBehind_control`
@@ -105,7 +105,8 @@ theorem not_finishedAttesterUncovered {s : State}
 decided over the state's tasks. -/
 instance (s : State) : Decidable (HeadsRecorded s) :=
   decidable_of_iff (∀ t ∈ s.tasks, OpenAttesting s t → ∀ u ∈ s.tasks,
-      (u.id ∈ t.needs ++ implementationInputs s.tasks t ∧ stepsPassed u = true ∨ u.id ∈ attesterInputs s t ∧
+      (u.id ∈ t.needs ++ implementationInputs s.tasks t ∧ stepsPassed u = true ∨
+        u.id ∈ attestationTargets s.tasks t ∧
         (stepsPassed u = true ∨ u.id = t.id)) → u.passedHead ≠ "")
     ⟨fun h t ho => h t ho.1 ho, fun h t _ ho => h t ho⟩
 
@@ -132,19 +133,19 @@ theorem cx_mergeAtClosedPull : CloseCx mergeAtRest 300 (fun x => ¬ NoMergeAtClo
 request of its own (`Stalls.mergeAtClosedPull_stalls`). -/
 theorem factKeepsProgress_false : ¬ FactKeepsProgress step := mergeAtClosedPull_stalls.1.refutes
 
-/-! ## A pull request that moved after the pass: E1's guard refuses the answer at the old head -/
+/-! ## A pull request that moved after the pass: E1's guard takes the answer at the joined head -/
 
-/-- Before the read of `a`'s head is answered: `a` passed at `h1`, its own pull request open at `h2`, no read of it
-standing. -/
+/-- Before the read of `a`'s head is answered: `a` passed at `h1`, its own pull request at `h2` (closed, as
+`Stalls.movedTask` holds it), no read of it standing. -/
 def pullMovedUnread : State :=
   { pullMoved with tasks := [{ movedTask with joinedInputs := [], readComparedKnown := false }] }
 
-/-- **E1's guard refuses an answer at a head the pull request left.** The answer of the read of `a`'s head at `h1`,
-while `a`'s own pull request stands at `h2`, is outside the engine's guard (`ReadAnswerOK`, `Fact.lean`: a task with a
-pull request is read at its pull request's head, `workflow/attestation.go:669-676` at 0d2156a2), so
-`EngineWrite.readAnswer` does not take it. `Stalls.pullMoved_stalls` (`PullMovedAfterPass`) is reached the other way:
-the read answered at `h1` while the pull request stood there, then a push the engine's GitHub write records. -/
-theorem pullMoved_answer_refused : ¬ ReadAnswerOK pullMovedUnread 0 [{ key := "head:a", head := "h1" }] := by
+/-- **E1's guard takes the answer of the read of the joined head wherever the pull request stands.** The read of `a`'s
+head at `h1`, while `a`'s own pull request stands at `h2`, is inside the engine's guard (`ReadAnswerOK`, `Fact.lean`):
+the read is of the joined head, a commit that does not change, and whether `a`'s pass at `h1` stands at `h2` is the
+core's to read (`carriedTo`). A guard that refused the answer once the pull request left the joined head would strand
+the merge's gate of a task whose pull request moved after its pass. -/
+theorem pullMoved_answer_taken : ReadAnswerOK pullMovedUnread 0 [{ key := "head:a", head := "h1" }] := by
   decide +kernel
 
 /-! ## A done attester on main (`FinishedAttesterUncovered`) -/
@@ -414,9 +415,9 @@ info: 'Workflow.Progress.Close.Cx.factKeepsProgress_false' depends on axioms: [p
 -/
 #guard_msgs in #print axioms factKeepsProgress_false
 /--
-info: 'Workflow.Progress.Close.Cx.pullMoved_answer_refused' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Workflow.Progress.Close.Cx.pullMoved_answer_taken' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
-#guard_msgs in #print axioms pullMoved_answer_refused
+#guard_msgs in #print axioms pullMoved_answer_taken
 /--
 info: 'Workflow.Progress.Close.Cx.cx_finishedAttesterOnMain' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/

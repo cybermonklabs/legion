@@ -259,23 +259,34 @@ func (e *Engine) mayReportDefect(ctx context.Context, tx pgx.Tx, issue record.Is
 	return record.TaskRetroHolds(issue, stored, *open), nil
 }
 
-func (e *Engine) mergerMayReportDefect(ctx context.Context, tx pgx.Tx, issue record.Issue, token claim.Token) (bool, error) {
-	run, found, err := e.store.RunOfClaim(ctx, tx, issue.Key, issue.Generation, token)
+// mergerMayReportDefect says whether merger, a merger's claim, may report a defect of issue, read
+// from its own run of a task's merge at the issue's generation. The merger reports a defect before
+// its completion, which comes before each merge (prompts/roles/merger.md), so the merger of a task
+// is judged by that task while another task still implements, not by the phase the issue's tasks
+// derive: its open run while its task stands at merging, or its finished run while its task still
+// owes that run's completion (PlanTask.MergerOwedEntry). A run with no plan rows, or a merger with no
+// run of a task's merge, is judged by the issue: in merging, and in verifying until the merger's
+// completion of the merged generation lands (Issue.MergerCompletionOwed).
+func (e *Engine) mergerMayReportDefect(ctx context.Context, tx pgx.Tx, issue record.Issue, merger claim.Token) (bool, error) {
+	byIssue := issue.Phase == phase.Merging || issue.Phase == phase.Verifying && issue.MergerCompletionOwed
+	if merger == "" {
+		return byIssue, nil
+	}
+	run, found, err := e.store.RunOfClaim(ctx, tx, issue.Key, issue.Generation, merger)
 	if err != nil || found && (run.Role != claim.RoleMerger || run.Ref.Kind() != record.PlaceMerge) {
 		return false, err
 	}
 	if found && run.Mark == record.RunOpen {
-		return e.store.StepStands(ctx, tx, issue.Key, issue.Generation, token, phase.Merging)
+		return e.store.StepStands(ctx, tx, issue.Key, issue.Generation, merger, phase.Merging)
 	}
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return false, err
 	}
-	if stored == nil {
-		// Without a plan the issue itself stands for its only task and keeps that task's debt.
-		return issue.Phase == phase.Merging || issue.Phase == phase.Verifying && issue.MergerCompletionOwed, nil
+	if stored == nil || !found {
+		return byIssue, nil
 	}
-	if !found || run.Entry.Entry == 0 {
+	if run.Entry.Entry == 0 {
 		return false, nil
 	}
 	task, found := stored.TaskOf(run.Ref.Task().String())

@@ -140,17 +140,13 @@ def HeldBlocked (s : State) : Prop :=
 
 /-! ## M6: what an attesting task waits for in another task -/
 
-/-- The inputs an attester `u` reads at some attesting place: its own id where it implements, else the implementation
-inputs of its needs (`attestedPass`, `Attest.lean:597-599`). -/
-def attesterInputs (s : State) (u : Task) : List String :=
-  if implements u then [u.id] else implementationInputs s.tasks u
-
 /-- The ids `taskAttested s a` reads (`growAttested`, `Attest.lean:589-618`): `a` itself, and every input of an
 attester that is covered and reads an id it reads. -/
 inductive AttestReach (s : State) (a : String) : String → Prop
   | self : AttestReach s a a
   | via {v : Task} {x y : String} : v ∈ s.tasks → v.line.any (fun step => step.attests) = true →
-      attesterCovered s v = true → AttestReach s a y → y ∈ attesterInputs s v → x ∈ attesterInputs s v →
+      attesterCovered s v = true → AttestReach s a y → y ∈ attestationTargets s.tasks v →
+      x ∈ attestationTargets s.tasks v →
       AttestReach s a x
 
 /-- R7 and R24: what the attesting task `t` waits for in the other task `u`, each a term of the settle's gates. -/
@@ -167,16 +163,16 @@ inductive WaitsFor (s : State) (t : Task) : Task → Prop
   /-- R24: an attester that reads an id `t`'s attestation reads (`AttestReach`) has not covered it (`taskAttested`,
   `attesterCovered`, `Attest.lean:576-618`). -/
   | attester {u : Task} {x : String} : u ∈ s.tasks → u.id ≠ t.id → u.line.any (fun step => step.attests) = true →
-      AttestReach s t.id x → x ∈ attesterInputs s u → attesterCovered s u = false → Finished u = false →
+      AttestReach s t.id x → x ∈ attestationTargets s.tasks u → attesterCovered s u = false → Finished u = false →
       WaitsFor s t u
   /-- R24: an attester that reads an id `t`'s attestation reads has not covered it, and is itself finished, so no
   rerun takes it (LEGION 2026-12-18, the done attester whose input went back to running): its coverage fails on an
   input `w` of its own that has not passed its steps (`attesterCovered`'s `id != u.id && !stepsPassed input`,
   `Attest.lean:650-661`), and `t` waits for that input. -/
   | throughFinished {u w : Task} {x : String} : u ∈ s.tasks → u.id ≠ t.id →
-      u.line.any (fun step => step.attests) = true → AttestReach s t.id x → x ∈ attesterInputs s u →
+      u.line.any (fun step => step.attests) = true → AttestReach s t.id x → x ∈ attestationTargets s.tasks u →
       attesterCovered s u = false → Finished u = true →
-      w ∈ s.tasks → w.id ∈ attesterInputs s u → w.id ≠ u.id → stepsPassed w = false → Finished w = false →
+      w ∈ s.tasks → w.id ∈ attestationTargets s.tasks u → w.id ≠ u.id → stepsPassed w = false → Finished w = false →
       WaitsFor s t w
 
 /-! ## M7 and M8 -/
@@ -366,14 +362,8 @@ def RunsApart (s : State) : Prop :=
   ∀ r ∈ s.openRuns, ∀ u ∈ s.runs, r.task = u.task → r.role = u.role → r.entry = u.entry → 0 < r.entry →
     r.place = u.place ∧ r.generation = s.generation
 
-/-- No held start is a merge's: every wait for an agent stands at a step that is no merge. The core waits for an agent
-only where `agentBusy` holds (`enter`, `awaitAgent`), and that read is false at a merge (`agentBusyUnder`,
-`Step.lean:186-187`; Go's `agentBusyUnder`, `core/workflow/step.go:464-466` at #10082's head 0d2156a2); the start it keeps names
-the phase of that step (`waitAgent`, `Step.lean:129-139`). The loader reads a held start's phase from the step at the
-place of a plan row that waits for its agent (`corerun/workflowcore/settle_inputs.go:105-129`), a row only the core's
-wait writes, or, for an open start obligation, from the step at the obligation's place where the obligation's role
-works it (`openedAs`, `settle_inputs.go:173-201`), a place the core's wait opened. With `HeldStart` it gives that no
-task waiting for its agent stands at its merge (`Writes.heldStart_phase`, `ProgressWrites.lean`). -/
+/-- The older restriction to states with no held merge starts. A merge that needs a worker can now wait for its
+agent, so this is a separate hypothesis for the readmission comparison, not a loader contract. -/
 def NoMergeWaits (s : State) : Prop := ∀ w ∈ s.agentWaiters, w.start.phase ≠ Merging
 
 instance (s : State) : Decidable (NoMergeWaits s) := by unfold NoMergeWaits; infer_instance
@@ -382,15 +372,13 @@ instance (s : State) : Decidable (NoMergeWaits s) := by unfold NoMergeWaits; inf
 statement reads `ContractL`, `ProgressStated.lean`, which leaves out `OwesApart`): distinct task ids
 (`plan.FromBlocks`, `plan_tasks`' key), implementation only at a step place and lines bounded (`Rows.Contract`), the
 running steps known (`corerun/workflowcore/load.go:99-107`), effect ids not below 0 (the store's `check (id > 0)`), the
-plan's needs acyclic and one merge, and every wait for an agent the core's own (its `Episode` the `await_agent` that
-opened it, never 0: the loader skips a row whose mark names no open obligation,
-`corerun/workflowcore/settle_inputs.go:99-157`, and `adoptWaits` hands the core every other wait,
-`corerun/workflowcore/events.go:126-160`), no held start a merge's (`NoMergeWaits`, kept beside `RunsApart` so the
-contract keeps its shape for the proofs that read its parts by position), and every need naming a task of the plan
-(`plan.Validate` refuses a `needs` word that names no task, `plan/validate.go:181, 242`). -/
+plan's needs acyclic and one merge, and every wait for an agent the core's own. The loader's `agentWaiters`
+uses the episode of an open start obligation and skips a wait row whose mark names no such obligation
+(`corerun/workflowcore/settle_inputs.go:95-169`). Every need names a task of the plan
+(`plan.Validate` refuses `unresolvedNeed`, `plan/validate.go:358-361`). -/
 def Contract (s : State) : Prop :=
   Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧ OneMerge s ∧
-    (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s ∧ EntriesBelow s ∧ (RunsApart s ∧ NoMergeWaits s) ∧
+    (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s ∧ EntriesBelow s ∧ RunsApart s ∧
     (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n)
 
 /-! ## No hold: the holds R29, R41 and R42 forbid (#10082) -/
@@ -575,13 +563,10 @@ def Inv (s : State) : Prop := Contract s ∧ NoHolds s ∧ Ledger [] s ∧ Occup
 The engine's writes (`EngineWrite`), the acts, the close and the fact (`closeFact`, `factOf`, `runFacts`) are in the
 shared module `Fact.lean`. -/
 
-/-- A start the engine hands the core is the start of the step at its place, as the core reads it, where its task runs
-there (`Events.AwaitAgent`, `corerun/workflowcore/events.go:180-203`: `agentStart` of the line at that place), and the
-engine hands only the start of a step that stands, waiting for nothing (`giveBusyStarts`), or that waits for its agent
-(`adoptWaits`, `events.go:120-160`). It hands no merge's start: a merge never waits for an agent (`agentBusyUnder`,
-`Step.lean:186-187`), so no busy start and no wait of a merge reaches the core. -/
+/-- A start the engine hands the core names the step at the task's place (`Events.Start` and `agentStart`,
+`corerun/workflowcore/events.go:294-324, 349-365`). At that place the task runs, waiting for nothing or for its agent.
+This includes a merge: Go's `agentBusyUnder` checks `mergerHeld` when the merge needs a worker (`startsNoMerger`). -/
 def StartMatches (s : State) (start : Owe) : Prop :=
-  start.phase ≠ Merging ∧
   ∀ t ∈ s.tasks, t.id = start.task → t.«at» = start.place →
     t.state = TaskRunning ∧ (t.wait = "" ∨ t.wait = WaitAgent) ∧
     (stepAt t start.place).2 = true ∧ (stepAt t start.place).1.role = start.role ∧
@@ -717,7 +702,8 @@ def WaitsForCases (s : State) (t u : Task) : Prop :=
     (u.id ≠ t.id ∧ u.line.any (fun step => step.attests) = true ∧ attesterCovered s u = false ∧
       Finished u = false) ∨
     (∃ v ∈ s.tasks, v.id ≠ t.id ∧ v.line.any (fun step => step.attests) = true ∧ attesterCovered s v = false ∧
-      Finished v = true ∧ u.id ∈ attesterInputs s v ∧ u.id ≠ v.id ∧ stepsPassed u = false ∧ Finished u = false)
+      Finished v = true ∧ u.id ∈ attestationTargets s.tasks v ∧ u.id ≠ v.id ∧ stepsPassed u = false ∧
+      Finished u = false)
 
 instance (s : State) (t u : Task) : Decidable (WaitsForCases s t u) := by unfold WaitsForCases; infer_instance
 
