@@ -7091,9 +7091,9 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 // (wake.park) among them: it let the process go, and the fence drops every later report of that
 // process. The relaunch is told by the mark its raise put on its wake (wake.deathRelaunch,
 // relaunchDeath), never by its kind or its words: a wake no death raised — a stale-plugin refresh
-// (refreshPlugin), a stale registration's relaunch (staleRegistration), parked over the death
-// whose own relaunch the lifecycle refused — is left to its turn, since the live process still
-// owes it what it was raised for, and the report is judged as one over a waiting launch.
+// (refreshPlugin) parked over the death whose own relaunch the lifecycle refused — is left to its
+// turn, since the live process still owes it what it was raised for, and the report is judged as
+// one over a waiting launch.
 //
 // The report this guard answers is the runtime's sweep (observe), which observes the process
 // whatever the claim is doing. The four other paths that report one — a closed connection

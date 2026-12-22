@@ -452,8 +452,7 @@ func (m *Machine) checkLaunch(ctx context.Context) error {
 // The wake's turn took the intent off the wake it was parked with and puts it back only past
 // both steps, which is past this refusal, so that caller wraps the intent its own wake carried
 // (runWake, holdPluginRelaunch). A relaunch after a launch failure is no relaunch of this lane
-// at all: the charged road a stale registration takes raises none, and nothing else of that
-// path does either (relaunchAfterFailure, staleRegistration).
+// at all: nothing of that path raises one (relaunchAfterFailure).
 //
 // What one refused relaunch leaves behind is put right by the caller that left it, never here.
 // The one such thing is the watch a park took off the process the relaunch was to replace, and
@@ -466,8 +465,8 @@ func (m *Machine) checkLaunch(ctx context.Context) error {
 // No plugin mark is touched here, by this refusal or by any other. A stale-plugin relaunch
 // writes PluginRelaunchFor where its launch starts the process that replaces the stale one
 // (launchNow, commitPluginRelaunch), so a refused relaunch has written none, and the mark the
-// claim carries names the relaunch that did run — which is what the charged second stale
-// registration in a row rests on (staleRegistration).
+// claim carries names the relaunch that did run — which is what stops a second relaunch onto the
+// same plugin for the same work (Claim.PluginRelaunchSpent).
 //
 // A live claim that records none has already let its process go: a retirement's relaunch whose
 // stop already ended the process (the registration deadline and a prompt retirement check before

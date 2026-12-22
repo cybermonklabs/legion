@@ -21,9 +21,8 @@ The lane opens no plugin update round.
 Boot ends any plugin round an earlier daemon left, which releases its held task.
 Pod update rounds are separate: they still ask workers to push and finish or stop background work before replacing the pod.
 
-A relaunch logs `supervise: the process speaks another plugin contract; relaunching it onto the current plugin`, with `claim`, `incarnation`, `pluginContract`, `daemonApiVersion` and `trigger` (`boot`, `sweep`, `registration` or `task`).
+A relaunch logs `supervise: the process speaks another plugin contract; relaunching it onto the current plugin`, with `claim`, `incarnation`, `pluginContract`, `daemonApiVersion` and `trigger` (`boot`, `sweep` or `task`).
 A claim whose session ended starts on the current plugin at its next launch.
-An unfinished launch also moves on its own registration.
 
 Under Kubernetes that relaunch keeps an issue pod
 — even one built from another image — rather than replacing it, and it keeps the controller's pod unless that pod was built on another image, runs as another ServiceAccount, or holds a role Secret whose GitHub default owner the controller's bundle no longer holds (below):

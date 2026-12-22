@@ -1063,12 +1063,8 @@ func wantTakeBackRefused(h *harness, doubt string, generation uint64) {
 //     address (repoint), row "replaceNow: a stale address"; for a stale plugin (relaunchMarked,
 //     from relaunchStale), from refreshPlugin, row "replaceNow: the controller's stale plugin",
 //     the controller's since refreshPlugin holds a worker's relaunch for its turn's end
-//     (holdStaleRelaunch), and from staleRegistration, row "replaceNow: a stale re-registration",
-//     the recorded session registering again in the turn on an older contract (reregister), whose
-//     task, once the turn is over, raises the claim's relaunch and goes to the relaunched process
-//     (sendPending, StaleTask), while register's call answers a process still coming up, in no
-//     turn; for the stall backstop
-//     (backstopStalledTurn), row "replaceNow: the stall backstop"; for a controller turn open past
+//     (holdStaleRelaunch); for the stall backstop (backstopStalledTurn), row "replaceNow: the stall
+//     backstop"; for a controller turn open past
 //     its bound (endTurnPastBound, sessionrun.go), row "replaceNow: a controller turn past its
 //     bound".
 //   - interrupted from replaceNow for the reviewer's head (relaunchAtReviewHead, reviewhead.go):

@@ -4443,7 +4443,7 @@ func (m *Machine) leaveRound(ctx context.Context) error {
 }
 
 // endCurrentPluginRound ends a plugin round over a claim whose registration has just recorded
-// this daemon's own contract (staleRegistration). What the round waited for has happened: the
+// this daemon's own contract (register, reregister). What the round waited for has happened: the
 // process it was opened over is gone, and the one that registered speaks this daemon's plugin.
 // The ask nothing read goes with it, and the task the round held back is sent — a round left open
 // here would hold that task until a sweep ended the round. A claim in a pod round is left exactly

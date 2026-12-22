@@ -446,8 +446,8 @@ func TestEachRoleRowIsTheSixBelowTheEntryAndOpenFromIt(t *testing.T) {
 // registeredRoles is the role each registration answers a plugin of contract that registers a
 // claim of the implementer and a claim of the checker, each on an issue of its own, under a
 // deployment that defines the checker and a daemon that can relaunch no process onto another
-// plugin: there a stale registration stands (supervise's staleRegistration), which is the one way
-// a plugin below this daemon's contract is answered a registration at all. A registration refused
+// plugin: a registration below this daemon's contract stands and records its contract (R43,
+// supervise's register). A registration refused
 // is no role served: the checker's below deploymentRolesContract's entry is refused with the
 // sentence that names both numbers and the remedy, before its machine records it, so the stored
 // claim holds no session and no capability; any other refusal fails the test.
@@ -501,7 +501,7 @@ func checkerRegistered(t *testing.T, h *harness, contract int) (claim.Token, *ht
 // its machine records anything, and the refusal names the pod image as the remedy: no relaunch of
 // this daemon moves that plugin, whether the daemon can relaunch onto a plugin or not. On a daemon
 // that relaunches onto no plugin both of the refusal's reasons hold, and the launch's is the one
-// named, as the machine reads it first too (supervise's staleRegistration).
+// named.
 func TestACheckerWhoseLaunchInstallsNoPluginIsRefusedNamingAPodImage(t *testing.T) {
 	added := entryNumber(deploymentRolesContract)
 	contract := added - 1

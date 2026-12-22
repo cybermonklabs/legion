@@ -114,7 +114,7 @@ See [Contract discipline](contract-discipline.md#contract-discipline).
 What the text above keeps is the release that changes what the pod's own `legion` binary speaks (the launcher, the shim, `workspace-init`):
 an install refreshes no binary, so only a new image carries that change, and a running issue pod takes no new image until it is next made, so such a release raises the floor where an older pod's binary can no longer run a role under it ([Contract discipline](contract-discipline.md#contract-discipline))
 — each issue pod below the floor is then replaced by its update round, once every role the round asks has answered, no turn runs and each role's report since its last turn names no running background work, or at the round's bound.
-The controller's pod has no round, and no release alone relaunches the controller (above): the relaunch that installs the pair for work that needs a newer plugin replaces its pod when it was built on another image, and so does an operator's suspend and resume of its claim, so the new image carries that change to the controller at that relaunch.
+The controller's pod has no round, and no release alone relaunches the controller (above): the relaunch that installs the pair for work that needs a newer plugin replaces its pod when it was built on another image, and so does an operator's `legion claims stop` of its claim, after which the controller keeper's retry builds the pod, so the new image carries that change to the controller at that relaunch.
 
 **Moving from one container per role to one `roles` container (daemon API contract 39).**
 A release at contract 39 builds an issue pod with one container, `roles`, whose launcher runs every role in multi-role mode, which only an image of that release's `legion` has:

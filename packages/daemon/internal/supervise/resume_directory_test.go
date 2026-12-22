@@ -20,8 +20,8 @@ import (
 // keptOldPod stands the rig for a Kubernetes daemon that knows a plugin pair, launching into a kept
 // pod that cannot show its Oh My Pi takes --resume-in-cwd. Such a daemon can relaunch a stale
 // process onto its plugin (Deps.PluginRelaunchable: internal/daemon's prepare sets it where the
-// runtime is tmux or a pair is known, and the spec builder gives the pair only where one is), so a
-// registration on an older plugin is refused and relaunched (staleRegistration) rather than kept.
+// runtime is tmux or a pair is known, and the spec builder gives the pair only where one is). A
+// registration on an older plugin still stands and records its contract (register).
 // Every Resume is recorded and answered runtime.ErrResumeDirectoryUnknown, having started nothing,
 // as the Sandbox runtime's relaunch answers it (resumeDirectoryUnknown).
 func keptOldPod(h *harness) {

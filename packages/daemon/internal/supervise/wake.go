@@ -107,9 +107,9 @@ const (
 // (judge, probe), the compaction refused for it (compactStart), the lifecycle recheck and the
 // turn take-back its run makes (runWake), the parked
 // launch an operator's own delivery runs at once (runParkedLaunchNow), the second relaunch a
-// stale registration does not raise over it (staleRegistration), the launch in flight the
-// operator API reports of a claim (api's relaunchWaits) and the launch a delivery of the daemon's
-// outbox waits for (internal/daemon's claimLaunchOf). Most of them reach it through
+// task does not raise over it (relaunchForStaleTask), the launch in flight the operator API
+// reports of a claim (api's relaunchWaits) and the launch a delivery of the daemon's outbox
+// waits for (internal/daemon's claimLaunchOf). Most of them reach it through
 // launchWaits, which is this question asked of the wake a machine holds. A lane added later
 // decides every one of them by answering this, in one place, rather than by being added to a
 // list of kinds in each.
@@ -233,11 +233,11 @@ type wake struct {
 	pause int64
 	// deathRelaunch is whether this wake is the relaunch of the death the claim holds decided, as
 	// relaunchDeath raised it (died, relaunchRecordedDeath), and no other launch: a stale-plugin
-	// refresh (refreshPlugin), a stale registration's relaunch (staleRegistration) or any launch
-	// raised over the death before its own relaunch is false. It is the one wake a report that
-	// finds the process running drops with the death it ends (judge, dropOutlivedRelaunch); every
-	// other launch still owes the live process what it was raised for, and keeps its turn. It is
-	// memory only, as the wake is: the boot's replay raises the death's relaunch again, marked.
+	// refresh (refreshPlugin) or any launch raised over the death before its own relaunch is
+	// false. It is the one wake a report that finds the process running drops with the death it
+	// ends (judge, dropOutlivedRelaunch); every other launch still owes the live process what it
+	// was raised for, and keeps its turn. It is memory only, as the wake is: the boot's replay
+	// raises the death's relaunch again, marked.
 	deathRelaunch bool
 	// paid is whether this launch's let-out, once a pause's gate holds it, runs it with no place
 	// of its own (letOutHeldLaunch): the launch has had its turn from the pacing already. The
@@ -296,10 +296,9 @@ type wake struct {
 // relaunch it carried goes with it unwritten, so nothing of the first relaunch is left to put
 // right (wake.pluginMark). No stale-plugin relaunch raises such a second launch at all:
 // refreshPlugin returns over a claim that already holds a wake of any kind, and a task's relaunch
-// and staleRegistration over one whose launch waits (relaunchForStaleTask). A paced request
-// reaches here twice over a parked claim for no
-// other reason, since the table answers a second start of a claim at launching without launching
-// anything.
+// over one whose launch waits (relaunchForStaleTask). A paced request reaches here twice over a
+// parked claim for no other reason, since the table answers a second start of a claim at
+// launching without launching anything.
 //
 // again is the launch raised anew, for the turn to retry with when its own lifecycle recheck is
 // unanswered; nil for a kind whose turn makes no such check (wake.again).
@@ -646,12 +645,12 @@ func wakeNow(m *Machine, ctx context.Context, _ Event) error {
 // because a wake that is abandoned writes none: the intent is written by the launch that starts
 // the process replacing the stale one, and by nothing else (wake.pluginMark, holdPluginRelaunch,
 // launchNow). A relaunch abandoned at either step started nothing, so the claim keeps the mark of
-// whatever relaunch last did run, and the next registration of this same process is read against
-// that one (staleRegistration).
+// whatever relaunch last did run, which is the one the next ready and the delivery gate read
+// (Claim.PluginRelaunchSpent).
 //
-// A wake that carries a stale-plugin relaunch (wake.pluginMark: the lane's own, a task's or a
-// registration's) reads its claim once more before either step, which is the only order in
-// which the claim still holds what those two steps would spend: a claim that is no longer stale,
+// A wake that carries a stale-plugin relaunch (wake.pluginMark: the lane's own or a task's)
+// reads its claim once more before either step, which is the only order in which the claim
+// still holds what those two steps would spend: a claim that is no longer stale,
 // or that has started a turn since, is relaunched by this wake not at all (refreshOverturned).
 // Such a claim keeps its turn and the task that turn is working, and is left watched exactly as
 // the lifecycle refusal below leaves one (watchAgain), its probe left to the sweep's next

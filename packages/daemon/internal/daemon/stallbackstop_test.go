@@ -402,9 +402,8 @@ func TestTheStallBackstopReadsNoPlanBeforeEitherBoundCanApply(t *testing.T) {
 // A read of the plan the stall backstop makes that fails while the daemon runs is the store's
 // fault, and one line names it. A read that fails because the sweep's context ended, the daemon
 // stopping, says nothing of the store, and the backstop writes no line for it, as no other reader
-// of that read does (refreshStalePlugins, supervise's staleRegistration, internal/api's
-// staleClaim). The stop comes during the read, so the backstop reads the plan and the read fails
-// for the stop.
+// of that read does (refreshStalePlugins). The stop comes during the read, so the backstop reads
+// the plan and the read fails for the stop.
 func TestTheStallBackstopLogsAFailedPlanReadOnlyWhileTheDaemonRuns(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -496,8 +496,8 @@ function retiredClaimRefusal(error: unknown): boolean {
  * its turn's end when it is in a turn (`refreshPlugin` and `sendPending` in the daemon's
  * `internal/supervise/`). A Claude Code role in a pod installs
  * no plugin (`NoPluginInstall`): its plugin is its image's own claude-envoy, so a pod update
- * round or the pod after its idle release replaces it. A process below the daemon waits for one
- * of those replacements. A process above it is told that the daemon is older and nothing of a
+ * round or the issue's next pod replaces it. A process below the daemon waits for one of those
+ * replacements. A process above it is told that the daemon is older and nothing of a
  * cure: an Oh My Pi process the daemon relaunches goes onto the daemon's plugin even where that
  * plugin is older than this build. */
 function contractStanding(mine: number, daemon: number | undefined): string {

@@ -365,8 +365,8 @@ func relaunchForStaleTask(m *Machine, ctx context.Context, ev Event) error {
 // refreshOverturned is the fact a stale-plugin relaunch was raised for, read again at its wake's
 // own turn: a relaunch the pacing holds can wait tens of minutes, and what made the claim stale
 // can be gone by then. It reads every wake that carries a stale-plugin relaunch (wake.pluginMark):
-// the lane's own, a task's and a registration's. Two things end it. The claim's recorded
-// plugin contract is this daemon's: a registration landed inside the wait, so there is nothing
+// the lane's own and a task's. Two things end it. The claim's recorded plugin contract is this
+// daemon's: the claim registered this daemon's contract inside the wait, so there is nothing
 // left to replace. Or the claim has started a turn: a relaunch now would cut it. That claim keeps
 // its turn and moves to the current plugin at its next task, or, with a task pending, when that
 // turn ends (sendPending, StaleTask).
