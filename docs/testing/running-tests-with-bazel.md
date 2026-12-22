@@ -16,7 +16,7 @@ Use [the daemon Go build Job](../../scripts/e2e/docs/daemon-go-job.md) for priva
 
 CI chooses its tests from the Bazel graph alone; no other list of targets exists.
 The `targets` job of `.github/workflows/ci.yaml` runs `.github/scripts/ci-targets/targets.py`, which selects on a pull request the tests bazel-diff finds the change reaches (every test where the change edits a file a run of `ci.yaml` executes, an option line of `.bazelrc`, or the program every test runs under, below).
-It selects every test on a merge group, the merge train, the merge bot's staging push, a schedule or a dispatch of `main` that names no job; the named job's class on a dispatch that names one; and the tests tagged `release-comparison` on a release dispatch.
+It selects every test on a merge group, the merge train, the merge bot's staging push, a schedule or a dispatch of `main` that names no job, less those tagged `merge-group-excluded` on all but a schedule; the named job's class on a dispatch that names one; and the tests tagged `release-comparison` on a release dispatch.
 Every route leaves out the tests tagged `ci-shared-image` or `graph-audit`, and Bazel's test cache answers each cacheable test whose inputs did not change.
 A pull request also leaves out the reached tests whose timeout is long or eternal, those tagged `external` and those that read the listener image, which the merge group or the train runs ([the pull-request selection](../../.github/ci-notes/ci-job-targets.md#the-pull-request-selection)).
 A test's tags give its class: `browser`, then `x86_64`, and arm64 for a test with neither; the job `test-<class>` runs the class's tests, spread over its legs.

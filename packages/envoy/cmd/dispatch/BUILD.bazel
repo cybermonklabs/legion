@@ -1012,9 +1012,10 @@ dispatch_build_test(
 # The newest release: every test the twobuild tag adds, this tree beside the newest
 # legion-envoy-v* release in main's history (or the commit a release dispatch names), which the pin
 # of dispatch_twobuild_previous_test can trail until the release-pin pull request merges.
-# It builds that release from git history, so it is external and runs uncached. The selector
-# ignores its merge-group-excluded tag. On the current side, the host Go tool builds the server
-# and build-dispatch-cli.sh bundles the CLI from envoy-client's sources, so its receipts keep their
+# It builds that release from git history, so it is external, and a merge group leaves it out
+# (merge-group-excluded): the scheduled run and the release route run it, uncached. Its current side
+# is the checkout's, as every release comparison's was: the host go builds the server, and
+# build-dispatch-cli.sh bundles the CLI from envoy-client's sources, so its receipts keep their
 # native form (builder, commit and tree status of the checkout). Its builds held 5,018 MB at once
 # (run 50592398535's test-x86_64 (14), 07:03:07Z), so it reserves 5,600 MB and two CPUs.
 # keep

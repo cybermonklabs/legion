@@ -34,17 +34,17 @@ Extends docs/solutions/testing/dispatch-playwright-harness-from-a-legion-pane-th
   process, and `webServer` needs each port when the config evaluates. It cannot learn a port a
   server chose. Start the servers in a wrapper (`packages/dispatch/e2e/run.ts`), read each one's
   reported port, export them, then spawn Playwright; the config starts no server.
-- That re-evaluation in every worker is also how a worker finds its stack. A run of more than one
-  Playwright worker runs one stack per worker (`e2e/harness-pool.ts`) — a whole harness and a
-  Postgres of its own, since `e2e/reset.ts` empties its stack's database before every row — and
-  `globalSetup` writes every stack's variables into one manifest, `DISPATCH_E2E_STACKS`, leaving
-  the plain names as the caller had them. Playwright gives each worker process its own
-  `TEST_PARALLEL_INDEX` and a restarted worker keeps it, so the one lookup that reads that index
-  (`stackValue`, `packages/dispatch/e2e/harness-ports.ts`) hands each re-evaluation its own
-  stack's ports and database. A run of more than one stack refuses, before anything starts,
+- That re-evaluation in every worker is also how a worker finds its lane. `DISPATCH_E2E_WORKERS`
+  runs one lane per Playwright worker — a whole harness and a Postgres of its own, since
+  `e2e/reset.ts` empties its lane's database before every row — and the wrapper exports every
+  lane's variables under `DISPATCH_E2E_LANE_<i>_<V>`, lane 0's also under the plain names.
+  Playwright gives each worker process its own `TEST_PARALLEL_INDEX` and a restarted worker keeps
+  it, so the one lookup that reads that index (`laneValue`, `packages/dispatch/e2e/harness-ports.ts`)
+  hands each re-evaluation its own lane's ports and database. A run of more than one lane refuses
   every variable a caller can only mean for one — `DATABASE_URL`, `PLAYWRIGHT_BASE_URL`,
-  `DISPATCH_E2E_PROCESSES=2`, `DISPATCH_E2E_REUSE_SERVERS`, any harness port
-  (`refuseStackConflicts`). A run of one worker is one stack.
+  `DISPATCH_E2E_PROCESSES=2`, `DISPATCH_E2E_REUSE_SERVERS`, any harness port — and the config
+  refuses a `--workers` that differs from the lane count. Every other mode is one lane and one
+  worker.
 - A module that a harness starter imports before the ports exist reads them in a function called
   at use time, not in a module-level constant, or it keeps the zeros it saw.
 - A bare run with the ports unset refuses at config evaluation, naming the wrapper. A fallback that

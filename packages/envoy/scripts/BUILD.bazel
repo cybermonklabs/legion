@@ -1040,8 +1040,9 @@ sh_binary(
 # previous build of TWO_BUILDS_PREVIOUS where a release dispatch names one). Their file inputs are
 # the scripts and the pins: the commits they build are older than the checkout, and the build reads
 # their trees out of git history, not the checkout's files. release-comparison: the release route's
-# population (a two-builds-previous dispatch). The selector ignores their merge-group-excluded
-# tag. The browser cross-build pair of //packages/dispatch also prepares these builds.
+# population (a two-builds-previous dispatch). merge-group-excluded: nothing reads what they
+# prepare, and the browser cross-build pair of //packages/dispatch runs the same preparation in the
+# merge group, so the scheduled run and the release route run them.
 # resources:memory: each build's own, beside it in the list below.
 [
     step_test(

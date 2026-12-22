@@ -11,8 +11,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - CI chooses its tests from the Bazel graph alone, in the `targets` job of `.github/workflows/ci.yaml`.
   A pull request runs the tests its change reaches whose timeout is short or moderate and that are not tagged `external`: bazel-diff finds what the change reaches, and a change to a file a run of `ci.yaml` executes, or to an option line of `.bazelrc`, reaches every test.
-  A merge group or authorized train selects every test, the slow and external tests a pull request leaves out among them, and Bazel's test cache answers each cacheable test whose inputs did not change.
-  Scheduled full and full dispatches of `main` run every test too.
+  A merge group or authorized train selects every test, the slow and external tests a pull request leaves out among them, less those tagged `merge-group-excluded`, and Bazel's test cache answers each cacheable test whose inputs did not change.
+  Scheduled full runs every eligible test; full dispatches of `main` also exclude `merge-group-excluded`.
   Labels do not change what runs, but for `merge-window:held`, which the merge window writes: while it stands, a pull request's run starts no build and no test, and its `ci-ok` does not admit it to the queue.
 
 - Each push to a pull request that is not a draft, and each label added or removed, runs the cheap checks, and no approval is needed to start them: `gate`, `targets`, `pr-title` (the title check and Biome over the whole tree), `build` of the targets the change reaches, and the reached fast tests, lint targets among them (ShellCheck over every shell file, `//.github/scripts:shellcheck_tree`), in the `test-arm64`, `test-x86_64` and `test-browser` legs.
