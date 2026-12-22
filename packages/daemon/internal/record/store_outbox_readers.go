@@ -343,6 +343,27 @@ func (s *Postgres) OutboxWaiting(ctx context.Context, tx pgx.Tx, issue string, k
 	return row, true, nil
 }
 
+// StackedCarryReadWaiting holds the row it finds until tx ends (for update), as OutboxWaiting does:
+// a writer that finds the read waiting queues none and relies on it running after the writer's
+// change commits, so a lane's claim of it waits for that commit.
+func (s *Postgres) StackedCarryReadWaiting(ctx context.Context, tx pgx.Tx, issue string, read StackedCarryRead) (bool, error) {
+	payload, err := json.Marshal(read)
+	if err != nil {
+		return false, fmt.Errorf("encode the stacked carry read of %s: %w", issue, err)
+	}
+	var id int64
+	err = tx.QueryRow(ctx, `select id from outbox
+		where issue = $1 and kind = $2 and not coalesce(lease_token <> '' and lease_until > now(), false) and payload = $3::jsonb
+		limit 1 for update`, issue, string(OutboxKindStackedCarryRead), string(payload)).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read whether the stacked carry read of %s on %s waits to run: %w", issue, read.Base, err)
+	}
+	return true, nil
+}
+
 // UnfinishedLanes is every lane of project's issues with a row still in the outbox — due, running,
 // backing off or held — by issue then lane: the lanes the runner needs an executor for. The kinds
 // left are read and sorted into lanes here (LaneOf), rather than mapped in SQL, so laneKinds stays

@@ -81,7 +81,7 @@ func TestStoppedOwnerWithUnreadableEndGetsAnIndependentAttester(t *testing.T) {
 		t.Fatalf("the owner stop returned %+v, %v after %d branch reads; want successful stop after the failed read", stop, err, reads)
 	}
 	var reviewer claim.Agent
-	err = intake.TransactSettling(ctx, store.NewPool(pool), nil, func(ctx context.Context, tx pgx.Tx, _ func(context.Context, pgx.Tx) error) error {
+	err = intake.TransactSettling(ctx, store.NewPool(pool), "prepare the stopped owner's test", nil, func(ctx context.Context, tx pgx.Tx, _ func(context.Context, pgx.Tx) error) error {
 		scope, err := engine.scopeOf(ctx, tx, root, "a")
 		if err != nil {
 			return err

@@ -7,8 +7,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 type factReadsKey struct{}
@@ -97,15 +97,12 @@ func WithCommitComparisons(ctx context.Context, apply func(context.Context) erro
 
 // TransactSettling runs a standalone fact-like transaction. A deferred read
 // rolls it back before the read and repeats write against a fresh transaction.
-func TransactSettling(ctx context.Context, pool *store.Pool, handlers []Handler,
+func TransactSettling(ctx context.Context, pool *store.Pool, name string, handlers []Handler,
 	write func(context.Context, pgx.Tx, func(context.Context, pgx.Tx) error) error,
 ) error {
 	return WithCommitComparisons(ctx, func(ctx context.Context) error {
-		return store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return store.TransactScoped(ctx, pool, name, treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 			ctx, settle := OpenSettlers(ctx, handlers...)
-			if err := SerializeFacts(ctx, tx); err != nil {
-				return fmt.Errorf("serialize with every fact: %w", err)
-			}
 			return write(ctx, tx, settle)
 		})
 	})

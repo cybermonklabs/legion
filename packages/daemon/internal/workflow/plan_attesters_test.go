@@ -127,7 +127,7 @@ func TestAttesterChecksJoinedWorkWhileAnotherInputIsBackInImplementation(t *test
 		return slices.Contains(h.Inputs, headEarlier), nil
 	}
 	var assigned claim.Agent
-	err := intake.TransactSettling(ctx, store.NewPool(pool), nil, func(ctx context.Context, tx pgx.Tx, _ func(context.Context, pgx.Tx) error) error {
+	err := intake.TransactSettling(ctx, store.NewPool(pool), "prepare the returned-input test", nil, func(ctx context.Context, tx pgx.Tx, _ func(context.Context, pgx.Tx) error) error {
 		s, err := engine.scopeOf(ctx, tx, issue, "a")
 		if err != nil {
 			return err
