@@ -53,8 +53,8 @@
 #      the push's head's tree, and which
 #      3. was made by workflow_dispatch,
 #      4. on a branch under force-march/, every attempt of it started by an account for which
-#         ci-route.sh routes it as the train, and, when an attempt before the last was cancelled,
-#         every test job of its latest attempt concluded success,
+#         ci-route.sh routes it as the train, and, when it has more than one attempt, every test
+#         job of its latest attempt concluded success,
 #      5. concluded success,
 #      6. has a check run named ci-ok (dispatch) in its own check suite that concluded success,
 #      7. was dispatched without a named job, with two-builds-previous empty and
@@ -106,10 +106,11 @@
 #     judge passes a test job that its own `if:` skipped, and a later attempt the train started
 #     runs ci-ok again over that skip. A cancelled attempt can leave a test job skipped too: a job
 #     that had not started is skipped once the cancel makes its `!cancelled()` false, and a later
-#     attempt that re-runs one leg runs ci-ok again over it. So a cancelled attempt is followed by
-#     a read of the latest attempt's test jobs, and each must have succeeded. ci-route.sh routes
-#     each account, so its TRAIN_ACTORS is the one list; the workflow reads each attempt's account
-#     and conclusion from GitHub's run attempts.
+#     attempt that re-runs one leg runs ci-ok again over it. ci-ok judges the jobs of its own
+#     attempt alone only in a run of one attempt, so a run of more than one is held to the test
+#     jobs of its latest attempt, which lists each job a partial re-run did not run with the result
+#     it kept, and each must have succeeded. ci-route.sh routes each account, so its TRAIN_ACTORS
+#     is the one list; the workflow reads each attempt's account from GitHub's run attempts.
 #   * 5: a run that failed, was cancelled or has not finished has no success conclusion.
 #   * 6: a run's conclusion counts a skipped job as passed, and ci-ok is the job that judges every
 #     other job against what the run selected. Read from the run's own check suite, a ci-ok
@@ -282,7 +283,7 @@
 #   TREE_RUNS_FILE path to a JSON array of the ci.yaml runs whose head names HEAD_TREE, each {"id": …,
 #                 "event": "…", "headBranch": "…", "headSha": "…", "treeId": "…", "conclusion":
 #                 "success|failure|…|null", "ciOk": [{"name": "…", "conclusion": "…"}, …],
-#                 "inputs": {…} or null, "attempts": [{"actor": "…", "conclusion": "…"}, …],
+#                 "inputs": {…} or null, "attempts": [{"actor": "…"}, …],
 #                 "testJobs": [{"name": "…", "conclusion": "…"}, …] or null, "history":
 #                 [{"sha": "…", "tree": "…"}, …]}; a tree no such run names is []. The workflow lists the
 #                 dispatch runs of ci.yaml that concluded success, created in the last three days
@@ -297,10 +298,10 @@
 #                 main). For a dispatch on a force-march/ branch, it also reads its dispatch
 #                 inputs from the event-fields artifact, null when it cannot be read (ci.yaml
 #                 keeps it 7 days), and its head's history, [] when GitHub no longer serves it.
-#                 It reads too the account that started each of its attempts and the attempt's
-#                 conclusion, the first first, for each n from 1 to its runAttempt:
-#                   gh api "repos/$GITHUB_REPOSITORY/actions/runs/<id>/attempts/<n>" --jq '[{actor: .triggering_actor.login, conclusion}]'
-#                 and, when an attempt before the last was cancelled, the test jobs of its latest attempt:
+#                 It reads too the account that started each of its attempts, the first first, for
+#                 each n from 1 to its runAttempt:
+#                   gh api "repos/$GITHUB_REPOSITORY/actions/runs/<id>/attempts/<n>" --jq '[{actor: .triggering_actor.login}]'
+#                 and, for a run of more than one attempt, the test jobs of its latest attempt:
 #                   gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/<id>/jobs?filter=latest&per_page=100" \
 #                     --jq '.jobs[] | select(.name | test("^test-(arm64|x86_64|browser)( |$)")) | {name, conclusion}'
 #                 For other runs inputs and testJobs are null, and attempts and history are [].
@@ -346,7 +347,7 @@
 #                     --jq '[.check_runs[] | select(.check_suite.id == <checkSuiteId>) | {name, conclusion}]'
 #                 Both are [] when GitHub no longer serves the head, which has no check runs to
 #                 read either. For a dispatch of a force-march/ branch it reads the dispatch inputs,
-#                 the attempts and, after a cancelled attempt, the test jobs as for TREE_RUNS_FILE,
+#                 the attempts and, for a run of more than one attempt, the test jobs as for TREE_RUNS_FILE,
 #                 the inputs null when the event-fields artifact cannot be read; for other runs
 #                 inputs and testJobs are null and attempts is [].
 #                 The decision parses the message's trailers again and holds the run to all of D,
@@ -360,7 +361,7 @@
 # the check costs the same few API calls per push however many commits the push carries: the two
 # reads at the head, a page of dispatch runs for each hundred, and, for each run whose head names
 # the head's tree, its ci-ok read; a dispatch of a force-march/ branch also needs an artifact
-# download, a read of each attempt and, after a cancelled attempt, a read of its jobs; a page of the
+# download, a read of each attempt and, for a run of more than one, a read of its jobs; a page of the
 # head's pull requests, with a merge-bot read at each one's head; and, for a head whose message
 # names one run in a Train-Run trailer, that run's read, its ci-ok read and its head's history,
 # and, for a dispatch of a force-march/ branch, the same reads as for a run of the tree.
@@ -509,22 +510,20 @@ def train_route($branch; $account): $routes["\($branch) \($account // "")"] == "
 
 # Part 4 of B, and part 17 of D for a dispatch: why the run's attempts, the first first, and the
 # test jobs of its latest attempt do not show a train run whose ci-ok judged every test job — the
-# first attempt ci-route.sh does not route as the train for its account, or a cancelled attempt
-# before the last after which a test job did not succeed — or null when they show one. A last
-# attempt that was cancelled is the run's conclusion, which parts 5 and 18 read. $jobs is null when
-# the workflow read no test job.
+# first attempt ci-route.sh does not route as the train for its account, or, for a run of more
+# than one attempt, a test job of the latest attempt that did not succeed — or null when they show
+# one. $jobs is null when the workflow read no test job.
 def attempts_miss($branch; $attempts; $jobs):
   ([range(0; $attempts | length) | select(train_route($branch; $attempts[.].actor) | not)] | first) as $other
-  | ([range(0; ($attempts | length) - 1) | select($attempts[.].conclusion == "cancelled")] | first) as $cancelled
   | [($jobs // [])[] | select(.conclusion != "success")] as $unpassed
   | if ($attempts | length) == 0 then "has no attempts read, and so no account that started them"
     elif $other != null then
       "has attempt \($other + 1) of \($attempts | length) started by \($attempts[$other].actor // "no one"), for whom ci-route.sh does not route it as the train"
-    elif $cancelled == null then null
+    elif ($attempts | length) == 1 then null
     elif ($jobs // []) == [] then
-      "has attempt \($cancelled + 1) of \($attempts | length) cancelled, and no test job of its latest attempt was read"
+      "has \($attempts | length) attempts, and no test job of its latest attempt was read"
     elif ($unpassed | length) > 0 then
-      "has attempt \($cancelled + 1) of \($attempts | length) cancelled, and of its latest attempt's test jobs \($unpassed | map("\(.name) concluded \(.conclusion // "nothing yet")") | join(", "))"
+      "has \($attempts | length) attempts, and of its latest attempt's test jobs \($unpassed | map("\(.name) concluded \(.conclusion // "nothing yet")") | join(", "))"
     else null
     end;
 

@@ -62,7 +62,7 @@ jobs:
     # The checkout, the decision's reads (two at the push's head, a page of its pull requests for
     # each hundred, and a merge-bot read and a two-commit fetch at each one's head, a page of
     # dispatch runs for each hundred, a ci-ok read for each run of the head's tree, an artifact
-    # download, a read of each attempt, after a cancelled attempt a read of its jobs, and a history
+    # download, a read of each attempt, for a re-run a read of its jobs, and a history
     # fetch for each group dispatch, the head's own history, and, for a head whose message names
     # one run in a Train-Run trailer, that run's read, its ci-ok read, for a group dispatch the same
     # reads of its artifact, attempts and jobs, and its head's history and the push's head's, each
@@ -169,25 +169,25 @@ jobs:
           # dispatch_reads <run id> <attempts>: what a dispatch of a force-march/ branch is read for
           # besides its fields, as {"inputs": …, "attempts": […], "testJobs": […] or null}: the
           # dispatch inputs its targets job kept in the event-fields artifact, null when the artifact
-          # cannot be downloaded or holds no inputs object; the account and the conclusion of each
-          # attempt, the first first; and, after a cancelled attempt a later one followed, the test
-          # jobs of the latest attempt. A failed read of an attempt or of the jobs fails the call,
-          # and with it the step.
-          # A run that is one of the tree's runs and the one a Train-Run trailer names is downloaded
-          # once, and its attempts are read twice.
+          # cannot be downloaded or is not one JSON document holding an inputs object; the account
+          # that started each attempt, the first first; and, for a run of more than one attempt, the
+          # test jobs of the latest attempt, which lists each job a partial re-run did not run too,
+          # with the result it kept. A failed read of an attempt or of the jobs fails the call, and
+          # with it the step. A run that is one of the tree's runs and the one a Train-Run trailer
+          # names is downloaded once, and its attempts and jobs are read twice.
           dispatch_reads() {
             local dir="$RUNNER_TEMP/event-fields-$1" inputs=null attempts='[]' attempt jobs=null n
             if [ -e "$dir/event-fields.json" ] ||
               gh_wait_reset gh run download "$1" --repo "$GITHUB_REPOSITORY" -n event-fields -D "$dir" </dev/null >/dev/null; then
-              inputs=$(jq -c '.inputs | objects // null' "$dir/event-fields.json" 2>/dev/null) || inputs=null
-              [ -n "$inputs" ] || inputs=null
+              inputs=$(jq -sc 'if length == 1 then (.[0].inputs | objects) // null else null end' \
+                "$dir/event-fields.json" 2>/dev/null) || inputs=null
             fi
             for ((n = 1; n <= $2; n++)); do
               attempt=$(gh_wait_reset gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1/attempts/$n" \
-                --jq '[{actor: .triggering_actor.login, conclusion}]') || return 1
+                --jq '[{actor: .triggering_actor.login}]') || return 1
               attempts=$(jq -c --argjson attempt "$attempt" '. + $attempt' <<<"$attempts") || return 1
             done
-            if jq -e '.[:-1] | any(.[]; .conclusion == "cancelled")' <<<"$attempts" >/dev/null; then
+            if jq -e 'length > 1' <<<"$attempts" >/dev/null; then
               jobs=$(gh_wait_reset gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$1/jobs?filter=latest&per_page=100" \
                 --jq '.jobs[] | select(.name | test("^test-(arm64|x86_64|browser)( |$)")) | {name, conclusion}') || return 1
               jobs=$(jq -sc . <<<"$jobs") || return 1
