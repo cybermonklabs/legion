@@ -17,13 +17,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -359,15 +359,7 @@ func productionLookHoldsAfterTreeCleanup(t *testing.T, retired bool) {
 		r.admitClaims(tester)
 		r.restoreClaims()
 	}
-	if err := store.Transact(pg.InClass(r.ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		life, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", issue.Key, treelifecycle.AuthorityWorkflow)
-		if err != nil {
-			return err
-		}
-		return treelifecycle.ConfirmCleanup(ctx, tx, "legion", issue.Key, life.Epoch)
-	}); err != nil {
-		t.Fatalf("confirm tree cleanup: %v", err)
-	}
+	closeProductionLookTree(t, r, issue.Key)
 	check := openCheck(issue, "a1b2c3d4")
 	wake := check.OpenedAt.Add(time.Minute)
 	check.Role, check.LookOpen, check.WakeAt = claim.RoleTester, false, &wake
@@ -394,6 +386,19 @@ func productionLookHoldsAfterTreeCleanup(t *testing.T, retired bool) {
 		t.Fatalf("the closed tree got %d launches; want none", got)
 	}
 	wantOneHeldNotice(t, r, check)
+}
+
+func closeProductionLookTree(t *testing.T, r *builderRig, key string) {
+	t.Helper()
+	if err := store.TransactScoped(r.ctx, r.pool, "close a production check's tree", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		life, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", key, treelifecycle.AuthorityWorkflow)
+		if err != nil {
+			return err
+		}
+		return treelifecycle.ConfirmCleanup(ctx, tx, "legion", key, life.Epoch)
+	}); err != nil {
+		t.Fatalf("confirm tree cleanup: %v", err)
+	}
 }
 
 func wantOneHeldNotice(t *testing.T, r *builderRig, check record.ProductionCheck) {
@@ -688,15 +693,7 @@ func heldProductionLookRechecks(t *testing.T, closedTree, clearDecline bool) {
 	r.openTree(issue.Key)
 	r.sup.store = r.st
 	if closedTree {
-		if err := store.Transact(pg.InClass(r.ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-			life, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", issue.Key, treelifecycle.AuthorityWorkflow)
-			if err != nil {
-				return err
-			}
-			return treelifecycle.ConfirmCleanup(ctx, tx, "legion", issue.Key, life.Epoch)
-		}); err != nil {
-			t.Fatalf("confirm tree cleanup: %v", err)
-		}
+		closeProductionLookTree(t, r, issue.Key)
 	} else {
 		r.sup.deps.Runtime = podFacts{lacks: map[claim.Role]string{claim.RoleTester: "old-pod"}}.over(r.rt)
 	}
