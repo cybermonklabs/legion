@@ -234,7 +234,11 @@ def live_proofs():
         script = "delivery-rank.sh",
         size = "large",
         deadline = _DEADLINES["large"],
-        envoy = _CLI_ENVOY + ["LEGION_TEST_BUILD_MERGE_WINDOW"],
+        envoy = _CLI_ENVOY + [
+            "LEGION_TEST_BUILD_FIXTUREBUCKETS",
+            "LEGION_TEST_BUILD_LISTENER",
+            "LEGION_TEST_BUILD_MERGE_WINDOW",
+        ],
         cli = True,
         legion = True,
         tools = ["gh", "git", "jq", "tmux"],
