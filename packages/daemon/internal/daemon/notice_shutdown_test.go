@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -25,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -45,32 +48,54 @@ type shutdownSend struct {
 	returned              bool
 }
 
+// shutdownProxy is one phase of the shutdown front (shutdownFront.arm): the issues whose publishes
+// it records, those of them it holds, and whether it holds the request before the listener sees it
+// or the listener's answer after the listener took it. Neither hold invents an Envoy answer.
 type shutdownProxy struct {
+	issues, held []string
+	holdAnswer   bool
+	release      chan struct{}
+	mu           sync.Mutex
+	sends        []*shutdownSend
+}
+
+// shutdownFront is the one address every daemon of a proof reaches the listener at. It is the
+// listener's ENVOY_PUBLIC_URL, the origin each DPoP proof of the daemon's broker token names, so it
+// forwards the daemon's calls to the listener unchanged and the listener takes the daemon's token,
+// which alone may ask it to keep a copy of a notice; the phase armed now records, and holds, the
+// publishes of the issues it names.
+type shutdownFront struct {
 	url     string
-	release chan struct{}
-	mu      sync.Mutex
-	sends   []*shutdownSend
+	current atomic.Pointer[shutdownProxy]
 }
 
 type shutdownSendContextKey struct{}
 
-// Normally hold before forwarding. The lost-answer case instead holds a real upstream
-// success before the daemon can read it. Neither path invents an Envoy answer.
-func newShutdownProxy(t *testing.T, upstream string, issues, held []string, holdAnswer bool) *shutdownProxy {
+// shutdownSending is a recorded publish on its way to the listener, and the phase that recorded it.
+type shutdownSending struct {
+	phase *shutdownProxy
+	send  *shutdownSend
+}
+
+// startShutdownFront serves the front on socket, forwarding to the listener at upstream, with a
+// phase that records nothing armed.
+func startShutdownFront(t *testing.T, socket net.Listener, upstream string) *shutdownFront {
 	t.Helper()
 	target, err := url.Parse(upstream)
 	if err != nil {
 		t.Fatal(err)
 	}
+	f := &shutdownFront{url: "http://" + socket.Addr().String()}
+	f.arm(nil, nil, false)
 	proxy := httputil.NewSingleHostReverseProxy(target)
-	p := &shutdownProxy{release: make(chan struct{})}
 	proxy.ModifyResponse = func(resp *http.Response) error {
-		send, _ := resp.Request.Context().Value(shutdownSendContextKey{}).(*shutdownSend)
-		if send != nil && resp.StatusCode/100 == 2 {
+		sending, _ := resp.Request.Context().Value(shutdownSendContextKey{}).(shutdownSending)
+		if sending.send != nil && resp.StatusCode/100 == 2 {
+			p := sending.phase
 			p.mu.Lock()
-			send.accepted = time.Now()
+			sending.send.accepted = time.Now()
 			p.mu.Unlock()
-			if holdAnswer && slices.Contains(held, send.issue) {
+			if p.holdAnswer && slices.Contains(p.held, sending.send.issue) {
 				select {
 				case <-p.release:
 				case <-resp.Request.Context().Done():
@@ -80,7 +105,7 @@ func newShutdownProxy(t *testing.T, upstream string, issues, held []string, hold
 		}
 		return nil
 	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Method != http.MethodPost || (req.URL.Path != "/v1/messages/publish" && req.URL.Path != "/v1/messages/send") {
 			proxy.ServeHTTP(w, req)
 			return
@@ -99,7 +124,8 @@ func newShutdownProxy(t *testing.T, upstream string, issues, held []string, hold
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		for _, issue := range issues {
+		p := f.current.Load()
+		for _, issue := range p.issues {
 			if !bytes.Contains(body, []byte(shutdownWords(issue))) {
 				continue
 			}
@@ -112,7 +138,7 @@ func newShutdownProxy(t *testing.T, upstream string, issues, held []string, hold
 				send.returned = true
 				p.mu.Unlock()
 			}()
-			if !holdAnswer && slices.Contains(held, issue) {
+			if !p.holdAnswer && slices.Contains(p.held, issue) {
 				select {
 				case <-p.release:
 				case <-req.Context().Done():
@@ -122,13 +148,25 @@ func newShutdownProxy(t *testing.T, upstream string, issues, held []string, hold
 					return
 				}
 			}
-			req = req.WithContext(context.WithValue(req.Context(), shutdownSendContextKey{}, send))
+			req = req.WithContext(context.WithValue(req.Context(), shutdownSendContextKey{}, shutdownSending{phase: p, send: send}))
 			break
 		}
 		proxy.ServeHTTP(w, req)
 	}))
+	_ = server.Listener.Close()
+	server.Listener = socket
+	server.Start()
 	t.Cleanup(server.Close)
-	p.url = server.URL
+	return f
+}
+
+// arm makes a phase of issues current and answers it: held names the issues whose publishes it
+// holds until its release closes, before the listener sees them or, with holdAnswer, after the
+// listener took them and before the daemon reads the answer. A daemon that boots after it reaches
+// the listener through it.
+func (f *shutdownFront) arm(issues, held []string, holdAnswer bool) *shutdownProxy {
+	p := &shutdownProxy{issues: issues, held: held, holdAnswer: holdAnswer, release: make(chan struct{})}
+	f.current.Store(p)
 	return p
 }
 
@@ -147,15 +185,28 @@ func (p *shutdownProxy) observed(issue string, accepted bool) []shutdownSend {
 type noticeShutdownRig struct {
 	*personHandoverRig
 	listener   *idleRigListener
+	front      *shutdownFront
 	controller *idleRigController
 	agents     *idleWakeRig
 }
 
+// newNoticeShutdownRig starts the listener behind the shutdown front, whose origin is the
+// listener's public URL and the daemon's envoy_url, and has the daemon present its own broker
+// token there, as a deployed daemon does. The rig's own clients (the controller, the recipients)
+// reach the listener directly.
 func newNoticeShutdownRig(t *testing.T) *noticeShutdownRig {
 	t.Helper()
 	r := newPersonHandoverRig(t, 4)
 	natsURL := r.cfg.NatsURLs[0]
-	listener := startIdleRigListener(t, natsURL, "notice-shutdown")
+	socket, err := testport.ListenLoopback()
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin := "http://" + socket.Addr().String()
+	listener := startIdleRigListener(t, natsURL, "notice-shutdown", "ENVOY_PUBLIC_URL="+origin)
+	front := startShutdownFront(t, socket, listener.url)
+	r.cfg.EnvoyURL = front.url
+	useScratchBrokerListener(&r.cfg)
 	project, err := claim.ProjectToken(r.cfg.Project)
 	if err != nil {
 		t.Fatal(err)
@@ -165,7 +216,7 @@ func newNoticeShutdownRig(t *testing.T) *noticeShutdownRig {
 	registerProjectControllerAs(t, r.cfg.PostgresDSN, r.cfg.Project, session)
 	controller := agents.startController(session, true)
 	controller.holdRole()
-	rig := &noticeShutdownRig{personHandoverRig: r, listener: listener, controller: controller, agents: agents}
+	rig := &noticeShutdownRig{personHandoverRig: r, listener: listener, front: front, controller: controller, agents: agents}
 	rig.controllerCanary("before")
 	return rig
 }
@@ -343,8 +394,7 @@ func TestCommittedNoticesDrainOnSIGTERM(t *testing.T) {
 	a, ra := r.issueAndRecipient("First volume warning during deploy")
 	b, rb := r.issueAndRecipient("Second filesystem update awaiting delivery")
 	issues := []string{a, b}
-	proxy := newShutdownProxy(t, r.listener.url, issues, issues, false)
-	r.cfg.EnvoyURL = proxy.url
+	proxy := r.front.arm(issues, issues, false)
 	socket := takeHeldSocket(t, fmt.Sprintf("127.0.0.1:%d", r.cfg.Port))
 	first := bootShutdownProcess(t, r.cfg, socket, r.github)
 	for _, key := range issues {
@@ -441,8 +491,7 @@ func TestSIGKILLRecoversOnlyUnsettledCommittedNoticeIdentities(t *testing.T) {
 	uncommitted, _ := r.issueAndRecipient("Transaction still writing")
 	issues := []string{settled, a, b, uncommitted}
 	held := []string{a, b}
-	firstProxy := newShutdownProxy(t, r.listener.url, issues, nil, false)
-	r.cfg.EnvoyURL = firstProxy.url
+	firstProxy := r.front.arm(issues, nil, false)
 	socket := takeHeldSocket(t, fmt.Sprintf("127.0.0.1:%d", r.cfg.Port))
 	first := bootShutdownProcess(t, r.cfg, socket, r.github, held...)
 	r.raise(first, settled, "shutdown-pod")
@@ -488,8 +537,7 @@ func TestSIGKILLRecoversOnlyUnsettledCommittedNoticeIdentities(t *testing.T) {
 			t.Errorf("after SIGKILL %s has %d of %d durable records containing the original words; want zero", key, words, rows)
 		}
 	}
-	proxy := newShutdownProxy(t, r.listener.url, issues, nil, false)
-	r.cfg.EnvoyURL = proxy.url
+	proxy := r.front.arm(issues, nil, false)
 	second := bootShutdownProcess(t, r.cfg, socket, r.github)
 	r.awaitSettled(held...)
 	alertKeys := map[string]string{}
@@ -530,8 +578,7 @@ func TestSIGKILLAfterEnvoyTakesNoticeBeforeDaemonReadsAnswer(t *testing.T) {
 	r := newNoticeShutdownRig(t)
 	issue, recipient := r.issueAndRecipient("Envoy stores an unanswered volume notice")
 	issues := []string{issue}
-	gate := newShutdownProxy(t, r.listener.url, issues, issues, true)
-	r.cfg.EnvoyURL = gate.url
+	gate := r.front.arm(issues, issues, true)
 	socket := takeHeldSocket(t, fmt.Sprintf("127.0.0.1:%d", r.cfg.Port))
 	first := bootShutdownProcess(t, r.cfg, socket, r.github)
 	r.raise(first, issue, "shutdown-pod")
@@ -547,8 +594,7 @@ func TestSIGKILLAfterEnvoyTakesNoticeBeforeDaemonReadsAnswer(t *testing.T) {
 	if rows, words := r.standingNotices(issue); words != 0 {
 		t.Errorf("after SIGKILL behind an unread Envoy answer, %d of %d durable records still contain the words; want zero", words, rows)
 	}
-	proxy := newShutdownProxy(t, r.listener.url, issues, nil, false)
-	r.cfg.EnvoyURL = proxy.url
+	proxy := r.front.arm(issues, nil, false)
 	second := bootShutdownProcess(t, r.cfg, socket, r.github)
 	r.awaitSettled(issue)
 	if sent := proxy.observed(issue, false); len(sent) != 0 {

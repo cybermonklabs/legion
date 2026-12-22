@@ -45,8 +45,7 @@ func TestTheMessageRowsTheReleaseBeforeQueuedAreCarriedOnceAtBoot(t *testing.T) 
 	}
 
 	release := t.TempDir()
-	proxy := newShutdownProxy(t, r.listener.url, []string{issue}, nil, false)
-	r.cfg.EnvoyURL = proxy.url
+	proxy := r.front.arm([]string{issue}, nil, false)
 	socket := takeHeldSocket(t, fmt.Sprintf("127.0.0.1:%d", r.cfg.Port))
 	p := bootShutdownChild(t, socket, shutdownChildConfig{Daemon: r.cfg, GitHub: r.github, BeforeSend: []string{issue}, ReleaseDir: release})
 	testwait.Eventually(t, "the queued notice of "+issue+" to reach the hold before its first attempt", func() bool {
