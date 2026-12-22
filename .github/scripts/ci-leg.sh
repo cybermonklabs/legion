@@ -1011,14 +1011,14 @@ missing_browser_cache_outputs() {
   done <<< "$rows"
 }
 
-# Keep the first invocation's context and all sibling events. A retry that did not finish
-# cannot borrow the first invocation's completion marker.
+# A retry that did not finish cannot borrow the first invocation's completion marker.
 merge_browser_retry() {
   local first=$1 retry=$2 targets=$3
   [ -f "$retry" ] || : > "$retry"
   jq -Rrn --rawfile retry "$retry" --rawfile targets "$targets" '
     def event_label: (.id | .targetConfigured // .targetCompleted // .targetSummary //
       .testResult // .testSummary // .testProgress).label // "" | sub("^@@?(?=//)"; "");
+    def infrastructure_exit: . != 0 and . != 1 and . != 3;
     ($targets | split("\n") | map(select(length > 0))) as $wanted
     | ($retry | split("\n") | map(select(length > 0) | try fromjson catch null)) as $events
     | ([ $events[] | select(.id.buildFinished != null) ][0]) as $finished
@@ -1027,10 +1027,14 @@ merge_browser_retry() {
     | inputs as $line
     | ($line | try fromjson catch null) as $event
     | if $event.id.buildFinished != null then
-        ($events[] | select(event_label as $label | $wanted | index($label)) |
+        ($events[] | select(.id.actionCompleted != null or (event_label as $label | $wanted | index($label))) |
           del(.completed.outputGroup) | tojson),
-        (if ($event.finished.exitCode.code // 0) == 0 and ($finished.finished.exitCode.code // 0) != 0
-         then ($event | .finished = $finished.finished | tojson) else $line end)
+        (($event.finished.exitCode.code // 0) as $first_exit
+         | ($finished.finished.exitCode.code // 0) as $retry_exit
+         | if ($first_exit | infrastructure_exit | not)
+             and (($retry_exit | infrastructure_exit) or $first_exit == 0)
+             and $finished.finished.exitCode != null
+           then ($event | .finished = $finished.finished | tojson) else $line end)
       elif ($event | event_label) as $label | $wanted | index($label) then empty
       elif $event.lastMessage == true and ($ended | not) then $event | del(.lastMessage) | tojson
       else $line end
@@ -1131,11 +1135,12 @@ cmd_ordinary() {
     needed=$(missing_browser_cache_outputs "$first") || recovery_error='could not read cached browser results'
   fi
   if [ -n "$needed" ] && [ -z "$recovery_error$cut" ]; then
-    local retry_dir=$RUNNER_TEMP/browser-cache-recovery retry_part retry_bep
-    retry_part=$retry_dir/targets.txt retry_bep=$retry_dir/bep.json
+    local retry_dir=$legdir/ordinary/cache-recovery retry_part retry_bep
+    retry_part=$retry_dir/targets.txt retry_bep=$retry_dir/rerun.json
     mkdir -p "$retry_dir"
     printf '%s\n' "$needed" > "$retry_part"
-    if ! bash "$script_dir/leg-evidence.sh" snapshot "$job" "$leg" "$retry_part"; then
+    if ! cp -- "$first" "$retry_dir/first.json" ||
+      ! bash "$script_dir/leg-evidence.sh" snapshot "$job" "$leg" "$retry_part"; then
       recovery_error='could not keep browser evidence before the uncached rerun'
     elif [ -z "$cut" ]; then
       echo "ci-leg: $job leg $leg: rerunning incomplete cached PASS: $(paste -sd ' ' "$retry_part")"
@@ -1152,7 +1157,13 @@ cmd_ordinary() {
       fi
     fi
   fi
-  if [ "$first_status" -ne 0 ] && [ -z "$cut" ]; then status=$first_status; fi
+  case "$first_status" in
+    0) ;;
+    1 | 3)
+      case "$status" in 0 | 1 | 3) status=$first_status ;; esac
+      ;;
+    *) status=$first_status ;;
+  esac
   # The client has ended, so a SIGUSR1 still on its way is no cut: the trap goes first, then the
   # timer and the watch are ended and reaped. A kill of this shell ends them with it.
   trap '' USR1

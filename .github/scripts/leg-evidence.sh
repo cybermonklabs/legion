@@ -213,6 +213,7 @@ while IFS= read -r uri; do
   relative=${dir#*/testlogs/}
   mkdir -p "$out/testlogs/$relative"
   cp -RL -- "$dir/." "$out/testlogs/$relative/"
+  chmod -R u+w -- "$out/testlogs/$relative"
   copied=$((copied + 1))
 done <<< "$logs"
 

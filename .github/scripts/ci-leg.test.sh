@@ -105,7 +105,7 @@ source "$script_dir/test-lib.sh"
 
 work=$(mktemp -d)
 # One removal, of this harness's own root by its exact path.
-trap 'rm -rf "$work"' EXIT
+trap 'chmod -R u+w -- "$work"; rm -rf "$work"' EXIT
 
 # has <text> <line>: true when the text holds the line whole.
 has() { grep -qxF -- "$2" <<<"$1" && echo true || echo false; }
@@ -284,12 +284,15 @@ case "$command" in
           exit "${STUB_ORDINARY_EXIT:-0}"
           ;;
         true://packages/dispatch:e2e_firefox_alone)
-          # A subsequent Bazel command need not keep other targets' local files.
-          rm -rf "$STUB_BROWSER_RECOVERY/testlogs/packages/dispatch/e2e_webkit_alone" \
-            "$STUB_BROWSER_RECOVERY/testlogs/packages/dispatch/e2e_chromium_alone"
-          cp -R -- "$STUB_BROWSER_RECOVERY/firefox/." "$STUB_BROWSER_RECOVERY/testlogs/packages/dispatch/e2e_firefox_alone/"
+          retry_exit=$(< "$STUB_BROWSER_RECOVERY/retry.status")
+          if [ "$retry_exit" -eq 0 ]; then
+            cached="$STUB_BROWSER_RECOVERY/testlogs/packages/dispatch/e2e_firefox_alone"
+            chmod -R u+w -- "$cached"
+            rm -rf -- "$cached"
+            cp -R -- "$STUB_BROWSER_RECOVERY/firefox" "$cached"
+          fi
           cp -- "$STUB_BROWSER_RECOVERY/retry.json" "$bep"
-          exit 0
+          exit "$retry_exit"
           ;;
         *) echo "unexpected browser test invocation: $uncached:$selected" >&2; exit 2 ;;
       esac
@@ -611,11 +614,13 @@ browser_outputs() {
 }
 
 browser_cache_leg() {
-  local sibling=$1 missing=${2:-both} projects=(firefox webkit) project labels expected_status=0
+  local sibling=$1 missing=${2:-both} retry=${3:-passed}
+  local projects=(firefox webkit) project labels expected_status=0 retry_exit=0
   if [ "$sibling" = failed ]; then
     projects+=(chromium)
     expected_status=1
   fi
+  [ "$retry" = passed ] || expected_status=1
   labels=$(printf '//packages/dispatch:e2e_%s_alone\n' "${projects[@]}" | jq -R . | jq -s .)
   select_leg test-browser 1 "$labels"
   printf '%s\n' "${projects[@]}" | jq -Rn '
@@ -638,6 +643,9 @@ browser_cache_leg() {
   fi
   browser_outputs "$temp/firefox" firefox
   printf 'rerun firefox log\n' > "$temp/firefox/test.log"
+  if [ "$retry" = passed ]; then
+    chmod -R a-w -- "$logs"/e2e_* "$temp/firefox"
+  fi
   {
     echo '{"id":{"started":{}},"started":{"uuid":"first-browser-run","command":"test"}}'
     browser_events firefox PASSED remote
@@ -652,10 +660,37 @@ browser_cache_leg() {
   } > "$temp/first.json"
   {
     echo '{"id":{"started":{}},"started":{"uuid":"retry-browser-run","command":"test"}}'
-    browser_events firefox PASSED executed
-    echo '{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"SUCCESS"}}}'
+    case "$retry" in
+      passed)
+        browser_events firefox PASSED executed
+        echo '{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"SUCCESS"}}}'
+        ;;
+      remote-error)
+        retry_exit=34
+        echo '{"id":{"buildFinished":{}},"finished":{"exitCode":{"code":34,"name":"REMOTE_ERROR"}}}'
+        ;;
+      build-failed)
+        retry_exit=1
+        mkdir -p "$temp/bazel-out/_tmp/actions"
+        printf 'firefox fixture: compilation failed\n' > "$temp/bazel-out/_tmp/actions/stderr-7"
+        jq -nc --arg label "$(browser_label firefox)" --arg uri "file://$temp/bazel-out/_tmp/actions/stderr-7" '
+          {label: $label, configuration: {id: "browser-config"}} as $target
+          | ($target + {label: "//packages/dispatch:browser_fixture_dependency",
+                        primaryOutput: "bazel-out/bin/firefox.o"}) as $action
+          | {message: "compile failed", spawn: {code: "NON_ZERO_EXIT", spawnExitCode: 1}} as $detail
+          | {id: {targetConfigured: {label: $label}}, children: [{targetCompleted: $target}],
+             configured: {targetKind: "sh_test rule", testSize: "MEDIUM"}},
+            {id: {actionCompleted: $action}, action: {exitCode: 1, type: "Compile", label: $action.label,
+             stderr: {name: "stderr", uri: $uri}, failureDetail: $detail}},
+            {id: {targetCompleted: $target}, children: [{actionCompleted: $action}],
+             completed: {failureDetail: $detail}},
+            {id: {buildFinished: {}}, finished: {exitCode: {code: 1, name: "BUILD_FAILURE"}}}
+        '
+        ;;
+    esac
     echo '{"id":{"buildMetrics":{}},"lastMessage":true,"buildMetrics":{}}'
   } > "$temp/retry.json"
+  printf '%s\n' "$retry_exit" > "$temp/retry.status"
   export STUB_BROWSER_RECOVERY="$temp" STUB_ORDINARY_BEP="$temp/first.json" STUB_ORDINARY_EXIT=0
   if [ "$sibling" = failed ]; then export STUB_ORDINARY_EXIT=3; fi
   export BROWSER_IMAGE=browser-image BROWSER_CONTAINER_OPTIONS=''
@@ -665,7 +700,11 @@ browser_cache_leg() {
   printf '%s\n' "$out" "$err"
   check "the ordinary step leaves evidence for the verdict" "$(is "$status" 0)"
   leg evidence test-browser 1 ordinary
+  if [ "$status" -ne 0 ]; then printf '%s\n' "$err"; fi
   check "the browser leg keeps its evidence" "$(is "$status" 0)"
+  local readonly_logs
+  readonly_logs=$(find "$temp/leg/ordinary/testlogs" -type f ! -perm -u+w -print)
+  check "every copied browser log is owner-writable" "$(is "$readonly_logs" '')"
   leg verdict test-browser 1
   printf '%s\n' "$out" "$err"
   check "the leg verdict exits $expected_status" "$(is "$status" "$expected_status")"
@@ -723,7 +762,7 @@ for sibling in passed failed; do
 done
 
 for missing in blob count neither; do
-  new_case "browser cache has one missing file ($missing), or both files (neither)"
+  new_case "browser cache missing outputs: $missing"
   browser_cache_leg passed "$missing"
   invocations=$(< "$temp/test-invocations")
   expected=''
@@ -731,6 +770,24 @@ for missing in blob count neither; do
   check "the second invocation exists only if a file is missing" \
     "$(is "$(printf '%s\n' "$invocations" | sed -n '2,$p')" "$expected")"
 done
+
+# The native verdict reader, not the direct-run status stand-in, owns failure classification.
+if [ -n "$reader" ]; then
+  new_case "an infrastructure exit on the browser rerun takes precedence over a failed sibling"
+  browser_cache_leg failed both remote-error
+  check "the verdict names the rerun remote error" "$(contains "$err" 'BuildFinished exit 34 (REMOTE_ERROR)')"
+  check "the verdict records infrastructure exit 34" \
+    "$(is "$(jq -r .infrastructure_exit "$temp/leg/ordinary/verdict.json")" 34)"
+  check "ordinary status records the same infrastructure exit" "$(is "$(< "$temp/leg/ordinary/status")" 34)"
+
+  new_case "a browser rerun that fails to build keeps the failed action's stderr"
+  browser_cache_leg passed both build-failed
+  target=$(jq -c --arg label "$(browser_label firefox)" \
+    '.targets[] | select(.label == $label)' "$temp/leg/ordinary/verdict.json")
+  check "the retried target is FAILED_TO_BUILD" "$(is "$(jq -r .status <<< "$target")" FAILED_TO_BUILD)"
+  check "the verdict contains the rerun's stderr line" \
+    "$(is "$(jq -r .failure.log <<< "$target")" 'firefox fixture: compilation failed')"
+fi
 
 if [ "${1:-}" = --browser-cache-tests ]; then
   summary "ci-leg.sh browser cache recovery"
