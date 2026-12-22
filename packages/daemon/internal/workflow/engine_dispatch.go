@@ -209,6 +209,11 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, err
 		}
 	}
+	// A close undo can restore the status the workflow already holds while Dispatch still shows
+	// done. Record its echo before the equal-status shortcut, without re-admitting the issue.
+	if echoOfCloseUndo(issue, fact) {
+		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
+	}
 	// The engine reacts to a newer status alone: an event carrying the status the record holds is
 	// an edit, which it leaves to the observation admission records (admit's recordObservation).
 	// One such event is still a move: a done in Dispatch, not the daemon's own write, on an issue at
@@ -247,9 +252,6 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// after that close (echoUnderClose), is no move of the issue's own: the observation is recorded
 	// with the committed done kept, so the record reads the close until Dispatch echoes it.
 	if echoUnderClose(issue, fact) {
-		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
-	}
-	if echoOfCloseUndo(issue, fact) {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
 	if setBack, err := e.closeWaitDoor(ctx, tx, *issue, fact); err != nil || setBack {
