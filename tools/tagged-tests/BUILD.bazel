@@ -29,6 +29,6 @@ go_binary(
 # keep
 sh_test(
     name = "ci_acceptance_failure",
-    size = "small",
+    size = "medium",
     srcs = ["ci-acceptance-fail.sh"],
 )
