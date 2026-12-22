@@ -1,4 +1,4 @@
--- 20261222060347_agent_token_expiry.up.sql — the moment each personal agent token stops working.
+-- 20261222114300_agent_token_expiry.up.sql — the moment each personal agent token stops working.
 --
 -- A personal token expires. A mint may name its expiry, at most 366 days after the
 -- mint, and one that names none gets 90 days after it (api/agent_tokens.go). From expires_at on,
