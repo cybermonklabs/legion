@@ -17,7 +17,7 @@ test("finds the stylesheet the built index.html links", () => {
   // The icon is a link too, and the comment holds a stylesheet link that links nothing.
   expect(BUILT_INDEX).toContain('<link rel="icon" href="/favicon.svg"');
   expect(BUILT_INDEX).toContain('<link rel="stylesheet" href="/assets/commented-out.css">');
-  expect(linkedStylesheets(BUILT_INDEX)).toEqual(["/assets/index-vQxt1EQa.css"]);
+  expect(linkedStylesheets(BUILT_INDEX)).toEqual(["/assets/index-DUkc4Yv9.css"]);
 });
 
 test("a stylesheet link inside a comment, after an unclosed one or inside overlapping ones links nothing", () => {
