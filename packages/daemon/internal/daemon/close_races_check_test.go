@@ -391,7 +391,7 @@ func TestCloseRacesClosedChildRequests(t *testing.T) {
 			r.awaitIssue(root, "the parent's merge", inVerifying)
 			member := func(title, check string, number int, head, merge string) string {
 				t.Helper()
-				key := mergeNoLingerMember(r, root, doneByChecksIssueSpec{
+				key := mergeNoLingerMember(r, root, root, doneByChecksIssueSpec{
 					title: title, number: number, head: head,
 					verification: strings.Replace(doneByChecksVerification, doneByChecksCheck, check, 1),
 				}, check, merge)
