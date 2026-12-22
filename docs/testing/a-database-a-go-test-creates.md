@@ -71,6 +71,8 @@ Its own tests take `openMigratedTestStore(t, version)` (`store_test.go`): a file
 A run builds one template for each version its tests ask for, from the template of the nearest version below it, and an ask waits only for the build of the template it answers (`templateLadder`).
 The package's `TestMain` drops them all by `testdb.TeardownDeadline` counted from the tests' start, and fails the run on a drop error.
 A test that moves its copy further forward applies only the migrations past its version (`migrateAbove`), not the whole history again, and a test that only needs a schema takes a copy rather than running `Migrate` on an empty database, which only the tests of the runner itself do, and three tests that need an empty database.
+The down-file walk clones the template at the preceding version when it starts or recovers from a failed rollback.
+After a successful rollback it keeps the same copy, so the next migration can detect changes to data that a schema dump cannot see.
 Each case of `TestTheMigrationRefusesADatabaseItCannotRead` needs a database of another locale, which only template0 makes: a copy keeps its template's locale.
 The fresh store of `TestThePullRequestReadMigrationsApplyOverAStoreAtTheMigrationBeforeThem` is a store migrated from empty, which the test compares the upgraded store with.
 `TestTheMigrationsKeepTheVersionOfABtreeGinCreatedBeforeThem` creates the extension btree_gin at version 1.0 before any migration runs, and its subject is that every migration then keeps that version.
@@ -104,7 +106,9 @@ So the first test of a package that opens a database pays for one clone only.
 When each test binary made a template of its own, that first test paid 3.8 to 8.5 s for it in CI's envoy-go job.
 Each binary writes one line to stderr for the template: `storetest: Open's template <name> on <host:port> found in <d>`, `… made in <d>`, or `storetest: Open's template on <host:port> could not be made after <d>: <error>`.
 A template that cannot be made does not stop the binary, and each test that asks for it fails with the error.
-A run of one test by name looks for the template even where that test opens no database, and makes the template where the server does not have it.
+A run of one test by name looks for the template even if the test opens no database, unless the test runner requests lazy templates.
+The build comparisons set `DISPATCH_TEST_LAZY_TEMPLATES=1` because none of their selected tests uses Open's template or either filled template.
+The reference excerpt comparisons clone a solo starting schema by the executable's content, so identical builds share migration work, not test writes.
 
 A process that finds the template uses it at once.
 A process that does not find it takes the build lock, an exclusive advisory lock, in the server's `postgres` database, whatever database the URL names.
@@ -158,7 +162,7 @@ Under `-timeout 0`, where the binary has no deadline, the runner arms none of th
 A loaded server only slows those statements, so a test that checks a schema or a recorded identity fails on what its migration did, not on how long the server took to answer the restore.
 No other bound or timer of the runner changes: the lock watch still ticks, the pause between two attempts and the pause between two tries of the migration key stay real, and the retry budget spends real time.
 Each store gets a deadline of its own, so setting it changes no other store, those of a test beside it included, and a test that takes such a store still runs beside the others.
-A store that another package opens itself keeps a deployment's bounds: a store on the URL that `Empty` answers, and a store that another package's `OpenFrom` migrate or `Build` opens.
+A store that another package opens itself keeps a deployment's bounds: a store on the URL that `Empty` or `CopyOf` answers, and a store that another package's `OpenFrom` migrate or `Build` opens.
 
 `cmd/dispatch`'s supertag-node tests share one validated disk migration set per binary (`loadStoreMigrations`, `supertag_nodes_test.go`).
 Callers must treat the migrations and their `Replaces` slices as read-only.

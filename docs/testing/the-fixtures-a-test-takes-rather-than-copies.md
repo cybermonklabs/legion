@@ -80,6 +80,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `Webhook` serves the GitHub App delivery log and redelivery endpoint.
   `Key` generates an App signing key, and `RequestDeadlineAtTheGiveUp` keeps a test's GitHub requests open until the test's own wait ends.
   `WriteSecondaryLimit` serves GitHub's secondary rate-limit response, and `ReadFixture` reads shared GitHub response fixtures.
+  `RepositoryNames` reads `refs`' repository name table, the JSON copy of `@legion/contracts`' `GITHUB_REPOSITORY_NAMES`, for each test that holds a name rule to it, from a path the test names relative to its own package.
   For Dispatch tests that stage or read the Postgres rate-limit ledger, use `PassLimits`, `HoldLimits` and `RecordedWait` from `packages/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest`, not the fake GitHub server.
   The `switch`, its `default:` arm and the fake's own state stay the caller's, because they are what each test proves: a fake that reads the per-owner token the daemon minted must answer a request it then reads, and a `default:` that logs, that answers 400 or that is the happy path says something a shared arm would take away.
   A server that is no fake GitHub keeps its body, whatever it mentions: the daemon's own API, the issue-sandbox API, a fake Dispatch, a fake secrets broker, a reverse proxy in front of another fake, and a real `git http-backend` CGI behind a TLS proxy.
@@ -87,6 +88,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `GitRepository` is a fake repository whose refs and commits are a real bare git repository's, for a test that reads with git what the code under test made on GitHub.
   Its `Handler` is one arm of the test's switch: it answers the read of the repository, the read and create of a branch, a merge of one branch into another (201 with a merge commit, 204 where the base holds the head, 409 on a conflict) and the compare of two commits (`ahead_by`, `behind_by`, and a `status` of `ahead`, `behind`, `identical` or `diverged`) as GitHub's REST does, and it answers false for any other request.
   `Commit` adds a commit on a branch, `Head` reads one, and `Dir` is the repository a test clones or fetches as its origin.
+  `TookThenLost` makes a write through a handler such as `Handler`, as GitHub takes it, and answers the caller 502 in place of GitHub's answer, for a test of a write whose answer was lost.
   `internal/githubtest/testdata/captured` holds GitHub's own answers to the create and read of a branch, to merges and to compares, and `TestTheFakeAnswersEachShapeAsGitHubAnswered` holds the fake to them.
 
 - Redelivery response-bound tests use one authenticated `githubtest.Webhook` per harness.
@@ -189,6 +191,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   It does not check what a command does with its arguments, its other exit codes or the shape of its tree, which each conversion's own tests hold, and it builds no binary: the caller hands it one.
 
 - A test that starts a host program such as bun, python3 or tmux by its own path, for a child under a HOME of its own or with none, takes that path from `packages/envoy/hosttool`'s `Path`, one body for both modules, as `clitest` is, before the test replaces its own HOME; a Bun test takes `hostTool`, as `docs/testing/bun-tests.md` says.
+  A test whose child finds the program by name on its PATH puts `hosttool`'s `LinkDir` on that PATH: a directory of its own holding one link, under the program's name, to the program `Path` names.
   A file that also compiles where `packages/envoy/hosttool` does not exist, as `composed_workflows_capture_test.go` does inside its pinned producer archive, asks `python3` for its own `sys.executable` instead.
 
 - A whole-daemon test that delivers an outbox reply uses the running daemon's configured handlers through `overrides.supervising`.

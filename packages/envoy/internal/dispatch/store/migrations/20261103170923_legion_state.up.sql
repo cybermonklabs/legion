@@ -36,8 +36,8 @@
 -- a `null` row for each field whose newest row holds a value and that a good read no longer
 -- carries, so a minute in which nothing moved writes nothing, and an issue that left the daemon's
 -- state reads as absent from the read it left at. The fields are an issue's `phase`, `slot`,
--- `waiting_on`, `tree` and `claim.<role>`, and the project's own `admission` and `settings`
--- (internal/dispatch/legion/state.go).
+-- `waiting_on`, `step_role`, `tree` and `claim.<role>`, and the project's own `admission` and
+-- `settings` (internal/dispatch/legion/state.go).
 --
 -- - issue_key is the daemon's own issue key and no foreign key: the daemon records issues of its
 --   project, and Dispatch records what the daemon says whether or not it holds that issue itself.
@@ -56,6 +56,7 @@
 -- identifier is the UTC moment this was written, as `migrationid` requires of every migration
 -- past the numbered series.
 -- replaces: 20261103170923_legion_state.up.sql sha256:e3c5f1a25cb12b2b5806bbfa45780156a3e95dcfc476f521ce267492aa7516e0
+-- replaces: 20261103170923_legion_state.up.sql sha256:2da432f9899adbf8357a63fca061ed7f44fef77fcc7cd161fb5367d48ef08019
 create table legion_settings (
   project text primary key references projects(key) on delete cascade,
   state_url text not null,
