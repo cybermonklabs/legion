@@ -53,7 +53,6 @@ go_library(
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/pgdsn",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_reearth_ygo//crdt",
         "@org_golang_x_sync//errgroup",
     ],
