@@ -14,7 +14,7 @@ import (
 )
 
 // supportedProfiles are the profiles a manifest may name, as `profiles` prints them.
-var supportedProfiles = []string{"kept-go-v9", "race-api-976", "same-suite-v1", "runs-recorded-v1", "ci-reading-v18", "ci-reading-v23"}
+var supportedProfiles = []string{"kept-go-v9", "race-api-976", "same-suite-v1", "runs-recorded-v1", "ci-reading-v18", "ci-reading-v23", "kept-bun-v1"}
 
 type readerPin struct {
 	Profile  string `json:"profile"`
@@ -44,6 +44,21 @@ var raceGroups []byte
 var racePins = []readerPin{
 	{Profile: "race-api-976", Version: "976cd88e15921d426577d38402f347fe4b63d36b", Filename: "go_legs.py", SHA256: "c85b13b768a97a2634e817ef8cfeeb39313595a164bc8a0f9180705fa8fbce25", Source: "https://github.com/cybermonklabs/legion/blob/976cd88e15921d426577d38402f347fe4b63d36b/.github/scripts/go_legs.py"},
 	{Profile: "race-api-976", Version: "976cd88e15921d426577d38402f347fe4b63d36b", Filename: "go_legs_groups.py", SHA256: "c84060a4658139cf49ccefb53c9da2e6f87acab82ea5062ec722c5d1915dcbb3", Source: "https://github.com/cybermonklabs/legion/blob/976cd88e15921d426577d38402f347fe4b63d36b/.github/scripts/go_legs_groups.py"},
+}
+
+//go:embed pinned/bun_test_reports.py
+var bunReports []byte
+
+//go:embed pinned/bun_test_record.py
+var bunRecord []byte
+
+// bunPins are the Bun reader and the record module it imports, in the order writeBunReader writes
+// bunReports and bunRecord. Each copy is the .github/scripts file of the same tree, not of a fixed
+// commit, so a command built from a commit runs that commit's reader;
+// TestBunReaderCopiesAreTheTreesScripts fails CI when a copy or its hash differs from its script.
+var bunPins = []readerPin{
+	{Profile: "kept-bun-v1", Version: "same-tree", Filename: "bun_test_reports.py", SHA256: "b193d678b4250d6c8e2d47b85e51671a696b539b6ecb9ce1387105ce13b5ae38", Source: ".github/scripts/bun_test_reports.py"},
+	{Profile: "kept-bun-v1", Version: "same-tree", Filename: "bun_test_record.py", SHA256: "2e00ade4cf4c525e081d4e1baa9b29b5f21849c7c5c334420c6686c17f6b11bf", Source: ".github/scripts/bun_test_record.py"},
 }
 
 // readerOptions are the fixed typed options of the kept comparator. Base and Head are the
@@ -156,6 +171,19 @@ func childEnv(extra ...string) []string {
 	return append(env, extra...)
 }
 
+// readerExit gives a reader's exit status and launch error from its run's error. A normal exit,
+// zero or not, is data; any other end is an error of running the label.
+func readerExit(ctx context.Context, err error, label string) (int, error) {
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return 0, nil
+	case errors.As(err, &exit) && exit.ExitCode() >= 0:
+		return exit.ExitCode(), nil
+	}
+	return -1, fmt.Errorf("run %s: %w", label, errors.Join(err, ctx.Err()))
+}
+
 // A normal reader exit is data, not a launch error: the comparator's exit 1 stays intact.
 func runPinnedReader(ctx context.Context, profile string, o readerOptions, scriptPath, outputDir string) (int, error) {
 	pin, ok := readerPins[profile]
@@ -197,15 +225,7 @@ func runPinnedReader(ctx context.Context, profile string, o readerOptions, scrip
 		cmd := exec.CommandContext(ctx, "python3", append([]string{"-I", scriptPath}, args...)...)
 		cmd.Dir, cmd.Stdout, cmd.Stderr = outputDir, out, stderr
 		cmd.Env = childEnv()
-		err = cmd.Run()
-		var exit *exec.ExitError
-		if err == nil {
-			status = 0
-		} else if errors.As(err, &exit) && exit.ExitCode() >= 0 {
-			status, err = exit.ExitCode(), nil
-		} else {
-			err = fmt.Errorf("run %s: %w", profile, errors.Join(err, ctx.Err()))
-		}
+		status, err = readerExit(ctx, cmd.Run(), profile)
 	}
 	return status, errors.Join(err, out.Close(), stderr.Close())
 }

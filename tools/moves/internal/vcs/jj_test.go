@@ -114,6 +114,43 @@ func parentsOf(t *testing.T, dir, revset string) string {
 	return testrepo.JJ(t, dir, "log", "--no-graph", "-r", revset, "-T", `parents.map(|c| c.commit_id()).join(" ")`)
 }
 
+func TestJJMissingOriginTargetSaysToFetch(t *testing.T) {
+	testrepo.RequireJJ(t)
+	testrepo.Isolate(t)
+	ctx := context.Background()
+	h := jjHistory(t, true)
+	origin := filepath.Join(t.TempDir(), "origin.git")
+	testrepo.Git(t, h.dir, "tag", "main", h.base)
+	testrepo.Git(t, h.dir, "update-ref", "refs/heads/release", h.upstream)
+	testrepo.Git(t, h.dir, "clone", "--quiet", "--bare", h.dir, origin)
+	testrepo.JJ(t, h.dir, "git", "remote", "add", "origin", origin)
+	if tag := testrepo.JJ(t, h.dir, "log", "--no-graph", "-r", `tags(exact:"main")`, "-T", "commit_id"); tag != h.base {
+		t.Fatalf("the same-name tag points to %q, want %s", tag, h.base)
+	}
+	co, err := vcs.Detect(ctx, h.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targets := []string{co.DefaultTarget(), `remote_bookmarks(exact:"release", exact:"origin")`}
+	for _, target := range targets {
+		_, _, err = co.Heads(ctx, target)
+		refusal := refusalOf(t, err, "unknown-target")
+		if want := "`jj -R " + vcs.ShellQuoted(co.Root()) + " git fetch`"; !strings.Contains(refusal.Next, want) {
+			t.Errorf("missing %s remedy %q does not tell the operator to run %s", target, refusal.Next, want)
+		}
+		if !strings.Contains(refusal.Reason, "names 0 commits") {
+			t.Errorf("missing %s refusal reports the wrong count: %s", target, refusal.Reason)
+		}
+	}
+	testrepo.JJ(t, h.dir, "git", "fetch")
+	for _, target := range targets {
+		head, upstream, err := co.Heads(ctx, target)
+		if err != nil || head != h.head || upstream != h.upstream {
+			t.Fatalf("after fetch, Heads(%s) = (%s, %s, %v), want (%s, %s, nil)", target, head, upstream, err, h.head, h.upstream)
+		}
+	}
+}
+
 func TestJJAdapter(t *testing.T) {
 	testrepo.RequireJJ(t)
 	testrepo.Isolate(t)
@@ -130,8 +167,8 @@ func TestJJAdapter(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if co.Root() != h.dir || co.DefaultTarget() != "main@origin" {
-					t.Fatalf("Root %s, DefaultTarget %s; want %s and main@origin", co.Root(), co.DefaultTarget(), h.dir)
+				if co.Root() != h.dir || co.DefaultTarget() != `remote_bookmarks(exact:"main", exact:"origin")` {
+					t.Fatalf("Root %s, DefaultTarget %s; want %s and origin's main branch", co.Root(), co.DefaultTarget(), h.dir)
 				}
 				if err := co.Refuse(ctx); err != nil {
 					t.Fatalf("Refuse on an empty working copy: %v", err)
