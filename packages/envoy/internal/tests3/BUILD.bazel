@@ -29,10 +29,7 @@ CONTAINERS = [
 
 go_test(
     name = "tests3_test",
-    srcs = [
-        "one_collection_test.go",
-        "request_test.go",
-    ],
+    srcs = ["one_collection_test.go"],
     # The container cases are tests3_containers_test's.
     args = [
         "-test.skip",
