@@ -51,9 +51,9 @@ type Kept[F any] struct {
 }
 
 // Core adapts one composed step's types and tables to the runner. The composed step needs the
-// apply's transaction: it reads and writes project-wide state (the obligation table) that the
-// per-subject state does not hold, under the project's lock, which the runner takes before the
-// subject's.
+// apply's transaction: it reads and writes state the per-subject state does not hold (the workflow
+// core's obligation table of the issue, and its project's outage row), under the lock
+// LockComposition takes, which the runner takes before the subject's.
 type Core[S, E, F any] interface {
 	// Name names the core in every row the runner keeps for it.
 	Name() string
@@ -61,14 +61,15 @@ type Core[S, E, F any] interface {
 	// time its source saw it, which At replaces and the runner stores beside the runner time
 	// (core_events.source_at).
 	At(e E, at core.Time) (E, core.Time)
-	// LockComposition takes, in tx, the lock of the project state subject's step shares, before the
-	// runner locks subject, and answers the project's last runner time.
+	// LockComposition takes, in tx, the lock of the composed state subject's step shares beyond the
+	// subject, before the runner locks subject, and answers that state's last runner time.
 	LockComposition(ctx context.Context, tx pgx.Tx, subject string) (core.Time, error)
 	// Load reads, in tx, the state of subject that e needs, from the core's own tables and kept. A
 	// subject the core holds is refused with a *HeldSubject, and what Load wrote of the hold stands.
 	Load(ctx context.Context, tx pgx.Tx, subject string, e E, kept Kept[F]) (S, error)
-	// ComposedStep is the composed step: it applies event to before in tx, after the project lock
-	// and the subject lock, and answers the next state and the effects the runner carries and keeps.
+	// ComposedStep is the composed step: it applies event to before in tx, after LockComposition's
+	// lock and the subject lock, and answers the next state and the effects the runner carries and
+	// keeps.
 	ComposedStep(ctx context.Context, tx pgx.Tx, subject string, before S, event E) (S, []F, error)
 	// SaveAt writes, in tx, the difference between was and next to the core's own tables, at the
 	// apply's runner time at.

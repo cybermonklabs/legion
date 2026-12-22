@@ -200,7 +200,7 @@ func (c Core) openedAs(ctx context.Context, tx pgx.Tx, issue record.Issue, gener
 	return nil
 }
 
-// startObligation is a start obligation the project's obligation table holds open for an issue (the
+// startObligation is a start obligation the issue's obligation table holds open for the issue (the
 // core's wait for an agent, kind start), with the generation of the issue that opened it
 // (core_live_obligations).
 type startObligation struct {

@@ -42,7 +42,7 @@ var errApplyInOutsideScope = errors.New("corerun: ApplyIn needs ctx to carry its
 
 // ApplyIn is Apply in tx, the transaction the caller holds open on ctx, for a caller that holds a
 // transaction but not the pool it was opened on, such as a fact's handler or its settle
-// (intake.Settler): it takes the project lock and the subject lock Apply takes, in tx, so two
+// (intake.Settler): it takes the composition's lock and the subject lock Apply takes, in tx, so two
 // applies of one subject serialize as Apply's do, and it applies e under key as Apply does, or
 // answers the result stored for key. It settles as Apply does (Core.SettleFact), in the caller's
 // fact where ctx holds one. A carrier of subject may apply to subject again in tx: the subject's

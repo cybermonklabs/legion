@@ -17,9 +17,10 @@
 // # The step
 //
 // Core.ComposedStep is the composed step. Its pure part (internal/core/daemon's StepWorkflow) has no
-// clock, database, network, random source or goroutine; the adapter reads and writes the project's
-// obligation table around it in the apply's transaction, under the project's lock
-// (Core.LockComposition). Every effect carries an id (core.EffectID) the step minted from its
+// clock, database, network, random source or goroutine; the adapter reads and writes the composed
+// state the step shares beyond its subject (the workflow core's obligation table of the issue, and
+// its project's outage row) around it in the apply's transaction, under the lock
+// Core.LockComposition takes. Every effect carries an id (core.EffectID) the step minted from its
 // state. The runner reads the rest of an effect through Core.Effect: whether it is carried in the
 // apply's transaction, whether it is kept until an event naming its id is applied, and the kept
 // effect it settles, if any.
