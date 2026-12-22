@@ -57,8 +57,8 @@ const HoldForChildren HoldReason = "children"
 
 // HoldPlanSinks is the hold of an issue whose change has not merged (ChangeMerged) and whose plan
 // of its generation is two or more tasks with every stored needs array empty (NeedsUnrecorded),
-// with no one task that merges (SinksHold, MergingTaskOf: not one standing at its merge with every
-// other done). No writer of this release stores such a plan, since intake holds a plan of two or
+// with no one task that takes the issue's merge (SinksHold, HeldPlanTakesMerge: not one standing at
+// its merge with every other done). No writer of this release stores such a plan, since intake holds a plan of two or
 // more tasks to one task that no task needs (plan.Supported), so this release holds it. Every task
 // of such a plan is needed by no task, and this release takes an issue's merge only from the one
 // such task, so its work would end done with no merge, or each task passed with no merge to wait
@@ -129,20 +129,38 @@ func (p *StoredPlan) NeedsUnrecorded() bool {
 // SinksHold says whether issue, whose plan in force at its generation is stored, is held for that
 // plan's unrecorded needs (HoldPlanSinks), and answers the plan's tasks, each needed by no task: a
 // plan of two or more tasks with every stored needs array empty (StoredPlan.NeedsUnrecorded) with
-// no one task that merges (StoredPlan.MergingTask), of an issue whose change has not merged
-// (ChangeMerged), at merging included (LEGION's ruling of 2026-12-20). A plan whose needs are
+// no one task that takes the issue's merge (HeldPlanTakesMerge), of an issue whose change has not
+// merged (ChangeMerged), at merging included (LEGION's ruling of 2026-12-20). A plan whose needs are
 // recorded is never held, whatever number of its tasks no task needs. Such a plan of which one task
-// stands at its merge and every other is done gives that one the issue's merge (MergingTaskOf), so
-// its issue is not held and a merged pull request of it moves the issue on; an issue in verifying
-// or at done is left as it stands.
+// stands at its merge and every other is done gives that one the issue's merge, so its issue is not
+// held and a merged pull request of it moves the issue on; an issue in verifying or at done is left
+// as it stands.
 func SinksHold(issue Issue, stored *StoredPlan) ([]string, bool) {
-	if stored == nil || ChangeMerged(issue) || !stored.NeedsUnrecorded() {
-		return nil, false
-	}
-	if _, merges := stored.MergingTask(); merges {
+	if stored == nil || ChangeMerged(issue) || !stored.NeedsUnrecorded() ||
+		HeldPlanTakesMerge(stored.Tasks, func(task PlanTask) (TaskPlace, TaskState) { return task.Place, task.State }) {
 		return nil, false
 	}
 	return stored.Sinks(), true
+}
+
+// HeldPlanTakesMerge says whether tasks, the tasks of a plan whose needs were not recorded
+// (StoredPlan.NeedsUnrecorded), each needed by no task, give the issue's merge to one of them, where
+// stands says where a task stands and in what state: one stands at its merge, running, held or done
+// there, and every other is done or left, so its merge is under way or taken and nothing else of
+// the plan will merge. It is the one rule of that exception to the hold (SinksHold, and the
+// workflow's sinksHeld over its walks).
+func HeldPlanTakesMerge[T any](tasks []T, stands func(T) (TaskPlace, TaskState)) bool {
+	atMerge := 0
+	for _, task := range tasks {
+		place, state := stands(task)
+		switch {
+		case place.Kind == PlaceMerge:
+			atMerge++
+		case state != TaskDone && state != TaskLeft:
+			return false
+		}
+	}
+	return atMerge == 1
 }
 
 // PlanSinksWords is what the hold of issue for the unrecorded needs of stored, its plan, says
@@ -293,11 +311,10 @@ func HeldTasks(issue Issue, stored *StoredPlan) []HeldTask {
 	if stored == nil {
 		return nil
 	}
-	merging, _ := stored.MergingTask()
 	var held []HeldTask
 	for _, task := range stored.Tasks {
 		steps := stored.Steps[task.Task]
-		at, hold := StandingOfTask(issue, task, Line(steps, task.Task == merging))
+		at, hold := StandingOfTask(issue, task, Line(steps, stored.MergesTask(task.Task)))
 		if at != phase.Held || hold == nil {
 			continue
 		}
