@@ -565,9 +565,17 @@ func revokeUnkeptGitHubToken(ctx context.Context, client *githuboauth.Client, to
 // and the verified browser principal the request's own credential names for that person
 // (identity.PrincipalIdentity's Principal, which signs nobody in again); an identity that names no
 // principal (a header identity, a server nobody signs in to) answers its person, or its refusal,
-// and none. The sign-in is a span of the request's authentication time (api.TimeSignIn), which
+// and none. A GitHub link write answers what resolveWriteMountPrincipal resolved before its
+// attempts. The sign-in is a span of the request's authentication time (api.TimeSignIn), which
 // the mount's Background.TimeAuth observes, as r.login's is.
 func (r *router) browserPrincipal(req *http.Request) (string, auth.Principal, bool, error) {
+	if resolved, ok := req.Context().Value(browserPrincipalKey{}).(resolvedBrowserPrincipal); ok {
+		return resolved.email, resolved.principal, resolved.verified, resolved.err
+	}
+	return r.readBrowserPrincipal(req)
+}
+
+func (r *router) readBrowserPrincipal(req *http.Request) (string, auth.Principal, bool, error) {
 	email, err := api.TimeSignIn(r.ctx.Identity, req)
 	if err != nil {
 		return "", auth.Principal{}, false, err
@@ -581,6 +589,33 @@ func (r *router) browserPrincipal(req *http.Request) (string, auth.Principal, bo
 		return "", auth.Principal{}, false, err
 	}
 	return email, principal, found, nil
+}
+
+type browserPrincipalKey struct{}
+
+// resolvedBrowserPrincipal is browserPrincipal's answer, refusal included, as
+// resolveWriteMountPrincipal resolved it.
+type resolvedBrowserPrincipal struct {
+	email     string
+	principal auth.Principal
+	verified  bool
+	err       error
+}
+
+// resolveWriteMountPrincipal resolves the browser principal once, before a write's attempts, as
+// resolveWriteMountLogin resolves a login: an issuer refresh or discovery that Login makes belongs
+// to the request's identity, not to the link work that might run again. It writes nothing; the
+// handler answers the principal or its refusal where it reads it. A request that carries a machine
+// credential resolves nothing here, since its handler refuses it before it reads a principal.
+func (r *router) resolveWriteMountPrincipal(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		if strings.TrimSpace(req.Header.Get("Authorization")) == "" {
+			var resolved resolvedBrowserPrincipal
+			resolved.email, resolved.principal, resolved.verified, resolved.err = r.readBrowserPrincipal(req)
+			req = req.WithContext(context.WithValue(req.Context(), browserPrincipalKey{}, resolved))
+		}
+		next(w, req)
+	}
 }
 
 // sourceGeneration is the session generation of req's session cookie under a cookie identity, and

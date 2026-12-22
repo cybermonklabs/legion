@@ -90,6 +90,11 @@ var envoySupportList = []supportListEntry{
 	},
 	{
 		kind:   entryTestSupport,
+		entry:  "internal/dispatch/store/internal/txsample",
+		reason: "The class census's lock sampler, which only storetest's census runs.",
+	},
+	{
+		kind:   entryTestSupport,
 		entry:  "internal/dispatch/text/fencecases",
 		reason: "The fence table's row schema and decoder that the tests of text, pmdoc and refs share; no production code imports it.",
 	},

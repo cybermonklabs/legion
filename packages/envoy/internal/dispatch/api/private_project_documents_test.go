@@ -229,7 +229,7 @@ func (rig *privateDocumentRig) documentCheckFaults(t *testing.T, routes []apiRou
 		}
 		wildcard := targetWildcard(route)
 		ran, seen, read := 0, "", ""
-		route.Handler = func(w http.ResponseWriter, r *http.Request) {
+		route.replaceHandler(func(w http.ResponseWriter, r *http.Request) {
 			ran++
 			seen = r.PathValue(wildcard)
 			if wildcard == "id" {
@@ -243,7 +243,7 @@ func (rig *privateDocumentRig) documentCheckFaults(t *testing.T, routes []apiRou
 				}
 			}
 			w.WriteHeader(http.StatusNoContent)
-		}
+		})
 		mux := http.NewServeMux()
 		mux.Handle(name, serve(route))
 		send := func(place documentPlace, login string) {
@@ -311,7 +311,7 @@ func TestEveryRouteThatNamesADocumentHoldsItToItsProject(t *testing.T) {
 	t.Logf("walked %d routes that name a document: %s", len(walked), strings.Join(walked, ", "))
 
 	t.Run("control: a chain without the check hands the handler the private document on every route", func(t *testing.T) {
-		bare, bareWalked := rig.documentCheckFaults(t, table, func(route apiRoute) http.Handler { return route.Handler })
+		bare, bareWalked := rig.documentCheckFaults(t, table, func(route apiRoute) http.Handler { return route.handler() })
 		hidden := 0
 		for _, fault := range bare {
 			if strings.Contains(fault, "the unlisted person's request for the private project's document ran the handler 1 times with") {

@@ -775,3 +775,7 @@ var _ = AddDelegationComputationRows(map[string]bool{
 	"POST /api/v1/delivery-rank":                true,
 	"POST /api/v2/delivery-rank":                true,
 })
+
+var _ = AddRecoveryRoutes(map[string]bool{
+	"PATCH /api/v2/issues/{key}": true,
+})

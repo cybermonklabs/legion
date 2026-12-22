@@ -1532,7 +1532,7 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 		}
 		return tx, nil
 	}
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -3628,16 +3628,15 @@ func meaningStatementAtACut(parameters searchParameters, filled bool) (statement
 // the failure is logged rather than swallowed: a progress row this process cannot read is a fact
 // about the deployment, not about this request.
 //
-// The read runs inside a savepoint of its own (embeddingProjectKeysFilledSavepoint) because a
-// failure the server raises aborts the transaction it is raised in, and that is the
-// transaction the meaning statement is about to run on: without the savepoint the promise
-// above is not kept, and the search answers 500 rather than the joined statement's page. Both
-// failures were measured that way at this change's head (INFRA-988) - the progress table
-// missing, and a value this process cannot scan, whose first search on each pooled connection
-// met `cached plan must not change result type` (SQLSTATE 0A000), which pgx does not retry
-// inside a transaction. Rolling back to the savepoint leaves the transaction exactly as it was,
-// and releasing it then hands the caller the transaction itself, not a subtransaction of it
-// (endEmbeddingProjectKeysFilledRead).
+// The read runs inside a savepoint of its own because a failure the server raises aborts the
+// transaction it is raised in, and that is the transaction the meaning statement is about to run
+// on: without the savepoint the promise above is not kept, and the search answers 500 rather than
+// the joined statement's page. Both failures were measured that way at this change's head
+// (INFRA-988) - the progress table missing, and a value this process cannot scan, whose first
+// search on each pooled connection met `cached plan must not change result type` (SQLSTATE
+// 0A000), which pgx does not retry inside a transaction. Rolling back to the savepoint leaves the
+// transaction exactly as it was, and releasing it then hands the caller the transaction itself,
+// not a subtransaction of it (endEmbeddingProjectKeysFilledRead).
 //
 // That holds only where the statements that make and end the savepoint succeed. The SAVEPOINT,
 // the ROLLBACK TO and the RELEASE run under the transaction's statement_timeout like its other
@@ -3668,8 +3667,8 @@ func meaningStatementAtACut(parameters searchParameters, filled bool) (statement
 // the transaction the meaning statement then runs on.
 //
 // What it costs is three round trips on a connection the caller already holds - the savepoint,
-// the lock bound, and the rollback to the savepoint sent together with its release, which go
-// apart at a cut for a fourth (endEmbeddingProjectKeysFilledRead) - for every search that reads
+// the lock bound, and the rollback to the savepoint sent together with its release
+// (endEmbeddingProjectKeysFilledRead) - for every search that reads
 // it: a project-scoped meaning search narrowing by none of q's filters, a project-scoped meaning
 // search at a cut, filtered or not (meaningStatementAtACut), and the related-item check of one
 // project, which narrows by none of them ever (relatedMeaningSearch). The other way out was to
@@ -3680,20 +3679,21 @@ func meaningStatementAtACut(parameters searchParameters, filled bool) (statement
 // on the transaction they pass in (runMeaningSearch, relatedMeaningSearch), rather than in two
 // places that could drift apart.
 func (s *server) embeddingProjectKeysFilled(ctx context.Context, tx pgx.Tx) (bool, error) {
-	if _, err := tx.Exec(ctx, embeddingProjectKeysFilledSavepoint); err != nil {
+	read, err := tx.Begin(ctx)
+	if err != nil {
 		return false, err
 	}
 	// Inside the savepoint, so the rollback to it below restores whatever the transaction had: a
 	// `set local` is undone by a rollback to the savepoint it was made in, exactly as the read's
 	// own failure is.
 	var done bool
-	_, err := tx.Exec(ctx, embeddingProjectKeysFilledLockWait)
+	_, err = read.Exec(ctx, embeddingProjectKeysFilledLockWait)
 	if err == nil {
-		err = tx.QueryRow(ctx, embeddingProjectKeysFilledQuery).Scan(&done)
+		err = read.QueryRow(ctx, embeddingProjectKeysFilledQuery).Scan(&done)
 	}
 	// Ended whether the read answered or failed: it wrote nothing either way, and the rollback
 	// is what hands the transaction back usable when it failed.
-	if endErr := endEmbeddingProjectKeysFilledRead(ctx, tx); endErr != nil {
+	if endErr := endEmbeddingProjectKeysFilledRead(ctx, read); endErr != nil {
 		// The end's error leads: a caller classifies the first *pgconn.PgError of the join
 		// (searchStatementEnded), and the read's own failure ahead of it - its lock bound's
 		// 55P03, say - would hide the bound that ended the end.
@@ -3710,45 +3710,16 @@ func (s *server) embeddingProjectKeysFilled(ctx context.Context, tx pgx.Tx) (boo
 // endEmbeddingProjectKeysFilledRead ends the progress read's savepoint on every path the read
 // takes: it rolls back to the savepoint, which undoes the read's lock bound and, where the read
 // failed, the failure, and then releases it, so what the caller runs next - a search's keyword
-// read and its meaning statement - runs in the transaction itself. A savepoint only rolled back
-// to stays open, and every statement after it runs in a subtransaction, in which Postgres refuses
-// pg_export_snapshot (SQLSTATE 25001). pgx's nested transaction ends a savepoint one way and not
-// both: its Rollback sends ROLLBACK TO SAVEPOINT alone, and its Commit RELEASE SAVEPOINT alone,
-// which keeps the `set local` lock bound for the statements after the read and which Postgres
-// refuses once the read has failed (SQLSTATE 25P02). So the savepoint is one this read names.
-//
-// It sends the two in one Exec: they carry no argument, so pgx sends them as one list over the
-// simple protocol, as beginSearchScan sends its settings. A transaction at a cut runs through
-// the store's cutTx, which binds each statement to the cut and refuses a list (asof.Bind, a
-// *asof.RefusedError) before it sends anything, so there the two go in an Exec each. The refusal
-// is the transaction's own answer, not ctx's: whether the end runs one Exec or two follows the
-// transaction the read ran in, so a caller that opened the transaction under one context and
-// passed another here cannot send a cutTx a list it refuses. It answers any other error, from the
-// list or from either statement sent alone, and sends nothing after it: the savepoint did not
-// end, and embeddingProjectKeysFilled hands that error to its caller, which ends its search with
-// it.
-func endEmbeddingProjectKeysFilledRead(ctx context.Context, tx pgx.Tx) error {
-	var refused *asof.RefusedError
-	if _, err := tx.Exec(ctx, embeddingProjectKeysFilledUndo+"; "+embeddingProjectKeysFilledRelease); !errors.As(err, &refused) {
-		return err
-	}
-	if _, err := tx.Exec(ctx, embeddingProjectKeysFilledUndo); err != nil {
-		return err
-	}
-	_, err := tx.Exec(ctx, embeddingProjectKeysFilledRelease)
-	return err
+// read and its meaning statement - runs in the transaction itself (store.RollbackAndRelease). A
+// savepoint only rolled back to stays open, and every statement after it runs in a
+// subtransaction, in which Postgres refuses pg_export_snapshot (SQLSTATE 25001); a savepoint only
+// released keeps the `set local` lock bound for the statements after the read, and Postgres
+// refuses the release once the read has failed (SQLSTATE 25P02). It answers the end's error, and
+// then the savepoint did not end: embeddingProjectKeysFilled hands that error to its caller, which
+// ends its search with it.
+func endEmbeddingProjectKeysFilledRead(ctx context.Context, read pgx.Tx) error {
+	return store.RollbackAndRelease(ctx, read)
 }
-
-// embeddingProjectKeysFilledSavepoint opens the savepoint the progress read runs in
-// (embeddingProjectKeysFilled), and embeddingProjectKeysFilledUndo and
-// embeddingProjectKeysFilledRelease end it (endEmbeddingProjectKeysFilledRead). Postgres takes a
-// savepoint's name to mean the latest savepoint of that name, so a caller's own of the same name
-// is not the one these end.
-const (
-	embeddingProjectKeysFilledSavepoint = `savepoint embedding_project_keys_filled`
-	embeddingProjectKeysFilledUndo      = `rollback to savepoint embedding_project_keys_filled`
-	embeddingProjectKeysFilledRelease   = `release savepoint embedding_project_keys_filled`
-)
 
 // embeddingProjectKeysFilledLockWait bounds the progress read's wait for the one lock it can
 // queue behind, set inside the savepoint that read runs in (embeddingProjectKeysFilled). 200 ms

@@ -15,8 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-// browserWrites is every route the server mounts beside the API's table that serves a write, and
-// why it takes no Idempotency-Key: each is the browser's, and no agent client calls it.
+// browserWrites is every route the server mounts beside the API's table that serves a write,
+// and why it takes no Idempotency-Key.
 var browserWrites = map[string]string{
 	"POST /auth/logout":          "the sign-out resolves its caller and refuses one it cannot, and a second run revokes nothing more",
 	"POST /auth/github/start":    "the GitHub link start refuses a machine credential, sets the browser's signed flow cookie and records a pending flow under a fresh nonce; a repeat starts another flow and replaces none",

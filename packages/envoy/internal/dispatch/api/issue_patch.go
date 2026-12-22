@@ -194,7 +194,8 @@ type issueWriteCallStep struct {
 	// claim is the request key's claim of a keyed status change, nil for a call with no key and
 	// for a step of the repair: a step that writes adds its entry to the call's recovery point
 	// under it (queueStatusChangeStep).
-	claim *requestKeyClaim
+	claim    *requestKeyClaim
+	recovery recoveryHandle[statusChangeRecovery]
 	// leaves reports, from the issue as the step reads it under its owner lock, that the step
 	// leaves the issue as it stands: the step writes no row, no event and no comment, and rolls
 	// its transaction back. It is nil for a step that always writes: the named issue's own.
@@ -1368,7 +1369,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 				entries = movedAbove.appendEntries(entries, call.writer.callerProject, func(key string) int {
 					return appendedIssueLastSeq(key, appended)
 				})
-				return queueStatusChangeStep(b, step, entries, moved, namedLastSeq, holdsNamed, closedAsks, &namedEvents)
+				return queueStatusChangeStep(step.recovery, b, step, entries, moved, namedLastSeq, holdsNamed, closedAsks, &namedEvents)
 			}); err != nil {
 				return issueWriteResult{}, err
 			}

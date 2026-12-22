@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -225,6 +226,7 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	store.AttemptFrom(r.Context()).RecordLaunch("detached work")
 	s.detached.Go(func() { s.startGoingRun(answering, origin, request, caller) })
 	// The answer is a copy the run does not read, so shaping it races nothing. It reads the words
 	// where they stand, as a write's own answer does, before the write stores their tree behind its

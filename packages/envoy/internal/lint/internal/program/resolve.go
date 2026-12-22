@@ -15,9 +15,10 @@ import (
 // Program is the merged program of a closure: every function its summaries keep, each call
 // resolved the same way for every rule. A call names what the type checker
 // says it names: a function or method; an interface method, which reaches the method of every
-// type of the closure that implements its interface; or the literal it calls in place. A call
-// through a variable or a field reaches every function the closure stores in it, and a function
-// passed as an argument is passed on to the rule, which decides whether the callee runs it.
+// type of the closure that implements the interface the call is made through (Interface); or the
+// literal it calls in place. A call through a variable or a field reaches every function the
+// closure stores in it, and a function passed as an argument is passed on to the rule, which
+// decides whether the callee runs it.
 type Program struct {
 	// Packages is each package of the closure, sorted by path.
 	Packages []*Package
@@ -251,11 +252,23 @@ func (p *Program) Func(path, name string) *Func {
 	return p.byRef[Ref{Path: path, Name: name}]
 }
 
-// Handler is the function that serves declaration, a route of api's table, by the full name the
-// route reader gives its handler, a method of the package (types.Func.FullName:
-// "(*<path>.server).<name>"); nil where the reader could not read the handler or the closure keeps
-// no such function.
+// Handler is the function that serves declaration, a route of api's table: the function literal
+// at its HandlerAt, or the method of the package its Handler names by its full name
+// (types.Func.FullName: "(*<path>.server).<name>"); nil where the reader could not read the
+// handler or the closure keeps no such function.
 func (p *Program) Handler(declaration *routes.Declaration) *Func {
+	if declaration.HandlerAt != (report.Site{}) {
+		api := p.Package(routes.APIPackage)
+		if api == nil {
+			return nil
+		}
+		for _, fn := range p.nodes[api] {
+			if fn.Function.Name == "" && api.Site(fn.Function.At) == declaration.HandlerAt {
+				return fn
+			}
+		}
+		return nil
+	}
 	full := declaration.Handler
 	recv, method, ok := strings.Cut(strings.TrimPrefix(full, "("), ").")
 	if !ok || !strings.HasPrefix(full, "(") {

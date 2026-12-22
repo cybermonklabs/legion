@@ -503,7 +503,7 @@ func (s *server) runRelatedCheck(
 	stagesStarted := clk.Now()
 	pick := &relatedPick{ready: make(chan struct{})}
 	keyword := make(chan relatedStage, 1)
-	s.goReadWorker(func() {
+	s.goReadWorker(keywordCtx, func() {
 		pick.terms, pick.err = s.pickRelatedTerms(keywordCtx, s.deps.Store.Pool, project, input.text, input.title, exclusion, probeUnknownTerms)
 		close(pick.ready)
 		stage := relatedStage{err: pick.err}
@@ -573,7 +573,7 @@ func (s *server) runRelatedCheck(
 		// relatedMeaningStage hands the leg's answer over on the stage it answers
 		// (relatedStage.cross), and the leg runs on until the check's wait for it is over.
 		meaning = make(chan relatedStage, 1)
-		s.goReadWorker(func() {
+		s.goReadWorker(meaningRead, func() {
 			stage := s.relatedMeaningStage(meaningRead, crossRead, project, input.text, viewer, pick, excluded, input.trees)
 			stage.took = clk.Now().Sub(stagesStarted)
 			meaning <- stage
@@ -736,7 +736,7 @@ func (s *server) relatedMeaningStage(
 		// its wait for the leg is over: an overrunning query then gives its pool connection
 		// back at the grace rather than at the meaning deadline.
 		cross = make(chan []displaymodel.SearchResult, 1)
-		s.goReadWorker(func() {
+		s.goReadWorker(crossRead, func() {
 			results, err := s.relatedOtherProjects(crossRead, vector, project, s.deps.Embedder.Identity(), viewer)
 			if err != nil {
 				s.log().Warn("dispatch: the related-item check offers no answered question of another project",
@@ -1229,7 +1229,7 @@ func (s *server) recordRelatedChecks(ctx context.Context, rows ...relatedCheckRe
 	if err == nil {
 		return
 	}
-	s.retryRecord(err, func(ctx context.Context) error { return s.insertRelatedChecks(ctx, inserts) },
+	s.retryRecord(ctx, err, func(ctx context.Context) error { return s.insertRelatedChecks(ctx, inserts) },
 		"dispatch: related-item check not recorded", "rows", len(inserts))
 }
 
@@ -1246,7 +1246,7 @@ func (s *server) recordRelatedChecks(ctx context.Context, rows ...relatedCheckRe
 // write must be one that can run twice: pgx cancels a statement whose context ends only by a
 // cancel request it sends afterwards, and a lock released before that request arrives lets the
 // first attempt's statement land after all.
-func (s *server) retryRecord(err error, write func(context.Context) error, message string, attrs ...any) {
+func (s *server) retryRecord(ctx context.Context, err error, write func(context.Context) error, message string, attrs ...any) {
 	logged := func(err error) []any { return append(slices.Clip(attrs), "error", err) }
 	if !relatedRecordRetryable(err) {
 		s.log().Warn(message, logged(err)...)
@@ -1257,6 +1257,7 @@ func (s *server) retryRecord(err error, write func(context.Context) error, messa
 		s.log().Warn(message+": too many records are already being retried", logged(err)...)
 		return
 	}
+	store.AttemptFrom(ctx).RecordLaunch("detached work")
 	s.detached.Go(func() {
 		defer s.relatedRecordRetrying.Add(-1)
 		ctx, cancel := s.clock().WithTimeout(s.lifetime, relatedRecordRetryTimeout)
@@ -1270,12 +1271,10 @@ func (s *server) retryRecord(err error, write func(context.Context) error, messa
 // insertRelatedChecks writes inserts' related_checks rows in a transaction of its own, in one
 // round trip between its BEGIN and its COMMIT. A batch is built for each attempt: pgx keeps what it
 // learned of a statement on the batch's queued queries, which belongs to the connection that sent
-// it. The rows are no write of the request that ran the check: they record a write that has
-// already committed and marked its key, so they are made outside its transaction, under a context
-// with the request's commit step taken off (store.WithoutBeforeCommit), so that the record never
-// marks the request's Idempotency-Key, and a failure is only logged.
+// it. The rows are a check's record and run on the request's own context, so they commit under
+// its attempt and its key's commit step; a failure is only logged.
 func (s *server) insertRelatedChecks(ctx context.Context, inserts [][]any) error {
-	tx, err := s.deps.Store.Pool.Begin(store.WithoutBeforeCommit(ctx))
+	tx, err := s.deps.Store.Pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin the related_checks rows: %w", err)
 	}

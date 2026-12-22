@@ -90,10 +90,10 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 		cut := asof.CutAt(databaseClock(t, rig.database).Add(-time.Hour))
 		ran := 0
 		route := unmarked[at]
-		route.Handler = func(w http.ResponseWriter, _ *http.Request) {
+		route.replaceHandler(func(w http.ResponseWriter, _ *http.Request) {
 			ran++
 			w.WriteHeader(http.StatusNoContent)
-		}
+		})
 		handler := rig.served.routeHandler(route)
 		for _, row := range []struct {
 			name, code string
@@ -346,12 +346,12 @@ func assertIntrospectionAdmits(t *testing.T, served *server, route apiRoute, req
 	t.Helper()
 	name := route.Method + " " + route.Pattern
 	recorder := &cutRecorder{}
-	route.Handler = recorder.handler
+	route.replaceHandler(recorder.handler)
 	var handler http.HandlerFunc
 	if route.Method == http.MethodPost {
 		// This future route still has the normal POST keyed-write and person checks after the gate.
 		// Run the outer layers in their order, stopping at this gate rather than those checks.
-		admitted := served.refuseLimitedToken(route, route.Handler)
+		admitted := served.refuseLimitedToken(route, route.handler())
 		outer := served.decideBrokerToken(routeContext(served.drainBeforeAnswer(route, varyOnDisplayTrees(admitted))))
 		handler = withMountedRoute(route, loneCRWarner{callers: &served.loneCRCallers, clock: served.clock()}, accesslog.HandlerFuncOn(route.Pattern, compressAnswers(outer), served.clock(), served.deps.Logger))
 	} else {

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -111,13 +112,9 @@ func (e *Evaluator) decide(ctx context.Context, lease *pgxpool.Conn, repo, input
 		}
 		numbers[i], heads[i], verdicts[i], holders[i], mergeables[i] = int32(d.number), d.head, d.verdict, string(encoded), d.mergeable
 	}
-	tx, err := lease.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if len(ids) > 0 {
-		if _, err := tx.Exec(ctx, `with d as (select * from unnest($2::int[], $3::text[], $4::text[], $5::text[]) as d (number, verdict, holders, mergeable))
+	return inBulkLeaseTx(ctx, lease, func(ctx context.Context, tx pgx.Tx) error {
+		if len(ids) > 0 {
+			if _, err := tx.Exec(ctx, `with d as (select * from unnest($2::int[], $3::text[], $4::text[], $5::text[]) as d (number, verdict, holders, mergeable))
 			update merge_window_events e set decided_at = $6, verdict = coalesce(d.verdict, ''),
 				changed = coalesce(nullif(d.verdict, ''), 'free') <> coalesce(p.verdict, 'free'),
 				holders = coalesce(d.holders::jsonb, '[]'::jsonb), mergeable = coalesce(d.mergeable, '')
@@ -125,39 +122,37 @@ func (e *Evaluator) decide(ctx context.Context, lease *pgxpool.Conn, repo, input
 			left join d on d.number = x.number
 			left join merge_window_decisions p on p.repo = x.repo and p.number = x.number
 			where e.id = x.id and x.repo = $1 and x.id = any($7::bigint[]) and x.decided_at is null`,
-			repo, numbers, verdicts, holders, mergeables, now, ids); err != nil {
+				repo, numbers, verdicts, holders, mergeables, now, ids); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx, `delete from merge_window_decisions where repo = $1 and not (number = any($2::int[]))`, repo, numbers); err != nil {
 			return err
 		}
-	}
-	if _, err := tx.Exec(ctx, `delete from merge_window_decisions where repo = $1 and not (number = any($2::int[]))`, repo, numbers); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `insert into merge_window_decisions (repo, number, head, verdict, holders, mergeable)
+		if _, err := tx.Exec(ctx, `insert into merge_window_decisions (repo, number, head, verdict, holders, mergeable)
 		select $1, d.number, d.head, d.verdict, d.holders::jsonb, d.mergeable
 		from unnest($2::int[], $3::text[], $4::text[], $5::text[], $6::text[]) as d (number, head, verdict, holders, mergeable)
 		on conflict (repo, number) do update set head = excluded.head, verdict = excluded.verdict, holders = excluded.holders, mergeable = excluded.mergeable
 		where (merge_window_decisions.head, merge_window_decisions.verdict, merge_window_decisions.holders, merge_window_decisions.mergeable)
 			is distinct from (excluded.head, excluded.verdict, excluded.holders, excluded.mergeable)`,
-		repo, numbers, heads, verdicts, holders, mergeables); err != nil {
+			repo, numbers, heads, verdicts, holders, mergeables); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `insert into merge_window_decision_inputs (repo, input, decided_at) values ($1, $2, $3)
+		on conflict (repo) do update set input = excluded.input, decided_at = excluded.decided_at`, repo, input, now)
 		return err
-	}
-	if _, err := tx.Exec(ctx, `insert into merge_window_decision_inputs (repo, input, decided_at) values ($1, $2, $3)
-		on conflict (repo) do update set input = excluded.input, decided_at = excluded.decided_at`, repo, input, now); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	})
 }
 
 // fillDecided fills the journal rows ids of repo at now from the decisions the last judged pass
 // recorded, which classify found are of the input this pass read: the input did not change, so
 // those verdicts stand, and no row's verdict changed.
 func (e *Evaluator) fillDecided(ctx context.Context, lease *pgxpool.Conn, repo string, ids []int64, now time.Time) error {
-	_, err := lease.Exec(ctx, `update merge_window_events e set decided_at = $3, verdict = coalesce(d.verdict, ''), changed = false,
+	return execBulkLeaseWrite(ctx, lease, `update merge_window_events e set decided_at = $3, verdict = coalesce(d.verdict, ''), changed = false,
 			holders = coalesce(d.holders, '[]'::jsonb), mergeable = coalesce(d.mergeable, '')
 		from merge_window_events x
 		left join merge_window_decisions d on d.repo = x.repo and d.number = x.number
 		where e.id = x.id and x.repo = $1 and x.id = any($2::bigint[]) and x.decided_at is null`, repo, ids, now)
-	return err
 }
 
 // RunJournalPrune runs PruneJournal at once and then every PassInterval until ctx ends. Every

@@ -452,3 +452,11 @@ var _ = AddDelegationOperationRows(map[string]bool{
 	"POST /api/v2/messages/{id}/replies":   true,
 	"PUT /api/v2/comments/{id}/state":      true,
 })
+
+var _ = AddRecoveryRoutes(map[string]bool{
+	"POST /api/v2/agents/{session_id}/messages": false,
+	"POST /api/v2/artifacts/{id}/comments":      false,
+	"POST /api/v2/broadcasts":                   false,
+	"POST /api/v2/issues/{key}/comments":        false,
+	"POST /api/v2/issues/{key}/messages":        false,
+})

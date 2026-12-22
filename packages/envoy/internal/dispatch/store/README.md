@@ -224,6 +224,54 @@ Get the column on that list before the release reaches production, since a deplo
 
 See [migration `20261130131125`](migrations/20261130131125_pull_request_texts.up.sql) for the database encoding and collation requirements.
 
+**The transaction's statement class comes from its SQL text.**
+`ClassOf` uses the same tokenizer as past-time reads, without sending anything to PostgreSQL.
+The `BEGIN ATOMIC … END` body of `CREATE FUNCTION` or `CREATE PROCEDURE` stays inside one schema write, and transaction-control SQL after that definition is refused.
+A write confined to `request_keys`, `request_key_steps` and `doc_conditional_edit_queue` is bookkeeping unless it calls a writing function.
+After editing a migration that creates, replaces or drops a SQL function, run `go generate ./internal/dispatch/store` from `packages/envoy` and include the generated file.
+The generated list uses the migrations' apply order and treats a call as writing if any overload writes; in a PL/pgSQL body it reads each command, a string run by `EXECUTE` and a cursor's query (after `OPEN <cursor> FOR`, or in a bound cursor's declaration) included, and a row lock's `FOR UPDATE` starts none.
+A trigger on one of those three tables runs only a function that the migrations define and that does not write (a built-in or an extension's function counts as writing), and no other table's foreign key to them writes on their update or delete, so a bookkeeping write changes no other table.
+
+`Pool.Begin`, `Pool.BeginTx` and `BeginOn` return the same `pgx.Tx` wrapper.
+It records writes in the active savepoint, keeps them on release, and drops them on rollback.
+`WithBeforeCommit` appends a step; the steps run in order only when a recorded Write or Copy survives rollback.
+A step's context carries the transaction's own attempt (`AttemptFrom`), the one of the context it began on, whatever context its commit is given.
+The request-key mark checks for a transaction ID in its update and shares that answer with `Commit` (`RecordTransactionWrote`), which uses it in place of the recorded writes.
+`Pool.Snapshot` and `SnapshotOn` open repeatable-read, read-only transactions that refuse non-read statements and transaction-mode changes before sending them.
+The transaction refuses raw connection and prepared-statement access, rewritten SQL arguments, and transaction-control SQL; use its methods to begin, commit and roll back.
+`RollbackAndRelease` ends a savepoint both ways in one round trip, rolling back to it and releasing it, so the transaction is usable again outside it, also after a statement in it failed; a savepoint's own `Rollback` leaves it open.
+Where its list fails with SQLSTATE 57014, a cancel Postgres raised before it ran any of it, the caller may call it once more on the same savepoint, which sends the list again; an end that failed otherwise is not sent again, and after the second end the savepoint answers `pgx.ErrTxClosed`, a third end among them.
+Until the owed second end is sent, the transaction refuses every statement and call on every level (`EndOwedError`) but that end and its own rollback, before sending anything: the cancel left the innermost level open in Postgres aborted, so Postgres answers a statement, a `SAVEPOINT` or a `RELEASE` sent then with SQLSTATE 25P02 and takes a `COMMIT` as the rollback of the whole transaction, and a `ROLLBACK TO` a savepoint above the owed one would take that savepoint away, so the owed end would find none.
+Whether to send the second end is the caller's, and a second end that succeeds puts the record back as a first one would have: the savepoint's writes are undone, and the parent keeps the writes it had before.
+`BackendPID`, `TxStatus` and `ConnClosed` answer the backend's process id, the transaction status and whether the connection is closed without handing out the transaction's connection, and share one rule at a cut: each refuses as `Conn` does, whether or not the transaction has ended.
+Outside a cut, `TxStatus` and `ConnClosed` also refuse with `pgx.ErrTxClosed` on a transaction or savepoint whose level has ended, as the level's statement, batch, copy and end methods do: the state they would read can be another caller's once the connection is back in the pool.
+On the bare pool, a batch of `BEGIN`, reads or locks, and `COMMIT` is allowed for the event horizon.
+
+`WithAttempt` starts a request's attempt record.
+The store records committed writes, commits whose answer it lost, bare writes, and the SQLSTATE and the place of each serialization failure or deadlock.
+`WithoutAttempt` derives a context with no attempt: a transaction begun on it marks no request key, makes nothing durable, and holds the request's next attempt for nothing it does.
+`AsideFromAttempt` derives one for work a request waits for that is not its own write, such as the settlement a close runs first: its transactions are outside the attempt in the same way, but a document room they fail still registers its recovery on the request's attempt (`RoomWaitAttempt`), so the next attempt waits for that room.
+`storetest.Run` checks committing transactions against a write oracle unless `DISPATCH_TEST_WRITE_ORACLE=off`.
+For a SQL census, set `DISPATCH_TEST_CLASSED_TEXTS` to an output directory.
+Set `DISPATCH_TEST_CLASSED_OBSERVE=1` as well to sample command tags, rows, transaction IDs, and locks while the statements run.
+The census reads each statement's backend from a connection of its own, by the backend's pid (`internal/txsample`), and sends nothing on the statement's connection, so a test's own `statement_timeout` meets no statement of the census's.
+It holds one such connection to each database it observes, dialed to the server itself rather than through the pool's dialer, which a test can wrap to cut its own connections; a pool's `Close` closes it and waits for its backend to end, since Postgres neither copies nor drops a database a session is connected to.
+A reset of that connection is its end come earlier: the server closed it, as a drop with force or a terminated backend does, and a backend closes its socket only as it exits.
+A sample on a connection the server ended, by a FATAL answer such as a terminated backend's or by the end of its stream, closes it and samples once more on a new one, since a test can end every other backend of its database.
+That connection cannot read a relation the observed transaction created and has not committed, so a lock on one is marked unresolved, with its OID in the lock's identity, and `classcorpus` labels a statement that holds such a `RowExclusiveLock` Write.
+For a batch it samples, the census sends the items one at a time, in the transaction the pipeline would use, and takes each sample while no item runs.
+It samples no batch under an as-of cut, which the cut's own path sends, and no bare batch other than a self-contained one that holds an item which is neither a read nor runs alike in a transaction, which goes out as a pipeline.
+An item's failure stops later items, as in the pipeline.
+A callback's or a scan's error stops the reads and the callbacks, not the items.
+Each sample runs without the statement's cancellation; a sample that fails names its statement on stderr and fails the test binary.
+A text that no run observed is written with its causes (`txrecord.Unobserved`): a statement that failed, or that an earlier item's failure kept from running; one read alone through `Query` or `QueryRow` that cannot run in the census's transaction, such as `EXPLAIN`; and a self-contained batch's own begin and commit.
+From `packages/envoy`, use `go run ./internal/dispatch/store/cmd/classcorpus label --texts <dir> --out <tsv>` to compare the PostgreSQL parse-tree and observed classes.
+The TSV has a `normalized` column with libpg_query's text after replacing literals with parameters; an unparseable statement has an empty value.
+Settle the classes in the plain TSV before compressing it for `internal/dispatch/store/testdata/classof_sent.tsv.gz`.
+Use `diff --texts <dir> --tsv internal/dispatch/store/testdata/classof_sent.tsv.gz` with the same command to find texts with no exact or normalized match.
+Both commands read every `*.txt` file in the tree under `--texts`, subdirectories included, print how many texts and files they read, and refuse a tree that holds no text.
+An unmatched text that libpg_query parses as a utility statement passes only if `ClassOf` gives it Write.
+
 **Copied approvals retain the review's carried version.**
 Migration `20261210180602_asks_fill_approved_carries_version` fills a missing `approval.approved.carries_version` from the one matching approved review.
 It backfills existing requests and fills older builds' later writes, without overwriting an explicit member or rewriting events.
@@ -249,7 +297,7 @@ It keeps a present row only where the row existed at the cut, and takes the row'
 The cut is a `timestamptz` literal in each shadow, written from the parsed time and never from the text of a request.
 Each base table in a shadow is named with the schema `public`, so no shadow reads another shadow.
 `Bind` refuses a statement that is not a read, and a string that holds more than one statement, so the pool sends nothing and returns the refusal (`*asof.RefusedError`).
-A batch that begins its own transaction (`pgx.Batch.BeginTx`) queues a `begin`, which `Bind` refuses.
+A batch that begins its own transaction queues a `begin`, which is refused at a cut.
 `Bind` tells a read by the first word after the statement's WITH list, so a read that calls a function that writes, such as `nextval`, passes it.
 So every statement under a cut runs in a read-only transaction, and PostgreSQL refuses that write (SQLSTATE `25006`).
 A transaction that `Begin` or `BeginTx` opens under a cut is read-only, whatever access mode its options name.
@@ -259,7 +307,7 @@ A statement that `Bind` changes holds the cut in its text, so the pool sends it 
 pgx sends a batch in the mode of its connection's configuration, and has no mode for one batch, so the pool sends the statements of a batch under a cut one at a time, in order: one round trip for each statement, where pgx sends a batch in one.
 The first error of a statement stops the batch, and `Close` runs the callbacks of the statements not read yet, as pgx does.
 Under a cut the pool refuses each connection that it hands out and each copy, because a connection sends statements that nothing binds, and a copy writes (`RefusedAtCutError`).
-`Acquire`, `AcquireFunc`, `Listener`, `Dedicated`, `CopyFrom`, `BeginTx` with a begin query of the caller's own (`pgx.TxOptions.BeginQuery`, which sets its own access mode) and a transaction's `CopyFrom` and `Prepare` return that error, a transaction's `Conn` and `LargeObjects` panic with it, and `AcquireAllIdle` takes no connection.
+`Acquire`, `AcquireFunc`, `Listener`, `Dedicated`, `CopyFrom`, `BeginTx` with a begin query of the caller's own (`pgx.TxOptions.BeginQuery`) and a transaction's `CopyFrom` and `Prepare` return that error; a transaction's `Conn` and `LargeObjects` panic with it, and `AcquireAllIdle` takes no connection.
 The separate pools that `Rooms`, `RoomAppends`, `Compaction` and `Horizon` hand out check no cut: a statement sent through one of them is sent as the caller wrote it, under a cut too.
 Under a context with no cut, the pool sends each statement as the caller wrote it.
 A table read without a shadow is listed with its reason in `asof.MachineryTables` or `asof.CutReadTables`.
@@ -333,7 +381,7 @@ A rollback to that build writes no new announcement if the latest already names 
 `text_trees` is partitioned by range of version (migrations `20261221081300`, `20261221081301` and `20261221081302`, dispatch://INFRA-9244): `text_trees_legacy`, the table as it stood, holds every version below the bound its validated `text_trees_legacy_versions` check names (11 on production), and each later version N has a partition of its own, `text_trees_v<N>` for N to N+1.
 Right after its migrations the boot checks `text_trees` (`store.CheckTextTreesPartitioned`): a plain table while `schema_migrations` records the three partitioning migrations is the state a rollback of INFRA-9244 leaves, in which no partition can be attached, so the boot refuses to start with an error naming the state and printing `store.TextTreesRecoveryCommand`, the command after which its next boot partitions the table again.
 The boot then makes the partition of its version right after it records its build, repairing it where it is detach-pending (below), trying again after a lock timeout, or while another process holds the partition key for a repair, for a minute and then logging `dispatch: make the display tree partition of this build's version; the first store at it makes a missing one, and the display tree fill repairs a pending one` and serving; a store at a version its pool has not made a partition of makes it first, and one whose insert finds none (23514) makes it again and stores once more (`store.EnsureTextTreePartition`, `store.InsertTextTrees`).
-An ensure first reads the partitions from the catalog, and returns at once where an attached one covers its version. Otherwise it takes an advisory key, reads them again under it, and makes the table with `create table ... (like public.text_trees including all)` and attaches it, the two in one pipelined batch so that the transaction's xid window holds that batch and its COMMIT, as the routes' xid-window tests require of a request-path ensure, and on a keyed request whose handler still runs one statement more, the request's commit step (`store.WithBeforeCommit`), which the detached store's context keeps; the attach takes SHARE UPDATE EXCLUSIVE on `text_trees`, conflicting with no read or write; it drops a standalone table of the partition's name, a cache, before it makes the partition again.
+An ensure first reads the partitions from the catalog, and returns at once where an attached one covers its version. Otherwise it takes an advisory key, reads them again under it, and makes the table with `create table ... (like public.text_trees including all)` and attaches it, the two in one pipelined batch so that the transaction's xid window holds that batch and its COMMIT, as the routes' xid-window tests require of a request-path ensure; the attach takes SHARE UPDATE EXCLUSIVE on `text_trees`, conflicting with no read or write; it drops a standalone table of the partition's name, a cache, before it makes the partition again.
 Where only a partition whose detach is pending covers its version - a newer build's retention was interrupted detaching it, and a rollback brought back a build at that version - a store never repairs it: `store.InsertTextTrees`, which serves the request path's stores and the fill's, returns at once with an error that names the partition and says the boot or the fill finishes it, since FINALIZE waits for every older snapshot in the database and would hold a connection of the shared pool for as long.
 The repair - FINALIZE, then an attach of the same table for its bound, with its rows - runs only where the work is already single and off the request path: the boot's ensure, the fill pass's ensure before its first store, and retention.
 A repair holds the partition key at session level (`pg_try_advisory_lock`) on its one connection across the FINALIZE and the attach, so one process repairs at a time; a process that does not get the key skips the repair with `store.ErrTextTreePartitionRepairBusy`, and its caller tries again on its next boot attempt or pass (the fill logs that skip at INFO, `dispatch: display tree fill skipped its pass: …`, and every other failure of its ensure at ERROR).

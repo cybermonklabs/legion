@@ -15,6 +15,7 @@ type routeDecl struct {
 	Method   string
 	Pattern  string
 	Handler  func(*server, http.ResponseWriter, *http.Request)
+	Recovery func(*server) recoveryRoute
 	TestHook bool
 }
 
@@ -22,6 +23,7 @@ type routeRow struct {
 	Method     string
 	Pattern    string
 	Handler    http.HandlerFunc
+	Recovery   recoveryRoute
 	Versions   routeVersions
 	OfINFRA979 bool
 }
@@ -50,4 +52,19 @@ var _ = declareRow(func(s *server) routeRow {
 var _ = declareRow(func(s *server) routeRow {
 	const forms = "/forms"
 	return routeRow{Method: http.MethodGet, Pattern: forms, Handler: s.readFormsV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{
+		Method: http.MethodPost, Pattern: "/uploads", Versions: onlyV2,
+		Recovery: bindRecoveryRoute(recoveryHandle[uploadPoint]{}, s.createUploadV2, s.replayUpload, nil),
+	}
+})
+
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/uploads", Recovery: func(s *server) recoveryRoute {
+	return bindRecoveryRoute(recoveryHandle[uploadPoint]{}, s.createUploadV1, s.replayUpload, nil)
+}})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/forms/clear", Handler: s.clearFormV2, Versions: onlyV2}
 })

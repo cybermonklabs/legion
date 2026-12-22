@@ -3,8 +3,6 @@ package api
 import (
 	"context"
 	"net/http"
-
-	"github.com/jackc/pgx/v5"
 )
 
 // v2_role_holders.go names an issue's role holders under /api/v2 and holds the two /api/v2 PUT
@@ -68,14 +66,14 @@ func (s *server) putIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Req
 // that a publication of only the fold still removes a session the fold hides. Checking the copy
 // ensures that a republication repairs drift, since older servers still read the copy during a roll.
 //
-// Both reads run in one REPEATABLE READ read-only transaction, so they answer one snapshot. It is
-// rolled back, never committed: a commit runs the request's BeforeCommit step (store/pool.go),
-// which marks a keyed request's Idempotency-Key and fails in a read-only transaction. The answer
-// comes from the by-session set: its fold for role-holder-set, or the complete set for
-// role-holder-session-set (shape.answer).
+// Both reads run in one snapshot (store.Pool.Snapshot), a REPEATABLE READ read-only transaction,
+// so they answer one snapshot. It is rolled back, never committed, and refuses every write, so no
+// BeforeCommit step (store/tx.go), the mark of a keyed request's Idempotency-Key among them, runs
+// in it. The answer comes from the by-session set: its fold for role-holder-set, or the complete
+// set for role-holder-session-set (shape.answer).
 func roleHolderSetUnchanged[A any](ctx context.Context, s *server, key string, sent issueRoleHolderSetInput, shape roleHolderShape[A]) (bool, A, error) {
 	var zero A
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return false, zero, err
 	}

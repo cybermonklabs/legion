@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // verdictRig is the window end to end (mergewindowtest.Harness) with the merge bot's view of it in
@@ -768,4 +769,65 @@ func requireJournalled(t *testing.T, r *verdictRig, kind, sourceID string, numbe
 	if err != nil || !decided || verdict == "" {
 		t.Fatalf("the journal's %s row %s of #%d: verdict %q, decided %t, %v; want it decided with a verdict", kind, sourceID, number, verdict, decided, err)
 	}
+}
+
+// A pass's journal of Dispatch's recorded changes is a bulk write: after an outage its backlog can
+// keep it running past the bound of a key-sized lease write. Here another transaction holds the
+// recorded change's row, so the journal waits past that bound, and it still commits once the row
+// is free, and the pass decides the row it journalled.
+func TestAJournalThatOutlastsTheLeaseCallBoundStillCommits(t *testing.T) {
+	t.Parallel()
+	r := newVerdictRig(t)
+	r.issue("ACME-1", "ACME", 2, "M")
+	r.open(1, "ACME-1", true, "s.txt")
+	r.pass(true)
+	event := appendIssueEvent(t, r, "ACME-1", "result.recorded")
+
+	ctx := t.Context()
+	holder, err := r.h.Store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the holding transaction: %v", err)
+	}
+	if _, err := holder.Exec(ctx, `select merge_window_journal_dispatch_changes()`); err != nil {
+		t.Fatalf("take the recorded change's row in the holding transaction: %v", err)
+	}
+	var holderPID int32
+	if err := holder.QueryRow(ctx, `select pg_backend_pid()`).Scan(&holderPID); err != nil {
+		t.Fatalf("read the holding transaction's backend: %v", err)
+	}
+	passed := make(chan struct{})
+	go func() {
+		defer close(passed)
+		r.h.Evaluator.Pass(ctx)
+	}()
+	defer func() {
+		_ = holder.Rollback(ctx)
+		<-passed
+	}()
+
+	// Past duty.LeaseCallFrom's 5 s, which bounds every key-sized lease write.
+	const pastLeaseCall = 6 * time.Second
+	testwait.Until(t, "the pass's journal to have waited 6 s for the held row", func() (int64, bool) {
+		select {
+		case <-passed:
+			t.Fatalf("the pass ended before its journal had waited %s for the held row", pastLeaseCall)
+		default:
+		}
+		var pid int32
+		var waitMillis, ageMillis int64
+		err := r.h.Store.Pool.QueryRow(ctx, `select a.pid, (extract(epoch from clock_timestamp() - l.waitstart) * 1000)::bigint,
+				(extract(epoch from clock_timestamp() - a.query_start) * 1000)::bigint
+			from pg_stat_activity a
+			join pg_locks l on l.pid = a.pid and not l.granted and l.locktype = 'transactionid' and l.waitstart is not null
+			where a.datname = current_database() and $1::integer = any(pg_blocking_pids(a.pid))`, holderPID).Scan(&pid, &waitMillis, &ageMillis)
+		if err != nil && err != pgx.ErrNoRows {
+			t.Fatalf("read the journal's wait for the held row: %v", err)
+		}
+		return waitMillis, err == nil && waitMillis >= pastLeaseCall.Milliseconds()
+	})
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("free the held row: %v", err)
+	}
+	<-passed
+	requireJournalled(t, r, "result", fmt.Sprint(event), 1)
 }

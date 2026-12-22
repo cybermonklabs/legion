@@ -161,49 +161,58 @@ var Allowed = []Exception{
 }
 
 // WritingSQLFunctions is every SQL function the migrations of internal/dispatch/store/migrations
-// create whose body, as the latest migration to define it leaves it, writes a row: a write
-// statement of its own, or a call of another such function. A statement that selects one writes
-// as an insert does. The list is sorted, and api's
-// TestTheWritingSQLFunctionsAreTheKeyedWriteAnalyzersList
-// (internal/dispatch/api/keyed_write_guard_test.go) holds it to the migrations.
+// leave defined, their creates, replaces and drops applied in the order boot applies them, whose
+// body writes a row: a write statement of its own, or a call of another such function; each by its
+// name, without its schema. A statement that selects one writes as an insert does. The list is
+// sorted, each name once, and api's TestTheWritingSQLFunctionsAreTheKeyedWriteAnalyzersList
+// (internal/dispatch/api/keyed_write_guard_test.go) holds it to store.WritingSQLFunctions, the list
+// the store generates from the migrations.
 var WritingSQLFunctions = []string{
 	"artifact_deletions_question_revisions", "artifact_reviews_event_seq",
 	"artifact_versions_document_search", "artifact_versions_issues_search",
-	"artifact_versions_question_revisions", "artifacts_question_revisions", "asks_question_revisions",
-	"asks_search_term_queue", "attribution_database_refusal", "block_grammar_owe", "check_states_owe",
-	"check_states_owe_check_block", "check_states_owe_external_link", "check_states_owe_former_head",
-	"check_states_owe_head", "check_states_owe_issue_tree", "check_states_owe_project",
-	"check_states_owe_pull_request", "check_states_owe_result", "check_states_owe_retraction",
-	"check_states_rekey_former_heads", "comment_side_table_watermark", "comment_watermark_bump",
+	"artifact_versions_question_revisions", "artifact_versions_version_count",
+	"artifacts_question_revisions", "asks_question_revisions", "asks_search_term_queue",
+	"backlink_mark_artifacts", "backlink_mark_ask_block_refs", "backlink_mark_ask_blocks",
+	"backlink_mark_block_refs", "backlink_mark_comment_block_refs", "backlink_mark_comment_blocks",
+	"backlink_mark_document_blocks", "backlink_mark_graph_nodes", "backlink_mark_graph_tuples",
+	"backlink_mark_links", "backlink_mark_message_block_refs", "backlink_mark_message_blocks",
+	"backlink_mark_pending", "backlink_mark_refs", "backlink_mark_truncate",
+	"block_grammar_owe", "check_states_owe", "check_states_owe_check_block",
+	"check_states_owe_external_link", "check_states_owe_former_head", "check_states_owe_head",
+	"check_states_owe_issue_tree", "check_states_owe_project", "check_states_owe_pull_request",
+	"check_states_owe_result", "check_states_owe_retraction", "check_states_rekey_former_heads",
+	"comment_list_mark", "comment_side_table_watermark", "comment_watermark_bump",
 	"comments_question_revisions", "comments_search_term_queue", "comments_watermark",
 	"dashboard_builds_last_live", "delivery_change_log", "delivery_change_log_pending",
 	"delivery_changes_drain", "delivery_pull_requests_changed", "delivery_rank_advance_issue",
 	"delivery_rank_advance_project", "delivery_rank_issue_revision", "delivery_rank_link_revision",
-	"delivery_rank_setting_revision", "delivery_rank_visibility_revision",
-	"delivery_run_jobs_changed", "delivery_runs_changed", "delivery_session_groups_changed",
-	"delivery_settings_changed", "document_block_versions_owe", "document_blocks_question_revisions",
-	"document_search_items_queue", "document_search_term_queue", "embeddings_enqueue",
-	"embeddings_enqueue_ask", "embeddings_enqueue_comment", "embeddings_enqueue_document",
-	"embeddings_enqueue_issue", "embeddings_enqueue_issue_spec", "embeddings_enqueue_message",
-	"embeddings_enqueue_window", "events_issue_sessions_deleted", "events_issue_sessions_inserted",
-	"events_issue_sessions_truncated", "events_issue_sessions_updated", "events_session_title",
-	"graph_nodes_question_revisions", "graph_tuples_question_revisions",
-	"issue_components_issue_resolved", "issue_facts_changed", "issue_filings_changed",
-	"issue_resolved_recompute", "issues_issue_resolved", "issues_priority_members_delete",
-	"issues_priority_members_fields", "issues_priority_members_pair", "issues_priority_members_rank",
-	"issues_priority_members_recompute", "issues_search_items_queue", "issues_search_term_queue",
-	"item_blocks_owe", "legion_observations_current", "merge_bot_index_staging_prefixes",
-	"merge_bot_mark_notice_told", "merge_window_design_gate_rows", "merge_window_dispatch_rows",
-	"merge_window_event_rows", "merge_window_group_rows",
-	"merge_window_journal_claimed_dispatch_changes", "merge_window_journal_dispatch_changes",
-	"merge_window_workflow_rows", "messages_search_items_queue", "messages_search_term_queue",
-	"priority_members_recompute", "priority_tuples_priority_members_recompute",
-	"project_access_question_revisions", "projects_question_revisions",
-	"projects_session_projects_swept", "pull_request_former_heads_close",
-	"pull_request_heads_older_read", "pull_request_heads_unread_write",
-	"pull_request_window_checks_cause", "question_document_bump",
-	"question_owner_bump", "question_project_bump", "question_version_bump",
-	"recompute_issue_session", "refs_decisions_forms_owe_inserted_ask_block_refs",
+	"delivery_rank_setting_revision", "delivery_rank_visibility_revision", "delivery_run_jobs_changed",
+	"delivery_runs_changed", "delivery_session_groups_changed", "delivery_settings_changed",
+	"document_block_versions_owe", "document_blocks_question_revisions", "document_search_items_queue",
+	"document_search_term_queue", "embeddings_enqueue", "embeddings_enqueue_issue",
+	"embeddings_enqueue_issue_spec", "embeddings_enqueue_window", "events_issue_sessions_deleted",
+	"events_issue_sessions_inserted", "events_issue_sessions_truncated",
+	"events_issue_sessions_updated", "events_session_title", "graph_nodes_question_revisions",
+	"graph_tuples_question_revisions", "issue_components_issue_resolved", "issue_facts_changed",
+	"issue_filings_changed", "issue_resolved_recompute", "issues_issue_resolved",
+	"issues_priority_members_delete", "issues_priority_members_fields", "issues_priority_members_pair",
+	"issues_priority_members_rank", "issues_priority_members_recompute", "issues_search_items_queue",
+	"issues_search_term_queue", "item_blocks_owe", "legion_observations_current",
+	"meaning_vectors_embedding_clear_stmt", "meaning_vectors_embedding_delete_stmt",
+	"meaning_vectors_embedding_insert", "meaning_vectors_embedding_truncate",
+	"meaning_vectors_embedding_update", "meaning_vectors_fill_batch", "meaning_vectors_owner_changed",
+	"meaning_vectors_queue_owner_if_source", "meaning_vectors_repair_owner", "meaning_vectors_sync",
+	"meaning_vectors_sync_owner", "merge_bot_index_staging_prefixes", "merge_bot_mark_notice_told",
+	"merge_window_design_gate_rows", "merge_window_dispatch_rows", "merge_window_event_rows",
+	"merge_window_group_rows", "merge_window_journal_claimed_dispatch_changes",
+	"merge_window_journal_dispatch_changes", "merge_window_workflow_rows",
+	"messages_search_items_queue", "messages_search_term_queue", "priority_members_recompute",
+	"priority_tuples_priority_members_recompute", "project_access_question_revisions",
+	"projects_question_revisions", "projects_session_projects_swept",
+	"pull_request_former_heads_close", "pull_request_heads_older_read",
+	"pull_request_heads_unread_write", "pull_request_window_checks_cause", "question_document_bump",
+	"question_owner_bump", "question_project_bump", "question_version_bump", "recompute_issue_session",
+	"record_project_made_private", "refs_decisions_forms_owe_inserted_ask_block_refs",
 	"refs_decisions_forms_owe_inserted_block_refs",
 	"refs_decisions_forms_owe_inserted_comment_block_refs",
 	"refs_decisions_forms_owe_inserted_message_block_refs", "refs_decisions_forms_relay",
@@ -211,10 +220,12 @@ var WritingSQLFunctions = []string{
 	"refs_forms_owe_deleted_block_refs", "refs_forms_owe_deleted_comment_block_refs",
 	"refs_forms_owe_deleted_message_block_refs", "refs_forms_owe_version", "refs_grammar_owe",
 	"refs_grammar_owe_ask_scope", "refs_grammar_owe_version", "refs_result_forms_relay",
-	"refs_store_forms_relay", "role_holders_mirror", "search_items_bm25_counts_write",
-	"search_items_queue_by_id", "sync_route_roster_session_projects",
-	"user_agent_thread_dismissed_clear", "user_threads_ask", "user_threads_comment",
-	"user_threads_message", "user_threads_record",
+	"refs_store_forms_relay", "role_holders_mirror", "search_coverage_artifact_versions_refresh",
+	"search_coverage_artifacts_refresh", "search_coverage_count_embeddings",
+	"search_coverage_count_rows", "search_coverage_issue_classes", "search_coverage_issue_refresh",
+	"search_coverage_issues_refresh", "search_coverage_truncated", "search_items_queue_by_id",
+	"sync_route_roster_session_projects", "user_agent_thread_dismissed_clear", "user_threads_ask",
+	"user_threads_comment", "user_threads_message", "user_threads_record",
 }
 
 // Reached are functions behind the comment and send routes a keyed handler must reach: the
@@ -318,18 +329,28 @@ const detachedField = report.ModulePath + "/internal/dispatch/api.serverDelivery
 // no statement a rule refuses; a statement's text has its whitespace collapsed, so \s+ matches
 // the one space it holds.
 var (
-	// WriteStatement is SQL that writes a row: an insert, an update (not a FOR UPDATE lock), a
+	// writeStatement is SQL that writes a row: an insert, an update (not a FOR UPDATE lock), a
 	// delete, a merge or a truncate, anywhere in the statement, a CTE's included.
-	WriteStatement = regexp.MustCompile(`\b(?:insert\s+into|delete\s+from|merge\s+into|truncate)\b|\bupdate\s+[a-z_."]+(?:\s+(?:as\s+)?[a-z_]+)?\s+set\b`)
+	writeStatement = regexp.MustCompile(`\b(?:insert\s+into|delete\s+from|merge\s+into|truncate)\b|\bupdate\s+[a-z_."]+(?:\s+(?:as\s+)?[a-z_]+)?\s+set\b`)
 	// writingCall matches a call of a SQL function of WritingSQLFunctions.
-	writingCall = regexp.MustCompile(`\b(?:` + strings.Join(WritingSQLFunctions, "|") + `)\s*\(`)
+	writingCall = writingCallOf(WritingSQLFunctions)
 )
+
+// writingCallOf matches a call of any of functions, each name matched as written: a character a
+// regular expression reads apart, as a schema's dot, matches only itself.
+func writingCallOf(functions []string) *regexp.Regexp {
+	quoted := make([]string, 0, len(functions))
+	for _, name := range functions {
+		quoted = append(quoted, regexp.QuoteMeta(name))
+	}
+	return regexp.MustCompile(`\b(?:` + strings.Join(quoted, "|") + `)\s*\(`)
+}
 
 // Writes reports whether statement, lower-cased with its whitespace collapsed, writes a row: a
 // write statement anywhere in it, or a call of a SQL function that writes one, which a select runs
 // as surely as an insert.
 func Writes(statement string) bool {
-	return WriteStatement.MatchString(statement) || writingCall.MatchString(statement)
+	return writeStatement.MatchString(statement) || writingCall.MatchString(statement)
 }
 
 // apiPackage is the package whose route table names the keyed routes.
@@ -365,7 +386,7 @@ func run(pass *analysis.Pass) (any, error) {
 		}
 		handler := p.Handler(declaration)
 		if handler == nil {
-			program.Report(pass, declaration.Site, "the rule finds no handler %s for %s, a keyed route", declaration.Handler, route.Name())
+			program.Report(pass, declaration.Site, "the rule finds no handler %s for %s, a keyed route", declaration.HandlerName(), route.Name())
 			continue
 		}
 		g.walk(handler)

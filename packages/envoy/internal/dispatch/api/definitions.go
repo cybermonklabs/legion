@@ -194,7 +194,11 @@ type defineSubject struct {
 // question, where its session takes one (sideQuestionSession). A Define of an ask whose own text
 // holds none of the selections, and a Define of a document, sends none: the definition then names
 // no writer and no question.
-func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
+func (s *server) createDefinition(handle recoveryHandle[definitionRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) { s.define(w, r, handle) }
+}
+
+func (s *server) define(w http.ResponseWriter, r *http.Request, handle recoveryHandle[definitionRecovery]) {
 	started := s.clock().Now()
 	deadline := started.Add(s.defineBound())
 	bounded, cancel := s.clock().WithDeadline(r.Context(), deadline)
@@ -332,7 +336,7 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := bindRequestKeyRecovery(ctx, tx, definitionRecovery{DefinitionID: id}); err != nil {
+	if err := handle.bind(ctx, tx, definitionRecovery{DefinitionID: id}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -396,7 +400,7 @@ func (s *server) boundDefineStatements(ctx context.Context, tx pgx.Tx, deadline 
 }
 
 // definitionRecovery is the recovery point a keyed Define commits with its definition
-// (bindRequestKeyRecovery): the definition, which a repeat whose answer the key did not keep is
+// (recoveryHandle.bind): the definition, which a repeat whose answer the key did not keep is
 // answered (replayDefinition).
 type definitionRecovery struct {
 	DefinitionID string `json:"definition_id"`
@@ -409,7 +413,7 @@ type definitionRecovery struct {
 // model call and writes nothing, so a lost or failed answer makes no second definition and no
 // second Define use. A side question the definition still owes is the delivery sweep's
 // (resumeSideQuestion), as it is for any definition a stopped process left owed. A kept success
-// is replayed as it was kept before this is reached (replayKeptOrRecovered).
+// is replayed as it was kept before this is reached (bindRecoveryRoute).
 func (s *server) replayDefinition(w http.ResponseWriter, r *http.Request, point definitionRecovery, _ []byte) {
 	person, ok := s.actingPerson(w, r)
 	if !ok {

@@ -861,7 +861,7 @@ const ownContextRollbackBound = 2 * time.Second
 // results read whose browser went away — and pgx answers a rollback on a cancelled context by
 // destroying the connection instead of returning it to the pool, which leaves a backend on the
 // database for as long as the process lives (api/duplicates.go makes the same argument for its
-// own read). A commit that already ran absorbs this one (store.Pool's trackedTx).
+// own read). If store.Pool's transaction has already committed, Rollback sends nothing.
 func rollbackOnItsOwnContext(ctx context.Context, tx pgx.Tx) {
 	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), ownContextRollbackBound)
 	defer cancel()
@@ -2230,15 +2230,16 @@ var pullRequestLink = regexp.MustCompile(pullRequestURLPattern)
 // could make each wait for the other. A process that stops between the commit and this write
 // loses the mark, and the link then reaches the row at the pull request's next event, as the
 // attribution inputs no write reaches do; the window's read, owed in the transaction, is not lost.
-// The mark commits in a transaction of the shared pool of its own, which takes no commit step a
-// keyed request's context carries (store.WithoutBeforeCommit): it is the reconcile's bookkeeping of
-// a write that has committed and marked its request's Idempotency-Key, and no part of that write.
+// The mark commits in a transaction of the shared pool of its own, which carries no attempt
+// (store.WithoutAttempt), so it takes no commit step of a keyed request's: it is the reconcile's
+// bookkeeping of a write that has committed and marked its request's Idempotency-Key, and no part
+// of that write.
 func (a *Attributor) LeaveLinkedHeadsUnread(ctx context.Context, pool *store.Pool, urls []string) error {
 	repos, numbers := linkedPulls(urls)
 	if len(repos) == 0 {
 		return nil
 	}
-	tx, err := pool.Begin(store.WithoutBeforeCommit(ctx))
+	tx, err := pool.Begin(store.WithoutAttempt(ctx))
 	if err != nil {
 		return fmt.Errorf("begin leaving the heads of %d linked pull requests unread: %w", len(repos), err)
 	}

@@ -297,3 +297,7 @@ func outageByItsDaemon(t *testing.T, tour *routeTour, key string, body map[strin
 		As:   tourCaller{Token: token, Broker: caller},
 	}
 }
+
+var _ = AddRecoveryRoutes(map[string]bool{
+	"POST /api/v2/projects/{key}/legion-outages": false,
+})

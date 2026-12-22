@@ -133,11 +133,13 @@ func (s *server) cutDeliveryRankOver(ctx context.Context, tx pgx.Tx, commit stri
 		return nil, fmt.Errorf("bound the delivery rank cutover's lock waits: %w", err)
 	}
 	defer func() {
-		// A failed statement leaves the transaction aborted, and the announcer rolls it back.
-		if tx.Conn().PgConn().TxStatus() != 'T' {
+		// Every failed statement and the refusal end the cutover with err, and the announcer then
+		// rolls the transaction back, which ends the local setting with it. The store's
+		// transaction refuses Conn, so err, not the connection's state, says which case this is.
+		if err != nil {
 			return
 		}
-		if _, restore := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, previous); restore != nil && err == nil {
+		if _, restore := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, previous); restore != nil {
 			committed, err = nil, fmt.Errorf("restore lock_timeout after the delivery rank cutover: %w", restore)
 		}
 	}()

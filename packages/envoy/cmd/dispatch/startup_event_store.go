@@ -50,7 +50,7 @@ const projectVisibilitiesStatement = `
 // see carries an id above P's.
 func projectVisibilities(pool *store.Pool) func(context.Context) ([]telemetry.Visibility, error) {
 	return func(ctx context.Context) ([]telemetry.Visibility, error) {
-		tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		tx, err := pool.Snapshot(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("begin the read of each project's visibility: %w", err)
 		}

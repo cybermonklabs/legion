@@ -4,11 +4,14 @@
 // `var _ = declareRow(func(s *server) routeRow { …; return routeRow{…} })`, a routeRow that the
 // function's last statement returns, its only return, whatever statements but a defer come
 // before it (routes_table.go, routes_versions.go). Of each it reads the method (a constant of
-// net/http), the pattern (a literal or a constant, through go/types), the handler (a method of
-// the package), the scopes, the versions, the test-hook and INFRA-979 marks, and the query and
-// body types. The routes the server mounts with its test hooks in, which of them register keys,
-// and which the rules of /api/v2 bind, are derived from them as routes(), keyedMethod
-// (request_keys.go) and apiRoute.v2Bound (decode_v2.go) compute them (Table.Routes).
+// net/http), the pattern (a literal or a constant, through go/types), the handler, the scopes,
+// the versions, the test-hook and INFRA-979 marks, and the query and body types. The handler is
+// the method of the package its Handler names, or, for a route declared with a Recovery binding,
+// which the server serves in place of any Handler, the function that binding's writer factory
+// returns, a method of the package or a function literal (Declared). The routes the server
+// mounts with its test hooks in, which of them register keys, and which the rules of /api/v2
+// bind, are derived from them as routes(), keyedMethod (request_keys.go) and apiRoute.v2Bound
+// (decode_v2.go) compute them (Table.Routes).
 //
 // A declaration, or a field of one, in a form the reader does not know is never a row it passes
 // over: the table lists it (Table.Unread), and each rule that reads the table reports it.
@@ -43,11 +46,13 @@ import (
 // APIPackage is the package whose route files declare the server's routes.
 const APIPackage = report.ModulePath + "/internal/dispatch/api"
 
-// The fields of a declaration the reader reads, which an Unread names.
+// The fields of a declaration the reader reads. An Unread names each but Recovery: a Recovery the
+// reader cannot read leaves the route's handler unread, so its Unread names Handler.
 const (
 	FieldMethod              = "Method"
 	FieldPattern             = "Pattern"
 	FieldHandler             = "Handler"
+	FieldRecovery            = "Recovery"
 	FieldOAuthScopes         = "OAuthScopes"
 	FieldTestHook            = "TestHook"
 	FieldVersions            = "Versions"
@@ -61,8 +66,8 @@ const (
 
 // readFields is each field of routeDecl and routeRow the reader reads into a declaration.
 var readFields = map[string][]string{
-	"routeDecl": {FieldMethod, FieldPattern, FieldHandler, FieldOAuthScopes, FieldShape, FieldTestHook, FieldDecisionBlockExempt},
-	"routeRow":  {FieldMethod, FieldPattern, FieldHandler, FieldOAuthScopes, FieldShape, FieldVersions, FieldOfINFRA979, FieldQuery, FieldBody, FieldNoRequestKey, FieldDecisionBlockExempt},
+	"routeDecl": {FieldMethod, FieldPattern, FieldHandler, FieldRecovery, FieldOAuthScopes, FieldShape, FieldTestHook, FieldDecisionBlockExempt},
+	"routeRow":  {FieldMethod, FieldPattern, FieldHandler, FieldRecovery, FieldOAuthScopes, FieldShape, FieldVersions, FieldOfINFRA979, FieldQuery, FieldBody, FieldNoRequestKey, FieldDecisionBlockExempt},
 }
 
 // Unmodelled is each field of routeDecl and routeRow the reader leaves unread, by its struct, with
@@ -88,10 +93,7 @@ var Unmodelled = map[string]map[string]string{
 		"HandlerKey":          "the key of the handler a module serves in its place; such a declaration names no Handler, which the reader lists unread",
 		"BodyLimit":           "the largest body it reads",
 		"RefusesClosedOwner":  "that an owner's closed state refuses its upload",
-		"Replay":              "how a repeat of its keyed write is answered",
 		"Reread":              "how a repeat of its keyed write is read again",
-		"Resumes":             "that its keyed write commits its steps one by one",
-		"RefuseKey":           "how its keyed write refuses a key",
 		"AnswerHoldsSecret":   "that its answer carries a credential, which no key keeps",
 		"StatusChangeForm":    "that its refusals name what changed",
 		"AnswersLatency":      "that the keyword fill's pause times it",
@@ -129,11 +131,7 @@ var Unmodelled = map[string]map[string]string{
 		"DataChecks":              "the checks its handler makes on the data, for clients",
 		"BodyLimit":               "the largest body it reads",
 		"RefusesClosedOwner":      "that an owner's closed state refuses its upload",
-		"Replay":                  "how a repeat of its keyed write is answered",
 		"Reread":                  "how a repeat of its keyed write is read again",
-		"Resumes":                 "that its keyed write commits its steps one by one",
-		"RefuseKey":               "how its keyed write refuses a key",
-		"KeyedFor":                "the recovery a body variant of its keyed write selects",
 		"AnswerHoldsSecret":       "that its answer carries a credential, which no key keeps",
 		"DocumentOwner":           "whose documents its path looks a slug up among",
 		"StatusChangeForm":        "that its refusals name what changed",
@@ -194,8 +192,12 @@ type Declaration struct {
 	// routeRow's version-free one ("" for the index at /api/v2 itself).
 	Pattern string
 	// Handler is the full name (types.Func.FullName) of the package's method that serves the
-	// route.
+	// route: the one its Handler names, or the one its Recovery binding's writer factory returns.
+	// It is empty where that factory returns a function literal, which HandlerAt names.
 	Handler string
+	// HandlerAt is the func keyword of the function literal that serves a route whose Recovery
+	// binding's writer factory returns one; the zero Site for every other route.
+	HandlerAt report.Site
 	// Scopes are the OAuthScopes the declaration names, in its order.
 	Scopes []string
 	// TestHook is a routeDecl that the server mounts only with Deps.TestHooksEnabled.
@@ -245,6 +247,15 @@ func (d *Declaration) Unknown(field string) bool {
 	return slices.ContainsFunc(d.Unread, func(unread Unread) bool { return unread.Field == field })
 }
 
+// HandlerName names the function that serves the route in a rule's message: Handler, or "the
+// function literal at <HandlerAt>"; empty where the reader could not read it.
+func (d *Declaration) HandlerName() string {
+	if d.HandlerAt != (report.Site{}) {
+		return "the function literal at " + d.HandlerAt.String()
+	}
+	return d.Handler
+}
+
 // Unread is each call of declareRoute or declareRow the reader could not read as a declaration at
 // all, each of the two functions the package does not declare and each field of routeDecl and
 // routeRow it neither reads nor names in Unmodelled (Table.Unreadable), then each field it could
@@ -275,7 +286,7 @@ func (d *Declaration) String() string {
 	if d.Row {
 		text.WriteString("row ")
 	}
-	fmt.Fprintf(&text, "%s %q %s", d.Method, d.Pattern, short(d.Handler))
+	fmt.Fprintf(&text, "%s %q %s", d.Method, d.Pattern, short(d.HandlerName()))
 	for _, mark := range []struct {
 		on   bool
 		name string
@@ -439,19 +450,34 @@ type Declared struct {
 	File string
 	// Fields are the fields of its routeDecl or routeRow literal, by name.
 	Fields map[string]ast.Expr
-	// Handler is the method that serves the route; nil where the reader could not read it.
+	// Handler is the method that serves the route, and Literal the function literal that does
+	// where its Recovery binding's writer factory returns one; both nil where the reader could not
+	// read it.
 	Handler *types.Func
+	Literal *ast.FuncLit
 	// Query and Request are the types Declaration.Query and Declaration.Request name; nil for
 	// none.
 	Query   types.Type
 	Request types.Type
 }
 
+// HandlerPos is where the function that serves the route is declared: its literal's func keyword,
+// or its method's name; token.NoPos where the reader could not read it.
+func (d *Declared) HandlerPos() token.Pos {
+	switch {
+	case d.Literal != nil:
+		return d.Literal.Pos()
+	case d.Handler != nil:
+		return d.Handler.Pos()
+	}
+	return token.NoPos
+}
+
 func run(pass *analysis.Pass) (any, error) {
 	if pass.Pkg.Path() != APIPackage {
 		return &Result{Table: carried(pass)}, nil
 	}
-	read := &reader{pass: pass, result: &Result{Table: &Table{}}, values: map[*types.Var]ast.Expr{}}
+	read := &reader{pass: pass, result: &Result{Table: &Table{}}, values: map[*types.Var]ast.Expr{}, bodies: map[*types.Func]*ast.BlockStmt{}}
 	read.table()
 	pass.ExportPackageFact(read.result.Table)
 	return read.result, nil
@@ -477,6 +503,9 @@ type reader struct {
 	// values is the value of each package-level variable of the package's non-test files that is
 	// declared one name to one value, which a declaration may name for its scopes or its arms.
 	values map[*types.Var]ast.Expr
+	// bodies is the body of each function and method of the package's non-test files, by its
+	// object: what the reader reads a Recovery binding's writer factory from.
+	bodies map[*types.Func]*ast.BlockStmt
 }
 
 // declaredForm is how a route file writes each kind of declaration, which an Unread of a whole
@@ -505,6 +534,15 @@ func (r *reader) table() {
 	for name, value := range astread.Vars(files) {
 		if object, ok := r.pass.TypesInfo.Defs[name].(*types.Var); ok {
 			r.values[object] = value
+		}
+	}
+	for _, file := range files {
+		for _, declaration := range file.Decls {
+			if function, ok := declaration.(*ast.FuncDecl); ok && function.Body != nil {
+				if object, ok := r.pass.TypesInfo.Defs[function.Name].(*types.Func); ok {
+					r.bodies[object] = function.Body
+				}
+			}
 		}
 	}
 	for _, file := range files {
@@ -680,11 +718,26 @@ func (r *reader) declaration(file string, call *ast.CallExpr, row bool) {
 	} else if declaration.Pattern, ok = r.pattern(pattern); !ok {
 		unread(FieldPattern, pattern, "a Pattern that is neither a string literal nor a string constant")
 	}
-	if handler, ok := fields[FieldHandler]; !ok {
-		unread(FieldHandler, nil, "a declaration that names no Handler")
-	} else if read.Handler = r.handler(handler); read.Handler == nil {
-		unread(FieldHandler, handler, "a Handler that is no method of package api, as (*server).name or s.name writes one")
-	} else {
+	// The server serves a route declared with a Recovery binding with what the binding gives,
+	// whatever Handler names (routeRow.handler, v1Route).
+	recovery, recovered := fields[FieldRecovery]
+	handler, handled := fields[FieldHandler]
+	switch {
+	case recovered:
+		if read.Handler, read.Literal = r.recovery(recovery); read.Handler == nil && read.Literal == nil {
+			unread(FieldHandler, recovery, recoveryForm)
+		}
+	case !handled:
+		unread(FieldHandler, nil, "a declaration that names neither a Handler nor a Recovery")
+	default:
+		if read.Handler = r.handler(handler); read.Handler == nil {
+			unread(FieldHandler, handler, "a Handler that is no method of package api, as (*server).name or s.name writes one")
+		}
+	}
+	switch {
+	case read.Literal != nil:
+		declaration.HandlerAt = r.site(read.Literal.Pos())
+	case read.Handler != nil:
 		declaration.Handler = read.Handler.FullName()
 	}
 	if scopes, ok := fields[FieldOAuthScopes]; ok {
@@ -867,6 +920,112 @@ func (r *reader) handler(expression ast.Expr) *types.Func {
 	if !ok || method.Pkg() != r.pass.Pkg {
 		return nil
 	}
+	return method
+}
+
+// recoveryForm is why the reader could not read the handler of a route declared with a Recovery
+// binding, which an Unread of its Handler gives.
+const recoveryForm = "a Recovery the reader cannot read: it knows a Recovery as a call of bindRecoveryRoute, or a function literal whose body is a single return of one, " +
+	"either perhaps ending in .onlyWhen(…), whose writer factory, bindRecoveryRoute's second argument, is a function literal or a function or method of package api " +
+	"whose body is a single return of a function literal or of a method of package api"
+
+// recovery reads the function a Recovery binding serves its route with: what its writer factory,
+// bindRecoveryRoute's second argument, returns, a method of the package or a function literal.
+// Both are nil where the binding, its factory or what the factory returns is in a form the reader
+// does not know (recoveryForm).
+func (r *reader) recovery(expression ast.Expr) (*types.Func, *ast.FuncLit) {
+	binding := ast.Unparen(expression)
+	if wrapper, ok := binding.(*ast.FuncLit); ok {
+		binding = returned(wrapper.Body)
+	}
+	call, ok := binding.(*ast.CallExpr)
+	if !ok {
+		return nil, nil
+	}
+	onlyWhen := r.method("recoveryRoute", "onlyWhen")
+	for {
+		selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+		if !ok {
+			break
+		}
+		if onlyWhen == nil || r.function(selector) != onlyWhen {
+			return nil, nil
+		}
+		if call, ok = ast.Unparen(selector.X).(*ast.CallExpr); !ok {
+			return nil, nil
+		}
+	}
+	bind, _ := r.pass.Pkg.Scope().Lookup("bindRecoveryRoute").(*types.Func)
+	if bind == nil || r.function(call.Fun) != bind || len(call.Args) != 4 {
+		return nil, nil
+	}
+	var body *ast.BlockStmt
+	if factory, ok := ast.Unparen(call.Args[1]).(*ast.FuncLit); ok {
+		body = factory.Body
+	} else if factory := r.function(call.Args[1]); factory != nil {
+		body = r.bodies[factory]
+	}
+	if body == nil {
+		return nil, nil
+	}
+	switch served := returned(body).(type) {
+	case nil:
+		return nil, nil
+	case *ast.FuncLit:
+		return nil, served
+	default:
+		return r.handler(served), nil
+	}
+}
+
+// returned is the one value the single statement of body returns, without its parentheses; nil
+// for a body of any other form.
+func returned(body *ast.BlockStmt) ast.Expr {
+	if len(body.List) != 1 {
+		return nil
+	}
+	statement, ok := body.List[0].(*ast.ReturnStmt)
+	if !ok || len(statement.Results) != 1 {
+		return nil
+	}
+	return ast.Unparen(statement.Results[0])
+}
+
+// function is the function or method of the package that expression names: a function by its
+// name, instantiated or not, or a method value; nil for any other expression.
+func (r *reader) function(expression ast.Expr) *types.Func {
+	expression = ast.Unparen(expression)
+	switch generic := expression.(type) {
+	case *ast.IndexExpr:
+		expression = ast.Unparen(generic.X)
+	case *ast.IndexListExpr:
+		expression = ast.Unparen(generic.X)
+	}
+	var object types.Object
+	switch name := expression.(type) {
+	case *ast.Ident:
+		object = r.pass.TypesInfo.Uses[name]
+	case *ast.SelectorExpr:
+		if selection := r.pass.TypesInfo.Selections[name]; selection != nil && selection.Kind() == types.MethodVal {
+			object = selection.Obj()
+		}
+	}
+	function, ok := object.(*types.Func)
+	if !ok || function.Pkg() != r.pass.Pkg {
+		return nil
+	}
+	return function.Origin()
+}
+
+// method is the method name of the package's type typeName, nil where the package declares no
+// such type or the type no such method.
+func (r *reader) method(typeName, name string) *types.Func {
+	declared, ok := r.pass.Pkg.Scope().Lookup(typeName).(*types.TypeName)
+	if !ok {
+		return nil
+	}
+	object, _, _ := types.LookupFieldOrMethod(declared.Type(), true, r.pass.Pkg, name)
+	method, _ := object.(*types.Func)
 	return method
 }
 

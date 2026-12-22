@@ -72,6 +72,7 @@ go_test(
         "harness_commit_test.go",
         "head_checks_test.go",
         "journal_prune_test.go",
+        "lease_write_test.go",
         "main_test.go",
         "mint_backoff_replicas_test.go",
         "pass_retry_test.go",

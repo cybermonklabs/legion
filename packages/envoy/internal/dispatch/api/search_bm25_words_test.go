@@ -70,7 +70,7 @@ func conditionWordsPlan(tb testing.TB, ctx context.Context, database *store.Stor
 		tb.Fatalf("the words function's statement still names condition or most: %s", statement)
 	}
 	// The simple protocol sends the text as written, so pgx binds nothing to a generic plan's $1.
-	results, err := tx.Conn().PgConn().Exec(ctx, explain+statement).ReadAll()
+	results, err := store.InnerConnForTest(tx).PgConn().Exec(ctx, explain+statement).ReadAll()
 	if err != nil || len(results) != 1 || len(results[0].Rows) != 1 {
 		tb.Fatalf("explain the words function's statement %q: %v", statement, err)
 	}
