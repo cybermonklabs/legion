@@ -59,7 +59,7 @@ func keptControllerAged(t *testing.T, c supervise.Claim, maxAge time.Duration) (
 			Tmux: &runtime.TmuxLocator{Window: "@99", Pane: "%99"}}
 	}
 	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
-	if _, _, err := sup.Create(context.Background(), c, ""); err != nil {
+	if _, _, err := createPinnedForTest(t, sup, context.Background(), c, ""); err != nil {
 		t.Fatalf("create the controller's claim: %v", err)
 	}
 	k := newControllerKeeper(context.Background(), sup, "legion", time.Minute, 90*time.Minute, log)

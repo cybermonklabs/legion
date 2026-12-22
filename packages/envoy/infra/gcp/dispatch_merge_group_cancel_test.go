@@ -144,7 +144,7 @@ func TestDispatchRendersMergeGroupCancelCredentials(t *testing.T) {
 		}
 		require.ElementsMatch(t, registered(without), registered(with))
 		require.ElementsMatch(t, []string{
-			"DATABASE_URL", "DISPATCH_AGENT_TOKEN", "DISPATCH_SIGNING_KEY", "DISPATCH_SIGNIN_CLIENT_SECRET",
+			"DATABASE_URL", "DISPATCH_AGENT_TOKEN", "DISPATCH_SIGNING_KEY", "DISPATCH_PUSH_VAPID_KEY", "DISPATCH_SIGNIN_CLIENT_SECRET",
 		}, secretDataKeys(dispatchSecretData(t, with)))
 	})
 

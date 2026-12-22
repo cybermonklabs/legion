@@ -186,15 +186,17 @@ func (o *Origin) fetchRefs(ctx context.Context, work string) error {
 }
 
 // Environment is the whole environment of the fixture's git commands: a HOME of the test's own,
-// no system or global configuration, no prompt, and the fixture's file origin allowed.
-// No variable of the test process reaches them. The git that runs is the one on the test process's
-// PATH, and it finds its own helpers through its exec path.
+// no system or global configuration, no template directory, no prompt, and the fixture's file
+// origin allowed. No variable of the test process reaches them. The git that runs is the one on
+// the test process's PATH, and it finds its own helpers through its exec path. An empty
+// GIT_TEMPLATE_DIR copies no template into a repository the fixture makes: git's own template
+// directory is a host path that no test target declares.
 //
 // Automatic maintenance is off for these commands because detached Git maintenance can keep
 // mutating fixture repositories after a command returns and invalidate repository snapshot
 // assertions. testdata/origin.sh sets the same keys on the bare origin for receive-pack.
 func (o *Origin) Environment() []string {
-	return []string{"HOME=" + o.home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
+	return []string{"HOME=" + o.home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TEMPLATE_DIR=", "GIT_TERMINAL_PROMPT=0",
 		"GIT_CONFIG_COUNT=3", "GIT_CONFIG_KEY_0=protocol.file.allow", "GIT_CONFIG_VALUE_0=always",
 		"GIT_CONFIG_KEY_1=gc.auto", "GIT_CONFIG_VALUE_1=0",
 		"GIT_CONFIG_KEY_2=maintenance.auto", "GIT_CONFIG_VALUE_2=false"}

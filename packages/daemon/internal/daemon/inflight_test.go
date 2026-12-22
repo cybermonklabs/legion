@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -245,7 +246,7 @@ func stopWithin(t *testing.T, d *daemon, logs *syncBuffer, bound time.Duration) 
 func lastBootStopped(t *testing.T, cfg config.Config) *time.Time {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -508,11 +509,14 @@ func quietStop(t *testing.T, stopLog string) {
 // process around the stop: it holds a registration of the session under test, so the clean stop
 // the suspension sends reads that registration and deletes it. The configuration's own listener
 // address has nothing behind it, and a stop sent there logs its failure at WARN.
-func drainListener(t *testing.T, cfg *config.Config) *listenerRecorder {
+func drainListener(t *testing.T, cfg *config.Config, holdRead bool) *listenerRecorder {
 	t.Helper()
 	envoy := &listenerRecorder{
 		held:    storedRegistration{clientInstanceID: "inst_suspended", lastSeen: time.Now().Add(-time.Second)},
 		settled: make(chan struct{}),
+	}
+	if holdRead {
+		envoy.heldRead, envoy.arrived = make(chan struct{}), make(chan struct{})
 	}
 	cfg.EnvoyURL = envoy.server(t).URL
 	return envoy
@@ -529,9 +533,10 @@ func stoppedSessionOf(t *testing.T, envoy *listenerRecorder, token claim.Token, 
 		t.Errorf("run returned before the listener answered a delete of %s's session; the stop logged:\n%s", token, stopLog)
 		return
 	}
-	if want := "/v1/sessions/ses_" + string(token); envoy.delete.path != want || !envoy.entryRemoved {
+	recorded := envoy.snapshot()
+	if want := "/v1/sessions/ses_" + string(token); recorded.delete.path != want || !recorded.entryRemoved {
 		t.Errorf("the listener was asked to delete %s and removed the registration: %t; want %s removed",
-			envoy.delete.path, envoy.entryRemoved, want)
+			recorded.delete.path, recorded.entryRemoved, want)
 	}
 }
 
@@ -549,7 +554,7 @@ func bootSwept(t *testing.T, logs *syncBuffer) {
 func storedClaim(t *testing.T, cfg config.Config, token claim.Token) supervise.Claim {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -655,7 +660,7 @@ func (r *exitingSuspend) Suspend(ctx context.Context, loc runtime.Locator) error
 func TestRunRecordsAnOperatorSuspensionWhoseProcessExitsWithinTheDrain(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
-	envoy := drainListener(t, &cfg)
+	envoy := drainListener(t, &cfg, false)
 	rt := &exitingSuspend{Runtime: fake.NewRuntime(), stopping: make(chan claim.Token, 4), exit: make(chan struct{})}
 	logs := &syncBuffer{}
 	d := startDaemonLogging(t, cfg, fakeRuntime(rt, &built{}), slog.New(slog.NewJSONHandler(logs, nil)))
@@ -712,10 +717,8 @@ func TestRunRecordsAnOperatorSuspensionWhoseProcessExitsWithinTheDrain(t *testin
 func TestRunWaitsForTheCleanStopOfASuspensionDecidedBeforeTheHalt(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
-	envoy := drainListener(t, &cfg)
 	// The listener holds the stop's registry read until the test closes heldRead, after the halt.
-	// Both are set before the daemon boots, so before any request reaches the listener.
-	envoy.heldRead, envoy.arrived = make(chan struct{}), make(chan struct{})
+	envoy := drainListener(t, &cfg, true)
 	rt := fake.NewRuntime()
 	o := fakeRuntime(rt, &built{})
 	// The runtime is built on the machines' context (openSupervision), which is how the test sees
@@ -780,10 +783,11 @@ func TestRunWaitsForTheCleanStopOfASuspensionDecidedBeforeTheHalt(t *testing.T) 
 		t.Fatalf("run returned while the listener still held the read of %s's clean stop: the stop was cut short at the halt or not waited for; the stop logged:\n%s",
 			token, stopLog)
 	}
-	if envoy.delete.requests != 1 {
-		t.Fatalf("the listener was asked %d deletes of %s's session, want one; the stop logged:\n%s", envoy.delete.requests, token, stopLog)
+	recorded := envoy.snapshot()
+	if recorded.delete.requests != 1 {
+		t.Fatalf("the listener was asked %d deletes of %s's session, want one; the stop logged:\n%s", recorded.delete.requests, token, stopLog)
 	}
-	conditions := envoy.deleteConditions(t)
+	conditions := recorded.deleteConditions(t)
 	if got := conditions.Get("client_instance_id"); got != "inst_suspended" {
 		t.Errorf("the delete named client instance %q, want the one the registry answered, inst_suspended", got)
 	}
@@ -843,7 +847,7 @@ func awaitLog(t *testing.T, log *syncBuffer, want string, bound time.Duration, w
 func TestAFrameAShimWritesDuringTheDrainWaitsInItsBacklogForTheNextDaemon(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
-	envoy := drainListener(t, &cfg)
+	envoy := drainListener(t, &cfg, false)
 	rt := &exitingSuspend{Runtime: fake.NewRuntime(), stopping: make(chan claim.Token, 4), exit: make(chan struct{})}
 	rec := &built{}
 	logs := &syncBuffer{}

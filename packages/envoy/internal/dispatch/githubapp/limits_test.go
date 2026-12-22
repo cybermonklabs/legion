@@ -610,7 +610,7 @@ func TestEveryRateLimitARequestMeetsIsNotedOnItsAttempt(t *testing.T) {
 // A limit GitHub answered a query with at 200 is noted with GitHub's wording of the limit alone,
 // whatever builds the note: the body of such an answer is the query's data, which GET /healthz
 // would serve with no credential. GraphQLRateLimit builds such a limit with that wording and no
-// Body (answeredLimit), and limitNoted, the client's note of a limit GitHub answered, which GraphQL
+// Body, and limitNoted, the client's note of a limit GitHub answered, which GraphQL
 // notes every limit it reads with (TestEveryRateLimitARequestMeetsIsNotedOnItsAttempt), carries
 // the limit's text; here it is given each limit as GraphQLRateLimit reads it from the header and
 // the body the query was answered with. At any other status the body is GitHub's refusal, which
@@ -673,7 +673,7 @@ func TestALimitNotedAt200NeverCarriesTheQuerysData(t *testing.T) {
 	}
 }
 
-// RateLimitError is an exported struct any package can build, not only answeredLimit, and its
+// RateLimitError is an exported struct any package can build, and its
 // text reaches GET /healthz as a cause, served with no credential, however a loop wraps and notes
 // it. At a 2xx status a Body is the data the request asked for -- a private repository's, or an
 // installation token the mint answers 201 with -- so neither the error's text nor the client's
@@ -725,7 +725,7 @@ func TestARateLimitErrorAt2xxPrintsNoBodyWhoeverBuildsIt(t *testing.T) {
 // "<step>: %w"), and where that note is the first on its attempt, before any note the client
 // makes, the error's own text is the cause GET /healthz serves with no credential. A limit GitHub
 // answered a query with at 200 is such an error, and the body of that answer is the query's data.
-// The error holds GitHub's wording of the limit in place of that body (answeredLimit), so neither
+// The error holds GitHub's wording of the limit in place of that body, so neither
 // its text nor the cause carries the data whichever note comes first, and the loop still finds
 // the limit and its wait in the chain.
 func TestA200LimitALoopNotesWrappedBeforeTheClientNeverCarriesTheQuerysData(t *testing.T) {

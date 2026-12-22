@@ -5,7 +5,7 @@ import Cores.Workflow.SettlePasses
 /-!
 # A run end that ends a run that is not over is no `SettleStart` and no `Settle`
 
-doc.go:675-685 and 702-705: a `Settle`, and a `SettleStart`, end each run of `OpenRuns` that is over (another
+doc.go "A Settle" and "A SettleStart": a `Settle`, and a `SettleStart`, end each run of `OpenRuns` that is over (another
 generation, a task no longer in the state or standing in no step at the run's place, a linger, or, for a `SettleStart`,
 the place starting again), and moot as run end only the tasks owed for such a run. A run whose task stands in its step
 is not over and is not ended.
@@ -176,7 +176,9 @@ theorem runs_end_rejects : ¬ SettleStartRunsEnd broken := by
 retro, the rule's `Settle` writes one effect, `broken` three. -/
 theorem settle_passes_rejects : ¬ SettlePassesAt broken := by
   intro h
-  obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h.at_newSettle s0 300 (by decide)
+  obtain ⟨R, A, B, C, D, hR0, hA, hB, hC, hD, hS⟩ := h.at_newSettle s0 300 (by decide)
+  rw [show R = releaseVerifying { s := s0, effects := [], «at» := 300 } from hR0,
+    releaseVerifying_of_none _ (by decide +kernel)] at hA
   have hK := hA.kept
   have hA0 : A = { s := s0, effects := [], «at» := 300 } := hA.idle (Or.inl rfl)
   subst hA0

@@ -104,7 +104,7 @@ var (
 func TestTheFilteredRoutesEqualTheListenersSubjectMatchOverTenThousandCases(t *testing.T) {
 	t.Parallel()
 	d, sessionClock := stalledSessionsRig(t)
-	interests := adminInterestsHandler(clock.Real(), d.registry, d.sessions, nil, nil, logging.New("test"))
+	interests := adminInterestsHandler(clock.Real(), d.registry, d.sessions, nil, nil, logging.New("test"), productionCheckCounters{})
 	sessions := sessionsHandler(d.registry, d.sessions, nil)
 	const seed = 8474
 	t.Logf("filtered query seed: PCG(%d, 12)", seed)
@@ -402,7 +402,7 @@ func (w *filteredQueryWalk) put(item listenerwire.Interest) {
 // does (store.Registry.Remove, forced).
 func (w *filteredQueryWalk) remove(sessionID string) {
 	w.t.Helper()
-	if _, err := w.d.registry.Remove(testwait.Context(w.t), sessionID, nil, store.RoleReleaseAuthority{Force: true}); err != nil {
+	if _, err := w.d.registry.Remove(testwait.Context(w.t), sessionID, nil, store.RoleReleaseAuthority{Force: true}, nil); err != nil {
 		w.t.Fatalf("remove %s's interest row: %v", sessionID, err)
 	}
 	if _, cached := w.d.registry.Cached(sessionID); cached {
@@ -419,7 +419,7 @@ func (w *filteredQueryWalk) remove(sessionID string) {
 func (w *filteredQueryWalk) register(sessionID string) {
 	w.t.Helper()
 	entry := session.SessionEntry{MachineID: "test-machine", Dir: "/fq/" + sessionID, Title: w.pick([]string{"writer", "reviewer"})}
-	if _, err := w.d.sessions.PutWithin(w.writeCtx, sessionID, entry); err != nil {
+	if _, _, err := w.d.sessions.PutWithin(w.writeCtx, sessionID, entry, nil); err != nil {
 		w.t.Fatalf("register %s: %v", sessionID, err)
 	}
 	w.lastSeen[sessionID] = w.clock.Now().UnixMilli()

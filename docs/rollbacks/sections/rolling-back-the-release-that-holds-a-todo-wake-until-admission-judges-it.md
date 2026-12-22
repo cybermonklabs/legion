@@ -14,7 +14,7 @@ The statement changes neither the issue nor the payload, and leaves other projec
 A second run changes nothing.
 The earlier daemon publishes each released notice when it is due, or at its next outbox turn if the original due time has passed.
 
-From the repository root, print the procedure for inspection with the project's key in place of `LEGION`, then run it through the credential-free URL and `PGPASSFILE` described in [Reaching the daemon's database by hand](../../kubernetes.md#reaching-the-daemons-database-by-hand):
+From the repository root, print the procedure for inspection with the project's key in place of `LEGION`, then run it through the credential-free URL and `PGPASSFILE` described in [Reaching the daemon's database by hand](../../kubernetes/reaching-the-daemons-database-by-hand.md#reaching-the-daemons-database-by-hand):
 
 ```sh
 sed 's/<PROJECT>/LEGION/g' packages/daemon/internal/store/todo_wake_way_back.sql

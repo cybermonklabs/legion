@@ -45,8 +45,42 @@ func wantWaiting(t *testing.T, got State, effects []Effect, id string, place int
 	}
 }
 
+// wantHeld: while a task of the state verifies, the failure holds the input where it stands, and
+// owes it no start (returnInput's hold, LEGION's rule and ruling (a)).
+func wantHeld(t *testing.T, before, got State, effects []Effect, id string) {
+	t.Helper()
+	was, now := taskIn(t, before, id), taskIn(t, got, id)
+	if now.State != was.State || now.At != was.At || now.Pass != was.Pass {
+		t.Errorf("input %s is %s at place %d, pass %d; want it held where it stood: %s at place %d, pass %d",
+			id, now.State, now.At, now.Pass, was.State, was.At, was.Pass)
+	}
+	if owed, _ := owedAt(effects, id, 1); owed {
+		t.Errorf("a start is owed to input %s at its implementation step; want none: a task verifies", id)
+	}
+}
+
+// wantWaitingVerifying: the attester of a held input waits for the verifying that holds its
+// return, not for its attestation. The settle gives the attestation wait back once no task
+// verifies (releaseVerifying).
+func wantWaitingVerifying(t *testing.T, got State, effects []Effect, id string, place int64) {
+	t.Helper()
+	if x := taskIn(t, got, id); x.Wait != WaitVerifying || x.At != place || x.Pass != 0 {
+		t.Errorf("attester %s waits for %q at place %d, pass %d; want the verifying wait at place %d, pass 0",
+			id, x.Wait, x.At, x.Pass, place)
+	}
+	if owed, ended := owedAt(effects, id, place); owed || ended {
+		t.Errorf("attester %s is owed a start %t, its run ends returning to its place %t; want neither: it does not run again", id, owed, ended)
+	}
+}
+
+// The control of TestRevokeTable_VerifyingInputHeld: no task verifies, so the done input goes
+// back.
 func TestRevokeTable_DoneInputRevoked(t *testing.T) {
-	got, effects := Step(inputsIn(TaskDone, TaskDone, "", ""), NewReport(200, failsA()))
+	start := inputsIn(TaskDone, TaskDone, "", "")
+	if aTaskVerifies(start.Tasks) {
+		t.Fatal("a task of the control's fixture verifies; the control wants none, so that the input goes back")
+	}
+	got, effects := Step(start, NewReport(200, failsA()))
 	wantRevoked(t, got, effects, "a")
 	wantWaiting(t, got, effects, "t", 1)
 	if c := taskIn(t, got, "c"); c.State != TaskDone {
@@ -58,10 +92,24 @@ func TestRevokeTable_DoneInputRevoked(t *testing.T) {
 	}
 }
 
-func TestRevokeTable_VerifyingInputRevoked(t *testing.T) {
-	got, effects := Step(inputsIn(TaskVerifying, TaskDone, "", ""), NewReport(200, failsA()))
-	wantRevoked(t, got, effects, "a")
-	wantWaiting(t, got, effects, "t", 1)
+// While a task of the state verifies, the failure returns no input: the verifying input stays
+// where it stands and its attester waits for the verifying.
+// TestRevokeTable_DoneInputRevoked is the control, where nothing verifies and the input goes back.
+func TestRevokeTable_VerifyingInputHeld(t *testing.T) {
+	start := inputsIn(TaskVerifying, TaskDone, "", "")
+	if !aTaskVerifies(start.Tasks) {
+		t.Fatal("no task of the fixture verifies; the hold wants one")
+	}
+	got, effects := Step(start, NewReport(200, failsA()))
+	wantHeld(t, start, got, effects, "a")
+	wantWaitingVerifying(t, got, effects, "t", 1)
+	if c := taskIn(t, got, "c"); c.State != TaskDone {
+		t.Errorf("input c is %s, want it left done: the failure does not name it", c.State)
+	}
+	want := []EffectKind{EffectEndStep}
+	if k := effectKinds(effects); !slices.Equal(k, want) {
+		t.Errorf("effects %v, want %v: no input goes back, so no start is owed and no step opens", k, want)
+	}
 }
 
 func TestRevokeTable_W1RevokesItsDoneInput(t *testing.T) {

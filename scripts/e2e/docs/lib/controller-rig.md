@@ -17,7 +17,7 @@ The rig reads the binary's embedded natives (`testbin.OMPHome`), which a script 
 
 `controller_rig_unset_session` unsets the session's own Legion variables (`LEGION_BOOT_TOKEN_FILE`, `LEGION_DAEMON_URL`, `LEGION_GENERATION`, `LEGION_ISSUE`, `LEGION_PROJECT`, `LEGION_ROLE`, `LEGION_STATE_DIR`, `LEGION_TREE`, `LEGION_WORKSPACE` and `LEGION_WORKSPACE_RECREATED`), which name the pod's own daemon and issue, which the driver must not reach; each script calls it in the subshell of its rig's run.
 
-`controller_rig_prebuilt PREBUILT CHECKOUT`, in the subshell of the rig's run: where `PREBUILT` names a build Job's directory, the run takes the driver, `legion` and Dispatch from it (`LIVE_RIG_PREBUILT`, `LEGION_E2E_LEGION_BINARY`, `LEGION_E2E_PREBUILT_ENVOY`), and the driver is told its checkout (`LEGION_E2E_CHECKOUT_ROOT`) and its nats-server (`LEGION_E2E_NATS_BIN`, the one on `PATH` where unset);
+`controller_rig_prebuilt PREBUILT CHECKOUT`, in the subshell of the rig's run: where `PREBUILT` names a build Job's directory, the run takes the driver, `legion` and Dispatch from it (`LIVE_RIG_PREBUILT`, `LEGION_E2E_LEGION_BINARY`, `LEGION_E2E_PREBUILT_ENVOY`; that Dispatch must be built with `-tags testhooks`, which `internal/testbuild` checks), and the driver is told its checkout (`LEGION_E2E_CHECKOUT_ROOT`) and its nats-server (`LEGION_E2E_NATS_BIN`, the one on `PATH` where unset);
 an empty `PREBUILT` changes nothing.
 
 `controller_rig_scratch_copy DIR [PATH…]` copies the checkout's working tree as it stands, or only the `PATH`s of it, into `DIR`, with no `.git`, no `.jj` (a second working copy of a jj workspace) and no `node_modules`;

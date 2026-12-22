@@ -64,8 +64,10 @@ def MergingDoneOnMainAt (s : State) (out : State × List Effect) : Prop :=
   steps alone);
 - `notPassed`: a task that merges is not passed (the copy makes a task that merges done past its line, `doneState`, and
   never passed; the loader gives the record's states, which only the core writes);
-- `noWaitAtMerge`: no task waits for attestation at its merge (the core sets that wait only at a step place:
-  `passAttested`'s gate at the last step place, `returnAttested` at an attesting step).
+- `noWaitAtMerge`: no task waits for attestation, or for a verifying, at its merge (the core sets the attestation wait
+  only at a step place: `passAttested`'s gate at the last step place, `returnAttested` at an attesting step; and it
+  holds for a verifying only a passed task, which does not merge, or one that waits for its attestation, `waitVerifying`,
+  whose release gives that wait back, `releaseVerifying`).
 
 The loader keeps all four: `TestTheLoaderKeepsTheMergeContract` (`corerun/workflowcore/merge_contract_test.go`) loads
 each from the store, on rows as main's engine writes them; and it refuses a stored task that breaks `notPassed` or
@@ -75,13 +77,15 @@ structure MergeContract (s : State) : Prop where
   last : ∀ t ∈ s.tasks, ∀ k < t.line.length, (t.line.getD k default).phase = Merging → k + 1 = t.line.length
   unattesting : ∀ t ∈ s.tasks, ∀ step ∈ t.line, step.attests = true → step.phase ≠ Merging
   notPassed : ∀ t ∈ s.tasks, merges t = true → t.state ≠ TaskPassed
-  noWaitAtMerge : ∀ t ∈ s.tasks, (stepAt t t.«at»).1.phase = Merging → t.wait ≠ WaitAttestation
+  noWaitAtMerge : ∀ t ∈ s.tasks, (stepAt t t.«at»).1.phase = Merging →
+    t.wait ≠ WaitAttestation ∧ t.wait ≠ WaitVerifying
 
 instance (s : State) : Decidable (MergeContract s) :=
   decidable_of_iff ((∀ t ∈ s.tasks, ∀ k < t.line.length, (t.line.getD k default).phase = Merging →
       k + 1 = t.line.length) ∧ (∀ t ∈ s.tasks, ∀ step ∈ t.line, step.attests = true → step.phase ≠ Merging) ∧
       (∀ t ∈ s.tasks, merges t = true → t.state ≠ TaskPassed) ∧
-      (∀ t ∈ s.tasks, (stepAt t t.«at»).1.phase = Merging → t.wait ≠ WaitAttestation))
+      (∀ t ∈ s.tasks, (stepAt t t.«at»).1.phase = Merging →
+        t.wait ≠ WaitAttestation ∧ t.wait ≠ WaitVerifying))
     ⟨fun ⟨a, b, c, d⟩ => ⟨a, b, c, d⟩, fun h => ⟨h.1, h.2, h.3, h.4⟩⟩
 
 /-- 7a(2): over every event, from every state whose tasks meet the rows' contract and the loader's contract on tasks

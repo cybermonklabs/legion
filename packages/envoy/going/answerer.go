@@ -34,18 +34,6 @@ const answerStreamLimit = 4 << 20
 // calls.
 const answerAskAgain = 1
 
-// searchToolSchema is the one tool's arguments: the words to search for, and nothing else. The
-// server supplies the project, the limit and the offset, so there is no field for the model to
-// widen a search with.
-var searchToolSchema = json.RawMessage(`{
-  "type": "object",
-  "properties": {
-    "q": {"type": "string", "description": "The words to search Dispatch for."}
-  },
-  "required": ["q"],
-  "additionalProperties": false
-}`)
-
 // finalSchema is the object an answer is asked to be (R3): the answer's own text and the block
 // drawn beside it. It keeps to the subset of JSON Schema every service that serves structured
 // outputs takes - one object, every property required, additionalProperties false on every
@@ -111,6 +99,16 @@ type Outcome struct {
 	// Final is the structured reply, set exactly when StructuredOutput is accepted. The
 	// stream carries its answer; its block is the caller's to draw.
 	Final *Final
+	// ModelCalls is how many model calls the run made, a structured request refused with a 400
+	// included, and Searches how many searches, the seeding search included.
+	ModelCalls, Searches int
+	// FirstCall is what the run's first model call used, as its provider reported it: zero, and
+	// not metered, where the run made none or its provider reported nothing.
+	FirstCall agentloop.Usage
+	// SeedBodyChars is the characters of each passage the seeding search gave the first call, in
+	// the seed's rank order, each as cut, 0 for a hit given no passage; an issue's fields line is
+	// not counted (Body).
+	SeedBodyChars []int
 }
 
 // Answerer answers one question from what Dispatch holds. It is built once at boot from the
@@ -183,9 +181,20 @@ func (a *Answerer) Blocks() (blocks, known bool) {
 	return false, false
 }
 
+// Body is one hit's text as the model is given it: Passage, the hit's own text that search matched,
+// cut to contracts.GoingHitRuneMax runes and spent against the run's one rune budget of
+// contracts.GoingRequestRuneMax (answerRun.search); and Fields, an issue hit's line of fields (its
+// status, assignee, open children, claim holder and pull requests), which stands apart from both.
+// So a field cannot push a passage past its cap, and an issue past the budget still carries its
+// fields.
+type Body struct {
+	Passage string
+	Fields  string
+}
+
 // Request is one question and the reads the answerer makes through its caller, which is what
 // lets this package stay outside internal/ while the reads live in the API package. Search and
-// Bodies are required; Reads is the caller's to supply or leave empty.
+// Bodies are required; a nil Named joins no issue the words name.
 type Request struct {
 	// Words is the question.
 	Words string
@@ -194,24 +203,24 @@ type Request struct {
 	// no role ask about that issue's blocks (asksOfLinks).
 	Page string
 	// Search answers one search of the caller's project at the caller's limit and offset: the
-	// server supplies those, so the model cannot widen the search past what the caller may read.
+	// server supplies those. The run makes one, the seeding search, with the question's words.
 	Search func(ctx context.Context, q string) ([]Hit, error)
-	// Bodies answers each hit's own stored text, keyed by Hit.Key, already cut to
-	// contracts.GoingHitRuneMax runes per hit. A hit it answers nothing for has no body.
-	Bodies func(ctx context.Context, hits []Hit) (map[string]string, error)
+	// Bodies answers each hit's Body, keyed by Hit.Key: its passage already cut to
+	// contracts.GoingHitRuneMax runes, and an issue hit's fields. A hit it answers nothing for has
+	// no body.
+	Bodies func(ctx context.Context, hits []Hit) (map[string]Body, error)
+	// Named answers, as search would give their hits, the issues among keys that the caller may
+	// read: kind issue, the key as its id, its title and its href. A key it answers nothing for is
+	// an issue the caller may not read, or none. The seeding search asks it for each issue key the
+	// words name that its first seedHitMax hits do not hold (answerRun.search).
+	Named func(ctx context.Context, keys []string) ([]Hit, error)
 	// OnOutcome, when set, is told what the answer came to, once, just before the terminal
 	// frame of every run that asked the model, and after every other frame of an answer that
 	// ends through the filter, so a frame it emits follows the answer's text. An error from it
 	// ends the run there, with no terminal frame, and is the error Run returns, as emit's is.
 	OnOutcome func(Outcome) error
-	// OnUsage, when set, is told once, as Run returns, what the run's model calls used, summed,
-	// as their provider reported it, whatever the run ended by: its answer, a fault, or a frame
-	// write or OnOutcome that failed. A call still out as its attempt ended reported none.
+	// OnUsage is told the total usage as Run returns, including on a failed frame write.
 	OnUsage func(agentloop.Usage)
-	// Reads are the read tools the caller lets this run call beside the search, by tool name
-	// (ReadRoster and the rest), each made as the run's author. A name it omits is a tool the
-	// model is not offered, and a block whose kind only that read fills is not offered either.
-	Reads map[string]ReadFunc
 }
 
 // Run answers Words, emitting the stream's events in order with exactly one terminal event last.
@@ -226,15 +235,8 @@ type Request struct {
 // voids it first and the answer starts again (answerRun.replace). agentloop returns the reply to
 // that ask without the check, as it returns any last reply the run has no ask or no model call
 // left to ask again for, so once it has returned the server holds such a reply to rules of its
-// own (answerRun.lastRules): it drops the block a reply writes where its title or a label writes a
-// number no read of the run returned, where the check would ask for that block again, refuses a
-// blank answer beside the block it drops, and holds the answer to the one that refuses a whole
-// number no read of the run returned and a chart named beside no block the server draws, and,
-// unless the sentence the run asked again with invites the answer of no answer, which it then
-// asked for where what that sentence names holds none, the one that refuses an answer of no answer
-// after a read returned rows of the kind the words ask for. A
-// reply they pass is the answer the stream carries and OnOutcome is told, as a reply the check
-// accepted is, beside its block where the server kept it. A reply one of them refuses is not: a
+// own (answerRun.lastRules): a number or chart the seed does not back is refused. A reply that
+// passes is the answer the stream carries and OnOutcome is told. A reply one of them refuses is not: a
 // replace frame voids what streamed of it, the answer is the server's own sentence
 // (uncheckedAnswer), which streams after that frame as an answer's text does, and the run ends as
 // answered, with that sentence as the answer OnOutcome is told, beside no block. A replace frame
@@ -265,7 +267,6 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 		runesLeft:  contracts.GoingRequestRuneMax,
 		named:      KindsNamed(request.Words),
 		asked:      slices.Collect(answerNumbers(request.Words)),
-		blockAsked: slices.Collect(blockTokens(request.Words)),
 		aboutLinks: asksOfLinks(request.Words, request.Page),
 		steps: answerSteps{
 			started: started,
@@ -277,14 +278,14 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 		ending: runEnding{how: endedWriterFailed},
 	}
 	defer func() {
-		run.steps.log(run.ending, run.reads, a.pacer)
+		run.steps.log(run.ending, a.pacer)
 		run.tellUsage()
 	}()
 	// The run's window is measured from here, the moment it began: both of its answer calls
 	// share it, so a fallback to prose spends what the structured attempt left.
 	deadline := started.Add(contracts.GoingRunWindow)
-	// The server's own seeding search is the first of contracts.GoingSearchMax: the model gets
-	// what the question itself found before it is asked anything.
+	// The server's own seeding search is the run's one search (contracts.GoingSearchMax): the
+	// model is offered no tool, so it answers from what the question itself found.
 	items, err := run.search(ctx, request.Words)
 	run.steps.seedingSearch(started, time.Now())
 	if err != nil {
@@ -303,8 +304,7 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 	run.input = run.ask(items)
 	call := agentloop.Request{
 		Model:       a.paced(run),
-		System:      run.systemMessage(),
-		Tools:       append([]agentloop.Tool{run.searchTool()}, run.readTools()...),
+		System:      answerRules,
 		StreamLimit: answerStreamLimit,
 	}
 
@@ -334,13 +334,12 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 		case runErr == nil && result.Fault == "":
 			// agentloop accepted the value as an object of finalSchema, every one of which
 			// reads as a Final. Where the check accepted no reply, agentloop returned this one
-			// without the check, and the server's own rules may refuse it with no ask left, or
-			// drop its block.
+			// without the check, and the server's own rules may refuse it with no ask left.
 			var final Final
 			_ = json.Unmarshal(result.Value, &final)
 			var refusal error
 			if !run.accepted {
-				final, refusal = run.lastRules(final)
+				refusal = run.lastRules(final)
 			}
 			if refusal == nil {
 				// The reader is given the answer whole: whatever of it the snapshots had not
@@ -379,17 +378,6 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 	if run.emitErr != nil {
 		return run.emitErr
 	}
-	// A failed store read ends the run, and it is read before the call's own fault: the fault
-	// is this run having stopped the call at that read, and what the reader is owed is the
-	// read's own code. The run ends here and nowhere else - no further model call was made,
-	// and no tool result told the model the search merely found nothing - so a reader is never
-	// written a whole answer this run then disowns with an error. Text the filter had already
-	// cleared and emitted stays emitted: it was cleared, and an error frame is terminal, so no
-	// end follows it.
-	if run.readErr != nil {
-		code := run.readFault(ctx, run.readErr)
-		return run.end(Outcome{}, func() error { return run.send(Fault(code)) })
-	}
 	if code := a.faultCode(ctx, run, result, runErr); code != "" {
 		run.ended(endedFault, code)
 		return run.end(outcome, func() error { return run.send(Fault(code)) })
@@ -399,9 +387,6 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 	// own Close and not with an error frame. The answer is settled before the caller is told
 	// what it came to, so a frame the caller writes then follows every frame of the answer.
 	if err := filter.Settle(); err != nil {
-		return err
-	}
-	if err := run.citeSources(filter); err != nil {
 		return err
 	}
 	run.ended(endedAnswered, "")
@@ -439,7 +424,7 @@ func (a *Answerer) give(run *answerRun, filter *answerFilter, final Final, refus
 // only for an attempt that did not ask the model again; one that did ends such a reply with the
 // server's own sentence (refusedAgain), which sets the process's flag for the same 400s.
 func (a *Answerer) refused(run *answerRun, result agentloop.Result, runErr error) bool {
-	if runErr != nil || run.readErr != nil {
+	if runErr != nil {
 		return false
 	}
 	switch {
@@ -467,7 +452,7 @@ func (a *Answerer) refused(run *answerRun, result agentloop.Result, runErr error
 // A 400 whose detail names the structured output (structuredOutputRefusal) also sets the process's
 // flag, as refused does, so no later run asks for a structured reply.
 func (a *Answerer) refusedAgain(run *answerRun, result agentloop.Result, runErr error) bool {
-	if !run.steps.askedAgainInRun() || runErr != nil || run.readErr != nil {
+	if !run.steps.askedAgainInRun() || runErr != nil {
 		return false
 	}
 	switch {
@@ -583,12 +568,14 @@ type answerRun struct {
 	// loop makes the attempts' answer calls (Answerer.loop).
 	loop func(context.Context, agentloop.Request) (agentloop.Result, error)
 
-	// mu orders the run's two writers: the search tool, which adds the hits it finds to the
-	// citations, and the callback that feeds the answer to the filter, which reads them at
-	// each link and emits what it cleared. agentloop calls them from goroutines of its own.
+	// mu orders the run's writers and readers of the citations: the seeding search, which adds
+	// the hits it gives the model, the callback that feeds the answer to the filter, which reads
+	// them at each link and emits what it cleared, and the check (withHrefs). agentloop calls
+	// them from goroutines of its own.
 	mu sync.Mutex
-	// citations is every hit given to the model, with or without a body, keyed by href as the
-	// filter reads it. The filter holds this same map, so a hit a later search found is citable.
+	// citations is every hit given to the model, with or without a body, keyed by its reference
+	// number, the link target the model was given for it (writeItem), as the filter and the check
+	// read it. The filter holds this same map.
 	citations map[string]Hit
 	// fed is the answer as the filter has been given it so far: the answer property's text
 	// across the structured reply's snapshots, or the prose's. restart empties it where the
@@ -606,12 +593,13 @@ type answerRun struct {
 	searches  int
 	runesLeft int
 	spent     bool
-	// reads counts the read tools' calls, against readMax.
-	reads int
-	// made is each read the run made that answered, by its source as a block's spec names it,
-	// with what it answered (readCall); a source read again keeps its last answer. check reads
-	// it under mu.
-	made map[readSource]madeRead
+	// seedBodies is the characters of each body the seeding search gave the model, in its rank
+	// order (Outcome.SeedBodyChars).
+	seedBodies []int
+	// carried is every whole number the bodies of the seed's items carry (answerNumbers), each
+	// backed by its item: the check takes it as it takes a number the words write
+	// (unreturnedNumber).
+	carried []int64
 	// askAgain is the most times the structured attempt asks again (Answerer.askAgain). accepted
 	// says the check read a reply of that attempt and accepted it, which is then the attempt's
 	// last, so Run does not hold it to the server's own rules of a last reply the check did not
@@ -625,31 +613,25 @@ type answerRun struct {
 	askAgain        int
 	accepted        bool
 	noAnswerInvited bool
-	// named is the kinds of block the words name (KindsNamed), asked each whole number the words
-	// write on their own (answerNumbers), blockAsked each numeric token they write as a block's
-	// words are read (blockTokens), and aboutLinks whether they ask about the blocks between issues
-	// (asksOfLinks), each found once for the run.
+	// named is the kinds of block the words name, asked their whole numbers, and aboutLinks
+	// whether they ask about the blocks between issues.
 	named      []string
 	asked      []int64
-	blockAsked []numberToken
 	aboutLinks bool
 	// input is the question with its items, as both calls are asked it; the structured call
 	// is asked it with the blocks it may draw besides (blockText).
 	input string
-	// prompt is how many characters the system prompt, the call's input and its tool
-	// definitions come to (PromptChars), and toolChars how many the tool output of the current
-	// call has added, which together are what the next HTTP attempt is charged against the
-	// quota.
-	prompt    int
-	toolChars atomic.Int64
+	// prompt is how many characters the system prompt and the call's input come to (PromptChars),
+	// which is what the next HTTP attempt is charged against the quota.
+	prompt int
 	// paceFailed says the pacer did not let an attempt of the model call in flight go out
 	// (paceRefused): it could not fit the attempt into the time left, which ends the call, never
 	// sent, as a provider error, or the window ended while it held the attempt. Either way the run
 	// ends SERVER_BUSY (faultCode).
 	paceFailed atomic.Bool
 	// callOut says a model call waits on its reply: an HTTP attempt of it cleared the pacer and
-	// read its credential (paced), and the call has not yet ended in a tool call (toolBegins) or a
-	// step (OnStep). attempt clears it as each answer call begins, and paceRefused where the pacer
+	// read its credential (paced), and the call has not yet ended in a step (OnStep). attempt
+	// clears it as each answer call begins, and paceRefused where the pacer
 	// refuses an attempt. A window that ends while it is set ends the run ANSWER_DID_NOT_ARRIVE,
 	// and one that ends while it is clear ends it SERVER_BUSY (faultCode). It stays set while
 	// agentloop waits to make a call again after a 429 or another outage status, a wait the reader
@@ -662,19 +644,17 @@ type answerRun struct {
 	// (settle), and drawn the tokens that call's attempts were charged; an attempt before the
 	// last, which the service answered with no reply, keeps its charge. Both stay empty where the
 	// answerer was configured with no pacer. used is what the run's model calls used, as their
-	// provider reported it, which Request.OnUsage is told.
+	// provider reported it, which Request.OnUsage tells.
 	pace        sync.Mutex
 	reservation *modelpace.Reservation
 	drawn       int
 	used        agentloop.Usage
+	// firstCall is the first model call's usage, and settled counts settled calls.
+	firstCall agentloop.Usage
+	settled   int
 
-	// readErr is the first store read that failed, which ends the run: Run sends its code as
-	// the run's one ending, and stop has already kept the run from making another call. The
-	// first is kept because it is the one that ended the run: a read made after stop answers
-	// context.Canceled, which is the run's own stop of its calls and not the store's failure.
-	readErr error
-	// stop ends the run's model calls. Run holds the cancel of the context the calls run on,
-	// so a tool that ends the run stops it there rather than letting one more call be made.
+	// stop ends the run's model calls. Run holds the cancel of the context the calls run on, so a
+	// writer that fails on a frame the run sends between calls stops them there.
 	stop context.CancelFunc
 	// emitErr is the stream writer's failure, the one failure Run hands back to its caller.
 	emitErr error
@@ -693,7 +673,7 @@ type answerRun struct {
 // calls model calls. Each model call settles the reservation of its last HTTP attempt as it ends
 // (settle): agentloop gives it to OnStep before the next call is paced, and a call it gives
 // none, one whose reply passed its limit or that came after a callback failed, settles as Run
-// returns. Each model call joins the run's steps as it ends (answerSteps.toolBegins, stepGiven,
+// returns. Each model call joins the run's steps as it ends (answerSteps.stepGiven,
 // attemptEnded), and the reader is told of each wait on a 429 that agentloop makes before it
 // makes a model call again (waiting).
 func (r *answerRun) attempt(ctx context.Context, call agentloop.Request, deadline time.Time, calls int,
@@ -710,15 +690,12 @@ func (r *answerRun) attempt(ctx context.Context, call agentloop.Request, deadlin
 	}
 	call.Input = []agentloop.Message{{Role: agentloop.User, Blocks: []agentloop.Block{{Kind: agentloop.TextBlock, Text: input}}}}
 	r.prompt = PromptChars(call.System, call.Input, call.Tools)
-	r.toolChars.Store(0)
 	// The reservation of a model call still out as the last attempt ended keeps its charge.
 	r.pace.Lock()
 	r.reservation, r.drawn = nil, 0
 	r.pace.Unlock()
 	call.Bounds = agentloop.Bounds{Time: left, Calls: calls, OutputTokens: answerOutputTokens}
-	// settled counts the model calls of the attempt that OnStep was given. agentloop gives OnStep
-	// each call before the stream it is on ends, so as the check reads a reply it counts every
-	// call of the attempt, that reply's among them.
+	// settled counts the model calls of the attempt that OnStep was given.
 	var settled atomic.Int64
 	if structured {
 		call.Final = finalSchema
@@ -729,14 +706,11 @@ func (r *answerRun) attempt(ctx context.Context, call agentloop.Request, deadlin
 		// words name it holds every number of the answer to the run's reads, and it refuses an
 		// answer that names a chart or a table where the server draws no block, which only the
 		// block the reply writes after its answer tells. So an answer that streamed before the
-		// check refused its reply is voided by a replace frame. The call that answers a refusal
-		// is the attempt's last where every call but one of calls has been made, and agentloop
-		// offers that call no tool, so check asks it for no read. accepted says the check
-		// accepted the reply it read: agentloop then returns that reply, and returns without
-		// the check a reply it cannot ask again for, which Run holds to the server's own rules
-		// (lastRules).
+		// check refused its reply is voided by a replace frame. accepted says the check accepted
+		// the reply it read: agentloop then returns that reply, and returns without the check a
+		// reply it cannot ask again for, which Run holds to the server's own rules (lastRules).
 		call.Check = func(value json.RawMessage) error {
-			refusal := r.replace(filter, r.check(value, int(settled.Load()) == calls-1))
+			refusal := r.replace(filter, r.check(value))
 			r.accepted = refusal == nil
 			if refusal != nil {
 				r.steps.refused()
@@ -769,7 +743,7 @@ func (r *answerRun) attempt(ctx context.Context, call agentloop.Request, deadlin
 		r.callOut.Store(false)
 		settled.Add(1)
 		r.settle(step.Usage)
-		r.steps.stepGiven(time.Now())
+		r.steps.stepGiven(time.Now(), step.Finish == agentloop.FinishToolCalls)
 		return nil
 	}
 	call.OnWait = func(until time.Time) { r.waiting(ctx, until) }
@@ -903,50 +877,19 @@ func (r *answerRun) restart(filter *answerFilter) {
 	}
 }
 
-// end tells the caller what the answer came to, then writes the run's terminal frame.
+// end tells the caller what the answer came to, with what the run's model calls used and the
+// run's counts, then writes the run's terminal frame.
 func (r *answerRun) end(outcome Outcome, terminal func() error) error {
 	if r.request.OnOutcome != nil {
+		r.pace.Lock()
+		outcome.FirstCall = r.firstCall
+		r.pace.Unlock()
+		outcome.ModelCalls, outcome.Searches, outcome.SeedBodyChars = r.steps.callsMade(), r.searches, r.seedBodies
 		if err := r.request.OnOutcome(outcome); err != nil {
 			return err
 		}
 	}
 	return terminal()
-}
-
-// citeSources names, as sources the answer rests on (answerFilter.Cite), the page of each read
-// the run made that backs the answer the reader was given (answerFilter.Shown), in the order
-// madeSources gives them: a read that returned a whole number the answer writes and the words do
-// not (answerNumbers, madeRead.counts), or whose rows name an issue key the answer writes
-// (madeRead.keys). So the card links the page the answer's counts came from, and says the answer
-// rests on no source only where no read of the run backs it. An answer that says Dispatch holds
-// no answer rests on no read, and a read with no page (Read.Page) names none.
-func (r *answerRun) citeSources(filter *answerFilter) error {
-	r.mu.Lock()
-	answer := filter.Shown()
-	var pages []Hit
-	if len(r.made) > 0 && !saysNoAnswer(answer) {
-		numbers := slices.DeleteFunc(slices.Collect(answerNumbers(answer)), func(number int64) bool {
-			return slices.Contains(r.asked, number)
-		})
-		keys := issueKeys.FindAllString(answer, -1)
-		if len(numbers) > 0 || len(keys) > 0 {
-			for _, source := range r.madeSources() {
-				made := r.made[source]
-				if made.answer.Page.Href != "" &&
-					(slices.ContainsFunc(numbers, func(number int64) bool { return made.counts[number] }) ||
-						slices.ContainsFunc(keys, func(key string) bool { return made.keys[key] })) {
-					pages = append(pages, made.answer.Page)
-				}
-			}
-		}
-	}
-	r.mu.Unlock()
-	for _, page := range pages {
-		if err := filter.Cite(page); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // send hands one event to the stream's writer and keeps its failure, which is the only error a

@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -123,11 +124,11 @@ func entryEngine(t *testing.T) *workflow.Engine {
 }
 
 // startPromoted raises role's entry on issue as the promotion of a re-admitted tree does
-// (workflow.Engine.StartPromotedWorker), in a transaction of its own that settles the runs its
-// start ends, as a fact's does (workflow.Engine.OpenFact).
+// (workflow.Engine.StartPromotedWorker), in a transaction of its own opened as a fact's is
+// (store.TransactScoped) that settles the runs its start ends, as a fact's does
+// (workflow.Engine.OpenFact).
 func startPromoted(ctx context.Context, db store.TxPool, engine *workflow.Engine, issue record.Issue, role claim.Role) error {
-	ctx = engine.OpenFact(pg.InClass(ctx, pg.ClassFacts))
-	return store.Transact(ctx, db, func(ctx context.Context, tx pgx.Tx) error {
+	return store.TransactScoped(engine.OpenFact(ctx), db, "the promotion's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		s, err := engine.PromotedScope(ctx, tx, issue, role)
 		if err != nil {
 			return err
@@ -375,7 +376,7 @@ func TestAnAppendOnlyStartThatDeliversNothingRecordsOnlyTheEntryItsClaimHolds(t 
 	t.Run("a start of the entry whose task the claim holds records that entry", func(t *testing.T) {
 		ctx := context.Background()
 		rig := newOneStartRig(t)
-		machine, _, err := rig.sup.Create(ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
+		machine, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
 			Issue: rig.issue.Key, Role: claim.RoleImplementer, State: supervise.StateReady, Generation: 1,
 			Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"}, "")
 		if err != nil {
@@ -429,7 +430,7 @@ func TestAnAppendOnlyStartThatDeliversNothingRecordsOnlyTheEntryItsClaimHolds(t 
 	t.Run("a start of a later entry, whose task the claim is still working, records nothing", func(t *testing.T) {
 		ctx := context.Background()
 		rig := newOneStartRig(t)
-		machine, _, err := rig.sup.Create(ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
+		machine, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
 			Issue: rig.issue.Key, Role: claim.RoleImplementer, State: supervise.StateReady, Generation: 1,
 			Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"}, "")
 		if err != nil {
@@ -1094,7 +1095,7 @@ func TestTheSupervisorStartsATaskWhileItsSiblingWaitsForChildren(t *testing.T) {
 			rig.sup.deps.StepStands = (&workflowRuntime{pool: rig.pool, records: record.NewStore()}).stepStands
 			// Ask the supervisor directly so the outbox's earlier check cannot decide this test.
 			spawn := func(task string, token claim.Token, role claim.Role, at phase.Phase) (*supervise.Machine, error) {
-				m, _, err := rig.sup.Create(t.Context(), supervise.Claim{Token: token, Project: "legion",
+				m, _, err := createPinnedForTest(t, rig.sup, t.Context(), supervise.Claim{Token: token, Project: "legion",
 					Tree: rig.issue.Tree, Issue: rig.issue.Key, Role: role, State: supervise.StateQueued}, "")
 				if err != nil {
 					t.Fatalf("create claim for %s: %v", task, err)

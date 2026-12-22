@@ -61,6 +61,17 @@ func TestListenerConfigCheck(t *testing.T) {
 		{name: "more NATS replicas than NATS keeps", in: core.ListenerConfig{MachineID: "m", Port: 9020, NATSReplicas: 6}, input: "natsReplicas", err: "natsReplicas 6 is outside 0-5"},
 		{name: "a stream byte limit", in: core.ListenerConfig{MachineID: "m", Port: 9020, StreamMaxBytes: 1}},
 		{name: "a negative stream byte limit", in: core.ListenerConfig{MachineID: "m", Port: 9020, StreamMaxBytes: -1}, input: "streamMaxBytes", err: "streamMaxBytes -1 is below 0"},
+		{name: "limits retention", in: core.ListenerConfig{MachineID: "m", Port: 9020, NotificationsRetention: "limits"}},
+		{name: "interest retention", in: core.ListenerConfig{MachineID: "m", Port: 9020, NotificationsRetention: "interest"}},
+		{
+			name:  "a retention the listener refuses",
+			in:    core.ListenerConfig{MachineID: "m", Port: 9020, NotificationsRetention: "workqueue"},
+			input: "notificationsRetention",
+			err:   `notificationsRetention "workqueue" must be "limits" or "interest" (ENVOY_NOTIFICATIONS_RETENTION); leave it unset for limits`,
+		},
+		{name: "a retention in another case", in: core.ListenerConfig{MachineID: "m", Port: 9020, NotificationsRetention: "Interest"}, input: "notificationsRetention", err: `notificationsRetention "Interest" must be "limits" or "interest"`},
+		// A seed is refused before the refusal that would quote it.
+		{name: "a retention holding a seed", in: core.ListenerConfig{MachineID: "m", Port: 9020, NotificationsRetention: "interest-" + readmeSeed}, input: "notificationsRetention", err: "notificationsRetention holds an nkey seed (not echoed)"},
 	}
 	// The listener refuses each of these at boot, so a config carrying one deploys a listener
 	// that never serves; the entry is refused by its index, beside an entry that is fine.
@@ -160,6 +171,18 @@ func TestListenerConfigEnv(t *testing.T) {
 			in:   core.ListenerConfig{MachineID: "m", Port: 9020, ListenHost: "0.0.0.0", AllowedHosts: []string{"hub.internal.example"}, SOCKS5Proxy: "127.0.0.1:1055", NATSReplicas: 3, StreamMaxBytes: 1073741824},
 			urls: []string{"nats://hub.internal.example:4222"},
 			want: []string{"PORT=9020", "ENVOY_LISTEN_HOST=0.0.0.0", "ENVOY_ALLOWED_HOSTS=hub.internal.example", "ENVOY_MACHINE_ID=m", "NATS_URLS=nats://hub.internal.example:4222", "ENVOY_ALLOW_REMOTE_NATS=1", "ENVOY_NATS_SOCKS5_PROXY=127.0.0.1:1055", "ENVOY_NATS_REPLICAS=3", "ENVOY_STREAM_MAX_BYTES=1073741824"},
+		},
+		{
+			name: "a retention alone renders ENVOY_NOTIFICATIONS_RETENTION last",
+			in:   core.ListenerConfig{MachineID: "m", Port: 9020, NotificationsRetention: "interest"},
+			urls: []string{"nats://127.0.0.1:4222"},
+			want: []string{"PORT=9020", "ENVOY_MACHINE_ID=m", "NATS_URLS=nats://127.0.0.1:4222", "ENVOY_NOTIFICATIONS_RETENTION=interest"},
+		},
+		{
+			name: "the retention after the stream byte limit and before the sender limit",
+			in:   core.ListenerConfig{MachineID: "m", Port: 9020, NATSReplicas: 3, StreamMaxBytes: 1073741824, NotificationsRetention: "limits", SenderMessagesPerMinute: 4},
+			urls: []string{"nats://127.0.0.1:4222"},
+			want: []string{"PORT=9020", "ENVOY_MACHINE_ID=m", "NATS_URLS=nats://127.0.0.1:4222", "ENVOY_NATS_REPLICAS=3", "ENVOY_STREAM_MAX_BYTES=1073741824", "ENVOY_NOTIFICATIONS_RETENTION=limits", "ENVOY_SENDER_MESSAGES_PER_MINUTE=4"},
 		},
 		{name: "no URL", in: core.ListenerConfig{MachineID: "m", Port: 9020}, err: "natsUrls needs at least one URL"},
 		{name: "a comma in a URL", in: core.ListenerConfig{MachineID: "m", Port: 9020}, urls: []string{"nats://a:1,nats://b:2"}, err: "natsUrls[0] contains a comma"},
@@ -386,6 +409,31 @@ func TestCheckSenderLimitRefusesEachSenderMessageInputByItsPath(t *testing.T) {
 					require.NoError(t, core.ListenerConfig{MachineID: "m", Port: 9020, SenderMessagesPerMinute: rate, SenderMessageBurst: burst}.Check())
 				})
 			}
+		})
+	}
+}
+
+// CheckNotificationsRetention is a component's rule for its retention input: "limits" and
+// "interest" exactly as written, and nothing else, the empty string included, since an operator
+// who wants the listener's default leaves the input unset. Each refusal names the input by the
+// component's own path, and each value it takes is one Check takes, so the listener a component
+// deploys boots on it.
+func TestCheckNotificationsRetentionTakesLimitsAndInterestAlone(t *testing.T) {
+	t.Parallel()
+	for _, input := range []string{"notificationsRetention", "listener.notificationsRetention"} {
+		t.Run(input, func(t *testing.T) {
+			t.Parallel()
+			for _, value := range []string{"limits", "interest"} {
+				require.NoError(t, core.CheckNotificationsRetention(input, value), value)
+				require.NoError(t, core.ListenerConfig{MachineID: "m", Port: 9020, NotificationsRetention: value}.Check(), value)
+			}
+			for _, value := range []string{"", "Limits", "INTEREST", " interest", "interest ", "workqueue", "limits,interest"} {
+				err := core.CheckNotificationsRetention(input, value)
+				requireInputError(t, err, input, fmt.Sprintf(`%s %q must be "limits" or "interest" (ENVOY_NOTIFICATIONS_RETENTION); leave it unset for limits`, input, value))
+			}
+			err := core.CheckNotificationsRetention(input, strings.ToLower(readmeSeed))
+			requireInputError(t, err, input, input+" holds an nkey seed (not echoed)")
+			require.NotContains(t, strings.ToUpper(err.Error()), readmeSeed[:12], "the refusal quotes no part of the seed")
 		})
 	}
 }

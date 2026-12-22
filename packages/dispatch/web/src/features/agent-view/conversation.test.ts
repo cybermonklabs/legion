@@ -15,6 +15,7 @@ import { DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools-consta
 import stop from "../../../../../contracts/fixtures/agent-stream-stop.json";
 
 import {
+  type AgentConversation,
   type AgentStreamContextFrame,
   applyFrame,
   applyFrames,
@@ -252,6 +253,46 @@ describe("the live conversation", () => {
     const replay = applyFrames(EMPTY_CONVERSATION, [newerClear, retained, result(22), commands]);
     expect(toThreadMessages(state).map((entry) => entry.id)).toEqual(["same-id"]);
     expect(state).toEqual(replay);
+  });
+
+  // A restore can draw a response under its transcript key before the session knows it is a
+  // step's; the step's frame then names that copy (`supersedes`).
+  test("a message that supersedes a copy takes its place in the update that adds it, live and on replay", () => {
+    const earlier = message(2, "a:native:msg_old", 2_000, "An earlier answer.", false);
+    const copy = message(3, "a:native:msg_row", 5_100, "An answer.", false);
+    const step = {
+      ...message(5, "a:turn:0", 5_000, "An answer.", false),
+      supersedes: ["a:native:msg_row"],
+    };
+    const ids = (state: AgentConversation) => state.messages.map(({ id }) => id);
+    const drawn = applyFrames(EMPTY_CONVERSATION, [earlier, copy]);
+    const live = applyRenderableFrame(drawn, step);
+    expect(ids(live)).toEqual(["a:native:msg_old", "a:turn:0"]);
+    // An older replay of the copy does not bring it back.
+    expect(ids(mergeReplay(live, [earlier, copy]))).toEqual(["a:native:msg_old", "a:turn:0"]);
+    // A page that holds the copy and missed the live frame drops it on the replay naming it.
+    expect(ids(mergeReplay(drawn, [earlier, step]))).toEqual(["a:native:msg_old", "a:turn:0"]);
+    // A copy the page holds at a higher seq than the frame stays.
+    const newer = applyFrames(EMPTY_CONVERSATION, [
+      message(9, "a:native:msg_row", 5_100, "An answer.", false),
+    ]);
+    expect(ids(applyRenderableFrame(newer, step))).toEqual(["a:turn:0", "a:native:msg_row"]);
+  });
+
+  // A build that cannot read the field shows the frame as one without it, as a build before the
+  // field does: both messages stay, and the frame itself is never dropped.
+  test("a message frame whose supersedes this build cannot read keeps every message", () => {
+    const drawn = applyFrames(EMPTY_CONVERSATION, [
+      message(3, "a:native:msg_row", 5_100, "An answer.", false),
+    ]);
+    for (const supersedes of ["a:native:msg_row", [7], null, {}]) {
+      const step = { ...message(5, "a:turn:0", 5_000, "An answer.", false), supersedes };
+      expect(isRenderableFrame(step)).toBe(true);
+      expect(applyFrame(drawn, step).messages.map(({ id }) => id)).toEqual([
+        "a:turn:0",
+        "a:native:msg_row",
+      ]);
+    }
   });
 
   test("a tool result finds its call whichever order the two arrive in", () => {

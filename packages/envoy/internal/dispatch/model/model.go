@@ -39,9 +39,9 @@ const (
 	// credential that holds it and not ScopePerson and names one project creates in that project
 	// alone (api's refuseIssueCreateWithoutScope). A Dispatch sign-in holds it where its person
 	// approved it, and the personal token APIs mint or edit a token to hold it only where the
-	// request names it. Of the secrets broker's other tokens, it grants it to a project
-	// controller's own token alone (BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS), and Dispatch reads it
-	// from the broker's answer (brokerTokenActor).
+	// request names it. Of the secrets broker's other tokens, it grants it only to the token of the
+	// pod BROKER_EXCHANGE_ISSUE_CREATE_PODS names for its account, such as a project's controller
+	// pod, and Dispatch reads it from the broker's answer (brokerTokenActor).
 	ScopeIssueCreate = oauthwire.ScopeIssueCreate
 )
 
@@ -224,6 +224,16 @@ type Credential struct {
 // caller that resolved to no credential at all is refused by the same test.
 func (c *Credential) Holds(scope string) bool {
 	return c != nil && slices.Contains(c.Scopes, scope)
+}
+
+// IsPerson reports whether the credential is the person themselves: it holds the person scope
+// (ScopePerson) and is no person's pod's token (PersonPod), whose agent holds that scope but acts
+// for its person and is not that person, as the api's personPodRequest refuses it a person's own
+// decision. A browser's cookie, a personal token holding person and a person-scoped broker token
+// are; a pod's token, an agent's and a nil Credential are not. Every rule that asks whether a
+// write is a person's own, rather than one made for them, reads this.
+func (c *Credential) IsPerson() bool {
+	return c.Holds(ScopePerson) && !c.PersonPod
 }
 
 // browserCredential is a person's own cookie: it holds every scope and names no agent that acted
@@ -802,26 +812,6 @@ const (
 
 var GatedStepsKnown = []string{GatedStepCriteria, GatedStepSpec}
 
-// PriorityAct is one act of a priority's own history, as GET /api/v1/priorities/{id}/history and
-// GET /api/v2/priorities/{id}/acts answer it: one tuple of the log the priority is the projection
-// of (internal/dispatch/prioritystore). Field is what was stated — `title`, `description`, `owner`,
-// `rank`, `state` and `visibility` are the attributes, `advances` the one relation — and the act
-// carries Value or Issue by which of the two it is: an attribute write carries the value it
-// wrote in Value and no Issue, and an `advances` act carries the issue at the other end in Issue
-// and no Value.
-//
-// Asserted is false on an act that ended what an earlier one stated, which is how a retracted
-// `advances` reads; an attribute write asserts, because the log holds no retraction of one.
-// Actor is who stated it and At is when, so the margin names every act's writer and moment.
-type PriorityAct struct {
-	Field    string    `json:"field"`
-	Value    string    `json:"value"`
-	Issue    string    `json:"issue"`
-	Asserted bool      `json:"asserted"`
-	Actor    Actor     `json:"actor"`
-	At       time.Time `json:"at"`
-}
-
 // PriorityWork is the work that advances one priority, by the issue's own relation or by one an
 // issue above it states. ByStatus counts the open issues in each lifecycle status, every status
 // of IssueStatuses present and 0 where none stands there, so a reader adds the columns it draws
@@ -984,8 +974,8 @@ type ProgressCount struct {
 // done being `status = 'done'`, nil when it has none. Tasks is read from the counts a version
 // write stores on the issue (tasks_done, tasks_total); Children is computed from the children's
 // statuses on every read. It sits on every issue of the read, the list and the pinned list, and
-// never on an event payload, which is why it is a field of IssueSummary and of the read response
-// rather than of Issue.
+// never on an event payload, which is why it is a field of displaymodel.IssueSummary and of the
+// read response rather than of Issue.
 type IssueProgress struct {
 	Tasks    *ProgressCount `json:"tasks"`
 	Children *ProgressCount `json:"children"`
@@ -1130,71 +1120,6 @@ type IssueClaimLiveness struct {
 	TakeableAt  *time.Time `json:"takeable_at"`
 }
 
-// IssueSummary is the lightweight issue listing representation.
-type IssueSummary struct {
-	Key      string `json:"key"`
-	Title    string `json:"title"`
-	Status   string `json:"status"`
-	Priority *int   `json:"priority"`
-	// ResolvedPriority and PriorityFrom are Issue's.
-	ResolvedPriority *int     `json:"resolved_priority"`
-	PriorityFrom     *string  `json:"priority_from"`
-	Rank             string   `json:"rank"`
-	Labels           []string `json:"labels"`
-	Parent           *string  `json:"parent"`
-	BlockedBy        []string `json:"blocked_by"`
-	Needs            []string `json:"needs"`
-	// Advances and AdvancesRevision are Issue's: every listing row answers the same entries and
-	// the same revision the issue's own read answers.
-	Advances         []IssueAdvance `json:"advances"`
-	AdvancesRevision int64          `json:"advances_revision"`
-	// MovedAt and MovedBy are PriorityIssue's two cells of the move into `backlog` or `icebox`,
-	// by the same reading, and the listing answers them only under `?moved=true`: a listing
-	// without the key carries neither on any row and pays for no read of them. With it, a row
-	// standing in neither status, or whose events do not reach back to the move, carries neither
-	// as well, since a field the marshaller leaves out when empty is never null.
-	MovedAt    *time.Time      `json:"moved_at,omitempty"`
-	MovedBy    *Actor          `json:"moved_by,omitempty"`
-	Assignee   *string         `json:"assignee"`
-	Claim      *IssueClaim     `json:"claim"`
-	Components IssueComponents `json:"components"`
-	Route      *string         `json:"route"`
-	// Repo and ResolvedRepo are Issue's.
-	Repo         *string `json:"repo"`
-	ResolvedRepo *string `json:"resolved_repo"`
-	// DueDate is Issue's.
-	DueDate *string `json:"due_date"`
-	IssueRouteReach
-	CreatedBy         *Actor        `json:"created_by"`
-	CreatedAt         time.Time     `json:"created_at"`
-	UpdatedAt         time.Time     `json:"updated_at"`
-	ClosedAt          *time.Time    `json:"closed_at"`
-	LastSeq           int           `json:"last_seq"`
-	RankRevision      *int64        `json:"rank_revision,omitempty"`
-	PrimaryArtifactID string        `json:"primary_artifact_id"`
-	OpenAsks          int           `json:"open_asks"`
-	Progress          IssueProgress `json:"progress"`
-}
-
-// IssueSummaryPage is one page of GET /api/v1/issues?limit=&offset=: the issues at [offset,
-// offset+limit) of the filtered listing, in its order, and Total, how many the filters matched.
-// A page read with after= answers Offset 0, and its issues are the Limit rows after the cursor's
-// row, not the rows at [Offset, Offset+Limit).
-// A page of one priority's issues and nothing else (advances=<id>, with open, limit, offset or
-// after alone) carries NextAfter where more rows follow its last, but only once the server sends
-// that page's own statement, which it does once it has read the fills of priority_members'
-// membership, fields and order done. NextAfter is the cursor of the last row, which `after=` reads
-// the next page from. Until then such a page carries no NextAfter even where more rows follow, so
-// a caller that gets none pages on by Total, Limit and Offset. Every other page, and the last,
-// carries none.
-type IssueSummaryPage struct {
-	Issues    []IssueSummary `json:"issues"`
-	Total     int            `json:"total"`
-	Limit     int            `json:"limit"`
-	Offset    int            `json:"offset"`
-	NextAfter string         `json:"next_after,omitempty"`
-}
-
 // SearchOwner identifies the issue or standalone project document that owns a search result.
 // An issue owner carries Key, Title and Status; a document owner carries Project, Slug,
 // ArtifactID and Name.
@@ -1334,59 +1259,8 @@ type DuplicateCandidate struct {
 	Href        string `json:"href"`
 }
 
-// WriteSuggestion is one item the related-item check judges like what was just filed: a search
-// hit of the asking project in Suggestions.Related, and of another project in
-// Suggestions.OtherProjects. An ask suggestion shows its state. Its answer stays on the ask.
-type WriteSuggestion struct {
-	Kind     string          `json:"kind"`
-	Owner    SearchOwner     `json:"owner"`
-	Artifact *SearchArtifact `json:"artifact,omitempty"`
-	ID       string          `json:"id"`
-	Snippet  string          `json:"snippet"`
-	Href     string          `json:"href"`
-	Ask      *RelatedAsk     `json:"ask,omitempty"`
-}
-
 type RelatedAsk struct {
 	State string `json:"state" enum:"open,answered,resolved"`
-}
-
-// Suggestions is the related-item check's result on a newly created issue or ask: the
-// three items most like it (Related, one per owner). The check never refuses the write; it waits
-// at most five seconds, and says what it did.
-//
-// Outcome is "found" (Related holds at least one item), "none" (it searched and found nothing) or
-// "not_made" (it did not search to the end). Search is how it searched, "meaning_and_keywords" or
-// "keywords_only", empty when not made; SearchNote says why it searched by keywords alone.
-// Missing is set, to the reason the check was not made, exactly when Outcome is "not_made", so a
-// client built before Outcome still says the check was skipped. SearchQuery is two or three of
-// the words the keyword search used, spelled as the text spells them, for a reader to search with
-// by hand. TitleMatches is the issues the near-copy refusal named when the create was forced past
-// it. LikelyDuplicate is the closest open issue of an unforced create whose near-copy score
-// reached the nudge bar but not the refusal's: a field of its own, because every released client
-// prints each TitleMatches entry as something the filer forced past. NearCopyCheck is set, to
-// why, exactly when the near-copy check before the create made no check that could stop it: its
-// read did not answer, or it found a near copy whose refusal could not be recorded, which it then
-// names; so a filer knows the create went in unchecked. It is absent on every other write, which
-// runs no such check.
-// Related is always an array, never null.
-//
-// OtherProjects rides beside Related, never inside it: a write that asks a person a question -
-// an ask create, a new ask block, and `dispatch related` - also carries the answered
-// questions of the other projects that stand closest to it in meaning. Each item is one such
-// answered question, and its Owner.Project names the project that holds it. Every other write
-// leaves it empty.
-type Suggestions struct {
-	Outcome         string               `json:"outcome"`
-	Search          string               `json:"search,omitempty"`
-	SearchNote      string               `json:"search_note,omitempty"`
-	SearchQuery     string               `json:"search_query,omitempty"`
-	Related         []WriteSuggestion    `json:"related"`
-	OtherProjects   []WriteSuggestion    `json:"other_projects,omitempty"`
-	Missing         string               `json:"missing,omitempty"`
-	TitleMatches    []DuplicateCandidate `json:"title_matches,omitempty"`
-	LikelyDuplicate *DuplicateCandidate  `json:"likely_duplicate,omitempty"`
-	NearCopyCheck   string               `json:"near_copy_check,omitempty"`
 }
 
 // RelatedChecksReport is GET /api/v1/related-checks, and the report GET /api/v2/related-check-stats
@@ -1509,6 +1383,7 @@ type NearCopyChecksPage struct {
 // ActiveAt is the newest updated_at anywhere in the child's subtree. Needs and Claim are the
 // child's own, each left out when it has none: Needs the sorted keys of the issues it waits on,
 // the elements of Issue's blocked_by, and Claim the claim holding it, in Issue's shape.
+// Blockers describes those issues in key order, or [] when there are none.
 type IssueChild struct {
 	Key           string         `json:"key"`
 	Title         string         `json:"title"`
@@ -1518,7 +1393,15 @@ type IssueChild struct {
 	ActiveAt      time.Time      `json:"active_at"`
 	ExternalLinks []ExternalLink `json:"external_links"`
 	Needs         []string       `json:"needs,omitempty"`
+	Blockers      []IssueBlocker `json:"blockers" nullable:"false"`
 	Claim         *IssueClaim    `json:"claim,omitempty"`
+}
+
+// IssueBlocker is an issue that a child waits on, as it stood at the time of the read.
+type IssueBlocker struct {
+	Key    string `json:"key"`
+	Title  string `json:"title"`
+	Status string `json:"status"`
 }
 
 // ArchitectureTree is GET /api/v1/projects/{key}/architecture and GET
@@ -1898,10 +1781,8 @@ const (
 	ReasonRepositoryUnreadable  = "repository_unreadable"
 	ReasonReadFailed            = "read_failed"
 	ReasonNotMerged             = "not_merged"
-	// ReasonNoPullRequestOnBranches means no open or merged pull request matches the check's branches.
+	// ReasonNoPullRequestOnBranches means no open or merged pull request is on a branch the check applies to.
 	ReasonNoPullRequestOnBranches = "no_pull_request_on_branches"
-	// ReasonNotYetDue means a whole-issue check is waiting for an open part to merge.
-	ReasonNotYetDue = "not_yet_due"
 )
 
 // CommitAtBasis, CommitOtherCommit and CommitUnknown are where one result's commit stands: at
@@ -2207,8 +2088,8 @@ const (
 // conclusion), one sentence naming that case, and the line the pull-request body carries for the
 // check. With no named commit, Dispatch reads it at each subject, and each subject carries its
 // own read. The check's own `ci` comes from the highest-numbered open pull request in scope or
-// the sole merged subject. A check that is not yet due has no `ci` or pull-request line. A check
-// that carries `ci_repo` is read at the heads of the issue's pull requests in that repository
+// the sole merged subject. A check that carries `ci_repo` is read at the heads of the issue's
+// pull requests in that repository
 // alone.
 //
 // With `?at=`, Dispatch reads the issue-wide heads: every open head, or if none is open, the
@@ -2313,11 +2194,16 @@ type CheckStateChangedEventPayload struct {
 	// Quiet marks an event that tells a follower of no change it can act on: a state a release
 	// that withheld check.state_changed stored before this process's settler started, unchanged
 	// since, the backlog the first start of a release that appends the event publishes (api's
-	// checkStatesBacklog); or a state of no result before any CI run of its check ended, on a head
-	// that held no state, such as each check of a push's new head, or after a state of no result
-	// there (api's noResultYet). events.Quiet reads it, so the event wakes nobody and no follower
-	// of the issue is shown it as a card; the stream, the event log and the Legion daemon read it
-	// as every other. Any other change of state never sets it.
+	// checkStatesBacklog); a state of no result before any CI run of its check ended, where the
+	// check held no state at the head, such as each check of a push's new head or a check a version
+	// of the Verification document adds, or after a state of no result there (api's noResultYet);
+	// the yes of a check new at a head that already holds states, as a check a version adds is,
+	// since a check added alone makes no head ready; or the set form of a head whose set lost
+	// checks, unless the loss made the head ready, every state it still holds yes and a check it
+	// lost not yes there (api's readyByRemoval); at a head a removal made ready no event is quiet,
+	// an added check's yes included. events.Quiet reads it, so the event wakes nobody and no
+	// follower of the issue is shown it as a card; the stream, the event log and the Legion daemon
+	// read it as every other. Any other change never sets it.
 	Quiet bool `json:"quiet,omitempty"`
 }
 
@@ -2662,12 +2548,6 @@ func StateFileTokens(kind string, versions []Version) {
 	}
 }
 
-// VersionSize is the SQL a version's Size is selected with, over artifact_versions aliased v. A
-// file or image row records its size; a document row holds its markdown, whose length octet_length
-// takes from the stored value's header, so reading a document's size neither renders the document
-// nor reads its markdown, out of TOAST or otherwise.
-const VersionSize = `coalesce(v.size, octet_length(v.markdown))`
-
 // KeptVersionCount is the count of the versions of the artifact a query reads from `artifacts`
 // under that name, with no alias, as docs.ArtifactColumns names the table too, as the artifact
 // keeps it (its row of artifact_version_counts, which triggers on artifact_versions keep), and
@@ -3006,11 +2886,23 @@ type IssueEventPayload struct {
 	Forced       *ForcedCreate `json:"forced,omitempty"`
 	// P0Role is present only on the main event of a write that needed the controller's authority.
 	P0Role string `json:"p0_role,omitempty"`
+	// StatusRights marks a protected status move Dispatch authorized: a Legion child's, or a Legion root's move to backlog.
+	StatusRights bool `json:"status_rights,omitempty"`
+	// StatusRole marks a transition by the project's proven status controller, not its P0 holder.
+	StatusRole string `json:"status_role,omitempty"`
 	// WriteID is present only on the issue event of a marked status write (POST
 	// /api/v2/issues/{key}/status-writes): the UUID its caller sent, which names the one write
 	// that made the event. No other event of that write carries it, and no event of any other
 	// write does.
 	WriteID string `json:"write_id,omitempty"`
+	// AcceptancePreviousStatus is set only on the close a project's proven Legion daemon makes
+	// with the acceptance guard. Its own fenced undo can restore that status, and no other.
+	AcceptancePreviousStatus string `json:"acceptance_previous_status,omitempty"`
+	// ClosedByPerson is set only on a close whose writer's credential holds the person scope and is
+	// no person's pod's token, whose agent acts for its person and is not that person (PersonPod). A
+	// bearer records its actor as a session even when a person writes with it, so the actor's kind
+	// alone cannot tell the proven daemon's acceptance undo that a person closed this issue.
+	ClosedByPerson bool `json:"closed_by_person,omitempty"`
 	// Cause is present only on an issue.updated that another issue's write appended on this one: a
 	// board move between equal neighbours rewrites the rank of each issue of their run, in any
 	// project, and appends one issue.updated on each, whose Changed is ["rank"], whose actor is the
@@ -3267,6 +3159,30 @@ func (a *AskAnswer) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// Line is the answer as one line of text, the one rendering of an answer Dispatch's server
+// shows: the labels it selected, ", " between them, then " - " and the text it was given, with
+// either half alone where the other is empty, and nothing where both are. An ask's answer part
+// (refs.AskParts), whose text and identity hash its index stores, the summary of an ask.answered
+// event (outbox's askAnswerText) and the Inbox's reply row of an answer (api's answerReplyRows)
+// are each this line. The TypeScript client renders its own copy (askAnswerText in
+// packages/envoy-client/src/ask-answer.ts); the shared cases of
+// testdata/cases/ask-answer-lines.json hold both to the same line.
+func (a AskAnswer) Line() string {
+	selected := strings.Join(a.Selected, ", ")
+	written := ""
+	if a.Text != nil {
+		written = *a.Text
+	}
+	switch {
+	case written == "":
+		return selected
+	case selected == "":
+		return written
+	default:
+		return selected + " - " + written
+	}
+}
+
 // OpenAskOwner identifies the issue or standalone project document holding an ask.
 type OpenAskOwner struct {
 	Issue    *OpenAskIssue    `json:"issue,omitempty"`
@@ -3349,52 +3265,12 @@ type MyReviewDocument struct {
 	Name    string `json:"name"`
 }
 
-// MyReviewRow is a person's document review made without an approval ask.
-type MyReviewRow struct {
-	ArtifactReview
-	Document MyReviewDocument `json:"document"`
-	Ref      string           `json:"ref"`
-	Project  string           `json:"project,omitempty"`
-	Root     string           `json:"root,omitempty"`
-}
-
-// MyReviewsResponse is one offset page of direct document reviews.
-type MyReviewsResponse struct {
-	Rows   []MyReviewRow `json:"rows"`
-	Total  int           `json:"total"`
-	Limit  int           `json:"limit"`
-	Offset int           `json:"offset"`
-}
-
-// MyReplyReply is the newest write someone else made in a thread on the Replies page: a reply (a
-// comment or a message), or the ask's answer, whose ID is the ask's, whose author is the answerer
-// and whose first line is the answer's options and text. DeletedAt and DeletedBy mark a reply
-// its author deleted, whose FirstLine is then empty.
-type MyReplyReply struct {
-	ID        string     `json:"id"`
-	Kind      string     `json:"kind"`
-	Author    Actor      `json:"author"`
-	FirstLine string     `json:"first_line"`
-	CreatedAt time.Time  `json:"created_at"`
-	DeletedAt *time.Time `json:"deleted_at,omitempty"`
-	DeletedBy *Actor     `json:"deleted_by,omitempty"`
-}
-
 // MyReplySession is the agent session an Agent row's thread was sent to: the session's id and the
 // name Dispatch knows it by (its newest stamped session title, or the id when it has stamped
 // none).
 type MyReplySession struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
-}
-
-// ApprovalGateLine names a step of an issue's approval gate and the document for it.
-// A primary-document-only gate has no step name. A missing document has null artifact_id
-// and approval.
-type ApprovalGateLine struct {
-	Step       string            `json:"step,omitempty"`
-	ArtifactID *string           `json:"artifact_id"`
-	Approval   *ArtifactApproval `json:"approval"`
 }
 
 // SessionAnswer kinds: an ask's current answer (its ID is the ask's), a comment, a message, or a
@@ -3512,13 +3388,11 @@ type SessionAnswer struct {
 	Targeted bool `json:"targeted,omitempty" description:"True on a message the session's own delivery reached, whatever its target names: a direct message, a message on an issue sent to the session or to a role it holds, a reply continuing such a thread, or a broadcast copy, each delivered to the session by an attempt of its own. Omitted on every other item, a message that reached the session only through its issue's route, its claim or its author route among them."`
 }
 
-// SessionAnswersResponse is what people wrote to one session since Since, newest first by At,
-// then by ID. Total counts every item in the window, also when max_chars stopped Items early.
-type SessionAnswersResponse struct {
-	SessionID string          `json:"session_id"`
-	Since     time.Time       `json:"since"`
-	Total     int             `json:"total"`
-	Items     []SessionAnswer `json:"items"`
+// SessionAnswerRef names one item of a session's answers by its kind and id, as a SessionAnswer
+// carries them.
+type SessionAnswerRef struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
 }
 
 // AskResolution records why a question no longer needs a human answer. Reason holds the
@@ -4148,45 +4022,11 @@ type ReplyBlock struct {
 	Occurrence *int       `json:"occurrence,omitempty"`
 }
 
-// ItemBlocks is the answer of GET /api/v1/comments/{id}/blocks and GET
-// /api/v1/messages/{id}/blocks, and what GET /api/v2/comments/{id} and GET /api/v2/messages/{id}
-// carry with include=blocks: the comment or message as a graph node, the comment's revision (a
-// message records none, its author's edit of it included, so it has none), whether its blocks
-// are indexed from the body it stores, and its current blocks in body order. While the item is
-// owed an index, or its index was made from another body than the stored one, Indexed is false
-// and Blocks is empty: a read writes nothing, and the dashboard's editor then edits the comment
-// without carrying block ids.
-type ItemBlocks struct {
-	Item     GraphNode   `json:"item"`
-	Revision *int        `json:"revision,omitempty"`
-	Indexed  bool        `json:"indexed"`
-	Blocks   []ItemBlock `json:"blocks"`
-}
-
-// ItemBlock is one current block of a comment or message: its id, its Proof type, its whole text as
-// its author wrote it, its reference (none for a block of a direct message, which has no address),
-// and From and To, where it starts and ends in the stored body in UTF-16 code units (a JavaScript
-// string index). A comment block also carries the revision its text last changed in and that
-// revision's time; a message block carries neither, since a message records no revisions and this
-// answer reads no changed time for one: the edit that last rewrote a message's block reaches a
-// reader as that block's graph node, whose ChangedAt it is. Embedding is where meaning search
-// stands on the block (BlockEmbedded, BlockEmbeddingPending, BlockNotEmbedded).
-type ItemBlock struct {
-	ID              string     `json:"id"`
-	Type            string     `json:"type"`
-	Text            string     `json:"text"`
-	Ref             string     `json:"ref,omitempty"`
-	From            int        `json:"from"`
-	To              int        `json:"to"`
-	ChangedRevision *int       `json:"changed_revision,omitempty"`
-	ChangedAt       *time.Time `json:"changed_at,omitempty"`
-	Embedding       string     `json:"embedding"`
-}
-
-// Where meaning search stands on one block (ItemBlock.Embedding, ArtifactBlock.Embedding): every
-// window of blocks covering it is embedded at the text it holds now, one of them is still waiting
-// for its vector, or no window covers the block at all - a block the indexer leaves out of every
-// window, and every block of an item whose windows are not written yet.
+// Where meaning search stands on one block (displaymodel.ItemBlock.Embedding,
+// ArtifactBlock.Embedding): every window of blocks covering it is embedded at the text it holds
+// now, one of them is still waiting for its vector, or no window covers the block at all - a
+// block the indexer leaves out of every window, and every block of an item whose windows are not
+// written yet.
 const (
 	BlockEmbedded         = "embedded"
 	BlockEmbeddingPending = "pending"
@@ -4720,6 +4560,44 @@ type StepRecord struct {
 	PullRequest  *int              `json:"pull_request"`
 }
 
+// StepRecordedEventType and PlanRecordedEventType are the events the steps and plans routes
+// append for each write of a step record or a run's plan that sets a field (api/steps.go,
+// commitRecordWrite). RecordEventTypes lists both, the list a server.started announcement carries
+// as emits and stores in its row (internal/dispatch/startup, Deps.Lists.Emits), so a reader learns
+// which builds publish them.
+const (
+	StepRecordedEventType = "step.recorded"
+	PlanRecordedEventType = "plan.recorded"
+)
+
+// RecordEventTypes is the event kinds this build publishes for the Legion daemon's step and plan
+// writes: rows of events that no issue owns, published on their own subject family
+// (contracts.DispatchRecordSubject), so they never move an issue's last_seq. Every place that
+// recognises a record reads this list, so a kind is published exactly when it is announced.
+var RecordEventTypes = []string{StepRecordedEventType, PlanRecordedEventType}
+
+// RecordEventFields is the fields this build adds to events that existed before it, each
+// `<event type>:<field>`, which a server.started announcement carries as emits_fields and stores
+// in its row. This build adds none, and says so with an empty list rather than none, so a reader
+// tells it from a build of an earlier release.
+var RecordEventFields = []string{}
+
+// StepRecordedEventPayload is `step.recorded`: one write of one run of one step of an issue's
+// workflow. It carries the record as the read of the issue's steps answers it (StepRecord), but for
+// PlanDocument, which is null as in the write's own answer, since a write does not read the plan;
+// so a reader of the record's subject learns the run's result, the step it returned its task to and
+// its attempt without reading Dispatch, and Changed, each field of the record that write set,
+// named as the record names it and in the order the store states them; the first write of a run
+// names `issue` among them. A write that sets no field of the record appends no event, so a
+// run's start and its end are two events and a write sent again is none. Its attempt is the
+// run's place among the issue's runs of its task, step and kind as this write left them (the
+// read computes it, no write stores it), so a later write of another run of the same step can
+// move it with no event of this run's own.
+type StepRecordedEventPayload struct {
+	StepRecord
+	Changed []string `json:"changed"`
+}
+
 // StepAnswer is one model that answered a step's agent, named as StepRecord.Model names one, with
 // its count of calls during the step, 1 or more.
 type StepAnswer struct {
@@ -4850,6 +4728,16 @@ type PlanRecord struct {
 	ArtifactID *string    `json:"artifact_id"`
 	Version    *int       `json:"version"`
 	Tasks      []PlanTask `json:"tasks"`
+}
+
+// PlanRecordedEventPayload is `plan.recorded`: one write of the plan of one run of an issue. It
+// carries the plan as the write's route answers it (PlanRecord), and Changed, each field of the
+// plan that write set, named as the plan names it and in the order the store states them; the
+// first write of a plan names `issue` among them. A write that sets no field of the plan appends
+// no event, so a write sent again, or one of a version at or below the one the plan holds, is none.
+type PlanRecordedEventPayload struct {
+	PlanRecord
+	Changed []string `json:"changed"`
 }
 
 // PlanRating is the rating of one retro of a finished issue: the rating, 1 to 5, the agent that did
@@ -5032,6 +4920,10 @@ type ArtifactReferences struct {
 // message last edited it, nil on a post never edited and on every node of another kind. A block of
 // a comment or a message carries its post's EditedAt and mark too, so a block quoted from a
 // corrected post says so.
+//
+// A read that shows a node's text answers the tree of that text beside it on a read shape of its
+// own (api's graphNodeRead), never here: this row is the one the whole deployment shares, and an
+// event payload carries it.
 type GraphNode struct {
 	Kind           string      `json:"kind" enum:"artifact,ask,ask_block,block,comment,comment_block,component,constraint,interaction,issue,lens,lens_block,lens_kind,message,message_block,page,person,result,risk,role,session"`
 	ID             string      `json:"id"`
@@ -5086,6 +4978,8 @@ type NodeParent struct {
 // pinned reference, the block's whole text at that version, and how the block stands now. State
 // is "unchanged" when its current text equals Text, "changed" when it differs, and "removed"
 // when no current version holds the block; RemovedVersion is then the version that deleted it.
+// The tree of Text stands on the read shape that shows it (api's blockPinRead), as GraphNode's
+// does.
 type BlockPin struct {
 	Version        int    `json:"version"`
 	Ref            string `json:"ref"`

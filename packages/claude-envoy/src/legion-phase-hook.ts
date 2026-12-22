@@ -21,6 +21,15 @@ import {
 import { stallLimits } from "@legion/pi-shared/stall-limits"
 import { workspaceRecreated, workspaceRecreatedNotice } from "@legion/pi-shared/workspace-recreated"
 import { z } from "zod"
+import {
+  type HeldWork,
+  notifiedTaskIds,
+  readBackgroundTasks,
+  reportedWork,
+  UNLISTED_TASK_SAFETY_BOUND_MS,
+  UNREPORTED_TASK_BOUND_MS,
+  workBounds,
+} from "./background-tasks"
 import { configuredValue } from "./claude-session"
 import type { BridgeStopOutcome } from "./legion-inbox"
 import { clearUpdateAnswered } from "./update-answered-marker"
@@ -85,7 +94,7 @@ const HOOK_EVENTS = [
 
 /** One hook call's arguments: the event, and that event's own fields. Claude Code substitutes
  * `${…}` as strings, so every field is one — `stopHookActive` ("true"/"false") and
- * `backgroundTasks` (the JSON array, as text) included. */
+ * `backgroundTasks` (the JSON array, as text) included — and a path it finds nothing at as "". */
 const hookArguments = z.object({
   event: z.enum(HOOK_EVENTS),
   lastAssistantMessage: z.string().optional(),
@@ -93,36 +102,16 @@ const hookArguments = z.object({
   backgroundTasks: z.string().optional(),
   toolName: z.string().optional(),
   agentId: z.string().optional(),
+  /** `${tool_response.backgroundTaskId}`: the task a `Bash` call run in the background started. */
+  backgroundTaskId: z.string().optional(),
+  /** `${tool_response.agentId}` and `${tool_response.status}`: an `Agent` call answers
+   * `async_launched` with the subagent's id when the subagent runs in the background. */
+  launchedAgentId: z.string().optional(),
+  launchStatus: z.string().optional(),
+  /** `${tool_response.task_id}`: the task a `TaskStop` call ended. */
+  stoppedTaskId: z.string().optional(),
   prompt: z.string().optional(),
 })
-
-/** The `${background_tasks}` payload: one entry per task of the session, of which only the status
- * decides anything here. Claude Code 2.1.310 writes each as
- * `{ id, type, status, description, command }`. */
-const backgroundTaskList = z.array(z.object({ status: z.string() }).loose())
-
-/**
- * Whether the turn now ending leaves background work of this session's own still running, from
- * `${background_tasks}` in the `Stop` hook's input. Claude Code substitutes it as that JSON array
- * rendered to text, and as `[]` when there are none; measured on 2.1.310 against a `Bash` call
- * with `run_in_background: true`, whose task reads `"status":"running"` at the `Stop` of the turn
- * that started it.
- *
- * A status other than `running` — a task that finished inside the turn — is no reason to keep the
- * reminder back, and an argument an older binary does not substitute at all is read as no
- * background work, which is the behaviour before this field existed.
- */
-function backgroundWorkRunning(tasks: string | undefined): boolean {
-  if (tasks === undefined || tasks.trim() === "") return false
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(tasks)
-  } catch {
-    return false
-  }
-  const list = backgroundTaskList.safeParse(parsed)
-  return list.success && list.data.some((task) => task.status === "running")
-}
 
 export function phaseHookToolDefinition() {
   return {
@@ -154,8 +143,8 @@ export interface PhaseHookEndpoint {
   readonly updateAnswered: () => void
   readonly news: (deliveryKey?: string) => Promise<void>
   readonly waitDeclared: (id: string) => void
-  /** Drops the armed timer, so a reminder's wait never holds a shutting-down server open (the
-   * server's own `stop`). */
+  /** Drops both armed timers, the reminder's and the owed bound's, so neither holds a
+   * shutting-down server open (the server's own `stop`). */
   readonly stop: () => void
 }
 
@@ -206,6 +195,12 @@ export interface PhaseHookDeps {
    * and resolves once the bridge has queued it. Undefined for a session outside a Legion pane,
    * where nothing can reach the worker between its turns. */
   readonly inbox: ((text: string) => Promise<void>) | undefined
+  /** The clock an owed task's bound reads (`UNREPORTED_TASK_BOUND_MS`); `Date.now` when absent. */
+  readonly now?: () => number
+  /** The bound itself, `UNREPORTED_TASK_BOUND_MS` when absent; a test sets it short. */
+  readonly unreportedTaskBoundMs?: number
+  /** The safety bound, `UNLISTED_TASK_SAFETY_BOUND_MS` when absent; a test sets it short. */
+  readonly unlistedTaskSafetyBoundMs?: number
   /** The server's own Envoy client's `publish`, or undefined when Envoy is off for the session:
    * the architect is then not told, and the count still climbs. */
   readonly publish: EnvoyPublish | undefined
@@ -213,9 +208,10 @@ export interface PhaseHookDeps {
    * `LEGION_WORKSPACE_RECREATED`. */
   readonly env: Readonly<Record<string, string | undefined>>
   readonly log: PhaseReminderLog
-  /** Handed what each fired timer set going, which settles once that run has ended: its owed check
-   *  answered and its reminder written or its wake cleared. Undefined in production, where nothing
-   *  waits for a timer's run; a test passes it to wait for the run before asserting what it did. */
+  /** Handed what each fired timer set going, the reminder's and the owed bound's, which settles
+   *  once that run has ended: its owed check answered and its reminder written or its wake
+   *  cleared, or the report of a bound that passed. Undefined in production, where nothing waits
+   *  for a timer's run; a test passes it to wait for the run before asserting what it did. */
   readonly timerRan?: (run: Promise<void>) => void
 }
 
@@ -265,29 +261,35 @@ export interface PhaseStallRecord {
 }
 
 /**
- * What one launch of this session last knew of its own background work, kept in the record so a
- * server Claude Code restarts inside the same `claude` process reads it again. Claude Code shows a
- * hook the session's background tasks at `Stop` and `SubagentStop` only (`${background_tasks}`;
- * not at `StopFailure`, Claude Code v2.1.145, anthropics/claude-code issue 60692), so a restarted
- * server has read none, and a task the last `Stop` saw may still be running.
+ * What one launch of this session last knew of its own background work (`HeldWork`), kept in the
+ * record so a server Claude Code restarts inside the same `claude` process reads it again. Claude
+ * Code shows a hook the session's background tasks at `Stop` and `SubagentStop` only
+ * (`${background_tasks}`; not at `StopFailure`, Claude Code v2.1.145, anthropics/claude-code issue
+ * 60692), so a restarted server has read none, and a task the last `Stop` saw may still be running.
  */
-export interface BackgroundReading {
+export interface BackgroundReading extends HeldWork {
   /** The claim's launch generation the reading was taken in (`ClaimCapability.generation`). A
    * server Claude Code restarts keeps its claim's generation, and a launch moves it, which also
    * clears the daemon's stored report (`packages/daemon/internal/store/claims.go`, putClaim): a
    * reading of another generation describes a process the launch replaced, and no task of that
    * process outlives it. */
   readonly generation: number
-  readonly backgroundWork: boolean
-  /** Whether a tool has run since that turn end, the worker's or a subagent's: a tool call may
-   * have started a background task that only the next `Stop` can see. */
-  readonly toolSince: boolean
 }
 
 const recordedBackgroundReading = z.object({
   generation: z.number().int(),
   backgroundWork: z.boolean(),
   toolSince: z.boolean(),
+  retainedSince: z.number().optional(),
+  unreported: z
+    .array(
+      z.object({
+        id: z.string(),
+        owedSince: z.number().optional(),
+        unlistedSince: z.number().optional(),
+      }),
+    )
+    .optional(),
 })
 
 const NO_RECORD: PhaseStallRecord = {
@@ -349,7 +351,21 @@ export function readPhaseStallRecord(file: string, log: PhaseReminderLog): Phase
   return {
     entry,
     recreatedNoticeSent: "recreatedNoticeSent" in data && data.recreatedNoticeSent === true,
-    backgroundReading: reading.success ? reading.data : undefined,
+    backgroundReading: reading.success
+      ? {
+          generation: reading.data.generation,
+          backgroundWork: reading.data.backgroundWork,
+          toolSince: reading.data.toolSince,
+          ...(reading.data.retainedSince === undefined
+            ? {}
+            : { retainedSince: reading.data.retainedSince }),
+          unreported: (reading.data.unreported ?? []).map((task) => ({
+            id: task.id,
+            ...(task.owedSince === undefined ? {} : { owedSince: task.owedSince }),
+            ...(task.unlistedSince === undefined ? {} : { unlistedSince: task.unlistedSince }),
+          })),
+        }
+      : undefined,
   }
 }
 
@@ -375,7 +391,19 @@ export function writePhaseStallRecord(
         ...(keys.recreatedNoticeSent ? { recreatedNoticeSent: true } : {}),
         ...(keys.backgroundReading === undefined
           ? {}
-          : { backgroundReading: keys.backgroundReading }),
+          : {
+              backgroundReading: {
+                generation: keys.backgroundReading.generation,
+                backgroundWork: keys.backgroundReading.backgroundWork,
+                toolSince: keys.backgroundReading.toolSince,
+                ...(keys.backgroundReading.retainedSince === undefined
+                  ? {}
+                  : { retainedSince: keys.backgroundReading.retainedSince }),
+                ...(keys.backgroundReading.unreported.length > 0
+                  ? { unreported: keys.backgroundReading.unreported }
+                  : {}),
+              },
+            }),
       }),
       { mode: 0o600 },
     )
@@ -462,26 +490,73 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
    * before it that Claude Code restarted inside this `claude` process, whose claim keeps its
    * generation: a task the last `Stop` saw may still be running, so that reading stands. A launch
    * whose record holds no reading or one of another generation is a fresh one, and its reading is
-   * no background work and no tool since: no task of the process the launch replaced outlives that
-   * process, only a turn of this process can start one, and every turn of it ends in `Stop` or
-   * `StopFailure`, each of which takes this generation's reading (`keepReading`).
+   * no background work, no tool since and no result owed: no task of the process the launch
+   * replaced outlives that process, only a turn of this process can start one, and every turn of
+   * it ends in `Stop` or `StopFailure`, each of which takes this generation's reading
+   * (`keepReading`).
    */
   const readingOf = (claim: ClaimCapability): Omit<BackgroundReading, "generation"> =>
-    reading?.generation === claim.generation ? reading : { backgroundWork: false, toolSince: false }
-  /** Makes `backgroundWork` and `toolSince` the reading of `claim`'s launch and writes it into the
-   * record at once, so a server Claude Code restarts after this call reads it again. A reading
-   * that says neither is kept as none: it reads the same (`readingOf`), and the record stays the
-   * shared entry alone. */
+    reading?.generation === claim.generation
+      ? reading
+      : { backgroundWork: false, toolSince: false, unreported: [] }
+  /** Makes `next` the reading of `claim`'s launch and writes it into the record at once, so a
+   * server Claude Code restarts after this call reads it again. A reading that says no background
+   * work, no tool since and no result owed is kept as none: it reads the same (`readingOf`), and
+   * the record stays the shared entry alone. */
   const keepReading = (
     claim: ClaimCapability,
-    backgroundWork: boolean,
-    toolSince: boolean,
+    next: Omit<BackgroundReading, "generation">,
   ): void => {
     reading =
-      backgroundWork || toolSince
-        ? { generation: claim.generation, backgroundWork, toolSince }
+      next.backgroundWork || next.toolSince || next.unreported.length > 0
+        ? { generation: claim.generation, ...next }
         : undefined
     saveRecord(entry)
+  }
+  const now = deps.now ?? Date.now
+  const bounds = workBounds({
+    unreportedBoundMs: deps.unreportedTaskBoundMs ?? UNREPORTED_TASK_BOUND_MS,
+    safetyBoundMs: deps.unlistedTaskSafetyBoundMs ?? UNLISTED_TASK_SAFETY_BOUND_MS,
+    log: deps.log,
+  })
+  /** Applies every bound of `claim`'s reading that has passed by now, and where one did, keeps the
+   * reading and tells the daemon at once, since no turn may come whose `Stop` would: the one
+   * sequence the bound's timer and the claim's boot both run. It settles once that report has. */
+  const applyBounds = (claim: ClaimCapability): Promise<void> => {
+    const before = readingOf(claim)
+    const settled = bounds.settle(before, now())
+    if (settled === before) return Promise.resolve()
+    keepReading(claim, settled)
+    return sendActivity(claim, reportedWork(readingOf(claim)), reportActivityBetweenTurns)
+  }
+  // A timer of its own, apart from the reminder's: a new turn drops a reminder, and must not drop
+  // a bound.
+  let owedTimer: ReturnType<typeof setTimeout> | undefined
+  const dropOwedBound = (): void => {
+    if (owedTimer === undefined) return
+    clearTimeout(owedTimer)
+    owedTimer = undefined
+  }
+  /** Arms the one timer that ends the earliest bound of the claim's own launch (`nextDue`), and
+   * answers it (`applyBounds`). It arms nothing before the claim is known, nor for a reading of
+   * another launch, which `readingOf` reads as none: the boot arms it once the claim registers. */
+  const armOwedBound = (): void => {
+    dropOwedBound()
+    const claim = deps.claim()
+    if (closed || claim === undefined) return
+    const due = bounds.nextDue(readingOf(claim))
+    if (due === undefined) return
+    owedTimer = setTimeout(
+      () => {
+        owedTimer = undefined
+        const current = deps.claim()
+        if (closed || current === undefined) return
+        const run = applyBounds(current)
+        armOwedBound()
+        deps.timerRan?.(run)
+      },
+      Math.max(0, due - now()),
+    )
   }
   const reminder = createPhaseReminder({
     // The bridge turns one inbox line into a user turn, which is what every reminder after the
@@ -507,7 +582,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     wakeChanged: () => {
       const claim = deps.claim()
       if (claim === undefined) return
-      void sendActivity(claim, readingOf(claim).backgroundWork, reportActivityBetweenTurns)
+      void sendActivity(claim, reportedWork(readingOf(claim)), reportActivityBetweenTurns)
     },
     // The server's own listener client, so the notice reaches the one this session already talks
     // to; Envoy off for the session leaves it undefined, the runner says so once at debug, and
@@ -587,6 +662,12 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
   void deps.booted.then(async () => {
     const claim = deps.claim()
     if (claim === undefined) return
+    // A bound that passed while no server ran is applied before the boot's report, so the report
+    // does not name what it dropped, and the rest are armed now that the claim is known. A drop is
+    // reported at once, as the bound's timer reports one: the daemon may still hold the previous
+    // server's report naming it, and the boot's own report goes only where no reminder timer will.
+    void applyBounds(claim)
+    armOwedBound()
     sendRecreatedNotice(claim.issue)
     // D10: a worker the daemon relaunched is reminded from a timer, since nothing else would wake
     // it, and the daemon's answer when it is due says whether anything is owed. The guard drops
@@ -597,20 +678,45 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
       // An armed timer reports when its owed check clears the wake. Only a wait that leaves no
       // timer needs a boot report of its own, so a quiet claim is not left unreported.
       if (turnEvents === 0 && !closed && reminder.phaseWake().nextReminderAt === null) {
-        await sendActivity(claim, readingOf(claim).backgroundWork, reportActivityBetweenTurns)
+        await sendActivity(claim, reportedWork(readingOf(claim)), reportActivityBetweenTurns)
       }
     }
   })
 
   // Neither StopFailure nor an operator's Stop carries a current background-task reading.
-  // A tool since the previous reading may have started a task that survives the turn.
+  // A tool since the previous reading may have started a task that survives the turn, which keeps
+  // the report naming background work. Such a turn end cannot tell an owed task that ended from
+  // one still running, so it starts only the safety bound (`UNLISTED_TASK_SAFETY_BOUND_MS`): of a
+  // task with no bound yet, and of the background work it keeps (`retainedSince`), which a later
+  // `Stop` replaces with what it reads. The 10-minute bound waits for a `Stop` that no longer
+  // lists the task.
   const retainBackgroundReading = (claim: ClaimCapability): boolean => {
     const before = readingOf(claim)
+    const at = now()
     const backgroundWork = before.backgroundWork || before.toolSince
-    keepReading(claim, backgroundWork, false)
-    return backgroundWork
+    const next = {
+      backgroundWork,
+      toolSince: false,
+      unreported: before.unreported.map((task) =>
+        task.owedSince === undefined && task.unlistedSince === undefined
+          ? { id: task.id, unlistedSince: at }
+          : task,
+      ),
+      // A tool call since the last reading may have started work of its own, so its bound starts
+      // here; a failure that follows another with no tool between keeps the first's moment.
+      ...(backgroundWork
+        ? { retainedSince: before.toolSince ? at : (before.retainedSince ?? at) }
+        : {}),
+    }
+    keepReading(claim, next)
+    armOwedBound()
+    return reportedWork(next)
   }
   let closed = false
+  // A server Claude Code restarted inside the same `claude` process reads the owed tasks its
+  // predecessor recorded, and their bounds run on from the moment that predecessor started them:
+  // armed here where the claim is already known, and at the boot where it is not yet.
+  armOwedBound()
 
   return {
     bridgeStopSettled(outcome) {
@@ -631,6 +737,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     stop() {
       closed = true
       dropTimer()
+      dropOwedBound()
     },
     handle: async (input) => {
       const parsed = hookArguments.safeParse(input)
@@ -670,17 +777,40 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
           // `stop_hook_active` arrives as "true" once this hook has already continued the turn. It
           // decides nothing: the count is what bounds a run of reminders. `background_tasks` does
           // decide: a turn that ends with a background task of the worker's own still running is
-          // a worker waiting to be woken by it, not a stalled one.
-          const backgroundWork = backgroundWorkRunning(event.backgroundTasks)
+          // a worker waiting to be woken by it, not a stalled one. So is a turn that ends owing
+          // the worker the result of a task that has ended (`BackgroundReading.unreported`): that
+          // result starts the worker's next turn, and the daemon reads no worker as silent while
+          // its report says background work.
+          const before = readingOf(claim)
+          const tasks = readBackgroundTasks(event.backgroundTasks)
+          // An owed task this `Stop` no longer lists has ended, and starts its bound here; one it
+          // lists, running or still to start, has none yet, since its result is not due until it
+          // ends.
+          const at = now()
+          const { unreported } = bounds.settle(
+            {
+              backgroundWork: false,
+              toolSince: false,
+              unreported: before.unreported.map((task) =>
+                tasks.listedIds.has(task.id)
+                  ? { id: task.id }
+                  : { id: task.id, owedSince: task.owedSince ?? at },
+              ),
+            },
+            at,
+          )
           // The launch's reading is what this `Stop` read, with no tool since, and it is on disk
           // before the settle, so a server Claude Code restarts after this turn end repeats it
           // rather than reading a fresh launch's no background work.
-          keepReading(claim, backgroundWork, false)
+          keepReading(claim, { backgroundWork: tasks.running, toolSince: false, unreported })
+          armOwedBound()
+          const backgroundWork = tasks.running || unreported.length > 0
           deps.log.debug("legion: a Claude Code phase worker's turn is settling", {
             issue: claim.issue,
             role: claim.role,
             stopHookActive: event.stopHookActive ?? "",
             backgroundWork,
+            unreported: unreported.map((task) => task.id),
           })
           const reminded = await reminder.settle({
             kind: "settle",
@@ -715,10 +845,11 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
           // refused turn that ran a tool counts as leaving background work, since that tool may
           // have started a task. What that costs: the report the timer then sends holds the pod
           // as background work (`IdleHoldBackgroundWork`, `packages/daemon/internal/workflow/
-          // idle.go`) until the next `Stop`, which a finishing task starts itself, and past
-          // `worker_background_hours` the daemon tells the architect. A refused turn that ran no
-          // tool started no task: its report repeats what the last turn end left running, and
-          // when that was nothing, as on a fresh launch, it lets the idle release take the pod.
+          // idle.go`) until the next `Stop`, which a finishing task starts itself, or its
+          // safety bound (`UNLISTED_TASK_SAFETY_BOUND_MS`, two hours), whichever comes first, and
+          // past `worker_background_hours` the daemon tells the architect. A refused turn that
+          // ran no tool started no task: its report repeats what the last turn end left running,
+          // and when that was nothing, as on a fresh launch, it lets the idle release take the pod.
           retainBackgroundReading(claim)
           await reminder.settle({ kind: "refused", message: event.lastAssistantMessage ?? "" })
           return {}
@@ -728,15 +859,36 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
           // A tool call may have started a background task, which only the next `Stop` can see:
           // the launch's reading notes that a tool has run since its last turn end, so a turn
           // that `StopFailure` ends counts it. A subagent's call counts as the worker's does,
-          // since it may start a task as well. The record is written only when the note changes,
-          // at the first call after a turn end.
+          // since it may start a task as well. The record is written only when the reading
+          // changes: at the first call after a turn end, and at a call that starts or stops a
+          // background task of the worker's own.
           const before = readingOf(claim)
-          if (!before.toolSince) keepReading(claim, before.backgroundWork, true)
+          // `${agent_id}` substitutes to "" in the main conversation and to a non-empty id for a
+          // subagent (measured on the real binary). A background task the worker's own call
+          // starts hands its result to the worker; one a helper agent starts reports to that
+          // helper.
+          const workers = (event.agentId ?? "") === ""
+          const started =
+            (event.backgroundTaskId ?? "") !== ""
+              ? (event.backgroundTaskId ?? "")
+              : event.launchStatus === "async_launched"
+                ? (event.launchedAgentId ?? "")
+                : ""
+          const stopped = event.toolName === "TaskStop" ? (event.stoppedTaskId ?? "") : ""
+          let unreported = before.unreported
+          if (workers && started !== "" && !unreported.some((task) => task.id === started)) {
+            unreported = [...unreported, { id: started }]
+          }
+          // A stopped task gets no notification, whoever stopped it: task ids are unique, so a
+          // helper agent's stop of the worker's own task ends what the worker was owed of it.
+          if (stopped !== "") unreported = unreported.filter((task) => task.id !== stopped)
+          if (!before.toolSince || unreported !== before.unreported) {
+            keepReading(claim, { ...before, toolSince: true, unreported })
+            armOwedBound()
+          }
           // The worker is working, whatever it is working on, and an attempted call that failed
-          // is work too. `${agent_id}` substitutes to "" in the main conversation and to a
-          // non-empty id for a subagent (measured on the real binary), so a helper agent's call
-          // is not this worker answering its reminder.
-          if ((event.agentId ?? "") !== "") return {}
+          // is work too. A helper agent's call is not this worker answering its reminder.
+          if (!workers) return {}
           reminder.apply({ kind: "tool-call" })
           return {}
         }
@@ -751,6 +903,16 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
           reminder.turnStarted()
           dropTimer()
           const prompt = event.prompt ?? ""
+          // A background task's result, which ends what the worker owed itself for that task.
+          // Claude Code may hand one task's result over more than once (a subagent resumed later
+          // notifies again), so a task id that is not owed is passed over.
+          const handedOver = notifiedTaskIds(prompt)
+          const before = readingOf(claim)
+          const unreported = before.unreported.filter((task) => !handedOver.includes(task.id))
+          if (unreported.length !== before.unreported.length) {
+            keepReading(claim, { ...before, unreported })
+            armOwedBound()
+          }
           if (prompt === lastReminder) return {}
           reminder.apply({ kind: "inbound" })
           return {}

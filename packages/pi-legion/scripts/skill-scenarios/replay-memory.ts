@@ -289,6 +289,7 @@ export class RunMemory {
       .filter((issue) => issue.parent === key)
       .map((issue) => ({
         active_at: issue.updated_at,
+        blockers: [],
         external_links: issue.external_links,
         key: issue.key,
         status: issue.status,

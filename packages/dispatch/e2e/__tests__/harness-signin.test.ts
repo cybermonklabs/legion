@@ -20,7 +20,7 @@ function run(argv: string[], env: Record<string, string>) {
 
 // A process of its own per import: the refusal is the module's evaluation, which runs once.
 const importPorts = (env: Record<string, string>) =>
-  run(["bun", "-e", `await import(${JSON.stringify(module("harness-ports.ts"))})`], env);
+  run([process.execPath, "-e", `await import(${JSON.stringify(module("harness-ports.ts"))})`], env);
 
 /** The listener table as an importer in `env` builds it: the table is built at evaluation, from
  *  the environment, so each environment needs a process of its own. */
@@ -28,7 +28,7 @@ async function listenersIn(env: Record<string, string>): Promise<HarnessListener
   const script =
     `const { harnessListeners } = await import(${JSON.stringify(module("harness-listeners.ts"))});` +
     "console.log(JSON.stringify(harnessListeners));";
-  const { code, stderr, stdout } = await run(["bun", "-e", script], env);
+  const { code, stderr, stdout } = await run([process.execPath, "-e", script], env);
   expect(stderr).toBe("");
   expect(code).toBe(0);
   return JSON.parse(stdout) as HarnessListener[];
@@ -139,7 +139,7 @@ describe("DISPATCH_E2E_SIGNIN", () => {
     "the issuer's port joins the collision check under oidc only",
     async () => {
       const resolve = [
-        "bun",
+        process.execPath,
         "-e",
         `(await import(${JSON.stringify(module("harness-ports.ts"))})).harnessPorts()`,
       ];

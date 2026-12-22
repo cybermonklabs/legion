@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `dispatch ask` refuses questions longer than 1,000 UTF-16 units. It also refuses clear choice
+  lists without selectable options and says how to add them with `--option`. Both checks run
+  before sending a request, including with `--dry-run`. Free-text questions still need no options.
+time: 2026-12-21T07:12:39Z
+custom:
+  Issue: INFRA-9392

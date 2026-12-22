@@ -381,7 +381,7 @@ func (firstLaunchStore) IssuesClaims(context.Context, string, []string) ([]super
 func (firstLaunchStore) ReadClaim(context.Context, claim.Token) (supervise.Claim, bool, error) {
 	return supervise.Claim{}, false, nil
 }
-func (firstLaunchStore) LongClaimIssues(context.Context, string, int) ([]string, error) {
+func (firstLaunchStore) LongClaimIssues(context.Context, string, string, time.Time, int) ([]string, error) {
 	return nil, nil
 }
 func (firstLaunchStore) PlanAgents(context.Context, string, string) (map[claim.Agent]claim.Role, error) {

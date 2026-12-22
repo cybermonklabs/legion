@@ -323,9 +323,10 @@ func (e *Engine) FactOpen(ctx context.Context) bool {
 	return ok
 }
 
-// PutTaskStanding writes issue where its tasks put it once the core moved task (putScope): the copy
-// of its phase and hold, and, where that phase is another than the copy names, the phase's
-// Dispatch status, its write queued, and the run's mark, as a move's write of the issue does.
+// PutTaskStanding writes issue where its tasks put it once the core moved task, or held it for a
+// verifying or released it (putScope): the copy of its phase and hold, and, where that phase is
+// another than the copy names, the phase's Dispatch status, its write queued, and the run's mark, as
+// a move's write of the issue does.
 func (e *Engine) PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error {
 	s, err := e.scopeOf(ctx, tx, issue, task)
 	if err != nil {
@@ -355,8 +356,9 @@ func (e *Engine) StartReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // the start of the next step before it (settleStart), writes (nameEnd): result, the step place the
 // work returns to (nil for none), the handoff record of the completion that ended it, and the commit
 // it ended at ("" for the head of the run's pull request).
-func (e *Engine) NameStepEnd(ctx context.Context, issue record.Issue, place record.StepPlace, result string, returnedTo *int, report, commit string) error {
-	return e.nameEnd(ctx, issue, standing{place: place}, StepEnd{Result: StepResult(result), ReturnedTo: returnedTo, Report: report, Commit: commit})
+// Pull is the request a review decision's commit was read from, when the decision recorded it.
+func (e *Engine) NameStepEnd(ctx context.Context, issue record.Issue, place record.StepPlace, result string, returnedTo *int, report, commit string, pull *record.StepPullRequest) error {
+	return e.nameEnd(ctx, issue, standing{place: place}, StepEnd{Result: StepResult(result), ReturnedTo: returnedTo, Report: report, Commit: commit, PullRequest: pull})
 }
 
 // ReportEndedStep adds report, a completion's handoff record, to the record of ref, a run of task's
