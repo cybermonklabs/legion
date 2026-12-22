@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -514,13 +515,25 @@ func testCommandSignInReplays(t *testing.T) {
 					if !tokenFirst {
 						refuseToken()
 					}
+					if tc.ended && !tokenFirst {
+						// A supplied reader can deliver zero bytes, the same digest as an absent body.
+						// Even on a held key this request does not meet the reversal contract.
+						sending := tour.request(t, route, signed, key)
+						sending.Body = io.NopCloser(strings.NewReader(""))
+						bad := tour.serve(sending)
+						if code, _ := refusalOf(t, bad); bad.Code != http.StatusBadRequest ||
+							code != apicode.GoingPlanReviewInput.Name() || replayed(bad) {
+							t.Fatalf("reversal with an empty supplied reader: status=%d body=%s replayed=%v, want a fresh 400 %s",
+								bad.Code, bad.Body.String(), replayed(bad), apicode.GoingPlanReviewInput.Name())
+						}
+					}
 					again := tour.send(t, route, signed, key)
 					if again.Code != first.Code || !replayed(again) || again.Body.String() != first.Body.String() {
 						t.Fatalf("signed-in replay: status=%d body=%s replayed=%v, want first 200 body %s replayed",
 							again.Code, again.Body.String(), replayed(again), first.Body.String())
 					}
 					if after := tour.eventCount(t, "", ""); after != events {
-						t.Fatalf("token refusal and signed-in replay appended %d events, want none", after-events)
+						t.Fatalf("refusals and signed-in replay appended %d events, want none", after-events)
 					}
 				})
 			}

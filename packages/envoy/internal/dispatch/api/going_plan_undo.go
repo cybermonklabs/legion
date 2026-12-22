@@ -17,13 +17,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+func (s *server) authorizeGoingReversalKey(w http.ResponseWriter, r *http.Request) bool {
+	return s.authorizeGoingPlanKey(w, r) && requireAbsentReversalBody(w, r)
+}
+
+func requireAbsentReversalBody(w http.ResponseWriter, r *http.Request) bool {
+	if r.Body == nil || r.Body == http.NoBody {
+		return true
+	}
+	writeError(w, r, apicode.GoingPlanReviewInput, "reversal does not take a request body")
+	return false
+}
+
 func (s *server) reverseGoingRun(w http.ResponseWriter, r *http.Request) {
 	id, person, signIn, ok := s.signedGoingPerson(w, r)
 	if !ok {
 		return
 	}
-	if r.Body != nil && r.Body != http.NoBody {
-		writeError(w, r, apicode.GoingPlanReviewInput, "reversal does not take a request body")
+	if !requireAbsentReversalBody(w, r) {
 		return
 	}
 	undone, err := s.undoGoingEffects(r.Context(), id, person, signIn)

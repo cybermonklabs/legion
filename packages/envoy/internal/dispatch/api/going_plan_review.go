@@ -34,6 +34,11 @@ func (s *server) signedGoingPerson(w http.ResponseWriter, r *http.Request) (stri
 	return id, person, grant, true
 }
 
+func (s *server) authorizeGoingPlanKey(w http.ResponseWriter, r *http.Request) bool {
+	_, _, _, ok := s.signedGoingPerson(w, r)
+	return ok
+}
+
 func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 	id, person, signIn, ok := s.signedGoingPerson(w, r)
 	if !ok {
