@@ -442,6 +442,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 	for _, kind := range kinds {
 		for _, tc := range moves[kind] {
 			t.Run(kind+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
 				pool, admission, engine := seedFinishingTree(t)
 				tc.arrange(t, pool, admission, engine)
 				var before, kept, risen record.Issue
