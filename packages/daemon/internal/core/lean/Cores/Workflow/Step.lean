@@ -178,7 +178,7 @@ def agentWaitReady (s : State) (index : Nat) : Bool := Id.run do
 rather than starts, because a claim of it works another task's step, or another task's wait for it stands already.
 It reads the one step at the task's place, which is the whole rule under the input contract that no plan the daemon
 registers runs two steps together (README, "The input's contracts": `plan.Refusals` refuses every join,
-`plan/validate_steps.go:138-142`). The engine's own read covers each step of a join (`stepAgentsForStart`,
+`plan/validate_steps.go:280-284`). The engine's own read covers each step of a join (`stepAgentsForStart`,
 `workflow/effects.go:1134-1148`), and the pull request that turns joins back on gives `LineStep` a `Together` and
 `Task` a `JoinReported` for this read first. -/
 def agentBusyUnder (s : State) (t : Task) (step : LineStep) (claim : String) (identity : AgentIdentity) :

@@ -283,10 +283,16 @@ type PullRequest struct {
 	// first read and applied after it leaves the first read standing. A merge also clears it
 	// (workflow's markMerged), since a completed merge needs no confirmation.
 	//
-	// Who reads it: mergeability, to tell a confirming read from a first one; the conflict_confirm
-	// row's executor in internal/daemon, which finishes without a read once the record no longer
-	// holds the row's first read, of its head and made at its time; and the log line of the read
-	// that releases it, which names both reads.
+	// Who reads it: mergeability, to tell a confirming read from a first one; workflow's
+	// conflictConfirmDone, which releases it only while it is the row's own first read; the
+	// conflict_confirm row's executor in internal/daemon, which finishes without a read once the
+	// record no longer holds the row's first read, of its head and made at its time; the daemon's
+	// read of a CONFLICTING answer (readMergeabilityAnswer), which asks GitHub for the head's
+	// checks while it stands; classify.FirstConflictReadWaits, so an approval of the head waits for
+	// the second read (MergeOutcomeOf) and a settlement of the head's checks owes a read
+	// (workflow's settlementRedecidesConflict); the workflow core, which loads its head
+	// (corerun/workflowcore) for the same wait; and the log line of the read that releases it,
+	// which names both reads.
 	//
 	// It is GitHub's answer about a head and a base, as ConflictingHead is, not the issue's run's,
 	// so a new generation keeps it (Store.ClearGeneration). It is no part of a head run's
@@ -320,7 +326,7 @@ type PullRequest struct {
 	// the row's head; the workflow core's report (mergedForwardRefusal), which refuses a completion at MergeForward.Head once the
 	// record's head has moved off it, or at the head of any merge forward of Earlier the record's
 	// head is not (HANDOFF_HEAD_MERGED_FORWARD); and the merger's start task, which names the landed
-	// head as the head to merge as MergedHeadApproval says.
+	// head as the head to merge as MergedHeadApproval says, while the pull request is open.
 	//
 	// It is no part of a head run's judgement (Judgement), so a replay of the run and a move of
 	// the head leave it as it is (classify's replayRun, withJudgement and advance): the arrival of
@@ -351,7 +357,8 @@ type PullRequest struct {
 	//
 	// tellConfirmedConflict queues the first row and ConflictNoticeEnded records delivery.
 	// putPullRequest clears it when the final head moves. A MERGEABLE read clears it if undelivered.
-	// Reopening the same head keeps only a delivered assignment.
+	// A merge clears it with the conflict it tells of (workflow's markMerged), since a merged pull
+	// request merges nothing more. Reopening the same head keeps only a delivered assignment.
 	// Who reads it: those two; the row's executor, whose fence delivers a row only to the owner it
 	// names (workflow's ConflictNoticeAt); and the ready of a launch of that owner's claim
 	// (workflow's conflictNoticesAtLaunch).

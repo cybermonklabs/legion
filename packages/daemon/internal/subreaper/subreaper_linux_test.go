@@ -114,7 +114,7 @@ func runHelper(helper string) int {
 // helperBoundOf parses the positive duration used to set the helper's wait-allocation deadline.
 func helperBoundOf(value string) (time.Duration, error) {
 	if value == "" {
-		return 0, fmt.Errorf("%s is not set: the test that starts a helper hands it its share of the test binary's deadline there", helperBoundEnv)
+		return 0, fmt.Errorf("%s is not set: the test that starts a helper hands it its share of the test's testwait bound (testwait.Remaining) there", helperBoundEnv)
 	}
 	bound, err := time.ParseDuration(value)
 	if err != nil || bound <= 0 {
@@ -716,12 +716,12 @@ func TestAGuardedChildAndAnOrphanEndingTogetherAreEachReapedOnce(t *testing.T) {
 // twenty rounds and foreground sleeps, noSpin's one-second sleep, polling/scheduling overrun,
 // printing and exit. Those costs reduce the horizon's headroom. The shares neither bound the whole
 // helper runtime nor guarantee completion within the horizon; the parent's context supplies the
-// outer deadline when it has one.
+// outer deadline.
 func TestAHelperErrorWithTheReaperParkedReachesTheTest(t *testing.T) {
 	helper, ctx := helperCommand(t, "together-delayed-error")
 	out, err := helper.CombinedOutput()
 	if ctx.Err() != nil {
-		t.Fatalf("the helper did not exit on its own before the test binary's deadline less its margin: %v\n%s", err, out)
+		t.Fatalf("the helper did not exit on its own before its testwait.Context ended: %v\n%s", err, out)
 	}
 	if err != nil {
 		t.Fatalf("the helper: %v\n%s", err, out)

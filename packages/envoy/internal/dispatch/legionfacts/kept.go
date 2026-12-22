@@ -16,20 +16,43 @@ import (
 const keptBudget = 4_000_000
 
 // keptInputs is what one process keeps between its passes: each issue's inputs (metrics.Kept),
-// and the cursor rows its last committed page wrote (wrote), which say whether the passes it ran
-// followed each other.
+// the cursor rows its last committed page wrote (wrote), which say whether the passes it ran
+// followed each other, and what its last committed page that carried the work no feed names found
+// beyond its feeds (standing), which says whether a pass with every feed at its head has anything
+// to do (idlePass).
 //
 // The inputs are true only while no pass but this process's own came between: a feed's rows that
 // another process's pass read, the lease having moved there, said which issues moved, and this
-// process never heard them. Every pass writes the cursor rows in the transaction of its write
-// (advanceCursors), so a page that finds them other than this process's last page wrote them
-// (judge) follows a pass of another process, or the reset of the logs (resetSinceRead), and
-// forgets everything it holds: the process reads each issue cold again, as a process that has
+// process never heard them. Every pass that reads a page writes the cursor rows in the transaction
+// of its write (advanceCursors), so a page that finds them other than this process's last page
+// wrote them (judge) follows a pass of another process, or the reset of the logs (resetSinceRead),
+// and forgets everything it holds: the process reads each issue cold again, as a process that has
 // just started does. That is constraint 4 of dispatch://INFRA-4847's R9: the kept state is the
-// lease holder's alone and a process that takes the lease starts cold.
+// lease holder's alone and a process that takes the lease starts cold. An idle pass writes no
+// cursor row, so it leaves the other process's inputs as true as it found them.
+//
+// The standing is not forgotten with the inputs: it is what the registry and the settings stood at
+// when that page judged every project's standing, which no other process's pass moves, and a pass
+// compares them again before it calls itself idle.
 type keptInputs struct {
-	inputs *metrics.Kept
-	wrote  *feedCursors
+	inputs   *metrics.Kept
+	wrote    *feedCursors
+	standing *pageStanding
+}
+
+// pageStanding is what a committed page that carried the work no feed names (passPage's unfed)
+// read beyond its feeds: the stamped builds the registry served, this process's own among them
+// (legionProjects), the Legion settings' mark it read before it read the projects
+// (readSettingsMark), the moment it left in the roll row (rollAt), and whether it found the
+// projects settled: no roll of two stamped builds and no project whose record names a newer build
+// this process yields to. A page that found them so read every project its standing owed a whole
+// read whole and recorded each in its own transaction, so while the registry, the settings and the
+// roll row stand where it left them and no feed moves, the next page owes no work (idlePass).
+type pageStanding struct {
+	stamped  []string
+	settings settingsMark
+	rollAt   time.Time
+	settled  bool
 }
 
 // newKeptInputs is what a process that has just started keeps: nothing.

@@ -55,8 +55,9 @@ import (
 //
 // The "after" and boot verdicts are read once the held seeds have run, not by a wait on the state:
 // a seed's fact and the wait it ends are one transaction, so once the outbox holds none of R's
-// seeds the outcome is decided, and a wait that did not end is said at once rather than at the
-// test's deadline. The "before" verdict is the wait's end, read while P's status write is held.
+// seeds the outcome is decided, and a wait that did not end is said at once rather than when a
+// wait on the state gives up (testwait.Eventually). The "before" verdict is the wait's end, read
+// while P's status write is held.
 //
 // These three reach P's status write through the move to awaiting_children, whose waits on P
 // awaitChildren ends before that write (awaiting_children.go's endsAcceptedBases), so they hold
