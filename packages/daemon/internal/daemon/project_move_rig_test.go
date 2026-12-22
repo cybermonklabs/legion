@@ -64,6 +64,17 @@ var legionBuild struct {
 
 func buildLegion(t *testing.T) string {
 	t.Helper()
+	if os.Getenv("LEGION_TEST_BUILD_BAZEL") != "" {
+		root, path := os.Getenv("TEST_SRCDIR"), os.Getenv("LEGION_TEST_BUILD_LEGION")
+		if root == "" || path == "" {
+			t.Fatal("the Bazel Legion fixture requires TEST_SRCDIR and LEGION_TEST_BUILD_LEGION")
+		}
+		binary, err := testbuild.Runfile(root, path)
+		if err != nil {
+			t.Fatalf("resolve the Bazel Legion fixture: %v", err)
+		}
+		return binary
+	}
 	built := false
 	legionBuild.once.Do(func() {
 		built = true

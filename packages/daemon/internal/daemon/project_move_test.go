@@ -451,10 +451,12 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 			// The pod no role process started in is gone, so the rig holds its role back no
 			// longer: the boot's start of its claim runs its first role process.
 			r.letStart(m.unstarted)
+			r.agents.setPlan(m.clean.key, string(m.clean.role), idleRigPlan{WithholdRole: true})
 			wakes := m.restartOn(t, second, rd)
 			m.checkStarts(t, second, rd, wakes)
 			m.checkStartedAgain(t, second, rd, m.unstarted)
 			m.checkStartedAgain(t, second, rd, m.restarting)
+			m.releaseRoleMessage(t)
 			m.checkDelivery(t, rd)
 			m.checkRoleMessage(t, rd)
 			m.checkLeft(t, first)
@@ -798,7 +800,10 @@ func (m *projectMove) handDeletion(t *testing.T) {
 // release emptied; and a copy of the boot that starts a stopped claim on a new session.
 func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 	t.Parallel()
-	rig := newIdleRigWith(t, idleRigOptions{holdAPIPort: true, Clock: supervise.RealClock{}, secondCluster: true, aimSecond: true, configure: moveConfiguration},
+	rig := newIdleRigWith(t, idleRigOptions{
+		holdAPIPort: true, Clock: supervise.RealClock{}, secondCluster: true, aimSecond: true,
+		configure: moveConfiguration, podLoadSettle: idleRigFastPodLoadSettle,
+	},
 		idleRigSeed{name: "tree", roles: []claim.Role{claim.RoleImplementer, claim.RoleArchitect}},
 		idleRigSeed{name: "worker", roles: []claim.Role{claim.RoleImplementer}},
 	)

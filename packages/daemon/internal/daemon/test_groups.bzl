@@ -1649,7 +1649,6 @@ GROUPS = [
         "TestACredentialOrUncodedRefusalIsRiddenOutRatherThanDroppingTheWrite",
         "TestACreditConfirmedBeforeAChildsReentryNeitherCountsNorFoldsAfterIt",
         "TestACutShortCopyOfAPlanRolesPromptIsWrittenAgainBeforeALaunch",
-        "TestADaemonBootsAndServesForAProjectWithNoRepository",
         "TestADaemonOfAnotherProjectBootsBesideALiveOne",
         "TestADaemonThatBootsAgainWritesNoSecondLineOfACaseStillOpen",
         "TestADaemonThatLosesItsProjectToAnotherExitsAtOnce",
