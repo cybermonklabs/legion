@@ -24,8 +24,11 @@ const childStatusRightsText = "In projects the parent-status rule lists, a statu
 const legionLabelRightsText = "Removing the legion label (case-insensitive) needs a person or the issue's proven " +
 	"project controller, or the entire patch is refused with 403 LEGION_LABEL_NOT_PERMITTED. "
 
+// A person's pod token holds the person scope but acts for the person without being them
+// (personPodRequest), so it takes no person's status rights.
 func personOrStatusRepair(writer issueWriter) bool {
-	return writer.credential.Holds(model.ScopePerson) || writer.actor == parentStatusRuleActor
+	person := writer.credential.Holds(model.ScopePerson) && !writer.credential.PersonPod
+	return person || writer.actor == parentStatusRuleActor
 }
 
 func readStatusController(ctx context.Context, q queryer, writer issueWriter, project string) (bool, error) {
