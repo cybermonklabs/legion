@@ -54,6 +54,22 @@ func TestAMoveOfTheAdmissionBlockAloneRewritesTheWaitingReasonItMoves(t *testing
 	}
 	t.Logf("%s waits for %q, then %q after the block alone moved it (the computation answers %q); the pass changed %v, and %s (open) was written at %s both times",
 		issue, before[issue].WaitingReason, after[issue].WaitingReason, fresh.WaitingReason, changed, other, after[other].UpdatedAt.UTC())
+
+	// And back: the block holds the issue on its blocker again. The pass reads the project narrowly,
+	// and its population holds the block from the project's own row of the daemon's report
+	// (legion.ReadCurrentOf answers it beside the issues it is given), so the reason it writes is
+	// `blocked` again: a narrow population with no block would place the issue in the queue
+	// (legion.QueuedUnread) and answer `ready`.
+	run.at = run.at.Add(time.Minute)
+	run.observe(t, legion.AdmissionKey, legion.FieldAdmission, legion.Admission{
+		Blocked: []legion.BlockedIssue{{Issue: issue, BlockedBy: []string{blocker}}},
+	}, run.at)
+	if back := run.pass(t); !slices.Equal(back, []string{issue}) {
+		t.Errorf("the pass that read the block holding %s again changed %v, want %s alone", issue, back, issue)
+	}
+	if reason := run.rows(t)[issue].WaitingReason; reason != legion.WaitingBlocked {
+		t.Errorf("the block holds %s on %s again and its row waits for %q, want %q", issue, blocker, reason, legion.WaitingBlocked)
+	}
 }
 
 // TestAMoveOfTheAdmissionBlockThatMovesNoReasonRecomputesNoRow: a row's waiting reason reads three

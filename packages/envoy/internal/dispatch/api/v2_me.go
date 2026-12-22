@@ -1328,12 +1328,12 @@ func (s *server) patchMarksByFilter(w http.ResponseWriter, r *http.Request, acto
 		if !checked("read_through", set.ReadThrough) {
 			return 0, false
 		}
-		changed, events, err = s.markInboxReadThreads(r.Context(), actor, *set.ReadThrough, scope)
+		changed, events, err = s.markInboxReadThreads(r, actor, *set.ReadThrough, scope)
 	case set.ReadThrough == nil && set.DismissedThrough != nil && (set.Dismissed == nil || *set.Dismissed):
 		if !checked("dismissed_through", set.DismissedThrough) {
 			return 0, false
 		}
-		changed, events, err = s.dismissInboxThreads(r.Context(), actor,
+		changed, events, err = s.dismissInboxThreads(r, actor,
 			inboxDismissPlanOf(inboxDismissRequest{DismissThrough: set.DismissedThrough}), inboxDismissRows{}, scope)
 	case set.ReadThrough == nil && set.Dismissed != nil && !*set.Dismissed:
 		through := restoreThroughAll
@@ -1343,7 +1343,7 @@ func (s *server) patchMarksByFilter(w http.ResponseWriter, r *http.Request, acto
 			}
 			through = *set.DismissedThrough
 		}
-		changed, events, err = s.dismissInboxThreads(r.Context(), actor,
+		changed, events, err = s.dismissInboxThreads(r, actor,
 			inboxDismissPlanOf(inboxDismissRequest{DismissThrough: &through, Restore: true}), inboxDismissRows{}, scope)
 	default:
 		writeError(w, r, apicode.InvalidState, "set takes read_through, dismissed_through, or dismissed false "+

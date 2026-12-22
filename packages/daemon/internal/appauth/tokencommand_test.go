@@ -825,9 +825,9 @@ func TestTokenModeAnInstalledOwnersCallerBackAfterTheRunFinishedGetsItsRelease(t
 		t.Fatal(err)
 	}
 	testwait.Receive(t, "the token_command's run to end", run.done)
-	// The caller comes back under no deadline but the test binary's: a deadline of its own that
-	// passed while a loaded machine held the caller before it asked would meet the run's end in
-	// one select, which may answer either.
+	// The caller comes back under testwait.Remaining: a short deadline of its own that passed while
+	// a loaded machine held the caller before it asked would meet the run's end in one select, which
+	// may answer either.
 	later, cancelLater := context.WithTimeout(context.Background(), testwait.Remaining(t))
 	defer cancelLater()
 	owners, err := tokens.InstalledOwners(later, Implement)

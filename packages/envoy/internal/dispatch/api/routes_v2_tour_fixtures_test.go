@@ -62,6 +62,11 @@ type routeTour struct {
 	keys atomic.Int32
 }
 
+const (
+	tourExclusionProject = "TOURROSTER"
+	tourExclusionService = "roster-reader"
+)
+
 // newRouteTour builds the tour's server: the package's own test server (newRegisteredTestServer)
 // on a database of its own, its test hooks in, with the listener, GitHub, the secrets broker, the
 // broker that decides a broker-issued token, Rewrite and Define's model and the store of the
@@ -92,6 +97,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		brokerTokens:             stubBrokerTokens(t, brokerTokens),
 		oidc:                     serviceTokens.verifier(t),
 		projectRepositoryReaders: []ServiceSubject{{Subject: projectRepositoryReader}},
+		exclusionRosterReaders:   map[string]string{tourExclusionProject: tourExclusionService, "NOROSTER": tourExclusionService},
 		agentStream:              agentStream,
 		rewriteDefine:            NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
 		dashboardAssets:          holdingSourceMap(tourSourceMap),
