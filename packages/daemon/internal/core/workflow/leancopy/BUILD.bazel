@@ -28,6 +28,7 @@ go_test(
         "c5_helpers_lean_test.go",
         "causal_moot_lean_test.go",
         "child_start_lean_test.go",
+        "child_start_nocgo_test.go",
         "codec_lean_test.go",
         "core_fixes_lean_test.go",
         "done_kept_lean_test.go",

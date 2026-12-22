@@ -1,4 +1,4 @@
-//go:build leancopy
+//go:build leancopy && cgo
 
 package leancopy_test
 
@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/core/leancodec"
+	"github.com/sjawhar/legion/daemon/internal/core/leanlink"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow/leancopy"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -68,4 +69,31 @@ func TestChildTodoAgreesWithLean(t *testing.T) {
 	// The counted runner takes this line as its case count, independently of the test exit code.
 	fmt.Printf("leancompare: target=child_todo_compare seeds=%d differences=%d first_seed=none last_seed=none seconds=%.3f\n",
 		cases, differences, time.Since(start).Seconds())
+}
+
+var childStart = leanlink.NewTheorems("../../lean", "Cores.Workflow.ChildStart",
+	"Workflow.ChildStart.first_start_iff_admitted", "Workflow.ChildStart.replay_after_start",
+	"Workflow.ChildStart.architect_keeps_or_observes", "Workflow.ChildStart.scheduling_checks_separate")
+
+func TestLean_ChildStart_first_start_iff_admitted(t *testing.T) {
+	childStart.Check(t, "Workflow.ChildStart.first_start_iff_admitted")
+}
+func TestLean_ChildStart_replay_after_start(t *testing.T) {
+	childStart.Check(t, "Workflow.ChildStart.replay_after_start")
+}
+func TestLean_ChildStart_architect_keeps_or_observes(t *testing.T) {
+	childStart.Check(t, "Workflow.ChildStart.architect_keeps_or_observes")
+}
+func TestLean_ChildStart_scheduling_checks_separate(t *testing.T) {
+	childStart.Check(t, "Workflow.ChildStart.scheduling_checks_separate")
+}
+
+var childStartFaults = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ChildStart",
+	"Workflow.ChildStart.Faults.refutes_ignore_phase", "Workflow.ChildStart.Faults.refutes_architect_as_person")
+
+func TestLean_ChildStart_refutes_architect_as_person(t *testing.T) {
+	childStartFaults.Check(t, "Workflow.ChildStart.Faults.refutes_architect_as_person")
+}
+func TestLean_ChildStart_refutes_ignore_phase(t *testing.T) {
+	childStartFaults.Check(t, "Workflow.ChildStart.Faults.refutes_ignore_phase")
 }
