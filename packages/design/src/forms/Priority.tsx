@@ -74,29 +74,32 @@ export function Priority({ value, compact = false, className }: PriorityProps) {
   const faceClass = "inline-flex min-w-0 items-center gap-1 text-text-muted";
   const bars = <PriorityBars level={value.level} />;
   const level = <span className="shrink-0 whitespace-nowrap">{word}</span>;
-  const face = compact && name !== undefined ? (
-    <span
-      aria-label={name}
-      className={faceClass}
-      data-design-focus=""
-      role="img"
-      // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users need this stop to read inherited priority.
-      tabIndex={0}
-    >
-      {bars}
-      {level}
-    </span>
-  ) : (
-    <span
-      className={faceClass}
-      data-design-focus={from === undefined ? undefined : ""}
-      tabIndex={from === undefined ? undefined : 0}
-    >
-      {bars}
-      {level}
-      {from === undefined || compact ? null : <span className="truncate">{`· from ${from}`}</span>}
-    </span>
-  );
+  const face =
+    compact && name !== undefined ? (
+      <span
+        aria-label={name}
+        className={faceClass}
+        data-design-focus=""
+        role="img"
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users need this stop to read inherited priority.
+        tabIndex={0}
+      >
+        {bars}
+        {level}
+      </span>
+    ) : (
+      <span
+        className={faceClass}
+        data-design-focus={from === undefined ? undefined : ""}
+        tabIndex={from === undefined ? undefined : 0}
+      >
+        {bars}
+        {level}
+        {from === undefined || compact ? null : (
+          <span className="truncate">{`· from ${from}`}</span>
+        )}
+      </span>
+    );
   return (
     <span
       className={`inline-flex min-w-0 max-w-full items-center gap-1 text-xs tabular-nums ${className ?? ""}`}
