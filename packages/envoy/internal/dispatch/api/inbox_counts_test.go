@@ -508,7 +508,9 @@ func TestTheInboxRepliesAndBulkReadOmitAHiddenProject(t *testing.T) {
 	answer := serveRequest(t, handler, http.MethodPost, "/api/v1/me/inbox/read-by-type", map[string]any{
 		"type": []string{"comment"}, "read_through": databaseNow(t, database.Pool).UTC().Format(time.RFC3339Nano),
 	}, "bob")
-	storetest.WaitForStatementBehind(t, database, held.tx, `select pg_advisory_xact_lock_shared($1, hashtext($2::text))`)
+	// The bulk mark waits for the marks lock before its transaction begins (beginHolding), in the
+	// session form of the key it then takes inside the transaction.
+	storetest.WaitForStatementBehind(t, database, held.tx, personMarksKey("bob", marksBesideTheInbox).Session)
 	makeInboxFixtureProjectPrivate(t, database, deps)
 	for _, query := range []string{"?limit=1", "?state=inbox"} {
 		page := getMyReplies(t, handler, "bob", query)
