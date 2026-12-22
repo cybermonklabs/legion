@@ -83,7 +83,7 @@ func (f cutReadForm) at(t testing.TB, cut asof.Cut) cutReadForm {
 var mainCutIssueChildren = issueChildrenSelect(
 	`issues where parent_key = $1`,
 	`subtree s join lateral (select key, status, updated_at from issues where parent_key = s.key offset 0) i on true`,
-	`issues i join rollup r on r.root = i.key`, `where i.parent_key = $1 `)
+	`issues i join rollup r on r.root = i.key`, `where i.parent_key = $1 `, false)
 
 var (
 	mainCutReads      = cutReadForm{children: mainCutIssueChildren, row: mainIssueRowStatementAtCut, blocks: issueBlocksStatement}

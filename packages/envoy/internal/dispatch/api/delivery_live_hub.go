@@ -134,13 +134,17 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 	return true
 }
 
-// admitLegionIssue checks current sight before Subscribe can reuse a cached answer.
+// admitLegionIssue requires an existing visible issue before Subscribe reads resume or reuses a cached answer.
 func (h *deliveryHub) admitLegionIssue(conn deliveryLiveConn, frame deliverySubscription, spec *deliveryLiveSpec) bool {
 	reads := false
 	if frame.caller.Credential != nil {
 		ctx := poolguard.WithTransactionTracking(h.lifetime)
-		var err error
-		reads, err = h.server.callerReadsIssue(ctx, frame.caller, spec.issue)
+		project, _, err := issueProject(ctx, h.server.deps.Store.Pool, spec.issue)
+		if err == nil && project != "" {
+			var viewer model.Viewer
+			viewer, err = h.server.viewerOf(ctx, frame.caller)
+			reads = err == nil && viewerReads(viewer, project)
+		}
 		if err != nil {
 			conn.Send(liveRefusal(frame.Sub, "INTERNAL", "could not read the issue"))
 			return false
