@@ -128,7 +128,7 @@ func requireNoRespondersTo(t *testing.T, conn *natsgo.Conn, subject string, body
 }
 
 // requireRefusedBeside sends conn's request on subject with body, runs sentinel, which requires
-// what the request would have changed to be as it was, and only then requires the server's refusal
+// what the request would have changed to be as it was, and only then requires the server's
 // refusal: natsgo.ErrNoResponders, or natsgo.ErrPermissionViolation for a refused publish. A
 // request that acted fails the sentinel's assertion, not the refusal's.
 func requireRefusedBeside(t *testing.T, conn *natsgo.Conn, subject string, body []byte, refusal error, sentinel func(t *testing.T)) {

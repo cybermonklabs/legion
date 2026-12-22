@@ -130,10 +130,11 @@ func TestAHandWrittenUserWhoseAllowOverlapsNonePasses(t *testing.T) {
 
 // Under --role-lease-keys the barrier read also holds every rendered static user, hand-written
 // ones included, to the three role-lease keys, by condition 1's rule. Each fault row's only fault
-// is one user that admits exactly one key: a user written by hand for each key, in each form
-// nats-server reads, and one core renders for two of them. With the flag it is refused, naming the
-// key and the user; without it the read passes and its result names no coverage. A stack where
-// every user refuses the keys passes with the flag, its result naming that it covered them.
+// is one user that admits exactly one key: a user written by hand for each key, the three in the
+// three forms nats-server reads (list, map, string), and one core renders for two of them. With
+// the flag it is refused, naming the key and the user; without it the read passes and its result
+// names no coverage. A stack where every user refuses the keys passes with the flag, its result
+// naming that it covered them.
 func TestTheBarrierReadCoversTheRoleLeaseKeysUnderItsFlag(t *testing.T) {
 	keyUser := func(allow string) core.User {
 		return core.User{Name: "example-lease-writer", NKey: operatorKey, HasSeed: true, Kind: core.KindPermissions,

@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// Every other grant this merge builds or renders is refused both barriers on a server, and stores
+// Every other grant the tree builds or renders is refused both barriers on a server, and stores
 // nothing, beside the users TestOnlyTheHeldOperatorStoresABarrier judges: from the held render,
 // with a fixture stream capturing both barriers, the held daemon's grant (HeldDaemon), the session
 // user's (HeldSession), and HeldAPI of an explicit permissions daemon's grant and of a grant that

@@ -334,13 +334,8 @@ func TestCatchupsRecordsHaveTheirRows(t *testing.T) {
 	}
 }
 
-// The writer rows of the spec's publisher-coverage section, written here as literals: the kept role
-// lane is the listener processes', takeover copies among them, and Dispatch's outbox's; the kept
-// cursor and for lanes, the takeover lane and the team exception lane are the listener processes'
-// alone; the resume lane is the NATS and webhook listeners' and Edge's, never Dispatch's; the agent
-// exception lane is the listener processes' and Edge's, whose grant writes it; the expiry notices
-// are the listener processes' and the role service's storage identity's; and the role service's
-// session and daemon lanes are its storage identity's alone.
+// A second copy of families.json's writer rows of the notification lanes, so that a change of a
+// lane's writers fails here unless it is made twice.
 func TestThePublisherCoverageRowsNameTheStatedWriters(t *testing.T) {
 	for pattern, writers := range map[string][]string{
 		"notifications.envoy.kept.role.>":                      {"listener", "webhook-listener", "dispatch-listener", "dispatch-outbox"},
@@ -365,12 +360,8 @@ func TestThePublisherCoverageRowsNameTheStatedWriters(t *testing.T) {
 	}
 }
 
-// The residual exceptions are the stated ones, written here as literals: the held operator in the
-// held phase and the retirement writer while its window is open, each on every route with no end,
-// and the three pre-cut exposures, each on its one route until its cut: an answer aimed at a reply
-// subject until the first hold, a stream creator's republish until the stream-configuration cut, and
-// a consumer creator's deliver subject until the containment cut. The window writer's placement,
-// which only a read of the window's record can make, belongs to the change that adds that read.
+// A second copy of residual-exceptions.json, so that an added or widened exception fails here
+// unless it is made twice.
 func TestTheResidualExceptionsAreTheStatedOnes(t *testing.T) {
 	want := []ResidualException{
 		{Identity: "held-operator", Phase: "held", Route: "any", EndsAt: ""},

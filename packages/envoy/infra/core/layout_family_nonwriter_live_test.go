@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/natslayout/reviewed"
 )
 
-// clientsGrant is a grant this merge renders or builds for an identity that sits in CLIENTS: its
+// clientsGrant is a grant the render or natsgrant builds for an identity that sits in CLIENTS: its
 // name, the identities of the family table it runs as (none for one that writes no family), its
 // publish allow and deny, and the connection the test makes under it.
 type clientsGrant struct {
@@ -176,7 +176,7 @@ func familyName(pattern string) string {
 // A non-writer in CLIENTS is refused a family that a CLIENTS writer publishes by its own grant, at
 // each step: the family crosses from CLIENTS and an import belongs to the whole account, so the
 // layout cannot refuse it there. With the notification stream in its holder, for each family that
-// crosses from CLIENTS by the reviewed rows (writerSubjects), each grant this merge renders or builds
+// crosses from CLIENTS by the reviewed rows (writerSubjects), each grant the render or natsgrant builds
 // for an identity that sits in CLIENTS and writes no part of the family (clientsGrants: the rig's
 // static users, Dispatch's, the daemon's and the session user's among them, and each kind the
 // reviewed placements put in CLIENTS, a session among them, under natsgrant's grant of it), whose
@@ -195,9 +195,9 @@ func familyName(pattern string) string {
 // notifications.envoy.relayreply.>, notifications.envoy.refused_message_end.> and the private wake
 // lane) needs none either: the layout refuses every CLIENTS publish of it, as
 // TestEachFamilysNamedWriterPublishesAndOthersAreRefused shows. A project's agent input
-// (notifications.legion.*.input.v1.>), which no crossing carries from CLIENTS either, has no row
-// though Dispatch's and the listener's notifications.> allow reach it: its deny is the writer
-// hold's own change.
+// (notifications.legion.*.input.v1.>), which no crossing carries from CLIENTS either, has no row,
+// since no grant of the tree denies it: Dispatch's and the listener's notifications.> allow reach
+// it, and only the layout refuses its CLIENTS publish.
 func TestANonWriterInCLIENTSIsRefusedByItsOwnGrant(t *testing.T) {
 	t.Parallel()
 	for _, step := range layoutSteps {

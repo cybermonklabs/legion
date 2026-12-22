@@ -5,15 +5,18 @@ body: |-
   step's accounts block from `packages/envoy/natslayout`'s declaration, once the layout's verifier
   (`natslayout/verify`) passes it, with the callout's account `CLIENTS` and the server tag
   `envoy-layout-<step>`; it needs `authCallout`, and `accountLayoutEdgeMachines` lists the edge
-  listeners whose inbox prefixes the step's exports name. `heldRender: true` gives each static
-  writer with no stop path its held grant for a hold's length: the session user, each `daemon` user
-  and each `permissions` user whose allow overlaps `$JS.API.>` or `$JS.ACK.>`. A change of either
-  rolls the hub's pods. The auth service places each client where the step its server's tags name
-  places it, refusing `layout_unknown` a step it does not carry, and admits, only while the writer
-  hold is held, the operator's `hold-census` user into `$SYS` with the census's `CONNZ`, `ACCOUNTZ`
-  and `KICK` requests alone, and one `operator-<account word>` user per store account of the
-  server's step, with the held rows of that account's streams. `packages/envoy/natscensus` reads
-  every declared server's connections and accounts through that census user.
+  listeners whose inbox prefixes the step's exports name. At `containment` a push consumer's
+  deliveries reach `CLIENTS` only under its connection's per-account inbox prefix, so a
+  deployment's clients must use those prefixes before that step is applied. `heldRender: true`
+  gives each static writer with no stop path its held grant for a hold's length: the session user,
+  each `daemon` user and each `permissions` user whose allow overlaps `$JS.API.>` or `$JS.ACK.>`.
+  A change of either rolls the hub's pods. The auth service places each client where the step its
+  server's tags name places it, refusing `layout_unknown` a step it does not carry, and admits,
+  only while the writer hold is held, the operator's `hold-census` user into `$SYS` with the
+  census's `CONNZ`, `ACCOUNTZ` and `KICK` requests alone, and one `operator-<account word>` user
+  per store account of the server's step, with the held rows of that account's streams.
+  `packages/envoy/natscensus` reads every declared server's connections and accounts through that
+  census user.
   Under a layout step the intake receiver sits in `INTAKE` and catch-up's storage identity in
   `CATCHUP_STORE`, neither with JetStream: each reaches its stores only through same-name service
   imports from the account that holds them, the intake stores and catch-up's three stores sitting

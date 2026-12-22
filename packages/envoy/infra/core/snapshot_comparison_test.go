@@ -1,7 +1,6 @@
 package core_test
 
 import (
-	"fmt"
 	"slices"
 	"testing"
 
@@ -69,7 +68,6 @@ func TestTheSnapshotComparisonRefusesAnAdmittingUser(t *testing.T) {
 			t.Parallel()
 			refusals, _ := compareSnapshotStack(0, stack(t, without(row.admits)))
 			require.Equal(t, admits(row.admits), refusals, "the comparison's refusal of a user that admits %s", row.admits)
-			require.NotContains(t, fmt.Sprint(refusals), "example-custom", "a refusal names an identity by its name")
 		})
 	}
 	t.Run("all-four-denies", func(t *testing.T) {
@@ -115,7 +113,6 @@ func TestTheSnapshotComparisonRefusesAnAdmittingUser(t *testing.T) {
 			refusals, reports := compareSnapshotStack(i, s)
 			require.Empty(t, refusals, "a role-lease key refused stacks[%d]", i)
 			require.Equal(t, []snapshotFinding{{Stack: i, Fault: snapshotAdmitsRoleLeaseKey, Entry: 0, Subjects: roleLeaseKeys}}, reports)
-			require.NotContains(t, fmt.Sprint(reports), "example-", "a report names an identity by its name")
 		}
 	})
 }

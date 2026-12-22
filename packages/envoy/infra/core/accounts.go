@@ -493,7 +493,7 @@ func (c *deliveryCheck) deliveries(a textAccount) {
 
 // listings judges each listed pair by disjoint-pair.
 func (c *deliveryCheck) listings() {
-	notifications := c.in.holder(bus.Stream)
+	notifications := c.notifications
 	held, ok := c.account(notifications)
 	pairImport := func(local string) bool {
 		return ok && slices.ContainsFunc(held.services, func(i natslayout.ServiceImport) bool {

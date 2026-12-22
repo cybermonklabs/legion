@@ -21,8 +21,8 @@ import (
 // clickHouseDurables are the durables ClickHouse's reader pulls, each with the stream it reads.
 var clickHouseDurables = []struct{ stream, name string }{{bus.Stream, bus.ClickHouseDurable}, {topology.CIEventsStream, topology.ClickHouseCIDurable}}
 
-// dispatchDeliver is the deliver subject of the drive's Dispatch durable: under the reply root that
-// JETSTREAM exports to CLIENTS at either step, _INBOX.> at the first hold and _INBOX.notifications.>
+// dispatchDeliver is the deliver subject of the drive's Dispatch durable: under nats.go's inbox
+// root, which JETSTREAM exports to CLIENTS as _INBOX.> at the first hold and _INBOX.notifications.>
 // at the containment cut.
 const dispatchDeliver = "_INBOX.notifications.layout_dispatch"
 
