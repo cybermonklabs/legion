@@ -720,17 +720,11 @@ func (e *Engine) attestationJoined(ctx context.Context, tx pgx.Tx, issue record.
 		}
 	}
 	s, _ := scopeOn(issue, stored, task.Task)
-	pr, err := e.scopePullRequestRow(ctx, tx, s)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if pr != nil && pr.HeadSHA != fact.Head {
-		return intake.Result{Refusal: refused("ATTESTATION_STALE_READ", "the pull request moved during the ancestry read").Refusal, Unspent: true}, nil
-	}
-	// The read compared every input with this head, so its answer replaces what a pass carried, and
-	// it names the inputs it compared, the ones it answers for: their digest (record.StoredPlan.ReadStands,
-	// the outbox's key of the next read) and the inputs themselves beside it, which the core's loader
-	// names as ReadCompared whatever the inputs are when it loads (record.ReadCompared).
+	// The read is of the joined head, a commit that does not change, so where the task's pull request
+	// stands now does not fence it: whether a pass at the joined head stands at the pull request's
+	// head is the workflow core's to read (its carriedTo and passedHeadCurrent). The read compared
+	// every input with this head, so its answer replaces what a pass carried, and names the inputs
+	// it compared: their digest and the inputs themselves beside it (record.ReadCompared).
 	covered := record.ReadAnswered(fact.Inputs, task.Task, expected)
 	if err := e.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, task.Task, task.JoinedHead, covered); err != nil {
 		return intake.Result{}, err
