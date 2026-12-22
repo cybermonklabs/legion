@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -289,6 +290,36 @@ func TestJ1SelfAssignmentDoesNotGuessADirectoryAlias(t *testing.T) {
 	}
 }
 
+func TestJ1SelfAssignmentUsesCanonicalActor(t *testing.T) {
+	for _, pronoun := range []string{"me", "myself"} {
+		t.Run(pronoun, func(t *testing.T) {
+			for _, tc := range []struct{ name, login, want string }{
+				{name: "without_actor"},
+				{name: "authorized_actor", login: "actor@example.com", want: `{"OPS-7":{"assignee":"actor@example.com"}}`},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					rig := fieldRig{
+						t: t, input: Input{Words: "Assign OPS-7 to " + pronoun + "."},
+						issues: []string{"OPS-7"}, operations: []string{assignQuestion},
+						actingLogin: tc.login,
+					}
+					plan, ask, err := rig.run(.8)
+					if rig.peopleRead || len(rig.offeredKeys) != 0 {
+						t.Fatal("self-assignment must not search or ask the model to choose a login")
+					}
+					if tc.want != "" {
+						rig.assertDraft(plan, ask, err, tc.want)
+						return
+					}
+					if plan != nil || ask == nil || ask.Question == "" || len(ask.Choices) != 0 || err != nil || !rig.scopeAsked || rig.completed {
+						t.Fatalf("self-assignment without an actor must ask without proposing a login: plan=%+v ask=%+v err=%v", plan, ask, err)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestJ1InvalidFieldJudgmentsBuildNoRows(t *testing.T) {
 	low := func(a agentloop.Decision) agentloop.Decision {
 		a.Probabilities[a.Choice], a.Probabilities["no-match"] = .55, .45
@@ -352,6 +383,7 @@ var fieldIssueReads = map[string]string{
 type fieldRig struct {
 	t                     *testing.T
 	input                 Input
+	actingLogin           string
 	issues, operations    []string
 	omitField             string
 	issueAnswers          map[string]agentwire.CallAnswer
@@ -383,6 +415,14 @@ func (r *fieldRig) run(threshold float64) (*agentwire.PlanProposal, *Clarificati
 			r.t.Fatal("field instruction must not ask prose to select a change")
 			return agentloop.Result{}, nil
 		},
+	}
+	if r.actingLogin != "" {
+		// Keep the red test buildable before the planner has an actor port.
+		// Once bound, replace this with the typed port in the fixture.
+		login := reflect.ValueOf(&ports).Elem().FieldByName("ActingLogin")
+		if login.IsValid() {
+			login.SetString(r.actingLogin)
+		}
 	}
 	return Plan(r.t.Context(), r.input, ports, threshold)
 }
