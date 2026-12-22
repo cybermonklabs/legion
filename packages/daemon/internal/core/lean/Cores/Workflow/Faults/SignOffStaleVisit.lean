@@ -203,7 +203,7 @@ def clearRejoinedRound (st : Stepping) (t : Task) (place : Int64) (step : LineSt
     st := { st with s.linked := withoutLinkedDecisions st.s.linked }
   return st
 
-def rejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
+def rejoinAttester (st : Stepping) (ti : Nat) (carried : Bool := false) : Stepping := Id.run do
   let mut st := st
   let mut t := st.s.tasks.getD ti default
   let place := firstAttesting t
@@ -219,8 +219,8 @@ def rejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
   st := clearRejoinedRound st t place step
   st := (emit st { (default : Effect) with
     kind := EffectJoin
-    join := { task := t.id, attempt := t.joinAttempt, role := step.role, place, phase := step.phase, «from»,
-              reason := rejoinReason } }).2
+    join := { task := t.id, attempt := t.joinAttempt, role := step.role, place, phase := step.phase,
+              «from» := if carried then "" else «from», reason := if carried then "" else rejoinReason, carried } }).2
   return st
 
 def settlePass (st : Stepping) : Stepping := Id.run do
@@ -241,13 +241,15 @@ def settlePass (st : Stepping) : Stepping := Id.run do
       continue
     let row := rowAt st.s.rows t.id t.«at» step.role
     if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
+      if !implements t && t.joinedHead == "" && !(latestRunAt settled.runs t.id (firstAttesting t)).2 then
+        st := rejoinAttester st ti true
       continue
     let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
     if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
       st := rejoinAttester st ti
       continue
     if step.phase == Reviewing && !onMain t &&
-        !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
+        !(row.decision.state == DecisionApproved && carriedTo t row.decision.head &&
           (!row.decision.person || row.commit != "" || row.record != "")) then
       continue
     let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
@@ -300,36 +302,34 @@ def applyOnMain (st : Stepping) («at» : Core.Time) (ti : Nat) (carried : Hando
   { st with s.tasks := putTask st.s.tasks ti t }
 
 def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
-  if !p.own then
+  if !s.ownsPullRequest p.pullRequest then
     return (s, [])
   let mut st : Stepping := { s, effects := [], «at» }
   st := { st with s.pullRequest := p.pullRequest }
   let (ti, found) := taskIndex s.tasks p.task
-  if !found || standing (s.tasks.getD ti default) != Implementing then
+  if !found || standing (s.tasks.getD ti default) != Implementing || stepsPassed (s.tasks.getD ti default) then
     return (st.s, [])
   let t := s.tasks.getD ti default
-  if onMain t && stepsPassed t then
-    return (st.s, [])
-  let row := rowAt s.rows t.id (rolePlace t Implementer) Implementer
+  let row := stepRow s t
   if row.commit == "" && row.record == "" then
     return (st.s, [])
   let pr := p.pullRequest
   if pr.state == PullRequestClosed || pr.state == PullRequestMerged && row.commit != pr.head then
-    if !s.lingers && !stepsPassed t then
+    if !s.lingers then
       if onMain t || mergedToMain pr then
         let (word, _) := handoffOf Implementing
-        let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1
+        let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1
         st := applyOnMain st «at» ti { word, version := row.version, role := row.role, session := row.session,
                                        head := row.commit, verdict := row.verdict, summary := row.summary,
                                        body := row.report } ended worked (mainHead t pr)
       else
         st := endHold st ti (settledPullRequestWords t.id row.commit pr)
-          (endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1).2
+          (endingOf s t Implementing row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1).2
   else if row.commit == pr.head then
     if !s.lingers && appliesImplementation pr then
       let (word, _) := handoffOf Implementing
       st := { st with s.movedAt := «at» }
-      let (entry, _) := entryRun s.runs t.id row.place Implementer
+      let (entry, _) := entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role
       let (ended, worked) := endingOf s t Implementing row entry
       st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
                            verdict := row.verdict, summary := row.summary, body := row.report } ended worked
@@ -535,8 +535,10 @@ def returnLacking (st : Stepping) : Stepping := Id.run do
         st := waitVerifying st (taskIndex st.s.tasks t.id).1
       else
         st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
-    else if rejoinsUnread s0 t then
+    else if rejoinsUnread s0 t && !u.line.isEmpty then
       st := rejoinAttester st (taskIndex st.s.tasks t.id).1
+    else if (forwardWaits s0 t).2 then
+      st := readForward st t (forwardWaits s0 t).1
   return st
 
 def settle (s : State) (at_ : Core.Time) : State × List Effect :=

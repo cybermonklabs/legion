@@ -1381,8 +1381,9 @@ type Event interface{ isEvent() }
 // Store is the persistence a machine writes through. A claim and its pending delivery are
 // written separately: the delivery changes on every send, the claim far less often.
 type Store interface {
-	// AdmitClaim binds a new or reactivated claim to an open durable tree lifecycle and writes it
-	// in that same short transaction. A cleanup reservation refuses before runnable work exists.
+	// AdmitClaim binds a claim to an open lifecycle and writes it in the same transaction.
+	// It returns the bound tree and epoch, which a retry may have changed.
+	// A cleanup reservation refuses before runnable work exists.
 	AdmitClaim(ctx context.Context, c Claim) (Claim, error)
 	// CheckLaunch rechecks the bound lifecycle before a claim persists StateLaunching or calls the
 	// runtime; it returns the named cleanup wait without charging a launch failure.
@@ -5385,6 +5386,12 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			err = m.reviewRefusal(starting, err)
 		}
 		m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
+		if errors.Is(err, runtime.ErrPreviousTreeInUse) {
+			m.logFarSideError(ctx, slog.LevelWarn, "supervise: launch waits for the previous tree's Sandbox", err,
+				"generation", m.claim.Generation, "retryAfter", m.deps.Timeouts.Probe)
+			m.relaunchAtProbe(l)
+			return m.persist(starting)
+		}
 		if errors.Is(err, ErrLaunchWaits) {
 			// The spec read something that has not caught up yet (ErrLaunchWaits): nothing
 			// started, nothing about the claim refused it, so nothing is charged, and the same
@@ -5546,7 +5553,8 @@ func (m *Machine) tryUnwritten(starting context.Context, l launchTry, err error)
 	return err
 }
 
-// relaunchAtProbe retries a write the store did not take or a session hold it did not answer.
+// relaunchAtProbe retries a launch whose write or session hold could not finish, or whose
+// previous tree still owns the Sandbox.
 func (m *Machine) relaunchAtProbe(l launchTry) {
 	m.relaunchAfter(l, m.deps.Timeouts.Probe)
 }

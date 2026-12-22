@@ -2,9 +2,9 @@ import Cores.Workflow.ProofsSettle
 import Cores.Workflow.SettleAttest
 
 /-!
-# The owner's sign-off of a task that implements nothing (LEGION, 2026-12-20 04:37:26Z; INFRA-6532)
+# The owner's sign-off of a task that implements nothing
 
-The owner's sign-off of a task that implements nothing never moves it on two lines plan validation takes for a sink
+The older sign-off rule could not move a task on two lines plan validation takes for a sink
 with no implementer (ClassifyB's `TestTheOwnersSignOffOfATaskThatImplementsNothingMovesIt`,
 `workflow/signoff_implements_nothing_test.go`; ClassifyJoinedNoHead's
 `TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead`, `workflow/joined_head_signoff_test.go`):
@@ -27,14 +27,12 @@ one (S4OnMain's case).
 
 ## The copy's sign-off
 
-The copy's move of a task on from its acceptance is `moveOn` (`Step.lean`): the settle runs it once the acceptance's
-row stands (`settlePass`; the loader writes the owner's sign-off as that row, completed at the sign-off's moment and
-naming the commit the owner read, none for a sign-off recorded before the sign-off named one:
-`corerun/workflowcore/load.go`'s `signOffRows`), and it is the counterpart of the engine's
-`TriggerSignOff` transition (`engine_acceptance.go`'s `signOff`). Its pass records the passed head (`passAttested`,
-`Attest.lean`), the counterpart of the engine's head block (`engine_transition.go`, its `lastPassed`): at a task's last
-implementation step or its last step, `passHead` of the step and its row, the passed head written only where the step
-is the last implementation step or the task implements nothing.
+The workflow core checks the commit the owner names (`signOffReadJudged`) and records it in the acceptance's row
+(`signedOffRow`). The loader also restores recorded sign-offs as completed rows, with no commit for a sign-off
+recorded before the request named one. `settleSignOffs` moves a signed-off task with `moveOn` (`Step.lean`), which
+calls `passAttested` (`Attest.lean`): at a task's last implementation step or its last step, `passHead` of the step
+and its row supplies the head. The pass writes the passed head only at the last implementation step or for a task
+that implements nothing.
 
 The rule is `passHead` (`Attest.lean`): at an acceptance (`Accepting`, the owner's step) whose row records a commit,
 that commit, the head the owner's sign-off named (`signedOffRow`; a row persisted before the sign-off named one records
@@ -314,8 +312,10 @@ fallback on the joined head. -/
 def headBefore (rows : List Row) (t : Task) (step : LineStep) (row : Row) : String :=
   if step.phase == Accepting && row.commit != "" then row.commit else namedHead rows t step row
 
-/-- `passAttested`'s record before the rule: the head every pass names, `headBefore`, with no joined-head fallback. -/
-def passRecordedBefore (st : Stepping) (ti : Nat) : Task × Bool := Id.run do
+/-- The pass's record when `headOf` supplies its head. A planted fault can replace the head rule without replacing the
+rest of the pass. -/
+def passRecordedWith (headOf : List Row → Task → LineStep → Row → String) (st : Stepping) (ti : Nat) :
+    Task × Bool := Id.run do
   let mut t := st.s.tasks.getD ti default
   let lastStep := isStepPlace t t.«at» && !isStepPlace t (t.«at» + 1)
   let implemented := t.«at» == lastImplementation t
@@ -323,27 +323,46 @@ def passRecordedBefore (st : Stepping) (ti : Nat) : Task × Bool := Id.run do
   if st.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation && (implemented || lastStep) then
     let step := (stepAt t t.«at»).1
     let row := rowAt st.s.rows t.id t.«at» step.role
-    let head := headBefore st.s.rows t step row
+    let head := headOf st.s.rows t step row
     if implemented || !implements t then
       t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
     t := { t with joinedHead := head }
     changed := true
   return (t, changed)
 
+/-- The copy's record is `passRecordedWith passHead`. -/
+theorem passRecorded_with (x : Stepping) (j : Nat) : SettleFrame.passRecorded x j = passRecordedWith passHead x j := by
+  unfold SettleFrame.passRecorded passRecordedWith
+  rfl
+
+/-- Two records whose head functions agree on the task's step and its row are one record. -/
+theorem passRecordedWith_congr {h₁ h₂ : List Row → Task → LineStep → Row → String} (x : Stepping) (j : Nat)
+    (h : h₁ x.s.rows (x.s.tasks.getD j default) (stepAt (x.s.tasks.getD j default) (x.s.tasks.getD j default).«at»).1
+        (rowAt x.s.rows (x.s.tasks.getD j default).id (x.s.tasks.getD j default).«at»
+          (stepAt (x.s.tasks.getD j default) (x.s.tasks.getD j default).«at»).1.role) =
+      h₂ x.s.rows (x.s.tasks.getD j default) (stepAt (x.s.tasks.getD j default) (x.s.tasks.getD j default).«at»).1
+        (rowAt x.s.rows (x.s.tasks.getD j default).id (x.s.tasks.getD j default).«at»
+          (stepAt (x.s.tasks.getD j default) (x.s.tasks.getD j default).«at»).1.role)) :
+    passRecordedWith h₁ x j = passRecordedWith h₂ x j := by
+  unfold passRecordedWith
+  generalize x.s.tasks.getD j default = T at h ⊢
+  dsimp only
+  rw [h]
+
+/-- The record without the joined-head fallback. -/
+def passRecordedBefore : Stepping → Nat → Task × Bool := passRecordedWith headBefore
+
 /-- A task that implements, or a pass at a step that is no acceptance, records what it recorded before the rule. -/
 theorem record_before_implements (x : Stepping) (j : Nat)
     (h : implements (x.s.tasks.getD j default) = true ∨
       ((stepAt (x.s.tasks.getD j default) (x.s.tasks.getD j default).«at»).1.phase ≠ Accepting)) :
     SettleFrame.passRecorded x j = passRecordedBefore x j := by
-  unfold SettleFrame.passRecorded passRecordedBefore
+  rw [passRecorded_with]
+  apply passRecordedWith_congr
   generalize x.s.tasks.getD j default = T at h ⊢
-  have hh : passHead x.s.rows T (stepAt T T.«at»).1 (rowAt x.s.rows T.id T.«at» (stepAt T T.«at»).1.role) =
-      headBefore x.s.rows T (stepAt T T.«at»).1 (rowAt x.s.rows T.id T.«at» (stepAt T T.«at»).1.role) := by
-    rcases h with h | h
-    · simp [passHead, headBefore, h]
-    · simp [passHead, headBefore, namedHead, h]
-  dsimp only
-  rw [hh]
+  rcases h with h | h
+  · simp [passHead, headBefore, h]
+  · simp [passHead, headBefore, namedHead, h]
 
 /-! ## A task that waits for its join (LEGION, 2026-12-19 11:10:53Z) -/
 

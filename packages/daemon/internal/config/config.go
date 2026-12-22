@@ -335,12 +335,8 @@ type Config struct {
 	// ControllerLaunch is who launches the project's controller (`controller`): the operator unless
 	// the file says the daemon does.
 	ControllerLaunch ControllerLaunch
-	// ControllerP0 is `controller_p0`: whether the daemon publishes the registered controller's
-	// session to Dispatch, where it lets that session's broker credential make work of the project
-	// P0 with no `p0` scope (internal/daemon's publishProjectController). Off by default, and then
-	// each publication clears the binding, so Dispatch refuses the controller's P0 write as any
-	// other role's. Only a daemon under DispatchTokenBroker publishes at all: under the shared token
-	// the key changes nothing, which the loader warns of (resolveControllerP0).
+	// ControllerP0 lets a broker-enabled daemon grant its registered controller P0 authority
+	// in Dispatch. It does not control the controller's status authority.
 	ControllerP0 bool
 	// ControllerTurnBound is `controller_turn_bound_minutes`: how long a turn of the daemon's own
 	// controller (`controller: daemon`) may stay open before its keeper ends that launch, whether

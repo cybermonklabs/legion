@@ -285,29 +285,45 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 // written), and where nothing refuses it the scope of the task the sign-off accepts.
 func (e *Engine) signOffScope(ctx context.Context, tx pgx.Tx, issue record.Issue, task, commit string) (TaskScope, *intake.Refusal, error) {
 	refusal, accepted, err := e.coreEvents.JudgeSignOff(ctx, tx, issue.Key, task, commit)
-	if err != nil || refusal != nil {
-		return TaskScope{}, refusal, err
+	if err != nil {
+		return TaskScope{}, nil, err
+	}
+	if refusal != nil {
+		if refusal.Code == "SIGNOFF_JOIN_WAITING" {
+			if task == "" {
+				// The core found exactly one accepting task. Name it in the log even when the caller did not.
+				stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+				if err != nil {
+					return TaskScope{}, nil, err
+				}
+				if stored != nil {
+					if waiting, ok, _ := actScopeWith(issue, stored, "", phase.Accepting); ok {
+						task = waiting.walk.Task
+					}
+				}
+			}
+			e.logOnCommit(ctx, "workflow: refused a sign-off of a task that waits for the join of its needs",
+				"issue", issue.Key, "tree", issue.Tree, "task", task, "code", refusal.Code)
+		}
+		return TaskScope{}, refusal, nil
 	}
 	s, err := e.scopeOf(ctx, tx, issue, accepted)
 	return s, nil, err
 }
 
-// acceptedReport is the report the owner's acceptance on w, the walk of issue's run, accepts: the
-// phases row of the accepted step's role (acceptedRoleOn), or, where the acceptance is the task's
-// first step, a row of no role stamped with the issue alone, so the next step is told no report. A
-// line that holds no acceptance is an error, never a first step: the caller's task stands at
-// accepting, so such a line is a broken record.
-func (e *Engine) acceptedReport(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (record.PhaseRow, error) {
+// acceptedReport reads the report of the step before acceptance for a task held by children.
+// Acceptance can be first: there is then no report. A line with no acceptance is a broken record.
+func (e *Engine) acceptedReport(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (record.PhaseRow, bool, error) {
 	place, ok := w.PlaceOf(phase.Accepting)
 	if !ok {
-		return record.PhaseRow{}, fmt.Errorf("accept %s: task %s of its line %v has no acceptance", issue.Key, w.Task, w.Line)
+		return record.PhaseRow{}, false, fmt.Errorf("accept %s: task %s of its line %v has no acceptance", issue.Key, w.Task, w.Line)
 	}
 	accepted, ok := acceptedRoleOn(w, place)
 	if !ok {
-		return record.PhaseRow{Issue: issue.Key}, nil
+		return record.PhaseRow{Issue: issue.Key}, false, nil
 	}
 	report, err := e.phaseRowOn(ctx, tx, issue, w, accepted)
-	return report, err
+	return report, true, err
 }
 
 // acceptedRoleOn is the role of the step the owner's acceptance at place, its place on w, accepts:

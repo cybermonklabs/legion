@@ -628,7 +628,13 @@ theorem AccIn.returnLacking {x : Stepping} (h : AccIn s x) : AccIn s (returnLack
         · exact AccIn.returnMoved hp
       · split
         · exact AccIn.rejoinAttester hp
-        · exact hp
+        · split
+          · unfold Workflow.readForward
+            dsimp only
+            split
+            · exact hp
+            · exact acc_emit hp rfl
+          · exact hp
 
 theorem AccIn.returnAttested {x : Stepping} {ti : Nat} {c : Handoff} (h : AccIn s x) :
     AccIn s (returnAttested x ti c).2 := by

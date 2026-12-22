@@ -95,9 +95,9 @@ func newLookEndsRig(t *testing.T, base time.Time) *lookEndsRig {
 
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	conns := sup.deps.Conns.(*fake.Conns)
-	// The rig's daemon speaks this build's contract, and its tester registers on it (readyTester,
-	// reconnectAndReady): a look's task needs the look report's contract, which is below it.
-	sup.deps.Store, sup.deps.PluginContract = st, api.DaemonAPIVersion()
+	// Match the live daemon: machines write claims to the store the agent door reads.
+	sup.store, sup.deps.Store = st, st
+	sup.deps.PluginContract = api.DaemonAPIVersion()
 	sup.deps.StepStands = r.answers.stepStands
 	sup.deps.LookHolds = r.answers.lookHolds
 	sup.deps.RootHears = r.answers.rootHears

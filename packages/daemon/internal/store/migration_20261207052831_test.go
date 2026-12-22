@@ -38,11 +38,17 @@ const signOffReadCommitRelease = "the release that makes the owner's sign-off na
 // applies them: this one; 20261210084214_legacy_reviewer_runs, which reads the rows this one makes;
 // 20261215102522_plan_run_generation_bounds, which replaces the generation check this one writes
 // on step_starts, so it cannot apply before this one; 20261217084900_step_sign_off_time, which
-// adds a column to step_sign_offs, a table this one makes; and 20261217084908_no_round_count, which
+// adds a column to step_sign_offs, a table this one makes; 20261217084908_no_round_count, which
 // drops the round columns of plan_tasks that this one copies, so it cannot apply before this one
-// either. A test of main's order migrates every other embedded migration first, and the upgrade
-// then applies these, as the daemon that merges them does.
-var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion, noRoundCountVersion, signOffReadCommitVersion}
+// either; 20261221115720_experiment_owner_plan_selections, which reads each run's generation and
+// plan version from the columns this one adds to step_starts; and 20261222042641_signoff_read_commit,
+// which adds another column to step_sign_offs.
+// A test of main's order migrates every other embedded migration first, and the upgrade then
+// applies these, as the daemon that merges them does.
+var notOnMainVersions = []int{
+	stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion,
+	noRoundCountVersion, ownerPlanSelectionVersion, signOffReadCommitVersion,
+}
 
 // notOnMain says whether migration is one a database main migrated never ran (notOnMainVersions).
 func notOnMain(migration migrations.Migration) bool {
