@@ -1,9 +1,10 @@
 # lib/rig-services.sh
 
-[`single-node-acceptance.sh`](../single-node-acceptance.md) and [`lib/tmux-deployment.sh`](tmux-deployment.md) share the PostgreSQL container and Dispatch starts.
+[`single-node-acceptance.sh`](../single-node-acceptance.md) and [`lib/tmux-deployment.sh`](tmux-deployment.md) share the Dispatch start, and `single-node-acceptance.sh` and [`claude-backend-tmux.sh`](../claude-backend-tmux.md) the daemon configuration.
+Only `single-node-acceptance.sh` starts the PostgreSQL container; `lib/tmux-deployment.sh` starts a `legion-testpg` cluster of its own.
 The callers keep their own daemon routes, App routes and Envoy settings.
 
-- `rig_service_wait`, 300: the seconds a container started here is given to serve, since a loaded docker daemon takes minutes to start one.
+- `rig_service_wait`, 300: the seconds `start_docker_postgres`'s container and `single-node-acceptance.sh`'s compose project are given to serve, since a loaded docker daemon takes minutes to start one.
 
 - `session_environment_names` prints the exported names of an Oh My Pi session's own environment that a rig's processes must not inherit: `PI_*`, `OMP_*`, `OMPCODE`, `ENVOY_*`, `DISPATCH_*`, `LEGION_*` but the run's own inputs (`LEGION_E2E_*`, `LEGION_OMP_PATH`), `GH_CONFIG_DIR`, `GH_TOKEN`, `GH_HOST` and `GIT_CONFIG_*`.
   `single-node-acceptance.sh` keeps them in the driver for its proof human's `gh` and starts the daemon without them.
@@ -18,4 +19,4 @@ The callers keep their own daemon routes, App routes and Envoy settings.
 
 - `scratch_pane_env [NAME=VALUE...]` prints the `runtime.tmux.pane_env` block: the run's mark (`LEGION_E2E_RUN`), the four XDG base directories under the state directory, and each `NAME=VALUE` given, each value quoted by `jq`.
 
-`lib/claude-backend-choices.test.ts` runs `start_docker_postgres` through `start_postgres` against a stand-in `docker` and exercises `start_scratch_dispatch`, `scratch_legion_config` and `scratch_pane_env` through the Claude proof's service and config tests.
+`lib/claude-backend-choices.test.ts` runs `start_docker_postgres` against a stand-in `docker` and exercises `start_scratch_dispatch`, `scratch_legion_config` and `scratch_pane_env` through the Claude proof's service and config tests.

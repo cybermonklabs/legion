@@ -22,10 +22,11 @@ import {
   scriptFunctions,
 } from "./script-functions";
 
-// Credential isolation and the rig's Postgres in claude-backend-tmux.sh, using the script's own
-// functions and those of lib/tmux-deployment.sh, the deployment it sources, lib/rig-services.sh and
-// lib/workflow.sh's db_value, under its shell settings and lib/rig.sh. Stand-ins record calls
-// without reaching an outside service.
+// Credential isolation and the rig's Postgres in claude-backend-tmux.sh, and the PostgreSQL image
+// and password of lib/rig-services.sh's Docker Postgres, using the script's own functions and those
+// of lib/tmux-deployment.sh, the deployment it sources, lib/rig-services.sh and lib/workflow.sh's
+// db_value, under its shell settings and lib/rig.sh. Stand-ins record calls without reaching an
+// outside service.
 const script = join(import.meta.dir, "..", "claude-backend-tmux.sh");
 const rigServices = join(import.meta.dir, "rig-services.sh");
 const rig = join(import.meta.dir, "rig.sh");
@@ -153,7 +154,13 @@ beforeAll(() => {
   for (const [name, path] of found) {
     if (path !== null) symlinkSync(path, join(hostBin, name));
   }
-  standIn(join(dockerBin, "docker"), `printf '%s\\n' "$*" >>"$RECORDS/docker"`);
+  // docker answers `run` with an id and `port` with an address, since start_docker_postgres fails
+  // without either.
+  standIn(
+    join(dockerBin, "docker"),
+    `printf '%s\\n' "$*" >>"$RECORDS/docker"
+case $1 in port) printf '127.0.0.1:15432\\n' ;; run) printf 'stand-in-container-id\\n' ;; esac`
+  );
   // legion-testpg records its command with the cluster directory and the DSN it was given; psql
   // records its arguments and answers a query with one value.
   standIn(
@@ -370,6 +377,40 @@ fact value "$(db_value 'select 1')"`,
       `-X -w -tAq ${url}/legion?sslmode=disable -c select 1`,
     ]);
     expect(r.facts.get("value")).toBe("stand-in-value");
+  });
+});
+
+host.describe("the PostgreSQL container's image and password (start_docker_postgres)", () => {
+  test("starts the pg_textsearch image and keeps its password out of Docker's arguments", () => {
+    const digest = "sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6";
+    const oldDigest = "sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037";
+    const start = fn("start_docker_postgres");
+    const oldStart = start.replace(digest, oldDigest);
+    expect(oldStart).not.toBe(start);
+    const launch = (definition: string) =>
+      run(
+        `${definition}
+pg_container=postgres-test
+printf 'fixture-secret' >"$work/postgres-password"
+start_docker_postgres`,
+        [dockerBin, hostBin]
+      );
+    const control = launch(oldStart);
+    expect(control.code).toBe(0);
+    expect(records(control, "docker")[0]).toContain(oldDigest);
+    expect(records(control, "docker")[0]).not.toContain(digest);
+
+    const actual = launch(start);
+    expect(actual.err).not.toMatch(/^(FAIL|fail:)/m);
+    expect(actual.code).toBe(0);
+    expect(records(actual, "docker")[0]).toContain(digest);
+    expect(records(actual, "docker")[0]).toContain("--shm-size 1g");
+    expect(records(actual, "docker")[0]).not.toContain("fixture-secret");
+    const envFile = join(actual.run, "work", "postgres.env");
+    expect(readFileSync(envFile, "utf8")).toContain(
+      `${["POSTGRES_PASSWORD", "fixture-secret"].join("=")}\n`
+    );
+    expect(statSync(envFile).mode & 0o777).toBe(0o600);
   });
 });
 
