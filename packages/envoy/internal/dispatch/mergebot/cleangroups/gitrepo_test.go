@@ -1027,3 +1027,80 @@ func TestASyntheticForkStillFoldsAnActiveAncestorOfALandedHead(t *testing.T) {
 		t.Errorf("f: got %q, want the upper layer's approved resolution", content)
 	}
 }
+
+func TestSyntheticFoldUsesTheActiveLowersOwnMeasuredBase(t *testing.T) {
+	t.Parallel()
+	for _, shape := range []string{"branches", "held heads"} {
+		t.Run(shape, func(t *testing.T) {
+			t.Parallel()
+			r := newRepo(t)
+			main := r.commit(map[string]*string{"f": new("main\n")})
+			a := r.commit(map[string]*string{"f": new("first\n")}, main)
+			b := r.commit(map[string]*string{"f": new("main\n"), "b-marker": new("B\n")}, a)
+			other := r.commit(map[string]*string{"other": new("keep\n")}, main)
+			s1 := r.squash(a, main)
+			base := r.commit(map[string]*string{"other": new("keep\n")}, s1)
+			c := r.commit(map[string]*string{"f": new("first\n"), "own": new("approved\n")}, b, s1)
+			in := Input{Main: main, Base: base, DefaultBranch: "main",
+				Landed: []Landed{{Number: 1, Head: a, HeadBranch: "A", Commit: s1}, {Number: 9, Head: other, Commit: base}},
+				Candidates: []Candidate{
+					{Number: 3, Head: c, Rank: 1},
+					{Number: 2, Head: b, Rank: 2, HeadBranch: "B"},
+				},
+			}
+			if shape == "branches" {
+				in.Candidates[0].BaseBranch, in.Candidates[1].BaseBranch = "B", "A"
+			}
+			git := openRepo(t, r)
+			got, err := Plan(t.Context(), git, in, Options{Workers: 2})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Rounds) != 1 || !slices.Equal(got.Rounds[0].Members, []int{2, 3}) {
+				t.Fatalf("rounds %v, want the active lower before the upper", roundMembers(got))
+			}
+			bOnFork, err := git.Merge(t.Context(), s1, b, a)
+			if err != nil || !bOnFork.Clean() {
+				t.Fatalf("independent lower merge on the fork: %+v, %v", bOnFork, err)
+			}
+			bOnBase, err := git.Merge(t.Context(), base, b, a)
+			if err != nil || !bOnBase.Clean() {
+				t.Fatalf("independent lower merge on the base: %+v, %v", bOnBase, err)
+			}
+			bSquash := r.git(nil, "", "commit-tree", bOnBase.Tree, "-p", base, "-m", "independent lower squash")
+			expected, err := git.Merge(t.Context(), bSquash, c, bOnFork.Tree)
+			if err != nil || !expected.Clean() {
+				t.Fatalf("independent upper replay: %+v, %v", expected, err)
+			}
+			if got.Chain.Tree != expected.Tree {
+				content := r.git(nil, "", "cat-file", "-p", got.Chain.Tree+":f")
+				t.Errorf("chain tree has f=%q, want f=first and independent tree %s", content, expected.Tree)
+			}
+		})
+	}
+}
+
+func TestSyntheticFoldAppliesEveryActiveAncestorBeforeItsDescendants(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	main := r.commit(map[string]*string{"f": new("main\n")})
+	a := r.commit(map[string]*string{"f": new("first\n")}, main)
+	b := r.commit(map[string]*string{"f": new("second\n")}, a)
+	other := r.commit(map[string]*string{"other": new("keep\n")}, main)
+	base := r.squash(other, main)
+	c := r.commit(map[string]*string{"f": new("main\n"), "own": new("approved\n"), "other": new("keep\n")}, b, base)
+	got, err := Plan(t.Context(), openRepo(t, r), Input{Main: main, Base: base, Candidates: []Candidate{
+		{Number: 3, Head: c}, {Number: 2, Head: b}, {Number: 1, Head: a},
+	}}, Options{Workers: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Rounds) != 1 || !slices.Equal(got.Rounds[0].Members, []int{1, 2, 3}) {
+		t.Fatalf("rounds %v, want all three active layers", roundMembers(got))
+	}
+	for file, want := range map[string]string{"f": "main", "own": "approved", "other": "keep"} {
+		if content := r.git(nil, "", "cat-file", "-p", got.Chain.Tree+":"+file); content != want {
+			t.Errorf("%s: got %q, want %q", file, content, want)
+		}
+	}
+}

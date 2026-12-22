@@ -314,6 +314,8 @@ func (p *planner) plan(ctx context.Context) (Grouping, error) {
 	return grouping, nil
 }
 
+// Each layer can use the measured bases from the preceding depths. A failed lower's
+// dependents are not probed, so no fold can read a base that was refused.
 func (p *planner) probeHeads(ctx context.Context, riding []int) (bitset, error) {
 	layers := make([][]int, 1)
 	for _, i := range riding {
@@ -498,13 +500,11 @@ func (p *planner) stackMergeBase(ctx context.Context, i int, lower Landed, fork 
 		if err != nil || p.behindLanded[i] != 0 {
 			return Merge{}, err
 		}
+		return p.foldSyntheticStack(ctx, i, bf, fork)
 	}
-	tips, err := p.stackTips(ctx, i, lower, fork, bf == "")
+	tips, err := p.stackTips(ctx, i, lower, fork)
 	if err != nil {
 		return Merge{}, err
-	}
-	if bf != "" {
-		return p.foldSyntheticStack(ctx, c.Number, bf, tips)
 	}
 	if len(tips) == 1 {
 		holds, err := p.git.Contains(ctx, tips[0].Head, mainFork)
@@ -589,22 +589,17 @@ func (p *planner) foldLowers(ctx context.Context, number int, onto string, tips 
 	return merged, nil
 }
 
-func (p *planner) stackTips(ctx context.Context, i int, lower Landed, fork string, includeLanded bool) ([]Landed, error) {
-	var heads []Landed
-	if includeLanded || lower.Commit == "" {
-		lower.Head = fork
-		heads = append(heads, lower)
-	}
+func (p *planner) stackTips(ctx context.Context, i int, lower Landed, fork string) ([]Landed, error) {
+	lower.Head = fork
+	heads := []Landed{lower}
 	for _, j := range p.stacked[i] {
 		if p.cands[j].Number != lower.Number {
 			heads = append(heads, p.activeLower(j))
 		}
 	}
-	if includeLanded {
-		for _, l := range p.landedBelow[i] {
-			if l.Number != lower.Number {
-				heads = append(heads, l)
-			}
+	for _, l := range p.landedBelow[i] {
+		if l.Number != lower.Number {
+			heads = append(heads, l)
 		}
 	}
 	if len(heads) <= 1 {
@@ -660,26 +655,43 @@ nextHead:
 	return 0, nil
 }
 
-func (p *planner) foldSyntheticStack(ctx context.Context, number int, fork string, tips []Landed) (Merge, error) {
-	pending := tips[:0]
+func (p *planner) foldSyntheticStack(ctx context.Context, i int, fork, branchFork string) (Merge, error) {
+	lowers := p.stackAnc[i].members()
+	slices.SortFunc(lowers, func(a, b int) int {
+		return cmp.Or(cmp.Compare(p.depth[a], p.depth[b]), cmp.Compare(p.cands[a].Number, p.cands[b].Number))
+	})
+	c := p.cands[i]
+	var pending []Landed
 	var bases []string
-	for _, tip := range tips {
+	for _, j := range lowers {
+		tip := p.activeLower(j)
+		if j == p.baseOf[i] {
+			tip.Head = branchFork
+		} else if _, held := slices.BinarySearch(p.stacked[i], j); !held {
+			points, err := p.git.ForkPoints(ctx, c.Head, tip.Head)
+			if err != nil {
+				return Merge{}, fmt.Errorf("find #%d's shared point with lower layer #%d: %w", c.Number, tip.Number, err)
+			}
+			if len(points) != 1 {
+				return Merge{}, nil
+			}
+			tip.Head = points[0]
+		}
 		holds, err := p.git.Contains(ctx, fork, tip.Head)
 		if err != nil {
-			return Merge{}, fmt.Errorf("check #%d's synthetic fork against lower layer #%d: %w", number, tip.Number, err)
+			return Merge{}, fmt.Errorf("check #%d's synthetic fork against lower layer #%d: %w", c.Number, tip.Number, err)
 		}
 		if holds {
 			continue
 		}
-		points, err := p.git.ForkPoints(ctx, fork, tip.Head)
-		if err != nil {
-			return Merge{}, fmt.Errorf("find #%d's lower layer #%d fork point from the synthetic base: %w", number, tip.Number, err)
-		}
-		if len(points) != 1 {
-			return Merge{}, nil
+		// Every ancestor is folded, not just the tips: a layer's own merge base
+		// subtracts the changes of its predecessors.
+		base := p.stackBase[j]
+		if base == "" {
+			base = p.forks[j][0]
 		}
 		pending = append(pending, tip)
-		bases = append(bases, points[0])
+		bases = append(bases, base)
 	}
-	return p.foldLowers(ctx, number, fork, pending, bases)
+	return p.foldLowers(ctx, c.Number, fork, pending, bases)
 }
