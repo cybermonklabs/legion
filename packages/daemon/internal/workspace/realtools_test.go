@@ -110,25 +110,33 @@ func locksUnder(t *testing.T, dir string) []string {
 // exit, is what ends that git. It is what holds .git/index.lock open for as long as the row
 // needs, because neither runner gives a command a pipe that stays open — execRunner.Run passes no
 // standard input at all and RunCommand passes a byte slice that ends at once — so a git waiting
-// on its own standard input could not serve.
-const slowCleanFilter = "sleep 300; cat"
+// on its own standard input could not serve. It first creates started, which the row waits for:
+// `git add` runs the filter only after its lock call has returned.
+func slowCleanFilter(started string) string {
+	return ": >'" + started + "'; sleep 300; cat"
+}
 
-// A real git the budget stops leaves no lock behind. git holds .git/index.lock for the whole of
-// an `git add` and removes it from the signal handler of its own lockfile API; SIGKILL runs no
-// handler, so a git killed outright leaves that lock and every later git and jj of the repository
-// fails on it (procgroup.StopGrace). The repository is a real one whose `filter.slow.clean`
-// sleeps past the budget and whose .gitattributes points every path at that filter, and the add
-// runs through execRunner.Run, the runner provisioning's own git goes through, under a budget
-// that ends once the git holds the lock: what the row reads is the production stop's own SIGTERM
-// reaching a real git that holds a real lock. The budget is the caller's context's, on a fake
-// clock the row moves once the lock is there (fakeBudget), so a git the machine is slow to start
-// is not stopped before it takes the lock, as a budget of a real second would stop it; the stop's
-// grace reads the same clock, which stands still from then on, so a git the machine is slow to
-// run the handler of is not SIGKILLed before it removes the lock, as a grace of a real second
-// would kill it. The command's own Timeout is testwait.Remaining, a bound of real time the row
-// never reaches. That the git left on its SIGTERM, and not on a SIGKILL, is read from the git's
-// own wait status: git's lockfile handler removes its lock and raises the signal again, so a git
-// its SIGTERM ended ends signaled SIGTERM, and one a SIGKILL ended ends signaled SIGKILL.
+// A real git the budget stops leaves no lock behind. git removes .git/index.lock from the signal
+// handler of its own lockfile API, but only once it has registered the lock there, which it does
+// after the open that creates the file (activate_tempfile, git's tempfile.c): a SIGTERM
+// between the two ends the git and leaves the lock whatever the stop does, so the lock's first
+// existence is no sign that the handler covers it. SIGKILL runs no handler, so a git killed
+// outright leaves its lock too, and every later git and jj of the repository fails on it
+// (procgroup.StopGrace). The repository is a real one whose `filter.slow.clean` sleeps past the
+// budget and whose .gitattributes points every path at that filter, and the add runs through
+// execRunner.Run, the runner provisioning's own git goes through, under a budget that ends once
+// that filter has started, which `git add` runs only after its lock call has returned
+// (repo_hold_locked_index, git's builtin/add.c): what the row reads is the production stop's own
+// SIGTERM reaching a real git whose handler covers a real lock. The budget is the caller's
+// context's, on a fake clock the row moves once the filter has started (fakeBudget), so a git the
+// machine is slow to start is not stopped before it has registered its lock, as a budget of a
+// real second would stop it; the stop's grace reads the same clock, which stands still from then
+// on, so a git the machine is slow to run the handler of is not SIGKILLed before it removes the
+// lock, as a grace of a real second would kill it. The command's own Timeout is
+// testwait.Remaining, a bound of real time the row never reaches. That the git left on its
+// SIGTERM, and not on a SIGKILL, is read from the git's own wait status: git's lockfile handler
+// removes its lock and raises the signal again, so a git its SIGTERM ended ends signaled SIGTERM,
+// and one a SIGKILL ended ends signaled SIGKILL.
 //
 //nolint:paralleltest // it sets exitedHook, a package variable every runner's command calls.
 func TestARealGitStoppedAtItsBudgetLeavesNoLock(t *testing.T) {
@@ -136,7 +144,8 @@ func TestARealGitStoppedAtItsBudgetLeavesNoLock(t *testing.T) {
 	root := t.TempDir()
 	repository := filepath.Join(root, "repository")
 	runSetup(t, root, fixturegit.InitWorkTree(repository, "main")...)
-	runSetup(t, repository, "git", "config", "filter.slow.clean", slowCleanFilter)
+	filterStarted := filepath.Join(root, "clean-filter-started")
+	runSetup(t, repository, "git", "config", "filter.slow.clean", slowCleanFilter(filterStarted))
 	for name, content := range map[string]string{
 		".gitattributes": "* filter=slow\n",
 		"work.txt":       "the one file this git adds\n",
@@ -169,6 +178,8 @@ func TestARealGitStoppedAtItsBudgetLeavesNoLock(t *testing.T) {
 	})
 	awaitRunning(t, "the git's .git/index.lock", func() bool { return len(appeared) > 0 }, answered)
 	t.Logf("the git had taken .git/index.lock %s after its start; the row then ended its %s budget", (<-appeared).Sub(started), budget)
+	awaitRunning(t, "the start of the git's clean filter ("+filterStarted+")", fileExists(filterStarted), answered)
+	t.Logf("the git's clean filter started %s after its start; the row ends its %s budget now", time.Since(started), budget)
 	fake.Advance(budget)
 	ran := testwait.Receive(t, "the git add once its budget ended", answered)
 	result, err := ran.result, ran.err
@@ -183,7 +194,7 @@ func TestARealGitStoppedAtItsBudgetLeavesNoLock(t *testing.T) {
 		t.Errorf("Run = exit %d, TimedOut false after %s; want timed out: the budget, not the filter, ended this git", result.ExitCode, elapsed)
 	}
 	if locks := locksUnder(t, filepath.Join(repository, ".git")); len(locks) > 0 {
-		t.Errorf("the git left %v under .git after %s: the budget's end gave it no SIGTERM to remove its lock on, and every later git and jj of this repository fails on it", locks, elapsed)
+		t.Errorf("the git left %v under .git after %s, want none: the budget ended only once the git's handler covered its lock, so its SIGTERM should have removed it, and every later git and jj of this repository fails on a lock left behind", locks, elapsed)
 	}
 	state := ended.Load()
 	status, ok := waitStatus(state)
