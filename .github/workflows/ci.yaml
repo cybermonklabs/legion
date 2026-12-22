@@ -118,6 +118,9 @@ jobs:
             "--repo_env=REGISTRY_HEAD_SHA=$TESTED_SHA"
             "--build_metadata=COMMIT_SHA=$TESTED_SHA"
             --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion)
+          if [[ -n ${LEGION_TEST_NET_CGROUP:-} ]]; then
+            bazel_flags+=("--sandbox_writable_path=/sys/fs/cgroup$LEGION_TEST_NET_CGROUP")
+          fi
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             patterns="--target_pattern_file=$RUNNER_TEMP/affected-targets.txt"
             # Unlike //..., Bazel-diff's explicit labels can include manual fixtures.
