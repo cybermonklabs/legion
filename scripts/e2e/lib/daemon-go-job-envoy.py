@@ -22,10 +22,36 @@ def opt_in_tests(directory):
     bindings = {target.id: statement.value for statement in tree.body
                 if isinstance(statement, ast.Assign) for target in statement.targets
                 if isinstance(target, ast.Name)}
+    loads = [statement.value for statement in tree.body if isinstance(statement, ast.Expr)
+             and isinstance(statement.value, ast.Call) and isinstance(statement.value.func, ast.Name)
+             and statement.value.func.id == "load"]
+
+    def loaded_literal(name):
+        for load in loads:
+            exported = {arg.value: arg.value for arg in load.args[1:] if isinstance(arg, ast.Constant)}
+            exported.update({arg.arg: ast.literal_eval(arg.value) for arg in load.keywords})
+            if name not in exported:
+                continue
+            label = ast.literal_eval(load.args[0])
+            if label.startswith("//") and ":" in label:
+                package, file = label[2:].split(":", 1)
+                path = Path(package) / file
+            elif label.startswith(":"):
+                path = directory / label[1:]
+            else:
+                raise ValueError(f"cannot read a loaded argument list from {label}")
+            if path.is_absolute() or ".." in path.parts:
+                raise ValueError(f"invalid local load {label}")
+            loaded = ast.parse(path.read_text(), str(path))
+            for statement in loaded.body:
+                if isinstance(statement, ast.Assign) and any(
+                        isinstance(target, ast.Name) and target.id == exported[name] for target in statement.targets):
+                    return ast.literal_eval(statement.value)
+        raise ValueError(f"{build} has no literal value for {name}")
 
     def value(node):
         if isinstance(node, ast.Name):
-            return value(bindings[node.id])
+            return value(bindings[node.id]) if node.id in bindings else loaded_literal(node.id)
         if isinstance(node, ast.List):
             return [value(item) for item in node.elts]
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):

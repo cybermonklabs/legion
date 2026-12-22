@@ -2481,9 +2481,13 @@ test.each([
     const policy = readFileSync(join(root, checker), "utf8");
     const { dir, fixture, repo, step } = artifactJob({
       "packages/envoy/go.mod": "module github.com/sjawhar/envoy\n\ngo 1.24\n",
+      "packages/envoy/internal/dispatch/api/bench.bzl": 'BENCH_ARGS = ["-test.run", "^$$"]\n',
       "packages/envoy/internal/dispatch/api/BUILD.bazel": `
+load(":bench.bzl", "BENCH_ARGS")
+
 OPT_IN = ["TestOptInCorpus"]
 go_test(name = "api_test", args = ["-test.skip", anchored(OPT_IN)])
+go_test_part(name = "api_bench", of = "api_test", args = BENCH_ARGS)
 go_test_part(
     name = "api_corpus_measurement_test",
     of = "api_test",
@@ -2580,9 +2584,11 @@ esac
       expect(stdout).toContain(
         `NOT RUN BY CI ${skipped} (opt-in target //packages/envoy/internal/dispatch/api:api_corpus_measurement_test)`
       );
+      expect(readFileSync(join(fixture, "step-1.stderr.log"), "utf8")).toContain("database_skips=0");
     } else if (scenario === "test also selected by CI") {
       expect(stdout).not.toContain(`NOT RUN BY CI ${skipped}`);
       expect(stdout).toContain(`SKIP ${skipped} packages=${Package}: fixture is unavailable`);
+      expect(readFileSync(join(fixture, "step-1.stderr.log"), "utf8")).toContain("database_skips=1");
     } else if (scenario === "unallowed subtest") {
       expect(stdout).toContain(
         `RESULT TestArtifact pass packages=${packageDir} skipped_subtests=1`
