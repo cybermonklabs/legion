@@ -164,9 +164,7 @@ func TestEachLockRecordsWaitAndHold(t *testing.T) {
 				case <-ctx.Done():
 					t.Fatal(ctx.Err())
 				}
-				if open := obs.AssertCounts(t, 1, 0); open.Wait < heldWait.Wait {
-					t.Fatalf("wait shrank on acquisition: blocked=%g open=%g", heldWait.Wait, open.Wait)
-				}
+				obs.AssertWaitOnTake(t, heldWait, seriesLockDelay, 1, 0)
 				close(finish)
 				err = <-done
 				if (!rollback && err != nil) || (rollback && !errors.Is(err, errSeriesRollback)) {

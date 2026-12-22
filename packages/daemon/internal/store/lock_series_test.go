@@ -137,23 +137,18 @@ func requireBigintLock(t *testing.T, ctx context.Context, p *Pool, pid int32, ke
 	}
 }
 
-func requireTryEvents(t *testing.T, obs *lockRecorder, label string, wantHolds int, took ...bool) {
+func requireTrySeries(t *testing.T, obs *metricstest.LockObserver, takes, refusals float64, ended int64) {
 	t.Helper()
-	waits, holds := obs.events(label)
-	if len(waits) != len(took) || len(holds) != wantHolds {
-		t.Fatalf("%s: waits=%+v holds=%+v, want immediate outcomes %v and %d holds", label, waits, holds, took, wantHolds)
-	}
-	for i, want := range took {
-		if waits[i].took != want || waits[i].duration != 0 {
-			t.Fatalf("%s: try %d = %+v, want took=%t and zero wait", label, i, waits[i], want)
-		}
+	sample := obs.AssertCounts(t, takes, ended)
+	if sample.Refusals != refusals || sample.Wait != 0 {
+		t.Fatalf("try-lock recorded %g refusals and %g seconds of wait, want %g refusals and no wait", sample.Refusals, sample.Wait, refusals)
 	}
 }
 
 func testMergeReadLockCountsARefusal(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	obs := &lockRecorder{}
+	obs := metricstest.NewLockObserver(testProject, "merge_read")
 	st := openObservedStore(t, emptyDatabase(t), obs)
 	var key int64
 	if err := st.Pool().QueryRow(ctx, "select hashtext('legion.merge_read')::bigint").Scan(&key); err != nil {
@@ -172,6 +167,7 @@ func testMergeReadLockCountsARefusal(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireBigintLock(t, ctx, st.Pool(), pid, key)
+	requireTrySeries(t, obs, 1, 0, 0)
 	second, ok, err := st.Pool().TakeMergeReadSlot(ctx)
 	if ok {
 		defer second.Release(ctx)
@@ -179,22 +175,22 @@ func testMergeReadLockCountsARefusal(t *testing.T) {
 	if err != nil || ok {
 		t.Fatalf("second take while first session holds the key: %v, %v", ok, err)
 	}
-	requireTryEvents(t, obs, "merge_read", 0, true, false)
+	requireTrySeries(t, obs, 1, 1, 0)
 	first.Release(ctx)
 	first.Release(ctx)
-	requireTryEvents(t, obs, "merge_read", 1, true, false)
+	requireTrySeries(t, obs, 1, 1, 1)
 	third, ok, err := st.Pool().TakeMergeReadSlot(ctx)
 	if err != nil || !ok {
 		t.Fatalf("take after release: %v, %v", ok, err)
 	}
 	third.Release(ctx)
-	requireTryEvents(t, obs, "merge_read", 2, true, false, true)
+	requireTrySeries(t, obs, 2, 1, 2)
 }
 
 func testProjectLockCountsARefusal(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	obs := &lockRecorder{}
+	obs := metricstest.NewLockObserver(testProject, "project")
 	st := openObservedStore(t, emptyDatabase(t), obs)
 	var key int64
 	if err := st.Pool().QueryRow(ctx, "select hashtextextended('legion.daemon:LEGION', 0)").Scan(&key); err != nil {
@@ -207,6 +203,7 @@ func testProjectLockCountsARefusal(t *testing.T) {
 	}
 	defer func() { _ = first.Release(ctx) }()
 	requireBigintLock(t, ctx, st.Pool(), first.ServerPID(), key)
+	requireTrySeries(t, obs, 1, 0, 0)
 	second, err := st.TakeProject(ctx, "LEGION", options)
 	if second != nil {
 		defer func() { _ = second.Release(ctx) }()
@@ -214,13 +211,13 @@ func testProjectLockCountsARefusal(t *testing.T) {
 	if !errors.Is(err, ErrProjectHeld) {
 		t.Fatalf("second take while first session holds the key: %v", err)
 	}
-	requireTryEvents(t, obs, "project", 0, true, false)
+	requireTrySeries(t, obs, 1, 1, 0)
 	for range 2 {
 		if err := first.Release(ctx); err != nil {
 			t.Fatal(err)
 		}
 	}
-	requireTryEvents(t, obs, "project", 1, true, false)
+	requireTrySeries(t, obs, 1, 1, 1)
 	third, err := st.TakeProject(ctx, "LEGION", options)
 	if err != nil {
 		t.Fatalf("take after release: %v", err)
@@ -228,13 +225,13 @@ func testProjectLockCountsARefusal(t *testing.T) {
 	if err := third.Release(ctx); err != nil {
 		t.Fatal(err)
 	}
-	requireTryEvents(t, obs, "project", 2, true, false, true)
+	requireTrySeries(t, obs, 2, 1, 2)
 }
 
 func testClaimIndexBuildCountsARefusal(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	obs := &lockRecorder{}
+	obs := metricstest.NewLockObserver(testProject, "claim_index_build")
 	st := openObservedStore(t, migratedStoreTemplate.Clone(t, "legion_lock_series"), obs)
 	if _, err := st.Pool().Exec(ctx, "drop index claims_architect"); err != nil {
 		t.Fatal(err)
@@ -250,7 +247,7 @@ func testClaimIndexBuildCountsARefusal(t *testing.T) {
 	if err := st.BuildClaimIndexes(ctx); !errors.Is(err, ErrClaimIndexBuildHeld) {
 		t.Fatalf("build with a conflicting session: %v, want ErrClaimIndexBuildHeld", err)
 	}
-	requireTryEvents(t, obs, "claim_index_build", 0, false)
+	requireTrySeries(t, obs, 0, 1, 0)
 	var present bool
 	if err := st.Pool().QueryRow(ctx, "select to_regclass('claims_architect') is not null").Scan(&present); err != nil {
 		t.Fatal(err)
@@ -264,7 +261,7 @@ func testClaimIndexBuildCountsARefusal(t *testing.T) {
 	if err := st.BuildClaimIndexes(ctx); err != nil {
 		t.Fatalf("build after release: %v", err)
 	}
-	requireTryEvents(t, obs, "claim_index_build", 1, false, true)
+	requireTrySeries(t, obs, 1, 1, 1)
 	var valid bool
 	if err := st.Pool().QueryRow(ctx, "select indisvalid from pg_index where indexrelid = 'claims_architect'::regclass").Scan(&valid); err != nil || !valid {
 		t.Fatalf("claims_architect valid=%v: %v", valid, err)
@@ -313,9 +310,9 @@ func testFactGateRecordsWaitAndHold(t *testing.T, exclusive bool) {
 		t.Fatal(got.err)
 	}
 	defer got.release()
-	open := obs.AssertCounts(t, 2, 1)
-	if open.Wait < heldWait.Wait || open.Hold < lockSeriesDelay.Seconds() {
-		t.Fatalf("held wait=%g, open metrics=%+v; want the wait preserved and the first hold >= %s", heldWait.Wait, open, lockSeriesDelay)
+	open := obs.AssertWaitOnTake(t, heldWait, lockSeriesDelay, 2, 1)
+	if open.Hold < lockSeriesDelay.Seconds() {
+		t.Fatalf("first hold = %g seconds, want at least %s", open.Hold, lockSeriesDelay)
 	}
 	if !exclusive {
 		// A second shared take must fit while the observed shared take still

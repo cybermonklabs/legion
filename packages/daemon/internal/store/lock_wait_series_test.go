@@ -88,9 +88,7 @@ func testLeaderOpeningRecordsWaitAndHold(t *testing.T) {
 			if pid := lockWaiterPID(t, ctx, entered, done); pid != waiter {
 				t.Fatalf("write entered on backend %d; blocked opening was backend %d", pid, waiter)
 			}
-			if open := obs.AssertCounts(t, 2, 1); open.Wait < heldWait.Wait {
-				t.Fatalf("opening leader wait shrank: blocked=%g open=%g", heldWait.Wait, open.Wait)
-			}
+			obs.AssertWaitOnTake(t, heldWait, lockSeriesDelay, 2, 1)
 			close(finish)
 			err = <-done
 			if (!rollback && err != nil) || (rollback && !errors.Is(err, errLockSeriesRollback)) {
@@ -134,9 +132,7 @@ func testTakeEpochRecordsWaitAndHold(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForLockSeries(t, ctx, st.Pool(), waiter, backendPID(row))
-	if open := obs.AssertCounts(t, 1, 0); open.Wait < heldWait.Wait {
-		t.Fatalf("standalone leader wait shrank: blocked=%g open=%g", heldWait.Wait, open.Wait)
-	}
+	obs.AssertWaitOnTake(t, heldWait, lockSeriesDelay, 1, 0)
 	if err := row.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -197,9 +193,7 @@ func testRegistryXactLock(t *testing.T, label, holderSQL string, take func(conte
 			case <-ctx.Done():
 				t.Fatal(ctx.Err())
 			}
-			if open := obs.AssertCounts(t, 1, 0); open.Wait < heldWait.Wait {
-				t.Fatalf("%s wait shrank: blocked=%g open=%g", label, heldWait.Wait, open.Wait)
-			}
+			obs.AssertWaitOnTake(t, heldWait, lockSeriesDelay, 1, 0)
 			close(finish)
 			err := <-done
 			if (!rollback && err != nil) || (rollback && !errors.Is(err, errLockSeriesRollback)) {
@@ -310,9 +304,7 @@ func testMigrationLockRecordsWaitAndHold(t *testing.T, rollback bool) {
 		t.Fatal(err)
 	}
 	waitForLockSeries(t, ctx, st.Pool(), backend, backendPID(gate))
-	if open := obs.AssertCounts(t, 1, 0); open.Wait < heldWait.Wait {
-		t.Fatalf("migration wait shrank: blocked=%g open=%g", heldWait.Wait, open.Wait)
-	}
+	obs.AssertWaitOnTake(t, heldWait, lockSeriesDelay, 1, 0)
 	if err := gate.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}

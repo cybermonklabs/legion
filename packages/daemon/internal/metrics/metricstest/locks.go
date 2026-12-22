@@ -31,14 +31,13 @@ func (o *LockObserver) LockHeld(label string, held time.Duration) {
 }
 
 type LockSample struct {
-	Wait, Hold float64 // seconds
-	Takes      float64
-	Ended      int64
+	Wait, Hold      float64 // seconds
+	Takes, Refusals float64
+	Ended           int64
 }
 
 func (o *LockObserver) Sample(t testing.TB) LockSample {
 	t.Helper()
-	o.SampleLockWaits()
 	w := httptest.NewRecorder()
 	o.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
 	body := w.Body.String()
@@ -58,27 +57,43 @@ func (o *LockObserver) Sample(t testing.TB) LockSample {
 	}
 	return LockSample{
 		Wait: read("legion_lock_wait_seconds_total"), Hold: read("legion_lock_hold_seconds_total"),
-		Takes: read("legion_lock_takes_total"), Ended: o.holds.Load(),
+		Takes: read("legion_lock_takes_total"), Refusals: read("legion_lock_refusals_total"), Ended: o.holds.Load(),
 	}
 }
 
-// AssertBlockedGrowth measures the counter twice while the same real blocker
-// holds the lock. A wait contributes time before it contributes a take or hold.
+// AssertBlockedGrowth measures the counter twice while the same blocker holds
+// the lock. It leaves one more interval unsampled for acquisition to record.
 func (o *LockObserver) AssertBlockedGrowth(t testing.TB, delay time.Duration, blocked func() bool, takes float64, ended int64) LockSample {
 	t.Helper()
 	if !blocked() {
 		t.Fatalf("%s: the waiter was not blocked at the first sample", o.label)
 	}
+	o.SampleLockWaits()
 	first := o.AssertCounts(t, takes, ended)
 	time.Sleep(delay)
 	if !blocked() {
 		t.Fatalf("%s: the waiter stopped blocking before release", o.label)
 	}
+	o.SampleLockWaits()
 	second := o.AssertCounts(t, takes, ended)
 	if second.Wait-first.Wait < delay.Seconds() || second.Hold != first.Hold {
 		t.Fatalf("%s while blocked: wait grew from %g to %g seconds, hold from %g to %g; want at least %s of wait and no new hold", o.label, first.Wait, second.Wait, first.Hold, second.Hold, delay)
 	}
+	time.Sleep(delay)
+	if !blocked() {
+		t.Fatalf("%s: the waiter stopped blocking after the last sample", o.label)
+	}
 	return second
+}
+
+// AssertWaitOnTake checks the unsampled interval without sampling again.
+func (o *LockObserver) AssertWaitOnTake(t testing.TB, before LockSample, delay time.Duration, takes float64, ended int64) LockSample {
+	t.Helper()
+	open := o.AssertCounts(t, takes, ended)
+	if open.Wait-before.Wait < delay.Seconds() {
+		t.Fatalf("%s at acquisition: wait grew from %g to %g seconds after the last sample, want at least %s of growth", o.label, before.Wait, open.Wait, delay)
+	}
+	return open
 }
 
 func (o *LockObserver) AssertCounts(t testing.TB, takes float64, ended int64) LockSample {
