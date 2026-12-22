@@ -104,13 +104,10 @@ func TestAGuardedGhCallStartsOneLegionGhAndReadsItsVisibilityWithTheRealGh(t *te
 	}
 }
 
-// From packages/daemon, set LEGION_TEST_SHARED_GH_CHECK to the installed checker
-// and run go test ./cmd/legion -run TestNumberedPullRequestsWithTheInstalledLeakChecker.
-// A relative checker path is relative to this test package, packages/daemon/cmd/legion.
 func TestNumberedPullRequestsWithTheInstalledLeakChecker(t *testing.T) {
 	check := os.Getenv("LEGION_TEST_SHARED_GH_CHECK")
 	if check == "" {
-		t.Skip("set LEGION_TEST_SHARED_GH_CHECK to the installed shared checker")
+		t.Skip("set LEGION_TEST_SHARED_GH_CHECK to an absolute path to the installed shared checker")
 	}
 	t.Parallel()
 	check, err := filepath.Abs(check)
@@ -123,9 +120,10 @@ func TestNumberedPullRequestsWithTheInstalledLeakChecker(t *testing.T) {
 	checkout := t.TempDir()
 	fixture.Run(checkout, fixturegit.InitWorkTree("", "")...)
 	fixture.Run(checkout, "git", "remote", "add", "origin", "https://github.com/acme/widgets.git")
+	noRemote := t.TempDir()
+	fixture.Run(noRemote, fixturegit.InitWorkTree("", "")...)
 
-	// Only the network-facing GitHub CLI is replaced: repository routing, the shared
-	// scanner and its unreadable-list decision run normally without network access.
+	// A failed API read makes the installed checker run without its protected-name list.
 	stub := filepath.Join(t.TempDir(), "gh")
 	script := "#!/bin/sh\n" +
 		"for last; do :; done\n" +
@@ -139,6 +137,7 @@ func TestNumberedPullRequestsWithTheInstalledLeakChecker(t *testing.T) {
 		name    string
 		args    []string
 		refusal string
+		dir     string
 	}{
 		{name: "close", args: []string{"close", "17", "--delete-branch", "--comment", comment}},
 		{name: "explicit close", args: []string{"close", "17", "--repo", "acme/widgets", "--delete-branch", "--comment", comment}},
@@ -146,11 +145,16 @@ func TestNumberedPullRequestsWithTheInstalledLeakChecker(t *testing.T) {
 		{name: "comment", args: []string{"comment", "17", "--body", comment}},
 		{name: "merge", args: []string{"merge", "17", "--squash", "--body", comment}},
 		{name: "unserved owner", args: []string{"close", "17", "--repo", "unserved-owner/widgets"}, refusal: `not installed on "unserved-owner"`},
+		{name: "unknown destination", args: []string{"close", "17"}, refusal: "the destination is not known", dir: noRemote},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			record := filepath.Join(t.TempDir(), "gh-ran")
 			args := append([]string{"pr"}, tc.args...)
-			code, stdout, stderr := legionGhIn(t, checkout, map[string]string{
+			dir := tc.dir
+			if dir == "" {
+				dir = checkout
+			}
+			code, stdout, stderr := legionGhIn(t, dir, map[string]string{
 				"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root,
 				"HOME": home, "XDG_CACHE_HOME": t.TempDir(), "XDG_STATE_HOME": t.TempDir(),
 				"PATH":              ghWrapperDir(t) + ":" + filepath.Dir(fixturegit.CompiledGit(t)) + ":/usr/bin:/bin",

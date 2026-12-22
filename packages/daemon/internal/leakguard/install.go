@@ -498,11 +498,7 @@ func mkdirShared(target string) error {
 // the line naming the shapes this package calls, `check-public-text` and `gh-guard` — and exits
 // 1; a copy whose python file did not land beside the launcher prints `LEAK CHECK ERROR: … is
 // missing, so the check could not start` and exits 2, as does one whose /usr/bin/python3 will not
-// start. The two shapes can appear on separate lines, and the usage can also name
-// --build-bytecode. An install whose standard output does not name both required shapes
-// fails: otherwise this pod would run with a PUBLIC_LEAK_CHECK that refuses every write.
-// A failure quotes standard error first, where a check says why it could not start,
-// and then standard output.
+// start. The two shapes can appear on separate lines, as they do in leak-check-v65.
 func verifyServed(ctx context.Context, start procgroup.Starter, check, dir string) (string, error) {
 	cmd, stdout, stderr := privateCheckCommand(ctx, check, dir, "--help")
 	runErr := procgroup.Err(procgroup.Run(cmd, start))
