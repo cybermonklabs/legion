@@ -482,8 +482,8 @@ func TestChecksCloseANewMergeFreeRunWithAnEarlierMergeSnapshot(t *testing.T) {
 	retained := record.Merge{Number: waitRootNumber, Repo: waitRepo, SHA: waitRootMerge, Head: headOne,
 		Base: "main", MergedAt: waitMergedAt}
 	seedAt(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo,
-		Tree: waitRoot, Project: "LEGION", Generation: changeGeneration, Status: "testing", DispatchStatus: "testing",
-		Rank: "U", LastDispatchSeq: 1}, phase.Verifying)
+		Tree: waitRoot, Project: "LEGION", Generation: changeGeneration, Status: "in_progress", DispatchStatus: "in_progress",
+		Rank: "U", LastDispatchSeq: 1}, phase.Admitted)
 	seedTreeLifecycle(t, rig.pool, waitRoot)
 	place := stepPlace(1)
 	seedTasks(t, rig.pool, waitRoot, changeGeneration,
@@ -494,6 +494,9 @@ func TestChecksCloseANewMergeFreeRunWithAnEarlierMergeSnapshot(t *testing.T) {
 		return err
 	})
 	issue := rig.issue(waitRoot)
+	if tasks := tasksOf(t, rig.pool, rig.engine, waitRoot); len(tasks) != 2 {
+		t.Fatalf("before verifying the plan holds %d tasks, want only its two named tasks", len(tasks))
+	}
 	applyInTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
 		return rig.engine.EnterVerifyingUnmerged(ctx, tx, issue)
 	})
