@@ -16,8 +16,8 @@ import (
 // trade's (controllerDispatchBroker): its curl, the directory of its rate limit's stamps and the
 // bound of its probes. Each is zero in the binary,
 // where the record runs /usr/bin/curl, keeps its stamps under the system's temporary directory and
-// bounds each probe at 5 s (tlstimeout.Recorder). Only this package's tests set them (TestMain,
-// and the build legionBuild links); no code of the `legion` binary reads a variable for them.
+// bounds each probe at 5 s (tlstimeout.Recorder). Only the tests set them, in
+// TestMain or by linking the standalone CLI fixture. The shipped binary reads no setting for them.
 var (
 	tlsTimeoutCurl     string
 	tlsTimeoutStampDir string
