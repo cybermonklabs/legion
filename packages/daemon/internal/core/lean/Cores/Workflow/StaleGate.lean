@@ -143,6 +143,52 @@ def RerunGated (sel : State → Task → Bool → List Int64) : Prop :=
 (LEGION 2026-12-18 18:37Z): no tester before the last implementation step (`Faults/StaleBroad.lean`). -/
 theorem reruns_gated : RerunGated stalePlaces := fun _ _ _ _ ha hp => (stale_eq_gate ha).1 hp
 
+private theorem allPlaces_lower : ∀ (l : List LineStep) (k : Nat), k + l.length < 2 ^ 62 →
+    ∀ p ∈ placesFrom (fun _ => true) l (Int64.ofNat (k + 1)), (k : Int) + 1 ≤ p.toInt
+  | [], _, _, _, h => by simp [placesFrom] at h
+  | step :: rest, k, hb, p, hp => by
+    have hr : k + 1 + rest.length < 2 ^ 62 := by simp at hb; omega
+    rw [placesFrom_all_cons, Rows.ofNat_succ k, List.mem_cons] at hp
+    rcases hp with h | h
+    · subst p
+      rw [Rows.ofNat_toInt (k := k + 1) (by omega)]
+      omega
+    · have h := allPlaces_lower rest (k + 1) hr p h
+      omega
+
+/-- In the line-length domain of `Rows.Contract`, the place counter cannot wrap. -/
+theorem allPlaces_nodup : ∀ (l : List LineStep) (k : Nat), k + l.length < 2 ^ 62 →
+    (placesFrom (fun _ => true) l (Int64.ofNat (k + 1))).Nodup
+  | [], _, _ => by simp [placesFrom]
+  | step :: rest, k, hb => by
+    have hr : k + 1 + rest.length < 2 ^ 62 := by simp at hb; omega
+    rw [placesFrom_all_cons, Rows.ofNat_succ k, List.nodup_cons]
+    refine ⟨?_, allPlaces_nodup rest (k + 1) hr⟩
+    intro h
+    have hle := allPlaces_lower rest (k + 1) hr _ h
+    rw [Rows.ofNat_toInt (k := k + 1) (by omega)] at hle
+    omega
+
+private theorem filter_eq_single {a : Int64} : ∀ l : List Int64, l.Nodup → a ∈ l →
+    l.filter (· == a) = [a]
+  | [], _, h => by simp at h
+  | b :: bs, hn, hm => by
+    rw [List.nodup_cons] at hn
+    by_cases hb : b = a
+    · subst b
+      have hz : bs.filter (· == a) = [] := List.filter_eq_nil_iff.mpr fun x hx => by
+        have hne : x ≠ a := fun h => hn.1 (h ▸ hx)
+        simp [hne]
+      simp [hz]
+    · have htail : a ∈ bs := (List.mem_cons.mp hm).resolve_left (Ne.symm hb)
+      simp [hb, filter_eq_single bs hn.2 htail]
+
+theorem joinReruns_singleton {t : Task} {p : Int64} (bounded : t.line.length < 2 ^ 62)
+    (empty : t.reruns = []) (place : (stepAt t p).2 = true) :
+    joinReruns t [p] = [p] := by
+  simpa [joinReruns, empty, beq_comm] using
+    filter_eq_single _ (allPlaces_nodup t.line 0 (by simpa using bounded)) (mem_places_of_stepAt place)
+
 /-! ## The reviewer's step runs again -/
 
 /-- What `resetApproval` leaves of the task at `ti`, where the approval read yes and the task stood at its merge: its

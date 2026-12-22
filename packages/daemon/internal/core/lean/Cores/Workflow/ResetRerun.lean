@@ -188,16 +188,6 @@ theorem supersedeReruns_adds (st : Stepping) (t : Task) :
     · exact (hk1 f hf).1
     · exact (waitWithdrawals_mem hf).1
 
-/-- Telling the merger adds a role message alone. -/
-theorem tellMerger_adds (st : Stepping) (ti : Nat) :
-    ∃ l, (tellMerger st ti).effects = st.effects ++ l ∧ ∀ f ∈ l, f.kind = EffectRoleMessage := by
-  unfold tellMerger
-  simp only [Id.run]
-  repeat' split
-  all_goals first
-    | exact ⟨[], (List.append_nil _).symm, fun _ h => absurd h List.not_mem_nil⟩
-    | exact ⟨_, rfl, fun f hf => by rw [List.mem_singleton.mp hf]⟩
-
 /-! ## The reset's rerun -/
 
 /-- A reset's rerun owes the first of the joined reruns unless that place's run was delivered at the commit that
@@ -214,7 +204,6 @@ theorem rerunAgain_owes (X : Stepping) (ti : Nat) (why : String) (stale : List I
   dsimp only
   rw [hp]
   dsimp only
-  apply exists_tellMerger
   split
   · obtain ⟨f, hf, hk, htask, hplace⟩ := oweRerun_put (supersedeReruns X (X.s.tasks.getD ti default)) ti why
       { X.s.tasks.getD ti default with reruns := joinReruns (X.s.tasks.getD ti default) stale } p
@@ -232,25 +221,7 @@ theorem rerunAgain_owes (X : Stepping) (ti : Nat) (why : String) (stale : List I
       rw [hcon, Bool.false_and, Bool.not_false, Bool.or_true]
     · rw [h, Bool.and_false, Bool.not_false, Bool.or_true]
 
-/-- The withdrawal of the reruns' unrun starts, a write of the tasks and the merger's message owe no start. -/
-theorem tellMerger_after_supersede (X : Stepping) (t : Task) (ti : Nat) (ts : List Task) (task : String) (p : Int64) :
-    ∃ l, (tellMerger { supersedeReruns X t with s.tasks := ts } ti).effects = X.effects ++ l ∧
-      ¬ OwesRerunAt l task p := by
-  obtain ⟨l1, h1, hk1⟩ := supersedeReruns_adds X t
-  generalize supersedeReruns X t = S at h1 ⊢
-  obtain ⟨l2, h2, hk2⟩ := tellMerger_adds { S with s.tasks := ts } ti
-  refine ⟨l1 ++ l2, ?_, ?_⟩
-  · rw [h2]
-    show S.effects ++ l2 = _
-    rw [h1, List.append_assoc]
-  · rintro ⟨f, hf, hk, -⟩
-    rcases List.mem_append.mp hf with hf | hf
-    · rw [hk1 f hf] at hk
-      rcases hk with hk | hk <;> exact absurd hk (by decide)
-    · rw [hk2 f hf] at hk
-      rcases hk with hk | hk <;> exact absurd hk (by decide)
-
-/-- A reset's rerun with no new commit, its first rerun delivered, adds moots and the merger's message alone. -/
+/-- A reset whose first rerun was already delivered only moots superseded starts. -/
 theorem rerunAgain_keeps_delivered (X : Stepping) (ti : Nat) (why : String) (stale : List Int64) (p : Int64)
     (hp : (joinReruns (X.s.tasks.getD ti default) stale).head? = some p)
     (hin : p ∈ (X.s.tasks.getD ti default).reruns)
@@ -268,7 +239,11 @@ theorem rerunAgain_keeps_delivered (X : Stepping) (ti : Nat) (why : String) (sta
     have hcon : (X.s.tasks.getD ti default).reruns.contains p = true := List.elem_eq_true_of_mem hin
     rw [hcon, hdel]
     decide
-  · exact tellMerger_after_supersede _ _ _ _ _ _
+  · obtain ⟨l, hl, hk⟩ := supersedeReruns_adds X (X.s.tasks.getD ti default)
+    refine ⟨l, hl, ?_⟩
+    rintro ⟨f, hf, hfkind, -⟩
+    rw [hk f hf] at hfkind
+    rcases hfkind with h | h <;> exact absurd h (by decide)
 
 /-! ## The copy meets each property -/
 

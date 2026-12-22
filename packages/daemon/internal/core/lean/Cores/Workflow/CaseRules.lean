@@ -1,4 +1,5 @@
 import Cores.Workflow.SupersedingRules
+import Cores.Workflow.Rows.Return
 
 /-!
 # Where a report stands, read from doc.go
@@ -427,6 +428,46 @@ theorem rolePlace_rule (t : Task) (role : String) : rolePlace t role = rolePlace
       else pure (ForInStep.yield (none, s.2 + 1))) = F
   obtain ⟨a, b⟩ := F
   cases stepOf t t.«at» <;> cases a <;> simp <;> first | rfl | (split <;> rfl)
+
+private theorem placed_index : ∀ (line : List LineStep) (k : Nat) (step : LineStep) (place : Int64),
+    (step, place) ∈ placed line (Int64.ofNat (k + 1)) →
+      ∃ j, j < line.length ∧ place = Int64.ofNat (k + 1 + j) ∧ line.getD j default = step
+  | [], _, _, _, h => by simp [placed] at h
+  | step :: rest, k, x, q, h => by
+    unfold placed at h
+    rw [Rows.ofNat_succ k] at h
+    rcases List.mem_cons.mp h with h | h
+    · obtain ⟨rfl, rfl⟩ := Prod.mk.inj h
+      exact ⟨0, by simp, by simp, rfl⟩
+    · obtain ⟨j, hj, rfl, hx⟩ := placed_index rest (k + 1) x q h
+      exact ⟨j + 1, by simp; omega, by congr 1; omega, by simpa using hx⟩
+
+/-- An earlier place chosen for a role is a place of that role, with the line bound from `Rows.Contract`. -/
+theorem rolePlace_selects_role {t : Task} {role : String} (bounded : t.line.length < 2 ^ 62)
+    (before : rolePlace t role < t.«at») (valid : isStepPlace t (rolePlace t role) = true) :
+    (stepAt t (rolePlace t role)).1.role = role := by
+  have nonzero : rolePlace t role ≠ 0 := by
+    intro h
+    rw [h] at valid
+    simp [isStepPlace, stepAt] at valid
+  have different := ne_of_lt before
+  rw [rolePlace_rule] at different nonzero ⊢
+  unfold rolePlaceOf at different nonzero ⊢
+  by_cases current : (stepOf t t.«at»).any (fun step => step.role == role) = true
+  · rw [if_pos current] at different
+    exact (different rfl).elim
+  · rw [if_neg current] at nonzero ⊢
+    cases h : (places t).find? (fun p => p.1.role == role) with
+    | none => rw [h] at nonzero; exact (nonzero rfl).elim
+    | some sp =>
+      obtain ⟨step, p⟩ := sp
+      have hm := List.mem_of_find?_eq_some h
+      have hr := List.find?_some h
+      unfold places at hm
+      obtain ⟨j, hj, hp, hstep⟩ := placed_index t.line 0 step p (by simpa using hm)
+      show (stepAt t p).1.role = role
+      rw [hp, show 0 + 1 + j = j + 1 by omega, Rows.stepAt_place t hj bounded, hstep]
+      exact beq_iff_eq.mp hr
 
 theorem stepOfRole_rule (t : Task) (role : String) : stepOfRole t role = stepPlaceOf t role := by
   have hl := forIn_placed (fun step p => step.role == role && decide (IsStepPlace t p)) t.line 1

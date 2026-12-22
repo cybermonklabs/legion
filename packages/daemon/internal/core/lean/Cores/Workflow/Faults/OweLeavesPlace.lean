@@ -210,6 +210,7 @@ def reportWith (rule7a : Bool) (runs : State → Phase → String → Bool)
   let phase := if rerun then (stepAt t place).1.phase else stands
   let (ended, worked) := endingOf s (if rerun then { t with «at» := place } else t) phase row entry
   let pr := s.pullRequest
+  let answeredRound := if phase == Reviewing then t.round else 0
   if phase == Planning || phase == Retro then
     st := if rerun then rerunPassed st ti place worked else move st ti carried ended worked
   else if phase == Implementing then
@@ -232,8 +233,7 @@ def reportWith (rule7a : Bool) (runs : State → Phase → String → Bool)
           st := clearReruns st ti
         st := returnWork st ti r.returnTo carried "" ended worked
   else if phase == Reviewing then
-    st := clearRound st ti
-    st := settleRound st ti row byCompletion «at» carried ended worked
+    st := settleRound (clearRound st ti).2 ti row byCompletion «at» carried ended worked r.returnTo
     st := endRound st ti
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with
@@ -245,7 +245,7 @@ def reportWith (rule7a : Bool) (runs : State → Phase → String → Bool)
     st := (emit st { (default : Effect) with
       kind := EffectReadMergeState
       read := { repo := pr.repo, number := pr.number } }).2
-  return settleStep st
+  return Workflow.report.settleAnsweredRound st (roundSubject s.issue t.id) answeredRound
 where
   settleStep (st : Stepping) : State × List Effect :=
     let st := settleAttestations st

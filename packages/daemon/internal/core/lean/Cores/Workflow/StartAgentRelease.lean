@@ -889,6 +889,8 @@ theorem roundEvent_keeps (s : State) (at_ : Core.Time) (p : PullRequestEvent) (h
   simp only [Id.run_bind, id_bind, id_pure, id_run]
   split
   · exact h
+  split
+  · exact h
   rename_i hfound
   have hf : (taskIndex s.tasks p.task).2 = true := by
     cases hb : (taskIndex s.tasks p.task).2
@@ -914,12 +916,8 @@ theorem roundEvent_keeps (s : State) (at_ : Core.Time) (p : PullRequestEvent) (h
   split
   · exact pullRequest_keeps s at_ p h
   · refine hE _ ?_ ?_ _ _
-    · split
-      · exact reviewOn_keeps _ _ _ hti h0
-      · exact changeOn_keeps _ _ _ h0
-    · split
-      · exact reviewOn_ids _ _ _ h.2.2 hti
-      · exact changeOn_ids _ _ _
+    · exact changeOn_keeps _ _ _ h0
+    · exact changeOn_ids _ _ _
 
 /-- Go's `Step` at a `pull_request` event keeps the invariant: the implementing gate's own event, or S3's widened one. -/
 theorem pullRequestStep_keeps (s : State) (at_ : Core.Time) (p : PullRequestEvent) (h : AgentInv s) :

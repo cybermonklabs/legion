@@ -798,6 +798,7 @@ MODULES = {
         "Cores.Workflow.C5Settle",
     ],
     "Cores.Workflow.CaseRules": [
+        "Cores.Workflow.Rows.Return",
         "Cores.Workflow.SupersedingRules",
     ],
     "Cores.Workflow.ClarifyFailure": [
@@ -832,7 +833,6 @@ MODULES = {
         "Cores.Workflow.CaseRules",
     ],
     "Cores.Workflow.Fact": [
-        "Cores.Workflow.ReviewHandler",
         "Cores.Workflow.Step",
     ],
     "Cores.Workflow.Faults.ApprovalAfterRejoin": [
@@ -1493,6 +1493,7 @@ MODULES = {
     ],
     "Cores.Workflow.MergeKept": [
         "Cores.Workflow.C5Reach",
+        "Cores.Workflow.StaleGate",
     ],
     "Cores.Workflow.MergeProgress": [
         "Cores.Workflow.MergeKept",
@@ -1719,9 +1720,6 @@ MODULES = {
         "Cores.Workflow.ProgressStated",
         "Cores.Workflow.ProgressWrites",
     ],
-    "Cores.Workflow.ProgressStallsReview": [
-        "Cores.Workflow.ProgressStalls",
-    ],
     "Cores.Workflow.ProgressStated": [
         "Cores.Workflow.DoneKept",
         "Cores.Workflow.Progress",
@@ -1789,9 +1787,6 @@ MODULES = {
     "Cores.Workflow.Review": [
         "Cores.Workflow.Attest",
         "Cores.Workflow.Held",
-    ],
-    "Cores.Workflow.ReviewHandler": [
-        "Cores.Workflow.GateRules",
     ],
     "Cores.Workflow.RevokeRules": [
         "Cores.Workflow.Rows.Inputs",
@@ -2336,7 +2331,6 @@ ENTRIES = {
             "Cores.Workflow.ProgressSelfCovered",
             "Cores.Workflow.ProgressSettle",
             "Cores.Workflow.ProgressStalls",
-            "Cores.Workflow.ProgressStallsReview",
             "Cores.Workflow.ProgressStated",
             "Cores.Workflow.ProgressWhole",
             "Cores.Workflow.ProgressWrites",

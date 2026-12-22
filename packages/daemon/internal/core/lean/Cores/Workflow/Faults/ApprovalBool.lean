@@ -4,19 +4,19 @@ import Cores.Workflow.Witnesses.Round
 /-!
 # ApprovalBool: six planted faults of the yes/no approval, each refuted, each with a control
 
-INFRA-3570 spec v117, R13, with the owner's answer to D7. Each fault is a copy of the implementing gate's own event
-(`pullRequestEvent`) with one rule broken, run as the whole step on that event (`stepWith`); every other event is the
-copy's. `copy_is_pullRequestEvent` shows the unbroken copy is the copy's own event, so each fault differs from the copy
-by the rule it breaks alone. Each property is the statement `ApprovalBool.lean` proves of the copy's `step` (the
-`control`), refuted for the fault on a state and event the copy passes (`control_*_here`, `decide +kernel`).
+Each gate fault replaces one part of `pullRequestEvent` and leaves every other event to `step`.
+`copy_is_pullRequestEvent` identifies the unmodified gate. The merger fault replaces only
+`tellMerger`'s decision to merge. Each property has a proof about the unmodified function
+and a concrete witness refuting the fault.
 
 - `reset`: the gate takes the pull request as the event carries it, approval included (S1's gate before this change):
   a new commit that is no merge of main leaves yes. `ResetLeavesNo` refuses it.
-- `yes`: the same gate sets yes from an event that carries yes, with no review. `YesOnlyByApprovingReview` refuses it.
+- `yes`: the same gate sets yes from a snapshot, with neither a review completion nor a prior approved completion.
+  `YesOnlyByApprovingReview` refuses it.
 - `mainMerge`: the reset reads any new head, new work or not: a merge of main resets. `MergeOfMainKeeps` refuses it.
 - `base`: the reset reads a change of base (the comparison design's list): a change of base resets. `BaseChangeKeeps`
   refuses it.
-- `merge`: the merger is told merge whatever the approval reads (it drops `approval.yes` from `merges`): a merge on no.
+- `merge`: the merger is told merge without approval even when its task has a reviewer.
   `MergesOnlyOnYes` refuses it.
 - `earlier`: the old "reads an earlier approval at another commit": the reset reads whether the head is the head the
   round's decision approved, so a merge of main away from that head resets. `MergeOfMainKeeps` refuses it.
@@ -33,7 +33,7 @@ def gatePullWith (reset : State → OwnEvent → Option (String × Bool)) (s : S
   let pr := { p.pullRequest with approval := old.approval, resetWhy := old.resetWhy, mergerTold := old.mergerTold,
                                  seenAt := old.seenAt, seenId := old.seenId }
   match reset s (.change old pr p.newWork) with
-  | some (why, _) => if old.approval.yes then { pr with approval := { yes := false }, resetWhy := why } else pr
+  | some (why, _) => if old.approval.yes then { pr with approval := default, resetWhy := why } else pr
   | none => pr
 
 /-- The copy's `pullRequestEvent`, the pull request it writes `gate`'s and the merger told by `tell`. -/
@@ -98,29 +98,29 @@ def ResetLeavesNo (stepFn : State → Event → State × List Effect) : Prop :=
 
 def YesOnlyByApprovingReview (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ s e, s.pullRequest.approval.yes = false → (stepFn s e).1.pullRequest.approval.yes = true →
-    e.kind = EventPullRequest ∧ e.pullRequest.cause = CauseReview ∧
-      e.pullRequest.review.state = DecisionApproved ∧ e.pullRequest.review.head ≠ "" ∧
-      e.pullRequest.review.head = s.pullRequest.head
+    ApprovalSource s e (stepFn s e).1.pullRequest.approval
 
 def MergeOfMainKeeps (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ s e, e.kind = EventPullRequest → e.pullRequest.cause ≠ CauseReview → e.pullRequest.newWork = false →
-    (stepFn s e).1.pullRequest.approval = s.pullRequest.approval
+    (stepFn s e).1.pullRequest.approval = s.pullRequest.approval ∨
+      ForwardApproval s e.pullRequest (stepFn s e).1.pullRequest.approval
 
 def BaseChangeKeeps (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ s e, e.kind = EventPullRequest → e.pullRequest.cause ≠ CauseReview →
     e.pullRequest.pullRequest.head = s.pullRequest.head →
     (stepFn s e).1.pullRequest.approval = s.pullRequest.approval
 
-def MergesOnlyOnYes (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ s e, (stepFn s e).1.pullRequest.mergerTold ≠ s.pullRequest.mergerTold →
-    (stepFn s e).1.pullRequest.mergerTold = "merge@" ++ (stepFn s e).1.pullRequest.head →
-    (stepFn s e).1.pullRequest.approval.yes = true
+def MergesOnlyOnYes (tell : Stepping → Nat → Stepping) : Prop :=
+  ∀ st ti, rolePlace (st.s.tasks.getD ti default) Reviewer ≠ 0 →
+    (tell st ti).s.pullRequest.mergerTold ≠ st.s.pullRequest.mergerTold →
+    (tell st ti).s.pullRequest.mergerTold = "merge@" ++ st.s.pullRequest.head →
+    (tell st ti).s.pullRequest.approval.yes = true
 
 theorem control_reset : ResetLeavesNo step := step_reset_reads_no
 theorem control_yes : YesOnlyByApprovingReview step := step_yes_only_by_approving_review
 theorem control_mainMerge : MergeOfMainKeeps step := step_merge_of_main_keeps
 theorem control_base : BaseChangeKeeps step := step_base_change_keeps
-theorem control_merge : MergesOnlyOnYes step := step_merges_only_on_yes
+theorem control_merge : MergesOnlyOnYes tellMerger := tellMerger_requires_approval
 
 /-! ## The states and events -/
 
@@ -144,7 +144,7 @@ def mainMerge : Event := gateEvent "h3" "main" (approval true) false
 def baseChange : Event := gateEvent "h2" "release" (approval true) false
 
 theorem newWork_resets : ResetEvent (merging true) newWork :=
-  ⟨rfl, by decide, Or.inl ⟨by decide, by decide, by decide, by decide⟩⟩
+  ⟨rfl, by decide, by decide, by decide, by decide, by decide⟩
 
 /-! ## `reset`: the gate takes the pull request as the event carries it -/
 
@@ -173,8 +173,10 @@ theorem fires_yes :
   decide +kernel
 
 theorem refutes_yes : ¬ YesOnlyByApprovingReview (stepWith wholesale tellNothing) := fun h => by
-  have e := (h _ _ fires_yes.1 fires_yes.2).2.1
-  exact absurd e (by decide)
+  rcases h _ _ fires_yes.1 fires_yes.2 with he | hf
+  · exact absurd he.1 (by decide)
+  · have hcompleted := hf.2.2.2.2.2.2.1
+    exact absurd hcompleted (by decide +kernel)
 
 theorem control_yes_here : (step (merging false) mainMerge).1.pullRequest.approval.yes = false := by
   decide +kernel
@@ -194,8 +196,10 @@ theorem fires_mainMerge :
 theorem refutes_mainMerge : ¬ MergeOfMainKeeps (stepWith (gatePullWith anyHead) tellMerger) := fun h => by
   have e := h (merging true) mainMerge rfl (by decide) rfl
   have f := fires_mainMerge
-  rw [e] at f
-  cases f
+  rcases e with e | e
+  · rw [e] at f
+    cases f
+  · exact absurd e.2.2.1 (by decide)
 
 theorem control_mainMerge_here : (step (merging true) mainMerge).1.pullRequest.approval = (merging true).pullRequest.approval := by
   decide +kernel
@@ -225,11 +229,13 @@ theorem control_base_here :
 
 /-! ## `merge`: the merger is told merge on no -/
 
-/-- The copy's `tellMerger`, telling merge whatever the approval reads. -/
+/-- The copy's writer without the approval requirement on its merge branch. -/
 def tellMergerOnNo (st : Stepping) (ti : Nat) : Stepping := Id.run do
   let t := st.s.tasks.getD ti default
   let pr := st.s.pullRequest
   if standing t != Merging || pr.state != PullRequestOpen then return st
+  let needsReview := rolePlace t Reviewer != 0
+  if needsReview && !pr.approval.yes && pr.resetWhy == "" && t.reruns.isEmpty then return st
   let merges := t.reruns.isEmpty
   let status := if merges then "merge" else "hold"
   let told := status ++ "@" ++ pr.head
@@ -237,26 +243,36 @@ def tellMergerOnNo (st : Stepping) (ti : Nat) : Stepping := Id.run do
   let st := { st with s.pullRequest.mergerTold := told }
   let merger := claimOf st.s t t.«at»
   if merger == "" then return st
-  let words := if merges then mergeMayWords pr pr.head else mergeHoldWords pr (holdWhy pr t)
+  let words :=
+    if merges then
+      if needsReview then mergeMayWords pr pr.head
+      else s!"No stale step remains for pull request {prName pr.repo pr.number}: merge head {pr.head} only."
+    else mergeHoldWords pr (holdWhy pr t)
   return (emit st { (default : Effect) with
     kind := EffectRoleMessage, message := { «to» := merger, role := Merger, body := words } }).2
 
+def resetAtMerge : State := { merging false with pullRequest.resetWhy := "the reviewer requested changes" }
+
+def mergerInput : Stepping :=
+  stepping { resetAtMerge with pullRequest := gatePull resetAtMerge.pullRequest mainMerge.pullRequest }
+
 theorem fires_merge :
-    let out := stepWith (gatePullWith fun _ => resetBy) tellMergerOnNo (merging false) mainMerge
-    out.1.pullRequest.mergerTold ≠ (merging false).pullRequest.mergerTold ∧
-      out.1.pullRequest.mergerTold = "merge@" ++ out.1.pullRequest.head ∧ out.1.pullRequest.approval.yes = false := by
+    let out := tellMergerOnNo mergerInput 0
+    out.s.pullRequest.mergerTold ≠ mergerInput.s.pullRequest.mergerTold ∧
+      out.s.pullRequest.mergerTold = "merge@" ++ mergerInput.s.pullRequest.head ∧
+      out.s.pullRequest.approval.yes = false := by
   decide +kernel
 
-theorem refutes_merge : ¬ MergesOnlyOnYes (stepWith (gatePullWith fun _ => resetBy) tellMergerOnNo) := fun h => by
+theorem refutes_merge : ¬ MergesOnlyOnYes tellMergerOnNo := fun h => by
   obtain ⟨h1, h2, h3⟩ := fires_merge
-  have e := h _ _ h1 h2
+  have e := h mergerInput 0 (by decide) h1 h2
   rw [h3] at e
   cases e
 
 /-- The control on the same state and event: the copy tells the merger to hold `h3`. -/
 theorem control_merge_here :
-    (step (merging false) mainMerge).1.pullRequest.mergerTold = "hold@h3" ∧
-      (step (merging false) mainMerge).1.pullRequest.approval.yes = false := by
+    (step resetAtMerge mainMerge).1.pullRequest.mergerTold = "hold@h3" ∧
+      (step resetAtMerge mainMerge).1.pullRequest.approval.yes = false := by
   decide +kernel
 
 /-! ## `earlier`: the reset reads the head the round's decision approved -/
@@ -281,8 +297,10 @@ theorem fires_earlier :
 theorem refutes_earlier : ¬ MergeOfMainKeeps (stepWith (gatePullWith earlierApproval) tellMerger) := fun h => by
   have e := h (merging true) mainMerge rfl (by decide) rfl
   have f := fires_earlier.2
-  rw [e] at f
-  cases f
+  rcases e with e | e
+  · rw [e] at f
+    cases f
+  · exact absurd e.2.2.1 (by decide)
 
 /-- The control on the same state and event: a merge of main away from the approved head keeps yes. -/
 theorem control_earlier_here :

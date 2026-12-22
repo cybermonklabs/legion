@@ -15,15 +15,14 @@ it, then reads as stale and decides nothing: task `a` stays at its review (`fire
 before it consumed (`workflow/review.go:1111-1127` and `:1159` at 3e5132c7), and the S3 rule sheet's W1(c) counts only
 a deciding review as consumed.
 
-- `refutes`: `LaterDeliveredDecides` refuses the planted step; the copy meets it
-  (`Witnesses.ConsumeDeciding.later_delivered_decides`).
-- `control`: a review that decides (a person with write access approving, submitted at 200) is consumed in the plant
-  and in the copy alike, and the approval submitted at 100 delivered after it decides nothing in both.
+- `refutes`: the plant violates full webhook inertness by consuming the outsider's review.
+- `control`: explicitly exercising the historical writer, a review from a person with write access is consumed,
+  and the earlier App review cannot replace it. This is not the workflow's current behavior.
 -/
 
 namespace Workflow.Faults.ConsumeBeforeDecides
 
-open Workflow Workflow.Witnesses.ConsumeDeciding
+open Workflow Workflow.Witnesses.Round Workflow.Witnesses.ConsumeDeciding
 
 /-- The copy's `reviewOn` with every fresh review consumed before the tests of who decides. -/
 def reviewOn (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
@@ -125,23 +124,22 @@ theorem fires :
         (thenApproval step first).tasks.map (·.«at») = [2] := by
   decide +kernel
 
-/-- CLOSED: `LaterDeliveredDecides` refuses the planted step. -/
+/-- The plant cannot meet the current contract: the first webhook changes the pull request's consumption mark. -/
 theorem refutes : ¬ LaterDeliveredDecides step := fun h => by
-  have d := (h (outsider DecisionApproved 21) (by simp [nonDeciding])).2
-  have f := (fires (outsider DecisionApproved 21) (by simp [nonDeciding])).2.2
+  have h₁ := h (outsider DecisionApproved 21) (by simp [nonDeciding])
+  have d := congrArg (fun out : State × List Effect => out.1.pullRequest.seenAt) h₁.1
+  have f := (fires (outsider DecisionApproved 21) (by simp [nonDeciding])).1
   exact absurd (d.symm.trans f) (by decide)
 
-/-- The control: a person with write access approving at 200 decides, and is consumed in the plant and in the copy
-alike; the approval submitted at 100 delivered after it decides nothing in both, the reviewer's row keeping review 31
-and task `a` at its review. -/
+/-- The historical control: both writers consume the later person's approval and keep it when the older webhook arrives. -/
 theorem control :
     (afterFirst step writer).pullRequest.seenAt = 200 ∧ (afterFirst step writer).pullRequest.seenId = 31 ∧
-      (afterFirst Workflow.step writer).pullRequest.seenAt = 200 ∧
-      (afterFirst Workflow.step writer).pullRequest.seenId = 31 ∧
+      (afterFirst githubWrites writer).pullRequest.seenAt = 200 ∧
+      (afterFirst githubWrites writer).pullRequest.seenId = 31 ∧
       (rowAt (thenApproval step writer).rows "a" 2 Reviewer).decision.review = 31 ∧
       (thenApproval step writer).tasks.map (·.«at») = [2] ∧
-      (rowAt (thenApproval Workflow.step writer).rows "a" 2 Reviewer).decision.review = 31 ∧
-      (thenApproval Workflow.step writer).tasks.map (·.«at») = [2] := by
+      (rowAt (thenApproval githubWrites writer).rows "a" 2 Reviewer).decision.review = 31 ∧
+      (thenApproval githubWrites writer).tasks.map (·.«at») = [2] := by
   decide +kernel
 
 /-- info: 'Workflow.Faults.ConsumeBeforeDecides.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/

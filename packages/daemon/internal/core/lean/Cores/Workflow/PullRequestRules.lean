@@ -583,8 +583,8 @@ theorem roundEvent_skips {s : State} {t : Core.Time} {p : PullRequestEvent} (hk 
   | mk ti found =>
     simp only [hx] at hk
     cases found
-    · simp only [Bool.not_false, ↓reduceIte, Id.run_pure]
-    · simp only [hk, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Id.run_pure]
+    · simp only [Bool.not_false, ↓reduceIte, ite_self, Id.run_pure]
+    · simp only [hk, Bool.not_true, Bool.false_eq_true, ↓reduceIte, ite_self, Id.run_pure]
 
 /-! ## Coverage: each case of the rule occurs on the copy -/
 

@@ -75,15 +75,10 @@ theorem withoutLinkedDecisions_holds_none (linked : List PullRequest) :
   · obtain ⟨q, -, rfl⟩ := List.mem_map.1 hpr
     exact decisionHeld_default
 
-/-- The decision a rejoin leaves on a row it clears: a person's approval it held on an `unreported` row, else none. -/
-def heldDecision (row : Row) : ReviewDecision :=
-  if unreported row && row.decision.state == DecisionApproved then row.decision else default
+/-- No decision survives entry to the replacement join. -/
+def heldDecision (_row : Row) : ReviewDecision := default
 
-/-- LEGION 2026-12-19 11:30:16Z and ruling (A) of 12:50:38Z, over a rejoin function: the rejoin of a task that
-implements nothing, whose line has an attesting step to go back to, leaves the row of that step's role there with no
-report (no Commit and no Record), its completion's time and verdict as they were (the settle's rejoin trigger, (2a)),
-and no decision but a person's approval held on an `unreported` row (`heldDecision`); and at a reviewer's step no linked
-pull request holds a decision. -/
+/-- The replacement join keeps the completion time and verdict, but no report or decision. -/
 def RejoinClears (rejoin : Stepping → Nat → Stepping) : Prop :=
   ∀ (st : Stepping) (ti : Nat),
     implements (st.s.tasks.getD ti default) = false →
@@ -173,22 +168,19 @@ theorem rejoin_clears : RejoinClears rejoinAttester := by
   · rw [if_pos h]
     exact ⟨rfl, rfl, rfl, rfl, rfl, hlinked⟩
   · rw [if_neg h, rowAt_missing h]
-    exact ⟨rfl, rfl, by unfold heldDecision; split <;> rfl, rfl, rfl, hlinked⟩
+    exact ⟨rfl, rfl, rfl, rfl, rfl, hlinked⟩
 
 /-! ## The round on the row the rejoin left -/
 
 theorem round_default_open : (default : Round).outcome ≠ .roundApproved := by decide
 
-/-- A person's approval on a row with no report (no Commit and no Record) approves no round: it waits for the reviewer's
-completion (doc.go:824-825). -/
+/-- A person cannot supply the completion verdict of a rejoined review. -/
 theorem pullRound_unreported_person («at» : Core.Time) (row : Row) (d : ReviewDecision) (pr : Option PullRequest)
     (own : Bool) (hc : row.commit = "") (hr : row.record = "") (hp : d.person = true) :
     (pullRound «at» row d pr own).outcome ≠ .roundApproved := by
   have hd := round_default_open
-  unfold pullRound
-  simp only [hc, hr, hp, Id.run, pure]
-  repeat' split
-  all_goals simp_all
+  simp [pullRound, completionDecided, hc, hr, hp, Id.run, pure, hd]
+  cases pr <;> simp [hd]
 
 /-! ## The settle of a task whose row holds only the kept completion -/
 
@@ -276,13 +268,11 @@ theorem approval_after_rejoin : ApprovalAfterRejoin rejoinAttester settlePass :=
   rw [hrow] at hstands
   have hcomp : (rowAt Z.s.rows (st.s.tasks.getD ti default).id (firstAttesting (st.s.tasks.getD ti default))
       (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).1.role).completed ≠ 0 := by
-    rcases hstands with h | ⟨-, h⟩
-    · exact h
-    · rw [hzp] at h; exact absurd h (by decide)
+    exact hstands
   have hu : WorkUnreported Z.s (Z.s.tasks.getD j default) := by
     unfold WorkUnreported unreported
-    rw [hrow, hzc.trans hc, hzr.trans hr, hzp, rowAt_role, hrole]
-    simp only [beq_self_eq_true, Bool.true_and, Bool.and_true, Bool.not_true, Bool.and_false, Bool.not_false]
+    rw [hrow, hzc.trans hc, hzr.trans hr, rowAt_role, hrole]
+    simp only [beq_self_eq_true, Bool.true_and, Bool.and_true]
     rw [hrole] at hcomp
     exact bne_iff_ne.mpr hcomp
   have hiZ : implements (Z.s.tasks.getD j default) = false := (implements_line hline).trans hi

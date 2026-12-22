@@ -546,13 +546,70 @@ theorem Stays.tellInputHead {x : Stepping} {input source verdict head : String} 
 theorem Stays.queueAttestationRead {x : Stepping} {s' : State} {t : Task} (h : Stays id x) :
     Stays id (queueAttestationRead x s' t) := Stays.tasks h (SettleFrame.same_queue x s' t).1
 
-theorem Stays.tellMerger {x : Stepping} {ti : Nat} (h : Stays id x) : Stays id (tellMerger x ti) :=
-  Stays.tasks h (SettleFrame.same_tellMerger x ti).1
+private theorem atMerge_of_standing {T : Task} (hs : standing T = Merging)
+    (hNP : merges T = true → T.state ≠ TaskPassed) : AtMerge T := by
+  have hp : (stepAt T T.«at»).1.phase = Merging := by
+    unfold standing at hs
+    rcases he : stepAt T T.«at» with ⟨step, ok⟩
+    rw [he] at hs
+    dsimp only at hs ⊢
+    split at hs
+    · cases ok
+      · exact absurd hs (by decide)
+      · exact hs
+    · repeat' split at hs
+      all_goals exact absurd hs (by decide)
+  have hm : merges T = true := by
+    unfold stepAt at hp
+    split at hp
+    · exact absurd hp (by decide)
+    · dsimp only at hp
+      rw [List.getD_eq_getElem?_getD] at hp
+      cases he : T.line[(T.«at» - 1).toNatClampNeg]? with
+      | none => rw [he, Option.getD_none] at hp; exact absurd hp (by decide)
+      | some step =>
+        rw [he, Option.getD_some] at hp
+        exact List.any_eq_true.mpr ⟨step, List.mem_of_getElem? he, by simp [hp]⟩
+  have hrun : T.state = TaskRunning := by
+    unfold standing at hs
+    split at hs
+    · rename_i h
+      simp only [Bool.or_eq_true, beq_iff_eq] at h
+      exact h.resolve_right (hNP hm)
+    · repeat' split at hs
+      all_goals exact absurd hs (by decide)
+  exact ⟨hp, by rw [hrun]; exact live_running⟩
+
+private theorem stays_putReruns {x y : Stepping} {ti : Nat} {reruns : List Int64}
+    (h : Stays id x) (hA : ti < x.s.tasks.length → AtOf id (x.s.tasks.getD ti default))
+    (e : y.s.tasks = putTask x.s.tasks ti { x.s.tasks.getD ti default with reruns }) :
+    Stays id y := by
+  by_cases hi : ti < x.s.tasks.length
+  · exact Stays.ofList (StaysIn.set h (HoldsOf.atMerge (hA hi) rfl rfl rfl rfl)) e
+  · exact Stays.tasks h (e.trans (List.set_eq_of_length_le (Nat.le_of_not_gt hi)))
+
+/-- At the merge the checked notification may join a reviewer rerun. The loader excludes passed merging tasks. -/
+theorem Stays.tellMerger {x : Stepping} {ti : Nat} (h : Stays id x)
+    (hNP : ∀ T ∈ x.s.tasks, T.id = id → merges T = true → T.state ≠ TaskPassed) :
+    Stays id (tellMerger x ti) := by
+  by_cases hs : standing (x.s.tasks.getD ti default) = Merging
+  · rcases Rows.tellMerger_tasks x ti with e | e
+    · exact Stays.tasks h e
+    · exact stays_putReruns h (fun hi hid => atMerge_of_standing hs (hNP _ (Rows.getD_mem hi) hid)) e
+  · exact Stays.tasks h (Rows.tellMerger_tasks_off_merge x ti hs)
+
+private theorem stays_checkMergerApproval {x : Stepping} {ti : Nat} (h : Stays id x)
+    (hNP : ∀ T ∈ x.s.tasks, T.id = id → merges T = true → T.state ≠ TaskPassed) :
+    Stays id (checkMergerApproval x ti).2 :=
+  Stays.tasks (Stays.tellMerger (ti := ti) h hNP) (Rows.tellMergerApproval_tasks _ _).symm
 
 /-- INFRA-6532 spec R7 (revised 2026-12-19): the completion's clear of the task's round obligation writes only the
 task's `round`. -/
-theorem Stays.clearRound {x : Stepping} {ti : Nat} (h : Stays id x) : Stays id (clearRound x ti) :=
-  Stays.put (i := ti) h rfl (HoldsOf.fields (h.getD ti) rfl rfl rfl rfl rfl)
+theorem Stays.clearRound {x : Stepping} {ti : Nat} (h : Stays id x) : Stays id (clearRound x ti).2 := by
+  unfold clearRound
+  split
+  · exact h
+  · exact Stays.put (i := ti) h rfl (HoldsOf.fields (h.getD ti) rfl rfl rfl rfl rfl)
 
 /-- The end of the round obligation emits its moot and writes only the task's `round`. -/
 theorem Stays.endRound {x : Stepping} {ti : Nat} (h : Stays id x) : Stays id (endRound x ti) := by
@@ -560,13 +617,13 @@ theorem Stays.endRound {x : Stepping} {ti : Nat} (h : Stays id x) : Stays id (en
   repeat' ms_step
 
 /-- The round's effect writes only the task's `round` (its episode). -/
-theorem Stays.openRound {x : Stepping} {ti : Nat} {w : StepRecord} (h : Stays id x) :
-    Stays id (openRound x ti w) := by
+theorem Stays.openRound {x : Stepping} {ti : Nat} (h : Stays id x) :
+    Stays id (openRound x ti) := by
   ok_unfold [Workflow.openRound]
   repeat' ms_step
 
-theorem Stays.roundOpens {x : Stepping} {ti : Nat} {by_ : String} {w : StepRecord} (h : Stays id x) :
-    Stays id (roundOpens x ti by_ w) := by
+theorem Stays.roundOpens {x : Stepping} {ti : Nat} {by_ : String} (h : Stays id x) :
+    Stays id (roundOpens x ti by_) := by
   unfold Workflow.roundOpens
   split
   · exact Stays.openRound h
@@ -683,12 +740,21 @@ theorem Stays.oweRerun {x : Stepping} {ti : Nat} {why : String} (h : Stays id x)
     · exact Stays.tasks h rfl
     · exact h
 
-theorem Stays.afterEntry {x : Stepping} {t : Task} {step : LineStep} (h : Stays id x) :
+theorem Stays.afterEntry {x : Stepping} {t : Task} {step : LineStep} (h : Stays id x)
+    (hNP : ∀ T ∈ x.s.tasks, T.id = id → merges T = true → T.state ≠ TaskPassed) :
     Stays id (afterEntry x t step) := by
   unfold Workflow.afterEntry
   split
-  · exact Stays.tellMerger (Stays.oweRerun h)
   · exact h
+  · split
+    · exact Stays.tellMerger (Stays.oweRerun h) (by rwa [Rows.oweRerun_tasks])
+    · have hc := stays_checkMergerApproval (ti := (taskIndex x.s.tasks t.id).1) h hNP
+      generalize checkMergerApproval x (taskIndex x.s.tasks t.id).1 = result at hc ⊢
+      rcases result with ⟨changed, y⟩
+      try dsimp only
+      split
+      · exact Stays.tasks hc (Rows.tellMergerApproval_tasks _ _)
+      · exact hc
 
 theorem Stays.clearReruns {x : Stepping} {ti : Nat} (h : Stays id x) : Stays id (clearReruns x ti) :=
   Stays.put (i := ti) h rfl (HoldsOf.free rfl)
@@ -721,13 +787,92 @@ the last rerun of a task whose own pull request merged to main it takes that mer
 (CoreDeletions-2's bc1627a4). -/
 theorem Stays.rerunPassed {x : Stepping} {ti : Nat} {place : Int64} {w : StepRecord} (h : Stays id x) :
     Stays id (rerunPassed x ti place w) := by
-  rcases Rows.rerunPassed_tasks x ti place w with e | e | ⟨ht, -, e⟩
+  rcases Rows.rerunPassed_tasks x ti place w with e | e | ⟨ht, -, e⟩ | ⟨hfirst, e⟩
   · exact Stays.tasks h e
   · exact Stays.ofList (StaysIn.set h (HoldsOf.drop (h.getD ti))) e
   · have h1 : StaysIn id (putTask x.s.tasks ti (Rows.passedRerun x ti)) := StaysIn.set h (HoldsOf.drop (h.getD ti))
     show StaysIn id _
     rw [e]
     exact StaysIn.set h1 (HoldsOf.free (Rows.rerunTakes_reruns ht))
+  · refine stays_putReruns h (fun _ hid => ?_) e
+    rcases h.getD ti hid with hm | hr
+    · exact hm
+    · simp [hr] at hfirst
+
+/-- The loader's `notPassed` clause, restricted to the task id the walk tracks. -/
+private def LoadedMerge (id : String) (tasks : List Task) : Prop :=
+  ∀ T ∈ tasks, T.id = id → merges T = true → T.state ≠ TaskPassed
+
+private theorem loadedMerge_put {tasks : List Task} {ti : Nat} {T : Task} (h : LoadedMerge id tasks)
+    (hT : T.id = id → merges T = true → T.state ≠ TaskPassed) :
+    LoadedMerge id (putTask tasks ti T) := by
+  intro U hu hid hm
+  rcases List.mem_or_eq_of_mem_set hu with hu | rfl
+  · exact h U hu hid hm
+  · exact hT hid hm
+
+private theorem loadedMerge_getD {tasks : List Task} (h : LoadedMerge id tasks) (ti : Nat) :
+    let T := tasks.getD ti default
+    T.id = id → merges T = true → T.state ≠ TaskPassed := by
+  intro T hid hm
+  by_cases hi : ti < tasks.length
+  · exact h T (Rows.getD_mem hi) hid hm
+  · have e : T = default := by
+      show tasks.getD ti default = default
+      rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hi), Option.getD_none]
+    exact absurd (e ▸ hm) (by decide : merges (default : Task) ≠ true)
+
+private theorem loadedMerge_unheld {x : Stepping} {T : Task} {mb : Bool} {c : Handoff} {reason : String}
+    {n : Notice} (h : LoadedMerge id x.s.tasks) (hT : T.id = id → merges T = true → T.state ≠ TaskPassed) :
+    (holdsStart x T mb c reason n).1 = false →
+    LoadedMerge id (holdsStart x T mb c reason n).2.s.tasks := by
+  unfold holdsStart
+  dsimp only [Id.run, pure, bind]
+  split
+  · intro e
+    cases e
+  · split
+    · intro e
+      cases e
+    · split
+      · intro _
+        exact loadedMerge_put h hT
+      · intro _
+        exact h
+
+private theorem loadedMerge_enterReady {x : Stepping} {T : Task} {step : LineStep} {claim reason : String}
+    {mb fromAgent : Bool} {c : Handoff} {n : Notice} {failed : FailedInput} (h : LoadedMerge id x.s.tasks) :
+    LoadedMerge id (enterReady x T step claim mb c reason n fromAgent failed).s.tasks := by
+  unfold enterReady
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, Rows.ite_s_tasks, Rows.ite_id_s_tasks, ite_self,
+    Rows.emit_tasks, Rows.tellEnded_tasks, Rows.owe_tasks, Rows.rememberRunningAgent_tasks, Rows.mootOwed_tasks,
+    Rows.mootAgentTask_tasks, Rows.takeMerge_tasks]
+  repeat' (first | exact h | (apply loadedMerge_put h; intro _ _; decide) | split)
+
+set_option maxHeartbeats 2000000 in
+/-- The entry preserves `Stays` once the loader's no-passed-merges fact has been transferred to its input. -/
+private theorem stays_enter_loaded {x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
+    {ended : Notice} (h : Stays id x) (ht : HoldsOf id t) (hNP : LoadedMerge id x.s.tasks)
+    (htNP : t.id = id → merges t = true → t.state ≠ TaskPassed) :
+    Stays id (enter x t movedBack carried reason ended) := by
+  have hx := Stays.forgetRunningAgent (task := t.id) h
+  have hxNP : LoadedMerge id (forgetRunningAgent x t.id).s.tasks := by rwa [Rows.forgetRunningAgent_tasks]
+  have hp := Stays.holdsStart (mb := movedBack) (c := carried) (reason := reason) (n := ended) hx ht
+  have hpNP := loadedMerge_unheld (mb := movedBack) (c := carried) (reason := reason) (n := ended) hxNP htNP
+  unfold enter
+  dsimp only [Id.run, pure, bind]
+  generalize holdsStart (forgetRunningAgent x t.id) t movedBack carried reason ended = result at hp hpNP ⊢
+  rcases result with ⟨holds, y⟩
+  change Stays id y at hp
+  cases holds
+  · have hyNP := hpNP rfl
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    split
+    · exact Stays.tellEnded (Stays.mk hp rfl)
+    · split
+      · repeat' ms_step
+      · exact Stays.afterEntry (Stays.enterReady hp) (loadedMerge_enterReady hyNP)
+  · exact Stays.rememberHeldRetroAgent hp
 
 set_option maxHeartbeats 2000000 in
 theorem Stays.enter {x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
@@ -817,6 +962,73 @@ theorem passAttested_free {x : Stepping} {ti : Nat} (hf : MergeKept.FreeOf id (x
     intro _
     rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega), Option.getD_none]
     rfl
+
+private theorem loadedMerge_whole {x y : Stepping} (h : LoadedMerge id x.s.tasks) (hf : SettleFrame.Whole x y) :
+    LoadedMerge id y.s.tasks := by
+  intro T hT hid hm
+  obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hT
+  have hg : y.s.tasks.getD i default = y.s.tasks[i] := by
+    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, Option.getD_some]
+  rw [← hg] at hid hm ⊢
+  rcases hf.2 i with e | ⟨_, e⟩
+  · rw [e] at hid hm ⊢
+    exact loadedMerge_getD h i hid hm
+  · rw [e]
+    decide
+
+private theorem loadedMerge_passAttested {x : Stepping} {ti : Nat} (h : LoadedMerge id x.s.tasks) :
+    LoadedMerge id (passAttested x ti).2.s.tasks := by
+  have hp : (SettleFrame.passRecorded x ti).1.id = id → merges (SettleFrame.passRecorded x ti).1 = true →
+      (SettleFrame.passRecorded x ti).1.state ≠ TaskPassed := by
+    unfold merges
+    rw [SettleFrame.passRecorded_id, SettleAttest.passRecorded_line, SettleFrame.passRecorded_state]
+    exact loadedMerge_getD h ti
+  rw [SettleFrame.passAttested_eq, SettleFrame.recordThen_eq, SettleFrame.passGate_eq]
+  split
+  · have hP : LoadedMerge id
+        ({ x with s.tasks := putTask x.s.tasks ti (SettleFrame.passRecorded x ti).1 } : Stepping).s.tasks :=
+      loadedMerge_put h hp
+    have hM := loadedMerge_whole hP (SettleFrame.whole_mergeAttested _ ti)
+    split
+    · unfold Workflow.waitAttestation
+      dsimp only
+      split
+      · simp only [SettleFrame.forgetRunningAgent_tasks, SettleFrame.mootOwed_tasks]
+        exact loadedMerge_put hM (loadedMerge_getD hM ti)
+      · exact hM
+    · split
+      · exact loadedMerge_put hM (loadedMerge_getD hM ti)
+      · exact hM
+  · split
+    · exact loadedMerge_put h hp
+    · exact h
+
+private theorem stays_moveOn_loaded {x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    (h : Stays id x) (hf : MergeKept.FreeOf id (x.s.tasks.getD ti default)) (hNP : LoadedMerge id x.s.tasks) :
+    Stays id (moveOn x ti c n w) := by
+  have hp := Stays.passAttested (ti := ti) h
+  have hPNP := loadedMerge_passAttested (ti := ti) hNP
+  have hq := passAttested_free (ti := ti) hf
+  unfold Workflow.moveOn
+  dsimp only [Id.run, pure, bind]
+  generalize passAttested x ti = result at hp hPNP hq ⊢
+  rcases result with ⟨held, y⟩
+  change Stays id y at hp
+  cases held
+  · simp only [Bool.false_eq_true, ↓reduceIte]
+    split
+    · repeat' ms_step
+      all_goals exact HoldsOf.ofFree hq rfl rfl
+    · have hTNP := loadedMerge_getD hPNP ti
+      apply Stays.emit
+      refine stays_enter_loaded (Stays.put (Stays.mootOwed hp) rfl (HoldsOf.ofFree hq rfl rfl))
+        (HoldsOf.ofFree hq rfl rfl) ?_ hTNP
+      apply loadedMerge_put _ hTNP
+      rwa [Rows.mootOwed_tasks]
+  · simp only [↓reduceIte]
+    split
+    · exact Stays.emit hp
+    · exact hp
 
 /-- A move of the task at `ti`, which owes no rerun where it has the tracked id. -/
 theorem Stays.moveOn {x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Stays id x)
@@ -922,20 +1134,22 @@ theorem Stays.returnWork {x : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {r
 
 /-- The end of a hold as a refusal (`endHold`): the task, its wait cleared and its pass count raised, at its place, in
 its state and with its reruns, entered again there. -/
-theorem Stays.endHold {x : Stepping} {ti : Nat} {reason : String} {w : StepRecord} (h : Stays id x) :
-    Stays id (endHold x ti reason w) := by
+theorem Stays.endHold {x : Stepping} {ti : Nat} {reason : String} {w : StepRecord} (h : Stays id x)
+    (hNP : LoadedMerge id x.s.tasks) : Stays id (endHold x ti reason w) := by
   have hT : HoldsOf id
       { x.s.tasks.getD ti default with wait := "", pass := (x.s.tasks.getD ti default).pass + 1 } :=
     HoldsOf.fields (h.getD ti) rfl rfl rfl rfl rfl
+  have htNP := loadedMerge_getD hNP ti
   unfold Workflow.endHold
-  exact Stays.emit (Stays.enter (Stays.put h rfl hT) hT)
+  exact Stays.emit (stays_enter_loaded (Stays.put h rfl hT) hT (loadedMerge_put hNP htNP) htNP)
 
 /-- The end of a hold as work on main (`applyOnMain`): a move on of the task at `ti`, which owes no rerun where it has
 the tracked id (`Stays.moveOn`), then its passed head written, its place, state and reruns kept. -/
 theorem Stays.applyOnMain {x : Stepping} {at' : Core.Time} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
-    {head : String} (h : Stays id x) (hf : MergeKept.FreeOf id (x.s.tasks.getD ti default)) :
-    Stays id (applyOnMain x at' ti c n w head) := by
-  have hm : Stays id (Workflow.moveOn { x with s.movedAt := at' } ti c n w) := Stays.moveOn (Stays.mk h rfl) hf
+    {head : String} (h : Stays id x) (hf : MergeKept.FreeOf id (x.s.tasks.getD ti default))
+    (hNP : LoadedMerge id x.s.tasks) : Stays id (applyOnMain x at' ti c n w head) := by
+  have hm : Stays id (Workflow.moveOn { x with s.movedAt := at' } ti c n w) :=
+    stays_moveOn_loaded (Stays.mk h rfl) hf hNP
   unfold Workflow.applyOnMain
   exact Stays.put hm rfl (HoldsOf.fields (hm.getD ti) rfl rfl rfl rfl rfl)
 
@@ -1135,8 +1349,7 @@ theorem free_round {x : Stepping} {ti : Nat} {row : Row} {at' : Core.Time} (h : 
     apply ho
     apply reviewRound_default
     unfold roundStands
-    simp only [Bool.or_eq_false_iff, beq_eq_false_iff_ne]
-    exact ⟨hA.not_reviewing, Bool.eq_false_iff.mpr hnr⟩
+    simp [hA.not_reviewing, Bool.eq_false_iff.mpr hnr]
   · exact hr
 
 theorem free_rejected {x : Stepping} {ti : Nat} {row : Row} {at' : Core.Time} (h : Stays id x)
@@ -1206,84 +1419,116 @@ theorem Stays.roundAfter {y : Stepping} {ti : Nat} {by_ : String} (h : Stays id 
 
 /-! ## The approval's functions: a reset writes the reruns of the event's task, as the input stood it -/
 
-theorem allAt_of {l l' : List Task} (h : AllAt id l) (e : l' = l) : AllAt id l' := by rw [e]; exact h
+private theorem allAt_putReruns {l : List Task} (hA : AllAt id l) (ti : Nat) (reruns : List Int64) :
+    AllAt id (putTask l ti { l.getD ti default with reruns }) := by
+  unfold putTask
+  by_cases hi : ti < l.length
+  · intro T hT hid
+    rcases List.mem_or_eq_of_mem_set hT with hT | rfl
+    · exact hA T hT hid
+    · exact (AllAt.getD hA hi hid).congr rfl rfl rfl
+  · rw [List.set_eq_of_length_le (Nat.le_of_not_gt hi)]
+    exact hA
 
-/-- A reset's rerun joins the stale places to the reruns of the task at `ti` (A5, R13), which stands where the step's
-input stood it, so where it has the tracked id it stands at its merge; it withdraws starts and writes no other task. -/
-theorem Stays.rerunAgain {x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
-    (hA : AllAt id x.s.tasks) : Stays id (rerunAgain x ti why stale newCommit) := by
-  have h : Stays id x := AllAt.stays hA
-  have hput : ∀ P : Stepping, P.s.tasks = x.s.tasks → ∀ Q : Stepping,
-      Q.s.tasks = putTask P.s.tasks ti
-        { x.s.tasks.getD ti default with reruns := joinReruns (x.s.tasks.getD ti default) stale } →
-      Stays id Q := by
-    intro P hP Q hQ
-    refine Stays.ofList ?_ hQ
-    rw [putTask]
-    by_cases hi : ti < P.s.tasks.length
-    · refine StaysIn.set (show StaysIn id P.s.tasks by rw [hP]; exact h) ?_
-      exact HoldsOf.atMerge (AllAt.getD hA (hP ▸ hi)) rfl rfl rfl rfl
-    · rw [List.set_eq_of_length_le (Nat.le_of_not_gt hi), hP]
-      exact h
+private theorem allAt_rerunAgain {x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
+    (hA : AllAt id x.s.tasks) : AllAt id (rerunAgain x ti why stale newCommit).s.tasks := by
   unfold Workflow.rerunAgain
-  obtain ⟨ow, L, ws, E, -, hs⟩ := supersedeReruns_eq x (x.s.tasks.getD ti default)
+  obtain ⟨ow, last, waits, effects, -, hs⟩ := supersedeReruns_eq x (x.s.tasks.getD ti default)
   simp only [hs]
-  have key : ∀ (c : Bool) (X : Stepping), Stays id X →
-      Stays id (if c = true then Workflow.oweRerun X ti why else X) := by
-    intro c X hX
-    split
-    · exact Stays.oweRerun hX
-    · exact hX
-  exact Stays.tellMerger (key _ _ (hput _ rfl _ rfl))
+  split
+  · rw [Rows.oweRerun_tasks]
+    exact allAt_putReruns hA _ _
+  · exact allAt_putReruns hA _ _
 
-/-- A reset of the approval runs the stale steps again where the task stands at its merge (`Stays.rerunAgain`; Go
-095e77b9); the approval it writes is no task. -/
-theorem Stays.resetApproval {x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
-    (hA : AllAt id x.s.tasks) : Stays id (resetApproval x ti why stale newCommit) := by
+/-- A reset joins stale places to the reruns of the task at `ti`, without changing where any task stands. -/
+theorem Stays.rerunAgain {x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
+    (hA : AllAt id x.s.tasks) : Stays id (rerunAgain x ti why stale newCommit) :=
+  (allAt_rerunAgain hA).stays
+
+private theorem allAt_resetApproval {x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
+    (hA : AllAt id x.s.tasks) : AllAt id (resetApproval x ti why stale newCommit).s.tasks := by
   unfold Workflow.resetApproval
   split
-  · exact AllAt.stays hA
+  · exact hA
   · dsimp only
     split
-    · exact Stays.rerunAgain hA
-    · exact AllAt.stays hA
+    · exact allAt_rerunAgain hA
+    · exact hA
 
-theorem Stays.resetOn {x : Stepping} {ti : Nat} {o : OwnEvent} (hA : AllAt id x.s.tasks) :
-    Stays id (resetOn x ti o) := by
+/-- Resetting the approval can join reruns at the merge without changing where any task stands. -/
+theorem Stays.resetApproval {x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
+    (hA : AllAt id x.s.tasks) : Stays id (resetApproval x ti why stale newCommit) :=
+  (allAt_resetApproval hA).stays
+
+private theorem allAt_resetOn {x : Stepping} {ti : Nat} {o : OwnEvent} (hA : AllAt id x.s.tasks) :
+    AllAt id (resetOn x ti o).s.tasks := by
   unfold Workflow.resetOn
   split
   · dsimp only
     split
-    · exact Stays.resetApproval hA
+    · exact allAt_resetApproval hA
     · split
-      · exact Stays.rerunAgain hA
-      · exact AllAt.stays hA
-  · exact AllAt.stays hA
+      · exact allAt_rerunAgain hA
+      · exact hA
+  · exact hA
 
-/-- A change of the task's own pull request resets the approval where `resetBy` names it (`resetOn`), from the tasks as
-the input stood them, and tells the merger (`tellMerger`, which writes no task); a linked one writes no task. -/
+theorem Stays.resetOn {x : Stepping} {ti : Nat} {o : OwnEvent} (hA : AllAt id x.s.tasks) :
+    Stays id (resetOn x ti o) :=
+  (allAt_resetOn hA).stays
+
+private theorem allAt_carryLegacyApproval {x : Stepping} {ti : Nat} {head : String} {discarded : Bool}
+    (hA : AllAt id x.s.tasks) : AllAt id (carryLegacyApproval x ti head discarded).s.tasks := by
+  unfold Workflow.carryLegacyApproval
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact hA
+  split
+  · exact hA
+  split
+  · exact hA
+  split
+  · exact allAt_rerunAgain hA
+  · exact allAt_putReruns hA _ _
+
+private theorem allAt_discardUnbackedApproval {x : Stepping} {t : Task} (hA : AllAt id x.s.tasks) :
+    AllAt id (discardUnbackedApproval x t).2.s.tasks := by
+  unfold Workflow.discardUnbackedApproval
+  split <;> exact hA
+
+private theorem stays_tellMergerApproval {x : Stepping} {ti : Nat} (h : Stays id x) :
+    Stays id (tellMergerApproval x ti) := by
+  ok_unfold [Workflow.tellMergerApproval]
+  repeat' ms_step
+
+/-- A snapshot can discard or reset approval, recover it, or add reruns. Neither it nor the final notification moves
+the tracked task or finishes it. The linked snapshot branch writes no task. -/
 theorem Stays.changeOn {x : Stepping} {ti : Nat} {p : PullRequestEvent} (hA : AllAt id x.s.tasks) :
     Stays id (changeOn x ti p) := by
-  have h : Stays id x := AllAt.stays hA
-  ok_unfold [Workflow.changeOn]
-  repeat' ms_step
-  all_goals exact hA
-
-set_option maxHeartbeats 4000000 in
-/-- The review event: its return out of the merge clears the reruns (`clearReruns`, Q2), and its resets of the approval
-(`resetOn`) read the task as the input stood it. -/
-theorem Stays.reviewOn {x : Stepping} {ti : Nat} {rv : Review} (hA : AllAt id x.s.tasks) :
-    Stays id (reviewOn x ti rv) := by
-  have h : Stays id x := AllAt.stays hA
-  ok_unfold [Workflow.reviewOn]
-  repeat' ms_step
-  all_goals first
-    | with_reducible exact free_clear _ _
-    | exact hA
-    | (refine allAt_of hA ?_
-       refine (forIn_tasks ?_).trans ?_
-       · intro a b; (try dsimp only [Id.run, pure, bind]); first | rfl | (split <;> rfl)
-       · first | rfl | (split <;> rfl))
+  unfold Workflow.changeOn
+  dsimp only [Id.run, pure, bind]
+  split
+  · have hd : AllAt id
+        (if x.s.pullRequest.head != p.pullRequest.head || standing (x.s.tasks.getD ti default) == Merging then
+          discardUnbackedApproval x (x.s.tasks.getD ti default) else (false, x)).2.s.tasks := by
+      split
+      · exact allAt_discardUnbackedApproval hA
+      · exact hA
+    generalize
+      (if x.s.pullRequest.head != p.pullRequest.head || standing (x.s.tasks.getD ti default) == Merging then
+        discardUnbackedApproval x (x.s.tasks.getD ti default) else (false, x)) = result at hd ⊢
+    rcases result with ⟨unbacked, y⟩
+    apply stays_tellMergerApproval
+    apply AllAt.stays
+    split
+    · apply allAt_carryLegacyApproval
+      split
+      · exact allAt_resetOn hd
+      · exact hd
+    · split
+      · exact allAt_resetOn hd
+      · exact hd
+  · have h := AllAt.stays hA
+    repeat' ms_step
 
 /-! ## A taken report: rule 17 moves only a task that does not stand at its merge -/
 
@@ -1475,10 +1720,10 @@ theorem free_of_standing {l : List Task} {i : Nat} {p : Phase} (hS : StaysIn id 
   · exact hm.2.2.2.2 (hst.symm.trans e)
 
 set_option maxHeartbeats 1000000 in
-/-- The implementing gate's own event moves only a task that implements, which does not stand at its merge: a move on,
-or the end of its hold (`endHold`, `applyOnMain`); off implementing it tells the merger (`tellMerger`), which writes no
-task. -/
-theorem stays_pullRequestEvent {s : State} {t : Core.Time} {p : PullRequestEvent} (hS : StaysIn id s.tasks) :
+/-- The implementing gate moves only an implementing task. Off implementing it may notify the merger and join a
+reviewer rerun; the loader excludes passed merging tasks. -/
+theorem stays_pullRequestEvent {s : State} {t : Core.Time} {p : PullRequestEvent} (hS : StaysIn id s.tasks)
+    (hNP : ∀ T ∈ s.tasks, T.id = id → merges T = true → T.state ≠ TaskPassed) :
     StaysOut id (pullRequestEvent s t p) := by
   unfold pullRequestEvent
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, ite_app, ite_app2, Id.run_pure,
@@ -1493,24 +1738,36 @@ theorem stays_pullRequestEvent {s : State} {t : Core.Time} {p : PullRequestEvent
   all_goals (repeat' ms_step)
   all_goals first
     | exact hS
+    | exact hNP
     | (refine free_of_standing (l := s.tasks) (p := Implementing) hS ?_ (by decide)
        simp_all)
 
+/-- A raw review returns the input state and produces no effects, before any task lookup. -/
+theorem roundEvent_rawReview (s : State) (t : Core.Time) (p : PullRequestEvent) (h : p.cause = CauseReview) :
+    roundEvent s t p = (s, []) := by
+  simp only [roundEvent, h, beq_self_eq_true, ↓reduceIte, Id.run_pure]
+
 set_option maxHeartbeats 1000000 in
-/-- S3's widened `pull_request` event: nothing at a fact only the round reads where no round stands or is held
-(`roundOnly`), else the review event or the change, from the input's tasks (`AllAt`), then the round, which a passed task
-on main skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
+/-- The widened pull-request event ignores raw reviews. A snapshot change starts from the input's tasks (`AllAt`);
+the round that follows skips a passed task on main. -/
 theorem stays_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hA : AllAt id s.tasks) :
     StaysOut id (roundEvent s t p) := by
   have hS : StaysIn id s.tasks := AllAt.stays hA
+  have hNP : ∀ T ∈ s.tasks, T.id = id → merges T = true → T.state ≠ TaskPassed :=
+    fun T hm hid _ => (hA T hm hid).2.2.1
+  by_cases hr : p.cause = CauseReview
+  · rw [roundEvent_rawReview s t p hr]
+    exact hS
+  have hr' : (p.cause == CauseReview) = false := by simpa using hr
   unfold roundEvent
-  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, Id.run_pure, Id.run_bind]
+  simp (config := { zeta := false, zetaHave := false }) only [hr', Bool.false_eq_true, ↓reduceIte, ↓zetaData,
+    ↓pairMatch, Id.run_pure, Id.run_bind]
   split
   · exact hS
   · split
     · exact hS
     split
-    · exact stays_pullRequestEvent hS
+    · exact stays_pullRequestEvent hS hNP
     · have hE : ∀ (Y : Stepping) (c : Prop) [Decidable c] (by_ : String), Stays id Y →
           Stays id (if c then Y else roundAfter Y (taskIndex s.tasks p.task).1 by_) := by
         intro Y c _ by_ hY
@@ -1518,16 +1775,13 @@ theorem stays_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hA 
         · exact hY
         · exact Stays.roundAfter hY
       show Stays id (ite _ _ (roundAfter _ _ _))
-      refine hE _ _ _ ?_
-      split
-      · exact Stays.reviewOn (x := { s, effects := [], «at» := t }) hA
-      · exact Stays.changeOn (x := { s, effects := [], «at» := t }) hA
+      exact hE _ _ _ (Stays.changeOn (x := { s, effects := [], «at» := t }) hA)
 
 theorem stays_pullRequestStep (s : State) (t : Core.Time) (p : PullRequestEvent) (hA : AllAt id s.tasks) :
     StaysOut id (pullRequestStep s t p) := by
   unfold pullRequestStep
   split
-  · exact stays_pullRequestEvent (AllAt.stays hA)
+  · exact stays_pullRequestEvent (AllAt.stays hA) (fun T hm hid _ => (hA T hm hid).2.2.1)
   · exact stays_roundEvent _ _ _ hA
 
 set_option maxHeartbeats 1000000 in
@@ -1709,8 +1963,8 @@ theorem step_keeps_merge : StepKeepsMerge step := by
 #guard_msgs in #print axioms MergeStep.Stays.settleRound
 /-- info: 'Workflow.MergeStep.Stays.resetApproval' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms MergeStep.Stays.resetApproval
-/-- info: 'Workflow.MergeStep.Stays.reviewOn' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms MergeStep.Stays.reviewOn
+/-- info: 'Workflow.MergeStep.roundEvent_rawReview' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms MergeStep.roundEvent_rawReview
 /-- info: 'Workflow.MergeStep.free_taken' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms MergeStep.free_taken
 /-- info: 'Workflow.MergeStep.Stays.afterTaken' depends on axioms: [propext, Classical.choice, Quot.sound] -/

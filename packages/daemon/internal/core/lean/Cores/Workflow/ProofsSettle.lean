@@ -768,15 +768,22 @@ theorem taskIndex_ids {l l' : List Task} (h : l.map (·.id) = l'.map (·.id)) (i
     rfl
   rw [taskIndex_eq, taskIndex_eq, e l, e l', h]
 
-/-- S3: telling the merger moves no task. -/
-theorem same_tellMerger (st : Stepping) (ti : Nat) : Same st (tellMerger st ti) := by
-  unfold tellMerger
+/-- Sending the checked result writes neither tasks nor report history. -/
+theorem same_tellMergerApproval (st : Stepping) (ti : Nat) : Same st (tellMergerApproval st ti) := by
+  unfold tellMergerApproval
   simp only [Id.run_bind, Id.run_pure]
   repeat' split
   all_goals first
     | exact Same.refl _
     | exact Same.trans ⟨rfl, rfl, rfl, [], by simp⟩ (same_emit _ _)
     | exact ⟨rfl, rfl, rfl, [], by simp⟩
+
+/-- When approval checking leaves everything as it was, sending the result keeps the task table. -/
+theorem same_tellMerger (st : Stepping) (ti : Nat) (checked : (checkMergerApproval st ti).2 = st) :
+    Same st (tellMerger st ti) := by
+  unfold tellMerger
+  rw [checked]
+  exact same_tellMergerApproval st ti
 
 /-- S3: the held start of a stale step moves at most the task it views. -/
 theorem frame_holdRerun (st : Stepping) (view : Task) (step : LineStep) (claim reason : String) (j : Nat)
@@ -907,27 +914,38 @@ theorem end_frame_worked {j : Nat} {st X : Stepping} (h : Frame j st X) (w : Ste
   obtain ⟨hF, l, hl, f, hf, hk, ht⟩ := end_frame h W
   exact ⟨hF, l, hl, f, hf, hk, ht.trans (worked_task w)⟩
 
-theorem moveOn_frame (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
-    (hj : j < st.s.tasks.length) (hN : (st.s.tasks.map (·.id)).Nodup) :
-    Frame j st (moveOn st j c n w) ∧
-    ((((moveOn st j c n w).s.tasks.getD j default).wait = WaitAttestation ∧
+theorem moveOnWithApproval_frame (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
+    (head : String) (pull : Int64) (hj : j < st.s.tasks.length) (hN : (st.s.tasks.map (·.id)).Nodup) :
+    Frame j st (moveOnWithApproval st j c n w head pull) ∧
+    ((((moveOnWithApproval st j c n w head pull).s.tasks.getD j default).wait = WaitAttestation ∧
       ((st.s.tasks.getD j default).state ≠ TaskPassed →
-        ((moveOn st j c n w).s.tasks.getD j default).state ≠ TaskPassed)) ∨
-     ∃ l, (moveOn st j c n w).effects = st.effects ++ l ∧ ∃ f ∈ l, f.kind = EffectEndStep ∧ f.step.task = w.task) := by
+        ((moveOnWithApproval st j c n w head pull).s.tasks.getD j default).state ≠ TaskPassed)) ∨
+     ∃ l, (moveOnWithApproval st j c n w head pull).effects = st.effects ++ l ∧
+       ∃ f ∈ l, f.kind = EffectEndStep ∧ f.step.task = w.task) := by
   obtain ⟨hF, hH⟩ := passAttested_frame st j
-  unfold moveOn
+  unfold moveOnWithApproval
   dsimp only [Id.run, pure, bind]
   generalize passAttested st j = p at hF hH ⊢
   obtain ⟨held, st1⟩ := p
   cases held
   · simp only [Bool.false_eq_true, ↓reduceIte]
     generalize hT : st1.s.tasks.getD j default = T
-    have hM := same_mootOwed st1 (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted
-    generalize mootOwed st1 (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted = st2 at hM ⊢
-    have hF2 := hF.trans (hM.whole.frame j)
-    have hT2 : st2.s.tasks.getD j default = T := by rw [hM.1, hT]
-    have hl1 : j < st2.s.tasks.length := by rw [hM.1, hF.1.length]; exact hj
-    have hN1 : (st2.s.tasks.map (·.id)).Nodup := by rw [hM.1, hF.1.2.2.1]; exact hN
+    simp only [apply_ite (fun v : StepRecord => v.entry), ite_self]
+    let BindEffect : Effect := { (default : Effect) with kind := EffectBindApproval,
+      bind := { task := T.id, head, entry := w.entry, pullRequest := pull } }
+    let stB := if head != "" then (emit st1 BindEffect).2 else st1
+    have sameBind : Same st1 stB := by
+      unfold stB
+      split
+      · exact same_emit _ _
+      · exact Same.refl _
+    have hM := same_mootOwed stB (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted
+    generalize mootOwed stB (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted = st2 at hM ⊢
+    have sameM := sameBind.trans hM
+    have hF2 := hF.same sameM
+    have hT2 : st2.s.tasks.getD j default = T := by rw [sameM.1, hT]
+    have hl1 : j < st2.s.tasks.length := by rw [sameM.1, hF.1.length]; exact hj
+    have hN1 : (st2.s.tasks.map (·.id)).Nodup := by rw [sameM.1, hF.1.2.2.1]; exact hN
     split
     · have hX := (hF2.trans ((same_forgetRunningAgent st2 T.id).whole.frame j)).trans
         ((frame_set _ j { T with state := doneState st2.s T } (by rw [forgetRunningAgent_tasks, hT2])).same
@@ -952,6 +970,15 @@ theorem moveOn_frame (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : S
     split
     · exact ⟨hF.same (same_emit _ _), Or.inr (end_frame_worked hF w).2⟩
     · exact ⟨hF, Or.inl (hH rfl hj)⟩
+
+theorem moveOn_frame (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
+    (hj : j < st.s.tasks.length) (hN : (st.s.tasks.map (·.id)).Nodup) :
+    Frame j st (moveOn st j c n w) ∧
+    ((((moveOn st j c n w).s.tasks.getD j default).wait = WaitAttestation ∧
+      ((st.s.tasks.getD j default).state ≠ TaskPassed →
+        ((moveOn st j c n w).s.tasks.getD j default).state ≠ TaskPassed)) ∨
+     ∃ l, (moveOn st j c n w).effects = st.effects ++ l ∧ ∃ f ∈ l, f.kind = EffectEndStep ∧ f.step.task = w.task) :=
+  moveOnWithApproval_frame st j c n w "" 0 hj hN
 
 /-- A rejoin's leaf: owed tasks mooted (and since INFRA-6532 spec R7 revised 2026-12-19 an open round obligation
 mooted), task `j` put back, its entered step's round cleared, and the `join` of its id emitted, from a stepping `M`

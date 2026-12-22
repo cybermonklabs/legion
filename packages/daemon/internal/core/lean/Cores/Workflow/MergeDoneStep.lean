@@ -529,11 +529,12 @@ theorem mainOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEve
     | exact (impl_facts ‹_›).2
     | exact (C5Frames.taskIndex_found (l := s.tasks) (id := p.task) (by simp_all)).1
 
-/-- S3's widened `pull_request` event: nothing at a fact only the round reads where no round stands or is held
-(`roundOnly`); at implementing the gate's own event; elsewhere the review event or the change, then the round after it,
-which skips a passed task on main (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
+/-- A raw review leaves the entire input and effect list unchanged. Other pull-request facts may run the implementing
+gate, or apply the snapshot change and settle the round unless the task is passed on main. -/
 theorem mainOut_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hc : Rows.Contract s)
     (hm : MergeContract s) : MainOut s (roundEvent s t p) := by
+  by_cases hr : (p.cause == CauseReview) = true
+  · simpa only [roundEvent, hr, ↓reduceIte, Id.run_pure] using mainOut_same hc hm []
   have hk : KeepsMain { s, effects := [], «at» := t } { s, effects := [], «at» := t } :=
     KeepsMain.refl_of (X := { s, effects := [], «at» := t }) hc hm
   unfold roundEvent
@@ -541,7 +542,7 @@ theorem mainOut_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (h
   have hfound : found = true → ti < s.tasks.length := fun hf => by
     have := (C5Frames.taskIndex_found (l := s.tasks) (id := p.task) (by rw [hT]; exact hf)).1
     rwa [hT] at this
-  simp only [Id.run_pure, Id.run_bind]
+  simp only [hr, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
   cases found
   · simp only [Bool.not_false, ↓reduceIte]
     exact mainOut_same hc hm []
@@ -559,10 +560,7 @@ theorem mainOut_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (h
     split
     · exact hX
     · exact KeepsMain.roundAfter hX (by rw [hX.2.2.1]; exact hti)
-  refine mainOut_of (t := t) (hE _ ?_ _)
-  split
-  · exact KeepsMain.reviewOn hk hti
-  · exact KeepsMain.changeOn hk
+  exact mainOut_of (t := t) (hE _ (KeepsMain.changeOn hk) _)
 
 /-- Go's `Step` at a `pull_request` event: the implementing gate's own event, or the widened one (S3). -/
 theorem mainOut_pullRequestStep (s : State) (t : Core.Time) (p : PullRequestEvent) (hc : Rows.Contract s)

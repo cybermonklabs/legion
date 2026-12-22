@@ -364,9 +364,9 @@ theorem awaitChildren_tasks (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   tasks_kept
 
-/-- S3: telling the merger writes no task. -/
-theorem tellMerger_tasks (st : Stepping) (ti : Nat) : (tellMerger st ti).s.tasks = st.s.tasks := by
-  unfold tellMerger
+/-- Sending a merge or hold message does not write the task table. -/
+theorem tellMergerApproval_tasks (st : Stepping) (ti : Nat) : (tellMergerApproval st ti).s.tasks = st.s.tasks := by
+  unfold tellMergerApproval
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   repeat' split
   all_goals rfl
@@ -378,14 +378,6 @@ theorem oweRerun_tasks (st : Stepping) (ti : Nat) (why : String) : (oweRerun st 
   split
   · rfl
   · split <;> rfl
-
-/-- S3: what follows an entry writes no task. -/
-theorem afterEntry_tasks (st : Stepping) (t : Task) (step : LineStep) :
-    (afterEntry st t step).s.tasks = st.s.tasks := by
-  unfold afterEntry
-  split
-  · rw [tellMerger_tasks, oweRerun_tasks]
-  · rfl
 
 /-- S3: the withdrawal of a reset's unrun rerun starts writes no task. -/
 theorem supersedeReruns_tasks (st : Stepping) (t : Task) : (supersedeReruns st t).s.tasks = st.s.tasks := by
@@ -404,8 +396,150 @@ theorem rerunAgain_tasks (st : Stepping) (ti : Nat) (why : String) (stale : List
       putTask st.s.tasks ti { st.s.tasks.getD ti default with
         reruns := joinReruns (st.s.tasks.getD ti default) stale } := by
   unfold rerunAgain
-  simp only [tellMerger_tasks, ite_s_tasks, oweRerun_tasks, ite_self]
+  simp only [ite_s_tasks, oweRerun_tasks, ite_self]
   exact congrArg (putTask · ti _) (supersedeReruns_tasks _ _)
+
+/-- Approval recovery either keeps the task table or queues the selected reviewer in line order. -/
+theorem carryLegacyApproval_tasks (st : Stepping) (ti : Nat) (head : String) (discarded : Bool) :
+    let task := st.s.tasks.getD ti default
+    let out := (carryLegacyApproval st ti head discarded).s.tasks
+    out = st.s.tasks ∨ out = putTask st.s.tasks ti { task with reruns := joinReruns task [rolePlace task Reviewer] } := by
+  unfold carryLegacyApproval
+  dsimp only [Id.run, pure, bind]
+  repeat' split
+  all_goals first | exact Or.inl rfl | exact Or.inr rfl | (rw [rerunAgain_tasks]; exact Or.inr rfl)
+
+theorem discardUnbackedApproval_tasks (st : Stepping) (task : Task) :
+    (discardUnbackedApproval st task).2.s.tasks = st.s.tasks := by
+  simp only [discardUnbackedApproval]
+  split <;> rfl
+
+theorem checkMergerApproval_tasks (st : Stepping) (ti : Nat) :
+    let task := st.s.tasks.getD ti default
+    let out := (checkMergerApproval st ti).2.s.tasks
+    out = st.s.tasks ∨ out = putTask st.s.tasks ti { task with reruns := joinReruns task [rolePlace task Reviewer] } := by
+  unfold checkMergerApproval
+  dsimp only
+  split
+  · generalize hd : discardUnbackedApproval st (st.s.tasks.getD ti default) = d
+    obtain ⟨discarded, checked⟩ := d
+    have ht := discardUnbackedApproval_tasks st (st.s.tasks.getD ti default)
+    rw [hd] at ht
+    cases discarded
+    · exact Or.inl ht
+    · have h := carryLegacyApproval_tasks checked ti st.s.pullRequest.head true
+      rw [ht] at h
+      exact h
+  · exact Or.inl rfl
+
+/-- The merger notification may also queue an unbacked approval's review; no other task field changes. -/
+theorem tellMerger_tasks (st : Stepping) (ti : Nat) :
+    let task := st.s.tasks.getD ti default
+    let out := (tellMerger st ti).s.tasks
+    out = st.s.tasks ∨ out = putTask st.s.tasks ti { task with reruns := joinReruns task [rolePlace task Reviewer] } := by
+  unfold tellMerger
+  rw [tellMergerApproval_tasks]
+  exact checkMergerApproval_tasks st ti
+
+/-- The notification cannot queue a review for a task that is not at its merge. -/
+theorem tellMerger_tasks_off_merge (st : Stepping) (ti : Nat)
+    (h : standing (st.s.tasks.getD ti default) ≠ Merging) : (tellMerger st ti).s.tasks = st.s.tasks := by
+  rw [tellMerger, tellMergerApproval_tasks]
+  simp only [checkMergerApproval, beq_eq_false_iff_ne.mpr h, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+
+theorem carryLegacyApproval_changed_site (st : Stepping) (ti : Nat) (head : String) (discarded : Bool)
+    (changed : (carryLegacyApproval st ti head discarded).s.tasks ≠ st.s.tasks) :
+    let t := st.s.tasks.getD ti default
+    isStepPlace t (rolePlace t Reviewer) = true ∧ rolePlace t Reviewer < t.«at» := by
+  dsimp only
+  constructor
+  · cases hs : isStepPlace (st.s.tasks.getD ti default) (rolePlace (st.s.tasks.getD ti default) Reviewer)
+    · exfalso
+      exact changed (by simp only [carryLegacyApproval, hs, Bool.not_false, Bool.true_or, ↓reduceIte, Id.run, pure, ite_self])
+    · rfl
+  · apply Classical.byContradiction
+    intro h
+    have hg : (st.s.tasks.getD ti default).«at» ≤ rolePlace (st.s.tasks.getD ti default) Reviewer :=
+      by omega
+    have hb : decide ((st.s.tasks.getD ti default).«at» ≤ rolePlace (st.s.tasks.getD ti default) Reviewer) = true :=
+      decide_eq_true hg
+    exact changed (by simp only [carryLegacyApproval, ge_iff_le, hb, Bool.or_true, Bool.true_or,
+      ↓reduceIte, Id.run, pure, ite_self])
+
+theorem checkMergerApproval_changed_site (st : Stepping) (ti : Nat)
+    (changed : (checkMergerApproval st ti).2.s.tasks ≠ st.s.tasks) :
+    let t := st.s.tasks.getD ti default
+    standing t = Merging ∧ isStepPlace t (rolePlace t Reviewer) = true ∧ rolePlace t Reviewer < t.«at» := by
+  dsimp only
+  unfold checkMergerApproval at changed
+  dsimp only at changed
+  split at changed
+  · rename_i hmerge
+    simp only [Bool.and_eq_true, beq_iff_eq] at hmerge
+    have hphase := hmerge.1
+    generalize hd : discardUnbackedApproval st (st.s.tasks.getD ti default) = d at changed
+    obtain ⟨discarded, x⟩ := d
+    have ht := discardUnbackedApproval_tasks st (st.s.tasks.getD ti default)
+    rw [hd] at ht
+    cases discarded
+    · exact (changed ht).elim
+    · have hx : (carryLegacyApproval x ti st.s.pullRequest.head true).s.tasks ≠ x.s.tasks :=
+        fun he => changed (he.trans ht)
+      have hp := carryLegacyApproval_changed_site x ti st.s.pullRequest.head true hx
+      dsimp only at hp
+      rw [ht] at hp
+      exact ⟨hphase, hp⟩
+  · exact (changed rfl).elim
+
+theorem tellMerger_changed_site (st : Stepping) (ti : Nat)
+    (changed : (tellMerger st ti).s.tasks ≠ st.s.tasks) :
+    let t := st.s.tasks.getD ti default
+    standing t = Merging ∧ isStepPlace t (rolePlace t Reviewer) = true ∧ rolePlace t Reviewer < t.«at» := by
+  unfold tellMerger at changed
+  rw [tellMergerApproval_tasks] at changed
+  exact checkMergerApproval_changed_site st ti changed
+
+theorem afterEntry_changed_site (st : Stepping) (t : Task) (step : LineStep)
+    (changed : (afterEntry st t step).s.tasks ≠ st.s.tasks) :
+    let u := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
+    standing u = Merging ∧ isStepPlace u (rolePlace u Reviewer) = true ∧ rolePlace u Reviewer < u.«at» := by
+  unfold afterEntry at changed
+  dsimp only at changed ⊢
+  split at changed
+  · exact (changed rfl).elim
+  · split at changed
+    · have hw : ∀ ti, (oweRerun st ti st.s.pullRequest.resetWhy).s.tasks = st.s.tasks := fun _ => oweRerun_tasks _ _ _
+      have hh := tellMerger_changed_site (oweRerun st _ st.s.pullRequest.resetWhy) _
+        (fun he => changed (he.trans (hw _)))
+      simpa only [hw] using hh
+    · split at changed
+      · rw [tellMergerApproval_tasks] at changed
+        exact checkMergerApproval_changed_site _ _ changed
+      · exact checkMergerApproval_changed_site _ _ changed
+
+/-- Entering a merge can queue its reviewer but does not change any other task field. -/
+theorem afterEntry_tasks (st : Stepping) (t : Task) (step : LineStep) :
+    let ti := (taskIndex st.s.tasks t.id).1
+    let task := st.s.tasks.getD ti default
+    let out := (afterEntry st t step).s.tasks
+    out = st.s.tasks ∨ out = putTask st.s.tasks ti { task with reruns := joinReruns task [rolePlace task Reviewer] } := by
+  unfold afterEntry
+  dsimp only
+  split
+  · exact Or.inl rfl
+  · split
+    · simpa only [oweRerun_tasks] using tellMerger_tasks (oweRerun st _ st.s.pullRequest.resetWhy) _
+    · split
+      · rw [tellMergerApproval_tasks]
+        exact checkMergerApproval_tasks st _
+      · exact checkMergerApproval_tasks st _
+
+theorem afterEntry_frame (st : Stepping) (t : Task) (step : LineStep) :
+    Frame (taskIndex st.s.tasks t.id).1 st.s.tasks (afterEntry st t step).s.tasks := by
+  rcases afterEntry_tasks st t step with h | h
+  · exact Frame.of_eq h
+  · rw [h]
+    exact Frame.put rfl
 
 /-- S3: a reset writes the reruns of the task at `ti` alone, where the approval read yes and the task stood at its merge
 (Go 095e77b9); anywhere else it writes no task. -/
@@ -427,8 +561,8 @@ theorem resetApproval_tasks (st : Stepping) (ti : Nat) (why : String) (stale : L
 theorem resetApproval_merging {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
     (hyes : st.s.pullRequest.approval.yes = true) (hstand : standing (st.s.tasks.getD ti default) = Merging) :
     resetApproval st ti why stale newCommit =
-      rerunAgain { st with s.pullRequest.approval := { yes := false, head := "" }, s.pullRequest.resetWhy := why } ti
-        why stale newCommit := by
+      rerunAgain { st with s.pullRequest.approval := default, s.pullRequest.resetWhy := why } ti why stale
+        newCommit := by
   have hc : (standing (st.s.tasks.getD ti default) == Merging) = true := beq_iff_eq.mpr hstand
   unfold resetApproval
   simp only [hyes, hc, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
@@ -439,7 +573,7 @@ theorem resetApproval_off {st : Stepping} {ti : Nat} {why : String} {stale : Lis
     (hstand : standing (st.s.tasks.getD ti default) ≠ Merging) :
     resetApproval st ti why stale newCommit = st ∨
       resetApproval st ti why stale newCommit =
-        { st with s.pullRequest.approval := { yes := false, head := "" }, s.pullRequest.resetWhy := why } := by
+        { st with s.pullRequest.approval := default, s.pullRequest.resetWhy := why } := by
   have hc : (standing (st.s.tasks.getD ti default) == Merging) = false := by simpa using hstand
   cases hy : st.s.pullRequest.approval.yes
   · left
@@ -452,8 +586,8 @@ theorem resetApproval_off {st : Stepping} {ti : Nat} {why : String} {stale : Lis
 /-- S3: what follows an entry at a step that is no merge changes nothing. -/
 theorem afterEntry_of_ne (st : Stepping) (t : Task) (step : LineStep) (h : step.phase ≠ Merging) :
     afterEntry st t step = st := by
-  have h' : (step.phase == Merging) = false := by simpa using h
-  simp only [afterEntry, h', Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+  have h' : (step.phase != Merging) = true := bne_iff_ne.mpr h
+  simp only [afterEntry, h', ↓reduceIte]
 
 /-- `holdsStart` writes at most the task at its id's index, keeping its key. -/
 theorem holdsStart_frame (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
@@ -536,25 +670,35 @@ theorem rerunPassed_lt {st : Stepping} {ti : Nat} {place : Int64}
   rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega), Option.getD_none]
   rfl
 
-/-- What a stale step's pass writes of the tasks: nothing, its task's reruns, or, where it takes the merge already made
-(`rerunTakes`), its task's reruns and then that task, verifying, at its id's index. -/
+/-- A stale step's pass may also discover that the merger still needs a completion-backed review. -/
 theorem rerunPassed_tasks (st : Stepping) (ti : Nat) (place : Int64) (w : StepRecord) :
     (rerunPassed st ti place w).s.tasks = st.s.tasks ∨
       (rerunPassed st ti place w).s.tasks = putTask st.s.tasks ti (passedRerun st ti) ∨
       (rerunTakes st ti w = true ∧ ti < st.s.tasks.length ∧
         (rerunPassed st ti place w).s.tasks = putTask (putTask st.s.tasks ti (passedRerun st ti))
           (taskIndex (putTask st.s.tasks ti (passedRerun st ti)) (passedRerun st ti).id).1
-          { passedRerun st ti with state := TaskVerifying }) := by
+          { passedRerun st ti with state := TaskVerifying }) ∨
+      ((st.s.tasks.getD ti default).reruns.head? = some place ∧
+        (rerunPassed st ti place w).s.tasks = putTask st.s.tasks ti
+          { passedRerun st ti with reruns := joinReruns (passedRerun st ti) [rolePlace (passedRerun st ti) Reviewer] }) := by
   rw [rerunPassed_eq]
   split
   · exact Or.inl rfl
   · rename_i hh
     split
     · rename_i ht
-      refine Or.inr (Or.inr ⟨ht, rerunPassed_lt hh, ?_⟩)
+      refine Or.inr (Or.inr (Or.inl ⟨ht, rerunPassed_lt hh, ?_⟩))
       rw [takeMerge_tasks, rerunEnded_tasks]
-    · refine Or.inr (Or.inl ?_)
-      rw [tellMerger_tasks, oweRerun_tasks, rerunEnded_tasks]
+    · have hti := rerunPassed_lt hh
+      have hget : (putTask st.s.tasks ti (passedRerun st ti)).getD ti default = passedRerun st ti := by
+        simp [putTask, List.getD_eq_getElem?_getD, hti]
+      rcases tellMerger_tasks (oweRerun (rerunEnded st ti w) ti (rerunEnded st ti w).s.pullRequest.resetWhy) ti with h | h
+      · rw [oweRerun_tasks, rerunEnded_tasks] at h
+        exact Or.inr (Or.inl h)
+      · rw [oweRerun_tasks, rerunEnded_tasks, hget] at h
+        refine Or.inr (Or.inr (Or.inr ⟨?_, ?_⟩))
+        · exact bne_eq_false_iff_eq.mp (Bool.eq_false_iff.mpr hh)
+        · simpa only [putTask, List.set_set] using h
 
 /-- Where the pass takes the merge, the task at `ti` afterwards owes no rerun, whichever index the take wrote. -/
 theorem reruns_take {st : Stepping} {ti : Nat} {w : StepRecord} (h : rerunTakes st ti w = true)
@@ -676,6 +820,17 @@ theorem enter_frame (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
             (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).«at»)
           mb c reason ended false default (by rw [hself])
         rw [hself] at this
-        rw [afterEntry_tasks]; exact this
+        have hpost := afterEntry_frame
+          (enterReady st2 (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)
+            (stepAt (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)
+              (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).«at»).1
+            (claimOf st2.s (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)
+              (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).«at»)
+            mb c reason ended false default)
+          (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)
+          (stepAt (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)
+            (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).«at»).1
+        rw [this.taskIndex, hself] at hpost
+        exact this.trans hpost
 
 end Workflow.Rows

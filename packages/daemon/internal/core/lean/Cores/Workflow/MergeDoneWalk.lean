@@ -858,8 +858,8 @@ theorem KeepsMain.tellStuckMergeState {a x : Stepping} {t : Task} {row : Row} {r
   repeat' kmn_step
 
 /-- The round (`openRound`) writes at most the task's `round` (INFRA-6532 spec R7, revised 2026-12-19). -/
-theorem KeepsMain.openRound {a x : Stepping} {ti : Nat} {w : StepRecord} (h : KeepsMain a x) :
-    KeepsMain a (openRound x ti w) := by
+theorem KeepsMain.openRound {a x : Stepping} {ti : Nat} (h : KeepsMain a x) :
+    KeepsMain a (openRound x ti) := by
   ok_unfold [Workflow.openRound]
   repeat' kmn_step
 
@@ -948,19 +948,69 @@ theorem KeepsMain.enterReady {a x : Stepping} {t : Task} {step : LineStep} {clai
     | exact ht
     | exact onMain_of_takeNow (by assumption)
 
-/-- S3: telling the merger writes no task. -/
-theorem KeepsMain.tellMerger {a x : Stepping} {ti : Nat} (h : KeepsMain a x) : KeepsMain a (tellMerger x ti) :=
-  KeepsMain.same h (Rows.tellMerger_tasks x ti)
+/-- Telling the merger with the approval already checked does not write a task. -/
+theorem KeepsMain.tellMergerApproval {a x : Stepping} {ti : Nat} (h : KeepsMain a x) :
+    KeepsMain a (tellMergerApproval x ti) := by
+  ok_unfold [Workflow.tellMergerApproval]
+  repeat' kmn_step
 
 /-- S3 (points 1-3): the start of the first stale step keeps every task as it stood. -/
 theorem KeepsMain.oweRerun {a x : Stepping} {ti : Nat} {why : String} (h : KeepsMain a x) :
     KeepsMain a (oweRerun x ti why) :=
   KeepsMain.same h (Rows.oweRerun_tasks x ti why)
 
-/-- S3 (R1): what follows an entry keeps every task as it stood. -/
+theorem KeepsMain.rerunAgain {a x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
+    (h : KeepsMain a x) : KeepsMain a (rerunAgain x ti why stale newCommit) := by
+  unfold Workflow.rerunAgain
+  obtain ⟨ow, last, waits, effects, -, hs⟩ := supersedeReruns_eq x (x.s.tasks.getD ti default)
+  simp only [hs]
+  split
+  · exact KeepsMain.oweRerun
+      (KeepsMain.put (i := ti) h rfl (TaskMain.congr (h.task ti) rfl rfl rfl rfl rfl rfl))
+  · exact KeepsMain.put (i := ti) h rfl (TaskMain.congr (h.task ti) rfl rfl rfl rfl rfl rfl)
+
+theorem KeepsMain.carryLegacyApproval {a x : Stepping} {ti : Nat} {head : String} {discarded : Bool}
+    (h : KeepsMain a x) : KeepsMain a (carryLegacyApproval x ti head discarded) := by
+  ok_unfold [Workflow.carryLegacyApproval]
+  repeat' (first | apply KeepsMain.rerunAgain | kmn_step)
+
+theorem KeepsMain.discardUnbackedApproval {a x : Stepping} {t : Task} (h : KeepsMain a x) :
+    KeepsMain a (discardUnbackedApproval x t).2 := by
+  unfold Workflow.discardUnbackedApproval
+  split
+  · exact h
+  · exact KeepsMain.mk h rfl
+
+theorem KeepsMain.checkMergerApproval {a x : Stepping} {ti : Nat} (h : KeepsMain a x) :
+    KeepsMain a (checkMergerApproval x ti).2 := by
+  unfold Workflow.checkMergerApproval
+  split
+  · have hd := KeepsMain.discardUnbackedApproval (t := x.s.tasks.getD ti default) h
+    generalize discardUnbackedApproval x (x.s.tasks.getD ti default) = result at hd ⊢
+    rcases result with ⟨discarded, y⟩
+    try dsimp only
+    split
+    · exact KeepsMain.carryLegacyApproval hd
+    · exact hd
+  · exact h
+
+theorem KeepsMain.tellMerger {a x : Stepping} {ti : Nat} (h : KeepsMain a x) : KeepsMain a (tellMerger x ti) :=
+  KeepsMain.tellMergerApproval (KeepsMain.checkMergerApproval h)
+
 theorem KeepsMain.afterEntry {a x : Stepping} {t : Task} {step : LineStep} (h : KeepsMain a x) :
-    KeepsMain a (afterEntry x t step) :=
-  KeepsMain.same h (Rows.afterEntry_tasks x t step)
+    KeepsMain a (afterEntry x t step) := by
+  unfold Workflow.afterEntry
+  split
+  · exact h
+  · split
+    · exact KeepsMain.tellMerger (KeepsMain.oweRerun h)
+    · have hc := KeepsMain.checkMergerApproval (ti := (taskIndex x.s.tasks t.id).1) h
+      generalize checkMergerApproval x (taskIndex x.s.tasks t.id).1 = result at hc ⊢
+      rcases result with ⟨changed, y⟩
+      try dsimp only
+      split
+      · exact KeepsMain.tellMergerApproval hc
+      · exact hc
 
 /-- S3: leaving the merge's reruns writes only the task's reruns. -/
 theorem KeepsMain.clearReruns {a x : Stepping} {ti : Nat} (h : KeepsMain a x) : KeepsMain a (clearReruns x ti) :=
@@ -988,8 +1038,8 @@ theorem KeepsMain.rerunPassed {a x : Stepping} {ti : Nat} {place : Int64} {w : S
       exact TaskMain.congr (h.task ti) rfl rfl rfl rfl rfl rfl
     · exact KeepsMain.tellMerger (KeepsMain.oweRerun hE)
 
-theorem KeepsMain.roundOpens {a x : Stepping} {ti : Nat} {by_ : String} {w : StepRecord} (h : KeepsMain a x) :
-    KeepsMain a (roundOpens x ti by_ w) := by
+theorem KeepsMain.roundOpens {a x : Stepping} {ti : Nat} {by_ : String} (h : KeepsMain a x) :
+    KeepsMain a (roundOpens x ti by_) := by
   unfold Workflow.roundOpens
   split
   · exact KeepsMain.openRound h
@@ -997,8 +1047,11 @@ theorem KeepsMain.roundOpens {a x : Stepping} {ti : Nat} {by_ : String} {w : Ste
 
 /-- INFRA-6532 spec R7 (revised 2026-12-19): the completion's clear of the task's round obligation writes only the
 task's `round`. -/
-theorem KeepsMain.clearRound {a x : Stepping} {ti : Nat} (h : KeepsMain a x) : KeepsMain a (clearRound x ti) :=
-  KeepsMain.put (i := ti) h rfl (TaskMain.congr (h.task ti) rfl rfl rfl rfl rfl rfl)
+theorem KeepsMain.clearRound {a x : Stepping} {ti : Nat} (h : KeepsMain a x) : KeepsMain a (clearRound x ti).2 := by
+  unfold clearRound
+  split
+  · exact h
+  · exact KeepsMain.put (i := ti) h rfl (TaskMain.congr (h.task ti) rfl rfl rfl rfl rfl rfl)
 
 /-- The end of the round obligation emits its moot and writes only the task's `round`. -/
 theorem KeepsMain.endRound {a x : Stepping} {ti : Nat} (h : KeepsMain a x) : KeepsMain a (endRound x ti) := by
@@ -1401,8 +1454,8 @@ theorem reviewing_of_round {s : State} {t : Task} {row : Row} {at' : Core.Time} 
     (hr : ¬ reviewRerun t = true) : (stepAt t t.«at»).2 = true ∧ (stepAt t t.«at»).1.phase ≠ Merging := by
   have hs := roundStands_of_outcome ho hd
   unfold roundStands at hs
-  simp only [Bool.or_eq_true, beq_iff_eq] at hs
-  rcases hs with hs | hs
+  simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hs
+  rcases hs.2 with hs | hs
   · exact reviewing_step hs
   · exact absurd hs hr
 
@@ -1479,22 +1532,7 @@ theorem KeepsMain.roundAfter {a x : Stepping} {ti : Nat} {by_ : String} (h : Kee
       | exact hT _ (KeepsMain.settleRound (KeepsMain.mk h rfl) hti)
   · exact hT _ h
 
-/-! S3: the functions of the widened `pull_request` event (the review event and the change). -/
-
-theorem KeepsMain.withdrawAgentWaits {a x : Stepping} {which : AgentWaiter → Bool} {by_ : Core.Withdrawal}
-    (h : KeepsMain a x) : KeepsMain a (withdrawAgentWaits x which by_) := by
-  ok_unfold [Workflow.withdrawAgentWaits]
-  repeat' kmn_step
-
-theorem KeepsMain.supersedeReruns {a x : Stepping} {t : Task} (h : KeepsMain a x) :
-    KeepsMain a (supersedeReruns x t) := by
-  ok_unfold [Workflow.supersedeReruns]
-  repeat' kmn_step
-
-theorem KeepsMain.rerunAgain {a x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
-    (h : KeepsMain a x) : KeepsMain a (rerunAgain x ti why stale newCommit) := by
-  ok_unfold [Workflow.rerunAgain]
-  repeat' kmn_step
+/-! S3: the snapshot change of the widened `pull_request` event. -/
 
 theorem KeepsMain.resetApproval {a x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
     (h : KeepsMain a x) : KeepsMain a (resetApproval x ti why stale newCommit) := by
@@ -1506,30 +1544,24 @@ theorem KeepsMain.resetOn {a x : Stepping} {ti : Nat} {o : OwnEvent} (h : KeepsM
   ok_unfold [Workflow.resetOn]
   repeat' kmn_step
 
-theorem KeepsMain.startApproval {a x : Stepping} {d : ReviewDecision} {rv : Review} (h : KeepsMain a x) :
-    KeepsMain a (startApproval x d rv) := by
-  ok_unfold [Workflow.startApproval]
-  repeat' kmn_step
-
-theorem KeepsMain.decideEach {a x : Stepping} {t : Task} {rv : Review} {d : ReviewDecision} {own : Bool} {li : Nat}
-    {linked : Bool} {entry : Run} (h : KeepsMain a x) : KeepsMain a (decideEach x t rv d own li linked entry) := by
-  ok_unfold [Workflow.decideEach]
-  repeat' kmn_step
-
 theorem KeepsMain.changeOn {a x : Stepping} {ti : Nat} {p : PullRequestEvent} (h : KeepsMain a x) :
     KeepsMain a (changeOn x ti p) := by
-  ok_unfold [Workflow.changeOn]
-  repeat' kmn_step
-
-set_option maxHeartbeats 4000000 in
-/-- The review event: its return out of the merge (`clearReruns`, `returnWork`) reads the task at `ti`, which stands;
-on work on main it tells the reviewer instead (`tellRejection`). -/
-theorem KeepsMain.reviewOn {a x : Stepping} {ti : Nat} {rv : Review} (h : KeepsMain a x)
-    (hti : ti < x.s.tasks.length) : KeepsMain a (reviewOn x ti rv) := by
-  ok_unfold [Workflow.reviewOn]
-  repeat' kmn_step
-  all_goals simp only [Workflow.clearReruns, putTask, List.length_set, startApproval_frame]
-  all_goals exact hti
+  unfold Workflow.changeOn
+  dsimp only [Id.run, pure, bind]
+  split
+  · have hd : KeepsMain a
+        (if x.s.pullRequest.head != p.pullRequest.head || standing (x.s.tasks.getD ti default) == Merging then
+          discardUnbackedApproval x (x.s.tasks.getD ti default) else (false, x)).2 := by
+      split
+      · exact KeepsMain.discardUnbackedApproval h
+      · exact h
+    generalize
+      (if x.s.pullRequest.head != p.pullRequest.head || standing (x.s.tasks.getD ti default) == Merging then
+        discardUnbackedApproval x (x.s.tasks.getD ti default) else (false, x)) = result at hd ⊢
+    rcases result with ⟨unbacked, y⟩
+    apply KeepsMain.tellMergerApproval
+    repeat' (first | apply KeepsMain.carryLegacyApproval | apply KeepsMain.resetOn | kmn_step)
+  · repeat' kmn_step
 
 /-- info: 'Workflow.KeepsMain.moveOn' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms KeepsMain.moveOn

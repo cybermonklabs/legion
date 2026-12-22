@@ -923,42 +923,22 @@ theorem enteredRow_task (s : State) (t : Task) (step : LineStep) : (enteredRow s
 
 /-! ### What a round's wait on GitHub reads -/
 
-/-- Whether `T`'s round waits on GitHub reads the row of `T`'s review, its own pull request and the linked ones. -/
+/-- The round's wait reads the review row and the task's own pull request. -/
 theorem roundWaits_of {s s' : State} {T : Task}
     (hr : rowAt s'.rows T.id (rolePlace T Reviewer) Reviewer = rowAt s.rows T.id (rolePlace T Reviewer) Reviewer)
-    (hp : s'.pullRequest = s.pullRequest) (hl : s'.linked = s.linked) : roundWaits s' T = roundWaits s T := by
+    (hp : s'.pullRequest = s.pullRequest) (_hl : s'.linked = s.linked) : roundWaits s' T = roundWaits s T := by
   unfold roundWaits
   dsimp only
-  rw [hr, hp, hl]
+  rw [hr, hp]
 
-/-- A round that does not wait on GitHub still does not where the linked pull requests lose their decisions
-(`withoutLinkedDecisions`, a rejoin at a reviewer's step): a linked pull request with no decision holds no approval. -/
+/-- Clearing linked decisions cannot change whether the round waits on GitHub. -/
 theorem roundWaits_without {s s' : State} {T : Task}
     (hr : rowAt s'.rows T.id (rolePlace T Reviewer) Reviewer = rowAt s.rows T.id (rolePlace T Reviewer) Reviewer)
     (hp : s'.pullRequest = s.pullRequest)
-    (hl : s'.linked = s.linked ∨ s'.linked = withoutLinkedDecisions s.linked) (h : roundWaits s T = false) :
+    (_hl : s'.linked = s.linked ∨ s'.linked = withoutLinkedDecisions s.linked) (h : roundWaits s T = false) :
     roundWaits s' T = false := by
-  rcases hl with hl | hl
-  · rw [roundWaits_of hr hp hl]; exact h
-  · have hany : withoutLinkedDecisions s.linked = s.linked ∨
-        ((withoutLinkedDecisions s.linked).any fun pr =>
-          pr.state == PullRequestOpen && mergesInRound pr false && roundWaitsOnMergeState pr.decision pr false) =
-          false := by
-      unfold withoutLinkedDecisions
-      split
-      · exact Or.inl rfl
-      · right
-        rw [List.any_eq_false]
-        intro pr hpr
-        obtain ⟨q, -, rfl⟩ := List.mem_map.mp hpr
-        have hd : ((default : ReviewDecision).state == DecisionApproved) = false := by decide
-        simp [roundWaitsOnMergeState, hd]
-    rcases hany with he | hany
-    · rw [roundWaits_of hr hp (hl.trans he)]; exact h
-    · unfold roundWaits at h ⊢
-      dsimp only at h ⊢
-      rw [hr, hp, hl, hany]
-      cases hrs : roundStands T <;> simp_all
+  unfold roundWaits at h ⊢
+  simpa only [hr, hp] using h
 
 theorem RWI.same {T : Task} {s s' : State} (hr : s'.rows = s.rows) (hp : s'.pullRequest = s.pullRequest)
     (hl : s'.linked = s.linked) : RWI T s s' := fun h => by rwa [roundWaits_of (by rw [hr]) hp hl] at h
@@ -985,18 +965,10 @@ theorem withoutLinked_any (linked : List PullRequest) :
     simp only [roundWaitsOnMergeState, hd, Bool.and_false, Bool.false_and, Bool.false_eq_true] at h2
 
 theorem RWI.linked' {T : Task} {s s' : State} (hr : s'.rows = s.rows) (hp : s'.pullRequest = s.pullRequest)
-    (hl : s'.linked = withoutLinkedDecisions s.linked) : RWI T s s' := by
+    (_hl : s'.linked = withoutLinkedDecisions s.linked) : RWI T s s' := by
   intro hw
   unfold roundWaits at hw ⊢
-  dsimp only at hw ⊢
-  rw [hr, hp, hl] at hw
-  simp only [Bool.and_eq_true, Bool.or_eq_true] at hw ⊢
-  obtain ⟨h1, h2⟩ := hw
-  refine ⟨h1, ?_⟩
-  rcases h2 with (h2 | h2) | h2
-  · exact Or.inl (Or.inl h2)
-  · exact Or.inl (Or.inr h2)
-  · exact Or.inr ⟨h2.1, withoutLinked_any _ h2.2⟩
+  simpa only [hr, hp] using hw
 
 /-- The merger's told status is not read by a round's wait on GitHub. -/
 theorem roundWaits_told (s : State) (T : Task) (v : String) :
@@ -1571,11 +1543,10 @@ theorem NR.rerunPassed {x : Stepping} {ti : Nat} {place : Int64} {w : StepRecord
   ro_unfold [Workflow.rerunPassed]
   repeat' ro_step
 
-theorem NR.tellReviewerOnce {x : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String} {prompt : Bool}
-    {words : String → String → String} (h : NR K I x) : NR K I (tellReviewerOnce x t row other kind prompt words) := by
-  cases prompt
-  all_goals ro_unfold [Workflow.tellReviewerOnce, Bool.false_eq_true, eq_self_iff_true, ite_true, ite_false]
-  all_goals repeat' ro_step
+theorem NR.tellReviewerOnce {x : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String}
+    {words : String → String → String} (h : NR K I x) : NR K I (tellReviewerOnce x t row other kind words) := by
+  ro_unfold [Workflow.tellReviewerOnce]
+  repeat' ro_step
 
 theorem NR.tellClarification {x : Stepping} {t : Task} {row : Row} {inputs : List String} (h : NR K I x) :
     NR K I (tellClarification x t row inputs) := by
@@ -1855,12 +1826,11 @@ theorem NoRead.rerunPassed {x : Stepping} {ti : Nat} {place : Int64} {w : StepRe
   ro_unfold [Workflow.rerunPassed]
   repeat' ro_step
 
-theorem NoRead.tellReviewerOnce {x : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String} {prompt : Bool}
+theorem NoRead.tellReviewerOnce {x : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String}
     {words : String → String → String} (h : NoRead K I x) :
-    NoRead K I (tellReviewerOnce x t row other kind prompt words) := by
-  cases prompt
-  all_goals ro_unfold [Workflow.tellReviewerOnce, Bool.false_eq_true, eq_self_iff_true, ite_true, ite_false]
-  all_goals repeat' ro_step
+    NoRead K I (tellReviewerOnce x t row other kind words) := by
+  ro_unfold [Workflow.tellReviewerOnce]
+  repeat' ro_step
 
 theorem NoRead.tellClarification {x : Stepping} {t : Task} {row : Row} {inputs : List String} (h : NoRead K I x) :
     NoRead K I (tellClarification x t row inputs) := by
@@ -2172,8 +2142,8 @@ theorem KK.rerunPassed {x : Stepping} {ti : Nat} {place : Int64} {w : StepRecord
   ro_unfold [Workflow.rerunPassed]
   repeat' ro_step
 
-theorem KK.tellReviewerOnce {x : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String} {prompt : Bool}
-    {words : String → String → String} (h : KK A x) : KK A (tellReviewerOnce x t row other kind prompt words) := by
+theorem KK.tellReviewerOnce {x : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String}
+    {words : String → String → String} (h : KK A x) : KK A (tellReviewerOnce x t row other kind words) := by
   ro_unfold [Workflow.tellReviewerOnce]
   repeat' ro_step
 
@@ -2809,10 +2779,10 @@ round, as does the event of cause ""); and it is not a passed task whose work is
 own record there and settles nothing: no step changes such a task except to close it, LEGION 2026-12-17 22:52Z).
 Restated for Go 8b3e3a2f (old form: without the second conjunct). -/
 def SettlesRound (s : State) (p : PullRequestEvent) : Prop :=
-  (taskIndex s.tasks p.task).2 = true ∧ p.cause ≠ "" ∧
+  (taskIndex s.tasks p.task).2 = true ∧ p.cause ≠ "" ∧ p.cause ≠ CauseReview ∧
     (roundOnly p.cause && !roundStands (s.tasks.getD (taskIndex s.tasks p.task).1 default) &&
       !roundHeld (s.tasks.getD (taskIndex s.tasks p.task).1 default)) = false ∧
-    ¬ (standing (s.tasks.getD (taskIndex s.tasks p.task).1 default) = Implementing ∧ p.cause ≠ CauseReview) ∧
+    standing (s.tasks.getD (taskIndex s.tasks p.task).1 default) ≠ Implementing ∧
     ¬ (onMain (s.tasks.getD (taskIndex s.tasks p.task).1 default) = true ∧
       stepsPassed (s.tasks.getD (taskIndex s.tasks p.task).1 default) = true)
 
@@ -2823,16 +2793,11 @@ theorem pullRequestStep_settles (s : State) (at_ : Core.Time) (p : PullRequestEv
     ∃ Y b, KN { s, effects := [], «at» := at_ } Y ∧
       pullRequestStep s at_ p =
         ((roundAfter Y (taskIndex s.tasks p.task).1 b).s, (roundAfter Y (taskIndex s.tasks p.task).1 b).effects) := by
-  obtain ⟨hf, hc, hk, hi, hm⟩ := h
-  have hti := taskIndex_bound hf
+  obtain ⟨hf, hc, hreview, hk, hi, hm⟩ := h
   have hc' : (p.cause == "") = false := by simpa using hc
-  have hi' : (standing (s.tasks.getD (taskIndex s.tasks p.task).1 default) == Implementing &&
-      p.cause != CauseReview) = false := by
-    rcases Classical.em (standing (s.tasks.getD (taskIndex s.tasks p.task).1 default) = Implementing) with h1 | h1
-    · have h2 : p.cause = CauseReview := Classical.byContradiction fun h2 => hi ⟨h1, h2⟩
-      simp [h2]
-    · rw [beq_eq_false_iff_ne.mpr h1]
-      rfl
+  have hreview' : (p.cause == CauseReview) = false := by simpa using hreview
+  have hi' : (standing (s.tasks.getD (taskIndex s.tasks p.task).1 default) == Implementing) = false :=
+    beq_eq_false_iff_ne.mpr hi
   have hm' : (onMain (s.tasks.getD (taskIndex s.tasks p.task).1 default) &&
       stepsPassed (s.tasks.getD (taskIndex s.tasks p.task).1 default)) = false := by
     cases h1 : onMain (s.tasks.getD (taskIndex s.tasks p.task).1 default) <;>
@@ -2842,11 +2807,8 @@ theorem pullRequestStep_settles (s : State) (at_ : Core.Time) (p : PullRequestEv
   unfold pullRequestStep
   rw [ite_eq_right (by rw [hc']; decide)]
   ro_unfold [Workflow.roundEvent]
-  simp only [hf, hk, hi', hm', Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-  refine ⟨_, _, ?_, rfl⟩
-  split
-  · exact ⟨KK.reviewOn (KeysKept.refl _) hN hti, NR.reviewOn hR⟩
-  · exact ⟨KK.changeOn (KeysKept.refl _), NR.changeOn hR⟩
+  simp only [hreview', hf, hk, hi', hm', Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+  exact ⟨_, _, ⟨KK.changeOn (KeysKept.refl _), NR.changeOn hR⟩, rfl⟩
 
 theorem step_pull (s : State) (e : Event) (h : e.kind = EventPullRequest) :
     step s e = pullRequestStep s e.«at» e.pullRequest := by

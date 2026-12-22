@@ -53,20 +53,24 @@ func TestLean_Ak_tellMerger(t *testing.T) { approvalKept.Check(t, "Workflow.Ak.t
 func TestLean_Ak_roundAfter(t *testing.T) { approvalKept.Check(t, "Workflow.Ak.roundAfter") }
 
 var approvalBool = leanlink.NewTheorems("../../lean", "Cores.Workflow.ApprovalBool",
-	"Workflow.ApprovalBool.step_merges_only_on_yes",
+	"Workflow.ApprovalBool.tellMerger_requires_approval",
+	"Workflow.ApprovalBool.tellMerger_reviewerless_uses_loaded_head",
 	"Workflow.ApprovalBool.step_reset_reads_no",
 	"Workflow.ApprovalBool.step_yes_only_by_approving_review",
 	"Workflow.ApprovalBool.step_merge_of_main_keeps",
 	"Workflow.ApprovalBool.step_base_change_keeps",
 	"Workflow.ApprovalBool.step_frame",
-	"Workflow.ApprovalBool.reviewOn_frame",
-	"Workflow.ApprovalBool.reviewOn_reset",
+	"Workflow.ApprovalBool.roundEvent_review",
+	"Workflow.ApprovalBool.pullRequestStep_review",
 	"Workflow.ApprovalBool.changeOn_frame",
 	"Workflow.ApprovalBool.gatePull_approval",
 	"Workflow.ApprovalBool.resetBy_change_isSome")
 
-func TestLean_ApprovalBool_step_merges_only_on_yes(t *testing.T) {
-	approvalBool.Check(t, "Workflow.ApprovalBool.step_merges_only_on_yes")
+func TestLean_ApprovalBool_tellMerger_requires_approval(t *testing.T) {
+	approvalBool.Check(t, "Workflow.ApprovalBool.tellMerger_requires_approval")
+}
+func TestLean_ApprovalBool_tellMerger_reviewerless_uses_loaded_head(t *testing.T) {
+	approvalBool.Check(t, "Workflow.ApprovalBool.tellMerger_reviewerless_uses_loaded_head")
 }
 func TestLean_ApprovalBool_step_reset_reads_no(t *testing.T) {
 	approvalBool.Check(t, "Workflow.ApprovalBool.step_reset_reads_no")
@@ -83,11 +87,11 @@ func TestLean_ApprovalBool_step_base_change_keeps(t *testing.T) {
 func TestLean_ApprovalBool_step_frame(t *testing.T) {
 	approvalBool.Check(t, "Workflow.ApprovalBool.step_frame")
 }
-func TestLean_ApprovalBool_reviewOn_frame(t *testing.T) {
-	approvalBool.Check(t, "Workflow.ApprovalBool.reviewOn_frame")
+func TestLean_ApprovalBool_roundEvent_review(t *testing.T) {
+	approvalBool.Check(t, "Workflow.ApprovalBool.roundEvent_review")
 }
-func TestLean_ApprovalBool_reviewOn_reset(t *testing.T) {
-	approvalBool.Check(t, "Workflow.ApprovalBool.reviewOn_reset")
+func TestLean_ApprovalBool_pullRequestStep_review(t *testing.T) {
+	approvalBool.Check(t, "Workflow.ApprovalBool.pullRequestStep_review")
 }
 func TestLean_ApprovalBool_changeOn_frame(t *testing.T) {
 	approvalBool.Check(t, "Workflow.ApprovalBool.changeOn_frame")

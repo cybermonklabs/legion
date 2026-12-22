@@ -34,6 +34,10 @@ def stepBytes (s : State) (b : ByteArray) : Option (State × ByteArray) := answe
 def stepMovedAtBytes (s : State) (b : ByteArray) : Option (State × ByteArray) :=
   answer Faults.Compare.stepMovedAt s b
 
+@[export cores_workflow_step_fault_without_placement]
+def stepWithoutPlacementBytes (s : State) (b : ByteArray) : Option (State × ByteArray) :=
+  answer Faults.Compare.stepWithoutPlacement s b
+
 @[export cores_workflow_step_fault_moved_back]
 def stepMovedBackBytes (s : State) (b : ByteArray) : Option (State × ByteArray) :=
   answer Faults.Compare.stepMovedBack s b

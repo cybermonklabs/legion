@@ -97,30 +97,15 @@ theorem TellsOnly.prompts {st p : Stepping} (h : TellsOnly st p) : PromptsOnly s
   obtain ⟨hs, ⟨msgs, he, hl, hm⟩, ha⟩ := h
   exact ⟨hs, ⟨msgs, he, hl, fun f hf => Or.inl (hm f hf)⟩, ha⟩
 
-/-- `tellReviewerOnce` writes its told record and tells the reviewer by a role message or a prompt, or does nothing. -/
-theorem tellReviewerOnce_prompts (st : Stepping) (t : Task) (row : Row) (other : Nat) (kind : String) (prompt : Bool)
-    (words : String → String → String) : PromptsOnly st (tellReviewerOnce st t row other kind prompt words) := by
-  unfold tellReviewerOnce
-  dsimp only [Id.run, pure, bind]
-  split
-  · exact PromptsOnly.refl st
-  · split
-    · split
-      · exact ⟨⟨_, _, rfl⟩, ⟨[_], rfl, by simp [ReviewerPrompts, EffectTell]⟩, rfl⟩
-      · exact ⟨⟨_, _, rfl⟩, ⟨[_], rfl, by simp [ReviewerPrompts]⟩, rfl⟩
-    · exact ⟨⟨_, _, rfl⟩, ⟨[], by simp, by simp [ReviewerPrompts]⟩, rfl⟩
-
-/-- `tellReviewerOnce` with no prompt writes its told record and tells the reviewer by a role message, or does
-nothing. -/
+/-- `tellReviewerOnce` writes its told record and sends a role message, or does nothing. -/
 theorem tellReviewerOnce_shape (st : Stepping) (t : Task) (row : Row) (other : Nat) (kind : String)
-    (words : String → String → String) : TellsOnly st (tellReviewerOnce st t row other kind false words) := by
+    (words : String → String → String) : TellsOnly st (tellReviewerOnce st t row other kind words) := by
   unfold tellReviewerOnce
   dsimp only [Id.run, pure, bind]
   split
   · exact TellsOnly.refl st
   · split
-    · simp only [Bool.false_eq_true, ↓reduceIte]
-      exact ⟨⟨_, _, rfl⟩, ⟨[_], rfl, by simp [ReviewerTells]⟩, rfl⟩
+    · exact ⟨⟨_, _, rfl⟩, ⟨[_], rfl, by simp [ReviewerTells]⟩, rfl⟩
     · exact ⟨⟨_, _, rfl⟩, ⟨[], by simp, by simp [ReviewerTells]⟩, rfl⟩
 
 /-- `tellClarification` writes its told record and asks the reviewer by a prompt, or does nothing. -/
@@ -143,7 +128,7 @@ theorem tellRejection_prompts (st : Stepping) (t : Task) (row : Row) (other : Na
     · split
       · exact tellClarification_shape _ _ _ _
       · exact PromptsOnly.refl st
-    · exact tellReviewerOnce_prompts _ _ _ _ _ _ _
+    · exact (tellReviewerOnce_shape _ _ _ _ _ _).prompts
   · exact PromptsOnly.refl st
 
 /-- At the reviewer's completion `tellRejection` tells only (`TellsOnly`): role messages, and no clarification. -/
@@ -154,8 +139,7 @@ theorem tellRejection_shape (st : Stepping) (t : Task) (row : Row) (other : Nat)
   · split
     · simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
       exact TellsOnly.refl st
-    · simp only [bne_self_eq_false, Bool.and_false]
-      exact tellReviewerOnce_shape _ _ _ _ _ _
+    · exact tellReviewerOnce_shape _ _ _ _ _ _
   · exact TellsOnly.refl st
 
 theorem tellRejection_tasks (st : Stepping) (t : Task) (row : Row) (other : Nat) (by_ : String) :
@@ -163,22 +147,22 @@ theorem tellRejection_tasks (st : Stepping) (t : Task) (row : Row) (other : Nat)
 
 /-- The round (`openRound`, LEGION 2026-12-17 23:07Z; INFRA-6532 spec R7 revised 2026-12-19) writes only the effect
 allocator, appends its effect, and records its episode as the task's round (`RoundSet`). -/
-theorem openRound_state (st : Stepping) (ti : Nat) (w : StepRecord) :
-    ∃ last tasks, (openRound st ti w).s = { st.s with lastEffect := last, tasks } ∧ RoundSet st.s.tasks tasks ti := by
+theorem openRound_state (st : Stepping) (ti : Nat) :
+    ∃ last tasks, (openRound st ti).s = { st.s with lastEffect := last, tasks } ∧ RoundSet st.s.tasks tasks ti := by
   unfold openRound
   dsimp only
   split
   · exact ⟨_, _, rfl, _, rfl⟩
   · exact ⟨st.s.lastEffect, st.s.tasks, rfl, RoundSet.refl _ _⟩
 
-theorem openRound_tasks (st : Stepping) (ti : Nat) (w : StepRecord) :
-    RoundSet st.s.tasks (openRound st ti w).s.tasks ti := by
-  obtain ⟨last, tasks, h, hr⟩ := openRound_state st ti w
+theorem openRound_tasks (st : Stepping) (ti : Nat) :
+    RoundSet st.s.tasks (openRound st ti).s.tasks ti := by
+  obtain ⟨last, tasks, h, hr⟩ := openRound_state st ti
   rw [h]
   exact hr
 
-theorem openRound_owed (st : Stepping) (ti : Nat) (w : StepRecord) : (openRound st ti w).s.owed = st.s.owed := by
-  obtain ⟨last, tasks, h, -⟩ := openRound_state st ti w
+theorem openRound_owed (st : Stepping) (ti : Nat) : (openRound st ti).s.owed = st.s.owed := by
+  obtain ⟨last, tasks, h, -⟩ := openRound_state st ti
   rw [h]
 
 

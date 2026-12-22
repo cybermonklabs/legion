@@ -93,15 +93,18 @@ theorem refutes : ¬ ReturnRuns returnWorkOld := fun h => by
 theorem control : ReturnRuns returnWork := fun st ti rt c reason ended worked hret hne =>
   returnWork_eq st ti rt c reason ended worked hret hne
 
-/-- The control on the same stepping: the copy's return leaves `a` running at 1. On the copy's `step`, a person's request
-for changes at `h2` returns `a` to 1 running, whether it passed or ran at its review. -/
+/-- The return helper works even from a passed state. At the workflow boundary, a running reviewer's
+authorized changes completion returns the task, but a passed task cannot complete again. Raw webhooks
+are inert in both states. -/
 theorem control_here :
     ((returnWork passedStepping 0 0 default "the tests fail" default default).s.tasks.map
       (fun u => (u.«at», u.state))) = [(1, TaskRunning)] ∧
-    (step (atReview TaskPassed) Witnesses.HeldReview.review).1.tasks.map (fun u => (u.«at», u.state)) =
+    (step (atReview TaskRunning) Witnesses.HeldReview.completionAfterRelease).1.tasks.map (fun u => (u.«at», u.state)) =
       [(1, TaskRunning)] ∧
-    (step (atReview TaskRunning) Witnesses.HeldReview.review).1.tasks.map (fun u => (u.«at», u.state)) =
-      [(1, TaskRunning)] := by
+    (step (atReview TaskPassed) Witnesses.HeldReview.completionAfterRelease).2.map (·.refuse.code) =
+      ["HANDOFF_NOT_CURRENT_PHASE"] ∧
+    step (atReview TaskPassed) Witnesses.HeldReview.review = (atReview TaskPassed, []) ∧
+    step (atReview TaskRunning) Witnesses.HeldReview.review = (atReview TaskRunning, []) := by
   decide +kernel
 
 /-- info: 'Workflow.Faults.ReturnKeepsState.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/

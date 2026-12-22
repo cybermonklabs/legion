@@ -28,9 +28,9 @@ namespace Workflow.Witnesses.MergeStateAnswer
 
 open Workflow Workflow.RoundObligation.Witness
 
-/-- The reviewer's approval of `h2`. -/
-def approvedRow : Row :=
-  { reviewRow with decision := { (default : ReviewDecision) with state := DecisionApproved, head := "h2" } }
+/-- The authorized approval of `h2`, before any merge-state answer. -/
+def approvalCompletion : State × List Effect :=
+  step (state 0 (pull "") []) (NewReport 200 { reviewerReport with verdict := VerdictPass })
 
 /-- Task `a`'s own pull request at `h2` as a read of GitHub's merge state leaves the record: GitHub's merge state
 `mergeState`, mergeable, the head's checks concluded, one review request open, the evidence read with the state. -/
@@ -38,9 +38,8 @@ def answered (mergeState : String) : PullRequest :=
   { pull mergeState with mergeability := MergeabilityMergeable, headChecks := HeadChecksConcluded, checks := "ci",
                          reviewRequestsRead := true, reviewRequests := 1, stateReadAt := 100, evidenceReadAt := 100 }
 
-/-- Task `a` at its review, its reviewer's approval of `h2` in its row, GitHub's merge state not read: the round
-waits on GitHub. -/
-def before : State := state 0 (pull "") [approvedRow]
+/-- Task `a` after the reviewer approved `h2`: the round waits on GitHub's merge state. -/
+def before : State := approvalCompletion.1
 
 /-- A pull request event of task `a`'s own pull request `pr`, with `cause`. -/
 def event (cause : String) (pr : PullRequest) : Event :=
@@ -50,7 +49,8 @@ def event (cause : String) (pr : PullRequest) : Event :=
 told; the round still waits on GitHub. GitHub's own answer asks no read: the step asks none. -/
 theorem blocked_asks_no_read :
     let out := step before (event CauseMergeState (answered MergeStateBlocked))
-    roundWaits before (before.tasks.getD 0 default) = true ∧
+    before.pullRequest.approval = { yes := true, head := "h2" } ∧
+      roundWaits before (before.tasks.getD 0 default) = true ∧
       roundWaits out.1 (out.1.tasks.getD 0 default) = true ∧
       out.2.map (·.kind) = [EffectRoleMessage, EffectNotice] := by
   decide +kernel

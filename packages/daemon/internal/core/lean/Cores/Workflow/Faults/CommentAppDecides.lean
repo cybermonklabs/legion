@@ -18,8 +18,8 @@ approval of `h2`.
 - `CommentReviewsDecide`: under comment reviews the reviewer's own App approval sets no approval and no decision on the
   reviewer's row; the control without comment reviews approves; a writer's approval under comment reviews decides.
 - `fires`: the old core lets the reviewer's own App approval decide under comment reviews.
-- `refutes`: the old core breaks `CommentReviewsDecide`; `control`: the copy meets it.
-- `control_here`: the copy leaves `a` at its review under comment reviews and moves it to its merge without them.
+- `refutes`: the old writer violates webhook inertness; `control`: the historical writer with the flag respected
+  meets the historical table. `control_here` checks full current webhook inertness and advancement from a completion.
 -/
 
 namespace Workflow.Faults.CommentAppDecides
@@ -31,11 +31,10 @@ def withComments (b : Bool) (s : State) : State :=
   { s with pullRequest := { s.pullRequest with commentReviews := b },
            linked := s.linked.map fun pr => { pr with commentReviews := b } }
 
-/-- The core before 3b21d9cd: the copy reading no comment-review flag. At a review event it steps the state with the
-flag read as false, and gives the state back its flag. -/
+/-- The historical writer with the comment-review flag ignored. -/
 def stepOld (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventPullRequest && e.pullRequest.cause == CauseReview then
-    let out := step (withComments false s) e
+    let out := githubWrites (withComments false s) e
     (withComments s.pullRequest.commentReviews out.1, out.2)
   else step s e
 
@@ -50,7 +49,7 @@ def decided (stepFn : State → Event → State × List Effect) (comment : Bool)
 
 /-- Go `TestUnderCommentReviewsNoReviewOfTheAppDecides`: under comment reviews the reviewer's own App approval sets no
 approval and no decision; without them the same approval approves; under them a writer's approval decides. -/
-def CommentReviewsDecide (stepFn : State → Event → State × List Effect) : Prop :=
+def HistoricalCommentReviewsDecide (stepFn : State → Event → State × List Effect) : Prop :=
   decided stepFn true appApproval = (false, "") ∧
     decided stepFn false appApproval = (true, DecisionApproved) ∧
     decided stepFn true writer = (true, DecisionApproved)
@@ -59,20 +58,36 @@ def CommentReviewsDecide (stepFn : State → Event → State × List Effect) : P
 theorem fires : decided stepOld true appApproval = (true, DecisionApproved) := by
   decide +kernel
 
-/-- CLOSED: `CommentReviewsDecide` refuses the old core. -/
-theorem refutes : ¬ CommentReviewsDecide stepOld := fun h =>
-  absurd (h.1.symm.trans fires) (by decide)
+/-- Neither kind of GitHub review may write workflow state or emit effects, regardless of the flag. -/
+def CommentReviewsDecide (stepFn : State → Event → State × List Effect) : Prop :=
+  stepFn (atReview true) (reviewEvent appApproval MergeStateClean) = (atReview true, []) ∧
+    stepFn (atReview false) (reviewEvent appApproval MergeStateClean) = (atReview false, []) ∧
+    stepFn (atReview true) (reviewEvent writer MergeStateClean) = (atReview true, []) ∧
+    stepFn (atReview false) (reviewEvent writer MergeStateClean) = (atReview false, [])
 
-/-- The control: the copy meets the table, its two controls included. -/
+theorem refutes : ¬ CommentReviewsDecide stepOld := by
+  intro h
+  have hn : stepOld (atReview true) (reviewEvent appApproval MergeStateClean) ≠ (atReview true, []) := by
+    decide +kernel
+  exact hn h.1
+
+/-- The historical writer meets the old table when it respects the flag. -/
+theorem historical_control : HistoricalCommentReviewsDecide githubWrites := by
+  unfold HistoricalCommentReviewsDecide
+  decide +kernel
+
 theorem control : CommentReviewsDecide step := by
   unfold CommentReviewsDecide
   decide +kernel
 
-/-- The control on the same states: under comment reviews the copy leaves `a` at its review (2) after its reviewer's own
-App approval; without them the approval moves `a` on to its merge (3). -/
+/-- Both flag modes ignore the webhook; the authorized pass completes both reviews. -/
 theorem control_here :
-    (step (atReview true) (reviewEvent appApproval MergeStateClean)).1.tasks.map (·.«at») = [2] ∧
-      (step (atReview false) (reviewEvent appApproval MergeStateClean)).1.tasks.map (·.«at») = [3] := by
+    let hook := reviewEvent appApproval MergeStateClean
+    let done := NewReport 300 (completion VerdictPass)
+    step (atReview true) hook = (atReview true, []) ∧
+      step (atReview false) hook = (atReview false, []) ∧
+      (step (atReview true) done).1.tasks.map (·.«at») = [3] ∧
+      (step (atReview false) done).1.tasks.map (·.«at») = [3] := by
   decide +kernel
 
 /-- info: 'Workflow.Faults.CommentAppDecides.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/

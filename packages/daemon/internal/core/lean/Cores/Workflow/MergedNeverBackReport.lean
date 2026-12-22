@@ -128,7 +128,7 @@ inductive MReach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
       MReach s t r (returnWork st (Case.index s r) r.returnTo c reason n w)
   | settleRound {st : Stepping} (row : Row) (by_ : String) (at' : Core.Time) (c : Handoff) (n : Notice)
       (w : StepRecord) : Moves s r → C5Reach.Pre s t r st →
-      MReach s t r (settleRound (clearRound st (Case.index s r)) (Case.index s r) row by_ at' c n w)
+      MReach s t r (settleRound (clearRound st (Case.index s r)).2 (Case.index s r) row by_ at' c n w)
   | rerunPassed {st : Stepping} (place : Int64) (w : StepRecord) : Moves s r → C5Reach.Pre s t r st →
       MReach s t r (rerunPassed st (Case.index s r) place w)
   | rerunReturn {st : Stepping} (c : Handoff) (reason : String) (n : Notice) (w : StepRecord) :
@@ -415,10 +415,16 @@ theorem move_facts {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hc 
 /-- The completion's clear of the round obligation (`clearRound`) writes only the task's `round`: the task a move reads
 keeps its place and line. -/
 theorem clearRound_getD_self {st : Stepping} {i : Nat} (hi : i < st.s.tasks.length) :
-    (clearRound st i).s.tasks.getD i default = { st.s.tasks.getD i default with round := 0 } := by
-  show (putTask st.s.tasks i _).getD i default = _
-  unfold putTask
-  simp [List.getD_eq_getElem?_getD, hi]
+    (clearRound st i).2.s.tasks.getD i default = { st.s.tasks.getD i default with round := 0 } := by
+  unfold clearRound
+  split
+  · rename_i h
+    have zero := beq_iff_eq.mp h
+    generalize st.s.tasks.getD i default = x at zero ⊢
+    cases x
+    simp_all
+  · unfold putTask
+    simp [List.getD_eq_getElem?_getD, hi]
 
 /-- An `MReach` stepping is one the walk reached from the report's input. -/
 theorem mreach_keeps {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hc : Rows.Contract s)
@@ -439,8 +445,9 @@ theorem mreach_keeps {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h
     rename_i X
     obtain ⟨hti, hl, hok, hN⟩ := move_facts hc hO hm hp
     have hC := KeepsMerged.clearRound (ti := Case.index s r) (pre_keeps hc.1 hp)
-    have hti' : Case.index s r < (clearRound X (Case.index s r)).s.tasks.length := by
-      simp only [Workflow.clearRound, putTask, List.length_set]; exact hti
+    have hti' : Case.index s r < (clearRound X (Case.index s r)).2.s.tasks.length := by
+      rw [C5Reach.clearRound_length]
+      exact hti
     have hg := clearRound_getD_self hti
     exact KeepsMerged.settleRound hC hti' hl (by rw [hg]; exact hok) (by rw [hg]; exact hN)
   | rerunPassed place w hm hp =>
@@ -565,20 +572,20 @@ theorem mout_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEvent)
     | exact (pr_facts hc ‹_› ‹_› ‹_›).2.2.2
     | exact onMain_false_of_guard ‹_›
 
-/-- S3's widened `pull_request` event, from a state whose tasks meet the rows' contract: nothing at a fact only the round
-reads where no round stands or is held (`roundOnly`); at implementing the gate's own event; elsewhere the review event or
-the change, then the round after it, which skips a passed task on main (`roundEvent`'s guard, LEGION 2026-12-17
-22:52Z), so the round reads the reference's `Low` of its task. -/
+/-- A raw review preserves the entire input and emits nothing. Other pull-request facts may apply a snapshot change
+then settle the round. The passed-on-main guard ensures that a settled task is `Low` in the reference. -/
 theorem mout_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hc : Rows.Contract s) :
     MOut s (roundEvent s t p) := by
   have hN := hc.1
+  by_cases hr : (p.cause == CauseReview) = true
+  · simpa only [roundEvent, hr, ↓reduceIte, Id.run_pure] using mout_same hN []
   have hk : KeepsMerged { s, effects := [], «at» := t } { s, effects := [], «at» := t } := KeepsMerged.refl _ hN
   unfold roundEvent
   rcases hT : taskIndex s.tasks p.task with ⟨ti, found⟩
   have hfound : found = true → ti < s.tasks.length := fun hf => by
     have := (C5Frames.taskIndex_found (l := s.tasks) (id := p.task) (by rw [hT]; exact hf)).1
     rwa [hT] at this
-  simp only [Id.run_pure, Id.run_bind]
+  simp only [hr, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
   cases found
   · simp only [Bool.not_false, ↓reduceIte]
     exact mout_same hN []
@@ -596,10 +603,7 @@ theorem mout_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hc :
     split
     · exact hX
     · exact KeepsMerged.roundAfter hX (KeepsMerged.lt hk hX hti) (low_of_merged_guard ‹_›) hc.2.2
-  refine mout_keeps (t := t) (hE _ ?_ _)
-  split
-  · exact KeepsMerged.reviewOn hk hti
-  · exact KeepsMerged.changeOn hk
+  exact mout_keeps (t := t) (hE _ (KeepsMerged.changeOn hk) _)
 
 /-- Go's `Step` at a `pull_request` event: the implementing gate's own event, or the widened one (S3). -/
 theorem mout_pullRequestStep (s : State) (t : Core.Time) (p : PullRequestEvent) (hc : Rows.Contract s) :

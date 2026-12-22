@@ -20,14 +20,11 @@ the new one:
 - a review round's rejection (`rejectedAttestation`, `Review.lean:429-459`): its one row is a fail
   (`Review.lean:458-459`).
 
-No other engine write `EngineWrite` models changes the evidence (`Fact.lean`; the read's answer, main's E1, writes the
-task's joined inputs and the inputs the read compared, `answeredTask`) but the engine's review handler and its settle
-of a review round, whose rows are the engine's rejection, a fail, and approval, passes at the decision's head
-(`Ph.engineSettleReview`, `reviewHandler_passReadHead`, `roundSettle_passReadHead`); no `CloseAct` does. A write no
-constructor models (`EngineWrite.unlisted`) admits any state, so its case of `write_passReadHead` is a `sorry` named by
-the gap. So every core event keeps `PassReadHead`, whatever the state (`step_passReadHead`), every write does
-(`write_passReadHead`), and hence every act list a fact's contract admits, every fact and every run of facts
-(`factOf_passReadHead`, `runFacts_passReadHead`).
+Of the writes `EngineWrite` models (`Fact.lean`), only a re-admission that does not carry the plan changes the
+evidence: it clears it. No `CloseAct` changes it. A write no constructor models (`EngineWrite.unlisted`) admits
+any state, so its case of `write_passReadHead` is a `sorry` named by the gap. The invariant is preserved by every
+core event (`step_passReadHead`), every engine write (`write_passReadHead`), and hence every act list a fact's
+contract admits, every fact and every run of facts (`factOf_passReadHead`, `runFacts_passReadHead`).
 
 The corollary (`not_noReadHead`, `coverBad_eq`, `run_no_noReadHead`): where `PassReadHead` holds, no attester's own
 evidence is a current pass with no read head, so `attesterCovered`'s check of an input (`DoneOnly.coverBad`) fails
@@ -492,7 +489,7 @@ theorem attestationsKept_readHead (s : State) (t : Task) (row : Row) (entry : Ru
 /-- Where the step attests no input, `attestationsKept` builds no row (`Attest.lean:409, 420`). -/
 theorem attestationsKept_nil {s : State} {t : Task} {row : Row} {entry : Run} {r : Report}
     (h : attestedInputs s t t.«at» = []) : attestationsKept s t row entry r = [] := by
-  unfold attestationsKept
+  unfold attestationsKept attestationsKeptAt
   simp only [h]
   rfl
 
@@ -794,7 +791,7 @@ theorem Ph.tellClarification {st : Stepping} {t : Task} {row : Row} {inputs : Li
   ok_unfold [Workflow.tellClarification]
   repeat' ph_step
 
-theorem Ph.openRound {st : Stepping} {ti : Nat} {w : StepRecord} (h : Ph st) : Ph (openRound st ti w) := by
+theorem Ph.openRound {st : Stepping} {ti : Nat} (h : Ph st) : Ph (openRound st ti) := by
   ok_unfold [Workflow.openRound]
   repeat' ph_step
 
@@ -803,14 +800,15 @@ theorem Ph.stuckRound {st : Stepping} {t : Task} {row : Row} {r : Round} {by_ : 
   ok_unfold [Workflow.stuckRound]
   repeat' ph_step
 
-theorem Ph.tellRejection {st : Stepping} {t : Task} {row : Row} {other : Nat} (h : Ph st) :
-    Ph (tellRejection st t row other) := by
-  unfold Workflow.tellRejection
-  split
-  · split
-    · exact Ph.tellClarification h
-    · exact Ph.tellReviewerOnce h
-  · exact h
+theorem Ph.tellDeferredReviewExpired {st : Stepping} {t : Task} {row : Row} {at' : Core.Time}
+    (h : Ph st) : Ph (tellDeferredReviewExpired st t row at') := by
+  ok_unfold [Workflow.tellDeferredReviewExpired, Workflow.tellStuck]
+  repeat' ph_step
+
+theorem Ph.tellRejection {st : Stepping} {t : Task} {row : Row} {other : Nat} {by_ : String} (h : Ph st) :
+    Ph (tellRejection st t row other by_) := by
+  ok_unfold [Workflow.tellRejection]
+  repeat' ph_step
 
 /-- A bind whose first part meets an invariant `I` every continuation reads. -/
 theorem phP_bind_inv {β : Type} {m : Id β} {k : β → Id (Bool × Stepping)} (I : β → Prop) (hm : I (Id.run m))
@@ -918,9 +916,9 @@ theorem Ph.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim reason
   ok_unfold [Workflow.enterReady]
   repeat' ph_step
 
-/-- S3: telling the merger emits a role message and writes the approval's told mark, writing no evidence. -/
-theorem Ph.tellMerger {st : Stepping} {ti : Nat} (h : Ph st) : Ph (tellMerger st ti) := by
-  ok_unfold [Workflow.tellMerger]
+/-- The merger message writes the told mark and effects, not evidence. -/
+theorem Ph.tellMergerApproval {st : Stepping} {ti : Nat} (h : Ph st) : Ph (tellMergerApproval st ti) := by
+  ok_unfold [Workflow.tellMergerApproval]
   repeat' ph_step
 
 theorem Ph.holdRerun {st : Stepping} {view : Task} {step : LineStep} {claim reason : String} (h : Ph st) :
@@ -938,6 +936,47 @@ theorem Ph.oweRerun {st : Stepping} {ti : Nat} {why : String} (h : Ph st) : Ph (
   ok_unfold [Workflow.oweRerun]
   repeat' ph_step
 
+theorem Ph.withdrawAgentWaits {st : Stepping} {which : AgentWaiter → Bool} {by_ : Core.Withdrawal} (h : Ph st) :
+    Ph (withdrawAgentWaits st which by_) := by
+  ok_unfold [Workflow.withdrawAgentWaits]
+  repeat' ph_step
+
+theorem Ph.supersedeReruns {st : Stepping} {t : Task} (h : Ph st) : Ph (supersedeReruns st t) := by
+  ok_unfold [Workflow.supersedeReruns]
+  repeat' ph_step
+
+theorem Ph.rerunAgain {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
+    (h : Ph st) : Ph (rerunAgain st ti why stale newCommit) := by
+  ok_unfold [Workflow.rerunAgain]
+  repeat' ph_step
+
+theorem Ph.carryLegacyApproval {st : Stepping} {ti : Nat} {head : String} {discarded : Bool} (h : Ph st) :
+    Ph (carryLegacyApproval st ti head discarded) := by
+  ok_unfold [Workflow.carryLegacyApproval]
+  repeat' ph_step
+
+theorem Ph.discardUnbackedApproval {st : Stepping} {t : Task} (h : Ph st) :
+    Ph (discardUnbackedApproval st t).2 := by
+  unfold Workflow.discardUnbackedApproval
+  split <;> exact h
+
+theorem Ph.checkMergerApproval {st : Stepping} {ti : Nat} (h : Ph st) :
+    Ph (checkMergerApproval st ti).2 := by
+  unfold Workflow.checkMergerApproval
+  dsimp only
+  split
+  · have hd := Ph.discardUnbackedApproval (t := st.s.tasks.getD ti default) h
+    generalize discardUnbackedApproval st (st.s.tasks.getD ti default) = result at hd ⊢
+    rcases result with ⟨discarded, y⟩
+    dsimp only
+    split
+    · exact Ph.carryLegacyApproval hd
+    · exact hd
+  · exact h
+
+theorem Ph.tellMerger {st : Stepping} {ti : Nat} (h : Ph st) : Ph (tellMerger st ti) :=
+  Ph.tellMergerApproval (Ph.checkMergerApproval h)
+
 /-- S3: what follows an entry (`afterEntry`) writes no evidence. -/
 theorem Ph.afterEntry {st : Stepping} {t : Task} {step : LineStep} (h : Ph st) : Ph (afterEntry st t step) := by
   ok_unfold [Workflow.afterEntry]
@@ -948,10 +987,14 @@ theorem Ph.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : 
   ok_unfold [Workflow.enter]
   repeat' ph_step
 
-theorem Ph.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Ph st) :
-    Ph (moveOn st ti c n w) := by
-  ok_unfold [Workflow.moveOn]
+theorem Ph.moveOnWithApproval {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    {head : String} {pull : Int64} (h : Ph st) : Ph (moveOnWithApproval st ti c n w head pull) := by
+  ok_unfold [Workflow.moveOnWithApproval]
   repeat' ph_step
+
+theorem Ph.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Ph st) :
+    Ph (moveOn st ti c n w) :=
+  Ph.moveOnWithApproval h
 
 theorem Ph.returnInput {st : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff}
     (h : Ph st) : Ph (returnInput st id place why c) := by
@@ -974,156 +1017,6 @@ theorem Ph.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {rea
   ok_unfold [Workflow.returnWork]
   repeat' ph_step
 
-/-! ### The engine's review functions (`ReviewHandler.lean`) -/
-
-/-- The engine's refusal of a rejection whose failure is main's writes a told mark and the reviewer's message
-(`engineRejectionReturnsWork`), no evidence. -/
-theorem Ph.engineRejectionReturnsWork {st : Stepping} {t : Task} {row : Row} {failed : List String} {other : Nat}
-    (h : Ph st) : Ph (engineRejectionReturnsWork st t row failed other).2 := by
-  show PhP _
-  ok_unfold [Workflow.engineRejectionReturnsWork]
-  repeat' ph_step
-  all_goals (unfold Workflow.engineTell; repeat' ph_step)
-
-/-- The engine's refusal of a rejection whose task's own work is on main writes a told mark and the reviewer's message
-(`engineTellOwnOnMain`), no evidence. -/
-theorem Ph.engineTellOwnOnMain {st : Stepping} {t : Task} {row : Row} {other : Nat} (h : Ph st) :
-    Ph (engineTellOwnOnMain st t row other).2 := by
-  show PhP _
-  ok_unfold [Workflow.engineTellOwnOnMain]
-  repeat' ph_step
-  all_goals (unfold Workflow.engineTell; repeat' ph_step)
-
-/-- The engine's rejection writes one row, a fail (`ReviewHandler.lean`, `engineRejectedAttestation`). -/
-theorem Ph.engineRejectedAttestation {st : Stepping} {t : Task} {row : Row} {other : Nat} (h : Ph st) :
-    Ph (engineRejectedAttestation st t row other).2 := by
-  show PhP _
-  ok_unfold [Workflow.engineRejectedAttestation]
-  repeat' ph_step
-  all_goals first
-    | exact good_of_verdict fail_ne_pass
-    | exact Ph.engineRejectionReturnsWork ‹_›
-    | exact Ph.engineTellOwnOnMain ‹_›
-    | skip
-
-theorem Ph.keepCore {b x : Stepping} (h : Ph x) : Ph (keepCore b x) := h
-
-theorem Ph.engineTell {st : Stepping} {e : Effect} (h : Ph st) : Ph (engineTell st e) := h
-
-theorem Ph.arrived {st : Stepping} (h : Ph st) : Ph (arrived st) := h
-
-theorem Ph.seeReview {st : Stepping} {v : ReviewFact} (h : Ph st) : Ph (seeReview st v) := by
-  unfold Workflow.seeReview
-  split
-  · exact h
-  · exact h
-
-theorem Ph.engineWait {st : Stepping} {ti : Nat} (h : Ph st) : Ph (engineWait st ti) := by
-  unfold Workflow.engineWait
-  dsimp only
-  split
-  · exact h
-  · exact h
-
-theorem Ph.engineEnter {st : Stepping} {ti : Nat} (h : Ph st) : Ph (engineEnter st ti) := by
-  ok_unfold [Workflow.engineEnter]
-  repeat' ph_step
-
-theorem Ph.engineTellStuckMergeState {st : Stepping} {t : Task} {row : Row} {r : Round} {said : String}
-    (h : Ph st) : Ph (engineTellStuckMergeState st t row r said) := by
-  ok_unfold [Workflow.engineTellStuckMergeState]
-  repeat' ph_step
-
-theorem Ph.engineStuckRound {st : Stepping} {t : Task} {row : Row} {before r : Round} {answered : Bool}
-    {said : String} (h : Ph st) : Ph (engineStuckRound st t row before r answered said) := by
-  ok_unfold [Workflow.engineStuckRound]
-  repeat' ph_step
-
-/-! ### The engine's finish of passed tasks and its gate -/
-
-/-- One round of the engine's finish tells the attested heads and makes tasks done, writing no evidence
-(`engineFinishPass`). -/
-theorem Ph.engineFinishPass {st : Stepping} (h : Ph st) : Ph (engineFinishPass st) := by
-  ok_unfold [Workflow.engineFinishPass]
-  repeat' ph_step
-
-theorem Ph.engineFinishRounds : ∀ (n : Nat) {st : Stepping}, Ph st → Ph (engineFinishRounds n st)
-  | 0, _, h => h
-  | n + 1, st, h => by
-    unfold Workflow.engineFinishRounds
-    dsimp only
-    split
-    · exact Ph.engineFinishPass h
-    · exact Ph.engineFinishRounds n (Ph.engineFinishPass h)
-
-theorem Ph.engineFinishAttested {st : Stepping} (h : Ph st) : Ph (engineFinishAttested st) :=
-  Ph.engineFinishRounds _ h
-
-/-- The engine's gate finishes the passed tasks and reads; it writes no evidence (`engineMergeAttested`). -/
-theorem Ph.engineMergeAttested {st : Stepping} {ti : Nat} (h : Ph st) : Ph (engineMergeAttested st ti).2 := by
-  show PhP _
-  ok_unfold [Workflow.engineMergeAttested]
-  repeat' ph_step
-  all_goals first | exact Ph.engineFinishAttested ‹_› | skip
-
-/-! ### The engine's moves, which may err (`Option`) -/
-
-/-- The walk of an engine move that may err, for `Ph`: its branches, its errors, its binds of the engine's moves
-(each named lemma gives the invariant of the move's result), and the steppings it returns. -/
-syntax "opt_ph" ("[" term,* "]")? : tactic
-
-macro_rules
-  | `(tactic| opt_ph) => `(tactic| opt_ph [])
-  | `(tactic| opt_ph [$ls,*]) => do
-    let binds ← ls.getElems.mapM fun l => `(tacticSeq| refine opt_bind ($l ?_) fun _ _ => ?_)
-    let directs ← ls.getElems.mapM fun l => `(tacticSeq| refine $l ?_)
-    `(tactic| (
-      repeat' (first
-        | exact opt_failure
-        | exact opt_failure_bind
-        | with_reducible apply opt_ite
-        | with_reducible apply opt_pure
-        | first | fail "no bind" $[| $binds]*
-        | first | fail "no move" $[| $directs]*
-        | split)
-      all_goals (try dsimp only [ForInStep.value])
-      all_goals (repeat' (first | assumption | ph_step))))
-
-/-- The engine's gate in an `Option` walk, where `engineMoveOn` reads its pure result (`some`). -/
-theorem optPh_gate {st : Stepping} {ti : Nat} (h : Ph st) :
-    Opt (fun p : Bool × Stepping => Ph p.2) (some (engineMergeAttested st ti)) :=
-  opt_some (Ph.engineMergeAttested h)
-
-theorem Ph.engineMoveOn {st : Stepping} {ti : Nat} {row : Row} (h : Ph st) : Opt Ph (engineMoveOn st ti row) := by
-  unfold Workflow.engineMoveOn
-  dsimp only
-  opt_ph [optPh_gate]
-
-theorem Ph.engineReturnAttested {st : Stepping} {ti : Nat} {row : Row} (h : Ph st) :
-    Opt Ph (engineReturnAttested st ti row) := by
-  unfold Workflow.engineReturnAttested
-  dsimp only
-  split
-  · exact opt_failure_bind
-  refine opt_bind (J := Ph) (opt_forIn _ _ _ Ph (Ph.engineWait h) fun id _ b hb =>
-    opt_pure (Ph.keepCore (Ph.tellInputHead hb))) fun y hy => ?_
-  refine opt_bind (J := Ph) (opt_forIn _ _ _ Ph hy fun id _ b hb => ?_) fun z hz => ?_
-  · opt_ph
-  · exact opt_pure hz
-
-theorem Ph.engineReturnWork {st : Stepping} {ti : Nat} {row : Row} (h : Ph st) :
-    Opt Ph (engineReturnWork st ti row) := by
-  unfold Workflow.engineReturnWork
-  dsimp only
-  opt_ph [Ph.engineReturnAttested]
-
-/-- The engine's settle of a review round writes the evidence only through its rejection and approval. -/
-theorem Ph.engineSettleReview {st : Stepping} {ti : Nat} {row : Row} {before : Round} {said : String}
-    {answered : Bool} (h : Ph st) : Opt Ph (engineSettleReview st ti row before said answered) := by
-  unfold Workflow.engineSettleReview
-  dsimp only
-  opt_ph [Ph.engineReturnWork, Ph.engineMoveOn]
-
 /-- The end of a held completion (`endHold`) enters its task again and ends its run, writing no evidence. -/
 theorem Ph.endHold {st : Stepping} {ti : Nat} {reason : String} {worked : StepRecord} (h : Ph st) :
     Ph (endHold st ti reason worked) := by
@@ -1141,7 +1034,9 @@ theorem Ph.applyOnMain {st : Stepping} {at' : Core.Time} {ti : Nat} {c : Handoff
 theorem Ph.clearReruns {st : Stepping} {ti : Nat} (h : Ph st) : Ph (clearReruns st ti) := h
 
 /-- The task's round obligation cleared (`clearRound`) writes a task only. -/
-theorem Ph.clearRound {st : Stepping} {ti : Nat} (h : Ph st) : Ph (clearRound st ti) := h
+theorem Ph.clearRound {st : Stepping} {ti : Nat} (h : Ph st) : Ph (clearRound st ti).2 := by
+  unfold Workflow.clearRound
+  split <;> exact h
 
 /-- The round obligation ended (`endRound`) writes a moot and the task's `round`. -/
 theorem Ph.endRound {st : Stepping} {ti : Nat} (h : Ph st) : Ph (endRound st ti) := by
@@ -1154,33 +1049,20 @@ theorem Ph.rerunPassed {st : Stepping} {ti : Nat} {place : Int64} {w : StepRecor
   ok_unfold [Workflow.rerunPassed]
   repeat' ph_step
 
-theorem Ph.roundOpens {st : Stepping} {ti : Nat} {by_ : String} {w : StepRecord} (h : Ph st) :
-    Ph (roundOpens st ti by_ w) := by
+theorem Ph.roundOpens {st : Stepping} {ti : Nat} {by_ : String} (h : Ph st) :
+    Ph (roundOpens st ti by_) := by
   unfold Workflow.roundOpens
   split
   · exact Ph.openRound h
   · exact h
 
 theorem Ph.settleRound {st : Stepping} {ti : Nat} {row : Row} {by_ : String} {at' : Core.Time} {c : Handoff}
-    {n : Notice} {w : StepRecord} (h : Ph st) : Ph (settleRound st ti row by_ at' c n w) := by
-  ok_unfold [Workflow.settleRound]
+    {n : Notice} {w : StepRecord} {rt : Int64} (h : Ph st) :
+    Ph (settleRound st ti row by_ at' c n w rt) := by
+  ok_unfold [Workflow.settleRound, Workflow.tellStuck]
   repeat' ph_step
 
 /-! ### S3's pull request event: the review, the change, and the round after them -/
-
-theorem Ph.withdrawAgentWaits {st : Stepping} {which : AgentWaiter → Bool} {by_ : Core.Withdrawal} (h : Ph st) :
-    Ph (withdrawAgentWaits st which by_) := by
-  ok_unfold [Workflow.withdrawAgentWaits]
-  repeat' ph_step
-
-theorem Ph.supersedeReruns {st : Stepping} {t : Task} (h : Ph st) : Ph (supersedeReruns st t) := by
-  ok_unfold [Workflow.supersedeReruns]
-  repeat' ph_step
-
-theorem Ph.rerunAgain {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
-    (h : Ph st) : Ph (rerunAgain st ti why stale newCommit) := by
-  ok_unfold [Workflow.rerunAgain]
-  repeat' ph_step
 
 theorem Ph.resetApproval {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
     (h : Ph st) : Ph (resetApproval st ti why stale newCommit) := by
@@ -1288,6 +1170,14 @@ theorem Ph.servesNoRun {st : Stepping} {t : Task} {r : Report} (h : Ph st) : PhR
 
 theorem Ph.settleStep {st : Stepping} (h : Ph st) : PhR (report.settleStep st) := Ph.settleAttestations h
 
+theorem Ph.settleAnsweredRound {st : Stepping} {subject : String} {episode : Core.EffectID} (h : Ph st) :
+    PhR (report.settleAnsweredRound st subject episode) := by
+  by_cases he : episode = 0
+  · subst episode
+    exact Ph.settleAttestations h
+  · rw [settleAnsweredRound_last _ _ _ he]
+    exact Ph.settleAttestations h
+
 /-- A report keeps the rule: its one evidence write is `keepAttestations` of `attestationOf`'s rows
 (`attestationOf_good`), and everything after is a function of the step. -/
 theorem phR_report (s : State) (at_ : Core.Time) (r : Report) (h : PassReadHead s) : PhR (report s at_ r) := by
@@ -1386,26 +1276,9 @@ open PassHead
 
 /-! ## Every write, every act list, every fact and every run -/
 
-/-- A write of the engine's review handler keeps `PassReadHead`: it writes the evidence only through its settle's
-rejection, one fail, and approval, passes at the decision's head (`Ph.engineSettleReview`). -/
-theorem reviewHandler_passReadHead (s : State) («at» : Core.Time) (v : ReviewFact) (h : PassReadHead s) :
-    PassReadHead (Workflow.reviewHandler s «at» v).1 := by
-  ok_unfold [Workflow.reviewHandler]
-  repeat' ph_step
-  all_goals (rename_i hs; exact Ph.engineSettleReview (by repeat' ph_step) _ hs)
-
-/-- A write of the engine's settle of a review round keeps `PassReadHead` (`Ph.engineSettleReview`). -/
-theorem roundSettle_passReadHead (s : State) («at» : Core.Time) (task : String) (before : Round) (said : String)
-    (answered : Bool) (h : PassReadHead s) : PassReadHead (roundSettle s «at» task before said answered).1 := by
-  ok_unfold [Progress.roundSettle]
-  repeat' ph_step
-  all_goals (rename_i hs; exact Ph.engineSettleReview (by repeat' ph_step) _ hs)
-
-/-- **Every engine write `EngineWrite` models keeps `PassReadHead`**: none of them changes the evidence but a
-re-admission that does not carry the plan, which leaves none of the new generation (`Fact.lean`; the read's answer
-writes the task's joined inputs and the inputs the read compared, `answeredTask`), and the review handler and its
-settle of a round, whose evidence writes keep the rule (`reviewHandler_passReadHead`, `roundSettle_passReadHead`). A
-write no constructor models (`unlisted`) admits any state: that case is a `sorry`, named by its gap. -/
+/-- The modeled engine writes keep `PassReadHead`: they preserve the evidence or, on a re-admission that does not
+carry the plan, clear it. A write no constructor models (`unlisted`) admits any state: that case is a `sorry`,
+named by its gap. -/
 theorem write_passReadHead {s s' : State} {Q R : List (String × Int64)} (hw : EngineWrite s s' Q R)
     (h : PassReadHead s) : PassReadHead s' := by
   cases hw with
@@ -1439,8 +1312,6 @@ theorem write_passReadHead {s s' : State} {Q R : List (String × Int64)} (hw : E
   | clearHandoff => exact h
   | stopTask => exact h
   | childrenHold => exact h
-  | reviewHandler «at» v => exact reviewHandler_passReadHead s «at» v h
-  | roundSettle «at» task before said answered => exact roundSettle_passReadHead s «at» task before said answered h
   | unlisted s' =>
     -- GAP: EngineWrite.unlisted: engine writes no constructor models (engine-writes-1f57.md G1-G31, W1-W5). Closed by: the complete EngineWrite, proved on infra-6532/progress (INFRA-6532 plan task t-progress, dispatch://INFRA-6532/artifact/plan-md#b-t-progress), its own pull request after the cutover. A proof-coverage gap (assumption ledger R-1 and PG-W0: engine writes no constructor models), not a defect main shares.
     sorry
@@ -1569,10 +1440,6 @@ end Workflow
 #guard_msgs in #print axioms Workflow.PassHead.step_passReadHead
 /-- info: 'Workflow.Progress.write_passReadHead' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.Progress.write_passReadHead
-/-- info: 'Workflow.Progress.reviewHandler_passReadHead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.reviewHandler_passReadHead
-/-- info: 'Workflow.Progress.roundSettle_passReadHead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.roundSettle_passReadHead
 /-- info: 'Workflow.Progress.acts_passReadHead' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.Progress.acts_passReadHead
 /-- info: 'Workflow.Progress.factOf_passReadHead' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/

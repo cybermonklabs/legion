@@ -10,6 +10,7 @@ lean_object* cores_workflow_load(lean_object* bytes);
 lean_object* cores_workflow_roundtrip(uint32_t kind, lean_object* bytes);
 lean_object* cores_workflow_step(lean_object* state, lean_object* bytes);
 lean_object* cores_workflow_step_fault_moved_at(lean_object* state, lean_object* bytes);
+lean_object* cores_workflow_step_fault_without_placement(lean_object* state, lean_object* bytes);
 lean_object* cores_workflow_step_fault_moved_back(lean_object* state, lean_object* bytes);
 lean_object* cores_workflow_read_answer(uint32_t kind, lean_object* bytes);
 
@@ -18,6 +19,7 @@ static void* lc_load(void) { return (void*)cores_workflow_load; }
 static void* lc_roundtrip(void) { return (void*)cores_workflow_roundtrip; }
 static void* lc_step(void) { return (void*)cores_workflow_step; }
 static void* lc_moved_at(void) { return (void*)cores_workflow_step_fault_moved_at; }
+static void* lc_without_placement(void) { return (void*)cores_workflow_step_fault_without_placement; }
 static void* lc_moved_back(void) { return (void*)cores_workflow_step_fault_moved_back; }
 static void* lc_read_answer(void) { return (void*)cores_workflow_read_answer; }
 */
@@ -30,6 +32,8 @@ var (
 		StepFn: C.lc_step(), RoundTripFn: C.lc_roundtrip()}
 	FaultMovedAt = leanlink.Module{Name: "Cores.Workflow.Faults.Compare moved_at", InitFn: C.lc_init(),
 		LoadFn: C.lc_load(), StepFn: C.lc_moved_at()}
+	FaultWithoutPlacement = leanlink.Module{Name: "Cores.Workflow.Faults.Compare without placement", InitFn: C.lc_init(),
+		LoadFn: C.lc_load(), StepFn: C.lc_without_placement()}
 	FaultMovedBack = leanlink.Module{Name: "Cores.Workflow.Faults.Compare moved_back", InitFn: C.lc_init(),
 		LoadFn: C.lc_load(), StepFn: C.lc_moved_back()}
 	// ReadAnswer is the copy's write of a read's answer (Link.readAnswerBytes), which has the round

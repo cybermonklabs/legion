@@ -420,18 +420,17 @@ theorem Rf.tellStuckMergeState {st : Stepping} {t : Task} {row : Row} {r : Round
   ok_unfold [Workflow.tellStuckMergeState]
   repeat' rf_step
 
-theorem Rf.tellReviewerOnce {st : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String} {prompt : Bool}
-    {words : String → String → String} (h : Rf X G st) : Rf X G (tellReviewerOnce st t row other kind prompt words) := by
-  by_cases hp : prompt = true
-  all_goals ok_unfold [Workflow.tellReviewerOnce, hp, eq_self_iff_true]
-  all_goals repeat' rf_step
+theorem Rf.tellReviewerOnce {st : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String}
+    {words : String → String → String} (h : Rf X G st) : Rf X G (tellReviewerOnce st t row other kind words) := by
+  ok_unfold [Workflow.tellReviewerOnce]
+  repeat' rf_step
 
 theorem Rf.tellClarification {st : Stepping} {t : Task} {row : Row} {inputs : List String} (h : Rf X G st) :
     Rf X G (tellClarification st t row inputs) := by
   ok_unfold [Workflow.tellClarification]
   repeat' rf_step
 
-theorem Rf.openRound {st : Stepping} {ti : Nat} {w : StepRecord} (h : Rf X G st) : Rf X G (openRound st ti w) := by
+theorem Rf.openRound {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (openRound st ti) := by
   ok_unfold [Workflow.openRound]
   repeat' rf_step
 
@@ -565,7 +564,9 @@ theorem Rf.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {rea
 theorem Rf.clearReruns {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (clearReruns st ti) := h
 
 /-- The task's round obligation cleared (`clearRound`) writes a task only. -/
-theorem Rf.clearRound {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (clearRound st ti) := h
+theorem Rf.clearRound {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (clearRound st ti).2 := by
+  unfold clearRound
+  split <;> exact h
 
 /-- The round obligation ended (`endRound`) writes a moot and the task's `round`. -/
 theorem Rf.endRound {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (endRound st ti) := by
@@ -580,8 +581,8 @@ theorem Rf.rerunPassed {st : Stepping} {ti : Nat} {place : Int64} {w : StepRecor
   ok_unfold [Workflow.rerunPassed]
   repeat' rf_step
 
-theorem Rf.roundOpens {st : Stepping} {ti : Nat} {by_ : String} {w : StepRecord} (h : Rf X G st) :
-    Rf X G (roundOpens st ti by_ w) := by
+theorem Rf.roundOpens {st : Stepping} {ti : Nat} {by_ : String} (h : Rf X G st) :
+    Rf X G (roundOpens st ti by_) := by
   unfold Workflow.roundOpens
   split
   · exact Rf.openRound h
@@ -784,8 +785,7 @@ theorem pullRequestEvent_runsKept (s : State) (t : Core.Time) (p : PullRequestEv
          | exact rf_of_fields (by with_reducible rfl) (by with_reducible rfl)
          | rf_step))
 
-/-- S3's widened pull request event: the review or the change, then the round after it, which a passed task on main
-skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
+/-- GitHub reviews do not change open runs; other facts preserve them except for ordinary round and gate effects. -/
 theorem roundEvent_runsKept (s : State) (t : Core.Time) (p : PullRequestEvent) : RunsKept s (roundEvent s t p) := by
   have h0 : Rf s.openRuns s.generation { s, effects := [], «at» := t } := rf_init s t
   unfold roundEvent
@@ -794,12 +794,8 @@ theorem roundEvent_runsKept (s : State) (t : Core.Time) (p : PullRequestEvent) :
   all_goals first
     | with_reducible exact runsKept_same s
     | with_reducible exact pullRequestEvent_runsKept s t p
-    | with_reducible exact runsKept_of (Rf.reviewOn h0)
     | with_reducible exact runsKept_of (Rf.changeOn h0)
-    | with_reducible exact runsKept_of (Rf.roundAfter (Rf.reviewOn h0))
     | with_reducible exact runsKept_of (Rf.roundAfter (Rf.changeOn h0))
-    | exact runsKept_of (rf_ite (Rf.reviewOn h0) (Rf.changeOn h0))
-    | exact runsKept_of (Rf.roundAfter (rf_ite (Rf.reviewOn h0) (Rf.changeOn h0)))
 
 /-- Go's `Step` at a `pull_request` event: the gate's own event, or S3's widened one. -/
 theorem pullRequestStep_runsKept (s : State) (t : Core.Time) (p : PullRequestEvent) :

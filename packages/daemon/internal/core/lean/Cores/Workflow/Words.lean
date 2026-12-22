@@ -32,6 +32,12 @@ def notTheStepsWorkerWords (claim role issue worker : String) : String :=
 def notCurrentPhaseWords (role : String) (p : Phase) (issue : String) : String :=
   s!"the {role} does not run phase {p} of {issue}; this completion changed nothing"
 
+def notCurrentStepWords (role task issue : String) (place : Int64) (stands : Phase) : String :=
+  let ofTask := if task == "" then issue else s!"task {task} of {issue}"
+  let atStep := if stands == Retro then "the retro" else if stands == Merging then "the merge" else s!"step {place}"
+  s!"the {role}'s completion is not of the run of {atStep} of {ofTask}, where the task stands; this completion changed nothing: " ++
+    "end this turn without completing; the daemon sends you any next task itself"
+
 def unraisedEntryWords (issue role : String) (p : Phase) (current serving : Int64) : String :=
   s!"this completion is of entry {serving} of phase {p} of {issue}, and the {role}'s phases row is on entry {current}: the daemon raises that entry in the transaction that composes the entry's task, so no task it hands out carries an entry above it. Nothing was recorded; end this turn without completing and tell the architect"
 

@@ -5,15 +5,12 @@ import Cores.Workflow.StaleGate
 /-!
 # S3's widened pull request event keeps the invariant within a fact (`roundEvent_keeps`)
 
-INFRA-6532 S3 on main. `step` sends a pull-request event to `pullRequestStep` (`Step.lean`): the implementing gate's
-own event (`pullRequestEvent`, `ProgressEvents.pullRequestEvent_keeps_of`), or S3's widened one (`roundEvent`): the
-review event (`reviewOn`) or the change of a pull request (`changeOn`), then the round settles where it stands
-(`roundAfter`, through `settleRound`, `ProgressReport.settleRound_keeps`). Each write but three keeps every field the
-invariant reads (`ProgressEntry.Fr`): the rows, the linked pull requests, the approval, the reviews consumed and the
-merger's mark. The three are the round's moves (`settleRound`), the return of a request for changes at the merge
-(`ProgressReport.keeps_rerunReturn`), and the reset's rerun of the stale steps (`rerunAgain`): the unrun starts of the
-task's reruns withdrawn (`supersedeReruns`), the stale steps joined to its reruns (`joinReruns`), the first of them
-started again at its merge (`oweRerun`, `ProgressEntry.rerunStart_keeps`), and the merger told.
+`step` sends a pull request event to `pullRequestStep` (`Step.lean`). The implementing gate handles its own event
+(`pullRequestEvent`, `ProgressEvents.pullRequestEvent_keeps_of`). The widened event (`roundEvent`) ignores raw GitHub
+reviews and handles changes (`changeOn`), then settles the round where it stands (`roundAfter`). The reset's rerun
+(`rerunAgain`) withdraws unrun starts (`supersedeReruns`), adds the stale steps to the task's reruns (`joinReruns`),
+starts the first at its merge (`oweRerun`, `ProgressEntry.rerunStart_keeps`), and tells the merger. The lemmas for
+`reviewOn` describe the legacy writer, not a branch of `roundEvent`.
 
 The sites this module leaves open, each a named hypothesis stating its goal (S3OnMain to Main, 2026-12-20; no `sorry`):
 
@@ -917,8 +914,7 @@ theorem keeps_iteId {P : List (String × Int64)} {c : Prop} [Decidable c] {a b :
   keeps_ite ha hb
 
 /-- **The approval's reset keeps the invariant** (`resetApproval`), but at the open sites: the approval reads no and
-why it reset is written (`fr_resetWhy`), and at the merge the stale steps run again (`rerunAgain_keeps`; the guard is
-S3's Go 095e77b9). -/
+why it reset is written (`fr_pr`), and at the merge the stale steps run again (`rerunAgain_keeps`). -/
 theorem resetApproval_keeps (hA : SiteA) (hC : SiteC) {P : List (String × Int64)} {st : Stepping}
     (h : ProgressEntry.Keeps P st) {ti : Nat} (hi : ti < st.s.tasks.length) (why : String) {stale : List Int64}
     (hstale : StaleOf st ti stale) (newCommit : Bool) :
@@ -929,8 +925,8 @@ theorem resetApproval_keeps (hA : SiteA) (hC : SiteC) {P : List (String × Int64
   · exact h
   · split
     · rename_i hm
-      exact rerunAgain_keeps hA hC (h.fr (fr_resetWhy _ _)) hi why hstale (beq_iff_eq.mp hm) newCommit
-    · exact h.fr (fr_resetWhy _ _)
+      exact rerunAgain_keeps hA hC (h.fr (fr_pr st _ rfl rfl)) hi why hstale (beq_iff_eq.mp hm) newCommit
+    · exact h.fr (fr_pr st _ rfl rfl)
 
 /-- **A reset event keeps the invariant** (`resetOn`), but at the open sites: the approval's reset
 (`resetApproval_keeps`), or a new commit's rerun at the merge where the approval reads no (`rerunAgain_keeps`), or
@@ -946,7 +942,7 @@ theorem resetOn_keeps (hA : SiteA) (hC : SiteC) {P : List (String × Int64)} {st
     · split
       · rename_i hcond
         simp only [Bool.and_eq_true, beq_iff_eq] at hcond
-        exact rerunAgain_keeps hA hC h hi _ (fun hb => stale_steps hb _) hcond.2 _
+        exact rerunAgain_keeps hA hC (h.fr (fr_pr st _ rfl rfl)) hi _ (fun hb => stale_steps hb _) hcond.2 _
       · exact h
   · exact h
 
@@ -961,9 +957,44 @@ theorem fr_ownChange (st : Stepping) (pr : PullRequest) (hs : pr.state = st.s.pu
   ⟨⟨rfl, rfl, rfl, rfl, hs, hb, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩,
     ProgressEntry.grows_of_eq rfl rfl⟩
 
-/-- **A change of a pull request keeps the invariant** (`changeOn`): the task's own takes the place of the state's, its
-state and merge base the event's, which the fact's write left as the state holds them (`EventOK`); its approval resets
-(`resetOn_keeps`) and the merger is told; a linked one is written among the linked pull requests. -/
+/-- Recovery at a forward merge either writes only approval or reruns a valid step before the merge. -/
+theorem carryLegacyApproval_keeps (hA : SiteA) (hC : SiteC) {P : List (String × Int64)} {st : Stepping}
+    (h : ProgressEntry.Keeps P st) {ti : Nat} (hi : ti < st.s.tasks.length) (fromHead : String) :
+    ProgressEntry.Keeps P (carryLegacyApproval st ti fromHead) := by
+  unfold carryLegacyApproval
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  · rename_i hguard
+    split
+    · exact h.fr (fr_pr st _ rfl rfl)
+    · let t := st.s.tasks.getD ti default
+      let place := rolePlace t Reviewer
+      have hp : isStepPlace t place = true := by
+        cases hv : isStepPlace t place
+        · have hv' : isStepPlace (st.s.tasks.getD ti default)
+              (rolePlace (st.s.tasks.getD ti default) Reviewer) = false := hv
+          simp [hv'] at hguard
+        · rfl
+      have hm : standing t = Merging := by
+        by_cases hmerge : standing (st.s.tasks.getD ti default) = Merging
+        · exact hmerge
+        · simp [hmerge] at hguard
+      have hs : StaleOf st ti [place] := by
+        intro _ q hq
+        have hq' := List.mem_singleton.mp hq
+        subst q
+        refine ⟨isStepPlace_step hp, ?_⟩
+        unfold isStepPlace at hp
+        cases he : stepAt t place with
+        | mk step ok =>
+          simp only [he, Bool.and_eq_true, bne_iff_ne] at hp
+          exact hp.2
+      exact rerunAgain_keeps hA hC (h.fr (fr_pr st _ rfl rfl)) hi _ hs hm false
+
+/-- A change of a pull request keeps the invariant. The own pull request takes the event's state and merge base
+(`EventOK`), resets or recovers approval as applicable, and tells the merger. A linked pull request is written to
+the linked list. -/
 theorem changeOn_keeps (hA : SiteA) (hC : SiteC) {P : List (String × Int64)} {st : Stepping}
     (h : ProgressEntry.Keeps P st) {ti : Nat} (hi : ti < st.s.tasks.length) (p : PullRequestEvent)
     (hpr : st.s.ownsPullRequest p.pullRequest = true → p.pullRequest.state = st.s.pullRequest.state ∧
@@ -973,14 +1004,19 @@ theorem changeOn_keeps (hA : SiteA) (hC : SiteC) {P : List (String × Int64)} {s
   dsimp only [Id.run, pure, bind]
   split
   · rename_i hown
-    exact tellMerger_keeps (resetOn_keeps hA hC
-      (h.fr (fr_ownChange st p.pullRequest (hpr hown).1 (hpr hown).2)) hi _) ti
+    have h' := h.fr (fr_ownChange st p.pullRequest (hpr hown).1 (hpr hown).2)
+    refine tellMerger_keeps ?_ ti
+    split
+    · exact resetOn_keeps hA hC h' hi _
+    · split
+      · exact carryLegacyApproval_keeps hA hC h' hi _
+      · exact h'
   · repeat' (first | with_reducible apply keeps_iteId | with_reducible apply keeps_ite | intro _ | split)
     all_goals try (first
       | (with_reducible exact h)
       | exact h.fr (ProgressEntry.fr_linked _ _))
 
-/-- **A review event keeps the invariant** (`reviewOn`), but at the open sites: a dismissal takes back decisions (rows
+/-- The legacy review writer keeps the invariant except at the open sites. A dismissal takes back decisions (rows
 and linked pull requests) and resets the approval (`resetOn_keeps`); a review consumed or refused writes the pull
 request's consumed marks, a row or a linked pull request; a request for changes after the round resets the approval
 before the merge, tells the reviewer on work on main (`tellRejection`), or leaves the merge's reruns and returns the
@@ -1036,7 +1072,7 @@ theorem roundStands_standing {t : Task} (h : roundStands t = true) :
     standing t = Reviewing ∨ standing t = Merging := by
   unfold roundStands reviewRerun at h
   simp only [Bool.or_eq_true, beq_iff_eq, Bool.and_eq_true] at h
-  rcases h with h | ⟨h, -⟩
+  rcases h.2 with h | ⟨h, -⟩
   · exact Or.inl h
   · exact Or.inr h
 
@@ -1069,8 +1105,7 @@ theorem roundAfter_keeps (hPass : PassKeeps) (hBs : SiteBSettle) {P : List (Stri
       intro hm hnr
       have h1 := hrs
       unfold roundStands at h1
-      rw [hnr, Bool.or_false, hm] at h1
-      exact absurd h1 (by decide)
+      simp [hnr, hm, Reviewing, Merging] at h1
     · exact hBs P Y ti row b a c n w (h.fr f) hiY (by rw [hYt]; exact hpass) (by rw [hYt]; exact hrs)
   unfold roundAfter
   dsimp only [Id.run]
@@ -1083,6 +1118,12 @@ theorem roundAfter_keeps (hPass : PassKeeps) (hBs : SiteBSettle) {P : List (Stri
   · exact hT _ h
 
 /-! ## The widened event -/
+
+/-- No raw GitHub review writes a task, an obligation, or a start. -/
+theorem rawReview_keeps {P : List (String × Int64)} (s : State) (t : Core.Time) (p : PullRequestEvent)
+    (hc : p.cause = CauseReview) (h : ProgressEntry.Keeps P { s, effects := [], «at» := t }) :
+    ProgressEntry.Keeps P { s := (roundEvent s t p).1, effects := (roundEvent s t p).2, «at» := t } := by
+  simpa only [roundEvent, hc, beq_self_eq_true, ↓reduceIte, Id.run_pure] using h
 
 /-- The move on of a task that stands implementing keeps the invariant (`ProgressEntry.moveOn_keeps`): it runs at a
 step, or it passed at its line's end (`Ledger`). -/
@@ -1099,11 +1140,9 @@ theorem moveOn_implementing_keeps : ∀ (P : List (String × Int64)) (st : Stepp
     · exact Or.inl ⟨hs, hok⟩
     · exact Or.inr ⟨hs, (hi.2.2.1 _ (getD_mem hlt)).1 hs⟩
 
-/-- **S3's widened pull request event keeps the invariant within a fact** (`roundEvent`), given the pass of a rerun
-(`PassKeeps`) and but at the open sites A, B, C and E: the implementing gate's own event at implementing
-(`ProgressEvents.pullRequestEvent_keeps_of`); else the review (`reviewOn_keeps`) or the change (`changeOn_keeps`;
-the event carries the pull request the fact's write left, `EventOK`), then the round after it (`roundAfter_keeps`),
-which a passed task on main skips (as `StartAgentRelease.roundEvent_keeps` splits it). -/
+/-- The widened pull request event keeps the invariant. A raw GitHub review is inert. Other events, unless skipped,
+use the implementing gate (`ProgressEvents.pullRequestEvent_keeps_of`) or apply the change (`changeOn_keeps`) and
+settle the round (`roundAfter_keeps`). A passed task on main skips settlement. -/
 theorem roundEvent_keeps (hA : SiteA) (hC : SiteC) (hBr : SiteBReturn) (hBs : SiteBSettle)
     (hPass : PassKeeps) {P : List (String × Int64)} {s : State} {at_ : Core.Time} {p : PullRequestEvent}
     (h : InvAt P s)
@@ -1119,6 +1158,8 @@ theorem roundEvent_keeps (hA : SiteA) (hC : SiteC) (hBr : SiteBReturn) (hBs : Si
   have h0 : ProgressEntry.Keeps P { s, effects := [], «at» := at_ } := ProgressEntry.Keeps.start h
   unfold roundEvent
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, Id.run_pure, Id.run_bind]
+  split
+  · exact hK _ h0
   split
   · exact hK _ h0
   rename_i hfound
@@ -1138,14 +1179,12 @@ theorem roundEvent_keeps (hA : SiteA) (hC : SiteC) (hBr : SiteBReturn) (hBs : Si
       simp only [List.length_map] at hlen
       exact roundAfter_keeps hPass hBs hY (by rw [hlen]; exact hti) by_
   split
+  · exact hK _ h0
+  split
   · exact (hQ _).mpr (ProgressEvents.pullRequestEvent_keeps_of moveOn_implementing_keeps h hpr)
   · refine hK _ (hE' _ ?_ ?_ _ _)
-    · split
-      · exact reviewOn_keeps hA hC hBr h0 hti _
-      · exact changeOn_keeps hA hC h0 hti p hpr
-    · split
-      · exact reviewOn_ids _ _ _ h.1.1.1 hti
-      · exact changeOn_ids _ _ _
+    · exact changeOn_keeps hA hC h0 hti p hpr
+    · exact changeOn_ids _ _ _
 
 /-- info: 'Workflow.ProgressRoundEvent.putStart_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms putStart_keeps
@@ -1153,6 +1192,12 @@ theorem roundEvent_keeps (hA : SiteA) (hC : SiteC) (hBr : SiteBReturn) (hBs : Si
 #guard_msgs in #print axioms rerunAgain_keeps
 /-- info: 'Workflow.ProgressRoundEvent.resetOn_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms resetOn_keeps
+/--
+info: 'Workflow.ProgressRoundEvent.carryLegacyApproval_keeps' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms carryLegacyApproval_keeps
 /-- info: 'Workflow.ProgressRoundEvent.changeOn_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms changeOn_keeps
 /-- info: 'Workflow.ProgressRoundEvent.reviewOn_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/

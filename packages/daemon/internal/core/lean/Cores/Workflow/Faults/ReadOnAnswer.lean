@@ -119,7 +119,9 @@ def behindRead : Event := event CauseMergeState (answered "behind")
 def checksChange : Event := event "checks" (answered MergeStateBlocked)
 
 /-- The stepping the `blocked` answer hands the round: `before` with the read's pull request in place (`changeOn`). -/
-def readAt : Stepping := { s := { before with pullRequest := answered MergeStateBlocked }, effects := [], «at» := 300 }
+def readAt : Stepping :=
+  { s := { before with pullRequest := { answered MergeStateBlocked with approval := before.pullRequest.approval } },
+    effects := [], «at» := 300 }
 
 /-- The first fault fires on the table cases: on the `blocked` and the `behind` answer the planted step asks the read of
 GitHub's merge state after telling the round stuck. On the stepping the `blocked` answer hands the round, the planted

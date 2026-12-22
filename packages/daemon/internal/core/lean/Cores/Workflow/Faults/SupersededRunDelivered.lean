@@ -97,7 +97,7 @@ theorem control_here :
     ¬ OwesRerunAt (Workflow.resetApproval deliveredOnly 0 dismissed [3] false).effects "a" 3 := by
   decide +kernel
 
-/-- info: 'Workflow.Faults.SupersededRunDelivered.copy_is' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.Faults.SupersededRunDelivered.copy_is' does not depend on any axioms -/
 #guard_msgs in #print axioms copy_is
 /-- info: 'Workflow.Faults.SupersededRunDelivered.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms fires

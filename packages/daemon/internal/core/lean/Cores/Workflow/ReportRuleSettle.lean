@@ -193,8 +193,9 @@ theorem RerunOutcomeWith.mono (hS : ∀ st o, S st o → S' st o) (h : RerunOutc
   obtain ⟨pre, h1, h2⟩ := h
   exact ⟨pre, hS _ _ h1, h2⟩
 
-/-- The statement only grows when its settle does: the settle stands in it only as what an outcome's stepping settles
-to. -/
+/-- Changing the settle relation changes only the clauses that describe its output. The invalid-report clause
+retains the order of the review admission, forward-fence, review basis and attestation checks; the attestation
+refusal clause retains the code read from the row with the report's projected review decision. -/
 theorem ValidReportAdvancesRuleWithOn.mono (hS : ∀ st o, S st o → S' st o)
     (h : ValidReportAdvancesRuleWithOn S out s t r) : ValidReportAdvancesRuleWithOn S' out s t r := by
   unfold ValidReportAdvancesRuleWithOn at h ⊢
