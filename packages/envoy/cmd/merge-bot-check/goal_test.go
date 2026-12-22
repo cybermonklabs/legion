@@ -469,32 +469,43 @@ func TestGoalRanksEachReadyPullRequestAtItsFirstReadyRecord(t *testing.T) {
 	}
 }
 
-// A group leaves a pull request out and it stays ready only for beyond_size: #4, left out at the
-// window's last group (goalWaiting), is ready and not merged at the end, and for check_not_passed
-// or a window wait (waits_for_cap, waits_for_layer) it is not ready, so nothing is waiting at the
-// end. Left out fact_not_read, not_judged or stack_not_proven, the last given before the bot judges
-// any readiness fact, its readiness is unknown, since the group made no readiness judgement of it:
-// never "not ready". #4 is in no other record, so whether it is in the population at all is
-// unknown, and the check is UNKNOWN naming it.
+// The last group's reason and its record of a stacked layer's own readiness decide whether #4
+// enters the population. If no record can say whether #4 belongs, the check is UNKNOWN.
 func TestGoalCountsALeftOutPullRequestReadyOnlyForItsReadyReasons(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		reason, state string
+		reason, ownReadiness, state string
 	}{
-		{"beyond_size", "ready"},
-		{"waits_for_cap", "not ready"},
-		{"stack_not_proven", "unknown"},
-		{"check_not_passed", "not ready"},
-		{"waits_for_layer", "not ready"},
-		{"fact_not_read", "unknown"},
-		{"not_judged", "unknown"},
+		{"beyond_size", "", "ready"},
+		{"waits_for_cap", "", "not ready"},
+		{"stack_not_proven", "", "unknown"},
+		{"stack_not_proven", "ready", "ready"},
+		{"stack_not_proven", "ci_ok_not_passed", "not ready"},
+		{"stack_not_proven", "left_staging", "not ready"},
+		{"stack_not_proven", "fact_not_read", "unknown"},
+		{"check_not_passed", "", "not ready"},
+		{"waits_for_layer", "", "not ready"},
+		{"fact_not_read", "", "unknown"},
+		{"not_judged", "", "unknown"},
 	} {
-		t.Run(tc.reason, func(t *testing.T) {
+		name := tc.reason
+		if tc.ownReadiness != "" {
+			name += "/" + tc.ownReadiness
+		}
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := goalWeekRecord(t)
 			goalWaiting(r)
+			if tc.reason == "stack_not_proven" {
+				pr := &r.PullRequests[len(r.PullRequests)-1]
+				pr.Base, pr.Stack, pr.StackRead = "lower-layer", &goalStack{Number: 4, Trunk: "main"}, true
+			}
 			r.Groups[1].LeftOut[0].Reason = tc.reason
-			g := replayGoal(t, r, nil)
+			g := replayGoal(t, r, func(m map[string]any) {
+				if tc.ownReadiness != "" {
+					goalJSONRow(goalJSONRow(m, "groups", 1), "left_out", 0)["own_readiness"] = tc.ownReadiness
+				}
+			})
 			failures, unknowns := g.faults("FAIL: "), g.faults("UNKNOWN: ")
 			switch tc.state {
 			case "ready":

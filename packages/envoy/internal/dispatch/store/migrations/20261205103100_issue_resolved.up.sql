@@ -41,12 +41,14 @@
 -- route's write: no statement runs `delete from issues`; no update of `issues` sets `key`,
 -- `project_key` or `number` (api/issue_patch.go's sets name none of them, nor does any other
 -- update of the table); and every row lock it takes on `issues` is `for no key update`
--- (store/ownerlock.go's ownerLockExclusive and ownerLockTry, events/broker.go's lockEventOwner,
--- 20261125144002's backfill) or `for share` (ownerlock.go's ownerLockShared, api/issue_create.go's
--- createIssueFrom on the new issue's parent). Its Go code takes them only at the sites
--- api/lock_level_test.go's ownerRowLockSites names, and TestNoForUpdateOnOwnerTables refuses any
--- other row lock on `issues` and every `for update` of it. A recompute that waited on such a write
--- would hold `priority_members_lock` while that write's own recompute waited for it at its commit.
+-- (events/broker.go's lockEventOwner, 20261125144002's backfill and 20261209083726's
+-- embeddings_enqueue_issue_spec) or `for share` (api/issue_create.go's createIssueFrom on the new
+-- issue's parent). The owner lock (store.LockOwner) is an advisory lock and locks no row. Its Go
+-- code outside its tests takes a row lock on `issues` only at the sites
+-- ownerlocks.OwnerRowLockSites names, and the code-rule analyzer ownerlocks
+-- (internal/lint/ownerlocks) refuses any other row lock on `issues` and every `for update` of it.
+-- A recompute that waited on such a write would hold `priority_members_lock` while that write's
+-- own recompute waited for it at its commit.
 -- At this release `priority_members` declared no foreign key and kept a deleted issue's rows,
 -- which its readers skipped by joining each row to its issue.
 --
@@ -93,6 +95,7 @@
 -- replaces: 20261205103100_issue_resolved.up.sql sha256:c9c322178fc99764936da9f413ae72400a056b0bf0e631b5e792fa43c4f84139
 -- replaces: 20261205103100_issue_resolved.up.sql sha256:fa87d0966a5cfac4b78d8698d577eec84be93fd6e72b3ba789fcf1224e29c7b1
 -- replaces: 20261205103100_issue_resolved.up.sql sha256:cfa6eec443bec29711a1f133448de4224d03d95675f77d40315c9c4c06f4bc06
+-- replaces: 20261205103100_issue_resolved.up.sql sha256:1587a59782e6eac9d2bbb622eb63f223430c44709e0f6deb1b9ad95d93a2b5a8
 -- TestTheIssueResolvedMigrationsTakeNoAccessExclusiveLockOnReadTables in internal/dispatch/store
 -- checks the split locks. The recompute writes only rows it changes.
 -- Fill operation and logging: 20261205103102_issue_resolved_fill.up.sql.
